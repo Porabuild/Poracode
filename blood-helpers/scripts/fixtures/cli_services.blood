@@ -80,7 +80,7 @@ priv fn step(words: Vec<str>, folder: str, mut service: Service, mut agent: Opti
                     if point >= 0xd800 && point < 0xe000 { continue }
                     let found = host("${words[1]}${std.text.from_scalar(point)}${words[2]}")
                     if found == "-" { refused += 1; continue }
-                    shown.push("${wire.hex_code(point)}=$found $refused\n")
+                    shown.push("${hex_code(point)}=$found $refused\n")
                     refused = 0
                     if shown.len() > 60000 { say(shown); shown = "" }
                 }

@@ -23,7 +23,7 @@ pub fn Images.release(images: Images) needs { Os } {
     if images.blood is .Some(launcher) { close(launcher.file) }
 }
 
-priv fn usual(path: str) -> str { wire.plain_path(path.replace("/", "\\")) }
+priv fn usual(path: str) -> str { plain_path(path.replace("/", "\\")) }
 
 priv fn physical(path: str) -> str needs { Os } fails { Failure } { usual(told_as(try canonical(path), path)?) }
 

@@ -77,6 +77,12 @@ priv fn folder_of(path: str) -> str {
     path[0..at].clone()
 }
 
+// The ordinary form of a verbatim path, as the upgrade journal stores it.
+priv fn ordinary(path: str) -> str {
+    if path.starts_with("\\\\?\\UNC\\") { return "\\\\${path[8..path.len()]}" }
+    if path.starts_with("\\\\?\\") { path[4..path.len()].clone() } else { path.clone() }
+}
+
 // The handles stay open until this process ends.
 priv fn held(folder: str) -> Option<()> needs { Windows } { if Windows.hold(text(folder)) < 0 { .None } else { .Some(()) } }
 
@@ -112,7 +118,7 @@ priv fn native_host(args: Vec<str>, prefix: str, release: str, profile: str) -> 
         held(folder)?
         let image = below(folder, file)
         pinned(image, args[5 + i])?
-        environment.push("$key=${wire.plain_path(image)}")
+        environment.push("$key=${ordinary(image)}")
         i += 1
     }
     // A settings change cannot replace the pinned images of a service.
@@ -142,6 +148,22 @@ priv fn node_host(args: Vec<str>, release: str, profile: str) -> Option<Host> ne
         environment: ["NODE_OPTIONS", "NODE_PATH", "ELECTRON_RUN_AS_NODE", "PORACODE_BASE_DIR", "PORACODE_APP_VERSION", "PORACODE_UPGRADE_STAGING"] })
 }
 
+// The quoting that the C runtime of the child undoes.
+priv fn quoted(arg: str) -> str {
+    let spaced = arg.is_empty() || arg.contains(" ") || arg.contains("\t")
+    let out = if spaced { "\"" } else { "" }
+    let slashes: u64 = 0
+    for c in arg.chars() {
+        if c == '\\' { slashes += 1 } else {
+            if c == '"' { for _ in 0..slashes + 1 { out.push("\\") } }
+            slashes = 0
+        }
+        out.push_char(c)
+    }
+    if spaced { for _ in 0..slashes { out.push("\\") }; out.push("\"") }
+    out
+}
+
 priv fn block(entries: Vec<str>) -> std.bytes.Bytes {
     let bytes = std.bytes.Bytes.new()
     for entry in entries { bytes.push_str(entry); bytes.push_byte(0) }
@@ -150,7 +172,9 @@ priv fn block(entries: Vec<str>) -> std.bytes.Bytes {
 }
 
 priv fn start(host: Host, prefix: str, log: i64, mut pid: u32) -> i64 needs { Windows } {
-    Windows.start(text(host.program), text(wire.windows_line(host.program, host.args)), text(prefix), block(host.environment), if host.only { 1 } else { 0 }, if host.only { -1 } else { log }, mut pid)
+    let line = "\"${host.program}\""
+    for arg in host.args { line.push(" "); line.push(quoted(arg)) }
+    Windows.start(text(host.program), text(line), text(prefix), block(host.environment), if host.only { 1 } else { 0 }, if host.only { -1 } else { log }, mut pid)
 }
 
 // The exit code of the host. None refuses without a reason.

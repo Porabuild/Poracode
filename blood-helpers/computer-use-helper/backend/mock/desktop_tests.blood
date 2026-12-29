@@ -1,0 +1,132 @@
+namespace computer_use
+
+// Pure in-memory owner for seeded dispatch tests. The black-box mock image
+// exercises these policies again through the native interface and host loop.
+priv struct MockDesktop {
+    windows: Vec<Window>, front: i64 = 18, focused: i64 = 18,
+    session: Session = Session { accessible: true, recording: true },
+    accepted: u64 = 0, portal: u64 = 0
+}
+
+priv fn mock_desktop(source: str) -> MockDesktop {
+    let a = example_window(17,"Editor")
+    let b = example_window(18,"Other")
+    a.source = source.clone()
+    b.source = source.clone()
+    MockDesktop { windows: [a,b] }
+}
+
+priv fn mock_event(mut desktop: MockDesktop, action: str, raw: str) -> str fails { Failure } {
+    let i = decode(Request { action: action.clone(), input: raw.clone() })?
+    let .Some(w) = select_window(desktop.windows,i.window,"darwin") else { fail stale_window() }
+    if pointer_operation(action) { check_pointer(w.info.frame,action,i.pointer)? }
+    if preflight(w,action,i,desktop.session) is .Some(r) { return refused(w,r) }
+    let g = gesture(w.info,action,i)
+    let report = Report { target: w.info.id }
+    if g.foreground != 0 {
+        if w.source == "atspi" { desktop.portal += 1 }
+        desktop.front = w.info.id
+    } else if w.source == "cg" && (action == "press_key" || action == "type_text") && desktop.focused != w.info.id {
+        desktop.focused = w.info.id
+        report.notes = 1
+    }
+    desktop.accepted += 1
+    delivered(w,event_delivery(w,g,report,desktop.session,i.verify))
+}
+
+test "background gestures keep the foreground window, keyboard focus changes once" (seed: u64) {
+    let d = mock_desktop("cg")
+    let point = "{\"window\":{\"id\":17},\"x\":${seed%300},\"y\":${seed%100}}"
+    let sent = mock_event(mut d,"click",point)?
+    assert sent.contains("\"delivered\":\"background\"") && d.front == 18 && d.focused == 18
+    let key = "{\"window\":{\"id\":17},\"key\":\"cmd+1\"}"
+    assert mock_event(mut d,"press_key",key)?.contains("in_app_focus_changed")
+    assert !mock_event(mut d,"press_key",key)?.contains("in_app_focus_changed")
+    assert d.front == 18 && d.focused == 17 && d.accepted == 3
+}
+
+test "a refused Wayland gesture never asks the portal for access or touches focus" {
+    let d = mock_desktop("atspi")
+    let input = input_of("scroll","{\"window\":{\"id\":17},\"x\":1.25,\"y\":2.5,\"scrollX\":120.25,\"scrollY\":-0.25}")?
+    let wheel = gesture(d.windows[0].info,"scroll",input)
+    assert wheel.x == 1.25 && wheel.y == 2.5
+    assert wheel.dx == 120.25 && wheel.dy == -0.25
+    let reason = "Wayland portal could not authorize a session: Portal request was cancelled"
+    assert portal_refusal(-3,reason).reason == reason
+    assert portal_refusal(-3,reason).code == "permission_denied"
+    assert portal_refusal(-14,"missing window").code == "wayland_raw_input_unsupported"
+    let r = mock_event(mut d,"scroll","{\"window\":{\"id\":17},\"x\":1,\"y\":2,\"scrollX\":1,\"scrollY\":-1}")?
+    assert r.contains("\"code\":\"background_unavailable\"")
+    assert mock_event(mut d,"type_text","{\"window\":{\"id\":17},\"text\":\"abc\"}")?.contains("requires foreground keyboard")
+    assert d.portal == 0 && d.front == 18 && d.accepted == 0
+}
+
+test "Win32 messages and X11 events retain foreground and keyboard ownership" {
+    for source in ["win32","x11"] {
+        let d = mock_desktop(source)
+        let responses = [
+            mock_event(mut d,"click","{\"window\":{\"id\":17},\"x\":30,\"y\":40}")?,
+            mock_event(mut d,"drag","{\"window\":{\"id\":17},\"from_x\":1,\"from_y\":4,\"to_x\":140,\"to_y\":20}")?,
+            mock_event(mut d,"press_key","{\"window\":{\"id\":17},\"key\":\"a\"}")?
+        ]
+        let route = if source == "win32" { "\"route\":\"message\"" } else { "\"route\":\"event\"" }
+        for reply in responses {
+            assert reply.contains(route) && reply.contains("\"delivered\":\"background\"")
+            assert !reply.contains("in_app_focus_changed")
+        }
+        assert d.accepted == 3 && d.front == 18 && d.focused == 18 && d.portal == 0
+    }
+}
+
+test "locked and guarded desktops refuse every foreground route" {
+    let d = mock_desktop("cg")
+    let key = "{\"window\":{\"id\":17},\"key\":\"return\",\"mode\":\"foreground\"}"
+    let activation = "{\"window\":{\"id\":17}}"
+    d.session.locked = true
+    assert mock_event(mut d,"activate_window",activation)?.contains("screen_locked")
+    assert mock_event(mut d,"press_key",key)?.contains("screen_locked")
+    assert mock_event(mut d,"click","{\"window\":{\"id\":17},\"x\":1,\"y\":2}")?.contains("\"notes\":[\"screen_locked\"]")
+    d.session.locked = false
+    d.session.active = true
+    assert mock_event(mut d,"activate_window",activation)?.contains("screen_locked")
+    assert d.front == 18 && d.accepted == 1
+    d.session.active = false
+    assert mock_event(mut d,"press_key",key)?.contains("\"delivered\":\"foreground\"")
+    assert d.front == 17
+}
+
+test "chromium never routes right, double, middle or scroll through a left press" {
+    let p = Pointer {}
+    assert single_left("click",p)
+    assert browser_refusal("click",p).reason.contains("neither the app's own hit test")
+    p.count = 2.0
+    assert !single_left("click",p) && browser_refusal("click",p).reason.contains("repeat count")
+    p.button = "right"
+    assert browser_refusal("click",p).hint == CONTEXT_MENU_HINT
+    p.button = "middle"
+    p.count = 1.0
+    assert !single_left("click",p)
+    assert browser_refusal("scroll",p).hint == ELEMENT_SCROLL_HINT
+}
+
+test "pointer confirmation needs a local change, not a blinking caret elsewhere" {
+    let base = Baseline { local: 1, whole: 2 }
+    assert effect_verdict(base,.None) == "unverified"
+    assert effect_verdict(base,.Some(base)) == "unchanged"
+    assert effect_verdict(base,.Some(Baseline { local: 1, whole: 3 })) == "unverified"
+    assert effect_verdict(base,.Some(Baseline { local: 3, whole: 3 })) == "confirmed"
+}
+
+test "generation, permission and window mismatches fail before input" {
+    let d = mock_desktop("cg")
+    d.session.accessible = false
+    assert mock_event(mut d,"type_text","{\"window\":{\"id\":17},\"text\":\"abc\"}")?.contains("permission_denied")
+    assert (try mock_event(mut d,"click","{\"window\":{\"id\":17,\"app\":\"wrong\"},\"x\":0,\"y\":0}")).is_err()
+    assert d.accepted == 0
+    let fresh = d.windows[0].clone()
+    fresh.info.pid += 1
+    assert !same_generation(fresh,d.windows[0])
+    fresh.info.pid -= 1
+    fresh.title = "Replaced"
+    assert !same_generation(fresh,d.windows[0])
+}

@@ -1,0 +1,48 @@
+namespace computer_use
+
+test "signed Win32 client points round trip" (seed: u64) {
+    for pt in [Point { x: -32768, y: 32767 }, Point { x: 300, y: -40 },
+        Point { x: seed.to_i16().to_i32(), y: (seed * 257).to_i16().to_i32() }] {
+        let packed = lparam(pt)
+        assert packed.to_i16().to_i32() == pt.x && (packed.to_u32() >> 16).to_i16().to_i32() == pt.y
+    }
+}
+
+test "half-open frame and decoration boundaries" {
+    let w = Rect { x: -30, y: -20, width: 100, height: 80 }
+    assert inside(w, 99.9, 0.0) && !inside(w, 100.0, 0.0) && !inside(w, 0.0, -0.01)
+    assert screen_point(w, 20.5, 0.0).x == -9
+    assert (try check_pointer(w,"drag",Pointer { to_y: 80.0 })).is_err()
+    assert (try check_pointer(w,"drag",Pointer { x: -1.0 })).is_err()
+    assert (try check_pointer(w,"scroll",Pointer { y: 80.0 })).is_err()
+    assert client_point(Point { x: 40, y: 50 },4,30) == .Some(Point { x: 36, y: 20 })
+    assert client_point(Point { x: 2, y: 50 },4,30).is_none()
+    assert client_point(Point { x: 40, y: 10 },4,30).is_none()
+}
+
+test "drag caps and terminal position" {
+    let a = Point { x: 0, y: 0 }
+    let b = Point { x: 320, y: 0 }
+    assert drag_steps(a,a,.None) == 4 && drag_steps(a,b,.None) == 20
+    assert drag_steps(a,Point { x: 5000, y: 0 },.None) == 40
+    assert drag_steps(a,b,.Some(3)) == 3 && drag_steps(a,b,.Some(400)) == 200
+    let points = interpolate(a,b,20)
+    assert points.len() == 20 && points[0].x == 16 && points[19] == b
+}
+
+test "downscale uses the dominant axis and does not upscale" (seed: u64) {
+    let h = seed.to_i32() + 1
+    let plan = downscale(2560,h,1280)
+    assert plan.width == 1280 && plan.height == (h + 1) / 2 && plan.scale == 0.5
+    assert downscale(2560,1440,0).scale == 1.0 && downscale(800,600,1280).scale == 1.0
+    assert downscale(1000,4000,1000).width == 250
+    assert window_scale(plan, Rect { width: 800, height: 600 }) == 1.6
+    assert window_scale(downscale(1000,4000,1000), Rect { width: 400, height: 800 }) == 1.25
+}
+
+test "effect check covers 32 points at backing scale and clips at edges" {
+    let measured = verify_region(100,200,5.0,9.0)
+    assert measured.width == 64 && measured.x == -22 && measured.y == -14
+    assert crop(200,40,measured) == (Rect { width: 64, height: 40 })
+    assert crop(20,25,Rect { x: 99, y: 26 }) == (Rect { x: 19, y: 24, width: 1, height: 1 })
+}

@@ -152,7 +152,7 @@ The raw samples are in [benchmarks.json](parity/benchmarks.json). They were take
 | `doctor` with nine helpers on macOS / Windows   |       46 / 145 ms |        19 / 35 ms | The helpers are asked at the same time                                          |
 | `service restart` / `start` / `stop` on Windows | 4.6 / 3.3 / 1.6 s | 2.5 / 1.6 / 1.0 s | One PowerShell process answers all requests of a command, see `scheduler.blood` |
 
-Commands that ask a running host take 5.5 ms. What is left of a Windows service command is mostly the start of PowerShell. The task script is still the one of Rust, word for word, because it holds the checks of ownership. The server CLI in Node took 150 ms and 94 MiB for `--version`. The universal macOS program is `ed14040eb12d6bb3adfbcd2a932fb29216dc9640a06c60ea5010f4b149905071`.
+Commands that ask a running host take 5.5 ms. What is left of a Windows service command is mostly the start of PowerShell. The task script is still the one of Rust, word for word, because it holds the checks of ownership. The server CLI in Node took 150 ms and 94 MiB for `--version`. The universal macOS program is `dcbb00d86f1e9f3b4a9d5697bbf9f027e7d9b28f5d85eacfaeb8c487971b286d`.
 
 ## Verified ledger and paired comparisons
 
@@ -174,6 +174,8 @@ Commands that ask a running host take 5.5 ms. What is left of a Windows service 
 | **Total**          |                 |                |        858 |  1,475 | 6,774 | 13,133 |   2,739 |
 
 The Linux and Windows comparisons of `poracode-cli` run [in CI](#wave-2b-poracode-cli) and leave no receipt. The mapped column counts individual obligations, including each discovered Rust test. The platform columns count paired workloads. A workload can exercise several envelopes or error codes. The ledger requires the original binary tests by name and reports library-only cases through matching external scenarios. The credential operations are `seal`, `unseal`, `delete`, `status` and the restricted macOS `write_generic_password`.
+
+`poracode-computer-use` is not part of these totals. It has its own [ledger](computer-use-helper/evidence/ledger.json), receipts and benchmarks, described in [its evidence summary](computer-use-helper/evidence/README.md). That ledger maps all 268 Rust tests, 7 flags and 20 actions of protocol 4 to 385 mutation checks. CI qualifies the macOS universal, Linux x64, Linux arm64 and Windows x64 images on every relevant change.
 
 ### Release SHA-256 digests
 
@@ -221,7 +223,7 @@ The hashes below identify the qualified release executables before application s
 | Windows x64     | chrome-native-host | `d91fd97d3f9f9785dccf33b0d89d1181334418181dfca49753e47b563ad01f84` |
 | macOS x64       | chrome-native-host | `362d4703efd90ba0bad0828cab89c6e826496fb60371ec15d7c8d1b92fa60ccf` |
 | macOS universal | chrome-native-host | `199b63c77711edf3e468e7071ef7609caeaca5693056d3661f1268f5c2522539` |
-| macOS arm64     | poracode-cli       | `6dd7c3191b98906ed16b03399d95d46580a4912800fb9e402ac9fddf19e2674a` |
+| macOS arm64     | poracode-cli       | `7b12c1b4ccf58bdca68dccc868297b2bf7a1e668a78dadb8638286a7380e1080` |
 | Linux arm64     | wslfs              | `1c20a1c7a9df44d6313ff977ed63292572c3f53f129ab33a98dec45b4b19a5d8` |
 | Linux arm64     | wslexec            | `d45d669dcd889c80f8480ce67321098d1e75d11d415c77878a584aec3ae6605f` |
 | Windows x64     | service-launcher   | `cc8b4857363f453f4c1aea56f4c6956137949d8f804b984cab3397402af4181d` |
@@ -249,6 +251,7 @@ The measured contract is the mapped, black-box test set. **Literal equivalence f
 - On WSL 1, which has no `openat2`, `poracode-wslfs` cannot confine `read`. Rust answers the first such request of a process with `EIO` and later ones with `EINVAL`. Blood always answers `EINVAL`.
 - `poracode-service-launcher` passes only its three standard streams to the service. The Rust launcher lets every inheritable handle of the task scheduler through.
 - The debug form of unusual characters in some `poracode-wslexec` error texts covers the common unprintable ranges, not all of Unicode. Codes and statuses are the same.
+- `poracode-computer-use` accepts at most 2,048 pending requests and 64 MiB of request data, and answers the rest with an error that carries the request ID. A screenshot over 4 MiB is written in blocks on its single reply line. A streamed reply that would exceed the 64 MiB line limit of the host returns `capture_failed` before any byte is written. Rust accepts an unlimited queue and sends the oversized line, after which the host ends the helper.
 
 Run `python3 scripts/hardening.py` for the extra candidate-only checks. They do not generate paired success counts. The high descriptor and retained TLS ticket checks are separate assertions in the executor and MCP drivers. The Linux verification process inherited a soft descriptor limit of 131,072 for this run so that it could exercise the same high descriptor. No persistent limit or shell configuration was changed.
 
@@ -602,6 +605,8 @@ Run from `blood-helpers/` unless a command explicitly changes directory. The def
 
 A set is used only as a whole. `poracode-cli` is separate: it comes with every package, also without a set. macOS needs 8 programs in 9 files, Linux 10, and Windows 10. A Windows package also carries the Linux images of `hook`, `wslfs` and `wslexec` for both WSL architectures. They are verified by digest, because Windows cannot run them. If any file is missing, damaged or silent, the host starts every Rust helper instead.
 
+`poracode-computer-use` is outside this set. Nightly carries it at `blood-helpers/computer-use-helper/<target>/poracode-computer-use`, and the host always starts the Rust helper unless `PORACODE_COMPUTER_USE_HELPER_PATH=PATH` selects another program.
+
 If the desktop falls back after Chrome registration, it registers the Rust program at once.
 
 If a Blood `poracode-wslexec` does not greet the Windows host in a distribution, that distribution uses the Rust program until the host ends. The backend status keeps reporting Blood, because the programs of Windows itself are not affected, and the host log records the change.
@@ -684,6 +689,12 @@ node ../scripts/heavy-run-gate.mjs -- python3 scripts/rust_contracts.py mcp-rela
 node ../scripts/heavy-run-gate.mjs -- python3 scripts/rust_contracts.py git-helper --arm both
 PORACODE_HEAVY_GATE_SLOTS=1 node ../scripts/heavy-run-gate.mjs -- python3 scripts/benchmark.py --runs 7 --builds
 python3 parity/check_benchmarks.py --archive
+```
+
+The computer-use helper is qualified on its own. The commands are in [its evidence summary](computer-use-helper/evidence/README.md#reproduction-on-apple-silicon). This checks its archived receipts:
+
+```sh
+python3 parity/check_parity.py --recorded --platform darwin computer-use
 ```
 
 For the Rust executor's own POSIX tests, remove an inherited `PORACODE_EXECD_BINARY_FRAMING` from the test process. The original fixture reads NDJSON. The independent client also tests binary output through both the environment and CLI switches. The Linux write-failure fixture requires a short temporary directory because its generated Unix socket path is capped at 100 bytes. The harness allocates a short private path to keep it within the protocol limit.

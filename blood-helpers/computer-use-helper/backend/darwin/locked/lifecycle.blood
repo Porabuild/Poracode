@@ -1,0 +1,100 @@
+namespace computer_use
+
+priv fn session(b: Backend) -> Session needs { Desktop } {
+    let info = probe(b.persistent)
+    let (active,paused) = b.guard.with { mut g => (g.active,g.paused) }
+    info.active = active
+    info.paused = paused
+    info
+}
+
+priv fn locked_status(b: Backend) -> str needs { Desktop } {
+    let info = probe(b.persistent)
+    let w = std.json.Writer.new()
+    w.begin_object()
+    let (active,paused,reason,at) = b.guard.with { mut g => (g.active,g.paused,g.last_reason.clone(),g.last_at) }
+    info.active = active
+    info.paused = paused
+    flags(mut w,info,wire.platform() == "darwin")
+    w.field_bool("screenLocked", info.locked)
+    if !reason.is_empty() {
+        w.key("lastEnd")
+        w.begin_object()
+        w.field_str("reason",reason)
+        w.field_u64("atMs",at)
+        w.end_object()
+    }
+    w.end_object()
+    std.json.Writer.finish(move w)
+}
+
+priv fn finish(b: Backend, reason: str) -> str needs { Desktop, std.sys.Clock } fails { Failure } {
+    let active = b.guard.with { mut g => g.active }
+    if !active { return "{\"outcome\":\"inactive\"}" }
+    // Keep active set until the relock is issued and confirmed. No foreground
+    // input may slip into the interval between a turn end and the lock.
+    let requested = Desktop.relock() != 0
+    let until = wire.milliseconds() + 1000
+    while requested && !probe(b.persistent).locked && wire.milliseconds() < until {
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    let confirmed = requested && probe(b.persistent).locked
+    let _ = Desktop.stop_guard(0)
+    let now = wall_ms()
+    let pause_it = b.guard.with { mut g => finish_session(mut g,reason,now,confirmed) }
+    if pause_it { save_pause(b,"local_input",now) }
+    if !confirmed {
+        fail Failure { code: "internal", message: "the locked-use session ended but the Mac could not be relocked: lock state was not confirmed; the guard remains in place" }
+    }
+    "{\"outcome\":\"relocked\"}"
+}
+
+priv fn end_guard(b: Backend, reason: str) -> str needs { Desktop, std.sys.Clock } fails { Failure } {
+    if wire.platform() != "darwin" { return "{\"outcome\":\"inactive\"}" }
+    let _ = b.epoch.fetch_add(1,.AcqRel)
+    Desktop.abort_guard()
+    // UPSTREAM(blood/mutex-block-expand): release even when relock fails.
+    b.operation.acquire(1)
+    defer b.operation.release(1)
+    finish(b,reason)?
+}
+
+priv fn monitor_once(b: Backend) needs { Desktop, std.sys.Clock, std.sys.Stdio } {
+    let (active,until) = b.guard.with { mut g => (g.active,g.until) }
+    if !active { check_pause(b); return }
+    let event = Desktop.guard_event(0)
+    if event == 5 || event == 6 {
+        let line = if event == 5 { "CONSUME 1\n" } else { "" }
+        let now = wall_ms()
+        let reply = b.guard.with { mut g => consume(mut g,line,now,false) }
+        let _ = Desktop.reply(reply,0)
+    }
+    let reason = guard_reason(event,wire.milliseconds(),until)
+    if !reason.is_empty() { let _ = finish(b,reason) catch { Failure { message, .. } => { std.sys.Stdio.eprintln("locked-use: $message"); return } } }
+}
+
+priv fn monitor(b: Backend) needs { Desktop, std.sys.Clock, std.sys.Stdio } {
+    if wire.platform() != "darwin" { return }
+    while !b.closing.load(.Acquire) {
+        let (active,paused) = b.guard.with { mut g => (g.active,g.paused) }
+        if active || paused {
+            let timeout: u64 = if active { 25000000 } else { 2000000000 }
+            let _ = b.wake.recv_timeout(timeout)
+        } else {
+            let _ = b.wake.recv() catch { std.sync.ChannelClosed { .. } => return }
+        }
+        if b.closing.load(.Acquire) { break }
+        // UPSTREAM(blood/mutex-block-expand): monitor only an idle operation.
+        if b.operation.try_acquire_one() {
+            monitor_once(b)
+            b.operation.release(1)
+        }
+    }
+}
+
+priv fn shutdown(b: Backend) needs { Desktop, std.sys.Clock, std.sys.Stdio } {
+    b.closing.store(true,.Release)
+    b.wake.close()
+    let _ = end_guard(b,"shutdown") catch { Failure { message, .. } => { std.sys.Stdio.eprintln("locked-use: $message"); "failed" } }
+    Desktop.close_guard()
+}

@@ -1,0 +1,96 @@
+namespace computer_use
+
+priv struct Request {
+    id: u64 = 0, action: str = "", input: str = "null"
+}
+
+priv struct Failure { code: str, message: str }
+
+priv fn invalid(message: str) -> Failure {
+    Failure { code: "invalid_input", message: message.clone() }
+}
+
+priv fn stale_window() -> Failure {
+    Failure { code: "window_unavailable", message: "Window is no longer available. Call list_windows or get_window for a fresh id and retry." }
+}
+
+priv fn cancelled() -> Failure { Failure { code: "cancelled", message: "request cancelled" } }
+
+priv fn error_line(id: Option<u64>, error: Failure) -> str {
+    let identity = if id is .Some(n) { "$n" } else { "null" }
+    "{\"id\":$identity,\"ok\":false,\"error\":${std.json.encode(error.message)},\"code\":${std.json.encode(error.code)}}"
+}
+
+priv fn success_prefix(id: u64) -> str { "{\"id\":$id,\"ok\":true,\"result\":" }
+
+priv fn success(id: u64, result: str) -> str { "${success_prefix(id)}$result}" }
+
+priv fn response(id: u64, move result: Payload) -> Payload {
+    let packet = wrap_payload(success_prefix(id),move result,"}")
+    // The host accumulates an entire NDJSON line. Check its final size
+    // including the window, tree and envelope before committing any bytes.
+    if !packet.image.is_empty() && !image_fits(packet.image.len(),packet.prefix.len() + packet.suffix.len()) {
+        return Payload { prefix: error_line(.Some(id),oversized_image()) }
+    }
+    move packet
+}
+
+// Request is deserialized directly from bytes. Its input, however, is a
+// serde_json::Value. Only duplicate fields at the envelope level are errors.
+priv fn assign_request(mut r: Request, key: str, value: std.json.DocNode, bytes: [u8], end: u64) fails { wire.Invalid } {
+    match key {
+        "id" => { r.id = wire.number("u64", value, bytes, end)? },
+        "action" => {
+            let .Some(s) = value.as_str() else { fail wire.wrong_type(bytes, value, "a string", end) }
+            r.action = move s
+        },
+        "input" => { r.input = std.text.from_utf8_lossy(value.raw_bytes()) },
+        _ => {}
+    }
+}
+
+priv fn request(bytes: [u8]) -> Request fails { wire.Invalid } {
+    let doc = wire.document(bytes, .LastWins) catch {
+        bad => fail wire.Invalid { reason: wire.describe(bytes, wire.syntax(bytes, bad)) }
+    }
+    let obj = doc.root()
+    let end = wire.previous_token(bytes, bytes.len())
+    let at = wire.token_at(bytes, 0) + 1
+    let r = Request {}
+    let fields = ["id", "action", "input"]
+    if obj.is_array() {
+        let it = obj.elems()
+        let count: u64 = 0
+        while it.next(obj) is .Some(child) {
+            let start = wire.token_at(bytes, at)
+            if count == 3 { fail wire.at_position(bytes, "trailing characters", start + 1) }
+            let next = start + child.raw_bytes().len()
+            assign_request(mut r, fields[count], child, bytes, next)?
+            at = next + 1
+            count += 1
+        }
+        if count < 2 { fail wire.at_position(bytes, "invalid length $count, expected struct Request with 3 elements", end) }
+        return r
+    }
+    if !obj.is_object() { fail wire.wrong_type(bytes, obj, "struct Request", end) }
+    let it = obj.fields()
+    let seen: Set<str> = Set.new()
+    while it.next(obj) is .Some(item) {
+        let key = item.key_str()
+        let span = wire.member_extent(bytes, at, item.value.raw_bytes().len())?
+        at = span.end
+        if key != "id" && key != "action" && key != "input" { continue }
+        if !seen.insert(key.clone()) { fail wire.at_position(bytes, "duplicate field ${wire.quoted(key)}", span.key_end) }
+        assign_request(mut r, key, item.value, bytes, at)?
+    }
+    for key in ["id", "action"] {
+        if !seen.contains(key) { fail wire.at_position(bytes, "missing field ${wire.quoted(key)}", end) }
+    }
+    r
+}
+
+priv fn salvage(bytes: [u8]) -> Option<u64> {
+    let doc = wire.document(bytes, .LastWins) ?? std.json.Doc.new()
+    if doc.is_empty() { return .None }
+    wire.unsigned(doc.root().get("id")?)
+}

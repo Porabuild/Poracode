@@ -165,7 +165,7 @@ pub fn absolute_path(path: str) -> str needs { Os } fails { Fault } {
     if path.ends_with("/") || (win && path.ends_with("\\")) { join(out, "") } else { out }
 }
 
-pub fn canonical_plain(path: str) -> str needs { Os } fails { Fault } { wire.plain_path(canonical(path)?) }
+pub fn canonical_plain(path: str) -> str needs { Os } fails { Fault } { plain_path(canonical(path)?) }
 
 // The physical form of a path whose last parts may not exist yet.
 pub fn canonical_install_path(path: str) -> str needs { Os } fails { Failure } {
@@ -175,7 +175,7 @@ pub fn canonical_install_path(path: str) -> str needs { Os } fails { Failure } {
         let found = try canonical(existing)
         match move found {
             .Ok(whole) => {
-                let resolved = wire.plain_path(whole)
+                let resolved = plain_path(whole)
                 while !tail.is_empty() {
                     let part = tail.pop() ?? ""
                     if part == ".." { resolved = parent(resolved) ?? resolved } else if part != "." { resolved = join(resolved, part) }

@@ -1,0 +1,46 @@
+namespace computer_use
+
+priv struct Target { kind: str, id: str, role: str = "", name: str = "" }
+
+priv struct Delivery {
+    route: str, foreground: bool = false, verified: str = "unverified",
+    notes: Vec<str> = [], target: Option<Target> = .None
+}
+
+priv struct Refusal { code: str, reason: str, hint: str }
+
+priv fn delivery_json(d: Delivery) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("delivered", if d.foreground { "foreground" } else { "background" })
+    w.field_str("route", d.route)
+    w.field_str("verified", d.verified)
+    if d.target is .Some(target) {
+        w.key("target")
+        w.begin_object()
+        w.field_str("kind", target.kind)
+        w.field_str("id", target.id)
+        if !target.role.is_empty() { w.field_str("role",target.role) }
+        if !target.name.is_empty() { w.field_str("name",target.name) }
+        w.end_object()
+    }
+    if !d.notes.is_empty() { w.field("notes",d.notes) }
+    w.end_object()
+    std.json.Writer.finish(move w)
+}
+
+priv fn refused_json(r: Refusal) -> str {
+    "{\"code\":${std.json.encode(r.code)},\"reason\":${std.json.encode(r.reason)},\"hint\":${std.json.encode(r.hint)}}"
+}
+
+priv fn refused(window: Window, r: Refusal) -> str {
+    "{\"ok\":false,\"mode\":\"interactive\",\"window\":${window_json(window)},\"refused\":${refused_json(r)}}"
+}
+
+priv fn delivered(window: Window, delivery: Delivery) -> str {
+    "{\"ok\":true,\"mode\":\"interactive\",\"window\":${window_json(window)},\"delivery\":${delivery_json(delivery)}}"
+}
+
+priv fn background_unavailable(reason: str) -> Refusal {
+    Refusal { code: "background_unavailable", reason: reason.clone(), hint: BACKGROUND_RECOVERY_HINT }
+}

@@ -1,0 +1,56 @@
+namespace computer_use
+
+priv fn target_for(source: str, id: str, node: Node) -> Target {
+    Target { kind: source.clone(), id: id.clone(), role: node.role.clone(), name: node.name.clone() }
+}
+
+priv fn hit_press(b: Backend, w: Window, p: Pointer, handle: u64, token: u64) -> Option<Delivery>
+    needs { Desktop, Tokens } fails { Failure } {
+    defer Desktop.release_tree(handle)
+    let buffer = Vec.filled<u8>(256,0)
+    let .Some(node) = read_node(handle,0,false,token,mut buffer) else { return .None }
+    let mac = w.source == "cg"
+    if !mac && (!node.enabled || node.offscreen || !contains_point(node.bounds,Point { x: round_pixel(p.x), y: round_pixel(p.y) }) ||
+        (!node.actions.contains("invoke") && !node.actions.contains("toggle"))) { return .None }
+    let action: u32 = if mac { 512 } else if node.actions.contains("invoke") { 1 } else { 2 }
+    check_cancel(token)?
+    if Desktop.apply(handle,0,action,"",token) <= 0 { return .None }
+    let id = if mac { "${w.info.id}" } else { "${snapshot_id(b.counter.fetch_add(1,.AcqRel))}:0" }
+    let target = target_for(source_for(w),id,node)
+    if !mac {
+        Desktop.retain_tree(handle)
+        publish(b,Snapshot { id: id[0..id.len()-2].clone(), window: w.info,
+            source: "uia", handles: handle, nodes: [node], bytes: 512 })
+    }
+    .Some(Delivery { route: "accessibility", target: .Some(target) })
+}
+
+priv fn tree_press(b: Backend, w: Window, p: Pointer, token: u64) -> Option<Delivery>
+    needs { Desktop, Tokens, std.sys.Clock } fails { Failure } {
+    let s = snapshot(b,w,2000,token)?
+    let .Some(index) = press_candidate(s.nodes,w.info.frame,p.x,p.y) else {
+        Desktop.release_tree(s.handles)
+        return .None
+    }
+    if Desktop.apply(s.handles,s.nodes[index].slot,512,"",token) <= 0 {
+        Desktop.release_tree(s.handles)
+        check_cancel(token)?
+        return .None
+    }
+    let target = target_for("ax","${s.id}:$index",s.nodes[index])
+    publish(b,move s)
+    .Some(Delivery { route: "accessibility", target: .Some(target), notes: ["coordinate_resolved_by_tree"] })
+}
+
+// A valid native hit is authoritative even when it declines to press. The
+// window-tree fallback cannot model z-order and is limited to browser shells.
+priv fn semantic_click(b: Backend, w: Window, p: Pointer, shell: bool, token: u64) -> Option<Delivery>
+    needs { Desktop, Tokens, std.sys.Clock } fails { Failure } {
+    if shell { web_access(b,w.info.pid,false) }
+    let point = screen_point(w.info.frame,p.x,p.y)
+    let tree = Desktop.tree(w.info,w.title,1,1,point,token)
+    if tree != 0 { return hit_press(b,w,p,tree,token)? }
+    check_cancel(token)?
+    if shell { return tree_press(b,w,p,token)? }
+    .None
+}

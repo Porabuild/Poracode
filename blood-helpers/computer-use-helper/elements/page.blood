@@ -1,0 +1,153 @@
+namespace computer_use
+
+priv struct PageLog {
+    asked: Map<u32,u64> = Map.new(), retried: Map<u32,u64> = Map.new(),
+    absent: Map<u32,u64> = Map.new(), browsers: Map<str,bool> = Map.new()
+}
+
+priv fn recently(log: Map<u32,u64>, pid: u32, now: u64, ttl: u64) -> bool {
+    if log.lookup(pid) is .Some(at) { return now >= at && now - at < ttl }
+    false
+}
+
+priv fn record_time(mut log: Map<u32,u64>, pid: u32, now: u64, ttl: u64) {
+    log.retain { _, at => now >= at && now - at < ttl }
+    if log.len() < 4096 || log.contains(pid) { log.insert(pid,now) }
+}
+
+priv fn browser_name(app: str) -> bool {
+    let name = ascii_lower(app_leaf(app))
+    let start: u64 = 0
+    for j in 0..(name.len()+1) {
+        if j != name.len() {
+            let c = name.byte(j)
+            if letter(c) || c >= 48 && c <= 57 { continue }
+        }
+        if j > start {
+            match name[start..j] {
+                "chrome" | "chromium" | "edge" | "brave" | "vivaldi" | "opera" | "arc" | "electron" => return true,
+                _ => {}
+            }
+        }
+        start = j + 1
+    }
+    false
+}
+
+priv fn chromium(b: Backend, w: Window) -> bool needs { Desktop } {
+    if w.source != "cg" || w.app.is_empty() { return false }
+    let previous = b.pages.with { mut log => log.browsers.lookup(w.app) }
+    if previous is .Some(answer) { return answer }
+    let kind = Desktop.browser(w.app)
+    let result = if kind < 0 { browser_name(w.app) } else { kind == 1 }
+    if kind != -2 {
+        b.pages.with { mut log =>
+            if log.browsers.len() == 4096 { log.browsers.clear() }
+            log.browsers.insert(w.app.clone(),result)
+        }
+    }
+    result
+}
+
+priv fn web_access(b: Backend, pid: u32, retry: bool) needs { Desktop, std.sys.Clock } {
+    let now = wire.milliseconds()
+    let recent = b.pages.with { mut log =>
+        if retry { recently(log.retried,pid,now,2000) } else { recently(log.asked,pid,now,60000) }
+    }
+    if !recent && Desktop.web_access(pid) != 0 {
+        b.pages.with { mut log =>
+            if retry { record_time(mut log.retried,pid,now,2000) }
+            else { record_time(mut log.asked,pid,now,60000) }
+        }
+    }
+}
+
+priv fn page_role(source: str, role: str) -> bool {
+    match source {
+        "ax" => role == "webarea",
+        "uia" => role == "document",
+        _ => role == "documentweb" || role == "documentframe"
+    }
+}
+
+priv fn has_page(s: Snapshot) -> bool {
+    for node in s.nodes { if page_role(s.source,node.role) { return true } }
+    false
+}
+
+priv fn missing_page(s: Snapshot) -> bool {
+    if s.truncated { return false }
+    if s.nodes.len() <= 1 { return true }
+    for i in 0..s.nodes.len() {
+        if !page_role(s.source,s.nodes[i].role) { continue }
+        if i+1 == s.nodes.len() || s.nodes[i+1].depth <= s.nodes[i].depth { return true }
+    }
+    false
+}
+
+priv fn page_note(s: Snapshot) -> bool {
+    s.source != "ax" && missing_page(s)
+}
+
+priv fn should_wait(s: Snapshot, known_absent: bool, locked: bool) -> bool {
+    s.window.pid != 0 && !locked && !known_absent && !s.truncated && missing_page(s)
+}
+
+priv fn retry_page(b: Backend, w: Window, mut s: Snapshot, limit: u64, token: u64, shell: bool)
+    needs { Desktop, Tokens, std.sys.Clock } fails { Failure } {
+    let pid = w.info.pid
+    if pid == 0 || s.truncated { return }
+    let mac = s.source == "ax"
+    if mac && probe(b.persistent).locked { return }
+    let absent = b.pages.with { mut log => recently(log.absent,pid,wire.milliseconds(),10000) }
+    if shell && !has_page(s) && !absent {
+        let until = wire.milliseconds() + 2500
+        while !s.truncated && !has_page(s) && wire.milliseconds() < until {
+            poll_page(b,w,mut s,limit,token,until)?
+        }
+        if !s.truncated && !has_page(s) {
+            b.pages.with { mut log => record_time(mut log.absent,pid,wire.milliseconds(),10000) }
+        }
+    }
+    if mac && (shell || has_page(s)) && missing_page(s) {
+        web_access(b,pid,true)
+        if absent || !has_page(s) {
+            let next = walk(b,w,limit,token)?
+            Desktop.release_tree(s.handles)
+            s = move next
+            return
+        }
+    }
+    if !should_wait(s,absent,false) || (mac && !has_page(s)) { return }
+    let deadline = wire.milliseconds() + 750
+    while missing_page(s) && wire.milliseconds() < deadline {
+        poll_page(b,w,mut s,limit,token,deadline)?
+    }
+    if missing_page(s) { b.pages.with { mut log => record_time(mut log.absent,pid,wire.milliseconds(),10000) } }
+}
+
+priv fn poll_page(b: Backend, w: Window, mut s: Snapshot, limit: u64, token: u64, until: u64)
+    needs { Desktop, Tokens, std.sys.Clock } fails { Failure } {
+    check_cancel(token)?
+    let ms = std.num.min(50,until.saturating_sub(wire.milliseconds()))
+    std.sys.Clock.sleep(std.time.millis(ms.to_i64()))
+    check_cancel(token)?
+    let next = walk(b,w,limit,token)?
+    Desktop.release_tree(s.handles)
+    s = move next
+}
+
+priv fn snapshot(b: Backend, w: Window, limit: u64, token: u64) -> Snapshot
+    needs { Desktop, Tokens, std.sys.Clock } fails { Failure } {
+    if w.source == "cg" && !probe(b.persistent).accessible {
+        fail Failure { code: "permission_denied", message: "Accessibility permission is required to inspect or control macOS apps." }
+    }
+    let shell = chromium(b,w)
+    if shell { web_access(b,w.info.pid,false) }
+    let s = walk(b,w,limit,token)?
+    retry_page(b,w,mut s,limit,token,shell) catch { failure => {
+        Desktop.release_tree(s.handles)
+        fail failure
+    } }
+    s
+}

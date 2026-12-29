@@ -1,0 +1,35 @@
+Package {
+    name: "computer_use"
+    version: "0.5.1"
+    entry: "computer_use.main"
+    deps: [
+        Dep { name: "wire", caps: [] }
+        Dep { name: "childio", caps: [], allow_ffi: true }
+    ]
+    caps: [.Env, .Stdio, .Clock, .Scheduler]
+    ffi: Ffi {
+        symbols: ["pc_cu_*"]
+        common: Link { c_sources: ["host/state.c", "backend/app_file.c", "host/tokens.c", "backend/entries.c", "capture/frame.c", "elements/tree.c"] }
+        macos: Link {
+            c_sources: ["backend/darwin/session.m", "backend/darwin/windows.m", "backend/darwin/encode.c", "backend/darwin/capture.m",
+                "backend/darwin/ax_window.m", "backend/darwin/ax_snapshot.m", "backend/darwin/chromium.m",
+                "backend/darwin/input.m", "backend/darwin/keys.c",
+                "backend/darwin/locked/brightness.m", "backend/darwin/locked/consent.m",
+                "backend/darwin/locked/listener.c", "backend/darwin/locked/overlay.m",
+                "backend/darwin/locked/process.c", "backend/darwin/locked/storage.c"]
+            frameworks: ["AppKit", "ApplicationServices", "CoreFoundation", "CoreGraphics", "Security", "ImageIO", "ScreenCaptureKit", "Accelerate", "CoreVideo", "Carbon", "IOKit", "ColorSync"]
+        }
+        linux: Link {
+            lib_dirs: ["vendor/lib"]
+            libs: ["cu_desktop", "X11", "Xcomposite", "Xi", "Xfixes", "Xrandr", "Xtst",
+                   "xkbcommon", "gio-2.0", "glib-2.0", "gobject-2.0",
+                   "json-c", "jpeg", "png", "m"]
+        }
+        windows: Link {
+            lib_dirs: ["vendor/lib"]
+            libs: ["cu_desktop", "advapi32", "user32", "gdi32", "dwmapi", "d3d11", "dxgi",
+                   "windowsapp", "windowscodecs", "runtimeobject", "ole32", "oleaut32",
+                   "propsys", "shell32", "uuid", "uiautomationcore"]
+        }
+    }
+}

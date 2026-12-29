@@ -1,0 +1,73 @@
+namespace computer_use
+
+priv const SHIFT: u32 = 1
+priv const CONTROL: u32 = 2
+priv const ALT: u32 = 4
+priv const META: u32 = 8
+
+priv struct Chord { modifiers: u32 = 0, keys: Vec<str> = [] }
+
+priv fn named_key(lower: str) -> Option<str> {
+    match lower {
+        "return" | "enter" => .Some("return"),
+        "escape" | "esc" => .Some("escape"),
+        "delete" | "del" => .Some("delete"),
+        "ins" | "insert" => .Some("insert"),
+        "caps_lock" | "capslock" => .Some("capslock"),
+        "arrowleft" | "left" => .Some("left"),
+        "arrowright" | "right" => .Some("right"),
+        "arrowup" | "up" => .Some("up"),
+        "arrowdown" | "down" => .Some("down"),
+        "page_up" | "prior" | "pageup" => .Some("pageup"),
+        "page_down" | "next" | "pagedown" => .Some("pagedown"),
+        "plus" | "equal" => .Some("plus"),
+        "tab" | "space" | "backspace" | "home" | "end" | "period" | "comma" | "slash" | "minus" => .Some(lower.clone()),
+        _ => {
+            if lower.starts_with("f") && !lower.starts_with("f0") {
+                let index = std.num.parse_u64(lower[1..lower.len()]) ?? 0
+                if index > 0 && index <= 24 { return .Some(lower.clone()) }
+            }
+            if lower.starts_with("kp_") && lower.len() == 4 || lower.starts_with("numpad_") && lower.len() == 8 {
+                let last = lower.byte(lower.len() - 1)
+                if last >= 48 && last <= 57 { return .Some("kp_${last - 48}") }
+            }
+            .None
+        }
+    }
+}
+
+priv fn chord(raw: str) -> Chord fails { wire.Invalid } {
+    let c = Chord {}
+    let trimmed = wire.trim(raw)
+    let text = trimmed[0..trimmed.len()].clone()
+    if text.is_empty() { fail wire.Invalid { reason: "key is required" } }
+    for part in std.text.split(text, "+") {
+        let token = wire.trim(part)
+        if token.is_empty() { continue }
+        let lower = std.text.ascii_lower_str(token[0..token.len()].clone())
+        match lower {
+            "control" | "ctrl" | "control_l" | "control_r" => { c.modifiers = c.modifiers | CONTROL },
+            "shift" | "shift_l" | "shift_r" => { c.modifiers = c.modifiers | SHIFT },
+            "option" | "alt" | "alt_l" | "alt_r" => { c.modifiers = c.modifiers | ALT },
+            "win" | "super" | "meta" | "cmd" | "command" => { c.modifiers = c.modifiers | META },
+            _ => {
+                if named_key(lower) is .Some(key) { c.keys.push(move key) }
+                else if std.text.decode_char(token, 0).len == token.len() { c.keys.push(token[0..token.len()].clone()) }
+                else { fail wire.Invalid { reason: "Unsupported key: $token" } }
+            }
+        }
+    }
+    if text.ends_with("+") { c.keys.push("+") }
+    c
+}
+
+priv fn button_name(value: str) -> str fails { wire.Invalid } {
+    let token = wire.trim(value)
+    let name = std.text.ascii_lower_str(token[0..token.len()].clone())
+    match name {
+        "" | "l" | "left" => "left",
+        "r" | "right" => "right",
+        "m" | "middle" => "middle",
+        _ => fail wire.Invalid { reason: "mouse_button must be left, right, or middle (got ${wire.debug_text(name)})" }
+    }
+}

@@ -1,7 +1,7 @@
-namespace wire
+namespace poracode_cli
 
 // The quoting that the C runtime of a Windows program undoes.
-pub fn windows_argument(arg: str) -> str {
+priv fn windows_argument(arg: str) -> str {
     let spaced = arg.is_empty() || arg.contains(" ") || arg.contains("\t")
     let out = if spaced { "\"" } else { "" }
     let slashes: u64 = 0

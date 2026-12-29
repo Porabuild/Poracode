@@ -146,7 +146,7 @@ pub fn start(p: Program) -> Child needs { Os, std.sys.Env } fails { Fault } {
             let script = path.clone()
             path = join(system_folder()?, "cmd.exe")
             batch_line(script, p.args)?
-        } else { wire.windows_line(p.path, p.args) }
+        } else { windows_line(p.path, p.args) }
         args = block([line])
     }
     let streams = [stream_code(p.input), stream_code(p.output), stream_code(p.errors)]

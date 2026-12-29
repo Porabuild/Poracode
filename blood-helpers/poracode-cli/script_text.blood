@@ -24,7 +24,7 @@ pub fn terminal_text(text: str) -> str {
     while at < text.len() {
         let c = std.text.decode_char_bounded(text, at, text.len())
         if c.c < 32 || (c.c >= 127 && c.c < 160) || c.c == 0x2028 || c.c == 0x2029 {
-            let code = wire.hex_code(c.c)
+            let code = hex_code(c.c)
             out.push("\\u")
             out.push("0000"[0..4 - code.len()])
             out.push(code)
@@ -42,6 +42,17 @@ priv fn after_word(text: str, from: u64) -> u64 {
         at += c.len
     }
     at
+}
+
+pub fn hex_code(code: u32) -> str {
+    let digits = ""
+    let started = false
+    for shift in [20u32, 16, 12, 8, 4, 0] {
+        let digit = (code >> shift) & 15
+        started = started || digit > 0
+        if started { digits.push("0123456789abcdef"[digit.to_u64()..digit.to_u64() + 1].clone()) }
+    }
+    digits
 }
 
 // A mark is ASCII in small letters.

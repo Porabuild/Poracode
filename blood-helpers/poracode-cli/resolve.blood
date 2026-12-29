@@ -40,7 +40,7 @@ pub fn binary_name(name: str) -> str { if windows() { "$name.exe" } else { name.
 // The physical folder of the running program.
 pub fn program_folder() -> Option<str> needs { Os } {
     let own = program_path() catch { Fault { .. } => return .None }
-    parent(wire.plain_path(canonical(own) ?? own))
+    parent(plain_path(canonical(own) ?? own))
 }
 
 pub fn release_root() -> Option<str> needs { Os } { release_above(program_folder()?) }

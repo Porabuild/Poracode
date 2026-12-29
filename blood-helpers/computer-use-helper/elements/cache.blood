@@ -1,0 +1,96 @@
+namespace computer_use
+
+priv const SNAPSHOTS_PER_WINDOW: u64 = 6
+priv const MAX_WINDOWS: u64 = 8
+priv const CACHE_BYTES: u64 = 134217728
+
+priv struct History { id: i64, snapshots: Vec<Snapshot> = [] }
+priv struct Cache { windows: Vec<History> = [], bytes: u64 = 0 }
+
+// A snapshot owns one tree reference. Eviction takes its reference out of
+// the mutex before calling a platform destructor, which may involve IPC.
+priv fn remember(mut c: Cache, move s: Snapshot) -> Vec<u64> {
+    let retired: Vec<u64> = []
+    let history = History { id: s.window.id }
+    for j in 0..c.windows.len() {
+        if c.windows[j].id != history.id { continue }
+        if c.windows.try_remove(j) is .Some(entry) { history = move entry }
+        break
+    }
+    c.bytes += s.bytes
+    history.snapshots.push(move s)
+    if history.snapshots.len() > SNAPSHOTS_PER_WINDOW && history.snapshots.try_remove(0) is .Some(old) {
+        c.bytes -= old.bytes
+        retired.push(old.handles)
+    }
+    c.windows.push(move history)
+    while c.windows.len() > MAX_WINDOWS || c.bytes > CACHE_BYTES {
+        if c.windows.len() > MAX_WINDOWS {
+            let .Some(bucket) = c.windows.try_remove(0) else { break }
+            for snap in bucket.snapshots {
+                c.bytes -= snap.bytes
+                retired.push(snap.handles)
+            }
+        } else {
+            if c.windows.is_empty() { break }
+            if c.windows[0].snapshots.try_remove(0) is .Some(old) {
+                c.bytes -= old.bytes
+                retired.push(old.handles)
+            }
+            if c.windows[0].snapshots.is_empty() { let _ = c.windows.try_remove(0) }
+        }
+    }
+    retired
+}
+
+priv fn publish(b: Backend, move snapshot: Snapshot) needs { Desktop } {
+    let retired = b.cache.with { mut cache => remember(mut cache,move snapshot) }
+    for handle in retired { Desktop.release_tree(handle) }
+}
+
+priv fn dispose_cache(move cache: Cache) needs { Desktop } {
+    for history in cache.windows {
+        for snap in history.snapshots { Desktop.release_tree(snap.handles) }
+    }
+}
+
+priv fn cached_matches(cache: Cache, w: WindowInfo, id: str, query: Query) -> Option<str> {
+    for history in cache.windows {
+        if history.id != w.id { continue }
+        for snapshot in history.snapshots {
+            if snapshot.id == id && snapshot.window.pid == w.pid { return .Some(find(snapshot,query)) }
+        }
+    }
+    .None
+}
+
+priv struct Selection { node: Node, handle: u64 }
+
+// Lookup and promotion are atomic. Grab a separate native reference before
+// returning so a simultaneous passive read may evict the inspection tree.
+priv fn lookup_node(mut c: Cache, w: WindowInfo, id: str, index: u64) -> Option<Selection> {
+    for j in 0..c.windows.len() {
+        if c.windows[j].id != w.id { continue }
+        for k in 0..c.windows[j].snapshots.len() {
+            if c.windows[j].snapshots[k].id != id || c.windows[j].snapshots[k].window.pid != w.pid { continue }
+            let history = c.windows.try_remove(j)?
+            let snap = history.snapshots.try_remove(k)?
+            let selected: Option<Selection> = if index < snap.nodes.len() {
+                .Some(Selection { node: snap.nodes[index].clone(), handle: snap.handles })
+            } else { .None }
+            history.snapshots.push(move snap)
+            c.windows.push(move history)
+            return selected
+        }
+    }
+    .None
+}
+
+priv fn pin_node(b: Backend, w: WindowInfo, element: str) -> Option<Selection> needs { Desktop } {
+    let (id,index) = parse_id(element)?
+    b.cache.with { mut cache =>
+        let selected = lookup_node(mut cache,w,id,index)
+        if selected is .Some(item) { Desktop.retain_tree(item.handle) }
+        selected
+    }
+}

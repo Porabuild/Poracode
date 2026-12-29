@@ -51,6 +51,53 @@ function pe(subsystem) {
   return bytes;
 }
 
+function computerUseHello(platform, arch) {
+  return {
+    helperVersion: "0.5.1",
+    protocolVersion: 4,
+    minClientProtocolVersion: 1,
+    platform,
+    arch,
+    displayServer: null,
+    screenLocked: false,
+    capabilities: {
+      backgroundPointer: true,
+      backgroundKeyboard: true,
+      backgroundChords: platform === "darwin",
+      accessibilityTree: true,
+      elementActions: true,
+      occludedCapture: true,
+      foregroundInput: true,
+      launchApp: true,
+      stableWindowIds: platform === "darwin",
+    },
+    permissions: { accessibility: "denied", screenRecording: "denied" },
+    lockedUse: { supported: platform === "darwin", signed: false, paused: false, active: false },
+    notes: [],
+  };
+}
+
+void test("the original computer-use handshake produces a separate versioned Blood manifest", () => {
+  const hello = computerUseHello("darwin", "arm64");
+  const check = (frame) => validateBloodHello("computer-use", frame, "fixture", "darwin", "arm64");
+  assert.deepEqual(check(hello), {
+    helper: "poracode-computer-use",
+    helperVersion: "0.5.1",
+    protocolVersion: 4,
+    minClientProtocolVersion: 1,
+    clientProtocolVersion: 4,
+  });
+  assert.equal(hello.helper, undefined);
+  for (const patch of [
+    { protocolVersion: 3 },
+    { helperVersion: "0.5.0" },
+    { minClientProtocolVersion: 2 },
+    { lockedUse: {} },
+    { capabilities: {} },
+  ])
+    assert.throws(() => check({ ...hello, ...patch }));
+});
+
 function fixture(root, platform, arches, entries = blood.layout(platform, arches)) {
   const evidence = platform === "win32" ? "windows" : platform;
   for (const { slot, dir, pinned, files } of entries) {
@@ -69,14 +116,16 @@ function fixture(root, platform, arches, entries = blood.layout(platform, arches
     }
     // The ledger names each identity, also of a helper that has no receipt for a system yet.
     const helper = { relay: "relay-server", cli: "poracode-cli" }[slot] ?? slot;
-    const contract = pinned ? {} : ledger.helpers[helper].contract;
+    const contract = pinned || slot === "computer-use" ? {} : ledger.helpers[helper].contract;
     const hello = { ...contract.hello, ...contract.platformHello?.[evidence], platform };
     const manifest = pinned
       ? { ...pinnedManifests[slot], sourceSha256: "a".repeat(64), targets: records }
       : {
           ...validateBloodHello(
             slot,
-            { ...hello, arch: arches[0] },
+            slot === "computer-use"
+              ? computerUseHello(platform, arches[0])
+              : { ...hello, arch: arches[0] },
             files[0].filename,
             platform,
             arches[0],
@@ -174,12 +223,20 @@ void test("only Nightly and explicit opt-in package Blood, alongside Rust", () =
 
 void test("publication preserves Rust, keeps the previous Blood tree on failure and refuses extra files", (t) => {
   const root = scratch(t);
+  const legacy = join(root, "computer-use-helper");
+  mkdirSync(legacy);
+  const old = JSON.stringify({
+    helperVersion: "0.5.1",
+    protocolVersion: 4,
+    minClientProtocolVersion: 1,
+  });
+  writeFileSync(join(legacy, "manifest.json"), old);
   const rust = join(root, "execd");
   mkdirSync(rust);
   writeFileSync(join(rust, "manifest.json"), "rust generation");
   const dest = join(root, "blood-helpers");
   publishBlood(root, (next) => fixture(next, "linux", ["x64"]));
-  assert.equal(checkBlood(dest, "linux", ["x64"]).length, 11);
+  assert.equal(checkBlood(dest, "linux", ["x64"]).length, 12);
   assert.throws(
     () =>
       publishBlood(root, () => {
@@ -187,7 +244,17 @@ void test("publication preserves Rust, keeps the previous Blood tree on failure 
       }),
     /failed stage/u,
   );
-  assert.equal(checkBlood(dest, "linux", ["x64"]).length, 11);
+  assert.equal(checkBlood(dest, "linux", ["x64"]).length, 12);
+  assert.equal(readFileSync(join(legacy, "manifest.json"), "utf8"), old);
+  assert(existsSync(join(dest, "computer-use-helper", "linux-x64", "poracode-computer-use")));
+  const manifest = join(dest, "computer-use-helper", "manifest.json");
+  const current = JSON.parse(readFileSync(manifest, "utf8"));
+  for (const patch of [{ helperVersion: "0.5.0" }, { minClientProtocolVersion: 2 }]) {
+    writeFileSync(manifest, JSON.stringify({ ...current, ...patch }));
+    assert.throws(() => checkBlood(dest, "linux", ["x64"]));
+  }
+  writeFileSync(manifest, JSON.stringify(current));
+  assert.equal(checkBlood(dest, "linux", ["x64"]).length, 12);
   writeFileSync(join(dest, "extra"), "unexpected");
   assert.throws(() => checkBlood(dest, "linux", ["x64"]), /Unexpected Blood resources/u);
   assert.equal(readFileSync(join(rust, "manifest.json"), "utf8"), "rust generation");
@@ -212,6 +279,7 @@ void test("each system ships exactly the programs it can run", () => {
     "credstore",
     "usage-scanner",
     "relay",
+    "computer-use",
     "git-helper",
     "mcp-relay",
     "execd",
@@ -238,7 +306,7 @@ void test("every package takes the CLI from the archives, with or without the ot
     const src = join(root, platform + "-" + arch);
     if (more) fixture(src, platform, [arch]);
     fixture(src, platform, [arch], blood.cliLayout(platform, [arch]));
-    assert.equal(checkBlood(src, platform, [arch]).length, more ? 12 : 1);
+    assert.equal(checkBlood(src, platform, [arch]).length, more ? 13 : 1);
     pack(root, platform + "-" + arch);
   }
   stageCliFromArchives(root, root, ["linux-x64", "linux-arm64"]);
@@ -269,7 +337,7 @@ void test("a Windows package adds the WSL programs of both Linux archives", (t) 
   const dest = join(root, "blood-helpers");
   const files = checkBlood(dest, "win32", ["x64"]);
   const guest = files.filter((path) => !path.endsWith(".exe"));
-  assert.equal(files.length, 17);
+  assert.equal(files.length, 18);
   assert.deepEqual(
     guest.map((path) => path.slice(dest.length + 1).replaceAll("\\", "/")).sort(),
     ["hook", "wslexec", "wslfs"].flatMap((slot) =>
@@ -289,7 +357,7 @@ void test("Linux server combines exact x64 and arm64 manifests without losing ei
   installBlood(root, root, "linux", ["arm64", "x64"]);
   const dest = join(root, "blood-helpers");
   const files = checkBlood(dest, "linux", ["x64", "arm64"]);
-  assert.equal(files.length, 22);
+  assert.equal(files.length, 24);
   appendFileSync(files[0], "changed");
   assert.throws(() => checkBlood(dest, "linux", ["x64", "arm64"]), /Wrong Blood size/u);
 });
@@ -314,7 +382,7 @@ void test("rejects foreign identities, CPU, protocol, versions and missing relay
   }
 });
 
-void test("macOS signs all ten files and the CLI and refreshes the byte inventory", (t) => {
+void test("macOS signs all eleven files and the CLI and refreshes the byte inventory", (t) => {
   const root = scratch(t);
   fixture(root, "darwin", ["arm64", "x64"]);
   fixture(root, "darwin", ["arm64", "x64"], blood.cliLayout("darwin", ["arm64", "x64"]));
@@ -324,7 +392,7 @@ void test("macOS signs all ten files and the CLI and refreshes the byte inventor
     appendFileSync(path, "signed");
   });
   assert.deepEqual(checkBlood(root, "darwin", ["arm64", "x64"]), signed);
-  assert.equal(signed.length, 11);
+  assert.equal(signed.length, 12);
   const signature = [
     "Authority=Developer ID Application: Fixture",
     "TeamIdentifier=FIXTURE",
@@ -360,7 +428,7 @@ void test("Windows uses GUI programs without a console and rejects changed bytes
   const root = scratch(t);
   fixture(root, "win32", ["x64"]);
   const files = checkBlood(root, "win32", ["x64"]);
-  assert.equal(files.length, 11);
+  assert.equal(files.length, 12);
   for (const slot of blood.windowsGui) {
     const file = join(root, slot + ".exe");
     writeFileSync(file, pe(3));
@@ -405,9 +473,46 @@ else:
   ]);
 });
 
+void test("computer-use reference and contract edits qualify the Blood helper", () => {
+  for (const path of [
+    "native/computer-use-helper/src/host/dispatcher.rs",
+    "native/computer-use-helper/tests/protocol_roundtrip.rs",
+    "scripts/prepare-computer-use-helper.mjs",
+    "src/shared/contracts/computerUse.ts",
+  ]) {
+    assert.equal(affectsBloodHelpers([path]), true, path);
+  }
+  for (const path of [
+    "native/computer-use-helper-other/src/lib.rs",
+    "scripts/prepare-computer-use-helper-preview.mjs",
+    "src/shared/contracts/computerUse.test.ts",
+  ]) {
+    assert.equal(affectsBloodHelpers([path]), false, path);
+  }
+});
+
+void test("computer-use qualification runs on the Nightly inputs before signing", () => {
+  const { steps } = parse(readFileSync(".github/workflows/_blood-helpers.yml", "utf8")).jobs
+    .helpers;
+  const stage = steps.findIndex((step) => step.run?.includes("computer-use-helper/stage.py"));
+  const verify = steps.findIndex((step) =>
+    step.run?.includes("computer-use-helper/tests/test_evidence.py"),
+  );
+  const sign = steps.findIndex((step) => step.run?.includes("sign-mac-execd.mjs"));
+  assert(stage >= 0 && verify > stage && sign > verify);
+  // Only a build of the CLI alone, which holds no computer use, leaves them out.
+  assert.equal(steps[stage].if, "${{ !inputs.cli_only }}");
+  assert.doesNotMatch(steps[stage].run, /inputs\.release/u);
+  assert.match(steps[stage].run, /--verify --receipt/u);
+  assert.equal(steps[verify].if, "${{ !inputs.cli_only }}");
+  assert.match(steps[verify].run, /check_parity\.py --recorded --platform darwin computer-use/u);
+});
+
 void test("CI builds real Linux x64 and arm64 images, Windows x64 and both macOS slices only on relevant changes", () => {
   for (const path of [
     "blood-helpers/execd/main.blood",
+    "blood-helpers/computer-use-helper/backend/windows/uia_tree.cpp",
+    "blood-helpers/scripts/verify_computer_use.py",
     "scripts/prepare-blood-helpers.mjs",
     "scripts/build-blood-helpers.py",
     "scripts/prepare-credstore.mjs",
@@ -424,7 +529,6 @@ void test("CI builds real Linux x64 and arm64 images, Windows x64 and both macOS
     "src/shared/contracts/ptyJobOwner.ts",
     "src/shared/serverServiceLauncherArtifact.ts",
     "native/poracode-cli/src/args.rs",
-    "native/hostdb-writer/src/writer.rs",
     "native/Cargo.lock",
     "native/Cargo.toml",
     "native/rust-toolchain.toml",
@@ -449,6 +553,9 @@ void test("CI builds real Linux x64 and arm64 images, Windows x64 and both macOS
     rows[0].toSorted(),
   );
   assert(build.steps.some((step) => step.run?.includes("build-blood-helpers.py --install")));
+  const desktop = build.steps.find((step) => step.run?.includes("computer-use-helper/stage.py"));
+  assert.match(desktop.run, /--verify --receipt/u);
+  assert(desktop.run.indexOf("computer-use-helper/stage.py") < desktop.run.indexOf("--from-bin"));
   const resolver = build.steps.findIndex((step) =>
     step.run?.includes("build-blood-helpers.py --verify-staged"),
   );

@@ -22,7 +22,7 @@ pub fn debug_text(s: str) -> str {
     out
 }
 
-pub fn hex_code(code: u32) -> str {
+priv fn hex_code(code: u32) -> str {
     let digits = ""
     let started = false
     for shift in [20u32, 16, 12, 8, 4, 0] {

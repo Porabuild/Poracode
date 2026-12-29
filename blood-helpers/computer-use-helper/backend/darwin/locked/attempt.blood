@@ -1,0 +1,123 @@
+namespace computer_use
+
+// Only this operation owns the guard and listener. End and shutdown bump
+// the epoch before waiting for ownership, including during a native trigger.
+priv fn aborted(b: Backend, epoch: u64, token: u64) -> bool needs { Tokens } {
+    b.closing.load(.Acquire) || b.epoch.load(.Acquire) != epoch || Tokens.stopped(token) != 0
+}
+
+priv struct Interruption {
+    stage: str = "", local: bool = false, cancelled: bool = false, random_failure: bool = false
+}
+
+priv fn checked_event(event: i32, stopped: bool) fails { Interruption } {
+    if stopped { fail Interruption { cancelled: true } }
+    if event == 2 || event == 3 || event == 4 {
+        fail Interruption { stage: "guard_failed", local: event != 4 }
+    }
+}
+
+priv fn wait_ready(b: Backend, epoch: u64, token: u64) needs { Desktop, Tokens, std.sys.Clock } fails { Interruption } {
+    let end = wire.milliseconds() + 5000
+    while wire.milliseconds() < end {
+        let event = Desktop.guard_event(25)
+        checked_event(event,aborted(b,epoch,token))?
+        if event == 1 { return }
+        if event == 5 || event == 6 { let _ = Desktop.reply("DENY 1 none_pending\n",token) }
+    }
+    fail Interruption { stage: "guard_failed" }
+}
+
+priv fn verify_trigger(status: i32) fails { Interruption } {
+    if status == 3 { fail Interruption { cancelled: true } }
+    if status == 2 { fail Interruption { stage: "password_field_not_empty" } }
+    if status != 0 { fail Interruption { stage: "no_password_field" } }
+}
+
+priv fn confirm_unlock(locked: bool, accepted: bool) fails { Interruption } {
+    if locked { fail Interruption { stage: "still_locked" } }
+    if !accepted { fail Interruption { stage: "not_consumed" } }
+}
+
+priv fn attempt(b: Backend, epoch: u64, opt: GuardOptions, token: u64) -> str
+    needs { Desktop, Tokens, std.sys.Clock } fails { Interruption } {
+    wait_ready(b,epoch,token)?
+    let bytes = [0u8;32]
+    if Desktop.random(mut bytes) != 1 { fail Interruption { random_failure: true } }
+    // UPSTREAM(blood/mutex-block-expand): pass samples into short state callbacks.
+    let issued = wall_ms()
+    let id = b.guard.with { mut g =>
+        if mint(mut g,opt.thread,bytes,issued) { g.approval.id.clone() } else { "" }
+    }
+    if id.is_empty() { fail Interruption { stage: "guard_failed" } }
+    checked_event(0,aborted(b,epoch,token))?
+    let status = Desktop.trigger(token)
+    let deadline = wire.milliseconds() + 8000
+    let acknowledged = false
+    loop {
+        let event = Desktop.guard_event(if status == 0 { 25 } else { 0 })
+        let stopped = aborted(b,epoch,token)
+        checked_event(event,stopped)?
+        // Losing the lock without consuming approval is a failed attempt.
+        // Explicit cancellation and local input have already won above.
+        if status == 3 && !probe(b.persistent).locked { fail Interruption { stage: "not_consumed" } }
+        verify_trigger(status)?
+        if event == 5 || event == 6 {
+            let line = if event == 5 { "CONSUME 1\n" } else { "" }
+            let now = wall_ms()
+            let reply = b.guard.with { mut g => consume(mut g,line,now,stopped) }
+            let sent = Desktop.reply(reply,token)
+            if sent == 1 && reply.starts_with("ALLOW ") { acknowledged = true }
+        }
+        let locked = probe(b.persistent).locked
+        if !locked || wire.milliseconds() >= deadline {
+            confirm_unlock(locked,acknowledged)?
+            checked_event(Desktop.guard_event(0),aborted(b,epoch,token))?
+            return id
+        }
+    }
+}
+
+priv fn failed_begin(b: Backend, owner: str, reason: Interruption) -> str
+    needs { Desktop, std.sys.Clock } fails { Failure } {
+    if reason.cancelled { fail Failure { code: "cancelled", message: "locked_use_begin was cancelled" } }
+    if reason.random_failure { fail Failure { code: "internal", message: "the system random generator failed" } }
+    let now = wall_ms()
+    let pause_reason = b.guard.with { mut g => record_failed(mut g,owner,reason.local,now) }
+    if !pause_reason.is_empty() { save_pause(b,pause_reason,now); let _ = b.wake.try_send(true) }
+    begin_result("failed",reason.stage,"")
+}
+
+priv fn begin_serial(b: Backend, opt: GuardOptions, epoch: u64, token: u64) -> str
+    needs { Desktop, Tokens, std.sys.Clock } fails { Failure } {
+    let info = probe(b.persistent)
+    if aborted(b,epoch,token) { fail Failure { code: "cancelled", message: "locked_use_begin was cancelled" } }
+    let blocked = b.guard.with { mut state => guard_preflight(state,info,opt.thread) }
+    if blocked is .Some(answer) { return answer }
+    let started = Desktop.start_guard(opt.title,opt.subtitle,if opt.dim { 1 } else { 0 })
+    if started < 0 { return begin_result("unavailable","plugin_not_installed","") }
+    if started == 0 { return failed_begin(b,opt.thread,Interruption { stage: "guard_failed" })? }
+    let id = attempt(b,epoch,opt,token) catch { reason => {
+        b.guard.with { mut state => state.approval = Approval {} }
+        if !probe(b.persistent).locked { let _ = Desktop.relock() }
+        let _ = Desktop.stop_guard(1)
+        return failed_begin(b,opt.thread,reason)?
+    } }
+    let until = wire.milliseconds() + opt.limit_ms.to_u64()
+    b.guard.with { mut g =>
+        g.active = true
+        g.until = until
+    }
+    let _ = b.wake.try_send(true)
+    begin_result("unlocked","",id)
+}
+
+priv fn begin_guard(b: Backend, opt: GuardOptions, epoch: u64, token: u64) -> str
+    needs { Desktop, Tokens, std.sys.Clock } fails { Failure } {
+    let mac = wire.platform() == "darwin"
+    if !mac || !probe(b.persistent).signed { return unavailable_guard(mac) }
+    // UPSTREAM(blood/mutex-block-expand): the operation may fail while using the guard state.
+    b.operation.acquire(1)
+    defer b.operation.release(1)
+    begin_serial(b,opt,epoch,token)?
+}

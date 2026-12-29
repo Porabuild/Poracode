@@ -20,6 +20,7 @@ git grep -n "UPSTREAM(blood/"
 | [010](blood/010-recursive-closure-callback.md) | `recursive-closure-callback` | A closure that calls its own function does not link          | All           | Reproduced on 0.0.25.                                                 |
 | [011](blood/011-box-view-escapes.md)           | `box-view-escapes`           | A view of a boxed value in an enum is reported as an escape  | All           | Reproduced on 0.0.25.                                                 |
 | [012](blood/012-macos-sync-imports.md)         | `macos-sync-imports`         | The runtime needs functions of macOS 14.4                    | macOS         | Reproduced on 0.0.25.                                                 |
+| [203](blood/203-mutex-block-expand.md)         | `mutex-block-expand`         | Sharing the host from a fallible mutex callback fails        | macOS arm64   | Reproduced on 0.0.25.                                                 |
 
 ## Removed
 

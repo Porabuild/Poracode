@@ -53,6 +53,7 @@ const NATIVE_IOS_SHARED_PATH =
 
 const BLOOD_PACKAGING_PATHS = [
   /^blood-helpers\//u,
+  /^(?:native\/computer-use-helper\/|scripts\/prepare-computer-use-helper\.mjs$|src\/shared\/contracts\/computerUse\.ts$)/u,
   /^build\/(?:blood-helpers\.cjs|after-pack\.cjs)$/u,
   /^scripts\/(?:build-blood-helpers|prepare-blood-helpers|install-blood-helpers|sign-mac-execd|mac-notarization-dependency)\./u,
   /^scripts\/(?:build-desktop-artifact|assemble-server-tarball|verify-server-tarball-contents|lib\/native-helper-prepare)\.mjs$/u,

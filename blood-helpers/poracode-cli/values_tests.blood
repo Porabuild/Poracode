@@ -17,7 +17,7 @@ test "Windows paths keep drives, shares and verbatim prefixes" {
     assert join_in("C:\\a", "b\\c", true) == "C:\\a\\b\\c" && join_in("C:\\a", "\\b", true) == "C:\\b" && join_in("C:\\a", "D:b", true) == "D:b" && join_in("C:", "b", true) == "C:b"
     assert absolute_in("C:\\a", true) && absolute_in("\\\\srv\\share", true) && absolute_in("\\\\?\\C:\\a", true) && !absolute_in("C:a", true) && !absolute_in("\\a", true)
     assert file_name_in("C:/a/poracode.exe", true) == .Some("poracode.exe") && file_name_in("C:\\", true).is_none()
-    assert wire.plain_path("\\\\?\\D:\\a\\b") == "D:\\a\\b" && wire.plain_path("\\\\?\\UNC\\srv\\share\\dir") == "\\\\srv\\share\\dir" && wire.plain_path("/tmp/x") == "/tmp/x"
+    assert plain_path("\\\\?\\D:\\a\\b") == "D:\\a\\b" && plain_path("\\\\?\\UNC\\srv\\share\\dir") == "\\\\srv\\share\\dir" && plain_path("/tmp/x") == "/tmp/x"
 }
 
 test "JSON prints as serde_json does" {
@@ -121,7 +121,7 @@ test "every command has help" {
 }
 
 test "Windows command lines quote for the C runtime and for cmd.exe" {
-    assert wire.windows_line("C:\\a b\\x.exe", ["plain", "", "two words", "q\"uote", "end\\", "sp ace\\"]) == "\"C:\\a b\\x.exe\" plain \"\" \"two words\" q\\\"uote end\\ \"sp ace\\\\\""
+    assert windows_line("C:\\a b\\x.exe", ["plain", "", "two words", "q\"uote", "end\\", "sp ace\\"]) == "\"C:\\a b\\x.exe\" plain \"\" \"two words\" q\\\"uote end\\ \"sp ace\\\\\""
     assert batch_line("C:\\x.cmd", ["--version", "a&b", "50%", "q\"x", ""])? == "cmd.exe /e:ON /v:OFF /d /c \"\"C:\\x.cmd\" --version \"a&b\" \"50%%cd:~,%\" \"q\"\"x\" \"\"\""
     assert (try batch_line("C:\\x.cmd", ["a\nb"])).is_err() && (try batch_line("C:\\x\".cmd", [])).is_err()
 }

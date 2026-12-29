@@ -1,0 +1,10 @@
+namespace computer_use
+
+priv fn start_app(row: str) -> Option<App> {
+    let doc = wire.document(row,.LastWins) catch { std.json.Bad { .. } => return .None }
+    let obj = doc.root()
+    let name = trimmed(obj.get("Name")?.as_str()?)
+    let id = trimmed(obj.get("AppID")?.as_str()?)
+    if name.is_empty() || id.is_empty() || id.contains("\u{0}") { return .None }
+    .Some(App { id: "shell:AppsFolder\\$id", display: name, running: false })
+}

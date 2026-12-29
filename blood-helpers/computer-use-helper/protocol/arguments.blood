@@ -1,0 +1,45 @@
+namespace computer_use
+
+priv const TITLE: str = "Poracode is using this Mac"
+priv const SUBTITLE: str = "Press any key to take over"
+
+priv struct Arguments {
+    version: bool = false,
+    hello: bool = false,
+    guard: bool = false,
+    title: str = TITLE,
+    subtitle: str = SUBTITLE,
+    brightness: str = "[]",
+    state: Option<std.bytes.Bytes> = .None
+}
+
+// State directories are OS paths. Only UI strings have a UTF-8 requirement.
+priv fn arguments(args: Vec<std.bytes.Bytes>) -> Arguments fails { wire.Invalid } {
+    let opts = Arguments {}
+    let i: u64 = 0
+    while i < args.len() {
+        let flag = std.text.from_utf8_lossy(args[i])
+        i += 1
+        match flag {
+            "--hello" => { opts.hello = true },
+            "--version" => { opts.version = true },
+            "--locked-use-guard" => { opts.guard = true },
+            "--state-dir" => {
+                if i == args.len() { fail wire.Invalid { reason: "--state-dir requires a path" } }
+                opts.state = .Some(args[i].clone())
+                i += 1
+            },
+            "--overlay-title" | "--overlay-subtitle" | "--restore-brightness" => {
+                let err = wire.Invalid { reason: "$flag requires a UTF-8 value" }
+                if i == args.len() { fail err }
+                let value = args[i].to_str() catch { std.Malformed { .. } => fail err }
+                if flag == "--overlay-title" { opts.title = move value }
+                else if flag == "--overlay-subtitle" { opts.subtitle = move value }
+                else { opts.brightness = move value }
+                i += 1
+            },
+            _ => fail wire.Invalid { reason: "unknown argument: $flag" }
+        }
+    }
+    opts
+}

@@ -1,0 +1,105 @@
+namespace computer_use
+
+priv fn cached_fixture(window: i64, serial: u64) -> Snapshot {
+    Snapshot { id: snapshot_id(serial), handles: serial, bytes: 100, source: "ax",
+        window: WindowInfo { id: window, pid: 7 }, nodes: [node_fixture("button",0)] }
+}
+
+test "snapshot cache promotes used elements and evicts by window and per-window recency" {
+    let cache = Cache {}
+    let w = WindowInfo { id: 1, pid: 7 }
+    for i in 1..7 { assert remember(mut cache,cached_fixture(1,i)).is_empty() }
+    assert lookup_node(mut cache,w,"s1",0).is_some()
+    let retired = remember(mut cache,cached_fixture(1,7))
+    assert retired.len() == 1 && retired[0] == 2 && cache.bytes == 600
+    assert lookup_node(mut cache,w,"s2",0).is_none() && lookup_node(mut cache,w,"s1",1).is_none()
+    assert lookup_node(mut cache,WindowInfo { id: 1, pid: 8 },"s1",0).is_none()
+    assert cached_matches(cache,w,"s1",Query {}).is_some()
+    assert cached_matches(cache,WindowInfo { id: 7, pid: 7 },"s1",Query {}).is_none()
+    for i in 2u64..9 { let _ = remember(mut cache,cached_fixture(i.to_i64(),i+10)) }
+    assert cache.windows.len() == 8
+    assert remember(mut cache,cached_fixture(9,20)).len() == 6
+    assert cached_matches(cache,w,"s1",Query {}).is_none()
+}
+
+test "cache bytes constrain large trees even when few windows are present" {
+    let c = Cache {}
+    let s = cached_fixture(1,1)
+    s.bytes = CACHE_BYTES
+    let _ = remember(mut c,move s)
+    let evicted = remember(mut c,cached_fixture(2,2))
+    assert evicted.len() == 1 && evicted[0] == 1 && c.bytes == 100
+}
+
+test "bounded breadth-first discovery preserves preorder and native handles" {
+    let raw: Vec<Node> = [Node { role: "window", slot: 0 },
+        Node { role: "pane", slot: 1, parent: 0, depth: 1 },
+        Node { role: "button", slot: 2, parent: 0, depth: 1 },
+        Node { role: "edit", slot: 3, parent: 1, depth: 2 }]
+    let nodes = preorder(move raw,4)
+    assert nodes.len() == 4 && nodes[2].slot == 3 && nodes[3].slot == 2
+    assert nodes[2].role == "edit" && nodes[2].parent == 1
+}
+
+test "page absence recognizes lone trees, later empty documents and the platform roles" {
+    let s = tree_fixture([node_fixture("window",0)])
+    s.window.pid = 5
+    assert missing_page(s) && should_wait(s,false,false)
+    s.nodes.push(node_fixture("webarea",1))
+    assert missing_page(s)
+    s.nodes.push(node_fixture("button",2))
+    assert !missing_page(s) && !should_wait(s,false,false)
+    s.nodes.push(node_fixture("webarea",1))
+    assert missing_page(s) && !should_wait(s,true,false) && !should_wait(s,false,true)
+    s.truncated = true
+    assert !missing_page(s) && !should_wait(s,false,false)
+    s.truncated = false
+    s.source = "uia"
+    assert !page_note(s)
+    s.nodes.push(node_fixture("document",1))
+    assert page_note(s) && missing_page(s)
+    s.window.pid = 0
+    assert !should_wait(s,false,false)
+    assert page_role("atspi","documentframe") && page_role("atspi","documentweb")
+}
+
+test "pid record expiry is measured from the write and fallback browser names use whole words" {
+    let log: Map<u32,u64> = Map.new()
+    record_time(mut log,9,10,2000)
+    assert recently(log,9,2009,2000) && !recently(log,9,2010,2000)
+    assert !recently(log,7,10,2000) && !recently(log,9,5,2000)
+    assert browser_name("/Applications/Arc.app") && browser_name("Brave Browser")
+    assert !browser_name("Monarch") && !browser_name("system")
+}
+
+test "semantic observations distinguish genuine toggles, unavailable baselines and interruptions" {
+    let before = Node { role: "button", value: "false", flags: 64 }
+    let after = Node { role: "button", value: "true", flags: 64 }
+    assert !watchable("toggle",before,false) && watchable("toggle",before,true)
+    assert !watchable("toggle",node_fixture("button",0),true)
+    assert effect_seen(before,after,"toggle","") && no_effect("toggle",before,before) == "unchanged"
+    assert no_effect("invoke",before,before) == "unverified" && !watchable("context_menu",before,true)
+    assert effect_seen(before,after,"set_value","true") && no_effect("set_value",before,after) == "unverified"
+    assert !watchable("scroll",Node { role: "group", flags: 32 },true)
+    assert !same_element(before,Node { role: "link" })
+    after.bounds.x = 50
+    assert same_element(before,after) && effect_seen(before,after,"scroll","")
+    after.name = "replacement"
+    assert !same_element(before,after)
+    before.automation = "button-1"
+    after.automation = "button-1"
+    assert same_element(before,after)
+    after.automation = "button-2"
+    assert !same_element(before,after)
+}
+
+test "host degrades only permission or capture failures with text requested" {
+    let options = Observation { text: true }
+    assert can_degrade(options,capture_error("locked"))
+    assert can_degrade(options,Failure { code: "permission_denied", message: "TCC" })
+    assert !can_degrade(options,cancelled()) && !can_degrade(options,stale_window())
+    assert !can_degrade(Observation {},capture_error("locked"))
+    assert changing("locked_use_begin") && !changing("locked_use_end") && !changing("locked_use_status")
+    assert timeout_ms("locked_use_begin") == 30000 && timeout_ms("locked_use_end") == 30000
+    assert timeout_ms("click") == 6000 && timeout_ms("drag") == 5000 && timeout_ms("hello") == 3000
+}

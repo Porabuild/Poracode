@@ -41,6 +41,7 @@ import { gitSha, isMain } from "./lib/native-helper-prepare.mjs";
 import { hello as verifyExecdHello } from "./prepare-execd.mjs";
 import { spec as chrome } from "./prepare-chrome-native-host.mjs";
 import { spec as cli } from "./prepare-cli.mjs";
+import { spec as computerUse } from "./prepare-computer-use-helper.mjs";
 import { spec as credstore } from "./prepare-credstore.mjs";
 import { spec as git } from "./prepare-git-helper.mjs";
 import { spec as hook } from "./prepare-hook.mjs";
@@ -80,6 +81,28 @@ function wslSpec(name, constant) {
 }
 
 const specs = {
+  // The v4 handshake omits the program name. Keep the helper's bare wire
+  // intact and include the identity only in the Blood artifact manifest.
+  "computer-use": {
+    ...computerUse,
+    verifyManifest(manifest, version) {
+      computerUse.verifyManifest(manifest, version);
+      assert.equal(manifest.helperVersion, crateVersion(computerUse.crateRoot));
+      assert.equal(manifest.minClientProtocolVersion, 1);
+    },
+    validateHello(hello, path, version) {
+      computerUse.validateHello(hello, path, version);
+      assert.equal(hello.minClientProtocolVersion, 1);
+      assert.equal(hello.lockedUse?.supported, hello.platform === "darwin");
+      assert.equal(hello.lockedUse.active, false);
+      for (const flag of [hello.screenLocked, hello.lockedUse.signed, hello.lockedUse.paused])
+        assert.equal(typeof flag, "boolean");
+    },
+    manifestFields: (hello, version) => ({
+      helper: computerUse.binaryName,
+      ...computerUse.manifestFields(hello, version),
+    }),
+  },
   credstore,
   "git-helper": git,
   "mcp-relay": mcp,
@@ -148,12 +171,10 @@ export function checkLinks(path, platform, arch, slot) {
         { cwd: join(source, "scripts"), encoding: "utf8" },
       ),
     );
-    assert.deepEqual(
-      details,
-      { arch, static: slot !== "execd" },
-      "Invalid Linux linkage for " + slot,
-    );
-    if (slot === "execd") {
+    // The desktop backend links against the system display and accessibility libraries.
+    const gnu = slot === "execd" || slot === "computer-use";
+    assert.deepEqual(details, { arch, static: !gnu }, "Invalid Linux linkage for " + slot);
+    if (gnu) {
       const headers = execFileSync("readelf", ["-lW", path], { encoding: "utf8" });
       assert.match(
         headers,
@@ -364,13 +385,18 @@ if (isMain(import.meta.url)) {
   } else if (args[0] === "--cli-to") {
     assembleBlood(resolve(args[1]), blood.cliLayout(process.platform, hostArches));
   } else if (blood.includeBlood(process.env, process.platform, process.arch)) {
-    if (!args.length)
+    if (!args.length) {
       execFileSync(
         process.execPath,
         ["scripts/heavy-run-gate.mjs", "--", python, "scripts/build-blood-helpers.py"],
         { cwd: repoRoot, stdio: "inherit" },
       );
-    else assert.deepEqual(args, ["--from-bin"]);
+      execFileSync(
+        process.execPath,
+        ["scripts/heavy-run-gate.mjs", "--", python, "blood-helpers/computer-use-helper/stage.py"],
+        { cwd: repoRoot, stdio: "inherit" },
+      );
+    } else assert.deepEqual(args, ["--from-bin"]);
     publishBlood(join(repoRoot, "resources"), (root) =>
       assembleBlood(root, [
         ...blood.layout(process.platform, hostArches),

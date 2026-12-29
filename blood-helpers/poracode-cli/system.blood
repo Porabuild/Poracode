@@ -266,7 +266,7 @@ pub fn set_mode(path: str, mode: u32) needs { Os } fails { Fault } { let _ = che
 
 // A symbolic link, or a junction on Windows.
 pub fn release_link(target_path: str, link: str) needs { Os } fails { Fault } {
-    let to = if windows() { wire.plain_path(canonical(target_path)?) } else { target_path.clone() }
+    let to = if windows() { plain_path(canonical(target_path)?) } else { target_path.clone() }
     let _ = checked(Os.release_link(to, link))?
 }
 

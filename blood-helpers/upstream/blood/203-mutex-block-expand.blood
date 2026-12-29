@@ -1,0 +1,21 @@
+namespace expand
+priv struct Fault {}
+priv struct Host { operation: view std.sync.Mutex<bool>, state: view std.sync.Mutex<u64>, closing: std.sync.Atomic<bool> }
+priv fn observe(host: Host) -> u64 needs { std.sys.Clock } fails { Fault } {
+    let now = std.sys.Clock.now()
+    if host.closing.load(.Acquire) { fail Fault {} }
+    host.state.with { mut stamp => stamp = now }
+    now
+}
+priv fn measured(host: Host) -> u64 needs { std.sys.Clock } fails { Fault } {
+    host.operation.with { mut _guard => observe(host)? }
+}
+pub fn main() -> u8 needs { std.sys.Clock } {
+    let m = std.sync.Mutex.new(false)
+    let stamp = std.sync.Mutex.new(0u64)
+    let h = Host { operation: m, state: stamp, closing: std.sync.Atomic.new<bool>(false) }
+    let result = measured(h) ?? 0
+    let _ = std.sync.Mutex.into_inner(move stamp)
+    let _ = std.sync.Mutex.into_inner(move m)
+    if result == 0 { 1 } else { 0 }
+}

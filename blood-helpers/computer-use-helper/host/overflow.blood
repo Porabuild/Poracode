@@ -1,0 +1,28 @@
+namespace computer_use
+
+// A drained line retains the first 256 bytes. Close only complete JSON
+// members to recover the envelope id. Never match an id inside input or
+// turn a truncated decimal prefix into a different request id.
+priv fn oversized_id(bytes: [u8]) -> Option<u64> {
+    let prefix = bytes[0..std.num.min(bytes.len(),256)]
+    let start = wire.token_at(prefix,0)
+    if start >= prefix.len() { return .None }
+    let array = prefix[start] == 91
+    if !array && prefix[start] != 123 { return .None }
+    for i in start+1..prefix.len() {
+        if prefix[i] != 44 { continue }
+        let partial = std.bytes.Bytes.new()
+        partial.push_bytes(prefix[0..i])
+        partial.push_byte(if array { 93 } else { 125 })
+        let .Ok(doc) = try wire.document(partial,.Unique) else { continue }
+        let root = doc.root()
+        if array { return wire.unsigned(root.at(0)?) }
+        if root.get("id") is .Some(node) { return wire.unsigned(node) }
+    }
+    .None
+}
+
+priv fn reject_large(s: Host, prefix: [u8]) {
+    let _ = s.outstanding.fetch_add(1,.AcqRel)
+    enqueue_reply(s,error_line(oversized_id(prefix),invalid("Computer-use request exceeds the 64 MiB limit.")))
+}

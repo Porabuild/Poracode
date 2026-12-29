@@ -1,0 +1,72 @@
+namespace computer_use
+
+@repr(C)
+@derive(Copy, Eq)
+priv struct Rect { x: i32 = 0, y: i32 = 0, width: i32 = 0, height: i32 = 0 }
+
+@repr(C)
+@derive(Copy, Eq)
+priv struct Point { x: i32, y: i32 }
+
+priv fn round_pixel(n: f64) -> i32 { std.f64.round(n).to_i32() }
+
+priv fn screen_point(frame: Rect, x: f64, y: f64) -> Point {
+    Point { x: frame.x.saturating_add(round_pixel(x)), y: frame.y.saturating_add(round_pixel(y)) }
+}
+
+priv fn inside(frame: Rect, x: f64, y: f64) -> bool {
+    x >= 0.0 && y >= 0.0 && x < std.num.max(1,frame.width).to_f64() && y < std.num.max(1,frame.height).to_f64()
+}
+
+priv fn contains_point(box_rect: Rect, pt: Point) -> bool {
+    pt.x >= box_rect.x && pt.y >= box_rect.y && pt.x < box_rect.x.saturating_add(box_rect.width) &&
+        pt.y < box_rect.y.saturating_add(box_rect.height)
+}
+
+priv fn check_point(frame: Rect, label: str, x: f64, y: f64) fails { Failure } {
+    if !inside(frame,x,y) {
+        fail invalid("$label coordinate (${wire.float_display(x)},${wire.float_display(y)}) is outside the ${frame.width}x${frame.height} window frame")
+    }
+}
+
+priv fn check_pointer(frame: Rect, action: str, p: Pointer) fails { Failure } {
+    if action == "drag" {
+        check_point(frame,"drag start",p.x,p.y)?
+        check_point(frame,"drag end",p.to_x,p.to_y)?
+    } else { check_point(frame,action,p.x,p.y)? }
+}
+
+priv fn client_point(pt: Point, left: i32, top: i32) -> Option<Point> {
+    if pt.x < left || pt.y < top { return .None }
+    .Some(Point { x: pt.x.saturating_sub(left), y: pt.y.saturating_sub(top) })
+}
+
+priv fn lparam(pt: Point) -> i64 {
+    let lo = pt.x.to_u16().to_u32()
+    let hi = pt.y.to_u16().to_u32()
+    ((hi << 16) | lo).to_i32().to_i64()
+}
+
+priv fn area(rect: Rect) -> i64 {
+    std.num.max(0,rect.width).to_i64() * std.num.max(0,rect.height).to_i64()
+}
+
+priv fn drag_steps(a: Point, b: Point, requested: Option<u32>) -> u32 {
+    if requested is .Some(steps) { return std.num.clamp(steps,1,200) }
+    let dx = a.x.to_f64() - b.x.to_f64()
+    let dy = a.y.to_f64() - b.y.to_f64()
+    std.num.clamp(std.f64.round(std.f64.sqrt(dx * dx + dy * dy) / 16.0).to_u32(),4,40)
+}
+
+priv fn interpolate(a: Point, b: Point, steps: u32) -> Vec<Point> {
+    let out: Vec<Point> = []
+    let n = std.num.clamp(steps,1,200)
+    for index in 0..n.to_u64() {
+        let t = (index + 1).to_f64() / n.to_f64()
+        out.push(Point {
+            x: round_pixel(a.x.to_f64() + (b.x.to_f64() - a.x.to_f64()) * t),
+            y: round_pixel(a.y.to_f64() + (b.y.to_f64() - a.y.to_f64()) * t)
+        })
+    }
+    out
+}
