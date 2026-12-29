@@ -112,8 +112,8 @@ def fixture(root):
     marker = "        defer {if s.appearance_ui.faces!=0 {bind_families(mut v,s.appearance_ui.faces)}}"
     source = build.replace(app.read_text(), marker,
                            marker + "\n        if !s.kit.spec.scene.is_empty() {kit_draw(s,mut v);return}")
-    source = build.replace(source, "            .Runtime(event)=>s.request_event(event,mut cmds)",
-                           "            .Kit(action)=>s.kit_on(action,mut cmds)\n            .Runtime(event)=>s.request_event(event,mut cmds)")
+    source = build.replace(source, "        .Runtime(event)=>s.request_event(event,mut cmds)",
+                           "        .Kit(action)=>s.kit_on(action,mut cmds)\n        .Runtime(event)=>s.request_event(event,mut cmds)")
     app.write_text(source)
     # The fixture has its own document, like any new view with a
     # multiline owner. Keep its dispatch out of the shipping application.
@@ -224,6 +224,7 @@ def ensure_pages():
     ensure(target="native")
     build.usage_inventory.stage(REPO, DEST)
     build.public_content(DEST)
+    build.provider_commands(DEST)
     shutil.copyfile(ROOT / "contracts/v3.schema", DEST / "contract.json")
     build.catalogs.export(DEST / "locales")
 
