@@ -430,9 +430,17 @@ void test("CI builds real Linux x64 and arm64 images, Windows x64 and both macOS
     JSON.parse(match[1]).map((row) => row.target),
   );
   assert.deepEqual(rows, [
-    ["linux-x64"],
+    ["linux-x64", "darwin-universal", "win32-x64"],
     ["linux-x64", "linux-arm64", "darwin-universal", "win32-x64"],
   ]);
+  // A pull request packages the server for these systems, so each needs its CLI.
+  const packaging = Object.values(workflow("_server-artifact").jobs)
+    .filter((job) => job.name?.startsWith("Build and qualify"))
+    .flatMap((job) => job.strategy.matrix.include.map((row) => row.target));
+  assert.deepEqual(
+    packaging.map((target) => target.replace(/^darwin-.*/u, "darwin-universal")).toSorted(),
+    rows[0].toSorted(),
+  );
   assert(build.steps.some((step) => step.run?.includes("build-blood-helpers.py --install")));
   const resolver = build.steps.findIndex((step) =>
     step.run?.includes("build-blood-helpers.py --verify-staged"),

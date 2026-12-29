@@ -18,7 +18,8 @@ on:
         type: boolean
         default: false
       # Pre-merge qualification needs one system.
-      linux_x64_only:
+      # The fast server qualification covers one machine of each system.
+      without_linux_arm64:
         type: boolean
         default: false
     secrets:
@@ -43,8 +44,10 @@ jobs:
       fail-fast: false
       matrix:
         include: >-
-          ${{ fromJSON(inputs.linux_x64_only && '[
-            {"os": "ubuntu-24.04", "target": "linux-x64", "rust": "x86_64-unknown-linux-musl"}
+          ${{ fromJSON(inputs.without_linux_arm64 && '[
+            {"os": "ubuntu-24.04", "target": "linux-x64", "rust": "x86_64-unknown-linux-musl"},
+            {"os": "macos-15", "target": "darwin-universal", "rust": "x86_64-apple-darwin"},
+            {"os": "windows-latest", "target": "win32-x64", "rust": "x86_64-pc-windows-msvc"}
           ]' || '[
             {"os": "ubuntu-24.04", "target": "linux-x64", "rust": "x86_64-unknown-linux-musl"},
             {"os": "ubuntu-24.04-arm", "target": "linux-arm64", "rust": "aarch64-unknown-linux-musl"},

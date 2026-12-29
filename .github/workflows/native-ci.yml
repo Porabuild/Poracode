@@ -998,7 +998,7 @@ jobs:
       ref: ${{ github.sha }}
       cli_only: true
       upload: true
-      linux_x64_only: ${{ github.event_name == 'merge_group' || github.event_name == 'pull_request' }}
+      without_linux_arm64: ${{ github.event_name == 'merge_group' || github.event_name == 'pull_request' }}
   server_install_qualification:
     name: Server install qualification
     needs: [changes, server_cli]
@@ -1015,9 +1015,10 @@ jobs:
       ref: ${{ github.sha }}
       artifact_name: poracode-server-artifact
       qualification_mode: ${{ (github.event_name == 'merge_group' || github.event_name == 'pull_request') && 'fast' || 'full' }}
-  # The packages a release would publish, unsigned and only on request.
+  # The Windows and Linux packages a release would publish, only on request. macOS
+  # needs the signing secrets of a release. Steps wait for jobs named "build / ...".
   desktop_packages:
-    name: Desktop packages
+    name: build
     needs: server_cli
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.desktop_version != '' }}
     uses: ./.github/workflows/_build.yml
@@ -1027,6 +1028,7 @@ jobs:
     with:
       ref: ${{ github.sha }}
       version: ${{ inputs.desktop_version }}
+      macos: false
       channel: stable
   native_gate:
     name: Native required gate

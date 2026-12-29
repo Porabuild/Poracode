@@ -15,6 +15,11 @@ on:
         description: "Poracode release channel (stable | nightly)"
         required: true
         type: string
+      macos:
+        description: "Also build macOS, which needs the signing secrets"
+        required: false
+        type: boolean
+        default: true
       sentry_environment:
         description: "Value to send as SENTRY_ENVIRONMENT"
         required: false
@@ -641,6 +646,7 @@ jobs:
   # packaging and Apple notarization across four parallel runners.
   mac_prepare:
     name: Prepare macOS build
+    if: ${{ inputs.macos }}
     # Pinned off macos-latest (macos-26): image 20260831.0337 breaks
     # electron-builder 26 code signing (`security set-key-partition-list`
     # fails with SecKeychainUnlock). Stay on macos-15 until upstream fixes it.
