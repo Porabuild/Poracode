@@ -81,6 +81,8 @@ def play(binary, folder, source, requests, mode):
         return V4.sub(lambda m: names.setdefault(m[0], f"<id{len(names)}>"), s)
 
     with Talk(binary, [mode, "--database", str(folder / "state.sqlite")]) as talk:
+        # The first step may lock the folder. In the middle of the start that is a disk error, in either program.
+        talk.ask(b'{"id":"ready","op":"ping"}\n')
         for i, (op, given) in enumerate(requests):
             if op == "!sql":
                 with database(path, isolation_level=None) as db:

@@ -5,7 +5,7 @@ by `launch` or `Talk`, and both end in `ended`, which no caller can turn off. te
 shows for every part that dead and crashing programs fail it.
 """
 import atexit
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, wait
 import contextlib
 import functools
 import importlib
@@ -227,6 +227,8 @@ def run(module, compare, rust, blood, folder, modes=MODES, table="CASES", skip=(
         except BaseException:
             for f in futures:
                 f.cancel()
+            # The caller removes the folder in which the others still work.
+            wait(futures)
             raise
     else:
         found = [one(*job) for job in jobs]

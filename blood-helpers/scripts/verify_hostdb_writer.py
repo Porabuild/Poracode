@@ -15,6 +15,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 
 import hostdb_cases_custody
 import hostdb_cases_exports
@@ -255,12 +256,18 @@ def migrations(pair, folder):
     locks_first(ROOT / "hostdb-writer")
     upgrades = Upgrades(pair.rust, pair.blood, {"rust": rust_tool(), "blood": blood_tool()}, folder)
     listed = versions(NATIVE / "hostdb-writer")
+    if WINDOWS:
+        # Programs start slowly there, and this starts eight for each version and seed. An upgrade from the oldest
+        # version runs all steps anyway. The other systems start from every version.
+        listed = [*listed[:-6:6], *listed[-6:]]
     for seed in SEEDS:
         migrated = upgrades.every(listed, [seed])
-        require(sum(migrated) >= (len(listed) if seed in (None, 0, 3) else 30), f"seed {seed}: too many refusals")
+        require(sum(migrated) >= len(listed) * (1 if seed in (None, 0, 3) else .3), f"seed {seed}: too many refusals")
         pair.record("migrate-empty" if seed is None else f"migrate-seed-{seed}", len(migrated))
     for check in (upgrades.fresh, upgrades.markers, upgrades.odd_tables, upgrades.unchanged, upgrades.sidecars, upgrades.raced, upgrades.starved, upgrades.contended):
+        start = time.monotonic()
         count = check()
+        print(f"    {check.__name__}: {time.monotonic() - start:.0f} s", flush=True)
         if count:
             pair.record("migrate-" + check.__name__.replace("_", "-"), count)
 
@@ -323,6 +330,8 @@ def run(pair, parts=PARTS):
         except Exception as error:
             error.add_note(f"in the part {name}")
             failures.append(error)
+            # Now and not at the end, which a time limit may cut off.
+            traceback.print_exception(error, limit=-3, chain=False, file=sys.stdout)
         print(f"  {name}: {'FAILED, ' if failures and f'in the part {name}' in failures[-1].__notes__ else ''}{time.monotonic() - start:.0f} s", flush=True)
     if failures:
         raise ExceptionGroup("the storage writers differ", failures)
@@ -341,5 +350,8 @@ if __name__ == "__main__":
         sys.exit("assertions are required")
     both = Pair("hostdb-writer", alone=True)
     both.hello()
-    run(both, sys.argv[1:] or PARTS)
+    try:
+        run(both, sys.argv[1:] or PARTS)
+    except* Exception as failed:
+        sys.exit(f"{len(failed.exceptions)} parts failed. Each error is printed above.")
     print(f"hostdb-writer: {sum(both.cases.values())} differential comparisons across {len(both.cases)} cases")
