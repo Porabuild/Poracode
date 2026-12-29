@@ -42,19 +42,21 @@ On Apple M5 Pro, macOS 27.2 arm64, rustc 1.101.0 and Blood 0.0.25, the stripped 
 
 | Operation               |         Median ms |            P95 ms |  CPU ms per run |      Peak MiB |          Output bytes |
 | ----------------------- | ----------------: | ----------------: | --------------: | ------------: | --------------------: |
-| Start and print version |   7.4932 / 8.0517 |   8.5597 / 8.9416 |     4.57 / 4.82 |   9.02 / 9.17 |                 6 / 6 |
-| Start and print hello   | 27.6180 / 28.6633 | 29.3682 / 29.9658 |     8.43 / 8.02 | 11.64 / 11.14 |             534 / 534 |
-| One stdio exchange      |   0.0106 / 0.0110 |   0.0142 / 0.0150 |   10.55 / 11.30 |  9.95 / 12.05 |               62 / 62 |
-| 5,000 nodes             |   0.7554 / 0.4225 |   0.7802 / 0.4454 |   22.82 / 14.65 | 11.86 / 11.02 | 1,044,310 / 1,044,310 |
-| 1080p PNG               |   8.8588 / 6.5730 |   9.1890 / 6.7895 | 201.91 / 152.11 | 29.52 / 29.20 |       22,797 / 22,529 |
-| 1080p JPEG              |   9.0830 / 2.2844 |  10.1280 / 2.6461 |  206.39 / 57.35 | 30.31 / 28.73 |     124,622 / 135,934 |
-| 4K PNG                  |  16.9125 / 9.6378 | 18.1323 / 10.2306 | 383.83 / 222.87 | 58.67 / 58.06 |       23,309 / 21,297 |
-| 4K JPEG                 |  17.0377 / 5.3030 |  17.3856 / 5.5579 | 386.53 / 126.14 | 58.81 / 57.36 |     179,794 / 186,326 |
+| Start and print version |   6.4953 / 6.7727 |   7.4130 / 7.8275 |     3.74 / 3.94 |   9.02 / 9.17 |                 6 / 6 |
+| Start and print hello   | 24.8434 / 24.9635 | 26.1235 / 25.5234 |     7.26 / 6.90 | 11.66 / 11.08 |             534 / 534 |
+| One stdio exchange      |   0.0104 / 0.0108 |   0.0123 / 0.0140 |    9.12 / 10.22 | 10.00 / 12.03 |               62 / 62 |
+| 5,000 nodes             |   0.7085 / 0.3911 |   0.7375 / 0.4024 |   20.77 / 13.30 | 11.78 / 11.03 | 1,044,310 / 1,044,310 |
+| 1080p PNG               |   8.5790 / 6.2993 |   8.6682 / 6.4082 | 195.11 / 145.43 | 29.48 / 29.20 |       22,797 / 22,529 |
+| 1080p JPEG              |   8.3745 / 2.0222 |   8.5161 / 2.0980 |  191.24 / 51.87 | 29.59 / 28.41 |     124,622 / 135,934 |
+| 4K PNG                  |  16.3268 / 9.3628 |  16.7835 / 9.6572 | 372.96 / 215.46 | 58.59 / 58.06 |       23,309 / 21,297 |
+| 4K JPEG                 |  16.2353 / 4.9815 |  16.4824 / 5.1258 | 370.12 / 118.75 | 58.80 / 57.36 |     179,794 / 186,326 |
 
 For startup the P95 column uses the nearest rank across seven process launches. For other rows it is the median of the seven within-process P95s. The bytes column measures serialized output, including image metadata and base64. Blood uses more memory in the sustained command test and the OS JPEG encoder emits larger files on this input.
 
 ## Scope of the evidence
 
 [darwin.json](darwin.json) records 2,399 paired cases, the program hashes, the universal slice checks and the original Rust test names. [ledger.json](ledger.json) and [mutations.json](mutations.json) cover platform-specific policies through controlled faults. The hosted jobs also run the platform SDK builds, original smoke tests, encoded-frame comparisons, and an isolated background interaction check on each Linux architecture and Windows x64. These jobs upload separate per-target receipts. To verify a full hosted matrix, download the four computer-use artifacts from the same revision into one directory and pass that directory to `python3 blood-helpers/parity/check_parity.py --recorded computer-use --evidence DIR`. The two Linux receipts are checked independently.
+
+On Windows the Rust reference prewarms Start-menu discovery. A detached child can retain inherited pipes beyond helper exit. A test-only Windows job scopes the reference and its children. The launcher passes the original streams through, waits for the reference to exit naturally, and closes the job to release any remaining children. A separate fixture checks both streams, a quoted argument and the exact nonzero exit code. The comparison hashes the actual Rust executable. Blood runs directly and must release its own pipes.
 
 This change does not install a login plug-in, request a permission, use a signing identity, or enable Blood by default. A real signed lock/unlock cycle, physical dimming and live portal consent require separately controlled desktop qualification. Keep the existing locked-use resources directory in the host configuration when testing an explicit helper override.

@@ -123,9 +123,12 @@ def universal(work, env, arm, output, reference, home, intel_rust):
 
 def qualify(candidate, rust, libraries, env, work, root, benchmarks):
     run_pair = Comparison(rust, candidate)
-    run(run_pair)
+    run(run_pair, job_root=root)
     original = sp.check_output(
-        [sys.executable, HERE / "tests/original.py", rust, candidate, libraries], cwd=work, env=env, text=True
+        [sys.executable, HERE / "tests/original.py", *run_pair.programs, libraries],
+        cwd=work,
+        env=env,
+        text=True,
     )
     for name in json.loads(original):
         if name in ("replays_protocol_v1_fixture", "hello_flag_emits_bare_handshake"):
@@ -176,7 +179,7 @@ def qualify(candidate, rust, libraries, env, work, root, benchmarks):
     elif smoke:
         from platform_smoke import compare as compare_hosted
 
-        integration = compare_hosted([rust, candidate], smoke)
+        integration = compare_hosted(run_pair.programs, smoke)
         hosted = True
     result = report(run_pair, metrics, hosted, drivers)
     result["referenceTests"] = {"library": suite, "protocol": json.loads(original), "platform": integration}

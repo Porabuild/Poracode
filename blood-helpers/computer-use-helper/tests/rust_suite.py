@@ -6,6 +6,7 @@ import platform
 import re
 import shutil
 import subprocess as sp
+import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
@@ -25,10 +26,51 @@ def freeze(root, executable):
     # Keep one executable for all observations, including the hosted window.
     if not executable.is_file() or executable.is_symlink():
         raise ValueError("the reference must be a regular file")
-    destination = root / "rust-reference" / executable.name
+    name = "poracode-computer-use.exe" if os.name == "nt" else executable.name
+    destination = root / "rust-reference" / name
     destination.parent.mkdir()
     shutil.copy2(executable, destination)
     return destination
+
+
+def compile_fixture(name, output):
+    source = Path(__file__).parent / "windows" / name
+    sp.run(
+        ["cl.exe", "/nologo", "/W3", "/WX", "/MT", "/std:c17", source, "/Fe" + str(output)],
+        cwd=output.parent,
+        stdout=sys.stderr,
+        check=True,
+    )
+
+
+def windows_job(directory, reference):
+    """Contain only the unmodified reference's background children."""
+    home = directory / "rust-reference"
+    home.mkdir(exist_ok=True)
+    image = home / "poracode-computer-use.exe"
+    if reference != image:
+        shutil.copy2(reference, image)
+    runner = home / "scope.exe"
+    compile_fixture("reference_job.c", runner)
+
+    # First prove the launcher preserves arguments, all streams and the
+    # original exit status when a second process retains the pipe ends.
+    trial = directory / "inherited-pipes"
+    trial.mkdir()
+    compile_fixture("inherited.c", trial / image.name)
+    shutil.copy2(runner, trial / runner.name)
+    result = sp.run(
+        [trial / runner.name, "fixture argument"],
+        input=b"q",
+        cwd=trial,
+        capture_output=True,
+        timeout=3,
+        check=False,
+    )
+    if (result.returncode, result.stdout, result.stderr) != (37, b"reply", b"diagnostic"):
+        raise AssertionError(f"reference job did not preserve streams and status: {result!r}")
+    print("verified reference child cleanup and exact stdio", file=sys.stderr, flush=True)
+    return runner, image
 
 
 def binaries(target, env):

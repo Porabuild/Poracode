@@ -157,7 +157,7 @@
   "arch": "arm64",
   "rust": "b7d0492c092d4d5ad58c5d8cda52494489b24b34bd72133c2a361779bce3e549",
   "blood": "2bb61aa372b41797fdfcd24c29fea593156ed64ca52cd6aef300370e306388d7",
-  "source": "1b9d398aded93e36949f1b09a2194f7003883abca7e9673afa64a3dc52e2c6cb",
+  "source": "48e5a969d7efc5e605b80285374f831fd73d0794e2b9fcae36dd4bd33e984b39",
   "reference": "4a770cefe0bbce88e6f35a677a5694f5f000a72d1d7aafcd51c438937a001a24",
   "hostedWindow": false,
   "cases": {
@@ -264,7 +264,7 @@
   },
   "total": 2399,
   "drivers": {
-    "rust": "655e9059fd41a8b6d0973e617120c42c476a6a9f99b961c6c69023c132dabbfd",
+    "rust": "920449069772fec398b014111ceda3d8dc4024feceb31a0866b798c4c9f248e7",
     "blood": "6cbc8e1386b152bf38438b39c6d0fc15260dbfcdf0b97ebc009320f5d514f18b",
     "mock": "58814733d769de4683257626764e4bc97b3a2724ff594c5c44d31889f9c36b81"
   },

@@ -81,6 +81,7 @@ def outcomes(path, root, lines, args=()):
 class Comparison:
     def __init__(self, rust, blood):
         self.rust, self.blood = rust, blood
+        self.programs = (rust, blood)
         if not all(p.is_file() and not p.is_symlink() for p in (rust, blood)):
             raise ValueError("two regular binaries are required")
         self.images = (digest(rust), digest(blood))
@@ -92,7 +93,7 @@ class Comparison:
         self.cases[name] = self.cases.get(name, 0) + count
 
     def compare(self, name, operation):
-        left, right = operation(self.rust), operation(self.blood)
+        left, right = (operation(program) for program in self.programs)
         if left != right:
             raise AssertionError(f"{name}: Rust {left!r:.500}, Blood {right!r:.500}")
         self.record(name)
@@ -168,9 +169,7 @@ def protocol(pair, root):
     from replay import replay
 
     lines = [packet(index, action, data) for index, (action, data) in enumerate(packets(), start=1)]
-    reference, candidate = [
-        replay(image, root, isolated(root), malformed, lines) for image in (pair.rust, pair.blood)
-    ]
+    reference, candidate = [replay(image, root, isolated(root), malformed, lines) for image in pair.programs]
     for idx, (left, right) in enumerate(zip(reference[0], candidate[0], strict=True)):
         if left != right:
             raise AssertionError(f"malformed {idx}: Rust {left!r}, Blood {right!r}")
@@ -191,7 +190,7 @@ def admission(pair, root):
     burst = [packet(j, "probe", {}) for j in range(512)]
     large = [packet(1, "probe", "x" * (16 * 1024 * 1024 + 1)), packet(2, "probe", {})]
     for name, lines, start in (("burst", burst, 0), ("large", large, 1)):
-        a, b = [outcomes(path, root, lines) for path in (pair.rust, pair.blood)]
+        a, b = [outcomes(path, root, lines) for path in pair.programs]
         for offset, (left, right) in enumerate(zip(a, b, strict=True)):
             expected = {
                 "id": start + offset,
@@ -307,9 +306,18 @@ def interactive_stream(path, root):
     return answers
 
 
-def run(pair):
+def run(pair, *, job_root=None):
     with tempfile.TemporaryDirectory(prefix="cu-verify-") as directory:
         root = Path(directory)
+        if os.name == "nt":
+            from rust_suite import windows_job
+
+            # Only the reference prewarms PowerShell with inheritable
+            # standard handles. Exercise Blood directly, including EOF.
+            launcher, image = windows_job(job_root or root, pair.rust)
+            if digest(image) != pair.images[0]:
+                raise ValueError("unexpected Windows reference image")
+            pair.programs = (launcher, pair.blood)
         cli(pair, root)
         protocol(pair, root)
         admission(pair, root)
@@ -318,6 +326,10 @@ def run(pair):
             pause_compatibility(pair, root)
         pair.compare("stdio.partial-utf8", lambda path: interactive_stream(path, root))
         pair.compare("stdio.broken-pipe", lambda path: closed_pipe(path, root))
+        if os.name == "nt" and digest(image) != pair.images[0]:
+            raise ValueError("Windows reference changed during comparison")
+        if job_root is None:
+            pair.programs = (pair.rust, pair.blood)
 
 
 def driver_digests(folder):
