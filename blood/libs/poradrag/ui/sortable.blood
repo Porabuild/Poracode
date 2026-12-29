@@ -1,0 +1,25 @@
+namespace poradrag.ui
+
+/// Determine whether this pointer sample crosses the drag threshold.
+/// For a timed touch activation use the core's pointer_activation with
+/// the platform's actual contact kind and elapsed time.
+@budget(max_heap_allocs:0)
+pub fn crossed(e:ui.DragEvent,distance:f64=poradrag.DRAG_DISTANCE_PX) -> bool {
+    if !distance.is_finite() || distance<0.0 {return false}
+    let gesture=poradrag.PointerGesture {
+        start:poradrag.Point.new(e.start_x.to_f64(),e.start_y.to_f64()),
+        current:poradrag.Point.new(e.x.to_f64(),e.y.to_f64())
+    }
+    poradrag.pointer_activation(poradrag.PointerConstraint.distance_only(distance),gesture)==.Active
+}
+
+/// Bind to the current button or row. For lists which reorder on release,
+/// deliver start, the first activation, and end or cancel. An activated
+/// gesture remains a drag even if the pointer returns to the source.
+/// Keep identity and generation with the owner's callback.
+pub fn on_sortable<Msg:std.Storable>(mut v:ui.View<Msg>,active:bool,send:(ui.DragEvent)->Msg) {
+    v.on_drag {e=>
+        if e.kind==.Move && (active || !crossed(e)) {return .None}
+        .Some(send(e))
+    }
+}

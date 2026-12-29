@@ -1,0 +1,160 @@
+namespace poradrag
+
+/// A point in viewport coordinates, in CSS pixels.
+@derive(Copy, Eq)
+pub struct Point {
+    /// Horizontal coordinate, increasing to the right.
+    pub x: f64 = 0.0
+    /// Vertical coordinate, increasing downward.
+    pub y: f64 = 0.0
+}
+
+/// An axis-aligned rectangle in viewport coordinates, in CSS pixels.
+///
+/// A rectangle whose width or height is not strictly positive is empty.
+@derive(Copy, Eq)
+pub struct Rect {
+    /// Left edge.
+    pub left: f64 = 0.0
+    /// Top edge.
+    pub top: f64 = 0.0
+    /// Width; non-positive values make the rectangle empty.
+    pub width: f64 = 0.0
+    /// Height; non-positive values make the rectangle empty.
+    pub height: f64 = 0.0
+}
+
+/// Creates a point from its coordinates.
+pub fn Point.new(x: f64, y: f64) -> Point {
+    Point { x, y }
+}
+
+/// Squared Euclidean distance between two points.
+pub fn Point.distance_sq(a: Point, b: Point) -> f64 {
+    let dx = a.x - b.x
+    let dy = a.y - b.y
+    dx * dx + dy * dy
+}
+
+/// Squared distance from the point to the nearest point of a closed rectangle.
+///
+/// Returns positive infinity when `r` is empty. Points inside or on the
+/// rectangle boundary have distance zero.
+pub fn Point.distance_sq_to_rect(p: Point, r: Rect) -> f64 {
+    if r.is_empty() { return std.f64.INFINITY }
+    let right = r.right()
+    let bottom = r.bottom()
+    let dx = if p.x < r.left {
+        r.left - p.x
+    } else if p.x > right {
+        p.x - right
+    } else {
+        0.0
+    }
+    let dy = if p.y < r.top {
+        r.top - p.y
+    } else if p.y > bottom {
+        p.y - bottom
+    } else {
+        0.0
+    }
+    dx * dx + dy * dy
+}
+
+/// Creates a rectangle from its left, top, width, and height.
+pub fn Rect.new(left: f64, top: f64, width: f64, height: f64) -> Rect {
+    Rect { left, top, width, height }
+}
+
+/// Right edge (`left + width`).
+pub fn Rect.right(r: Rect) -> f64 {
+    r.left + r.width
+}
+
+/// Bottom edge (`top + height`).
+pub fn Rect.bottom(r: Rect) -> f64 {
+    r.top + r.height
+}
+
+/// Whether the rectangle has no positive-area interior.
+pub fn Rect.is_empty(r: Rect) -> bool {
+    !(r.width>0.0 && r.height>0.0 && r.left.is_finite() && r.top.is_finite() &&
+        r.right().is_finite() && r.bottom().is_finite())
+}
+
+/// Rectangle area, or zero when the rectangle is empty.
+pub fn Rect.area(r: Rect) -> f64 {
+    if r.is_empty() { 0.0 } else { r.width * r.height }
+}
+
+/// Center point of the rectangle.
+pub fn Rect.center(r: Rect) -> Point {
+    Point { x: r.left + r.width / 2.0, y: r.top + r.height / 2.0 }
+}
+
+/// Half-open pointer containment: `left <= x < right` and `top <= y < bottom`.
+///
+/// Right and bottom edges are excluded so adjacent targets never both contain
+/// the same pointer. Empty rectangles contain no points.
+pub fn Rect.contains_point(r: Rect, p: Point) -> bool {
+    if r.is_empty() { return false }
+    p.x >= r.left && p.x < r.right() && p.y >= r.top && p.y < r.bottom()
+}
+
+/// Intersection of two rectangles, or `None` when they do not overlap with
+/// positive area. Touching edges do not intersect.
+pub fn Rect.intersect(a: Rect, b: Rect) -> Option<Rect> {
+    if a.is_empty() || b.is_empty() { return .None }
+    let left = if a.left >= b.left { a.left } else { b.left }
+    let top = if a.top >= b.top { a.top } else { b.top }
+    let right_edge = if a.right() <= b.right() { a.right() } else { b.right() }
+    let bottom_edge = if a.bottom() <= b.bottom() { a.bottom() } else { b.bottom() }
+    let overlap = Rect {
+        left,
+        top,
+        width: right_edge - left,
+        height: bottom_edge - top,
+    }
+    if overlap.is_empty() { .None } else { .Some(overlap) }
+}
+
+/// Clips a rectangle by every ancestor rectangle in order, returning the
+/// visible remainder or `None` once any clip removes all area.
+pub fn Rect.clip_nested(rect: Rect, clips: [Rect]) -> Option<Rect> {
+    let current = rect
+    if current.is_empty() { return .None }
+    for clip in clips {
+        match current.intersect(clip) {
+            .Some(inner) => current = inner,
+            .None => return .None,
+        }
+    }
+    .Some(current)
+}
+
+/// Overlap area between two rectangles, or zero when they do not overlap.
+pub fn Rect.intersection_area(a: Rect, b: Rect) -> f64 {
+    match a.intersect(b) {
+        .Some(overlap) => overlap.area(),
+        .None => 0.0,
+    }
+}
+
+/// Area of the union of two rectangles.
+pub fn Rect.union_area(a: Rect, b: Rect) -> f64 {
+    a.area() + b.area() - a.intersection_area(b)
+}
+
+/// Intersection-over-union ratio in `[0, 1]`, or zero when either rectangle is
+/// empty or they do not overlap.
+pub fn Rect.intersection_ratio(a: Rect, b: Rect) -> f64 {
+    let overlap = a.intersection_area(b)
+    if overlap <= 0.0 { return 0.0 }
+    let union = a.area() + b.area() - overlap
+    if union > 0.0 { overlap / union } else { 0.0 }
+}
+
+/// Squared distance from the pointer to the rectangle's center.
+pub fn Rect.center_distance_sq(r: Rect, p: Point) -> f64 {
+    Point.distance_sq(r.center(), p)
+}

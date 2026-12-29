@@ -1,0 +1,119 @@
+namespace poradrag
+
+priv fn geo_rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
+    Rect { left: x, top: y, width: w, height: h }
+}
+
+priv fn geo_close(a: f64, b: f64) -> bool {
+    std.f64.abs(a - b) < 1e-9
+}
+
+test "rect and point expose geometry and reject non-positive sizes" {
+    let p = Point.new(2.5, -3.5)
+    assert p.x == 2.5 && p.y == -3.5
+    let r = Rect.new(10.0, 20.0, 30.0, 40.0)
+    assert r.left == 10.0 && r.top == 20.0
+    assert r.width == 30.0 && r.height == 40.0
+    assert r.right() == 40.0 && r.bottom() == 60.0
+    assert r.area() == 1200.0
+    assert geo_close(r.center().x, 25.0) && geo_close(r.center().y, 40.0)
+    assert !r.is_empty()
+    assert Rect.new(0.0, 0.0, 0.0, 10.0).is_empty()
+    assert Rect.new(0.0, 0.0, 10.0, 0.0).is_empty()
+    assert Rect.new(0.0, 0.0, -5.0, 10.0).is_empty()
+    assert Rect.new(0.0, 0.0, -5.0, 10.0).area() == 0.0
+    assert Rect.new(0.0, 0.0, std.f64.NAN, 10.0).is_empty()
+}
+
+test "pointer containment uses half-open right and bottom edges" {
+    let r = geo_rect(10.0, 20.0, 30.0, 40.0)
+    assert r.contains_point(Point.new(10.0, 20.0))
+    assert r.contains_point(Point.new(25.0, 35.0))
+    assert r.contains_point(Point.new(39.999, 59.999))
+    assert !r.contains_point(Point.new(40.0, 30.0))
+    assert !r.contains_point(Point.new(20.0, 60.0))
+    assert !r.contains_point(Point.new(9.999, 30.0))
+    assert !r.contains_point(Point.new(20.0, 19.999))
+    assert !geo_rect(10.0, 10.0, 0.0, 5.0).contains_point(Point.new(10.0, 10.0))
+}
+
+test "rect intersection finds overlap and rejects touching edges" {
+    let a = geo_rect(0.0, 0.0, 100.0, 50.0)
+    let b = geo_rect(50.0, 25.0, 100.0, 50.0)
+    let overlap = a.intersect(b)
+    assert overlap == .Some(geo_rect(50.0, 25.0, 50.0, 25.0))
+    assert a.intersection_area(b) == 1250.0
+    assert geo_close(a.union_area(b), 8750.0)
+    assert geo_close(a.intersection_ratio(b), 1250.0 / 8750.0)
+    assert a.intersection_ratio(b) > 0.0 && a.intersection_ratio(b) < 1.0
+    assert a.intersection_ratio(a) == 1.0
+    assert a.intersect(geo_rect(100.0, 0.0, 10.0, 10.0)) == .None
+    assert a.intersect(geo_rect(0.0, 50.0, 10.0, 10.0)) == .None
+    assert a.intersect(geo_rect(200.0, 200.0, 10.0, 10.0)) == .None
+    assert a.intersect(geo_rect(10.0, 10.0, 0.0, 10.0)) == .None
+    assert a.intersection_area(geo_rect(200.0, 200.0, 10.0, 10.0)) == 0.0
+    assert a.intersection_ratio(geo_rect(200.0, 200.0, 10.0, 10.0)) == 0.0
+    assert geo_rect(0.0, 0.0, 0.0, 0.0).intersection_ratio(geo_rect(0.0, 0.0, 0.0, 0.0)) == 0.0
+}
+
+test "nested clip intersects every ancestor and fails when fully clipped" {
+    let base = geo_rect(0.0, 0.0, 100.0, 100.0)
+    let clips: Vec<Rect> = [
+        geo_rect(10.0, 10.0, 80.0, 80.0),
+        geo_rect(20.0, 20.0, 30.0, 30.0),
+        geo_rect(40.0, 0.0, 100.0, 100.0),
+    ]
+    let clipped = base.clip_nested(clips)
+    assert clipped == .Some(geo_rect(40.0, 20.0, 10.0, 30.0))
+    let empty_clips: Vec<Rect> = []
+    assert base.clip_nested(empty_clips) == .Some(base)
+    let gone: Vec<Rect> = [geo_rect(10.0, 10.0, 5.0, 5.0), geo_rect(50.0, 50.0, 5.0, 5.0)]
+    assert base.clip_nested(gone) == .None
+    let zero: Vec<Rect> = [geo_rect(10.0, 10.0, 0.0, 5.0)]
+    assert base.clip_nested(zero) == .None
+    assert geo_rect(0.0, 0.0, 0.0, 10.0).clip_nested(empty_clips) == .None
+}
+
+test "point distance to rect and center distance are exact" {
+    let r = geo_rect(10.0, 10.0, 20.0, 20.0)
+    assert Point.new(15.0, 15.0).distance_sq_to_rect(r) == 0.0
+    assert Point.new(10.0, 30.0).distance_sq_to_rect(r) == 0.0
+    assert Point.new(0.0, 0.0).distance_sq_to_rect(r) == 200.0
+    assert Point.new(50.0, 50.0).distance_sq_to_rect(r) == 800.0
+    assert Point.new(10.0, 0.0).distance_sq_to_rect(r) == 100.0
+    assert Point.distance_sq(Point.new(0.0, 0.0), Point.new(3.0, 4.0)) == 25.0
+    assert r.center_distance_sq(Point.new(15.0, 15.0)) == 50.0
+    assert Point.new(0.0, 0.0).distance_sq_to_rect(geo_rect(0.0, 0.0, 0.0, 10.0)) ==
+        std.f64.INFINITY
+}
+
+test "clipping preserves area containment and intersection invariants on a grid" {
+    for ix in 0..5 {
+        for iy in 0..5 {
+            let outer = geo_rect(ix.to_f64() * 7.0, iy.to_f64() * 5.0, 40.0, 30.0)
+            let clip = geo_rect(outer.left + 9.0, outer.top + 4.0, 22.0, 19.0)
+            let clipped = outer.clip_nested([clip])
+            if clipped is .Some(visible) {
+                assert visible.area() <= outer.area()
+                assert visible.area() <= clip.area()
+                assert visible.left >= outer.left && visible.top >= outer.top
+                assert visible.right() <= outer.right() && visible.bottom() <= outer.bottom()
+                assert visible.left >= clip.left && visible.top >= clip.top
+                assert visible.right() <= clip.right() && visible.bottom() <= clip.bottom()
+                for px in 0..6 {
+                    let point = Point.new(
+                        visible.left + visible.width * (px.to_f64() / 5.0),
+                        visible.top + visible.height / 2.0,
+                    )
+                    if visible.contains_point(point) {
+                        assert outer.contains_point(point)
+                        assert clip.contains_point(point)
+                    }
+                }
+            }
+            let overlap = outer.intersection_area(clip)
+            assert overlap <= outer.area() && overlap <= clip.area()
+            assert outer.union_area(clip) >= outer.area()
+        }
+    }
+}

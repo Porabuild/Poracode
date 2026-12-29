@@ -1,0 +1,34 @@
+namespace poradrag
+
+/// Move the item at 'source' to the final 'destination' index in one
+/// NUL-delimited list of UTF-8 IDs. Zero means invalid input. A short
+/// destination buffer is left untouched and the required length returned.
+@export("poradrag_reorder")
+pub fn reorder_into(data:[u8],source:u32,destination:u32,mut out:[u8]) -> u32 {
+    if data.len()==0 || data.len()>65536 || data[data.len()-1]!=0 {return 0}
+    let start=0u64
+    let items:Vec<SortableItem>=[]
+    for i in 0..data.len() {
+        if data[i]!=0 {continue}
+        if i==start || i-start>4096 || items.len()>=4096 {return 0}
+        let id=std.text.from_utf8_slice(data[start..i])??return 0
+        items.push(SortableItem.new(id))
+        start=i+1
+    }
+    if source.to_u64()>=items.len() || destination.to_u64()>=items.len() {return 0}
+    let groups:Vec<SortableGroup>=[SortableGroup.new("list",items)]
+    let id=groups[0].items[source.to_u64()].id
+    let .Ok(result)=apply_move(groups,id,MoveIntent.at_index(destination.to_u64()),ReorderRules {}) else {return 0}
+    if out.len()>=data.len() {
+        let next=0u64
+        for item in result.groups[0].items {
+            for i in 0..item.id.len() {
+                out[next]=item.id.byte(i)
+                next+=1
+            }
+            out[next]=0
+            next+=1
+        }
+    }
+    data.len().to_u32()
+}

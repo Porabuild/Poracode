@@ -1,0 +1,200 @@
+namespace poradrag
+
+priv fn sess_board() -> Vec<SortableGroup> {
+    let board: Vec<SortableGroup> = [SortableGroup.from_ids("g", ["a", "b", "c"])]
+    board
+}
+
+priv fn sess_two_groups() -> Vec<SortableGroup> {
+    let board: Vec<SortableGroup> = [
+        SortableGroup.from_ids("primary", ["l0", "l1", "l2", "tail"]),
+        SortableGroup.from_ids("secondary", ["s0", "s1"]),
+    ]
+    board
+}
+
+priv fn sess_locked_board() -> Vec<SortableGroup> {
+    let items: Vec<SortableItem> = [
+        SortableItem.new("a"),
+        SortableItem.locked("b"),
+        SortableItem.new("c"),
+    ]
+    let board: Vec<SortableGroup> = [SortableGroup { id: "g", items }]
+    board
+}
+
+priv fn sess_ok(result: Result<ReorderOutcome, DragError>) -> ReorderOutcome {
+    match result {
+        .Ok(value) => value.clone(),
+        .Err(_) => {
+            assert false
+            ReorderOutcome {}
+        }
+    }
+}
+
+priv fn sess_outcome_error(result: Result<ReorderOutcome, DragError>, expected: DragError) -> bool {
+    match result {
+        .Err(error) => error == expected,
+        .Ok(_) => false,
+    }
+}
+
+priv fn sess_cancel_ok(result: Result<Vec<SortableGroup>, DragError>) -> Vec<SortableGroup> {
+    match result {
+        .Ok(groups) => groups.clone(),
+        .Err(_) => {
+            assert false
+            let none: Vec<SortableGroup> = []
+            none
+        }
+    }
+}
+
+priv fn sess_cancel_error(result: Result<Vec<SortableGroup>, DragError>, expected: DragError) -> bool {
+    match result {
+        .Err(error) => error == expected,
+        .Ok(_) => false,
+    }
+}
+
+priv fn sess_ids_are(groups: Vec<SortableGroup>, group_index: u64, expected: [str]) -> bool {
+    let items = groups[group_index].items.view_of()
+    if items.len() != expected.len() { return false }
+    for i in 0..items.len() {
+        if items[i].id != expected[i] { return false }
+    }
+    true
+}
+
+test "preview is pure and confirm commits against baseline once" {
+    let baseline = sess_board()
+    let session = DragSession.new(7, "a", baseline)
+    assert session.generation == 7 && session.source_id == "a"
+    let intent = MoveIntent.item("c", .After)
+    let first = sess_ok(session.preview(7, intent, ReorderRules {}))
+    assert first.moved
+    assert sess_ids_are(first.groups, 0, ["b", "c", "a"])
+    let second = sess_ok(session.preview(7, intent, ReorderRules {}))
+    assert second.groups == first.groups
+    assert sess_ids_are(baseline, 0, ["a", "b", "c"])
+    let confirmed = sess_ok(session.confirm(7, intent, ReorderRules {}))
+    assert confirmed.moved
+    assert confirmed.groups == first.groups
+    assert sess_outcome_error(
+        session.confirm(7, intent, ReorderRules {}),
+        .AlreadyFinished,
+    )
+    assert sess_outcome_error(
+        session.confirm(7, MoveIntent.none(), ReorderRules {}),
+        .AlreadyFinished,
+    )
+    let unchanged_session = DragSession.new(8, "b", baseline)
+    let unchanged = sess_ok(unchanged_session.confirm(8, MoveIntent.none(), ReorderRules {}))
+    assert !unchanged.moved
+    assert unchanged.groups == baseline
+    assert unchanged.from_index == 1 && unchanged.to_index == 1
+}
+
+test "cancel restores baseline including the tail item and keeps other groups" {
+    let baseline = sess_two_groups()
+    let session = DragSession.new(11, "tail", baseline)
+    let preview = sess_ok(session.preview(
+        11,
+        MoveIntent.item("l0", .Before),
+        ReorderRules {},
+    ))
+    assert preview.moved
+    assert sess_ids_are(preview.groups, 0, ["tail", "l0", "l1", "l2"])
+    assert sess_ids_are(preview.groups, 1, ["s0", "s1"])
+    let restored = sess_cancel_ok(session.cancel(11))
+    assert restored == baseline
+    assert sess_ids_are(restored, 0, ["l0", "l1", "l2", "tail"])
+    assert sess_ids_are(restored, 1, ["s0", "s1"])
+    assert sess_cancel_error(session.cancel(11), .AlreadyFinished)
+    assert sess_outcome_error(
+        session.confirm(11, MoveIntent.none(), ReorderRules {}),
+        .Canceled,
+    )
+    assert sess_outcome_error(
+        session.preview(11, MoveIntent.none(), ReorderRules {}),
+        .Canceled,
+    )
+}
+
+test "stale generation rejects preview confirm and cancel while active session recovers" {
+    let baseline = sess_board()
+    let session = DragSession.new(3, "a", baseline)
+    assert sess_outcome_error(
+        session.preview(4, MoveIntent.item("c", .After), ReorderRules {}),
+        .StaleGeneration,
+    )
+    assert sess_outcome_error(
+        session.confirm(4, MoveIntent.item("c", .After), ReorderRules {}),
+        .StaleGeneration,
+    )
+    assert sess_cancel_error(session.cancel(4), .StaleGeneration)
+    let confirmed = sess_ok(session.confirm(3, MoveIntent.item("c", .After), ReorderRules {}))
+    assert confirmed.moved
+    assert sess_ids_are(confirmed.groups, 0, ["b", "c", "a"])
+    assert sess_cancel_error(session.cancel(3), .AlreadyFinished)
+    let fresh = DragSession.new(5, "b", baseline)
+    assert sess_cancel_error(fresh.cancel(4), .StaleGeneration)
+    let canceled = sess_cancel_ok(fresh.cancel(5))
+    assert canceled == baseline
+    assert sess_cancel_error(fresh.cancel(5), .AlreadyFinished)
+}
+
+test "session wraps reorder errors without closing the session" {
+    let baseline = sess_board()
+    let missing = DragSession.new(1, "absent", baseline)
+    assert sess_outcome_error(
+        missing.preview(1, MoveIntent.item("c", .After), ReorderRules {}),
+        .Reorder(.MissingSource),
+    )
+    assert sess_outcome_error(
+        missing.confirm(1, MoveIntent.none(), ReorderRules {}),
+        .Reorder(.MissingSource),
+    )
+    let restored = sess_cancel_ok(missing.cancel(1))
+    assert restored == baseline
+    let locked = sess_locked_board()
+    let disabled = DragSession.new(2, "b", locked)
+    assert sess_outcome_error(
+        disabled.confirm(2, MoveIntent.item("a", .Before), ReorderRules {}),
+        .Reorder(.DisabledItem),
+    )
+    assert sess_outcome_error(
+        disabled.preview(2, MoveIntent.none(), ReorderRules {}),
+        .Reorder(.DisabledItem),
+    )
+    let missing_restored = sess_cancel_ok(disabled.cancel(2))
+    assert missing_restored == locked
+    let session = DragSession.new(6, "a", baseline)
+    assert sess_outcome_error(
+        session.confirm(6, MoveIntent.item("absent", .Before), ReorderRules {}),
+        .Reorder(.MissingTarget),
+    )
+    let good = sess_ok(session.confirm(6, MoveIntent.item("c", .After), ReorderRules {}))
+    assert good.moved
+    assert sess_ids_are(good.groups, 0, ["b", "c", "a"])
+}
+
+test "stale generation after model update cannot overwrite the newer board" {
+    let old_baseline: Vec<SortableGroup> = [SortableGroup.from_ids("g", ["a", "b"])]
+    let newer: Vec<SortableGroup> = [SortableGroup.from_ids("g", ["a", "b", "c"])]
+    let session = DragSession.new(8, "a", old_baseline)
+    assert sess_outcome_error(
+        session.confirm(9, MoveIntent.end_of("g"), ReorderRules {}),
+        .StaleGeneration,
+    )
+    assert sess_cancel_error(session.cancel(9), .StaleGeneration)
+    assert sess_ids_are(newer, 0, ["a", "b", "c"])
+    let old_confirmed = sess_ok(session.confirm(8, MoveIntent.end_of("g"), ReorderRules {}))
+    assert old_confirmed.moved
+    assert sess_ids_are(old_confirmed.groups, 0, ["b", "a"])
+    let fresh = DragSession.new(9, "a", newer)
+    let restored_new = sess_cancel_ok(fresh.cancel(9))
+    assert restored_new == newer
+    assert sess_ids_are(restored_new, 0, ["a", "b", "c"])
+}

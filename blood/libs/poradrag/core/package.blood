@@ -1,0 +1,6 @@
+Package {
+    name: "poradrag"
+    version: "0.1.0"
+    caps: []
+    ffi: Ffi { symbols: ["poradrag_abi_version","poradrag_split","poradrag_reorder"] }
+}

@@ -1,0 +1,243 @@
+namespace poradrag
+
+/// A drop zone with geometry, ancestor clip rectangles, priority, and source
+/// acceptance rules.
+@derive(Eq)
+pub struct DropZone {
+    /// Stable zone identifier.
+    pub id: str = ""
+    /// Target rectangle in viewport coordinates before clipping.
+    pub rect: Rect = Rect {}
+    /// Ancestor clip rectangles intersected in order to form the visible target.
+    pub clips: Vec<Rect> = []
+    /// Higher values win over lower values within the same resolution stage.
+    pub priority: i64 = 0
+    /// Disabled zones never receive drops.
+    pub enabled: bool = true
+    /// Source kinds accepted by this zone; an empty list accepts none.
+    pub accept_kinds: Vec<str> = []
+}
+
+/// Source attributes consulted while filtering drop zones.
+@derive(Eq)
+pub struct DragTag {
+    /// Stable source identifier; a zone with the same ID is excluded.
+    pub id: str = ""
+    /// Source kind matched against each zone's `accept_kinds`.
+    pub kind: str = ""
+    /// A frozen or otherwise unavailable source cannot target other items.
+    pub disabled: bool = false
+}
+
+/// Distance used when neither containment nor intersection can decide.
+/// Edge respects the true extents of differently sized targets. Center
+/// models a list of anchor points, useful for sortable slots.
+@derive(Copy,Eq)
+pub enum Proximity { Edge, Center }
+
+/// Stage that selected a drop target.
+@derive(Copy, Eq)
+pub enum HitReason {
+    /// The pointer lies inside the clipped target rectangle.
+    PointerContainment,
+    /// No target contained the pointer; the dragged rectangle overlaps this target.
+    IntersectionFallback,
+    /// Neither containment nor overlap applied; the closest target to the pointer won.
+    ClosestFallback
+}
+
+/// Resolved drop target and the clipped rectangle used to select it.
+@derive(Copy, Eq)
+pub struct TargetHit {
+    /// Index of the chosen zone in the caller's zone list.
+    pub zone_index: u64 = 0
+    /// Clipped rectangle used for resolution.
+    pub rect: Rect = Rect {}
+    /// Stage that selected the target.
+    pub reason: HitReason = .PointerContainment
+}
+
+/// Creates an enabled zone with no clips, priority zero, and no accepted kinds.
+pub fn DropZone.new(id: str, rect: Rect) -> DropZone {
+    DropZone { id: id.clone(), rect }
+}
+
+/// Whether the zone's `accept_kinds` contains `kind`.
+pub fn DropZone.accepts_kind(zone: DropZone, kind: str) -> bool {
+    for accepted in zone.accept_kinds {
+        if accepted == kind { return true }
+    }
+    false
+}
+
+/// Visible rectangle after clipping `rect` by every rectangle in `clips`, or
+/// `None` when the zone is fully clipped away.
+pub fn DropZone.effective_rect(zone: DropZone) -> Option<Rect> {
+    Rect.clip_nested(zone.rect, zone.clips)
+}
+
+/// Returns the visible rectangle of an eligible zone, or `None` when the zone
+/// is disabled, excluded by ID, rejects the source kind, or clips to nothing.
+priv fn sortable_zone_visible(
+    zones: Vec<DropZone>,
+    index: u64,
+    source: DragTag,
+) -> Option<Rect> {
+    if !zones[index].enabled { return .None }
+    if zones[index].id == source.id { return .None }
+    if !zones[index].accepts_kind(source.kind) { return .None }
+    zones[index].effective_rect()
+}
+
+/// Resolves the active drop target for a pointer and optional dragged rectangle.
+///
+/// Eligible zones are enabled, accept the source kind, do not share the source
+/// ID, and have a non-empty visible rectangle after clipping to every ancestor
+/// clip rectangle. Resolution runs in three stages:
+/// 1. pointer containment: the pointer lies inside the clipped rectangle;
+/// 2. intersection fallback: when `drag_rect` is supplied, the clipped
+///    rectangle overlaps it with positive area;
+/// 3. closest fallback by visible edge or by center, per Proximity.
+/// Within each stage a higher `priority` wins. Remaining ties prefer the closer
+/// center (or nearest point for closest fallback), then the smaller area and lower index, except
+/// that the intersection stage ranks the larger intersection-over-union ratio
+/// before distance. Returns `None` when no zone is eligible.
+pub fn resolve_target(
+    pointer: Point,
+    drag_rect: Option<Rect>,
+    zones: Vec<DropZone>,
+    source: DragTag,
+    proximity: Proximity = Proximity.Edge,
+) -> Option<TargetHit> {
+    if source.disabled || !pointer.x.is_finite() || !pointer.y.is_finite() {return .None}
+    let found = false
+    let best_index = 0u64
+    let best_rect = Rect {}
+    let best_priority = 0i64
+    let best_distance = 0.0
+    let best_area = 0.0
+    for zi in 0..zones.len() {
+        let .Some(visible) = sortable_zone_visible(zones, zi, source) else {
+            continue
+        }
+        if !visible.contains_point(pointer) { continue }
+        let distance = visible.center_distance_sq(pointer)
+        let area = visible.area()
+        let better = if !found {
+            true
+        } else if zones[zi].priority != best_priority {
+            zones[zi].priority > best_priority
+        } else if distance != best_distance {
+            distance < best_distance
+        } else if area != best_area {
+            area < best_area
+        } else {
+            zi < best_index
+        }
+        if better {
+            found = true
+            best_index = zi
+            best_rect = visible
+            best_priority = zones[zi].priority
+            best_distance = distance
+            best_area = area
+        }
+    }
+    if found {
+        return .Some(TargetHit {
+            zone_index: best_index,
+            rect: best_rect,
+            reason: .PointerContainment,
+        })
+    }
+    if drag_rect is .Some(drag) {
+        let overlap_found = false
+        let overlap_index = 0u64
+        let overlap_rect = Rect {}
+        let overlap_priority = 0i64
+        let overlap_ratio = 0.0
+        let overlap_distance = 0.0
+        let overlap_area = 0.0
+        for zi in 0..zones.len() {
+            let .Some(visible) = sortable_zone_visible(zones, zi, source) else {
+                continue
+            }
+            if drag.intersection_area(visible) <= 0.0 { continue }
+            let ratio = drag.intersection_ratio(visible)
+            let distance = visible.center_distance_sq(pointer)
+            let area = visible.area()
+            let better = if !overlap_found {
+                true
+            } else if zones[zi].priority != overlap_priority {
+                zones[zi].priority > overlap_priority
+            } else if ratio != overlap_ratio {
+                ratio > overlap_ratio
+            } else if distance != overlap_distance {
+                distance < overlap_distance
+            } else if area != overlap_area {
+                area < overlap_area
+            } else {
+                zi < overlap_index
+            }
+            if better {
+                overlap_found = true
+                overlap_index = zi
+                overlap_rect = visible
+                overlap_priority = zones[zi].priority
+                overlap_ratio = ratio
+                overlap_distance = distance
+                overlap_area = area
+            }
+        }
+        if overlap_found {
+            return .Some(TargetHit {
+                zone_index: overlap_index,
+                rect: overlap_rect,
+                reason: .IntersectionFallback,
+            })
+        }
+    }
+    let closest_found = false
+    let closest_index = 0u64
+    let closest_rect = Rect {}
+    let closest_priority = 0i64
+    let closest_distance = 0.0
+    let closest_area = 0.0
+    for zi in 0..zones.len() {
+        let .Some(visible) = sortable_zone_visible(zones, zi, source) else {
+            continue
+        }
+        let distance=match proximity {
+            .Edge=>pointer.distance_sq_to_rect(visible)
+            .Center=>visible.center_distance_sq(pointer)
+        }
+        let area = visible.area()
+        let better = if !closest_found {
+            true
+        } else if zones[zi].priority != closest_priority {
+            zones[zi].priority > closest_priority
+        } else if distance != closest_distance {
+            distance < closest_distance
+        } else if area != closest_area {
+            area < closest_area
+        } else {
+            zi < closest_index
+        }
+        if better {
+            closest_found = true
+            closest_index = zi
+            closest_rect = visible
+            closest_priority = zones[zi].priority
+            closest_distance = distance
+            closest_area = area
+        }
+    }
+    if closest_found {
+        return .Some(TargetHit {
+            zone_index: closest_index,
+            rect: closest_rect,
+            reason: .ClosestFallback,
+        })
+    }
+    .None
+}

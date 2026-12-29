@@ -1,0 +1,182 @@
+namespace poradrag
+
+/// Orientation of a sortable list for arrow-key displacement.
+@derive(Copy, Eq)
+pub enum Axis {
+    /// Items stack vertically; Up moves backward and Down moves forward.
+    Vertical,
+    /// Items sit horizontally; Left moves backward and Right moves forward.
+    Horizontal
+}
+
+/// Navigation key interpreted for keyboard reordering.
+@derive(Copy, Eq)
+pub enum NavKey {
+    /// Move backward on a vertical axis, or ignored on a horizontal axis.
+    Up,
+    /// Move forward on a vertical axis, or ignored on a horizontal axis.
+    Down,
+    /// Move backward on a horizontal axis, or ignored on a vertical axis.
+    Left,
+    /// Move forward on a horizontal axis, or ignored on a vertical axis.
+    Right,
+    /// Move to just before the first enabled item.
+    Home,
+    /// Move to the end zone of the source group.
+    End,
+    /// Any other key; no move is produced.
+    Other
+}
+
+/// Keyboard displacement configuration.
+@derive(Copy, Eq)
+pub struct KeyboardPolicy {
+    /// Main axis of the list; perpendicular arrows are ignored.
+    pub axis: Axis = .Vertical
+    /// Whether stepping past the first or last enabled item wraps around.
+    pub wrap: bool = false
+}
+
+/// Resolved keyboard displacement intent and whether it wrapped.
+@derive(Eq)
+pub struct KeyboardMove {
+    /// Effective move intent; `.None` when the key is ignored or blocked at an edge.
+    pub intent: MoveIntent
+    /// Whether directional movement wrapped across the list boundary.
+    pub wrapped: bool
+}
+
+/// Nearest enabled item strictly before `index`, or `None` when none precedes it.
+priv fn sortable_enabled_before(items: [SortableItem], index: u64) -> Option<u64> {
+    let cursor = index
+    while cursor > 0 {
+        cursor -= 1
+        if !items[cursor].disabled { return .Some(cursor) }
+    }
+    .None
+}
+
+/// Nearest enabled item strictly after `index`, or `None` when none follows it.
+priv fn sortable_enabled_after(items: [SortableItem], index: u64) -> Option<u64> {
+    let cursor = index + 1
+    while cursor < items.len() {
+        if !items[cursor].disabled { return .Some(cursor) }
+        cursor += 1
+    }
+    .None
+}
+
+/// First enabled item in the group.
+priv fn sortable_first_enabled(items: [SortableItem]) -> Option<u64> {
+    for i in 0..items.len() {
+        if !items[i].disabled { return .Some(i) }
+    }
+    .None
+}
+
+/// Last enabled item in the group.
+priv fn sortable_last_enabled(items: [SortableItem]) -> Option<u64> {
+    let cursor = items.len()
+    while cursor > 0 {
+        cursor -= 1
+        if !items[cursor].disabled { return .Some(cursor) }
+    }
+    .None
+}
+
+/// Builds an ignored keyboard move.
+priv fn sortable_ignored_move() -> KeyboardMove {
+    KeyboardMove { intent: MoveIntent.none(), wrapped: false }
+}
+
+/// Resolves an arrow or boundary key into a reorder intent.
+///
+/// Directional keys move to the nearest enabled neighbor one step away and
+/// skip disabled items as targets. At a list edge a non-wrapping policy returns
+/// `MoveIntent.none`, while `wrap` moves to the opposite enabled end and sets
+/// `wrapped`. `Home` places the source before the first enabled item and `End`
+/// targets the source group's end zone. Perpendicular arrows and `Other` keys
+/// return `MoveIntent.none`. Errors match `apply_move`: invalid boards report
+/// `DuplicateId`, a missing source reports `MissingSource`, and a disabled
+/// source reports `DisabledItem`.
+pub fn keyboard_displace(
+    groups: Vec<SortableGroup>,
+    source_id: str,
+    key: NavKey,
+    policy: KeyboardPolicy,
+) -> Result<KeyboardMove, ReorderError> {
+    validate_groups(groups)?
+    let .Some(location) = locate_item(groups, source_id) else {
+        return .Err(.MissingSource)
+    }
+    let items = groups[location.group_index].items.view_of()
+    let source_index = location.item_index
+    if items[source_index].disabled { return .Err(.DisabledItem) }
+    match key {
+        .Other => .Ok(sortable_ignored_move()),
+        .Home => match sortable_first_enabled(items) {
+            .Some(first) => .Ok(KeyboardMove {
+                intent: MoveIntent.item(items[first].id, .Before),
+                wrapped: false,
+            }),
+            .None => .Ok(sortable_ignored_move()),
+        },
+        .End => {
+            let group_id = groups[location.group_index].id.clone()
+            .Ok(KeyboardMove {
+                intent: MoveIntent.end_of(group_id),
+                wrapped: false,
+            })
+        }
+        .Up | .Down | .Left | .Right => {
+            let direction: u64 = match policy.axis {
+                .Vertical => match key {
+                    .Up => 0u64,
+                    .Down => 1u64,
+                    _ => 2u64,
+                },
+                .Horizontal => match key {
+                    .Left => 0u64,
+                    .Right => 1u64,
+                    _ => 2u64,
+                },
+            }
+            if direction == 2u64 { return .Ok(sortable_ignored_move()) }
+            if direction == 1u64 {
+                if sortable_enabled_after(items, source_index) is .Some(next) {
+                    return .Ok(KeyboardMove {
+                        intent: MoveIntent.item(items[next].id, .After),
+                        wrapped: false,
+                    })
+                }
+                if !policy.wrap { return .Ok(sortable_ignored_move()) }
+                if sortable_first_enabled(items) is .Some(first) {
+                    if first != source_index {
+                        return .Ok(KeyboardMove {
+                            intent: MoveIntent.item(items[first].id, .Before),
+                            wrapped: true,
+                        })
+                    }
+                }
+                .Ok(sortable_ignored_move())
+            } else {
+                if sortable_enabled_before(items, source_index) is .Some(previous) {
+                    return .Ok(KeyboardMove {
+                        intent: MoveIntent.item(items[previous].id, .Before),
+                        wrapped: false,
+                    })
+                }
+                if !policy.wrap { return .Ok(sortable_ignored_move()) }
+                if sortable_last_enabled(items) is .Some(last) {
+                    if last != source_index {
+                        return .Ok(KeyboardMove {
+                            intent: MoveIntent.item(items[last].id, .After),
+                            wrapped: true,
+                        })
+                    }
+                }
+                .Ok(sortable_ignored_move())
+            }
+        }
+    }
+}

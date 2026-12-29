@@ -1,0 +1,198 @@
+namespace poradrag
+
+priv fn target_zone(id: str, rect: Rect, kind: str) -> DropZone {
+    let zone = DropZone.new(id, rect)
+    zone.accept_kinds.push(kind.clone())
+    zone
+}
+
+priv fn target_tag(id: str, kind: str) -> DragTag {
+    DragTag { id: id.clone(), kind: kind.clone() }
+}
+
+test "pointer containment respects clips and selects the visible target" {
+    let under = target_zone("under", Rect.new(0.0, 0.0, 100.0, 100.0), "item")
+    let over = target_zone("over", Rect.new(20.0, 20.0, 60.0, 60.0), "item")
+    over.clips.push(Rect.new(30.0, 30.0, 20.0, 20.0))
+    assert over.effective_rect() == .Some(Rect.new(30.0, 30.0, 20.0, 20.0))
+    let zones: Vec<DropZone> = [under, over]
+    let tag = target_tag("src", "item")
+    let inner_hit = resolve_target(Point.new(35.0, 35.0), .None, zones, tag)
+    let .Some(hit) = inner_hit else {
+        assert false
+        return
+    }
+    assert hit.zone_index == 1
+    assert hit.reason == .PointerContainment
+    assert hit.rect == Rect.new(30.0, 30.0, 20.0, 20.0)
+    let outside_clip = resolve_target(Point.new(55.0, 55.0), .None, zones, tag)
+    let .Some(under_hit) = outside_clip else {
+        assert false
+        return
+    }
+    assert under_hit.zone_index == 0
+    assert under_hit.reason == .PointerContainment
+    let edge_miss = resolve_target(Point.new(100.0, 100.0), .None, zones, tag)
+    let .Some(edge_hit) = edge_miss else {
+        assert false
+        return
+    }
+    assert edge_hit.zone_index == 0
+    assert edge_hit.reason == .ClosestFallback
+    let gone = target_zone("gone", Rect.new(0.0, 0.0, 50.0, 50.0), "item")
+    gone.clips.push(Rect.new(200.0, 200.0, 10.0, 10.0))
+    assert gone.effective_rect() == .None
+    let gone_zones: Vec<DropZone> = [gone]
+    assert resolve_target(Point.new(10.0, 10.0), .None, gone_zones, tag) == .None
+}
+
+test "priority decides within containment and concentric ties prefer smaller area" {
+    let low = target_zone("low", Rect.new(90.0, 90.0, 10.0, 10.0), "item")
+    let high = target_zone("high", Rect.new(0.0, 0.0, 100.0, 100.0), "item")
+    high.priority = 5
+    let zones: Vec<DropZone> = [low, high]
+    let tag = target_tag("src", "item")
+    let hit = resolve_target(Point.new(90.0, 90.0), .None, zones, tag)
+    let .Some(prioritized) = hit else {
+        assert false
+        return
+    }
+    assert prioritized.zone_index == 1
+    assert prioritized.reason == .PointerContainment
+    let outer = target_zone("outer", Rect.new(0.0, 0.0, 100.0, 100.0), "item")
+    let inner = target_zone("inner", Rect.new(25.0, 25.0, 50.0, 50.0), "item")
+    let concentric: Vec<DropZone> = [outer, inner]
+    let scaled = resolve_target(Point.new(50.0, 50.0), .None, concentric, tag)
+    let .Some(small) = scaled else {
+        assert false
+        return
+    }
+    assert small.zone_index == 1
+    assert small.rect == Rect.new(25.0, 25.0, 50.0, 50.0)
+    let first = target_zone("first", Rect.new(10.0, 10.0, 20.0, 20.0), "item")
+    let second = target_zone("second", Rect.new(10.0, 10.0, 20.0, 20.0), "item")
+    let equal: Vec<DropZone> = [first, second]
+    let tie = resolve_target(Point.new(15.0, 15.0), .None, equal, tag)
+    let .Some(first_hit) = tie else {
+        assert false
+        return
+    }
+    assert first_hit.zone_index == 0
+    let contained = target_zone("contained", Rect.new(0.0, 0.0, 20.0, 20.0), "item")
+    let distant_high = target_zone("distant", Rect.new(500.0, 500.0, 5.0, 5.0), "item")
+    distant_high.priority = 99
+    let mixed: Vec<DropZone> = [contained, distant_high]
+    let contained_hit = resolve_target(Point.new(5.0, 5.0), .None, mixed, tag)
+    let .Some(local) = contained_hit else {
+        assert false
+        return
+    }
+    assert local.zone_index == 0 && local.reason == .PointerContainment
+}
+
+test "closest intersection fallback ranks overlap ratio before distance" {
+    let far_small = target_zone("far_small", Rect.new(120.0, 0.0, 10.0, 5.0), "item")
+    let full = target_zone("full", Rect.new(100.0, 0.0, 50.0, 10.0), "item")
+    let zones: Vec<DropZone> = [far_small, full]
+    let tag = target_tag("src", "item")
+    let drag = Rect.new(100.0, 0.0, 50.0, 10.0)
+    let hit = resolve_target(Point.new(0.0, 0.0), .Some(drag), zones, tag)
+    let .Some(overlap) = hit else {
+        assert false
+        return
+    }
+    assert overlap.zone_index == 1
+    assert overlap.reason == .IntersectionFallback
+    // The small rectangle has a closer center, but its nearest edge
+    // starts 20 points after the enclosing rectangle's nearest edge.
+    let .Some(edge)=resolve_target(Point.new(0.0,0.0),.None,zones,tag) else {assert false;return}
+    assert edge.zone_index==1 && edge.reason==.ClosestFallback
+    assert edge.rect==drag
+    let no_drag = resolve_target(Point.new(0.0, 0.0), .None, zones, tag,.Center)
+    let .Some(nearest) = no_drag else {
+        assert false
+        return
+    }
+    assert nearest.zone_index == 0
+    assert nearest.reason == .ClosestFallback
+    let boosted = target_zone("far_small", Rect.new(120.0, 0.0, 10.0, 5.0), "item")
+    boosted.priority = 4
+    let priority_zones: Vec<DropZone> = [boosted, target_zone("full", Rect.new(100.0, 0.0, 50.0, 10.0), "item")]
+    let boosted_hit = resolve_target(Point.new(0.0, 0.0), .Some(drag), priority_zones, tag)
+    let .Some(priority_win) = boosted_hit else {
+        assert false
+        return
+    }
+    assert priority_win.zone_index == 0
+    assert priority_win.reason == .IntersectionFallback
+    let touching_a = target_zone("touch_a", Rect.new(10.0, 0.0, 10.0, 10.0), "item")
+    let touching_b = target_zone("touch_b", Rect.new(0.0, 10.0, 10.0, 10.0), "item")
+    let touching: Vec<DropZone> = [touching_a, touching_b]
+    let corner = Rect.new(0.0, 0.0, 10.0, 10.0)
+    let corner_hit = resolve_target(Point.new(0.0, 0.0), .Some(corner), touching, tag)
+    let .Some(tie_hit) = corner_hit else {
+        assert false
+        return
+    }
+    assert tie_hit.reason == .ClosestFallback
+    assert tie_hit.zone_index == 0
+}
+
+test "closest fallback uses priority then distance then lower index" {
+    let near = target_zone("near", Rect.new(10.0, 10.0, 10.0, 10.0), "item")
+    let far = target_zone("far", Rect.new(50.0, 0.0, 10.0, 10.0), "item")
+    let zones: Vec<DropZone> = [far, near]
+    let tag = target_tag("src", "item")
+    let hit = resolve_target(Point.new(0.0, 0.0), .None, zones, tag)
+    let .Some(nearest) = hit else {
+        assert false
+        return
+    }
+    assert nearest.zone_index == 1
+    assert nearest.reason == .ClosestFallback
+    let far_high = target_zone("far", Rect.new(50.0, 0.0, 10.0, 10.0), "item")
+    far_high.priority = 3
+    let priority_zones: Vec<DropZone> = [far_high, target_zone("near", Rect.new(10.0, 10.0, 10.0, 10.0), "item")]
+    let priority_hit = resolve_target(Point.new(0.0, 0.0), .None, priority_zones, tag)
+    let .Some(chosen) = priority_hit else {
+        assert false
+        return
+    }
+    assert chosen.zone_index == 0
+    let left = target_zone("left", Rect.new(-20.0, -5.0, 10.0, 10.0), "item")
+    let right = target_zone("right", Rect.new(10.0, -5.0, 10.0, 10.0), "item")
+    let symmetric: Vec<DropZone> = [left, right]
+    let tie = resolve_target(Point.new(0.0, 0.0), .None, symmetric, tag)
+    let .Some(tie_hit) = tie else {
+        assert false
+        return
+    }
+    assert tie_hit.zone_index == 0
+    assert tie_hit.rect == Rect.new(-20.0, -5.0, 10.0, 10.0)
+}
+
+test "eligibility filters disabled zones wrong kinds and the source ID" {
+    let disabled = target_zone("disabled", Rect.new(0.0, 0.0, 50.0, 50.0), "item")
+    disabled.enabled = false
+    let wrong_kind = target_zone("wrong", Rect.new(0.0, 0.0, 50.0, 50.0), "other")
+    let self_zone = target_zone("src", Rect.new(0.0, 0.0, 50.0, 50.0), "item")
+    let accepted = target_zone("ok", Rect.new(0.0, 0.0, 50.0, 50.0), "item")
+    assert accepted.accepts_kind("item")
+    assert !accepted.accepts_kind("other")
+    let filtered: Vec<DropZone> = [disabled.clone(), wrong_kind.clone(), self_zone.clone()]
+    let zones: Vec<DropZone> = [disabled, wrong_kind, self_zone, accepted]
+    let tag = target_tag("src", "item")
+    let hit = resolve_target(Point.new(10.0, 10.0), .None, zones, tag)
+    let .Some(accepted_hit) = hit else {
+        assert false
+        return
+    }
+    assert accepted_hit.zone_index == 3
+    assert accepted_hit.reason == .PointerContainment
+    let empty = DropZone.new("empty", Rect.new(0.0, 0.0, 50.0, 50.0))
+    assert empty.accept_kinds.len() == 0
+    assert !empty.accepts_kind("item")
+    let only_empty: Vec<DropZone> = [empty]
+    assert resolve_target(Point.new(10.0, 10.0), .None, only_empty, tag) == .None
+    assert resolve_target(Point.new(10.0, 10.0), .None, filtered, tag) == .None
+}

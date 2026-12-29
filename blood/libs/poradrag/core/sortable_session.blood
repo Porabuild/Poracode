@@ -1,0 +1,117 @@
+namespace poradrag
+
+/// Lifecycle status of a drag session.
+@derive(Copy, Eq)
+pub enum SessionStatus {
+    /// The drag is in flight and may still preview, confirm, or cancel.
+    Active,
+    /// The drag committed its projected order.
+    Confirmed,
+    /// The drag was canceled and restored the baseline order.
+    Canceled
+}
+
+/// Failure from a drag-session operation.
+@derive(Copy, Eq)
+pub enum DragError {
+    /// The supplied current generation differs from the session's generation.
+    StaleGeneration,
+    /// The session was already confirmed or canceled.
+    AlreadyFinished,
+    /// The session was canceled and can no longer be confirmed.
+    Canceled,
+    /// The reorder itself was refused by board validation or constraints.
+    Reorder(ReorderError)
+}
+
+/// One in-flight sortable drag anchored to a board generation.
+///
+/// The session keeps the starting board private. Previews never mutate it, so
+/// repeated previews are idempotent, cancel always restores the baseline order,
+/// and confirm applies the requested move to the baseline exactly once.
+pub struct DragSession {
+    /// Model generation the drag started against.
+    pub generation: u64 = 0
+    /// Stable ID of the dragged item.
+    pub source_id: str = ""
+    priv baseline: Vec<SortableGroup> = []
+    priv status: SessionStatus = .Active
+}
+
+/// Starts an active drag session for `source_id` against `baseline`.
+///
+/// The generation token identifies the board state the drag belongs to.
+/// Callers increment their generation when an in-flight projection must be
+/// invalidated and pass the current value to every session operation.
+pub fn DragSession.new(generation: u64, source_id: str, baseline: Vec<SortableGroup>) -> DragSession {
+    DragSession {
+        generation,
+        source_id: source_id.clone(),
+        baseline: baseline.clone(),
+    }
+}
+
+/// Computes the projected order for an intent without mutating the session.
+///
+/// Returns `StaleGeneration` when `current_generation` differs from the
+/// session generation, `Canceled` after cancel, `AlreadyFinished` after
+/// confirm, and wraps reorder failures in `Reorder`.
+pub fn DragSession.preview(
+    session: DragSession,
+    current_generation: u64,
+    intent: MoveIntent,
+    rules: ReorderRules,
+) -> Result<ReorderOutcome, DragError> {
+    if current_generation != session.generation { return .Err(.StaleGeneration) }
+    if session.status == .Canceled { return .Err(.Canceled) }
+    if session.status != .Active { return .Err(.AlreadyFinished) }
+    match apply_move(session.baseline, session.source_id, intent, rules) {
+        .Ok(outcome) => .Ok(outcome.clone()),
+        .Err(error) => .Err(.Reorder(error)),
+    }
+}
+
+/// Confirms the drag with `intent` and closes the session.
+///
+/// A confirm on a canceled session returns `Canceled`; a second confirm
+/// returns `AlreadyFinished`; a generation mismatch returns `StaleGeneration`
+/// and leaves the session active. A refused move returns `Reorder` and leaves
+/// the session active. A valid move is applied to the baseline board once and
+/// marks the session confirmed; `MoveIntent.none` confirms as an unchanged
+/// drop that preserves the baseline order.
+pub fn DragSession.confirm(
+    mut session: DragSession,
+    current_generation: u64,
+    intent: MoveIntent,
+    rules: ReorderRules,
+) -> Result<ReorderOutcome, DragError> {
+    if current_generation != session.generation { return .Err(.StaleGeneration) }
+    if session.status == .Canceled { return .Err(.Canceled) }
+    if session.status != .Active { return .Err(.AlreadyFinished) }
+    match apply_move(session.baseline, session.source_id, intent, rules) {
+        .Ok(outcome) => {
+            session.status = .Confirmed
+            .Ok(outcome.clone())
+        }
+        .Err(error) => .Err(.Reorder(error)),
+    }
+}
+
+/// Cancels the drag and returns the baseline board order.
+///
+/// A stale generation returns `StaleGeneration` without touching the session,
+/// so an outdated cancel cannot restore old order over a newer model. An
+/// already finished session returns `AlreadyFinished`. Otherwise the session
+/// becomes canceled and the starting baseline groups are returned.
+pub fn DragSession.cancel(
+    mut session: DragSession,
+    current_generation: u64,
+) -> Result<Vec<SortableGroup>, DragError> {
+    if current_generation != session.generation { return .Err(.StaleGeneration) }
+    if session.status != .Active { return .Err(.AlreadyFinished) }
+    session.status = .Canceled
+    .Ok(session.baseline.clone())
+}
+
+/// Read the lifecycle state without borrowing or copying the starting board.
+pub fn DragSession.phase(session:DragSession) -> SessionStatus {session.status}

@@ -1,0 +1,52 @@
+namespace poradrag
+
+test "closest drop resolves to the nearest visible edge, rejects disabled sources and invalid geometry" {
+    let source=DragTag {id:"s",kind:"card"}
+    let small=target_zone("small",Rect.new(12.0,0.0,2.0,8.0),"card")
+    let canvas=target_zone("large",Rect.new(2.0,0.0,800.0,80.0),"card")
+    let zones:Vec<DropZone>=[small,canvas]
+    let pointer=Point.new(0.0,2.0)
+    let .Some(hit)=resolve_target(pointer,.None,zones,source) else {assert false;return}
+    assert hit.zone_index==1 && hit.reason==.ClosestFallback
+    zones[1].clips.push(Rect.new(100.0,0.0,30.0,30.0))
+    let .Some(other)=resolve_target(pointer,.None,zones,source) else {assert false;return}
+    assert other.zone_index==0
+    assert resolve_target(Point.new(std.f64.INFINITY,0.0),.None,zones,source).is_none()
+    assert Rect.new(std.f64.INFINITY,0.0,1.0,2.0).is_empty()
+    assert Rect.new(0.0,0.0,1.0,std.f64.INFINITY).is_empty()
+    source.disabled=true
+    assert resolve_target(Point.new(12.0,2.0),.None,zones,source).is_none()
+}
+
+test "drop intent rejects ambiguous boards and out-of-range or locked fallbacks" {
+    let rules=DropResolutionRules {allow_index_fallback:true}
+    let list:Vec<SortableGroup>=[SortableGroup.from_ids("a",["one","two","three"])]
+    assert resolve_drop_intent(list,"one",.None,.Some(3),rules).kind==.None
+    assert resolve_drop_intent(list,"one",.None,.Some(99999),rules).kind==.None
+    list[0].items[1].disabled=true
+    assert resolve_drop_intent(list,"one",.None,.Some(1),rules).kind==.None
+    let choice=HoverTarget.new("three",.Before)
+    assert resolve_drop_intent(list,"one",.Some(choice.clone()),.Some(3),rules).kind==.Item
+    list.push(SortableGroup.from_ids("b",["one"]))
+    assert resolve_drop_intent(list,"one",.Some(choice),.Some(2),rules).kind==.None
+}
+
+test "large board sessions preserve every unrelated item and reject stale operations even after confirmation" {
+    let items:Vec<SortableItem>=[]
+    for i in 0..256u64 {items.push(SortableItem.new("item-$i"))}
+    let list:Vec<SortableGroup>=[SortableGroup.new("group",items)]
+    let session=DragSession.new(91,"item-100",list)
+    assert session.phase()==.Active
+    let action=MoveIntent.at_index(222)
+    let .Ok(result)=session.confirm(91,action,ReorderRules {}) else {assert false;return}
+    assert result.from_index==100 && result.to_index==222 && result.from_group=="group" && result.to_group=="group"
+    assert result.moved && session.phase()==.Confirmed && result.groups[0].items.len()==256
+    for i in 0..256u64 {
+        let expected=if i==222 {100u64} else if i>=100 && i<222 {i+1} else {i}
+        assert result.groups[0].items[i].id==list[0].items[expected].id
+    }
+    assert session.confirm(92,action,ReorderRules {}) is .Err(.StaleGeneration)
+    assert session.preview(92,action,ReorderRules {}) is .Err(.StaleGeneration)
+    assert session.cancel(92) is .Err(.StaleGeneration)
+    assert session.phase()==.Confirmed
+}

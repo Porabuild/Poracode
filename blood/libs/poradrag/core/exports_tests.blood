@@ -1,0 +1,22 @@
+namespace poradrag
+
+test "reorder ABI rejects malformed input and ambiguous, stale or oversized identities without partial writes" {
+    let list=[97u8,0,98,0,99,0]
+    let out=[17u8,17,17,17,17,17]
+    assert reorder_into(list,0,2,mut out[0..4])==6
+    assert reorder_into(list,3,1,mut out)==0
+    assert reorder_into(list,0,3,mut out)==0
+    assert reorder_into([97u8,0,97,0],0,1,mut out)==0
+    assert reorder_into([97u8,0,0],0,1,mut out)==0
+    assert reorder_into([255u8,0],0,0,mut out)==0
+    assert reorder_into([97u8],0,0,mut out)==0
+    for byte in out {assert byte==17}
+    assert reorder_into(list,0,2,mut out)==6
+    assert out[0]==98 && out[2]==99 && out[4]==97 && out[5]==0
+    assert reorder_into(list,2,0,mut out)==6
+    assert out[0]==99 && out[2]==97 && out[4]==98
+    let a:Vec<u8>=[]
+    for _i in 0..4097 {a.push(97)}
+    a.push(0)
+    assert reorder_into(a.view_of(),0,0,mut out)==0
+}
