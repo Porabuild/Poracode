@@ -115,17 +115,17 @@
     "upstream.posix.serve_survives_client_disconnect_and_readopts_on_reconnect": 1,
     "upstream.posix.short_executor_reconnect_and_retirement": 1
   },
-  "source": "76ab6fea60bb6bdaa7e1500c8a0f2652501da618548e4903602ff3b6ef8bbeed",
+  "source": "65dce8a65c028e60bf82f915694b210a62505d78fc93bf623067bab7a90a2c5b",
   "reference": "c9aa10f792dca0885ca2c63d32838ebc622c6180333a844c2f60835b86ce58b1",
   "rust": "82a76efcbd92ca65a5731ed206c4b8341424d3ba15d686d17b280c0680ce4509",
   "blood": "0ffeb9617215fd4aa6eabb83050b71e1a3b86919ed6c92de2d1e086cd3131cee",
-  "hostd": "6863e85b3d5488dfbac77a58aaef5b3974c53b296693371d6a69310ee5e31d2f",
+  "hostd": "f8fbe71c2d7b74d2c2413d70fe0053028b78396dd88659ab040edfcddd60d297",
   "stack": {
     "rust": {
       "credstore": "b155c8bf014d59040b721b0657b627ba66d8ea111868e6bafec649451ab446f2",
       "usage-scanner": "5c47f0ae5befaa5a07023af0fcf2bb77e224f97e511178b807899b715ed1dbb9",
       "relay-server": "937267a2c3a502ff1b698538f791eaac2cebe1d06ca4d224800bbafd6f28f349",
-      "git-helper": "3ab6a0829a811f5bfa8b1ee39e7fa9b7d86c27bb1c9489af9fd8fe3c9cbc7b64",
+      "git-helper": "60dc9a4b48a7bcb359f63646b08688344b748599f0544cc18c1df41e949133a9",
       "mcp-relay": "81a279268460a5dab65757db306aa3cbda17cfe29e117b43fd215b5ac19756d3",
       "execd": "82a76efcbd92ca65a5731ed206c4b8341424d3ba15d686d17b280c0680ce4509"
     },

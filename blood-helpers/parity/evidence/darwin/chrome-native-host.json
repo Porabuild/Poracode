@@ -36,9 +36,9 @@
     "upstream.host.returns_live_bridge_tokens_newest_first": 1,
     "upstream.host.withholds_bridges_from_other_origins_and_bad_requests": 1
   },
-  "source": "c137b13050ed7dd5974a12daeef6a15f88682e01111b788ce10f7e178efb677f",
+  "source": "f5b4b0415c5b12ac98682ad3f93e348ef163e08d0d06c2802cf63011b5dba3ff",
   "reference": "3a684bd337582dd677440ffb50f55daaf145fd02d9d599d609632c04146753db",
   "rust": "5eae1ddf6701e43828f553a97d19cfa04dfc9ffcb36632f3005f8be3a284db25",
   "blood": "5901a9b353a28331c774f73da22877f7dcb43e4ba30ba2c29ce35be7f79f79dd",
-  "hostd": "6863e85b3d5488dfbac77a58aaef5b3974c53b296693371d6a69310ee5e31d2f"
+  "hostd": "f8fbe71c2d7b74d2c2413d70fe0053028b78396dd88659ab040edfcddd60d297"
 }

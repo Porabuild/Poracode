@@ -180,7 +180,11 @@ priv fn Sent.accept(sent: Sent, out: Vec<u8>, count: i64) -> Json needs { oscryp
     }
     let reply = need(parse_record(answer.body), BAD_REPLY)?
     if !reply.counts("version", 2) || !reply.is("requestId", sent.id) || !reply.is("ownerGeneration", sent.generation) { fail Failure { text: BAD_REPLY } }
-    if reply.at("ok").as_bool() == Option.Some(false) { fail Failure { text: "Host control request refused: ${need(reply.at("error").text("code"), BAD_REPLY)?}." } }
+    if reply.at("ok").as_bool() == Option.Some(false) {
+        let code = need(reply.at("error").text("code"), BAD_REPLY)?
+        // Nothing was changed: the host remembers each change for a minute.
+        fail Failure { text: if code == "capacity" { "The server takes 64 changes a minute. Try again in a minute." } else { "Host control request refused: $code." } }
+    }
     if !reply.is_true("ok") || answer.status != 200 { fail Failure { text: BAD_REPLY } }
     reply.at("result")
 }

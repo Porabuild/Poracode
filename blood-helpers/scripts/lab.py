@@ -38,6 +38,11 @@ EXT = ".exe" if WINDOWS else ""
 SYSTEM = platform.system().lower()
 
 
+def release_flags(helper):
+    # The CLI waits for people, files and the host: a small program starts and works as fast as a large one.
+    return ["--release", *(["--opt", "s"] if helper == "poracode-cli" else [])]
+
+
 def supported(system=SYSTEM):
     return tuple(h for h in HELPERS if system in TARGETS[h])
 

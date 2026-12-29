@@ -9,7 +9,7 @@ import tempfile
 
 import macos_release
 from build import blood, compiler_env, copy_workspace
-from lab import BIN, ENTRIES, ROOT, SYSTEM, digest, executable, identical, require, sandbox, supported
+from lab import BIN, ENTRIES, ROOT, SYSTEM, digest, executable, identical, release_flags, require, sandbox, supported
 
 
 def main():
@@ -46,7 +46,7 @@ def main():
                 foreign = executable(built, helper)
                 require(native.is_file(), f"build {helper} for arm64 first")
                 blood(env, "build", ENTRIES[helper], "--target", "x86_64-apple-darwin",
-                      "--release", "-o", foreign, cwd=stage)
+                      *release_flags(helper), "-o", foreign, cwd=stage)
                 if helper == "poracode-cli":
                     macos_release.finish(foreign)
                 merged = executable(out, helper)

@@ -43,7 +43,7 @@ The size of a single program changed between 0% and -3.2%. "Level" means that th
 
 ## Wave 2B: `poracode-cli`
 
-[`poracode-cli/`](poracode-cli/) is the only `poracode` CLI. It replaces the [Rust CLI](../native/poracode-cli/) and the server CLI in Node on every channel: as `bin/poracode` in the standalone archives and the container, and as the command of the desktop app. It never starts Node. The Rust source stays as the reference that CI compares with, and no package contains it. `lib/server.cjs` stays in the server archive only for the SSH runtime.
+[`poracode-cli/`](poracode-cli/) is the only `poracode` CLI. It replaces the [Rust CLI](../native/poracode-cli/) and the server CLI in Node on every channel: as `bin/poracode` in the standalone archives and the container, and as the command of the desktop app. It never starts Node. The Rust source stays as the reference that CI compares with, and no package contains it. The commands in Node are gone from `src/server`. What is left of `lib/server.cjs` starts the host for the SSH runtime and for services and upgraders of earlier releases, answers `pair --json` and `status --json`, adds the migrations to `doctor --json` and hands every other command to this program.
 
 | Part                                                       | Modules                                                                                                                        |
 | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
@@ -79,7 +79,9 @@ The Rust CLI never had these commands and handed them to the server CLI in Node.
 | Terminal UI, first start                   | `tui`, `tui_files`, `pairing_link`, `setup`                                                                                                                                                                                                   |
 | Tasks                                      | `run`, `run_args`, `run_choices`, `run_questions`, `provider_runtimes`, `own_host`                                                                                                                                                            |
 
-**How it was compared.** [verify_admin_cli.py](scripts/verify_admin_cli.py) runs a scripted host that checks every signature. It compares output, exit code, written files and the exact requests with the server CLI: 1,900 comparisons on macOS, with random command lines, questions at a terminal, interrupted logins and damaged replies. The answers of Node are recorded in [admin_cli.json](scripts/fixtures/admin_cli.json), so CI needs no Node bundle and the reference outlives the Node CLI. Record them again with `--node <lib/server.cjs> --record` after a wanted change. On Windows, cases with a terminal or with POSIX paths are left out.
+**How it was compared.** [verify_admin_cli.py](scripts/verify_admin_cli.py) runs a scripted host that checks every signature. It compares output, exit code, written files and the exact requests with the server CLI: 1,900 comparisons on macOS, with random command lines, questions at a terminal, interrupted logins and damaged replies. The answers of Node are recorded in [admin_cli.json](scripts/fixtures/admin_cli.json), so CI needs no Node bundle and the reference outlives the Node CLI. `--node <lib/server.cjs> --record` can record them again from a release that still had the commands. On Windows, cases with a terminal or with POSIX paths are left out.
+
+[cli-host-qualification.mjs](../scripts/cli-host-qualification.mjs) runs 78 administration and task commands against the real host of the same archive, with a scripted agent, on every system of the server qualification.
 
 Both CLIs also administered one real host. Tasks ran there against a small ACP agent: a new task, a resumed one, a stopped one, a permission question, a private host and one that `-p` started in the background. No test used a real provider account or a real OAuth login.
 
@@ -98,12 +100,13 @@ The real terminal UI of a published Nightly was downloaded by the CLI, checked, 
 - `backup --to` needs a stopped server. The server CLI also copied from a running one.
 - A key press edits a question only at its end. There are no arrow keys.
 
+**On real machines.** [service-qualification.mjs](../scripts/service-qualification.mjs) runs the whole life of the background service with the launchd, systemd and Task Scheduler of CI. On Windows a new ordinary user does this, since administrators are refused. [server-n1-qualification.mjs](../scripts/server-n1-qualification.mjs) fills the newest published release with a project, a terminal, a goal and a receipt, upgrades it to the candidate and looks for all of it. `update` also replaced a running installation with a Nightly from GitHub.
+
 **What was not tested.**
 
 - On Windows, the comparison leaves out the cases that need a shell script as a helper: signals and exit codes of a child, the choice of the backend, the terminal UI and `up` with questions. `check_parity.py` lists the flags and commands without a comparison.
-- On Windows, no test starts the service with the real Task Scheduler. The CI machines run as administrator, for whom it is refused. [service-qualification.mjs](../scripts/service-qualification.mjs) runs the whole life of the service with the real launchd and systemd of CI.
-- No Mac with macOS 13 or 14 started the program. Its version stamp is 13.0, and it needs no function that is newer.
-- `update` never downloaded from GitHub. A fixture host answers in place of its download client. The terminal UI, which uses the same client, did.
+- No Mac with macOS 13 or 14 started the program, and GitHub no longer has any. The oldest one of CI is macOS 15. The program is stamped 13.0 and needs no function that is newer.
+- No test used a real provider account.
 
 **Domain names.** A relay host follows the rules of the `idna` crate, with tables that [idna_tables.py](scripts/idna_tables.py) takes from the Unicode crates in `native/Cargo.lock`. The comparison covers every character in six positions and more than 20,000 other names, and fails when a new crate version needs new tables. The tables add 82 KB.
 
@@ -132,7 +135,7 @@ The real terminal UI of a published Nightly was downloaded by the CLI, checked, 
 | Clean release build, s           |      8.77 |      2.08 |   -76% |
 | Repeated check, ms               |     148.1 |      48.0 |   -68% |
 
-The raw samples are in [benchmarks.json](parity/benchmarks.json). They were taken before the [commands for the running host](#commands-for-the-running-host), which the Rust CLI does not have. With them the stripped Blood program has 2,134,608 bytes, 13% more than Rust, and still starts as fast: 7.5 ms against 8.0 ms with `--version` on a busy machine, where the server CLI in Node takes 150 ms and 94 MiB. The universal macOS program is `59f12402ebd20859908df9b925218732776a00dbbf2be97bd6000a48bc48aaac`.
+The raw samples are in [benchmarks.json](parity/benchmarks.json). They were taken before the [commands for the running host](#commands-for-the-running-host), which the Rust CLI does not have. The program is now built with `--opt s`. With all commands it has 1,772,160 bytes stripped, 6% less than Rust, against 2,134,624 with the default options. It starts as fast (5.7 ms against 5.9 ms) and prints the last 20,000 lines of a long log in 114 ms against 123 ms. `--opt z` saves another 176 KB and needs 158 ms for the log. The server CLI in Node took 150 ms and 94 MiB for `--version`. The universal macOS program is `a7f9a6bdb0e1386cf2250ed3a000ef927c1b347f1392bcb8a0cbff9bec52abb3`.
 
 ## Verified ledger and paired comparisons
 
@@ -201,7 +204,7 @@ The hashes below identify the qualified release executables before application s
 | Windows x64     | chrome-native-host | `a892669b32e8ce0940430715853703c36436bbd735d08f51dcfc7f5a2706e762` |
 | macOS x64       | chrome-native-host | `362d4703efd90ba0bad0828cab89c6e826496fb60371ec15d7c8d1b92fa60ccf` |
 | macOS universal | chrome-native-host | `199b63c77711edf3e468e7071ef7609caeaca5693056d3661f1268f5c2522539` |
-| macOS arm64     | poracode-cli       | `f745e8a0755c13ca17b8e2a13e93a4916491fd00f34995c9c20d67428dd51971` |
+| macOS arm64     | poracode-cli       | `67b022ecfc7efae1a58a03333513789a533bd988ba758c2fbeeaf43e1bb435e6` |
 | Linux arm64     | wslfs              | `b629262ff60679ac46490150814152b06c1e1b85b1b33799ff173c63f4ff89b8` |
 | Linux arm64     | wslexec            | `a5fbd356fdf71d5947992a1692351bb835c6dd4cc474da45bf9eab42d9557469` |
 | Windows x64     | service-launcher   | `ad7478dceaf468b4f32d37a715da9e51e0c0ec95930d85db91684d930a8778e7` |

@@ -8,7 +8,7 @@ import subprocess as sp
 import tempfile
 from pathlib import Path
 
-from lab import BIN, ENTRIES, HELPERS, ROOT, SYSTEM, WINDOWS, executable, require, supported
+from lab import BIN, ENTRIES, HELPERS, ROOT, SYSTEM, WINDOWS, executable, release_flags, require, supported
 
 
 def compiler():
@@ -119,11 +119,11 @@ def main():
                 parser.error(f"unknown helper {helper} for this system")
             target = executable(BIN, helper)
             if args.linux_musl_prefix and helper != "execd":
-                blood(static_env, "build", ENTRIES[helper], "--target", triple, "--release", "-o", target,
+                blood(static_env, "build", ENTRIES[helper], "--target", triple, *release_flags(helper), "-o", target,
                       cwd=portable)
                 require(linux_release.linkage(target)["static"], f"{helper} still requires a dynamic loader")
             else:
-                blood(env, "build", ENTRIES[helper], "--release", "-o", target)
+                blood(env, "build", ENTRIES[helper], *release_flags(helper), "-o", target)
             if WINDOWS:
                 import windows_release
                 windows_release.finish(env, helper, target)
