@@ -36,9 +36,9 @@
     "upstream.forwarder.binary_hello_matches_prepare_contract": 1,
     "upstream.forwarder.binary_retries_and_survives_failures": 1
   },
-  "source": "5448b982529eac6301dbfb5774bf2613fd66d39325b9ad1d4211abc2bdbf2ff7",
-  "reference": "d5a1dd00917aa3499871615a7ec41bfb3e37659b6dd8f36fcf0c1c1a1899b703",
-  "rust": "4e738e7964d541b54f5dbba1516f87089d50c9895ed75ae377e1e3b4b53ec414",
+  "source": "80b2c9f581c9f97718212941f4a21ecddac1b705aa39169a8226b30b9a8147c1",
+  "reference": "6200cb3fc344d0da058ffd9fa863d5281567269dd0e895117b926d0c946eaa16",
+  "rust": "0d8e8293cfa5e84f442a865e15015e4788ff39b6d93e45debb48c1404d06b629",
   "blood": "3366f81da1a1532bd1c2c8958563f4cdbd6dc1210ff34e621a243e7978d64322",
-  "hostd": "804d88d1b033fb6cca9083e81c2ecc359091751c7f465399ecf7d5ae89a5f96e"
+  "hostd": "6d1db63dbd06afb7a9885ac10efbefc37b46f486ffa7b6e53563662f07ae54fe"
 }

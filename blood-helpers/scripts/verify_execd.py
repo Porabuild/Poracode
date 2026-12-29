@@ -293,6 +293,11 @@ def detached_bridge(pair, root, env):
             # open, so the bridge must discover the failed output on its own.
             bridge_write(child, {"type": "input", "data": encoded(b"ping\r")})
             require(child.wait(timeout=6) != 0, "disconnected PTY reported success")
+            # Windows ends a killed process after the call that kills it. The Rust helper exits
+            # without waiting, and its child was still there for up to 3 ms in 12 of 257 runs.
+            deadline = time.monotonic() + (1 if WINDOWS else 0)
+            while alive(start["pid"]) and time.monotonic() < deadline:
+                time.sleep(0.002)
             require(not alive(start["pid"]), "PTY child outlived disconnected output")
             return child.returncode, child.stderr.read()
     pair.compare("pty.detached", exercise)
