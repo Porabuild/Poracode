@@ -643,7 +643,7 @@ The PWA's separate localStorage cache and the publisher's feed shape are unchang
   - Old artifacts: The staged manifest is the download trust root; unknown formats are refused as "TUI not available" before any download. A bump needs every stager and the reader updated together.
 - **TUI launch bootstrap**
   - Version constant: `src/shared/tuiBootstrap.ts` `TUI_BOOTSTRAP_VERSION` (3; v2 adds the `auth` discriminator: `pairing` vs `session`; v3 adds optional `server` for a paired remote host)
-  - Mirrored copies / consumers: Writer `src/server/cliTui.ts` `createTuiBootstrap`; reader `tui/src/bootstrap.ts` `readTuiBootstrap`
+  - Mirrored copies / consumers: Writers `src/server/cliTui.ts` `createTuiBootstrap` and `TUI_BOOTSTRAP` in `blood-helpers/poracode-cli/tui.blood`; reader `tui/src/bootstrap.ts` `readTuiBootstrap`
   - Old artifacts: CLI and TUI ship together; either side parsing the wrong version refuses (`UnsupportedTuiBootstrapVersionError`), never degrades — an unknown or future bootstrap exits code 2 before the TUI starts. `args.repositories` (`--repo`) is optional within v3: the schema is strict, so a TUI without it refuses the launch. Pre-upgrade refusal covered in `cliTui.test.ts`/`bootstrap.test.ts`.
 - **TUI persisted owner session**
   - Version constant: `src/shared/tuiSession.ts` `TUI_SESSION_VERSION` (1; `<profile>/tui/session.json` for the local host, `<profile>/tui/servers/<id>/session.json` per paired host; 0600; `session.lock` mutex beside each)
@@ -857,7 +857,7 @@ Custom native ACP registration uses closed local admin v16 (HOST_ADMIN_V16_VERSI
   - Mirrored copies / consumers: Local admin v8, `sessions list/inspect/stop --json`
   - Old artifacts: Format 1 bodies use persisted-profile scope, curated metadata, opaque existing database cursors and explicit confirmed retirement. Private configuration/provider session identities, future bodies and mismatched selected IDs refuse rather than being printed. History and database schemas remain unchanged.
 - **CLI resolved launch configuration**
-  - Version constant: `src/server/cliConfigure.ts` `CLI_EFFECTIVE_CONFIG_VERSION` (1)
+  - Version constant: `src/server/cliConfigure.ts` `CLI_EFFECTIVE_CONFIG_VERSION` (1); `blood-helpers/poracode-cli/configure.blood` prints 2, which adds the source `settings` and describes the native host
   - Mirrored copies / consumers: `configure --effective --json`, operator scripts
   - Old artifacts: New format 1 view; scripts check its formatVersion. Saved configuration, existing --show and local-admin request versions remain unchanged.
 - **CLI detailed running-owner status**
@@ -868,14 +868,18 @@ Custom native ACP registration uses closed local admin v16 (HOST_ADMIN_V16_VERSI
   - Version constant: `packages/poracode-cli/lib/completion.mjs` `CLI_COMPLETION_VERSION` (1)
   - Mirrored copies / consumers: Launcher and bundled server, generated Bash/Zsh/Fish/PowerShell scripts, `completion --json`
   - Old artifacts: Closed query/catalog version 1 is independent of host administration. Scripts validate the response header; unknown query versions refuse before runtime/profile/owner effects. Query words are data, not CLI operations. Both entrypoints use the same source; script versions derive from the constant.
-- **Desktop CLI bootstrap**
-  - Version constant: `packages/poracode-cli/lib/desktopBundle.mjs` `DESKTOP_CLI_BOOTSTRAP_VERSION` (1), mirrored by `src/server/cli.ts` `DESKTOP_CLI_INTEGRATION_VERSION` (1) and `desktopBundle.d.mts`
-  - Mirrored copies / consumers: `scripts/prepare-desktop-cli.mjs`, packaged `desktop-cli/manifest.json`, generated command and bootstrap, private in-process `runDesktopCli` entry
-  - Old artifacts: New closed format 1 binds channel, command, app/Electron versions, selected executable and hashed first-party files. Its prospective command policy is poracode for Stable and poracode-next for Nightly; mismatched names refuse without rewriting old metadata. Profile namespaces stay unchanged. Unsupported/mixed/future metadata or entry versions refuse before delegation; no runtime download fallback. Verified code is retained through an in-process Node loader for lazy imports; the entry retains the verified build identity without serializing it into env or IPC. Existing prefix layout 1, host-control/admin protocols and native-service registration remain unchanged. PATH registration is separate.
+- **Desktop CLI package manifest**
+  - Version constant: `packages/poracode-cli/lib/desktopBundle.mjs` `DESKTOP_CLI_MANIFEST_VERSION` (2), mirrored by `blood-helpers/poracode-cli/desktop.blood` `DESKTOP_MANIFEST` and `desktopBundle.d.mts`
+  - Mirrored copies / consumers: Writer `scripts/prepare-desktop-cli.mjs` (packaged `desktop-cli/manifest.json` and launcher, marker `poracode-desktop-cli-v2`); readers are the native program, `src/main/desktopCliRegistration.ts`, `build/after-pack.cjs`, `build/linux-cli.cjs` and `scripts/qualify-desktop-launch.mjs`
+  - Old artifacts: Format 2 starts the native program `cli/<target>/poracode-cli[.exe]` (`runtime: "native"`). Format 1 started Electron as Node with `bootstrap.mjs` and `app.asar/dist/cli-runtime`; packages no longer contain these. The manifest, the launcher and the program ship in one package and are replaced together, so there is no migration: the native program, registration and qualification refuse another format. `files` lists only the launcher, because signing changes the program after staging. Command names, profiles and `DESKTOP_CLI_INTEGRATION_VERSION` (1) in `src/server/cli.ts`, which no package calls now, are unchanged. Pre-upgrade refusal covered in `prepare-desktop-cli.test.mjs`.
+- **AppImage command entry**
+  - Version constant: Markers `poracode-appimage-cli-v2` (`src/main/desktopCliAppImage.ts`) and `poracode-appimage-cli-entry-v2` (`build/linux-cli.cjs`)
+  - Mirrored copies / consumers: The registered shim sets `PORACODE_APPIMAGE_CLI=1`; AppRun removes it and starts the native program of the fresh mount
+  - Old artifacts: AppRun has no general `ELECTRON_RUN_AS_NODE` entry any more. It still accepts the exact shape of the v1 shim (`-e <bootstrap> -- poracode ...`), because the image can be updated before the desktop app starts and replaces that shim. A v2 shim with an older image (a downgrade) opens the desktop app instead of the command. Covered in `desktopCliAppImage.test.ts`.
 - **Desktop CLI command registration**
   - Version constant: `src/main/desktopCliRegistration.ts` `DESKTOP_CLI_REGISTRATION_VERSION` (1), `build/desktop-cli.nsh` `PORACODE_CLI_REGISTRATION_VERSION` (1)
-  - Mirrored copies / consumers: macOS OS-local JSON under appData; Windows registry32 `HKCU\Software\Poracode\DesktopCli\<channel>\Registration`; staged NSIS channel/command/hash constants
-  - Old artifacts: Separate closed OS format 1 readers record binding custody, installation UUID and native account. macOS records uid, selected executable, launcher path/hash and symlink. Windows records SID, prepared/installed/removing state, selected prefix/command/hash, whether the PATH entry was added and the original value kind/presence. Future/foreign/partial layouts refuse; removals preserve unrelated bytes. No host-profile/service/credential format changes.
+  - Mirrored copies / consumers: macOS/Linux OS-local JSON under appData; Windows registry32 `HKCU\Software\Poracode\DesktopCli\<channel>\Registration`; staged NSIS channel/command/hash constants
+  - Old artifacts: Separate closed OS format 1 readers record binding custody, installation UUID and native account. macOS and Linux record uid, selected executable, launcher path/hash and symlink. Windows records SID, prepared/installed/removing state, selected prefix/command/hash, whether the PATH entry was added and the original value kind/presence. Future/foreign/partial layouts refuse; removals preserve unrelated bytes. No host-profile/service/credential format changes. Launcher v2 keeps format 1: ownership is the record, never the marker in the launcher. The link (macOS, deb, pacman) and the PATH entry (Windows) point at the same path as before, and the recorded digest is refreshed. An AppImage shim is replaced when its bytes match the record; edited bytes are preserved. Pre-upgrade cases are in `desktopCliRegistration.test.ts` and `scripts/fixtures/desktop-cli-registration.nsi`.
 - **CLI public inventories**
   - Version constant: `src/shared/hostAdminProtocol.ts` `HOST_ADMIN_INVENTORY_FORMAT_VERSION` (1)
   - Mirrored copies / consumers: Local admin projections, `plugins list/refresh --json`, `mcp list/inspect --json`, `providers drivers --json`
@@ -939,7 +943,6 @@ Custom native ACP registration uses closed local admin v16 (HOST_ADMIN_V16_VERSI
 - **Optional Blood helpers**
   - `poracode-hostd --helper-plan-v1` checks the same helper protocols under `resources/blood-helpers`, including both executor handshakes: eight programs on every system, plus `wslfs` and `wslexec` on Linux and the service launcher and PTY job owner on Windows. The executor, launcher and job owner keep their v1 manifests. Each other manifest adds per-target sizes and SHA-256 digests of the final binaries.
   - The launcher and job owner have no `--hello`. They are verified by digest and their `--version` line. A Windows package can also carry the Linux `hook`, `wslfs` and `wslexec` images for WSL, verified by digest alone. Without them WSL keeps the Rust helpers. A distribution whose Blood image does not start also returns to Rust until the host ends.
-  - The set also carries `cli/<target>/poracode-cli`. No host, launcher or installer starts it: the plan does not name it, and `resources/cli` stays the Rust program. It reads and writes the same upgrade journal, install lock, service records and settings as the Rust CLI, so a change of one of those formats needs the same change in `blood-helpers/poracode-cli`.
   - The desktop accepts a plan only if every program of its own system is present, so an older `poracode-hostd` selects Rust.
   - An installed Windows service keeps the launcher recorded by digest in its registration. Pinned service images never include Blood.
   - Existing settings default to Rust. The remote-v3 settings additions are optional, and the host supplies `experimentalRuntime` only on reads and acknowledged writes. Missing or incompatible resources fall back to Rust before the supervisor starts.
@@ -1011,10 +1014,10 @@ Custom native ACP registration uses closed local admin v16 (HOST_ADMIN_V16_VERSI
   - Version constant: `native/relay-server/src/protocol.rs` `PROTOCOL_VERSION` (`3`), `src/shared/remote/relayProtocol.ts` `PORACODE_RELAY_PROTOCOL_VERSION` (`3`), crate `0.1.0`
   - Mirrored copies / consumers: `scripts/prepare-relay.mjs`, `resources/relay/<target>/poracode-relay`
   - Old artifacts: `PORACODE_RELAY_USE_NODE` and `relay.cjs` are deleted; relay startup requires `poracode-relay --serve` and refuses mismatched versions.
-- **Native CLI (`poracode-cli`)**
-  - Version constant: `native/poracode-cli/src/hello.rs` `PROTOCOL_VERSION` (1), `backup.rs` `BACKUP_MANIFEST_VERSION` (1), `status.rs` `OWNER_JSON_FORMAT_VERSION` (1), workspace `0.1.0`
-  - Mirrored copies / consumers: `scripts/prepare-cli.mjs`, `resources/cli/<target>/poracode-cli`, `packages/poracode-cli`
-  - Old artifacts: Staging checks `--hello` (`protocolVersion` 1, workspace version). Unknown backup/owner manifest versions refuse before effects.
+- **CLI (`poracode-cli`)**
+  - Version constant: `blood-helpers/poracode-cli/usage.blood` `PROTOCOL_VERSION` (1) and `HELPER_VERSION` (0.1.0); `backup.blood` writes manifest version 1; `status.blood` reads owner format 1
+  - Mirrored copies / consumers: `scripts/prepare-cli.mjs`, `resources/cli/<target>/poracode-cli`, `packages/poracode-cli`; `native/poracode-cli/src/hello.rs`, the Rust reference that is not packaged. It reads and writes the same upgrade journal, install lock, service records and settings as earlier Rust releases, so a change of one of those formats needs a plan for both directions of an upgrade.
+  - Old artifacts: Staging checks `--hello` (`protocolVersion` 1, workspace version). Unknown backup/owner manifest versions refuse before effects. A Rust release updates to a Blood one with its own updater. `serve` passes `--build-version` alone, because earlier releases recognize a directly started owner by its other build fields. A service that the server CLI in Node registered (`service-registration.json`) is not taken over; `doctor` says how to remove it.
 
 ### Test and QA formats
 

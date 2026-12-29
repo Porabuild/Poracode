@@ -113,9 +113,8 @@ Activation revalidates actual staged database/file hashes and deliberately
 settles credential custody before the staged root may start services. The
 desktop's own plain-root upgrade is no longer manual: the automatic promotion
 stages and activates the historical profile on the first managed launch (see
-the promotion section below), while an explicitly staged offline backup still
-requires the deliberate `poracode-server activate` step — automatic promotion
-never activates an import it did not stage itself. Recovery for legacy
+the promotion section below), and it never activates an
+import that it did not stage itself. Recovery for legacy
 settings/key state without `state.sqlite` also remains open; manual marker
 edits or moving the old directory are not a supported activation.
 
@@ -174,13 +173,9 @@ The promotion refuses loudly rather than guessing when:
 - both roots exist with data and `R.host-v1` is not this promotion's own
   completed or interrupted staging (two independent roots are an operator
   decision, never a launch heuristic);
-- `R.host-v1` is a staged import whose receipt names a DIFFERENT source —
-  an explicitly staged offline backup must be activated deliberately with
-  `poracode-server activate` and is never auto-activated;
+- `R.host-v1` is a staged import whose receipt names a DIFFERENT source,
+  which is never auto-activated;
 - the owned root's manifest, receipt or activation record is unreadable.
-
-The manual `activate` command remains the explicit override path and works
-unchanged for staged imports.
 
 ### Rollback
 
@@ -189,10 +184,11 @@ its own WAL into the database during the pre-staging checkpoint), so `R`
 remains the exact pre-promotion copy. To roll back: stop every owner of the
 namespace (the lease proves it), then delete or rename `R.host-v1` — the next
 desktop launch re-promotes from `R`, or the plain root can be used directly
-by a pre-unification binary. Going forward, `poracode-server backup --to
+by a pre-unification binary. Going forward, `poracode backup --to
 <directory>` captures a verified, receipted copy of the owned root
-(`R.host-v1`) including its schema version and credential mode; restore it by
-staging that directory and running `poracode-server activate`.
+(`R.host-v1`) including its schema version and credential mode. To restore it, stop the server and put that
+directory in place of `R.host-v1`. It works only at this path, which its
+manifest names.
 
 ### Credential custody after a promotion
 

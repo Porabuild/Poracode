@@ -139,14 +139,14 @@ Download the latest release for your platform from the [releases page](https://g
 
 ### Command line
 
-The `poracode` CLI (terminal UI, server, web app, and one-shot prompts) installs from a self-contained release archive with a native CLI, so no npm or compiler is needed. The server runs without Node.js; other commands, such as the terminal UI and one-shot prompts, need it:
+The `poracode` CLI (terminal UI, server, web app, and one-shot prompts) is a native program in a self-contained release archive, so no Node.js, npm or compiler is needed. Only agents that run through a Node SDK, such as Claude, need Node.js 24.10 or later:
 
 ```sh
 curl -fsSL https://poracode.com/install.sh | sh      # macOS and Linux
 irm https://poracode.com/install.ps1 | iex           # Windows PowerShell
 ```
 
-Stable releases before 2.0.0 do not include these archives; until a 2.x stable release is out, install the nightly train: `curl -fsSL https://poracode.com/install.sh | PORACODE_CHANNEL=nightly sh` (PowerShell: `$env:PORACODE_CHANNEL = 'nightly'; irm https://poracode.com/install.ps1 | iex`). `PORACODE_VERSION` pins a release. On Linux the bundled Node.js needs glibc and `libatomic1`; minimal images such as `debian:bookworm-slim` lack it (`apt-get install libatomic1`). The npm launcher is already published: `npx poracode@nightly` runs the nightly train without installing, and `npx poracode@latest` will once a 2.x stable release is out (Node.js 20.11 or newer, for `npx` only). Details: [Standalone server](docs/STANDALONE_SERVER.md#2-install-the-cli).
+Stable releases before 2.0.0 do not include these archives; until a 2.x stable release is out, install the nightly train: `curl -fsSL https://poracode.com/install.sh | PORACODE_CHANNEL=nightly sh` (PowerShell: `$env:PORACODE_CHANNEL = 'nightly'; irm https://poracode.com/install.ps1 | iex`). `PORACODE_VERSION` pins a release. It runs on macOS 13 or later, Linux with glibc (x64 or Arm64) and Windows x64. The npm launcher is already published: `npx poracode@nightly` runs the nightly train without installing, and `npx poracode@latest` will once a 2.x stable release is out (Node.js 20.11 or newer, for `npx` only). Details: [Standalone server](docs/STANDALONE_SERVER.md#2-install-the-cli).
 
 ### Getting Started
 

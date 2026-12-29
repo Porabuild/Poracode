@@ -180,9 +180,11 @@ can still be used in either IDE when an isolated component canvas is preferable.
 The apps connect to the same production remote server used by desktop clients.
 Use a fresh disposable profile namespace for development. The server reports and
 writes its `.host-v1` sibling; it refuses to adopt an existing legacy profile
-implicitly (legacy data moves only through the desktop's automatic promotion or
-an explicit staged import plus `poracode-server activate`). See
+implicitly (legacy data moves only through the desktop's automatic promotion). See
 [Host ownership](HOST_OWNERSHIP.md).
+
+`bun run server` starts the server of this checkout. An installed server uses the
+`poracode` command instead (`poracode serve`, `poracode pair --json`).
 
 ```bash
 bun install --frozen-lockfile
@@ -193,7 +195,7 @@ PORACODE_BASE_DIR="$PWD/.tmp/poracode-native-dev" \
 PORACODE_REMOTE_ACCESS_HOST=127.0.0.1 \
 PORACODE_REMOTE_ACCESS_ADVERTISED_HOST=127.0.0.1 \
 PORACODE_REMOTE_ACCESS_PORT=49152 \
-node dist/main/server.cjs
+bun run server
 ```
 
 The iOS simulator can reach the Mac loopback endpoint directly. For an Android
@@ -211,7 +213,8 @@ PORACODE_BASE_DIR="$PWD/.tmp/poracode-native-dev" \
 PORACODE_REMOTE_ACCESS_HOST=0.0.0.0 \
 PORACODE_REMOTE_ACCESS_ADVERTISED_HOST=192.168.1.20 \
 PORACODE_REMOTE_ACCESS_PORT=49152 \
-node dist/main/server.cjs
+PORACODE_ALLOW_PLAINTEXT_LAN=1 \
+bun run server
 ```
 
 Use HTTPS or a trusted VPN outside a private development network. The native
@@ -225,7 +228,7 @@ Ordinary serve logs do not contain pairing credentials:
 
 ```bash
 PORACODE_BASE_DIR="$PWD/.tmp/poracode-native-dev" \
-node dist/main/server.cjs pair --json
+bun run server pair --json
 ```
 
 Supported installed-app entry points are:
