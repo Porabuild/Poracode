@@ -19,6 +19,7 @@ import json
 import os
 import random
 import re
+import signal
 import shutil
 import subprocess as sp
 import tempfile
@@ -258,16 +259,26 @@ def brief(value):
     return {key: brief(item) for key, item in value.items()} if isinstance(value, dict) else value
 
 
+# The shell leads the session, as in a real terminal, and tells the code of the program.
+# It stays until everything is read: macOS can drop the last output when a leader ends.
+LEADER = 'trap : INT; held=$1 tell=$2; shift 2; "$@"; echo $? > "/dev/fd/$tell"; read -r _ < "/dev/fd/$held"'
+
+
 def terminal(line, keys, cwd, env, host, whole=False):
     """Answer each question of a program at a terminal. Its output stream stays a pipe,
     unless the program needs the `whole` terminal.
     A question like `@run-read` is the moment when the host gets that command."""
+    import fcntl
     import pty
     import select
+    import termios
     ours, theirs = pty.openpty()
-    child = sp.Popen(line, stdin=theirs, stdout=theirs if whole else sp.PIPE, stderr=theirs, cwd=cwd, env=env, start_new_session=True, preexec_fn=lambda: __import__("fcntl").ioctl(0, __import__("termios").TIOCSCTTY, 0))
-    os.close(theirs)
-    shown, waiting, at = b"", list(keys), 0
+    (held, release), (told, tell) = os.pipe(), os.pipe()
+
+    child = sp.Popen(["/bin/sh", "-c", LEADER, "sh", str(held), str(tell), *line], stdin=theirs, stdout=theirs if whole else sp.PIPE, stderr=theirs, cwd=cwd, env=env, start_new_session=True, preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0), pass_fds=(held, tell))
+    for end in (theirs, held, tell):
+        os.close(end)
+    shown, waiting, at, code = b"", list(keys), 0, None
     deadline = time.monotonic() + 15
     try:
         while time.monotonic() < deadline:
@@ -277,33 +288,33 @@ def terminal(line, keys, cwd, env, host, whole=False):
                 time.sleep(0.05)
                 answer = waiting.pop(0)[1]
                 os.write(ours, answer if isinstance(answer, bytes) else answer.encode() + b"\r")
-            if select.select([ours], [], [], 0.03)[0]:
-                try:
-                    block = os.read(ours, 65536)
-                except OSError:
-                    break
-                if not block:
-                    break
-                shown += block
-            # It can write and end between the two looks.
-            elif child.poll() is not None and not select.select([ours], [], [], 0)[0]:
+            if select.select([ours], [], [], 0.03 if code is None else 0)[0]:
+                shown += os.read(ours, 65536)
+            elif code is not None:
                 break
-        if time.monotonic() >= deadline:
-            child.kill()
+            elif select.select([told], [], [], 0)[0]:
+                code = int(os.read(told, 16))
+        os.close(release)
+        release = None
         out = b"" if whole else child.stdout.read()
-        code = child.wait(timeout=10)
+        child.wait(timeout=10)
     finally:
+        if release is not None:
+            os.close(release)
         if child.poll() is None:
-            child.kill()
+            os.killpg(child.pid, signal.SIGKILL)
             child.wait()
         if not whole:
             child.stdout.close()
         os.close(ours)
+        os.close(told)
+    require(code is not None, f"the program did not end, got {shown!r}")
     require(not waiting, f"no question {waiting}, got {shown!r}")
     for _, answer in keys:
         if isinstance(answer, str) and answer.startswith("s3cret") and answer.encode() in shown:
             raise AssertionError(f"a hidden answer was shown: {shown!r}")
-    return code, out, shown
+    # A shell adds 128 to a signal, which Python shows as a negative number.
+    return code if code < 128 else 128 - code, out, shown
 
 
 def session(id="thread-1", **more):
