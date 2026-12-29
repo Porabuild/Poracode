@@ -21,6 +21,9 @@ def windows_drain():
         shutil.copyfile(ROOT / "scripts/fixtures/stalled_job.c", program)
         binary = stage.parent / "stalled.exe"
         blood(compiler_env(stage.parent / "build"), "build", "execd.main", "--release", "-o", binary, cwd=stage)
+        # Blood marks cached objects read-only, and Windows does not delete such files.
+        for path in (stage.parent / "build").rglob("*"):
+            path.chmod(0o700)
         directory = root / "store"
         with service(binary, directory, env, version=6, framing="flag") as owner:
             peer = owner.connect()

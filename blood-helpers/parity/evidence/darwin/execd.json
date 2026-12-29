@@ -115,7 +115,7 @@
     "upstream.posix.serve_survives_client_disconnect_and_readopts_on_reconnect": 1,
     "upstream.posix.short_executor_reconnect_and_retirement": 1
   },
-  "source": "4147df1c1dd75b8f1410398076989998bcde2770c059eeb39d4650f71fe03c7f",
+  "source": "f2bcee9a1f6e01229e59efc2876c8e3de18218f1fcad05c5a24e8133244684f1",
   "reference": "e5381c57104238dcd22b0c71aaa1491cfe46b41dadd9f6ace24c72c25c54e405",
   "rust": "82da30b5511a5157ab047e6cf4a0c23923721e04beac795326381a6ab960cd74",
   "blood": "0ffeb9617215fd4aa6eabb83050b71e1a3b86919ed6c92de2d1e086cd3131cee",
@@ -125,7 +125,7 @@
       "credstore": "351458e23f6882ac4e5bea084b7ec3ddc62be216c9669ea7e8713d6024462d67",
       "usage-scanner": "c6851304b44bc63e73eeccd7df872a0e3bd163bc9cadbf4be0d02cba4a6693c6",
       "relay-server": "c79154c68f0aabcc91d5ceca7d5bacd8a652b316cc503f4d3c2d0a2b736be597",
-      "git-helper": "a8b14db4eb748fd88cd58b4241ee8000574c77c2e91febca08ac05fe9eb1f912",
+      "git-helper": "7b9f1e5b4e6c60e0037a983cf8a0aa10835539b79cb1934d2a50342ef2ba8a1a",
       "mcp-relay": "d5406b14fee0d9b3e03b7d94ad98760761cde9e909e9481454383ddd3ff29e3f",
       "execd": "82da30b5511a5157ab047e6cf4a0c23923721e04beac795326381a6ab960cd74"
     },
