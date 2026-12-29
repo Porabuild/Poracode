@@ -1,13 +1,55 @@
 """Negative controls for the archived Wave 2C parity gate."""
 
 import json
+import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from parity import PROOF, check_benchmarks, check_inventory, check_receipt, read
+from replay import replay
+
+
+class ProtocolReplay(unittest.TestCase):
+    def run_fixture(self, output, error=b""):
+        # A tiny pipe peer reads two requests. Exercise the exact reader
+        # that compares the real programs, including all shutdown checks.
+        start = subprocess.Popen
+        source = (
+            "import sys\n"
+            "for _ in range(2): sys.stdin.buffer.readline()\n"
+            f"sys.stdout.buffer.write({output!r})\n"
+            f"sys.stderr.buffer.write({error!r})\n"
+        )
+
+        def fixture(_argv, **options):
+            return start([sys.executable, "-I", "-S", "-u", "-c", source], **options)
+
+        with tempfile.TemporaryDirectory(prefix="cu-peer-") as home, patch("replay.sp.Popen", fixture):
+            env = {k: os.environ[k] for k in ("PATH", "SystemRoot", "WINDIR") if k in os.environ}
+            env.update(HOME=home, USERPROFILE=home, PORACODE_BASE_DIR=home)
+            return replay(Path(home) / "fixture", home, env, [], [b'{"id":1}', b'{"id":2}'])
+
+    def test_orders_two_lanes(self):
+        _, rows = self.run_fixture(b'{"id":2}\n{"id":1}\n')
+        self.assertEqual([row["id"] for row in rows], [1, 2])
+
+    def test_rejects_duplicate_ids(self):
+        with self.assertRaisesRegex(AssertionError, "requests 1-2"):
+            self.run_fixture(b'{"id":1}\n{"id":1}\n')
+
+    def test_rejects_missing_line_terminator(self):
+        with self.assertRaisesRegex(AssertionError, "incomplete response"):
+            self.run_fixture(b'{"id":1}\n{"id":2}')
+
+    def test_rejects_late_output(self):
+        for extra, error in [(b"{}\n", b""), (b"", b"error")]:
+            with self.assertRaisesRegex(AssertionError, "stderr bytes"):
+                self.run_fixture(b'{"id":1}\n{"id":2}\n' + extra, error)
 
 
 class Evidence(unittest.TestCase):

@@ -165,16 +165,20 @@ def protocol(pair, root):
         b'{"id":1,"action":"a","input":"\\ud800"}',
         b'{"id":123,"action":"a"}garbage',
     )
-    for idx, raw in enumerate(malformed):
-        pair.compare(f"malformed.{idx}", lambda path, raw=raw: outcomes(path, root, [raw]))
+    from replay import replay
+
     lines = [packet(index, action, data) for index, (action, data) in enumerate(packets(), start=1)]
-    for start in range(0, len(lines), 16):
-        batch = lines[start : start + 16]
-        result = [outcomes(path, root, batch) for path in (pair.rust, pair.blood)]
-        for idx, (left, right) in enumerate(zip(*result, strict=True)):
-            if left != right:
-                raise AssertionError(f"{batch[idx]!r}: Rust {left!r}, Blood {right!r}")
-            pair.record("ndjson." + json.loads(batch[idx])["action"].splitlines()[0])
+    reference, candidate = [
+        replay(image, root, isolated(root), malformed, lines) for image in (pair.rust, pair.blood)
+    ]
+    for idx, (left, right) in enumerate(zip(reference[0], candidate[0], strict=True)):
+        if left != right:
+            raise AssertionError(f"malformed {idx}: Rust {left!r}, Blood {right!r}")
+        pair.record(f"malformed.{idx}")
+    for raw, left, right in zip(lines, reference[1], candidate[1], strict=True):
+        if left != right:
+            raise AssertionError(f"{raw!r}: Rust {left!r}, Blood {right!r}")
+        pair.record("ndjson." + json.loads(raw)["action"].splitlines()[0])
     for index, data in enumerate(
         (b"", b"\xff\n", packet(1, "shutdown", {}), b'{"id":1,"action":"shutdown"}\r\nBAD\n')
     ):
@@ -290,39 +294,17 @@ def pause_compatibility(pair, root):
 def interactive_stream(path, root):
     # A partial line must never be treated as EOF. The reader must also emit
     # a completed response while stdin remains open and no more data arrives.
-    import queue
-    import threading
+    from replay import pipe
 
-    with sp.Popen([path], stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE, cwd=root, env=isolated(root)) as child:
-        rows = queue.Queue()
-
-        def read():
-            for line in child.stdout:
-                rows.put(json.loads(line))
-
-        thread = threading.Thread(target=read, daemon=True)
-        thread.start()
-        answers = []
-        try:
-            for j in range(12):
-                data = packet(j, "unknown_🙂", {"value": "ā" * j})
-                at = data.index("🙂".encode()) + 2
-                child.stdin.write(data[:at])
-                child.stdin.flush()
-                child.stdin.write(data[at:] + b"\r\n")
-                child.stdin.flush()
-                row = rows.get(timeout=5)
-                assert row["id"] == j and row["code"] == "unknown_action"
-                answers.append(row)
-            child.stdin.close()
-            assert child.wait(timeout=5) == 0
-            thread.join(timeout=3)
-            assert not thread.is_alive() and rows.empty()
-            return answers
-        finally:
-            if child.poll() is None:
-                child.kill()
-                child.wait()
+    answers = []
+    with pipe(path, root, isolated(root), 5) as exchange:
+        for j in range(12):
+            data = packet(j, "unknown_🙂", {"value": "ā" * j})
+            at = data.index("🙂".encode()) + 2
+            (row,) = exchange(f"fragment {j}", [data[:at], data[at:] + b"\r\n"], 1)
+            assert row["id"] == j and row["code"] == "unknown_action"
+            answers.append(row)
+    return answers
 
 
 def run(pair):
