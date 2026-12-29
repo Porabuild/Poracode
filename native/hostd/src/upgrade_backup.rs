@@ -293,6 +293,17 @@ fn contained_link(_path: &Path, _relative: &Path) -> Option<String> {
     None
 }
 
+#[cfg(unix)]
+fn is_socket(meta: &fs::Metadata) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    meta.file_type().is_socket()
+}
+
+#[cfg(not(unix))]
+fn is_socket(_meta: &fs::Metadata) -> bool {
+    false
+}
+
 fn checked_file(path: &Path) -> Result<File, String> {
     let identity = independent_file_identity(path, false)?;
     let mut options = OpenOptions::new();
@@ -443,6 +454,9 @@ fn inventory(root: &Path, live: bool) -> Result<Vec<Entry>, String> {
                     sha256: None,
                     target: Some(target),
                 });
+            } else if live && is_socket(&meta) {
+                // The executor leaves its sockets behind. They hold no data, and
+                // nothing listens on them while this process has the profile.
             } else {
                 return Err("Snapshot source contains a link or special file.".into());
             }
@@ -768,6 +782,25 @@ mod tests {
         assert!(verify(&dest).is_err());
         fs::write(dest.join("assets/example"), b"content").unwrap();
         fs::write(dest.join(DATABASE), b"changed").unwrap();
+        assert!(verify(&dest).is_err());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_socket_of_the_executor_does_not_stop_the_snapshot() {
+        // A socket path is limited to about 100 bytes.
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let root = profile(dir.path());
+        fs::create_dir(root.join("execd-state")).unwrap();
+        let socket = root.join("execd-state/execd-1.sock");
+        drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+        assert!(fs::symlink_metadata(&socket).is_ok());
+        let dest = dir.path().join("snapshot");
+        assert_eq!(capture(&root, &dest).unwrap(), 84);
+        assert!(!dest.join("execd-state/execd-1.sock").exists());
+        verify(&dest).unwrap();
+        // The snapshot itself never contains one.
+        drop(std::os::unix::net::UnixListener::bind(dest.join("execd-state/x.sock")).unwrap());
         assert!(verify(&dest).is_err());
     }
 
