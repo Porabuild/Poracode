@@ -32,8 +32,8 @@ priv fn plugin_overrides(raw: Option<str>) -> Option<hostdb.J> {
     let v = hostdb.read_json(raw ?? "")?
     let bad = v.len() == 0
     if v is .Obj(m) {
-        let values = m[0].values_view()
-        for key in m[0].keys_view() { if key.is_empty() { bad = true } }
+        let values = m[0].values()
+        for key in m[0].names() { if key.is_empty() { bad = true } }
         for x in values { if !x.is_bool() { bad = true } }
     } else { bad = true }
     if bad { .None } else { .Some(v) }

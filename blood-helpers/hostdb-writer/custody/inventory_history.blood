@@ -3,7 +3,6 @@ namespace hostdb.custody
 // Equal members, where a missing one differs from null.
 priv fn is_identical(a: hostdb.J, b: hostdb.J, key: str) -> bool { a.has(key) == b.has(key) && a.same_at(b, key) }
 
-priv fn is_proven_retired(item: hostdb.J) -> bool { item.is_text("state", "retired") && proof_at(item, "proof") }
 priv fn is_claimed_by(claims: [hostdb.J], generation: str) -> bool {
     for claim in claims { if generation_of(claim) == generation { return true } }
     false
@@ -50,7 +49,7 @@ priv fn is_historical_orphan(inventory: Inventory, items: [hostdb.J], at: u64, a
     let item = items[at]
     if is_claimed_by(inventory.claims, generation_of(item)) || !is_proven_retired(item) { return false }
     let known = for old in attested {
-        let same = proof_at(old, "proof")
+        let same = has_own_proof(old)
         for key in ["executionGenerationId", "operationId", "operationSeq", "scopeKey", "leaseId", "pid", "creationTicks", "jobName", "state"] {
             if !is_identical(old, item, key) { same = false }
         }
@@ -78,7 +77,7 @@ priv fn is_known_end(inventory: Inventory, item: hostdb.J, root: str) -> bool {
         if generation_of(claim) != generation { continue }
         let launch = inventory.launches[inventory.launch_of[i]]
         if !claim.is_text("state", "retired") || is_blank(claim, "executorInstanceId") || launch.is_text("state", "rejected") { return false }
-        for key in ["pid", "creationTicks", "jobName"] { if !is_blank(claim, key) && !claim.same_at(item, key) { return false } }
+        if !keeps_process(claim, item) { return false }
         return launch.same_at(item, "operationId") && launch.same_at(item, "operationSeq") && claim.same_at(item, "leaseId") && claim.same_at(item, "scopeKey")
             && is_blank(item, "pid") == is_blank(item, "creationTicks") && is_job_of(claim.str_at("rootId") ?? root, generation, item) && is_proven_retired(item)
     }

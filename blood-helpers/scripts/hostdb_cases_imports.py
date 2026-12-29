@@ -397,35 +397,3 @@ def memory(rust, blood, folder):
     print("  memory in MiB:", ", ".join(f"{name} of {count} items {peak:.0f}" for (name, count), peak in peaks.items()))
     grown = peaks["check", 400] > peaks["check", 40] + 16 or peaks["blood", 400] > peaks["rust", 400] * 1.1
     return [f"memory grows: {peaks}"] if grown else []
-
-
-# Every test of the reference and what covers it here: a check of `run`, or a
-# test of the library.
-RUST_TESTS = {
-    "transfer_import.rs::imports_a_valid_package_into_the_database": ["store good", "request plain good"],
-    "transfer_import.rs::imports_in_parse_only_mode_and_writes_ndjson": ["check good"],
-    "transfer_import.rs::rejects_a_package_with_the_wrong_magic": ["check magic"],
-    "transfer_import.rs::rejects_a_corrupt_items_part_checksum": ["check sha-wrong"],
-    "transfer_import.rs::rejects_trailing_commas_and_bytes_after_the_transcript": ["check json-9", "check json-11"],
-    "transfer_import.rs::rejects_duplicate_item_ids": ["check json-33"],
-    "transfer_import.rs::rejects_a_missing_through_item_id": ["check last-gone"],
-    "transfer_import.rs::enforces_the_decompressed_byte_cap": ["check json-over", "blood:each cap refuses what is one too much"],
-    "transfer_import.rs::enforces_the_item_count_cap": ["check items-over", "blood:each cap refuses what is one too much"],
-    "transfer_import.rs::refuses_a_thread_that_already_exists": ["request exists good"],
-    "transfer_import.rs::rewrites_attachment_paths_like_the_service": ["request moved-files attachments"],
-    "transfer_import.rs::local_file_urls_match_the_shared_helper": ["blood:local addresses are those of the shared helper"],
-    "transfer_import.rs::normalize_item_strips_unknown_keys_and_keeps_zod_order": ["check strange", "blood:an item keeps its known members in order"],
-    "transfer_import.rs::normalize_item_rejects_a_null_parent_and_non_string_streams": ["check json-30", "check json-31", "blood:an item keeps its known members in order"],
-    "transfer_import.rs::import_error_codes_are_stable": ["blood:the codes of a failure decide about the exit status"],
-    "transfer_import.rs::a_refused_fork_context_leaves_no_scratch_file": ["deny context"],
-    # The parser is C in os.c. On Linux its result must be a likely size.
-    "transfer_import.rs::parses_proc_status_vm_hwm_in_kib": ["check good"],
-    "chromium_import.rs::reads_logins_and_base64_encodes_encrypted_password_blobs": ["chromium"],
-    "chromium_import.rs::reads_cookies_with_and_without_partition_key_column": ["chromium"],
-    "chromium_import.rs::refuses_relative_and_missing_paths": ["chromium"],
-}
-# What was changed in the library to see the comparison fail.
-MUTATIONS = {
-    "check wrong-sum-then-item": "the text before a wrong checksum is lost", "check json-33": "an id may repeat", "chromium": "a cookie store of version 15 has no partition key",
-    "deny context": "the scratch file stays behind",
-}

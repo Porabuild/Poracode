@@ -71,6 +71,19 @@ pub fn js_slice(s: str, start: u64, end: u64) -> str {
     if b.split { out.push("\u{fffd}") }
     out
 }
+// At most `limit` UTF-16 units from the start or the end, with whole pairs.
+pub fn prefix(s: str, limit: u64) -> str { own(s[0..unit_place(s, 0, limit).byte]) }
+pub fn suffix(s: str, limit: u64) -> str {
+    let size = js_len(s)
+    if size <= limit { return own(s) }
+    let place = unit_place(s, 0, size - limit)
+    own(s[place.byte + (if place.split { 4 } else { 0 })..s.len()])
+}
+// Whether all are digits of a number that is written in lower-case hex.
+pub fn is_lower_hex(s: str) -> bool {
+    for c in raw(s) { if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) { return false } }
+    true
+}
 // char::is_whitespace
 pub fn is_space(c: u32) -> bool {
     (c >= 9 && c <= 13) || c == 32 || c == 0x85 || c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a)
@@ -148,6 +161,9 @@ pub fn new_uuid() -> str needs { oscrypto.Native } fails { Fault } {
     id
 }
 pub fn sha256_hex(data: [u8]) -> str needs { oscrypto.Native } {
-    let .Some(sum) = oscrypto.sha256(data) else { return "" }
+    // Only a system without memory cannot hash. Stop then, as Rust does: a digest
+    // that is empty would be equal to the next one.
+    let sum = oscrypto.sha256(data) ?? []
+    assert sum.len() == 32
     std.enc.hex_str(sum)
 }

@@ -37,7 +37,7 @@ pub fn thread_pull_requests(conn: hostdb.Db, thread: str) -> Vec<hostdb.J> needs
 
 // Threads without links have no such member, so older readers see no change.
 pub fn attach_pull_requests(conn: hostdb.Db, mut thread: hostdb.J) needs { hostdb.Sqlite } fails { hostdb.Fault } {
-    let id = (thread.str_at("id") ?? "").to_owned()
+    let id = thread.text_at("id")
     if !thread.has("id") { return }
     let found = thread_pull_requests(conn, id)?
     if !found.is_empty() { thread.set("pullRequests", .Arr(found)) }

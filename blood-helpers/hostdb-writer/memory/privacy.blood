@@ -20,19 +20,10 @@ pub fn Privacy.without_blocks(p: Privacy, s: str) -> str { p.block.replace(s, ""
 pub fn Privacy.clean(p: Privacy, s: str) -> str {
     let safe = p.redact(s)
     if p.tag.matches(safe) { safe = p.redact(p.tag.replace(safe, " ")) }
-    std.text.join(hostdb.words(safe), " ")
+    std.text.join(wire.words(safe), " ")
 }
 // The same, up to a number of scalars.
 pub fn Privacy.shown(p: Privacy, s: str, most: u64) -> str { hostdb.own(hostdb.take_scalars(p.clean(s), most)) }
-
-// At most `limit` UTF-16 units from the start or the end, with whole pairs.
-pub fn prefix(s: str, limit: u64) -> str { hostdb.own(s[0..hostdb.unit_place(s, 0, limit).byte]) }
-pub fn suffix(s: str, limit: u64) -> str {
-    let size = hostdb.js_len(s)
-    if size <= limit { return hostdb.own(s) }
-    let place = hostdb.unit_place(s, 0, size - limit)
-    hostdb.own(s[place.byte + (if place.split { 4 } else { 0 })..s.len()])
-}
 
 // Every text of a stored message, in order.
 priv fn collect(v: hostdb.J, mut out: Vec<str>) {
@@ -47,6 +38,7 @@ priv fn collect(v: hostdb.J, mut out: Vec<str>) {
     }
 }
 
+priv const LONGEST: u64 = 16000
 priv struct Line { user: bool, body: str }
 pub struct Transcript { priv lines: Vec<Line> }
 pub fn Transcript.new() -> Transcript { Transcript { lines: [] } }
@@ -54,29 +46,36 @@ pub fn Transcript.push(mut t: Transcript, kind: str, payload: Option<str>, strea
     let raw = payload ?? ""
     let parts: Vec<str> = []
     if hostdb.read_json(raw) is .Some(v) { collect(v, mut parts) } else { parts.push(raw.clone()) }
-    let words = hostdb.words(std.text.join(parts, " "))
-    if words.is_empty() { words = hostdb.words(stream ?? "") }
+    let words = wire.words(std.text.join(parts, " "))
+    if words.is_empty() { words = wire.words(stream ?? "") }
     if !words.is_empty() { t.lines.push(Line { user: kind == "user_message", body: std.text.join(words, " ") }) }
 }
 // Protect the text before it is cut: a part of a secret no longer looks like
 // one. A reply is only context for the user's words, so it stays short.
 pub fn Transcript.finish(t: Transcript, p: Privacy) -> str {
     let shown: Vec<str> = []
-    for line in t.lines {
+    let size: u64 = 0
+    // Only the end is kept, so begin there and stop when there is enough.
+    for i in 0..t.lines.len() {
+        if size > LONGEST { break }
+        let line = t.lines[t.lines.len() - 1 - i]
         let safe = p.redact(line.body)
         let rest = p.without_blocks(safe)
         // Removing a block joins its surroundings, which can form a secret.
         if rest.len() != safe.len() { rest = p.redact(rest) }
         let body = hostdb.trim(rest)
         if body.is_empty() { continue }
-        shown.push(if line.user { "User: $body" } else { "Assistant: ${short_reply(body)}" })
+        let text = if line.user { "User: $body" } else { "Assistant: ${short_reply(body)}" }
+        size += hostdb.js_len(text) + 1
+        shown.push(text)
     }
-    suffix(std.text.join(shown, "\n"), 16000)
+    shown.reverse()
+    hostdb.suffix(std.text.join(shown, "\n"), LONGEST)
 }
 priv fn short_reply(s: str) -> str {
     if hostdb.js_len(s) <= 360 { return hostdb.own(s) }
-    let head = prefix(s, 220)
-    let tail = suffix(s, 120)
+    let head = hostdb.prefix(s, 220)
+    let tail = hostdb.suffix(s, 120)
     "${hostdb.trim_end(head)} … ${hostdb.trim_start(tail)}"
 }
 

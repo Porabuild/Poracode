@@ -2,6 +2,11 @@ namespace hostdb
 
 // The folder that stands for no project, also the one of another device.
 pub fn is_home(id: str) -> bool { id == "__lightcode_home__" || (id.starts_with("remote:") && id.ends_with(":project:__lightcode_home__")) }
+pub fn Db.stored_state(conn: Db, key: str) -> Option<str> needs { Sqlite } fails { Fault } {
+    let rows = conn.cached("SELECT value FROM app_state WHERE key = ?", [.Text(key)])?
+    defer rows.end()
+    if rows.next()? { .Some(rows.text(0)?) } else { .None }
+}
 pub fn Db.has_project(conn: Db, id: str) -> bool needs { Sqlite } fails { Fault } { conn.exists("SELECT 1 FROM projects WHERE id=?", [.Text(id)])? }
 pub fn Db.has_thread(conn: Db, id: str) -> bool needs { Sqlite } fails { Fault } { conn.exists("SELECT 1 FROM threads WHERE id = ?", [.Text(id)])? }
 

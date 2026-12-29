@@ -34,12 +34,10 @@ pub fn is_lease_kept(inventory: Inventory, generation: str, old: hostdb.J, new: 
 }
 // The executor refused this very launch, and nothing shows that it ran.
 pub fn is_no_admission(item: hostdb.J, claim: hostdb.J, launch: hostdb.J, highest: i64) -> bool {
-    let at = claim.int_at("rootEpoch")
-    let accepted = if at is .Some(n) { n <= highest } else { false }
     item.is_text("state", "not-admitted") && is_blank(item, "pid") && is_blank(item, "creationTicks") && is_blank(item, "proof")
         && is_blank(claim, "pid") && is_blank(claim, "creationTicks") && is_blank(claim, "jobName")
         && hostdb.listed(["dispatching", "acknowledged", "ambiguous", "rejected"], launch.text_at("state"))
-        && !is_blank(claim, "executorInstanceId") && accepted && all_equal(item, claim, ["executionGenerationId", "scopeKey", "leaseId"])
+        && !is_blank(claim, "executorInstanceId") && is_epoch_accepted(claim, highest) && all_equal(item, claim, ["executionGenerationId", "scopeKey", "leaseId"])
         && item.same_at(launch, "operationId") && item.same_at(launch, "operationSeq")
         && is_job_of(claim.text_at("rootId"), generation_of(claim), item)
 }

@@ -31,8 +31,7 @@ pub fn grant_owner(conn: hostdb.Db, thread: str) -> GrantOwner needs { hostdb.Sq
     let revision = r.int(1)?
     let text = r.text(2)?
     let initialized = r.int(3)?
-    let valid = incarnation.len() == 32 && (initialized == 0 || initialized == 1)
-    for c in hostdb.raw(incarnation) { if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) { valid = false } }
+    let valid = incarnation.len() == 32 && (initialized == 0 || initialized == 1) && hostdb.is_lower_hex(incarnation)
     if !valid { fail hostdb.failed("Invalid workspace grant owner metadata") }
     GrantOwner { text, revision }
 }

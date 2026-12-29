@@ -53,7 +53,7 @@ priv fn has_setting(value: Option<view hostdb.J>) -> bool {
         .Null => false,
         .Str(s) => !hostdb.trim(s).is_empty(),
         .Obj(m) => {
-            for child in m[0].values_view() { if has_setting(.Some(child)) { return true } }
+            for child in m[0].values() { if has_setting(.Some(child)) { return true } }
             false
         },
         .Arr(items) => {
@@ -74,7 +74,7 @@ priv fn overlay(base: Option<view hostdb.J>, over: Option<view hostdb.J>) -> hos
 @derive(Copy, Eq)
 priv enum EntryKey { Name, Id }
 priv fn entry_key(entry: hostdb.J, by: EntryKey) -> str {
-    if by == .Name { hostdb.lowercase(entry.str_at("name") ?? "") } else { (entry.str_at("id") ?? "").to_owned() }
+    if by == .Name { hostdb.lowercase(entry.str_at("name") ?? "") } else { entry.text_at("id") }
 }
 // The canonical entries, with the last of a repeated key, then the new ones.
 priv fn merge_entries(canonical: Option<[hostdb.J]>, duplicate: Option<[hostdb.J]>, by: EntryKey) -> Vec<hostdb.J> {
@@ -138,7 +138,7 @@ priv fn merge_projects(canonical: hostdb.J, duplicate: hostdb.J) -> hostdb.J {
         let renamed: Vec<hostdb.J> = []
         for server in servers {
             let next = server.clone()
-            let old = (server.str_at("id") ?? "").to_owned()
+            let old = server.text_at("id")
             let id = old.clone()
             let suffix: u64 = 0
             while seen.contains(id) { id = "$owner:$old:$suffix"; suffix += 1 }
@@ -173,8 +173,8 @@ pub fn dedupe_projects(projects: [hostdb.J], fold_posix: bool) -> Deduplicated {
         let canonical = sorted[0].clone()
         for i in 1..sorted.len() {
             canonical = merge_projects(canonical, sorted[i])
-            let to = (canonical.str_at("id") ?? "").to_owned()
-            let from = (sorted[i].str_at("id") ?? "").to_owned()
+            let to = canonical.text_at("id")
+            let from = sorted[i].text_at("id")
             if from != to { result.moved.push(Rehomed { from, to }) }
         }
         result.projects.push(canonical)

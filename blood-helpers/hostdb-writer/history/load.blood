@@ -10,8 +10,8 @@ priv fn fits_plainly(v: hostdb.J, mut left: i64) -> bool {
             for item in items { if left < 0 || !fits_plainly(item, mut left) { return false } }
         },
         .Obj(m) => {
-            let keys = m[0].keys_view()
-            let values = m[0].values_view()
+            let keys = m[0].names()
+            let values = m[0].values()
             left -= 2 + std.num.max(keys.len().to_i64() - 1, 0)
             for i in 0..keys.len() {
                 left -= keys[i].len().to_i64() + 3
@@ -72,7 +72,7 @@ priv fn has_output(conn: hostdb.Db, thread: str, item: str) -> bool needs { host
 priv fn check_item(row: Row, item: hostdb.J) fails { hostdb.Fault } {
     let sound = !row.id.is_empty() && !row.kind.is_empty()
     let .Some(streams) = item.object_at("streams") else { fail hostdb.failed("Invalid history item identity or stream map.") }
-    if streams.as_map() is .Some(m) { for text in m.values_view() { if !text.is_str() { sound = false } } }
+    if streams.as_map() is .Some(m) { for text in m.values() { if !text.is_str() { sound = false } } }
     if !sound { fail hostdb.failed("Invalid history item identity or stream map.") }
 }
 // One item with references in place of its images.

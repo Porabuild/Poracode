@@ -147,8 +147,8 @@ pub fn put_value(mut out: std.bytes.Bytes, v: hostdb.J) {
             out.push_byte(93)
         },
         .Obj(m) => {
-            let keys = m[0].keys_view()
-            let values = m[0].values_view()
+            let keys = m[0].names()
+            let values = m[0].values()
             out.push_byte(123)
             for i in 0..keys.len() {
                 if i > 0 { out.push_byte(44) }
@@ -199,8 +199,8 @@ priv fn plain(v: hostdb.J) -> hostdb.J {
         .Real(n) => hostdb.J.real(n),
         .Arr(items) => .Arr([plain(item) for item in items]),
         .Obj(m) => {
-            let keys = m[0].keys_view()
-            let values = m[0].values_view()
+            let keys = m[0].names()
+            let values = m[0].values()
             let found = hostdb.J.object()
             for i in 0..keys.len() { found.set(to_text(keys[i]), plain(values[i])) }
             found

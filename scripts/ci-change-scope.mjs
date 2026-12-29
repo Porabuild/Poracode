@@ -63,6 +63,8 @@ const BLOOD_PACKAGING_PATHS = [
   /^native\/(?:wslfs|wslexec)\/src\/protocol\.rs$/u,
   // The Blood job compares both storage writers, so a change of the Rust one needs it as well.
   /^(?:native\/hostdb-writer\/|scripts\/prepare-hostdb-writer\.mjs$)/u,
+  // Its generated tables and C libraries come from the locked crates and the Rust toolchain.
+  /^native\/(?:Cargo\.(?:lock|toml)|rust-toolchain\.toml)$/u,
   /^\.github\/workflows\/(?:ci|_blood-helpers|_build|_server-artifact|release-nightly)\.yml$/u,
 ];
 

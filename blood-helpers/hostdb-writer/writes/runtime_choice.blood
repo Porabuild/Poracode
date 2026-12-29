@@ -13,7 +13,7 @@ priv fn is_retired(kind: str, config: hostdb.J) -> bool {
 pub fn normalized_selection(thread: hostdb.J, legacy_only: bool) -> hostdb.J {
     let next = thread.clone()
     if !thread.is_object() { return next }
-    let kind = thread.owned_at("agentKind") ?? ""
+    let kind = thread.text_at("agentKind")
     if legacy_only && hostdb.migrations.legacy_grok_target(kind) is .None { return next }
     let present = if legacy_only { thread.has("sessionRef") } else { thread.present("sessionRef") is .Some(_) }
     let session: Option<str> = if thread.get("sessionRef") is .Some(s) { s.owned_at("providerSessionId") } else { .None }

@@ -45,7 +45,7 @@ pub fn capture_delegated(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { 
     }
     for entry in patches.into_entries() {
         let first = pending[entry.1[0]]
-        overlay(mut found, first.owned_at("threadId") ?? "", first.owned_at("itemId") ?? "", .None, pending, entry.1)
+        overlay(mut found, first.text_at("threadId"), first.text_at("itemId"), .None, pending, entry.1)
     }
     let out: Vec<hostdb.J> = []
     for entry in found.into_entries() { out.push(hostdb.record([("threadId", .string(entry.0)), ("itemIds", .strings(entry.1))])) }

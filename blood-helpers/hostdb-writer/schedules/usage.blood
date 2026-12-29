@@ -35,8 +35,8 @@ priv fn record_sample(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hos
     let at = usage.int_at("occurredAt") ?? hostdb.writes.now_of(params)
     let counter = hostdb.need_int(usage, "counter", "usage.counter must be a number")?
     let sample = hostdb.writes.Sample {
-        provider: provider.clone(), scope: usage.owned_at("scopeId") ?? "", epoch: usage.int_at("epoch") ?? 0, counter, fresh: usage.is_true("fresh"),
-        cumulative: usage.is_text("counterKind", "cumulative"), id: usage.owned_at("sampleId") ?? "", at,
+        provider: provider.clone(), scope: usage.text_at("scopeId"), epoch: usage.int_at("epoch") ?? 0, counter, fresh: usage.is_true("fresh"),
+        cumulative: usage.is_text("counterKind", "cumulative"), id: usage.text_at("sampleId"), at,
         tokens: hostdb.writes.tokens_of(usage.get("tokens")), cost: hostdb.writes.money_of(usage.get("cost"))
     }
     conn.begin_deferred()?

@@ -3,20 +3,13 @@ namespace hostdb.writes
 @derive(Copy, Eq)
 priv enum UuidForm { None, Canonical, Other }
 priv fn hyphenated(s: str) -> UuidForm {
-    if s.len() != 36 { return .None }
-    let plain = true
-    for i in 0..s.len() {
-        let c = s.byte(i)
-        if i == 8 || i == 13 || i == 18 || i == 23 { if c != 45 { return .None }; continue }
-        if c >= 65 && c <= 70 { plain = false; continue }
-        if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) { return .None }
-    }
-    if plain { .Canonical } else { .Other }
+    let .Some(plain) = hostdb.custody.read_uuid(s) else { return .None }
+    if plain == s { .Canonical } else { .Other }
 }
 // uuid::Uuid::parse_str also takes braces, a URN and plain digits.
 priv fn uuid_form(s: str) -> UuidForm {
     if s.len() == 32 {
-        for c in hostdb.raw(s) { if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70)) { return .None } }
+        for c in hostdb.raw(s) { if !std.text.is_ascii_hexdigit(c) { return .None } }
         return .Other
     }
     if s.len() == 38 && s.starts_with("{") && s.ends_with("}") { return if hyphenated(s[1..37]) == .None { .None } else { .Other } }
@@ -37,8 +30,8 @@ pub fn acknowledge_gap(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { ho
     for key in ["currentEpoch", "refusedEvents", "refusedBytes", "extraEvents", "extraBytes"] {
         if !is_safe(ack.int_at(key) ?? 0) { fail hostdb.failed("Invalid history loss counters") }
     }
-    let thread = ack.owned_at("threadId") ?? ""
-    let episode = ack.owned_at("episodeId") ?? ""
+    let thread = ack.text_at("threadId")
+    let episode = ack.text_at("episodeId")
     let form = uuid_form(episode)
     if form == .None { fail hostdb.failed("Invalid gap identity") }
     if form == .Other { fail hostdb.failed("Expected a canonical gap identity") }

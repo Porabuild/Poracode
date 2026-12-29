@@ -1,12 +1,9 @@
 """Requests for the memory operations of hostdb-writer/memory, and the unit tests of the Rust writer that they stand for."""
 import hostdb_run
-import hostdb_writes_lab as lab
 from hostdb_fixtures import Cases, dump_json, project, store, thread
 from hostdb_writes_lab import compare as COMPARE, variants
 
-# Rust writes the ids of a HashSet. Fixed ids start with z, so that random ones sort before them.
-lab.UNORDERED.add("touchedIds")
-
+# Fixed ids start with z, so that random ones sort before them.
 NOW, LATER, DAY = "2026-12-25T00:00:00.000Z", "2026-12-25T00:01:00.000Z", 86400000
 NOW_MS = 1798156800000
 HOME = "__lightcode_home__"
@@ -213,6 +210,21 @@ def capture_slices():
     out += [("!sql", "INSERT INTO scheduled_tasks(id,name,prompt,agent_kind,config,recurrence,created_at,updated_at) VALUES('s','n','p','a','{}','{}','1','1'); INSERT INTO scheduled_task_runs(id,schedule_id,thread_id,started_at,status) VALUES('r','s','zt1','1','x')"), slice_(nowMs=NOW_MS + 1)]
     out += variants("read_memory_capture_slice", slice_()[1], wrong=[None, 5, "x", -1, 1.5, 2 ** 32]) + [("read_memory_capture_slice", ["", NOW_MS, None, 5, 500]), ("read_memory_capture_slice", ["", NOW_MS, None, 5])]
     return base(fill), out
+
+
+@case
+def the_end_of_a_long_transcript():
+    """Only the last 16,000 units of a deleted thread are kept, with whole pairs and with secrets removed before the cut."""
+    ends = [[n] for n in range(15990, 15997)] + [[9000, 6980 + n] for n in range(6)] + [[20000], [300] * 90]
+
+    def fill(insert, db):
+        for i, sizes in enumerate(ends):
+            thread(insert, f"zl{i}", project_id="zp1")
+            says(insert, f"zl{i}", 0, "The first words 😀")
+            says(insert, f"zl{i}", 1, "an earlier token=abcdefghijklmnop " + "😀" * 8000)
+            for k, size in enumerate(sizes):
+                says(insert, f"zl{i}", 2 + k, "w" * size)
+    return base(fill), [*(("delete_thread", {"threadId": f"zl{i}", "memorySpoolAt": NOW}) for i in range(len(ends))), ("!look", "SELECT text FROM memory_capture_spool ORDER BY thread_id")]
 
 
 @case
@@ -479,6 +491,14 @@ def dreams():
     skills = [{"name": "Run Pre Push Checks", "description": "Verify\nfiles"}, {"name": "Run pre push checks", "description": "again", "why": "w", "body": "b"}, {"name": "ab", "description": "x"}, {"name": "abc", "description": " "}]
     out += [dream("zs1", bucket=b, suggestSkills=True, skillSuggestions=skills) for b in (GLOBAL, APP)] + [dream("zs2", modelReview=True, suggestSkills=True, skillSuggestions=skills[:1]), dream("zs3", modelReview=True, skillSuggestions=[{"name": "never stored", "description": "x"}]), undo("zs1"), *LOOK_RANDOM]
     return base(), rows + out
+
+
+@case
+def saved_notes_have_their_own_ids():
+    """The id in a reply is the one of the stored note, and no other."""
+    look = ("read_memory_entries", {})
+    saves = [save(summary=f"Keep rule {i}", body=f"Keep rule {i}") for i in range(3)]
+    return base(), [*saves, look, ("delete_memory_entry", {"id": {"$": [1, "id"]}, "deletedAt": LATER}), look, ("delete_memory_entry", {"id": {"$": [0, "id"]}, "deletedAt": LATER}), look]
 
 
 @case
@@ -841,74 +861,3 @@ def slices_without_room():
 def run(rust, blood, folder):
     """Every case in both server modes: {case: requests compared}. Raises when anything differs."""
     return hostdb_run.run(__name__, COMPARE, rust, blood, folder)
-
-
-_c = "writer/cluster3"
-RUST_TESTS = {
-    f"{_c}.rs::capture_slice_limits_are_applied_before_transport": ["capture_slices"],
-    f"{_c}.rs::stale_model_result_cannot_restore_deleted_content": ["dreams"],
-    f"{_c}.rs::rejected_capture_preserves_spool_and_replay_cannot_duplicate": ["capture_rolls_back"],
-    f"{_c}.rs::capture_caps_bursts_and_deduplicates_near_duplicates": ["capture_bursts"],
-    f"{_c}.rs::scoped_dream_buckets_separate_projects_backfill_repo_orphans_and_undo_multi_batch": ["dreams", "dream_buckets"],
-    f"{_c}.rs::preclean_retires_noise_and_near_duplicates_preserving_protected_and_undo": ["precleaning"],
-    f"{_c}.rs::failed_dream_or_undo_rolls_back_and_preserves_approved_suggestions": ["dreams_without_a_model"],
-    f"{_c}.rs::sync_propagates_new_deletions_even_without_a_local_entry": ["syncing"],
-    f"{_c}.rs::sync_rejects_cross_repository_deletions_and_is_idempotent": ["syncing"],
-    f"{_c}.rs::memory_entry_candidate_and_meta_round_trip": ["entry_rows", "touched_rows", "meta_and_start"],
-    f"{_c}.rs::capture_demotes_assistant_only_explicit_notes_and_skips_scheduled_threads": ["capture_grounding", "capture_slices"],
-    f"{_c}.rs::conflict_reversal_reaches_dream_and_undo_restores_conflict_status": ["capture_bursts", "dreams_random_1"],
-    f"{_c}.rs::dream_promotes_non_git_projects_preserves_fresh_over_expired_and_handles_pre_upgrade_undo": ["precleaning", "undo_of_stored_runs", "dream_schedules"],
-    f"{_c}/memory.rs::stop_words_are_sorted_and_near_dup_index_matches_pairwise": ["blood:the index of near duplicates agrees with every pair", "precleaning"],
-    f"{_c}/memory.rs::skill_slug_handles_non_ascii_without_panicking": ["analysis_of_model_text"],
-    f"{_c}/memory.rs::ephemeral_code_inventory_avoids_slash_pairs_and_rust_doc_urls": ["analysis_of_model_text"],
-    f"{_c}/memory/transcript.rs::protects_secrets_and_tags_before_trimming_and_keeps_display_text": ["capture_slices", "blood:a transcript protects secrets before it is cut"],
-    f"{_c}/memory/transcript.rs::removed_tags_never_join_into_tags_or_secrets": ["removed_tags_do_not_join", "spaces_do_not_complete_secrets", "blood:removed tags never join into tags or secrets"],
-    f"{_c}/memory/launch.rs::a_category_cannot_leave_the_memory_block": ["categories_cannot_leave_the_block"],
-    f"{_c}/memory.rs::a_saved_quote_is_filtered_like_the_note": ["quotes_are_filtered"],
-    f"{_c}/memory/observations.rs::model_gate_only_counts_the_user_turns": ["analysis_of_user_text"],
-    f"{_c}/memory/observations.rs::extracts_deduplicated_user_observations_and_redacts_secrets": ["analysis_of_user_text"],
-    f"{_c}/memory/observations.rs::ignores_questions_turn_directives_and_assistant_lines": ["analysis_of_user_text"],
-    f"{_c}/memory/observations.rs::parses_model_fields_coerces_invalid_values_and_redacts": ["analysis_of_model_text"],
-    f"{_c}/memory/observations.rs::tracks_model_parse_validity": ["analysis_of_model_text"],
-    f"{_c}/memory/observations.rs::rejects_nightly_chatter_questions_and_qa_directives_and_scopes_project_fallback": ["analysis_of_user_text", "analysis_of_model_text"],
-    f"{_c}/memory/observations.rs::parses_dream_skill_suggestions": ["analysis_of_model_text"],
-    f"{_c}/memory/launch.rs::filters_and_redacts_entries_and_returns_only_included_ids": ["launches"],
-    f"{_c}/memory/launch.rs::scopes_project_memories_and_keeps_global_notes_available": ["launches"],
-    f"{_c}/memory/launch.rs::fresh_learned_feedback_and_prompt_matches_beat_stale_unrelated_dream_notes": ["launches"],
-    f"{_c}/memory/launch.rs::enforces_utf16_budget_and_returns_null_when_nothing_fits": ["launches"],
-    f"{_c}/memory/launch.rs::requires_valid_budget_settings": ["launches"],
-}
-
-# One change of the Blood source that each of these cases noticed.
-MUTATIONS = {
-    "analysis_of_user_text": "analyze.blood: a branch is gone: if size < 8 || size > 200 || line.contains('?') || is_low_signal(line) || p.directive.matc",
-    "analysis_random_1": 'analyze.blood: ! became  in: if !item.is_object() { return .None }',
-    "analysis_random_7": 'analyze.blood: true became false in: let commands = true',
-    "analysis_random_8": 'analyze.blood: < became <= in: if length < 20 || noise { return false }',
-    "candidate_rows": "reads.blood: IN ('pending', became IN ('x', in: WHERE EXISTS (SELECT 1 FROM memory_candidates WHERE status IN ('pending','conflict'))",
-    "capture_bursts": 'capture.blood: >= became > in: if kept >= MOST_NOTES { break }',
-    "capture_grounding": 'capture.blood: true became false in: if s.known.contains_str(word) { return true }',
-    "capture_origins": "capture.blood: AND became OR in: return conn.exists('SELECT 1 FROM memory_capture_spool WHERE id=?1 AND thread_id=?2 AND pr",
-    "capture_slices": 'decode.blood: < became <= in: if items.len() < least || items.len() > names.len() { fail bad() }',
-    "catalog_edits": "entries.blood: && became || in: e.scope == 'project' && ((project is .Some(_) && peek(e.project) == peek(project)) || (rep",
-    "dream_schedules": "reads.blood: OR became AND in: HAVING SUM(CASE WHEN source='learned' THEN 1 ELSE 0 END) >= ?1 OR COUNT(*) > ?2",
-    "dreams": 'phrases.blood: < became <= in: if least < 3 { return false }',
-    "dreams_random_16": 'notes.blood: true became false in: if said.key == known.key { return true }',
-    "dreams_random_29": 'phrases.blood: < became <= in: if least < 2 || !same_words(left_numbers, right_numbers) { return false }',
-    "dreams_random_3": "phrases.blood: == became != in: if pair == 'do not' || pair == 'don t' || pair == 'stop using' || pair == 'i prefer' || pa",
-    "dreams_random_4": "entries.blood: && became || in: e.scope == 'project' && ((project is .Some(_) && peek(e.project) == peek(project)) || (rep",
-    "dreams_random_7": 'dream.blood: >= became > in: if suggest && g.ids.len() >= threshold { run.suggest(conn, repeated_skill(g.notes[0], g.id',
-    "dreams_random_9": 'dream.blood: < became <= in: if !g.notes[top].explicit && g.confidences[top] < 0.7 && open.len() < 2 { return }',
-    "launches": 'launch.blood: != became == in: if peek(owner) != peek(project) { return .Null }',
-    "launches_random_12": 'launch.blood: + 1 became + 2 in: let close = hostdb.js_len(CLOSE_TAG) + 1',
-    "precleaning": "run.blood: =? became <>? in: if conn.run_cached('UPDATE memory_candidates SET status=? WHERE id=? AND status IN ('pendi",
-    "precleaning_random_10": "run.blood: AND became OR in: let .Some(before) = conn.find_text('SELECT status FROM memory_candidates WHERE id=? AND st",
-    "precleaning_random_6": "buckets.blood: || became && in: v.set('needsScheduledDream', .Bool(b.pending > 0 || b.learned >= LEARNED_THRESHOLD || b.ed",
-    "scoped_reads": "entries.blood: =? became <>? in: select(conn, 'archived=0 AND (scope='global' OR (scope='project' AND (project_id=?1 OR rep",
-    "suggestion_rows": 'reads.blood: OR became AND in: AND (?1 IS NULL OR project_id IS NULL OR project_id=?1) AND (?2 IS NULL OR id=?2)',
-    "syncing": 'sync.blood: || became && in: if peek(old.place()) != .Some(place) || is_after(old.updated, given.deleted) { continue }',
-    "syncing_random_23": 'sync.blood: && became || in: if found.get_view_str(key) is .Some(id) { if m.rows.get_view_str(id) is .Some(known) { tak',
-    "thread_states": 'reads.blood: =? became <>? in: CASE WHEN ?4 IS NOT NULL THEN COALESCE((SELECT mode FROM memory_thread_state WHERE thread_',
-    "touched_rows": "rows.blood: + 1 became + 2 in: let _ = conn.run('UPDATE memory_entries SET usage_count = usage_count + 1, last_used_at = ",
-    "user_saves": "catalog.blood: a branch is gone: if clean.is_empty() { fail hostdb.failed('Memory text is empty.') }",
-}

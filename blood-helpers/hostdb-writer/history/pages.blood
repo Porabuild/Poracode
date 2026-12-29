@@ -7,7 +7,7 @@ pub fn shorten_route(mut item: hostdb.J) {
     let name = ""
     if item.get("payload") is .Some(payload) {
         if !payload.is_true("isCrossagent") { return }
-        name = hostdb.own(payload.str_at("name") ?? "")
+        name = payload.text_at("name")
     }
     let mark = " — "
     let start = if std.bytes.rfind(name, mark) is .Some(at) { at + mark.len() } else { 0 }

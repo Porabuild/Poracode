@@ -40,7 +40,11 @@ int32_t pc_os_not_found(const uint8_t *path, size_t size) {
     int n = MultiByteToWideChar(CP_UTF8, 0, (const char *)path, (int)size, wide, 4095);
     if (n <= 0) return 2;
     wide[n] = 0;
-    return GetFileAttributesW(wide) == INVALID_FILE_ATTRIBUTES ? 3 : 2;
+    // A folder may be longer than MAX_PATH, which only a verbatim path can name.
+    wchar_t full[4100] = L"\\\\?\\";
+    DWORD m = GetFullPathNameW(wide, 4096, full + 4, NULL);
+    const wchar_t *folder = m && m < 4096 && full[5] == L':' ? full : wide;
+    return GetFileAttributesW(folder) == INVALID_FILE_ATTRIBUTES ? 3 : 2;
 #else
     (void)path;
     (void)size;

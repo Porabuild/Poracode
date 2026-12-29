@@ -76,7 +76,7 @@ priv fn Merge.bury_all(mut m: Merge, conn: hostdb.Db, incoming: [Tombstone], pro
     for given in incoming {
         let .Some(place) = given.place() else { continue }
         if m.graves.get_view_str(given.id) is .Some(old) { if hostdb.peek(old.place()) != .Some(place) || !hostdb.is_after(given.deleted, old.deleted) { continue } }
-        let t = Tombstone { id: given.id.clone(), scope: given.scope.clone(), project: given.project.clone(), repo: given.repo.clone(), deleted: given.deleted.clone() }
+        let t = given.clone()
         if m.rows.get_view_str(given.id) is .Some(old) {
             if hostdb.peek(old.place()) != .Some(place) || hostdb.is_after(old.updated, given.deleted) { continue }
             remove(conn, given.id, given.deleted, true)?
@@ -108,7 +108,7 @@ priv fn Merge.index(mut m: Merge) {
 }
 
 priv fn Merge.take(mut m: Merge, conn: hostdb.Db, given: Entry, projects: Map<str, str>) needs { hostdb.Sqlite } fails { hostdb.Fault } {
-    let e = given.to_copy()
+    let e = given.clone()
     if e.scope == "global" {
         if e.category == "project" { return }
         e.repo = .None
@@ -119,7 +119,7 @@ priv fn Merge.take(mut m: Merge, conn: hostdb.Db, given: Entry, projects: Map<st
     let key = meaning(place, e)
     let same = if m.rows.contains_str(e.id) { Option.Some(e.id.clone()) } else { m.meanings.get_cloned_str(key) }
     let old = Option<Entry>.None
-    if same is .Some(id) { if m.rows.get_view_str(id) is .Some(row) { old = .Some(row.to_copy()) } }
+    if same is .Some(id) { if m.rows.get_view_str(id) is .Some(row) { old = .Some(row.to_owned()) } }
     if old is .Some(row) {
         if hostdb.peek(row.place()) != .Some(place) || !wins(e, row) { return }
         let old_key = meaning(place, row)
@@ -146,9 +146,9 @@ pub fn sync(conn: hostdb.Db, given: hostdb.J) -> hostdb.J needs { hostdb.Sqlite 
     let .Some(other) = incoming else { return local.shown() }
     let projects = registered_repos(conn, keys)?
     let m = Merge { rows: Map.new(), graves: Map.new(), meanings: Map.new(), changed: false }
-    for e in local.entries { m.rows.insert(e.id.clone(), e.to_copy()) }
+    for e in local.entries { m.rows.insert(e.id.clone(), e.clone()) }
     for t in local.tombstones {
-        m.graves.insert(t.id.clone(), Tombstone { id: t.id.clone(), scope: t.scope.clone(), project: t.project.clone(), repo: t.repo.clone(), deleted: t.deleted.clone() })
+        m.graves.insert(t.id.clone(), t.clone())
     }
     m.bury_all(conn, other.tombstones, projects)?
     m.index()

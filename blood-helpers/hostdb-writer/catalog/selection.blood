@@ -31,7 +31,7 @@ pub fn guard_incoming(value: Option<view J>) fails { Fault } {
 
 pub fn only_members(v: J, names: [str]) -> bool {
     if v is .Obj(m) {
-        for key in m[0].keys_view() { if !listed(names, key) { return false } }
+        for key in m[0].names() { if !listed(names, key) { return false } }
         return true
     }
     false

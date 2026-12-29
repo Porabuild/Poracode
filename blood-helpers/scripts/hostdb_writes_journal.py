@@ -469,7 +469,6 @@ def creation(t, **more):
     return {"threadId": t, "projectId": "p1", "title": f"C {t}", "agentKind": "claude", "agentInstanceId": None, "config": {"model": "m", "n": 1.0}, "presentationMode": "gui", "worktreeBranch": f"b-{t}", "parentThreadId": None, **more}
 
 
-REVISION = {"$sql": "SELECT coalesce((SELECT value FROM app_state WHERE key='poracode-experiments-v1'),'')"}
 
 
 class Script:
@@ -773,7 +772,7 @@ def saved(op, base):
 def worktree_repositories():
     rows = [WORKTREE, {**WORKTREE, "repositoryId": "r", "name": "r"}, {**WORKTREE, "worktreePath": "/v", "locationKind": "wsl", "locationDistro": "U", "projectId": "gone"}]
     ask = lambda op, **m: (op + "_worktree_repositories", m)
-    out = [*saved("save_worktree_repositories", WORKTREE), ask("save", repositories=rows), ask("read"), ask("read", worktreePath="/w"), ask("read", projectId="gone"), ask("save", repositories=[{**WORKTREE, "state": "ready", "copiedFiles": None}]), ask("save", repositories=[{**WORKTREE, "name": "lost"}, {**WORKTREE, "locationKind": "wsl"}]), ask("read")]
+    out = [*saved("save_worktree_repositories", WORKTREE), ask("save", repositories=rows), ask("read"), ask("read", worktreePath="/w"), ask("read", projectId="gone"), *(ask("save", repositories=f"a{c}\0") for c in "\ufeff\x85\u2028\x1b"), ask("save", repositories=[{**WORKTREE, "state": "ready", "copiedFiles": None}]), ask("save", repositories=[{**WORKTREE, "name": "lost"}, {**WORKTREE, "locationKind": "wsl"}]), ask("read")]
     out += variants("read_worktree_repositories", {"worktreePath": "/w", "projectId": "p1"}) + variants("delete_worktree_repositories", {"worktreePath": "/w", "repositoryId": "r"}) + [ask("delete", worktreePath="/w"), ("delete_project", {"projectId": "p1"}), ask("read"), ("!sql", "UPDATE worktree_repositories SET copied_files_json='{bad'"), ask("read"), ("!sql", "UPDATE worktree_repositories SET copied_files_json='null'"), ask("read")]
     return fixture(), out
 

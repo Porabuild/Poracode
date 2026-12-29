@@ -23,15 +23,16 @@ MS = re.compile(r"(?<![\d.\w-])1[0-9]{12}(?![\d.\w])")
 PRAGMAS = ("user_version", "auto_vacuum", "integrity_check", "foreign_key_check")
 # Values that SQLite itself draws at random.
 RANDOM = {("thread_history_revisions", "incarnation")}
-# Rust writes these lists in the order of a HashSet, which changes from run to run.
-UNORDERED = {"protectedThreadIds"}
+# Rust writes the first list in the order of a HashSet, and the second is in the order of random ids.
+UNORDERED = {"protectedThreadIds", "touchedIds"}
 
 
 class Clean:
-    """Hides random ids, and a time only when it lies within the run of this writer."""
+    """Hides random ids, and a time only when it lies within the run of this writer. An id in a reply still tells in which
+    columns of the final file it is, so that a wrong or an unknown one is a difference."""
 
     def __init__(self, known):
-        self.known, self.begin, self.end = known, time.time() * 1000 - 1, None
+        self.known, self.begin, self.end, self.places = known, time.time() * 1000 - 1, None, {}
 
     def stamp(self, ms):
         return self.begin <= ms <= self.end + 1
@@ -43,6 +44,12 @@ class Clean:
             return m[0]
         return "<now>" if self.stamp(at) else m[0]
 
+    def reply(self, s, hidden):
+        s = V4.sub(lambda m: f"<uuid of {' '.join(sorted(self.places.get(m[0], ['nothing'])))}>", s)
+        if hidden or any(name in s for name in UNORDERED):
+            s = dump_json(hide(json.loads(s), hidden)) + "\n"
+        return self.text(s)
+
     def text(self, s):
         s = V4.sub("<uuid>", s)
         s = HEX.sub(lambda m: m[0] if m[0] in self.known else "<hex>", s)
@@ -53,6 +60,8 @@ class Clean:
         if (table, column) in RANDOM:
             return column
         if isinstance(v, str):
+            for name in V4.findall(v):
+                self.places.setdefault(name, set()).add(f"{table}.{column}")
             return self.text(v)
         return "<ms>" if isinstance(v, int) and self.stamp(v) else v
 
@@ -103,12 +112,11 @@ def play(binary, path, source, requests, mode):
                 results[i] = reply.get("result")
                 if reply["ok"]:
                     accepted.add(op)
-                if len(rest) > 1 or any(name in line for name in UNORDERED):
-                    line = dump_json(hide(reply, rest[1] if len(rest) > 1 else ())) + "\n"
-                replies.append((i, line))
+                replies.append((i, line, *rest[1:]))
         end = talk.close()
     clean.end = time.time() * 1000
-    return [(i, clean.text(line)) for i, line in replies], end, dump(path, clean.value, PRAGMAS), accepted
+    store = dump(path, clean.value, PRAGMAS)
+    return [(i, clean.reply(line, *hidden or [()])) for i, line, *hidden in replies], end, store, accepted
 
 
 def compare(rust, blood, source, folder, requests, mode="--batch"):

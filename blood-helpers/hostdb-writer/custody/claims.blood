@@ -126,12 +126,12 @@ pub fn identity_changed(old: hostdb.J, item: hostdb.J) -> bool {
     old.is_text("state", "retired") && (!item.is_text("state", "retired")
         || (is_blank(old, "pid") && !is_blank(item, "pid"))
         || (is_blank(old, "creationTicks") && !is_blank(item, "creationTicks"))
-        || (proof_at(old, "proof") && !proof_at(item, "proof")))
+        || (has_own_proof(old) && !has_own_proof(item)))
 }
 
 // The journal already proves the retirement that this row reports.
 pub fn is_known_retirement(db: hostdb.Db, item: hostdb.J) -> bool needs { hostdb.Sqlite } fails { hostdb.Fault } {
-    if !item.is_text("state", "retired") || !proof_at(item, "proof") { return false }
+    if !is_proven_retired(item) { return false }
     db.int(r#"SELECT COUNT(*) FROM execution_claims c JOIN execution_operations o
         ON o.execution_generation_id=c.execution_generation_id AND o.kind='launch'
         WHERE c.execution_generation_id=?1 AND c.state='retired' AND c.desired_state='retire' AND c.executor_instance_id IS NOT NULL

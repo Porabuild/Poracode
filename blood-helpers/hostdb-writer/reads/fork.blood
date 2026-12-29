@@ -39,8 +39,8 @@ pub fn plan_fork(conn: hostdb.Db, params: hostdb.J, commit: bool) -> Fork needs 
     if commit && !params.is_text("proof", proof) { return .Refused("forkSourceUnavailable") }
 
     let turns = hostdb.history.completed_turns(conn, source)?
-    let anchor = if params.has("throughItemId") { params.owned_at("throughItemId") ?? "" }
-        else if turns.at(std.num.max(turns.len(), 1) - 1) is .Some(last) { last.owned_at("anchorItemId") ?? "" } else { "" }
+    let anchor = if params.has("throughItemId") { params.text_at("throughItemId") }
+        else if turns.at(std.num.max(turns.len(), 1) - 1) is .Some(last) { last.text_at("anchorItemId") } else { "" }
     let count: u64 = 0
     for i in 0..turns.len() {
         if turns.at(i) is .Some(turn) { if turn.is_text("anchorItemId", anchor) { count = i + 1; break } }

@@ -70,7 +70,7 @@ priv fn creation_matches(conn: hostdb.Db, project: str, id: str, title: hostdb.A
 }
 
 priv fn Plan.create(mut p: Plan, conn: hostdb.Db, mut records: hostdb.J, command: hostdb.J) needs { hostdb.Sqlite } fails { hostdb.Fault, Refused } {
-    let id = command.owned_at("experimentId") ?? ""
+    let id = command.text_at("experimentId")
     let record = command.copy_at("record")
     let owners = owned_candidates(id, record)?
     p.project = hostdb.need_text(record, "projectId")?
@@ -88,7 +88,7 @@ priv fn Plan.create(mut p: Plan, conn: hostdb.Db, mut records: hostdb.J, command
     let conflicts: Vec<str> = []
     for given in threads {
         let spec = given.clone()
-        let thread = spec.owned_at("threadId") ?? ""
+        let thread = spec.text_at("threadId")
         let owned = spec.is_text("projectId", p.project) && !p.touched.contains(thread)
             && owners.any { c => c.same_at(spec, "threadId") && c.same_at(spec, "worktreeBranch") && c.same_at(spec, "agentKind") }
         if !owned { fail conflict("candidate_ownership_changed", [thread]) }
@@ -108,7 +108,7 @@ priv fn Plan.create(mut p: Plan, conn: hostdb.Db, mut records: hostdb.J, command
 }
 
 priv fn Plan.replace(mut p: Plan, conn: hostdb.Db, mut records: hostdb.J, command: hostdb.J, fresh: bool) needs { hostdb.Sqlite } fails { hostdb.Fault, Refused } {
-    let id = command.owned_at("experimentId") ?? ""
+    let id = command.text_at("experimentId")
     let record = command.copy_at("record")
     let .Some(found) = records.get(id) else { fail refuse("not_found") }
     let prior = found.to_owned()
@@ -118,7 +118,7 @@ priv fn Plan.replace(mut p: Plan, conn: hostdb.Db, mut records: hostdb.J, comman
     let owners = owned_candidates(id, prior)?
     let incoming = owned_candidates(id, record)?
     let kept = incoming.all { c => owners.any { old => old.same_at(c, "threadId") && old.same_at(c, "agentKind") && old.same_at(c, "worktreeBranch") && old.same_at(c, "worktreeOwnerToken") } }
-    if owners.len() != incoming.len() || !kept { fail conflict("candidate_ownership_changed", [c.owned_at("threadId") ?? "" for c in incoming]) }
+    if owners.len() != incoming.len() || !kept { fail conflict("candidate_ownership_changed", [c.text_at("threadId") for c in incoming]) }
     for update in command.array_at("rows") ?? [] { p.update_row(conn, owners, update)? }
     if prior.same(record) {
         // A lost reply can be repeated only when every row is as it should be.
@@ -159,7 +159,7 @@ priv fn Plan.update_row(mut p: Plan, conn: hostdb.Db, owners: [hostdb.J], update
 }
 
 priv fn Plan.remove(mut p: Plan, conn: hostdb.Db, mut records: hostdb.J, command: hostdb.J, fresh: bool) needs { hostdb.Sqlite } fails { hostdb.Fault, Refused } {
-    let id = command.owned_at("experimentId") ?? ""
+    let id = command.text_at("experimentId")
     let delete = command.is_text("candidateDisposition", "delete")
     let .Some(found) = records.get(id) else {
         if conn.exists("SELECT 1 FROM threads WHERE group_id=? LIMIT 1", [.Text(id)])? { fail refuse("not_found") }
@@ -168,7 +168,7 @@ priv fn Plan.remove(mut p: Plan, conn: hostdb.Db, mut records: hostdb.J, command
     let record = found.to_owned()
     if !fresh { fail refuse("revision_conflict") }
     p.project = hostdb.need_text(record, "projectId")?
-    let ids = [c.owned_at("threadId") ?? "" for c in owned_candidates(id, record)?]
+    let ids = [c.text_at("threadId") for c in owned_candidates(id, record)?]
     for thread in ids {
         if delete && conn.exists("SELECT 1 FROM checkpoint_revert_operations WHERE thread_id=? AND outcome='running' LIMIT 1", [.Text(thread)])? {
             fail conflict("checkpoint_revert_running", ids.clone())
@@ -185,25 +185,18 @@ priv fn Plan.remove(mut p: Plan, conn: hostdb.Db, mut records: hostdb.J, command
         } else if row.group is .Some(_) || row.name is .Some(_) { p.changes.push(.Release(thread.clone())) }
     }
     p.touched = ids
-    drop_member(mut records, id)
+    records.drop(id)
     p.stage = "removed"
 }
 priv fn Plan.remove_project(mut p: Plan, mut records: hostdb.J, command: hostdb.J) {
     for id in texts_in(command.copy_at("recordIds")) {
         let record = records.copy_at(id)
         if !record.is_text("id", id) || !record.same_at(command, "projectId") || !records.has(id) { continue }
-        drop_member(mut records, id)
+        records.drop(id)
         p.removed.push(id.clone())
     }
     if !p.removed.is_empty() { p.stage = "removed" }
 }
-// Remove a member and keep the order of the others.
-priv fn drop_member(mut v: hostdb.J, key: str) {
-    let rest = hostdb.J.object()
-    for name in v.keys() { if name != key { rest.set(name, v.lift(name)) } }
-    v = rest
-}
-
 priv fn planned(conn: hostdb.Db, raw: Option<str>, baseline: str, command: hostdb.J) -> Plan needs { hostdb.Sqlite } fails { hostdb.Fault, Refused } {
     let .Some(known) = experiment_records(raw) else { fail refuse("state_unavailable") }
     let records = known.clone()

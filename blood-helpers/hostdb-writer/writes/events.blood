@@ -57,7 +57,7 @@ priv fn has_members(v: hostdb.J) -> bool { v.is_object() || v.is_array() }
 // Object.assign: an array counts as an object with its indexes.
 priv fn assign_members(mut into: hostdb.J, v: hostdb.J) {
     match v {
-        .Obj(m) => { let keys = m[0].keys_view(); let values = m[0].values_view(); for i in 0..keys.len() { into.set(keys[i], values[i].clone()) } },
+        .Obj(m) => { let keys = m[0].names(); let values = m[0].values(); for i in 0..keys.len() { into.set(keys[i], values[i].clone()) } },
         .Arr(items) => { for i in 0..items.len() { into.set("$i", items[i].clone()) } },
         _ => {}
     }
@@ -152,7 +152,7 @@ priv fn merge_context(conn: hostdb.Db, thread: str, usage: hostdb.J) needs { hos
 priv fn Run.open_request(mut run: Run, conn: hostdb.Db, event: hostdb.J) needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
     let id = need_event_text(event, "requestId")?
     let item = "$REQUEST:$id"
-    let payload = hostdb.record([("requestId", .Str(id)), ("requestType", .Str(event.owned_at("requestType") ?? ""))])
+    let payload = hostdb.record([("requestId", .Str(id)), ("requestType", .Str(event.text_at("requestType")))])
     if event.has("payload") { payload.set("payload", event.copy_at("payload")) }
     let thread = run.thread.clone()
     let .Some(row) = read_item(conn, thread, item)? else { run.add_item(conn, item, REQUEST, .Some(payload), .None, .None)?; return }

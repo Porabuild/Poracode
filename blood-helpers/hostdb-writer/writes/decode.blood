@@ -65,8 +65,8 @@ pub fn decode(v: hostdb.J, shape: Shape) -> hostdb.J fails { hostdb.Fault } {
         .Mapped(item) => {
             let .Some(m) = v.as_map() else { fail mismatch(v, "a map") }
             let out = hostdb.J.object()
-            let keys = m.keys_view()
-            let values = m.values_view()
+            let keys = m.names()
+            let values = m.values()
             for i in 0..keys.len() { out.set(keys[i], decode(values[i], item[0])?) }
             return out
         },
@@ -82,10 +82,10 @@ priv fn word_of(v: hostdb.J, names: [str]) -> str fails { hostdb.Fault } {
     if v.as_str() is .Some(s) { word = s.to_owned() } else {
         let .Some(m) = v.as_map() else { fail mismatch(v, "string or map") }
         if m.len() != 1 { fail hostdb.failed("invalid value: map, expected map with a single key") }
-        word = m.keys_view()[0].clone()
+        word = m.names()[0].clone()
     }
     if !hostdb.listed(names, word) { fail hostdb.failed("unknown variant ${wire.quoted(word)}, expected ${choices(names)}") }
-    if v.as_map() is .Some(m) { if !m.values_view()[0].is_null() { fail mismatch(m.values_view()[0], "unit") } }
+    if v.as_map() is .Some(m) { if !m.values()[0].is_null() { fail mismatch(m.values()[0], "unit") } }
     word
 }
 
@@ -103,17 +103,17 @@ pub fn decode_record(v: hostdb.J, r: Record) -> hostdb.J fails { hostdb.Fault } 
     let .Some(m) = v.as_map() else { fail mismatch(v, "struct ${r.name}") }
     from_members(m, r, false)?
 }
-priv fn from_members(m: Map<str, hostdb.J>, r: Record, has_tag: bool) -> hostdb.J fails { hostdb.Fault } {
+priv fn from_members(m: hostdb.Members, r: Record, has_tag: bool) -> hostdb.J fails { hostdb.Fault } {
     let out = hostdb.J.object()
-    let keys = m.keys_view()
-    let values = m.values_view()
+    let keys = m.names()
+    let values = m.values()
     for i in 0..keys.len() {
         if has_tag && keys[i] == "kind" { continue }
         if place_of(r.fields, keys[i]) is .Some(at) { store(mut out, r.fields[at], values[i])?; continue }
         if r.strict { fail hostdb.failed("unknown field ${wire.quoted(keys[i])}, expected ${choices([f.name.clone() for f in r.fields])}") }
     }
     for f in r.fields {
-        if !f.nullable && !f.fallback && !m.contains_str(f.name) { fail hostdb.failed("missing field ${wire.quoted(f.name)}") }
+        if !f.nullable && !f.fallback && !m.has(f.name) { fail hostdb.failed("missing field ${wire.quoted(f.name)}") }
     }
     out
 }
@@ -139,7 +139,7 @@ priv fn from_items(items: [hostdb.J], r: Record, what: str, skip: u64) -> hostdb
 pub fn decode_kind(v: hostdb.J, name: str, variants: [Record]) -> hostdb.J fails { hostdb.Fault } {
     let tag = Option<hostdb.J>.None
     if v is .Arr(items) { if !items.is_empty() { tag = .Some(items[0].clone()) } }
-    else if v is .Obj(m) { if m[0].get_view_str("kind") is .Some(k) { tag = .Some(k.to_owned()) } }
+    else if v is .Obj(m) { if m[0].get("kind") is .Some(k) { tag = .Some(k.to_owned()) } }
     else { fail mismatch(v, "internally tagged enum $name") }
     let .Some(kind) = tag else { fail hostdb.failed("missing field ${wire.quoted("kind")}") }
     let .Some(word) = kind.as_str() else { fail mismatch(kind, "variant identifier") }

@@ -53,11 +53,11 @@ pub fn read_layout(fd: std.os.Fd, limits: Limits) -> Package needs { std.sys.Fs,
     let parts: Vec<Part> = []
     let at = PREFIX + length
     for entry in entries {
-        let name = hostdb.own(entry.str_at("name") ?? "")
+        let name = entry.text_at("name")
         if !is_part_name(name) { fail invalid("unreadable header") }
         for known in parts { if known.name == name { fail invalid("duplicate part") } }
         let .Some(len) = entry.unsigned_at("length") else { fail invalid("unreadable header") }
-        let sha256 = hostdb.own(entry.str_at("sha256") ?? "")
+        let sha256 = entry.text_at("sha256")
         if !is_digest(sha256) { fail invalid("unreadable header") }
         if len > size - at { fail invalid("layout does not match the file") }
         parts.push(Part { name, at, len, sha256 })

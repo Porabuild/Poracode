@@ -55,7 +55,7 @@ priv fn shorter_page(page: hostdb.J, threads: bool, count: u64, next: hostdb.J) 
 }
 
 priv fn ids_of(rows: [Meta]) -> Vec<str> { [row.id.clone() for row in rows] }
-priv fn thread_ids(threads: [hostdb.J]) -> Vec<str> { [(thread.str_at("id") ?? "").to_owned() for thread in threads] }
+priv fn thread_ids(threads: [hostdb.J]) -> Vec<str> { [thread.text_at("id") for thread in threads] }
 
 // A page of threads. `git` returns the Git state of the threads of the page.
 priv fn thread_page(conn: hostdb.Db, negotiation: hostdb.J, cursor: Option<str>, projection: hostdb.J, git: |[str]| -> hostdb.J from {}) -> Option<hostdb.J> needs { hostdb.Sqlite } fails { hostdb.Fault } {
@@ -143,7 +143,7 @@ pub fn catalog_project_page(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs
 // The first pass of a project page alone.
 pub fn catalog_project_rows(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
     let .Some(query) = params.object_at("query") else { fail hostdb.failed("params.query must be an object") }
-    let mode = (query.str_at("mode") ?? "").to_owned()
+    let mode = query.text_at("mode")
     if mode != "inventory" && mode != "page" { fail hostdb.failed("params.query.mode must be 'inventory' or 'page'") }
     let limit = query.int_at("limit") ?? 0
     if limit < 1 || limit > 200 { fail hostdb.failed("Catalog page limit must be an integer between 1 and 200.") }

@@ -114,8 +114,8 @@ pub fn collect(value: hostdb.J, mut path: Vec<Step>, depth: u64, mut out: Vec<Fo
             }
         },
         .Obj(m) => {
-            let keys = m[0].keys_view()
-            let values = m[0].values_view()
+            let keys = m[0].names()
+            let values = m[0].values()
             for i in 0..keys.len() {
                 path.push(.Key(keys[i].clone()))
                 collect(values[i], mut path, depth + 1, mut out)
@@ -126,11 +126,8 @@ pub fn collect(value: hostdb.J, mut path: Vec<Step>, depth: u64, mut out: Vec<Fo
     }
 }
 
-pub fn path_json(path: [Step]) -> str {
-    let steps: Vec<hostdb.J> = []
-    for step in path { steps.push(match step { .Key(k) => hostdb.J.Str(k.clone()), .Index(i) => hostdb.J.unsigned(i) }) }
-    hostdb.J.Arr(steps).script()
-}
+pub fn path_value(path: [Step]) -> hostdb.J { .Arr([(match step { .Key(k) => hostdb.J.Str(k.clone()), .Index(i) => hostdb.J.unsigned(i) }) for step in path]) }
+pub fn path_json(path: [Step]) -> str { path_value(path).script() }
 
 // A stored path. A negative index is legal there but never finds anything.
 pub fn parse_path(raw: str) -> Option<Vec<Step>> {
@@ -196,8 +193,7 @@ pub fn stub(hash: str, mime: str, inline_bytes: i64, size: Option<Size>) -> host
 pub fn is_stub(v: hostdb.J) -> bool {
     if v.int_at(STUB_MARKER) != .Some(1) { return false }
     let hash = v.str_at("hash") ?? ""
-    if hash.len() != 64 { return false }
-    for c in hostdb.raw(hash) { if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) { return false } }
+    if hash.len() != 64 || !hostdb.is_lower_hex(hash) { return false }
     if (v.str_at("mime") ?? "").is_empty() || (v.int_at("bytes") ?? 0) <= 0 { return false }
     if v.has("width") && (v.int_at("width") ?? 0) <= 0 { return false }
     if v.has("height") && (v.int_at("height") ?? 0) <= 0 { return false }

@@ -39,6 +39,9 @@ from hostdb_migrations import Upgrades, locks_first, versions
 from hostdb_run import ANY, Talk, launch
 from lab import NATIVE, ROOT, WINDOWS, Pair, require, sandbox
 
+sys.path.append(str(ROOT / "parity"))
+from check_parity import LEDGER, inventory, read_json
+
 SEEDS = (None, 0, 1, 2, 3)
 
 
@@ -194,8 +197,6 @@ def confirmed_shutdown(pair):
 
 def killed(pair):
     """A killed writer leaves a file that the other writer opens with every confirmed row."""
-    if WINDOWS:
-        return
     for first, second in ((pair.rust, pair.blood), (pair.blood, pair.rust)):
         with sandbox("kill") as (root, env):
             path = root / "x.db"
@@ -224,6 +225,9 @@ def names(pair):
     served = pair.compare("operation-names", lambda binary: known(binary, "--serve"))
     require(len(found) > 200 and set(found) < set(served), f"{len(found)} and {len(served)} operations")
     pair.operations = set(served)
+    # A receipt is only checked by hand, so a new or renamed Rust test has to be noticed here.
+    known, listed = set(inventory("hostdb-writer")[0]), set(read_json(LEDGER)["helpers"]["hostdb-writer"]["rustTests"])
+    require(known == listed, f"Name the cases of these Rust tests in {LEDGER.name}: {sorted(known - listed)}. These are gone: {sorted(listed - known)}")
 
 
 def tables(pair):

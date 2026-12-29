@@ -35,13 +35,6 @@ pub fn read_entry(v: hostdb.J) -> Entry fails { hostdb.Fault } {
         used_at: text_opt(v, "lastUsedAt")?, created: text(v, "createdAt")?, updated: text(v, "updatedAt")?, source: text(v, "source")?
     }
 }
-pub fn Entry.to_copy(e: Entry) -> Entry {
-    Entry {
-        id: e.id.clone(), scope: e.scope.clone(), project: e.project.clone(), repo: e.repo.clone(), category: e.category.clone(), summary: e.summary.clone(),
-        body: e.body.clone(), confidence: e.confidence, polarity: e.polarity.clone(), quote: e.quote.clone(), locked: e.locked, pinned: e.pinned,
-        archived: e.archived, uses: e.uses, used_at: e.used_at.clone(), created: e.created.clone(), updated: e.updated.clone(), source: e.source.clone()
-    }
-}
 pub fn Entry.value(e: Entry) -> hostdb.J {
     let v = hostdb.J.object()
     v.set_text("id", e.id)

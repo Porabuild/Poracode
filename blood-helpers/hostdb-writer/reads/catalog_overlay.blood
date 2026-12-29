@@ -8,7 +8,7 @@ priv fn same_agent(entry: hostdb.J, thread: hostdb.J) -> bool { same_member(entr
 @derive(Copy)
 priv struct Malformed {}
 priv fn overlay_thread(mut thread: hostdb.J, removals: Set<str>, projection: hostdb.J) fails { Malformed } {
-    let id = (thread.str_at("id") ?? "").to_owned()
+    let id = thread.text_at("id")
     if removals.contains_str(id) && !thread.is_true("archived") {
         thread.set("archived", .Bool(true))
         thread.set("archivedAt", thread.copy_at("updatedAt"))

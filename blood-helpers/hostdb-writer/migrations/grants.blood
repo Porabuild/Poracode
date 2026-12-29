@@ -131,7 +131,7 @@ pub fn normalize_schema_sql(sql: str) -> str {
         } else { at += 1 }
     }
     kept.push(sql[from..sql.len()])
-    let text = std.text.join(hostdb.words(kept), " ")
+    let text = std.text.join(wire.words(kept), " ")
     let end = text.len()
     while end > 0 && text.byte(end - 1) == 59 { end -= 1 }
     hostdb.trim(text[0..end]).to_owned()

@@ -137,7 +137,7 @@ priv fn keep_notes(conn: hostdb.Db, notes: [Note], thread: str, project: Option<
         if note.explicit && !conflict && active < MOST_ACTIVE {
             if match_ is .Some(i) {
                 if existing[i].locked { continue }
-                let entry = if phrases[i].key == phrase.key { note.entry("", .Some(existing[i].to_copy()), confidence, now, "learned") } else { reinforced(existing[i], confidence, now, note.repo) }
+                let entry = if phrases[i].key == phrase.key { note.entry("", .Some(existing[i].clone()), confidence, now, "learned") } else { reinforced(existing[i], confidence, now, note.repo) }
                 entry.save(conn)?
                 phrases[i] = Phrase.new(entry.summary)
                 existing[i] = entry
@@ -167,7 +167,7 @@ priv fn keep_notes(conn: hostdb.Db, notes: [Note], thread: str, project: Option<
 }
 // The same rule in other words makes the old wording stronger.
 priv fn reinforced(old: Entry, confidence: f64, now: str, repo: Option<str>) -> Entry {
-    let e = old.to_copy()
+    let e = old.clone()
     e.confidence = std.num.min(std.num.max(e.confidence, confidence), 0.90)
     e.updated = now.clone()
     if e.repo is .None { e.repo = repo.clone() }

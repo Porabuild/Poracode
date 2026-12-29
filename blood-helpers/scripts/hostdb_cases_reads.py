@@ -15,7 +15,6 @@ from hostdb_fixtures import AT, BIG, BINDING, PAIR, SAFE, dump_json as dump, emp
 from lab import RUST, executable
 
 WRONG = [None, 5, True, [], {}, "", 1.5]
-PAIRS = PAIR * 300
 # The usual thread has a model, which most of these reads would repeat in every row.
 thread = functools.partial(hostdb_fixtures.thread, config="{}")
 
@@ -944,70 +943,4 @@ CASES = {
     "schedule-runs": schedule_runs, "inbox": inbox, "timers": timers, "timer-list": timer_list, "catalog-negotiation": catalog_negotiation, "catalog-cursors": catalog_cursors, "overlays": overlays, "fitting-caps": fitting_caps, "shortened-pages": shortened_pages, "empty-catalog": empty_catalog,
     "legacy-refusal": legacy_refusal, "forks": forks, "fork-copies": fork_copies, "run-items": run_items, **{f"profile-{seed}": profile(seed) for seed in range(4)}, "profile-costs": profile_costs, "priced": priced, "upper-case": upper_case, "streaks": streaks, "extreme-tokens": extreme_tokens,
     "failing-events": failing_events, "calendar-limits": calendar_limits, **{f"random-{seed}": random_requests(seed) for seed in range(6)},
-}
-# Every #[test] of the Rust files of this group, and the cases that check the same.
-RUST_TESTS = {
-    "writer.rs::get_state_reports_a_failed_read": ["unreadable-state"],
-    "reader.rs::cut_catalog_page_continues_after_its_last_row": ["shortened-pages", "blood:every thread arrives when the caps cut each page"],
-    "reader.rs::thread_pages_walk_mixed_integer_and_fractional_orders": ["mixed-orders", "blood:every row of a mixed order arrives once"],
-    "reader.rs::catalog_pages_walk_mixed_integer_and_fractional_orders": ["mixed-orders", "blood:every row of a mixed order arrives once"],
-    "reader.rs::catalog_shell_continues_after_fractional_orders": ["mixed-orders"],
-    "reader.rs::integer_orders_keep_the_released_cursor": ["thread-pages", "mixed-orders"],
-    "reader/profile.rs::absurd_calendar_values_get_a_bounded_reply": ["calendar-limits", "blood:absurd days and offsets give a bounded reply"],
-    "reader.rs::cache_write_hour_cost_uses_token_count": ["profile-costs", "blood:cache writes that last an hour have their own price"],
-    "reader.rs::read_projects_matches_db_get_projects_shape_and_order": ["projects", "listed-projects", "lookups"],
-    "reader.rs::read_threads_matches_db_get_threads_shape_and_order": ["threads", "thread-list"],
-    "reader.rs::read_tray_snapshot_matches_db_get_tray_snapshot_shape": ["thread-list", "threads"],
-    "reader.rs::read_state_keys_returns_requested_values_in_request_order": ["state"],
-    "reader.rs::read_schedules_matches_db_get_schedules_shape_and_order": ["schedules"],
-    "reader.rs::read_project_notes_matches_db_get_project_notes_shape": ["notes"],
-    "reader.rs::read_prompt_index_matches_db_read_thread_prompt_index": ["prompts"],
-    "reader.rs::read_schedule_runs_matches_db_list_schedule_runs_shape_and_order": ["schedule-runs"],
-    "reader.rs::read_threads_page_pages_by_sort_order_and_id": ["thread-pages"],
-    "reader.rs::runtime_summaries_count_all_items_and_keep_first_at_highest_position": ["equal-positions"],
-    "reader.rs::read_legacy_thread_catalog_pages_threads_and_summarizes_non_archived": ["thread-pages", "damaged-page"],
-    "reader.rs::profile_core_rollup_folds_usage_events_into_buckets": ["profile-0", "blood:the snapshot of the activity has tagged counts for each provider and day"],
-    "reader.rs::profile_token_rollup_scans_rows_and_prices_legacy_samples": ["priced", "blood:the snapshot of the tokens keeps the events of today apart"],
-    "reader.rs::profile_token_rollup_omits_first_exact_timestamp_without_exact_rows": ["blood:the snapshot of the tokens keeps the events of today apart"],
-    "reader.rs::sha1_matches_reference_digest": ["catalog-negotiation"],
-    "reader.rs::legacy_shell_catalog_pages_threads_with_summaries": ["catalog-negotiation"],
-    "reader.rs::catalog_thread_page_requests_git_only_for_packed_threads": ["blood:a host is asked for the Git state of the threads of a page only"],
-    "reader.rs::catalog_thread_page_pages_paint_and_inventory_walks": ["catalog-negotiation", "catalog-cursors", "overlays"],
-    "reader.rs::catalog_project_page_pages_paint_cursor": ["catalog-negotiation", "catalog-cursors"],
-    "reader.rs::catalog_shell_scoped_git_preserves_prefix_and_hash": ["blood:a host is asked for the Git state of the threads of a page only"],
-    "reader.rs::catalog_shell_page_returns_prefix_hash_and_rejects_malformed_overlay": ["overlays", "catalog-negotiation"],
-    "reader.rs::project_icon_cache_attaches_data_urls_across_all_project_reads_and_respects_exclusions": ["icons"],
-    "reader.rs::project_icon_cache_ignores_unknown_version_malformed_and_oversized_entries": ["icons", *(f"icon-cache-{name}" for name in CACHES)],
-    "reader.rs::catalog_project_phase1_counts_cached_icon_bytes_for_packing": ["icons"],
-    "reader.rs::catalog_thread_phase1_ignores_colliding_project_icon_cache_entries": ["icons"],
-    "reader.rs::catalog_project_phase1_and_summaries_preserve_bounds_and_ignore_private_json": ["projects", "catalog-negotiation", "empty-catalog"],
-    "reader.rs::project_icon_cache_hydrates_reads_and_catalog_wire_bounds": ["icons"],
-    "reader.rs::legacy_config_mode_is_omitted_without_touching_approval_policy": ["projects", "threads", "schedules"],
-    "reader/lookup.rs::membership_is_bounded_ordered_and_atomic": ["lookups"],
-    "reader/catalog.rs::thread_catalog_keeps_link_snapshots_and_legacy_number_only_rows": ["catalog-negotiation"],
-    "reader/catalog.rs::full_shell_serialization_matches_render": ["catalog-negotiation", "fitting-caps"],
-    "reader/schedule_runs.rs::partial_results_of_older_hosts_read_as_complete_results": ["schedule-runs"],
-    "reader/schedule_runs.rs::result_projection_is_cursor_scoped_deduped_and_compact": ["run-items"],
-    "reader/schedule_runs.rs::summary_fallback_joins_text_and_limits_to_two_thousand_utf16_units": ["run-items"],
-    "reader/profile.rs::incremental_matches_fresh_across_appends_pruning_and_calendar_changes": ["blood:an incremental rollup equals a fresh one across appends, pruning and calendar changes"],
-    "reader/profile.rs::recent_token_periods_match_snapshot_and_preserve_costs": ["profile-costs", "blood:the snapshot of the tokens keeps the events of today apart"],
-    "reader/profile.rs::token_ranks_include_estimated_cost_usd_for_providers_accounts_and_recent_periods": ["priced", "profile-0"],
-    "reader/profile.rs::filtered_projections_do_not_rescan_previous_usage_rows": ["blood:a projection does not read earlier events again"],
-}
-# What was broken once in hostdb-writer/reads to see the case fail.
-MUTATIONS = {
-    "projects": "an empty base branch is sent", "listed-projects": "equal sort orders fall back to the id", "icons": "gif counts as an icon and jpeg does not",
-    "icon-cache-version2": "any cache version is read", "icon-cache-text-version": "any cache version is read", "icon-cache-version1.0": "only version 3 is read",
-    **{f"icon-cache-{name}": "a cache of this shape gives an icon" for name in ("no-entries", "list", "not-json", "array", "blob")},
-    "threads": "'restart' is dropped; starred counts from any number", "thread-list": "equal sort orders fall back to the id", "thread-pages": "the cursor row comes again", "damaged-page": "rows are parsed before the summaries",
-    "equal-positions": "ties fall back to the item id", "state": "a missing key is left out", "unreadable-state": "a failed read answers null", "notes": "the revision hashes its parts in another order",
-    "lookups": "the length of an id counts bytes", "loose-rows": "a missing project reads as an empty name", "presentations": "dynamic_tool_call is refused", "large-presentations": "the budget of the reply never shrinks",
-    "prompts": "a full window counts as truncated", "broken-prompt": "a blob id reads as empty", "schedules": "a weekly time zone keeps its spaces",
-    **{f"schedules-bad-{column}": "the error names another column" for column in ("config", "recurrence", "automation", "repositories")}, "schedules-bad-last_status": "a blob status reads as empty",
-    "schedule-runs": "101 changed files are kept", "inbox": "equal start times fall back to the insertion order", "timers": "the selection binding is not compared", "timer-list": "watches are ordered by number only",
-    "catalog-negotiation": "inventoryIds also works in page mode", "catalog-cursors": "the frontier row is left out", "overlays": "an activity without an agent kind is ignored", "fitting-caps": "a row reserves 4000 bytes",
-    "shortened-pages": "a cut page keeps its cursor", "empty-catalog": "two members of the tray change places", "legacy-refusal": "the limit is doubled", "forks": "goals are inherited", "run-items": "an image needs a source",
-    **{f"profile-{seed}": "ranks are ascending" for seed in range(4)}, "profile-costs": "savings always come before the cost by category", "priced": "every estimate is an empty object", "upper-case": "ß becomes one S",
-    "mixed-orders": "a fraction travels as a JSON number; not-a-number is accepted", "calendar-limits": "one more day is shown; each function that wraps traps instead", "fork-copies": "a second copy of an attachment is accepted; items keep their state",
-    "streaks": "a streak must include today", "failing-events": "a failed rollup answers null", **{f"random-{seed}": "the presentation mode is swapped" for seed in range(6)},
 }

@@ -14,7 +14,7 @@ The workspace moved from Blood 0.0.23 to 0.0.25. Remaining compiler and linker w
 - `scripts/differential_verify.py` passed 2,182 paired comparisons. `check_parity.py --platform darwin` verified 814 of 814 obligations.
 - `scripts/macos_universal.py`, `scripts/hardening.py`, `scripts/host_stack.py --stage` and the packaging path of `scripts/build-blood-helpers.py` passed for both architectures.
 
-**What must be repeated.** The Linux and Windows receipts and digests are still from Blood 0.0.23, so `check_parity.py --recorded` and two tests of `test_check_parity.py` report them as stale. CI builds all four targets with 0.0.25 and compares their handshakes, linkage and image formats. It does not run the guarded tests or the paired comparisons there.
+**What must be repeated.** The Linux and Windows receipts and digests are still from Blood 0.0.23, so `check_parity.py --recorded` and `test_check_parity.py` report them as stale. The storage writer changed shared scripts and sources, so the macOS receipts of the other helpers are stale as well. They are recorded again once, after the pull requests that change the same files are merged. CI builds all four targets with 0.0.25 and compares their handshakes, linkage and image formats. It does not run the guarded tests or the paired comparisons there.
 
 **What changed in the sources.**
 
@@ -339,11 +339,12 @@ cp -R /usr/include/linux /usr/include/asm-generic "/usr/include/$cpu-linux-gnu/a
   export "CFLAGS_${cpu}_unknown_linux_musl=-I$scratch/kernel -O2 -fPIC"
   upper="$(printf %s "$cpu" | tr '[:lower:]' '[:upper:]')"
   export "CARGO_TARGET_${upper}_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc"
-  cargo build --locked --release --target "$triple" -p poracode-git-helper
+  cargo build --locked --release --target "$triple" -p poracode-git-helper -p poracode-execd
   deps="$CARGO_TARGET_DIR/$triple/release/build"
   cp -R "$deps"/libgit2-sys/*/out/include/git2* "$M/include/"
   cp "$deps"/libgit2-sys/*/out/build/libgit2.a "$deps"/libz-sys/*/out/lib/libz.a "$M/lib/"
   cp "$deps"/libz-sys/*/out/include/z*.h "$M/include/"
+  cp "$deps"/libsqlite3-sys/*/out/libsqlite3.a "$M/lib/"
 )
 ulimit -Sn 131072
 python3 scripts/build.py --verify --linux-musl-prefix "$M"
@@ -418,7 +419,9 @@ The program in `cli/` only reads arguments. A Blood host can call the modules in
 
 ### Verification
 
-`python3 scripts/verify_hostdb_writer.py [part ...]` starts both programs with the same input and compares replies, exit codes, stored rows and files. On macOS arm64 it made **152,708 comparisons in 1,598 cases** without a difference. CI runs it on all four targets (`scripts/build-blood-helpers.py --verify-hostdb`).
+`python3 scripts/verify_hostdb_writer.py [part ...]` starts both programs with the same input and compares replies, exit codes, stored rows and files. On macOS arm64 it made **153,184 comparisons in 1,631 cases** without a difference. CI runs it on all four targets (`scripts/build-blood-helpers.py --verify-hostdb`).
+
+Windows runs less, because programs start slowly there. It upgrades from fewer versions and runs the custody cases in one server mode. It skips what the system lacks: arguments that are not text, a file size limit, links, pipes as files, folders without write permission, and closed standard streams.
 
 - **Migrations:** databases of every version, empty and with four sets of data, in both directions. Also damaged version markers, a full disk, a busy database, and several writers that create one file at the same time.
 - **Operations:** every case runs in both server modes. A full run fails unless 223 of the 225 operations are accepted at least once. `migrate` and `stage_thread_transfer` have checks of their own.
@@ -429,29 +432,31 @@ The comparison found 17 defects in the Rust writer, which are fixed there in #19
 
 ### Speed and memory
 
-Medians of nine interleaved runs of `scripts/hostdb_benchmark.py` on an Apple M5 Pro while other work was running. The program has 5,918,915 bytes, and the Rust one 9,061,072.
+Medians of nine interleaved runs of `scripts/hostdb_benchmark.py` on an Apple M5 Pro while other work was running. The program has 5,952,099 bytes, and the Rust one 9,061,072.
 
 | Work                            | Rust ms | Blood ms | Blood / Rust | Rust MiB | Blood MiB |
 | ------------------------------- | ------: | -------: | -----------: | -------: | --------: |
-| handshake                       |     4.9 |      4.9 |         1.00 |        3 |         3 |
-| new database, 83 migrations     |    22.5 |     22.8 |         1.02 |        7 |         7 |
-| open a current database         |     7.9 |      7.7 |         0.98 |        6 |         6 |
-| index 4,000 messages for search |   154.0 |    122.7 |         0.80 |       10 |         9 |
-| 4,000 runtime events            |   139.1 |    100.2 |         0.72 |        8 |         8 |
-| 3,000 settings                  |    58.0 |     62.3 |         1.07 |        7 |         7 |
-| thread list, 2,000 threads      |   208.3 |     57.3 |         0.28 |       21 |        15 |
-| transcript, 6,000 items         |    91.8 |     83.0 |         0.90 |       44 |        57 |
-| transcript pages                |    37.3 |     25.3 |         0.68 |       10 |        10 |
-| conversation search             |    55.7 |     56.5 |         1.02 |       10 |        10 |
-| export a session                |    63.1 |     34.5 |         0.55 |        8 |         8 |
+| handshake                       |     4.5 |      4.5 |         1.00 |        3 |         3 |
+| new database, 83 migrations     |    24.0 |     23.6 |         0.98 |        7 |         7 |
+| open a current database         |     7.6 |      7.2 |         0.95 |        6 |         6 |
+| index 4,000 messages for search |   154.4 |    117.0 |         0.76 |       10 |         9 |
+| 4,000 runtime events            |   103.8 |     76.8 |         0.74 |        8 |         8 |
+| 3,000 settings                  |    64.5 |     65.4 |         1.01 |        7 |         7 |
+| thread list, 2,000 threads      |   177.4 |     45.3 |         0.26 |       20 |        11 |
+| transcript, 6,000 items         |    74.2 |     52.4 |         0.71 |       43 |        33 |
+| transcript pages                |    33.1 |     22.2 |         0.67 |       10 |         9 |
+| conversation search             |    41.3 |     39.8 |         0.96 |       10 |         9 |
+| export a session                |    48.7 |     26.6 |         0.55 |        8 |         8 |
 
-A whole transcript in one reply still needs more memory than in Rust. Clients read pages, which need the same.
+A JSON object compares up to 16 names one by one and has an ordered index above that. Its names come from tools and imported files. `Map` hashes without a seed, so 40,000 chosen names that collide took seconds.
 
 ### Known limits
 
 - **A new migration needs both writers.** A schema change in `native/hostdb-writer` fails the Blood job until `blood-helpers/hostdb-writer/migrations` has it too.
+- **A new or renamed Rust test needs a ledger row.** The comparison fails until `parity/ledger.json` names the cases that cover it. A changed operation is only noticed when a case sends a request that shows the difference, so add that case too.
 - **New prices need a regeneration.** After a change of `usage_pricing.json`, run `python3 blood-helpers/scripts/hostdb_pricing.py`. The comparison fails until then. The other generators are checked the same way.
 - An upgrade is refused with `malformed JSON` when the stored settings of a thread are damaged. Both writers do this. A trigger of the stored schema causes it, so the fix needs a new schema version.
+- Other maps use `Map` with names from the database, such as thread and item ids. Chosen ids that collide can still make a request slow, but not wrong.
 - An import holds the transcript in memory once, in both writers, because SQLite does.
 
 ## Host paths

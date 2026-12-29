@@ -175,10 +175,10 @@ priv fn skill_suggestion(p: Privacy, item: hostdb.J) -> Option<hostdb.J> {
     let why = p.clean(item.str_at("why") ?? "")
     let v = hostdb.J.object()
     v.set_text("name", slug)
-    v.set_text("description", prefix(description, 180))
-    v.set_text("why", prefix(if why.is_empty() { "Repeated across saved workflow notes." } else { why }, 200))
+    v.set_text("description", hostdb.prefix(description, 180))
+    v.set_text("why", hostdb.prefix(if why.is_empty() { "Repeated across saved workflow notes." } else { why }, 200))
     let body = hostdb.own(hostdb.trim(p.redact(item.str_at("body") ?? "")))
-    v.set("body", if body.len() >= 20 { .Str(prefix(body, 4000)) } else { .Null })
+    v.set("body", if body.len() >= 20 { .Str(hostdb.prefix(body, 4000)) } else { .Null })
     .Some(v)
 }
 
@@ -196,7 +196,7 @@ priv fn model_observation(p: Privacy, inventory: Inventory, item: hostdb.J) -> O
     v.set_text("scope", if local { "project" } else { "global" })
     v.set_text("category", known(item.str_at("category"), ["user", "feedback", "project", "reference"], "project"))
     v.set_text("statement", statement)
-    v.set("quote", if item.str_at("quote") is .Some(quote) { .Str(prefix(p.redact(quote), 400)) } else { .Null })
+    v.set("quote", if item.str_at("quote") is .Some(quote) { .Str(hostdb.prefix(p.redact(quote), 400)) } else { .Null })
     v.set_text("polarity", known(item.str_at("polarity"), ["negative", "positive", "fact"], "fact"))
     v.set("explicit", .Bool(item.is_true("explicit")))
     if local { for key in ["projectId", "repoKey"] { if item.str_at(key) is .Some(s) { if !s.is_empty() { v.set_text(key, s) } } } }

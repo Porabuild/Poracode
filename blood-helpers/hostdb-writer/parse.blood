@@ -47,7 +47,7 @@ priv fn value(s: str, mut at: u64, depth: u64) -> J fails { Stop } {
     if c == 123 {
         if depth >= 127 { fail Stop {} }
         at += 1
-        let m: Map<str, J> = Map.new()
+        let m = Members.new()
         skip(s, mut at)
         if at < s.len() && s.byte(at) == 125 { at += 1; return .Obj([m]) }
         while true {
@@ -57,7 +57,7 @@ priv fn value(s: str, mut at: u64, depth: u64) -> J fails { Stop } {
             skip(s, mut at)
             if at >= s.len() || s.byte(at) != 58 { fail Stop {} }
             at += 1
-            m.insert(key, value(s, mut at, depth + 1)?)
+            let _ = m.insert(key, value(s, mut at, depth + 1)?)
             skip(s, mut at)
             if at >= s.len() { fail Stop {} }
             let next = s.byte(at)
@@ -135,7 +135,7 @@ priv fn hex4(s: str, mut at: u64) -> u32 fails { Stop } {
     let n: u32 = 0
     for i in 0..4u64 {
         let c = s.byte(at + i)
-        let d: u8 = if c >= 48 && c <= 57 { c - 48 } else if c >= 97 && c <= 102 { c - 87 } else if c >= 65 && c <= 70 { c - 55 } else { fail Stop {} }
+        let .Some(d) = std.enc.hex_nibble(c) else { fail Stop {} }
         n = n * 16 + d.to_u32()
     }
     at += 4

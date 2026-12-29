@@ -112,6 +112,7 @@ describe("native N-API packaging", () => {
         "wsl-helpers/hook",
         "chrome-native-host",
         "execd",
+        "hostdb-writer",
       ]) {
         const bloodTargets =
           slot === "execd" ? ["darwin-x64", "darwin-arm64"] : ["darwin-universal"];

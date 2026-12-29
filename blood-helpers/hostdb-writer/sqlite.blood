@@ -32,10 +32,9 @@ pub shareable extern service Sqlite {
     fn auto(db: i64) -> i32 = "pc_sq_auto"
     fn busy(db: i64, ms: i32) -> i32 = "pc_sq_busy"
     fn search(db: i64) -> i32 = "pc_sq_search"
-    fn blob_open(db: i64, table: std.ffi.CStr, column: std.ffi.CStr, row: i64, writable: u8) -> i64 = "pc_sq_blob_open"
+    fn blob_open(db: i64, table: std.ffi.CStr, column: std.ffi.CStr, row: i64) -> i64 = "pc_sq_blob_open"
     fn blob_size(blob: i64) -> i32 = "pc_sq_blob_size"
     fn blob_write(db: i64, blob: i64, at: i32, data: [u8]) -> i32 = "pc_sq_blob_write"
-    fn blob_read(db: i64, blob: i64, at: i32, mut data: [u8]) -> i32 = "pc_sq_blob_read"
     fn blob_close(db: i64, blob: i64) -> i32 = "pc_sq_blob_close"
 }
 
@@ -305,11 +304,11 @@ pub fn Db.begin_deferred(db: Db) needs { Sqlite } fails { Fault } { db.batch("BE
 pub fn Db.commit(db: Db) needs { Sqlite } fails { Fault } { db.batch("COMMIT")? }
 pub fn Db.finish(db: Db) needs { Sqlite } { if !db.is_autocommit() { db.attempt("ROLLBACK") } }
 
-pub fn Db.open_blob(db: Db, table: str, column: str, row: i64, writable: bool) -> Blob needs { Sqlite } fails { Fault } {
+pub fn Db.open_blob(db: Db, table: str, column: str, row: i64) -> Blob needs { Sqlite } fails { Fault } {
     let handle = provide { std.mem.Arena } {
         let place = std.ffi.CStr.from_str(table) catch { std.Malformed { .. } => fail failed("invalid table") }
         let field = std.ffi.CStr.from_str(column) catch { std.Malformed { .. } => fail failed("invalid column") }
-        Sqlite.blob_open(db.handle, place, field, row, if writable { 1 } else { 0 })
+        Sqlite.blob_open(db.handle, place, field, row)
     }
     if handle == 0 { fail last_fault() }
     Blob { handle, db: db.handle }
@@ -318,9 +317,6 @@ pub fn Blob.size(b: Blob) -> u64 needs { Sqlite } { Sqlite.blob_size(b.handle).t
 pub fn Blob.write(b: Blob, at: u64, data: [u8]) needs { Sqlite } fails { Fault } {
     if at + data.len() > b.size() { fail failed("Blob size is insufficient") }
     if Sqlite.blob_write(b.db, b.handle, at.to_i32(), data) != 0 { fail last_fault() }
-}
-pub fn Blob.read(b: Blob, at: u64, mut data: [u8]) needs { Sqlite } fails { Fault } {
-    if Sqlite.blob_read(b.db, b.handle, at.to_i32(), mut data) != 0 { fail last_fault() }
 }
 pub fn Blob.close(b: Blob) needs { Sqlite } fails { Fault } {
     if Sqlite.blob_close(b.db, b.handle) != 0 { fail last_fault() }

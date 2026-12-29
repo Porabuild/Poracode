@@ -85,7 +85,7 @@ pub fn checked_item(raw: std.bytes.Bytes, number: u64) -> hostdb.J fails { hostd
     let state = v.str_at("state") ?? ""
     if state != "started" && state != "updated" && state != "completed" { fail invalid("item $number has an invalid state") }
     let sound = v.object_at("streams") is .Some(_)
-    if v.object_at("streams") is .Some(streams) { if streams.as_map() is .Some(m) { for text in m.values_view() { if !text.is_str() { sound = false } } } }
+    if v.object_at("streams") is .Some(streams) { if streams.as_map() is .Some(m) { for text in m.values() { if !text.is_str() { sound = false } } } }
     if !sound { fail invalid("item $number has invalid streams") }
     if v.has("parentItemId") && v.str_at("parentItemId") is .None { fail invalid("item $number has an invalid parentItemId") }
     let item = hostdb.J.object()
@@ -94,11 +94,12 @@ pub fn checked_item(raw: std.bytes.Bytes, number: u64) -> hostdb.J fails { hostd
 }
 
 // The checked items of a part. `finish` checks the digest and the last item, so
-// the caller must be able to take back what it did with the items.
-pub struct Transcript { priv items: Items, priv part: Part, priv ids: Map<str, bool>, priv raw: std.bytes.Bytes, priv limits: Limits }
+// the caller must be able to take back what it did with the items. The file
+// chooses the ids, so they are in an ordered map, which nothing can flood.
+pub struct Transcript { priv items: Items, priv part: Part, priv ids: std.BTreeMap<str, bool>, priv raw: std.bytes.Bytes, priv limits: Limits }
 pub fn Transcript.of(p: Package, limits: Limits) -> Transcript needs { hostdb.Zlib, oscrypto.Digests } fails { hostdb.Fault } {
     let part = p.part("items")?
-    Transcript { items: Items.new(part)?, part, ids: Map.new(), raw: std.bytes.Bytes.new(), limits }
+    Transcript { items: Items.new(part)?, part, ids: std.BTreeMap.new(), raw: std.bytes.Bytes.new(), limits }
 }
 pub fn Transcript.close(t: Transcript) needs { hostdb.Zlib, oscrypto.Digests } { t.items.stream.close() }
 pub fn Transcript.count(t: Transcript) -> u64 { t.ids.len() }
@@ -112,12 +113,12 @@ pub fn Transcript.next(mut t: Transcript, fd: std.os.Fd) -> Option<hostdb.J> nee
     let number = t.ids.len() + 1
     if number > t.limits.items { fail invalid("transcript exceeds the item cap") }
     let item = checked_item(t.raw, number)?
-    let id = hostdb.own(item.str_at("id") ?? "")
-    if t.ids.contains_str(id) { fail invalid("inconsistent transcript") }
+    let id = item.text_at("id")
+    if t.ids.contains(id) { fail invalid("inconsistent transcript") }
     t.ids.insert(id, true)
     .Some(item)
 }
 pub fn Transcript.finish(mut t: Transcript, fd: std.os.Fd, last: str) needs { std.sys.Fs, hostdb.Os, oscrypto.Digests } fails { hostdb.Fault } {
     if t.items.stream.finish(fd)? != t.part.sha256 { fail invalid("part ${t.part.name} is corrupt") }
-    if !t.ids.contains_str(last) { fail invalid("inconsistent transcript") }
+    if !t.ids.contains(last) { fail invalid("inconsistent transcript") }
 }

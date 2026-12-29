@@ -29,8 +29,8 @@ priv fn transfer_holds(conn: hostdb.Db, id: str, guard: hostdb.J) -> bool needs 
 
 pub fn edit_thread(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
     let input = decoded_or(params, .Row(edit_shape()), "Invalid thread edit.")?
-    let id = input.owned_at("threadId") ?? ""
-    let now = input.owned_at("now") ?? ""
+    let id = input.text_at("threadId")
+    let now = input.text_at("now")
     conn.begin()?
     defer conn.finish()
     let expected = input.owned_at("expectedOwner")

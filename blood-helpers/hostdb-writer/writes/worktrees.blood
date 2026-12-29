@@ -15,7 +15,7 @@ priv fn moved_threads(conn: hostdb.Db, project: str, windows: bool, trees: [host
     for i in 0..trees.len() {
         let key = folder_key(trees[i].str_at("path") ?? "", windows)
         if !paths.contains(key) { paths.insert(key, i) }
-        let branch = trees[i].owned_at("branch") ?? ""
+        let branch = trees[i].text_at("branch")
         if trees[i].is_true("isMain") || branch.is_empty() || branch == "detached" { continue }
         paths_or_twice(mut branches, branch, i)
     }

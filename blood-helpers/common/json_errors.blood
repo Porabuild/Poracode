@@ -15,7 +15,7 @@ pub fn debug_text(s: str) -> str {
         let code: u32 = c
         match code {
             0 => out.push("\\0"), 9 => out.push("\\t"), 10 => out.push("\\n"), 13 => out.push("\\r"), 34 => out.push("\\\""), 92 => out.push("\\\\"),
-            _ => if shown_as_code(code) { out.push("\\u{7b}${hex_code(code)}\u{7d}") } else { out.push_char(c) }
+            _ => if shown_as_code(code) { out.push("\\u\u{7b}${hex_code(code)}\u{7d}") } else { out.push_char(c) }
         }
     }
     out.push("\"")

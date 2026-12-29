@@ -50,7 +50,7 @@ priv fn generation_boundaries(raw: Option<str>, from: i64, end: i64) -> hostdb.J
     let last: i64 = 0
     for entry in entries {
         let at = safe_at(entry, "fromCursor") ?? -1
-        let generation = hostdb.own(entry.str_at("generation") ?? "")
+        let generation = entry.text_at("generation")
         let count = if entry.has("count") { safe_at(entry, "count") ?? 0 } else { 1 }
         if at < last || generation.is_empty() || count < 1 || count > 256 { return none }
         last = at
@@ -72,6 +72,8 @@ priv fn kept_output(conn: hostdb.Db, thread: str) -> Option<Kept> needs { hostdb
     .Some(Kept { output: rows.text(0)?, end: rows.int(1)?, chunked: rows.int(2)? != 0, columns: rows.text_opt(3)?, generations: rows.text_opt(4)? })
 }
 // The terminal output of a thread, or null without one that can be read.
+// Rust wraps an `outputLength` that no output can have.
+@overflow(wrap)
 priv fn export_output(conn: hostdb.Db, thread: str) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
     let .Some(kept) = (kept_output(conn, thread) ?? .None) else { return .Null }
     let output = if kept.chunked { chunked_output(conn, thread)? } else { from_text(kept.output) }

@@ -68,6 +68,9 @@ def outputs(path):
         s.output("", "odd", True)
         s.row("thread_terminal_scrollback_chunks", thread_id="odd", seq=1, chars=1, data=b"a\0b")
         s.row("thread_terminal_scrollback_chunks", thread_id="odd", seq=2, chars=1, data=b"c\0")
+        for name, chunked, end in (("least", False, -(2**63)), ("least-chunked", True, -(2**63)), ("most", False, 2**63 - 1)):
+            s.thread(name)
+            s.output("hello", name, chunked, end, generation_boundaries=json.dumps([{"fromCursor": 9, "generation": "g"}]))
         s.thread("typed")
         s.output("x", "typed")
         s.db.execute("UPDATE thread_terminal_scrollback SET transcript=x'00' WHERE thread_id='typed'")
@@ -199,19 +202,3 @@ def memory(blood, folder):
         peaks.append(most)
     print(f"  memory of 40 and of 400 large items: {peaks[0]:.0f} and {peaks[1]:.0f} MiB")
     return [f"memory grows: {peaks}"] if peaks[1] > peaks[0] + 12 else []
-
-
-# Every test of the reference and what covers it here: a check of `run`, or a
-# test of the library.
-RUST_TESTS = {
-    "export_session.rs::exports_public_summary_items_turns_usage_and_footer": ["threads"],
-    "export_session.rs::elision_keeps_a_single_line_head_even_without_a_newline": ["plain_streams", "indexed_streams"],
-    "export_session.rs::assembles_stream_tails_elision_images_and_codex_projection": ["indexed_streams", "stubs", "created_files"],
-    "export_session.rs::scrollback_chunked_utf16_length_and_lone_surrogate_escape": ["outputs", "blood:halves of pairs survive and join"],
-    "export_session.rs::missing_thread_is_structured_not_found": ["absent"],
-    "export_session.rs::schema_less_database_is_an_error_not_not_found": ["database", "without thread_runtime_items"],
-    "export_session.rs::runtime_notice_is_echoed_verbatim": ["notice"],
-    "export_session/projections/codex.rs::empty_diff_add_change_keeps_stored_diff_summary": ["created_files", "blood:the count of a file without text stays as it is stored"],
-}
-# What was changed in the library to see the comparison fail.
-MUTATIONS = {"outputs": "boundaries of dropped output are written", "threads": "a project id of 201 units is accepted", "notice": "a lone half has upper-case digits"}

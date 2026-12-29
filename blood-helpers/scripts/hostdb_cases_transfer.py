@@ -144,9 +144,3 @@ def run(rust, blood, folder):
         check("a folder that cannot be written", sealed)
     hostdb_run.settled(problems)
     return {"staged": count}
-
-
-RUST_TESTS = {"reader.rs::transfer_anchors_snapshot_before_late_writes_and_filters_descendants": [
-    "thread t1", "path 2", "an existing file stays", "blood:a staged export does not see what is written after its pin"]}
-# What was changed in the library to see the comparison fail.
-MUTATIONS = {"thread t2": "an empty export leaves a file", "thread t1": "children of a skipped item are staged", "thread t7": "others may read the staged file"}

@@ -56,7 +56,7 @@ pub fn Usage.fold(mut u: Usage, conn: hostdb.Db, after: i64, last: i64, offset: 
         with_estimate(mut cost, at, model)
         if value == 0 && !cost.has("observed") { continue }
         let name = if filled(model) is .Some(m) { model_key(provider, m) } else { "" }
-        let priced = (cost.str_at("model") ?? "").to_owned()
+        let priced = cost.text_at("model")
         let cost_model = if priced.is_empty() { name.clone() } else { model_key(provider, priced) }
         let sample = Sample { at, day: local_day(at, offset), provider, model: name, cost_model, value, cost }
         if sample.day < today { u.settle(sample) } else { u.recent.push(sample) }

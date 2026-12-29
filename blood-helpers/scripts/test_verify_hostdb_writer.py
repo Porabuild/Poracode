@@ -34,7 +34,7 @@ sys.exit(code)
 """
 # These two compile and read files. They have tests of their own below.
 WITHOUT_WRITERS = {"tables", "library"}
-ONLY_POSIX = {"errors", "kill"}
+ONLY_POSIX = {"errors"}
 # Where a program may start by another way than `launch` and `Talk`: preparation, compilers and timings.
 STARTS = {"hostdb_run.py": 3, "hostdb_fixtures.py": 1, "hostdb_cases_reads.py": 1, "hostdb_migrations.py": 1, "hostdb_letter_tables.py": 2, "hostdb_benchmark.py": 3, "verify_hostdb_writer.py": 5}
 

@@ -3,14 +3,14 @@ namespace hostdb
 // A JSON value as serde_json holds it: 64-bit integers are exact, any other
 // number is a double, and an object keeps the order of its first insertions.
 // Removing a member moves the last one into its place.
-// UPSTREAM(blood/box-view-escapes): a map inside would make every value 136
-// bytes large instead of 32, so an object is a list of exactly one map.
-pub enum J { Null, Bool(bool), Int(i64), Big(u64), Real(f64), Str(str), Arr(Vec<J>), Obj(Vec<Map<str, J>>) }
+// UPSTREAM(blood/box-view-escapes): the members inside would make every value
+// 80 bytes large instead of 32, so an object is a list of exactly one `Members`.
+pub enum J { Null, Bool(bool), Int(i64), Big(u64), Real(f64), Str(str), Arr(Vec<J>), Obj(Vec<Members>) }
 
 // Number.MAX_SAFE_INTEGER
 pub const MAX_SAFE: i64 = 9007199254740991
 
-pub fn J.object() -> J { .Obj([Map.new()]) }
+pub fn J.object() -> J { .Obj([Members.new()]) }
 pub fn J.array() -> J { .Arr([]) }
 pub fn J.string(s: str) -> J { .Str(s.clone()) }
 pub fn J.maybe(s: Option<str>) -> J { if s is .Some(text) { .Str(text.clone()) } else { .Null } }
@@ -49,12 +49,12 @@ pub fn J.as_real(v: J) -> Option<f64> {
     match v { .Int(n) => .Some(n.to_f64()), .Big(n) => .Some(n.to_f64()), .Real(n) => .Some(n), _ => .None }
 }
 pub fn J.as_array(v: J) -> Option<[J]> from { v } { if v is .Arr(items) { .Some(items.view_of()) } else { .None } }
-pub fn J.as_map(v: J) -> Option<view Map<str, J>> from { v } { if v is .Obj(m) { .Some(m[0]) } else { .None } }
+pub fn J.as_map(v: J) -> Option<view Members> from { v } { if v is .Obj(m) { .Some(m[0]) } else { .None } }
 
 // value.get(key) on an object, or .None for any other value.
-pub fn J.get(v: J, key: str) -> Option<view J> from { v } { if v is .Obj(m) { m[0].get_view_str(key) } else { .None } }
+pub fn J.get(v: J, key: str) -> Option<view J> from { v } { if v is .Obj(m) { m[0].get(key) } else { .None } }
 pub fn J.at(v: J, i: u64) -> Option<view J> from { v } { if v is .Arr(items) { items.get_view(i) } else { .None } }
-pub fn J.has(v: J, key: str) -> bool { if v is .Obj(m) { m[0].contains_str(key) } else { false } }
+pub fn J.has(v: J, key: str) -> bool { if v is .Obj(m) { m[0].has(key) } else { false } }
 // value[key].as_str() and its relatives.
 pub fn J.str_at(v: J, key: str) -> Option<view str> from { v } { if v.get(key) is .Some(x) { x.as_str() } else { .None } }
 pub fn J.int_at(v: J, key: str) -> Option<i64> { if v.get(key) is .Some(x) { x.as_int() } else { .None } }
@@ -82,15 +82,15 @@ pub fn J.is_text(v: J, key: str, want: str) -> bool { if v.str_at(key) is .Some(
 pub fn J.is_true(v: J, key: str) -> bool { v.bool_at(key) == .Some(true) }
 
 pub fn J.len(v: J) -> u64 { match v { .Arr(items) => items.len(), .Obj(m) => m[0].len(), _ => 0 } }
-pub fn J.keys(v: J) -> Vec<str> { if v is .Obj(m) { m[0].keys() } else { [] } }
+pub fn J.keys(v: J) -> Vec<str> { if v is .Obj(m) { [k.clone() for k in m[0].names()] } else { [] } }
 
 // Insert or replace a member. Like serde_json's index, null becomes an object.
 pub fn J.set(mut v: J, key: str, move x: J) {
     match move std.mem.replace(mut v, .Null) {
-        .Obj(m) => { m[0].insert(key.clone(), x); v = .Obj(m) },
+        .Obj(m) => { let _ = m[0].insert(key, x); v = .Obj(m) },
         .Null => {
-            let m: Map<str, J> = Map.new()
-            m.insert(key.clone(), x)
+            let m = Members.new()
+            let _ = m.insert(key, x)
             v = .Obj([m])
         },
         other => { v = other }
@@ -102,10 +102,17 @@ pub fn J.set_some(mut v: J, key: str, s: Option<str>) { if s is .Some(text) { v.
 pub fn J.remove(mut v: J, key: str) -> Option<J> {
     let gone = Option<J>.None
     match move std.mem.replace(mut v, .Null) {
-        .Obj(m) => { gone = m[0].remove(key.clone()); v = .Obj(m) },
+        .Obj(m) => { gone = m[0].remove(key); v = .Obj(m) },
         other => { v = other }
     }
     gone
+}
+// The same, but the others keep their order.
+pub fn J.drop(mut v: J, key: str) {
+    match move std.mem.replace(mut v, .Null) {
+        .Obj(m) => { m[0].shift_remove(key); v = .Obj(m) },
+        other => { v = other }
+    }
 }
 pub fn J.push(mut v: J, move x: J) {
     match move std.mem.replace(mut v, .Null) {
@@ -117,10 +124,10 @@ pub fn J.push(mut v: J, move x: J) {
 pub fn J.edit(mut v: J, key: str, f: (mut J) -> () fails E) fails E {
     match move std.mem.replace(mut v, .Null) {
         .Obj(m) => {
-            let i = m[0].ensure(key.clone(), .Null)
-            m[0].with_value_mut(i) { mut slot => std.mem.swap(mut slot, mut v) }
+            let i = m[0].place(key) ?? m[0].insert(key, .Null)
+            m[0].swap(i, mut v)
             f(mut v)?
-            m[0].with_value_mut(i) { mut slot => std.mem.swap(mut slot, mut v) }
+            m[0].swap(i, mut v)
             v = .Obj(m)
         },
         other => { v = other }
@@ -148,7 +155,7 @@ pub fn J.lift(mut v: J, key: str) -> J {
     let taken: J = .Null
     match move std.mem.replace(mut v, .Null) {
         .Obj(m) => {
-            if m[0].index_of_str_opt(key) is .Some(i) { m[0].with_value_mut(i) { mut slot => std.mem.swap(mut slot, mut taken) } }
+            if m[0].place(key) is .Some(i) { m[0].swap(i, mut taken) }
             v = .Obj(m)
         },
         other => { v = other }
@@ -186,10 +193,10 @@ pub fn J.same(a: J, b: J) -> bool {
         },
         (.Obj(x), .Obj(y)) => {
             if x[0].len() != y[0].len() { return false }
-            let keys = x[0].keys_view()
-            let values = x[0].values_view()
+            let keys = x[0].names()
+            let values = x[0].values()
             for i in 0..keys.len() {
-                let .Some(other) = y[0].get_view_str(keys[i]) else { return false }
+                let .Some(other) = y[0].get(keys[i]) else { return false }
                 if !values[i].same(other) { return false }
             }
             true
@@ -227,8 +234,8 @@ pub fn put_json(mut out: std.bytes.Bytes, v: J, style: Style) {
             out.push_byte(93)
         },
         .Obj(m) => {
-            let keys = m[0].keys_view()
-            let values = m[0].values_view()
+            let keys = m[0].names()
+            let values = m[0].values()
             out.push_byte(123)
             for i in 0..keys.len() {
                 if i > 0 { out.push_byte(44) }

@@ -100,8 +100,8 @@ pub fn is_inherited(name: str) -> bool {
 }
 priv fn check_seed(seed: hostdb.J, heads: [Head]) fails { hostdb.Fault } {
     let .Some(m) = seed.as_map() else { fail hostdb.failed("Invalid indexed runtime stream head seed.") }
-    let keys = m.keys_view()
-    let values = m.values_view()
+    let keys = m.names()
+    let values = m.values()
     for i in 0..keys.len() {
         let .Some(text) = values[i].as_str() else { fail hostdb.failed("Invalid indexed runtime stream head seed.") }
         if is_inherited(keys[i]) || units(text) > HEAD_CHARS + 1 { fail hostdb.failed("Invalid indexed runtime stream head seed.") }
@@ -119,7 +119,7 @@ priv fn indexed(conn: hostdb.Db, seed: hostdb.J, heads: [Head]) -> hostdb.J need
         let name = stream_name(h.key)?
         let visible = ""
         if h.seed_chars > 0 {
-            visible = hostdb.own(seed.str_at(name) ?? "")
+            visible = seed.text_at(name)
             if units(visible) != h.seed_chars { fail hostdb.failed("Invalid runtime stream head seed length.") }
         }
         found.set(name, .Str(head_text(conn, h, visible)?))
@@ -198,8 +198,8 @@ priv fn old_heads(old: Option<hostdb.J>) -> hostdb.J {
     let .Some(v) = old else { return heads }
     match v {
         .Obj(m) => {
-            let keys = m[0].keys_view()
-            let values = m[0].values_view()
+            let keys = m[0].names()
+            let values = m[0].values()
             for i in 0..keys.len() { heads.set(from_text(keys[i]), old_head(values[i])) }
         },
         .Arr(items) => { for i in 0..items.len() { heads.set("$i", old_head(items[i])) } },

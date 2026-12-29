@@ -50,7 +50,7 @@ pub fn compare_and_set_notes(conn: hostdb.Db, params: hostdb.J) -> hostdb.J need
         return hostdb.record([("status", .string("conflict")), ("notes", notes)])
     }
     let at = params.owned_at("updatedAt") ?? hostdb.now_iso()
-    let revision = params.owned_at("revision") ?? ""
+    let revision = params.text_at("revision")
     if params.str_at("revision") is .None { revision = hostdb.new_uuid()? }
     write_notes(conn, project, doc_text(next.get("doc")), todos_text(next.get("todos")), at, .Some(revision))?
     let .Some(saved) = hostdb.reads.stored_notes(conn, project)? else { fail hostdb.failed("Missing project notes after save.") }

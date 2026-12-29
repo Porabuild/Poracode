@@ -62,6 +62,7 @@ priv fn inline_source(text: str, bytes: i64, hash: str) -> hostdb.J needs { oscr
 }
 
 // An item that keeps its stubs, with the checked facts about them beside it.
+@overflow(wrap)
 priv fn preserved_item(conn: hostdb.Db, thread: str, row: Row, with_streams: bool) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
     let item = item_value(conn, thread, row, Parts { streams: with_streams })?
     if !item.has("payload") { return item }
@@ -72,7 +73,7 @@ priv fn preserved_item(conn: hostdb.Db, thread: str, row: Row, with_streams: boo
         let bytes = image.stub.int_at("bytes") ?? 0
         let v = hostdb.J.object()
         v.set_text("hash", image.hash)
-        v.set("path", path_value(image.path))
+        v.set("path", hostdb.images.path_value(image.path))
         v.set("mime", image.stub.copy_at("mime"))
         v.set("bytes", .Int(bytes))
         set_size(mut v, shown_size(conn, image)?)
@@ -155,6 +156,6 @@ pub fn decode_reference(v: hostdb.J) -> Option<(str, Vec<u8>)> {
         if comma == value.len() || !std.text.ascii_lower_str(value[0..comma].clone()).ends_with(";base64") { return .None }
         from = comma + 1
     }
-    let .Some(bytes) = hostdb.images.decode64(std.text.join(hostdb.words(value[from..value.len()]), "")) else { return .None }
+    let .Some(bytes) = hostdb.images.decode64(std.text.join(wire.words(value[from..value.len()]), "")) else { return .None }
     .Some((class.mime.clone(), bytes))
 }

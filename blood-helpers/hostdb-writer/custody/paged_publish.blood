@@ -33,9 +33,7 @@ priv fn settle_item(db: hostdb.Db, item: hostdb.J, historical: bool, snapshot: s
         if !historical { quarantine_item(db, scope, generation, snapshot)? }
         return
     }
-    let at = found.claim.int_at("rootEpoch")
-    let accepted = if at is .Some(n) { n <= highest } else { false }
-    let retired = item.is_text("state", "retired") && proof_at(item, "proof") && found.claim.same_at(item, "leaseId") && accepted
+    let retired = is_proven_retired(item) && found.claim.same_at(item, "leaseId") && is_epoch_accepted(found.claim, highest)
     let refused = is_no_admission(item, found.claim, found.launch, highest)
     let free = release_scope(db, scope, generation, retired, refused)?
     let launch = text_or(found.launch, "operationId", "Invalid launch operation")?

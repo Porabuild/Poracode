@@ -1,22 +1,5 @@
 namespace hostdb
 
-// split_whitespace
-pub fn words(s: str) -> Vec<str> {
-    let found: Vec<str> = []
-    let start: u64 = 0
-    let at: u64 = 0
-    while at < s.len() {
-        let d = std.text.decode_char(s, at)
-        if is_space(d.c) {
-            if at > start { found.push(s[start..at].clone()) }
-            start = at + d.len
-        }
-        at += d.len
-    }
-    if s.len() > start { found.push(s[start..s.len()].clone()) }
-    found
-}
-
 pub shareable extern service Os {
     fn text(code: i32, mut out: [u8]) -> i32 = "pc_os_text"
     fn not_found(path: [u8]) -> i32 = "pc_os_not_found"
@@ -73,7 +56,7 @@ pub bundle Engine = { Sqlite, Os, Zlib, oscrypto.Native, std.sys.Clock, std.sys.
 pub fn is_absolute_in(flavor: std.path.PathFlavor, path: str) -> bool {
     if flavor != .Windows { return path.starts_with("/") }
     if path.len() < 3 { return false }
-    if path.byte(1) == 58 { return std.path.is_sep_in(flavor, path.byte(2)) }
+    if path.byte(1) == 58 && std.text.is_ascii_alpha(path.byte(0)) { return std.path.is_sep_in(flavor, path.byte(2)) }
     std.path.is_sep_in(flavor, path.byte(0)) && std.path.is_sep_in(flavor, path.byte(1))
 }
 pub fn is_absolute(path: str) -> bool { is_absolute_in(std.path.host_flavor(), path) }

@@ -5,7 +5,7 @@ namespace hostdb.memory
 pub fn edit_catalog(conn: hostdb.Db, input: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
     let project = input.owned_at("projectId")
     if project is .Some(id) {
-        if !conn.holds("SELECT EXISTS(SELECT 1 FROM projects WHERE id=?)", [.Text(id)])? { return hostdb.tagged("refusal", "project_not_found") }
+        if !conn.has_project(id)? { return hostdb.tagged("refusal", "project_not_found") }
     }
     let id = input.owned_at("id")
     let old = if id is .Some(s) { find_entry(conn, s)? } else { Option<Entry>.None }

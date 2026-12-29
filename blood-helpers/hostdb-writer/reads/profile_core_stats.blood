@@ -190,7 +190,7 @@ priv fn first_of(mut v: hostdb.J, key: str, all: hostdb.J) { if all.at(0) is .So
 pub fn core_stats(c: Core, params: hostdb.J) -> hostdb.J fails { hostdb.Fault } {
     let today = int_param(params, "todayIndex")?
     let window = std.num.min(params.int_at("windowDays") ?? 0, MAX_SHOWN_DAYS)
-    let only = (params.str_at("provider") ?? "").to_owned()
+    let only = params.text_at("provider")
     let daily: Map<i64, i64> = Map.new()
     let all = Sum {}
     let spans = recent_spans(today)

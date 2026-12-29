@@ -13,20 +13,11 @@ priv fn image_path(raw: str) -> Option<Vec<hostdb.images.Step>> {
     .Some(path)
 }
 priv fn is_stub_of(v: hostdb.J, hash: str) -> bool {
-    if v.int_at(hostdb.images.STUB_MARKER) != .Some(1) || !v.is_text("hash", hash) || hash.len() != 64 { return false }
-    for c in hostdb.raw(hash) { if !(std.text.is_ascii_digit(c) || (c >= 97 && c <= 102)) { return false } }
+    if v.int_at(hostdb.images.STUB_MARKER) != .Some(1) || !v.is_text("hash", hash) || hash.len() != 64 || !hostdb.is_lower_hex(hash) { return false }
     if (v.str_at("mime") ?? "").is_empty() || (safe_at(v, "bytes") ?? 0) <= 0 { return false }
     if v.has("width") && (safe_at(v, "width") ?? 0) <= 0 { return false }
     if v.has("height") && (safe_at(v, "height") ?? 0) <= 0 { return false }
     !v.has("oriented") || v.int_at("oriented") == .Some(1)
-}
-priv struct Ref { path: str, hash: str }
-priv fn refs_of(conn: hostdb.Db, thread: str, item: str) -> Vec<Ref> needs { hostdb.Sqlite } fails { hostdb.Fault } {
-    let refs: Vec<Ref> = []
-    let rows = conn.cached("SELECT path_json, blob_hash FROM thread_runtime_item_image_refs WHERE thread_id = ? AND item_id = ?", [.Text(thread), .Text(item)])?
-    defer rows.end()
-    while rows.next()? { refs.push(Ref { path: rows.text(0)?, hash: rows.text(1)? }) }
-    refs
 }
 // The text of a stored image. An image that cannot be read keeps its stub.
 priv fn stored_image(conn: hostdb.Db, hash: str) -> Option<str> needs { hostdb.Sqlite } {
@@ -46,7 +37,7 @@ priv fn export_payload(conn: hostdb.Db, thread: str, item: str, row: Item, raw: 
     let .Some(payload) = parse(raw) else { return .None }
     let size = hostdb.js_len(raw).to_i64()
     if raw.contains(hostdb.images.STUB_MARKER) {
-        for r in refs_of(conn, thread, item)? {
+        for r in hostdb.images.item_references(conn, thread, item)? {
             let .Some(path) = image_path(r.path) else { continue }
             let .Some(stub) = hostdb.images.read_at(payload, path) else { continue }
             if !is_stub_of(stub, r.hash) { continue }

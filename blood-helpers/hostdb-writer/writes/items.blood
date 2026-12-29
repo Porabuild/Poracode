@@ -17,7 +17,7 @@ pub fn replace_items(conn: hostdb.Db, thread: str, items: [hostdb.J]) needs { ho
     }
     let incoming: Set<str> = Set.new()
     for item in items {
-        let id = item.owned_at("id") ?? ""
+        let id = item.text_at("id")
         if id.is_empty() { fail hostdb.failed("Missing snapshot item id") }
         if !incoming.insert(id) { fail hostdb.failed("Duplicate snapshot item id") }
     }
@@ -27,7 +27,7 @@ pub fn replace_items(conn: hostdb.Db, thread: str, items: [hostdb.J]) needs { ho
     for i in 0..items.len() { replace_item(conn, thread, i.to_i64(), items[i])? }
 }
 priv fn replace_item(conn: hostdb.Db, thread: str, position: i64, item: hostdb.J) needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
-    let id = item.owned_at("id") ?? ""
+    let id = item.text_at("id")
     let before = hostdb.images.item_references(conn, thread, id) catch { f => fail f.plain() }
     let payload = externalized(conn, owned_json(item.get("payload")), .None, [])?
     let kind = hostdb.need_text(item, "type")?
@@ -122,7 +122,7 @@ pub fn truncate_history(conn: hostdb.Db, thread: str, item: str) -> hostdb.J nee
 priv struct Turn { start: str, end: str, anchor: Option<str> }
 priv fn turn_of(v: hostdb.J) -> Turn fails { hostdb.Fault } {
     if !v.is_object() { fail hostdb.failed("turn must be an object") }
-    Turn { start: v.owned_at("startedAt") ?? "", end: v.owned_at("endedAt") ?? "", anchor: v.owned_at("anchorItemId") }
+    Turn { start: v.text_at("startedAt"), end: v.text_at("endedAt"), anchor: v.owned_at("anchorItemId") }
 }
 pub fn append_turn(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
     let thread = hostdb.need_text(params, "threadId")?

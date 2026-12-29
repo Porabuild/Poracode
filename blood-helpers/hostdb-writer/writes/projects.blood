@@ -9,9 +9,6 @@ pub fn set_state(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.S
 pub fn put_state(conn: hostdb.Db, key: str, value: str) needs { hostdb.Sqlite } fails { hostdb.Fault } {
     let _ = conn.run("INSERT INTO app_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", [.Text(key), .Text(value)])?
 }
-pub fn state_text(conn: hostdb.Db, key: str) -> Option<str> needs { hostdb.Sqlite } fails { hostdb.Fault } {
-    conn.find_text("SELECT value FROM app_state WHERE key=?", [.Text(key)])?
-}
 pub fn need_project(conn: hostdb.Db, id: str) needs { hostdb.Sqlite } fails { hostdb.Fault } {
     if !conn.has_project(id)? { fail hostdb.Fault { code: "project_not_found", message: "Project not found." } }
 }
@@ -51,7 +48,7 @@ pub fn upsert_project(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hos
 pub struct Place { pub kind: str, pub path: Option<str>, pub distro: Option<str>, pub linux: Option<str>, pub unc: Option<str> }
 pub fn place_of_project(project: hostdb.J) -> Place {
     let location = if project.object_at("location") is .Some(v) { v.to_owned() } else { hostdb.J.object() }
-    let kind = location.owned_at("kind") ?? ""
+    let kind = location.text_at("kind")
     if kind == "wsl" {
         return Place { kind, path: .None, distro: location.owned_at("distro"), linux: location.owned_at("linuxPath"), unc: location.owned_at("uncPath") }
     }
@@ -75,7 +72,7 @@ priv fn identity(id: str, move location: hostdb.J) -> str {
 }
 // The project that shows this folder. The home project never does.
 priv fn find_location(conn: hostdb.Db, location: hostdb.J, except: Option<view str>) -> Option<str> needs { hostdb.Sqlite } fails { hostdb.Fault } {
-    let kind = location.owned_at("kind") ?? ""
+    let kind = location.text_at("kind")
     let valid = match kind {
         "posix" | "windows" => filled_at(location, "path") is .Some(_),
         "wsl" => filled_at(location, "linuxPath") is .Some(_) && filled_at(location, "distro") is .Some(_) && filled_at(location, "uncPath") is .Some(_),
@@ -184,7 +181,7 @@ pub fn patch_project(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { host
     let change = Record { name: "Change", fields: [field("before", .Any), field("after", .Any)], strict: true }
     let input = decoded_or(params, .Row(Record { name: "Patch", fields: [field("id", .Text), field("createdAt", .Text), field("changes", mapped(.Row(change)))], strict: true }),
                            "Invalid project edit.")?
-    let id = input.owned_at("id") ?? ""
+    let id = input.text_at("id")
     let changes = input.copy_at("changes")
     let fields = changes.keys()
     sort_texts(mut fields)

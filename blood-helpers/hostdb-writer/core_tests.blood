@@ -27,6 +27,33 @@ test "objects keep insertion order, and a removal moves the last member" {
     assert taken.script() == "\"x\"" && v.script() == "{\"n\":3,\"a\":null,\"m\":1,\"new\":false}"
 }
 
+test "an object of any size follows a plain list of its members" {
+    let random: u64 = 7
+    for most in [3u64, 16, 17, 18, 60] {
+        let v = J.object()
+        let names: Vec<str> = []
+        for step in 0..400u64 {
+            random = (random * 48271) % 2147483647
+            let name = "k${random % most}"
+            let at = names.len()
+            for i in 0..names.len() { if names[i] == name { at = i } }
+            let last = names.len()
+            let known = at < last
+            assert v.has(name) == known
+            match (random / most) % 5 {
+                0 => {
+                    assert v.remove(name) is .Some(_) == known
+                    if known { names.swap(at, last - 1); names.truncate(last - 1) }
+                },
+                1 => { v.drop(name); names.retain { n => n != name } },
+                _ => { v.set(name, .string(name)); if !known { names.push(name.clone()) } }
+            }
+            assert v.keys() == names
+            for n in names { assert v.str_at(n) == .Some(n) }
+        }
+    }
+}
+
 test "text is escaped as JSON.stringify escapes it" {
     let text = "quote:\" slash:\\ newline:\n tab:\t backspace:\u{8} form:\u{c} cr:\r ctrl:\u{1} unicode:é →"
     let want = "\"quote:\\\" slash:\\\\ newline:\\n tab:\\t backspace:\\b form:\\f cr:\\r ctrl:\\u0001 unicode:é →\""
@@ -97,6 +124,8 @@ test "search text is NFKC in lowercase" {
     assert search_text("ＡΒ ﬁ Σ ΟΔΟΣ") == "aβ fi σ οδος"
     assert search_text("e\u{301}\u{ac00}\u{11a8}İ") == "é각i\u{307}"
     assert nfkc("\u{1100}\u{1161}\u{11a8}") == "각" && nfkc("plain") == "plain"
+    // Marks are put in the order of their ranks, and equal ranks stay as they are.
+    assert nfkc("q\u{307}\u{301}\u{323}x\u{301}\u{307}") == "q\u{323}\u{307}\u{301}x\u{301}\u{307}"
 }
 
 test "normalized text stays as it is" (seed: u64) {
@@ -113,7 +142,7 @@ test "normalized text stays as it is" (seed: u64) {
 
 test "an absolute path names one place on its system" {
     for path in ["C:\\a", "c:/a", "\\\\server\\share", "\\\\?\\C:\\a", "//server/share"] { assert is_absolute_in(.Windows, path) }
-    for path in ["/a", "\\a", "C:a", "C:", "a", "", "/"] { assert !is_absolute_in(.Windows, path) }
+    for path in ["/a", "\\a", "C:a", "C:", "a", "", "/", "1:\\a", "::/"] { assert !is_absolute_in(.Windows, path) }
     assert is_absolute_in(.Posix, "/a") && !is_absolute_in(.Posix, "C:\\a") && !is_absolute_in(.Posix, "")
 }
 

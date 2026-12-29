@@ -32,7 +32,7 @@ priv fn snapshot_changes(conn: hostdb.Db, given: hostdb.J, mut repair: Repair) -
     let stored = hostdb.migrations.star_rows(conn, "SELECT * FROM projects", []) catch { f => fail f.plain() }
     for row in stored {
         let project = hostdb.migrations.project_of_row(row)
-        let id = project.owned_at("id") ?? ""
+        let id = project.text_at("id")
         if !supplied.contains_str(id) && identities.contains(hostdb.migrations.project_identity(project, fold)) { all.push(project) }
         existing.push(id)
     }
@@ -68,7 +68,7 @@ priv fn snapshot_changes(conn: hostdb.Db, given: hostdb.J, mut repair: Repair) -
             else if !has_project || !unmirrored { gone.push(.Str(id)) }
         }
     }
-    let view_ = given.owned_at("viewJson") ?? ""
+    let view_ = given.text_at("viewJson")
     if !places.is_empty() { if hostdb.read_json(view_) is .Some(v) { view_ = hostdb.migrations.remap_view(v, places).serde() } }
     repair.moved = unique.moved.clone()
     existing.retain { id => !kept.contains_str(id) }
@@ -129,7 +129,7 @@ pub fn sync_catalog(conn: hostdb.Db, params: hostdb.J, complete: bool) -> hostdb
     for id in repair.recovered { let _ = conn.run_cached("INSERT OR IGNORE INTO main_created_threads (thread_id) VALUES (?)", [.Text(id)])? }
     reindex(conn, "projects", changes.copy_at("projectOrder"))?
     reindex(conn, "threads", changes.copy_at("threadOrder"))?
-    put_state(conn, "view", changes.owned_at("viewJson") ?? "")?
+    put_state(conn, "view", changes.text_at("viewJson"))?
     conn.commit()?
     hostdb.record([("deletedIds", .strings(deleted)), ("repaired", .Bool(!repair.moved.is_empty()))])
 }

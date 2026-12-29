@@ -116,7 +116,7 @@ pub fn write_item_streams(conn: hostdb.Db, thread: str, item: str, streams: host
     names.retain { name => streams.str_at(name) is .Some(_) }
     if names.all({ name => !hostdb.exports.is_inherited(name) }) {
         for name in names {
-            let text = streams.owned_at(name) ?? ""
+            let text = streams.text_at(name)
             let .Ready { head, .. } = prepare_stream(conn, thread, item, name, true)? else { return }
             let .Some(id) = head else { return }
             hostdb.migrations.append_tail(conn, hostdb.migrations.StreamKey { thread, item, name }, text, append_head(conn, id, text)?)?
@@ -125,7 +125,7 @@ pub fn write_item_streams(conn: hostdb.Db, thread: str, item: str, streams: host
     }
     let heads = hostdb.J.object()
     for name in names {
-        let head = hostdb.migrations.append_stream(conn, hostdb.migrations.StreamKey { thread, item, name }, streams.owned_at(name) ?? "", "")?
+        let head = hostdb.migrations.append_stream(conn, hostdb.migrations.StreamKey { thread, item, name }, streams.text_at(name), "")?
         heads.set_text(name, head ?? "")
     }
     let _ = conn.run_cached("UPDATE thread_runtime_items SET streams = ? WHERE thread_id = ? AND item_id = ?", [.Text(heads.script()), .Text(thread), .Text(item)])?

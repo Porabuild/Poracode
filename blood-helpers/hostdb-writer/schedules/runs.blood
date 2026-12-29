@@ -31,8 +31,8 @@ priv fn insert_run(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb
     let run = hostdb.nested(params, "run")?
     let result = run.copy_at("result")
     let stored = run.script_at("result")
-    let started = hostdb.own(run.str_at("startedAt") ?? "")
-    let thread = hostdb.own(run.str_at("threadId") ?? "")
+    let started = run.text_at("startedAt")
+    let thread = run.text_at("threadId")
     let due = run.owned_at("scheduledFor") ?? started
     let automation = automation_of(run, "automationSnapshot")
     conn.begin()?
@@ -48,7 +48,7 @@ priv fn insert_run(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb
         let _ = conn.run(r#"INSERT INTO memory_thread_state(thread_id, mode, last_item_position, updated_at)
              VALUES (?1, 'recall', -1, ?2) ON CONFLICT(thread_id) DO NOTHING"#, [.Text(thread), .Text(started)])?
     }
-    prune_runs(conn, hostdb.own(run.str_at("scheduleId") ?? ""), started)?
+    prune_runs(conn, run.text_at("scheduleId"), started)?
     conn.commit()?
     .Null
 }
@@ -120,7 +120,7 @@ priv fn retry_run(conn: hostdb.Db, input: hostdb.J) -> hostdb.J needs { hostdb.S
     if run.is_null() { fail hostdb.failed("Scheduled run no longer exists") }
     let result = run.copy_at("result")
     if !run.is_text("status", "failed") || !result.is_object() { fail hostdb.failed("Retry requires a failed attempt with a result") }
-    let reason = hostdb.own(result.str_at("stopReason") ?? "")
+    let reason = result.text_at("stopReason")
     let fits = match phase {
         "retry-pending" => reason != "retry-attempt" && reason != "retry-cancelled",
         "retry-attempt" | "retry-cancelled" => reason == "retry-pending",

@@ -19,10 +19,10 @@ Trace a view of `Box.view` through the binding to the matched value, as for an e
 
 ## Workaround
 
-- `hostdb-writer/value.blood`: `J.Obj` holds a `Vec` with exactly one map. A map inside the enum would make every JSON value 136 bytes large instead of 32, and a whole transcript needs 34 MiB more.
+- `hostdb-writer/value.blood`: `J.Obj` holds a `Vec` with exactly one `Members`. Its three lists inside the enum would make every JSON value 80 bytes large instead of 32.
 
 ## Removal
 
 - [ ] The repro passes `blood check`.
-- [ ] `J.Obj` can hold a `Box<Map<str, J>>`. Change `m[0]` to a view in every match on `.Obj`, then remove the tag and this note.
+- [ ] `J.Obj` can hold a `Box<Members>`. Change `m[0]` to a view in every match on `.Obj`, then remove the tag and this note.
 - [ ] `blood test --guard hostdb` passes, and the transcript in `scripts/hostdb_benchmark.py` needs no more memory.

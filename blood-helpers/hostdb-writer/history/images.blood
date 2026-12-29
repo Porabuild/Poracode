@@ -24,6 +24,7 @@ priv fn growth(inline: i64, stub: hostdb.J) -> i64 { inline - hostdb.js_len(stub
 
 // Put images back. Every place is charged, also when places share an image.
 // None means that the budget is not enough, found without loading the image.
+@overflow(wrap)
 pub fn rehydrate(conn: hostdb.Db, thread: str, item: str, mut payload: hostdb.J, mut budget: i64) -> Option<i64> needs { hostdb.Sqlite } fails { hostdb.Fault } {
     let delta: i64 = 0
     for image in placed_images(conn, thread, item, payload)? {
@@ -67,18 +68,12 @@ priv fn set_size(mut v: hostdb.J, size: Option<hostdb.images.Size>) {
         v.set("height", .Int(s.height))
     }
 }
-priv fn path_value(path: [hostdb.images.Step]) -> hostdb.J {
-    let steps = hostdb.J.array()
-    for step in path { steps.push(match step { .Key(k) => hostdb.J.Str(k.clone()), .Index(i) => hostdb.J.unsigned(i) }) }
-    steps
-}
-
 // The object that the image route resolves later.
 priv fn reference(thread: str, item: str, path: [hostdb.images.Step], mime: str, bytes: i64, size: Option<hostdb.images.Size>) -> hostdb.J {
     let v = hostdb.J.object()
     v.set_text("threadId", thread)
     v.set_text("itemId", item)
-    v.set("path", path_value(path))
+    v.set("path", hostdb.images.path_value(path))
     v.set_text("mime", mime)
     v.set("bytes", .Int(bytes))
     set_size(mut v, size)
@@ -111,8 +106,8 @@ pub fn Previews.of(params: hostdb.J) -> Previews {
 pub fn Previews.decorate(mut p: Previews, mut v: hostdb.J, path: [hostdb.images.Step], bytes: i64, hash: str) {
     let .Some(known) = p.known else { return }
     if bytes <= 0 || bytes > MAX_PREVIEW_BYTES { return }
-    let thread = hostdb.own(v.str_at("threadId") ?? "")
-    let item = hostdb.own(v.str_at("itemId") ?? "")
+    let thread = v.text_at("threadId")
+    let item = v.text_at("itemId")
     let key = "$thread\u{0}$item\u{0}${hostdb.images.path_json(path)}\u{0}$hash"
     if known.get_view_str(key) is .Some(preview) { v.set_text("preview", preview); return }
     if key.len() > 4096 || p.misses.len() >= 32 || p.asked + bytes > MAX_PREVIEW_BYTES { return }
@@ -120,7 +115,7 @@ pub fn Previews.decorate(mut p: Previews, mut v: hostdb.J, path: [hostdb.images.
     let miss = hostdb.J.object()
     miss.set_text("threadId", thread)
     miss.set_text("itemId", item)
-    miss.set("path", path_value(path))
+    miss.set("path", hostdb.images.path_value(path))
     miss.set_text("key", key)
     miss.set_text("hash", hash)
     miss.set("bytes", .Int(bytes))
@@ -135,6 +130,7 @@ pub fn Previews.finish(move p: Previews, move result: hostdb.J) -> hostdb.J {
 }
 
 // Replace the images of a payload by references, and repair what is proved.
+@overflow(wrap)
 priv fn project_history(conn: hostdb.Db, thread: str, row: Row, mut payload: hostdb.J, mut previews: Previews) needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
     let raw = row.payload ?? ""
     let found = if raw.contains(hostdb.images.STUB_MARKER) { placed_images(conn, thread, row.id, payload)? } else { [] }

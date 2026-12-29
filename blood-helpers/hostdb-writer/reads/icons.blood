@@ -26,7 +26,7 @@ priv fn is_icon_url(url: str) -> bool {
 // Damaged entries, and a cache of another version, count as no icons.
 pub fn icon_cache(conn: hostdb.Db) -> Map<str, Icon> needs { hostdb.Sqlite } {
     let icons: Map<str, Icon> = Map.new()
-    let raw = (stored_state(conn, ICON_CACHE) ?? .None) ?? ""
+    let raw = (conn.stored_state(ICON_CACHE) ?? .None) ?? ""
     let .Some(cache) = hostdb.read_json(raw) else { return icons }
     if cache.real_at("version") != .Some(1.0) { return icons }
     let .Some(entries) = cache.object_at("entries") else { return icons }

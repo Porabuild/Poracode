@@ -43,6 +43,11 @@ pub fn is_quarantined(db: hostdb.Db, scope: str, excluded: Option<str>, include_
             ON o.execution_generation_id=c.execution_generation_id AND o.kind='launch'
             WHERE c.scope_key=?9 AND $UNPROVEN)"
     }
+    let names = markers()
+    let args = hostdb.reads.text_args(names)
+    args.push(.Text(scope))
+    args.push(hostdb.text_or_null(excluded))
+    args.push(hostdb.flag(include_global))
     let rows = db.cached("SELECT EXISTS(SELECT 1 FROM executor_quarantined_scopes WHERE scope_key=?9)
         OR EXISTS(SELECT 1 FROM inventory_v6_quarantine WHERE scope_key=?9)
         OR EXISTS(SELECT 1 FROM executor_rejected_constraints WHERE scope_key=?9
@@ -50,10 +55,7 @@ pub fn is_quarantined(db: hostdb.Db, scope: str, excluded: Option<str>, include_
         OR EXISTS(SELECT 1 FROM executor_contradictions c WHERE (?11=1 AND c.global=1)
         OR EXISTS(SELECT 1 FROM executor_contradiction_scopes s
         WHERE s.contradiction_id=c.id AND s.scope_key=?9))
-        OR ${retired}", [
-        .Text(LEGACY_UNVERIFIED), .Text(NOT_ADMITTED), .Text(NOT_ATTEMPTED), .Text(INVENTORY_NOT_ADMITTED), .Text(INVENTORY_RETIRED),
-        .Text(WSL_INVENTORY_RETIRED), .Text(RETIRED), .Text(EXECUTOR_RETIRED), .Text(scope), hostdb.text_or_null(excluded), hostdb.flag(include_global)
-    ])?
+        OR ${retired}", args)?
     defer rows.end()
     rows.expect()?
     rows.flag(0)?
@@ -66,6 +68,9 @@ pub fn recovery_blocked(db: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hos
     let .Some(scopes) = params.array_at("recoveryScopes") else { fail hostdb.failed("Invalid recovery scopes") }
     for scope in scopes { if !scope.is_str() { fail hostdb.failed("Invalid recovery scopes") } }
     let local = params.copy_at("recoveryScopes").serde()
+    let names = markers()
+    let args = hostdb.reads.text_args(names)
+    args.push(.Text(local))
     hostdb.J.strings(db.texts("SELECT scope_key FROM execution_claims WHERE state IN ('reconciling','unresolved')
         OR (state<>'retired' AND scope_key IN (SELECT value FROM json_each(?9)))
         UNION SELECT scope_key FROM executor_quarantined_scopes
@@ -74,10 +79,7 @@ pub fn recovery_blocked(db: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hos
         UNION SELECT scope_key FROM executor_contradiction_scopes
         UNION SELECT c.scope_key FROM execution_claims c JOIN execution_operations o
         ON o.execution_generation_id=c.execution_generation_id AND o.kind='launch'
-        WHERE $UNPROVEN ORDER BY 1", [
-        .Text(LEGACY_UNVERIFIED), .Text(NOT_ADMITTED), .Text(NOT_ATTEMPTED), .Text(INVENTORY_NOT_ADMITTED), .Text(INVENTORY_RETIRED),
-        .Text(WSL_INVENTORY_RETIRED), .Text(RETIRED), .Text(EXECUTOR_RETIRED), .Text(local)
-    ])?)
+        WHERE $UNPROVEN ORDER BY 1", args)?)
 }
 
 pub fn control_keys(db: hostdb.Db) -> Vec<str> needs { hostdb.Sqlite } fails { hostdb.Fault } {

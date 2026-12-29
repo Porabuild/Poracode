@@ -245,9 +245,9 @@ int32_t pc_sq_search(Store *s) {
                                       search_text, NULL, NULL, NULL);
 }
 
-int64_t pc_sq_blob_open(Store *s, const char *table, const char *column, int64_t row, uint8_t writable) {
+int64_t pc_sq_blob_open(Store *s, const char *table, const char *column, int64_t row) {
     sqlite3_blob *blob = NULL;
-    int rc = sqlite3_blob_open(s->db, "main", table, column, row, writable, &blob);
+    int rc = sqlite3_blob_open(s->db, "main", table, column, row, 1, &blob);
     if (rc == SQLITE_OK) return (int64_t)(intptr_t)blob;
     fail(s->db, rc, -1);
     sqlite3_blob_close(blob);
@@ -256,10 +256,6 @@ int64_t pc_sq_blob_open(Store *s, const char *table, const char *column, int64_t
 int32_t pc_sq_blob_size(sqlite3_blob *b) { return sqlite3_blob_bytes(b); }
 int32_t pc_sq_blob_write(Store *s, sqlite3_blob *b, int32_t at, const uint8_t *data, size_t n) {
     int rc = n > INT_MAX ? SQLITE_TOOBIG : sqlite3_blob_write(b, data, (int)n, at);
-    return rc == SQLITE_OK ? rc : fail(s->db, rc, -1);
-}
-int32_t pc_sq_blob_read(Store *s, sqlite3_blob *b, int32_t at, uint8_t *data, size_t n) {
-    int rc = n > INT_MAX ? SQLITE_TOOBIG : sqlite3_blob_read(b, data, (int)n, at);
     return rc == SQLITE_OK ? rc : fail(s->db, rc, -1);
 }
 int32_t pc_sq_blob_close(Store *s, sqlite3_blob *b) {

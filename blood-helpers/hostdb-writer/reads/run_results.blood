@@ -40,7 +40,7 @@ priv fn answer_text(item: hostdb.J) -> Option<str> {
     let content = payload.array_at("content")?
     if !is_message(payload, content) { return .None }
     let texts: Vec<str> = []
-    for block in content { if block.is_text("kind", "text") { texts.push((block.str_at("text") ?? "").to_owned()) } }
+    for block in content { if block.is_text("kind", "text") { texts.push(block.text_at("text")) } }
     short_answer(std.text.join(texts, "\n"))
 }
 

@@ -48,7 +48,7 @@ priv fn merge_notes(ours: Notes, theirs: Notes, from: str) -> Notes {
     let known: Map<str, str> = Map.new()
     for todo in todos { if todo.str_at("id") is .Some(id) { known.insert(id.to_owned(), todo.script()) } }
     for todo in stored_list(theirs.todos) {
-        let id = (todo.str_at("id") ?? "").to_owned()
+        let id = todo.text_at("id")
         let next = todo.clone()
         if known.get_view_str(id) is .Some(prior) {
             if prior == todo.script() { continue }
@@ -146,7 +146,7 @@ pub fn rehome_references(conn: hostdb.Db, moved: [Rehomed]) needs { hostdb.Sqlit
 }
 
 priv fn repair_state(conn: hostdb.Db, key: str, places: Map<str, str>) needs { hostdb.Sqlite } fails { hostdb.Fault } {
-    let found = conn.find_text("SELECT value FROM app_state WHERE key = ?", [.Text(key)]) ?? .None
+    let found = conn.stored_state(key) ?? .None
     let .Some(raw) = found else { return }
     let .Some(state) = hostdb.read_json(raw) else { return }
     let next = match key {

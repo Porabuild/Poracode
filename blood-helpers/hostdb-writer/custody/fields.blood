@@ -17,8 +17,7 @@ pub fn read_uuid(s: str) -> Option<str> {
     if s.len() != 36 { return .None }
     for i in 0..36u64 {
         let c = s.byte(i)
-        let hex = (c >= 48 && c <= 57) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70)
-        if i == 8 || i == 13 || i == 18 || i == 23 { if c != 45 { return .None } } else if !hex { return .None }
+        if i == 8 || i == 13 || i == 18 || i == 23 { if c != 45 { return .None } } else if !std.text.is_ascii_hexdigit(c) { return .None }
     }
     .Some(std.text.ascii_lower_str(s))
 }
@@ -57,26 +56,31 @@ pub fn is_digits(s: str) -> bool {
 }
 // A process creation time: up to 20 digits without a leading zero.
 pub fn is_ticks(s: str) -> bool { s.len() >= 1 && s.len() <= 20 && s.byte(0) != 48 && is_digits(s) }
-pub fn is_digest(s: str) -> bool {
-    if s.len() != 64 { return false }
-    for c in hostdb.raw(s) { if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) { return false } }
-    true
-}
+pub fn is_digest(s: str) -> bool { s.len() == 64 && hostdb.is_lower_hex(s) }
 
 pub fn has_proof(proof: hostdb.J) -> bool {
     proof.is_true("executorConfirmed") && proof.is_true("kernelEmpty") && proof.is_true("resourcesJoined")
         && proof.is_true("launchEffectsFenced")
 }
-pub fn proof_at(v: hostdb.J, key: str) -> bool { if v.get(key) is .Some(proof) { has_proof(proof) } else { false } }
+pub fn has_own_proof(v: hostdb.J) -> bool { if v.get("proof") is .Some(proof) { has_proof(proof) } else { false } }
+
+// A row that says its process ended, with the whole proof of it.
+pub fn is_proven_retired(item: hostdb.J) -> bool { item.is_text("state", "retired") && has_own_proof(item) }
+// What is known about a process never changes. Only what is unknown may be new.
+pub fn keeps_process(known: hostdb.J, item: hostdb.J) -> bool {
+    for key in ["pid", "creationTicks", "jobName"] { if !is_blank(known, key) && !known.same_at(item, key) { return false } }
+    true
+}
+pub fn is_epoch_accepted(claim: hostdb.J, highest: i64) -> bool { if claim.int_at("rootEpoch") is .Some(n) { n <= highest } else { false } }
 
 // The members of an object in the order of their names, at every level.
 pub fn sorted(v: hostdb.J) -> hostdb.J {
     match v {
         .Obj(m) => {
-            let names = m[0].keys()
+            let names = v.keys()
             names.sort()
             let out = hostdb.J.object()
-            for name in names { if m[0].get_view_str(name) is .Some(x) { out.set(name, sorted(x)) } }
+            for name in names { if m[0].get(name) is .Some(x) { out.set(name, sorted(x)) } }
             out
         },
         .Arr(items) => .Arr([sorted(x) for x in items]),

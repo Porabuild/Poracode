@@ -4,7 +4,7 @@ from pathlib import Path
 import re
 
 from lab import ROOT, RUST, WINDOWS, require
-from libraries import locked_version, stage_files, unique_file
+from libraries import crate_file, stage_files, unique_file
 
 
 def archive_and_header(prefix=None):
@@ -13,9 +13,7 @@ def archive_and_header(prefix=None):
     header = Path(prefix) / "include/sqlite3.h" if prefix else None
     if not header or not header.is_file():
         # The source ID below ties the header of the locked crate to the archive.
-        version = locked_version("libsqlite3-sys")
-        registry = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")) / "registry/src"
-        header = unique_file(registry.glob(f"*/libsqlite3-sys-{version}/sqlite3/sqlite3.h"), "locked SQLite header")
+        header = crate_file("libsqlite3-sys", "sqlite3/sqlite3.h")
     archive = Path(prefix) / "lib" / lib if prefix else unique_file((RUST / "build").glob(f"libsqlite3-sys*/**/out/{lib}"), "SQLite archive")
     require(header.is_file() and archive.is_file(), "missing SQLite header or static library")
     compact = " ".join(header.read_text(encoding="utf-8").split())
@@ -27,9 +25,7 @@ def archive_and_header(prefix=None):
 
 def zlib_sources():
     """The C sources of the locked libz-sys crate, which git-helper links as well."""
-    version = locked_version("libz-sys")
-    registry = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")) / "registry/src"
-    header = unique_file(registry.glob(f"*/libz-sys-{version}/src/zlib/zlib.h"), "locked zlib sources")
+    header = crate_file("libz-sys", "src/zlib/zlib.h")
     return {"zlib/" + p.name: p for p in header.parent.iterdir() if p.suffix in (".c", ".h") and not p.name.startswith("gz")} | {
         "zlib/gzguts.h": header.parent / "gzguts.h"}
 

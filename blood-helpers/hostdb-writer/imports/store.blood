@@ -15,7 +15,7 @@ priv fn read_thread_file(path: str) -> ThreadFile needs { std.sys.Fs, hostdb.Os 
         for from in paths.keys() { if paths.str_at(from) is .Some(to) { moved.set_text(from, to) } }
     }
     let turns = v.lift("turns")
-    ThreadFile { id: hostdb.own(thread.str_at("id") ?? ""), project: hostdb.own(thread.str_at("projectId") ?? "\u{0}"), thread, order: v.int_at("sortOrder") ?? 0,
+    ThreadFile { id: thread.text_at("id"), project: hostdb.own(thread.str_at("projectId") ?? "\u{0}"), thread, order: v.int_at("sortOrder") ?? 0,
                  turns: if turns.is_array() { turns } else { hostdb.J.array() }, moved }
 }
 priv fn file_json(raw: Vec<u8>) -> hostdb.J fails { hostdb.Unreadable } {
@@ -95,7 +95,7 @@ priv fn write_transcript(conn: hostdb.Db, fd: std.os.Fd, mut items: Transcript, 
     store_context(conn, request.id, fork) catch { f => fail store_fault(f) }
 }
 priv fn insert_item(conn: hostdb.Db, thread: str, position: i64, item: hostdb.J) needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
-    let id = hostdb.own(item.str_at("id") ?? "")
+    let id = item.text_at("id")
     let stored = hostdb.writes.externalized(conn, hostdb.writes.owned_json(item.get("payload")), .None, [])?
     let _ = conn.run_cached("INSERT INTO thread_runtime_items (thread_id, item_id, position, type, state, payload, streams, parent_item_id) VALUES (?, ?, ?, ?, ?, ?, '{}', ?)",
                             [.Text(thread), .Text(id), .Int(position), .Text(item.str_at("type") ?? ""), .Text(item.str_at("state") ?? ""), hostdb.text_or_null(stored.text),
@@ -115,7 +115,7 @@ priv fn store_context(conn: hostdb.Db, thread: str, fork: std.os.Fd) needs { hos
     let size = std.sys.Fs.size(fork) catch { e => fail hostdb.failed(hostdb.io_text(e)) }
     let _ = conn.run("INSERT INTO thread_fork_contexts (thread_id, version, content, delivered) VALUES (?, 1, CAST(zeroblob(?) AS TEXT), 0)", [.Text(thread), .Int(size.to_i64())])?
     let row = conn.int("SELECT rowid FROM thread_fork_contexts WHERE thread_id = ?", [.Text(thread)])?
-    let blob = conn.open_blob("thread_fork_contexts", "content", row, true)?
+    let blob = conn.open_blob("thread_fork_contexts", "content", row)?
     defer blob.discard()
     let at: u64 = 0
     let piece = std.bytes.Bytes.new()

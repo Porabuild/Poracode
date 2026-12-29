@@ -120,8 +120,8 @@ priv fn is_price(v: hostdb.J) -> bool {
     for key in ["id", "model", "source", "reviewedAt", "effectiveFrom"] { if v.str_at(key) is .None { return false } }
     for key in ["input", "output", "cacheRead", "cacheWrite", "cacheWrite1h"] { if amount_at(v, key) is .None { return false } }
     // A URL: a scheme, a colon and more, without any space.
-    let source = (v.str_at("source") ?? "").to_owned()
-    if hostdb.words(source).len() != 1 || hostdb.trim(source).len() != source.len() { return false }
+    let source = v.text_at("source")
+    if wire.words(source).len() != 1 || hostdb.trim(source).len() != source.len() { return false }
     let at = source.find(":") catch { NotFound { .. } => return false }
     at > 0 && at + 1 < source.len()
 }

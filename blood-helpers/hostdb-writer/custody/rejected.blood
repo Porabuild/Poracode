@@ -111,8 +111,7 @@ priv fn attests(accepted: hostdb.J, item: hostdb.J) -> bool {
     let .Some(rows) = accepted.array_at("items") else { return false }
     for row in rows {
         if !all_equal(row, item, ["executionGenerationId", "operationId", "operationSeq", "scopeKey", "leaseId"]) { continue }
-        if (is_blank(item, "pid") || row.same_at(item, "pid")) && (is_blank(item, "creationTicks") || row.same_at(item, "creationTicks"))
-            && (is_blank(item, "jobName") || row.same_at(item, "jobName")) && row.is_text("state", "retired") && proof_at(row, "proof") { return true }
+        if keeps_process(item, row) && is_proven_retired(row) { return true }
     }
     false
 }

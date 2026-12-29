@@ -37,7 +37,7 @@ pub fn retire(db: hostdb.Db, input: hostdb.J) -> hostdb.J needs { hostdb.Engine 
     let id = retirement_id(launch)
     if input.is_text("action", "dispatchRetirement") { return dispatch_retirement(db, launch, id)? }
     if input.is_text("action", "markRetirementAmbiguous") { return mark_retirement_ambiguous(db, id)? }
-    if !proof_at(input, "proof") { fail hostdb.failed("Retirement proof is required") }
+    if !has_own_proof(input) { fail hostdb.failed("Retirement proof is required") }
     let result = complete_retirement(db, launch)?
     let _ = db.run("UPDATE execution_operations SET outcome=?1 WHERE operation_id=?2", [.Text(RETIRED), .Text(id)])?
     result

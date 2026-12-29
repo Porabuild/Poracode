@@ -33,7 +33,7 @@ priv fn value(s: str, mut at: u64, depth: u64) -> Option<hostdb.J> {
     }
 }
 priv fn object(s: str, mut at: u64, depth: u64) -> Option<hostdb.J> {
-    let m: Map<str, hostdb.J> = Map.new()
+    let m = hostdb.Members.new()
     at += 1
     skip(s, mut at)
     if next(s, at) == 125 { at += 1; return .Some(.Obj([m])) }
@@ -45,7 +45,7 @@ priv fn object(s: str, mut at: u64, depth: u64) -> Option<hostdb.J> {
         if next(s, at) != 58 { return .None }
         at += 1
         let v = value(s, mut at, depth + 1)?
-        m.insert(key, v)
+        let _ = m.insert(key, v)
         skip(s, mut at)
         let c = next(s, at)
         at += 1

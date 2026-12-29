@@ -100,16 +100,14 @@ priv fn check_item(db: hostdb.Db, b: hostdb.J, snapshot: str, item: hostdb.J) ne
         fail hostdb.failed("Invalid executor inventory identity")
     }
     let known = check_overlap(db, item, generation, sequence)?
-    let retired = item.is_text("state", "retired") && proof_at(item, "proof")
+    let retired = is_proven_retired(item)
     let historical = false
     if claimed(db, generation)? is .Some(found) {
         let same_store = db.holds("SELECT EXISTS(SELECT 1 FROM executor_instances WHERE executor_instance_id=?1 AND root_id=?2 AND executor_store_id=?3)",
             [found.claim.text_arg("executorInstanceId"), .Text(root), b.text_arg("executorStoreId")])?
-        let changed = false
-        for key in ["pid", "creationTicks", "jobName"] { if !is_blank(found.claim, key) && !found.claim.same_at(item, key) { changed = true } }
         let refused = item.is_text("state", "not-admitted")
         if !found.launch.same_at(item, "operationId") || !found.launch.same_at(item, "operationSeq") || !found.claim.same_at(item, "scopeKey") || !same_store
-            || !is_lease_forward(db, generation, found.claim, item)? || changed
+            || !is_lease_forward(db, generation, found.claim, item)? || !keeps_process(found.claim, item)
             || (refused && !is_no_admission(item, found.claim, found.launch, page_number(b, "highestAcceptedEpoch", 0)?))
             || (found.claim.is_text("state", "retired") && !refused && !retired) { fail hostdb.failed("Executor inventory contradicts launch identity") }
         historical = (found.claim.is_text("state", "retired") && refused && found.launch.is_text("outcome", INVENTORY_NOT_ADMITTED))

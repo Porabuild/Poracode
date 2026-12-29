@@ -2675,7 +2675,11 @@
         "create_thread_fork_context": ["schedules.fork_contexts"],
         "cross_host_grants": ["writes.cross_host_grants"],
         "delete_checkpoint_repositories": ["writes.checkpoint_repositories"],
-        "delete_memory_entry": ["memory.entry_rows", "memory.dreams"],
+        "delete_memory_entry": [
+          "memory.entry_rows",
+          "memory.dreams",
+          "memory.saved_notes_have_their_own_ids"
+        ],
         "delete_memory_spool": ["memory.spool_rows"],
         "delete_memory_suggestion": ["memory.suggestion_rows"],
         "delete_pr_watch": ["schedules.watch_fields", "schedules.watch_removals_and_receipts"],
@@ -3426,6 +3430,7 @@
         ],
         "transcripts of odd stores": [
           "history.huge_image_sizes",
+          "history.image_sizes_past_every_total",
           "history.inline_previews",
           "history.shared_positions",
           "history.transcript_10",
@@ -4595,7 +4600,6 @@
         "custody.open_refuses_link_to_journal": ["darwin", "linux"],
         "custody.open_refuses_pipe": ["darwin", "linux"],
         "arguments-not-text": ["darwin", "linux"],
-        "killed-then-reopened": ["darwin", "linux"],
         "migrate-starved": ["darwin", "linux"],
         "blood:a managed session refuses a replaced file on macOS": ["darwin"],
         "blood:a managed session refuses a replaced file on Linux": ["linux"],
@@ -4649,6 +4653,7 @@
           "blood:stored numbers are written as JSON.stringify writes them"
         ],
         "src/js_json.rs::preserves_object_insertion_order_and_arrays": [
+          "blood:an object of any size follows a plain list of its members",
           "blood:objects keep insertion order, and a removal moves the last member"
         ],
         "src/js_json.rs::strings_and_control_escapes_match_json_stringify": [
@@ -5201,7 +5206,7 @@
         ],
         "src/writer/cluster3.rs::conflict_reversal_reaches_dream_and_undo_restores_conflict_status": [
           "memory.capture_bursts",
-          "memory.dreams_random_1"
+          "memory.dreams_random_2"
         ],
         "src/writer/cluster3.rs::dream_promotes_non_git_projects_preserves_fresh_over_expired_and_handles_pre_upgrade_undo": [
           "memory.precleaning",
@@ -5227,7 +5232,8 @@
           "memory.dream_buckets"
         ],
         "src/writer/cluster3.rs::stale_model_result_cannot_restore_deleted_content": [
-          "memory.dreams"
+          "memory.dreams",
+          "memory.saved_notes_have_their_own_ids"
         ],
         "src/writer/cluster3.rs::sync_propagates_new_deletions_even_without_a_local_entry": [
           "memory.syncing"
@@ -5287,6 +5293,7 @@
           "memory.analysis_of_model_text"
         ],
         "src/writer/cluster3/memory/transcript.rs::protects_secrets_and_tags_before_trimming_and_keeps_display_text": [
+          "memory.the_end_of_a_long_transcript",
           "memory.capture_slices",
           "blood:a transcript protects secrets before it is cut"
         ],

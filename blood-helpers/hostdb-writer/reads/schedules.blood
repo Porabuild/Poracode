@@ -57,9 +57,6 @@ pub fn schedule_value(row: ScheduleRow) -> hostdb.J fails { hostdb.Fault } {
     v
 }
 
-pub fn schedule_by_id(conn: hostdb.Db, id: str) -> Option<hostdb.J> needs { hostdb.Sqlite } fails { hostdb.Fault } {
-    if stored_schedule(conn, id)? is .Some(row) { .Some(schedule_value(row)?) } else { .None }
-}
 pub fn schedules(conn: hostdb.Db) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
     let rows = conn.query("$SCHEDULE ORDER BY created_at ASC", [])?
     defer rows.end()

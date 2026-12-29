@@ -34,7 +34,7 @@ pub fn Undo.merge(mut u: Undo, next: Undo) {
     let known: Set<str> = Set.new()
     for id in u.created { let _ = known.insert(id.clone()) }
     for e in u.restore { let _ = known.insert(e.id.clone()) }
-    for e in next.restore { if known.insert(e.id.clone()) { u.restore.push(e.to_copy()) } }
+    for e in next.restore { if known.insert(e.id.clone()) { u.restore.push(e.clone()) } }
     add_new(mut u.created, next.created)
     add_new(mut u.suggestions, next.suggestions)
     add_new(mut u.candidates, next.candidates)
@@ -75,7 +75,7 @@ priv fn Run.stamp(mut r: Run, before: str) -> str {
 }
 priv fn Run.remember(mut r: Run, i: u64) {
     let id = r.entries[i].id.clone()
-    if !r.undo.created.contains(id) && r.restored.insert(id) { r.undo.restore.push(r.entries[i].to_copy()) }
+    if !r.undo.created.contains(id) && r.restored.insert(id) { r.undo.restore.push(r.entries[i].clone()) }
 }
 
 pub fn Run.reverses(mut r: Run, n: Note, said: Phrase) -> bool {
@@ -100,7 +100,7 @@ pub fn Run.promote(mut r: Run, conn: hostdb.Db, n: Note, said: Phrase, confidenc
     if place is .Some(i) {
         if r.entries[i].locked { return false }
         let at = r.stamp(r.entries[i].updated.clone())
-        let entry = n.entry("", .Some(r.entries[i].to_copy()), confidence, at, "dream")
+        let entry = n.entry("", .Some(r.entries[i].clone()), confidence, at, "dream")
         entry.save(conn)?
         let _ = r.updated.insert(entry.id.clone())
         r.remember(i)

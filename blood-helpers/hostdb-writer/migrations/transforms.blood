@@ -93,7 +93,7 @@ pub fn read_object(raw: str) -> Option<hostdb.J> {
 priv fn fold_context_suffix(conn: hostdb.Db, table: str, column: str) needs { hostdb.Sqlite } fails { hostdb.Fault } {
     for row in numbered(conn, "SELECT rowid AS rowid, $column AS json FROM $table WHERE $column IS NOT NULL")? {
         let .Some(config) = read_object(row.text) else { continue }
-        let model = (config.str_at("model") ?? "").to_owned()
+        let model = config.text_at("model")
         let .Some(size) = context_suffix(model) else { continue }
         config.set_text("model", model[0..model.len() - size.len() - 2])
         if config.str_at("contextSize") is .None { config.set("contextSize", .Str(std.text.ascii_lower_str(size))) }

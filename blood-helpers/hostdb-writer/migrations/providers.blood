@@ -194,7 +194,7 @@ priv fn migrate_grok_selections(conn: hostdb.Db) needs { hostdb.Sqlite } fails {
             let id: Option<str> = if saved is .Some(text) {
                 if read_object(text) is .Some(s) { if s.str_at("providerSessionId") is .Some(v) { .Some(v.to_owned()) } else { .None } } else { .None }
             } else { .None }
-            let kind = (row.str_at("agent_kind") ?? "").to_owned()
+            let kind = row.text_at("agent_kind")
             let .Some(next) = migrate_grok(kind, mut config, GrokThread { session: saved is .Some(_), provider_session: id, history: row.int_at("has_saved_history") == .Some(1) }) else { continue }
             let text = config.script()
             if watch {
@@ -213,7 +213,7 @@ priv fn migrate_grok_selections(conn: hostdb.Db) needs { hostdb.Sqlite } fails {
     }
     for row in drafts {
         let .Some(draft) = read_object(row.text) else { continue }
-        let kind = (draft.str_at("agentKind") ?? "").to_owned()
+        let kind = draft.text_at("agentKind")
         let .Some(next) = migrate_grok(kind, mut draft, GrokThread {}) else { continue }
         draft.set_text("agentKind", next)
         let _ = conn.run("UPDATE projects SET last_draft_config = ? WHERE id = ?", [.Text(draft.script()), .Text(row.id)])?

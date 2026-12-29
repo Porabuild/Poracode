@@ -2,7 +2,7 @@ namespace hostdb.writes
 
 pub const EXPERIMENTS: str = "poracode-experiments-v1"
 
-pub fn experiment_state(conn: hostdb.Db) -> Option<str> needs { hostdb.Sqlite } fails { hostdb.Fault } { state_text(conn, EXPERIMENTS)? }
+pub fn experiment_state(conn: hostdb.Db) -> Option<str> needs { hostdb.Sqlite } fails { hostdb.Fault } { conn.stored_state(EXPERIMENTS)? }
 pub fn experiment_revision(raw: Option<str>) -> str needs { oscrypto.Native } { "xh1:${hostdb.sha256_hex(raw ?? "")}" }
 
 // The identity of an archived thread that is old enough to purge.

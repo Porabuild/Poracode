@@ -251,10 +251,7 @@ priv fn promote_notes(conn: hostdb.Db, mut run: Run, notes: [Note], bucket: Opti
     let places: Vec<str> = []
     let phrases: Vec<Phrase> = []
     for given in notes {
-        let n = Note {
-            scope: given.scope.clone(), project: given.project.clone(), repo: given.repo.clone(), category: given.category.clone(), statement: given.statement.clone(),
-            quote: given.quote.clone(), polarity: given.polarity.clone(), explicit: given.explicit
-        }
+        let n = given.clone()
         // The host knows the bucket. The model only repeats it.
         if bucket is .Some(b) { n.scope = b.scope.clone(); n.project = b.project.clone(); n.repo = b.repo.clone() }
         n.normalize()
@@ -341,12 +338,12 @@ pub fn undo_dream(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.
     let current: Map<str, Entry> = Map.new()
     for e in all_entries(conn)? {
         // What the user or a later Dream wrote stays, and so does a deletion.
-        if !e.locked && !hostdb.is_after(e.updated, finished) { current.insert(e.id.clone(), e.to_copy()) }
+        if !e.locked && !hostdb.is_after(e.updated, finished) { current.insert(e.id.clone(), e.clone()) }
     }
     for key in undo.created { if current.contains_str(key) { remove(conn, key, now, true)? } }
     for old in undo.restore {
         let .Some(latest) = current.get_view_str(old.id) else { continue }
-        let e = old.to_copy()
+        let e = old.clone()
         e.updated = now.clone()
         e.uses = latest.uses
         e.used_at = latest.used_at.clone()

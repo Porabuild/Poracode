@@ -20,7 +20,7 @@ pub fn upsert_thread_row(conn: hostdb.Db, given: hostdb.J, order: hostdb.Arg, op
     if thread.object_at("config") is .Some(_) { thread.edit("config") { mut c => hostdb.pin_crew(mut c) } }
     hostdb.guard_incoming(thread.get("config"))?
     if !thread.is_object() { fail hostdb.failed("thread must be an object") }
-    let id = thread.owned_at("id") ?? ""
+    let id = thread.text_at("id")
     let stored = read_stored_thread(conn, id)?
     let kept = false
     if stored is .Some(row) {
@@ -90,13 +90,12 @@ pub fn upsert_thread_row(conn: hostdb.Db, given: hostdb.J, order: hostdb.Arg, op
 }
 priv fn new_runtime(thread: hostdb.J) -> StoredThread {
     StoredThread {
-        kind: thread.owned_at("agentKind") ?? "", instance: thread.owned_at("agentInstanceId"),
+        kind: thread.text_at("agentKind"), instance: thread.owned_at("agentInstanceId"),
         config: if thread.get("config") is .Some(c) { c.script() } else { "{}" },
         resumable: if thread.is_on("canResumeWithConfig") { 1 } else { 0 },
         session: thread.script_at("sessionRef"), mode: thread.owned_at("presentationMode") ?? "terminal"
     }
 }
-// A text member as an argument. Anything else is NULL.
 
 pub fn set_interrupted_turn(conn: hostdb.Db, id: str, value: Option<view hostdb.J>) needs { hostdb.Sqlite } fails { hostdb.Fault } {
     let stored = Option<str>.None
@@ -119,7 +118,7 @@ pub fn upsert_thread(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { host
     let thread = hostdb.need(params, "thread")?
     let order = params.int_at("sortOrder") ?? 0
     let replica = params.bool_at("replica") ?? false
-    let id = thread.owned_at("id") ?? ""
+    let id = thread.text_at("id")
     conn.begin()?
     defer conn.finish()
     let fresh = thread_slot(conn, id)? is .None

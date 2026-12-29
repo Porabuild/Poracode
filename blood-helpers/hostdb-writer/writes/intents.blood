@@ -34,7 +34,7 @@ priv fn set_column(conn: hostdb.Db, sql: str, value: Option<str>, id: hostdb.Arg
 priv fn set_draft(conn: hostdb.Db, input: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
     let draft = input.copy_at("lastDraftConfig")
     if !draft.is_null() && !draft.is_object() { fail hostdb.failed("Invalid project draft.") }
-    guard_selection(conn, PROJECT_DRAFT, input.owned_at("projectId") ?? "")?
+    guard_selection(conn, PROJECT_DRAFT, input.text_at("projectId"))?
     hostdb.guard_incoming(.Some(draft))?
     hostdb.pin_crew(mut draft)
     let text: Option<str> = if draft.is_null() { .None } else { .Some(draft.script()) }
@@ -65,11 +65,11 @@ priv const ALL_THREADS: str = "SELECT id, sort_order FROM threads ORDER BY sort_
 
 priv fn reorder_project(conn: hostdb.Db, input: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
     let slots = read_slots(conn, "SELECT id, sort_order FROM projects ORDER BY sort_order, id", [])?
-    let moved = input.owned_at("projectId") ?? ""
+    let moved = input.text_at("projectId")
     if place_in(slots, moved) is .None { return hostdb.tagged("status", "project_missing") }
     let sources: Set<str> = Set.new()
     let _ = sources.insert(moved)
-    reorder(conn, slots, sources, input.owned_at("targetProjectId") ?? "", input.is_text("placement", "after"), "projects", false)?
+    reorder(conn, slots, sources, input.text_at("targetProjectId"), input.is_text("placement", "after"), "projects", false)?
 }
 priv fn place_in(slots: [Slot], id: str) -> Option<u64> {
     for i in 0..slots.len() { if slots[i].id == id { return .Some(i) } }
@@ -80,8 +80,8 @@ priv fn refused_ids(status: str, move ids: Vec<hostdb.J>) -> hostdb.J { hostdb.r
 
 priv fn reorder_threads(conn: hostdb.Db, input: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
     let ids = texts_in(input.copy_at("threadIds"))
-    let project = input.owned_at("projectId") ?? ""
-    let target = input.owned_at("targetThreadId") ?? ""
+    let project = input.text_at("projectId")
+    let target = input.text_at("targetThreadId")
     let everywhere = input.is_text("scope", "catalog")
     let sources: Set<str> = Set.new()
     for id in ids { let _ = sources.insert(id.clone()) }

@@ -110,7 +110,7 @@ pub fn set_thread_state(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { h
     // The caller read this cursor before a slow model call.
     if params.has("expectedCursor") {
         if params.int_at("expectedCursor") != .Some(cursor) || mode != "learn" { return .Null }
-        if !conn.holds("SELECT EXISTS(SELECT 1 FROM threads WHERE id=?)", [.Text(thread)])? { return .Null }
+        if !conn.has_thread(thread)? { return .Null }
     }
     if params.owned_at("mode") is .Some(given) { mode = given.clone() }
     if params.get("nextAttemptAt") is .Some(given) { if given is .Null { next = .None } else if given.as_str() is .Some(s) { next = .Some(hostdb.own(s)) } }

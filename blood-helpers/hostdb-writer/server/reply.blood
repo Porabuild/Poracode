@@ -30,8 +30,8 @@ priv fn flush(mut out: std.bytes.Bytes) needs { std.sys.Stdio, hostdb.Os } fails
 }
 priv fn put(mut out: std.bytes.Bytes, v: hostdb.J) needs { std.sys.Stdio, hostdb.Os } fails { hostdb.Fault } {
     if v.as_map() is .Some(m) {
-        let keys = m.keys_view()
-        let values = m.values_view()
+        let keys = m.names()
+        let values = m.values()
         out.push_byte(123)
         for i in 0..keys.len() {
             if i > 0 { out.push_byte(44) }
@@ -61,5 +61,5 @@ pub struct Request { pub id: hostdb.J, pub op: str, pub params: hostdb.J }
 // Take a request apart without copying its parameters.
 pub fn read_request(line: str) -> Request fails { hostdb.Unreadable } {
     let v = hostdb.parse_json(line)?
-    Request { id: v.lift("id"), op: hostdb.own(v.str_at("op") ?? ""), params: v.lift("params") }
+    Request { id: v.lift("id"), op: v.text_at("op"), params: v.lift("params") }
 }

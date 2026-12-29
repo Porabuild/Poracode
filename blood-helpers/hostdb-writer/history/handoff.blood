@@ -7,18 +7,15 @@ const GAP: str = "[turns omitted]"
 
 // A limit in UTF-16 units that never cuts a character.
 priv fn clip(text: str, limit: u64, tail: bool) -> str {
-    let size = hostdb.js_len(text)
-    if size <= limit { return hostdb.own(text) }
-    if !tail { return "${text[0..hostdb.unit_place(text, 0, limit).byte]}\n[message truncated]" }
-    let place = hostdb.unit_place(text, 0, size - limit)
-    "[message truncated]\n${text[if place.split { place.byte + 4 } else { place.byte }..text.len()]}"
+    if hostdb.js_len(text) <= limit { return hostdb.own(text) }
+    if tail { "[message truncated]\n${hostdb.suffix(text, limit)}" } else { "${hostdb.prefix(text, limit)}\n[message truncated]" }
 }
 
 priv fn block_text(block: hostdb.J, with_text: bool) -> str {
     let name = block.str_at("name")
     let path = block.str_at("path")
     match block.str_at("kind") ?? "" {
-        "text" => if with_text { hostdb.own(block.str_at("text") ?? "") } else { "" },
+        "text" => if with_text { block.text_at("text") } else { "" },
         "file" => if path is .Some(p) { "@$p" } else { "" },
         "mcp" => if name is .Some(n) { "@$n" } else { "" },
         "thread" => {
@@ -46,7 +43,6 @@ priv fn plan_text(payload: hostdb.J) -> str {
     std.text.join(lines, "\n")
 }
 
-priv fn filled(payload: hostdb.J, key: str) -> str { hostdb.own(payload.str_at(key) ?? "") }
 
 // One item as text, or none when it has nothing to say.
 priv fn rendered(kind: str, payload: hostdb.J, reply: Option<str>, limit: u64) -> Option<str> {
@@ -61,17 +57,17 @@ priv fn rendered(kind: str, payload: hostdb.J, reply: Option<str>, limit: u64) -
             if text.is_empty() { .None } else { .Some("Plan:\n${clip(text, limit, true)}") }
         },
         "goal" => {
-            let goal = filled(payload, "objective")
+            let goal = payload.text_at("objective")
             if goal.is_empty() { return .None }
             let status = if payload.str_at("status") is .Some(s) { " ($s)" } else { "" }
             .Some("Goal$status:\n${clip(goal, limit, false)}")
         },
-        "error" => { let text = filled(payload, "message"); if text.is_empty() { .None } else { .Some("Error:\n${clip(text, limit, false)}") } },
-        "provider_handoff" => switch_text("provider", filled(payload, "fromAgentKind"), filled(payload, "toAgentKind")),
-        "model_switch" => switch_text("model", filled(payload, "fromModel"), filled(payload, "toModel")),
-        "command_execution" => { let text = filled(payload, "command"); if text.is_empty() { .None } else { .Some(clip("Command: $text", 500, false)) } },
+        "error" => { let text = payload.text_at("message"); if text.is_empty() { .None } else { .Some("Error:\n${clip(text, limit, false)}") } },
+        "provider_handoff" => switch_text("provider", payload.text_at("fromAgentKind"), payload.text_at("toAgentKind")),
+        "model_switch" => switch_text("model", payload.text_at("fromModel"), payload.text_at("toModel")),
+        "command_execution" => { let text = payload.text_at("command"); if text.is_empty() { .None } else { .Some(clip("Command: $text", 500, false)) } },
         "file_change" => {
-            let path = filled(payload, "path")
+            let path = payload.text_at("path")
             if path.is_empty() { .None } else { .Some(clip("File ${payload.str_at("changeKind") ?? "change"}: $path", 500, false)) }
         },
         _ => .None

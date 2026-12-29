@@ -28,7 +28,7 @@ priv fn token_delta(now: Option<Tokens>, before: Option<Tokens>) -> Option<Token
 pub fn money_of(v: Option<view hostdb.J>) -> Option<Money> {
     let .Some(m) = v else { return .None }
     let .Some(amount) = m.real_at("amount") else { return .None }
-    let currency = m.owned_at("currency") ?? ""
+    let currency = m.text_at("currency")
     if amount - amount != 0.0 || amount < 0.0 || currency.len() != 3 { return .None }
     for c in hostdb.raw(currency) { if c < 65 || c > 90 { return .None } }
     .Some(Money { amount, currency })
@@ -172,8 +172,8 @@ priv fn spend(conn: hostdb.Db, thread: str, provider: str, thread_model: Option<
     let at = usage.int_at("occurredAt") ?? hostdb.now_ms()
     let counter = hostdb.need_int(usage, "counter", "usage.counter must be a number")?
     let sample = Sample {
-        provider: owner.clone(), scope: usage.owned_at("scopeId") ?? "", epoch: usage.int_at("epoch") ?? 0, counter, fresh: usage.is_true("fresh"),
-        cumulative: usage.is_text("counterKind", "cumulative"), id: usage.owned_at("sampleId") ?? "", at, tokens: tokens_of(usage.get("tokens")), cost: money_of(usage.get("cost"))
+        provider: owner.clone(), scope: usage.text_at("scopeId"), epoch: usage.int_at("epoch") ?? 0, counter, fresh: usage.is_true("fresh"),
+        cumulative: usage.is_text("counterKind", "cumulative"), id: usage.text_at("sampleId"), at, tokens: tokens_of(usage.get("tokens")), cost: money_of(usage.get("cost"))
     }
     let .Some(counted) = count_sample(conn, sample)? else { return .None }
     let done = account_sample(conn, thread, owner, usage.owned_at("model"), thread_model, helper, counted, at)?

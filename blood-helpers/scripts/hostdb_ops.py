@@ -21,9 +21,9 @@ def days():
     return {(now + datetime.timedelta(days=d)).strftime("%Y-%m-%d").encode() for d in (-1, 0, 1)}
 
 
-def masked(data, today):
-    """Hide random ids, and times that the run itself produced."""
-    data = UUIDS.sub(b"<uuid>", data)
+def masked(data, today, stored=None):
+    """Hide random ids, and times that the run itself produced. With the ids of the final file, one that is not there stays different."""
+    data = UUIDS.sub(lambda m: b"<uuid>" if stored is None or m[0] in stored else b"<uuid of nothing>", data)
     return CLOCK.sub(lambda m: b"<now>" if m[0][:10] in today else m[0], data)
 
 
@@ -44,6 +44,12 @@ def plain(value, today):
     if isinstance(value, (list, tuple)):
         return [plain(v, today) for v in value]
     return value
+
+
+def ids(value):
+    if isinstance(value, bytes):
+        return set(UUIDS.findall(value))
+    return set().union(*map(ids, value)) if isinstance(value, (list, tuple)) else set()
 
 
 def expected_replies(requests):
@@ -78,7 +84,8 @@ def compare(rust, blood, source, folder, requests, mode="--batch", refused=False
         ends.append([code, *(data.replace(path.name.encode(), b"<db>") for data in said)])
     # What is equal needs no mask, and that is nearly everything.
     if ends[0] != ends[1]:
-        ends = [[code, masked(out, today), masked(err, today)] for code, out, err in ends]
+        known = [ids(hostdb_seed.contents(path)) for path in paths]
+        ends = [[code, masked(out, today, stored), masked(err, today, stored)] for (code, out, err), stored in zip(ends, known)]
     (code, left, err), (code2, right, err2) = ([code, out.split(b"\n"), err] for code, out, err in ends)
     problems = []
     if (code, err) != (code2, err2):

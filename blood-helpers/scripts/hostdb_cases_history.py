@@ -156,7 +156,6 @@ def plain_streams():
     return source, [r for i in range(len(SEEDS)) for r in everything(f"t{i}", ["bare", "tail", "gap"])]
 
 
-SPLIT = "a😀b"  # Its pair is cut by a seed or a block that ends after two units.
 PRIVATE = "\U0010f800\U0010ffff\U0010f7ff"
 HEADS = {
     "plain": lambda s, t: s.head("i", "text", "head", thread=t),
@@ -349,6 +348,19 @@ def huge_image_sizes():
     return source, [*out, *previews_of(out), ("ping", {})]
 
 
+def image_sizes_past_every_total():
+    """The sizes that stubs claim add up to more than 64 bits."""
+    def source(path):
+        with Store(path) as s:
+            s.thread()
+            stub = {**s.blob(seed.png(30, 20), mime="image/png"), "bytes": 2**53 - 1}
+            s.item("i", "tool_call", {"name": "x", "images": [stub] * 1100})
+            for i in range(1100):
+                s.ref("i", ["images", i], stub["hash"])
+    whole = ("read_thread_runtime_item", dict(T, itemId="i", options={"preserveExternalizedImageStubs": True}))
+    return source, [bounded("t1"), ("read_history_detail", dict(T, itemId="i", caps=CAPS)), whole, ("read_thread_runtime_items", T)]
+
+
 def references():
     """Resolve places of images, and ask for the sources of previews."""
     small = "iVBORw0KGgo" + "A" * 5
@@ -386,10 +398,6 @@ def references():
                      {"hash": jpeg, "bytes": 8388609}, {"hash": 5, "bytes": 5}, {"bytes": 5}, {"hash": jpeg}):
             out += [("read_thread_runtime_item", dict(T, itemId=item, previewSource=dict(sent, path=p))) for p in (["images", 0], ["images", 1], [], None, ["images", 0.0])]
     return source, out + everything("t1", ["in", "out0", "out1"])
-
-
-def jpeg_bytes():
-    return len(base64.b64encode(seed.jpeg(30, 20)))
 
 
 def inline_previews():
@@ -900,77 +908,6 @@ def transcripts(number):
     return source, out + previews_of(out)
 
 
-CASES = {f.__name__: f for f in (parameters, usage, items, plain_streams, lone_halves, indexed_streams, seeds_of_heads, stubs, image_budget, huge_image_sizes, references, inline_previews, created_files, tools, routes, groups, shared_positions,
+CASES = {f.__name__: f for f in (parameters, usage, items, plain_streams, lone_halves, indexed_streams, seeds_of_heads, stubs, image_budget, huge_image_sizes, image_sizes_past_every_total, references, inline_previews, created_files, tools, routes, groups, shared_positions,
                                  budgets, too_large, turns, exact_caps, old_snapshots, search, handoff)}
 CASES.update({f"transcript_{n}": (lambda n=n: transcripts(n)) for n in range(24)})
-
-# Every test of the reference and what covers it here: a case, or a test of the
-# library with this title.
-RUST_TESTS = {
-    "reader.rs::empty_or_excluded_thread_has_no_handoff": ["handoff"],
-    "reader.rs::transcript_includes_only_visible_content_in_order": ["handoff"],
-    "reader.rs::preserves_task_and_recent_conversation_ahead_of_large_tools": ["handoff"],
-    "reader.rs::activity_keeps_a_contiguous_suffix_with_gaps_for_omissions": ["handoff"],
-    "reader.rs::stream_head_tail_and_elision_are_included": ["handoff"],
-    "reader.rs::handoff_fast_path_ignores_malformed_or_non_string_streams": ["handoff"],
-    "reader.rs::handoff_clip_ascii_fast_path_matches_non_ascii_boundaries": ["handoff", "blood:clipping never cuts a character"],
-    "reader.rs::rejects_invalid_handoff_parameters": ["parameters"],
-    "reader.rs::read_thread_runtime_cursor_returns_max_position_or_minus_one": ["usage"],
-    "reader.rs::read_completed_turns_matches_db_get_thread_completed_turns_shape": ["usage"],
-    "reader.rs::read_context_usage_returns_the_stored_object_or_null": ["usage"],
-    "reader.rs::read_token_usage_matches_db_get_thread_token_usage_shape": ["usage"],
-    "reader.rs::read_user_message_recovers_legacy_image_attachments": ["items"],
-    "reader.rs::read_thread_runtime_items_matches_transcript_shape_and_order": ["items"],
-    "reader.rs::read_thread_runtime_items_assembles_heads_and_elided_tails": ["plain_streams", "indexed_streams"],
-    "reader.rs::legacy_stream_shapes_preserved_and_indexed_corruption_rejected": ["plain_streams", "indexed_streams", "seeds_of_heads"],
-    "reader.rs::stored_halves_of_surrogate_pairs_do_not_close_a_thread": ["lone_halves"],
-    "reader.rs::request_previews_exclude_completed_and_non_request_rows": ["items"],
-    "reader.rs::read_thread_runtime_items_after_returns_newer_evidence_ascending": ["items"],
-    "reader.rs::read_thread_runtime_item_honors_include_streams_and_missing_rows": ["items"],
-    "reader.rs::runtime_reads_apply_only_proved_complete_payloads": ["created_files", "old_snapshots"],
-    "reader.rs::runtime_reads_preserve_unknown_origins_and_rehydrate_verified_images": [
-        "created_files", "stubs", "image_budget", "blood:images come back only within the budget and for the right hash"],
-    "reader.rs::read_latest_thread_goal_returns_newest_goal_without_tails": ["items"],
-    "reader.rs::read_thread_conversation_page_pages_top_level_messages": ["items", "transcript_1"],
-    "reader.rs::runtime_page_pages_groups_and_projects_crossagent_routes": ["groups", "routes"],
-    "reader.rs::committed_runtime_snapshot_bundles_the_legacy_history": ["old_snapshots", "transcript_1"],
-    "reader.rs::conversation_search_batch_extracts_index_text": [
-        "blood:the search index gets the text of finished messages", "blood:code blocks stay in the index and visuals leave their title"],
-    "reader.rs::conversation_search_pages_fts_results_and_validates_cursors": ["search"],
-    "reader.rs::legacy_reservation_excludes_unselected_stream_tails": ["old_snapshots"],
-    "reader.rs::completed_turn_page_paginates_with_exact_cursor": ["turns"],
-    "reader.rs::bounded_snapshot_empty_thread_returns_control_plane": ["turns"],
-    "reader.rs::bounded_history_classifies_parents_outside_the_selected_window": ["groups"],
-    "reader.rs::bounded_history_items_empty_window_builds_page": ["turns"],
-    "reader/history.rs::detail_enforces_negotiated_wire_and_decode_caps": ["exact_caps"],
-    "reader/history.rs::json_size_check_matches_serialized_bytes": ["blood:a limit on JSON counts the escapes"],
-    "reader/history.rs::borrowed_body_matches_page_serialization": ["blood:a page has its items oldest first and the cursor behind them"],
-    "reader/inline_images.rs::a_wrong_stored_size_is_corrected_from_the_image": ["stubs"],
-}
-# What was changed in the library to see each case fail.
-MUTATIONS = {
-    "parameters": "a null position is refused; an entry target of zero is accepted; the transcript budget has another limit",
-    "usage": "an empty model is written; a usage list reads as null",
-    "items": "a source that is present is replaced; an updated item reads as started; 499 newer items instead of 500",
-    "plain_streams": "a null head joins as the word null; the second half of a pair is no stream",
-    "lone_halves": "stored JSON is parsed strictly",
-    "indexed_streams": "the last unit of a head is not checked; a character of the reserved range is joined; the size of the open block is not checked",
-    "seeds_of_heads": "the length of the seed is not checked; names of Object.prototype are allowed",
-    "stubs": "a stored size of a JPEG is trusted; a stub with an unsafe number counts",
-    "image_budget": "images do not use up the budget; an image over the budget keeps its stub",
-    "references": "the hash of a preview source is not checked; an SVG gets a preview",
-    "inline_previews": "one more preview is asked for; previews have no budget",
-    "created_files": "a last line without a break is not counted; the read limit is one unit lower; U+0085 is trimmed",
-    "tools": "a relative path counts beside an absolute one; an MCP tool can be an agent; an indexed head without content counts",
-    "routes": "a route may have six parts",
-    "groups": "a group is split between pages; a page may have one more row",
-    "budgets": "a unit over the budget is added; a page ends inside a group; deferred members may be one byte shorter; a prompt at the page start does not settle it; "
-               "the latest turn has no larger budget",
-    "too_large": "an elided stream counts in the lower bound; heads count half in it",
-    "turns": "the lower bound of a turn is rounded down; a page has at most eight turns when it is cut",
-    "exact_caps": "the caps are exclusive; the UTF-16 length is not doubled",
-    "old_snapshots": "the largest reservation is refused; too little of the output is dropped; tails of the newest items are not reserved",
-    "search": "only ASCII letters make words; a cursor may have the id zero",
-    "handoff": "tool calls are not paid for; a cut pair stays at the start of a tail",
-    **{f"transcript_{n}": "images do not come back" for n in range(24)},
-}

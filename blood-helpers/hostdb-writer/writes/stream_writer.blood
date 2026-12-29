@@ -49,7 +49,7 @@ priv fn effective_heads(conn: hostdb.Db, thread: str, item: str, raw: Option<str
         let count = r.int(2)?
         let text = ""
         if count > 0 {
-            text = seed.owned_at(stream) ?? ""
+            text = seed.text_at(stream)
             if seed.str_at(stream) is .None || hostdb.js_len(text).to_i64() != count { fail hostdb.failed("Invalid runtime stream head seed length.") }
         }
         let units: Vec<u8> = []
@@ -83,7 +83,7 @@ priv fn prepare_stream(conn: hostdb.Db, thread: str, item: str, stream: str, cre
         let seed = seed_of(raw) ?? hostdb.J.Null
         if !is_seed(seed) { return .Legacy { state, streams: raw } }
         let names = seed.keys()
-        for i in 0..names.len() { let _ = insert_head(conn, thread, item, names[i], i.to_i64(), seed.owned_at(names[i]) ?? "")? }
+        for i in 0..names.len() { let _ = insert_head(conn, thread, item, names[i], i.to_i64(), seed.text_at(names[i]))? }
     }
     if peek_head(conn, thread, item, stream)? is .Some(head) { return .Ready { state, head: .Some(head.id) } }
     if !create { return .Ready { state, head: .None } }
@@ -161,7 +161,7 @@ pub fn StreamWriter.append(mut w: StreamWriter, conn: hostdb.Db, thread: str, ev
             w.open = .Indexed { head }
         },
         .Legacy { heads } => {
-            let before = if replace { "" } else { heads.owned_at(stream) ?? "" }
+            let before = if replace { "" } else { heads.text_at(stream) }
             let next = hostdb.migrations.append_stream(conn, hostdb.migrations.StreamKey { thread, item, name: stream }, delta, before)?
             if replace || next is .Some(_) {
                 heads.set(stream, .Str(next ?? ""))

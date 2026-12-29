@@ -113,18 +113,15 @@ priv fn conflicts_with_past(inventory: Inventory, claim: hostdb.J, launch: hostd
             || (!is_blank(claim, "leaseId") && old.same_at(claim, "leaseId"))
         if !related { continue }
         if !all_equal(old, item, ["executionGenerationId", "operationId", "operationSeq", "scopeKey"]) || !is_lease_kept(inventory, generation_of(claim), old, item) { return true }
-        for key in ["pid", "creationTicks", "jobName"] { if !is_blank(old, key) && !old.same_at(item, key) { return true } }
+        if !keeps_process(old, item) { return true }
     }
     false
 }
 priv fn proves_end(item: hostdb.J, claim: hostdb.J, launch: hostdb.J, root: str, highest: i64) -> bool {
-    let at = claim.int_at("rootEpoch")
-    let accepted = if at is .Some(n) { n <= highest } else { false }
-    if !accepted || is_blank(launch, "operationSeq") || is_blank(claim, "leaseId") || is_blank(item, "jobName") { return false }
-    for key in ["pid", "creationTicks", "jobName"] { if !is_blank(claim, key) && !item.same_at(claim, key) { return false } }
+    if !is_epoch_accepted(claim, highest) || !keeps_process(claim, item) || is_blank(launch, "operationSeq") || is_blank(claim, "leaseId") || is_blank(item, "jobName") { return false }
     all_equal(item, claim, ["executionGenerationId", "scopeKey", "leaseId"]) && all_equal(item, launch, ["operationId", "operationSeq"])
         && is_blank(item, "pid") == is_blank(item, "creationTicks") && is_job_of(root, generation_of(claim), item)
-        && item.is_text("state", "retired") && proof_at(item, "proof")
+        && is_proven_retired(item)
 }
 
 @derive(Copy)
@@ -134,7 +131,7 @@ priv fn judge(db: hostdb.Db, inventory: Inventory, claim: hostdb.J, launch: host
     let candidate = only_candidate(inventory, claim, launch)
     let .Some(at) = candidate else { return .Open }
     let item = (inventory.input.array_at("items") ?? [])[at]
-    let ended = item.same_at(claim, "executionGenerationId") && item.is_text("state", "retired") && proof_at(item, "proof")
+    let ended = item.same_at(claim, "executionGenerationId") && is_proven_retired(item)
     // A proof overrules the constraints that this generation caused itself.
     let own: Option<str> = if ended { .Some(generation_of(claim)) } else { .None }
     if is_quarantined(db, claim.text_at("scopeKey"), own, true)? || collides(inventory, at) || conflicts_with_past(inventory, claim, launch, item) { return .Open }

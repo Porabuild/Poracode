@@ -81,7 +81,7 @@ priv fn paged_item(v: hostdb.J, witness: i64) -> hostdb.J fails { hostdb.Fault }
     if v.present("proof") is .Some(proof) { exact_keys(proof, PROOFS)? }
     let item = normal_item(v, witness)?
     if item.is_text("state", "retired") {
-        if !proof_at(item, "proof") { fail hostdb.failed("Missing executor retirement proof") }
+        if !has_own_proof(item) { fail hostdb.failed("Missing executor retirement proof") }
     } else if !is_blank(item, "proof") { fail hostdb.failed("Unexpected executor retirement proof") }
     let disposition = v.text_at("outputDisposition")
     if !hostdb.listed(["unknown", "pending", "acknowledged", "gap"], disposition) { fail hostdb.failed("Invalid executor output disposition") }

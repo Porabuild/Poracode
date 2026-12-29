@@ -112,7 +112,7 @@ priv fn contradiction(inventory: Inventory, item: hostdb.J, claim: hostdb.J, lau
     if !is_blank(claim, "executorInstanceId") && !is_blank(item, "jobName")
         && !is_job_of(inventory.input.text_at("rootId"), generation_of(claim), item) { other = true }
     if other { return "Executor inventory contradicts immutable launch identity" }
-    if claim.is_text("state", "retired") && (!item.is_text("state", "retired") || !proof_at(item, "proof")) { return "Executor inventory contradicts a retired launch" }
+    if claim.is_text("state", "retired") && !is_proven_retired(item) { return "Executor inventory contradicts a retired launch" }
     ""
 }
 pub fn check_launches(inventory: Inventory, mut problems: Problems) {

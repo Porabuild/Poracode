@@ -1,16 +1,10 @@
 namespace hostdb.reads
 
-priv fn stored_state(conn: hostdb.Db, key: str) -> Option<str> needs { hostdb.Sqlite } fails { hostdb.Fault } {
-    let rows = conn.cached("SELECT value FROM app_state WHERE key = ?", [.Text(key)])?
-    defer rows.end()
-    if rows.next()? { .Some(rows.text(0)?) } else { .None }
-}
-
 // The value of one key, or null when nobody stored it. A failed read is an
 // error: a caller that takes it for "nothing stored" writes over the value.
 pub fn state(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
     let key = hostdb.need_text(params, "key")?
-    let .Some(value) = stored_state(conn, key)? else { return .Null }
+    let .Some(value) = conn.stored_state(key)? else { return .Null }
     hostdb.record([("key", .Str(key)), ("value", .Str(value))])
 }
 
@@ -21,7 +15,7 @@ pub fn state_keys(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.
     for x in keys {
         if !x.is_str() { fail hostdb.failed("params.keys must contain only strings") }
         let key = (x.as_str() ?? "").to_owned()
-        let value = stored_state(conn, key)?
+        let value = conn.stored_state(key)?
         found.set(key, .maybe(value))
     }
     found

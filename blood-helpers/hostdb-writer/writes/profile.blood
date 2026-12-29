@@ -8,14 +8,14 @@ pub fn profile_snapshot(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { h
     let now = hostdb.need_int(params, "now", "Missing device activity time.")?
     conn.begin()?
     defer conn.finish()
-    let id = filled(state_text(conn, "profile.deviceId")?) ?? ""
+    let id = filled(conn.stored_state("profile.deviceId")?) ?? ""
     if id.is_empty() {
         id = hostdb.need_text(params, "candidateId")?
         if id.is_empty() { fail hostdb.failed("Empty device id.") }
         put_state(conn, "profile.deviceId", id)?
     }
     let devices = hostdb.J.object()
-    if state_text(conn, "profile.devices")? is .Some(raw) { devices = hostdb.read_json(raw) ?? .Null }
+    if conn.stored_state("profile.devices")? is .Some(raw) { devices = hostdb.read_json(raw) ?? .Null }
     if !devices.is_object() { fail hostdb.failed("Invalid profile device registry.") }
     if params.is_true("active") || !devices.has(id) {
         let record = if devices.get(id) is .Some(v) { v.to_owned() } else { hostdb.J.object() }
@@ -33,7 +33,7 @@ pub fn profile_snapshot(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { h
         if !value.is_object() { fail hostdb.failed("Invalid profile identity.") }
         put_state(conn, "profile.identity", value.serde())?
         identity = value.to_owned()
-    } else if state_text(conn, "profile.identity")? is .Some(raw) { identity = hostdb.read_json(raw) ?? .Null }
+    } else if conn.stored_state("profile.identity")? is .Some(raw) { identity = hostdb.read_json(raw) ?? .Null }
     let device = hostdb.record([("id", .string(id)), ("label", .Str(label)), ("platform", .Str(platform))])
     conn.commit()?
     hostdb.record([("device", device), ("devices", .Arr(known_devices(devices, id))), ("identity", identity)])

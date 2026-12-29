@@ -58,6 +58,7 @@ pub fn nfkc(s: str) -> str {
             for k in from.to_u64()..DECOMPOSED_END[i].to_u64() { put_mark(mut chars, mut ranks, DECOMPOSED_TEXT[k]) }
         } else { put_mark(mut chars, mut ranks, d.c) }
     }
+    sort_marks(mut chars, mut ranks)
     // Compose each mark with its starter unless an equal or higher mark is between them.
     let out: Vec<u32> = []
     let starter = std.u64.MAX
@@ -79,18 +80,31 @@ pub fn nfkc(s: str) -> str {
 }
 
 priv fn put_mark(mut chars: Vec<u32>, mut ranks: Vec<u32>, c: u32) {
-    let rank = combining(c)
-    let at = chars.len()
     chars.push(c)
-    ranks.push(rank)
-    if rank == 0 { return }
-    while at > 0 && ranks[at - 1] > rank {
-        chars[at] = chars[at - 1]
-        ranks[at] = ranks[at - 1]
-        at -= 1
+    ranks.push(combining(c))
+}
+// Marks of the same rank keep their order. A text can have any number of them.
+priv fn sort_marks(mut chars: Vec<u32>, mut ranks: Vec<u32>) {
+    let from: u64 = 0
+    while from < ranks.len() {
+        if ranks[from] == 0 { from += 1; continue }
+        let to = from + 1
+        let sorted = true
+        while to < ranks.len() && ranks[to] > 0 {
+            if ranks[to] < ranks[to - 1] { sorted = false }
+            to += 1
+        }
+        if !sorted {
+            let order = [(ranks[i].to_u64() << 40) | i for i in from..to]
+            order.sort()
+            let old = [chars[i] for i in from..to]
+            for i in 0..order.len() {
+                chars[from + i] = old[(order[i] & 0xffffffffff) - from]
+                ranks[from + i] = (order[i] >> 40).to_u32()
+            }
+        }
+        from = to
     }
-    chars[at] = c
-    ranks[at] = rank
 }
 
 // normalize("NFKC").toLowerCase()

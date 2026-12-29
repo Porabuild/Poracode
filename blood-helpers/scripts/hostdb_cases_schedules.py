@@ -541,9 +541,12 @@ def grant_conflicts():
 
 @case
 def search_index():
+    # JavaScript trims a byte order mark, and Rust also the next line of ISO 6429.
+    blank = {9: "  ", 12: "\ufeff", 15: " \ufeff\n", 18: "\u0085", 21: "\ufeff\u0085x"}
+
     def more(insert, db):
         for i in range(40):
-            item(insert, "t1", f"i{i}", i, type="user_message" if i % 3 == 0 else "assistant_message", payload=dump_json({"content": [{"kind": "text", "text": ("  " if i == 9 else f"Word{i} Ünï")}]}), streams=dump_json({"assistant_text": " \n" if i == 10 else f"reply {i}"}))
+            item(insert, "t1", f"i{i}", i, type="user_message" if i % 3 == 0 else "assistant_message", payload=dump_json({"content": [{"kind": "text", "text": blank.get(i, f"Word{i} Ünï")}]}), streams=dump_json({"assistant_text": " \n" if i == 10 else f"reply {i}"}))
         item(insert, "t2", "open", 0, state="running", streams='{"assistant_text":"open"}')
     look = [("!look", "SELECT * FROM conversation_search_documents ORDER BY id"), ("!look", "SELECT thread_id,item_id,revision FROM conversation_search_pending ORDER BY rowid")]
     turn = ("index_pending_conversations", {})
@@ -671,55 +674,3 @@ def run(rust, blood, folder):
     left, right = (claim_beside_a_writer(binary, Path(folder) / f"claim-{name}.db") for name, binary in (("rust", rust), ("blood", blood)))
     require(left == right and left[1] and b'"claimed"' in left[0], f"a claim beside a writer: rust {left} blood {right}")
     return {**counts, "claim_beside_a_writer": 2}
-
-
-_w = "writer/"
-RUST_TESTS = {
-    f"{_w}cluster4.rs::watch_save_checks_existence_selection_and_scope_in_one_transaction": ["reviewed_watches"],
-    f"{_w}cluster4.rs::scheduled_admission_and_runtime_patch_reject_changed_schedule": ["admissions", "guarded_patches"],
-    f"{_w}cluster4.rs::schedule_run_and_pr_watch_round_trip": ["schedule_fields", "schedule_patches", "watch_fields"],
-    f"{_w}cluster4/runs.rs::snapshot_pages_ties_searches_unicode_and_counts_the_whole_inbox": ["run_states", "inbox_pages"],
-    f"{_w}cluster4/runs.rs::unread_changes_do_not_overwrite_corrupt_rows_or_acknowledge_failed_readback": ["run_states"],
-    f"{_w}cluster4/runs.rs::retry_updates_preserve_details_and_reject_stale_completion": ["retries", "interruptions"],
-    f"{_w}cluster4/runs.rs::changed_config_or_deleted_schedule_cannot_be_replaced_by_a_stale_review": ["reviewed_schedules"],
-    f"{_w}cluster4/runs.rs::prune_refusal_rolls_back_the_run_insert": ["pruning"],
-    f"{_w}cluster5.rs::search_rebuild_is_atomic_and_ignores_stale_revisions": ["search_index", "blood:the search index ignores a stale revision"],
-    f"{_w}cluster5.rs::legacy_retry_has_one_winner_and_stays_unbound": ["legacy_retry", "receipt_states"],
-    f"{_w}cluster5.rs::stale_review_cannot_release_a_different_remote_receipt": ["reviews"],
-    f"{_w}cluster5.rs::checkpoint_finish_rolls_back_or_replays_the_exact_cut": ["checkpoint_finish"],
-    f"{_w}cluster5.rs::checkpoint_plan_resumes_only_safe_effects": ["checkpoint_plan"],
-    f"{_w}cluster5.rs::checkpoint_remote_replay_validates_legacy_target_before_retry": ["checkpoint_receipts"],
-    f"{_w}cluster5.rs::checkpoint_claim_and_remote_receipt_round_trip": ["checkpoint_receipts", "claims"],
-    f"{_w}cluster5.rs::claim_remote_command_waits_for_concurrent_wal_writer_via_begin_immediate": ["run:claim_beside_a_writer", "blood:a claim needs the write lock before it reads"],
-    f"{_w}cluster6.rs::cumulative_and_per_call_samples": ["usage_totals", "usage_events"],
-}
-
-# One change of the Blood source that each of these cases noticed.
-MUTATIONS = {
-    "checkpoint_receipts": "receipts.blood: a branch is gone: if !hostdb.writes.is_revert_target(conn, command, params.copy_at('checkpointTarget'))? { r",
-    "claims": 'receipts.blood: a branch is gone: if !r.next()? { return .None }',
-    "grant_conflicts": "grants.blood: != became == in: if state != 'ambiguous' && state != 'failed' { fail hostdb.failed('Invalid workspace grant",
-    "grant_requests": 'grants.blood: a branch is gone: if existing.owner != owner || existing.revision != revision || existing.candidate != candi',
-    "grant_steps": 'grants.blood: || became && in: if existing.owner != owner || existing.revision != revision || existing.candidate != candi',
-    "guarded_patches": "schedules.blood: ! became  in: if !expected.has('nextRunAt') { fail hostdb.failed('expected.nextRunAt is required') }",
-    "interruptions": "runs.blood: IN ('running', became IN ('x', in: WHERE schedule_id = ? AND (status IN ('running', 'waiting-for-approval') OR json_extract(r",
-    "newer_selections": "schedules.blood: =? became <>? in: let actual = conn.find_text('SELECT config FROM scheduled_tasks WHERE id=?', [.Text(id)])?",
-    "pruning": "runs.blood: DESC became ASC in: ORDER BY started_at DESC, rowid DESC LIMIT ?)'#, [.Text(schedule), .Text(schedule), .Int(M",
-    "receipt_states": 'receipts.blood: || became && in: if bound && (!hostdb.writes.same_text(principal, found.principal) || digest is .None || !h',
-    "retries": "runs.blood: IN ('running', became IN ('x', in: AND status NOT IN ('running', 'waiting-for-approval')",
-    "reviewed_schedules": "schedules.blood: && became || in: if !given.is_str() && !(params.has('expectedConfig') && given.is_null()) { fail hostdb.fai",
-    "reviewed_watches": "watches.blood: a branch is gone: if !actual.same(input.copy_at('expected')) { fail hostdb.failed('PR watch selection or rev",
-    "reviews": "receipts.blood: a branch is gone: if seen != token { return stands('conflict') }",
-    "run_fields": "runs.blood: AND became OR in: WHERE schedule_id = ?1 AND thread_id IS NOT NULL AND thread_id != ''",
-    "run_states": 'runs.blood: a branch is gone: if run.is_null() { return .Null }',
-    "run_updates": 'runs.blood: a branch is gone: if change.sets.is_empty() { return .Null }',
-    "schedule_patches": "fields.blood: || became && in: let nested = [if v.is_array() || v.is_object() { v.script() } else { '' } for v in given]",
-    "schedules_random_6": "runs.blood: false became true in: result = hostdb.reads.record([('outcome', .string('unknown')), ('summary', run.copy_at('su",
-    "search_index": "search_index.blood: AND became OR in: let _ = conn.run_cached('DELETE FROM conversation_search_pending WHERE thread_id = ? AND i",
-    "session_reads": "sessions.blood: a branch is gone: if !valid { fail hostdb.failed('Invalid workspace grant owner metadata') }",
-    "settled_commands": "receipts.blood: AND became OR in: settle_command(conn, params, 'state = 'uncertain'', ' AND state IN ('in_progress', 'uncert",
-    "usage_events": 'usage.blood: a branch is gone: if !e.is_object() { continue }',
-    "usage_fields": "usage.blood: a branch is gone: if !usage.is_object() { fail hostdb.failed('usage must be an object') }",
-    "watch_fields": "watches.blood: AND became OR in: let _ = conn.run('DELETE FROM pr_watches WHERE project_id = ? AND pr_number = ?', [.Text(p",
-    "watch_patches": 'watches.blood: a branch is gone: if change.sets.is_empty() { return .Null }',
-}

@@ -379,6 +379,10 @@ void test("CI builds real Linux x64 and arm64 images, Windows x64 and both macOS
     "scripts/prepare-chrome-native-host.mjs",
     "src/shared/contracts/ptyJobOwner.ts",
     "src/shared/serverServiceLauncherArtifact.ts",
+    "native/hostdb-writer/src/writer.rs",
+    "native/Cargo.lock",
+    "native/Cargo.toml",
+    "native/rust-toolchain.toml",
   ])
     assert(affectsBloodHelpers([path]));
   assert(!affectsBloodHelpers(["src/renderer/app.tsx", "native/hostd/src/main.rs"]));

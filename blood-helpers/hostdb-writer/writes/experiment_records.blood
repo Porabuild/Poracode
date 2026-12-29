@@ -35,7 +35,7 @@ pub fn protected_threads(raw: Option<str>) -> Set<str> fails { hostdb.Fault } {
     for id in records.keys() {
         let record = records.copy_at(id)
         let .Some(all) = candidates(id, record) else { fail hostdb.failed("Experiment ownership unavailable") }
-        for c in all { let _ = ids.insert(c.owned_at("threadId") ?? "") }
+        for c in all { let _ = ids.insert(c.text_at("threadId")) }
     }
     ids
 }
