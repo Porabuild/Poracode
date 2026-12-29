@@ -125,16 +125,12 @@ test "absurd days and offsets give a bounded reply" {
         conn.batch("CREATE TABLE usage_events(id INTEGER PRIMARY KEY, ts INTEGER, kind TEXT, provider TEXT, model TEXT, mode TEXT, fast INTEGER DEFAULT 0, effort TEXT, name TEXT, value INTEGER, cost_details TEXT)")?
         conn.batch("INSERT INTO usage_events(ts,kind,provider,value) VALUES (1798200000000,'turn','a',9223372036854775807),(1798200000000,'turn','a',9223372036854775807),(1798200000000,'tokens','a',5),(9223372036854775807,'turn','a',1),(-9223372036854775808,'tokens','a',1)")?
         let day: i64 = 20812
-        for (today, offset, window) in [(std.i64.MIN, 0i64, 7i64), (std.i64.MIN + 40, 0, 7), (std.i64.MAX, 0, 7), (100000000, 0, 7), (day, std.i64.MIN, 7), (day, std.i64.MAX, 7), (std.i64.MAX, std.i64.MIN, 7),
-                                        (day, 0, std.i64.MAX)] {
+        for (today, offset, window) in [(std.i64.MIN, 0i64, 7i64), (std.i64.MIN + 40, 0, 7), (std.i64.MAX, 0, 7), (100000000, 0, 7), (day, std.i64.MIN, 7), (day, std.i64.MAX, 7), (std.i64.MAX, std.i64.MIN, 7)] {
             let params = hostdb.record([("todayIndex", .Int(today)), ("offset", .Int(offset)), ("windowDays", .Int(window))])
             let live = Rollups.new()
             let core = live.read(conn, "read_profile_core_stats", params)?
-            assert (core.copy_at("promptHeatmap").array_at("cells") ?? []).len() == (if window == 7 { if today < std.i64.MIN + 6 { 0u64 } else { 7u64 } } else { 40000u64 })
+            assert (core.copy_at("promptHeatmap").array_at("cells") ?? []).len() == (if today < std.i64.MIN + 6 { 0u64 } else { 7u64 })
         }
-        // Without a window the days start at the first event.
-        let live = Rollups.new()
-        let tokens = live.read(conn, "read_profile_token_stats", hostdb.record([("todayIndex", .Int(std.i64.MAX)), ("offset", .Int(0))]))?
-        assert (tokens.copy_at("costs").array_at("days") ?? []).len() == 40000
+        // Longer replies end at 40,000 days. That takes minutes under the guard, so the comparison checks it.
     }
 }

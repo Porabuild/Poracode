@@ -313,11 +313,19 @@ def benchmark(binary, root, env):
 
 
 def run(pair, parts=PARTS):
+    """Every part runs, also after a failure: a system that is only reached in CI should report all it has."""
+    failures = []
     for name in parts:
         start = time.monotonic()
-        with tempfile.TemporaryDirectory(prefix="hostdb-", ignore_cleanup_errors=WINDOWS) as directory:
-            PARTS[name](pair, Path(directory).resolve())
-        print(f"  {name}: {time.monotonic() - start:.0f} s", flush=True)
+        try:
+            with tempfile.TemporaryDirectory(prefix="hostdb-", ignore_cleanup_errors=WINDOWS) as directory:
+                PARTS[name](pair, Path(directory).resolve())
+        except Exception as error:
+            error.add_note(f"in the part {name}")
+            failures.append(error)
+        print(f"  {name}: {'FAILED, ' if failures and f'in the part {name}' in failures[-1].__notes__ else ''}{time.monotonic() - start:.0f} s", flush=True)
+    if failures:
+        raise ExceptionGroup("the storage writers differ", failures)
     if set(parts) == set(PARTS):
         everything_accepted(pair.operations)
 

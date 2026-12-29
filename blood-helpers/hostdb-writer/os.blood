@@ -36,7 +36,8 @@ priv fn os_code(kind: std.sys.IoKind) -> i32 {
         .Invalid => if windows { 87 } else { 22 },
         .NotEmpty => if windows { 145 } else if mac { 66 } else { 39 },
         .TimedOut => if windows { 258 } else if mac { 60 } else { 110 },
-        .BrokenPipe => if windows { 109 } else { 32 },
+        // A write to a pipe that nobody reads. A read ends there without an error.
+        .BrokenPipe => if windows { 232 } else { 32 },
         .WouldBlock => if windows { 33 } else if mac { 35 } else { 11 },
         .UnexpectedEof => 0,
         .Other { code } => code

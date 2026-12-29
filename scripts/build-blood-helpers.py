@@ -170,8 +170,8 @@ def verify_hostdb():
     env["RUST_BIN_DIR"] = str(target / triple / "ci-release")
     with linux_linker() if sys.platform == "linux" else contextlib.nullcontext() as linker:
         env["BLOOD_CC"] = linker or shutil.which("clang") or "clang"
-        run(sys.executable, "scripts/test_verify_hostdb_writer.py", **env)
         run(sys.executable, "scripts/verify_hostdb_writer.py", **env)
+        run(sys.executable, "scripts/test_verify_hostdb_writer.py", **env)
 
 
 def build():
