@@ -124,16 +124,29 @@
       "mock.abort",
       "mock.relock-fence",
       "mock.queued-begin",
-      "blood.admit-burst"
+      "blood.admit-burst",
+      "blood.queue-reserve",
+      "mock.queue-end"
     ],
     "locked_use_status": ["mock.last-end", "mock.pause-reopen", "mock.active"],
-    "cancel": ["mock.cancel", "mock.duplicate", "blood.u64-id", "mock.congested"],
+    "cancel": [
+      "mock.cancel",
+      "mock.duplicate",
+      "blood.u64-id",
+      "mock.congested",
+      "blood.queue-count",
+      "blood.queue-bytes",
+      "blood.queue-release",
+      "mock.queue-error"
+    ],
     "shutdown": [
       "mock.shutdown",
       "mock.disconnect",
       "mock.line-boundary",
       "mock.recycle",
-      "mock.unread"
+      "mock.unread",
+      "blood.queue-id",
+      "mock.queue-oversized"
     ]
   },
   "rustTests": {

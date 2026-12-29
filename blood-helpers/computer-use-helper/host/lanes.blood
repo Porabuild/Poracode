@@ -42,16 +42,6 @@ priv struct Job { request: Request, token: u64, serial: u64, guard_epoch: u64 }
 priv struct Completed { serial: u64, line: str }
 priv struct Reply { line: str, recycle: bool }
 
-// The Rust API accepts a burst without rejecting requests or preventing a
-// later cancel from overtaking a blocked lane. Coalesce only wakeups. Each
-// request owns one payload until dequeued, and only the workers execute jobs.
-priv struct Registry {
-    active: Map<u64,u64> = Map.new(), serial: u64 = 0,
-    disconnected: bool = false,
-    input: std.VecDeque<Job> = std.VecDeque.new<Job>(),
-    passive: std.VecDeque<Job> = std.VecDeque.new<Job>()
-}
-
 priv struct Host {
     input: view std.sync.Channel<bool>,
     passive: view std.sync.Channel<bool>,
@@ -75,22 +65,13 @@ priv fn cancel_request(s: Host, id: u64) -> bool needs { Tokens } {
 
 priv fn current_epoch(epoch: std.sync.Atomic<u64>) -> u64 { epoch.load(.Acquire) }
 
-priv fn queue_request(mut state: Registry, move request: Request, token: u64, guard_epoch: u64, input: bool) {
-    state.active.insert(request.id,token)
-    state.serial += 1
-    let job = Job { request: move request, token, serial: state.serial, guard_epoch }
-    if input { state.input.push_back(move job) } else { state.passive.push_back(move job) }
-}
-
 priv fn register(s: Host, move request: Request, guard_epoch: u64) needs { Tokens } fails { Failure } {
-    let input = changing(request.action)
-    let id = request.id
-    s.requests.with { mut state =>
-        if state.disconnected { fail cancelled() }
-        if state.active.contains(id) { fail invalid("request id $id is already active") }
+    let input = s.requests.with { mut state =>
+        let target = admission(state,request)?
         let token = Tokens.new()
         if token == 0 { fail Failure { code: "internal", message: "cannot allocate cancellation token" } }
-        queue_request(mut state,move request,token,guard_epoch,input)
+        queue_request(mut state,move request,token,guard_epoch,target)
+        target is .Input
     }
     if input { let _ = s.input.try_send(true) } else { let _ = s.passive.try_send(true) }
 }
@@ -138,9 +119,7 @@ priv fn lane(s: Host, input: bool, signal: std.sync.Channel<bool>, work: Work, d
     let closed = false
     loop {
         if s.abandoned.load(.Acquire) >= 3 { break }
-        let next = s.requests.with { mut state =>
-            if input { state.input.pop_front() } else { state.passive.pop_front() }
-        }
+        let next = s.requests.with { mut state => next_job(mut state,input) }
         let .Some(job) = next else {
             if closed { break }
             closed = (try signal.recv()).is_err()

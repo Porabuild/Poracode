@@ -7,6 +7,12 @@ priv fn submit(s: Host, move r: Request) needs { Tokens } fails { Failure } {
         enqueue_reply(s,success(r.id, "{\"cancelled\":$stopped,\"id\":$id}"))
         return
     }
+    // Keep the reserved control slot small even if a caller pads the
+    // envelope with ignored fields. Only the validated reason is needed.
+    if r.action == "locked_use_end" && r.input.len() > END_BYTES {
+        let reason = decode(r)?.locked.reason
+        r.input = "{\"reason\":${std.json.encode(reason)}}"
+    }
     // A turn end can overtake a begin that is still in the input queue.
     // UPSTREAM(blood/mutex-block-expand): sample before the fallible mutex callback.
     let epoch = if r.action == "locked_use_begin" { current_epoch(s.guard_epoch) } else { 0u64 }
@@ -35,12 +41,14 @@ priv fn read_loop(s: Host) -> u8 needs { childio.Input, Tokens, std.sys.Stdio } 
         // Observe the writer's final status after its release of the count.
         let delay: i32 = if s.outstanding.load(.Acquire) == 0 { -1 } else { 200 }
         if s.broken.load(.Acquire) || s.abandoned.load(.Acquire) >= 3 { break }
-        match reader.read(std.u64.MAX,delay,.Reject) {
+        // The delimiter consumes one byte of the reader's allowance.
+        match reader.read(REQUEST_BYTES+1,delay,.Drain) {
             .Eof => break,
             .Idle => continue,
             .Error => return 1,
-            .Large(_) => return 1,
+            .Large(prefix) => reject_large(s,prefix),
             .Line { bytes, .. } => {
+                if bytes.len() > REQUEST_BYTES { reject_large(s,bytes); continue }
                 let text = std.bytes.Bytes.into_str(move bytes) catch { std.Malformed { .. } => {
                     std.sys.Stdio.eprintln("computer-use host failed: stream did not contain valid UTF-8")
                     return 1

@@ -1,7 +1,12 @@
 """Independent mutations for remaining edges within shared test scenarios."""
 
 BLOOD = [
-    ("admit-burst", "admission preserves", "host/lanes", "state.serial += 1", "state.serial += 2"),
+    ("admit-burst", "admission preserves", "host/admission", "state.serial += 1", "state.serial += 2"),
+    ("queue-count", "admission preserves", "host/admission", ">= QUEUED_REQUESTS", "> QUEUED_REQUESTS"),
+    ("queue-bytes", "queue bytes charge", "host/admission", "REQUEST_BYTES - state.bytes", "REQUEST_BYTES"),
+    ("queue-release", "queue bytes charge", "host/admission", "state.bytes -= request_bytes", "state.bytes += request_bytes"),
+    ("queue-reserve", "admission preserves", "host/admission", "state.reserved_end.is_none()", "true"),
+    ("queue-id", "oversized lines recover", "host/overflow", 'root.get("id")', 'root.get("number")'),
     ("wheel-fraction", "a refused Wayland gesture", "backend/gesture", "dx: p.dx", "dx: round_pixel(p.dx).to_f64()"),
     ("expired-catalog", "catalog refresh", "backend/apps", "if catalog_fresh(c,now)", "if !catalog_fresh(c,now)"),
     ("bundle-dotfile", "bundle extensions use", "backend/launch", "leaf.len() <= 4", "leaf.len() < 4"),

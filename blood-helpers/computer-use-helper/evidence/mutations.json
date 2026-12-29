@@ -1204,13 +1204,13 @@
       "testSha256": "b9b3a259a61f71d5c7dbc787b52a6cc0e97fbe935cdbb39b0f56a4de48e20c78"
     },
     "blood.admit-burst": {
-      "mutantSha256": "e93beb8089cca452361e4096b2eab320808f0608e408ec37236091a8f47531f0",
+      "mutantSha256": "66ad5cebd0591847ab53db6cf0404ef0464dd6f445a298a7c85f3f7ce5ef6d15",
       "obligations": ["actions/locked_use_end"],
-      "path": "host/lanes.blood",
-      "sourceSha256": "e3ea865df4780153661841d0a3035203c2ee0038a93814e9cebdc3825ea89c97",
+      "path": "host/admission.blood",
+      "sourceSha256": "7e51b8480cf251bf278af378671c37bba92cb7f6a9066d3ae3abf099af564bfa",
       "test": "admission preserves large and tiny requests and keeps end on the passive lane",
       "testPath": "host/lanes_tests.blood",
-      "testSha256": "fc3ebfef2fb92ce0477fc4318c4234ee463483e09a74331bb8ea12a25e395593"
+      "testSha256": "f1fc7625062ec5ee5a54a349bade8d8ec25ee5cbb5665bb938e6dc9deac02007"
     },
     "blood.advertise": {
       "mutantSha256": "d791bfb05f41d52336931ebfa105b6201bf89f17640481bc597a956a33e22aca",
@@ -2476,12 +2476,12 @@
       "testSha256": "b9b3a259a61f71d5c7dbc787b52a6cc0e97fbe935cdbb39b0f56a4de48e20c78"
     },
     "blood.lane": {
-      "mutantSha256": "3b22186d8d4746e861e81535341e1c861b330562ac55e954024e0c11ec0ba538",
+      "mutantSha256": "939e2b87ab7cee5e7c6efcba0f2f15060b3ca495563f58048c3be454c1c1659b",
       "obligations": [
         "rustTests/src/host/dispatcher.rs::locked_use_begin_holds_the_input_lane_and_end_does_not"
       ],
       "path": "host/lanes.blood",
-      "sourceSha256": "e3ea865df4780153661841d0a3035203c2ee0038a93814e9cebdc3825ea89c97",
+      "sourceSha256": "01b8a84b54f16200deb2453d5a7f92b17fbfe7be820360137d013387b42bf67d",
       "test": "host degrades only permission or capture failures with text requested",
       "testPath": "elements/cache_tests.blood",
       "testSha256": "974a570d4f6152b7303f37f44a9910faf9daeaaf6541a39020b5650ec6064bda"
@@ -2652,12 +2652,12 @@
       "testSha256": "b9b3a259a61f71d5c7dbc787b52a6cc0e97fbe935cdbb39b0f56a4de48e20c78"
     },
     "blood.lock-lane": {
-      "mutantSha256": "2dbe9e424f914d4bcf75873e4ab9271f0ec15dce67fb75513b51412740fb63fa",
+      "mutantSha256": "793911c9961a8b42e3ba5dd8d4117371e9edd55e32fe256dbfb072c4c49d1761",
       "obligations": [
         "rustTests/src/host/dispatcher.rs::locked_use_begin_holds_the_input_lane_and_end_does_not"
       ],
       "path": "host/lanes.blood",
-      "sourceSha256": "e3ea865df4780153661841d0a3035203c2ee0038a93814e9cebdc3825ea89c97",
+      "sourceSha256": "01b8a84b54f16200deb2453d5a7f92b17fbfe7be820360137d013387b42bf67d",
       "test": "host degrades only permission or capture failures with text requested",
       "testPath": "elements/cache_tests.blood",
       "testSha256": "974a570d4f6152b7303f37f44a9910faf9daeaaf6541a39020b5650ec6064bda"
@@ -3094,6 +3094,51 @@
       "test": "snapshot cache promotes used elements and evicts by window and per-window recency",
       "testPath": "elements/cache_tests.blood",
       "testSha256": "974a570d4f6152b7303f37f44a9910faf9daeaaf6541a39020b5650ec6064bda"
+    },
+    "blood.queue-bytes": {
+      "mutantSha256": "0eea1a065e646cab5e2b0241e32183ad3970561a3be3c0884a4c9ba41cc74150",
+      "obligations": ["actions/cancel"],
+      "path": "host/admission.blood",
+      "sourceSha256": "7e51b8480cf251bf278af378671c37bba92cb7f6a9066d3ae3abf099af564bfa",
+      "test": "queue bytes charge both lanes and release once on dequeue",
+      "testPath": "host/lanes_tests.blood",
+      "testSha256": "f1fc7625062ec5ee5a54a349bade8d8ec25ee5cbb5665bb938e6dc9deac02007"
+    },
+    "blood.queue-count": {
+      "mutantSha256": "c58033e9f471457dd8340147177fd85589e8b10adfee8f55cb6e9f1869d681e7",
+      "obligations": ["actions/cancel"],
+      "path": "host/admission.blood",
+      "sourceSha256": "7e51b8480cf251bf278af378671c37bba92cb7f6a9066d3ae3abf099af564bfa",
+      "test": "admission preserves large and tiny requests and keeps end on the passive lane",
+      "testPath": "host/lanes_tests.blood",
+      "testSha256": "f1fc7625062ec5ee5a54a349bade8d8ec25ee5cbb5665bb938e6dc9deac02007"
+    },
+    "blood.queue-id": {
+      "mutantSha256": "8d2a04378375607ac66b46ad0fb527f7214ff3ee9d68608e932e9dff29144399",
+      "obligations": ["actions/shutdown"],
+      "path": "host/overflow.blood",
+      "sourceSha256": "64a12d68fa4ab6a58ce85e8966e2b695d26931bf59a05bf4c1ae47901a1e7418",
+      "test": "oversized lines recover only a complete top-level id from the retained prefix",
+      "testPath": "host/lanes_tests.blood",
+      "testSha256": "f1fc7625062ec5ee5a54a349bade8d8ec25ee5cbb5665bb938e6dc9deac02007"
+    },
+    "blood.queue-release": {
+      "mutantSha256": "89f44c963c0dbba7d4aa8348dfe4b95a536bdf9f58d40c87104a04c532ea1944",
+      "obligations": ["actions/cancel"],
+      "path": "host/admission.blood",
+      "sourceSha256": "7e51b8480cf251bf278af378671c37bba92cb7f6a9066d3ae3abf099af564bfa",
+      "test": "queue bytes charge both lanes and release once on dequeue",
+      "testPath": "host/lanes_tests.blood",
+      "testSha256": "f1fc7625062ec5ee5a54a349bade8d8ec25ee5cbb5665bb938e6dc9deac02007"
+    },
+    "blood.queue-reserve": {
+      "mutantSha256": "527874fef0f28c647c0edb9457473039f03a6f5c9fcc7a44e1fe24666588c5a8",
+      "obligations": ["actions/locked_use_end"],
+      "path": "host/admission.blood",
+      "sourceSha256": "7e51b8480cf251bf278af378671c37bba92cb7f6a9066d3ae3abf099af564bfa",
+      "test": "admission preserves large and tiny requests and keeps end on the passive lane",
+      "testPath": "host/lanes_tests.blood",
+      "testSha256": "f1fc7625062ec5ee5a54a349bade8d8ec25ee5cbb5665bb938e6dc9deac02007"
     },
     "blood.refusal": {
       "mutantSha256": "0db22c40fcb3d33e4035862a70a2447e98d51a63dfcc5e2bb768f8b64a21d3ba",
@@ -3899,10 +3944,10 @@
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a"
       },
-      "mutantSha256": "b1c5a3cd34ebbadcbd011e03fd4a490e3e00c62ad670953baa103f1c89320670",
+      "mutantSha256": "4cce2da93c2260ae968c70b7addd41da34282e5319d4269496ec40438274d692",
       "obligations": ["actions/cancel"],
       "path": "host/stdio.blood",
-      "sourceSha256": "2f8153aaab76e82cfb68ccf69c5d6da003eded82d0f9d7d57a918f2f3cddc8ee",
+      "sourceSha256": "caefaf1dafcf6075a0e3a0712573faac13ff8c7adff13b19fd3163d79cebbbdd",
       "test": "lanes",
       "testPath": "tests/mock_host.py",
       "testSha256": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
@@ -3950,13 +3995,13 @@
         "tests/guard_cases.py": "564b9527878520b5a4d6945b90351f51766ab45a819d315365a622993366aab2",
         "tests/mock_host.py": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
       },
-      "mutantSha256": "bba865fedf5a75013c8a3756dcd8a34e61ec0366e5a93878a297d5b66ea9f59a",
+      "mutantSha256": "07d3cfb813d9b2c9b8fd85dbaf45a641fe649f8a79eec0bc8ebfde3b06152c58",
       "obligations": ["actions/cancel"],
       "path": "host/lanes.blood",
-      "sourceSha256": "e3ea865df4780153661841d0a3035203c2ee0038a93814e9cebdc3825ea89c97",
+      "sourceSha256": "01b8a84b54f16200deb2453d5a7f92b17fbfe7be820360137d013387b42bf67d",
       "test": "congested_guard",
       "testPath": "tests/retirement.py",
-      "testSha256": "444045826b761bec2b79b45f998b5d00e31c23be0db110b24cc60f77dd4dee91"
+      "testSha256": "8c8397949437bfaf97e7cc5258f09d7cd1053309323a761b37ff854b95be679d"
     },
     "mock.consume": {
       "inputs": {
@@ -4020,10 +4065,10 @@
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a"
       },
-      "mutantSha256": "3399a690aa23fd6051ad5e616ef773468cce8832c5c727205d3849609e8e8c37",
+      "mutantSha256": "8c70034d49ee122d841ae105ac1e64b9f7c06d4367fb484b7700f60826ba6954",
       "obligations": ["actions/cancel"],
-      "path": "host/lanes.blood",
-      "sourceSha256": "e3ea865df4780153661841d0a3035203c2ee0038a93814e9cebdc3825ea89c97",
+      "path": "host/admission.blood",
+      "sourceSha256": "7e51b8480cf251bf278af378671c37bba92cb7f6a9066d3ae3abf099af564bfa",
       "test": "lanes",
       "testPath": "tests/mock_host.py",
       "testSha256": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
@@ -4205,14 +4250,14 @@
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a"
       },
-      "mutantSha256": "7114ee92a865d9bcd67c4cf075b0336754ea6ed16503fdddd8bc732adfb8d610",
+      "mutantSha256": "03a85b0bc9e7c74652a3608844a455070aa7e920451d582dc90db947ce029e07",
       "obligations": [
         "actions/shutdown",
         "rustTests/src/host/writer.rs::preserves_line_boundaries_under_concurrent_producers",
         "rustTests/src/protocol/mod.rs::response_line_is_single_line_json"
       ],
       "path": "host/stdio.blood",
-      "sourceSha256": "2f8153aaab76e82cfb68ccf69c5d6da003eded82d0f9d7d57a918f2f3cddc8ee",
+      "sourceSha256": "caefaf1dafcf6075a0e3a0712573faac13ff8c7adff13b19fd3163d79cebbbdd",
       "test": "lanes",
       "testPath": "tests/mock_host.py",
       "testSha256": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
@@ -4375,6 +4420,52 @@
       "testPath": "tests/guard_cases.py",
       "testSha256": "564b9527878520b5a4d6945b90351f51766ab45a819d315365a622993366aab2"
     },
+    "mock.queue-end": {
+      "inputs": {
+        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
+        "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a",
+        "tests/mock_host.py": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
+      },
+      "mutantSha256": "b887d95cd0dfed45d091d4b5c6e26d7da55ed57b40fffd8158d16cae1b9ee412",
+      "obligations": ["actions/locked_use_end"],
+      "path": "host/admission.blood",
+      "sourceSha256": "7e51b8480cf251bf278af378671c37bba92cb7f6a9066d3ae3abf099af564bfa",
+      "test": "end_under_pressure",
+      "testPath": "tests/retirement.py",
+      "testSha256": "8c8397949437bfaf97e7cc5258f09d7cd1053309323a761b37ff854b95be679d"
+    },
+    "mock.queue-error": {
+      "inputs": {
+        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
+        "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a",
+        "tests/guard_cases.py": "564b9527878520b5a4d6945b90351f51766ab45a819d315365a622993366aab2",
+        "tests/mock_host.py": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
+      },
+      "mutantSha256": "20aabe3d77d183ab155cdd4e3f6997614e66fe84e2a700ff12d0c5b914d75a9f",
+      "obligations": ["actions/cancel"],
+      "path": "host/admission.blood",
+      "sourceSha256": "7e51b8480cf251bf278af378671c37bba92cb7f6a9066d3ae3abf099af564bfa",
+      "test": "congested_guard",
+      "testPath": "tests/retirement.py",
+      "testSha256": "8c8397949437bfaf97e7cc5258f09d7cd1053309323a761b37ff854b95be679d"
+    },
+    "mock.queue-oversized": {
+      "inputs": {
+        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
+        "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a",
+        "tests/mock_host.py": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
+      },
+      "mutantSha256": "eeb1ed729e516ebd1a0d752c243876b4905130eaf0d9c7e170e06b9a2aa11db8",
+      "obligations": ["actions/shutdown"],
+      "path": "host/overflow.blood",
+      "sourceSha256": "64a12d68fa4ab6a58ce85e8966e2b695d26931bf59a05bf4c1ae47901a1e7418",
+      "test": "oversized",
+      "testPath": "tests/retirement.py",
+      "testSha256": "8c8397949437bfaf97e7cc5258f09d7cd1053309323a761b37ff854b95be679d"
+    },
     "mock.queued-begin": {
       "inputs": {
         "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
@@ -4382,13 +4473,13 @@
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a",
         "tests/mock_host.py": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
       },
-      "mutantSha256": "e917c8fcee8de75bff5cedcf04610b3ab3d4951a85ac25dc9ab7c988a78abb6e",
+      "mutantSha256": "8887e35acf1302955c77f851467bf7af00cb46afcce507e1e2028e381ccda721",
       "obligations": [
         "actions/locked_use_end",
         "rustTests/src/host/dispatcher.rs::locked_use_begin_holds_the_input_lane_and_end_does_not"
       ],
       "path": "host/lanes.blood",
-      "sourceSha256": "e3ea865df4780153661841d0a3035203c2ee0038a93814e9cebdc3825ea89c97",
+      "sourceSha256": "01b8a84b54f16200deb2453d5a7f92b17fbfe7be820360137d013387b42bf67d",
       "test": "guard_lifetime",
       "testPath": "tests/guard_cases.py",
       "testSha256": "564b9527878520b5a4d6945b90351f51766ab45a819d315365a622993366aab2"
@@ -4401,13 +4492,13 @@
         "tests/guard_cases.py": "564b9527878520b5a4d6945b90351f51766ab45a819d315365a622993366aab2",
         "tests/mock_host.py": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
       },
-      "mutantSha256": "812149bf5b08be2dbf49c163fccc8d4eb2a7cc53c8146925d2d5b74f75279fa6",
+      "mutantSha256": "9a066da3cd4b383af91ad714adb25d2a16a5cf3f70f1e85f707fd405686ebd29",
       "obligations": ["actions/shutdown"],
       "path": "host/lanes.blood",
-      "sourceSha256": "e3ea865df4780153661841d0a3035203c2ee0038a93814e9cebdc3825ea89c97",
+      "sourceSha256": "01b8a84b54f16200deb2453d5a7f92b17fbfe7be820360137d013387b42bf67d",
       "test": "abandoned_guard",
       "testPath": "tests/retirement.py",
-      "testSha256": "444045826b761bec2b79b45f998b5d00e31c23be0db110b24cc60f77dd4dee91"
+      "testSha256": "8c8397949437bfaf97e7cc5258f09d7cd1053309323a761b37ff854b95be679d"
     },
     "mock.relocation": {
       "inputs": {
@@ -4467,7 +4558,7 @@
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a"
       },
-      "mutantSha256": "75512ae613c972fc05746b545a5d19273e793f10fd016e0934bf274fea3613dd",
+      "mutantSha256": "31482a7e37c741a5b82a9a1b1c2473d196a0cf3f7753d32574e72e460db0e6d3",
       "obligations": [
         "actions/shutdown",
         "rustTests/src/backend/macos/locked_use/engine.rs::shutdown_relocks_stops_serving_and_refuses_later_begins",
@@ -4475,7 +4566,7 @@
         "rustTests/tests/protocol_roundtrip.rs::replays_protocol_v1_fixture"
       ],
       "path": "host/stdio.blood",
-      "sourceSha256": "2f8153aaab76e82cfb68ccf69c5d6da003eded82d0f9d7d57a918f2f3cddc8ee",
+      "sourceSha256": "caefaf1dafcf6075a0e3a0712573faac13ff8c7adff13b19fd3163d79cebbbdd",
       "test": "lanes",
       "testPath": "tests/mock_host.py",
       "testSha256": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
@@ -4621,13 +4712,13 @@
         "tests/guard_cases.py": "564b9527878520b5a4d6945b90351f51766ab45a819d315365a622993366aab2",
         "tests/mock_host.py": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
       },
-      "mutantSha256": "5835302ccfdfda193ce07787c862dac40b511cc1bd4a770f955710c97f42629e",
+      "mutantSha256": "a6206b21eaf0ab60e2f905ae60911264a27a535b8b10b0f3246b0aa89fcacdf5",
       "obligations": ["actions/shutdown"],
       "path": "host/stdio.blood",
-      "sourceSha256": "2f8153aaab76e82cfb68ccf69c5d6da003eded82d0f9d7d57a918f2f3cddc8ee",
+      "sourceSha256": "caefaf1dafcf6075a0e3a0712573faac13ff8c7adff13b19fd3163d79cebbbdd",
       "test": "unread_guard",
       "testPath": "tests/retirement.py",
-      "testSha256": "444045826b761bec2b79b45f998b5d00e31c23be0db110b24cc60f77dd4dee91"
+      "testSha256": "8c8397949437bfaf97e7cc5258f09d7cd1053309323a761b37ff854b95be679d"
     },
     "mock.window-scope": {
       "inputs": {

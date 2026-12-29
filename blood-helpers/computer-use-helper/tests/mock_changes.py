@@ -3,6 +3,9 @@
 P = "backend/darwin/locked/"
 CASES = [
     ("congested", "congested_guard", "host/lanes", "if state.active.lookup(id)", "if state.active.len() > 2048 { false } else if state.active.lookup(id)"),
+    ("queue-error", "congested_guard", "host/admission", 'code: "internal"', 'code: "invalid_input"'),
+    ("queue-end", "end_under_pressure", "host/admission", 'r.action == "locked_use_end"', 'r.action == "locked_use_status"'),
+    ("queue-oversized", "oversized", "host/overflow", "exceeds the 64 MiB limit", "exceeds the 32 MiB limit"),
     ("queued-begin", "guard_lifetime", "host/lanes", "job.token, job.guard_epoch", "job.token, b.epoch.load(.Acquire)"),
     ("unconsumed", "unexpected_unlock", P + "attempt", "status == 3 && !probe", "status == 4 && !probe"),
     ("recycle", "abandoned_guard", "host/lanes", "s.abandoned.fetch_add(1, .AcqRel) >= 2", "s.abandoned.fetch_add(1, .AcqRel) >= 3"),
@@ -63,7 +66,7 @@ CASES = [
     ("snapshot-order", "elements", "protocol/actions", "1u32 << i.to_u8()", "2u32 << i.to_u8()"),
     ("unknown-snapshot", "elements", "host/observe", "return refused(w,stale_snapshot())", "return refused(w,window_minimized())"),
     ("cancel", "lanes", "host/stdio", "let stopped = cancel_request(s, id)", "let stopped = !cancel_request(s, id)"),
-    ("duplicate", "lanes", "host/lanes", 'fail invalid("request id $id is already active")', "fail stale_window()"),
+    ("duplicate", "lanes", "host/admission", 'fail invalid("request id $id is already active")', "fail stale_window()"),
     ("line-boundary", "lanes", "host/stdio", 'line.push("\\n")', 'line.push("\\n\\n")'),
     (
         "capture-denied",
