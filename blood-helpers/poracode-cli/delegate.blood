@@ -107,6 +107,10 @@ pub fn run_serve(options: ServeOptions) -> i64 needs { Sys } {
             if is_folder(helper_root) { env.push("PORACODE_COMPUTER_USE_HELPER_ROOT=$helper_root") }
         }
         let roots = resource_roots(.None)
+        if desktop_app() is .Some(app) {
+            args.append_move(app.arguments(args))
+            env.append_move(app.settings())
+        }
         let plan = helper_plan(root, roots)
         if plan is .Some(selected) {
             if selected.active() { for (key, slot) in overrides() { if selected.path(slot) is .Some(path) { env.push("$key=$path") } } }
@@ -122,6 +126,9 @@ pub fn run_serve(options: ServeOptions) -> i64 needs { Sys } {
     }
     if release is .Some(folder) {
         let staging = installed_staging_args(folder, root) catch { Failure { text } => { warn(text); return 1 } }
+        // Clients show the version of the release, and not the one of the host
+        // program. An upgrade knows a direct start by its other identity.
+        if staging.is_empty() && !has_flag(args, "--build-version") { add(mut args, "--build-version", version_in(folder)) }
         for arg in staging { args.push(arg.clone()) }
     }
     delegate(hostd_spec(), args, "hostd", env)

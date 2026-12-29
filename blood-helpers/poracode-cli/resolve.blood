@@ -24,10 +24,16 @@ pub fn helper(name: str) -> Option<HelperSpec> {
 }
 
 // Folder names of staged programs for this system, the most specific first.
-pub fn target_ids() -> Vec<str> {
+pub fn target_ids() -> Vec<str> needs { Os } {
     let own = "${wire.platform()}-${wire.arch()}"
-    if macos() { ["darwin-universal", own] } else { [own] }
+    if macos() { return ["darwin-universal", own] }
+    let machine = machine_target()
+    if machine == own { [own] } else { [machine, own] }
 }
+
+// The system that runs this program. An x64 program also runs on Windows for
+// ARM, where the other programs are those of the machine.
+pub fn machine_target() -> str needs { Os } { "${wire.platform()}-${if Os.emulated() == 1 { "arm64" } else { wire.arch() }}" }
 
 pub fn binary_name(name: str) -> str { if windows() { "$name.exe" } else { name.clone() } }
 
@@ -45,6 +51,8 @@ pub fn release_above(folder: str) -> Option<str> needs { Os } {
 }
 
 pub fn release_version() -> Option<str> needs { Os, std.sys.Env } {
+    // A terminal of another Poracode may name its own version in the environment.
+    if desktop_app() is .Some(app) { return .Some(app.version) }
     let given = setting("PORACODE_APP_VERSION")
     if given.is_some() { return given }
     version_in(release_root()?)

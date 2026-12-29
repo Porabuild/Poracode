@@ -1,6 +1,6 @@
 namespace poracode_cli
 
-priv fn has_flag(args: Vec<str>, flag: str) -> bool {
+pub fn has_flag(args: Vec<str>, flag: str) -> bool {
     for arg in args { if arg == flag || arg.starts_with("$flag=") { return true } }
     false
 }

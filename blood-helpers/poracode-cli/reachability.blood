@@ -79,11 +79,9 @@ pub fn ensure_profile_tls(profile: str) -> ProfileTls needs { Os, Certifier } fa
     ProfileTls { cert, key, created }
 }
 
-// The server CLI keeps the private key readable by this user only.
-pub layer ServerCliCertifier: Certifier needs { Sys } {
+pub layer OwnCertifier: Certifier needs { Sys } {
     fn create(profile: str) fails { Failure } {
-        let label = "could not create TLS material for the LAN listener"
-        let output = server_cli_output(["init-tls", "--json"], "PORACODE_BASE_DIR=$profile") catch { Failure { text } => fail Failure { text: "$label: $text" } }
-        if !output.exit.ok() { fail Failure { text: "$label: ${wire.trim(output.error_text())}" } }
+        let made = try create_tls(join_all(profile, ["tls", "server.crt"]), join_all(profile, ["tls", "server.key"]), true)
+        if made is .Err(Failure { text }) { fail Failure { text: "could not create TLS material for the LAN listener: $text" } }
     }
 }

@@ -1,0 +1,167 @@
+namespace poracode_cli
+
+// `init-tls`: a certificate that signs itself, for a server that other devices
+// reach without a public name. The key and the signature come from the library
+// of the system; this writes the forms around them (X.509, PKCS #8).
+priv const DAY_MS: i64 = 86400000
+
+priv fn der(tag: u8, contents: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(tag)
+    let size = contents.len()
+    if size >= 256 { out.push_byte(0x82); out.push_byte((size >> 8).to_u8()) } else if size >= 128 { out.push_byte(0x81) }
+    out.push_byte((size & 255).to_u8())
+    out.push_bytes(contents)
+    out
+}
+
+priv fn together(items: Vec<std.bytes.Bytes>) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for item in items { out.push_bytes(item) }
+    out
+}
+priv fn sequence(items: Vec<std.bytes.Bytes>) -> std.bytes.Bytes { der(0x30, together(items)) }
+
+priv fn from_hex(text: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(std.enc.hex_decode_vec(text) ?? [])
+    out
+}
+priv fn bits(contents: [u8]) -> std.bytes.Bytes {
+    let whole = std.bytes.Bytes.new()
+    whole.push_byte(0)
+    whole.push_bytes(contents)
+    der(3, whole)
+}
+
+// The names of the forms, each with its tag and size.
+priv const ECDSA_SHA256: str = "06082a8648ce3d040302"
+priv const EC_KEY_P256: str = "301306072a8648ce3d020106082a8648ce3d030107"
+priv const COMMON_NAME: str = "0603550403"
+priv const OTHER_NAMES: str = "0603551d11"
+priv const CONSTRAINTS: str = "0603551d13"
+priv const KEY_USAGE: str = "0603551d25"
+priv const SERVER_AUTH: str = "06082b06010505070301"
+priv const TRUE: str = "0101ff"
+
+priv fn date(ms: i64) -> std.bytes.Bytes {
+    let text = iso8601(ms)
+    let digits = "${text[0..4]}${text[5..7]}${text[8..10]}${text[11..13]}${text[14..16]}${text[17..19]}Z"
+    if text[0..4] < "2050" { der(0x17, digits[2..digits.len()]) } else { der(0x18, digits) }
+}
+
+priv fn alternative(addresses: Vec<[u8; 4]>, names: Vec<str>) -> std.bytes.Bytes {
+    let out: Vec<std.bytes.Bytes> = []
+    for name in names { out.push(der(0x82, name)) }
+    for address in addresses { out.push(der(0x87, address)) }
+    out.push(der(0x87, from_hex("00000000000000000000000000000001")))
+    sequence(out)
+}
+
+priv fn claim(kind: str, critical: bool, contents: std.bytes.Bytes) -> std.bytes.Bytes {
+    let parts_of: Vec<std.bytes.Bytes> = [from_hex(kind)]
+    if critical { parts_of.push(from_hex(TRUE)) }
+    parts_of.push(der(4, contents))
+    sequence(parts_of)
+}
+
+priv fn pem(kind: str, contents: [u8]) -> str {
+    let text = std.enc.base64_str(contents, .Standard)
+    let out = "-----BEGIN $kind-----\n"
+    let at: u64 = 0
+    while at < text.len() { let end = std.num.min(at + 64, text.len()); out.push("${text[at..end]}\n"); at = end }
+    out.push("-----END $kind-----\n")
+    out
+}
+
+pub struct Certificate { pub cert: str, pub key: str, pub fingerprint: str, pub expires: str }
+
+// Only plain names can stand in a certificate. Another one is left out of the
+// names to answer for, and stays as its title.
+priv fn plain_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 253 { return false }
+    for c in std.bytes.of_str(name) { if !std.text.is_ascii_alnum(c) && c != 45 && c != 46 && c != 95 { return false } }
+    true
+}
+
+pub fn new_certificate(host: str, address: Option<str>, now_ms: i64) -> Certificate needs { Os, oscrypto.Native } fails { Failure } {
+    let lost = "The system could not create a TLS key."
+    let key = Vec.filled<u8>(97, 0)
+    if Os.key_new(mut key.slice_mut(0, 97)) != 97 { fail Failure { text: lost } }
+    let title = if host.is_empty() { "Poracode Remote Access" } else { host }
+    let names: Vec<str> = ["localhost"]
+    if plain_name(title) && title != "localhost" { names.push(title.clone()) }
+    let addresses: Vec<[u8; 4]> = [[127, 0, 0, 1]]
+    if address is .Some(text) && ipv4_octets(text) is .Some(octets) { addresses.push(octets) }
+    let serial = need(oscrypto.random(16), lost)?
+    serial[0] = (serial[0] & 0x3f) | 0x40
+    let algorithm = sequence([from_hex(ECDSA_SHA256)])
+    let owner = sequence([der(0x31, sequence([from_hex(COMMON_NAME), der(0x0c, title)]))])
+    let expires = now_ms + 825 * DAY_MS
+    let more = sequence([claim(OTHER_NAMES, false, alternative(addresses, names)), claim(CONSTRAINTS, true, sequence([from_hex(TRUE)])), claim(KEY_USAGE, false, sequence([from_hex(SERVER_AUTH)]))])
+    let public_key = sequence([from_hex(EC_KEY_P256), bits(key[0..65])])
+    let body = sequence([der(0xa0, from_hex("020102")), der(2, serial), algorithm.clone(), owner.clone(), sequence([date(now_ms - 3600000), date(expires)]), owner, public_key, der(0xa3, more)])
+    let signature = Vec.filled<u8>(80, 0)
+    let count = Os.key_sign(key, body, mut signature.slice_mut(0, 80))
+    if count <= 0 { fail Failure { text: lost } }
+    let whole = sequence([body, algorithm, bits(signature[0..count.to_u64()])])
+    let secret = sequence([from_hex("020101"), der(4, key[65..97]), der(0xa1, bits(key[0..65]))])
+    let wrapped = sequence([from_hex("020100"), from_hex(EC_KEY_P256), der(4, secret)])
+    let digest = need(oscrypto.sha256(whole), lost)?
+    Certificate { cert: pem("CERTIFICATE", whole), key: pem("PRIVATE KEY", wrapped), fingerprint: std.enc.hex_str(digest), expires: iso8601(expires) }
+}
+
+// The key never lies on the disk where another account can read it: its file
+// is empty until it is restricted. A failure leaves neither of the two.
+priv fn write_pair(made: Certificate, cert: str, key: str, own_folder: bool) needs { Os } fails { Failure } {
+    let folder = parent(key) ?? ""
+    for path in [parent(cert) ?? "", folder.clone()] { if !path.is_empty() && !exists(path) { told_as(try make_folders(path, 0o777), "could not create $path")? } }
+    if own_folder { told_as(try restrict(folder, true), "could not restrict $folder")? }
+    let file = told_as(try open(key, .Create, 0o600), "could not write $key")?
+    let written = try {
+        restrict(key, false)?
+        write_all(file, made.key)?
+        sync(file)?
+    }
+    close(file)
+    let done: Result<(), Fault> = if written.is_ok() { try write_new(cert, made.cert, 0o644) } else { written }
+    if done is .Err(e) {
+        drop_file(key)
+        // A certificate that somebody else wrote meanwhile stays.
+        if written.is_ok() && !e.occupied() { drop_file(cert) }
+        fail Failure { text: "could not write the TLS files: ${e.show()}" }
+    }
+}
+
+pub fn create_tls(cert: str, key: str, own_folder: bool) -> Certificate needs { Sys } fails { Failure } {
+    let made = new_certificate(own_host_name(), lan_ipv4(), wall_ns() / 1000000)?
+    for path in [cert.clone(), key.clone()] { if exists(path) { fail Failure { text: "Refusing to overwrite existing file: $path" } } }
+    write_pair(made, cert, key, own_folder)?
+    made
+}
+
+priv fn own_host_name() -> str needs { Os } {
+    let out = Vec.filled<u8>(256, 0)
+    let count = Os.host_name(mut out.slice_mut(0, 256))
+    if count <= 0 { "" } else { std.text.from_utf8_lossy(out[0..count.to_u64()]) }
+}
+
+pub fn run_init_tls(args: Vec<str>, profile: str) needs { Sys } fails { Failure } {
+    let usage = "Usage: poracode-server init-tls [--json] [--cert <path>] [--key <path>]"
+    let cert = ""
+    let key = ""
+    let json = false
+    let at: u64 = 1
+    while at < args.len() {
+        if args[at] == "--json" { json = true; at += 1; continue }
+        if (args[at] != "--cert" && args[at] != "--key") || at + 1 >= args.len() { fail Failure { text: usage } }
+        if args[at] == "--cert" { cert = args[at + 1].clone() } else { key = args[at + 1].clone() }
+        at += 2
+    }
+    let own_folder = key.is_empty()
+    if cert.is_empty() { cert = join_all(profile, ["tls", "server.crt"]) }
+    if own_folder { key = join_all(profile, ["tls", "server.key"]) }
+    let made = create_tls(cert, key, own_folder)?
+    if json { print_reply(object([("certPath", quoted(cert)), ("keyPath", quoted(key)), ("fingerprint", quoted(made.fingerprint)), ("expiresAt", quoted(made.expires))]), true); return }
+    say("[poracode-server] TLS material written:\n[poracode-server] cert: $cert\n[poracode-server] key:  $key (0600)\n[poracode-server] fingerprint (sha256): ${made.fingerprint}\n[poracode-server] expires: ${made.expires}\n[poracode-server] serve with: PORACODE_REMOTE_TLS_CERT=$cert PORACODE_REMOTE_TLS_KEY=$key\n  (or the config file's tlsCert/tlsKey fields)\n")
+}

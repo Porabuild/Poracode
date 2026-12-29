@@ -131,7 +131,46 @@ pub fn iso8601(ms: i64) -> str {
     "${padded(year, 4)}-${padded(month, 2)}-${padded(doy - (153 * mp + 2) / 5 + 1, 2)}T${padded(day / 3600, 2)}:${padded(day % 3600 / 60, 2)}:${padded(day % 60, 2)}.${padded(ms % 1000, 3)}Z"
 }
 
+// The whole profile, with the attachments and the key of its credentials. The
+// host makes and verifies it, as it does before an upgrade.
+priv fn complete_backup(root: str, out: str) -> Json needs { Sys } fails { Failure } {
+    if !is_folder(root) { fail Failure { text: "Nothing is stored at $root." } }
+    let owner = inspect(root)
+    if owner.owner == .Live { fail Failure { text: "The server of this profile still runs. Stop it with poracode stop, or poracode service stop, and retry." } }
+    let whole = against_current(out)
+    if exists(whole) { fail Failure { text: "$whole already exists. Name a new folder." } }
+    let folder = need(parent(whole), "Name a new folder.")?
+    if !exists(folder) { told_as(try make_folders(folder, 0o700), "could not create $folder")? }
+    let hostd = resolve_hostd()?
+    for args in [["--upgrade-backup", canonical_install_path(root)?, whole.clone()].to_vec(), ["--upgrade-verify-backup", whole.clone()].to_vec()] {
+        let output = told(try capture(background(hostd, args.clone())))?
+        if !output.exit.ok() {
+            let reason = wire.trim(output.error_text()).to_owned()
+            if reason.starts_with("poracode-hostd: ") { reason = reason[16..reason.len()].clone() }
+            fail Failure { text: "The backup failed: ${if reason.is_empty() { output.exit.show() } else { reason }}" }
+        }
+    }
+    need(json_file(join(whole, "poracode-backup.json")), "The backup has no receipt.")?
+}
+
+priv fn show_receipt(receipt: Json, out: str) -> str {
+    let key = match receipt.text("credentialMode") ?? "" {
+        "headless-file-unverified" => "The key of the saved credentials is inside. Keep this folder private.",
+        "os-native-unverified" | "os-sealed-unverified" => "The key of the saved credentials stays in the keychain of this system. Elsewhere you sign in again.",
+        _ => "It has no key for saved credentials."
+    }
+    "Backup: $out\nFiles: ${receipt.count("files") ?? 0}, ${receipt.count("fileBytes") ?? 0} bytes, and the database (schema ${receipt.count("databaseSchemaVersion") ?? 0})\n$key\nWorktrees are not part of it.\nTo go back to it, stop the server and put this folder in place of ${receipt.text("sourceDataRoot") ?? ""}.\n"
+}
+
+priv fn run_complete_backup(options: BackupOptions) -> i64 needs { Sys } {
+    let receipt = complete_backup(options.root ?? default_host_root(), options.out) catch { Failure { text } => return if options.json { report(text, true) } else { warn(text); 1 } }
+    if options.json { say_line(receipt.compact()) } else { say(show_receipt(receipt, against_current(options.out))) }
+    0
+}
+
 pub fn run_backup(options: BackupOptions) -> i64 needs { Sys } {
+    if options.whole { return run_complete_backup(options) }
+    warn("--out copies only the database and the settings. Use --to for a complete backup.")
     let manifest = create_backup(options.root ?? default_host_root(), options.out, options.allow_live) catch { Failure { text } => { warn(text); return 1 } }
     if options.json { say_line(manifest.json().pretty()); return 0 }
     let text = "backup: ${options.out}\nversion: 1\ncreatedAt: ${manifest.created_at}\nhostRootId: ${manifest.root_id}\n"

@@ -1,0 +1,93 @@
+namespace poracode_cli
+
+// Which profile a command works on. It is settled once, before the command
+// runs, so that every part and every program started by it agrees.
+priv const STABLE_FOLDER: str = ".poracode"
+priv const NIGHTLY_FOLDER: str = ".poracode-nightly"
+priv const PROFILE_VARIABLE: str = "PORACODE_BASE_DIR"
+
+pub struct BaseDir { pub args: Vec<str>, pub path: Option<str> }
+
+// The option that selects a profile may stand anywhere, except after `--`.
+pub fn take_base_dir(args: Vec<str>) -> BaseDir needs { Os } fails { Failure } {
+    let out = BaseDir { args: [], path: .None }
+    let at: u64 = 0
+    while at < args.len() {
+        if args[at] == "--" { while at < args.len() { out.args.push(args[at].clone()); at += 1 }; break }
+        let inline = args[at].starts_with("--base-dir=")
+        if args[at] != "--base-dir" && !inline { out.args.push(args[at].clone()); at += 1; continue }
+        let value = if inline { args[at][11..args[at].len()].clone() } else if at + 1 < args.len() { args[at + 1].clone() } else { "" }
+        if value.is_empty() || value.starts_with("--") || out.path.is_some() { fail Failure { text: "Usage: --base-dir <profile namespace path> (once)." } }
+        out.path = .Some(resolved_path(value)?)
+        at += if inline { 1 } else { 2 }
+    }
+    out
+}
+
+priv fn same_profile(a: str, b: str) -> bool needs { Os } {
+    let left = resolved_path(a) catch { Failure { .. } => return false }
+    let right = resolved_path(b) catch { Failure { .. } => return false }
+    if same_path(left, right) { return true }
+    let one: Option<Facts> = try target(left)
+    let two: Option<Facts> = try target(right)
+    let (.Some(first), .Some(second)) = (one, two) else { return false }
+    first.device == second.device && first.inode == second.inode && first.inode != 0
+}
+
+// The profile that the background service of this installation serves.
+priv fn served_profile() -> Option<str> needs { Os } {
+    let prefix = installed_prefix(release_root()?)?
+    if !exists(join(prefix, SERVICE_MARKER)) { return .None }
+    let root: Option<str> = try service_registered_root(prefix)
+    .Some(profile_folder(root?))
+}
+
+// The chosen profile, or the one of the service, or the one of this release
+// channel. The default profile of the other channel is never changed by accident.
+pub fn command_profile(chosen_path: Option<str>, changes: bool) -> str needs { Os, std.sys.Env } fails { Failure } {
+    let given = if chosen_path.is_some() { chosen_path.clone() } else { setting(PROFILE_VARIABLE) }
+    if !changes && given is .Some(path) { return path.clone() }
+    let version = release_version() ?? ""
+    let nightly = is_nightly(version)
+    let stable_place = join(home_folder(), STABLE_FOLDER)
+    let nightly_place = join(home_folder(), NIGHTLY_FOLDER)
+    if given.is_none() && served_profile() is .Some(profile) { return profile }
+    let profile = if given is .Some(path) { path.clone() } else if nightly { nightly_place.clone() } else { stable_place.clone() }
+    if given.is_none() && nightly && !exists("$nightly_place.host-v1") && (exists("$stable_place.host-v1") || exists(join(stable_place, "state.sqlite"))) {
+        warn_text("[poracode-server] The existing stable profile at $stable_place is preserved. Nightly uses the separate profile $nightly_place.\n")
+    }
+    if changes && is_version(version) {
+        let other = if nightly { stable_place } else { nightly_place }
+        if same_profile(profile, other) {
+            fail Failure { text: "This ${if nightly { "nightly" } else { "stable" }} release cannot start or modify the other channel's default profile $other. Migrate the service to its own channel profile first." }
+        }
+    }
+    profile
+}
+
+// Commands that only read, or that end something, work on any profile.
+priv fn changes_profile(args: Vec<str>) -> bool {
+    match args[0] {
+        "status" | "doctor" | "logs" | "backup" | "stop" => false,
+        "service" => args.len() > 1 && (args[1] == "install" || args[1] == "start" || args[1] == "restart"),
+        _ => true
+    }
+}
+
+// Commands of the host program itself, or without any profile.
+priv fn needs_profile(command: str) -> bool {
+    match command { "status" | "doctor" | "logs" | "backup" | "stop" | "service" | "serve" | "pair" | "up" => true, _ => false }
+}
+
+// Settles the profile of a command that takes a root. `--root` names one directly.
+pub fn settle_profile(given: BaseDir) needs { Os, std.sys.Env } fails { Failure } {
+    if given.args.is_empty() || !needs_profile(given.args[0]) { if given.path is .Some(path) { use_profile(path)? }; return }
+    for word in given.args { if word == "--root" || word.starts_with("--root=") || word == "--help" { return } }
+    let stable = given.path.is_none() && setting(PROFILE_VARIABLE).is_none() && !is_nightly(release_version() ?? "")
+    let profile = command_profile(given.path, changes_profile(given.args))?
+    // Without a choice the host keeps its own name for the default profile.
+    if stable && profile == join(home_folder(), STABLE_FOLDER) { return }
+    use_profile(profile)?
+}
+
+pub fn use_profile(profile: str) needs { Os } fails { Failure } { let _ = told(try checked(Os.set_variable(PROFILE_VARIABLE, profile)))? }

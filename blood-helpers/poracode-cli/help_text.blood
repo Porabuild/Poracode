@@ -363,6 +363,94 @@ providers custom remove ID [--yes] [--json]
   Requires local-admin v6; JSON has formatVersion 1 and saved-user scope. Built-in/plugin servers and per-thread selection are separate.
   Providers apply saved configuration when they next resolve it. Running sessions, native-provider copies and OAuth credentials have separate lifecycles.
 "#,
+        "run" => r#"  run --options (--project PROJECT_ID | --directory PATH) --provider PROVIDER [--format text|json]
+    Inspect the exact structured runtime's model, effort, approval and sandbox choices before running.
+  run [--project PROJECT_ID | --directory PATH] [--provider PROVIDER] [--model MODEL] [flags] PROMPT
+    When provider or model is omitted, use a matching last TUI selection; if no saved model applies, use the first model from run --options.
+    --directory registers an existing native directory, including for --options (local-admin v20). Relative paths resolve from this CLI's cwd.
+    Existing project IDs/settings remain; a new registration can remain if the subsequent run refuses. Inspect projects list before retrying.
+    Do not combine --directory with --project, --session or --wsl. The same owner/generation handles registration and preparation.
+    [--effort EFFORT] [--approval-policy POLICY] [--sandbox MODE] [--format text|json]
+    Defaulted runs use saved approval/sandbox values only for the same TUI provider/model; otherwise specify advertised values explicitly.
+    Use --prompt-stdin instead of PROMPT for scripts (UTF-8, maximum 16,384 characters/64 KiB).
+    Add --file PATH repeatedly to a new or saved-session task (local-admin v21): at most 16 native regular files, 20 MiB combined.
+    File paths resolve from this CLI's cwd; symlinks, directories, WSL files and --options with files refuse. A prompt is still required.
+    The owner checks files during preparation and copies them at start; changed files refuse. Copies stay with retained history.
+    Existing provider/model attachment support applies; some formats use file references rather than inline content.
+    Supply a plain prompt; slash commands require an interactive client.
+    --repo NAME_OR_ID[@BASE_BRANCH] starts in a new thread folder with these repositories of a multi-repo project; repeat it for more.
+    The branch starts after the longest known name or id followed by @, so names, ids and branches may contain @. Without a branch the saved base branch is used.
+    ./FOLDER always means the id of a repository inside the project; . is the repository at the project folder, which is always included.
+    --repo requires local-admin v25; it cannot be combined with --session or --options.
+  run --session SESSION_ID [--prompt-stdin] [--format text|json] [PROMPT]
+    Continue an exact saved structured session using its provider/profile, worktree and configuration. Requires local-admin v19.
+    No project/provider/model/environment overrides or --options are accepted with --session. Reopen/unarchive explicitly first.
+    An already running session refuses; use sessions stop explicitly before retrying. No latest-session or account fallback is selected.
+    Explicit provider/model runs require a running owner; defaulted runs and -p start a background owner if none is running.
+    Runs require local-admin v15 and an installed structured provider runtime.
+    Add --standalone to own this profile for the task, then join host shutdown. An existing desktop/server owner refuses; none is stopped or upgraded.
+    Standalone uses the same saved projects/providers/credentials/history, without a paired listener, relay, environment reconnects or saved background jobs.
+    It ignores deployment listener/TLS/relay config, does not open a browser or register its native host, and keeps diagnostics on stderr.
+    Select explicit advertised approval/sandbox values when that runtime exposes them; no permission is automatically approved.
+    Permission/questions stop noninteractive runs with a nonzero exit. Terminal/WSL runs are not supported by this command.
+    Add --interactive with a quoted prompt to review pending task requests (local-admin v23). Terminal stdin and stderr are required.
+    Choose advertised option numbers (comma-separated for multi-select); empty input never approves. Ctrl+C cancels this run.
+    Choose j for an advanced, hidden JSON response (24 KiB maximum). Complex forms need the adapter's response shape; use a client for guided forms.
+    Requests/details appear on stderr; text/NDJSON stdout formats stay unchanged. --options and --prompt-stdin cannot be interactive.
+    Resolved/replaced requests close their prompt; stale answers refuse. Provider authentication remains a separate auth command.
+    text prints the final assistant output (maximum 1 MiB/4,096 items); task JSON uses format 2 with admin24 tool records, or legacy format 1 with older owners. Options JSON remains format 1.
+    Success requires a completed turn, settled provider background work, committed history and confirmed runtime retirement.
+    Ctrl+C, caller/pipe loss, the existing 10-minute local-control deadline or a 1 MiB unread-output overflow cancels this exact run.
+    History remains under sessions list/inspect/export. Up to four runs may be reserved; unused preparations/results expire after 2 minutes idle.
+"#,
+        "-p" => r#"  -p|--print PROMPT [--provider PROVIDER] [--model MODEL] [--effort EFFORT] [--format text|json]
+    Run one prompt through the controlled run engine. Defaults use the last TUI provider/model/effort; when no saved model applies, use the first advertised model.
+    Without a saved provider, start Poracode and run providers list, or specify --provider and --model.
+    Approval and sandbox use saved values only for the same TUI provider/model; otherwise the command lists advertised choices and requires explicit flags.
+    Add --directory PATH (defaults to the current directory) or --project PROJECT_ID, and repeat --file PATH for attachments.
+    Add --repo to work in several repositories of the project:
+    --repo NAME_OR_ID[@BASE_BRANCH] starts in a new thread folder with these repositories of a multi-repo project; repeat it for more.
+    The branch starts after the longest known name or id followed by @, so names, ids and branches may contain @. Without a branch the saved base branch is used.
+    ./FOLDER always means the id of a repository inside the project; . is the repository at the project folder, which is always included.
+    Starts a background server if no owner is running. Noninteractive permission/questions stop with a nonzero status; no permission is auto-approved.
+    --interactive requires terminal stdin/stderr and reviews pending requests there. Output and exit semantics match run.
+"#,
+        "configure" => r#"  configure [--config PATH] [--host H] [--port P] [--bind-mode loopback|tailnet|lan]
+    [--tls-cert PATH --tls-key PATH] [--relay-url URL] [--trusted-proxies ADDRESS,CIDR,...]
+    [--log-level debug|info|warn|error] [--log-max-bytes N] [--log-max-files N]
+    [--shutdown-drain-deadline-ms N] [--unset FIELD ...] [--json]
+  configure --show|--effective [--config PATH] [--json]
+    --show reads saved fields; --effective resolves the next start using this invocation's environment.
+    Both views hide relay URL credentials, query values and fragments; inspection output is not a configuration export.
+    Neither reads a running service's environment. Changes apply on the next explicit start.
+"#,
+        "tui" => r#"  tui [--continue|-c] [--session SESSION_ID] [--prompt TEXT] [--auto] [--repo NAME_OR_ID[@BASE_BRANCH] ...] [--pair LINK [--name NAME] | --server NAME] [DIRECTORY]
+    Open the terminal UI on the project for the current directory (or a worktree of one); any other folder opens Home and lists every project's threads.
+    Without --pair/--server it uses the local host and starts a background server if no owner is running.
+    --pair LINK pairs with another host (for example a Mac running Poracode) from its one-time pairing link and saves it; --name labels it.
+    --server NAME reopens a saved host. Switch hosts inside the TUI with the "Switch server" command.
+    --repo applies to every new thread of the launch project in this TUI, not to saved ones.
+    --repo NAME_OR_ID[@BASE_BRANCH] starts in a new thread folder with these repositories of a multi-repo project; repeat it for more.
+    The branch starts after the longest known name or id followed by @, so names, ids and branches may contain @. Without a branch the saved base branch is used.
+    ./FOLDER always means the id of a repository inside the project; . is the repository at the project folder, which is always included.
+    A checkout requires bun run tui:install; packaged builds use their staged binary or PORACODE_TUI_BIN.
+    The server remains running after the TUI exits; stop it with poracode stop and the same --base-dir.
+    Each launch pairs a Poracode TUI client. Use clients list/revoke to inspect or remove client entries.
+  tui --prefetch
+    Download and verify this install's terminal UI binary, then exit (the one-line installers run this).
+"#,
+        "init-tls" => r#"  init-tls [--json] [--cert PATH] [--key PATH]
+    Generate self-signed TLS material; default: <profile>/tls/server.crt and server.key (private key mode 0600).
+    Configure tlsCert/tlsKey or the corresponding environment variables explicitly. This does not start a listener.
+"#,
+        "completion" => r#"  completion bash|zsh|fish|powershell
+    Print a shell completion script; save and source it explicitly. Requires Bash 4+ or PowerShell 7; Zsh needs compinit.
+    No shell profile is edited. Commands, flags and static choices complete offline; IDs stay explicit.
+  completion --json
+    Print the public completion catalog (formatVersion 1), without loading the runtime or querying an owner.
+  completion --query 1 --current=PREFIX -- COMPLETED_WORDS
+    Shell integration protocol: version header, then candidates/files/none and static candidates or an inline option prefix.
+"#,
         _ => return .None
     }
     .Some(text)

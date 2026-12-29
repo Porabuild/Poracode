@@ -43,7 +43,7 @@ pub fn apply_up_settings(root: str, o: UpOptions) -> (Vec<str>, str) needs { Os,
 }
 
 priv fn save_profile_tls(root: str) needs { Sys } fails { Failure } {
-    let tls = provide { ServerCliCertifier } { ensure_profile_tls(profile_folder(root))? }
+    let tls = provide { OwnCertifier } { ensure_profile_tls(profile_folder(root))? }
     if tls.created { say_line("Created self-signed TLS material for the LAN listener.") }
     save_remote_fields(root, [("tlsCert", quoted(tls.cert)), ("tlsKey", quoted(tls.key))])?
 }
@@ -60,6 +60,8 @@ pub service Background {
     fn prepare(root: str) -> Service fails { Failure }
     fn qualify(s: Service, pid: u32) fails { Failure }
     fn restart(s: Service, pid: u32, lock: PrefixLock) fails { Failure }
+    fn start(s: Service, lock: PrefixLock) fails { Failure }
+    fn stop(s: Service, pid: u32) fails { Failure }
     fn install(s: Service, lock: PrefixLock) fails { Failure }
 }
 pub layer OwnBackground: Background needs { Sys } {
@@ -67,6 +69,13 @@ pub layer OwnBackground: Background needs { Sys } {
     fn prepare(root: str) -> Service fails { Failure } { service_prepare(root)? }
     fn qualify(s: Service, pid: u32) fails { Failure } { service_qualify_running(s, pid)? }
     fn restart(s: Service, pid: u32, lock: PrefixLock) fails { Failure } { service_restart(s, pid, lock)? }
+    fn start(s: Service, lock: PrefixLock) fails { Failure } {
+        service_start_existing(s, lock)?
+        let release = need(release_root(), "Missing service release.")?
+        wait_for_started_host(s.root, release_hostd(release)?)?
+        service_qualify_running(s, need(inspect(s.root).pid, "Missing host PID.")?)?
+    }
+    fn stop(s: Service, pid: u32) fails { Failure } { request_shutdown(s.root, pid)?; wait_for_retirement(pid, 30000)?; service_wait_stopped(s)? }
     fn install(s: Service, lock: PrefixLock) fails { Failure } { service_install_and_start(s, lock)? }
 }
 
@@ -145,12 +154,10 @@ priv fn pair_after_up(o: UpOptions, root: str, interactive: bool) -> i64 needs {
     say_line("Waiting for the service to answer...")
     if wait_for_owner(root, 10000, false).is_none() { warn("service did not become ready for pairing"); return 1 }
     say_line("Scan the code with the Poracode app, or open the link on your other device.")
-    // The server CLI draws the code. Without Node, the plain link stands in.
-    let drawing = server_cli_program(["pairings", "create", "--qr"]) ?? .None
-    if drawing is .Some(program) {
-        let own = program.clone()
-        own.env.push("PORACODE_BASE_DIR=${profile_folder(root)}")
-        if run_in_foreground(own) == 0 { return 0 }
-    }
+    // A host from before this protocol cannot answer. The plain link stands in.
+    let shown = try show_code(profile_folder(root))
+    if shown.is_ok() { return 0 }
     run_pair(PairOptions { root: .Some(root.clone()) })
 }
+
+priv fn show_code(profile: str) needs { Sys } fails { Failure } { administer(admin_call(["pairings", "create", "--qr"])?, profile)? }

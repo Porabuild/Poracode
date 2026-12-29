@@ -104,8 +104,19 @@ pub fn run_service_status(o: StatusOptions) -> i64 needs { Sys } {
     0
 }
 
+priv fn uninstall_service_at(o: StatusOptions) needs { Sys } fails { Failure } {
+    let .Some(prefix) = o.prefix else { service_uninstall(o.root ?? default_host_root())?; return }
+    same_installation(prefix, service_prefix()?)?
+    service_uninstall(root_for_prefix(prefix)?)?
+}
+
+// A prefix can only name the installation that this program belongs to.
+pub fn same_installation(given: str, own: str) needs { Os } fails { Failure } {
+    if !same_path(canonical_install_path(given)?, own) { fail Failure { text: "This program belongs to another installation. Run the poracode of $given." } }
+}
+
 pub fn run_service_uninstall(o: StatusOptions) -> i64 needs { Sys } {
-    service_uninstall(o.root ?? default_host_root()) catch { Failure { text } => { warn(text); return 1 } }
+    uninstall_service_at(o) catch { Failure { text } => { warn(text); return 1 } }
     say_line(if o.json { "{\"removed\":true}" } else { "Native service removed." })
     0
 }

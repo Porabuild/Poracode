@@ -223,7 +223,7 @@ priv fn dots(part: str) -> u64 {
 }
 
 // The path of a web address in its one normal form.
-priv fn normal_path(raw: str) -> str {
+pub fn normal_path(raw: str) -> str {
     let kept: Vec<str> = []
     let names = raw.replace("\\", "/").split("/")
     for i in 1..names.len() {

@@ -6,6 +6,8 @@ priv layer BackgroundFixture(move base: str): Background needs { Os } {
     fn prepare(root: str) -> Service fails { Failure } { note_call(base, "prepare"); Service { root: root.clone(), executable: join(base, "prefix/current/bin/poracode"), definitions: base.clone() } }
     fn qualify(_s: Service, pid: u32) fails { Failure } { note_call(base, "qualify"); if is_file(join(base, "foreign")) { fail Failure { text: "process $pid belongs to someone else" } } }
     fn restart(_s: Service, _pid: u32, lock: PrefixLock) fails { Failure } { lock.check()?; note_call(base, "restart") }
+    fn start(_s: Service, lock: PrefixLock) fails { Failure } { lock.check()?; note_call(base, "start") }
+    fn stop(_s: Service, _pid: u32) fails { Failure } { note_call(base, "stop") }
     fn install(_s: Service, lock: PrefixLock) fails { Failure } { lock.check()?; note_call(base, "install"); if is_file(join(base, "refuse")) { fail Failure { text: "denied" } } }
 }
 
@@ -52,5 +54,101 @@ test "pairing after up is optional and needs a reachable server" {
         assert pair_after_up(UpOptions { no_pair: true }, root, true) == 0 && pair_after_up(UpOptions {}, root, false) == 0 && pair_after_up(UpOptions {}, root, true) == 1
         store(join(root, "settings.json"), "{\"remoteAccess\":{\"bindMode\":\"loopback\"}}")?
         assert pair_after_up(UpOptions {}, root, true) == 0
+    }
+}
+
+test "service commands act only on the service of this installation" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let base = sandbox()?
+        defer discard(base)
+        let root = join(base, "profile.host-v1")
+        let owner = join(root, OWNER_FILE)
+        let calls = join(base, "calls")
+        make_folder(join(base, "prefix"))?
+        make_folders(root, 0o700)?
+        provide { BackgroundFixture(base.clone()) } {
+            for action in ["start", "stop", "restart"] { assert refusal(try change_service(action, root)) == NOT_INSTALLED }
+            store(calls, "")?
+            assert change_service("install", root)? == "running" && load(calls) == "prepare install "
+            store(join(root, SERVICE_RECORD), "{}")?
+            for (action, state, asked) in [("start", "running", "prepare start "), ("restart", "running", "prepare start "), ("stop", "stopped", "prepare ")] {
+                store(calls, "")?
+                assert change_service(action, root)? == state && load(calls) == asked
+            }
+            store(owner, "{\"formatVersion\":1,\"pid\":${Os.own_pid()}}")?
+            for (action, state, asked) in [("install", "running", "prepare qualify "), ("start", "running", "prepare qualify "), ("restart", "running", "prepare qualify restart "), ("stop", "stopped", "prepare qualify stop ")] {
+                store(calls, "")?
+                assert change_service(action, root)? == state && load(calls) == asked
+            }
+            // A host that somebody started another way, or an owner that nobody can prove.
+            store(join(base, "foreign"), "")?
+            for action in ["install", "start", "stop", "restart"] { assert refusal(try change_service(action, root)).starts_with(NOT_OURS) }
+            store(owner, "broken")?
+            for action in ["install", "start", "stop", "restart"] { assert refusal(try change_service(action, root)).contains("uncertain") }
+            remove_file(owner)?
+            // Settings that the server would refuse do not start a service.
+            store(calls, "")?
+            store(join(root, "settings.json"), "broken")?
+            assert (try change_service("start", root)).is_err() && load(calls) == "prepare "
+            assert !exists(join(base, "prefix/upgrade.lock"))
+        }
+    }
+}
+
+test "a command settles on one profile" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let given = take_base_dir(["serve", "--base-dir", "/a/b", "--port", "1", "--", "--base-dir", "x"])?
+        assert given.path == .Some("/a/b") && std.text.join(given.args, " ") == "serve --port 1 -- --base-dir x"
+        assert take_base_dir(["--base-dir=/a", "up"])?.path == .Some("/a")
+        for line in [["--base-dir"].to_vec(), ["--base-dir", "--x"].to_vec(), ["--base-dir="].to_vec(), ["--base-dir", "/a", "--base-dir", "/b"].to_vec()] { assert (try take_base_dir(line)).is_err() }
+        assert !changes_profile(["service", "stop"]) && changes_profile(["service", "install"]) && !changes_profile(["doctor"]) && changes_profile(["up"])
+    }
+}
+
+test "the command of a desktop package finds its app and leaves its updates alone" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let base = sandbox()?
+        defer discard(base)
+        let resources = join_all(base, ["App", "Resources"])
+        let folder = join_all(resources, ["cli", "any"])
+        make_folders(folder, 0o700)?
+        assert desktop_above(folder).is_none()
+        let manifest = object([("formatVersion", number(DESKTOP_MANIFEST)), ("runtime", quoted("native")), ("appVersion", quoted("2.0.0-nightly.5")), ("executableName", quoted("Poracode"))])
+        for (key, value) in [("formatVersion", number(1)), ("runtime", quoted("electron-run-as-node")), ("appVersion", quoted("dev")), ("executableName", quoted("../x"))] {
+            let other = manifest.clone()
+            other.put(key, value.clone())
+            store(join_all(resources, ["desktop-cli", "manifest.json"]), other.compact())?
+            assert desktop_above(folder).is_none()
+        }
+        store(join_all(resources, ["desktop-cli", "manifest.json"]), manifest.compact())?
+        let app = need(desktop_above(folder), "none")?
+        assert app.version == "2.0.0-nightly.5" && app.resources == resources && desktop_above(resources).is_none()
+        assert std.text.join(app.arguments([]), " ") == "--build-version 2.0.0-nightly.5"
+        store(app.executable, "")?
+        for (path, body) in [("renderer/index.html", ""), ("main/sidecarEntry.cjs", "")] { store(join_all(resources, ["app.asar.unpacked", "dist", path.clone()]), body)? }
+        assert app.arguments([]).contains("--electron-run-as-node") && app.arguments([]).contains("--web-root") && app.arguments(["--web-root", "x", "--supervisor-entry", "y", "--build-version", "1"]).is_empty()
+        make_folders(join(resources, "skills"), 0o700)?
+        assert app.settings().contains("PORACODE_BUNDLED_SKILLS_DIR=${join(resources, "skills")}")
+        for line in ["up", "update", "uninstall --yes", "upgrade", "service install", "service"] { assert desktop_refusal(line.split(" ")).is_some() }
+        for line in ["serve", "run x", "status", "service status", "doctor"] { assert desktop_refusal(line.split(" ")).is_none() }
+    }
+}
+
+test "a server that outlives an AppImage command enters the image again" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        // Outside of a desktop package nothing changes, whatever a terminal inherited.
+        let program = Program { path: "/x/poracode", args: ["serve"], env: ["A=1"] }
+        let kept = durable(program)
+        assert kept.path == program.path && kept.env == program.env
+    }
+}
+
+test "the command of the Windows installer is ASCII and leads to its prefix" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        if !windows() { return }
+        let shim = command_shim("C:\\Users\\é\\AppData\\Local\\Poracode\\bin", "C:\\Users\\é\\AppData\\Local\\Poracode\\server")?
+        assert shim == "@echo off\r\nsetlocal DisableDelayedExpansion\r\nrem poracode-installer-shim v1\r\n\"%~dp0..\\server\\current\\bin\\poracode.cmd\" %*\r\n"
+        assert (shim_target(shim, "C:\\b") ?? "") == "C:\\b\\..\\server\\current\\bin\\poracode.cmd"
+        for prefix in ["C:\\é", "C:\\a%b"] { assert (try command_shim("D:\\bin", prefix)).is_err() }
     }
 }

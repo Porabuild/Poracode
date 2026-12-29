@@ -3,8 +3,8 @@ namespace poracode_cli
 priv const REMOTE_PROTOCOL: u64 = 17
 
 pub struct Report {
-    name: str,
-    available: bool = false,
+    pub name: str,
+    pub available: bool = false,
     path: Option<str> = .None,
     version: Option<str> = .None,
     protocol: Option<u64> = .None,
@@ -95,6 +95,14 @@ pub fn run_doctor(options: DoctorOptions) -> i64 needs { Sys } {
         if spec.name == "poracode-hostd" && report.remote is .Some(found) { remote = found }
         reports.push(report)
     }
+    let checks = doctor_checks(root, reports)
+    let recent: Vec<str> = []
+    if options.file is .Some(path) {
+        recent = tail_lines(path, 40) catch { e => { checks.push(Check { name: "log", health: .Attention, detail: "could not read $path: ${e.show()}" }); [] } }
+        recent = recent.map(|line| redacted(line))
+    }
+    let code: i64 = 0
+    for found in checks { if found.health == .Broken { code = 1 } }
     if options.json {
         let fields: Vec<(str, Json)> = [("root", quoted(root)), ("hostRootId", quoted(host_root_id(root)))]
         if resources is .Some(path) { fields.push(("resources", quoted(path))) }
@@ -103,11 +111,12 @@ pub fn run_doctor(options: DoctorOptions) -> i64 needs { Sys } {
         let items: Vec<Json> = []
         for report in reports { items.push(report.json()) }
         fields.push(("helpers", .List(items)))
-        fields.push(("checks", .List([])))
+        fields.push(("checks", .List(checks.map(|found| found.json()))))
+        if options.file is .Some(path) { fields.push(("recentErrors", object([("source", quoted(path)), ("lines", .List(recent.map(|line| quoted(line))))]))) }
         fields.push(("hostServices", object([("ssh", object([("enabled", .Bool(true)), ("reason", .Str("native SSH runtime is built into poracode-hostd"))])),
             ("computerUse", object([("enabled", .Bool(computer)), ("reason", quoted(reason))]))])))
         say_line(object(fields).compact())
-        return 0
+        return code
     }
     let text = "root: $root\nhostRootId: ${host_root_id(root)}\nresources: ${resources ?? "none discovered"}\n"
     for report in reports {
@@ -116,6 +125,10 @@ pub fn run_doctor(options: DoctorOptions) -> i64 needs { Sys } {
             text.push("${report.name}: available ${report.version ?? "unknown"} (protocol $protocol) ${report.path ?? ""}\n")
         } else { text.push("${report.name}: unavailable (${report.error ?? ""})\n") }
     }
+    text.push("\n")
+    for found in checks { text.push("${found.health.name()} ${found.name}: ${terminal_text(found.detail)}\n") }
+    if !recent.is_empty() { text.push("\nThe last lines of the log:\n") }
+    for line in recent { text.push("  ${terminal_text(line)}\n") }
     say(text)
-    0
+    code
 }

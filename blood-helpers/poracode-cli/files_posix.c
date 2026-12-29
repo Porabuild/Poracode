@@ -263,6 +263,15 @@ int64_t pc_cli_host_name(uint8_t *out, size_t size) {
     return memchr(name, 0, sizeof name) ? give(name, out, size) : -ENAMETOOLONG;
 }
 
+// Only before a second thread exists.
+int64_t pc_cli_set_variable(const uint8_t *name, size_t name_len, const uint8_t *value, size_t len) {
+    char *left = text(name, name_len), *right = left ? text(value, len) : NULL;
+    int64_t code = left && right && !setenv(left, right, 1) ? 0 : -(int64_t)errno;
+    free(left);
+    free(right);
+    return code;
+}
+
 int64_t pc_cli_user(void) { return geteuid(); }
 
 void pc_cli_exit(uint32_t code) { _exit((int)code); }

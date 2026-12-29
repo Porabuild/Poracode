@@ -241,6 +241,8 @@ int64_t pc_cli_watch_close(int64_t watch) {
 }
 
 // Whether the Blood programs of a package can run on this system.
+int64_t pc_cli_emulated(void) { return 0; }
+
 int64_t pc_cli_supported(void) {
 #ifdef __APPLE__
     // UPSTREAM(blood/macos-deployment-floor): 0.0.25 always emits minos 15.0 (Darwin 24).

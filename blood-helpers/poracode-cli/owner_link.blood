@@ -276,3 +276,8 @@ pub fn too_old(reason: str) -> bool { reason == TOO_OLD }
 
 // Asks the owner to end, as `stop` does.
 pub fn Link.shut_down(link: Link) needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } { let _ = call(link.paths, "shutdown", object([]), .Some(link.generation.clone()))? }
+
+// What the host says about itself, to anyone and to its administrator.
+pub fn Link.describe(link: Link) -> Json needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } { call(link.paths, "describe", object([]), .Some(link.generation.clone()))? }
+
+pub fn Link.status(link: Link) -> Json needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } { call(link.paths, "status", object([]), .Some(link.generation.clone()))? }

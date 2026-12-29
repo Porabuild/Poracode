@@ -214,7 +214,7 @@ priv fn prune_releases(prefix: str, release: str, active: Option<str>) -> u64 ne
 priv fn own_home() -> Option<str> needs { std.sys.Env } { setting(if windows() { "USERPROFILE" } else { "HOME" }) }
 
 // Where src/server/cliTuiDownload.ts keeps the terminal UI of each version.
-priv fn tui_cache() -> Option<str> needs { Os, std.sys.Env } {
+pub fn tui_cache() -> Option<str> needs { Os, std.sys.Env } {
     if setting("PORACODE_TUI_CACHE_DIR") is .Some(path) { return .Some(against_current(path)) }
     let cache = match std.os.target() {
         .Windows => local_app_data(own_home())?,
@@ -251,6 +251,46 @@ pub fn run_shared(interactive: bool) -> Option<i64> needs { Sys } fails { Failur
     let program = Program { path: launcher.clone(), args: std.os.args(), env: ["PORACODE_APP_VERSION"] }
     let child = told_as(try start(program), "cannot run $launcher")?
     .Some(told_as(try wait(child), "cannot run $launcher")?.code_or(1))
+}
+
+// Links the command of this release into the folder for commands, as the
+// installers do. A release from elsewhere is first installed for the account.
+priv fn install_command(interactive: bool) -> (str, bool) needs { Sys } fails { Failure } {
+    let release = need(release_root(), "This program does not belong to a release that can be installed.")?
+    let (version, target) = release_marker(release) ?? (release_version() ?? "", machine_target())
+    let prefix = if installed_prefix(release) is .Some(own) { own } else {
+        if !is_version(version) { fail Failure { text: "The running release has no valid version." } }
+        let shared = provide { RealOutside, TerminalConsent(interactive) } { share_release(shared_prefix()?, version, target)? }
+        need(installed_prefix(shared), "The install did not finish.")?
+    }
+    let physical = told(try canonical_plain(prefix))?
+    let bin = default_bin_folder(.None)
+    let command = join(bin, if windows() { "poracode.cmd" } else { "poracode" })
+    if (try entry(command)).is_err() {
+        told_as(try make_folders(bin, 0o755), "could not create $bin")?
+        if windows() { told_as(try write_new(command, command_shim(bin, prefix)?, 0o755), "could not write $command")? }
+        else { told_as(try release_link(join(prefix, "current/bin/poracode"), command), "could not link $command")? }
+    }
+    if !targets_prefix(command, bin, physical) { fail Failure { text: "$command already belongs to another installation; it was not replaced." } }
+    let known = false
+    for folder in (setting("PATH") ?? "").split(if windows() { ";" } else { ":" }) { if same_path(folder, bin) { known = true } }
+    (command, known)
+}
+
+// Only ASCII, so that no code page can change it. `%~dp0` stands for its folder.
+priv fn command_shim(bin: str, prefix: str) -> str needs { Os } fails { Failure } {
+    let launcher = join_all(prefix, ["current", "bin", "poracode.cmd"])
+    let top = parent(bin) ?? ""
+    let place = if !top.is_empty() && within(launcher, top) { "%~dp0..\\${launcher[top.len() + 1..launcher.len()]}" } else { launcher }
+    for i in 0..place.len() { let c = place.byte(i); if c < 32 || c > 126 || c == 34 || (c == 37 && !(i == 0 && place.starts_with("%~dp0"))) { fail Failure { text: "The custom install path cannot be represented safely in a Windows command shim." } } }
+    "@echo off\r\nsetlocal DisableDelayedExpansion\r\nrem poracode-installer-shim v1\r\n\"$place\" %*\r\n"
+}
+
+pub fn run_install_command() -> i64 needs { Sys } {
+    let (command, known) = install_command(terminal(0) && terminal(2)) catch { Failure { text } => { warn(text); return 1 } }
+    say_line("Installed command: $command")
+    if !known { say_line("Add its directory to PATH to run poracode.") }
+    0
 }
 
 // Whether the user lets a running server restart.

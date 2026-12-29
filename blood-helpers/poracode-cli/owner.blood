@@ -126,6 +126,19 @@ priv fn owner_started_by(root: str, pid: u32) -> str needs { Os, oscrypto.Native
     owner_generation(root, owner)?
 }
 
+// The host may drain for two minutes, which is the longest that it can be told.
+priv const DRAIN_LIMIT: u64 = 130000
+
+priv fn stopped_in_time(root: str, pid: Option<u32>) -> bool needs { Os, oscrypto.Native, std.sys.Clock } {
+    let deadline = wire.milliseconds() + DRAIN_LIMIT
+    loop {
+        let now = inspect(root)
+        if now.owner != .Live || now.pid != pid { return true }
+        if wire.milliseconds() >= deadline { return false }
+        sleep_ms(20)
+    }
+}
+
 pub fn run_stop(options: StopOptions) -> i64 needs { Sys } {
     let root = options.root ?? default_host_root()
     let args: Vec<str> = ["--host-stop", "--root", root.clone()]
@@ -133,7 +146,10 @@ pub fn run_stop(options: StopOptions) -> i64 needs { Sys } {
         let generation = owner_started_by(root, pid) catch { Failure { text } => { warn(text); return 1 } }
         add(mut args, "--owner-generation", .Some(generation))
     }
+    let before = inspect(root)
     let output = match move ask_host(args, "stop request failed") { .Ok(output) => output, .Err(code) => return code }
+    // The host answers as soon as it accepts. It still has to finish its work.
+    if before.owner == .Live && !stopped_in_time(root, before.pid) { warn("the server accepted the request but still runs; check poracode status"); return 1 }
     let reply = wire.trim(output.text()).to_owned()
     say_line(if reply.is_empty() { "stopped" } else { reply })
     0

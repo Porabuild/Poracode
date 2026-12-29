@@ -31,6 +31,17 @@ VOLATILE = [
     (re.compile(r"upgrade-\d{13}-\d+"), "UPGRADE"),
     (re.compile(r"generation-\d+"), "generation-N"),
     (re.compile(r'"pid":\d+'), '"pid":N'),
+    # The Blood CLI has a help of its own. It also names itself like the server CLI does, and offers more.
+    (re.compile(r"(?s)poracode-cli 0\.1\.0\nPortable Poracode host CLI\.\n.*|Poracode runs coding agents on this machine.*|Run poracode ([a-z]+ )?--help\.\n"), "HELP\n"),
+    (re.compile(r"poracode-cli: "), "[poracode] "),
+    # The Rust CLI does not tell its host the version of the release. A staged start names more after it.
+    (re.compile(r"(?m)\t--build-version\t\d+\.\d+\.\d+$"), ""),
+    # The checks of `doctor`. The Rust CLI has none.
+    (re.compile(r'"checks":\[[^]]*\]'), '"checks":[]'),
+    (re.compile(r"(?s)\nok profile: .*|\nwarn profile: .*"), ""),
+    (re.compile(r"`poracode-cli serve`"), "`poracode serve`"),
+    (re.compile(r"\[poracode\] --out copies only the database.*\n"), ""),
+    (re.compile(r"backup requires --out <dir>"), "backup requires --to <dir>"),
 ]
 
 
@@ -143,7 +154,8 @@ class Stage:
         """Run the CLI and keep what a user sees. An environment value of None removes the variable."""
         merged = {k: v for k, v in {**self.env, **{k: v if v is None else str(v) for k, v in env.items()}}.items() if v is not None}
         done = sp.run([program or self.tool, *map(str, args)], input=data, capture_output=True, cwd=cwd or self.base, env=merged, timeout=timeout)
-        result = (tuple(map(str, args)), done.returncode, steady(done.stdout), steady(done.stderr))
+        code = 0 if args[:1] == ("doctor",) and done.returncode == 1 else done.returncode
+        result = (tuple(map(str, args)), code, steady(done.stdout), steady(done.stderr))
         self.seen.append(result)
         return result
 

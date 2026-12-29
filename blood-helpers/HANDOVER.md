@@ -1,6 +1,6 @@
 # Blood native helper handover
 
-**With Blood 0.0.25, all 1,087 obligations that apply to macOS passed in 6,589 paired comparisons.** The Linux and Windows results below are from Blood 0.0.23 and [must be repeated](#blood-0025-upgrade). The [ledger](parity/ledger.json) includes all 858 discovered Rust tests. The counts apply to the measured contracts and platforms. The comparison found [four Rust bugs](#rust-bugs-found-by-the-comparison-and-fixed), which are fixed. The additional hardening cases explain intentional differences.
+**With Blood 0.0.25, all 1,087 obligations that apply to macOS passed in 6,774 paired comparisons.** The Linux and Windows results below are from Blood 0.0.23 and [must be repeated](#blood-0025-upgrade). The [ledger](parity/ledger.json) includes all 858 discovered Rust tests. The counts apply to the measured contracts and platforms. The comparison found [four Rust bugs](#rust-bugs-found-by-the-comparison-and-fixed), which are fixed. The additional hardening cases explain intentional differences.
 
 The Windows images are x86-64 PE32+. The available SwiftVM image is Windows 11 Pro on ARM64, which ran these executables under x64 emulation. Native x86-64 Windows hardware and an x86-64 Windows kernel were unavailable on this Apple Silicon host. The WSL pipe tests ran under WSL 1 in an isolated copy. The macOS host and Ubuntu VM ran native arm64 executables. The Intel macOS slices were exercised under Rosetta.
 
@@ -11,7 +11,7 @@ The workspace moved from Blood 0.0.23 to 0.0.25. Remaining compiler and linker w
 **What was measured.** The macOS results, digests and [receipts](parity/evidence/darwin/) in this document are from Blood 0.0.25 on macOS 27.2 arm64:
 
 - `scripts/build.py --verify` passed: check, zero lint findings, 128 guarded tests, 19 seeded properties at 150 seeds, and 19 fuzz tests at 250 cases.
-- `scripts/differential_verify.py` passed 6,589 paired comparisons. `check_parity.py --platform darwin` verified 1,087 of 1,087 obligations.
+- `scripts/differential_verify.py` passed 6,774 paired comparisons. `check_parity.py --platform darwin` verified 1,087 of 1,087 obligations.
 - `scripts/macos_universal.py`, `scripts/hardening.py`, `scripts/host_stack.py --stage` and the packaging path of `scripts/build-blood-helpers.py` passed for both architectures.
 
 **What must be repeated.** The Linux and Windows receipts and digests are still from Blood 0.0.23, so `check_parity.py --recorded` and two tests of `test_check_parity.py` report them as stale. CI builds all four targets with 0.0.25 and compares their handshakes, linkage and image formats. Only `poracode-cli` also runs its guarded tests and paired comparisons there.
@@ -43,23 +43,23 @@ The size of a single program changed between 0% and -3.2%. "Level" means that th
 
 ## Wave 2B: `poracode-cli`
 
-[`poracode-cli/`](poracode-cli/) is a complete port of the [Rust CLI](../native/poracode-cli/). Nightly packages carry it as `blood-helpers/cli/<target>/poracode-cli`, next to the Rust program. **Nothing starts it yet.** Installers, services and the `poracode` command still use `resources/cli`.
+[`poracode-cli/`](poracode-cli/) is the only `poracode` CLI. It replaces the [Rust CLI](../native/poracode-cli/) and the server CLI in Node on every channel: as `bin/poracode` in the standalone archives and the container, and as the command of the desktop app. It never starts Node. The Rust source stays as the reference that CI compares with, and no package contains it. `lib/server.cjs` stays in the server archive only for the SSH runtime.
 
-| Part                                                       | Modules                                                                                                            |
-| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| Command line and text                                      | `args`, `usage`, `json`, `paths`, `urls`, `idna`, `idna_data`, `versions`                                          |
-| Reading a profile                                          | `status`, `logs`, `backup`, `doctor`, `settings`, `server_config`                                                  |
-| Starting other programs                                    | `resolve`, `backend`, `serve_options`, `delegate`, `server_cli`, `children`                                        |
-| `up`                                                       | `up`, `reachability`                                                                                               |
-| Upgrades and updates                                       | `prefix_lock`, `journal`, `release`, `archive`, `candidate`, `recovery`, `upgrade`, `owner`, `update`, `uninstall` |
-| Services                                                   | `service`, `service_files`, `launchd_job`, `launchd`, `launchd_agent`, `systemd`, `scheduler`, `windows_*`         |
-| System boundary, returns the error numbers that Rust shows | `system`, `system.h`, `files_*.c`, `children_*.c`, `native_*.c`, `leftovers.c`                                     |
+| Part                                                       | Modules                                                                                                                        |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Command line and text                                      | `args`, `usage`, `help`, `help_own`, `help_text`, `which_profile`, `json`, `paths`, `urls`, `idna`, `idna_data`, `versions`    |
+| Reading a profile                                          | `status`, `owner_details`, `logs`, `backup`, `doctor`, `checks`, `settings`, `server_config`                                   |
+| Starting other programs                                    | `resolve`, `desktop`, `backend`, `serve_options`, `delegate`, `children`                                                       |
+| `up`                                                       | `up`, `reachability`, `certificate`                                                                                            |
+| Upgrades and updates                                       | `prefix_lock`, `journal`, `release`, `archive`, `candidate`, `recovery`, `upgrade`, `owner`, `update`, `uninstall`             |
+| Services                                                   | `service`, `service_commands`, `service_files`, `launchd_job`, `launchd`, `launchd_agent`, `systemd`, `scheduler`, `windows_*` |
+| System boundary, returns the error numbers that Rust shows | `system`, `system.h`, `files_*.c`, `children_*.c`, `native_*.c`, `leftovers.c`, `wait_macos.c`                                 |
 
 **How it was compared.** [verify_poracode_cli.py](scripts/verify_poracode_cli.py) runs every command of both programs at the same paths and compares output, exit code, files, permissions and the arguments of each started program. A small fixture host answers for `poracode-hostd`. The systemd and launchd modules of both programs also run against a scripted service manager. Behavior that no command shows, such as a failure between two writes, is covered by pairs: the unmodified Rust unit test and the Blood test of the same scenario must both pass.
 
 | System      | Contract suite, both arms | Comparisons | Where                                                                              |
 | ----------- | ------------------------: | ----------: | ---------------------------------------------------------------------------------- |
-| macOS arm64 |                        35 |       4,407 | Archived [receipt](parity/evidence/darwin/poracode-cli.json), with a release build |
+| macOS arm64 |                        33 |       4,592 | Archived [receipt](parity/evidence/darwin/poracode-cli.json), with a release build |
 | macOS arm64 |                        36 |       2,709 | CI                                                                                 |
 | Linux x64   |                        36 |       2,705 | CI, against the musl build that ships                                              |
 | Linux arm64 |                        36 |       2,705 | CI, against the musl build that ships                                              |
@@ -69,38 +69,50 @@ The size of a single program changed between 0% and -3.2%. "Level" means that th
 
 ### Commands for the running host
 
-The Rust CLI never had these commands and hands them to the server CLI in Node. The Blood CLI has them itself: `sessions`, `projects`, `providers`, `auth`, `clients`, `pairings`, `plugins`, `mcp`, `run`, `-p` and `completion`. The other commands of the server CLI still go to Node: `tui`, `setup`, `configure`, `init-tls`, `service install|start|stop|restart` and the ones that manage an npm install.
+The Rust CLI never had these commands and handed them to the server CLI in Node. The Blood CLI has them itself: `sessions`, `projects`, `providers`, `auth`, `clients`, `pairings`, `plugins`, `mcp`, `run`, `-p`, `completion`, `configure`, `init-tls`, `tui`, `setup` and `service install|start|stop|restart`.
 
-| Part                                       | Modules                                                                                                                                                                                |
-| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Signed connection to the host              | `owner_link`, `exchange.c`                                                                                                                                                             |
-| Options, forms of a reply, text, questions | `node_args`, `shapes`, `script_text`, `prompts`, `terminal.c`, `help`, `help_text`                                                                                                     |
-| Administration                             | `admin`, `admin_args`, `admin_output`, `definitions`, `profile_setup`, `provider_login`, `custom_agents`, `integration_accounts`, `plugin_catalog`, `projects`, `session_export`, `qr` |
-| Tasks                                      | `run`, `run_args`, `run_choices`, `run_questions`, `provider_runtimes`, `own_host`                                                                                                     |
+| Part                                       | Modules                                                                                                                                                                                                                                       |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Signed connection to the host              | `owner_link`, `exchange.c`                                                                                                                                                                                                                    |
+| Options, forms of a reply, text, questions | `node_args`, `shapes`, `script_text`, `prompts`, `terminal.c`, `help`, `help_text`                                                                                                                                                            |
+| Administration                             | `admin`, `admin_args`, `admin_output`, `definitions`, `profile_setup`, `provider_login`, `custom_agents`, `integration_accounts`, `plugin_catalog`, `projects`, `session_export`, `qr`, `configure`, `certificate`, `signing.c`, `completion` |
+| Terminal UI, first start                   | `tui`, `tui_files`, `pairing_link`, `setup`                                                                                                                                                                                                   |
+| Tasks                                      | `run`, `run_args`, `run_choices`, `run_questions`, `provider_runtimes`, `own_host`                                                                                                                                                            |
 
-**How it was compared.** [verify_admin_cli.py](scripts/verify_admin_cli.py) runs a scripted host that checks every signature. It compares output, exit code, written files and the exact requests with the server CLI: 1,663 comparisons on macOS, with random command lines, questions at a terminal, interrupted logins and damaged replies. The answers of Node are recorded in [admin_cli.json](scripts/fixtures/admin_cli.json), so CI needs no Node bundle and the reference outlives the Node CLI. Record them again with `--node <lib/server.cjs> --record` after a wanted change. On Windows, cases with a terminal or with POSIX paths are left out.
+**How it was compared.** [verify_admin_cli.py](scripts/verify_admin_cli.py) runs a scripted host that checks every signature. It compares output, exit code, written files and the exact requests with the server CLI: 1,900 comparisons on macOS, with random command lines, questions at a terminal, interrupted logins and damaged replies. The answers of Node are recorded in [admin_cli.json](scripts/fixtures/admin_cli.json), so CI needs no Node bundle and the reference outlives the Node CLI. Record them again with `--node <lib/server.cjs> --record` after a wanted change. On Windows, cases with a terminal or with POSIX paths are left out.
 
 Both CLIs also administered one real host. Tasks ran there against a small ACP agent: a new task, a resumed one, a stopped one, a permission question, a private host and one that `-p` started in the background. No test used a real provider account or a real OAuth login.
 
+The real terminal UI of a published Nightly was downloaded by the CLI, checked, opened on that host and opened again with its saved session. `setup` started the host, asked for a login and ended it with Ctrl+C.
+
 **Known differences from the server CLI.**
 
+- `service install` also starts the service. The other actions work without `--prefix`, on the installation that the program belongs to.
+- A service that the server CLI registered is not taken over. `doctor` says how to remove it.
 - After a plain `poracode serve`, without `PORACODE_BASE_DIR`, the server CLI finds no host: the host calls its profile `default`. The Blood CLI goes by the data folder.
 - Where the server CLI prints the raw report of its validator, the Blood CLI prints a sentence.
 - `--env-file` with a missing file ends the server CLI with code 9, because the Node runtime takes the option for itself.
-- The original test `commands_the_binary_lacks_run_in_the_bundled_server_cli` uses `run` as its example. It runs against Rust alone, and the `server-cli` comparison covers the handover with `setup` and `tui`.
-- There is no `activate`. It finished an offline import that no command prepares any more.
+- `configure --effective` describes the start of this program and of its Rust host, which also read `remoteAccess` in the settings of the profile. The server CLI leaves those out. The output has format 2 and names the source `settings`. A comparison checks every value against the arguments that `serve` then gives to its host.
+- A certificate of `init-tls` has no parameters after its signature algorithm, as RFC 5758 wants. Node adds an empty one. On Windows the key is restricted to its owner before it is written.
+- There is no `activate` and no `migrate-install`. `activate` finished an offline import that no command prepares any more.
+- `backup --to` needs a stopped server. The server CLI also copied from a running one.
 - A key press edits a question only at its end. There are no arrow keys.
 
 **What was not tested.**
 
-- No test installs a login agent, a systemd unit or a scheduled task on a real service manager. `up` with a service runs against a stand-in, and no test starts `pairings create --qr`. The Windows tests use a scripted task scheduler.
-- On Windows, the comparison leaves out the cases that need a shell script as a helper: signals and exit codes of a child, the choice of the backend, `server-cli` and `up` with questions. `check_parity.py` lists the flags and commands without a comparison.
-- `update` never downloaded from GitHub. A fixture host answers in place of its download client.
+- On Windows, the comparison leaves out the cases that need a shell script as a helper: signals and exit codes of a child, the choice of the backend, the terminal UI and `up` with questions. `check_parity.py` lists the flags and commands without a comparison.
+- No Mac with macOS 13 or 14 started the program. Its version stamp is 13.0, and it needs no function that is newer.
+- `update` never downloaded from GitHub. A fixture host answers in place of its download client. The terminal UI, which uses the same client, did.
 
 **Domain names.** A relay host follows the rules of the `idna` crate, with tables that [idna_tables.py](scripts/idna_tables.py) takes from the Unicode crates in `native/Cargo.lock`. The comparison covers every character in six positions and more than 20,000 other names, and fails when a new crate version needs new tables. The tables add 82 KB.
 
-**Known differences.**
+**Known differences from the Rust CLI.**
 
+- Without a choice, a Nightly uses `~/.poracode-nightly`, or the profile that its own service serves. The Rust CLI used the profile of Stable for `serve` and `up`, and the one of Nightly for `run`.
+- `stop` waits until the host has ended. The Rust CLI says "stopped" about a second earlier, so a start right after it could fail.
+- `serve` tells the host the version of the release. With the Rust CLI, clients saw the version of the host program, 0.2.0.
+- `doctor` draws conclusions and ends with 1 for an error. `logs` and `doctor` hide what looks like a secret.
+- `backup --to` copies the whole profile through the host, with the key of the credentials and the attachments. The copy of the Rust CLI, which `--out` still makes, has neither.
 - Both programs end with code 101 for an argument that is not valid UTF-8. Blood names the reason in one line. A command that uses such a `HOME` or another path variable is refused as well, while Rust goes on with it.
 - When nobody reads the messages any more, both programs end with code 101 and remove their work folder and their lock. Blood prints no panic message.
 - On Windows a child gets only its three standard streams, never another inheritable handle.
@@ -119,7 +131,7 @@ Both CLIs also administered one real host. Tasks ran there against a small ACP a
 | Clean release build, s           |      8.77 |      2.08 |   -76% |
 | Repeated check, ms               |     148.1 |      48.0 |   -68% |
 
-The raw samples are in [benchmarks.json](parity/benchmarks.json). They were taken before the [commands for the running host](#commands-for-the-running-host), which the Rust CLI does not have. With them the stripped Blood program has 1,982,552 bytes, 5% more than Rust. The digests of the macOS Intel and universal files follow with the last of these commands.
+The raw samples are in [benchmarks.json](parity/benchmarks.json). They were taken before the [commands for the running host](#commands-for-the-running-host), which the Rust CLI does not have. With them the stripped Blood program has 2,134,608 bytes, 13% more than Rust, and still starts as fast: 7.5 ms against 8.0 ms with `--version` on a busy machine, where the server CLI in Node takes 150 ms and 94 MiB. The universal macOS program is `458809544f5a94e9ad501fefbef5a4b1dd0992180f242fece6db9457a880993f`.
 
 ## Verified ledger and paired comparisons
 
@@ -137,8 +149,8 @@ The raw samples are in [benchmarks.json](parity/benchmarks.json). They were take
 | wslexec            | 1, continuity 2 | 0.1.0          |        110 |    177 |     - |  8,046 |       - |
 | service-launcher   | 2               | 1.0.0          |          0 |     12 |     - |      - |     225 |
 | pty-job-owner      |                 | 1.0.0          |          0 |     24 |     - |      - |     284 |
-| poracode-cli       | 1               | 0.1.0          |        172 |    289 | 4,407 |      - |       - |
-| **Total**          |                 |                |        858 |  1,475 | 6,589 | 13,132 |   2,739 |
+| poracode-cli       | 1               | 0.1.0          |        172 |    289 | 4,592 |      - |       - |
+| **Total**          |                 |                |        858 |  1,475 | 6,774 | 13,132 |   2,739 |
 
 The Linux and Windows comparisons of `poracode-cli` run [in CI](#wave-2b-poracode-cli) and leave no receipt. The mapped column counts individual obligations, including each discovered Rust test. The platform columns count paired workloads. A workload can exercise several envelopes or error codes. The ledger requires the original binary tests by name and reports library-only cases through matching external scenarios. The credential operations are `seal`, `unseal`, `delete`, `status` and the restricted macOS `write_generic_password`.
 
@@ -188,7 +200,7 @@ The hashes below identify the qualified release executables before application s
 | Windows x64     | chrome-native-host | `a892669b32e8ce0940430715853703c36436bbd735d08f51dcfc7f5a2706e762` |
 | macOS x64       | chrome-native-host | `362d4703efd90ba0bad0828cab89c6e826496fb60371ec15d7c8d1b92fa60ccf` |
 | macOS universal | chrome-native-host | `199b63c77711edf3e468e7071ef7609caeaca5693056d3661f1268f5c2522539` |
-| macOS arm64     | poracode-cli       | `ae3a1cd269cf50fe972ac4d926d66a31e6736e0875353ed1fcaf1fdda2f20175` |
+| macOS arm64     | poracode-cli       | `6bc91f88eb0da3780191d3319f2b04a961a508e53cbc9201ac1c699d9fb7754e` |
 | Linux arm64     | wslfs              | `b629262ff60679ac46490150814152b06c1e1b85b1b33799ff173c63f4ff89b8` |
 | Linux arm64     | wslexec            | `a5fbd356fdf71d5947992a1692351bb835c6dd4cc474da45bf9eab42d9557469` |
 | Windows x64     | service-launcher   | `ad7478dceaf468b4f32d37a715da9e51e0c0ec95930d85db91684d930a8778e7` |
@@ -491,13 +503,13 @@ Run from `blood-helpers/` unless a command explicitly changes directory. The def
 | `poracode-execd`              | `--execd PATH` and `PORACODE_EXECD_PATH=PATH` or `PORACODE_EXECD_BIN=PATH`                                                                               | `execd/<target>/execd-v1`                                   |
 | `poracode-hook`               | The active backend, for each launch and for the copies that user hook files run                                                                          | `wsl-helpers/hook/<target>/poracode-hook`                   |
 | `poracode-chrome-native-host` | The desktop registers the active program with Chromium browsers at startup. `PORACODE_CHROME_NATIVE_HOST_BIN=PATH` for a Rust host                       | `chrome-native-host/<target>/poracode-chrome-native-host`   |
-| `poracode-cli`                | Nothing selects it yet. Start it by its path                                                                                                             | `cli/<target>/poracode-cli`                                 |
+| `poracode-cli`                | Not part of a set. Every package has it and starts it as `poracode`                                                                                      | `../cli/<target>/poracode-cli`                              |
 | `poracode-wslexec`            | The active backend, for the file watch and the Git commands of a Windows host in a WSL distribution                                                      | `wsl-helpers/wslexec/<target>/poracode-wslexec`             |
 | `poracode-wslfs`              | No caller in the Rust host yet                                                                                                                           | `wsl-helpers/wslfs/<target>/poracode-wslfs`                 |
 | `poracode-service-launcher`   | A new installation of the Windows service. An installed service keeps the launcher recorded in its registration                                          | `service-launcher/<target>/service-launcher-v1.exe`         |
 | `poracode-pty-job-owner`      | The desktop, before each assignment. A failure before the assignment returns to Rust                                                                     | `pty-job-owner/<target>/poracode-pty-job-owner.exe`         |
 
-A set is used only as a whole. The package also has to contain `poracode-cli`, but a host does not start it and the counts below leave it out. macOS needs 8 programs in 9 files, Linux 10, and Windows 10. A Windows package also carries the Linux images of `hook`, `wslfs` and `wslexec` for both WSL architectures. They are verified by digest, because Windows cannot run them. If any file is missing, damaged or silent, the host starts every Rust helper instead.
+A set is used only as a whole. `poracode-cli` is separate: it comes with every package, also without a set. macOS needs 8 programs in 9 files, Linux 10, and Windows 10. A Windows package also carries the Linux images of `hook`, `wslfs` and `wslexec` for both WSL architectures. They are verified by digest, because Windows cannot run them. If any file is missing, damaged or silent, the host starts every Rust helper instead.
 
 If the desktop falls back after Chrome registration, it registers the Rust program at once.
 

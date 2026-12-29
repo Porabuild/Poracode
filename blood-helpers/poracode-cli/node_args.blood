@@ -29,6 +29,18 @@ priv fn unknown_option(raw: str) -> Failure {
     Failure { text: "Unknown option '$raw'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"$raw\"" }
 }
 
+// The same for a command that takes nothing but options.
+pub fn node_flags(args: Vec<str>, known: Vec<Flag>) -> Given fails { Failure } {
+    let given = node_args(args, known) catch {
+        Failure { text } => {
+            let hint = std.bytes.find(text, 0, text.len(), ". To specify a positional argument")
+            fail Failure { text: text[0..hint].clone() }
+        }
+    }
+    if !given.plain.is_empty() { fail Failure { text: "Unexpected argument '${given.plain[0]}'. This command does not take positional arguments" } }
+    given
+}
+
 pub fn node_args(args: Vec<str>, known: Vec<Flag>) -> Given fails { Failure } {
     let given = Given { flags: [], texts: [], plain: [] }
     let at: u64 = 0

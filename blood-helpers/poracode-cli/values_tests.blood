@@ -79,9 +79,9 @@ test "arguments fill the options of each command" {
 }
 
 test "refused arguments name their problem" {
-    let rows = [("--unknown", "unknown command: --unknown"), ("logs --lines 0", "--lines must be a positive line count, got 0"), ("logs --lines", "--lines requires a value"), ("service", "service requires a subcommand: status"),
-        ("service start", "unknown service command: start"), ("service status --root /a --prefix /b", "service status takes --root or --prefix, not both"), ("service uninstall --prefix /b", "unknown service status argument: --prefix"),
-        ("backup --json", "backup requires --out <dir>"), ("backup --out x --allow-live=1", "unknown backup argument: --allow-live=1"), ("serve --port not-a-port", "--port must be a port number, got not-a-port"),
+    let rows = [("--unknown", "unknown command: --unknown"), ("logs --lines 0", "--lines must be a positive line count, got 0"), ("logs --lines", "--lines requires a value"), ("service", "service requires a subcommand: install, start, stop, restart, status or uninstall"),
+        ("service enable", "unknown service command: enable"), ("service status --root /a --prefix /b", "service status takes --root or --prefix, not both"), ("service uninstall --config x", "unknown service uninstall argument: --config"),
+        ("backup --json", "backup requires --to <dir>"), ("backup --out x --allow-live=1", "unknown backup argument: --allow-live=1"), ("serve --port not-a-port", "--port must be a port number, got not-a-port"),
         ("serve --open --no-open", "pass --open or --no-open once"), ("upgrade --json", "upgrade requires --from <tarball>"), ("upgrade --abandon-journal", "invalid upgrade recovery options"),
         ("upgrade --from x --confirm", "invalid upgrade recovery options"), ("up --lan --tailnet", "choose one bind mode for up"), ("up --relay-url http://r", "--relay-url must be a wss:// or https:// URL."),
         ("stop --if-pid 0", "--if-pid must be a process id, got 0"), ("update 1.0.0 --channel stable", "pass a version or --channel, not both"), ("pair --scope admin", "--scope must be viewer or operator, got admin")]
@@ -89,9 +89,35 @@ test "refused arguments name their problem" {
     assert refusal(try parse_args([], false)) == "missing command"
 }
 
-test "usage and version identify the program" {
-    assert usage().starts_with("poracode-cli 0.1.0\nPortable Poracode host CLI.\n") && usage().contains("  poracode-cli upgrade (--from <tarball>") && !usage().contains("@")
+priv fn check_states(checks: Vec<Check>) -> str { std.text.join(checks.map(|found| "${found.name}=${found.health.name()}"), " ") }
+
+test "what goes wrong is named once and in full" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let base = sandbox()?
+        defer discard(base)
+        let root = join(base, "profile.host-v1")
+        assert check_states(doctor_checks(root, [])) == "profile=warn server=ok settings=ok programs=ok"
+        store(join(root, "host-root.json"), "{}")?
+        store(join(root, OWNER_FILE), "{\"formatVersion\":1,\"pid\":${Os.own_pid()}}")?
+        store(join(root, "settings.json"), "{\"remoteAccess\":{\"tlsCert\":\"/none.crt\",\"tlsKey\":\"/none.key\"}}")?
+        let lost = Report { name: "poracode-hostd" }
+        assert check_states(doctor_checks(root, [lost.clone()])) == "profile=ok server=error settings=ok certificate=error certificate=error programs=error"
+        store(join(root, "settings.json"), "{\"remoteAccess\":{\"bindMode\":\"lan\"}}")?
+        lost.available = true
+        assert check_states(doctor_checks(root, [lost])) == "profile=ok server=error settings=error programs=ok"
+        assert old_service_check(base).is_none()
+        store(join(base, NODE_REGISTRATION), "{\"registrationId\":\"poracode-1\",\"definition\":{\"locator\":\"/d/unit\"}}")?
+        let old = need(old_service_check(base), "none")?.detail
+        assert old.contains("poracode-1") && old.contains(join(base, NODE_REGISTRATION)) && old.contains("/d/unit") == !windows()
+        assert redacted("token ${std.text.repeat("a", 43)} ok") == "token [redacted] ok"
+    }
+}
+
+test "every command has help" {
     assert version_json().is("binary", "poracode-cli") && version_json().counts("protocolVersion", 1)
+    for command in ["serve", "status", "stop", "pair", "connect", "doctor", "logs", "backup", "up", "service", "update", "upgrade", "uninstall", "relay", "version", "setup"] { assert (own_help(command) ?? "").starts_with("  ") }
+    for command in ["run", "-p", "configure", "tui", "init-tls", "completion", "projects", "sessions", "providers", "auth", "clients", "pairings", "plugins", "mcp"] { assert help_topic(command).is_some() }
+    for (line, asks) in [("--help", true), ("help", true), ("help up", true), ("up --help", true), ("sessions list -h", true), ("run -- --help", false), ("up", false), ("", false)] { assert asks_for_help(if line.is_empty() { [] } else { line.split(" ") }) == asks }
 }
 
 test "Windows command lines quote for the C runtime and for cmd.exe" {
@@ -136,9 +162,4 @@ test "Windows shims start the launcher that they name" {
     assert shim_target("$shim\"C:\\p\\current\\bin\\poracode.exe\" %*\r\n", "C:\\bin") == .Some("C:\\p\\current\\bin\\poracode.exe")
     assert shim_target("$shim\"C:\\p\"\r\n", "C:\\bin").is_none() && shim_target("@echo off\r\n", "C:\\bin").is_none() && shim_target("${shim}rem more\r\n\"x\" %*\r\n", "b").is_none()
     if windows() { assert shim_target("$shim\"%~DP0\\..\\x.exe\" %*", "C:\\bin") == .Some("C:\\bin\\..\\x.exe") }
-}
-
-test "Node versions compare by number" {
-    assert node_version(" >=26.13.0") == .Some(NodeVersion { major: 26, minor: 13, patch: 0 }) && node_version("v26.14.1\n") == .Some(NodeVersion { major: 26, minor: 14, patch: 1 }) && node_version("nightly").is_none()
-    assert older(NodeVersion { major: 26, minor: 9, patch: 9 }, NodeVersion { major: 26, minor: 13, patch: 0 }) && !older(NodeVersion { major: 27, minor: 0, patch: 0 }, NodeVersion { major: 26, minor: 13, patch: 0 })
 }

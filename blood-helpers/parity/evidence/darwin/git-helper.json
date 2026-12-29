@@ -99,8 +99,8 @@
     "upstream.watch_integration.removing_overlapping_roots_preserves_live_linked_metadata_and_parent_coverage": 1,
     "upstream.watch_integration.replacement_and_eof_drop_pending_notifications_and_handles": 1
   },
-  "source": "3d6067910771ce976cb9fed74c42dae73510bf25af9bf60a1ff0c057fbed3ded",
-  "reference": "7ceacf75bb2d75ec708e4db550a1decb54fa366a78a8052315469e69f5fd5404",
+  "source": "480fac9023737ab8aa78be71f082c2e8690e648d0e9c5fe39434fd86ae4fc454",
+  "reference": "22072a020984982a49c97ecdc535051550ecb20b4d826b826a8edcfefdb36446",
   "rust": "3ab6a0829a811f5bfa8b1ee39e7fa9b7d86c27bb1c9489af9fd8fe3c9cbc7b64",
   "blood": "f6cb266d12acfa7b0ab10deb3bf0ebccfabdcea44c8ebdc264baa66b7dafe206",
   "hostd": "6863e85b3d5488dfbac77a58aaef5b3974c53b296693371d6a69310ee5e31d2f"

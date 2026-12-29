@@ -88,3 +88,8 @@ test "a saved provider that moved keeps its profile" {
     let same = parse("{\"version\":1,\"provider\":\"cursorish\",\"model\":\"m\"}")?
     assert current_runtime(same).same(same) && current_runtime(.Null).is_null()
 }
+
+test "a shown relay address has no secret" {
+    assert shown_relay("wss://user:word@relay.example:9/host?key=1#x") == "wss://relay.example:9/host?[redacted]" && shown_relay("wss://relay.example") == "wss://relay.example/"
+    assert shown_relay("secret words") == "[configured; invalid URL hidden]"
+}

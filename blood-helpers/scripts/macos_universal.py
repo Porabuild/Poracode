@@ -7,16 +7,19 @@ import shutil
 import subprocess as sp
 import tempfile
 
+import macos_release
 from build import blood, compiler_env, copy_workspace
 from lab import BIN, ENTRIES, ROOT, SYSTEM, digest, executable, identical, require, sandbox, supported
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("intel_release", type=Path, help="Intel reference release directory with matching C archives")
+    parser.add_argument("intel_release", type=Path, nargs="?", help="Intel reference release directory with matching C archives")
+    parser.add_argument("--cli", action="store_true", help="only the CLI, without references")
     args = parser.parse_args()
     require(SYSTEM == "darwin" and os.uname().machine == "arm64", "run on an Apple Silicon Mac with Rosetta")
-    intel = args.intel_release.resolve()
+    require(args.cli or args.intel_release, "name the Intel reference release")
+    intel = None if args.cli else args.intel_release.resolve()
     out = BIN / "darwin-universal"
     out.mkdir(exist_ok=True)
     results = {}
@@ -25,7 +28,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="bh-intel-") as work, sandbox("universal") as (root, runtime):
         stage = Path(work).resolve()
         copy_workspace(stage)
-        for package, lib in [("git-helper", "libgit2.a"), ("execd", "libsqlite3.a")]:
+        for package, lib in [] if args.cli else [("git-helper", "libgit2.a"), ("execd", "libsqlite3.a")]:
             matches = list((intel / "build").glob("**/" + lib))
             require(len(matches) == 1, f"provide exactly one Intel {lib} archive")
             # Apple cctools in Xcode 16 consumes everything after -verify_arch as architectures.
@@ -38,16 +41,18 @@ def main():
         # Keep Blood's store outside the staged source tree as well.
         with tempfile.TemporaryDirectory(prefix="bh-intel-store-") as cache:
             env = compiler_env(Path(cache))
-            for helper in supported():
+            for helper in ["poracode-cli"] if args.cli else supported():
                 native = executable(BIN, helper)
                 foreign = executable(built, helper)
                 require(native.is_file(), f"build {helper} for arm64 first")
                 blood(env, "build", ENTRIES[helper], "--target", "x86_64-apple-darwin",
                       "--release", "-o", foreign, cwd=stage)
+                if helper == "poracode-cli":
+                    macos_release.finish(foreign)
                 merged = executable(out, helper)
                 sp.run(["lipo", "-create", native, foreign, "-output", merged], check=True)
                 merged.chmod(0o755)
-                for arch, reference in [("arm64", native), ("x86_64", executable(intel, helper))]:
+                for arch, reference in [("arm64", native), ("x86_64", foreign if args.cli else executable(intel, helper))]:
                     extract = built / f"{helper}-{arch}"
                     sp.run(["lipo", merged, "-thin", arch, "-output", extract], check=True)
                     identical("extracted " + arch + " " + helper, digest(native if arch == "arm64" else foreign),
@@ -65,6 +70,8 @@ def main():
                         actual = sp.check_output(["/usr/bin/arch", "-" + arch, merged, arg],
                                                  cwd=root, env=runtime, timeout=15)
                         identical("universal " + arch + " " + helper, json.loads(expected), json.loads(actual))
+                if args.cli:
+                    return
                 results[helper] = dict(arm64=digest(native), x64=digest(foreign), universal=digest(merged),
                                        referenceX64=digest(executable(intel, helper)))
                 print(f"{helper}: verified both slices", flush=True)

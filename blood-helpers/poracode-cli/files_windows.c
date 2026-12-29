@@ -386,6 +386,15 @@ int64_t pc_cli_read_line(uint8_t *out, size_t size) {
     return (int64_t)at;
 }
 
+// The runtime library keeps its own copy, which this changes as well.
+int64_t pc_cli_set_variable(const uint8_t *name, size_t name_len, const uint8_t *value, size_t len) {
+    wchar_t *left = wide(name, name_len), *right = left ? wide(value, len) : NULL;
+    int64_t code = !left || !right ? failed() : _wputenv_s(left, right) ? -ERROR_INVALID_PARAMETER : 0;
+    free(left);
+    free(right);
+    return code;
+}
+
 int64_t pc_cli_host_name(uint8_t *out, size_t size) { (void)out; (void)size; return -ERROR_NOT_SUPPORTED; }
 int64_t pc_cli_user(void) { return 0; }
 void pc_cli_exit(uint32_t code) { ExitProcess(code); }

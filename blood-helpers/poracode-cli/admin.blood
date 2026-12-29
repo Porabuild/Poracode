@@ -2,10 +2,8 @@ namespace poracode_cli
 
 // The commands that administer the running host. They print on the output
 // stream, and report a failure in the same form as the server CLI.
-priv const STABLE_FOLDER: str = ".poracode"
-priv const NIGHTLY_FOLDER: str = ".poracode-nightly"
 
-pub fn administers(command: str) -> bool { match command { "run" | "-p" | "--print" | "providers" | "projects" | "auth" | "clients" | "pairings" | "plugins" | "mcp" | "sessions" => true, _ => false } }
+pub fn administers(command: str) -> bool { match command { "run" | "-p" | "--print" | "providers" | "projects" | "auth" | "clients" | "pairings" | "plugins" | "mcp" | "sessions" | "configure" | "init-tls" | "tui" | "setup" => true, _ => false } }
 
 pub fn report(reason: str, json: bool) -> i64 needs { Os } {
     let text = redacted(reason)
@@ -20,53 +18,6 @@ pub fn report(reason: str, json: bool) -> i64 needs { Os } {
     if json { say_line(object([("ok", .Bool(false)), ("error", .Str("${text.replace(LINE, "\n")}$hint"))]).compact()) }
     else { warn_text("[poracode] ${std.text.join(text.split(LINE).map(|line| terminal_text(line)), "\n")}$hint\n") }
     1
-}
-
-pub struct BaseDir { pub args: Vec<str>, pub path: Option<str> }
-
-// The option that selects a profile may stand anywhere.
-pub fn take_base_dir(args: Vec<str>) -> BaseDir needs { Os } fails { Failure } {
-    let out = BaseDir { args: [], path: .None }
-    let at: u64 = 0
-    while at < args.len() {
-        if args[at] != "--base-dir" { out.args.push(args[at].clone()); at += 1; continue }
-        let value = if at + 1 < args.len() { args[at + 1].clone() } else { "" }
-        if value.is_empty() || value.starts_with("--") || out.path.is_some() { fail Failure { text: "Usage: --base-dir <profile namespace path> (once)." } }
-        out.path = .Some(resolved_path(value)?)
-        at += 2
-    }
-    out
-}
-
-priv fn same_profile(a: str, b: str) -> bool needs { Os } {
-    let left = resolved_path(a) catch { Failure { .. } => return false }
-    let right = resolved_path(b) catch { Failure { .. } => return false }
-    if same_path(left, right) { return true }
-    let one: Option<Facts> = try target(left)
-    let two: Option<Facts> = try target(right)
-    let (.Some(first), .Some(second)) = (one, two) else { return false }
-    first.device == second.device && first.inode == second.inode && first.inode != 0
-}
-
-// The profile of a command: a chosen one, or the one of this release channel.
-// The default profile of the other channel is never used by accident.
-pub fn admin_profile(chosen_path: Option<str>) -> str needs { Os, std.sys.Env } fails { Failure } {
-    let version = release_version() ?? ""
-    let nightly = is_nightly(version)
-    let stable_place = join(home_folder(), STABLE_FOLDER)
-    let nightly_place = join(home_folder(), NIGHTLY_FOLDER)
-    let given = if chosen_path.is_some() { chosen_path.clone() } else { setting("PORACODE_BASE_DIR") }
-    let profile = if given is .Some(path) { path.clone() } else if nightly { nightly_place.clone() } else { stable_place.clone() }
-    if given.is_none() && nightly && !exists("$nightly_place.host-v1") && (exists("$stable_place.host-v1") || exists(join(stable_place, "state.sqlite"))) {
-        warn_text("[poracode-server] The existing stable profile at $stable_place is preserved. Nightly uses the separate profile $nightly_place.\n")
-    }
-    if is_version(version) {
-        let other = if nightly { stable_place } else { nightly_place }
-        if same_profile(profile, other) {
-            fail Failure { text: "This ${if nightly { "nightly" } else { "stable" }} release cannot start or modify the other channel's default profile $other. Migrate the service to its own channel profile first." }
-        }
-    }
-    profile
 }
 
 pub fn print_reply(value: Json, json: bool) needs { Os } { say_line(if json { value.compact() } else { value.pretty() }) }
@@ -158,7 +109,7 @@ priv fn finish_login(call: AdminCall, link: Link, command: Json, started: Json) 
     print_reply(object([("loginCompleted", .Bool(true)), ("provider", after.at("provider"))]), call.json)
 }
 
-priv fn administer(move call: AdminCall, profile: str) needs { Sys } fails { Failure } {
+pub fn administer(move call: AdminCall, profile: str) needs { Sys } fails { Failure } {
     let g = call.given.clone()
     let asks = interactive(call.json)
     let guided = call.guided()
@@ -209,35 +160,42 @@ priv fn administer(move call: AdminCall, profile: str) needs { Sys } fails { Fai
     }
 }
 
-priv fn run_admin(args: Vec<str>, profile: str) needs { Sys } fails { Failure } {
+priv fn run_admin(args: Vec<str>, profile: str) -> i64 needs { Sys } fails { Failure } {
     let action = if args.len() > 1 { args[1].clone() } else { "" }
-    if args[0] == "run" { run_command_for(args, profile, false)? }
-    else if args[0] == "-p" || args[0] == "--print" { let line = args.clone(); line[0] = "run"; run_command_for(line, profile, true)? }
-    else if args[0] == "providers" && action == "custom" { run_custom_agents(args, profile)? }
-    else if args[0] == "sessions" && action == "export" { run_export(args, profile)? }
-    else if args[0] == "projects" { run_projects(args, profile)? }
-    else if is_catalog_command(args) { run_catalog(args, profile)? }
-    else if is_account_command(args) { run_accounts(args, profile)? }
-    else { administer(admin_call(args)?, profile)? }
+    match args[0] {
+        "tui" => return run_tui(args, profile)?,
+        "setup" => return run_setup(args, profile)?,
+        "configure" => run_configure(args, profile)?,
+        "init-tls" => run_init_tls(args, profile)?,
+        "run" => run_command_for(args, profile, false)?,
+        "-p" | "--print" => { let line = args.clone(); line[0] = "run"; run_command_for(line, profile, true)? },
+        "projects" => run_projects(args, profile)?,
+        _ => {
+            if args[0] == "providers" && action == "custom" { run_custom_agents(args, profile)? }
+            else if args[0] == "sessions" && action == "export" { run_export(args, profile)? }
+            else if is_catalog_command(args) { run_catalog(args, profile)? }
+            else if is_account_command(args) { run_accounts(args, profile)? }
+            else { administer(admin_call(args)?, profile)? }
+        }
+    }
+    0
 }
 
-priv fn print_completion(args: Vec<str>, json: bool) -> i64 needs { Os } {
+pub fn print_completion(args: Vec<str>, json: bool) -> i64 needs { Os } {
     say(completion_text(args.slice(1, args.len())) catch { Failure { text } => return report(text, json) })
     0
 }
 
-// The whole command line, so that --base-dir can stand anywhere.
-pub fn run_admin_cli(line: Vec<str>) -> Option<i64> needs { Sys } {
-    let json = line.contains("--json")
-    // The words after it are data, also a --base-dir that is being completed.
-    if !line.is_empty() && line[0] == "completion" { return .Some(print_completion(line, json)) }
-    let given = take_base_dir(line) catch { Failure { text } => return if !line.is_empty() && administers(line[0]) { .Some(report(text, json)) } else { .None } }
-    if !given.args.is_empty() && given.args[0] == "completion" { return .Some(print_completion(given.args, json)) }
-    if given.args.is_empty() || !administers(given.args[0]) { return .None }
-    let last = given.args[given.args.len() - 1].clone()
-    let outcome: Result<(), Failure> = if last == "--help" || last == "-h" { try show_help(given.args) } else { try run_for_profile(given) }
-    if outcome is .Err(Failure { text }) { return .Some(report(text, json)) }
-    .Some(0)
+// `poracode` alone at a terminal. An install without the terminal UI opens the web app.
+pub fn run_bare(path: Option<str>) -> i64 needs { Sys } {
+    run_for_profile(BaseDir { args: ["tui"], path: path.clone() }) catch {
+        Failure { text } => {
+            if !text.starts_with(NO_TUI) { return report(text, false) }
+            warn_text("$text\n")
+            settle_profile(BaseDir { args: ["serve"], path: path.clone() }) catch { Failure { text } => return report(text, false) }
+            run_serve(ServeOptions { open: true })
+        }
+    }
 }
 
-priv fn run_for_profile(given: BaseDir) needs { Sys } fails { Failure } { run_admin(given.args, admin_profile(given.path)?)? }
+pub fn run_for_profile(given: BaseDir) -> i64 needs { Sys } fails { Failure } { run_admin(given.args, command_profile(given.path, true)?)? }

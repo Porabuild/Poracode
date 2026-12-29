@@ -1,0 +1,96 @@
+namespace poracode_cli
+
+// `setup`: questions for a first start in this terminal.
+pub const SETUP_HELP: str = r#"  setup [--config PATH] [--start | --no-start] [--open | --no-open] [--skip-auth]
+    [--provider ID [--method ID] [--runtime ID]] [--wsl DISTRO]
+    Or: --profile-env [--profile ID] [--prompt-env NAME ...] for sealed saved-profile values.
+    New profile: --new-profile ID --driver DRIVER [--profile-config-file JSON] --prompt-env NAME ...
+    Profile config is separate from server --config; the declared driver validates it before it is saved.
+    Use providers drivers against a running owner for driver IDs and declared key names. Hidden creation requires local-admin v5.
+    Interactive configuration, optional foreground start, then provider login.
+    Startup requires --start or an explicit answer. No service is installed.
+    --open opens the local web app after startup; the default and --no-open keep the browser closed.
+    --open conflicts with --no-start. The web client is served in either start mode.
+    --no-start saves configuration only; --skip-auth starts without provider login.
+    Profile values apply to that saved profile across its supported environments; they do not verify an upstream account.
+    Existing owners are never stopped or adopted. Use auth login for a running owner.
+    Scripts use configure, serve and auth login with explicit flags; setup requires a terminal.
+"#
+
+pub struct SetupCall { pub config: Option<str>, pub start: Option<bool>, pub open: bool, pub sign_in: Option<bool>, pub environment: bool, pub admin: Vec<str> }
+
+pub fn setup_call(args: Vec<str>) -> SetupCall fails { Failure } {
+    let named = ["config", "provider", "method", "runtime", "wsl", "profile", "new-profile", "driver", "profile-config-file"]
+    let known: Vec<Flag> = [takes_texts("prompt-env")]
+    for name in named { known.push(takes_text(name)) }
+    for name in ["start", "no-start", "open", "no-open", "skip-auth", "profile-env"] { known.push(switch(name)) }
+    let g = node_flags(args.slice(1, args.len()), known)?
+    if g.on("start") && g.on("no-start") { fail Failure { text: "Choose --start or --no-start. Run setup --help." } }
+    if g.on("open") && g.on("no-open") { fail Failure { text: "Choose --open or --no-open. Run setup --help." } }
+    if g.on("open") && g.on("no-start") { fail Failure { text: "--open requires starting the server; it cannot be combined with --no-start." } }
+    for name in named { if g.text(name) is .Some(text) && script_trim(text).is_empty() { fail Failure { text: "--$name requires a nonempty value. Run setup --help." } } }
+    if (g.has("method") || g.has("runtime")) && !g.has("provider") { fail Failure { text: "--method/--runtime require --provider to select an exact provider identity." } }
+    if g.has("profile") && g.has("new-profile") { fail Failure { text: "Choose --profile for an existing profile or --new-profile for explicit creation." } }
+    if g.has("driver") && !g.has("new-profile") { fail Failure { text: "--driver requires --new-profile; an existing profile's driver is not changed." } }
+    if g.has("profile-config-file") && !g.has("new-profile") { fail Failure { text: "--profile-config-file requires --new-profile and is separate from server --config." } }
+    if g.has("new-profile") && (!g.has("driver") || !g.has("prompt-env")) { fail Failure { text: "New-profile key setup requires --driver and at least one --prompt-env NAME. Use providers add directly for other profile configuration." } }
+    let account = g.has("provider") || g.has("wsl")
+    let environment = g.on("profile-env") || g.has("profile") || g.has("new-profile") || g.has("prompt-env")
+    if environment && account { fail Failure { text: "Choose provider login options or saved-profile environment setup; these use separate credential paths." } }
+    if (account || environment) && (g.on("no-start") || g.on("skip-auth")) { fail Failure { text: "Authentication options cannot be combined with --no-start or --skip-auth." } }
+    let admin: Vec<str> = if environment { ["providers", if g.has("new-profile") { "add" } else { "configure" }] } else { ["auth", "login"] }
+    for name in if environment { ["new-profile", "profile"] } else { ["provider", "provider"] } { if admin.len() == 2 && g.text(name) is .Some(id) { admin.push(id) } }
+    for (from, flag) in [("driver", "--driver"), ("profile-config-file", "--config-file"), ("method", "--method"), ("runtime", "--runtime"), ("wsl", "--wsl")] { if g.text(from) is .Some(text) { admin.push(flag.clone()); admin.push(text) } }
+    for name in g.all("prompt-env") { admin.push("--prompt-env"); admin.push(name.clone()) }
+    // Refuses a wrong identity now, and not after the start.
+    let checked = admin_call(admin)?
+    if checked.id.is_some() && !environment { let _ = admin_request(checked, .None, .None)? }
+    let begin: Option<bool> = if g.on("start") { .Some(true) } else if g.on("no-start") { .Some(false) } else { .None }
+    let sign_in: Option<bool> = if g.on("skip-auth") { .Some(false) } else if account || environment { .Some(true) } else { .None }
+    SetupCall { config: g.text("config"), start: begin, open: g.on("open"), sign_in, environment, admin }
+}
+
+priv fn yes(question: str, otherwise: bool) -> bool needs { Os } fails { Failure } {
+    match std.text.ascii_lower_str(script_trim(ask(question)?)) {
+        "" => otherwise,
+        "y" | "yes" => true,
+        "n" | "no" => false,
+        _ => fail Failure { text: "Answer yes or no; setup has not saved configuration or started a server." }
+    }
+}
+
+pub fn run_setup(args: Vec<str>, profile: str) -> i64 needs { Sys } fails { Failure } {
+    let call = setup_call(args)?
+    if !terminal(0) { fail Failure { text: "Setup requires an interactive terminal. Use configure, serve and auth login with explicit flags for scripts." } }
+    say("Profile: ${terminal_text(profile)}\nSetup saves configuration and can keep a foreground server in this terminal. It does not install a background service.\n")
+    let begin = if call.start is .Some(chosen_start) { chosen_start } else { yes("Start this profile in the foreground after configuring? [y/N]: ", false)? }
+    let sign_in = begin && (if call.sign_in is .Some(chosen_login) { chosen_login } else { yes("Authenticate a provider after startup? [Y/n]: ", true)? })
+    let line: Vec<str> = if call.config is .Some(path) { ["--config", path.clone()] } else { [] }
+    let path = configure(line, profile, false)?
+    let _ = configure(["--config", path.clone(), "--effective"], profile, false)?
+    if !begin { say("Configuration saved. No server was started and no provider login was attempted. Use serve with this profile when ready.\n"); return 0 }
+    let paths = profile_paths(profile)?
+    if inspect(paths.root).owner == .Live { fail Failure { text: "A Poracode server already runs for this profile. Use auth login for a running owner." } }
+    let program = serve_program(paths.profile, ["--config", path], call.open)?
+    program.input = .Null
+    program.output = .Inherit
+    program.errors = .Inherit
+    let child = told_as(try start(program), "Startup was cancelled; setup did not complete")?
+    await_host(profile, child, "Startup was cancelled; setup did not complete.")?
+    say("Server started in the foreground. Keep this terminal open; Ctrl+C requests its normal drain. Use pairings create from another terminal with the same --base-dir to connect a client.\n")
+    if sign_in {
+        let done = try administer(admin_call(call.admin)?, profile)
+        if done is .Err(Failure { text }) {
+            let again = if call.environment { "providers ${call.admin[1]}" } else { "auth login" }
+            warn_text("Credential setup did not complete. The foreground server remains running; retry $again from another terminal with the same --base-dir, or press Ctrl+C to drain it.\n")
+            let _ = report(text, false)
+        } else if call.environment { say("Saved-profile configuration completed. Upstream account authentication was not verified. The foreground server remains running.\n") }
+        else { say("Provider authentication flow completed. The foreground server remains running.\n") }
+    } else { say("Provider authentication skipped. Use auth login with the same --base-dir when ready.\n") }
+    // From here the terminal belongs to the server, and so does Ctrl+C.
+    let _ = Os.forward_start()
+    Os.forward_to(child.pid)
+    let exit = told(try wait(child))?
+    Os.forward_to(0)
+    exit.code_or(128 + exit.signal)
+}

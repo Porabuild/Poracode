@@ -115,6 +115,13 @@
     ],
     "files": {}
   },
+  "0000 certifying/certificate: init-tls --cert": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Usage: poracode-server init-tls [--json] [--cert <path>] [--key <path>]\n",
+    "sent": [],
+    "files": {}
+  },
   "0000 changing/change: sessions stop t --yes": {
     "code": 0,
     "out": "Session runtime retired: t. Persisted history was preserved.\n",
@@ -154,6 +161,13 @@
     "code": 1,
     "out": "",
     "err": "[poracode] Usage: poracode completion bash|zsh|fish|powershell, or completion --json. Run completion --help.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0000 configuring/configure: configure --host  h ": {
+    "code": 0,
+    "out": "{\n  \"configPath\": \"@/profile.server.json\",\n  \"saved\": true,\n  \"next\": \"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/profile.server.json\\\"\",\n  \"detail\": \"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"\n}\n",
+    "err": "",
     "sent": [],
     "files": {}
   },
@@ -301,6 +315,28 @@
     ],
     "files": {}
   },
+  "0000 opening/ui local: tui": {
+    "code": 0,
+    "out": "",
+    "err": "",
+    "sent": [
+      [
+        2,
+        {
+          "action": "pairings-create",
+          "preset": "operator",
+          "label": "Terminal UI",
+          "ttlMs": 600000
+        }
+      ]
+    ],
+    "files": {
+      "notes": "{\"version\":3,\"appVersion\":\"1.0.0\",\"home\":\"HOME\",\"directory\":\"PWD\",\"args\":{},\"auth\":\"pairing\",\"pairingUrl\":\"http://127.0.0.1:9/#token=near\"}\n",
+      "notes.codes": "",
+      "sub/x": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
+  },
   "0000 projects/projects: projects list": {
     "code": 0,
     "out": "PROJECT ID  NAME  ENVIRONMENT  DIRECTORY  DISABLED\np-1         Näme  posix        /srv/a     false\np-2         Näme  WSL: U       /home/a    true\np-3         Näme  windows      C:\\a       false\nNext page: projects list --limit 50 --cursor c\\u000a2 (same --base-dir).\n",
@@ -438,6 +474,13 @@
         }
       ]
     ],
+    "files": {}
+  },
+  "0000 settling/setup line: setup": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Setup requires an interactive terminal. Use configure, serve and auth login with explicit flags for scripts.\n",
+    "sent": [],
     "files": {}
   },
   "0000 stopping/login: auth login claude --method oauth": {
@@ -594,6 +637,13 @@
     ],
     "files": {}
   },
+  "0001 certifying/certificate: init-tls --bogus": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Usage: poracode-server init-tls [--json] [--cert <path>] [--key <path>]\n",
+    "sent": [],
+    "files": {}
+  },
   "0001 changing/change: sessions stop t --yes --json": {
     "code": 0,
     "out": "{\"formatVersion\":1,\"scope\":\"persisted-profile\",\"threadId\":\"t\",\"retired\":true}\n",
@@ -634,6 +684,13 @@
     "code": 1,
     "out": "",
     "err": "[poracode] Usage: poracode completion bash|zsh|fish|powershell, or completion --json. Run completion --help.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0001 configuring/configure: configure --host  h  --json": {
+    "code": 0,
+    "out": "{\"configPath\":\"@/profile.server.json\",\"saved\":true,\"next\":\"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/profile.server.json\\\"\",\"detail\":\"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"}\n",
+    "err": "",
     "sent": [],
     "files": {}
   },
@@ -736,6 +793,28 @@
       ]
     ],
     "files": {}
+  },
+  "0001 opening/ui local: tui --continue": {
+    "code": 0,
+    "out": "",
+    "err": "",
+    "sent": [
+      [
+        2,
+        {
+          "action": "pairings-create",
+          "preset": "operator",
+          "label": "Terminal UI",
+          "ttlMs": 600000
+        }
+      ]
+    ],
+    "files": {
+      "notes": "{\"version\":3,\"appVersion\":\"1.0.0\",\"home\":\"HOME\",\"directory\":\"PWD\",\"args\":{\"continue\":true},\"auth\":\"pairing\",\"pairingUrl\":\"http://127.0.0.1:9/#token=near\"}\n",
+      "notes.codes": "",
+      "sub/x": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
   },
   "0001 projects/projects: projects list --json": {
     "code": 0,
@@ -880,6 +959,13 @@
         }
       ]
     ],
+    "files": {}
+  },
+  "0001 settling/setup line: setup --start": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Setup requires an interactive terminal. Use configure, serve and auth login with explicit flags for scripts.\n",
+    "sent": [],
     "files": {}
   },
   "0001 stopping/login: auth login claude --method oauth": {
@@ -1043,6 +1129,13 @@
     ],
     "files": {}
   },
+  "0002 certifying/certificate: init-tls x": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Usage: poracode-server init-tls [--json] [--cert <path>] [--key <path>]\n",
+    "sent": [],
+    "files": {}
+  },
   "0002 changing/change: sessions rename t --title   New é  ": {
     "code": 0,
     "out": "Session t: rename.\nTitle: New é\nArchived: no; done: no.\nRuntime unchanged. No history was deleted by this command; existing retention settings still apply.\n",
@@ -1085,6 +1178,13 @@
   "0002 completing/completion: completion bash": {
     "code": 0,
     "out": "# poracode-completion-v1\n_poracode_complete() {\n  local cur=\"${COMP_WORDS[COMP_CWORD]-}\" line prefix trim=\"\" token index last join_next=0\n  local -a before=() reply=()\n  COMPREPLY=()\n  for (( index=1;... 1572 characters, 31139441adb38113821bf141846a09acfdaca79eb6e8538f27d48d01258196e1",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
+  "0002 configuring/configure: configure --host  h ": {
+    "code": 0,
+    "out": "{\n  \"configPath\": \"@/profile.server.json\",\n  \"saved\": true,\n  \"next\": \"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/profile.server.json\\\"\",\n  \"detail\": \"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"\n}\n",
     "err": "",
     "sent": [],
     "files": {}
@@ -1239,6 +1339,28 @@
     ],
     "files": {}
   },
+  "0002 opening/ui local: tui -c": {
+    "code": 0,
+    "out": "",
+    "err": "",
+    "sent": [
+      [
+        2,
+        {
+          "action": "pairings-create",
+          "preset": "operator",
+          "label": "Terminal UI",
+          "ttlMs": 600000
+        }
+      ]
+    ],
+    "files": {
+      "notes": "{\"version\":3,\"appVersion\":\"1.0.0\",\"home\":\"HOME\",\"directory\":\"PWD\",\"args\":{\"continue\":true},\"auth\":\"pairing\",\"pairingUrl\":\"http://127.0.0.1:9/#token=near\"}\n",
+      "notes.codes": "",
+      "sub/x": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
+  },
   "0002 projects/projects: projects list --limit 3 --cursor x": {
     "code": 0,
     "out": "PROJECT ID  NAME  ENVIRONMENT  DIRECTORY  DISABLED\np-1         Näme  posix        /srv/a     false\np-2         Näme  WSL: U       /home/a    true\np-3         Näme  windows      C:\\a       false\nNext page: projects list --limit 3 --cursor c\\u000a2 (same --base-dir).\n",
@@ -1383,6 +1505,13 @@
         }
       ]
     ],
+    "files": {}
+  },
+  "0002 settling/setup line: setup --start --no-start": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Choose --start or --no-start. Run setup --help.\n",
+    "sent": [],
     "files": {}
   },
   "0002 stopping/login: auth login claude --method oauth": {
@@ -1574,6 +1703,13 @@
     ],
     "files": {}
   },
+  "0003 certifying/certificate: init-tls --json=1": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Usage: poracode-server init-tls [--json] [--cert <path>] [--key <path>]\n",
+    "sent": [],
+    "files": {}
+  },
   "0003 changing/change: sessions rename t --title   New é   --json": {
     "code": 0,
     "out": "{\"formatVersion\":1,\"scope\":\"persisted-profile\",\"change\":{\"kind\":\"rename\",\"title\":\"New é\"},\"session\":{\"id\":\"t\",\"projectId\":\"project-1\",\"title\":\"New é\",\"agentKind\":\"codex\",\"presentationMode\":\"gui\",\"storedStatus\":\"idle\",\"archived\":false,\"done\":false,\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"updatedAt\":\"2026-01-02T00:00:00.000Z\"},\"runtime\":\"unchanged\"}\n",
@@ -1617,6 +1753,13 @@
   "0003 completing/completion: --base-dir @/p completion bash": {
     "code": 0,
     "out": "# poracode-completion-v1\n_poracode_complete() {\n  local cur=\"${COMP_WORDS[COMP_CWORD]-}\" line prefix trim=\"\" token index last join_next=0\n  local -a before=() reply=()\n  COMPREPLY=()\n  for (( index=1;... 1572 characters, 31139441adb38113821bf141846a09acfdaca79eb6e8538f27d48d01258196e1",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
+  "0003 configuring/configure: configure --host  h  --json": {
+    "code": 0,
+    "out": "{\"configPath\":\"@/profile.server.json\",\"saved\":true,\"next\":\"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/profile.server.json\\\"\",\"detail\":\"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"}\n",
     "err": "",
     "sent": [],
     "files": {}
@@ -1715,6 +1858,28 @@
       ]
     ],
     "files": {}
+  },
+  "0003 opening/ui local: tui --session t --prompt hé --auto": {
+    "code": 0,
+    "out": "",
+    "err": "",
+    "sent": [
+      [
+        2,
+        {
+          "action": "pairings-create",
+          "preset": "operator",
+          "label": "Terminal UI",
+          "ttlMs": 600000
+        }
+      ]
+    ],
+    "files": {
+      "notes": "{\"version\":3,\"appVersion\":\"1.0.0\",\"home\":\"HOME\",\"directory\":\"PWD\",\"args\":{\"sessionId\":\"t\",\"prompt\":\"hé\",\"auto\":true},\"auth\":\"pairing\",\"pairingUrl\":\"http://127.0.0.1:9/#token=near\"}\n",
+      "notes.codes": "",
+      "sub/x": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
   },
   "0003 projects/projects: projects list --limit 3 --cursor x --json": {
     "code": 0,
@@ -1861,6 +2026,13 @@
         }
       ]
     ],
+    "files": {}
+  },
+  "0003 settling/setup line: setup --open --no-open": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Choose --open or --no-open. Run setup --help.\n",
+    "sent": [],
     "files": {}
   },
   "0003 stopping/sign in: mcp auth login docs": {
@@ -2071,6 +2243,13 @@
     ],
     "files": {}
   },
+  "0004 certifying/certificate: init-tls --key": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Usage: poracode-server init-tls [--json] [--cert <path>] [--key <path>]\n",
+    "sent": [],
+    "files": {}
+  },
   "0004 changing/change: sessions archive t --yes": {
     "code": 0,
     "out": "Session t: archive.\nTitle: Über \\u0007 title\nArchived: yes; done: no.\nRuntime retirement confirmed. No history was deleted by this command; existing retention settings still apply.\n",
@@ -2112,6 +2291,13 @@
   "0004 completing/completion: completion zsh": {
     "code": 0,
     "out": "# poracode-completion-v1\n_poracode_complete() {\n  local -a before reply\n  local cur=\"${words[CURRENT]}\"\n  if (( CURRENT > 2 )); then before=(\"${words[@]:1:CURRENT-2}\"); fi\n  reply=(\"${(@f)$(command po... 782 characters, 2ace02a8c1a1c418f673f23448fb3abb42b548e644d088447c293fc4495959a4",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
+  "0004 configuring/configure: configure --port 0": {
+    "code": 0,
+    "out": "{\n  \"configPath\": \"@/profile.server.json\",\n  \"saved\": true,\n  \"next\": \"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/profile.server.json\\\"\",\n  \"detail\": \"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"\n}\n",
     "err": "",
     "sent": [],
     "files": {}
@@ -2270,6 +2456,28 @@
     ],
     "files": {}
   },
+  "0004 opening/ui local: tui --repo web@main --repo x": {
+    "code": 0,
+    "out": "",
+    "err": "",
+    "sent": [
+      [
+        2,
+        {
+          "action": "pairings-create",
+          "preset": "operator",
+          "label": "Terminal UI",
+          "ttlMs": 600000
+        }
+      ]
+    ],
+    "files": {
+      "notes": "{\"version\":3,\"appVersion\":\"1.0.0\",\"home\":\"HOME\",\"directory\":\"PWD\",\"args\":{\"repositories\":[\"web@main\",\"x\"]},\"auth\":\"pairing\",\"pairingUrl\":\"http://127.0.0.1:9/#token=near\"}\n",
+      "notes.codes": "",
+      "sub/x": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
+  },
   "0004 projects/projects: projects inspect p-2": {
     "code": 0,
     "out": "Project: Näme\nID: p-2\nDirectory: \\\\wsl$\\U\\home\\a\n",
@@ -2410,6 +2618,13 @@
         }
       ]
     ],
+    "files": {}
+  },
+  "0004 settling/setup line: setup --open --no-start": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] --open requires starting the server; it cannot be combined with --no-start.\n",
+    "sent": [],
     "files": {}
   },
   "0004 stopping/export: sessions export t": {
@@ -2654,6 +2869,13 @@
     "sent": [],
     "files": {}
   },
+  "0005 configuring/configure: configure --port 0 --json": {
+    "code": 0,
+    "out": "{\"configPath\":\"@/profile.server.json\",\"saved\":true,\"next\":\"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/profile.server.json\\\"\",\"detail\":\"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0005 confirming/question: sessions stop thread-1": {
     "code": 0,
     "out": "Session runtime retired: thread-1. Persisted history was preserved.\n",
@@ -2770,6 +2992,28 @@
       ]
     ],
     "files": {}
+  },
+  "0005 opening/ui local: tui sub": {
+    "code": 0,
+    "out": "",
+    "err": "",
+    "sent": [
+      [
+        2,
+        {
+          "action": "pairings-create",
+          "preset": "operator",
+          "label": "Terminal UI",
+          "ttlMs": 600000
+        }
+      ]
+    ],
+    "files": {
+      "notes": "{\"version\":3,\"appVersion\":\"1.0.0\",\"home\":\"HOME\",\"directory\":\"PWD\",\"args\":{},\"auth\":\"pairing\",\"pairingUrl\":\"http://127.0.0.1:9/#token=near\"}\n",
+      "notes.codes": "",
+      "sub/x": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
   },
   "0005 projects/projects: projects inspect p-2 --json": {
     "code": 0,
@@ -2916,6 +3160,13 @@
         }
       ]
     ],
+    "files": {}
+  },
+  "0005 settling/setup line: setup --config=": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] --config requires a nonempty value. Run setup --help.\n",
+    "sent": [],
     "files": {}
   },
   "0005 stopping/export: sessions export t --output o": {
@@ -3163,6 +3414,13 @@
     "sent": [],
     "files": {}
   },
+  "0006 configuring/configure: configure --port 0": {
+    "code": 0,
+    "out": "{\n  \"configPath\": \"@/profile.server.json\",\n  \"saved\": true,\n  \"next\": \"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/profile.server.json\\\"\",\n  \"detail\": \"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"\n}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0006 confirming/question: sessions stop thread-1": {
     "code": 1,
     "out": "",
@@ -3310,6 +3568,27 @@
     ],
     "files": {}
   },
+  "0006 opening/ui bare: ": {
+    "code": 0,
+    "out": "",
+    "err": "",
+    "sent": [
+      [
+        2,
+        {
+          "action": "pairings-create",
+          "preset": "operator",
+          "label": "Terminal UI",
+          "ttlMs": 600000
+        }
+      ]
+    ],
+    "files": {
+      "notes": "{\"version\":3,\"appVersion\":\"1.0.0\",\"home\":\"HOME\",\"directory\":\"PWD\",\"args\":{},\"auth\":\"pairing\",\"pairingUrl\":\"http://127.0.0.1:9/#token=near\"}\n",
+      "notes.codes": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
+  },
   "0006 projects/projects: projects add new": {
     "code": 0,
     "out": "Registered: Näme\nID: p-1\nDirectory: @/work/new\n",
@@ -3449,6 +3728,13 @@
         }
       ]
     ],
+    "files": {}
+  },
+  "0006 settling/setup line: setup --provider  ": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] --provider requires a nonempty value. Run setup --help.\n",
+    "sent": [],
     "files": {}
   },
   "0006 wrong_replies/other target: sessions stop a --yes": {
@@ -3666,6 +3952,13 @@
     "sent": [],
     "files": {}
   },
+  "0007 configuring/configure: configure --port 0 --json": {
+    "code": 0,
+    "out": "{\"configPath\":\"@/profile.server.json\",\"saved\":true,\"next\":\"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/profile.server.json\\\"\",\"detail\":\"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0007 confirming/question: sessions stop thread-1": {
     "code": 1,
     "out": "",
@@ -3761,6 +4054,27 @@
       ]
     ],
     "files": {}
+  },
+  "0007 opening/ui code: tui": {
+    "code": 5,
+    "out": "",
+    "err": "",
+    "sent": [
+      [
+        2,
+        {
+          "action": "pairings-create",
+          "preset": "operator",
+          "label": "Terminal UI",
+          "ttlMs": 600000
+        }
+      ]
+    ],
+    "files": {
+      "notes": "{\"version\":3,\"appVersion\":\"1.0.0\",\"home\":\"HOME\",\"directory\":\"PWD\",\"args\":{},\"auth\":\"pairing\",\"pairingUrl\":\"http://127.0.0.1:9/#token=near\"}\n",
+      "notes.codes": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
   },
   "0007 projects/projects: projects add new --json": {
     "code": 0,
@@ -3907,6 +4221,13 @@
         }
       ]
     ],
+    "files": {}
+  },
+  "0007 settling/setup line: setup --method m": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] --method/--runtime require --provider to select an exact provider identity.\n",
+    "sent": [],
     "files": {}
   },
   "0007 wrong_replies/other target: sessions stop a --yes --json": {
@@ -4098,6 +4419,13 @@
     "code": 0,
     "out": "# poracode-completion-v1\nif ($PSVersionTable.PSVersion.Major -lt 7) { throw 'Poracode completion requires PowerShell 7.' }\nRegister-ArgumentCompleter -Native -CommandName poracode -ScriptBlock {\n  par... 1570 characters, e8f556e402a0d35bfd83b9c37fc0e99caa9d29d77ea8957568182daec89db2a7",
     "err": "",
+    "sent": [],
+    "files": {}
+  },
+  "0008 configuring/configure: configure --port 70000": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Invalid server configuration: port: Too big: expected number to be <=65535\n",
     "sent": [],
     "files": {}
   },
@@ -4297,6 +4625,17 @@
     "sent": [],
     "files": {}
   },
+  "0008 opening/ui session: tui": {
+    "code": 0,
+    "out": "",
+    "err": "",
+    "sent": [],
+    "files": {
+      "notes": "{\"version\":3,\"appVersion\":\"1.0.0\",\"home\":\"HOME\",\"directory\":\"PWD\",\"args\":{},\"auth\":\"session\"}\n",
+      "notes.codes": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
+  },
   "0008 projects/projects: projects add ../old/./b/ --name  N ": {
     "code": 0,
     "out": "Existing: Näme\nID: p-1\nDirectory: @/old/b\n",
@@ -4451,6 +4790,13 @@
         }
       ]
     ],
+    "files": {}
+  },
+  "0008 settling/setup line: setup --runtime r": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] --method/--runtime require --provider to select an exact provider identity.\n",
+    "sent": [],
     "files": {}
   },
   "0008 wrong_replies/other target: sessions rename a --title New": {
@@ -4641,6 +4987,13 @@
     "sent": [],
     "files": {}
   },
+  "0009 configuring/configure: configure --port 70000 --json": {
+    "code": 1,
+    "out": "{\"ok\":false,\"error\":\"Invalid server configuration: port: Too big: expected number to be <=65535\"}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0009 confirming/question: sessions stop thread-1": {
     "code": 0,
     "out": "Session runtime retired: thread-1. Persisted history was preserved.\n",
@@ -4802,6 +5155,34 @@
     "sent": [],
     "files": {}
   },
+  "0009 opening/ui session refused: tui -c": {
+    "code": 0,
+    "out": "",
+    "err": "",
+    "sent": [
+      [
+        2,
+        {
+          "action": "pairings-create",
+          "preset": "operator",
+          "label": "Terminal UI",
+          "ttlMs": 600000
+        }
+      ],
+      [
+        1,
+        {
+          "action": "clients-revoke",
+          "sessionId": "old-1"
+        }
+      ]
+    ],
+    "files": {
+      "notes": "{\"version\":3,\"appVersion\":\"1.0.0\",\"home\":\"HOME\",\"directory\":\"PWD\",\"args\":{\"continue\":true},\"auth\":\"session\"}\n{\"version\":3,\"appVersion\":\"1.0.0\",\"home\":\"HOME\",\"directory\":\"PWD\",\"args\":{\"continue\":true},\"auth\":\"pairing\",\"pairingUrl\":\"http://127.0.0.1:9/#token=near\"}\n",
+      "notes.codes": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
+  },
   "0009 projects/projects: projects add ../old/./b/ --name  N  --json": {
     "code": 0,
     "out": "{\"formatVersion\":1,\"scope\":\"persisted-profile\",\"project\":{\"id\":\"p-1\",\"name\":\"Näme\",\"location\":{\"kind\":\"posix\",\"path\":\"@/old/b\"},\"disabled\":false,\"createdAt\":\"2026\"},\"created\":false}\n",
@@ -4943,6 +5324,13 @@
         }
       ]
     ],
+    "files": {}
+  },
+  "0009 settling/setup line: setup --profile a --new-profile b": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Choose --profile for an existing profile or --new-profile for explicit creation.\n",
+    "sent": [],
     "files": {}
   },
   "0009 wrong_replies/other target: sessions rename a --title New --json": {
@@ -5144,6 +5532,13 @@
     "sent": [],
     "files": {}
   },
+  "0010 configuring/configure: configure --port 70000": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Invalid server configuration: port: Too big: expected number to be <=65535\n",
+    "sent": [],
+    "files": {}
+  },
   "0010 confirming/without terminal: sessions archive thread-1": {
     "code": 1,
     "out": "",
@@ -5333,6 +5728,34 @@
     "sent": [],
     "files": {}
   },
+  "0010 opening/ui session refused twice: tui": {
+    "code": 77,
+    "out": "",
+    "err": "",
+    "sent": [
+      [
+        2,
+        {
+          "action": "pairings-create",
+          "preset": "operator",
+          "label": "Terminal UI",
+          "ttlMs": 600000
+        }
+      ],
+      [
+        1,
+        {
+          "action": "clients-revoke",
+          "sessionId": "old-1"
+        }
+      ]
+    ],
+    "files": {
+      "notes": "{\"version\":3,\"appVersion\":\"1.0.0\",\"home\":\"HOME\",\"directory\":\"PWD\",\"args\":{},\"auth\":\"session\"}\n{\"version\":3,\"appVersion\":\"1.0.0\",\"home\":\"HOME\",\"directory\":\"PWD\",\"args\":{},\"auth\":\"pairing\",\"pairingUrl\":\"http://127.0.0.1:9/#token=near\"}\n",
+      "notes.codes": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
+  },
   "0010 projects/projects: projects add /": {
     "code": 0,
     "out": "Existing: Näme\nID: p-1\nDirectory: /\n",
@@ -5471,6 +5894,13 @@
         }
       ]
     ],
+    "files": {}
+  },
+  "0010 settling/setup line: setup --driver d": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] --driver requires --new-profile; an existing profile's driver is not changed.\n",
+    "sent": [],
     "files": {}
   },
   "0010 wrong_replies/other target: sessions archive a --yes": {
@@ -5662,6 +6092,13 @@
     "sent": [],
     "files": {}
   },
+  "0011 configuring/configure: configure --port 70000 --json": {
+    "code": 1,
+    "out": "{\"ok\":false,\"error\":\"Invalid server configuration: port: Too big: expected number to be <=65535\"}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0011 confirming/without terminal: sessions archive thread-1 --json": {
     "code": 1,
     "out": "{\"ok\":false,\"error\":\"Session archive retires its live runtime. Pass --yes with the exact thread ID to confirm. Existing history-retention settings still apply.\"}\n",
@@ -5808,6 +6245,27 @@
     "sent": [],
     "files": {}
   },
+  "0011 opening/ui session unusable: tui": {
+    "code": 0,
+    "out": "",
+    "err": "",
+    "sent": [
+      [
+        2,
+        {
+          "action": "pairings-create",
+          "preset": "operator",
+          "label": "Terminal UI",
+          "ttlMs": 600000
+        }
+      ]
+    ],
+    "files": {
+      "notes": "{\"version\":3,\"appVersion\":\"1.0.0\",\"home\":\"HOME\",\"directory\":\"PWD\",\"args\":{},\"auth\":\"pairing\",\"pairingUrl\":\"http://127.0.0.1:9/#token=near\"}\n",
+      "notes.codes": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
+  },
   "0011 projects/projects: projects add / --json": {
     "code": 0,
     "out": "{\"formatVersion\":1,\"scope\":\"persisted-profile\",\"project\":{\"id\":\"p-1\",\"name\":\"Näme\",\"location\":{\"kind\":\"posix\",\"path\":\"/\"},\"disabled\":false,\"createdAt\":\"2026\"},\"created\":false}\n",
@@ -5915,6 +6373,13 @@
     "code": 1,
     "out": "",
     "err": "[poracode] [\n  {\n    \"origin\": \"string\",\n    \"code\": \"too_small\",\n    \"minimum\": 1,\n    \"inclusive\": true,\n    \"path\": [],\n    \"message\": \"Too small: expected string to have >=1 characters\"\n  },\n  {\n    \"code\": \"custom\",\n    \"path\": [],\n    \"message\": \"Run requires a plain prompt. Use an interactive client for slash commands.\"\n  }\n]\n",
+    "sent": [],
+    "files": {}
+  },
+  "0011 settling/setup line: setup --profile-config-file f": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] --profile-config-file requires --new-profile and is separate from server --config.\n",
     "sent": [],
     "files": {}
   },
@@ -6034,7 +6499,14 @@
   },
   "0012 completing/completion: completion --json": {
     "code": 0,
-    "out": "{\"formatVersion\":1,\"command\":\"poracode\",\"shells\":[\"bash\",\"zsh\",\"fish\",\"powershell\"],\"globalOptions\":{\"--help\":{\"kind\":\"flag\"},\"-h\":{\"kind\":\"flag\"},\"--base-dir\":{\"kind\":\"file\"}},\"commands\":{\"\":{\"subcom... 12143 characters, 3ad0824f8a7be91481b9bf663f317b11e38a3b25ccf0d3965064388bcc4bc128",
+    "out": "{\"formatVersion\":1,\"command\":\"poracode\",\"shells\":[\"bash\",\"zsh\",\"fish\",\"powershell\"],\"globalOptions\":{\"--help\":{\"kind\":\"flag\"},\"-h\":{\"kind\":\"flag\"},\"--base-dir\":{\"kind\":\"file\"}},\"commands\":{\"\":{\"subcom... 12060 characters, 77e7caa073215c56fba2d00031f70397112e3adce7560af253f025a3b8903f9f",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
+  "0012 configuring/configure: configure --host h --port 5 --bind-mode tailnet --log-level debug --log-max-bytes 65536 --lo": {
+    "code": 0,
+    "out": "{\n  \"configPath\": \"@/profile.server.json\",\n  \"saved\": true,\n  \"next\": \"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/profile.server.json\\\"\",\n  \"detail\": \"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"\n}\n",
     "err": "",
     "sent": [],
     "files": {}
@@ -6114,6 +6586,27 @@
     "sent": [],
     "files": {}
   },
+  "0012 opening/ui session unusable: tui": {
+    "code": 0,
+    "out": "",
+    "err": "",
+    "sent": [
+      [
+        2,
+        {
+          "action": "pairings-create",
+          "preset": "operator",
+          "label": "Terminal UI",
+          "ttlMs": 600000
+        }
+      ]
+    ],
+    "files": {
+      "notes": "{\"version\":3,\"appVersion\":\"1.0.0\",\"home\":\"HOME\",\"directory\":\"PWD\",\"args\":{},\"auth\":\"pairing\",\"pairingUrl\":\"http://127.0.0.1:9/#token=near\"}\n",
+      "notes.codes": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
+  },
   "0012 projects/projects: projects list x": {
     "code": 1,
     "out": "",
@@ -6170,6 +6663,13 @@
     "code": 1,
     "out": "",
     "err": "[poracode] [\n  {\n    \"code\": \"custom\",\n    \"path\": [],\n    \"message\": \"Run requires a plain prompt. Use an interactive client for slash commands.\"\n  }\n]\n",
+    "sent": [],
+    "files": {}
+  },
+  "0012 settling/setup line: setup --new-profile p": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] New-profile key setup requires --driver and at least one --prompt-env NAME. Use providers add directly for other profile configuration.\n",
     "sent": [],
     "files": {}
   },
@@ -6290,7 +6790,14 @@
   },
   "0013 completing/completion: --base-dir @/p completion --json": {
     "code": 0,
-    "out": "{\"formatVersion\":1,\"command\":\"poracode\",\"shells\":[\"bash\",\"zsh\",\"fish\",\"powershell\"],\"globalOptions\":{\"--help\":{\"kind\":\"flag\"},\"-h\":{\"kind\":\"flag\"},\"--base-dir\":{\"kind\":\"file\"}},\"commands\":{\"\":{\"subcom... 12143 characters, 3ad0824f8a7be91481b9bf663f317b11e38a3b25ccf0d3965064388bcc4bc128",
+    "out": "{\"formatVersion\":1,\"command\":\"poracode\",\"shells\":[\"bash\",\"zsh\",\"fish\",\"powershell\"],\"globalOptions\":{\"--help\":{\"kind\":\"flag\"},\"-h\":{\"kind\":\"flag\"},\"--base-dir\":{\"kind\":\"file\"}},\"commands\":{\"\":{\"subcom... 12060 characters, 77e7caa073215c56fba2d00031f70397112e3adce7560af253f025a3b8903f9f",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
+  "0013 configuring/configure: configure --host h --port 5 --bind-mode tailnet --log-level debug --log-max-bytes 65536 --lo": {
+    "code": 0,
+    "out": "{\"configPath\":\"@/profile.server.json\",\"saved\":true,\"next\":\"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/profile.server.json\\\"\",\"detail\":\"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"}\n",
     "err": "",
     "sent": [],
     "files": {}
@@ -6348,6 +6855,27 @@
     "sent": [],
     "files": {}
   },
+  "0013 opening/ui session unusable: tui": {
+    "code": 0,
+    "out": "",
+    "err": "",
+    "sent": [
+      [
+        2,
+        {
+          "action": "pairings-create",
+          "preset": "operator",
+          "label": "Terminal UI",
+          "ttlMs": 600000
+        }
+      ]
+    ],
+    "files": {
+      "notes": "{\"version\":3,\"appVersion\":\"1.0.0\",\"home\":\"HOME\",\"directory\":\"PWD\",\"args\":{},\"auth\":\"pairing\",\"pairingUrl\":\"http://127.0.0.1:9/#token=near\"}\n",
+      "notes.codes": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
+  },
   "0013 projects/projects: projects list x --json": {
     "code": 1,
     "out": "{\"ok\":false,\"error\":\"Specify one project ID for inspect, or an existing directory for add. Run projects --help.\"}\n",
@@ -6404,6 +6932,13 @@
     "code": 1,
     "out": "",
     "err": "[poracode] [\n  {\n    \"code\": \"custom\",\n    \"path\": [],\n    \"message\": \"Run requires a plain prompt. Use an interactive client for slash commands.\"\n  }\n]\n",
+    "sent": [],
+    "files": {}
+  },
+  "0013 settling/setup line: setup --new-profile p --driver claude": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] New-profile key setup requires --driver and at least one --prompt-env NAME. Use providers add directly for other profile configuration.\n",
     "sent": [],
     "files": {}
   },
@@ -6513,6 +7048,13 @@
     "sent": [],
     "files": {}
   },
+  "0014 configuring/configure: configure --host h --port 5 --bind-mode tailnet --log-level debug --log-max-bytes 65536 --lo": {
+    "code": 0,
+    "out": "{\n  \"configPath\": \"@/profile.server.json\",\n  \"saved\": true,\n  \"next\": \"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/profile.server.json\\\"\",\n  \"detail\": \"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"\n}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0014 confirming/question: sessions archive thread-1": {
     "code": 1,
     "out": "",
@@ -6592,6 +7134,27 @@
     "err": "[poracode] Usage: poracode auth list|accounts|methods|login|logout [provider].\n",
     "sent": [],
     "files": {}
+  },
+  "0014 opening/ui no local link: tui": {
+    "code": 0,
+    "out": "",
+    "err": "",
+    "sent": [
+      [
+        2,
+        {
+          "action": "pairings-create",
+          "preset": "operator",
+          "label": "Terminal UI",
+          "ttlMs": 600000
+        }
+      ]
+    ],
+    "files": {
+      "notes": "{\"version\":3,\"appVersion\":\"1.0.0\",\"home\":\"HOME\",\"directory\":\"PWD\",\"args\":{},\"auth\":\"pairing\",\"pairingUrl\":\"https://box.example/#token=far\"}\n",
+      "notes.codes": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
   },
   "0014 projects/projects: projects inspect": {
     "code": 1,
@@ -6688,6 +7251,13 @@
     "code": 1,
     "out": "",
     "err": "[poracode] The encoded data was not valid for encoding utf-8\n",
+    "sent": [],
+    "files": {}
+  },
+  "0014 settling/setup line: setup --new-profile p --prompt-env A": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] New-profile key setup requires --driver and at least one --prompt-env NAME. Use providers add directly for other profile configuration.\n",
     "sent": [],
     "files": {}
   },
@@ -6796,6 +7366,13 @@
     "sent": [],
     "files": {}
   },
+  "0015 configuring/configure: configure --host h --port 5 --bind-mode tailnet --log-level debug --log-max-bytes 65536 --lo": {
+    "code": 0,
+    "out": "{\"configPath\":\"@/profile.server.json\",\"saved\":true,\"next\":\"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/profile.server.json\\\"\",\"detail\":\"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0015 confirming/question: sessions archive thread-1": {
     "code": 0,
     "out": "Session thread-1: archive.\nTitle: Über \\u0007 title\nArchived: yes; done: no.\nRuntime retirement confirmed. No history was deleted by this command; existing retention settings still apply.\n",
@@ -6877,6 +7454,26 @@
     "err": "",
     "sent": [],
     "files": {}
+  },
+  "0015 opening/ui refused pairing: tui": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] busy\r\n",
+    "sent": [
+      [
+        2,
+        {
+          "action": "pairings-create",
+          "preset": "operator",
+          "label": "Terminal UI",
+          "ttlMs": 600000
+        }
+      ]
+    ],
+    "files": {
+      "notes.codes": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
   },
   "0015 projects/projects: projects inspect --json": {
     "code": 1,
@@ -6984,6 +7581,13 @@
     "code": 1,
     "out": "",
     "err": "[poracode] [\n  {\n    \"origin\": \"string\",\n    \"code\": \"too_big\",\n    \"maximum\": 16384,\n    \"inclusive\": true,\n    \"path\": [],\n    \"message\": \"Too big: expected string to have <=16384 characters\"\n  }\n]\n",
+    "sent": [],
+    "files": {}
+  },
+  "0015 settling/setup line: setup --profile p --provider q": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Choose provider login options or saved-profile environment setup; these use separate credential paths.\n",
     "sent": [],
     "files": {}
   },
@@ -7095,6 +7699,13 @@
     "sent": [],
     "files": {}
   },
+  "0016 configuring/configure: configure --tls-cert c.pem --tls-key ../k.pem": {
+    "code": 0,
+    "out": "{\n  \"configPath\": \"@/profile.server.json\",\n  \"saved\": true,\n  \"next\": \"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/profile.server.json\\\"\",\n  \"detail\": \"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"\n}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0016 confirming/question: sessions archive thread-1": {
     "code": 1,
     "out": "",
@@ -7155,6 +7766,17 @@
       ]
     ],
     "files": {}
+  },
+  "0016 opening/ui pair: tui --pair https://box.example/#token=t": {
+    "code": 0,
+    "out": "",
+    "err": "",
+    "sent": [],
+    "files": {
+      "notes": "{\"version\":3,\"appVersion\":\"1.0.0\",\"home\":\"HOME\",\"directory\":\"PWD\",\"args\":{},\"server\":{\"id\":\"s-567dcbb231df\",\"name\":\"box.example\"},\"auth\":\"pairing\",\"pairingUrl\":\"https://box.example/#token=t\"}\n",
+      "notes.codes": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
   },
   "0016 projects/projects: projects inspect  ": {
     "code": 1,
@@ -7218,6 +7840,13 @@
     "code": 1,
     "out": "",
     "err": "[poracode] Run prompt stdin exceeds 64 KiB.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0016 settling/setup line: setup --profile-env --wsl Ubuntu": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Choose provider login options or saved-profile environment setup; these use separate credential paths.\n",
     "sent": [],
     "files": {}
   },
@@ -7330,6 +7959,13 @@
     "sent": [],
     "files": {}
   },
+  "0017 configuring/configure: configure --tls-cert c.pem --tls-key ../k.pem --json": {
+    "code": 0,
+    "out": "{\"configPath\":\"@/profile.server.json\",\"saved\":true,\"next\":\"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/profile.server.json\\\"\",\"detail\":\"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0017 confirming/question: sessions archive thread-1": {
     "code": 1,
     "out": "",
@@ -7409,6 +8045,17 @@
     "err": "[poracode] Specify a provider ID. Run poracode providers list --json.\n",
     "sent": [],
     "files": {}
+  },
+  "0017 opening/ui pair: tui --pair https://box.example:3100/pair#token=t&fp=x": {
+    "code": 0,
+    "out": "",
+    "err": "",
+    "sent": [],
+    "files": {
+      "notes": "{\"version\":3,\"appVersion\":\"1.0.0\",\"home\":\"HOME\",\"directory\":\"PWD\",\"args\":{},\"server\":{\"id\":\"s-5b54ca7de0c6\",\"name\":\"box.example\"},\"auth\":\"pairing\",\"pairingUrl\":\"https://box.example:3100/pair#token=t&fp=x\"}\n",
+      "notes.codes": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
   },
   "0017 projects/projects: projects inspect   --json": {
     "code": 1,
@@ -7498,6 +8145,13 @@
         }
       ]
     ],
+    "files": {}
+  },
+  "0017 settling/setup line: setup --provider p --no-start": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Authentication options cannot be combined with --no-start or --skip-auth.\n",
+    "sent": [],
     "files": {}
   },
   "0017 wrong_replies/other target: mcp enable a --json": {
@@ -7622,6 +8276,13 @@
     "code": 1,
     "out": "",
     "err": "[poracode] Usage: poracode completion bash|zsh|fish|powershell, or completion --json. Run completion --help.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0018 configuring/configure: configure --tls-cert c.pem --tls-key ../k.pem": {
+    "code": 0,
+    "out": "{\n  \"configPath\": \"@/profile.server.json\",\n  \"saved\": true,\n  \"next\": \"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/profile.server.json\\\"\",\n  \"detail\": \"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"\n}\n",
+    "err": "",
     "sent": [],
     "files": {}
   },
@@ -7752,6 +8413,17 @@
     "sent": [],
     "files": {}
   },
+  "0018 opening/ui pair: tui --pair https://app.example/?host=http%3A%2F%2F10.0.0.1%3A5%2Fa%2Findex.html#token=t": {
+    "code": 0,
+    "out": "",
+    "err": "",
+    "sent": [],
+    "files": {
+      "notes": "{\"version\":3,\"appVersion\":\"1.0.0\",\"home\":\"HOME\",\"directory\":\"PWD\",\"args\":{},\"server\":{\"id\":\"s-b30d3d54185e\",\"name\":\"10.0.0.1\"},\"auth\":\"pairing\",\"pairingUrl\":\"https://app.example/?host=http%3A%2F%2F10.0.0.1%3A5%2Fa%2Findex.html#token=t\"}\n",
+      "notes.codes": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
+  },
   "0018 projects/projects: projects add a b": {
     "code": 1,
     "out": "",
@@ -7843,6 +8515,13 @@
         }
       ]
     ],
+    "files": {}
+  },
+  "0018 settling/setup line: setup --provider p --skip-auth": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Authentication options cannot be combined with --no-start or --skip-auth.\n",
+    "sent": [],
     "files": {}
   },
   "0018 wrong_replies/other target: mcp remove a --yes": {
@@ -7970,6 +8649,13 @@
     "sent": [],
     "files": {}
   },
+  "0019 configuring/configure: configure --tls-cert c.pem --tls-key ../k.pem --json": {
+    "code": 0,
+    "out": "{\"configPath\":\"@/profile.server.json\",\"saved\":true,\"next\":\"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/profile.server.json\\\"\",\"detail\":\"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0019 confirming/question: sessions archive thread-1": {
     "code": 0,
     "out": "Session thread-1: archive.\nTitle: Über \\u0007 title\nArchived: yes; done: no.\nRuntime retirement confirmed. No history was deleted by this command; existing retention settings still apply.\n",
@@ -8051,6 +8737,17 @@
     "err": "[poracode] Specify a provider ID. Run poracode providers list --json.\n",
     "sent": [],
     "files": {}
+  },
+  "0019 opening/ui pair: tui --pair https://[::1]:8/x/y/#token=a%20b": {
+    "code": 0,
+    "out": "",
+    "err": "",
+    "sent": [],
+    "files": {
+      "notes": "{\"version\":3,\"appVersion\":\"1.0.0\",\"home\":\"HOME\",\"directory\":\"PWD\",\"args\":{},\"server\":{\"id\":\"s-a9fc087e9d64\",\"name\":\"[::1]\"},\"auth\":\"pairing\",\"pairingUrl\":\"https://[::1]:8/x/y/#token=a%20b\"}\n",
+      "notes.codes": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
   },
   "0019 projects/projects: projects add a b --json": {
     "code": 1,
@@ -8148,6 +8845,13 @@
         }
       ]
     ],
+    "files": {}
+  },
+  "0019 settling/setup line: setup --profile p --skip-auth": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Authentication options cannot be combined with --no-start or --skip-auth.\n",
+    "sent": [],
     "files": {}
   },
   "0019 wrong_replies/other target: mcp remove a --yes --json": {
@@ -8252,6 +8956,13 @@
     "code": 1,
     "out": "",
     "err": "[poracode] Unsupported completion query version. Regenerate the completion script using this CLI.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0020 configuring/configure: configure --tls-cert c.pem": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Set --tls-cert and --tls-key together, or run init-tls first.\n",
     "sent": [],
     "files": {}
   },
@@ -8372,6 +9083,16 @@
     "sent": [],
     "files": {}
   },
+  "0020 opening/ui pair: tui --pair https://box.example/": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] That is not a Poracode pairing link. Copy a fresh link from the other host.\r\n",
+    "sent": [],
+    "files": {
+      "notes.codes": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
+  },
   "0020 projects/projects: projects list --limit 0": {
     "code": 1,
     "out": "",
@@ -8471,6 +9192,13 @@
         }
       ]
     ],
+    "files": {}
+  },
+  "0020 settling/setup line: setup --bogus": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Unknown option '--bogus'\n",
+    "sent": [],
     "files": {}
   },
   "0020 wrong_replies/other target: providers list": {
@@ -8579,6 +9307,13 @@
     "sent": [],
     "files": {}
   },
+  "0021 configuring/configure: configure --tls-cert c.pem --json": {
+    "code": 1,
+    "out": "{\"ok\":false,\"error\":\"Set --tls-cert and --tls-key together, or run init-tls first.\"}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0021 confirming/without terminal: sessions done thread-1 --json": {
     "code": 1,
     "out": "{\"ok\":false,\"error\":\"Session done retires its live runtime. Pass --yes with the exact thread ID to confirm. Existing history-retention settings still apply.\"}\n",
@@ -8623,6 +9358,16 @@
     "err": "[poracode] Usage: poracode sessions list|inspect|stop|rename|archive|unarchive|done|reopen [thread-id]. Run sessions --help.\n",
     "sent": [],
     "files": {}
+  },
+  "0021 opening/ui pair: tui --pair https://box.example/#token=": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] That is not a Poracode pairing link. Copy a fresh link from the other host.\r\n",
+    "sent": [],
+    "files": {
+      "notes.codes": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
   },
   "0021 projects/projects: projects list --limit 0 --json": {
     "code": 1,
@@ -8722,6 +9467,13 @@
     ],
     "files": {}
   },
+  "0021 settling/setup line: setup extra": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Unexpected argument 'extra'. This command does not take positional arguments\n",
+    "sent": [],
+    "files": {}
+  },
   "0021 wrong_replies/other target: providers list --json": {
     "code": 1,
     "out": "{\"ok\":false,\"error\":\"The owner returned a different provider observation scope; no inventory was printed.\"}\n",
@@ -8818,6 +9570,13 @@
     "sent": [],
     "files": {}
   },
+  "0022 configuring/configure: configure --tls-cert c.pem": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Set --tls-cert and --tls-key together, or run init-tls first.\n",
+    "sent": [],
+    "files": {}
+  },
   "0022 confirming/question: sessions done thread-1": {
     "code": 0,
     "out": "Session thread-1: done.\nTitle: Über \\u0007 title\nArchived: no; done: yes.\nRuntime retirement confirmed. No history was deleted by this command; existing retention settings still apply.\n",
@@ -8909,6 +9668,16 @@
     "err": "[poracode] Usage: poracode sessions list|inspect|stop|rename|archive|unarchive|done|reopen [thread-id]. Run sessions --help.\n",
     "sent": [],
     "files": {}
+  },
+  "0022 opening/ui pair: tui --pair nonsense": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] That is not a Poracode pairing link. Copy a fresh link from the other host.\r\n",
+    "sent": [],
+    "files": {
+      "notes.codes": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
   },
   "0022 projects/projects: projects list --limit 05": {
     "code": 1,
@@ -9011,6 +9780,13 @@
     ],
     "files": {}
   },
+  "0022 settling/setup line: setup -x": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Unknown option '-x'\n",
+    "sent": [],
+    "files": {}
+  },
   "0022 wrong_replies/other target: providers list --refresh": {
     "code": 1,
     "out": "",
@@ -9108,6 +9884,13 @@
     "sent": [],
     "files": {}
   },
+  "0023 configuring/configure: configure --tls-cert c.pem --json": {
+    "code": 1,
+    "out": "{\"ok\":false,\"error\":\"Set --tls-cert and --tls-key together, or run init-tls first.\"}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0023 confirming/question: sessions done thread-1": {
     "code": 1,
     "out": "",
@@ -9144,6 +9927,17 @@
     "err": "[poracode] Usage: poracode sessions list|inspect|stop|rename|archive|unarchive|done|reopen [thread-id]. Run sessions --help.\n",
     "sent": [],
     "files": {}
+  },
+  "0023 opening/ui pair: tui --pair https://box.example/#token=t --name  My box ": {
+    "code": 77,
+    "out": "",
+    "err": "The saved session for My box expired or was revoked. Create a pairing link on that host and run: poracode tui --pair <link>\r\n",
+    "sent": [],
+    "files": {
+      "notes": "{\"version\":3,\"appVersion\":\"1.0.0\",\"home\":\"HOME\",\"directory\":\"PWD\",\"args\":{},\"server\":{\"id\":\"s-567dcbb231df\",\"name\":\"My box\"},\"auth\":\"pairing\",\"pairingUrl\":\"https://box.example/#token=t\"}\n",
+      "notes.codes": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
   },
   "0023 projects/projects: projects list --limit 05 --json": {
     "code": 1,
@@ -9243,6 +10037,13 @@
     ],
     "files": {}
   },
+  "0023 settling/setup line: setup --config": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Option '--config <value>' argument missing\n",
+    "sent": [],
+    "files": {}
+  },
   "0023 wrong_replies/other target: providers list --refresh --json": {
     "code": 1,
     "out": "{\"ok\":false,\"error\":\"The owner returned a different provider observation scope; no inventory was printed.\"}\n",
@@ -9336,6 +10137,13 @@
     "sent": [],
     "files": {}
   },
+  "0024 configuring/configure: configure --trusted-proxies  10.0.0.1 , ::1": {
+    "code": 0,
+    "out": "{\n  \"configPath\": \"@/profile.server.json\",\n  \"saved\": true,\n  \"next\": \"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/profile.server.json\\\"\",\n  \"detail\": \"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"\n}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0024 confirming/question: sessions done thread-1": {
     "code": 1,
     "out": "",
@@ -9418,6 +10226,16 @@
     "err": "",
     "sent": [],
     "files": {}
+  },
+  "0024 opening/ui pair: tui --pair https://box.example/#token=t": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] The saved server list was written by a newer Poracode; update first.\r\n",
+    "sent": [],
+    "files": {
+      "notes.codes": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
   },
   "0024 projects/projects: projects list --limit x": {
     "code": 1,
@@ -9521,6 +10339,13 @@
     ],
     "files": {}
   },
+  "0024 settling/setup line: setup --start=yes": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Option '--start' does not take an argument\n",
+    "sent": [],
+    "files": {}
+  },
   "0024 wrong_replies/other target: providers list --wsl A": {
     "code": 1,
     "out": "",
@@ -9616,6 +10441,13 @@
     "sent": [],
     "files": {}
   },
+  "0025 configuring/configure: configure --trusted-proxies  10.0.0.1 , ::1 --json": {
+    "code": 0,
+    "out": "{\"configPath\":\"@/profile.server.json\",\"saved\":true,\"next\":\"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/profile.server.json\\\"\",\"detail\":\"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0025 confirming/question: sessions done thread-1": {
     "code": 0,
     "out": "Session thread-1: done.\nTitle: Über \\u0007 title\nArchived: no; done: yes.\nRuntime retirement confirmed. No history was deleted by this command; existing retention settings still apply.\n",
@@ -9671,6 +10503,17 @@
       ]
     ],
     "files": {}
+  },
+  "0025 opening/ui server: tui --server box --prompt p": {
+    "code": 0,
+    "out": "",
+    "err": "",
+    "sent": [],
+    "files": {
+      "notes": "{\"version\":3,\"appVersion\":\"1.0.0\",\"home\":\"HOME\",\"directory\":\"PWD\",\"args\":{\"prompt\":\"p\"},\"server\":{\"id\":\"s-0123456789ab\",\"name\":\"Box\"},\"auth\":\"session\"}\n",
+      "notes.codes": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
   },
   "0025 projects/projects: projects list --limit x --json": {
     "code": 1,
@@ -9769,6 +10612,13 @@
         }
       ]
     ],
+    "files": {}
+  },
+  "0025 settling/setup line: setup --provider p --method m --runtime r": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Setup requires an interactive terminal. Use configure, serve and auth login with explicit flags for scripts.\n",
+    "sent": [],
     "files": {}
   },
   "0025 wrong_replies/other target: providers list --wsl A --json": {
@@ -9870,6 +10720,13 @@
     "sent": [],
     "files": {}
   },
+  "0026 configuring/configure: configure --trusted-proxies  10.0.0.1 , ::1": {
+    "code": 0,
+    "out": "{\n  \"configPath\": \"@/profile.server.json\",\n  \"saved\": true,\n  \"next\": \"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/profile.server.json\\\"\",\n  \"detail\": \"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"\n}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0026 confirming/question: sessions done thread-1": {
     "code": 1,
     "out": "",
@@ -9906,6 +10763,17 @@
     "err": "[poracode] Use sessions list [--limit 1..100] [--cursor CURSOR] [--project ID], or sessions inspect|stop|rename|archive|unarchive|done|reopen <exact-thread-id>. Rename requires --title with 1..500 characters. Run sessions --help.\n",
     "sent": [],
     "files": {}
+  },
+  "0026 opening/ui server: tui --server s-0123456789ab --prompt p": {
+    "code": 0,
+    "out": "",
+    "err": "",
+    "sent": [],
+    "files": {
+      "notes": "{\"version\":3,\"appVersion\":\"1.0.0\",\"home\":\"HOME\",\"directory\":\"PWD\",\"args\":{\"prompt\":\"p\"},\"server\":{\"id\":\"s-0123456789ab\",\"name\":\"Box\"},\"auth\":\"session\"}\n",
+      "notes.codes": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
   },
   "0026 projects/projects: projects": {
     "code": 1,
@@ -10004,6 +10872,13 @@
         }
       ]
     ],
+    "files": {}
+  },
+  "0026 settling/setup line: setup --wsl Ubuntu": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Setup requires an interactive terminal. Use configure, serve and auth login with explicit flags for scripts.\n",
+    "sent": [],
     "files": {}
   },
   "0026 wrong_replies/other target: providers list": {
@@ -10105,6 +10980,13 @@
     "sent": [],
     "files": {}
   },
+  "0027 configuring/configure: configure --trusted-proxies  10.0.0.1 , ::1 --json": {
+    "code": 0,
+    "out": "{\"configPath\":\"@/profile.server.json\",\"saved\":true,\"next\":\"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/profile.server.json\\\"\",\"detail\":\"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0027 confirming/question: sessions done thread-1": {
     "code": 1,
     "out": "",
@@ -10134,6 +11016,16 @@
     "err": "[poracode] Use sessions list [--limit 1..100] [--cursor CURSOR] [--project ID], or sessions inspect|stop|rename|archive|unarchive|done|reopen <exact-thread-id>. Rename requires --title with 1..500 characters. Run sessions --help.\n",
     "sent": [],
     "files": {}
+  },
+  "0027 opening/ui server: tui --server other --prompt p": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] No saved server named other. Pair it first with poracode tui --pair <link>.\r\n",
+    "sent": [],
+    "files": {
+      "notes.codes": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
   },
   "0027 projects/projects: projects --json": {
     "code": 1,
@@ -10234,6 +11126,13 @@
     ],
     "files": {}
   },
+  "0027 settling/setup line: setup --profile p --prompt-env A_KEY": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Setup requires an interactive terminal. Use configure, serve and auth login with explicit flags for scripts.\n",
+    "sent": [],
+    "files": {}
+  },
   "0027 wrong_replies/other target: providers list --json": {
     "code": 1,
     "out": "{\"ok\":false,\"error\":\"The owner returned a different provider observation scope; no inventory was printed.\"}\n",
@@ -10328,6 +11227,13 @@
     "sent": [],
     "files": {}
   },
+  "0028 configuring/configure: configure --relay-url wss://r.example": {
+    "code": 0,
+    "out": "{\n  \"configPath\": \"@/profile.server.json\",\n  \"saved\": true,\n  \"next\": \"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/profile.server.json\\\"\",\n  \"detail\": \"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"\n}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0028 confirming/question: sessions done thread-1": {
     "code": 0,
     "out": "Session thread-1: done.\nTitle: Über \\u0007 title\nArchived: no; done: yes.\nRuntime retirement confirmed. No history was deleted by this command; existing retention settings still apply.\n",
@@ -10414,6 +11320,16 @@
     "err": "[poracode] Use sessions list [--limit 1..100] [--cursor CURSOR] [--project ID], or sessions inspect|stop|rename|archive|unarchive|done|reopen <exact-thread-id>. Rename requires --title with 1..500 characters. Run sessions --help.\n",
     "sent": [],
     "files": {}
+  },
+  "0028 opening/ui server without session: tui --server box": {
+    "code": 77,
+    "out": "",
+    "err": "The saved session for Box expired or was revoked. Create a pairing link on that host and run: poracode tui --pair <link>\r\n",
+    "sent": [],
+    "files": {
+      "notes.codes": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
   },
   "0028 projects/projects: projects drop": {
     "code": 1,
@@ -10556,6 +11472,13 @@
     ],
     "files": {}
   },
+  "0028 settling/setup line: setup --prompt-env A_KEY": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Setup requires an interactive terminal. Use configure, serve and auth login with explicit flags for scripts.\n",
+    "sent": [],
+    "files": {}
+  },
   "0028 wrong_replies/odd reply: sessions list": {
     "code": 1,
     "out": "",
@@ -10651,6 +11574,13 @@
     "sent": [],
     "files": {}
   },
+  "0029 configuring/configure: configure --relay-url wss://r.example --json": {
+    "code": 0,
+    "out": "{\"configPath\":\"@/profile.server.json\",\"saved\":true,\"next\":\"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/profile.server.json\\\"\",\"detail\":\"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0029 confirming/question: sessions done thread-1": {
     "code": 0,
     "out": "Session thread-1: done.\nTitle: Über \\u0007 title\nArchived: no; done: yes.\nRuntime retirement confirmed. No history was deleted by this command; existing retention settings still apply.\n",
@@ -10737,6 +11667,17 @@
     "err": "[poracode] Use sessions list [--limit 1..100] [--cursor CURSOR] [--project ID], or sessions inspect|stop|rename|archive|unarchive|done|reopen <exact-thread-id>. Rename requires --title with 1..500 characters. Run sessions --help.\n",
     "sent": [],
     "files": {}
+  },
+  "0029 opening/ui server refused: tui --server box": {
+    "code": 77,
+    "out": "",
+    "err": "The saved session for Box expired or was revoked. Create a pairing link on that host and run: poracode tui --pair <link>\r\n",
+    "sent": [],
+    "files": {
+      "notes": "{\"version\":3,\"appVersion\":\"1.0.0\",\"home\":\"HOME\",\"directory\":\"PWD\",\"args\":{},\"server\":{\"id\":\"s-0123456789ab\",\"name\":\"Box\"},\"auth\":\"session\"}\n",
+      "notes.codes": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
   },
   "0029 projects/projects: projects drop --json": {
     "code": 1,
@@ -10882,6 +11823,13 @@
     ],
     "files": {}
   },
+  "0029 settling/setup line: setup --profile p --prompt-env 1": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Use --prompt-env NAME once per unique environment name (letters, digits and underscores).\n",
+    "sent": [],
+    "files": {}
+  },
   "0029 wrong_replies/odd reply: sessions list": {
     "code": 1,
     "out": "",
@@ -10977,6 +11925,13 @@
     "sent": [],
     "files": {}
   },
+  "0030 configuring/configure: configure --relay-url wss://r.example": {
+    "code": 0,
+    "out": "{\n  \"configPath\": \"@/profile.server.json\",\n  \"saved\": true,\n  \"next\": \"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/profile.server.json\\\"\",\n  \"detail\": \"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"\n}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0030 confirming/without terminal: mcp remove thread-1": {
     "code": 1,
     "out": "",
@@ -11015,6 +11970,27 @@
     "err": "[poracode] Use sessions list [--limit 1..100] [--cursor CURSOR] [--project ID], or sessions inspect|stop|rename|archive|unarchive|done|reopen <exact-thread-id>. Rename requires --title with 1..500 characters. Run sessions --help.\n",
     "sent": [],
     "files": {}
+  },
+  "0030 opening/ui switch: tui -c": {
+    "code": 0,
+    "out": "",
+    "err": "",
+    "sent": [
+      [
+        2,
+        {
+          "action": "pairings-create",
+          "preset": "operator",
+          "label": "Terminal UI",
+          "ttlMs": 600000
+        }
+      ]
+    ],
+    "files": {
+      "notes": "{\"version\":3,\"appVersion\":\"1.0.0\",\"home\":\"HOME\",\"directory\":\"PWD\",\"args\":{\"continue\":true},\"auth\":\"pairing\",\"pairingUrl\":\"http://127.0.0.1:9/#token=near\"}\n{\"version\":3,\"appVersion\":\"1.0.0\",\"home\":\"HOME\",\"directory\":\"PWD\",\"args\":{},\"server\":{\"id\":\"s-0123456789ab\",\"name\":\"Box\"},\"auth\":\"session\"}\n",
+      "notes.codes": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
   },
   "0030 projects/projects: projects add a --limit 1": {
     "code": 1,
@@ -11115,6 +12091,13 @@
     ],
     "files": {}
   },
+  "0030 settling/setup: setup --no-start": {
+    "code": 0,
+    "out": "Profile: @/profile\nSetup saves configuration and can keep a foreground server in this terminal. It does not install a background service.\n{\n  \"configPath\": \"@/profile.server.json\",\n  \"saved\": true,\n  \"next\": \"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/profile.server.json\\\"\",\n  \"detail\": \"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"\n}\n{NEXT START}\nConfiguration saved. No server was started and no provider login was attempted. Use serve with this profile when ready.\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0030 wrong_replies/odd reply: sessions inspect a": {
     "code": 1,
     "out": "",
@@ -11211,6 +12194,13 @@
     "sent": [],
     "files": {}
   },
+  "0031 configuring/configure: configure --relay-url wss://r.example --json": {
+    "code": 0,
+    "out": "{\"configPath\":\"@/profile.server.json\",\"saved\":true,\"next\":\"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/profile.server.json\\\"\",\"detail\":\"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0031 confirming/without terminal: mcp remove thread-1 --json": {
     "code": 1,
     "out": "{\"ok\":false,\"error\":\"MCP removal deletes this saved user-server configuration. Pass --yes with its exact ID to confirm. OAuth credentials and running sessions are managed separately.\"}\n",
@@ -11240,6 +12230,36 @@
     "err": "[poracode] Use sessions list [--limit 1..100] [--cursor CURSOR] [--project ID], or sessions inspect|stop|rename|archive|unarchive|done|reopen <exact-thread-id>. Rename requires --title with 1..500 characters. Run sessions --help.\n",
     "sent": [],
     "files": {}
+  },
+  "0031 opening/ui switch: tui -c": {
+    "code": 0,
+    "out": "",
+    "err": "",
+    "sent": [
+      [
+        2,
+        {
+          "action": "pairings-create",
+          "preset": "operator",
+          "label": "Terminal UI",
+          "ttlMs": 600000
+        }
+      ],
+      [
+        2,
+        {
+          "action": "pairings-create",
+          "preset": "operator",
+          "label": "Terminal UI",
+          "ttlMs": 600000
+        }
+      ]
+    ],
+    "files": {
+      "notes": "{\"version\":3,\"appVersion\":\"1.0.0\",\"home\":\"HOME\",\"directory\":\"PWD\",\"args\":{\"continue\":true},\"auth\":\"pairing\",\"pairingUrl\":\"http://127.0.0.1:9/#token=near\"}\n{\"version\":3,\"appVersion\":\"1.0.0\",\"home\":\"HOME\",\"directory\":\"PWD\",\"args\":{},\"auth\":\"pairing\",\"pairingUrl\":\"http://127.0.0.1:9/#token=near\"}\n",
+      "notes.codes": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
   },
   "0031 projects/projects: projects add a --limit 1 --json": {
     "code": 1,
@@ -11317,6 +12337,15 @@
       ]
     ],
     "files": {}
+  },
+  "0031 settling/setup: setup --no-start --config own.json": {
+    "code": 0,
+    "out": "Profile: @/profile\nSetup saves configuration and can keep a foreground server in this terminal. It does not install a background service.\n{\n  \"configPath\": \"@/work/own.json\",\n  \"saved\": true,\n  \"next\": \"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/work/own.json\\\"\",\n  \"detail\": \"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"\n}\n{NEXT START}\nConfiguration saved. No server was started and no provider login was attempted. Use serve with this profile when ready.\n",
+    "err": "",
+    "sent": [],
+    "files": {
+      "own.json": "{\n  \"host\": \"127.0.0.1\",\n  \"port\": 5000\n}\n"
+    }
   },
   "0031 wrong_replies/odd reply: mcp list": {
     "code": 1,
@@ -11423,6 +12452,13 @@
     "sent": [],
     "files": {}
   },
+  "0032 configuring/configure: configure --unset port": {
+    "code": 0,
+    "out": "{\n  \"configPath\": \"@/profile.server.json\",\n  \"saved\": true,\n  \"next\": \"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/profile.server.json\\\"\",\n  \"detail\": \"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"\n}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0032 confirming/question: mcp remove thread-1": {
     "code": 0,
     "out": "Removed saved user MCP configuration: thread-1.\nProviders apply saved configuration when they next resolve it. Running sessions, native-provider copies and OAuth credentials have separate lifecycles.\n",
@@ -11504,6 +12540,27 @@
     "err": "[poracode] Use sessions list [--limit 1..100] [--cursor CURSOR] [--project ID], or sessions inspect|stop|rename|archive|unarchive|done|reopen <exact-thread-id>. Rename requires --title with 1..500 characters. Run sessions --help.\n",
     "sent": [],
     "files": {}
+  },
+  "0032 opening/ui switch: tui -c": {
+    "code": 0,
+    "out": "",
+    "err": "",
+    "sent": [
+      [
+        2,
+        {
+          "action": "pairings-create",
+          "preset": "operator",
+          "label": "Terminal UI",
+          "ttlMs": 600000
+        }
+      ]
+    ],
+    "files": {
+      "notes": "{\"version\":3,\"appVersion\":\"1.0.0\",\"home\":\"HOME\",\"directory\":\"PWD\",\"args\":{\"continue\":true},\"auth\":\"pairing\",\"pairingUrl\":\"http://127.0.0.1:9/#token=near\"}\n{\"version\":3,\"appVersion\":\"1.0.0\",\"home\":\"HOME\",\"directory\":\"PWD\",\"args\":{},\"server\":{\"id\":\"s-89f058e71b7b\",\"name\":\"New\"},\"auth\":\"pairing\",\"pairingUrl\":\"https://new.example/#token=n\"}\n",
+      "notes.codes": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
   },
   "0032 projects/projects: projects list --limit 2": {
     "code": 1,
@@ -11613,6 +12670,13 @@
     ],
     "files": {}
   },
+  "0032 settling/setup: setup": {
+    "code": 0,
+    "out": "Profile: @/profile\nSetup saves configuration and can keep a foreground server in this terminal. It does not install a background service.\n{\n  \"configPath\": \"@/profile.server.json\",\n  \"saved\": true,\n  \"next\": \"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/profile.server.json\\\"\",\n  \"detail\": \"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"\n}\n{NEXT START}\nConfiguration saved. No server was started and no provider login was attempted. Use serve with this profile when ready.\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0032 wrong_replies/odd reply: mcp list": {
     "code": 1,
     "out": "",
@@ -11719,6 +12783,13 @@
     "sent": [],
     "files": {}
   },
+  "0033 configuring/configure: configure --unset port --json": {
+    "code": 0,
+    "out": "{\"configPath\":\"@/profile.server.json\",\"saved\":true,\"next\":\"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/profile.server.json\\\"\",\"detail\":\"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0033 confirming/question: mcp remove thread-1": {
     "code": 1,
     "out": "",
@@ -11789,6 +12860,27 @@
     "err": "[poracode] Usage: poracode plugins list|refresh [--json].\n",
     "sent": [],
     "files": {}
+  },
+  "0033 opening/ui switch: tui -c": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] The selected server is no longer saved.\r\n",
+    "sent": [
+      [
+        2,
+        {
+          "action": "pairings-create",
+          "preset": "operator",
+          "label": "Terminal UI",
+          "ttlMs": 600000
+        }
+      ]
+    ],
+    "files": {
+      "notes": "{\"version\":3,\"appVersion\":\"1.0.0\",\"home\":\"HOME\",\"directory\":\"PWD\",\"args\":{\"continue\":true},\"auth\":\"pairing\",\"pairingUrl\":\"http://127.0.0.1:9/#token=near\"}\n",
+      "notes.codes": "0\n",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
   },
   "0033 projects/projects: projects list --limit 2 --json": {
     "code": 1,
@@ -11924,6 +13016,13 @@
     ],
     "files": {}
   },
+  "0033 settling/setup: setup": {
+    "code": 0,
+    "out": "Profile: @/profile\nSetup saves configuration and can keep a foreground server in this terminal. It does not install a background service.\n{\n  \"configPath\": \"@/profile.server.json\",\n  \"saved\": true,\n  \"next\": \"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/profile.server.json\\\"\",\n  \"detail\": \"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"\n}\n{NEXT START}\nConfiguration saved. No server was started and no provider login was attempted. Use serve with this profile when ready.\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0033 wrong_replies/odd reply: plugins list": {
     "code": 1,
     "out": "",
@@ -12029,6 +13128,13 @@
     "sent": [],
     "files": {}
   },
+  "0034 configuring/configure: configure --unset port": {
+    "code": 0,
+    "out": "{\n  \"configPath\": \"@/profile.server.json\",\n  \"saved\": true,\n  \"next\": \"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/profile.server.json\\\"\",\n  \"detail\": \"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"\n}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0034 confirming/question: mcp remove thread-1": {
     "code": 1,
     "out": "",
@@ -12067,6 +13173,27 @@
     "err": "[poracode] Usage: poracode plugins list|refresh [--json].\n",
     "sent": [],
     "files": {}
+  },
+  "0034 opening/ui switch: tui -c": {
+    "code": 78,
+    "out": "",
+    "err": "",
+    "sent": [
+      [
+        2,
+        {
+          "action": "pairings-create",
+          "preset": "operator",
+          "label": "Terminal UI",
+          "ttlMs": 600000
+        }
+      ]
+    ],
+    "files": {
+      "notes": "{\"version\":3,\"appVersion\":\"1.0.0\",\"home\":\"HOME\",\"directory\":\"PWD\",\"args\":{\"continue\":true},\"auth\":\"pairing\",\"pairingUrl\":\"http://127.0.0.1:9/#token=near\"}\n",
+      "notes.codes": "0\n",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
   },
   "0034 projects/projects: projects list": {
     "code": 0,
@@ -12135,6 +13262,13 @@
         }
       ]
     ],
+    "files": {}
+  },
+  "0034 settling/setup: setup": {
+    "code": 0,
+    "out": "Profile: @/profile\nSetup saves configuration and can keep a foreground server in this terminal. It does not install a background service.\n{\n  \"configPath\": \"@/profile.server.json\",\n  \"saved\": true,\n  \"next\": \"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/profile.server.json\\\"\",\n  \"detail\": \"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"\n}\n{NEXT START}\nConfiguration saved. No server was started and no provider login was attempted. Use serve with this profile when ready.\n",
+    "err": "",
+    "sent": [],
     "files": {}
   },
   "0034 wrong_replies/odd reply: clients list": {
@@ -12227,6 +13361,13 @@
     "sent": [],
     "files": {}
   },
+  "0035 configuring/configure: configure --unset port --json": {
+    "code": 0,
+    "out": "{\"configPath\":\"@/profile.server.json\",\"saved\":true,\"next\":\"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/profile.server.json\\\"\",\"detail\":\"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0035 confirming/question: mcp remove thread-1": {
     "code": 0,
     "out": "Removed saved user MCP configuration: thread-1.\nProviders apply saved configuration when they next resolve it. Running sessions, native-provider copies and OAuth credentials have separate lifecycles.\n",
@@ -12274,6 +13415,27 @@
     "err": "[poracode] Usage: poracode plugins list|refresh [--json].\n",
     "sent": [],
     "files": {}
+  },
+  "0035 opening/ui switch: tui": {
+    "code": 78,
+    "out": "",
+    "err": "",
+    "sent": [
+      [
+        2,
+        {
+          "action": "pairings-create",
+          "preset": "operator",
+          "label": "Terminal UI",
+          "ttlMs": 600000
+        }
+      ]
+    ],
+    "files": {
+      "notes": "{\"version\":3,\"appVersion\":\"1.0.0\",\"home\":\"HOME\",\"directory\":\"PWD\",\"args\":{},\"auth\":\"pairing\",\"pairingUrl\":\"http://127.0.0.1:9/#token=near\"}\n",
+      "notes.codes": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
   },
   "0035 projects/projects: projects inspect a": {
     "code": 1,
@@ -12398,6 +13560,13 @@
     ],
     "files": {}
   },
+  "0035 settling/setup: setup": {
+    "code": 0,
+    "out": "Profile: @/profile\nSetup saves configuration and can keep a foreground server in this terminal. It does not install a background service.\n{\n  \"configPath\": \"@/profile.server.json\",\n  \"saved\": true,\n  \"next\": \"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/profile.server.json\\\"\",\n  \"detail\": \"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"\n}\n{NEXT START}\nConfiguration saved. No server was started and no provider login was attempted. Use serve with this profile when ready.\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0035 wrong_replies/odd reply: providers catalog": {
     "code": 1,
     "out": "",
@@ -12488,6 +13657,13 @@
     "sent": [],
     "files": {}
   },
+  "0036 configuring/configure: configure --unset port --unset host": {
+    "code": 0,
+    "out": "{\n  \"configPath\": \"@/profile.server.json\",\n  \"saved\": true,\n  \"next\": \"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/profile.server.json\\\"\",\n  \"detail\": \"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"\n}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0036 confirming/question: mcp remove thread-1": {
     "code": 1,
     "out": "",
@@ -12510,6 +13686,16 @@
     "err": "",
     "sent": [],
     "files": {}
+  },
+  "0036 opening/ui line: tui --prefetch": {
+    "code": 0,
+    "out": "",
+    "err": "Poracode TUI ready: @/work/ui\r\n",
+    "sent": [],
+    "files": {
+      "notes.codes": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
   },
   "0036 projects/projects: projects inspect a": {
     "code": 1,
@@ -12576,6 +13762,13 @@
         }
       ]
     ],
+    "files": {}
+  },
+  "0036 settling/setup: setup": {
+    "code": 1,
+    "out": "Profile: @/profile\nSetup saves configuration and can keep a foreground server in this terminal. It does not install a background service.\n",
+    "err": "",
+    "sent": [],
     "files": {}
   },
   "0036 wrong_replies/odd reply: auth list": {
@@ -12681,6 +13874,13 @@
     "sent": [],
     "files": {}
   },
+  "0037 configuring/configure: configure --unset port --unset host --json": {
+    "code": 0,
+    "out": "{\"configPath\":\"@/profile.server.json\",\"saved\":true,\"next\":\"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/profile.server.json\\\"\",\"detail\":\"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0037 confirming/question: mcp remove thread-1": {
     "code": 1,
     "out": "",
@@ -12710,6 +13910,16 @@
       ]
     ],
     "files": {}
+  },
+  "0037 opening/ui line: tui --prefetch x": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Usage: poracode tui [--continue|-c] [--session ID] [--prompt TEXT] [--auto] [--repo NAME_OR_ID[@BASE_BRANCH] ...] [--pair LINK [--name NAME] | --server NAME] [DIRECTORY] | poracode tui --prefetch\r\n",
+    "sent": [],
+    "files": {
+      "notes.codes": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
   },
   "0037 projects/projects: projects list --limit 101": {
     "code": 1,
@@ -12768,6 +13978,13 @@
         }
       ]
     ],
+    "files": {}
+  },
+  "0037 settling/setup: setup": {
+    "code": 1,
+    "out": "Profile: @/profile\nSetup saves configuration and can keep a foreground server in this terminal. It does not install a background service.\n",
+    "err": "",
+    "sent": [],
     "files": {}
   },
   "0037 wrong_replies/odd reply: auth methods a": {
@@ -12855,6 +14072,13 @@
     "sent": [],
     "files": {}
   },
+  "0038 configuring/configure: configure --unset port --unset host": {
+    "code": 0,
+    "out": "{\n  \"configPath\": \"@/profile.server.json\",\n  \"saved\": true,\n  \"next\": \"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/profile.server.json\\\"\",\n  \"detail\": \"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"\n}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0038 confirming/question: mcp remove thread-1": {
     "code": 0,
     "out": "Removed saved user MCP configuration: thread-1.\nProviders apply saved configuration when they next resolve it. Running sessions, native-provider copies and OAuth credentials have separate lifecycles.\n",
@@ -12892,6 +14116,16 @@
       ]
     ],
     "files": {}
+  },
+  "0038 opening/ui line: tui a b": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Usage: poracode tui [--continue|-c] [--session ID] [--prompt TEXT] [--auto] [--repo NAME_OR_ID[@BASE_BRANCH] ...] [--pair LINK [--name NAME] | --server NAME] [DIRECTORY] | poracode tui --prefetch\r\n",
+    "sent": [],
+    "files": {
+      "notes.codes": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
   },
   "0038 projects/projects: projects list --cursor ": {
     "code": 1,
@@ -12950,6 +14184,13 @@
         }
       ]
     ],
+    "files": {}
+  },
+  "0038 settling/setup: setup": {
+    "code": 1,
+    "out": "Profile: @/profile\nSetup saves configuration and can keep a foreground server in this terminal. It does not install a background service.\n",
+    "err": "",
+    "sent": [],
     "files": {}
   },
   "0038 wrong_replies/odd reply: pairings list": {
@@ -13087,6 +14328,13 @@
     "sent": [],
     "files": {}
   },
+  "0039 configuring/configure: configure --unset port --unset host --json": {
+    "code": 0,
+    "out": "{\"configPath\":\"@/profile.server.json\",\"saved\":true,\"next\":\"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/profile.server.json\\\"\",\"detail\":\"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0039 confirming/question: mcp remove thread-1": {
     "code": 0,
     "out": "Removed saved user MCP configuration: thread-1.\nProviders apply saved configuration when they next resolve it. Running sessions, native-provider copies and OAuth credentials have separate lifecycles.\n",
@@ -13117,6 +14365,16 @@
     "err": "[poracode] Usage: poracode mcp list|inspect|enable|disable|remove|add|configure [server-id] [flags]. Run poracode mcp --help.\n",
     "sent": [],
     "files": {}
+  },
+  "0039 opening/ui line: tui --session=": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Usage: poracode tui [--continue|-c] [--session ID] [--prompt TEXT] [--auto] [--repo NAME_OR_ID[@BASE_BRANCH] ...] [--pair LINK [--name NAME] | --server NAME] [DIRECTORY] | poracode tui --prefetch\r\n",
+    "sent": [],
+    "files": {
+      "notes.codes": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
   },
   "0039 projects/projects: projects add a --name  ": {
     "code": 1,
@@ -13260,6 +14518,13 @@
     "sent": [],
     "files": {}
   },
+  "0040 configuring/configure: configure --unset port --port 1": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Cannot set and unset port together.\n",
+    "sent": [],
+    "files": {}
+  },
   "0040 confirming/without terminal: providers remove thread-1": {
     "code": 1,
     "out": "",
@@ -13282,6 +14547,16 @@
     "err": "[poracode] Usage: poracode mcp list|inspect|enable|disable|remove|add|configure [server-id] [flags]. Run poracode mcp --help.\n",
     "sent": [],
     "files": {}
+  },
+  "0040 opening/ui line: tui --pair x --server y": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Usage: poracode tui [--continue|-c] [--session ID] [--prompt TEXT] [--auto] [--repo NAME_OR_ID[@BASE_BRANCH] ...] [--pair LINK [--name NAME] | --server NAME] [DIRECTORY] | poracode tui --prefetch\r\n",
+    "sent": [],
+    "files": {
+      "notes.codes": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
   },
   "0040 reading/read: plugins refresh": {
     "code": 0,
@@ -13404,6 +14679,13 @@
     "sent": [],
     "files": {}
   },
+  "0041 configuring/configure: configure --unset port --port 1 --json": {
+    "code": 1,
+    "out": "{\"ok\":false,\"error\":\"Cannot set and unset port together.\"}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0041 confirming/without terminal: providers remove thread-1 --json": {
     "code": 1,
     "out": "{\"ok\":false,\"error\":\"Profile removal deletes its saved configuration and environment values. Pass --yes with the explicit profile ID to confirm; history is preserved. Use supported auth logout before removal to sign out the provider account.\"}\n",
@@ -13426,6 +14708,16 @@
     "err": "[poracode] Usage: poracode mcp list|inspect|enable|disable|remove|add|configure [server-id] [flags]. Run poracode mcp --help.\n",
     "sent": [],
     "files": {}
+  },
+  "0041 opening/ui line: tui --name n": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Usage: poracode tui [--continue|-c] [--session ID] [--prompt TEXT] [--auto] [--repo NAME_OR_ID[@BASE_BRANCH] ...] [--pair LINK [--name NAME] | --server NAME] [DIRECTORY] | poracode tui --prefetch\r\n",
+    "sent": [],
+    "files": {
+      "notes.codes": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
   },
   "0041 reading/read: plugins refresh --json": {
     "code": 0,
@@ -13562,6 +14854,13 @@
     "sent": [],
     "files": {}
   },
+  "0042 configuring/configure: configure --unset port --port 1": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Cannot set and unset port together.\n",
+    "sent": [],
+    "files": {}
+  },
   "0042 confirming/question: providers remove thread-1": {
     "code": 0,
     "out": "{\n  \"removed\": true\n}\n",
@@ -13592,6 +14891,16 @@
     "err": "",
     "sent": [],
     "files": {}
+  },
+  "0042 opening/ui line: tui --repo  ": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] --repo requires a repository name or id: --repo NAME_OR_ID[@BASE_BRANCH].\r\n",
+    "sent": [],
+    "files": {
+      "notes.codes": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
   },
   "0042 reading/read: mcp list": {
     "code": 0,
@@ -13707,6 +15016,13 @@
     "sent": [],
     "files": {}
   },
+  "0043 configuring/configure: configure --unset port --port 1 --json": {
+    "code": 1,
+    "out": "{\"ok\":false,\"error\":\"Cannot set and unset port together.\"}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0043 confirming/question: providers remove thread-1": {
     "code": 1,
     "out": "",
@@ -13736,6 +15052,16 @@
       ]
     ],
     "files": {}
+  },
+  "0043 opening/ui line: tui --repo a -c": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] --repo is for new threads. Remove --continue or --session.\r\n",
+    "sent": [],
+    "files": {
+      "notes.codes": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
   },
   "0043 reading/read: mcp list --json": {
     "code": 0,
@@ -13865,6 +15191,13 @@
     "sent": [],
     "files": {}
   },
+  "0044 configuring/configure: configure": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Pass --host/--port to configure non-interactively, or use --show.\n",
+    "sent": [],
+    "files": {}
+  },
   "0044 confirming/question: providers remove thread-1": {
     "code": 0,
     "out": "{\n  \"removed\": true\n}\n",
@@ -13895,6 +15228,16 @@
     "err": "[poracode] Use mcp list, or mcp inspect|enable|disable|remove|add|configure <exact-server-id> with its required flags. Run poracode mcp --help.\n",
     "sent": [],
     "files": {}
+  },
+  "0044 opening/ui line: tui --bogus": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Unknown option '--bogus'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--bogus\"\r\n",
+    "sent": [],
+    "files": {
+      "notes.codes": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
   },
   "0044 reading/read: mcp inspect docs": {
     "code": 0,
@@ -14025,6 +15368,13 @@
     "sent": [],
     "files": {}
   },
+  "0045 configuring/configure: configure --json": {
+    "code": 1,
+    "out": "{\"ok\":false,\"error\":\"Pass --host/--port to configure non-interactively, or use --show.\"}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0045 confirming/question: providers remove thread-1": {
     "code": 0,
     "out": "{\n  \"removed\": true\n}\n",
@@ -14055,6 +15405,16 @@
     "err": "[poracode] Use mcp list, or mcp inspect|enable|disable|remove|add|configure <exact-server-id> with its required flags. Run poracode mcp --help.\n",
     "sent": [],
     "files": {}
+  },
+  "0045 opening/ui line: tui -x": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Unknown option '-x'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"-x\"\r\n",
+    "sent": [],
+    "files": {
+      "notes.codes": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
   },
   "0045 reading/read: mcp inspect docs --json": {
     "code": 0,
@@ -14157,6 +15517,13 @@
     "sent": [],
     "files": {}
   },
+  "0046 configuring/configure: configure": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Pass --host/--port to configure non-interactively, or use --show.\n",
+    "sent": [],
+    "files": {}
+  },
   "0046 confirming/question: providers remove thread-1": {
     "code": 1,
     "out": "",
@@ -14179,6 +15546,16 @@
     "err": "[poracode] Use mcp list, or mcp inspect|enable|disable|remove|add|configure <exact-server-id> with its required flags. Run poracode mcp --help.\n",
     "sent": [],
     "files": {}
+  },
+  "0046 opening/ui line: tui ": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Usage: poracode tui [--continue|-c] [--session ID] [--prompt TEXT] [--auto] [--repo NAME_OR_ID[@BASE_BRANCH] ...] [--pair LINK [--name NAME] | --server NAME] [DIRECTORY] | poracode tui --prefetch\r\n",
+    "sent": [],
+    "files": {
+      "notes.codes": "",
+      "ui": "#!/bin/sh\nprintf '%s\\n' \"$PORACODE_TUI_BOOTSTRAP\" | sed \"s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g\" >> \"$NOTES\"\n[ -f \"$NOTES.switch\" ] && mv \"$NOTES.switch\" \"$PORACODE_TUI_HOME/server-switch.json\"\ncode=$(sed -n 1p \"$NOTES.codes\"); sed 1d \"$NOTES.codes\" > \"$NOTES.rest\"; mv \"$NOTES.rest\" \"$NOTES.codes\"\nexit ${code:-0}\n"
+    }
   },
   "0046 reading/empty: sessions list": {
     "code": 0,
@@ -14273,6 +15650,13 @@
     "sent": [],
     "files": {}
   },
+  "0047 configuring/configure: configure --json": {
+    "code": 1,
+    "out": "{\"ok\":false,\"error\":\"Pass --host/--port to configure non-interactively, or use --show.\"}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0047 confirming/question: providers remove thread-1": {
     "code": 1,
     "out": "",
@@ -14293,6 +15677,13 @@
     "code": 1,
     "out": "",
     "err": "[poracode] Use mcp list, or mcp inspect|enable|disable|remove|add|configure <exact-server-id> with its required flags. Run poracode mcp --help.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0047 opening/ui no terminal: tui": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] poracode tui requires an interactive terminal.\n",
     "sent": [],
     "files": {}
   },
@@ -14371,6 +15762,13 @@
   "0048 completing/query: completion --query 1 --current=--scope=s -- --prompt-env service version version --unset": {
     "code": 0,
     "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
+  "0048 configuring/configure: configure --show": {
+    "code": 0,
+    "out": "{\n  \"configPath\": \"@/profile.server.json\",\n  \"config\": {}\n}\n",
     "err": "",
     "sent": [],
     "files": {}
@@ -14471,6 +15869,13 @@
   "0049 completing/query: completion --query 1 --current= -- --host --bind-mode=lan": {
     "code": 0,
     "out": "poracode-completion-v1\ncandidates\n--help\n-h\n--base-dir\n--config\n--port\n--trusted-proxies\n--open\n--no-open\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
+  "0049 configuring/configure: configure --show --json": {
+    "code": 0,
+    "out": "{\"configPath\":\"@/profile.server.json\",\"config\":{}}\n",
     "err": "",
     "sent": [],
     "files": {}
@@ -14588,6 +15993,13 @@
   "0050 completing/query: completion --query 1 --current=--unset=log -- --unset serve": {
     "code": 0,
     "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
+  "0050 configuring/configure: configure --show": {
+    "code": 0,
+    "out": "{\n  \"configPath\": \"@/profile.server.json\",\n  \"config\": {\n    \"host\": \"10.0.0.1\",\n    \"port\": 5,\n    \"relayUrl\": \"wss://relay.example/host\"\n  }\n}\n",
     "err": "",
     "sent": [],
     "files": {}
@@ -14710,6 +16122,13 @@
     "sent": [],
     "files": {}
   },
+  "0051 configuring/configure: configure --show --json": {
+    "code": 0,
+    "out": "{\"configPath\":\"@/profile.server.json\",\"config\":{\"host\":\"10.0.0.1\",\"port\":5,\"relayUrl\":\"wss://relay.example/host\"}}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0051 confirming/without terminal: mcp configure thread-1 --config-file s.json --json": {
     "code": 1,
     "out": "{\"ok\":false,\"error\":\"MCP configure replaces the full saved definition. Pass --yes with its exact ID to confirm; omitted optional values take their defaults.\"}\n",
@@ -14823,6 +16242,13 @@
     "code": 0,
     "out": "poracode-completion-v1\nnone\n",
     "err": "",
+    "sent": [],
+    "files": {}
+  },
+  "0052 configuring/configure: configure --show --effective": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Choose --show or --effective.\n",
     "sent": [],
     "files": {}
   },
@@ -14979,6 +16405,13 @@
     "sent": [],
     "files": {}
   },
+  "0053 configuring/configure: configure --show --effective --json": {
+    "code": 1,
+    "out": "{\"ok\":false,\"error\":\"Choose --show or --effective.\"}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0053 confirming/question: mcp configure thread-1 --config-file s.json": {
     "code": 1,
     "out": "",
@@ -15111,6 +16544,13 @@
     "code": 0,
     "out": "poracode-completion-v1\nnone\n",
     "err": "",
+    "sent": [],
+    "files": {}
+  },
+  "0054 configuring/configure: configure --show --effective": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Choose --show or --effective.\n",
     "sent": [],
     "files": {}
   },
@@ -15252,6 +16692,13 @@
   "0055 completing/query: completion --query 1 --current=--scope=s -- --config serve bash --config": {
     "code": 0,
     "out": "poracode-completion-v1\nfiles\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
+  "0055 configuring/configure: configure --show --effective --json": {
+    "code": 1,
+    "out": "{\"ok\":false,\"error\":\"Choose --show or --effective.\"}\n",
     "err": "",
     "sent": [],
     "files": {}
@@ -15401,6 +16848,13 @@
     "sent": [],
     "files": {}
   },
+  "0056 configuring/configure: configure --show --port 1": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] --show/--effective cannot be combined with configuration changes.\n",
+    "sent": [],
+    "files": {}
+  },
   "0056 confirming/question: mcp configure thread-1 --config-file s.json": {
     "code": 1,
     "out": "",
@@ -15507,6 +16961,13 @@
   "0057 completing/query: completion --query 1 --current=s -- é -h": {
     "code": 0,
     "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
+  "0057 configuring/configure: configure --show --port 1 --json": {
+    "code": 1,
+    "out": "{\"ok\":false,\"error\":\"--show/--effective cannot be combined with configuration changes.\"}\n",
     "err": "",
     "sent": [],
     "files": {}
@@ -15627,6 +17088,13 @@
     "code": 0,
     "out": "poracode-completion-v1\nnone\n",
     "err": "",
+    "sent": [],
+    "files": {}
+  },
+  "0058 configuring/configure: configure --show --port 1": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] --show/--effective cannot be combined with configuration changes.\n",
     "sent": [],
     "files": {}
   },
@@ -15778,6 +17246,13 @@
     "sent": [],
     "files": {}
   },
+  "0059 configuring/configure: configure --show --port 1 --json": {
+    "code": 1,
+    "out": "{\"ok\":false,\"error\":\"--show/--effective cannot be combined with configuration changes.\"}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0059 confirming/question: mcp configure thread-1 --config-file s.json": {
     "code": 0,
     "out": "Replaced saved user MCP definition: thread-1.\nProviders apply saved configuration when they next resolve it. OAuth credentials, native-provider copies and running sessions have separate lifecycles.\n",
@@ -15923,6 +17398,13 @@
     "sent": [],
     "files": {}
   },
+  "0060 configuring/configure: configure --effective --unset port": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] --show/--effective cannot be combined with configuration changes.\n",
+    "sent": [],
+    "files": {}
+  },
   "0060 confirming/choose: auth logout": {
     "code": 0,
     "out": "{\n  \"loggedOut\": true\n}\n",
@@ -16054,6 +17536,13 @@
     "sent": [],
     "files": {}
   },
+  "0061 configuring/configure: configure --effective --unset port --json": {
+    "code": 1,
+    "out": "{\"ok\":false,\"error\":\"--show/--effective cannot be combined with configuration changes.\"}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0061 confirming/choose: auth logout": {
     "code": 1,
     "out": "",
@@ -16176,6 +17665,13 @@
     "sent": [],
     "files": {}
   },
+  "0062 configuring/configure: configure --effective --unset port": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] --show/--effective cannot be combined with configuration changes.\n",
+    "sent": [],
+    "files": {}
+  },
   "0062 confirming/choose: auth logout": {
     "code": 1,
     "out": "",
@@ -16287,6 +17783,13 @@
   "0063 completing/query: completion --query 1 --current=-- -- mcp": {
     "code": 0,
     "out": "poracode-completion-v1\ncandidates\n--help\n--base-dir\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
+  "0063 configuring/configure: configure --effective --unset port --json": {
+    "code": 1,
+    "out": "{\"ok\":false,\"error\":\"--show/--effective cannot be combined with configuration changes.\"}\n",
     "err": "",
     "sent": [],
     "files": {}
@@ -16425,6 +17928,15 @@
     "sent": [],
     "files": {}
   },
+  "0064 configuring/configure: configure --config own.json --port 9": {
+    "code": 0,
+    "out": "{\n  \"configPath\": \"@/work/own.json\",\n  \"saved\": true,\n  \"next\": \"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/work/own.json\\\"\",\n  \"detail\": \"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"\n}\n",
+    "err": "",
+    "sent": [],
+    "files": {
+      "own.json": "{\n  \"port\": 9\n}\n"
+    }
+  },
   "0064 confirming/choose: auth logout": {
     "code": 1,
     "out": "",
@@ -16523,6 +18035,15 @@
     "sent": [],
     "files": {}
   },
+  "0065 configuring/configure: configure --config own.json --port 9 --json": {
+    "code": 0,
+    "out": "{\"configPath\":\"@/work/own.json\",\"saved\":true,\"next\":\"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/work/own.json\\\"\",\"detail\":\"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"}\n",
+    "err": "",
+    "sent": [],
+    "files": {
+      "own.json": "{\n  \"port\": 9\n}\n"
+    }
+  },
   "0065 confirming/choose: auth logout": {
     "code": 1,
     "out": "",
@@ -16610,6 +18131,15 @@
     "err": "",
     "sent": [],
     "files": {}
+  },
+  "0066 configuring/configure: configure --config own.json --port 9": {
+    "code": 0,
+    "out": "{\n  \"configPath\": \"@/work/own.json\",\n  \"saved\": true,\n  \"next\": \"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/work/own.json\\\"\",\n  \"detail\": \"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"\n}\n",
+    "err": "",
+    "sent": [],
+    "files": {
+      "own.json": "{\n  \"port\": 9\n}\n"
+    }
   },
   "0066 confirming/choose: auth methods": {
     "code": 1,
@@ -16717,6 +18247,15 @@
     "sent": [],
     "files": {}
   },
+  "0067 configuring/configure: configure --config own.json --port 9 --json": {
+    "code": 0,
+    "out": "{\"configPath\":\"@/work/own.json\",\"saved\":true,\"next\":\"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/work/own.json\\\"\",\"detail\":\"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"}\n",
+    "err": "",
+    "sent": [],
+    "files": {
+      "own.json": "{\n  \"port\": 9\n}\n"
+    }
+  },
   "0067 confirming/choose: auth login claude": {
     "code": 0,
     "out": "{\n  \"authenticated\": true,\n  \"agentKind\": \"claude\"\n}\n",
@@ -16805,6 +18344,13 @@
   "0068 completing/query: completion --query 1 --current=--preset= -- --scope --name a\tb x ": {
     "code": 0,
     "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
+  "0068 configuring/configure: configure --config own.json --show": {
+    "code": 0,
+    "out": "{\n  \"configPath\": \"@/work/own.json\",\n  \"config\": {}\n}\n",
     "err": "",
     "sent": [],
     "files": {}
@@ -16904,6 +18450,13 @@
     "sent": [],
     "files": {}
   },
+  "0069 configuring/configure: configure --config own.json --show --json": {
+    "code": 0,
+    "out": "{\"configPath\":\"@/work/own.json\",\"config\":{}}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0069 confirming/choose: auth login claude --wsl U": {
     "code": 0,
     "out": "{\n  \"authenticated\": true,\n  \"agentKind\": \"claude\"\n}\n",
@@ -16999,6 +18552,13 @@
     "sent": [],
     "files": {}
   },
+  "0070 configuring/configure: configure --config own.json --show": {
+    "code": 0,
+    "out": "{\n  \"configPath\": \"@/work/own.json\",\n  \"config\": {}\n}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0070 confirming/choose: auth login claude --wsl U": {
     "code": 1,
     "out": "",
@@ -17081,6 +18641,13 @@
   "0071 completing/query: completion --query 1 --current=-- --": {
     "code": 0,
     "out": "poracode-completion-v1\ncandidates\n--help\n--base-dir\n--config\n--host\n--port\n--trusted-proxies\n--open\n--no-open\n--version\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
+  "0071 configuring/configure: configure --config own.json --show --json": {
+    "code": 0,
+    "out": "{\"configPath\":\"@/work/own.json\",\"config\":{}}\n",
     "err": "",
     "sent": [],
     "files": {}
@@ -17173,6 +18740,13 @@
     "sent": [],
     "files": {}
   },
+  "0072 configuring/configure: configure --port": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Option '--port <value>' argument missing\n",
+    "sent": [],
+    "files": {}
+  },
   "0072 confirming/choose: auth login claude --wsl U": {
     "code": 1,
     "out": "",
@@ -17259,6 +18833,13 @@
   "0073 completing/query: completion --query 1 --current=s -- completion --preset": {
     "code": 0,
     "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
+  "0073 configuring/configure: configure --port --json": {
+    "code": 1,
+    "out": "{\"ok\":false,\"error\":\"Option '--port' argument is ambiguous.\\nDid you forget to specify the option argument for '--port'?\\nTo specify an option argument starting with a dash use '--port=-XYZ'.\"}\n",
     "err": "",
     "sent": [],
     "files": {}
@@ -17368,6 +18949,13 @@
     "sent": [],
     "files": {}
   },
+  "0074 configuring/configure: configure --port": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Option '--port <value>' argument missing\n",
+    "sent": [],
+    "files": {}
+  },
   "0074 confirming/hidden: providers add work --driver claude --prompt-env A": {
     "code": 1,
     "out": "",
@@ -17459,6 +19047,13 @@
   "0075 completing/query: completion --query 1 --current= -- --format bash serve custom": {
     "code": 0,
     "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
+  "0075 configuring/configure: configure --port --json": {
+    "code": 1,
+    "out": "{\"ok\":false,\"error\":\"Option '--port' argument is ambiguous.\\nDid you forget to specify the option argument for '--port'?\\nTo specify an option argument starting with a dash use '--port=-XYZ'.\"}\n",
     "err": "",
     "sent": [],
     "files": {}
@@ -17572,6 +19167,13 @@
     "sent": [],
     "files": {}
   },
+  "0076 configuring/configure: configure --bogus": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Unknown option '--bogus'\n",
+    "sent": [],
+    "files": {}
+  },
   "0076 confirming/hidden: providers add work --driver claude --prompt-env A": {
     "code": 1,
     "out": "",
@@ -17661,6 +19263,13 @@
   "0077 completing/query: completion --query 1 --current=--unset=log -- up --help add": {
     "code": 0,
     "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
+  "0077 configuring/configure: configure --bogus --json": {
+    "code": 1,
+    "out": "{\"ok\":false,\"error\":\"Unknown option '--bogus'\"}\n",
     "err": "",
     "sent": [],
     "files": {}
@@ -17758,6 +19367,13 @@
     "code": 0,
     "out": "poracode-completion-v1\ncandidates\nversion\n",
     "err": "",
+    "sent": [],
+    "files": {}
+  },
+  "0078 configuring/configure: configure --bogus": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Unknown option '--bogus'\n",
     "sent": [],
     "files": {}
   },
@@ -17865,6 +19481,13 @@
     "sent": [],
     "files": {}
   },
+  "0079 configuring/configure: configure --bogus --json": {
+    "code": 1,
+    "out": "{\"ok\":false,\"error\":\"Unknown option '--bogus'\"}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0079 confirming/hidden: providers configure": {
     "code": 1,
     "out": "",
@@ -17953,6 +19576,13 @@
     "sent": [],
     "files": {}
   },
+  "0080 configuring/configure: configure extra": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Unexpected argument 'extra'. This command does not take positional arguments\n",
+    "sent": [],
+    "files": {}
+  },
   "0080 confirming/hidden: providers configure": {
     "code": 1,
     "out": "",
@@ -18012,6 +19642,13 @@
   "0081 completing/query: completion --query 1 --current=s -- --open --base-dir=x --scope=session:read completion ": {
     "code": 0,
     "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
+  "0081 configuring/configure: configure extra --json": {
+    "code": 1,
+    "out": "{\"ok\":false,\"error\":\"Unexpected argument 'extra'. This command does not take positional arguments\"}\n",
     "err": "",
     "sent": [],
     "files": {}
@@ -18087,6 +19724,13 @@
     "sent": [],
     "files": {}
   },
+  "0082 configuring/configure: configure extra": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Unexpected argument 'extra'. This command does not take positional arguments\n",
+    "sent": [],
+    "files": {}
+  },
   "0082 confirming/hidden: providers configure gone --prompt-env A": {
     "code": 1,
     "out": "",
@@ -18157,6 +19801,13 @@
   "0083 completing/query: completion --query 1 --current=--config-file= -- --config": {
     "code": 0,
     "out": "poracode-completion-v1\nfiles\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
+  "0083 configuring/configure: configure extra --json": {
+    "code": 1,
+    "out": "{\"ok\":false,\"error\":\"Unexpected argument 'extra'. This command does not take positional arguments\"}\n",
     "err": "",
     "sent": [],
     "files": {}
@@ -18236,6 +19887,13 @@
     "code": 0,
     "out": "poracode-completion-v1\nnone\n",
     "err": "",
+    "sent": [],
+    "files": {}
+  },
+  "0084 configuring/configure: configure -x": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Unknown option '-x'\n",
     "sent": [],
     "files": {}
   },
@@ -18343,6 +20001,13 @@
     "sent": [],
     "files": {}
   },
+  "0085 configuring/configure: configure -x --json": {
+    "code": 1,
+    "out": "{\"ok\":false,\"error\":\"Unknown option '-x'\"}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0085 confirming/guided: mcp add files": {
     "code": 1,
     "out": "",
@@ -18413,6 +20078,13 @@
     "code": 0,
     "out": "poracode-completion-v1\nnone\n",
     "err": "",
+    "sent": [],
+    "files": {}
+  },
+  "0086 configuring/configure: configure -x": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Unknown option '-x'\n",
     "sent": [],
     "files": {}
   },
@@ -18507,6 +20179,13 @@
     "sent": [],
     "files": {}
   },
+  "0087 configuring/configure: configure -x --json": {
+    "code": 1,
+    "out": "{\"ok\":false,\"error\":\"Unknown option '-x'\"}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0087 confirming/guided: mcp add web": {
     "code": 1,
     "out": "",
@@ -18580,6 +20259,13 @@
     "sent": [],
     "files": {}
   },
+  "0088 configuring/configure: configure --unset colour": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] [\n  {\n    \"code\": \"invalid_value\",\n    \"values\": [\n      \"host\",\n      \"port\",\n      \"bindMode\",\n      \"relayUrl\",\n      \"tlsCert\",\n      \"tlsKey\",\n      \"trustedProxies\",\n      \"logLevel\",\n      \"logMaxBytes\",\n      \"logMaxFiles\",\n      \"shutdownDrainDeadlineMs\"\n    ],\n    \"path\": [],\n    \"message\": \"Invalid option: expected one of \\\"host\\\"|\\\"port\\\"|\\\"bindMode\\\"|\\\"relayUrl\\\"|\\\"tlsCert\\\"|\\\"tlsKey\\\"|\\\"trustedProxies\\\"|\\\"logLevel\\\"|\\\"logMaxBytes\\\"|\\\"logMaxFiles\\\"|\\\"shutdownDrainDeadlineMs\\\"\"\n  }\n]\n",
+    "sent": [],
+    "files": {}
+  },
   "0088 confirming/guided: mcp add web": {
     "code": 1,
     "out": "",
@@ -18646,6 +20332,13 @@
     "sent": [],
     "files": {}
   },
+  "0089 configuring/configure: configure --port many": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Invalid server configuration: port: Invalid input: expected number, received NaN\n",
+    "sent": [],
+    "files": {}
+  },
   "0089 confirming/guided: mcp add web": {
     "code": 1,
     "out": "",
@@ -18700,6 +20393,13 @@
     "code": 0,
     "out": "poracode-completion-v1\nnone\n",
     "err": "",
+    "sent": [],
+    "files": {}
+  },
+  "0090 configuring/configure: configure --bind-mode wide": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Invalid server configuration: bindMode: Invalid option: expected one of \"loopback\"|\"tailnet\"|\"lan\"\n",
     "sent": [],
     "files": {}
   },
@@ -18779,6 +20479,13 @@
     "sent": [],
     "files": {}
   },
+  "0091 configuring/configure: configure --port 1": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Server config file [redacted].server.json is not valid JSON. Check its JSON syntax.\n",
+    "sent": [],
+    "files": {}
+  },
   "0091 helping/help: mcp disable -h": {
     "code": 0,
     "out": "Usage: poracode mcp disable SERVER_ID [--json]\n  Clear one saved user MCP server's configured enabled flag, preserving its other fields. Use its exact ID from mcp list.\n  Requires local-admin v6; JSON has formatVersion 1 and saved-user scope. Built-in/plugin servers and per-thread selection are separate.\n  Providers apply saved configuration when they next resolve it. Running sessions, native-provider copies and OAuth credentials have separate lifecycles.\n  Requires the running owner of this profile. Start it with serve or inspect doctor using the same --base-dir.\n  --base-dir PATH selects the same profile for every command.\n",
@@ -18833,6 +20540,13 @@
     "code": 0,
     "out": "poracode-completion-v1\nnone\n",
     "err": "",
+    "sent": [],
+    "files": {}
+  },
+  "0092 configuring/configure: configure --port 1": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Server config file [redacted].server.json is invalid: (root): Unrecognized key: \"colour\"\n",
     "sent": [],
     "files": {}
   },
@@ -18903,6 +20617,13 @@
     "sent": [],
     "files": {}
   },
+  "0093 configuring/configure: configure --port 1": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Server config file [redacted].server.json is invalid: port: Invalid input: expected number, received string\n",
+    "sent": [],
+    "files": {}
+  },
   "0093 helping/help: mcp remove -h": {
     "code": 0,
     "out": "Usage: poracode mcp remove SERVER_ID [--yes] [--json]\n  Delete only this saved user-server configuration by exact ID from mcp list. Missing/duplicate IDs refuse.\n  A terminal asks you to type the exac... 759 characters, 8c38f6e71aaa00ad29e6e49bbbb647e444b21c29a9743ba54b336a6d482aa635",
@@ -18957,6 +20678,13 @@
     "code": 0,
     "out": "poracode-completion-v1\ncandidates\nserve\nsetup\nsessions\nstatus\nstop\nservice\n",
     "err": "",
+    "sent": [],
+    "files": {}
+  },
+  "0094 configuring/configure: configure --port 1": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Server config file [redacted].server.json is invalid: (root): Invalid input: expected object, received array\n",
     "sent": [],
     "files": {}
   },
@@ -19025,6 +20753,13 @@
     "sent": [],
     "files": {}
   },
+  "0095 configuring/configure: configure": {
+    "code": 0,
+    "out": "{\n  \"configPath\": \"@/profile.server.json\",\n  \"saved\": true,\n  \"next\": \"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/profile.server.json\\\"\",\n  \"detail\": \"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"\n}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0095 helping/help: mcp add -h": {
     "code": 0,
     "out": "Usage: poracode mcp add [SERVER_ID]\n  Guided terminal setup asks for ID/name and stdio, http or sse transport. Transport fields use hidden input.\n  Requires local-admin v9 before transport input; the ... 1643 characters, 21a60c666e60f2d579928ec329dc314ed7f210b433a8d188e5f565080b047335",
@@ -19082,6 +20817,13 @@
     "sent": [],
     "files": {}
   },
+  "0096 configuring/configure: configure": {
+    "code": 0,
+    "out": "{\n  \"configPath\": \"@/profile.server.json\",\n  \"saved\": true,\n  \"next\": \"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/profile.server.json\\\"\",\n  \"detail\": \"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"\n}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0096 helping/help: mcp configure --help": {
     "code": 0,
     "out": "Usage: poracode mcp configure SERVER_ID (--config-file JSON | --config-stdin) [--yes] [--json]\n  Fully replace known fields of this exact saved user definition. Omitted optional values take canonical ... 1519 characters, 8d6f03e2081eade74750cb456e30bbb047374fb8be59e8e2d0e88ceaf65a50d7",
@@ -19132,6 +20874,13 @@
     "sent": [],
     "files": {}
   },
+  "0097 configuring/configure: configure": {
+    "code": 1,
+    "out": "",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0097 helping/help: mcp configure -h": {
     "code": 0,
     "out": "Usage: poracode mcp configure SERVER_ID (--config-file JSON | --config-stdin) [--yes] [--json]\n  Fully replace known fields of this exact saved user definition. Omitted optional values take canonical ... 1519 characters, 8d6f03e2081eade74750cb456e30bbb047374fb8be59e8e2d0e88ceaf65a50d7",
@@ -19170,6 +20919,13 @@
     "sent": [],
     "files": {}
   },
+  "0098 configuring/configure: configure": {
+    "code": 0,
+    "out": "{\n  \"configPath\": \"@/profile.server.json\",\n  \"saved\": true,\n  \"next\": \"poracode --base-dir \\\"@/profile\\\" serve --config \\\"@/profile.server.json\\\"\",\n  \"detail\": \"Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1.\"\n}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0098 helping/help: mcp auth --help": {
     "code": 0,
     "out": "Usage: poracode   mcp auth status SERVER_ID [--json]\n  mcp auth login SERVER_ID [--json]\n    Login requires local-admin v11 and the exact saved HTTP/SSE definition. Open the printed URL and keep the t... 1337 characters, 9e217f211bdc8fcdc2c99e8832c42595d7a7fca2649b4a315eb36487b6c2c236",
@@ -19204,6 +20960,13 @@
   "0099 completing/query: completion --query 1 --current=terminal: -- --preset=viewer setup login completion": {
     "code": 0,
     "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
+  "0099 configuring/configure: configure": {
+    "code": 1,
+    "out": "",
     "err": "",
     "sent": [],
     "files": {}
@@ -20268,6 +22031,13 @@
     "sent": [],
     "files": {}
   },
+  "0140 helping/help: run --help": {
+    "code": 0,
+    "out": "  run --options (--project PROJECT_ID | --directory PATH) --provider PROVIDER [--format text|json]\n    Inspect the exact structured runtime's model, effort, approval and sandbox choices before running... 4998 characters, 9495a13152fe915cfa212a1250fcb9b5a94cdc29710832d8ab0869a21bb8c073",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0140 lines/line: sessions stop --limit=101": {
     "code": 1,
     "out": "",
@@ -20281,6 +22051,13 @@
   "0141 completing/query: completion --query 1 --current= --": {
     "code": 0,
     "out": "poracode-completion-v1\ncandidates\nserve\nsetup\nconfigure\nproviders\nprojects\nrun\nauth\nclients\npairings\nplugins\nmcp\nsessions\npair\nconnect\nstatus\nstop\ndoctor\nlogs\nbackup\ninit-tls\nupgrade\nupdate\nuninstall\nup\nservice\ncompletion\nversion\nhelp\n--help\n-h\n--base-dir\n--config\n--host\n--port\n--trusted-proxies\n--open\n--no-open\n--version\n-v\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
+  "0141 helping/help: -p --help": {
+    "code": 0,
+    "out": "  -p|--print PROMPT [--provider PROVIDER] [--model MODEL] [--effort EFFORT] [--format text|json]\n    Run one prompt through the controlled run engine. Defaults use the last TUI provider/model/effort; ... 1480 characters, 34efbbef6910f6d981c1fcd4e7748db60e6e0a06dca9535a1e501e3387cec6ef",
     "err": "",
     "sent": [],
     "files": {}
@@ -20313,6 +22090,13 @@
     "sent": [],
     "files": {}
   },
+  "0142 helping/help: configure --help": {
+    "code": 0,
+    "out": "  configure [--config PATH] [--host H] [--port P] [--bind-mode loopback|tailnet|lan]\n    [--tls-cert PATH --tls-key PATH] [--relay-url URL] [--trusted-proxies ADDRESS,CIDR,...]\n    [--log-level debug|... 758 characters, de116fa0797c26287b6b0867a963ad4d12d053280ef1e0e3b4f31224d6b87990",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0142 lines/line: auth logout --ttl=25h -xyz -": {
     "code": 1,
     "out": "",
@@ -20330,6 +22114,13 @@
     "sent": [],
     "files": {}
   },
+  "0143 helping/help: tui --help": {
+    "code": 0,
+    "out": "  tui [--continue|-c] [--session SESSION_ID] [--prompt TEXT] [--auto] [--repo NAME_OR_ID[@BASE_BRANCH] ...] [--pair LINK [--name NAME] | --server NAME] [DIRECTORY]\n    Open the terminal UI on the proj... 1693 characters, 564a4eb404e149d520ae6995316832d4ecf607b9b5882958610812c58c574756",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0143 lines/line: sessions archive --limit=  --prompt-env=1 --ttl=5m": {
     "code": 1,
     "out": "",
@@ -20343,6 +22134,13 @@
   "0144 completing/query: completion --query 1 --current=--f --": {
     "code": 0,
     "out": "poracode-completion-v1\ncandidates\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
+  "0144 helping/help: init-tls --help": {
+    "code": 0,
+    "out": "  init-tls [--json] [--cert PATH] [--key PATH]\n    Generate self-signed TLS material; default: <profile>/tls/server.crt and server.key (private key mode 0600).\n    Configure tlsCert/tlsKey or the corresponding environment variables explicitly. This does not start a listener.\n  --base-dir PATH selects the same profile for every command.\n",
     "err": "",
     "sent": [],
     "files": {}

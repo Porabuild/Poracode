@@ -36,8 +36,8 @@
     "upstream.forwarder.binary_hello_matches_prepare_contract": 1,
     "upstream.forwarder.binary_retries_and_survives_failures": 1
   },
-  "source": "0b4a96a5ecc3922c3b9cedebff0d2438d9d022e38a89dcfe8794ae23e30f8f5d",
-  "reference": "6200cb3fc344d0da058ffd9fa863d5281567269dd0e895117b926d0c946eaa16",
+  "source": "996103aedb4262eeb13fef26b4ebf78d33209893304d413804ff94c70f1c74bf",
+  "reference": "2ce511a2967956ed11bed202067e98378f4b4805d8f107ea25772d6a82d9af00",
   "rust": "4e738e7964d541b54f5dbba1516f87089d50c9895ed75ae377e1e3b4b53ec414",
   "blood": "3366f81da1a1532bd1c2c8958563f4cdbd6dc1210ff34e621a243e7978d64322",
   "hostd": "6863e85b3d5488dfbac77a58aaef5b3974c53b296693371d6a69310ee5e31d2f"

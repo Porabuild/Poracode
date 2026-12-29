@@ -50,7 +50,8 @@ priv fn without_return(line: str) -> str { if line.ends_with("\r") { line[0..lin
 @derive(Copy, Eq)
 priv enum Note { Line, Notice }
 
-priv fn emit(json: bool, kind: Note, text: str) -> bool needs { Os } {
+priv fn emit(json: bool, kind: Note, line_text: str) -> bool needs { Os } {
+    let text = redacted(line_text)
     let line = if json {
         object([("formatVersion", number(1)), ("view", .Str("local-log")), ("kind", .Str(if kind == .Line { "line" } else { "notice" })), ("text", quoted(text))]).compact()
     } else if kind == .Notice { "[logs] $text" } else { text.clone() }
@@ -125,7 +126,7 @@ pub fn run_logs(options: LogsOptions) -> i64 needs { Sys } {
         .Ok(lines) => { for line in lines { if !emit(options.json, .Line, line) { return 1 } } },
         .Err(e) => {
             if !e.missing() { warn("could not read $path: ${e.show()}"); return 1 }
-            if !options.follow { warn("no host log at $path; start the host with `poracode-cli serve` or pass --root"); return 1 }
+            if !options.follow { warn("no host log at $path; start the host with `poracode serve` or pass --root"); return 1 }
             if !emit(options.json, .Notice, "Waiting for the local log file. No server was started.") { return 1 }
         }
     }

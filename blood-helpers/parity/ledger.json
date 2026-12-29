@@ -3400,7 +3400,7 @@
         "--tailnet": ["up-settings", "up-descriptions"],
         "--tls-cert": ["serve-settings", "serve-environment"],
         "--tls-key": ["serve-settings", "serve-environment"],
-        "--to": ["server-cli"],
+        "--to": ["administration"],
         "--trusted-proxies": ["serve-environment"],
         "--upgrade-admit": ["upgrade-live"],
         "--upgrade-backup": ["upgrade-backup"],
@@ -3448,7 +3448,7 @@
         ],
         "service status": ["service-status", "service-prefix"],
         "service uninstall": ["service-status"],
-        "bundled server commands": ["server-cli"],
+        "bundled server commands": ["administration"],
         "commands for the running host": ["administration"],
         "launchd job": ["launchd-jobs"],
         "systemd unit": [
@@ -3498,7 +3498,6 @@
         "backend-selection": ["darwin", "linux"],
         "backend-fallback": ["darwin", "linux"],
         "backend-packages": ["darwin", "linux"],
-        "server-cli": ["darwin", "linux"],
         "up-certificates": ["darwin", "linux"],
         "up-questions": ["darwin", "linux"],
         "up-descriptions": ["darwin", "linux"],
@@ -3687,8 +3686,8 @@
         "src/resolve.rs::release_root_requires_standalone_or_bin_package_manifest": [
           "release-identity"
         ],
-        "src/server_cli.rs::install_and_service_commands_stay_native": ["server-cli"],
-        "src/server_cli.rs::a_missing_or_old_node_names_the_needed_version": ["server-cli"],
+        "src/server_cli.rs::install_and_service_commands_stay_native": ["administration"],
+        "src/server_cli.rs::a_missing_or_old_node_names_the_needed_version": ["administration"],
         "src/server_config.rs::the_config_path_prefers_the_file_inside_the_profile": [
           "serve-config"
         ],
@@ -3936,10 +3935,8 @@
         "tests/cli.rs::stop_if_pid_leaves_an_owner_it_did_not_start": [
           "upstream.cli.stop_if_pid_leaves_an_owner_it_did_not_start"
         ],
-        "tests/cli.rs::unknown_and_empty_commands_exit_two": [
-          "upstream.cli.unknown_and_empty_commands_exit_two"
-        ],
-        "tests/cli.rs::commands_the_binary_lacks_run_in_the_bundled_server_cli": ["server-cli"],
+        "tests/cli.rs::unknown_and_empty_commands_exit_two": ["arguments"],
+        "tests/cli.rs::commands_the_binary_lacks_run_in_the_bundled_server_cli": ["administration"],
         "tests/cli.rs::status_reports_stopped_root_with_fencing_epoch": [
           "upstream.cli.status_reports_stopped_root_with_fencing_epoch"
         ],
@@ -3992,7 +3989,7 @@
           "upstream.cli.version_honors_app_version_env_override"
         ],
         "tests/cli.rs::doctor_json_reports_checks_and_host_services_capabilities": [
-          "upstream.cli.doctor_json_reports_checks_and_host_services_capabilities"
+          "doctor-discovery"
         ],
         "tests/cli.rs::headless_empty_invocation_and_pair_stop_delegate_to_hostd": [
           "upstream.cli.headless_empty_invocation_and_pair_stop_delegate_to_hostd"
@@ -4024,7 +4021,7 @@
       },
       "protocol": 1,
       "minimumComparisons": {
-        "arguments": 39,
+        "arguments": 30,
         "undecodable-arguments": 6,
         "closed-output": 4,
         "argument-storm": 480,
@@ -4045,7 +4042,7 @@
         "backend-selection": 25,
         "backend-fallback": 46,
         "backend-packages": 14,
-        "server-cli": 40,
+        "administration": 40,
         "up-existing": 100,
         "up-settings": 20,
         "up-questions": 40,

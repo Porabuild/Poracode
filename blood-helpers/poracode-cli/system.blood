@@ -30,6 +30,7 @@ pub extern service Os {
     fn print(stream: u32, data: [u8]) -> i64 = "pc_cli_print"
     fn read_line(mut out: [u8]) -> i64 = "pc_cli_read_line"
     fn host_name(mut out: [u8]) -> i64 = "pc_cli_host_name"
+    fn set_variable(name: [u8], value: [u8]) -> i64 = "pc_cli_set_variable"
     fn user() -> i64 = "pc_cli_user"
     fn exit(code: u32) = "pc_cli_exit"
     fn keep(path: [u8], record: [u8]) -> i64 = "pc_cli_keep"
@@ -55,12 +56,16 @@ pub extern service Os {
     fn watch_close(watch: i64) -> i64 = "pc_cli_watch_close"
     fn system_folder(mut out: [u8]) -> i64 = "pc_cli_system_folder"
     fn supported() -> i64 = "pc_cli_supported"
+    fn emulated() -> i64 = "pc_cli_emulated"
     fn exchange(port: u16, request: [u8], mut out: [u8], wait_ms: u32) -> i64 = "pc_cli_exchange"
     fn watch_stop(on: u8) -> i64 = "pc_cli_watch_stop"
     fn stop_requested() -> i64 = "pc_cli_stop_requested"
     fn answer_open(hidden: u8) -> i64 = "pc_cli_answer_open"
     fn answer_wait(mut out: [u8], wait_ms: u32) -> i64 = "pc_cli_answer_wait"
     fn answer_close() -> i64 = "pc_cli_answer_close"
+    fn restrict(path: [u8], folder: u8) -> i64 = "pc_cli_restrict"
+    fn key_new(mut out: [u8]) -> i64 = "pc_cli_key_new"
+    fn key_sign(key: [u8], data: [u8], mut out: [u8]) -> i64 = "pc_cli_key_sign"
     fn digest_open() -> i64 = "pc_cli_digest_open"
     fn digest_add(run: i64, data: [u8]) -> i32 = "pc_cli_digest_add"
     fn digest_end(run: i64, mut out: [u8]) -> i32 = "pc_cli_digest_end"
@@ -253,6 +258,8 @@ pub fn rename(from: str, to: str) needs { Os } fails { Fault } { let _ = checked
 // Fails when the target exists, unlike rename.
 pub fn publish(from: str, to: str) needs { Os } fails { Fault } { let _ = checked(Os.rename(from, to, 0))? }
 pub fn hard_link(from: str, to: str) needs { Os } fails { Fault } { let _ = checked(Os.hard_link(from, to))? }
+// Nobody but this account can use it, also on Windows, where a mode has no effect.
+pub fn restrict(path: str, folder: bool) needs { Os } fails { Fault } { let _ = checked(Os.restrict(path, if folder { 1 } else { 0 }))? }
 pub fn set_mode(path: str, mode: u32) needs { Os } fails { Fault } { let _ = checked(Os.set_mode(path, mode))? }
 
 // A symbolic link, or a junction on Windows.
@@ -288,7 +295,7 @@ pub fn sync_folder(path: str) needs { Os } fails { Fault } {
 pub fn say(text: str) needs { Os } { if Os.print(1, text) < 0 { Os.abandon(101) } }
 pub fn say_line(text: str) needs { Os } { say("$text\n") }
 pub fn warn_text(text: str) needs { Os } { if Os.print(2, text) < 0 { Os.abandon(101) } }
-pub fn warn(text: str) needs { Os } { warn_text("poracode-cli: $text\n") }
+pub fn warn(text: str) needs { Os } { warn_text("[poracode] $text\n") }
 
 pub fn terminal(stream: u32) -> bool needs { Os } { Os.terminal(stream) == 1 }
 

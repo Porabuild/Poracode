@@ -16,6 +16,7 @@ git grep -n "UPSTREAM(blood/"
 | [006](blood/006-gui-subsystem.md)              | `gui-subsystem`              | A GUI program needs EDITBIN                                  | Windows       | Not retested on 0.0.25. A documented link flag may replace it.        |
 | [007](blood/007-packed-relocations-linker.md)  | `packed-relocations-linker`  | The default linker ignores packed relocations                | Linux (glibc) | Seen with 0.0.23 on Ubuntu 24.04. Not retested without LLD on 0.0.25. |
 | [008](blood/008-macos-deployment-floor.md)     | `macos-deployment-floor`     | The macOS deployment target is fixed                         | macOS         | Reproduced on 0.0.25.                                                 |
+| [009](blood/009-macos-sync-imports.md)         | `macos-sync-imports`         | The runtime needs functions of macOS 14.4                    | macOS         | Reproduced on 0.0.25.                                                 |
 
 ## Removed
 

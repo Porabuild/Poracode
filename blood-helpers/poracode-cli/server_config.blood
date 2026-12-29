@@ -50,7 +50,7 @@ pub fn load_config(path: str) -> Option<Json> needs { Os } fails { Failure } {
 priv fn filled(value: Json) -> bool { !wire.trim(value.as_str() ?? "").is_empty() }
 priv fn between(value: Json, least: u64, most: u64) -> bool { if value.as_u64() is .Some(n) { n >= least && n <= most } else { false } }
 
-priv fn validate_config(name: str, value: Json) fails { Failure } {
+pub fn validate_config(name: str, value: Json) fails { Failure } {
     let word = value.as_str() ?? ""
     let (valid, expected) = match name {
         "host" | "relayUrl" | "tlsCert" | "tlsKey" => (filled(value), "a non-empty string"),

@@ -95,6 +95,12 @@ int64_t pc_cli_watch_wait(int64_t watch, uint32_t wait_ms) {
 
 int64_t pc_cli_watch_close(int64_t watch) { return FindCloseChangeNotification(item_of(watch)) ? 0 : failed(); }
 
+// Whether this x64 program runs on a machine with an ARM processor.
+int64_t pc_cli_emulated(void) {
+    USHORT own = 0, machine = 0;
+    return IsWow64Process2(GetCurrentProcess(), &own, &machine) && machine == IMAGE_FILE_MACHINE_ARM64;
+}
+
 int64_t pc_cli_supported(void) {
 #ifdef _M_X64
     return 1;

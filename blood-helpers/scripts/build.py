@@ -8,7 +8,7 @@ import subprocess as sp
 import tempfile
 from pathlib import Path
 
-from lab import BIN, ENTRIES, HELPERS, ROOT, WINDOWS, executable, require, supported
+from lab import BIN, ENTRIES, HELPERS, ROOT, SYSTEM, WINDOWS, executable, require, supported
 
 
 def compiler():
@@ -86,13 +86,15 @@ def main():
     args = parser.parse_args()
     # UPSTREAM(blood/workspace-symlinks): a load refuses links in the workspace.
     require(not any(p.is_symlink() for p in ROOT.rglob("*")), "symlink in Blood workspace")
-    if (ROOT / 'git-helper/package.blood').is_file():
+    # The CLI has no C libraries of its own.
+    others = args.verify or args.helpers != ["poracode-cli"]
+    if others and (ROOT / 'git-helper/package.blood').is_file():
         from git_deps import prepare
         prepare()
-    if (ROOT / 'tls/package.blood').is_file():
+    if others and (ROOT / 'tls/package.blood').is_file():
         from curl_deps import prepare
         prepare()
-    if (ROOT / 'execd/package.blood').is_file():
+    if others and (ROOT / 'execd/package.blood').is_file():
         from sqlite_deps import prepare
         prepare()
     BIN.mkdir(exist_ok=True)
@@ -125,6 +127,9 @@ def main():
             if WINDOWS:
                 import windows_release
                 windows_release.finish(env, helper, target)
+            elif SYSTEM == "darwin" and helper == "poracode-cli":
+                import macos_release
+                macos_release.finish(target)
 
 
 if __name__ == "__main__":

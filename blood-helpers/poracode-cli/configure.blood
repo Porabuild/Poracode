@@ -1,0 +1,156 @@
+namespace poracode_cli
+
+// `configure`: the server configuration of a profile, saved for its next start.
+priv struct Setting { name: str, flag: str, environment: str, number: bool }
+
+priv fn setting_of(name: str, flag: str, environment: str, number_value: bool) -> Setting { Setting { name: name.clone(), flag: flag.clone(), environment: environment.clone(), number: number_value } }
+
+// In the order of the file.
+priv fn settings_table() -> Vec<Setting> {
+    [setting_of("host", "host", "PORACODE_REMOTE_ACCESS_HOST", false), setting_of("port", "port", "PORACODE_REMOTE_ACCESS_PORT", true), setting_of("bindMode", "bind-mode", "PORACODE_REMOTE_BIND_MODE", false),
+        setting_of("relayUrl", "relay-url", "PORACODE_REMOTE_RELAY_URL", false), setting_of("tlsCert", "tls-cert", "PORACODE_REMOTE_TLS_CERT", false), setting_of("tlsKey", "tls-key", "PORACODE_REMOTE_TLS_KEY", false),
+        setting_of("trustedProxies", "trusted-proxies", "PORACODE_REMOTE_TRUSTED_PROXIES", false), setting_of("logLevel", "log-level", "PORACODE_LOG_LEVEL", false), setting_of("logMaxBytes", "log-max-bytes", "", true),
+        setting_of("logMaxFiles", "log-max-files", "", true), setting_of("shutdownDrainDeadlineMs", "shutdown-drain-deadline-ms", "PORACODE_SHUTDOWN_DRAIN_DEADLINE_MS", true)]
+}
+
+// A relay address without anything secret in it.
+priv fn shown_relay(text: str) -> str {
+    let hidden = "[configured; invalid URL hidden]"
+    let .Some(url) = parse_url(text) else { return hidden }
+    let .Some(host) = url.host else { return hidden }
+    let place = "${url.scheme}://$host${if url.port is .Some(port) { ":$port" } else { "" }}${if url.path.is_empty() { "/" } else { url.path.clone() }}"
+    if url.query { "$place?[redacted]" } else { place }
+}
+
+priv fn in_order(config: Json) -> Json {
+    let out: Vec<(str, Json)> = []
+    for s in settings_table() { if config.has(s.name) { out.push((s.name.clone(), config.at(s.name))) } }
+    object(out)
+}
+
+priv fn trimmed(value: Json) -> Json {
+    match value {
+        .Str(text) => .Str(script_trim(text)),
+        .List(items) => .List(items.map(|item| trimmed(item))),
+        _ => value.clone()
+    }
+}
+
+// The value of an option in the form of the file. A number that is none stays a text, which the check refuses.
+priv fn given_value(s: Setting, text: str) -> Json needs { Os } fails { Failure } {
+    if s.number { return if unsigned(script_trim(text), std.u64.MAX) is .Some(n) { number(n) } else { quoted(text) } }
+    match s.name {
+        "tlsCert" | "tlsKey" => .Str(resolved_path(text)?),
+        "trustedProxies" => .List(text.split(",").map(|item| .Str(script_trim(item)))),
+        _ => quoted(text)
+    }
+}
+
+priv fn print_saved(path: str, config: Json, json: bool) needs { Os } {
+    let shown_config = in_order(config)
+    if config.text("relayUrl") is .Some(url) { shown_config.put("relayUrl", .Str(shown_relay(url))) }
+    print_reply(object([("configPath", quoted(path)), ("config", shown_config)]), json)
+}
+
+// Where the next `serve` takes a setting from, and its value there.
+priv fn origin(s: Setting, config: Json, saved: Json) -> (Json, str) needs { std.sys.Env } {
+    let given: Option<str> = if s.environment.is_empty() { .None } else { setting(s.environment) }
+    if given is .Some(text) { return (if s.number && unsigned(text, std.u64.MAX) is .Some(n) { number(n) } else if s.name == "trustedProxies" { .List(text.split(",").map(|item| .Str(script_trim(item)))) } else { quoted(text) }, "environment") }
+    if config.has(s.name) { return (config.at(s.name), "config") }
+    // Whoever names a host or a mode decides the bind as a whole.
+    let bind = s.name == "host" || s.name == "bindMode"
+    if bind && (setting("PORACODE_REMOTE_ACCESS_HOST").is_some() || setting("PORACODE_REMOTE_BIND_MODE").is_some() || config.has("host") || config.has("bindMode")) { return (.Null, "default") }
+    if saved.has(s.name) && !saved.at(s.name).is_null() { return (saved.at(s.name), "settings") }
+    (.Null, "default")
+}
+
+priv fn default_value(name: str) -> Json {
+    match name { "bindMode" => quoted("loopback"), "logLevel" => quoted("info"), "logMaxBytes" => number(10485760), "logMaxFiles" => number(5), "shutdownDrainDeadlineMs" => number(10000), "trustedProxies" => .List([]), _ => .Null }
+}
+
+priv fn after_flag(args: Vec<str>, flag: str) -> Option<str> { for i in 1..args.len() { if args[i - 1] == flag { return .Some(args[i].clone()) } }; .None }
+
+// The next start as `serve` itself resolves it, with the source of each value.
+priv fn effective(root: str, path: str) -> Json needs { Os, std.sys.Env } fails { Failure } {
+    let config = load_config(path)? ?? object([])
+    let saved = remote_of(read_settings(join(root, "settings.json"))?)
+    let values: Vec<(str, Json)> = []
+    let sources: Vec<(str, Json)> = []
+    for s in settings_table() {
+        let (value, source) = origin(s, config, saved)
+        values.push((s.name.clone(), if value.is_null() { default_value(s.name) } else { value }))
+        sources.push((s.name.clone(), quoted(source)))
+    }
+    let out = object(values)
+    let resolved = try { provide { SystemTailnet } { resolve_serve_options(ServeOptions {}, root, config)? } }
+    let refusal: Json = .Null
+    match move resolved {
+        .Ok(o) => {
+            out.put("host", quoted(o.host ?? "127.0.0.1"))
+            if after_flag(o.passthrough, "--shutdown-drain-ms") is .Some(text) && unsigned(text, std.u64.MAX) is .Some(n) { out.put("shutdownDrainDeadlineMs", number(n)) }
+        },
+        .Err(Failure { text }) => { refusal = .Str(text) }
+    }
+    if out.text("relayUrl") is .Some(url) { out.put("relayUrl", .Str(shown_relay(url))) }
+    let bind = object(sources)
+    let bind_source = if !bind.is("host", "default") { "explicit-host" } else if !bind.is("bindMode", "default") { "bind-mode" } else { "default" }
+    object([("formatVersion", number(2)), ("configPath", quoted(path)), ("view", quoted("next-start")), ("bindSource", quoted(bind_source)), ("settings", out), ("sources", bind), ("refusal", refusal),
+        ("detail", quoted("Resolved for the next start using this command's environment and working directory. A service may use different ones. Without a port the server returns to the one it used last, or takes a free one from 49152; use status for the running owner."))])
+}
+
+priv fn ask_bind(mut patch: Json, previous: Json) needs { Os } fails { Failure } {
+    let old_host = previous.text("host") ?? "127.0.0.1"
+    let old_port = previous.count("port") ?? 49152
+    let host = script_trim(ask("Bind address [${terminal_text(old_host)}]: ")?)
+    patch.put("host", if host.is_empty() { quoted(old_host) } else { .Str(host) })
+    let port = script_trim(ask("Port [$old_port]: ")?)
+    patch.put("port", if port.is_empty() { number(old_port) } else if unsigned(port, std.u64.MAX) is .Some(n) { number(n) } else { .Str(port) })
+}
+
+// The path of the saved file, for `setup`.
+pub fn configure(args: Vec<str>, profile: str, quiet: bool) -> str needs { Sys } fails { Failure } {
+    let known: Vec<Flag> = [switch("json"), switch("show"), switch("effective"), takes_text("config"), takes_texts("unset")]
+    for s in settings_table() { known.push(takes_text(s.flag)) }
+    let g = node_flags(args, known)?
+    let json = g.on("json")
+    let paths = profile_paths(profile)?
+    let path = resolved_path(if g.text("config") is .Some(text) { text } else { default_config_path(paths.root) })?
+    let previous = trimmed_members(load_config(path)? ?? object([]))
+    let unset = g.all("unset")
+    for name in unset { if settings_table().filter(|s| s.name == name).is_empty() { fail Failure { text: "Unknown setting ${terminal_text(name)} for --unset. Run configure --help." } } }
+    let patch = object([])
+    for s in settings_table() { if g.text(s.flag) is .Some(text) { patch.put(s.name, given_value(s, text)?) } }
+    if g.on("show") || g.on("effective") {
+        if !patch.members().is_empty() || !unset.is_empty() { fail Failure { text: "--show/--effective cannot be combined with configuration changes." } }
+        if g.on("show") && g.on("effective") { fail Failure { text: "Choose --show or --effective." } }
+        if g.on("effective") { print_reply(effective(paths.root, path)?, json) } else { print_saved(path, previous, json) }
+        return path
+    }
+    if patch.members().is_empty() && unset.is_empty() {
+        if !interactive(json) { fail Failure { text: "Pass --host/--port to configure non-interactively, or use --show." } }
+        ask_bind(mut patch, previous)?
+    }
+    let next = previous.clone()
+    for item in patch.members() { next.put(item.key, item.value.clone()) }
+    for name in unset {
+        if patch.has(name) { fail Failure { text: "Cannot set and unset $name together." } }
+        next.remove(name)
+    }
+    let issues: Vec<str> = []
+    for item in next.members() {
+        let checked = try validate_config(item.key, item.value)
+        if checked is .Err(Failure { text }) { issues.push(text.clone()) }
+    }
+    if !issues.is_empty() { fail Failure { text: "Invalid server configuration: ${std.text.join(issues, "; ")}" } }
+    if next.has("tlsCert") != next.has("tlsKey") { fail Failure { text: "Set --tls-cert and --tls-key together, or run init-tls first." } }
+    write_private_atomic(path, "${in_order(trimmed_members(next)).pretty()}\n")?
+    if !quiet {
+        print_reply(object([("configPath", quoted(path)), ("saved", .Bool(true)), ("next", .Str("poracode --base-dir ${quoted(profile).compact()} serve --config ${quoted(path).compact()}")),
+            ("detail", quoted("Applies on the next explicit start. A wider network bind requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1."))]), json)
+    }
+    path
+}
+
+priv fn trimmed_members(config: Json) -> Json { object(config.members().map(|item| (item.key.clone(), trimmed(item.value)))) }
+
+pub fn run_configure(args: Vec<str>, profile: str) needs { Sys } fails { Failure } { let _ = configure(args.slice(1, args.len()), profile, false)? }

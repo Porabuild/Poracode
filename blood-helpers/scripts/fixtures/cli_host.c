@@ -222,6 +222,8 @@ int main(int argc, char **argv) {
         field(text, "ownerGeneration", generation, sizeof generation);
         if (wanted && strcmp(wanted, generation)) return 4;
         store(in(root, ".fixture-stop"), "stop");
+        // A record without a host behind it, which would otherwise never end.
+        if (!exists(in(root, ".fixture-status"))) remove(in(root, ".host-owner.json"));
         printf("stopping\n");
     } else if (!strcmp(verb, "ssh-owner-status")) {
         char generation[128];

@@ -118,10 +118,14 @@ def run_tests(argv, root, env):
             raise c.WinError(c.get_last_error())
 
 
-# Tests whose example is a command that only the Rust program lacks. The Blood
-# program has that command itself, so they run against Rust alone. The named
-# comparison covers the same behavior with a command that both still lack.
-SUPERSEDED = {"poracode-cli": {"commands_the_binary_lacks_run_in_the_bundled_server_cli": "server-cli"}}
+# Tests of what only the Rust program does. They run against Rust alone, and the
+# named comparison covers the same command. Rust hands commands to the server CLI,
+# starts its messages with another name, and ends `doctor` with 0 without a host program.
+SUPERSEDED = {"poracode-cli": {
+    "commands_the_binary_lacks_run_in_the_bundled_server_cli": "administration",
+    "unknown_and_empty_commands_exit_two": "arguments",
+    "doctor_json_reports_checks_and_host_services_capabilities": "doctor-discovery",
+}}
 
 
 def main():

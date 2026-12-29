@@ -1,9 +1,9 @@
 namespace poracode_cli
 
 pub struct LogsOptions { pub root: Option<str> = .None, pub lines: u64 = 100, pub follow: bool = false, pub json: bool = false, pub file: Option<str> = .None }
-pub struct StatusOptions { pub root: Option<str> = .None, pub prefix: Option<str> = .None, pub json: bool = false }
-pub struct BackupOptions { pub root: Option<str> = .None, pub out: str = "", pub json: bool = false, pub allow_live: bool = false }
-pub struct DoctorOptions { pub root: Option<str> = .None, pub resources: Option<str> = .None, pub json: bool = false }
+pub struct StatusOptions { pub root: Option<str> = .None, pub prefix: Option<str> = .None, pub json: bool = false, pub details: bool = false }
+pub struct BackupOptions { pub root: Option<str> = .None, pub out: str = "", pub json: bool = false, pub allow_live: bool = false, pub whole: bool = false }
+pub struct DoctorOptions { pub root: Option<str> = .None, pub resources: Option<str> = .None, pub json: bool = false, pub file: Option<str> = .None }
 pub struct ServeOptions {
     pub root: Option<str> = .None,
     pub host: Option<str> = .None,
@@ -42,10 +42,10 @@ pub struct UpgradeOptions {
 
 pub enum Command {
     Hello, Help, Version(bool),
-    Status(StatusOptions), ServiceStatus(StatusOptions), ServiceUninstall(StatusOptions),
+    Status(StatusOptions), ServiceStatus(StatusOptions), ServiceUninstall(StatusOptions), ServiceChange(str, StatusOptions),
     Backup(BackupOptions), Doctor(DoctorOptions), Logs(LogsOptions),
     Serve(ServeOptions), Relay(RelayOptions), Pair(PairOptions), Stop(StopOptions), Up(UpOptions),
-    Update(UpdateOptions), Uninstall(UninstallOptions), Upgrade(UpgradeOptions)
+    InstallCommand, Update(UpdateOptions), Uninstall(UninstallOptions), Upgrade(UpgradeOptions)
 }
 
 // One word of the command line. A flag can carry its value after `=`.
@@ -114,9 +114,10 @@ pub fn parse_args(move items: Vec<str>, headless: bool) -> Command fails { Failu
         "doctor" => doctor_args(mut words)?,
         "serve" => serve_args(mut words)?,
         "relay" => relay_args(mut words)?,
-        "pair" => pair_args(mut words)?,
+        "pair" | "connect" => pair_args(mut words)?,
         "stop" => stop_args(mut words)?,
         "up" => up_args(mut words)?,
+        "install-command" => { if words.next() is .Some(word) { fail unknown("install-command", word) }; .InstallCommand },
         "update" => update_args(mut words)?,
         "uninstall" => uninstall_args(mut words)?,
         "upgrade" => upgrade_args(mut words)?,
@@ -152,31 +153,35 @@ priv fn status_args(mut words: Words, label: str, service: bool) -> StatusOption
         if word.name == "--root" { o.root = .Some(words.value(word)?) }
         else if service && word.name == "--prefix" { o.prefix = .Some(words.value(word)?) }
         else if word.flag("--json") { o.json = true }
+        else if !service && word.flag("--details") { o.details = true }
         else { fail unknown(label, word) }
     }
     o
 }
 
 priv fn service_args(mut words: Words) -> Command fails { Failure } {
-    let .Some(word) = words.next() else { fail Failure { text: "service requires a subcommand: status" } }
-    if word.whole != "status" && word.whole != "uninstall" { fail Failure { text: "unknown service command: ${word.whole}" } }
-    let o = status_args(mut words, "service status", true)?
-    if o.root.is_some() && o.prefix.is_some() { fail Failure { text: "service status takes --root or --prefix, not both" } }
-    if word.whole == "status" { return .ServiceStatus(o) }
-    if o.prefix.is_some() { fail Failure { text: "unknown service status argument: --prefix" } }
-    .ServiceUninstall(o)
+    let .Some(word) = words.next() else { fail Failure { text: "service requires a subcommand: install, start, stop, restart, status or uninstall" } }
+    match word.whole { "install" | "start" | "stop" | "restart" | "status" | "uninstall" => {}, _ => fail Failure { text: "unknown service command: ${word.whole}" } }
+    let o = status_args(mut words, "service ${word.whole}", true)?
+    if o.root.is_some() && o.prefix.is_some() { fail Failure { text: "service ${word.whole} takes --root or --prefix, not both" } }
+    match word.whole { "status" => .ServiceStatus(o), "uninstall" => .ServiceUninstall(o), _ => .ServiceChange(word.whole.clone(), o) }
 }
 
 priv fn backup_args(mut words: Words) -> Command fails { Failure } {
     let o = BackupOptions {}
     while words.next() is .Some(word) {
         if word.name == "--root" { o.root = .Some(words.value(word)?) }
-        else if word.name == "--out" { o.out = words.value(word)? }
+        else if word.name == "--out" || word.name == "--to" {
+            if !o.out.is_empty() { fail Failure { text: "backup takes --to once" } }
+            o.whole = word.name == "--to"
+            o.out = words.value(word)?
+        }
         else if word.flag("--json") { o.json = true }
         else if word.flag("--allow-live") { o.allow_live = true }
         else { fail unknown("backup", word) }
     }
-    if o.out.is_empty() { fail Failure { text: "backup requires --out <dir>" } }
+    if o.out.is_empty() { fail Failure { text: "backup requires --to <dir>" } }
+    if o.whole && o.allow_live { fail Failure { text: "--allow-live is only for --out, which copies the database and the settings alone" } }
     .Backup(o)
 }
 
@@ -185,6 +190,7 @@ priv fn doctor_args(mut words: Words) -> Command fails { Failure } {
     while words.next() is .Some(word) {
         if word.name == "--root" { o.root = .Some(words.value(word)?) }
         else if word.name == "--resources" { o.resources = .Some(words.value(word)?) }
+        else if word.name == "--log-file" { o.file = .Some(words.value(word)?) }
         else if word.flag("--json") { o.json = true }
         else { fail unknown("doctor", word) }
     }

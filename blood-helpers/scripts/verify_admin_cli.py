@@ -42,7 +42,12 @@ RECORD = Path(__file__).parent / "fixtures" / "admin_cli.json"
 class Lab:
     def __init__(self, base, node_cli, blood, recorded):
         self.base, self.node_cli, self.blood, self.recorded = base, node_cli, blood, recorded
-        self.failures, self.answers = [], {}
+        # Only the terminal UI needs an installed release. Elsewhere its version would hide the one that a case sets.
+        # The copy stays beside the original, where it finds the same packages.
+        self.bare = node_cli and node_cli.parents[2] / f"node-cli-bare-{os.getpid()}"
+        if node_cli:
+            shutil.copytree(node_cli.parent, self.bare / "lib")
+        self.failures, self.answers, self.jobs, self.pool = [], {}, [], None
 
     def commands(self):
         return {"node": [NODE, str(self.node_cli)], "blood": [str(self.blood)]}
@@ -54,7 +59,84 @@ class Lab:
         require(key in self.recorded, "no recorded answer. Run with --node and --record")
         return json.loads(json.dumps(self.recorded[key]))
 
-    def once(self, name, arm, args, replies, fault, data, keys, files, env):
+    def start(self, given, flags):
+        config, saved, extra = given
+        try:
+            with tempfile.TemporaryDirectory(dir=self.base) as folder:
+                folder = Path(folder).resolve()
+                root = folder / "profile.host-v1"
+                root.mkdir()
+                (folder / "profile.server.json").write_text(json.dumps(config))
+                (root / "settings.json").write_text(json.dumps({"remoteAccess": saved}))
+                host = folder / "host"
+                host.write_text('#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a"; done\n')
+                host.chmod(0o755)
+                env = {**isolated(folder), "PORACODE_BASE_DIR": str(folder / "profile"), "PORACODE_HOSTD_BIN": str(host), **extra}
+                call = lambda *line: sp.run([str(self.blood), *line], capture_output=True, text=True, env=env, cwd=folder, timeout=30)
+                seen, served = json.loads(call("configure", "--effective", "--json").stdout), call("serve", "--no-open")
+                args = served.stdout.splitlines()
+                require((seen["refusal"] is not None) == (served.returncode != 0 or not args), f"refusal {seen['refusal']!r}, but serve gave {served}")
+                if seen["refusal"] is not None:
+                    require(seen["refusal"] in served.stderr, f"{seen['refusal']!r} is not in {served.stderr!r}")
+                    return
+                for name, flag in flags.items():
+                    passed = args[args.index(flag) + 1] if flag in args else None
+                    value, source = seen["settings"][name], seen["sources"][name]
+                    shown = ",".join(value) if isinstance(value, list) else None if value is None else str(value)
+                    # A default of the host is not passed on.
+                    require(shown == passed or (passed is None and source == "default"), f"{name} is {shown!r} from {source}, but serve passes {passed!r}")
+        except Exception as error:  # noqa: BLE001 - every case reports
+            self.failures.append(f"starting {given}: {error}")
+
+    def certify(self, number):
+        """A new certificate must carry a real TLS connection, and nothing may be overwritten."""
+        import ssl
+        try:
+            with tempfile.TemporaryDirectory(dir=self.base) as folder:
+                folder = Path(folder).resolve()
+                env = {**isolated(folder), "PORACODE_BASE_DIR": str(folder / "profile")}
+                call = lambda *line: sp.run([str(self.blood), *line], capture_output=True, text=True, env=env, cwd=folder, timeout=30)
+                made = json.loads(call("init-tls", "--json").stdout)
+                cert, key = Path(made["certPath"]), Path(made["keyPath"])
+                require((cert, key) == (folder / "profile/tls/server.crt", folder / "profile/tls/server.key"), f"unexpected places {made}")
+                require(WINDOWS or (key.stat().st_mode & 0o777, key.parent.stat().st_mode & 0o777) == (0o600, 0o700), "others can read the key")
+                if WINDOWS:
+                    seen = sp.run(["icacls", str(key)], capture_output=True, text=True, check=True).stdout
+                    require(seen.count(":(") == 1 and "(F)" in seen and "(I)" not in seen, f"others can use the key: {seen}")
+                der = ssl.PEM_cert_to_DER_cert(cert.read_text())
+                require(hashlib.sha256(der).hexdigest() == made["fingerprint"], "the fingerprint is of another certificate")
+                server, client = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER), ssl.create_default_context(cafile=str(cert))
+                # This also refuses a key that does not belong to the certificate.
+                server.load_cert_chain(cert, key)
+                for name in ("localhost", "127.0.0.1", "::1"):
+                    (a, b), (c, d) = (ssl.MemoryBIO(), ssl.MemoryBIO()), (ssl.MemoryBIO(), ssl.MemoryBIO())
+                    ours, theirs = client.wrap_bio(a, b, server_hostname=name), server.wrap_bio(c, d, server_side=True)
+                    done = set()
+                    for _ in range(10):
+                        for side, incoming, outgoing in ((ours, b, c), (theirs, d, a)):
+                            try:
+                                side.do_handshake()
+                                done.add(side)
+                            except ssl.SSLWantReadError:
+                                pass
+                            outgoing.write(incoming.read())
+                    require(len(done) == 2, f"no connection as {name}")
+                info = ours.getpeercert()
+                names = {value for _, value in info["subjectAltName"]}
+                require({"localhost", "127.0.0.1", "0:0:0:0:0:0:0:1"} <= names, f"names {names}")
+                days = (ssl.cert_time_to_seconds(info["notAfter"]) - ssl.cert_time_to_seconds(info["notBefore"])) / 86400
+                require(825 <= days < 825.1 and int(info["serialNumber"], 16) > 0, f"{days} days, serial {info['serialNumber']}")
+                before = cert.read_bytes(), key.read_bytes()
+                again = call("init-tls")
+                require(again.returncode == 1 and "Refusing to overwrite" in again.stderr and before == (cert.read_bytes(), key.read_bytes()), f"{again}")
+                other = call("init-tls", "--cert", "own.crt", "--key", str(cert))
+                require(other.returncode == 1 and not (folder / "own.crt").exists(), f"{other}")
+                shown = call("init-tls", "--cert", "a/own.crt", "--key", "b/own.key")
+                require(shown.returncode == 0 and "cert: a/own.crt" in shown.stdout and (folder / "a/own.crt").read_bytes() != before[0], f"{shown}")
+        except Exception as error:  # noqa: BLE001 - every case reports
+            self.failures.append(f"certificate {number}: {error}")
+
+    def once(self, name, arm, args, replies, fault, data, keys, files, env, shown=False):
         with tempfile.TemporaryDirectory(dir=self.base) as folder:
             folder = Path(folder).resolve()
             # `@/` in a case stands for this folder. A lone `@` is an ordinary character.
@@ -63,6 +145,8 @@ class Lab:
             for path, content in (files or {}).items():
                 (work / path).parent.mkdir(parents=True, exist_ok=True)
                 (work / path).write_text(content if isinstance(content, str) else json.dumps(content))
+                if path == "ui":
+                    (work / path).chmod(0o755)
             profile = folder / "profile"
             merged = isolated(folder)
             merged.update({"PORACODE_BASE_DIR": str(profile), "PORACODE_APP_VERSION": "1.0.0", "NODE_NO_WARNINGS": "1", "TERM": "dumb"})
@@ -72,33 +156,38 @@ class Lab:
                     merged.pop(key, None)
                 else:
                     merged[key] = value.replace("@/", f"{folder}/")
-            line = self.commands()[arm] + [a.replace("@/", f"{folder}/") for a in args]
+            program = [NODE, str(self.bare / "lib" / self.node_cli.name)] if arm == "node" and not shown else self.commands()[arm]
+            line = program + [a.replace("@/", f"{folder}/") for a in args]
             with Host(profile, dict((replies() if callable(replies) else replies) or {}), fault) as host:
                 if keys is None:
                     done = sp.run(line, input=data, capture_output=True, cwd=work, env=merged, timeout=20)
                     code, out, err = done.returncode, done.stdout, done.stderr
                 else:
-                    code, out, err = terminal(line, keys, work, merged, host)
+                    code, out, err = terminal(line, keys, work, merged, host, shown)
                 require(not host.problems, f"{name}: {arm} sent {host.problems}")
                 sent = host.commands
             tidy = lambda text: neutral(text.decode("utf-8", "backslashreplace"), str(folder))
             made = {str(p.relative_to(work)): p.read_text() for p in sorted(work.rglob("*")) if p.is_file()}
-            return {"code": code, "out": tidy(out), "err": tidy(err) if keys is None else "", "sent": json.loads(neutral(json.dumps(sent, ensure_ascii=False), json.dumps(str(folder), ensure_ascii=False)[1:-1])), "files": made}
+            return {"code": code, "out": tidy(out), "err": tidy(err) if keys is None or shown else "", "sent": json.loads(neutral(json.dumps(sent, ensure_ascii=False), json.dumps(str(folder), ensure_ascii=False)[1:-1])), "files": made}
 
-    def case(self, name, args, replies=None, *, number=0, fault=None, data=b"", keys=None, files=None, env=None, says=None, instead=None, differs=None):
+    def case(self, name, args, replies=None, *, number=0, fault=None, data=b"", keys=None, files=None, env=None, says=None, instead=None, differs=None, shown=False):
         """`says` is the sentence of the Blood CLI where Node prints a validator report.
         `differs` is a sentence of the Blood CLI for the raw error of a Node library.
         `instead` is what the Blood CLI prints where Node fails for no good reason."""
         try:
             key = f"{number:04} {name}: {' '.join(args)}"[:120]
-            case = (args, replies, fault, data, keys, files, env)
+            case = (args, replies, fault, data, keys, files, env, shown)
             node, blood = self.answer(key, *case), self.once(key, "blood", *case)
             for run in (node, blood):
                 run["sent"] = settled(run["sent"], keys is not None)
                 for operation in {c["operationId"] for _, c in run["sent"] if "operationId" in c}:
                     run.update(json.loads(json.dumps(run).replace(operation, "OPERATION")))
             if self.node_cli and "completion" in args:
-                node["out"] = without_activate(node["out"])
+                node["out"] = native_catalog(node["out"], "service" in args)
+            if "setup" in args:
+                # The settings of the next start describe another host here. `starting` checks them.
+                for run in (node, blood):
+                    run["out"] = re.sub(r'(?s)\{\n  "formatVersion": \d,\n.*?\n\}\n', "{NEXT START}\n", run["out"])
             if self.node_cli:
                 self.answers[key] = brief(node)
             else:
@@ -142,13 +231,18 @@ def settled(sent, timed):
     return sorted(out, key=lambda item: item[1]["action"]) if any(command["action"] == "run-start" for _, command in out) else out
 
 
-def without_activate(text):
-    """The completion of Node without the one command that the Blood CLI does not offer."""
+def native_catalog(text, service=False):
+    """The completion of Node without what the Blood CLI does not offer: `activate`, and the options of a service that knows no recovery."""
+    gone = ("--config", "--recover")
     if not text.startswith("{"):
-        return text.replace("\nactivate\n", "\n")
+        lines = [line for line in text.split("\n") if line != "activate" and not (service and line in gone)]
+        return "\n".join(lines)
     catalog = json.loads(text)
     del catalog["commands"]["activate"]
     catalog["commands"][""]["subcommands"].remove("activate")
+    for action in ("install", "uninstall"):
+        for option in gone:
+            catalog["commands"][f"service {action}"]["options"].pop(option, None)
     return json.dumps(catalog, separators=(",", ":"), ensure_ascii=False) + "\n"
 
 
@@ -161,16 +255,17 @@ def brief(value):
     return {key: brief(item) for key, item in value.items()} if isinstance(value, dict) else value
 
 
-def terminal(line, keys, cwd, env, host):
-    """Answer each question of a program at a terminal. Its output stream stays a pipe.
+def terminal(line, keys, cwd, env, host, whole=False):
+    """Answer each question of a program at a terminal. Its output stream stays a pipe,
+    unless the program needs the `whole` terminal.
     A question like `@run-read` is the moment when the host gets that command."""
     import pty
     import select
     ours, theirs = pty.openpty()
-    child = sp.Popen(line, stdin=theirs, stdout=sp.PIPE, stderr=theirs, cwd=cwd, env=env, start_new_session=True, preexec_fn=lambda: __import__("fcntl").ioctl(0, __import__("termios").TIOCSCTTY, 0))
+    child = sp.Popen(line, stdin=theirs, stdout=theirs if whole else sp.PIPE, stderr=theirs, cwd=cwd, env=env, start_new_session=True, preexec_fn=lambda: __import__("fcntl").ioctl(0, __import__("termios").TIOCSCTTY, 0))
     os.close(theirs)
     shown, waiting, at = b"", list(keys), 0
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + 15
     try:
         while time.monotonic() < deadline:
             asked = waiting and (any(c["action"] == waiting[0][0][1:] for _, c in host.commands) if waiting[0][0].startswith("@") else waiting[0][0].encode() in shown[at:])
@@ -189,13 +284,16 @@ def terminal(line, keys, cwd, env, host):
                 shown += block
             elif child.poll() is not None:
                 break
-        out = child.stdout.read()
+        if time.monotonic() >= deadline:
+            child.kill()
+        out = b"" if whole else child.stdout.read()
         code = child.wait(timeout=10)
     finally:
         if child.poll() is None:
             child.kill()
             child.wait()
-        child.stdout.close()
+        if not whole:
+            child.stdout.close()
         os.close(ours)
     require(not waiting, f"no question {waiting}, got {shown!r}")
     for _, answer in keys:
@@ -458,6 +556,8 @@ def helping(lab, run):
         for action in ("", *actions, "nothing", "-x"):
             for flag in ("--help", "-h"):
                 run("help", [group, *([action] if action else []), flag], env={"PORACODE_BASE_DIR": "relative"})
+    for group in ("run", "-p", "configure", "tui", "init-tls"):
+        run("help", [group, "--help"])
 
 
 def codes(lab, run):
@@ -798,7 +898,115 @@ def completing(lab, run):
         run("query", ["completion", "--query", "1", f"--current={chance.choice(ends)}", "--", *chance.choices(words, k=chance.randint(0, 5))])
 
 
-SUITES = [completing, runs, defaults, run_lines, repositories, asking, stopping, projects, exports, agents, accounts, catalogs, codes, reading, wrong_replies, changing, confirming, logging_in, refusals, lines, helping]
+def configuring(lab, run):
+    bare = {name: None for name in ("PORACODE_REMOTE_ACCESS_HOST", "PORACODE_REMOTE_ACCESS_PORT")}
+    beside, saved = "../profile.server.json", {"host": " 10.0.0.1 ", "port": 5, "relayUrl": "wss://user:word@relay.example/host#x"}
+    for args in (["--host", " h "], ["--port", "0"], ["--port", "70000"], ["--host", "h", "--port", "5", "--bind-mode", "tailnet", "--log-level", "debug", "--log-max-bytes", "65536", "--log-max-files", "3", "--shutdown-drain-deadline-ms", "500"], ["--tls-cert", "c.pem", "--tls-key", "../k.pem"], ["--tls-cert", "c.pem"], ["--trusted-proxies", " 10.0.0.1 , ::1"], ["--relay-url", "wss://r.example"], ["--unset", "port"], ["--unset", "port", "--unset", "host"], ["--unset", "port", "--port", "1"], [], ["--show"],
+                 ["--show", "--effective"], ["--show", "--port", "1"], ["--effective", "--unset", "port"], ["--config", "own.json", "--port", "9"], ["--config", "own.json", "--show"], ["--port"], ["--bogus"], ["extra"], ["-x"]):
+        for before in (None, saved):
+            wrong = {"70000"} & set(args)
+            for json_flag in ([], ["--json"]):
+                run("configure", ["configure", *args, *json_flag], env=bare, files={beside: before} if before else None, **({"differs": "Invalid server configuration: port must be"} if wrong else {}))
+    run("configure", ["configure", "--unset", "colour"], env=bare, says="Unknown setting colour")
+    run("configure", ["configure", "--port", "many"], env=bare, differs="Invalid server configuration: port must be")
+    run("configure", ["configure", "--bind-mode", "wide"], env=bare, differs="Invalid server configuration: bindMode must be")
+    for damaged in ("{", '{"colour":1}', '{"port":"x"}', "[]"):
+        run("configure", ["configure", "--port", "1"], env=bare, files={beside: damaged}, differs="Server config file")
+    for host, port in (("", ""), ("::1", "8"), ("h", "x")):
+        run("configure", ["configure"], env=bare, keys=[("Bind address [127.0.0.1]: ", host), ("Port [49152]: ", port)])
+    run("configure", ["configure"], env=bare, files={beside: saved}, keys=[("Bind address [10.0.0.1]: ", ""), ("Port [5]: ", "")])
+    run("configure", ["configure"], env=bare, keys=[("Bind address", b"\x03")])
+
+
+def opening(lab, run):
+    """The terminal UI is a script here. It notes what it was told and ends with the next code of a list."""
+    if WINDOWS:
+        return
+    program = """#!/bin/sh
+printf '%s\\n' "$PORACODE_TUI_BOOTSTRAP" | sed "s#$PORACODE_TUI_HOME#HOME#g; s#$PWD#PWD#g" >> "$NOTES"
+[ -f "$NOTES.switch" ] && mv "$NOTES.switch" "$PORACODE_TUI_HOME/server-switch.json"
+code=$(sed -n 1p "$NOTES.codes"); sed 1d "$NOTES.codes" > "$NOTES.rest"; mv "$NOTES.rest" "$NOTES.codes"
+exit ${code:-0}
+"""
+    grants = {**REPLIES, "pairings-create": {"id": "p", "pairingUrl": "https://box.example/#token=far", "localPairingUrl": "http://127.0.0.1:9/#token=near", "expiresAt": "x", "scopes": []}}
+    session = {"version": 1, "endpoint": "http://127.0.0.1:9", "sessionId": "old-1", "accessToken": "a", "refreshToken": "r", "refreshExpiresAtMs": 4102444800000}
+    server = {"id": "s-0123456789ab", "name": "Box", "endpoint": "https://box.example", "addedAt": "x"}
+    home = "../profile/tui/"
+
+    def ui(name, args, codes="", more=None, switch=None, replies=grants, **rest):
+        files = {"ui": program, "notes.codes": codes, **(more or {}), **({"notes.switch": switch} if switch else {})}
+        run(f"ui {name}", args, replies, files=files, env={"PORACODE_TUI_BIN": "@/work/ui", "NOTES": "@/work/notes"}, keys=[], shown=True, **rest)
+    for args in ([], ["--continue"], ["-c"], ["--session", "t", "--prompt", "hé", "--auto"], ["--repo", "web@main", "--repo", "x"], ["sub"]):
+        ui("local", ["tui", *args], more={"sub/x": ""})
+    ui("bare", [])
+    ui("code", ["tui"], "5\n")
+    ui("session", ["tui"], more={home + "session.json": session})
+    ui("session refused", ["tui", "-c"], "77\n0\n", more={home + "session.json": session})
+    ui("session refused twice", ["tui"], "77\n77\n", more={home + "session.json": session})
+    for change in ({"refreshExpiresAtMs": 5}, {"version": 2}, {"more": 1}):
+        ui("session unusable", ["tui"], more={home + "session.json": {**session, **change}})
+    ui("no local link", ["tui"], replies={**REPLIES, "pairings-create": {"pairingUrl": "https://box.example/#token=far"}})
+    ui("refused pairing", ["tui"], replies={**REPLIES, "pairings-create": Fail("busy")})
+    for link in ("https://box.example/#token=t", "https://box.example:3100/pair#token=t&fp=x", "https://app.example/?host=http%3A%2F%2F10.0.0.1%3A5%2Fa%2Findex.html#token=t", "https://[::1]:8/x/y/#token=a%20b", "https://box.example/", "https://box.example/#token=", "nonsense"):
+        ui("pair", ["tui", "--pair", link])
+    ui("pair", ["tui", "--pair", "https://box.example/#token=t", "--name", " My box "], "77\n")
+    ui("pair", ["tui", "--pair", "https://box.example/#token=t"], more={home + "servers.json": {"version": 2}})
+    saved = {home + "servers.json": {"version": 1, "servers": [server]}}
+    kept = {**saved, home + f"servers/{server['id']}/session.json": session}
+    for query in ("box", server["id"], "other"):
+        ui("server", ["tui", "--server", query, "--prompt", "p"], more=kept)
+    ui("server without session", ["tui", "--server", "box"], more=saved)
+    ui("server refused", ["tui", "--server", "box"], "77\n", more=kept)
+    for target in ({"kind": "server", "id": server["id"]}, {"kind": "local"}, {"kind": "pair", "pairingUrl": "https://new.example/#token=n", "name": "New"}, {"kind": "server", "id": "s-000000000000"}, {"kind": "server", "id": "x"}):
+        ui("switch", ["tui", "-c"], "78\n0\n", more=kept, switch={"version": 1, "target": target})
+    ui("switch", ["tui"], "78\n")
+    for args in (["--prefetch"], ["--prefetch", "x"], ["a", "b"], ["--session="], ["--pair", "x", "--server", "y"], ["--name", "n"], ["--repo", " "], ["--repo", "a", "-c"], ["--bogus"], ["-x"], [""]):
+        ui("line", ["tui", *args])
+    run("ui no terminal", ["tui"], grants)
+
+
+def settling(lab, run):
+    """Setup up to the start of its server, which needs a real host."""
+    bare = {name: None for name in ("PORACODE_REMOTE_ACCESS_HOST", "PORACODE_REMOTE_ACCESS_PORT")}
+    fresh = ["--new-profile", "p", "--driver", "claude"]
+    for args in ([], ["--start"], ["--start", "--no-start"], ["--open", "--no-open"], ["--open", "--no-start"], ["--config="], ["--provider", " "], ["--method", "m"], ["--runtime", "r"], ["--profile", "a", "--new-profile", "b"], ["--driver", "d"], ["--profile-config-file", "f"],
+                 ["--new-profile", "p"], [*fresh], ["--new-profile", "p", "--prompt-env", "A"], ["--profile", "p", "--provider", "q"], ["--profile-env", "--wsl", "Ubuntu"], ["--provider", "p", "--no-start"], ["--provider", "p", "--skip-auth"], ["--profile", "p", "--skip-auth"], ["--bogus"], ["extra"], ["-x"], ["--config"], ["--start=yes"],
+                 ["--provider", "p", "--method", "m", "--runtime", "r"], ["--wsl", "Ubuntu"], ["--profile", "p", "--prompt-env", "A_KEY"], ["--prompt-env", "A_KEY"], ["--profile", "p", "--prompt-env", "1"]):
+        run("setup line", ["setup", *args], env=bare)
+    address = [("Bind address [127.0.0.1]: ", ""), ("Port [49152]: ", "5000")]
+    begin = ("Start this profile in the foreground after configuring? [y/N]: ", "")
+    run("setup", ["setup", "--no-start"], env=bare, keys=address)
+    run("setup", ["setup", "--no-start", "--config", "own.json"], env=bare, keys=address)
+    for answer in ("", "n", "NO", " no "):
+        run("setup", ["setup"], env=bare, keys=[(begin[0], answer), *address])
+    run("setup", ["setup"], env=bare, keys=[(begin[0], "maybe")])
+    run("setup", ["setup"], env=bare, keys=[(begin[0], "y"), ("Authenticate a provider after startup? [Y/n]: ", "what")])
+    run("setup", ["setup"], env=bare, keys=[(begin[0], b"\x03")])
+
+
+def certifying(lab, run):
+    # Keys and signatures are random, and some have a leading zero.
+    for number in range(int(os.environ.get("CERTIFICATES", "24"))):
+        lab.jobs.append(lab.pool.submit(lab.certify, number))
+    for args in (["--cert"], ["--bogus"], ["x"], ["--json=1"], ["--key"]):
+        run("certificate", ["init-tls", *args])
+
+
+def starting(lab, run):
+    """What `configure --effective` reports is what `serve` then gives to its host. Node has no part in this."""
+    if WINDOWS:
+        return
+    flags = {"tlsCert": "--tls-cert", "tlsKey": "--tls-key", "relayUrl": "--relay-url", "logLevel": "--log-level", "logMaxBytes": "--log-max-bytes", "logMaxFiles": "--log-max-files", "shutdownDrainDeadlineMs": "--shutdown-drain-ms", "trustedProxies": "--trusted-proxies", "host": "--host", "port": "--port"}
+    config = {"host": "127.0.0.2", "port": 7, "logLevel": "warn", "logMaxBytes": 70000, "logMaxFiles": 2, "shutdownDrainDeadlineMs": 900, "trustedProxies": ["::1", "10.0.0.0/8"], "relayUrl": "wss://r.example/x"}
+    saved = {"host": "127.0.0.3", "port": 8, "relayUrl": "wss://s.example/"}
+    tls = {"tlsCert": "/c.pem", "tlsKey": "/k.pem"}
+    cases = [({}, {}, {}), (config, {}, {}), ({}, saved, {}), (config, saved, {}), ({"port": 9}, saved, {}), ({"bindMode": "loopback"}, saved, {}), ({"bindMode": "lan", **tls}, saved, {}), ({}, {"bindMode": "lan", **tls}, {}), ({}, {"bindMode": "lan"}, {}), ({"bindMode": "lan"}, {}, {}), ({"host": "192.168.1.5"}, {}, {}), ({"host": "192.168.1.5"}, {}, {"PORACODE_ALLOW_PLAINTEXT_LAN": "1"}),
+             (config, saved, {"PORACODE_REMOTE_ACCESS_HOST": "localhost", "PORACODE_REMOTE_ACCESS_PORT": "77", "PORACODE_REMOTE_BIND_MODE": "loopback"}), ({}, tls, {}), ({"tlsCert": "/c.pem"}, {}, {}), (config, {}, {"PORACODE_SHUTDOWN_DRAIN_DEADLINE_MS": "5"})]
+    for given in cases:
+        lab.jobs.append(lab.pool.submit(lab.start, given, flags))
+
+
+SUITES = [opening, settling, certifying, configuring, starting, completing, runs, defaults, run_lines, repositories, asking, stopping, projects, exports, agents, accounts, catalogs, codes, reading, wrong_replies, changing, confirming, logging_in, refusals, lines, helping]
 
 
 def main():
@@ -817,7 +1025,8 @@ def compare(blood, node_cli=None, suites=(), jobs=6, record=False):
     recorded = {} if node_cli else json.loads(RECORD.read_text())
     with tempfile.TemporaryDirectory(prefix="ah-", dir=None if WINDOWS else "/tmp") as folder, ThreadPoolExecutor(jobs) as pool:
         lab = Lab(Path(folder).resolve(), node_cli, blood, recorded)
-        waiting = []
+        waiting = lab.jobs
+        lab.pool = pool
         for suite in SUITES:
             if suites and suite.__name__ not in suites:
                 continue
@@ -833,6 +1042,8 @@ def compare(blood, node_cli=None, suites=(), jobs=6, record=False):
             suite(lab, run)
         for job in waiting:
             job.result()
+        if lab.bare:
+            shutil.rmtree(lab.bare)
     if lab.failures:
         raise AssertionError("\n".join([*lab.failures[:int(os.environ.get("SHOW", "25"))], f"{len(waiting) - len(lab.failures)} comparisons agree, {len(lab.failures)} differ"]))
     if record:

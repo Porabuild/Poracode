@@ -41,9 +41,8 @@ WORDS = ["--json", "--json=1", "--root", "--root=", "--root=x", "--lines", "--li
 
 
 def arguments(suite):
-    fixed = [[], ["--hello"], ["--hello", "extra"], ["--version"], ["--version", "--json"], ["--help"], ["-h"], ["help"], ["help", "x"], ["version"], ["version", "--json"], ["--Hello"], ["tui"], ["setup"],
-             ["service"], ["service", "start"], ["service", "stop"], ["service", "restart"], ["service", "install"], ["service", "status", "--root", "/a", "--prefix", "/b"],
-             ["service", "uninstall", "--prefix", "/b"], ["upgrade"], ["upgrade", "--confirm"], ["upgrade", "--abandon-journal"], ["upgrade", "--resume", "--abandon-journal", "--confirm"],
+    fixed = [[], ["--hello"], ["--hello", "extra"], ["--version"], ["--version", "--json"], ["--help"], ["-h"], ["help"], ["version"], ["version", "--json"], ["--Hello"],
+             ["service", "status", "--root", "/a", "--prefix", "/b"], ["upgrade"], ["upgrade", "--confirm"], ["upgrade", "--abandon-journal"], ["upgrade", "--resume", "--abandon-journal", "--confirm"],
              ["upgrade", "--from", "x", "--confirm"], ["up", "--lan", "--tailnet"], ["up", "--lan", "--bind-mode", "lan", "--bogus"], ["stop", "--if-pid", "x"], ["update", "1", "2"],
              ["update", "1.0.0", "--channel", "stable"]]
 
@@ -64,6 +63,9 @@ def arguments(suite):
                 line = [picks.choice(COMMANDS), *(picks.choice(WORDS) for _ in range(picks.randrange(5))), "--bogus"]
                 if "--" in line:
                     line.remove("--")
+                # Only the Blood CLI has these.
+                if line[:2] in (["service", "install"], ["service", "uninstall"]) or (line[0] == "service" and len(line) == 1) or (line[0] == "doctor" and any(word.startswith("--log-file") for word in line)):
+                    continue
                 stage.call(*line)
             return tree(stage.base / "home")
         return parser
@@ -293,7 +295,8 @@ def logs(suite):
         stage.call("logs", "--json")
         write(stage.root / "logs/host.log", "old\n")
         stage.call("logs")
-        bodies = ["", "\n", "one", "one\n", "one\r\ntwo\r\nthree", "\n\n\n", "a\n\nb\n", "x" * 40000 + "\n" + "y" * 40000, "".join(f"line {i} {'z' * (i % 90)}\n" for i in range(3000)), "é\u2028ü\x00\x1b[0m\n\"q\"\\\n"]
+        # Only the Blood CLI hides what looks like a secret, so no word is as long as one.
+        bodies = ["", "\n", "one", "one\n", "one\r\ntwo\r\nthree", "\n\n\n", "a\n\nb\n", "xxxxxxx " * 5000 + "\n" + "yyyyyyy " * 5000, "".join(f"line {i} {'zz ' * (i % 30)}\n" for i in range(3000)), "é\u2028ü\x00\x1b[0m\n\"q\"\\\n"]
         for body in [*(b.encode() for b in bodies), b"bad \xff\xfe utf\xc3\n\xe2\x82\n", b"\xc3" * 16385 + b"\n"]:
             write(log, body)
             for lines in ("1", "2", "3", "100", "5000", "18446744073709551615"):
@@ -341,7 +344,7 @@ def logs(suite):
                 write(log, "cut\n")
                 until(b"cut")
                 with log.open("ab") as stream:
-                    stream.write(b"w" * 200000 + b"\nend\n")
+                    stream.write(b"wwwwwww " * 25000 + b"\nend\n")
                 until(b"end")
             finally:
                 child.terminate()
@@ -653,35 +656,6 @@ def backends(suite, fallbacks=False):
         suite.case("backend-packages", choices(None, after))
 
 
-def server_cli(suite):
-    """Commands that both programs hand to the server CLI. `administration` covers the ones that Blood has itself."""
-    if WINDOWS:
-        return
-    node = "if [ \"$1\" = --version ]; then REPLY; fi; echo \"app=$PORACODE_APP_VERSION base=$PORACODE_BASE_DIR\"; for a in \"$@\"; do printf '%s\\n' \"$a\"; done; cat; exit 6"
-
-    def nodes(stage):
-        command = stage.install("9.8.7")
-        stage.call("setup", "x", program=command)
-        write(stage.prefix / "current/lib/server.cjs", "")
-        package = stage.prefix / "current/package.json"
-        for reply in ("echo v26.13.0; exit 0", "echo 26.13.0-x; exit 0", "echo v26.12.9; exit 0", "echo v27.0.0; exit 0", "echo nightly; exit 0", "exit 1", "printf 'v26.13.0\\377'; exit 0", "echo vv30.1.2.3; exit 0"):
-            path = script(stage.base / "node", node.replace("REPLY", reply))
-            for engines in ({"node": ">=26.13.0"}, {"node": "26"}, None):
-                write(package, {"version": "9.8.7", **({"engines": engines} if engines else {})})
-                stage.call("setup", "hello", program=command, PORACODE_NODE_PATH=path)
-        path = script(stage.base / "node", node.replace("REPLY", "echo v99.0.0; exit 0"))
-        for line in (["tui", "a b", ""], ["backup", "--to"], ["logs", "--bogus"], ["up", "--bogus"], ["serve", "--bogus"], ["service"], ["--hello", "--bogus"], ["configure", "--json"], [], ["é"]):
-            stage.call(*line, program=command, PORACODE_NODE_PATH=path, data=b"typed")
-        stage.call("setup", program=command, PORACODE_NODE_PATH=path, PORACODE_APP_VERSION="given")
-        stage.call("setup", program=command, PORACODE_NODE_PATH="missing-node")
-        stage.call("setup", program=command, PATH=str(stage.base))
-        script(stage.base / "bin/node", node.replace("REPLY", "echo v99.0.0; exit 0"))
-        stage.call("setup", program=command, PATH=f"{stage.base / 'bin'}:/usr/bin:/bin")
-        stage.terminal(program=command, PORACODE_NODE_PATH=script(stage.base / "node", node.replace("REPLY", "echo v99.0.0; exit 0").replace("cat;", "")))
-
-    suite.case("server-cli", nodes)
-
-
 def requests(suite):
     def replies(stage):
         host = stage.fake_host(stage.base / ("host" + EXT))
@@ -718,6 +692,7 @@ def requests(suite):
         write(stage.root / ".host-owner.json", own)
         stage.seen.append(("parent", stage.call("stop", "--if-pid", os.getppid(), PORACODE_HOSTD_BIN=host)[1:]))
         stage.seen = [tuple(str(part).replace(str(os.getpid()), "SELF").replace(str(os.getppid()), "PARENT") for part in row) for row in stage.seen]
+        write(stage.root / ".host-owner.json", own)
         for pid in (1, 999999, 4294967294):
             stage.call("stop", "--if-pid", pid, PORACODE_HOSTD_BIN=host)
         write(stage.root / ".host-owner.json", {**own, "pid": 1000000000})
@@ -728,6 +703,9 @@ def requests(suite):
 
 def up(suite):
     def saves(stage):
+        # The Rust CLI cannot make a certificate without the server CLI.
+        for name in ("server.crt", "server.key"):
+            write(stage.profile / "tls" / name, name)
         for line in (["--local-only"], ["--lan", "--port", "7"], ["--tailnet", "--host", "100.64.0.1"], ["--port", "9"], ["--relay-url", "wss://relay.example:8443/x"], ["--relay-host", "https://u:p@r"], [],
                      ["--host", "127.0.0.1"], ["--bind-mode", "local-only", "--no-pair", "--prefix", "p"], ["--host", "localhost"]):
             stage.call("up", "--no-service", *line)
@@ -770,24 +748,27 @@ def up(suite):
         return
 
     def certificates(stage):
+        """The Rust CLI has its certificate made by the server CLI. `administration` checks the certificates of the Blood CLI."""
         command = stage.install("1.0.0")
         write(stage.prefix / "current/lib/server.cjs", "")
-        body = "if [ \"$1\" = --version ]; then echo v99.0.0; exit 0; fi; echo \"$2 $3 $PORACODE_BASE_DIR\" >> \"$CLI_FIXTURE/node\"; "
-        make = "mkdir -p \"$PORACODE_BASE_DIR/tls\"; echo c > \"$PORACODE_BASE_DIR/tls/server.crt\"; echo k > \"$PORACODE_BASE_DIR/tls/server.key\""
-        env = dict(program=command, PORACODE_NODE_PATH=stage.base / "node")
-        script(stage.base / "node", body + "echo ' no luck ' >&2; exit 3")
-        stage.call("up", "--no-service", "--lan", **env)
-        script(stage.base / "node", body + make)
+        tls = stage.profile / "tls"
+        node = script(stage.base / "node", "if [ \"$1\" = --version ]; then echo v99.0.0; exit 0; fi; mkdir -p \"$PORACODE_BASE_DIR/tls\"; cd \"$PORACODE_BASE_DIR/tls\"; echo c > server.crt; echo k > server.key")
+        env = dict(program=command, PORACODE_NODE_PATH=node)
         stage.call("up", "--no-service", "--lan", **{**env, "PORACODE_REMOTE_TLS_CERT": "/given"})
-        for _ in range(2):
+        stage.seen.append(tls.exists())
+        for again in range(3):
             stage.call("up", "--no-service", "--lan", **env)
+            if not again:
+                for name in ("server.crt", "server.key"):
+                    (tls / name).chmod(0o600)
+                    write(tls / name, name)
+                tls.chmod(0o700)
+            if again == 1:
+                (stage.root / "settings.json").unlink()
         (stage.root / "settings.json").unlink()
+        (tls / "server.key").unlink()
         stage.call("up", "--no-service", "--lan", **env)
-        (stage.root / "settings.json").unlink()
-        (stage.profile / "tls/server.key").unlink()
-        stage.call("up", "--no-service", "--lan", **env)
-        stage.call("up", "--no-service", "--lan", program=command, PORACODE_NODE_PATH="/missing")
-        return tree(stage.profile), tree(stage.root), (stage.fixture / "node").read_text()
+        return tree(stage.profile), tree(stage.root)
 
     suite.case("up-certificates", certificates)
 
@@ -935,7 +916,7 @@ def benchmark(binary, root, env):
     return "commands_per_s", rounds * len(lines) * 1e9 / spent
 
 
-GROUPS = (internals, units, arguments, status, service, backup, logs, doctor, serve, backends, fallbacks, server_cli, requests, administration, up, uninstall, update, upgrades, interruptions, archives, journals)
+GROUPS = (internals, units, arguments, status, service, backup, logs, doctor, serve, backends, fallbacks, requests, administration, up, uninstall, update, upgrades, interruptions, archives, journals)
 
 
 def measured(name, alone):
