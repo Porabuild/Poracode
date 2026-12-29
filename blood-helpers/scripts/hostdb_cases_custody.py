@@ -1389,6 +1389,86 @@ for _version in (4, 5, 6, 7):
         CASES[f"open_constraints_{_version}_{_k}"] = lambda v=_version, k=_k: (older_constraints(v)()[k], [OPEN, ("execution_custody_read", {"authority": {"$": [0]}, "query": "projection"})])
 
 
+@case
+def leases_that_moved_to_another_launch():
+    """The first launch gave up a lease that another one holds now. Old evidence about that lease keeps the new holder open."""
+    j = Journal().executor(witness=1).claim("x", seq=1, lease=uid("two"), oplease=uid("one")).op("r", "x", state="completed", seq=2, lease="two", incarnation=2).claim("c", seq=3, lease=uid("one"))
+    j.inventory([item("x", 1, lease="one")], 1)
+    rows = [item("x", 1, lease="two"), item("c", 3, "retired", lease="one")]
+    return j, [inventory(rows, 3), ask("projection"), ask("claim", executionGenerationId=uid("c"))]
+
+
+@case
+def two_live_launches_of_one_scope():
+    """A damaged journal without its index can hold them. The end of one is no proof for the other."""
+    j = Journal().executor().sql("DROP INDEX execution_claims_live_scope").claim("a", seq=1, scope="S").claim("b", seq=2, scope="S")
+    return j, [inventory([item("a", 1, "retired", scope="S"), item("b", 2, "retired", scope="S")], 2)]
+
+
+@case
+def two_launch_operations_of_one_claim():
+    """A damaged journal without its index can hold them. An ended row with the number or the id of the older one is no free orphan."""
+    j = Journal().executor().sql("DROP INDEX execution_operations_launch").claim("a", seq=1).op("again", "a", kind="launch", state="completed", seq=2, lease="lease-a", ident=uid("again"))
+    now = {**item("a", 2), "operationId": uid("again")}
+    return j, [inventory([item("x", 1, "retired"), now], 2), ask("projection")]
+
+
+@case
+def pages_beside_later_operations():
+    """Only operations up to the witness have to be in the inventory."""
+    j = Journal().executor().claim("a", seq=1).claim("later", seq=2).claim("none", state="prepared")
+    return j, [*pages(binding(1, 1, "p0"), [item("a", 1)]), ask("projection")]
+
+
+def overlap(name, prepare, rows):
+    CASES[f"pages_overlap_{name}"] = lambda: (prepare(Journal().executor(witness=0).claim("a", seq=1)), pages(binding(max(x["operationSeq"] for x in rows), len(rows), "p"), rows))
+
+
+# An operation of launch a has the id of the row x, or its lease, or its number.
+overlap("id", lambda j: j.op("r", "a", state="completed", seq=2, lease="l2", incarnation=2, ident=uid("x")), [item("a", 1), item("x", 3)])
+overlap("lease", lambda j: j.op("r", "a", state="completed", seq=2, lease="l2", incarnation=2), [item("a", 1), item("x", 3, lease="l2")])
+overlap("number", lambda j: j, [item("x", 1)])
+overlap("nothing", lambda j: j.op("r", "a", state="completed", seq=2, lease="l2", incarnation=2), [item("a", 1), item("x", 3)])
+
+
+def migrated(name, row, who, prepare=lambda j: j):
+    """Version 4 decides which limits of a rejected inventory still count. `who` is the name behind the row."""
+    def run():
+        j = Journal(3).executor(witness=9).claim("a", seq=1, pid=9, ticks="9", jobname=job("a", 9))
+        return prepare(j).contradiction(rejected_body([row]), scopes=[(row["scopeKey"], who)]), [OPEN]
+    CASES[f"migrated_{name}"] = run
+
+
+migrated("number_of_a_claim", item("z", 1), "z")
+migrated("id_of_a_claim", {**item("z", 4), "operationId": uid("a")}, "z")
+migrated("free_row", item("z", 4), "z")
+
+ENDED = item("o", 5, "retired", 5, "7")
+ATTESTED = lambda row, path=None: lambda j: j.inventory([row], 5, orphans=[5], ident=1).sql(f"UPDATE executor_inventory SET evidence=json_remove(evidence,'{path}')" if path else "SELECT 1").inventory([row], 5, ident=2)
+migrated("proof_without_items", ENDED, "o", ATTESTED(ENDED, "$.items"))
+for _name, _change in (("same", {}), ("no_pid", {"pid": None}), ("no_ticks", {"creationTicks": None}), ("no_job", {"jobName": None}), ("other_pid", {"pid": 6}), ("other_ticks", {"creationTicks": "8"}), ("other_job", {"jobName": "x"}), ("nothing", {"pid": None, "creationTicks": None, "jobName": None})):
+    migrated(f"proof_{_name}", {**ENDED, **_change}, "o", ATTESTED(ENDED))
+
+
+@case
+def operations_of_another_root():
+    """A claim that names a root other than the journal's settles nothing."""
+    j = Journal().executor().claim("g", seq=1, state="retiring", desired="retire").retire("g").claim("h", seq=2)
+    actions = [act(a, operationId=uid(n), proof=PROOF, evidence=PROOF) for a in ("dispatchRetirement", "completeRetirement", "markRetirementAmbiguous", "completeLaunch", "markLaunchAmbiguous", "observeScopeExit", "markOwnerLost") for n in ("g", "h", "nobody")]
+    out = []
+    for sql in (f"UPDATE execution_claims SET root_id='{uid('elsewhere')}'", f"UPDATE execution_claims SET root_id='{ROOT}'; UPDATE execution_operations SET scope_key='other'", "UPDATE execution_operations SET scope_key=(SELECT scope_key FROM execution_claims c WHERE c.execution_generation_id=execution_operations.execution_generation_id)"):
+        out += [("!sql", "PRAGMA foreign_keys=OFF; " + sql), *actions]
+    return j, out
+
+
+@case
+def wsl_rows_that_refuse_a_change():
+    """A scope counts as changed only when its row was."""
+    j = Journal().claim("g", state="running", executor=None, kind="wslexec-v2", distro="Ubuntu", seq=1)
+    ask_ = act("wslInventory", rootId=ROOT, distro="Ubuntu", daemonInstanceId="daemon", items=[wsl_item("g")])
+    return j, [("!sql", "CREATE TRIGGER stop BEFORE UPDATE ON execution_claims BEGIN SELECT RAISE(IGNORE); END"), ask_, ("!sql", "DROP TRIGGER stop"), ask_]
+
+
 # Windows has no pipes in folders, and links need a privilege there.
 POSIX_ONLY = {"open_path_forms", "open_refuses_dangling_link", "open_refuses_link_to_journal", "open_refuses_pipe"}
 

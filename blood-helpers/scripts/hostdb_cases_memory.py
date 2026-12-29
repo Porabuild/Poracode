@@ -58,7 +58,7 @@ def base(more=None):
     def fill(insert, db):
         for i, id in enumerate(("zp1", "zp2", "zp3", HOME)):
             project(insert, id, sort_order=i)
-        for id, row in (("zt1", {}), ("zt2", {"project_id": "zp2"}), ("zt3", {"parent_thread_id": "zt1"}), ("zt4", {"project_id": HOME})):
+        for id, row in (("zt1", {"project_id": "zp1"}), ("zt2", {"project_id": "zp2"}), ("zt3", {"parent_thread_id": "zt1"}), ("zt4", {"project_id": HOME})):
             thread(insert, id, status="idle", last_turn_ended_at="2026-01-01T00:00:00.000Z", **row)
         if more:
             more(insert, db)
@@ -771,6 +771,71 @@ def spooled_deletions():
     look = ("!look", "SELECT thread_id,project_id,text,created_at FROM memory_capture_spool ORDER BY rowid")
     out = [x for id in ids for x in (("delete_thread", {"threadId": id, "memorySpoolAt": NOW}), look)] + [("delete_project_reviewed", {"projectId": "zp2", "memorySpoolAt": NOW}), look, ("delete_project_reviewed", {"projectId": "zp3", "memorySpoolAt": NOW}), ("delete_thread", {"threadId": "zt4"}), look]
     return base(fill), out
+
+
+def owned(more=None):
+    """Threads that belong to the project that the requests name."""
+    def fill(insert, db):
+        project(insert, "zp1")
+        project(insert, "zp2", sort_order=1)
+        for id in ("zt1", "zt2"):
+            thread(insert, id, project_id="zp1", status="idle", last_turn_ended_at="2026-01-01T00:00:00.000Z")
+        if more:
+            more(insert, db)
+    return store(fill)
+
+
+@case
+def launches_of_the_owner():
+    """A thread that keeps no memory gets none. One that only recalls still does."""
+    out = [put("z1", "Keep the tabs in every file")]
+    for mode in ("learn", "recall", "incognito", "off", ""):
+        out += [("!sql", f"INSERT OR REPLACE INTO memory_thread_state(thread_id,mode,last_item_position,updated_at) VALUES('zt1','{mode}',-1,'{NOW}')")]
+        out += [launch(threadId="zt1", projectId=owner) for owner in ("zp1", "zp2", None)]
+    return owned(), out
+
+
+@case
+def captures_of_the_owner():
+    """The model's answer about a thread counts only while the thread is as it was."""
+    def more(insert, db):
+        for i in (1, 2, 5):
+            says(insert, "zt1", i, f"text {i}")
+    def told(expected, cursor, **more):
+        return "capture_memory", {"origin": "thread", "expectedCursor": expected, "cursor": cursor, "threadId": "zt1", "projectId": "zp1", "now": NOW, "observations": [note(" ".join(names(cursor, 4)))], **more}
+    mode = lambda name: ("set_memory_thread_state", {"threadId": "zt1", "mode": name, "updatedAt": NOW})
+    out = [told(-1, 1), told(-1, 1), told(1, 3), told(1, 2, projectId="zp2"), told(1, 2, projectId=None), mode("recall"), told(1, 2), mode("learn"), told(1, 2), ("read_memory_entries", {}), slice_(), told(2, 5, observations=[]), slice_(), slice_(after="zt1")]
+    return owned(more), [(*x, ["id"]) if x[0] == "read_memory_entries" else x for x in out]
+
+
+@case
+def words_that_the_user_shortened():
+    """"ship" stands for "ships" from four letters on."""
+    out = []
+    for i, letters in enumerate((3, 4, 5), 1):
+        said = names(i, 2, letters)
+        out += [*captured([note(" ".join(w + "s" for w in said))], i, userText=" ".join(said) + " today"), ("!look", "SELECT summary,confidence FROM memory_entries"), ("!look", "SELECT statement,explicit,confidence FROM memory_candidates"), CLEAR]
+    return owned(), out
+
+
+@case
+def talks_of_twenty_characters():
+    """From 20 characters on, the statements decide alone, without the questions around them."""
+    out = []
+    for size in (18, 19, 20, 21, 22):
+        line = ("The tabs go over top of it all")[:size - 1] + "z"
+        for question in ("Should it?", "Is it?", "Why should we never do it?"):
+            out += [("analyze_memory_observations", {"kind": "user", "text": f"User: {a}\nUser: {b}", "hasProject": False}) for a, b in ((line, question), (question, line))]
+    return owned(), out
+
+
+@case
+def slices_without_room():
+    """No room gives nothing, also for a thread whose rows only count as read."""
+    def more(insert, db):
+        insert("memory_meta", key="captureCutoffAt", value="2026-06-01T00:00:00.000Z")
+        says(insert, "zt1", 1, "said long ago")
+    return owned(more), [slice_(remainingRows=rows, remainingBytes=size) for rows in (0, 1, 500) for size in (0, 1, 5000)]
 
 
 def run(rust, blood, folder):

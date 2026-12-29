@@ -342,3 +342,40 @@ test "an offline snapshot is checked and not changed" {
         }?
     }
 }
+
+// No request reaches a managed session. The row and the evidence must be about
+// one lease and one operation before the active inventory is asked at all.
+test "orphan evidence has to be about the orphan" {
+    provide { std.sys.Host, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, oscrypto.Native, Files } {
+        std.test.with_temp_dir("custody") { dir =>
+            let owner = hostdb.Db.open("$dir/state.sqlite", hostdb.READ_WRITE)?
+            defer owner.close()
+            owner.batch("CREATE TABLE t(a)")?
+            let path = "$dir/$FILE_NAME"
+            let authority = take_over(owner, path)?
+            let session = ManagedSession.open(owner, path)?
+            defer session.close()
+            let id = hostdb.new_uuid()?
+            let other = hostdb.new_uuid()?
+            let request = hostdb.read_json("{\"action\":\"recordOrphanRetirement\",\"operationId\":\"$id\",\"executionGenerationId\":\"$id\",\"snapshotId\":\"$id\",
+                \"currentExecutorInstanceId\":\"$id\",\"currentExecutorOpenedEpoch\":1,\"currentExecutorOpenedIncarnation\":1,
+                \"orphan\":{\"operationId\":\"$id\",\"executionGenerationId\":\"$id\",\"leaseId\":\"$id\",\"operationSeq\":1,\"state\":\"orphaned\",\"scopeKey\":\"s\"}}") ?? hostdb.J.object()
+            request.set_text("path", path)
+            request.set("authority", authority.clone())
+            let refusals: Vec<str> = []
+            for change in ["none", "lease", "operation", "proof"] {
+                let evidence = hostdb.record([
+                    ("executorInstanceId", .Str(id.clone())), ("leaseId", .Str(if change == "lease" { other.clone() } else { id.clone() })),
+                    ("operationSeq", .Int(if change == "operation" { 2 } else { 1 })), ("executorConfirmed", .Bool(true)), ("kernelEmpty", .Bool(change != "proof")),
+                    ("resourcesJoined", .Bool(true)), ("launchEffectsFenced", .Bool(true))
+                ])
+                let asked = request.clone()
+                asked.set("evidence", evidence)
+                let refused = try { let _ = session.commit(asked)?; "" } catch { hostdb.Fault { message, .. } => message }
+                refusals.push(refused)
+            }
+            assert refusals[0] == "Orphan retirement does not match the active inventory"
+            for refused in refusals[1..4] { assert refused == "Invalid orphan retirement evidence" }
+        }?
+    }
+}

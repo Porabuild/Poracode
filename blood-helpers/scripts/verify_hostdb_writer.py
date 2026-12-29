@@ -246,7 +246,7 @@ def library(pair, folder):
     require(start >= 0, f"no test report: {done.stderr[-600:]}")
     tests = json.JSONDecoder().raw_decode(done.stdout[start:])[0]["choices"]
     failed = [t["name"] + " " + (t["refusal"] or str(t["observation"])[:300]) for t in tests if t["refusal"] or (t["observation"] or {}).get("stop") != "Complete"]
-    require(done.returncode == 0 and tests and not failed, f"{len(failed)} library tests failed\n" + "\n".join(failed[:8]))
+    require(done.returncode == 0 and tests and not failed, f"{len(failed)} library tests failed\n" + "\n".join(failed[:8] or [done.stdout[-1500:], done.stderr[-1500:]]))
     for test in tests:
         pair.record("blood:" + re.sub(r"^hostdb\.(?:[a-z]+\.)?", "", test["name"]))
 
