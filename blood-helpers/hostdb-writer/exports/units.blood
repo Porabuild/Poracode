@@ -1,0 +1,218 @@
+namespace hostdb.exports
+
+// JavaScript texts can hold one half of a surrogate pair, because stored
+// streams are cut at any unit. A Blood str cannot, so an export text keeps a
+// half as the scalar HALF + (unit - 0xd800). The real characters of that range
+// are kept as two halves. So every text has one form, and a half is one unit.
+const HALF: u32 = 0x10f800
+
+// The next scalar from HALF on: F4 8F A0..BF xx.
+priv fn next_half(s: str, from: u64) -> u64 {
+    let at = from
+    while true {
+        at = std.bytes.find_byte(s, at, s.len(), 0xf4)
+        if at == s.len() || (s.byte(at + 1) == 0x8f && s.byte(at + 2) >= 0xa0) { return at }
+        at += 4
+    }
+    at
+}
+priv fn has_half(s: str) -> bool { next_half(s, 0) < s.len() }
+priv fn half_at(s: str, at: u64) -> u32 { std.text.decode_char(s, at).c - HALF + 0xd800 }
+priv fn is_high(unit: u32) -> bool { unit >= 0xd800 && unit < 0xdc00 }
+priv fn is_low(unit: u32) -> bool { unit >= 0xdc00 && unit < 0xe000 }
+priv fn joined(high: u32, low: u32) -> u32 { 0x10000 + ((high - 0xd800) << 10) + (low - 0xdc00) }
+
+// Add one half. A low half completes the pair that a high half began.
+priv fn push_half(mut out: std.text.Builder, unit: u32) {
+    let n = out.len()
+    if is_low(unit) && n >= 4 && out.byte(n - 4) == 0xf4 && out.byte(n - 3) == 0x8f && out.byte(n - 2) >= 0xa0 && out.byte(n - 2) < 0xb0 {
+        let held = ((out.byte(n - 2) & 0x3f).to_u32() << 6) + (out.byte(n - 1) & 0x3f).to_u32() + 0xf000
+        let c = joined(held - 0xf800 + 0xd800, unit)
+        if c < HALF {
+            out.truncate(n - 4)
+            let _ = out.push_scalar(c)
+            return
+        }
+    }
+    let _ = out.push_scalar(HALF + (unit - 0xd800))
+}
+// Add an export text to another one.
+pub fn append(mut out: std.text.Builder, s: str) {
+    if s.len() >= 4 && next_half(s, 0) == 0 {
+        push_half(mut out, half_at(s, 0))
+        out.push_str(s[4..s.len()])
+    } else { out.push_str(s) }
+}
+
+// An ordinary text as an export text.
+pub fn from_text(s: str) -> str {
+    let at = next_half(s, 0)
+    if at == s.len() { return hostdb.own(s) }
+    let out = std.text.Builder.new()
+    let from: u64 = 0
+    while at < s.len() {
+        out.push_str(s[from..at])
+        let rest = std.text.decode_char(s, at).c - 0x10000
+        let _ = out.push_scalar(HALF + (rest >> 10))
+        let _ = out.push_scalar(HALF + 0x400 + (rest & 0x3ff))
+        from = at + 4
+        at = next_half(s, from)
+    }
+    out.push_str(s[from..s.len()])
+    std.text.Builder.finish(move out)
+}
+// String::from_utf16_lossy: a half without its partner becomes U+FFFD.
+pub fn to_text(s: str) -> str {
+    let at = next_half(s, 0)
+    if at == s.len() { return hostdb.own(s) }
+    let out = std.text.Builder.new()
+    let from: u64 = 0
+    while at < s.len() {
+        out.push_str(s[from..at])
+        let unit = half_at(s, at)
+        from = at + 4
+        at = next_half(s, from)
+        if is_high(unit) && at == from && at < s.len() && is_low(half_at(s, at)) {
+            let _ = out.push_scalar(joined(unit, half_at(s, at)))
+            from = at + 4
+            at = next_half(s, from)
+        } else { out.push_str("\u{fffd}") }
+    }
+    out.push_str(s[from..s.len()])
+    std.text.Builder.finish(move out)
+}
+
+// The length and the last unit as JavaScript sees them.
+pub fn units(s: str) -> i64 {
+    let n = hostdb.js_len(s).to_i64()
+    let at = next_half(s, 0)
+    while at < s.len() { n -= 1; at = next_half(s, at + 4) }
+    n
+}
+pub fn last_unit(s: str) -> i64 {
+    if s.is_empty() { return -1 }
+    let at = s.len() - 1
+    while !s.is_char_boundary(at) { at -= 1 }
+    let c = std.text.decode_char(s, at).c
+    if c >= HALF { (c - HALF + 0xd800).to_i64() } else if c >= 0x10000 { (0xdc00 + ((c - 0x10000) & 0x3ff)).to_i64() } else { c.to_i64() }
+}
+
+// Add UTF-16LE units. An odd last byte is ignored.
+pub fn push_utf16(mut out: std.text.Builder, data: [u8]) {
+    let at: u64 = 0
+    while at + 1 < data.len() {
+        let unit = data[at].to_u32() + (data[at + 1].to_u32() << 8)
+        if unit < 128 { out.push_byte(unit.to_u8()) }
+        else if is_high(unit) || is_low(unit) { push_half(mut out, unit) }
+        else { let _ = out.push_scalar(unit) }
+        at += 2
+    }
+}
+
+// JSON.stringify of an export text and of a value that holds such texts.
+pub fn put_text(mut out: std.bytes.Bytes, s: str) {
+    let at = next_half(s, 0)
+    if at == s.len() { std.json.push_str(mut out, s); return }
+    let part = std.bytes.Bytes.new()
+    let from: u64 = 0
+    out.push_byte(34)
+    while true {
+        part.clear()
+        std.json.push_str(mut part, s[from..at])
+        out.push_bytes(part.view_range(1, part.len() - 1))
+        if at == s.len() { break }
+        let unit = half_at(s, at)
+        from = at + 4
+        at = next_half(s, from)
+        if is_high(unit) && at == from && at < s.len() && is_low(half_at(s, at)) {
+            let _ = out.push_scalar(joined(unit, half_at(s, at)))
+            from = at + 4
+            at = next_half(s, from)
+        } else {
+            out.push_str("\\u")
+            out.push_hex(unit.to_u64(), 4, .Lower)
+        }
+    }
+    out.push_byte(34)
+}
+pub fn put_value(mut out: std.bytes.Bytes, v: hostdb.J) {
+    match v {
+        .Str(s) => put_text(mut out, s),
+        .Arr(items) => {
+            out.push_byte(91)
+            for i in 0..items.len() {
+                if i > 0 { out.push_byte(44) }
+                put_value(mut out, items[i])
+            }
+            out.push_byte(93)
+        },
+        .Obj(m) => {
+            let keys = m[0].keys_view()
+            let values = m[0].values_view()
+            out.push_byte(123)
+            for i in 0..keys.len() {
+                if i > 0 { out.push_byte(44) }
+                put_text(mut out, keys[i])
+                out.push_byte(58)
+                put_value(mut out, values[i])
+            }
+            out.push_byte(125)
+        },
+        .Null | .Bool(_) | .Int(_) | .Big(_) | .Real(_) => hostdb.put_json(mut out, v, .Script)
+    }
+}
+pub fn written(v: hostdb.J) -> str {
+    let out = std.bytes.Bytes.new()
+    put_value(mut out, v)
+    std.bytes.Bytes.into_str(move out) ?? ""
+}
+// `${value}`, except that null in an array is written out.
+pub fn as_text(v: hostdb.J) -> str {
+    match v {
+        .Str(s) => hostdb.own(s),
+        .Arr(items) => {
+            let out = std.text.Builder.new()
+            for i in 0..items.len() {
+                if i > 0 { out.push_str(",") }
+                append(mut out, as_text(items[i]))
+            }
+            std.text.Builder.finish(move out)
+        },
+        .Obj(_) => "[object Object]",
+        .Null | .Bool(_) | .Int(_) | .Big(_) | .Real(_) => v.script()
+    }
+}
+// Number.isSafeInteger
+pub fn safe_int(v: hostdb.J) -> Option<i64> {
+    match v {
+        .Int(n) => if n >= 0 - hostdb.MAX_SAFE && n <= hostdb.MAX_SAFE { .Some(n) } else { .None },
+        .Real(n) => if n >= -9007199254740991.0 && n <= 9007199254740991.0 && n.to_i64().to_f64() == n { .Some(n.to_i64()) } else { .None },
+        .Null | .Bool(_) | .Big(_) | .Str(_) | .Arr(_) | .Obj(_) => .None
+    }
+}
+pub fn safe_at(v: hostdb.J, key: str) -> Option<i64> { if v.get(key) is .Some(x) { safe_int(x) } else { .None } }
+
+// The same value in ordinary texts. A number that JSON cannot hold is null.
+priv fn plain(v: hostdb.J) -> hostdb.J {
+    match v {
+        .Str(s) => .Str(to_text(s)),
+        .Real(n) => hostdb.J.real(n),
+        .Arr(items) => .Arr([plain(item) for item in items]),
+        .Obj(m) => {
+            let keys = m[0].keys_view()
+            let values = m[0].values_view()
+            let found = hostdb.J.object()
+            for i in 0..keys.len() { found.set(to_text(keys[i]), plain(values[i])) }
+            found
+        },
+        .Null | .Bool(_) | .Int(_) | .Big(_) => v.clone()
+    }
+}
+// JSON that JavaScript once stored. It may hold half of a surrogate pair, from
+// a text that was cut there, or more levels than the strict parser takes.
+pub fn read_stored(raw: str) -> Option<hostdb.J> {
+    let strict = hostdb.read_json(raw)
+    if strict is .Some(_) { return strict }
+    let .Some(v) = parse(raw) else { return .None }
+    .Some(plain(v))
+}

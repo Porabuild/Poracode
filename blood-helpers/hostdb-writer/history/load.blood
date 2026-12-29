@@ -1,0 +1,120 @@
+namespace hostdb.history
+
+// Whether the JSON of a value takes at most `limit` bytes. Escapes only make
+// it longer, so a large value is refused without writing it out.
+priv fn fits_plainly(v: hostdb.J, mut left: i64) -> bool {
+    match v {
+        .Str(s) => { left -= s.len().to_i64() + 2 },
+        .Arr(items) => {
+            left -= 2 + std.num.max(items.len().to_i64() - 1, 0)
+            for item in items { if left < 0 || !fits_plainly(item, mut left) { return false } }
+        },
+        .Obj(m) => {
+            let keys = m[0].keys_view()
+            let values = m[0].values_view()
+            left -= 2 + std.num.max(keys.len().to_i64() - 1, 0)
+            for i in 0..keys.len() {
+                left -= keys[i].len().to_i64() + 3
+                if left < 0 || !fits_plainly(values[i], mut left) { return false }
+            }
+        },
+        .Null | .Bool(_) | .Int(_) | .Big(_) | .Real(_) => {}
+    }
+    left >= 0
+}
+pub fn json_fits(v: hostdb.J, limit: i64) -> bool {
+    let left = limit
+    fits_plainly(v, mut left) && v.script().len().to_i64() <= limit
+}
+
+priv fn kept_size(key: str) -> i64 {
+    match key { "path" | "changeKind" | "status" | "errorMessage" | "diffSummary" | "name" | "title" | "kind" => 16384, _ => 2048 }
+}
+// Drop the large members. Returns whether there were any.
+priv fn drop_large(mut v: hostdb.J, is_payload: bool) -> bool {
+    if !v.is_object() { return false }
+    let kept = hostdb.J.object()
+    let total = v.len()
+    for key in v.keys() {
+        let value = v.lift(key)
+        let keep = if is_payload { json_fits(value, kept_size(key)) } else if value.as_str() is .Some(text) { text.len() <= 2048 } else { false }
+        if keep { kept.set(key, value) }
+    }
+    v = kept
+    v.len() < total
+}
+priv fn has_counts(item: hostdb.J) -> bool {
+    let .Some(payload) = item.get("payload") else { return false }
+    let .Some(summary) = payload.get("diffSummary") else { return false }
+    summary.real_at("added") is .Some(_) && summary.real_at("removed") is .Some(_)
+}
+// Large details of a file change are read later. The counts stay.
+priv fn defer_details(mut item: hostdb.J) {
+    if !has_counts(item) { return }
+    let payload = item.lift("payload")
+    let streams = item.lift("streams")
+    let cut = drop_large(mut payload, true)
+    if drop_large(mut streams, false) { cut = true }
+    item.set("payload", payload)
+    item.set("streams", streams)
+    if cut { item.set("detailsDeferred", .Bool(true)) }
+}
+priv fn has_output(conn: hostdb.Db, thread: str, item: str) -> bool needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.cached(r#"SELECT COALESCE(streams,'{}') NOT IN ('{}','null') OR
+              EXISTS(SELECT 1 FROM thread_runtime_item_stream_heads WHERE thread_id=?1 AND item_id=?2 AND head_chars>0) OR
+              EXISTS(SELECT 1 FROM thread_runtime_item_stream_chunks WHERE thread_id=?1 AND item_id=?2 AND chars>0)
+             FROM thread_runtime_items WHERE thread_id=?1 AND item_id=?2"#, [.Text(thread), .Text(item)])?
+    defer rows.end()
+    rows.expect()?
+    rows.flag(0)?
+}
+
+priv fn check_item(row: Row, item: hostdb.J) fails { hostdb.Fault } {
+    let sound = !row.id.is_empty() && !row.kind.is_empty()
+    let .Some(streams) = item.object_at("streams") else { fail hostdb.failed("Invalid history item identity or stream map.") }
+    if streams.as_map() is .Some(m) { for text in m.values_view() { if !text.is_str() { sound = false } } }
+    if !sound { fail hostdb.failed("Invalid history item identity or stream map.") }
+}
+// One item with references in place of its images.
+priv fn load_item(conn: hostdb.Db, thread: str, row: Row, trim: Trim, mut previews: Previews) -> hostdb.J needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    let whole = stored_row(conn, thread, row.id, trim.compact)?
+    let item = item_value(conn, thread, whole, Parts { streams: !trim.compact })?
+    check_item(whole, item)?
+    if item.has("payload") {
+        let payload = item.lift("payload")
+        project_history(conn, thread, whole, mut payload, mut previews)?
+        item.set("payload", payload)
+    }
+    shorten_route(mut item)
+    if trim.compact && has_output(conn, thread, row.id)? { item.set("detailsDeferred", .Bool(true)) }
+    if trim.defer_ { defer_details(mut item) }
+    item
+}
+priv fn stored_row(conn: hostdb.Db, thread: str, item: str, without_streams: bool) -> Row needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let columns = if without_streams { "item_id,position,type,state,payload,NULL,parent_item_id" } else { COLUMNS }
+    let rows = conn.cached("SELECT $columns FROM thread_runtime_items WHERE thread_id=? AND item_id=?", [.Text(thread), .Text(item)])?
+    defer rows.end()
+    rows.expect()?
+    read_row(rows)?
+}
+
+// One item on its own, with everything that a page leaves out.
+priv fn item_detail(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    let thread = hostdb.need_text(params, "threadId")?
+    let id = hostdb.need_text(params, "itemId")?
+    let caps = caps_of(params)?
+    conn.begin_deferred()?
+    defer conn.finish()
+    let rows = conn.query("SELECT item_id,position,type,state,NULL,NULL,parent_item_id FROM thread_runtime_items WHERE thread_id=? AND item_id=?", [.Text(thread), .Text(id)])?
+    defer rows.end()
+    if !rows.next()? { return .Null }
+    let row = read_row(rows)?
+    let meta = measure(conn, thread, row, .Item, Trim {}, 0)?
+    if refused_item(conn, thread, meta, caps)? is .Some(refusal) { return refusal.clone() }
+    let previews = Previews.of(params)
+    let item = load_item(conn, thread, row, Trim {}, mut previews)?
+    let body = hostdb.record([("item", item), ("position", .Int(row.position))])
+    let text = body.script()
+    if !caps.fits(text) { return hostdb.reads.exact_refusal("runtime_item", .Some(id), text, caps) }
+    Previews.finish(move previews, body)
+}

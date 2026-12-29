@@ -1,0 +1,69 @@
+namespace hostdb.reads
+
+priv const SCHEDULE: str = "SELECT id, name, prompt, agent_kind, config, recurrence, automation, iteration_count, enabled, project_id, next_run_at, last_run_at, last_completed_at, last_status, last_result, last_error, created_at, updated_at, repositories FROM scheduled_tasks"
+
+pub struct ScheduleRow {
+    id: str, name: str, prompt: str, agent: str, config: str, recurrence: str, automation: Option<str>, iterations: i64, enabled: i64,
+    project: Option<str>, next_run: Option<str>, last_run: Option<str>, completed: Option<str>, status: str, result: Option<str>,
+    error: Option<str>, created: str, updated: str, repositories: Option<str>
+}
+priv fn schedule_row(r: hostdb.Rows) -> ScheduleRow needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    ScheduleRow {
+        id: r.text(0)?, name: r.text(1)?, prompt: r.text(2)?, agent: r.text(3)?, config: r.text(4)?, recurrence: r.text(5)?,
+        automation: r.text_opt(6)?, iterations: r.int(7)?, enabled: r.int(8)?, project: r.text_opt(9)?, next_run: r.text_opt(10)?,
+        last_run: r.text_opt(11)?, completed: r.text_opt(12)?, status: r.text(13)?, result: r.text_opt(14)?, error: r.text_opt(15)?,
+        created: r.text(16)?, updated: r.text(17)?, repositories: r.text_opt(18)?
+    }
+}
+pub fn stored_schedule(conn: hostdb.Db, id: str) -> Option<ScheduleRow> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.cached("$SCHEDULE WHERE id=?", [.Text(id)])?
+    defer rows.end()
+    if rows.next()? { .Some(schedule_row(rows)?) } else { .None }
+}
+
+// resolveScheduleAutomation(undefined)
+pub fn default_automation() -> hostdb.J {
+    let nothing = hostdb.record([("kind", .Str("none"))])
+    hostdb.record([("version", .Int(1)), ("mode", hostdb.record([("kind", .Str("new-thread"))])), ("maxRuntimeSeconds", .Int(3600)), ("maxIterations", .Null),
+            ("stopOnError", .Bool(false)), ("misfirePolicy", .Str("coalesce")), ("retryPolicy", nothing.clone()), ("completionPolicy", nothing)])
+}
+
+// The time zone loses the space around it, and a blank one is absent.
+priv fn trim_zone(mut recurrence: hostdb.J) {
+    if !recurrence.is_text("kind", "weekly") && !recurrence.is_text("kind", "cron") { return }
+    let zone = Option<str>.None
+    if recurrence.str_at("timeZone") is .Some(s) {
+        let short = hostdb.trim(s)
+        if short.len() != s.len() || s.is_empty() { zone = .Some(short.to_owned()) }
+    }
+    if zone is .Some(s) {
+        if s.is_empty() { let _ = recurrence.remove("timeZone") } else { recurrence.set_text("timeZone", s) }
+    }
+}
+
+pub fn schedule_value(row: ScheduleRow) -> hostdb.J fails { hostdb.Fault } {
+    let config = shown_config(column_json(row.config, "scheduled_tasks.config")?)
+    let recurrence = column_json(row.recurrence, "scheduled_tasks.recurrence")?
+    trim_zone(mut recurrence)
+    let automation = if filled(row.automation) is .Some(raw) { column_json(raw, "scheduled_tasks.automation")? } else { default_automation() }
+    let v = hostdb.record([
+        ("id", .string(row.id)), ("name", .string(row.name)), ("prompt", .string(row.prompt)), ("agentKind", .string(row.agent)),
+        ("config", config), ("recurrence", recurrence), ("automation", automation), ("iterationCount", .Int(row.iterations)),
+        ("enabled", .Bool(row.enabled == 1)), ("projectId", .maybe(row.project)), ("nextRunAt", .maybe(row.next_run)),
+        ("lastRunAt", .maybe(row.last_run)), ("lastCompletedAt", .maybe(row.completed)), ("lastStatus", .string(row.status)),
+        ("lastResult", .maybe(row.result)), ("lastError", .maybe(row.error)), ("createdAt", .string(row.created)), ("updatedAt", .string(row.updated))
+    ])
+    set_json(mut v, "repositories", row.repositories, "scheduled_tasks.repositories")?
+    v
+}
+
+pub fn schedule_by_id(conn: hostdb.Db, id: str) -> Option<hostdb.J> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if stored_schedule(conn, id)? is .Some(row) { .Some(schedule_value(row)?) } else { .None }
+}
+pub fn schedules(conn: hostdb.Db) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.query("$SCHEDULE ORDER BY created_at ASC", [])?
+    defer rows.end()
+    let found = hostdb.J.array()
+    while rows.next()? { found.push(schedule_value(schedule_row(rows)?)?) }
+    found
+}

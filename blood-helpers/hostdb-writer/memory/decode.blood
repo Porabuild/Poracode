@@ -1,0 +1,78 @@
+namespace hostdb.memory
+
+// Requests are read as serde reads the structs of the Rust writer: a member
+// of another type refuses the whole request, with one message for all.
+pub fn bad() -> hostdb.Fault { hostdb.failed("Invalid memory request") }
+
+// A struct may also come as an array of its members in order. Only members
+// with a default may be missing at the end.
+pub fn by_position(v: hostdb.J, names: [str], least: u64) -> hostdb.J fails { hostdb.Fault } {
+    if v is .Obj(_) { return v.clone() }
+    let .Some(items) = v.as_array() else { fail bad() }
+    if items.len() < least || items.len() > names.len() { fail bad() }
+    let out = hostdb.J.object()
+    for i in 0..items.len() { out.set(names[i], items[i].clone()) }
+    out
+}
+
+pub fn text(v: hostdb.J, key: str) -> str fails { hostdb.Fault } {
+    let .Some(s) = v.str_at(key) else { fail bad() }
+    hostdb.own(s)
+}
+pub fn text_opt(v: hostdb.J, key: str) -> Option<str> fails { hostdb.Fault } {
+    if v.present(key) is .Some(x) {
+        let .Some(s) = x.as_str() else { fail bad() }
+        return .Some(hostdb.own(s))
+    }
+    .None
+}
+pub fn flag(v: hostdb.J, key: str) -> bool fails { hostdb.Fault } {
+    let .Some(b) = v.bool_at(key) else { fail bad() }
+    b
+}
+// A default counts only for a missing member. Null is still a wrong type.
+pub fn flag_or(v: hostdb.J, key: str, other: bool) -> bool fails { hostdb.Fault } { if v.has(key) { flag(v, key)? } else { other } }
+pub fn int(v: hostdb.J, key: str) -> i64 fails { hostdb.Fault } {
+    let .Some(n) = v.int_at(key) else { fail bad() }
+    n
+}
+pub fn count(v: hostdb.J, key: str) -> u64 fails { hostdb.Fault } {
+    let .Some(n) = v.unsigned_at(key) else { fail bad() }
+    n
+}
+pub fn count_or(v: hostdb.J, key: str, other: u64) -> u64 fails { hostdb.Fault } {
+    if v.present(key) is .None { other } else { count(v, key)? }
+}
+pub fn int_opt(v: hostdb.J, key: str) -> Option<i64> fails { hostdb.Fault } { if v.present(key) is .None { .None } else { .Some(int(v, key)?) } }
+pub fn items(v: hostdb.J, key: str) -> [hostdb.J] from { v } fails { hostdb.Fault } {
+    let .Some(found) = v.array_at(key) else { fail bad() }
+    found
+}
+pub fn texts(v: hostdb.J, key: str) -> Vec<str> fails { hostdb.Fault } {
+    let found: Vec<str> = []
+    for item in items(v, key)? {
+        let .Some(s) = item.as_str() else { fail bad() }
+        found.push(hostdb.own(s))
+    }
+    found
+}
+pub fn text_set(v: hostdb.J, key: str) -> Set<str> fails { hostdb.Fault } {
+    let found: Set<str> = Set.new()
+    for s in texts(v, key)? { let _ = found.insert(s.clone()) }
+    found
+}
+// The repository of each project.
+pub fn repo_keys(v: hostdb.J, key: str) -> Map<str, str> fails { hostdb.Fault } {
+    let found: Map<str, str> = Map.new()
+    let .Some(m) = v.object_at(key) else { fail bad() }
+    for name in m.keys() { found.insert(name.clone(), text(m, name)?) }
+    found
+}
+
+pub fn text_or(v: Option<str>, other: str) -> str { if v is .Some(s) { hostdb.own(s) } else { hostdb.own(other) } }
+// The project, unless it is the home folder, which has no notes of its own.
+pub fn real_project(id: Option<str>) -> Option<str> { if id is .Some(s) { if !hostdb.is_home(s) { return .Some(hostdb.own(s)) } } ; .None }
+
+pub fn order(a: i64, b: i64) -> std.Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+pub fn order_real(a: f64, b: f64) -> std.Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+pub fn then(a: std.Ordering, b: std.Ordering) -> std.Ordering { if a is .Equal { b } else { a } }

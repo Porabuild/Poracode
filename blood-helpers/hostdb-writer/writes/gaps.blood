@@ -1,0 +1,80 @@
+namespace hostdb.writes
+
+@derive(Copy, Eq)
+priv enum UuidForm { None, Canonical, Other }
+priv fn hyphenated(s: str) -> UuidForm {
+    if s.len() != 36 { return .None }
+    let plain = true
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if i == 8 || i == 13 || i == 18 || i == 23 { if c != 45 { return .None }; continue }
+        if c >= 65 && c <= 70 { plain = false; continue }
+        if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) { return .None }
+    }
+    if plain { .Canonical } else { .Other }
+}
+// uuid::Uuid::parse_str also takes braces, a URN and plain digits.
+priv fn uuid_form(s: str) -> UuidForm {
+    if s.len() == 32 {
+        for c in hostdb.raw(s) { if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70)) { return .None } }
+        return .Other
+    }
+    if s.len() == 38 && s.starts_with("{") && s.ends_with("}") { return if hyphenated(s[1..37]) == .None { .None } else { .Other } }
+    if s.len() == 45 && s.starts_with("urn:uuid:") { return if hyphenated(s[9..45]) == .None { .None } else { .Other } }
+    hyphenated(s)
+}
+
+priv fn int_of(v: hostdb.J, key: str) -> hostdb.Arg { .Int(v.int_at(key) ?? 0) }
+
+// Acknowledging lost history removes only the evidence that the user saw. A
+// refusal that came in since then stays, even in the same episode.
+pub fn acknowledge_gap(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let shape = Record { name: "Acknowledgement", fields: [
+        field("threadId", .Text), field("episodeId", .Text), field("currentEpoch", .Int), field("reason", .Text), field("refusedEvents", .Int),
+        field("refusedBytes", .Int), field("extraEvents", .Int), field("extraBytes", .Int), field("now", .Int)
+    ] }
+    let ack = decoded_or(params, .Row(shape), "Invalid gap acknowledgement")?
+    for key in ["currentEpoch", "refusedEvents", "refusedBytes", "extraEvents", "extraBytes"] {
+        if !is_safe(ack.int_at(key) ?? 0) { fail hostdb.failed("Invalid history loss counters") }
+    }
+    let thread = ack.owned_at("threadId") ?? ""
+    let episode = ack.owned_at("episodeId") ?? ""
+    let form = uuid_form(episode)
+    if form == .None { fail hostdb.failed("Invalid gap identity") }
+    if form == .Other { fail hostdb.failed("Expected a canonical gap identity") }
+    conn.begin()?
+    defer conn.finish()
+    if !conn.holds("SELECT EXISTS(SELECT 1 FROM runtime_persistence_epoch WHERE id=1 AND armed=1 AND epoch=?)", [int_of(ack, "currentEpoch")])? {
+        fail hostdb.failed("Runtime history owner is no longer armed")
+    }
+    let changed = conn.run("DELETE FROM thread_runtime_gaps WHERE thread_id=? AND episode_id=? COLLATE NOCASE AND refused_events=? AND refused_bytes=?",
+                           [.Text(thread), .Text(episode), int_of(ack, "refusedEvents"), int_of(ack, "refusedBytes")])?
+    if changed != 1 { return .Null }
+    let _ = conn.run("DELETE FROM thread_runtime_epoch_touches WHERE thread_id=? AND epoch!=?", [.Text(thread), int_of(ack, "currentEpoch")])?
+    let token = "gap2:e$episode"
+    let counters = hostdb.J.object()
+    {
+        let rows = conn.query(r#"INSERT INTO thread_runtime_gap_notices
+             (thread_id, acknowledged_token, source, reason, refused_events, refused_bytes,
+              acknowledged_count, first_acknowledged_at, last_acknowledged_at)
+             VALUES (?1,?2,'exact',?3,?4+?5,?6+?7,1,?8,?8)
+             ON CONFLICT(thread_id) DO UPDATE SET
+              acknowledged_token=excluded.acknowledged_token, source=excluded.source, reason=excluded.reason,
+              refused_events=refused_events+excluded.refused_events, refused_bytes=refused_bytes+excluded.refused_bytes,
+              acknowledged_count=acknowledged_count+1, last_acknowledged_at=excluded.last_acknowledged_at
+             RETURNING refused_events, refused_bytes, acknowledged_count, first_acknowledged_at"#,
+                              [.Text(thread), .Text(token), ack.text_arg("reason"), int_of(ack, "refusedEvents"), int_of(ack, "extraEvents"), int_of(ack, "refusedBytes"),
+                               int_of(ack, "extraBytes"), int_of(ack, "now")])?
+        defer rows.end()
+        rows.expect()?
+        counters.set("refusedEvents", .Int(rows.int(0)?))
+        counters.set("refusedBytes", .Int(rows.int(1)?))
+        counters.set("acknowledgedCount", .Int(rows.int(2)?))
+        counters.set("firstAcknowledgedAt", .Int(rows.int(3)?))
+    }
+    for key in ["refusedEvents", "refusedBytes", "acknowledgedCount"] {
+        if !is_safe(counters.int_at(key) ?? -1) { fail hostdb.failed("History loss counters out of range") }
+    }
+    conn.commit()?
+    counters
+}

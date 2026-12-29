@@ -1,0 +1,193 @@
+namespace hostdb
+
+pub struct Unreadable { pub message: str }
+@derive(Copy)
+priv struct Stop {}
+
+priv fn blank(c: u8) -> bool { c == 32 || c == 10 || c == 13 || c == 9 }
+priv fn skip(s: str, mut at: u64) { while at < s.len() && blank(s.byte(at)) { at += 1 } }
+
+// serde_json::from_str::<Value>. The common path builds the value in one pass.
+// A refusal reads the text again to describe the problem in serde's words.
+pub fn parse_json(s: str) -> J fails { Unreadable } {
+    let at: u64 = 0
+    try {
+        let v = value(s, mut at, 0)?
+        skip(s, mut at)
+        if at < s.len() { fail Stop {} }
+        v
+    } catch { Stop {} => fail Unreadable { message: describe(s) } }
+}
+// from_str(..).ok()
+pub fn read_json(s: str) -> Option<J> {
+    let at: u64 = 0
+    try {
+        let v = value(s, mut at, 0)?
+        skip(s, mut at)
+        if at < s.len() { fail Stop {} }
+        Option.Some(v)
+    } catch { Stop {} => .None }
+}
+
+priv fn describe(s: str) -> str {
+    wire.describe(s, wire.syntax(s, std.json.Bad { at: s.len(), expected: "value", found: .Null }))
+}
+
+priv fn word(s: str, mut at: u64, want: str) fails { Stop } {
+    if at + want.len() > s.len() { fail Stop {} }
+    for i in 0..want.len() { if s.byte(at + i) != want.byte(i) { fail Stop {} } }
+    at += want.len()
+}
+
+priv fn value(s: str, mut at: u64, depth: u64) -> J fails { Stop } {
+    skip(s, mut at)
+    if at >= s.len() { fail Stop {} }
+    let c = s.byte(at)
+    if c == 34 { return .Str(string(s, mut at)?) }
+    if c == 123 {
+        if depth >= 127 { fail Stop {} }
+        at += 1
+        let m: Map<str, J> = Map.new()
+        skip(s, mut at)
+        if at < s.len() && s.byte(at) == 125 { at += 1; return .Obj([m]) }
+        while true {
+            skip(s, mut at)
+            if at >= s.len() || s.byte(at) != 34 { fail Stop {} }
+            let key = string(s, mut at)?
+            skip(s, mut at)
+            if at >= s.len() || s.byte(at) != 58 { fail Stop {} }
+            at += 1
+            m.insert(key, value(s, mut at, depth + 1)?)
+            skip(s, mut at)
+            if at >= s.len() { fail Stop {} }
+            let next = s.byte(at)
+            at += 1
+            if next == 125 { return .Obj([m]) }
+            if next != 44 { fail Stop {} }
+        }
+    }
+    if c == 91 {
+        if depth >= 127 { fail Stop {} }
+        at += 1
+        let items: Vec<J> = []
+        skip(s, mut at)
+        if at < s.len() && s.byte(at) == 93 { at += 1; return .Arr(items) }
+        while true {
+            items.push(value(s, mut at, depth + 1)?)
+            skip(s, mut at)
+            if at >= s.len() { fail Stop {} }
+            let next = s.byte(at)
+            at += 1
+            if next == 93 { return .Arr(items) }
+            if next != 44 { fail Stop {} }
+        }
+    }
+    if c == 116 { word(s, mut at, "true")?; return .Bool(true) }
+    if c == 102 { word(s, mut at, "false")?; return .Bool(false) }
+    if c == 110 { word(s, mut at, "null")?; return .Null }
+    number(s, mut at)?
+}
+
+priv fn digit(s: str, at: u64) -> bool { at < s.len() && s.byte(at) >= 48 && s.byte(at) <= 57 }
+
+priv fn number(s: str, mut at: u64) -> J fails { Stop } {
+    let start = at
+    let negative = s.byte(at) == 45
+    if negative { at += 1 }
+    if !digit(s, at) { fail Stop {} }
+    let first = at
+    let n: u64 = 0
+    let whole = true
+    while digit(s, at) {
+        let d = (s.byte(at) - 48).to_u64()
+        if n > 1844674407370955161 || (n == 1844674407370955161 && d > 5) { whole = false }
+        if whole { n = n * 10 + d }
+        at += 1
+    }
+    if s.byte(first) == 48 && at > first + 1 { fail Stop {} }
+    let plain = true
+    if at < s.len() && s.byte(at) == 46 {
+        plain = false
+        at += 1
+        if !digit(s, at) { fail Stop {} }
+        while digit(s, at) { at += 1 }
+    }
+    if at < s.len() && (s.byte(at) == 101 || s.byte(at) == 69) {
+        plain = false
+        at += 1
+        if at < s.len() && (s.byte(at) == 43 || s.byte(at) == 45) { at += 1 }
+        if !digit(s, at) { fail Stop {} }
+        while digit(s, at) { at += 1 }
+    }
+    if plain && whole {
+        if !negative { return J.unsigned(n) }
+        if n > 0 && n <= 9223372036854775807 { return .Int(0 - n.to_i64()) }
+        if n == 9223372036854775808 { return .Int(std.i64.MIN) }
+    }
+    let real = wire.float_value(s[start..at])
+    if real - real != 0.0 { fail Stop {} }
+    // The shared conversion loses the sign of a zero.
+    .Real(if real == 0.0 && negative { -1.0 * 0.0 } else { real })
+}
+
+priv fn hex4(s: str, mut at: u64) -> u32 fails { Stop } {
+    if at + 4 > s.len() { fail Stop {} }
+    let n: u32 = 0
+    for i in 0..4u64 {
+        let c = s.byte(at + i)
+        let d: u8 = if c >= 48 && c <= 57 { c - 48 } else if c >= 97 && c <= 102 { c - 87 } else if c >= 65 && c <= 70 { c - 55 } else { fail Stop {} }
+        n = n * 16 + d.to_u32()
+    }
+    at += 4
+    n
+}
+
+priv fn string(s: str, mut at: u64) -> str fails { Stop } {
+    at += 1
+    let from = at
+    let to = std.bytes.find_byte2(s, at, s.len(), 34, 92)
+    if to == s.len() { fail Stop {} }
+    if control(s, from, to) { fail Stop {} }
+    at = to + 1
+    if s.byte(to) == 34 { return s[from..to].clone() }
+    let out = s[from..to].clone()
+    at = to
+    while true {
+        if at >= s.len() { fail Stop {} }
+        if s.byte(at) == 34 { at += 1; return out }
+        if s.byte(at) == 92 {
+            if at + 1 >= s.len() { fail Stop {} }
+            let c = s.byte(at + 1)
+            at += 2
+            match c {
+                34 => out.push("\""), 92 => out.push("\\"), 47 => out.push("/"), 98 => out.push("\u{8}"),
+                102 => out.push("\u{c}"), 110 => out.push("\n"), 114 => out.push("\r"), 116 => out.push("\t"),
+                117 => {
+                    let unit = hex4(s, mut at)?
+                    if unit >= 0xdc00 && unit <= 0xdfff { fail Stop {} }
+                    if unit >= 0xd800 && unit <= 0xdbff {
+                        if at + 2 > s.len() || s.byte(at) != 92 || s.byte(at + 1) != 117 { fail Stop {} }
+                        at += 2
+                        let low = hex4(s, mut at)?
+                        if low < 0xdc00 || low > 0xdfff { fail Stop {} }
+                        unit = 0x10000 + ((unit - 0xd800) << 10) + (low - 0xdc00)
+                    }
+                    push_scalar(mut out, unit)
+                },
+                _ => fail Stop {}
+            }
+            continue
+        }
+        let next = std.bytes.find_byte2(s, at, s.len(), 34, 92)
+        if control(s, at, next) { fail Stop {} }
+        out.push(s[at..next])
+        at = next
+    }
+    out
+}
+
+priv fn control(s: str, from: u64, to: u64) -> bool {
+    let low = false
+    for c in raw(s)[from..to] { if c < 32 { low = true } }
+    low
+}

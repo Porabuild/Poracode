@@ -1,0 +1,107 @@
+namespace hostdb.history
+
+const PAGE_HITS: i64 = 50
+
+// Every word of the query as the start of a word: "one"* AND "two"*
+priv fn match_expression(query: str) -> str {
+    let terms = ""
+    let inside = false
+    for c in hostdb.nfkc(query).chars() {
+        let part = c == 95 || std.text.is_alphanumeric(c)
+        if part && !inside { terms.push(if terms.is_empty() { "\"" } else { " AND \"" }) }
+        if !part && inside { terms.push("\"*") }
+        if part { hostdb.push_scalar(mut terms, c) }
+        inside = part
+    }
+    if inside { terms.push("\"*") }
+    terms
+}
+
+priv fn cursor_failure() -> hostdb.J {
+    hostdb.record([("$$poracodeCursorError", .Str("The search cursor does not match this query or index version."))])
+}
+// The last id of the page before, when the cursor is from the same query.
+priv fn search_after(cursor: str, fingerprint: str) -> Option<i64> {
+    let v = hostdb.reads.decode_cursor(cursor, "cs1.")?
+    let id = v.int_at("id") ?? 0
+    if v.is_text("q", fingerprint) && id >= 1 { .Some(id) } else { .None }
+}
+
+const HITS: str = r#"SELECT doc.id, doc.thread_id, doc.item_id, thread.project_id, substr(thread.title, 1, 300),
+           substr(project.name, 1, 200), thread.archived, item.type,
+           snippet(conversation_search_fts, 0, '', '', '…', 42)
+         FROM conversation_search_fts
+         JOIN conversation_search_documents AS doc ON doc.id = conversation_search_fts.rowid
+         JOIN thread_runtime_items AS item
+           ON item.thread_id = doc.thread_id AND item.item_id = doc.item_id
+         JOIN threads AS thread ON thread.id = doc.thread_id
+         JOIN projects AS project ON project.id = thread.project_id
+         WHERE conversation_search_fts MATCH ?1 AND doc.id < ?2
+           AND (?3 IS NULL OR thread.project_id = ?3) AND (?4 OR thread.archived = 0)
+           AND thread.parent_thread_id IS NULL AND item.parent_item_id IS NULL
+           AND item.state = 'completed'
+           AND (item.type = 'user_message' OR (item.type = 'assistant_message' AND
+             COALESCE((SELECT next.type FROM thread_runtime_items AS next
+               WHERE next.thread_id = item.thread_id AND next.parent_item_id IS NULL
+                 AND next.position > item.position
+                 AND next.type NOT IN ('plan', 'goal', 'error', 'pending_request', 'provider_handoff', 'model_switch')
+               ORDER BY next.position LIMIT 1),
+               CASE WHEN thread.active_turn_started_at IS NULL THEN 'user_message' ELSE '' END)
+               = 'user_message'))
+         ORDER BY doc.id DESC LIMIT ?5"#
+
+// A new index or a new way to read a query makes old cursors invalid.
+priv fn asked_for(text: str, project: Option<str>, archived: str) -> str {
+    hostdb.J.Arr([.Str(hostdb.migrations.SEARCH_GENERATION), .string(text), .maybe(project), .string(archived)]).script()
+}
+priv fn query_filter(query: hostdb.J, key: str) -> Option<str> fails { hostdb.Fault } {
+    if query.present(key) is .None { return .None }
+    let .Some(text) = query.str_at(key) else { fail hostdb.failed("params.query.$key must be a string") }
+    .Some(text.to_owned())
+}
+
+// Messages of the user and final replies that match, the newest first.
+priv fn search_conversations(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    let .Some(query) = params.object_at("query") else { fail hostdb.failed("params.query must be an object") }
+    let .Some(text) = query.str_at("query") else { fail hostdb.failed("params.query.query must be a string") }
+    let project = query_filter(query, "projectId")?
+    let archived = query_filter(query, "includeArchived")?
+    let limit = PAGE_HITS
+    if query.present("limit") is .Some(n) { limit = n.as_int() ?? 0 }
+    if limit < 1 || limit > PAGE_HITS { fail hostdb.failed("params.query.limit must be an integer between 1 and 50") }
+    let asked = asked_for(text, project, archived ?? "true")
+    let .Some(sum) = oscrypto.sha256(asked) else { fail hostdb.failed("The system hash is unavailable.") }
+    let fingerprint = std.enc.base64_str(sum, .UrlNoPad)
+    let after = hostdb.MAX_SAFE
+    if query.present("cursor") is .Some(cursor) {
+        let .Some(id) = search_after(cursor.as_str() ?? "", fingerprint) else { return cursor_failure() }
+        after = id
+    }
+    let indexing = conn.exists("SELECT 1 FROM conversation_search_pending LIMIT 1", [])?
+    let expression = match_expression(text)
+    let found = hostdb.J.array()
+    let last: Option<i64> = .None
+    let more = false
+    if !expression.is_empty() {
+        let rows = conn.cached(HITS, [.Text(expression), .Int(after), hostdb.text_or_null(project), hostdb.flag(archived != .Some("false")), .Int(limit + 1)])?
+        defer rows.end()
+        while rows.next()? {
+            let hit = read_hit(rows)?
+            if found.len().to_i64() == limit { more = true; continue }
+            last = .Some(rows.int(0)?)
+            found.push(hit)
+        }
+    }
+    let next: hostdb.J = .Null
+    if more && last is .Some(id) { next = .Str(hostdb.reads.encode_cursor("cs1.", hostdb.record([("q", .Str(fingerprint)), ("id", .Int(id))]))) }
+    hostdb.record([("version", .Int(1)), ("entries", found), ("nextCursor", next), ("indexing", .Bool(indexing))])
+}
+priv fn read_hit(rows: hostdb.Rows) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let archived = rows.int(6)? == 1
+    let role = if rows.text(7)? == "user_message" { "user" } else { "assistant" }
+    hostdb.record([
+        ("threadId", .Str(rows.text(1)?)), ("itemId", .Str(rows.text(2)?)), ("projectId", .Str(rows.text(3)?)), ("title", .Str(rows.text(4)?)),
+        ("projectName", .Str(rows.text(5)?)), ("archived", .Bool(archived)), ("role", .Str(role)),
+        ("excerpt", .Str(hostdb.js_slice(rows.text_opt(8)? ?? "", 0, 320)))
+    ])
+}

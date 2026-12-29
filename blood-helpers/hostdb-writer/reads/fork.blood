@@ -1,0 +1,200 @@
+namespace hostdb.reads
+
+// A fork starts with the settled turns of another thread. The plan has only the
+// new catalog row and the attachments to copy. The transcript stays here.
+pub struct ForkPlan { pub thread: hostdb.J, rows: Vec<hostdb.history.Row>, turns: hostdb.J, proof: str }
+// A plan, or the reason why there is none.
+pub enum Fork { Ready(ForkPlan), Refused(str) }
+
+priv const FORK_COLUMNS: str = "item_id,position,type,state,payload,NULL,parent_item_id"
+
+// Items that still run, goals and open requests are left out with everything
+// below them.
+priv struct Settled { kept: Set<str>, dropped: Set<str> }
+priv fn Settled.takes(mut s: Settled, row: hostdb.history.Row) -> bool {
+    let running = (hostdb.read_json(row.payload ?? "") ?? hostdb.J.Null).is_text("status", "running")
+    let below = if row.parent is .Some(parent) { s.dropped.contains_str(parent) } else { false }
+    if running || below || row.kind == "goal" || row.kind == "pending_request" {
+        let _ = s.dropped.insert(row.id.clone())
+        return false
+    }
+    let _ = s.kept.insert(row.id.clone())
+    true
+}
+
+// With `commit` the plan also has the streams, and the source must be the one
+// that the caller saw when it made the first plan.
+pub fn plan_fork(conn: hostdb.Db, params: hostdb.J, commit: bool) -> Fork needs { hostdb.Engine } fails { hostdb.Fault } {
+    let id = hostdb.need_text(params, "threadId")?
+    let source = hostdb.need_text(params, "sourceThreadId")?
+    if conn.exists("SELECT 1 FROM threads WHERE id=?", [.Text(id)])? { return .Refused("alreadyExists") }
+    let .Some(owner) = conn.find_text("SELECT t.workspace_owner_incarnation FROM threads t JOIN projects p ON p.id=t.project_id WHERE t.id=?", [.Text(source)])? else {
+        return .Refused("forkSourceUnavailable")
+    }
+    let original = thread_by_id(conn, source)?
+    let status = original.str_at("status") ?? ""
+    if !original.is_text("presentationMode", "gui") || (status != "idle" && status != "inactive" && status != "error") { return .Refused("forkSourceActive") }
+    let revision = history_revision_of(conn, source)?
+    let proof = hostdb.sha256_hex(hostdb.J.Arr([.Str(owner), .maybe(revision), original.clone(), .string(id), params.copy_at("throughItemId")]).script())
+    if commit && !params.is_text("proof", proof) { return .Refused("forkSourceUnavailable") }
+
+    let turns = hostdb.history.completed_turns(conn, source)?
+    let anchor = if params.has("throughItemId") { params.owned_at("throughItemId") ?? "" }
+        else if turns.at(std.num.max(turns.len(), 1) - 1) is .Some(last) { last.owned_at("anchorItemId") ?? "" } else { "" }
+    let count: u64 = 0
+    for i in 0..turns.len() {
+        if turns.at(i) is .Some(turn) { if turn.is_text("anchorItemId", anchor) { count = i + 1; break } }
+    }
+    if anchor.is_empty() || count == 0 { return .Refused("forkBoundaryUnavailable") }
+    let .Some(end) = conn.find_int("SELECT position FROM thread_runtime_items WHERE thread_id=? AND item_id=?", [.Text(source), .Text(anchor)])? else {
+        return .Refused("forkBoundaryUnavailable")
+    }
+
+    let columns = if commit { hostdb.history.COLUMNS } else { FORK_COLUMNS }
+    let settled = Settled { kept: Set.new(), dropped: Set.new() }
+    let rows: Vec<hostdb.history.Row> = []
+    let boundary = ""
+    {
+        let r = conn.query("SELECT $columns FROM thread_runtime_items WHERE thread_id=? AND position<=? ORDER BY position", [.Text(source), .Int(end)])?
+        defer r.end()
+        while r.next()? {
+            let row = hostdb.history.read_row(r)?
+            if !settled.takes(row) { continue }
+            if row.parent is .None { boundary = row.id.clone() }
+            rows.push(row)
+        }
+    }
+    if boundary.is_empty() { return .Refused("forkBoundaryActive") }
+    // A subagent can write behind the turn that started it. Only the links are
+    // read until one of them belongs to the kept items.
+    let late = conn.cached("SELECT item_id,parent_item_id FROM thread_runtime_items WHERE thread_id=? AND position>? AND parent_item_id IS NOT NULL ORDER BY position",
+                           [.Text(source), .Int(end)])?
+    defer late.end()
+    while late.next()? {
+        if !settled.kept.contains_str(late.text(1)?) { continue }
+        let child = late.text(0)?
+        let r = conn.cached("SELECT $columns FROM thread_runtime_items WHERE thread_id=? AND item_id=?", [.Text(source), .Text(child)])?
+        defer r.end()
+        r.expect()?
+        let row = hostdb.history.read_row(r)?
+        if settled.takes(row) { rows.push(row) }
+    }
+
+    let kept = hostdb.J.array()
+    for i in 0..count { kept.push(turns.lift_item(i)) }
+    kept.edit_item(count - 1) { mut turn => turn.set_text("anchorItemId", boundary) }
+    let now = hostdb.need_text(params, "createdAt")?
+    let title = hostdb.need_text(params, "title")?
+    let origin = hostdb.record([("version", .Int(1)), ("threadId", .Str(source)), ("title", original.copy_at("title")), ("throughItemId", .Str(boundary)),
+                                ("inheritedTurnCount", .Int(count.to_i64())), ("contextStrategy", .Str("transcript"))])
+    let thread = hostdb.record([("id", .Str(id)), ("title", .Str(title)), ("projectId", original.copy_at("projectId")), ("agentKind", original.copy_at("agentKind")),
+                                ("config", original.copy_at("config")), ("status", .Str("inactive")), ("attention", .Str("none")), ("canResumeWithConfig", .Bool(true)),
+                                ("archived", .Bool(false)), ("done", .Bool(false)), ("starred", .Bool(false)), ("presentationMode", .Str("gui")),
+                                ("threadStatusSource", .Str("server")), ("createdAt", .string(now)), ("updatedAt", .Str(now)), ("forkedFrom", origin)])
+    for key in ["agentInstanceId", "workspaceId", "worktreePath", "worktreeBranch"] { if original.has(key) { thread.set(key, original.copy_at(key)) } }
+    .Ready(ForkPlan { thread, rows, turns: kept, proof })
+}
+
+priv fn is_message_kind(kind: str) -> bool { kind == "user_message" || kind == "assistant_message" }
+priv fn is_file(block: hostdb.J) -> bool { block.is_text("kind", "image") || block.is_text("kind", "file") }
+
+pub fn prepare_fork(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    conn.begin_deferred()?
+    defer conn.finish()
+    match plan_fork(conn, params, false)? {
+        .Refused(reason) => .string(reason),
+        .Ready(plan) => {
+            let attachments = hostdb.J.array()
+            for row in plan.rows {
+                if !is_message_kind(row.kind) || row.payload is .None { continue }
+                let .Some(payload) = hostdb.read_json(row.payload ?? "") else { fail hostdb.failed("Invalid fork message") }
+                let content = payload.array_at("content") ?? []
+                for i in 0..content.len() {
+                    if is_file(content[i]) && !(content[i].str_at("path") ?? "").is_empty() {
+                        attachments.push(hostdb.record([("itemId", .string(row.id)), ("index", .Int(i.to_i64())), ("block", content[i].clone())]))
+                    }
+                }
+            }
+            conn.commit()?
+            hostdb.record([("thread", plan.thread.clone()), ("proof", .string(plan.proof)), ("attachments", attachments)])
+        }
+    }
+}
+
+// The items of the new thread, with the paths of the copied attachments.
+priv fn copy_key(item: str, index: u64) -> str { "$index:$item" }
+priv fn use_copy(mut block: hostdb.J, edit: hostdb.J) fails { hostdb.Fault } {
+    let from = hostdb.need_text(edit, "from")?
+    if !block.is_text("path", from) || !is_file(block) { fail hostdb.failed("Attachment source changed") }
+    block.set("path", .Str(hostdb.need_text(edit, "path")?))
+    if block.is_text("kind", "image") { block.set("dataUrl", .Str(hostdb.need_text(edit, "dataUrl")?)) }
+}
+pub struct ForkContent { pub items: hostdb.J, pub turns: hostdb.J }
+pub fn ForkPlan.materialize(move plan: ForkPlan, conn: hostdb.Db, params: hostdb.J) -> ForkContent needs { hostdb.Engine } fails { hostdb.Fault } {
+    let source = hostdb.need_text(params, "sourceThreadId")?
+    let ForkPlan { rows, turns, .. } = move plan
+    let items = hostdb.history.materialize(conn, source, rows, hostdb.history.Parts {})?
+    let .Some(copies) = params.array_at("copies") else { fail hostdb.failed("Missing attachment copies") }
+    let edits: Map<str, hostdb.J> = Map.new()
+    for edit in copies {
+        let .Some(index) = edit.unsigned_at("index") else { fail hostdb.failed("Invalid attachment index") }
+        let key = copy_key(hostdb.need_text(edit, "itemId")?, index)
+        if edits.contains_str(key) { fail hostdb.failed("Duplicate attachment copy") }
+        edits.insert(key, edit.clone())
+    }
+    for i in 0..items.len() {
+        let item = items.lift_item(i)
+        item.set("state", .Str("completed"))
+        if !edits.is_empty() && is_message_kind(item.str_at("type") ?? "") {
+            let id = hostdb.need_text(item, "id")?
+            let payload = item.lift("payload")
+            let content = payload.lift("content")
+            if content.is_array() {
+                for k in 0..content.len() {
+                    let edit = edits.remove(copy_key(id, k))
+                    if edit is .Some(change) { content.edit_item(k) { mut block => use_copy(mut block, change)? }? }
+                }
+            }
+            if payload.has("content") { payload.set("content", content) }
+            if item.has("payload") { item.set("payload", payload) }
+        }
+        items.put_item(i, mut item)
+    }
+    if !edits.is_empty() { fail hostdb.failed("Unknown attachment copy") }
+    ForkContent { items, turns }
+}
+
+// Does an item of this thread come from the thread that it was forked from?
+pub fn is_inherited(conn: hostdb.Db, thread: str, item: str) -> bool needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    conn.holds("SELECT EXISTS(SELECT 1 FROM thread_fork_contexts f, json_each(f.content) i WHERE f.thread_id=? AND json_extract(i.value,'$$.id')=?)",
+        [.Text(thread), .Text(item)])?
+}
+
+// A thread with its project for a launch, or for a decision about a checkpoint.
+// Both must see one moment of the thread, its project and its inherited history.
+pub fn fork_context(conn: hostdb.Db, params: hostdb.J, launch: bool) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let id = hostdb.need_text(params, "id")?
+    conn.begin_deferred()?
+    defer conn.finish()
+    let thread = thread_by_id(conn, id)?
+    let found = hostdb.record([("thread", thread.clone()), ("project", .Null)])
+    if !thread.is_null() {
+        let origin = thread.copy_at("forkedFrom")
+        if !launch || origin.present("transfer") is .Some(_) { found.set("project", project(conn, hostdb.record([("id", thread.copy_at("projectId"))]))?) }
+        if launch && !origin.is_null() {
+            // Once it is delivered, no byte of the transcript is read again.
+            let rows = conn.query("SELECT CASE WHEN delivered=1 THEN NULL ELSE content END FROM thread_fork_contexts WHERE thread_id=? AND version=1", [.Text(id)])?
+            defer rows.end()
+            if rows.next()? {
+                let content = rows.text_opt(0)?
+                found.set("content", .maybe(content))
+            }
+        }
+        if !launch {
+            let inherited = if origin.is_null() { false } else { is_inherited(conn, id, hostdb.need_text(params, "itemId")?)? }
+            found.set("inherited", .Bool(inherited))
+        }
+    }
+    conn.commit()?
+    found
+}

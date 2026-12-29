@@ -1,0 +1,14 @@
+namespace hostdb.fixture
+
+// Leave a database at the schema version of an older app: <path> <version>.
+pub fn main() -> u8 fails { hostdb.Fault } {
+    provide { std.sys.Host, hostdb.Sqlite, oscrypto.Native } {
+        let args = std.os.args()
+        let conn = hostdb.Db.open(args[0], hostdb.READ_WRITE)?
+        defer conn.close()
+        hostdb.migrations.configure(conn)?
+        conn.batch(hostdb.migrations.BASE_SCHEMA)?
+        hostdb.migrations.apply_until(conn, hostdb.parse_int(args[1]) ?? 0)?
+        0
+    }
+}

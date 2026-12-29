@@ -1,0 +1,125 @@
+"""Show that the comparison of the storage writers can fail: test_verify_hostdb_writer.py
+
+Two programs that are both dead, or that both crash, agree about everything. Each part has to notice
+them. This needs the two built writers and takes seconds, because each part stops at the first one.
+"""
+import contextlib
+import io
+from pathlib import Path
+import re
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+import hostdb_run
+from hostdb_fixtures import empty
+from hostdb_migrations import Upgrades
+from hostdb_run import ANY, Dead, ended
+from lab import WINDOWS, Pair
+import nfkc_tables
+import verify_hostdb_writer as verify
+
+FAKE = """
+import subprocess, sys
+kind, broken, *command = sys.argv[1:]
+if kind == "dead" and broken in command[0]:
+    sys.exit(3)
+code = subprocess.run(command).returncode
+if kind == "crash" and broken in command[0]:
+    print("panic after the last reply", file=sys.stderr)
+    code = 101
+sys.exit(code)
+"""
+# These two compile and read files. They have tests of their own below.
+WITHOUT_WRITERS = {"tables", "library"}
+ONLY_POSIX = {"errors", "kill"}
+# Where a program may start by another way than `launch` and `Talk`: preparation, compilers and timings.
+STARTS = {"hostdb_run.py": 3, "hostdb_fixtures.py": 1, "hostdb_cases_reads.py": 1, "hostdb_migrations.py": 1, "hostdb_letter_tables.py": 2, "hostdb_benchmark.py": 3, "verify_hostdb_writer.py": 5}
+
+
+class Liveness(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.pair = Pair("hostdb-writer", alone=True)
+        folder = tempfile.TemporaryDirectory(prefix="hostdb-fake-", ignore_cleanup_errors=True)
+        cls.addClassCleanup(folder.cleanup)
+        cls.fake = Path(folder.name) / "fake.py"
+        cls.fake.write_text(FAKE, encoding="utf-8")
+
+    @contextlib.contextmanager
+    def broken(self, kind, binary=""):
+        """Put the fake in front of both writers, or in front of one."""
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(hostdb_run, "WORKERS", 0))
+            stack.enter_context(patch.object(hostdb_run, "program", lambda b: [sys.executable, "-I", "-S", str(self.fake), kind, str(binary), str(b)]))
+            # The programs that make older databases need a compiler. No fake reads their result.
+            stack.enter_context(patch.multiple(verify, rust_tool=lambda: None, blood_tool=lambda: None))
+            stack.enter_context(patch.object(Upgrades, "old", lambda self, version: empty()))
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            yield Path(stack.enter_context(tempfile.TemporaryDirectory(ignore_cleanup_errors=True))).resolve()
+
+    def parts(self):
+        return [name for name in verify.PARTS if name not in WITHOUT_WRITERS and not (WINDOWS and name in ONLY_POSIX)]
+
+    def test_every_part_notices_broken_writers(self):
+        for kind, binary in (("dead", ""), ("crash", ""), ("crash", self.pair.blood)):
+            for name in self.parts():
+                start = time.monotonic()
+                with self.subTest(part=name, kind=kind, only=str(binary)), self.broken(kind, binary) as folder, self.assertRaises(Dead):
+                    verify.PARTS[name](self.pair, folder)
+                self.assertLess(time.monotonic() - start, 30, f"{name} went on after a {kind} writer")
+
+    def test_a_working_writer_passes_behind_the_fake(self):
+        for name in ("framing", "shutdown"):
+            with self.subTest(part=name), self.broken("none") as folder:
+                verify.PARTS[name](self.pair, folder)
+
+    def test_the_other_parts_need_a_result(self):
+        with self.assertRaisesRegex(AssertionError, "listed 0 characters"):
+            nfkc_tables.check("")
+        import build
+        for code, out in ((3, ""), (0, ""), (0, '{"choices":[]}'), (101, '{"choices":[{"name":"x","refusal":null,"observation":{"stop":"Complete"}}]}'), (0, '{"choices":[{"name":"x","refusal":null,"observation":null}]}')):
+            done = verify.sp.CompletedProcess([], code, out, "")
+            with self.subTest(code=code, out=out), patch.object(verify.sp, "run", return_value=done), patch.multiple(build, copy_workspace=lambda stage: None, compiler_env=lambda stores: {}), self.assertRaises(AssertionError):
+                verify.library(self.pair, Path())
+
+    def test_an_operation_that_is_never_accepted(self):
+        both = dict.fromkeys(["ping", "set_state"], 1)
+        with patch.object(hostdb_run, "ACCEPTED", both), patch.object(verify, "OWN_CHECKS", {"stage": "a check"}):
+            verify.everything_accepted({"ping", "set_state", "stage"})
+            for operations in ({"ping", "set_state", "stage", "new"}, {"ping", "set_state"}):
+                with self.subTest(operations=operations), self.assertRaises(AssertionError):
+                    verify.everything_accepted(operations)
+
+    def test_the_rule(self):
+        for code, out, err, expect, replies in ((0, b"", b"", 0, 0), (1, b"", b"no", ANY, 0), (1, b"", b"no", 1, 0), (3, b"", b"no", ANY, 0), (0, b"a\nb\n", b"", ANY, 2), (101, b"", b"panic", 101, 0), (1, b"", None, 1, 0)):
+            ended("x", code, out, err, expect, replies)
+        for code, out, err, expect, replies in ((1, b"", b"no", 0, 0), (0, b"", b"", 1, 0), (1, b"", b"", ANY, 0), (1, b"", b" \n", 1, 0), (101, b"a", b"panic", ANY, 0), (-11, b"", b"", ANY, 0), (-9, b"a", b"x", 0, 0), (0, b"a\n", b"", 0, 2), (0, b"\n\n", b"", ANY, 1)):
+            with self.subTest(code=code, expect=expect, replies=replies), self.assertRaises(Dead):
+                ended("x", code, out, err, expect, replies)
+
+
+class Sources(unittest.TestCase):
+    """What a part could do to get around the rule, or to fail on Windows alone."""
+
+    def files(self):
+        folder = Path(__file__).parent
+        return [folder / "verify_hostdb_writer.py", *sorted(folder.glob("hostdb_*.py"))]
+
+    def test_programs_start_in_one_place(self):
+        found = {p.name: len(re.findall(r"\b(?:sp|subprocess)\.(?:run|Popen|check_output|call)\(", p.read_text(encoding="utf-8"))) for p in self.files()}
+        self.assertEqual({name: count for name, count in found.items() if count}, STARTS, "use hostdb_run.launch or hostdb_run.Talk for the writers that are compared")
+
+    def test_connections_are_closed(self):
+        for path in self.files():
+            self.assertNotRegex(path.read_text(encoding="utf-8"), r"with sqlite3\.connect\(|sqlite3\.connect\([^\n]*\)\.execute", f"{path.name}: use hostdb_fixtures.database. Windows deletes no open file")
+
+    def test_the_compression_level_is_named(self):
+        for path in self.files():
+            self.assertNotRegex(path.read_text(encoding="utf-8"), r"gzip\.compress\(\w+(?:, mtime=0)?\)", f"{path.name}: the usual level differs between versions of Python")
+
+
+if __name__ == "__main__":
+    unittest.main()

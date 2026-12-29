@@ -1,0 +1,141 @@
+namespace hostdb.reads
+
+priv const PROJECT_COLUMNS: str = "id, name, icon, location_kind, location_path, location_distro, location_linux_path, location_unc_path, last_draft_config, scripts, search_settings, worktree_location, mcp_servers, gh_account, worktree_base_branch, pinned_branches, plugin_overrides, workspace_id, disabled, created_at"
+// The remote catalog never shows the MCP servers of a project.
+priv const REMOTE_PROJECT_COLUMNS: str = "id, name, icon, location_kind, location_path, location_distro, location_linux_path, location_unc_path, last_draft_config, scripts, search_settings, worktree_location, NULL AS mcp_servers, gh_account, worktree_base_branch, pinned_branches, plugin_overrides, workspace_id, disabled, created_at"
+
+pub struct ProjectRow {
+    pub id: str, name: str, icon: Option<str>, kind: str, path: Option<str>, distro: Option<str>, linux: Option<str>, unc: Option<str>,
+    draft: Option<str>, scripts: Option<str>, search: Option<str>, worktree: Option<str>, servers: Option<str>, account: Option<str>,
+    branch: Option<str>, pinned: Option<str>, plugins: Option<str>, workspace: Option<str>, disabled: i64, created: str
+}
+priv fn project_row(r: hostdb.Rows) -> ProjectRow needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    ProjectRow {
+        id: r.text(0)?, name: r.text(1)?, icon: r.text_opt(2)?, kind: r.text(3)?, path: r.text_opt(4)?, distro: r.text_opt(5)?,
+        linux: r.text_opt(6)?, unc: r.text_opt(7)?, draft: r.text_opt(8)?, scripts: r.text_opt(9)?, search: r.text_opt(10)?,
+        worktree: r.text_opt(11)?, servers: r.text_opt(12)?, account: r.text_opt(13)?, branch: r.text_opt(14)?, pinned: r.text_opt(15)?,
+        plugins: r.text_opt(16)?, workspace: r.text_opt(17)?, disabled: r.int(18)?, created: r.text(19)?
+    }
+}
+
+// Every unknown kind reads as Windows, as in the TypeScript mapper.
+pub fn project_location(kind: str, path: Option<str>, distro: Option<str>, linux: Option<str>, unc: Option<str>) -> hostdb.J {
+    match kind {
+        "wsl" => hostdb.record([("kind", .Str("wsl")), ("distro", .maybe(distro)), ("linuxPath", .maybe(linux)), ("uncPath", .maybe(unc))]),
+        "posix" => hostdb.record([("kind", .Str("posix")), ("path", .maybe(path))]),
+        _ => hostdb.record([("kind", .Str("windows")), ("path", .maybe(path))])
+    }
+}
+
+// Damaged or empty overrides have no effect. They never fail a read.
+priv fn plugin_overrides(raw: Option<str>) -> Option<hostdb.J> {
+    let v = hostdb.read_json(raw ?? "")?
+    let bad = v.len() == 0
+    if v is .Obj(m) {
+        let values = m[0].values_view()
+        for key in m[0].keys_view() { if key.is_empty() { bad = true } }
+        for x in values { if !x.is_bool() { bad = true } }
+    } else { bad = true }
+    if bad { .None } else { .Some(v) }
+}
+
+pub fn project_value(row: ProjectRow, icons: Map<str, Icon>) -> hostdb.J fails { hostdb.Fault } {
+    let v = hostdb.record([("id", .string(row.id)), ("name", .string(row.name))])
+    set_filled(mut v, "icon", row.icon)
+    if icon_url(icons, row.id, row.icon, row.kind, row.path, row.linux, row.unc) is .Some(url) { v.set_text("iconDataUrl", url) }
+    v.set("location", project_location(row.kind, row.path, row.distro, row.linux, row.unc))
+    if filled(row.draft) is .Some(raw) { v.set("lastDraftConfig", shown_config(column_json(raw, "projects.last_draft_config")?)) }
+    set_json(mut v, "scripts", row.scripts, "projects.scripts")?
+    set_json(mut v, "searchSettings", row.search, "projects.search_settings")?
+    set_json(mut v, "worktreeLocation", row.worktree, "projects.worktree_location")?
+    set_json(mut v, "mcpServers", row.servers, "projects.mcp_servers")?
+    set_json(mut v, "ghAccount", row.account, "projects.gh_account")?
+    set_filled(mut v, "worktreeBaseBranch", row.branch)
+    set_json(mut v, "pinnedBranches", row.pinned, "projects.pinned_branches")?
+    let plugins = plugin_overrides(row.plugins)
+    if move plugins is .Some(x) { v.set("pluginOverrides", x) }
+    set_filled(mut v, "workspaceId", row.workspace)
+    if row.disabled != 0 { v.set("disabled", .Bool(true)) }
+    v.set_text("createdAt", row.created)
+    v
+}
+
+priv fn listed_projects(conn: hostdb.Db, limit: i64) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let icons = icon_cache(conn)
+    let rows = conn.query("SELECT $PROJECT_COLUMNS FROM projects ORDER BY sort_order ASC, rowid ASC LIMIT ?", [.Int(limit)])?
+    defer rows.end()
+    let found: Vec<hostdb.J> = []
+    while rows.next()? { found.push(project_value(project_row(rows)?, icons)?) }
+    .Arr(found)
+}
+pub fn all_projects(conn: hostdb.Db) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } { listed_projects(conn, -1)? }
+pub fn projects(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let limit: i64 = -1
+    if params.has("limit") {
+        limit = params.int_at("limit") ?? 0
+        if limit <= 0 { fail hostdb.failed("invalid project limit") }
+    }
+    listed_projects(conn, limit)?
+}
+
+// The project with this id, or null.
+pub fn project_by_id(conn: hostdb.Db, id: str) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.cached("SELECT $PROJECT_COLUMNS FROM projects WHERE id=?", [.Text(id)])?
+    defer rows.end()
+    if !rows.next()? { return .Null }
+    project_value(project_row(rows)?, icon_cache(conn))?
+}
+pub fn project(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    project_by_id(conn, hostdb.need_text(params, "id")?)?
+}
+
+// The projects of these ids in this order, as remote clients see them.
+pub fn catalog_projects_by_ids(conn: hostdb.Db, ids: [str]) -> Vec<hostdb.J> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let found: Vec<hostdb.J> = []
+    if ids.is_empty() { return found }
+    let by_id: Map<str, ProjectRow> = Map.new()
+    {
+        let rows = conn.query("SELECT $REMOTE_PROJECT_COLUMNS FROM projects WHERE id IN (${marks(ids.len())})", text_args(ids))?
+        defer rows.end()
+        while rows.next()? {
+            let row = project_row(rows)?
+            by_id.insert(row.id.clone(), row)
+        }
+    }
+    let icons = icon_cache(conn)
+    for id in ids {
+        let row = by_id.remove(id)
+        if move row is .Some(r) { found.push(project_value(r, icons)?) }
+    }
+    found
+}
+
+// Narrow rows for lists: no settings, and no icon.
+pub fn project_summaries(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let .Some(wanted) = params.array_at("ids") else { fail hostdb.failed("params.ids must be an array") }
+    let ids: Set<str> = Set.new()
+    for x in wanted {
+        let .Some(id) = x.as_str() else { fail hostdb.failed("params.ids entries must be strings") }
+        let _ = ids.insert(id.to_owned())
+    }
+    let by_id: Map<str, hostdb.J> = Map.new()
+    let unique = ids.items_view()
+    let from: u64 = 0
+    while from < unique.len() {
+        let to = std.num.min(from + 500, unique.len())
+        let rows = conn.query("SELECT id, name, location_kind, location_path, location_distro, location_linux_path, location_unc_path, disabled, created_at FROM projects WHERE id IN (${marks(to - from)})",
+                              text_args(unique[from..to]))?
+        defer rows.end()
+        while rows.next()? {
+            let id = rows.text(0)?
+            let name = rows.text(1)?
+            let location = project_location(rows.text(2)?, rows.text_opt(3)?, rows.text_opt(4)?, rows.text_opt(5)?, rows.text_opt(6)?)
+            let v = hostdb.record([("id", .string(id)), ("name", .Str(name)), ("location", location), ("disabled", .Bool(rows.flag(7)?)), ("createdAt", .Str(rows.text(8)?))])
+            by_id.insert(id, v)
+        }
+        from = to
+    }
+    let found = hostdb.J.array()
+    for x in wanted { if by_id.get_view_str(x.as_str() ?? "") is .Some(v) { found.push(v.to_owned()) } }
+    found
+}

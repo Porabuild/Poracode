@@ -1,0 +1,10 @@
+namespace hostdb.custody
+
+pub fn execute(conn: hostdb.Db, op: str, params: hostdb.J) -> Option<hostdb.J> needs { hostdb.Engine } fails { hostdb.Fault } {
+    match op {
+        "execution_custody_open" => .Some(open(conn, params)?),
+        "execution_custody_read" => .Some(read(conn, params)?),
+        "execution_custody_commit" => .Some(commit(conn, params)?),
+        _ => return .None
+    }
+}

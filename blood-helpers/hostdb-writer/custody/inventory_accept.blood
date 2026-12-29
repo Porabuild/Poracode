@@ -1,0 +1,207 @@
+namespace hostdb.custody
+
+// The operation of a launch or a retirement that the evidence now decides.
+priv fn close_retirement(db: hostdb.Db, id: str) needs { hostdb.Engine } fails { hostdb.Fault } {
+    let state = db.find_text("SELECT state FROM execution_operations WHERE operation_id=?1 AND kind='retire'", [.Text(id)])? ?? ""
+    if state == "prepared" { set_operation(db, id, "rejected")? }
+    if hostdb.listed(["dispatching", "acknowledged", "ambiguous"], state) { set_operation(db, id, "completed")? }
+}
+priv fn set_outcome(db: hostdb.Db, id: str, outcome: str) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let _ = db.run_cached("UPDATE execution_operations SET outcome=?1 WHERE operation_id=?2", [.Text(outcome), .Text(id)])?
+}
+priv fn unconstrain(db: hostdb.Db, generation: str) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let _ = db.run_cached("DELETE FROM executor_rejected_constraints WHERE execution_generation_id=?1", [.Text(generation)])?
+}
+
+priv fn is_exactly_retired(db: hostdb.Db, launch: str) -> bool needs { hostdb.Engine } fails { hostdb.Fault } {
+    let retirement = retirement_id(launch)
+    db.holds(r#"SELECT EXISTS(SELECT 1 FROM execution_claims c JOIN execution_operations o ON o.execution_generation_id=c.execution_generation_id
+        WHERE o.operation_id=?1 AND o.kind='launch' AND o.state<>'rejected' AND c.state='retired' AND c.desired_state='retire'
+        AND c.executor_instance_id IS NOT NULL AND o.operation_seq IS NOT NULL AND c.lease_id IS NOT NULL AND c.root_epoch IS NOT NULL
+        AND ((o.state='completed' AND o.outcome=?2) OR EXISTS(SELECT 1 FROM execution_operations r WHERE r.operation_id=?3 AND r.kind='retire' AND r.state='completed' AND r.outcome=?4)))"#, [.Text(launch), .Text(INVENTORY_RETIRED), .Text(retirement), .Text(EXECUTOR_RETIRED)])?
+}
+
+// Keep the inventory, with what it proves about rows that no claim knows.
+priv fn store_inventory(db: hostdb.Db, inventory: Inventory) -> i64 needs { hostdb.Engine } fails { hostdb.Fault } {
+    let input = inventory.input
+    let releasable: Vec<hostdb.J> = []
+    for item in input.array_at("items") ?? [] { if inventory.releasable.contains_str(generation_of(item)) { releasable.push(.Int(sequence_of(item))) } }
+    let evidence = hostdb.J.object()
+    for key in ["rootId", "rootEpoch", "authorityInstanceId", "executorInstanceId", "executorStoreId", "highestAcceptedEpoch", "highestAdmittedOperationSeq"] {
+        evidence.set(key, input.copy_at(key))
+    }
+    evidence.set("provenRejectedOperationSeqs", .Arr([hostdb.J.Int(n) for n in inventory.proven_rejected]))
+    evidence.set("provenRetiredOrphanOperationSeqs", .Arr(releasable))
+    evidence.set("items", input.copy_at("items"))
+    let text = evidence.serde()
+    let _ = db.run(r#"INSERT INTO executor_inventory (executor_instance_id,root_id,root_epoch,authority_instance_id,
+        highest_accepted_epoch,executor_store_id,highest_admitted_operation_seq,evidence,created_at)
+        VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)"#, [
+        input.text_arg("executorInstanceId"), input.text_arg("rootId"), int_arg(input, "rootEpoch"), input.text_arg("authorityInstanceId"),
+        int_arg(input, "highestAcceptedEpoch"), input.text_arg("executorStoreId"), int_arg(input, "highestAdmittedOperationSeq"), .Text(text),
+        .Int(hostdb.now_ms())
+    ])?
+    db.last_rowid()
+}
+
+priv fn find_claim(inventory: Inventory, generation: str) -> Option<u64> {
+    for i in 0..inventory.claims.len() { if generation_of(inventory.claims[i]) == generation { return .Some(i) } }
+    .None
+}
+
+priv fn settle_scopes(db: hostdb.Db, inventory: Inventory, id: i64) needs { hostdb.Engine } fails { hostdb.Fault } {
+    let items = inventory.input.array_at("items") ?? []
+    for generation in inventory.releasable.items_view() { unconstrain(db, generation)? }
+    for generation in inventory.historical_orphans.items_view() { unconstrain(db, generation)? }
+    for item in items {
+        let generation = generation_of(item)
+        if !item.is_text("state", "retired") || !inventory.retirements.contains_str(generation) { continue }
+        let .Some(at) = find_claim(inventory, generation) else { continue }
+        let launch = inventory.launches[inventory.launch_of[at]]
+        if launch.is_text("state", "rejected") { continue }
+        if is_exactly_retired(db, launch.text_at("operationId"))? { unconstrain(db, generation)? }
+    }
+    for item in items {
+        let generation = generation_of(item)
+        let at = find_claim(inventory, generation)
+        // An unclaimed refusal neither blocks a scope nor frees one.
+        if item.is_text("state", "not-admitted") && at is .None { continue }
+        let _ = db.run_cached("DELETE FROM executor_quarantined_scopes WHERE execution_generation_id=?1", [.Text(generation)])?
+        if inventory.proven_orphans.contains_str(generation) || inventory.historical_orphans.contains_str(generation) { continue }
+        let blocked = true
+        if at is .Some(i) {
+            let claim = inventory.claims[i]
+            blocked = claim.is_text("state", "prepared") || (claim.is_text("state", "retired") && !inventory.retirements.contains_str(generation))
+        }
+        if !blocked { continue }
+        let _ = db.run(r#"INSERT OR IGNORE INTO executor_quarantined_scopes
+            (scope_key,execution_generation_id,inventory_id,created_at) VALUES (?1,?2,?3,?4)"#,
+            [.Text(item.text_at("scopeKey")), .Text(generation), .Int(id), .Int(hostdb.now_ms())])?
+    }
+}
+
+// The one item that concerns the claim, when no other item could.
+priv fn only_candidate(inventory: Inventory, claim: hostdb.J, launch: hostdb.J) -> Option<u64> {
+    let items = inventory.input.array_at("items") ?? []
+    let found: Option<u64> = .None
+    for i in 0..items.len() {
+        let item = items[i]
+        let related = item.same_at(claim, "executionGenerationId") || item.same_at(launch, "operationId")
+            || (!is_blank(launch, "operationSeq") && item.int_at("operationSeq") == launch.int_at("operationSeq"))
+            || (!is_blank(claim, "leaseId") && item.same_at(claim, "leaseId"))
+            || (item.same_at(claim, "scopeKey") && !inventory.retirements.contains_str(generation_of(item))) || is_same_process(item, claim)
+        if !related { continue }
+        if found is .Some(_) { return .None }
+        found = .Some(i)
+    }
+    found
+}
+priv fn collides(inventory: Inventory, at: u64) -> bool {
+    let items = inventory.input.array_at("items") ?? []
+    for i in 0..items.len() {
+        if i == at { continue }
+        for key in ["executionGenerationId", "operationId", "operationSeq", "leaseId"] { if items[i].same_at(items[at], key) { return true } }
+        if items[i].same_at(items[at], "scopeKey") && !inventory.retirements.contains_str(generation_of(items[i])) { return true }
+        if is_same_process(items[at], items[i]) { return true }
+    }
+    false
+}
+priv fn conflicts_with_past(inventory: Inventory, claim: hostdb.J, launch: hostdb.J, item: hostdb.J) -> bool {
+    for old in inventory.previous {
+        let related = old.same_at(claim, "executionGenerationId") || old.same_at(launch, "operationId")
+            || (!is_blank(launch, "operationSeq") && old.int_at("operationSeq") == launch.int_at("operationSeq"))
+            || (!is_blank(claim, "leaseId") && old.same_at(claim, "leaseId"))
+        if !related { continue }
+        if !all_equal(old, item, ["executionGenerationId", "operationId", "operationSeq", "scopeKey"]) || !is_lease_kept(inventory, generation_of(claim), old, item) { return true }
+        for key in ["pid", "creationTicks", "jobName"] { if !is_blank(old, key) && !old.same_at(item, key) { return true } }
+    }
+    false
+}
+priv fn proves_end(item: hostdb.J, claim: hostdb.J, launch: hostdb.J, root: str, highest: i64) -> bool {
+    let at = claim.int_at("rootEpoch")
+    let accepted = if at is .Some(n) { n <= highest } else { false }
+    if !accepted || is_blank(launch, "operationSeq") || is_blank(claim, "leaseId") || is_blank(item, "jobName") { return false }
+    for key in ["pid", "creationTicks", "jobName"] { if !is_blank(claim, key) && !item.same_at(claim, key) { return false } }
+    all_equal(item, claim, ["executionGenerationId", "scopeKey", "leaseId"]) && all_equal(item, launch, ["operationId", "operationSeq"])
+        && is_blank(item, "pid") == is_blank(item, "creationTicks") && is_job_of(root, generation_of(claim), item)
+        && item.is_text("state", "retired") && proof_at(item, "proof")
+}
+
+@derive(Copy)
+priv enum Verdict { Refused, Retired(u64), Open }
+priv fn judge(db: hostdb.Db, inventory: Inventory, claim: hostdb.J, launch: hostdb.J) -> Verdict needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let highest = inventory.input.int_at("highestAcceptedEpoch") ?? 0
+    let candidate = only_candidate(inventory, claim, launch)
+    let .Some(at) = candidate else { return .Open }
+    let item = (inventory.input.array_at("items") ?? [])[at]
+    let ended = item.same_at(claim, "executionGenerationId") && item.is_text("state", "retired") && proof_at(item, "proof")
+    // A proof overrules the constraints that this generation caused itself.
+    let own: Option<str> = if ended { .Some(generation_of(claim)) } else { .None }
+    if is_quarantined(db, claim.text_at("scopeKey"), own, true)? || collides(inventory, at) || conflicts_with_past(inventory, claim, launch, item) { return .Open }
+    if is_no_admission(item, claim, launch, highest) { return .Refused }
+    if proves_end(item, claim, launch, inventory.input.text_at("rootId"), highest) { .Retired(at) } else { .Open }
+}
+
+// Store the inventory and move every open claim to what it proves.
+pub fn accept(db: hostdb.Db, inventory: Inventory) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let input = inventory.input
+    let items = input.array_at("items") ?? []
+    let _ = int_in(input, "rootEpoch", 1, hostdb.MAX_SAFE, "Invalid execution epoch")?
+    let id = store_inventory(db, inventory)?
+    settle_scopes(db, inventory, id)?
+    quarantine_conflicts(db, hostdb.now_ms())?
+    let no_effect: Vec<hostdb.J> = []
+    let retired: Vec<hostdb.J> = []
+    let unresolved: Vec<hostdb.J> = []
+    let unclaimed: Vec<hostdb.J> = []
+    for i in 0..inventory.claims.len() {
+        let claim = inventory.claims[i]
+        if is_blank(claim, "executorInstanceId") || claim.is_text("state", "retired") || claim.is_text("state", "prepared") { continue }
+        let launch = inventory.launches[inventory.launch_of[i]]
+        let generation = generation_of(claim)
+        let launch_id = launch.text_at("operationId")
+        let state = launch.text_at("state")
+        let retirement = retirement_id(launch_id)
+        match judge(db, inventory, claim, launch)? {
+            .Refused => {
+                set_operation(db, launch_id, "rejected")?
+                set_outcome(db, launch_id, INVENTORY_NOT_ADMITTED)?
+                close_retirement(db, retirement)?
+                set_claim(db, generation, "retired", "retire")?
+                no_effect.push(hostdb.J.string(generation))
+            },
+            .Retired(at) => {
+                let item = items[at]
+                let _ = db.run(r#"UPDATE execution_claims SET os_pid=?1,os_creation_time=?2,job_name=?3,updated_at=?4
+                    WHERE execution_generation_id=?5"#,
+                    [int_arg(item, "pid"), item.text_arg("creationTicks"), item.text_arg("jobName"), .Int(hostdb.now_ms()), .Text(generation)])?
+                if hostdb.listed(["dispatching", "acknowledged", "ambiguous"], state) { set_operation(db, launch_id, "completed")? }
+                set_outcome(db, launch_id, INVENTORY_RETIRED)?
+                close_retirement(db, retirement)?
+                set_claim(db, generation, "retired", "retire")?
+                unconstrain(db, generation)?
+                retired.push(hostdb.J.string(generation))
+            },
+            .Open => {
+                if hostdb.listed(["dispatching", "acknowledged"], state) { set_operation(db, launch_id, "ambiguous")? }
+                let _ = db.run_cached("UPDATE execution_operations SET state='ambiguous',updated_at=?1
+                    WHERE operation_id=?2 AND kind='retire' AND state IN ('dispatching','acknowledged')", [.Int(hostdb.now_ms()), .Text(retirement)])?
+                set_claim(db, generation, if claim.is_text("state", "unresolved") { "unresolved" } else { "reconciling" }, claim.text_at("desiredState"))?
+                unresolved.push(hostdb.J.string(generation))
+            }
+        }
+    }
+    for item in items { if find_claim(inventory, generation_of(item)) is .None { unclaimed.push(hostdb.J.string(generation_of(item))) } }
+    let _ = db.run(r#"UPDATE executor_instances SET highest_accepted_epoch=?1,highest_admitted_operation_seq=?2,
+        root_epoch=?3,updated_at=?4 WHERE executor_instance_id=?5"#, [
+        int_arg(input, "highestAcceptedEpoch"), int_arg(input, "highestAdmittedOperationSeq"), int_arg(input, "rootEpoch"), .Int(hostdb.now_ms()),
+        input.text_arg("executorInstanceId")
+    ])?
+    let _ = db.run("UPDATE execution_sequence SET highest_assigned=MAX(highest_assigned,?1) WHERE id=1", [int_arg(input, "highestAdmittedOperationSeq")])?
+    let result = hostdb.J.object()
+    result.set("noEffect", .Arr(no_effect))
+    result.set("retired", .Arr(retired))
+    result.set("unresolved", .Arr(unresolved))
+    result.set("unclaimed", .Arr(unclaimed))
+    result
+}

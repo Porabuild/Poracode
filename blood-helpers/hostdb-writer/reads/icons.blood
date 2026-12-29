@@ -1,0 +1,103 @@
+namespace hostdb.reads
+
+priv const ICON_CACHE: str = "project-icon-cache:v1"
+priv const MAX_ICON_BYTES: u64 = 65536
+
+// The icon that was found for one state of a project. No URL means that the
+// search found nothing.
+pub struct Icon { pub key: str, pub url: Option<str> }
+
+priv fn is_icon_url(url: str) -> bool {
+    if url.len() > MAX_ICON_BYTES || !url.starts_with("data:image/") { return false }
+    let mark = url.find(";base64,") catch { NotFound { .. } => return false }
+    // The mark cannot start inside the prefix.
+    let known = match url[11..mark] {
+        "png" | "webp" | "svg+xml" | "jpeg" | "x-icon" | "vnd.microsoft.icon" => true,
+        _ => false
+    }
+    let from = mark + 8
+    if !known || from == url.len() { return false }
+    for c in hostdb.raw(url)[from..url.len()] {
+        if !(std.text.is_ascii_alnum(c) || c == 43 || c == 47 || c == 61) { return false }
+    }
+    true
+}
+
+// Damaged entries, and a cache of another version, count as no icons.
+pub fn icon_cache(conn: hostdb.Db) -> Map<str, Icon> needs { hostdb.Sqlite } {
+    let icons: Map<str, Icon> = Map.new()
+    let raw = (stored_state(conn, ICON_CACHE) ?? .None) ?? ""
+    let .Some(cache) = hostdb.read_json(raw) else { return icons }
+    if cache.real_at("version") != .Some(1.0) { return icons }
+    let .Some(entries) = cache.object_at("entries") else { return icons }
+    for id in entries.keys() {
+        let .Some(entry) = entries.get(id) else { continue }
+        let .Some(key) = entry.str_at("key") else { continue }
+        let .Some(version) = entry.get("discoveryVersion") else { continue }
+        let .Some(url) = entry.get("dataUrl") else { continue }
+        if !version.is_number() { continue }
+        if url.as_str() is .Some(s) {
+            if is_icon_url(s) { icons.insert(id.clone(), Icon { key: key.to_owned(), url: .Some(s.to_owned()) }) }
+        } else if url.is_null() { icons.insert(id.clone(), Icon { key: key.to_owned(), url: .None }) }
+    }
+    icons
+}
+pub fn has_images(icons: Map<str, Icon>) -> bool {
+    for icon in icons.values_view() { if icon.url is .Some(_) { return true } }
+    false
+}
+
+priv fn is_token(s: str) -> bool {
+    for c in hostdb.raw(s) { if !(std.text.is_ascii_lower(c) || std.text.is_ascii_digit(c) || c == 45) { return false } }
+    !s.is_empty()
+}
+priv fn is_drawn(name: str) -> bool {
+    let parts = name.split(":")
+    if parts.len() == 0 || parts.len() > 2 { return false }
+    for part in parts { if !is_token(part) { return false } }
+    true
+}
+priv fn is_inside(path: str) -> bool {
+    if path.is_empty() || path.contains("\0") || path.contains("\\") { return false }
+    if path.len() >= 2 && std.text.is_ascii_alpha(path.byte(0)) && path.byte(1) == 58 { return false }
+    for part in path.split("/") { if part.is_empty() || part == ".." { return false } }
+    true
+}
+// How the image of a project is found, or none when it has no image.
+priv fn icon_source(icon: str) -> Option<str> {
+    if icon == "none" { return .None }
+    if icon.starts_with("lucide:") { if is_drawn(icon[7..icon.len()]) { return .None } }
+    if icon.starts_with("file:") { if is_inside(icon[5..icon.len()]) { return .Some(hostdb.own(icon)) } }
+    .Some("auto")
+}
+
+// /mnt/c/x is C:\x.
+priv fn mounted_drive(path: str) -> Option<str> {
+    if !path.starts_with("/mnt/") || path.len() < 6 || !std.text.is_ascii_lower(path.byte(5)) { return .None }
+    if path.len() > 6 && path.byte(6) != 47 { return .None }
+    let parts: Vec<str> = []
+    let rest = path[6..path.len()].clone()
+    for part in rest.split("/") { if !part.is_empty() { parts.push(part.clone()) } }
+    let drive = std.text.ascii_upper_str(path[5..6].clone())
+    .Some("$drive:\\${std.text.join(parts, "\\")}")
+}
+
+// What a cached icon was found for: the folder and the source of the icon.
+pub fn icon_key(id: str, icon: Option<str>, kind: str, path: Option<str>, linux: Option<str>, unc: Option<str>) -> Option<str> {
+    if hostdb.is_home(id) { return .None }
+    let source = icon_source(icon ?? "")?
+    let folder = Option<str>.None
+    if kind == "wsl" {
+        if linux is .Some(s) { folder = mounted_drive(s) }
+        if folder is .None { folder = unc.clone() }
+    } else { folder = path.clone() }
+    let root = folder?
+    if root.is_empty() { return .None }
+    .Some("$root|$source")
+}
+pub fn icon_url(icons: Map<str, Icon>, id: str, icon: Option<str>, kind: str, path: Option<str>, linux: Option<str>, unc: Option<str>) -> Option<view str> from { icons } {
+    let .Some(entry) = icons.get_view_str(id) else { return .None }
+    let .Some(key) = icon_key(id, icon, kind, path, linux, unc) else { return .None }
+    if entry.key != key { return .None }
+    if entry.url is .Some(url) { .Some(url) } else { .None }
+}

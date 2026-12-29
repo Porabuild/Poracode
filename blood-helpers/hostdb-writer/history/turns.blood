@@ -1,0 +1,135 @@
+namespace hostdb.history
+
+const MAX_TURNS: i64 = 500
+const SOFT_TURNS_WIRE: i64 = 256 * 1024
+
+pub struct Turn { idx: i64, started: str, ended: str, anchor: Option<str> }
+// What a turn can take, and what it takes at least.
+@derive(Copy)
+priv struct TurnSize { idx: i64, most: i64, wire: i64, decode: i64 }
+
+priv fn turn_json(turn: Turn, with_index: bool) -> hostdb.J {
+    let v = hostdb.J.object()
+    if with_index { v.set("idx", .Int(turn.idx)) }
+    v.set_text("startedAt", turn.started)
+    v.set_text("endedAt", turn.ended)
+    v.set("anchorItemId", .maybe(turn.anchor))
+    v
+}
+
+priv fn quoted_size(column: str, bytes: bool) -> str {
+    let text = "json_quote($column)"
+    "CASE WHEN $column IS NULL OR $column = '' THEN 0 ELSE length(${if bytes { "CAST($text AS BLOB)" } else { text }}) END"
+}
+const TURN_COLUMNS: [str; 3] = ["started_at", "ended_at", "anchor_item_id"]
+
+// Turns newest first, and whether there are older ones.
+priv struct TurnSizes { turns: Vec<TurnSize>, more: bool }
+priv fn turn_sizes(conn: hostdb.Db, thread: str, limit: i64, before: Option<i64>) -> Option<TurnSizes> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if limit < 1 || limit > MAX_TURNS || (before ?? 0) < 0 { return .None }
+    let bytes = std.text.join([quoted_size(c, true) for c in TURN_COLUMNS], " + ")
+    let points = std.text.join([quoted_size(c, false) for c in TURN_COLUMNS], " + ")
+    let rows = conn.cached("SELECT idx, length(CAST(COALESCE(started_at, '') AS BLOB)) + length(CAST(COALESCE(ended_at, '') AS BLOB))
+          + length(CAST(COALESCE(anchor_item_id, '') AS BLOB)), $bytes, $points
+         FROM thread_completed_turns WHERE thread_id = ?1 AND (?2 IS NULL OR idx < ?2) ORDER BY idx DESC LIMIT ?3",
+                           [.Text(thread), hostdb.int_or_null(before), .Int(limit + 1)])?
+    defer rows.end()
+    let turns: Vec<TurnSize> = []
+    while rows.next()? {
+        let wire = rows.int(2)?
+        let most = 256 + 6 * rows.int(1)?
+        turns.push(TurnSize { idx: rows.int(0)?, most, wire, decode: std.num.max(rows.int(3)?, (wire + 2) / 3) * 2 })
+    }
+    let more = turns.len().to_i64() > limit
+    if more { turns.truncate(limit.to_u64()) }
+    .Some(TurnSizes { turns, more })
+}
+// Keep the newest turns that fit in `soft` bytes, and always one.
+priv fn pack_turns(mut sizes: TurnSizes, soft: i64) {
+    let used: i64 = 0
+    let kept: u64 = 0
+    while kept < sizes.turns.len() && (kept == 0 || used + sizes.turns[kept].most <= soft) { used += sizes.turns[kept].most; kept += 1 }
+    if kept < sizes.turns.len() { sizes.turns.truncate(kept); sizes.more = true }
+}
+// The newest turn is refused only when it certainly is too large.
+priv fn refused_turn(sizes: TurnSizes, caps: hostdb.reads.Caps) -> Option<hostdb.J> {
+    if sizes.turns.is_empty() { return .None }
+    let first = sizes.turns[0]
+    if first.most <= MAX_WIRE && first.most * 2 <= MAX_DECODE { return .None }
+    if first.wire <= MAX_WIRE && first.decode <= MAX_DECODE { return .None }
+    .Some(hostdb.reads.bound_refusal("turn", "${first.idx}", caps, first.most, first.wire, first.decode))
+}
+priv fn read_turns(conn: hostdb.Db, thread: str, sizes: [TurnSize]) -> Vec<Turn> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let turns: Vec<Turn> = []
+    if sizes.is_empty() { return turns }
+    let rows = conn.cached("SELECT idx, started_at, ended_at, anchor_item_id FROM thread_completed_turns WHERE thread_id = ? AND idx BETWEEN ? AND ? ORDER BY idx DESC",
+                           [.Text(thread), .Int(sizes[sizes.len() - 1].idx), .Int(sizes[0].idx)])?
+    defer rows.end()
+    while rows.next()? { turns.push(Turn { idx: rows.int(0)?, started: rows.text_opt(1)? ?? "", ended: rows.text_opt(2)? ?? "", anchor: rows.text_opt(3)? }) }
+    turns
+}
+
+// The turns of a page that the client puts together, or a refusal.
+priv enum Turns { Page { turns: hostdb.J, more: bool }, Refused(hostdb.J) }
+priv fn recent_turns(conn: hostdb.Db, thread: str, limit: i64, caps: hostdb.reads.Caps, soft: i64) -> Turns needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let .Some(sizes) = turn_sizes(conn, thread, limit, .None)? else { fail hostdb.failed("Invalid history page limit or cursor.") }
+    let kept = sizes.clone()
+    pack_turns(mut kept, soft)
+    if refused_turn(kept, caps) is .Some(refusal) { return .Refused(refusal.clone()) }
+    let turns = hostdb.J.array()
+    for turn in read_turns(conn, thread, kept.turns)? { turns.push(turn_json(turn, true)) }
+    .Page { turns, more: kept.more }
+}
+
+// One page of turns as text, oldest first, with the cursor of the next page.
+priv struct TurnPage { turns: Vec<Turn>, more: bool }
+priv fn turn_cursor(idx: i64) -> hostdb.J { .Str(hostdb.reads.encode_cursor("ct1.", hostdb.record([("i", .Int(idx))]))) }
+priv fn TurnPage.body(p: TurnPage, count: u64) -> str {
+    let turns = hostdb.J.array()
+    for i in 0..count { turns.push(turn_json(p.turns[count - 1 - i], false)) }
+    let cursor: hostdb.J = if count > 0 && (p.more || count < p.turns.len()) { turn_cursor(p.turns[count - 1].idx) } else { .Null }
+    let v = hostdb.record([("turns", turns), ("completedTurnsNextCursor", cursor), ("reads", .Str(READS))])
+    "${v.script()}\n"
+}
+// The longest page of the newest turns that fits.
+priv fn TurnPage.fit(p: TurnPage, caps: hostdb.reads.Caps) -> Option<str> {
+    let full = p.body(p.turns.len())
+    if caps.fits(full) { return .Some(full) }
+    let low: u64 = 0
+    let high = p.turns.len()
+    let best: Option<str> = .None
+    while low + 1 < high {
+        let mid = (low + high) / 2
+        let body = p.body(mid)
+        if caps.fits(body) { low = mid; best = .Some(body) } else { high = mid }
+    }
+    best
+}
+priv fn turn_page(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let .Some(input) = params.object_at("input") else { fail hostdb.failed("params.input must be an object") }
+    conn.begin_deferred()?
+    defer conn.finish()
+    let page = bounded_turns(conn, input)?
+    conn.commit()?
+    page
+}
+priv fn bounded_turns(conn: hostdb.Db, input: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let caps = caps_of(input)?
+    let .Some(id) = input.str_at("threadId") else { fail hostdb.failed("Missing thread id.") }
+    let thread = hostdb.own(id)
+    if !conn.has_thread(thread)? { return missing_thread() }
+    let before = input.int_at("cursorIdx")
+    if input.has("cursorIdx") && ((before ?? -1) < 0 || (before ?? 0) > hostdb.MAX_SAFE) {
+        fail hostdb.failed("Completed-turn cursor index must be a nonnegative integer.")
+    }
+    let .Some(sizes) = turn_sizes(conn, thread, input.int_at("limit") ?? 0, before)? else {
+        fail hostdb.failed("Completed-turn page limit must be an integer between 1 and $MAX_TURNS.")
+    }
+    let kept = sizes.clone()
+    pack_turns(mut kept, std.num.min(SOFT_TURNS_WIRE, caps.wire))
+    if refused_turn(kept, caps) is .Some(refusal) { return refusal.clone() }
+    let page = TurnPage { turns: read_turns(conn, thread, kept.turns)?, more: kept.more }
+    if page.fit(caps) is .Some(body) { return .Str(body.clone()) }
+    let id: Option<str> = if page.turns.is_empty() { .None } else { .Some("${page.turns[0].idx}") }
+    hostdb.reads.exact_refusal("turn", id, page.body(std.num.min(page.turns.len(), 1)), caps)
+}

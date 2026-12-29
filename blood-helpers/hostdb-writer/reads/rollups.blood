@@ -1,0 +1,56 @@
+namespace hostdb.reads
+
+// What a rollup was built from. Usage only grows while one process owns the
+// profile, so a rollup continues after its last row. It starts over when old
+// rows went away, another process wrote, or the day or its offset changed.
+@derive(Copy)
+priv struct Stamp { first: i64, last: i64, external: i64, offset: i64, today: i64 }
+priv fn Stamp.continues(s: Stamp, old: Stamp) -> bool {
+    s.first == old.first && s.last >= old.last && s.external == old.external && s.offset == old.offset && s.today == old.today
+}
+priv struct KeptCore { stamp: Stamp, data: Core }
+priv struct KeptUsage { stamp: Stamp, data: Usage }
+
+// Keep one of these for a connection. It makes repeated reads cheap.
+pub struct Rollups { priv core: Option<KeptCore>, priv usage: Option<KeptUsage> }
+pub fn Rollups.new() -> Rollups { Rollups { core: .None, usage: .None } }
+
+pub fn Rollups.read(mut r: Rollups, conn: hostdb.Db, op: str, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let offset = int_param(params, "offset")?
+    let tokens = match op {
+        "read_profile_core_stats" | "read_profile_core_rollup" => false,
+        "read_profile_token_stats" | "read_profile_token_rollup" => true,
+        _ => fail hostdb.failed("Unknown profile read")
+    }
+    let today: i64 = if tokens { int_param(params, "todayIndex")? } else { 0 }
+    conn.begin_deferred()?
+    defer conn.finish()
+    let stamp = Stamp {
+        first: conn.int("SELECT COALESCE((SELECT MIN(id) FROM usage_events),0)", [])?, last: conn.int("SELECT COALESCE((SELECT MAX(id) FROM usage_events),0)", [])?,
+        external: conn.int("PRAGMA data_version", [])?, offset, today
+    }
+    let result = if tokens { r.read_usage(conn, op, params, stamp)? } else { r.read_core(conn, op, params, stamp)? }
+    conn.commit()?
+    result
+}
+// Both take the old rollup out first, so that a failure drops partial work.
+priv fn Rollups.read_core(mut r: Rollups, conn: hostdb.Db, op: str, params: hostdb.J, stamp: Stamp) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let data = Core {}
+    let after: i64 = 0
+    let kept = std.mem.replace(mut r.core, .None)
+    if move kept is .Some(old) { if stamp.continues(old.stamp) { after = old.stamp.last; data = old.data } }
+    if after < stamp.last { data.fold(conn, after, stamp.last, stamp.offset)? }
+    let result = if op == "read_profile_core_rollup" { data.snapshot(stamp.offset, stamp.first, stamp.last) } else { core_stats(data, params)? }
+    r.core = .Some(KeptCore { stamp, data })
+    result
+}
+priv fn Rollups.read_usage(mut r: Rollups, conn: hostdb.Db, op: str, params: hostdb.J, stamp: Stamp) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let data = Usage {}
+    let after: i64 = 0
+    let kept = std.mem.replace(mut r.usage, .None)
+    if move kept is .Some(old) { if stamp.continues(old.stamp) { after = old.stamp.last; data = old.data } }
+    if after < stamp.last { data.fold(conn, after, stamp.last, stamp.offset, stamp.today)? }
+    let result = if op == "read_profile_token_rollup" { data.snapshot(stamp.offset, stamp.today, stamp.first, stamp.last) } else { token_stats(data, params)? }
+    r.usage = .Some(KeptUsage { stamp, data })
+    result
+}

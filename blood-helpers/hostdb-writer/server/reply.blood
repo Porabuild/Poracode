@@ -1,0 +1,65 @@
+namespace hostdb.server
+
+// {"message", "code", "name"}: SQLite's codes let the host tell a busy
+// database from a full disk or a damaged file.
+pub fn fault_json(f: hostdb.Fault) -> hostdb.J {
+    let v = hostdb.J.object()
+    v.set_text("message", f.message)
+    if !f.code.is_empty() && f.code != "error" {
+        v.set_text("code", f.code)
+        if f.code.starts_with("SQLITE_") { v.set_text("name", "SqliteError") }
+    }
+    v
+}
+priv fn coded(code: str, message: str) -> hostdb.J {
+    hostdb.record([("code", .string(code)), ("message", .string(message))])
+}
+pub fn answer(id: hostdb.J, move result: hostdb.J) -> hostdb.J {
+    hostdb.record([("id", id.clone()), ("ok", .Bool(true)), ("result", result)])
+}
+pub fn refusal(id: hostdb.J, move error: hostdb.J) -> hostdb.J {
+    hostdb.record([("id", id.clone()), ("ok", .Bool(false)), ("error", error)])
+}
+
+// Write one reply and its newline. A transcript can be large, so it goes out in
+// pieces instead of being held as text beside its values.
+priv const PIECE: u64 = 64 * 1024
+priv fn flush(mut out: std.bytes.Bytes) needs { std.sys.Stdio, hostdb.Os } fails { hostdb.Fault } {
+    std.sys.Stdio.write_out_no_sigpipe(out) catch { e => fail hostdb.failed(hostdb.io_text(e)) }
+    out.clear()
+}
+priv fn put(mut out: std.bytes.Bytes, v: hostdb.J) needs { std.sys.Stdio, hostdb.Os } fails { hostdb.Fault } {
+    if v.as_map() is .Some(m) {
+        let keys = m.keys_view()
+        let values = m.values_view()
+        out.push_byte(123)
+        for i in 0..keys.len() {
+            if i > 0 { out.push_byte(44) }
+            std.json.push_str(mut out, keys[i])
+            out.push_byte(58)
+            put(mut out, values[i])?
+        }
+        out.push_byte(125)
+    } else if v.as_array() is .Some(items) {
+        out.push_byte(91)
+        for i in 0..items.len() {
+            if i > 0 { out.push_byte(44) }
+            put(mut out, items[i])?
+        }
+        out.push_byte(93)
+    } else { hostdb.put_json(mut out, v, .Serde) }
+    if out.len() >= PIECE { flush(mut out)? }
+}
+pub fn send(reply: hostdb.J) needs { std.sys.Stdio, hostdb.Os } fails { hostdb.Fault } {
+    let out = std.bytes.Bytes.new()
+    put(mut out, reply)?
+    out.push_byte(10)
+    flush(mut out)?
+}
+
+pub struct Request { pub id: hostdb.J, pub op: str, pub params: hostdb.J }
+// Take a request apart without copying its parameters.
+pub fn read_request(line: str) -> Request fails { hostdb.Unreadable } {
+    let v = hostdb.parse_json(line)?
+    Request { id: v.lift("id"), op: hostdb.own(v.str_at("op") ?? ""), params: v.lift("params") }
+}

@@ -1,0 +1,146 @@
+namespace hostdb.custody
+
+pub struct ClaimRow {
+    pub generation: str
+    pub root: str
+    pub scope: str
+    pub lease: Option<str>
+    pub pid: Option<i64>
+    pub ticks: Option<str>
+    pub job: Option<str>
+}
+pub struct LaunchRow { pub operation: str, pub sequence: Option<i64> }
+pub struct ClaimIndex { pub claims: Vec<ClaimRow>, pub launches: Map<str, LaunchRow> }
+
+pub fn claim_index(db: hostdb.Db) -> ClaimIndex needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let claims: Vec<ClaimRow> = []
+    {
+        let rows = db.query("SELECT execution_generation_id,root_id,scope_key,lease_id,os_pid,os_creation_time,job_name FROM execution_claims", [])?
+        defer rows.end()
+        while rows.next()? {
+            claims.push(ClaimRow {
+                generation: rows.text(0)?, root: rows.text(1)?, scope: rows.text(2)?, lease: rows.text_opt(3)?, pid: rows.int_opt(4)?,
+                ticks: rows.text_opt(5)?, job: rows.text_opt(6)?
+            })
+        }
+    }
+    let launches: Map<str, LaunchRow> = Map.new()
+    let rows = db.query("SELECT execution_generation_id,operation_id,operation_seq FROM execution_operations WHERE kind='launch'", [])?
+    defer rows.end()
+    while rows.next()? { launches.insert(rows.text(0)?, LaunchRow { operation: rows.text(1)?, sequence: rows.int_opt(2)? }) }
+    ClaimIndex { claims, launches }
+}
+
+// rusqlite's words for JSON that a column should hold.
+pub fn stored_json(text: str, column: i64) -> hostdb.J fails { hostdb.Fault } {
+    hostdb.parse_json(text) catch {
+        hostdb.Unreadable { message } => fail hostdb.failed("Conversion error from type Text at index: $column, $message")
+    }
+}
+
+// Two known values that differ. A missing one proves nothing.
+priv fn differs(a: Option<view str>, b: Option<view str>) -> bool { if a is .Some(x) { if b is .Some(y) { return x != y } } ; false }
+
+// Whether a lease follows another one in the history of a generation.
+pub fn follows(history: Option<view Vec<str>>, from: Option<view str>, to: Option<view str>) -> bool {
+    if from == to { return true }
+    let .Some(a) = from else { return false }
+    let .Some(b) = to else { return false }
+    let .Some(leases) = history else { return false }
+    let first = leases.len()
+    let second = leases.len()
+    for i in 0..leases.len() {
+        if first == leases.len() && leases[i] == a { first = i }
+        if second == leases.len() && leases[i] == b { second = i }
+    }
+    first < leases.len() && second < leases.len() && second > first
+}
+
+// Quarantine both sides when the last accepted inventory shares an identity
+// with a claim but does not match it.
+pub fn quarantine_conflicts(db: hostdb.Db, now: i64) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let inventory: i64 = 0
+    let text = ""
+    {
+        let rows = db.query("SELECT id,evidence FROM executor_inventory ORDER BY id DESC LIMIT 1", [])?
+        defer rows.end()
+        if !rows.next()? { return }
+        inventory = rows.int(0)?
+        text = rows.text(1)?
+    }
+    let evidence = stored_json(text, 1)?
+    // Rust reports rusqlite::Error::InvalidQuery here.
+    let .Some(items) = evidence.array_at("items") else { fail hostdb.failed("Query is not read-only") }
+    if items.len() == 0 { return }
+    let index = claim_index(db)?
+    let histories: Map<str, Vec<str>> = Map.new()
+    {
+        let rows = db.query(r#"SELECT execution_generation_id,lease_id FROM execution_operations
+            WHERE lease_id IS NOT NULL AND (kind='launch' OR
+            (kind='re-adopt' AND operation_seq BETWEEN 1 AND 9007199254740991
+            AND state IN ('dispatching','acknowledged','ambiguous','completed')))
+            ORDER BY operation_seq"#, [])?
+        defer rows.end()
+        while rows.next()? { histories.push_entry(rows.text(0)?, rows.text(1)?) }
+    }
+    for item in items {
+        let generation = item.text_at("executionGenerationId")
+        for claim in index.claims {
+            let .Some(launch) = index.launches.get_view_str(claim.generation) else { continue }
+            if !is_related(item, claim, launch) || is_match(item, claim, launch, histories.get_view_str(claim.generation)) { continue }
+            for scope in [item.text_at("scopeKey"), claim.scope.clone()] {
+                let _ = db.run_cached("INSERT OR IGNORE INTO executor_quarantined_scopes(scope_key,execution_generation_id,inventory_id,created_at) VALUES (?1,?2,?3,?4)",
+                    [.Text(scope), .Text(generation), .Int(inventory), .Int(now)])?
+            }
+        }
+    }
+}
+priv fn is_related(item: hostdb.J, claim: ClaimRow, launch: LaunchRow) -> bool {
+    let pid = item.int_at("pid")
+    item.text_at("executionGenerationId") == claim.generation || item.text_at("operationId") == launch.operation
+        || (launch.sequence is .Some(_) && item.int_at("operationSeq") == launch.sequence)
+        || (claim.lease is .Some(_) && item.str_at("leaseId") == hostdb.peek(claim.lease))
+        || (claim.job is .Some(_) && item.str_at("jobName") == hostdb.peek(claim.job))
+        || (claim.pid is .Some(_) && pid == claim.pid && !differs(hostdb.peek(claim.ticks), item.str_at("creationTicks")))
+}
+priv fn is_match(item: hostdb.J, claim: ClaimRow, launch: LaunchRow, history: Option<view Vec<str>>) -> bool {
+    let lease = item.str_at("leaseId")
+    let pid = item.int_at("pid")
+    let job = item.str_at("jobName")
+    let expected = if job is .Some(name) { is_expected_job(claim.root, claim.generation, name, pid) } else { true }
+    item.text_at("executionGenerationId") == claim.generation && item.text_at("operationId") == launch.operation
+        && item.int_at("operationSeq") == launch.sequence && item.text_at("scopeKey") == claim.scope && claim.lease is .Some(_)
+        && (follows(history, lease, hostdb.peek(claim.lease)) || follows(history, hostdb.peek(claim.lease), lease))
+        && (claim.pid is .None || pid is .None || claim.pid == pid)
+        && !differs(hostdb.peek(claim.ticks), item.str_at("creationTicks")) && !differs(hostdb.peek(claim.job), job) && expected
+}
+
+// Whether a later row of the same launch changed what must never change.
+pub fn identity_changed(old: hostdb.J, item: hostdb.J) -> bool {
+    if !all_equal(old, item, ["executionGenerationId", "operationId", "operationSeq", "scopeKey"]) { return true }
+    if old.int_at("pid") is .Some(pid) { if item.int_at("pid") != .Some(pid) { return true } }
+    for key in ["creationTicks", "jobName"] {
+        if old.str_at(key) is .Some(s) { if !item.is_text(key, s) { return true } }
+    }
+    if old.is_text("state", "not-admitted") != item.is_text("state", "not-admitted") { return true }
+    old.is_text("state", "retired") && (!item.is_text("state", "retired")
+        || (is_blank(old, "pid") && !is_blank(item, "pid"))
+        || (is_blank(old, "creationTicks") && !is_blank(item, "creationTicks"))
+        || (proof_at(old, "proof") && !proof_at(item, "proof")))
+}
+
+// The journal already proves the retirement that this row reports.
+pub fn is_known_retirement(db: hostdb.Db, item: hostdb.J) -> bool needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if !item.is_text("state", "retired") || !proof_at(item, "proof") { return false }
+    db.int(r#"SELECT COUNT(*) FROM execution_claims c JOIN execution_operations o
+        ON o.execution_generation_id=c.execution_generation_id AND o.kind='launch'
+        WHERE c.execution_generation_id=?1 AND c.state='retired' AND c.desired_state='retire' AND c.executor_instance_id IS NOT NULL
+        AND c.root_epoch IS NOT NULL AND c.scope_key=?2 AND c.lease_id=?3 AND c.os_pid IS ?4 AND c.os_creation_time IS ?5 AND c.job_name IS ?6
+        AND o.operation_id=?7 AND o.operation_seq=?8 AND ((o.state='completed' AND o.outcome=?9) OR
+        (o.state<>'rejected' AND EXISTS (SELECT 1 FROM execution_operations r WHERE r.execution_generation_id=c.execution_generation_id
+        AND r.kind='retire' AND r.state='completed' AND r.outcome=?10)))"#, [
+        item.text_arg("executionGenerationId"), item.text_arg("scopeKey"), item.text_arg("leaseId"), int_arg(item, "pid"),
+        item.text_arg("creationTicks"), item.text_arg("jobName"), item.text_arg("operationId"), int_arg(item, "operationSeq"),
+        .Text(INVENTORY_RETIRED), .Text(EXECUTOR_RETIRED)
+    ])? > 0
+}

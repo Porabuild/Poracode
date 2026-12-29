@@ -1,0 +1,104 @@
+namespace hostdb.custody
+
+// The id of the operation that retires a launch: a UUID from its digest.
+pub fn retirement_id(launch: str) -> str needs { oscrypto.Native } {
+    let .Some(sum) = oscrypto.sha256("execution-custody:v1:retire:$launch") else { return "" }
+    sum[6] = (sum[6] & 15) | 128
+    sum[8] = (sum[8] & 63) | 128
+    let hex = std.enc.hex_str(sum)
+    "${hex[0..8]}-${hex[8..12]}-${hex[12..16]}-${hex[16..20]}-${hex[20..32]}"
+}
+
+priv struct Entry { generation: str, scope: str, kind: str, operation: str, claim: str, desired: str }
+priv fn find_entry(db: hostdb.Db, id: str) -> Option<Entry> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = db.query(r#"SELECT o.execution_generation_id,o.scope_key,o.kind,o.state,c.state,c.desired_state
+        FROM execution_operations o JOIN execution_claims c
+        ON c.execution_generation_id=o.execution_generation_id
+        JOIN execution_authority a ON a.id=1 AND a.root_id=c.root_id WHERE o.operation_id=?1 AND o.scope_key=c.scope_key"#, [.Text(id)])?
+    defer rows.end()
+    if !rows.next()? { return .None }
+    .Some(Entry { generation: rows.text(0)?, scope: rows.text(1)?, kind: rows.text(2)?, operation: rows.text(3)?, claim: rows.text(4)?, desired: rows.text(5)? })
+}
+priv fn entry_of(db: hostdb.Db, id: str) -> Entry needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let found = find_entry(db, id)?
+    if move found is .Some(entry) { return entry }
+    fail hostdb.failed("Unknown execution operation")
+}
+priv fn outcome_of(entry: Entry, id: str) -> hostdb.J {
+    let result = hostdb.J.object()
+    result.set_text("operationId", id)
+    result.set_text("scopeKey", entry.scope)
+    result.set("retired", .Bool(entry.claim == "retired"))
+    result
+}
+
+pub fn retire(db: hostdb.Db, input: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let launch = loose_uuid(input, "operationId")?
+    let id = retirement_id(launch)
+    if input.is_text("action", "dispatchRetirement") { return dispatch_retirement(db, launch, id)? }
+    if input.is_text("action", "markRetirementAmbiguous") { return mark_retirement_ambiguous(db, id)? }
+    if !proof_at(input, "proof") { fail hostdb.failed("Retirement proof is required") }
+    let result = complete_retirement(db, launch)?
+    let _ = db.run("UPDATE execution_operations SET outcome=?1 WHERE operation_id=?2", [.Text(RETIRED), .Text(id)])?
+    result
+}
+
+// Close a retirement whose proof the caller has checked.
+pub fn complete_retirement(db: hostdb.Db, launch_id: str) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let id = retirement_id(launch_id)
+    let entry = entry_of(db, id)?
+    let launch = entry_of(db, launch_id)?
+    if entry.kind != "retire" || launch.kind != "launch" || entry.generation != launch.generation || entry.scope != launch.scope {
+        fail hostdb.failed("Expected retirement operation")
+    }
+    refuse_quarantined(db, entry.scope)?
+    if entry.operation == "completed" { return outcome_of(entry, id) }
+    if !hostdb.listed(["dispatching", "acknowledged", "ambiguous"], entry.operation) || !hostdb.listed(["retiring", "reconciling"], entry.claim) {
+        fail hostdb.failed("Retirement cannot be completed")
+    }
+    set_operation(db, id, "completed")?
+    set_claim(db, entry.generation, "retired", "retire")?
+    if launch.operation == "prepared" { set_operation(db, launch_id, "rejected")? }
+    if hostdb.listed(["dispatching", "acknowledged"], launch.operation) { set_operation(db, launch_id, "ambiguous")? }
+    outcome_of(entry_of(db, id)?, id)
+}
+
+priv fn dispatch_retirement(db: hostdb.Db, launch_id: str, id: str) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let launch = entry_of(db, launch_id)?
+    if launch.kind != "launch" { fail hostdb.failed("Expected launch operation") }
+    if find_entry(db, id)? is .Some(old) {
+        if old.kind != "retire" || old.generation != launch.generation { fail hostdb.failed("Retirement operation identity conflict") }
+        if old.operation != "prepared" || old.claim != "retiring" || old.desired != "retire" { fail hostdb.failed("Retirement cannot be dispatched again") }
+        set_operation(db, id, "dispatching")?
+        return outcome_of(old, id)
+    }
+    if hostdb.listed(["retired", "unresolved"], launch.claim) { fail hostdb.failed("Execution cannot be retired automatically") }
+    let request = hostdb.J.object()
+    request.set_text("kind", "retire")
+    request.set_text("launchId", launch_id)
+    request.set_text("executionGenerationId", launch.generation)
+    request.set_text("scopeKey", launch.scope)
+    let digest = request_digest(request)
+    let now = hostdb.now_ms()
+    let _ = db.run(r#"UPDATE execution_operations SET state=CASE WHEN state='prepared' THEN 'rejected' ELSE 'ambiguous' END,
+        updated_at=?1 WHERE execution_generation_id=?2 AND kind='re-adopt'
+        AND state IN ('prepared','dispatching','acknowledged')"#, [.Int(now), .Text(launch.generation)])?
+    let _ = db.run(r#"INSERT INTO execution_operations
+        (operation_id,execution_generation_id,scope_kind,scope_key,kind,request_digest,state,created_at,updated_at)
+        VALUES (?1,?2,'controlled-windows-terminal',?3,'retire',?4,'dispatching',?5,?5)"#,
+        [.Text(id), .Text(launch.generation), .Text(launch.scope), .Text(digest), .Int(now)])?
+    set_claim(db, launch.generation, "retiring", "retire")?
+    let result = outcome_of(launch, id)
+    if launch.claim == "reconciling" { result.set("wasReconciling", .Bool(true)) }
+    result
+}
+
+priv fn mark_retirement_ambiguous(db: hostdb.Db, id: str) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let entry = entry_of(db, id)?
+    if entry.kind != "retire" { fail hostdb.failed("Expected retirement operation") }
+    if entry.operation == "ambiguous" { return outcome_of(entry, id) }
+    if !hostdb.listed(["dispatching", "acknowledged"], entry.operation) || entry.claim != "retiring" { fail hostdb.failed("Retirement cannot become ambiguous") }
+    set_operation(db, id, "ambiguous")?
+    set_claim(db, entry.generation, "reconciling", "retire")?
+    outcome_of(entry_of(db, id)?, id)
+}

@@ -1,0 +1,68 @@
+namespace hostdb.imports
+
+// A thread from another host: "PCTXFR01", the size of the header in four
+// bytes, the header as JSON, then the parts in the order of the header.
+const PREFIX: u64 = 12
+const MAX_PARTS: u64 = 256
+
+const MIB: u64 = 1024 * 1024
+@derive(Copy)
+pub struct Limits { pub header: u64, pub items: u64, pub json: u64, pub item: u64 }
+pub const LIMITS: Limits = Limits { header: 4 * MIB, items: 200000, json: 256 * MIB, item: 64 * MIB }
+pub fn invalid(message: str) -> hostdb.Fault { hostdb.Fault { code: "invalid-package", message: "Invalid thread transfer package: $message" } }
+
+pub struct Part { pub name: str, pub at: u64, pub len: u64, pub sha256: str }
+pub struct Package { pub header: hostdb.J, pub parts: Vec<Part> }
+pub fn Package.part(p: Package, name: str) -> Part fails { hostdb.Fault } {
+    for part in p.parts { if part.name == name { return part.clone() } }
+    fail invalid("missing part $name")
+}
+
+priv fn is_part_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 64 || !(std.text.is_ascii_lower(name.byte(0)) || std.text.is_ascii_digit(name.byte(0))) { return false }
+    for c in hostdb.raw(name) { if !std.text.is_ascii_lower(c) && !std.text.is_ascii_digit(c) && c != 46 && c != 45 { return false } }
+    true
+}
+priv fn is_digest(text: str) -> bool {
+    for c in hostdb.raw(text) { if !std.text.is_ascii_hexdigit(c) { return false } }
+    text.len() == 64
+}
+priv fn exactly(fd: std.os.Fd, at: u64, len: u64) -> std.bytes.Bytes needs { std.sys.Fs, hostdb.Os } fails { hostdb.Fault } {
+    let data = std.bytes.Bytes.new()
+    let count = std.sys.Fs.read_at(fd, at, len, mut data) catch { e => fail invalid(hostdb.io_text(e)) }
+    if count < len { fail invalid("failed to fill whole buffer") }
+    data
+}
+
+pub fn open_package(path: str) -> std.os.Fd from {} needs { std.sys.Fs, hostdb.Os } fails { hostdb.Fault } {
+    std.sys.Fs.open(path, .Read) catch { e => fail invalid("cannot open package: ${hostdb.io_text(e)}") }
+}
+// Check that the parts fill the file exactly. Their content is checked later.
+pub fn read_layout(fd: std.os.Fd, limits: Limits) -> Package needs { std.sys.Fs, hostdb.Os } fails { hostdb.Fault } {
+    let size = std.sys.Fs.size(fd) catch { e => fail invalid("cannot stat package: ${hostdb.io_text(e)}") }
+    if size < PREFIX { fail invalid("unknown format") }
+    let prefix = exactly(fd, 0, PREFIX)?
+    if !std.bytes.starts_with(prefix, "PCTXFR01") { fail invalid("unknown format") }
+    let length = std.bytes.load_u32_be(prefix, 8).to_u64()
+    if length > limits.header || PREFIX + length > size { fail invalid("header out of bounds") }
+    let raw = exactly(fd, PREFIX, length)?
+    let text = std.bytes.Bytes.into_str(move raw) catch { std.Malformed { .. } => fail invalid("unreadable header") }
+    let .Some(header) = hostdb.read_json(text) else { fail invalid("unreadable header") }
+    let entries = header.array_at("parts") ?? []
+    if header.unsigned_at("formatVersion") != .Some(1) || header.array_at("parts") is .None || entries.len() > MAX_PARTS { fail invalid("unreadable header") }
+    let parts: Vec<Part> = []
+    let at = PREFIX + length
+    for entry in entries {
+        let name = hostdb.own(entry.str_at("name") ?? "")
+        if !is_part_name(name) { fail invalid("unreadable header") }
+        for known in parts { if known.name == name { fail invalid("duplicate part") } }
+        let .Some(len) = entry.unsigned_at("length") else { fail invalid("unreadable header") }
+        let sha256 = hostdb.own(entry.str_at("sha256") ?? "")
+        if !is_digest(sha256) { fail invalid("unreadable header") }
+        if len > size - at { fail invalid("layout does not match the file") }
+        parts.push(Part { name, at, len, sha256 })
+        at += len
+    }
+    if at != size { fail invalid("layout does not match the file") }
+    Package { header, parts }
+}

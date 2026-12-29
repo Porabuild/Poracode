@@ -1,0 +1,12 @@
+namespace repro
+
+struct Node { children: Vec<Node> = [], count: u64 = 0 }
+fn edit(mut n: Node, i: u64, f: (mut Node) -> () fails E) fails E { f(mut n.children[i])? }
+fn visit(mut n: Node) {
+    n.count += 1
+    for i in 0..n.children.len() { edit(mut n, i) { mut child => visit(mut child) } }
+}
+pub fn main() {
+    let root = Node { children: [Node {}] }
+    visit(mut root)
+}

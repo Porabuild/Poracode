@@ -1,0 +1,132 @@
+namespace hostdb.reads
+
+// The place in the manual order after which a page starts.
+priv struct Place { order: SortKey, id: str }
+priv struct PageQuery { limit: i64, after: Option<Place>, project: Option<str> }
+
+priv fn decode_place(cursor: str) -> Option<Place> {
+    let v = decode_cursor(cursor, "tp1.")?
+    .Some(Place { order: cursor_key(v)?, id: cursor_text(v, "i")? })
+}
+priv fn page_query(params: hostdb.J) -> PageQuery fails { hostdb.Fault } {
+    let .Some(query) = params.object_at("query") else { fail hostdb.failed("params.query must be an object") }
+    let limit = page_limit(query.int_at("limit"))?
+    let after = Option<Place>.None
+    if query.present("cursor") is .Some(cursor) {
+        after = decode_place((cursor.as_str() ?? "").to_owned())
+        if after is .None { fail hostdb.failed("Malformed thread page cursor.") }
+    }
+    let project = Option<str>.None
+    if query.present("projectId") is .Some(id) {
+        let .Some(text) = id.as_str() else { fail hostdb.failed("Thread page projectId must be a string.") }
+        project = .Some(text.to_owned())
+    }
+    PageQuery { limit, after, project }
+}
+priv fn page_limit(limit: Option<i64>) -> i64 fails { hostdb.Fault } {
+    let n = limit ?? 0
+    if n < 1 || n > 200 { fail hostdb.failed("Thread page limit must be an integer between 1 and 200.") }
+    n
+}
+
+priv struct ThreadPage { rows: Vec<ThreadRow>, next: hostdb.J }
+priv fn read_page(conn: hostdb.Db, query: PageQuery) -> ThreadPage needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let conditions: Vec<str> = []
+    let args: Vec<hostdb.Arg> = []
+    if query.after is .Some(place) {
+        conditions.push("(sort_order > ? OR (sort_order = ? AND id > ?))")
+        args.push(place.order.bound())
+        args.push(place.order.bound())
+        args.push(.Text(place.id))
+    }
+    if query.project is .Some(id) {
+        conditions.push("project_id = ?")
+        args.push(.Text(id))
+    }
+    args.push(.Int(query.limit + 1))
+    let filter = if conditions.is_empty() { "" } else { " WHERE ${std.text.join(conditions, " AND ")}" }
+    let rows = conn.query("SELECT $THREAD_COLUMNS, sort_order FROM threads$filter ORDER BY sort_order ASC, id ASC LIMIT ?", args)?
+    defer rows.end()
+    let page = ThreadPage { rows: [], next: .Null }
+    let last: SortKey = .Whole(0)
+    while rows.next()? {
+        let row = thread_row(rows)?
+        let order = sort_key(rows, 34)?
+        // One more row than the limit tells that another page follows.
+        if page.rows.len().to_i64() == query.limit {
+            page.next = .Str(encode_cursor("tp1.", last.cursor(page.rows[page.rows.len() - 1].id)))
+        } else {
+            last = order
+            page.rows.push(row)
+        }
+    }
+    page
+}
+priv fn page_threads(conn: hostdb.Db, rows: [ThreadRow]) -> Vec<hostdb.J> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let found: Vec<hostdb.J> = []
+    for row in rows { found.push(thread_value(row)?) }
+    attach_all(conn, found)?
+}
+
+pub fn threads_page(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let page = read_page(conn, page_query(params)?)?
+    let threads = page_threads(conn, page.rows)?
+    hostdb.record([("threads", .Arr(threads)), ("nextCursor", page.next.clone())])
+}
+
+// How many items each thread has, its last item, and its context usage.
+priv fn runtime_summaries(conn: hostdb.Db, threads: [str]) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let found = hostdb.J.object()
+    let ids: Set<str> = Set.new()
+    for id in threads {
+        if id.is_empty() || !ids.insert(id.clone()) { continue }
+        found.set(id, hostdb.record([("itemCount", .Int(0))]))
+    }
+    if ids.is_empty() { return found }
+    let count = ids.len()
+    {
+        let r = conn.query("WITH wanted(thread_id) AS (VALUES (?)${std.text.repeat(", (?)", count - 1)}) SELECT w.thread_id, (SELECT count(*) FROM thread_runtime_items WHERE thread_id = w.thread_id), r.item_id, r.type, r.state FROM wanted w JOIN thread_runtime_items r ON r.thread_id = w.thread_id AND r.item_id = (SELECT item_id FROM thread_runtime_items WHERE thread_id = w.thread_id ORDER BY position DESC, rowid ASC LIMIT 1)",
+                           text_args(ids.items_view()))?
+        defer r.end()
+        while r.next()? {
+            let thread = r.text(0)?
+            let summary = hostdb.record([("itemCount", .Int(r.int(1)?)), ("latestItemId", .Str(r.text(2)?)), ("latestItemType", .Str(r.text(3)?))])
+            let state = r.text(4)?
+            summary.set_text("latestItemState", if state == "completed" || state == "updated" { state } else { "started" })
+            found.set(thread, summary)
+        }
+    }
+    let r = conn.query("SELECT thread_id, usage FROM thread_context_usage WHERE thread_id IN (${marks(count)})", text_args(ids.items_view()))?
+    defer r.end()
+    while r.next()? {
+        let thread = r.text(0)?
+        let usage = hostdb.read_json(r.text(1)?)
+        if move usage is .Some(v) {
+            if v.is_object() || v.is_array() {
+                let summary = found.lift(thread)
+                summary.set("contextUsage", v)
+                found.set(thread, summary)
+            }
+        }
+    }
+    found
+}
+// The threads that are not archived. Only those have a summary.
+priv fn shown_ids(threads: [hostdb.J]) -> Vec<str> {
+    let ids: Vec<str> = []
+    for v in threads { if !v.is_true("archived") { if v.str_at("id") is .Some(id) { ids.push(id.to_owned()) } } }
+    ids
+}
+
+pub fn legacy_thread_catalog(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let query = page_query(params)?
+    conn.begin_deferred()?
+    defer conn.finish()
+    let page = read_page(conn, query)?
+    let ids: Vec<str> = []
+    for row in page.rows { if row.archived == 0 { ids.push(row.id.clone()) } }
+    let summaries = runtime_summaries(conn, ids)?
+    let threads = page_threads(conn, page.rows)?
+    conn.commit()?
+    hostdb.record([("threads", .Arr(threads)), ("nextCursor", page.next.clone()), ("summaries", summaries)])
+}

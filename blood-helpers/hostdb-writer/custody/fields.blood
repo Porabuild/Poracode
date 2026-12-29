@@ -1,0 +1,96 @@
+namespace hostdb.custody
+
+pub const MAX_PID: i64 = 4294967295
+
+// Members as statement arguments. A missing one binds NULL.
+pub fn int_arg(v: hostdb.J, key: str) -> hostdb.Arg { hostdb.int_or_null(v.int_at(key)) }
+
+// value[key].is_null(): also true for a missing member.
+pub fn is_blank(v: hostdb.J, key: str) -> bool { v.present(key) is .None }
+pub fn all_equal(a: hostdb.J, b: hostdb.J, keys: [str]) -> bool {
+    for key in keys { if !a.same_at(b, key) { return false } }
+    true
+}
+
+// Uuid::parse_str of a text with 36 bytes, in lower case.
+pub fn read_uuid(s: str) -> Option<str> {
+    if s.len() != 36 { return .None }
+    for i in 0..36u64 {
+        let c = s.byte(i)
+        let hex = (c >= 48 && c <= 57) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70)
+        if i == 8 || i == 13 || i == 18 || i == 23 { if c != 45 { return .None } } else if !hex { return .None }
+    }
+    .Some(std.text.ascii_lower_str(s))
+}
+pub fn uuid_of(s: str) -> str fails { hostdb.Fault } {
+    let id = read_uuid(s)
+    if move id is .Some(found) { return found }
+    fail hostdb.failed("Expected a UUID")
+}
+pub fn is_canonical(s: str) -> bool { hostdb.says(read_uuid(s), s) }
+
+// A member that must be text, with the message for anything else.
+pub fn text_or(v: hostdb.J, key: str, message: str) -> str fails { hostdb.Fault } {
+    let .Some(s) = v.str_at(key) else { fail hostdb.failed(message) }
+    hostdb.own(s)
+}
+pub fn required(v: hostdb.J, key: str) -> str fails { hostdb.Fault } { text_or(v, key, "Missing $key")? }
+pub fn uuid_or(v: hostdb.J, key: str, message: str) -> str fails { hostdb.Fault } { uuid_of(text_or(v, key, message)?)? }
+pub fn required_uuid(v: hostdb.J, key: str) -> str fails { hostdb.Fault } { uuid_of(required(v, key)?)? }
+// normalized_uuid(value[key].as_str().unwrap_or_default())
+pub fn loose_uuid(v: hostdb.J, key: str) -> str fails { hostdb.Fault } { uuid_of(v.text_at(key))? }
+// An absent or wrongly typed member is none, but a text must be a UUID.
+pub fn optional_uuid(v: hostdb.J, key: str) -> Option<str> fails { hostdb.Fault } {
+    if v.str_at(key) is .Some(s) { .Some(uuid_of(s)?) } else { .None }
+}
+pub fn int_in(v: hostdb.J, key: str, least: i64, most: i64, message: str) -> i64 fails { hostdb.Fault } {
+    if v.int_at(key) is .Some(n) { if n >= least && n <= most { return n } }
+    fail hostdb.failed(message)
+}
+pub fn epoch(v: hostdb.J, key: str) -> i64 fails { hostdb.Fault } { int_in(v, key, 0, hostdb.MAX_SAFE, "Invalid executor epoch")? }
+
+pub fn is_scope(s: str) -> bool { !s.is_empty() && hostdb.js_len(s) <= 200 }
+pub fn has_nul(s: str) -> bool { std.bytes.find_byte(s, 0, s.len(), 0) < s.len() }
+pub fn is_digits(s: str) -> bool {
+    for c in hostdb.raw(s) { if c < 48 || c > 57 { return false } }
+    true
+}
+// A process creation time: up to 20 digits without a leading zero.
+pub fn is_ticks(s: str) -> bool { s.len() >= 1 && s.len() <= 20 && s.byte(0) != 48 && is_digits(s) }
+pub fn is_digest(s: str) -> bool {
+    if s.len() != 64 { return false }
+    for c in hostdb.raw(s) { if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) { return false } }
+    true
+}
+
+pub fn has_proof(proof: hostdb.J) -> bool {
+    proof.is_true("executorConfirmed") && proof.is_true("kernelEmpty") && proof.is_true("resourcesJoined")
+        && proof.is_true("launchEffectsFenced")
+}
+pub fn proof_at(v: hostdb.J, key: str) -> bool { if v.get(key) is .Some(proof) { has_proof(proof) } else { false } }
+
+// The members of an object in the order of their names, at every level.
+pub fn sorted(v: hostdb.J) -> hostdb.J {
+    match v {
+        .Obj(m) => {
+            let names = m[0].keys()
+            names.sort()
+            let out = hostdb.J.object()
+            for name in names { if m[0].get_view_str(name) is .Some(x) { out.set(name, sorted(x)) } }
+            out
+        },
+        .Arr(items) => .Arr([sorted(x) for x in items]),
+        other => other.clone()
+    }
+}
+// The digest of a request with only text and integers.
+pub fn request_digest(v: hostdb.J) -> str needs { oscrypto.Native } { hostdb.sha256_hex(sorted(v).serde()) }
+
+pub fn set_operation(db: hostdb.Db, operation: str, state: str) needs { hostdb.Engine } fails { hostdb.Fault } {
+    let _ = db.run_cached("UPDATE execution_operations SET state=?1,updated_at=?2 WHERE operation_id=?3", [.Text(state), .Int(hostdb.now_ms()), .Text(operation)])?
+}
+pub fn set_claim(db: hostdb.Db, generation: str, state: str, desired: str) needs { hostdb.Engine } fails { hostdb.Fault } {
+    let _ = db.run_cached(r#"UPDATE execution_claims SET state=?1,desired_state=?2,updated_at=?3
+        WHERE execution_generation_id=?4"#,
+        [.Text(state), .Text(desired), .Int(hostdb.now_ms()), .Text(generation)])?
+}

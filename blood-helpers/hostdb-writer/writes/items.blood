@@ -1,0 +1,183 @@
+namespace hostdb.writes
+
+// Transcripts: items with their streams, images and payload origins.
+
+priv fn clear_gaps(conn: hostdb.Db, thread: str) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let _ = conn.run("DELETE FROM thread_runtime_gaps WHERE thread_id = ?", [.Text(thread)])?
+    let _ = conn.run("DELETE FROM thread_runtime_epoch_touches WHERE thread_id = ?", [.Text(thread)])?
+}
+
+pub fn replace_items(conn: hostdb.Db, thread: str, items: [hostdb.J]) needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    for table in ["thread_runtime_item_stream_heads", "thread_runtime_item_stream_chunks", "thread_runtime_item_stream_state"] {
+        let _ = conn.run("DELETE FROM $table WHERE thread_id = ?", [.Text(thread)])?
+    }
+    if items.is_empty() {
+        let _ = conn.run("DELETE FROM thread_runtime_items WHERE thread_id = ?", [.Text(thread)])?
+        return
+    }
+    let incoming: Set<str> = Set.new()
+    for item in items {
+        let id = item.owned_at("id") ?? ""
+        if id.is_empty() { fail hostdb.failed("Missing snapshot item id") }
+        if !incoming.insert(id) { fail hostdb.failed("Duplicate snapshot item id") }
+    }
+    for id in conn.texts("SELECT item_id FROM thread_runtime_items WHERE thread_id = ?", [.Text(thread)])? {
+        if !incoming.contains_str(id) { let _ = conn.run_cached("DELETE FROM thread_runtime_items WHERE thread_id = ? AND item_id = ?", [.Text(thread), .Text(id)])? }
+    }
+    for i in 0..items.len() { replace_item(conn, thread, i.to_i64(), items[i])? }
+}
+priv fn replace_item(conn: hostdb.Db, thread: str, position: i64, item: hostdb.J) needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    let id = item.owned_at("id") ?? ""
+    let before = hostdb.images.item_references(conn, thread, id) catch { f => fail f.plain() }
+    let payload = externalized(conn, owned_json(item.get("payload")), .None, [])?
+    let kind = hostdb.need_text(item, "type")?
+    let state = hostdb.need_text(item, "state")?
+    let _ = conn.run_cached(r#"INSERT INTO thread_runtime_items
+             (thread_id, item_id, position, type, state, payload, streams, parent_item_id)
+             VALUES (?, ?, ?, ?, ?, ?, '{}', ?)
+             ON CONFLICT(thread_id, item_id) DO UPDATE SET
+               position = excluded.position, type = excluded.type, state = excluded.state,
+               payload = excluded.payload, streams = excluded.streams, parent_item_id = excluded.parent_item_id"#,
+                            [.Text(thread), .Text(id), .Int(position), .Text(kind), .Text(state), hostdb.text_or_null(payload.text), item.text_arg("parentItemId")])?
+    sync_images(conn, thread, id, payload.refs, before)?
+    write_item_streams(conn, thread, id, if item.object_at("streams") is .Some(s) { s.to_owned() } else { hostdb.J.object() })?
+}
+priv fn sync_images(conn: hostdb.Db, thread: str, item: str, refs: [hostdb.images.Reference], before: [hostdb.images.Reference]) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    hostdb.images.sync_references(conn, thread, item, refs, before) catch { f => fail f.plain() }
+}
+
+pub fn owned_json(v: Option<view hostdb.J>) -> Option<hostdb.J> { if v is .Some(x) { .Some(x.to_owned()) } else { .None } }
+pub struct Stored { pub text: Option<str>, pub refs: Vec<hostdb.images.Reference> }
+// The payload as it is stored, without its large images. A reference of the
+// previous payload stays when its place holds the same object as before.
+pub fn externalized(conn: hostdb.Db, move payload: Option<hostdb.J>, previous: Option<view hostdb.J>, before: [hostdb.images.Reference]) -> Stored needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    let .Some(next) = move payload else { return Stored { text: .None, refs: [] } }
+    let kept: Vec<hostdb.images.Reference> = []
+    if previous is .Some(old) {
+        for r in before {
+            let .Some(path) = hostdb.images.parse_path(r.path) else { continue }
+            let .Some(was) = hostdb.images.read_at(old, path) else { continue }
+            let .Some(now) = hostdb.images.read_at(next, path) else { continue }
+            if was.same(now) { kept.push(r.clone()) }
+        }
+    }
+    let refs = hostdb.images.externalize(conn, mut next, kept)?
+    Stored { text: .Some(next.script()), refs }
+}
+
+pub fn replace_thread_items(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    let thread = hostdb.need_text(params, "threadId")?
+    let .Some(items) = hostdb.need(params, "items")?.as_array() else { fail hostdb.failed("items must be an array") }
+    conn.begin_deferred()?
+    defer conn.finish()
+    if conn.has_thread(thread)? {
+        clear_gaps(conn, thread)?
+        replace_items(conn, thread, items)?
+    }
+    conn.commit()?
+    .Null
+}
+pub fn clear_thread_items(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let thread = hostdb.need_text(params, "threadId")?
+    conn.begin_deferred()?
+    defer conn.finish()
+    let _ = conn.run("DELETE FROM thread_runtime_items WHERE thread_id = ?", [.Text(thread)])?
+    clear_gaps(conn, thread)?
+    conn.commit()?
+    .Null
+}
+
+// Checks that nothing runs under the same lock as the cut. A turn can start
+// while the host still waits for earlier writes.
+pub fn truncate_thread(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let thread = hostdb.need_text(params, "threadId")?
+    let item = hostdb.need_text(params, "itemId")?
+    conn.begin()?
+    defer conn.finish()
+    let receipt = truncate_history(conn, thread, item)?
+    conn.commit()?
+    receipt
+}
+pub fn truncate_history(conn: hostdb.Db, thread: str, item: str) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if conn.find_text("SELECT status FROM threads WHERE id = ? AND status IN ('working', 'launching')",
+        [.Text(thread)])? is .Some(status) { return hostdb.tagged("activeStatus", status) }
+    if hostdb.reads.is_inherited(conn, thread, item)? { return hostdb.record([("inherited", .Bool(true))]) }
+    let receipt = hostdb.record([("truncated", .Bool(false)), ("clearedInterruptedTurn", .Bool(false)), ("removedCompletedTurnAnchors", .array())])
+    let .Some(position) = conn.find_int("SELECT position FROM thread_runtime_items WHERE thread_id = ? AND item_id = ?", [.Text(thread), .Text(item)])? else { return receipt }
+    let later_items = "(SELECT item_id FROM thread_runtime_items WHERE thread_id = ?1 AND position > ?2)"
+    let args: Vec<hostdb.Arg> = [.Text(thread), .Int(position)]
+    let anchors = conn.texts("SELECT anchor_item_id FROM thread_completed_turns WHERE thread_id = ?1 AND anchor_item_id IN $later_items", args)?
+    let _ = conn.run("DELETE FROM thread_completed_turns WHERE thread_id = ?1 AND anchor_item_id IN $later_items", args)?
+    let _ = conn.run("DELETE FROM checkpoint_repositories WHERE thread_id = ?1 AND restore_phase = 'none' AND checkpoint_item_id IN $later_items", args)?
+    let cut = conn.run("DELETE FROM thread_runtime_items WHERE thread_id = ? AND position > ?", args)? > 0
+    let cleared = cut && conn.run("UPDATE threads SET interrupted_turn = NULL WHERE id = ? AND interrupted_turn IS NOT NULL", [.Text(thread)])? > 0
+    let seen: Set<str> = Set.new()
+    for anchor in anchors { let _ = seen.insert(anchor.clone()) }
+    receipt.set("truncated", .Bool(cut))
+    receipt.set("clearedInterruptedTurn", .Bool(cleared))
+    receipt.set("removedCompletedTurnAnchors", .strings(seen.items_view()))
+    receipt
+}
+
+priv struct Turn { start: str, end: str, anchor: Option<str> }
+priv fn turn_of(v: hostdb.J) -> Turn fails { hostdb.Fault } {
+    if !v.is_object() { fail hostdb.failed("turn must be an object") }
+    Turn { start: v.owned_at("startedAt") ?? "", end: v.owned_at("endedAt") ?? "", anchor: v.owned_at("anchorItemId") }
+}
+pub fn append_turn(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let thread = hostdb.need_text(params, "threadId")?
+    let turn = turn_of(if params.get("turn") is .Some(v) { v.to_owned() } else { params.clone() })?
+    conn.begin_deferred()?
+    defer conn.finish()
+    if !conn.has_thread(thread)? { return .Null }
+    if conn.exists("SELECT 1 FROM thread_completed_turns WHERE thread_id = ? AND started_at = ? AND ended_at = ? LIMIT 1", [.Text(thread), .Text(turn.start), .Text(turn.end)])? { return .Null }
+    let at = conn.int("SELECT COALESCE(MAX(idx), -1) + 1 FROM thread_completed_turns WHERE thread_id = ?", [.Text(thread)])?
+    let _ = conn.run("INSERT INTO thread_completed_turns (thread_id, idx, started_at, ended_at, anchor_item_id) VALUES (?, ?, ?, ?, ?)",
+                     [.Text(thread), .Int(at), .Text(turn.start), .Text(turn.end), hostdb.text_or_null(turn.anchor)])?
+    conn.commit()?
+    .Null
+}
+pub fn replace_thread_turns(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let thread = hostdb.need_text(params, "threadId")?
+    let .Some(turns) = hostdb.need(params, "turns")?.as_array() else { fail hostdb.failed("turns must be an array") }
+    conn.begin_deferred()?
+    defer conn.finish()
+    if conn.has_thread(thread)? { replace_turns(conn, thread, turns)? }
+    conn.commit()?
+    .Null
+}
+pub fn replace_turns(conn: hostdb.Db, thread: str, turns: [hostdb.J]) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let _ = conn.run("DELETE FROM thread_completed_turns WHERE thread_id = ? AND idx >= ?", [.Text(thread), .Int(turns.len().to_i64())])?
+    for i in 0..turns.len() {
+        let turn = turn_of(turns[i])?
+        let _ = conn.run_cached(r#"INSERT INTO thread_completed_turns (thread_id, idx, started_at, ended_at, anchor_item_id) VALUES (?, ?, ?, ?, ?)
+                 ON CONFLICT(thread_id, idx) DO UPDATE SET started_at = excluded.started_at, ended_at = excluded.ended_at, anchor_item_id = excluded.anchor_item_id"#,
+                                [.Text(thread), .Int(i.to_i64()), .Text(turn.start), .Text(turn.end), hostdb.text_or_null(turn.anchor)])?
+    }
+}
+
+pub fn replace_context_usage(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    replace_usage(conn, hostdb.need_text(params, "threadId")?, params.get("usage"))?
+    .Null
+}
+pub fn replace_usage(conn: hostdb.Db, thread: str, usage: Option<view hostdb.J>) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let text = doc_text(usage)
+    if text is .Some(json) {
+        let _ = conn.run_cached("INSERT INTO thread_context_usage (thread_id, usage) VALUES (?, ?) ON CONFLICT(thread_id) DO UPDATE SET usage = excluded.usage", [.Text(thread), .Text(json)])?
+        return
+    }
+    let _ = conn.run("DELETE FROM thread_context_usage WHERE thread_id = ?", [.Text(thread)])?
+}
+
+// Reasoning at the end of a cut off turn leads to nothing.
+priv fn prune_reasoning(conn: hostdb.Db, thread: str) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let _ = conn.run_cached(r#"DELETE FROM thread_runtime_items
+         WHERE thread_id = ?1 AND type = 'reasoning' AND parent_item_id IS NULL
+           AND position > COALESCE((
+             SELECT MAX(position) FROM thread_runtime_items
+             WHERE thread_id = ?1 AND parent_item_id IS NULL AND type NOT IN ('reasoning', 'plan', 'error')), -1)"#, [.Text(thread)])?
+}
+pub fn prune_trailing_reasoning(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    prune_reasoning(conn, hostdb.need_text(params, "threadId")?)?
+    .Null
+}

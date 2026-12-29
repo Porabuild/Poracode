@@ -1,0 +1,24 @@
+namespace hostdb.exports
+
+// SHA-256 of a stream. `finish` or `discard` must follow `new`.
+@derive(Copy)
+pub struct Digest { priv handle: i64 }
+priv fn hash_failure() -> hostdb.Fault { hostdb.failed("The system hash is unavailable.") }
+
+pub fn Digest.new() -> Digest needs { oscrypto.Digests } fails { hostdb.Fault } {
+    let handle = oscrypto.Digests.open()
+    if handle == 0 { fail hash_failure() }
+    Digest { handle }
+}
+pub fn Digest.add(d: Digest, data: [u8]) needs { oscrypto.Digests } fails { hostdb.Fault } {
+    if data.len() > 0 && oscrypto.Digests.add(d.handle, data) != 1 { fail hash_failure() }
+}
+pub fn Digest.discard(d: Digest) needs { oscrypto.Digests } {
+    let none = Vec.filled<u8>(1, 0)
+    let _ = oscrypto.Digests.end(d.handle, mut none.slice_mut(0, 0))
+}
+pub fn Digest.finish(d: Digest) -> str needs { oscrypto.Digests } fails { hostdb.Fault } {
+    let sum = Vec.filled<u8>(32, 0)
+    if oscrypto.Digests.end(d.handle, mut sum.slice_mut(0, 32)) != 1 { fail hash_failure() }
+    std.enc.hex_str(sum)
+}

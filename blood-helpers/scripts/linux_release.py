@@ -1,4 +1,4 @@
-"""Build the five portable Linux helpers for musl. The executor uses glibc."""
+"""Build the portable Linux helpers for musl. The executor uses glibc."""
 from __future__ import annotations
 
 import os
@@ -11,6 +11,7 @@ from pathlib import Path
 from curl_deps import VERSION
 from git_deps import prepare as prepare_git
 from lab import SYSTEM, require
+from sqlite_deps import prepare as prepare_sqlite
 
 
 def machine():
@@ -23,7 +24,7 @@ def prepare(root, prefix, env):
     arch = machine()
     prefix = prefix.resolve(strict=True)
     lib, include = prefix / "lib", prefix / "include"
-    for name in ("crypto", "ssl", "curl", "git2", "z"):
+    for name in ("crypto", "ssl", "curl", "git2", "z", "sqlite3"):
         file = lib / ("lib" + name + ".a")
         require(file.is_file() and not file.is_symlink(), f"missing static musl library {file.name}")
     openssl = (include / "openssl/opensslv.h").read_text(encoding="utf-8")
@@ -31,6 +32,7 @@ def prepare(root, prefix, env):
     require(re.search(r"^#\s*define\s+OPENSSL_VERSION_MAJOR\s+3\b", openssl, re.M), "OpenSSL 3 required")
     require(f'#define LIBCURL_VERSION "{VERSION}"' in " ".join(curl.split()), "wrong static libcurl version")
     prepare_git(prefix, root)
+    prepare_sqlite(prefix, root)
     # Use only the musl C inputs. Do not mix in a native compiler's CPATH
     # or a glibc archive that happens to have the same linker name.
     for key in ("CPATH", "CPLUS_INCLUDE_PATH", "C_INCLUDE_PATH", "LIBRARY_PATH"):

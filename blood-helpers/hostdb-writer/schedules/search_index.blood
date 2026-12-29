@@ -1,0 +1,27 @@
+namespace hostdb.schedules
+
+// Add the next messages to the search index. They are read before the write
+// lock is taken, so a stream that goes on meanwhile wins by its revision.
+pub fn index_conversations(conn: hostdb.Db) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    hostdb.migrations.ensure_search_generation(conn) catch { hostdb.Fault { message, .. } => fail hostdb.failed(message) }
+    store_documents(conn, hostdb.history.pending_documents(conn)?)?
+    .Null
+}
+
+pub fn store_documents(conn: hostdb.Db, documents: [hostdb.history.Document]) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if documents.is_empty() { return }
+    conn.begin()?
+    defer conn.finish()
+    hostdb.migrations.assert_search_ready(conn) catch { hostdb.Fault { message, .. } => fail hostdb.failed(message) }
+    for d in documents {
+        let current = conn.find_int("SELECT revision FROM conversation_search_pending WHERE thread_id = ? AND item_id = ?", [.Text(d.thread), .Text(d.item)])?
+        if current != .Some(d.revision) { continue }
+        let _ = conn.run_cached("DELETE FROM conversation_search_documents WHERE thread_id = ? AND item_id = ?", [.Text(d.thread), .Text(d.item)])?
+        if !hostdb.trim(d.text).is_empty() {
+            let _ = conn.run_cached(r#"INSERT INTO conversation_search_documents(id, thread_id, item_id, text)
+                 SELECT rowid, thread_id, item_id, ? FROM thread_runtime_items WHERE thread_id = ? AND item_id = ?"#, [.Text(d.text), .Text(d.thread), .Text(d.item)])?
+        }
+        let _ = conn.run_cached("DELETE FROM conversation_search_pending WHERE thread_id = ? AND item_id = ?", [.Text(d.thread), .Text(d.item)])?
+    }
+    conn.commit()?
+}

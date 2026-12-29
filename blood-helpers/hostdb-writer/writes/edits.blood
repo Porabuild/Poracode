@@ -1,0 +1,144 @@
+namespace hostdb.writes
+
+// Edits of a thread bind only the columns that the command owns.
+priv fn edit_shape() -> Record {
+    let change = Shape.Kinds(Kinds { name: "Change", variants: [
+        variant("rename", [field("title", .Text)]), variant("acknowledge", []), variant("set-done", [field("done", .Flag)]),
+        variant("set-starred", [field("starred", .Flag)]), variant("archive", []), variant("unarchive", []), variant("workspace", [field("workspaceId", .Any)]),
+        variant("group", [fallback("all", .Flag), maybe("expectedSiblings", list(.Text)), maybe("expectedGroupId", .Text), maybe("groupId", .Text),
+                          maybe("groupName", .Text), field("revision", .Text)]),
+        variant("assign-worktree", [field("projectId", .Text), field("worktreePath", .Text), maybe("worktreeBranch", .Text)]),
+        variant("unassign-worktree", [field("projectId", .Text), field("worktreePath", .Text), maybe("worktreeBranch", .Text)]),
+        variant("rename-branch", [field("projectId", .Text), field("worktreePath", .Text), field("worktreeBranch", .Text)])
+    ] })
+    let transfer = Record { name: "Transfer", strict: true, fields: [field("updatedAt", .Text), field("sessionRef", .Any)] }
+    Record { name: "Edit", strict: true, fields: [field("threadId", .Text), field("changes", list(change)), field("now", .Text), maybe("expectedOwner", .Text), maybe("transfer", .Row(transfer))] }
+}
+pub fn variant(name: str, move fields: Vec<Field>) -> Record { Record { name: name.clone(), fields, strict: true } }
+
+// Whether the session is still the one that a transfer started from.
+priv fn transfer_holds(conn: hostdb.Db, id: str, guard: hostdb.J) -> bool needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.query("SELECT updated_at,session_ref FROM threads WHERE id=?", [.Text(id)])?
+    defer rows.end()
+    if !rows.next()? { return false }
+    let updated = rows.text(0)?
+    let session: hostdb.J = .Null
+    if rows.text_opt(1)? is .Some(raw) { session = hostdb.parse_json(raw) catch { hostdb.Unreadable { .. } => fail hostdb.failed("Invalid session reference.") } }
+    guard.is_text("updatedAt", updated) && session.same(guard.copy_at("sessionRef"))
+}
+
+pub fn edit_thread(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    let input = decoded_or(params, .Row(edit_shape()), "Invalid thread edit.")?
+    let id = input.owned_at("threadId") ?? ""
+    let now = input.owned_at("now") ?? ""
+    conn.begin()?
+    defer conn.finish()
+    let expected = input.owned_at("expectedOwner")
+    if expected is .Some(owner) {
+        if !conn.has_thread(id)? { return .Null }
+        if hostdb.schedules.grant_owner(conn, id)?.text != owner { fail hostdb.failed("The session execution identity changed. Metadata was not changed; inspect it before retrying.") }
+    }
+    if input.get("transfer") is .Some(guard) { if !transfer_holds(conn, id, guard)? { return .Null } }
+    let changes = input.array_at("changes") ?? []
+    if changes.is_empty() { fail hostdb.failed("Empty thread edit.") }
+    // One missing or stale target cancels the whole edit.
+    for change in changes { if !apply_change(conn, id, now, change)? { return .Null } }
+    let result: hostdb.J = if expected is .Some(_) { hostdb.reads.edited_thread(conn, id)? } else { .Bool(true) }
+    conn.commit()?
+    result
+}
+
+priv fn apply_change(conn: hostdb.Db, id: str, now: str, c: hostdb.J) -> bool needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    let project = c.text_arg("projectId")
+    let path = c.text_arg("worktreePath")
+    let branch = c.text_arg("worktreeBranch")
+    let kind = c.str_at("kind") ?? ""
+    let count = match kind {
+        "rename" => conn.run("UPDATE threads SET title=? WHERE id=?", [c.text_arg("title"), .Text(id)])?,
+        "acknowledge" => conn.run("UPDATE threads SET status=CASE WHEN status='finished' THEN 'idle' ELSE status END WHERE id=?", [.Text(id)])?,
+        "set-done" => conn.run(r#"UPDATE threads SET done=?1, done_at=CASE WHEN ?1 THEN ?2 END,
+             starred=CASE WHEN ?1 THEN 0 ELSE starred END WHERE id=?3"#, [hostdb.flag(c.is_true("done")), .Text(now), .Text(id)])?,
+        "set-starred" => conn.run("UPDATE threads SET starred=? WHERE id=?", [hostdb.flag(c.is_true("starred")), .Text(id)])?,
+        "archive" | "unarchive" => conn.run("UPDATE threads SET archived=?1, archived_at=CASE WHEN ?1 THEN ?2 END, updated_at=?2 WHERE id=?3",
+                                            [hostdb.flag(kind == "archive"), .Text(now), .Text(id)])?,
+        "workspace" => {
+            let workspace = workspace_of(c)?
+            conn.run("UPDATE threads SET workspace_id=?,updated_at=? WHERE id=?", [hostdb.text_or_null(workspace), .Text(now), .Text(id)])?
+        },
+        "group" => return change_group(conn, id, c)?,
+        "assign-worktree" => conn.run(r#"UPDATE threads SET worktree_path=?, worktree_branch=?, updated_at=?
+             WHERE id=? AND project_id=? AND archived=0 AND (worktree_path IS NULL OR worktree_path='')"#, [path, branch, .Text(now), .Text(id), project])?,
+        "unassign-worktree" => conn.run("UPDATE threads SET worktree_path=NULL, worktree_branch=?, updated_at=? WHERE id=? AND project_id=? AND worktree_path=?",
+                                        [branch, .Text(now), .Text(id), project, path])?,
+        _ => conn.run("UPDATE threads SET worktree_branch=?, updated_at=? WHERE id=? AND project_id=? AND worktree_path=?",
+                      [branch, .Text(now), .Text(id), project, path])?
+    }
+    count > 0
+}
+pub fn workspace_of(c: hostdb.J) -> Option<str> fails { hostdb.Fault } {
+    if c.present("workspaceId") is .Some(v) { if !v.is_str() { fail hostdb.failed("Invalid workspace id.") } }
+    c.owned_at("workspaceId")
+}
+
+priv fn change_group(conn: hostdb.Db, id: str, c: hostdb.J) -> bool needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    if !c.is_text("revision", experiment_revision(experiment_state(conn)?)) { fail hostdb.failed("Experiment ownership changed during group edit.") }
+    let name = if c.has("groupId") { if c.has("groupName") { c.text_arg("groupName") } else { c.text_arg("groupId") } } else { hostdb.Arg.Null }
+    let count = conn.run("UPDATE threads SET group_id=?,group_name=? WHERE id=? AND NULLIF(group_id,'') IS ?",
+                         [c.text_arg("groupId"), name, .Text(id), c.text_arg("expectedGroupId")])?
+    if count > 0 && !c.has("groupId") { if c.owned_at("expectedGroupId") is .Some(group) { clear_siblings(conn, group, c)? } }
+    count > 0
+}
+// A pair dissolves together. Clients publish the ids that they planned, so
+// refuse when the affected threads are others.
+priv fn clear_siblings(conn: hostdb.Db, group: str, c: hostdb.J) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let all = c.is_true("all")
+    let ids = conn.texts("SELECT id FROM threads WHERE group_id=?1 LIMIT ?2", [.Text(group), .Int(if all { -1 } else { 2 })])?
+    if !all && ids.len() != 1 { ids.clear() }
+    if c.get("expectedSiblings") is .Some(list_) {
+        let expected = texts_in(list_)
+        sort_texts(mut expected)
+        sort_texts(mut ids)
+        if expected != ids { fail hostdb.failed("Thread group membership changed.") }
+    }
+    if ids.is_empty() { return }
+    let _ = conn.run("UPDATE threads SET group_id=NULL,group_name=NULL WHERE group_id=?", [.Text(group)])?
+}
+
+// Independent metadata fields of the HTTP API. A field that is left out stays.
+pub fn patch_thread(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let id = hostdb.need_text(params, "threadId")?
+    let update = params.copy_at("update")
+    if !update.is_object() || update.len() == 0 { fail hostdb.failed("Missing thread metadata.") }
+    let assignments: Vec<str> = []
+    for key in update.keys() { assignments.push("${metadata_column(key, update.copy_at(key))?}=?") }
+    let values = [update.copy_at(key) for key in update.keys()]
+    let args: Vec<hostdb.Arg> = []
+    for i in 0..values.len() { args.push(plain_arg(values[i])) }
+    args.push(.Text(id))
+    .Bool(conn.run("UPDATE threads SET ${std.text.join(assignments, ",")} WHERE id=?", args)? == 1)
+}
+priv fn plain_arg(v: hostdb.J) -> hostdb.Arg from { v } { match v { .Bool(b) => hostdb.flag(b), .Str(s) => .Text(s), _ => .Null } }
+priv fn metadata_column(key: str, value: hostdb.J) -> str fails { hostdb.Fault } {
+    let (column, fits) = match key {
+        "title" => ("title", value.is_str()), "updatedAt" => ("updated_at", value.is_str()),
+        "done" => ("done", value.is_bool()), "starred" => ("starred", value.is_bool()), "archived" => ("archived", value.is_bool()),
+        "doneAt" => ("done_at", value.is_str() || value.is_null()), "archivedAt" => ("archived_at", value.is_str() || value.is_null()),
+        _ => fail hostdb.failed("Unknown thread metadata field.")
+    }
+    if !fits { fail hostdb.failed("Invalid thread metadata value.") }
+    column
+}
+
+pub fn archive_threads(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let shape = Record { name: "Archive", strict: true, fields: [field("threadIds", list(.Text)), field("now", .Text)] }
+    let input = decoded_or(params, .Row(shape), "Invalid archive request.")?
+    conn.begin()?
+    defer conn.finish()
+    let archived: Vec<hostdb.J> = []
+    for id in texts_in(input.copy_at("threadIds")) {
+        if conn.run_cached("UPDATE threads SET archived=1,archived_at=?1,updated_at=?1 WHERE id=?2",
+            [input.text_arg("now"), .Text(id)])? == 1 { archived.push(.string(id)) }
+    }
+    conn.commit()?
+    .Arr(archived)
+}

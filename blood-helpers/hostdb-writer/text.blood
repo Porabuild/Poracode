@@ -1,0 +1,153 @@
+namespace hostdb
+
+// UPSTREAM(blood/conditional-clone-borrows): a function that returns `s.clone()`
+// in one of several branches counts as borrowing `s`. Return `own(s)` there.
+pub fn own(s: str) -> str { "$s" }
+
+// The bytes of a text.
+pub fn raw(bytes: [u8]) -> [u8] from { bytes } { bytes }
+pub fn push_scalar(mut out: str, c: u32) { out.push_scalar(c) }
+
+// std::str::Utf8Error
+pub fn utf8_problem(bytes: [u8]) -> str {
+    let at: u64 = 0
+    while at < bytes.len() {
+        let c = bytes[at]
+        if c < 128 { at += 1; continue }
+        let width: u64 = if c >= 0xc2 && c <= 0xdf { 2 } else if c >= 0xe0 && c <= 0xef { 3 } else if c >= 0xf0 && c <= 0xf4 { 4 } else { 0 }
+        if width == 0 { return "invalid utf-8 sequence of 1 bytes from index $at" }
+        for i in 1..width {
+            if at + i >= bytes.len() { return "incomplete utf-8 byte sequence from index $at" }
+            let low: u8 = if i > 1 { 0x80 } else if c == 0xe0 { 0xa0 } else if c == 0xf0 { 0x90 } else { 0x80 }
+            let high: u8 = if i > 1 { 0xbf } else if c == 0xed { 0x9f } else if c == 0xf4 { 0x8f } else { 0xbf }
+            if bytes[at + i] < low || bytes[at + i] > high { return "invalid utf-8 sequence of $i bytes from index $at" }
+        }
+        at += width
+    }
+    ""
+}
+
+// String.length: UTF-16 code units.
+pub fn js_len(s: str) -> u64 {
+    let n: u64 = 0
+    for c in raw(s) {
+        if (c & 0xc0) != 0x80 { n += 1 }
+        if c >= 0xf0 { n += 1 }
+    }
+    n
+}
+
+// The byte where unit `want` starts, and whether it is the second half of a pair.
+@derive(Copy)
+pub struct Place { pub byte: u64, pub split: bool }
+pub fn unit_place(s: str, from: u64, want: u64) -> Place {
+    let at = from
+    let left = want
+    while at < s.len() && left > 0 {
+        let c = s.byte(at)
+        if c >= 0xf0 {
+            if left == 1 { return Place { byte: at, split: true } }
+            left -= 2
+            at += 4
+        } else {
+            left -= 1
+            at += if c < 0x80 { 1 } else if c < 0xe0 { 2 } else { 3 }
+        }
+    }
+    Place { byte: at, split: false }
+}
+
+// text.slice(start, end) in UTF-16 units. A half of a pair becomes U+FFFD.
+pub fn js_slice(s: str, start: u64, end: u64) -> str {
+    if end <= start { return "" }
+    let a = unit_place(s, 0, start)
+    if a.byte >= s.len() { return "" }
+    let out = ""
+    let from = a.byte
+    let left = end - start
+    if a.split { out.push("\u{fffd}"); from += 4; left -= 1 }
+    let b = unit_place(s, from, left)
+    out.push(s[from..b.byte])
+    if b.split { out.push("\u{fffd}") }
+    out
+}
+// char::is_whitespace
+pub fn is_space(c: u32) -> bool {
+    (c >= 9 && c <= 13) || c == 32 || c == 0x85 || c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a)
+        || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000
+}
+// What a trim removes: Unicode white space, the same with U+FEFF, or what
+// String.prototype.trim removes, which is that without U+0085.
+@derive(Copy, Eq)
+priv enum Space { Plain, Loose, Script }
+priv fn is_removed(c: u32, space: Space) -> bool {
+    if c == 0xfeff { return space != .Plain }
+    is_space(c) && !(space == .Script && c == 0x85)
+}
+priv fn start_of(s: str, space: Space) -> u64 {
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        if !is_removed(d.c, space) { break }
+        at += d.len
+    }
+    at
+}
+priv fn end_of(s: str, from: u64, space: Space) -> u64 {
+    let end = s.len()
+    while end > from {
+        let at = end - 1
+        while (s.byte(at) & 0xc0) == 0x80 { at -= 1 }
+        if !is_removed(std.text.decode_char(s, at).c, space) { break }
+        end = at
+    }
+    end
+}
+priv fn trimmed(s: str, space: Space) -> view str from { s } {
+    let from = start_of(s, space)
+    s[from..end_of(s, from, space)]
+}
+pub fn trim_start(s: str) -> view str from { s } { s[start_of(s, .Plain)..s.len()] }
+pub fn trim_end(s: str) -> view str from { s } { s[0..end_of(s, 0, .Plain)] }
+pub fn trim(s: str) -> view str from { s } { trimmed(s, .Plain) }
+// The readers in Rust call this the trim of JavaScript, and it must stay so.
+pub fn loose_trim(s: str) -> view str from { s } { trimmed(s, .Loose) }
+pub fn js_trim(s: str) -> view str from { s } { trimmed(s, .Script) }
+pub fn scalars(s: str) -> u64 {
+    let n: u64 = 0
+    for c in raw(s) { if (c & 0xc0) != 0x80 { n += 1 } }
+    n
+}
+// text.chars().take(n)
+pub fn take_scalars(s: str, n: u64) -> view str from { s } {
+    let at: u64 = 0
+    let left = n
+    while at < s.len() && left > 0 {
+        let c = s.byte(at)
+        at += if c < 0x80 { 1 } else if c < 0xe0 { 2 } else if c < 0xf0 { 3 } else { 4 }
+        left -= 1
+    }
+    s[0..at]
+}
+pub fn split_once(s: str, mark: str) -> Option<(str, str)> {
+    let at = s.find(mark) catch { NotFound { .. } => return .None }
+    .Some((s[0..at].clone(), s[at + mark.len()..s.len()].clone()))
+}
+
+// An optional text as a view, to compare it with others.
+pub fn peek(v: Option<str>) -> Option<view str> from { v } { if v is .Some(s) { .Some(s) } else { .None } }
+pub fn says(v: Option<str>, want: str) -> bool { if v is .Some(s) { s == want } else { false } }
+pub fn listed(names: [str], name: str) -> bool {
+    for n in names { if n == name { return true } }
+    false
+}
+pub fn is_after(a: str, b: str) -> bool { std.text.cmp(a, b) is .Greater }
+
+pub fn new_uuid() -> str needs { oscrypto.Native } fails { Fault } {
+    let .Some(id) = oscrypto.uuid() else { fail failed("The system random source is unavailable.") }
+    id
+}
+pub fn sha256_hex(data: [u8]) -> str needs { oscrypto.Native } {
+    let .Some(sum) = oscrypto.sha256(data) else { return "" }
+    std.enc.hex_str(sum)
+}

@@ -1,0 +1,129 @@
+namespace hostdb.imports
+
+pub bundle ImportEngine = { hostdb.Sqlite, hostdb.Os, hostdb.Zlib, oscrypto.Native, std.sys.Clock, std.sys.Fs, Gunzip, oscrypto.Digests }
+
+// The thread to create, its turns, and the new places of its files.
+priv struct ThreadFile { thread: hostdb.J, id: str, project: str, order: i64, turns: hostdb.J, moved: hostdb.J }
+priv fn read_thread_file(path: str) -> ThreadFile needs { std.sys.Fs, hostdb.Os } fails { hostdb.Fault } {
+    let raw = std.sys.Fs.read(path) catch { e => fail misused("cannot read thread request: ${hostdb.io_text(e)}") }
+    let v = file_json(raw) catch { hostdb.Unreadable { message } => fail misused("thread request is not JSON: $message") }
+    if !v.is_object() { fail misused("thread request must be an object") }
+    if !v.has("thread") { fail misused("thread request has no thread") }
+    let thread = v.lift("thread")
+    let moved = hostdb.J.object()
+    if v.object_at("attachmentPaths") is .Some(paths) {
+        for from in paths.keys() { if paths.str_at(from) is .Some(to) { moved.set_text(from, to) } }
+    }
+    let turns = v.lift("turns")
+    ThreadFile { id: hostdb.own(thread.str_at("id") ?? ""), project: hostdb.own(thread.str_at("projectId") ?? "\u{0}"), thread, order: v.int_at("sortOrder") ?? 0,
+                 turns: if turns.is_array() { turns } else { hostdb.J.array() }, moved }
+}
+priv fn file_json(raw: Vec<u8>) -> hostdb.J fails { hostdb.Unreadable } {
+    let text = raw.to_str() catch {
+        std.Malformed { at } => fail hostdb.Unreadable { message: wire.describe(raw, wire.syntax(raw, std.json.Bad { at, expected: "value", found: .Null })) }
+    }
+    hostdb.parse_json(text)?
+}
+
+// Write a package into the store as a new thread, completely or not at all.
+pub fn import_package(path: str, database: str, thread_file: str, limits: Limits) -> Summary needs { ImportEngine } fails { hostdb.Fault } {
+    let fd = open_package(path)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let package = read_layout(fd, limits)?
+    let _ = package.part("items")?
+    let last = last_item(package)?
+    let request = read_thread_file(thread_file)?
+    let conn = hostdb.Db.open(database, hostdb.READ_WRITE) catch { f => fail store_failure("cannot open database: ${f.message}") }
+    defer conn.close()
+    hostdb.migrations.configure(conn) catch { f => fail store_fault(f) }
+    conn.attempt("PRAGMA journal_mode='WAL'")
+    conn.attempt("PRAGMA synchronous='NORMAL'")
+    let version = hostdb.migrations.checked_version(conn) ?? 0
+    if version != hostdb.migrations.LATEST_SCHEMA_VERSION {
+        fail store_failure("database schema $version is not the supported schema ${hostdb.migrations.LATEST_SCHEMA_VERSION}")
+    }
+    if request.id.is_empty() { fail misused("thread has no id") }
+    if request.project == "\u{0}" { fail misused("thread has no projectId") }
+    // Wait for the lock now. A transaction that starts as a reader fails at
+    // once when it needs the lock later.
+    conn.begin() catch { f => fail store_fault(f) }
+    defer conn.finish()
+    if conn.has_thread(request.id) ?? false { fail hostdb.Fault { code: "thread-exists", message: "Thread already exists." } }
+    if !(conn.has_project(request.project) ?? false) {
+        fail hostdb.Fault { code: "project-missing", message: "The transfer target project is unavailable." }
+    }
+    create_thread(conn, request) catch { f => fail store_fault(f) }
+    let items = Transcript.of(package, limits)?
+    defer items.close()
+    write_transcript(conn, fd, mut items, last, request, fork_file(thread_file))?
+    conn.commit() catch { f => fail store_fault(f) }
+    Summary { items: items.count(), bytes: items.bytes(), last, written: .None }
+}
+priv fn create_thread(conn: hostdb.Db, request: ThreadFile) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    hostdb.writes.upsert_thread_row(conn, request.thread, .Int(request.order), hostdb.writes.UpsertOptions {})?
+    let _ = conn.run("INSERT OR IGNORE INTO main_created_threads (thread_id) VALUES (?)", [.Text(request.id)])?
+    for table in ["thread_runtime_item_stream_heads", "thread_runtime_item_stream_chunks", "thread_runtime_item_stream_state"] {
+        let _ = conn.run("DELETE FROM $table WHERE thread_id = ?", [.Text(request.id)])?
+    }
+}
+
+// The transcript is also kept as one text for the next turn. Its size must be
+// known before SQLite takes it in pieces, so it goes through a file.
+priv fn fork_file(thread_file: str) -> str { std.path.with_extension_in(std.path.host_flavor(), thread_file, "fork-context.json") ?? "$thread_file.fork-context.json" }
+priv fn write_transcript(conn: hostdb.Db, fd: std.os.Fd, mut items: Transcript, last: str, request: ThreadFile, place: str) needs { ImportEngine } fails { hostdb.Fault } {
+    let fork = std.sys.Fs.open(place, .ReadWriteCreateTrunc) catch { e => fail store_failure("cannot create fork context scratch file: ${hostdb.io_text(e)}") }
+    // The file holds the whole conversation, so it never stays behind.
+    defer { let _ = try std.sys.Fs.remove(place) }
+    defer std.sys.Fs.close_quiet(move fork)
+    let held = std.bytes.Bytes.new()
+    held.push_byte(91)
+    let position: i64 = 0
+    while true {
+        let next = items.next(fd)?
+        let .Some(item) = move next else { break }
+        move_attachments(mut item, request.moved)
+        insert_item(conn, request.id, position, item) catch { f => fail store_fault(f) }
+        if position > 0 { held.push_byte(44) }
+        hostdb.put_json(mut held, item, .Script)
+        append(fork, mut held, false) catch { e => fail store_failure("cannot write fork context scratch file: ${hostdb.io_text(e)}") }
+        position += 1
+    }
+    items.finish(fd, last)?
+    held.push_byte(93)
+    append(fork, mut held, true) catch { e => fail store_failure("cannot write fork context scratch file: ${hostdb.io_text(e)}") }
+    write_turns(conn, request.id, request.turns) catch { f => fail store_fault(f) }
+    store_context(conn, request.id, fork) catch { f => fail store_fault(f) }
+}
+priv fn insert_item(conn: hostdb.Db, thread: str, position: i64, item: hostdb.J) needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    let id = hostdb.own(item.str_at("id") ?? "")
+    let stored = hostdb.writes.externalized(conn, hostdb.writes.owned_json(item.get("payload")), .None, [])?
+    let _ = conn.run_cached("INSERT INTO thread_runtime_items (thread_id, item_id, position, type, state, payload, streams, parent_item_id) VALUES (?, ?, ?, ?, ?, ?, '{}', ?)",
+                            [.Text(thread), .Text(id), .Int(position), .Text(item.str_at("type") ?? ""), .Text(item.str_at("state") ?? ""), hostdb.text_or_null(stored.text),
+                             item.text_arg("parentItemId")])?
+    hostdb.images.sync_references(conn, thread, id, stored.refs, [])?
+    hostdb.writes.write_item_streams(conn, thread, id, item.copy_at("streams"))?
+}
+priv fn write_turns(conn: hostdb.Db, thread: str, turns: hostdb.J) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    for i in 0..turns.len() {
+        let .Some(turn) = turns.at(i) else { break }
+        if !turn.is_object() { fail hostdb.failed("turn must be an object") }
+        let _ = conn.run_cached("INSERT INTO thread_completed_turns (thread_id, idx, started_at, ended_at, anchor_item_id) VALUES (?, ?, ?, ?, ?)",
+                                [.Text(thread), .Int(i.to_i64()), .Text(turn.str_at("startedAt") ?? ""), .Text(turn.str_at("endedAt") ?? ""), turn.text_arg("anchorItemId")])?
+    }
+}
+priv fn store_context(conn: hostdb.Db, thread: str, fork: std.os.Fd) needs { hostdb.Sqlite, std.sys.Fs, hostdb.Os } fails { hostdb.Fault } {
+    let size = std.sys.Fs.size(fork) catch { e => fail hostdb.failed(hostdb.io_text(e)) }
+    let _ = conn.run("INSERT INTO thread_fork_contexts (thread_id, version, content, delivered) VALUES (?, 1, CAST(zeroblob(?) AS TEXT), 0)", [.Text(thread), .Int(size.to_i64())])?
+    let row = conn.int("SELECT rowid FROM thread_fork_contexts WHERE thread_id = ?", [.Text(thread)])?
+    let blob = conn.open_blob("thread_fork_contexts", "content", row, true)?
+    defer blob.discard()
+    let at: u64 = 0
+    let piece = std.bytes.Bytes.new()
+    while at < size {
+        piece.clear()
+        let count = std.sys.Fs.read_at(fork, at, 1024 * 1024, mut piece) catch { e => fail hostdb.failed(hostdb.io_text(e)) }
+        if count == 0 { break }
+        blob.write(at, piece)?
+        at += count
+    }
+}

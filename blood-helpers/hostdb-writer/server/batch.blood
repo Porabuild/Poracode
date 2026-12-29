@@ -1,0 +1,34 @@
+namespace hostdb.server
+
+priv fn migrated(conn: hostdb.Db, id: hostdb.J) -> hostdb.J needs { hostdb.Sqlite, oscrypto.Native } {
+    try {
+        let result = hostdb.J.object()
+        result.set("schemaVersion", .Int(hostdb.migrations.migrate(conn, false)?))
+        answer(id, result)
+    } catch { hostdb.Fault { message, .. } => refusal(id, coded("migration-failed", message)) }
+}
+priv fn pong(id: hostdb.J) -> hostdb.J {
+    let result = hostdb.J.object()
+    result.set("pong", .Bool(true))
+    answer(id, result)
+}
+
+// Answer every request of standard input in order on one connection.
+pub fn batch(path: str) needs { hostdb.Engine, std.sys.Stdio } fails { hostdb.Fault } {
+    let conn = hostdb.migrations.open_and_migrate(path)?
+    defer conn.close()
+    let lines = Lines.new()
+    // A failure to read or write leaves the last checkpoint to SQLite.
+    while lines.next()? is .Some(line) {
+        if line.is_empty() { continue }
+        let request = read_request(line) catch {
+            hostdb.Unreadable { message } => { send(refusal(.Null, coded("bad-request", message)))?; continue }
+        }
+        if request.op == "shutdown" { send(answer(request.id, .Null))?; break }
+        if request.op == "ping" { send(pong(request.id))?; continue }
+        if request.op == "migrate" { send(migrated(conn, request.id))?; continue }
+        let reply = try { answer(request.id, hostdb.ops.execute(conn, request.op, request.params)?) } catch { f => refusal(request.id, fault_json(f)) }
+        send(reply)?
+    }
+    hostdb.migrations.clean_shutdown(conn)
+}

@@ -1,0 +1,99 @@
+namespace hostdb.reads
+
+// What a schedule run produced after a cursor: its last answer, and the files
+// that it changed. The items themselves stay in this process.
+pub fn run_results(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let thread = hostdb.need_text(params, "threadId")?
+    let cursor = params.int_at("cursor") ?? -2
+    if cursor < -1 || cursor > hostdb.MAX_SAFE { fail hostdb.failed("Invalid schedule result cursor") }
+    conn.begin_deferred()?
+    defer conn.finish()
+    let rows = hostdb.history.items_after(conn, thread, cursor)?
+    let summary = Option<str>.None
+    let i = rows.len()
+    // The streams of earlier answers are never loaded.
+    while i > 0 && summary is .None {
+        i -= 1
+        if rows[i].kind == "assistant_message" && (rows[i].parent ?? "").is_empty() {
+            summary = answer_text(hostdb.history.item_value(conn, thread, rows[i], hostdb.history.Parts {})?)
+        }
+    }
+    let files: Set<str> = Set.new()
+    for row in rows {
+        if row.kind != "file_change" || files.len() == 100 { continue }
+        if changed_path(hostdb.read_json(row.payload ?? "") ?? .Null) is .Some(path) { let _ = files.insert(path.clone()) }
+    }
+    conn.commit()?
+    hostdb.record([("summary", .maybe(summary)), ("changedFiles", .strings(files.items_view()))])
+}
+
+priv fn short_answer(text: str) -> Option<str> {
+    let trimmed = hostdb.trim(text)
+    if trimmed.is_empty() { .None } else { .Some(hostdb.js_slice(trimmed, 0, 2000)) }
+}
+priv fn answer_text(item: hostdb.J) -> Option<str> {
+    if item.get("streams") is .Some(streams) {
+        let live = short_answer(streams.str_at("assistant_text") ?? "")
+        if live is .Some(_) { return live }
+    }
+    let payload = item.get("payload")?
+    let content = payload.array_at("content")?
+    if !is_message(payload, content) { return .None }
+    let texts: Vec<str> = []
+    for block in content { if block.is_text("kind", "text") { texts.push((block.str_at("text") ?? "").to_owned()) } }
+    short_answer(std.text.join(texts, "\n"))
+}
+
+priv fn changed_path(v: hostdb.J) -> Option<str> {
+    let path = v.str_at("path")?
+    let kind = v.str_at("changeKind")?
+    if kind != "create" && kind != "edit" && kind != "delete" { return .None }
+    if v.has("status") && !v.is_text("status", "running") && !v.is_text("status", "success") { return .None }
+    if !text_or_missing(v, "errorMessage") { return .None }
+    if v.has("diffSummary") {
+        let diff = v.object_at("diffSummary")?
+        if (diff.int_at("added") ?? -1) < 0 || (diff.int_at("removed") ?? -1) < 0 { return .None }
+    }
+    .Some(path.to_owned())
+}
+
+// The parts of runtimeMessagePayloadSchema. A payload of another shape gives no
+// summary.
+priv fn has_text(v: hostdb.J, key: str) -> bool { v.str_at(key) is .Some(_) }
+priv fn text_or_missing(v: hostdb.J, key: str) -> bool { !v.has(key) || has_text(v, key) }
+priv fn name_or_missing(v: hostdb.J, key: str) -> bool { !v.has(key) || !(v.str_at(key) ?? "").is_empty() }
+priv fn all_items(v: hostdb.J, key: str, fits: (hostdb.J) -> bool) -> bool {
+    let .Some(items) = v.array_at(key) else { return false }
+    for x in items { if !fits(x) { return false } }
+    true
+}
+priv fn is_message(payload: hostdb.J, content: [hostdb.J]) -> bool {
+    for block in content { if !is_block(block) { return false } }
+    for key in ["displayAuthoritative", "turnIndependent", "automatic"] { if payload.has(key) && payload.bool_at(key) is .None { return false } }
+    if !name_or_missing(payload, "model") { return false }
+    if payload.get("questionAnswer") is .Some(answer) { if !name_or_missing(answer, "sourceItemId") || !all_items(answer, "questions", is_answer) { return false } }
+    if payload.get("replyForm") is .Some(form) { if (form.array_at("questions") ?? []).is_empty() || !all_items(form, "questions", is_form_question) { return false } }
+    true
+}
+priv fn is_answer(v: hostdb.J) -> bool {
+    has_text(v, "header") && has_text(v, "question") && text_or_missing(v, "customAnswer") && all_items(v, "selected", is_selection)
+}
+priv fn is_selection(v: hostdb.J) -> bool { has_text(v, "label") && text_or_missing(v, "description") }
+priv fn is_form_question(v: hostdb.J) -> bool {
+    has_text(v, "id") && has_text(v, "question") && v.has("options") && (v.present("options") is .None || all_items(v, "options", is_option))
+}
+priv fn is_option(v: hostdb.J) -> bool { has_text(v, "optionId") && has_text(v, "label") }
+priv fn is_block(v: hostdb.J) -> bool {
+    let sourced = !v.has("source") || v.is_text("source", "attachment") || v.is_text("source", "mention")
+    match v.str_at("kind") ?? "" {
+        "text" => has_text(v, "text"),
+        "skill" => has_text(v, "name") && has_text(v, "invocation") && name_or_missing(v, "pluginId") && name_or_missing(v, "pluginName"),
+        "mcp" => has_text(v, "name"),
+        "thread" => !(v.str_at("threadId") ?? "").is_empty() && has_text(v, "title"),
+        "diff_comment" => has_text(v, "path") && has_text(v, "body") && (v.int_at("lineNumber") ?? 0) > 0
+            && (v.is_text("side", "old") || v.is_text("side", "new")) && v.bool_at("staged") is .Some(_),
+        "image" => has_text(v, "mimeType") && has_text(v, "dataUrl") && text_or_missing(v, "path") && text_or_missing(v, "name") && sourced,
+        "file" => has_text(v, "path") && text_or_missing(v, "name") && text_or_missing(v, "mimeType") && sourced,
+        _ => false
+    }
+}

@@ -1,0 +1,160 @@
+namespace hostdb.history
+
+// The path that a client sends, or none when no place can match it.
+priv fn sent_path(items: [hostdb.J]) -> Option<Vec<hostdb.images.Step>> {
+    let path: Vec<hostdb.images.Step> = []
+    for item in items {
+        if item.as_str() is .Some(key) { path.push(.Key(key.to_owned())) }
+        else if item.as_unsigned() is .Some(i) { path.push(.Index(i)) }
+        else { return .None }
+    }
+    .Some(path)
+}
+priv fn same_path(a: [hostdb.images.Step], b: [hostdb.images.Step]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        let same = match (a[i], b[i]) { (.Key(x), .Key(y)) => x == y, (.Index(x), .Index(y)) => x == y, _ => false }
+        if !same { return false }
+    }
+    true
+}
+priv fn placed_at(conn: hostdb.Db, thread: str, item: str, payload: hostdb.J, path: [hostdb.images.Step]) -> Option<Placed> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    for image in placed_images(conn, thread, item, payload)? { if same_path(image.path, path) { return .Some(image.clone()) } }
+    .None
+}
+priv fn image_data(mime: str, data: str) -> hostdb.J {
+    let v = hostdb.J.object()
+    v.set_text("mime", mime)
+    v.set_text("data", data)
+    v
+}
+
+// The source of a preview job. The place must still hold the image that the
+// job was asked for, so that an old job never stores a newer image.
+priv fn preview_source(conn: hostdb.Db, thread: str, item: str, request: hostdb.J) -> hostdb.J needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    let .Some(sent) = request.array_at("path") else { return .Null }
+    let .Some(hash) = request.str_at("hash") else { return .Null }
+    let bytes = request.int_at("bytes") ?? 0
+    if sent.is_empty() || bytes < 1 || bytes > MAX_PREVIEW_BYTES { return .Null }
+    let raw = conn.find_text("SELECT payload FROM thread_runtime_items WHERE thread_id=? AND item_id=? AND octet_length(payload)<=? ",
+                             [.Text(thread), .Text(item), .Int(MAX_WIRE)])?
+    let .Some(payload) = parsed(raw) else { return .Null }
+    let .Some(path) = sent_path(sent) else { return .Null }
+    if hostdb.images.read_at(payload, path) is .Some(at) {
+        if at.as_str() is .Some(text) { return inline_source(text, bytes, hash) }
+    }
+    let .Some(image) = placed_at(conn, thread, item, payload, path)? else { return .Null }
+    if image.hash != hash || image.stub.int_at("bytes") != .Some(bytes) { return .Null }
+    let rows = conn.query("SELECT mime,raw_bytes FROM runtime_inline_image_blobs WHERE blob_hash=? AND length(raw_bytes)<=?", [.Text(hash), .Int(bytes)])?
+    defer rows.end()
+    if !rows.next()? { return .Null }
+    let mime = rows.text(0)?
+    image_data(mime, hostdb.images.encode64(rows.blob(1)?))
+}
+priv fn inline_source(text: str, bytes: i64, hash: str) -> hostdb.J needs { oscrypto.Native } {
+    if text.len().to_i64() != bytes || hostdb.sha256_hex(text) != hash { return .Null }
+    let .Some(class) = hostdb.images.classify(text) else { return .Null }
+    let start = hostdb.trim_start(text)
+    if start.len() < 5 || !std.bytes.eq_ignore_ascii_case(start, 0, 5, "data:") { return image_data(class.mime, text) }
+    let comma = std.bytes.find_byte(text, 0, text.len(), 44)
+    if comma == text.len() || !std.text.ascii_lower_str(text[0..comma].clone()).contains(";base64") { return .Null }
+    image_data(class.mime, text[comma + 1..text.len()])
+}
+
+// An item that keeps its stubs, with the checked facts about them beside it.
+priv fn preserved_item(conn: hostdb.Db, thread: str, row: Row, with_streams: bool) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let item = item_value(conn, thread, row, Parts { streams: with_streams })?
+    if !item.has("payload") { return item }
+    let payload = item.lift("payload")
+    let refs = hostdb.J.array()
+    let delta: i64 = 0
+    for image in placed_images(conn, thread, row.id, payload)? {
+        let bytes = image.stub.int_at("bytes") ?? 0
+        let v = hostdb.J.object()
+        v.set_text("hash", image.hash)
+        v.set("path", path_value(image.path))
+        v.set("mime", image.stub.copy_at("mime"))
+        v.set("bytes", .Int(bytes))
+        set_size(mut v, shown_size(conn, image)?)
+        delta += std.num.max(growth(bytes, image.stub), 0)
+        refs.push(v)
+    }
+    hostdb.exports.project_for_read(conn, thread, row.id, row.kind, mut payload, row.payload ?? "", delta)?
+    item.set("payload", payload)
+    if refs.len() > 0 { item.set("$$poracodeVerifiedImages", refs) }
+    item
+}
+
+// Resolve a place, never an id of an image that the caller sends.
+priv fn image_reference(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    conn.begin_deferred()?
+    defer conn.finish()
+    let found = resolve_reference(conn, params)?
+    conn.commit()?
+    found
+}
+priv fn stored_payload(conn: hostdb.Db, thread: str, item: str) -> Option<str> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.query("SELECT payload FROM thread_runtime_items WHERE thread_id=? AND item_id=?", [.Text(thread), .Text(item)])?
+    defer rows.end()
+    if rows.next()? { rows.text_opt(0)? } else { .None }
+}
+priv fn resolve_reference(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let thread = hostdb.need_text(params, "threadId")?
+    let item = hostdb.need_text(params, "itemId")?
+    let .Some(sent) = params.array_at("path") else { return .Null }
+    if sent.is_empty() { return .Null }
+    let mode = hostdb.need_text(params, "mode")?
+    let .Some(payload) = parsed(stored_payload(conn, thread, item)?) else { return .Null }
+    let .Some(path) = sent_path(sent) else { return .Null }
+    let v = hostdb.J.object()
+    if mode == "full" && hostdb.images.read_at(payload, path) is .Some(at) {
+        if at.as_str() is .Some(text) {
+            if hostdb.images.classify(text) is .None { return .Null }
+            v.set_text("kind", "inline")
+            v.set_text("value", text)
+            return v
+        }
+    }
+    let .Some(image) = placed_at(conn, thread, item, payload, path)? else { return .Null }
+    if mode == "metadata" {
+        if !conn.exists("SELECT 1 FROM runtime_inline_image_blobs WHERE blob_hash=?", [.Text(image.hash)])? { return .Null }
+        v.set_text("kind", "metadata")
+        v.set_text("hash", image.hash)
+        return v
+    }
+    let preview = mode == "preview"
+    if preview && (!params.is_text("hash", image.hash) || !image.stub.copy_at("bytes").same(params.copy_at("bytes"))) { return .Null }
+    if !preview && mode != "full" { fail hostdb.failed("Invalid image read mode.") }
+    let rows = conn.query("SELECT mime,raw_bytes FROM runtime_inline_image_blobs WHERE blob_hash=?1 AND (?2=0 OR (encoding!='raw_svg' AND length(raw_bytes) BETWEEN 1 AND ?3))",
+                          [.Text(image.hash), hostdb.flag(preview), .Int(params.int_at("bytes") ?? 0)])?
+    defer rows.end()
+    if !rows.next()? { return .Null }
+    v.set_text("kind", "blob")
+    v.set_text("hash", image.hash)
+    v.set("mime", .Str(rows.text(0)?))
+    v.set("data", .Str(hostdb.images.encode64(rows.blob(1)?)))
+    v
+}
+
+// The MIME type and the bytes of a reference that was read in full.
+pub fn decode_reference(v: hostdb.J) -> Option<(str, Vec<u8>)> {
+    let kind = v.str_at("kind") ?? ""
+    if kind == "blob" {
+        let .Some(mime) = v.str_at("mime") else { return .None }
+        let .Some(data) = v.str_at("data") else { return .None }
+        let .Some(bytes) = hostdb.images.decode64(data) else { return .None }
+        return .Some((mime.to_owned(), bytes))
+    }
+    if kind != "inline" { return .None }
+    let .Some(value) = v.str_at("value") else { return .None }
+    let .Some(class) = hostdb.images.classify(value) else { return .None }
+    if class.kind == .RawSvg { return .Some((class.mime.clone(), std.bytes.of_str(value))) }
+    let from: u64 = 0
+    if class.kind == .DataUrl {
+        let comma = std.bytes.find_byte(value, 0, value.len(), 44)
+        if comma == value.len() || !std.text.ascii_lower_str(value[0..comma].clone()).ends_with(";base64") { return .None }
+        from = comma + 1
+    }
+    let .Some(bytes) = hostdb.images.decode64(std.text.join(hostdb.words(value[from..value.len()]), "")) else { return .None }
+    .Some((class.mime.clone(), bytes))
+}

@@ -1,5 +1,6 @@
 """Reproduce the qualified Blood toolchain and C inputs without writing Rust resources."""
 import argparse
+import contextlib
 import hashlib
 import os
 from pathlib import Path
@@ -46,14 +47,16 @@ def extract(url, sha, directory):
 
 def compiler(install):
     archive, digest = TOOLCHAINS[(sys.platform, CPU)]
+    directory = ROOT / "tmp/blood-toolchain"
     if install:
-        directory = ROOT / "tmp/blood-toolchain"
         directory.mkdir(parents=True, exist_ok=True)
         extract(f"https://github.com/anomalyco/blood/releases/download/v{VERSION}/blood-{VERSION}-{archive}", digest, directory)
+    if install or (directory.is_dir() and not os.environ.get("BLOOD")):
         binary, = [p for p in directory.rglob("blood.exe" if os.name == "nt" else "blood") if p.is_file()]
     else:
         binary = os.environ.get("BLOOD") or shutil.which("blood") or str(Path.home() / ".blood/bin/blood")
-    if sp.check_output([binary, "--version"], text=True).split()[:2] != ["blood", VERSION]:
+    # An installed compiler hands over to the version that the workspace asks for.
+    if sp.check_output([binary, "--version"], cwd=WORKSPACE, text=True).split()[:2] != ["blood", VERSION]:
         raise RuntimeError(f"Blood {VERSION} is required")
     os.environ["BLOOD"] = str(binary)
 
@@ -128,10 +131,10 @@ def musl(prefix, work):
         run("make", "-C", part, "install", cwd=src, **env)
     triple = CPU + "-unknown-linux-musl"
     key = triple.replace("-", "_")
-    deps = cargo(triple, "git-helper", LIBZ_SYS_STATIC="1", **{
+    deps = cargo(triple, "git-helper", "execd", LIBZ_SYS_STATIC="1", **{
         f"CC_{key}": "musl-gcc", f"CFLAGS_{key}": f"-I{kernel} -O2 -fPIC",
         f"CARGO_TARGET_{key.upper()}_LINKER": "musl-gcc"}) / "build"
-    for pattern in ("libgit2-sys*/**/out/build/libgit2.a", "libz-sys*/**/out/lib/libz.a"):
+    for pattern in ("libgit2-sys*/**/out/build/libgit2.a", "libz-sys*/**/out/lib/libz.a", "libsqlite3-sys*/**/out/libsqlite3.a"):
         archive, = deps.glob(pattern)
         shutil.copyfile(archive, lib / archive.name)
     for pattern in ("libgit2-sys*/**/out/include/git2*", "libz-sys*/**/out/include/z*.h"):
@@ -142,13 +145,42 @@ def musl(prefix, work):
                 shutil.copyfile(path, include / path.name)
 
 
+@contextlib.contextmanager
+def linux_linker():
+    with tempfile.TemporaryDirectory() as directory:
+        # UPSTREAM(blood/packed-relocations-linker): select a linker that knows the relocation option.
+        clang = Path(directory) / "blood-clang"
+        clang.write_text('#!/bin/sh\nexec clang -fuse-ld=lld "$@"\n')
+        clang.chmod(0o700)
+        yield str(clang)
+
+
+def verify_hostdb():
+    """Compare the storage writer that was just built with the Rust one of this system."""
+    triple, env = {
+        "darwin": ("aarch64-apple-darwin", {"MACOSX_DEPLOYMENT_TARGET": "15.0"}),
+        # The error texts of musl differ from the ones of glibc, and the Blood program uses musl.
+        "linux": (CPU + "-unknown-linux-musl", {f"CC_{CPU}_unknown_linux_musl": "musl-gcc", "BLOOD_MUSL_PREFIX": str(CACHE / "musl"), "BLOOD_MUSL_CC": "clang"}),
+        "win32": ("x86_64-pc-windows-msvc", {"CARGO_ENCODED_RUSTFLAGS": "-C\x1ftarget-feature=+crt-static"}),
+    }[sys.platform]
+    # A target folder of its own holds exactly one copy of each library.
+    target = TARGET.with_name("blood-hostdb")
+    env |= dict(CARGO_TARGET_DIR=str(target), CARGO_BUILD_BUILD_DIR=str(target))
+    run("cargo", "build", "--locked", "--profile", "ci-release", "--target", triple, "-p", "poracode-hostdb-writer", cwd=NATIVE, **env)
+    env["RUST_BIN_DIR"] = str(target / triple / "ci-release")
+    with linux_linker() if sys.platform == "linux" else contextlib.nullcontext() as linker:
+        env["BLOOD_CC"] = linker or shutil.which("clang") or "clang"
+        run(sys.executable, "scripts/test_verify_hostdb_writer.py", **env)
+        run(sys.executable, "scripts/verify_hostdb_writer.py", **env)
+
+
 def build():
     if sys.platform == "darwin":
         # UPSTREAM(blood/macos-deployment-floor): match the minimum that Blood writes.
         os.environ["MACOSX_DEPLOYMENT_TARGET"] = "15.0"
         native = cargo("aarch64-apple-darwin", "git-helper", "execd")
         intel = cargo("x86_64-apple-darwin", "credstore", "usage-scanner", "relay", "git-helper", "mcp-relay", "execd",
-                      "hook", "chrome-native-host")
+                      "hook", "chrome-native-host", "hostdb-writer")
         run(sys.executable, "scripts/build.py", RUST_BIN_DIR=str(native))
         run(sys.executable, "scripts/macos_universal.py", intel)
         return
@@ -162,13 +194,9 @@ def build():
             (work / "prefix").rename(prefix)
     if linux:
         native = cargo(CPU + "-unknown-linux-gnu", "git-helper", "execd")
-        with tempfile.TemporaryDirectory() as directory:
-            # UPSTREAM(blood/packed-relocations-linker): select a linker that knows the relocation option.
-            clang = Path(directory) / "blood-clang"
-            clang.write_text('#!/bin/sh\nexec clang -fuse-ld=lld "$@"\n')
-            clang.chmod(0o700)
+        with linux_linker() as clang:
             run(sys.executable, "scripts/build.py", "--linux-musl-prefix", prefix, RUST_BIN_DIR=str(native),
-                BLOOD_CC=str(clang), BLOOD_MUSL_CC="clang")
+                BLOOD_CC=clang, BLOOD_MUSL_CC="clang")
     else:
         native = cargo("x86_64-pc-windows-msvc", "git-helper", "execd",
                        CARGO_ENCODED_RUSTFLAGS="-C\x1ftarget-feature=+crt-static", LIBZ_SYS_STATIC="1")
@@ -180,6 +208,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--install", action="store_true", help="Install the checksum-pinned compiler into the CI scratch directory")
+    mode.add_argument("--verify-hostdb", action="store_true", help="Compare the built storage writer with the Rust one on this system")
     mode.add_argument("--verify-staged", action="store_true", help="Run the real host resolver against the finished package")
     args = parser.parse_args()
     if os.name == "nt":
@@ -187,6 +216,9 @@ if __name__ == "__main__":
     if args.verify_staged:
         run("cargo", "test", "--locked", "--profile", "ci-release", "-p", "poracode-hello", "--lib",
             "backend::tests::staged_bundle_matches_host_contract", "--", "--ignored", "--exact", cwd=NATIVE)
+    elif args.verify_hostdb:
+        compiler(False)
+        verify_hostdb()
     else:
         compiler(args.install)
         build()

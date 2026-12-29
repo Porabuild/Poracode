@@ -1,0 +1,66 @@
+namespace hostdb.writes
+
+priv fn folder_key(path: str, windows: bool) -> str {
+    let end = path.len()
+    while end > 0 && (path.byte(end - 1) == 47 || path.byte(end - 1) == 92) { end -= 1 }
+    let plain = hostdb.own(path[0..end]).replace("\\", "/")
+    if windows { hostdb.lowercase(plain) } else { plain }
+}
+
+priv const AMBIGUOUS: u64 = std.u64.MAX
+priv struct Moved { id: str, tree: u64 }
+priv fn moved_threads(conn: hostdb.Db, project: str, windows: bool, trees: [hostdb.J]) -> Vec<Moved> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let paths: Map<str, u64> = Map.new()
+    let branches: Map<str, u64> = Map.new()
+    for i in 0..trees.len() {
+        let key = folder_key(trees[i].str_at("path") ?? "", windows)
+        if !paths.contains(key) { paths.insert(key, i) }
+        let branch = trees[i].owned_at("branch") ?? ""
+        if trees[i].is_true("isMain") || branch.is_empty() || branch == "detached" { continue }
+        paths_or_twice(mut branches, branch, i)
+    }
+    let found: Vec<Moved> = []
+    let rows = conn.query("SELECT id,worktree_path,worktree_branch FROM threads WHERE project_id=? AND worktree_path IS NOT NULL ORDER BY rowid", [.Text(project)])?
+    defer rows.end()
+    while rows.next()? {
+        let path = rows.text(1)?
+        let branch = rows.text_opt(2)?
+        let at = paths.lookup_str(folder_key(path, windows)) ?? (if branch is .Some(b) { branches.lookup_str(b) ?? AMBIGUOUS } else { AMBIGUOUS })
+        if at == AMBIGUOUS || trees[at].is_true("isMain") { continue }
+        let same = trees[at].is_text("path", path) && (if branch is .Some(b) { trees[at].is_text("branch", b) } else { false })
+        if !same { found.push(Moved { id: rows.text(0)?, tree: at }) }
+    }
+    found
+}
+// A branch that two worktrees show identifies neither.
+priv fn paths_or_twice(mut branches: Map<str, u64>, branch: str, i: u64) {
+    let place = if branches.contains_str(branch) { AMBIGUOUS } else { i }
+    branches.insert(branch.clone(), place)
+}
+
+// Point threads at the worktrees that Git listed. The path decides first, then
+// a branch that only one linked worktree has.
+pub fn reconcile_worktrees(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let project = hostdb.need_text(params, "projectId")?
+    let tree = Record { name: "Tree", fields: [field("path", .Text), field("branch", .Text), field("isMain", .Flag)] }
+    let listing = decoded_or(params.copy_at("worktrees"), list(.Row(tree)), "Invalid worktree listing")?
+    let trees = listing.as_array() ?? []
+    conn.begin()?
+    defer conn.finish()
+    let .Some(kind) = conn.find_text("SELECT location_kind FROM projects WHERE id=?", [.Text(project)])? else { return .Null }
+    if params.has("location") {
+        let p = place_of_project(params)
+        let current = conn.holds(r#"SELECT location_kind=? AND location_path IS ? AND location_distro IS ?
+                AND location_linux_path IS ? AND location_unc_path IS ? FROM projects WHERE id=?"#,
+                [.Text(p.kind), hostdb.text_or_null(p.path), hostdb.text_or_null(p.distro), hostdb.text_or_null(p.linux), hostdb.text_or_null(p.unc), .Text(project)])?
+        if !current { return .Null }
+    }
+    let moved = moved_threads(conn, project, kind == "windows", trees)?
+    for m in moved {
+        let changed = conn.run_cached("UPDATE threads SET worktree_path=?,worktree_branch=? WHERE id=? AND project_id=?",
+                                      [trees[m.tree].text_arg("path"), trees[m.tree].text_arg("branch"), .Text(m.id), .Text(project)])?
+        if changed != 1 { fail hostdb.failed("Worktree link update failed") }
+    }
+    conn.commit()?
+    .Arr([hostdb.J.Str(m.id.clone()) for m in moved])
+}

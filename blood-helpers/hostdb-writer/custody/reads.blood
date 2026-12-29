@@ -1,0 +1,104 @@
+namespace hostdb.custody
+
+pub fn read(owner: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let db = journal(owner, requested_path(params)?, false)?
+    defer db.close()
+    db.begin_deferred()?
+    defer db.finish()
+    let result = answer(db, params)?
+    db.commit()?
+    result
+}
+
+// One query inside the transaction of the caller.
+pub fn answer(db: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let root = check_authority(db, params)?
+    match params.text_at("query") {
+        "projection" => projection(db)?,
+        "executorWitness" => executor_witness(db)?,
+        "launchEvidence" => launch_evidence(db, params)?,
+        "operation" => one_row(db, OPERATION, loose_uuid(params, "operationId")?, OPERATION_NAMES)?,
+        "claim" => one_row(db, "$CLAIM execution_generation_id=?1", loose_uuid(params, "executionGenerationId")?, CLAIM_NAMES)?,
+        "scopeClaim" => {
+            let scope = text_or(params, "scopeKey", "Missing execution scope")?
+            one_row(db, "$CLAIM scope_kind='controlled-windows-terminal' AND scope_key=?1 AND state<>'retired'", scope, CLAIM_NAMES)?
+        },
+        "recoveryBlockedScopes" => recovery_blocked(db, params)?,
+        "wslRecovery" => wsl_snapshot(db, root)?,
+        "recoveryExecutorBinding" => one_row(db, BINDING, root, BINDING_NAMES)?,
+        "recoveryClaim" => recovery_claim(db, params)?,
+        _ => fail hostdb.failed("Unknown execution custody read")
+    }
+}
+
+// Every column is of a strict table, so the value of a cell has its type.
+pub fn cells(rows: hostdb.Rows, names: [str]) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let found = hostdb.J.object()
+    for i in 0..names.len() {
+        let cell = rows.cell(i)
+        // Refuse text that is not UTF-8.
+        if cell is .Broken(_) { let _ = rows.text(i)? }
+        found.set(names[i], hostdb.migrations.cell_json(cell))
+    }
+    found
+}
+priv fn one_row(db: hostdb.Db, sql: str, key: str, names: [str]) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = db.query(sql, [.Text(key)])?
+    defer rows.end()
+    if rows.next()? { cells(rows, names)? } else { .Null }
+}
+
+priv const OPERATION: str = r#"SELECT operation_id, execution_generation_id, scope_kind, scope_key, kind, request_digest,
+    root_epoch, operation_seq, lease_id, controller_incarnation, state
+    FROM execution_operations WHERE operation_id=?1"#
+priv const OPERATION_NAMES: [str; 11] = [
+    "operationId", "executionGenerationId", "scopeKind", "scopeKey", "kind", "requestDigest", "rootEpoch", "operationSeq", "leaseId",
+    "controllerIncarnation", "state"
+]
+priv const CLAIM: str = "SELECT execution_generation_id, root_id, scope_kind, scope_key, launch_digest, root_epoch,
+    lease_id, executor_instance_id, os_pid, os_creation_time, job_name, executor_kind, wsl_distro, wsl_pid,
+    wsl_process_start, wsl_daemon_instance_id, stream_generation_id, output_byte_high_water, state, desired_state
+    FROM execution_claims WHERE"
+priv const CLAIM_NAMES: [str; 20] = [
+    "executionGenerationId", "rootId", "scopeKind", "scopeKey", "launchDigest", "rootEpoch", "leaseId", "executorInstanceId", "pid",
+    "creationTicks", "jobName", "executorKind", "wslDistro", "wslPid", "wslProcessStart", "wslDaemonInstanceId", "streamGenerationId",
+    "outputByteHighWater", "state", "desiredState"
+]
+priv const BINDING: str = r#"SELECT executor_instance_id,root_id,pipe_endpoint,control_key,
+    highest_minted_controller_incarnation,executor_store_id,pid,boot_id,process_creation_time
+    FROM executor_instances WHERE root_id=?1 AND pipe_endpoint IS NOT NULL
+    AND control_key IS NOT NULL AND process_creation_time IS NOT NULL
+    ORDER BY created_at DESC,rowid DESC LIMIT 1"#
+priv const BINDING_NAMES: [str; 9] = [
+    "executorInstanceId", "rootId", "pipeEndpoint", "controlKey", "highestMintedControllerIncarnation", "executorStoreId", "pid", "bootId",
+    "creationTicks"
+]
+
+pub fn executor_witness(db: hostdb.Db) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = db.query(r#"SELECT executor_store_id, highest_admitted_operation_seq FROM executor_instances
+        ORDER BY highest_admitted_operation_seq DESC, rowid DESC LIMIT 1"#, [])?
+    defer rows.end()
+    if rows.next()? { cells(rows, ["executorStoreId", "highestAdmittedOperationSeq"])? } else { .Null }
+}
+
+// The process identity and a lease rotation that is still open, from one snapshot.
+priv fn recovery_claim(db: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let generation = loose_uuid(params, "executionGenerationId")?
+    let rows = db.query(r#"SELECT c.state,c.desired_state,c.executor_instance_id,c.scope_key,c.os_pid,c.os_creation_time,
+        c.job_name,c.lease_id,c.launch_digest,o.operation_id,o.operation_seq,o.lease_id
+        FROM execution_claims c LEFT JOIN execution_operations o ON o.operation_id=(
+        SELECT operation_id FROM execution_operations WHERE execution_generation_id=c.execution_generation_id
+        AND kind='re-adopt' AND state='ambiguous' ORDER BY operation_seq DESC LIMIT 1)
+        WHERE c.execution_generation_id=?1"#, [.Text(generation)])?
+    defer rows.end()
+    if !rows.next()? { return .Null }
+    let found = cells(rows, ["state", "desiredState", "executorInstanceId", "scopeKey", "pid", "creationTicks", "jobName", "leaseId", "launchDigest"])?
+    if rows.is_null(9) { found.set("ambiguous", .Null) } else {
+        let open = hostdb.J.object()
+        open.set_text("operationId", rows.text(9)?)
+        open.set("operationSeq", hostdb.J.maybe_int(rows.int_opt(10)?))
+        open.set("leaseId", hostdb.J.maybe(rows.text_opt(11)?))
+        found.set("ambiguous", open)
+    }
+    found
+}

@@ -1,0 +1,95 @@
+namespace hostdb.writes
+
+// An import is journaled in the transaction that creates its thread. Neither
+// an abort nor a recovery may delete a reused id, or a conversation that went
+// on outside of the import.
+priv const OLD_IMPORT: str = "host-session-import-pending:v1:"
+priv const IMPORT: str = "host-session-import-pending:v2:"
+
+priv fn find_import(conn: hostdb.Db, path: str, agent: str, session: str) -> Option<hostdb.J> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.query(r#"SELECT id,project_id,EXISTS(SELECT 1 FROM app_state WHERE key IN (?4||threads.id,?5||threads.id))
+           FROM threads WHERE
+           CASE WHEN json_valid(config) THEN json_extract(config,'$.importedFrom.path') END=?1
+           OR (agent_kind=?2 AND CASE WHEN json_valid(session_ref)
+               THEN json_extract(session_ref,'$.providerSessionId') END=?3)
+           ORDER BY sort_order,rowid LIMIT 1"#, [.Text(path), .Text(agent), .Text(session), .Text(IMPORT), .Text(OLD_IMPORT)])?
+    defer rows.end()
+    if !rows.next()? { return .None }
+    .Some(hostdb.record([("id", .Str(rows.text(0)?)), ("projectId", .Str(rows.text(1)?)), ("pending", .Bool(rows.flag(2)?))]))
+}
+
+pub fn validate_import(conn: hostdb.Db, thread: hostdb.J) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let created = hostdb.need_text(thread, "createdAt")?
+    let source = thread.copy_at("config").copy_at("importedFrom")
+    let path = hostdb.need_text(source, "path")?
+    let agent = hostdb.need_text(thread, "agentKind")?
+    let session = hostdb.need_text(thread.copy_at("sessionRef"), "providerSessionId")?
+    if !source.is_text("importedAt", created) { fail hostdb.failed("Invalid import timestamp") }
+    if find_import(conn, path, agent, session)? is .Some(_) { fail hostdb.failed("Session already imported") }
+}
+// Journal the import. Returns the owner that may settle it.
+pub fn begin_import(conn: hostdb.Db, id: str) -> str needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let key = "$IMPORT$id"
+    conn.text("INSERT INTO app_state(key,value) SELECT ?,workspace_owner_incarnation FROM threads WHERE id=? RETURNING value", [.Text(key), .Text(id)])?
+}
+
+pub fn inspect_import(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    conn.begin_deferred()?
+    defer conn.finish()
+    let project = hostdb.need_text(params, "projectId")?
+    let has_project = conn.has_project(project)?
+    let has_thread = conn.holds("SELECT EXISTS(SELECT 1 FROM threads WHERE id=?)", [params.text_arg("threadId")])?
+    let existing: hostdb.J = .Null
+    if has_project && !has_thread {
+        let path = hostdb.need_text(params, "path")?
+        let agent = hostdb.need_text(params, "agentKind")?
+        let session = hostdb.need_text(params, "providerSessionId")?
+        existing = find_import(conn, path, agent, session)? ?? hostdb.J.Null
+    }
+    conn.commit()?
+    hostdb.record([("projectExists", .Bool(has_project)), ("threadExists", .Bool(has_thread)), ("existing", existing)])
+}
+
+priv fn discard_imports(conn: hostdb.Db, prefix: str, id: Option<str>) -> i64 needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let pattern = "$prefix*"
+    conn.run(r#"DELETE FROM threads WHERE id IN (
+        SELECT substr(key,length(?1)+1) FROM app_state WHERE key GLOB ?2)
+        AND (?3 IS NULL OR id=?3)
+        AND EXISTS (SELECT 1 FROM app_state
+          WHERE key=?1 || threads.id AND value=CASE WHEN ?4 THEN threads.created_at ELSE threads.workspace_owner_incarnation END
+          AND CASE WHEN json_valid(threads.config)
+            THEN json_extract(threads.config,'$.importedFrom.importedAt') END=threads.created_at)
+        AND NOT EXISTS(SELECT 1 FROM thread_runtime_items
+          WHERE thread_id=threads.id AND item_id NOT GLOB 'import-*')"#,
+             [.Text(prefix), .Text(pattern), hostdb.text_or_null(id), hostdb.flag(prefix == OLD_IMPORT)])?
+}
+// Markers of old apps hold only a time. New ones also tell a row apart that
+// was restored with the same id and time.
+priv fn recover_imports(conn: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    for prefix in [OLD_IMPORT, IMPORT] {
+        let _ = discard_imports(conn, prefix, .None)?
+        let pattern = "$prefix*"
+        let _ = conn.run("DELETE FROM app_state WHERE key GLOB ?", [.Text(pattern)])?
+    }
+}
+
+pub fn settle_import(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let id = hostdb.need_text(params, "threadId")?
+    let key = "$IMPORT$id"
+    let owner = hostdb.need_text(params, "owner")?
+    conn.begin()?
+    defer conn.finish()
+    let deleted = false
+    match hostdb.need_text(params, "action")? {
+        "abort" => { deleted = discard_imports(conn, IMPORT, .Some(id))? == 1 },
+        "complete" => {
+            let owned = conn.holds(r#"SELECT EXISTS(SELECT 1 FROM threads WHERE id=?1 AND workspace_owner_incarnation=?2
+                AND CASE WHEN json_valid(config) THEN json_extract(config,'$.importedFrom.importedAt') END=created_at)"#, [.Text(id), .Text(owner)])?
+            if !owned { fail hostdb.failed("Import target changed") }
+        },
+        _ => fail hostdb.failed("Unknown import action")
+    }
+    if conn.run("DELETE FROM app_state WHERE key=? AND value=?", [.Text(key), .Text(owner)])? != 1 { fail hostdb.failed("Session import marker changed") }
+    conn.commit()?
+    hostdb.record([("deleted", .Bool(deleted))])
+}

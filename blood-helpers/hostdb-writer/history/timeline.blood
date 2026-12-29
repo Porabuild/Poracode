@@ -1,0 +1,189 @@
+namespace hostdb.history
+
+const NAMED_TOOLS: [str; 4] = ["tool_call", "mcp_tool_call", "image_view", "dynamic_tool_call"]
+const GROUPED: [str; 8] = ["tool_call", "mcp_tool_call", "image_view", "dynamic_tool_call", "command_execution", "file_change", "web_search", "reasoning"]
+const HIDDEN: [str; 4] = ["plan", "goal", "error", "pending_request"]
+const SCAN_ROWS: i64 = 200
+const MAX_PAGE_ROWS: u64 = 5000
+
+// How the timeline shows an item: not at all, in a group of tool calls, or on
+// its own. Hidden items do not end a group.
+@derive(Copy, Eq)
+pub enum Shown { Hidden, Group, Item }
+
+// Any tool name or server id of an MCP tool.
+pub fn is_mcp_tool(payload: hostdb.J) -> bool {
+    if !(payload.str_at("serverId") ?? "").is_empty() { return true }
+    let .Some(name) = payload.str_at("name") else { return false }
+    (name.starts_with("mcp__") && has_two_parts(name[5..name.len()], "__")) || has_two_parts(name, "-mcp-server-")
+}
+// Both parts must have text, also when the first one starts with the mark.
+priv fn has_two_parts(s: str, mark: str) -> bool {
+    if s.is_empty() { return false }
+    let at = s.find_from(mark, std.text.decode_char(s, 0).len) catch { NotFound { .. } => return false }
+    at + mark.len() < s.len()
+}
+pub fn is_agent_tool(payload: hostdb.J) -> bool {
+    if is_mcp_tool(payload) || payload.is_true("isCrossagent") { return false }
+    if payload.is_true("isSubAgent") || payload.is_text("name", "Workflow") { return true }
+    let .Some(args) = payload.object_at("args") else { return false }
+    for key in ["subagent_type", "agent_type", "agentType"] { if !(args.str_at(key) ?? "").is_empty() { return true } }
+    false
+}
+
+priv fn has_content(conn: hostdb.Db, thread: str, item: str, stream: str) -> bool needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.cached("SELECT text FROM thread_runtime_item_stream_chunks WHERE thread_id = ? AND item_id = ? AND stream = ?", [.Text(thread), .Text(item), .Text(stream)])?
+    defer rows.end()
+    while rows.next()? { if !hostdb.loose_trim(rows.text(0)?).is_empty() { return true } }
+    false
+}
+// Whether a stream has more than space. An indexed head knows it already.
+priv fn stream_has_content(conn: hostdb.Db, thread: str, item: str, stream: str, seed: Option<str>) -> bool needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let key = hostdb.J.string(stream).script()
+    let head = conn.find_int("SELECT head_has_content FROM thread_runtime_item_stream_heads WHERE thread_id = ? AND item_id = ? AND stream_key = ?",
+                             [.Text(thread), .Text(item), .Text(key)])?
+    if head == .Some(1) { return true }
+    let indexed = head is .Some(_) || conn.exists("SELECT 1 FROM thread_runtime_item_stream_heads WHERE thread_id = ? AND item_id = ? LIMIT 1", [.Text(thread), .Text(item)])?
+    if !indexed && parsed(seed) is .Some(v) { if !hostdb.loose_trim(v.str_at(stream) ?? "").is_empty() { return true } }
+    has_content(conn, thread, item, stream)?
+}
+
+priv fn classify_row(conn: hostdb.Db, thread: str, row: Row, has_children: bool, has_refs: bool) -> Shown needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if row.parent is .Some(_) || hostdb.listed(HIDDEN, row.kind) { return .Hidden }
+    if row.kind == "reasoning" && row.state == "completed" && !stream_has_content(conn, thread, row.id, "reasoning_text", row.streams)? { return .Hidden }
+    let payload: hostdb.J = .Null
+    if hostdb.listed(NAMED_TOOLS, row.kind) {
+        payload = parsed(row.payload) ?? hostdb.J.Null
+        if hostdb.loose_trim(payload.str_at("name") ?? "").is_empty() { return .Hidden }
+    }
+    if !hostdb.listed(GROUPED, row.kind) || has_children { return .Item }
+    if payload.is_null() { return .Group }
+    if is_agent_tool(payload) { return .Item }
+    let has_stubs = has_refs && (row.payload ?? "").contains(hostdb.images.STUB_MARKER)
+    if shows_image(conn, thread, row.id, payload, has_stubs)? { .Item } else { .Group }
+}
+
+// Where a page comes from: the rows behind a position, newest first, and how
+// the timeline shows each. A bounded read leaves the texts out of the rows and
+// loads them only to classify one, so a long group does not stay in memory.
+pub struct Source {
+    thread: str
+    has_refs: bool
+    parents: Map<str, bool>
+    light: bool = false
+    conversation: bool = false
+    probes: Map<str, Probe>
+}
+@derive(Copy)
+pub struct Probe { shown: Shown, delta: i64 }
+
+priv fn full_source(conn: hostdb.Db, thread: str) -> Source needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let parents: Map<str, bool> = Map.new()
+    for id in conn.texts("SELECT DISTINCT parent_item_id FROM thread_runtime_items WHERE thread_id = ? AND parent_item_id IS NOT NULL", [.Text(thread)])? {
+        parents.insert(id.clone(), true)
+    }
+    Source { thread: thread.clone(), has_refs: has_image_refs(conn, thread)?, parents, probes: Map.new() }
+}
+priv fn light_source(conn: hostdb.Db, thread: str, conversation: bool) -> Source needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    Source { thread: thread.clone(), has_refs: has_image_refs(conn, thread)?, parents: Map.new(), light: true, conversation, probes: Map.new() }
+}
+pub fn Source.rows(s: Source, conn: hostdb.Db, before: Option<i64>, limit: i64) -> Vec<Row> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if s.light { return light_rows(conn, s.thread, s.conversation, before, limit)? }
+    if before is .Some(at) { return items(conn, "AND position < ? ORDER BY position DESC LIMIT ?", [.Text(s.thread), .Int(at), .Int(limit)])? }
+    items(conn, "ORDER BY position DESC LIMIT ?", [.Text(s.thread), .Int(limit)])?
+}
+priv fn light_rows(conn: hostdb.Db, thread: str, conversation: bool, before: Option<i64>, limit: i64) -> Vec<Row> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let chosen = if conversation { TOP_LEVEL } else { "1" }
+    let children = if conversation { "0" } else { "EXISTS(SELECT 1 FROM thread_runtime_items child WHERE child.thread_id=i.thread_id AND child.parent_item_id=i.item_id)" }
+    let place = if before is .Some(_) { "AND position < ?3" } else { "" }
+    let args: Vec<hostdb.Arg> = [.Text(thread), .Int(limit)]
+    if before is .Some(at) { args.push(.Int(at)) }
+    let rows = conn.cached("SELECT item_id,position,type,state,NULL,NULL,parent_item_id,$children
+            FROM thread_runtime_items i WHERE thread_id=?1 $place AND $chosen ORDER BY position DESC LIMIT ?2", args)?
+    defer rows.end()
+    let found: Vec<Row> = []
+    while rows.next()? {
+        let row = read_row(rows)?
+        row.has_children = rows.flag(7)?
+        found.push(row)
+    }
+    found
+}
+pub fn Source.shown(mut s: Source, conn: hostdb.Db, row: Row) -> Shown needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if !s.light { return classify_row(conn, s.thread, row, s.parents.contains_str(row.id), s.has_refs)? }
+    if s.probes.get_view_str(row.id) is .Some(known) { return known.shown }
+    let whole = row.clone()
+    let named = hostdb.listed(NAMED_TOOLS, row.kind)
+    if named || (row.kind == "reasoning" && row.state == "completed") {
+        let rows = conn.cached("SELECT CASE WHEN ?3 THEN payload ELSE streams END FROM thread_runtime_items WHERE thread_id=?1 AND item_id=?2",
+                               [.Text(s.thread), .Text(row.id), hostdb.flag(named)])?
+        defer rows.end()
+        rows.expect()?
+        if named { whole.payload = rows.text_opt(0)? } else { whole.streams = rows.text_opt(0)? }
+    }
+    let shown = classify_row(conn, s.thread, whole, row.has_children, s.has_refs)?
+    s.probes.insert(row.id.clone(), Probe { shown, delta: packing_delta(whole.payload) })
+    shown
+}
+pub fn Source.delta(s: Source, id: str) -> i64 { if s.probes.get_view_str(id) is .Some(known) { known.delta } else { 0 } }
+
+pub struct Selection { pub rows: Vec<Row>, pub more: bool }
+
+// The newest rows, at most `limit` of them and what still belongs to the last
+// group. With a target the page ends when it has that many timeline entries.
+pub fn select_page(conn: hostdb.Db, mut source: Source, before: Option<i64>, limit: i64, target: Option<i64>) -> Selection needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if target is .Some(entries) { return select_entries(conn, mut source, before, limit, entries)? }
+    let rows: Vec<Row> = []
+    let ahead: Vec<Row> = []
+    for row in move source.rows(conn, before, one_more(limit))? { if rows.len().to_i64() < limit { rows.push(row) } else { ahead.push(row) } }
+    while !rows.is_empty() {
+        if source.shown(conn, rows[rows.len() - 1])? == .Item || ahead.is_empty() { break }
+        // The rest of a group belongs to this page.
+        let rest: Vec<Row> = []
+        for row in move std.mem.replace(mut ahead, []) {
+            if rest.is_empty() && source.shown(conn, row)? != .Item { rows.push(row) } else { rest.push(row) }
+        }
+        ahead = rest
+        if !ahead.is_empty() { break }
+        ahead = source.rows(conn, .Some(rows[rows.len() - 1].position), SCAN_ROWS)?
+    }
+    Selection { more: !ahead.is_empty(), rows }
+}
+// Rust wraps here too: the largest limit becomes negative, and SQLite reads
+// that as no limit.
+priv fn one_more(limit: i64) -> i64 { if limit == std.i64.MAX { std.i64.MIN } else { limit + 1 } }
+
+priv fn select_entries(conn: hostdb.Db, mut source: Source, before: Option<i64>, limit: i64, target: i64) -> Selection needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let page: Vec<Row> = []
+    let entries: i64 = 0
+    let grouped = false
+    let ending = false
+    let cursor = before
+    let more = false
+    while true {
+        let size = if ending { SCAN_ROWS } else { limit }
+        let rows = source.rows(conn, cursor, one_more(size))?
+        let ahead = rows.len().to_i64() > size
+        if ahead { rows.truncate(size.to_u64()) }
+        // Without older rows the answer of the scan before counts.
+        if rows.is_empty() { break }
+        let left = rows.len()
+        for row in move rows {
+            let shown = source.shown(conn, row)?
+            if ending && shown == .Item { return Selection { rows: page, more: true } }
+            cursor = .Some(row.position)
+            page.push(row)
+            left -= 1
+            if ending { continue }
+            if shown == .Item || (shown == .Group && !grouped) { entries += 1 }
+            if shown != .Hidden { grouped = shown == .Group }
+            if entries >= target {
+                ending = grouped
+                if !ending { return Selection { rows: page, more: left > 0 || ahead } }
+            }
+        }
+        more = ahead
+        if !more || (page.len() >= MAX_PAGE_ROWS && !ending) { return Selection { rows: page, more } }
+    }
+    Selection { rows: page, more }
+}

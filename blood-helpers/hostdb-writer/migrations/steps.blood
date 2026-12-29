@@ -1,0 +1,476 @@
+namespace hostdb.migrations
+
+// Migrations that only run SQL. False when the version is not one of them.
+pub fn apply_sql(conn: hostdb.Db, version: i64) -> bool needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    match version {
+        2 => add_column(conn, "threads", "done", "INTEGER NOT NULL DEFAULT 0")?,
+        3 => add_column(conn, "threads", "group_id", "TEXT")?,
+        4 => add_column(conn, "threads", "group_name", "TEXT")?,
+        5 => add_column(conn, "projects", "search_settings", "TEXT")?,
+        6 => add_column(conn, "threads", "starred", "INTEGER NOT NULL DEFAULT 0")?,
+        8 => {
+            add_column(conn, "threads", "presentation_mode", "TEXT NOT NULL DEFAULT 'terminal'")?
+            add_column(conn, "threads", "agent_instance_id", "TEXT")?
+        }
+        9 => conn.batch(r#"
+        CREATE TABLE IF NOT EXISTS thread_runtime_items (
+          thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+          item_id TEXT NOT NULL,
+          position INTEGER NOT NULL,
+          type TEXT NOT NULL,
+          state TEXT NOT NULL,
+          payload TEXT,
+          streams TEXT,
+          PRIMARY KEY (thread_id, item_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_runtime_items_thread_pos
+          ON thread_runtime_items (thread_id, position);
+      "#)?,
+        10 => add_column(conn, "thread_runtime_items", "parent_item_id", "TEXT")?,
+        11 => {
+            add_column(conn, "threads", "active_turn_started_at", "TEXT")?
+            add_column(conn, "threads", "last_turn_started_at", "TEXT")?
+            add_column(conn, "threads", "last_turn_ended_at", "TEXT")?
+        }
+        12 => conn.batch(r#"
+        CREATE TABLE IF NOT EXISTS thread_completed_turns (
+          thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+          idx INTEGER NOT NULL,
+          started_at TEXT NOT NULL,
+          ended_at TEXT NOT NULL,
+          anchor_item_id TEXT,
+          PRIMARY KEY (thread_id, idx)
+        );
+      "#)?,
+        13 => add_column(conn, "projects", "disabled", "INTEGER NOT NULL DEFAULT 0")?,
+        14 => add_column(conn, "threads", "done_at", "TEXT")?,
+        15 => conn.batch(r#"
+        CREATE TABLE IF NOT EXISTS thread_context_usage (
+          thread_id TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+          usage TEXT NOT NULL
+        );
+      "#)?,
+        16 => conn.batch(r#"
+        CREATE TABLE IF NOT EXISTS project_notes (
+          project_id TEXT PRIMARY KEY,
+          doc TEXT,
+          todos TEXT NOT NULL DEFAULT '[]',
+          updated_at TEXT NOT NULL
+        );
+      "#)?,
+        19 => conn.batch(r#"
+        CREATE TABLE IF NOT EXISTS usage_events (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          ts INTEGER NOT NULL,
+          kind TEXT NOT NULL,
+          provider TEXT,
+          model TEXT,
+          mode TEXT,
+          fast INTEGER NOT NULL DEFAULT 0,
+          effort TEXT,
+          name TEXT,
+          value INTEGER NOT NULL DEFAULT 1
+        );
+        CREATE INDEX IF NOT EXISTS idx_usage_events_kind ON usage_events (kind);
+      "#)?,
+        20 => add_column(conn, "threads", "thread_status_source", "TEXT")?,
+        21 => conn.batch(r#"
+        CREATE TABLE IF NOT EXISTS scheduled_tasks (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          prompt TEXT NOT NULL,
+          agent_kind TEXT NOT NULL,
+          config TEXT NOT NULL,
+          recurrence TEXT NOT NULL,
+          enabled INTEGER NOT NULL DEFAULT 1,
+          next_run_at TEXT,
+          last_run_at TEXT,
+          last_completed_at TEXT,
+          last_status TEXT NOT NULL DEFAULT 'never',
+          last_result TEXT,
+          last_error TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_scheduled_tasks_next_run
+          ON scheduled_tasks (enabled, next_run_at);
+      "#)?,
+        22 => conn.batch(r#"
+        CREATE TABLE IF NOT EXISTS scheduled_task_runs (
+          id TEXT PRIMARY KEY,
+          schedule_id TEXT NOT NULL REFERENCES scheduled_tasks(id) ON DELETE CASCADE,
+          thread_id TEXT NOT NULL,
+          started_at TEXT NOT NULL,
+          completed_at TEXT,
+          status TEXT NOT NULL,
+          summary TEXT,
+          error TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_scheduled_task_runs_schedule
+          ON scheduled_task_runs (schedule_id, started_at DESC);
+      "#)?,
+        23 => add_column(conn, "scheduled_tasks", "project_id", "TEXT")?,
+        24 => add_column(conn, "projects", "mcp_servers", "TEXT")?,
+        25 => conn.batch(r#"
+        CREATE TABLE IF NOT EXISTS remote_command_receipts (
+          command_id TEXT PRIMARY KEY,
+          route TEXT NOT NULL,
+          state TEXT NOT NULL,
+          response TEXT,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_remote_command_receipts_updated
+          ON remote_command_receipts (updated_at);
+      "#)?,
+        26 => add_column(conn, "threads", "parent_thread_id", "TEXT")?,
+        27 => conn.batch(r#"
+        CREATE TABLE IF NOT EXISTS usage_token_ledger (
+          provider TEXT NOT NULL,
+          scope_id TEXT NOT NULL,
+          epoch INTEGER NOT NULL,
+          last_counter INTEGER NOT NULL,
+          PRIMARY KEY (provider, scope_id, epoch)
+        );
+        CREATE TABLE IF NOT EXISTS usage_token_samples (
+          sample_id TEXT PRIMARY KEY,
+          ts INTEGER NOT NULL
+        );
+      "#)?,
+        28 => conn.batch(r#"
+        CREATE TABLE IF NOT EXISTS pr_watches (
+          project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+          pr_number INTEGER NOT NULL,
+          head_branch TEXT NOT NULL,
+          worktree_path TEXT,
+          watch_enabled INTEGER NOT NULL DEFAULT 1,
+          auto_merge INTEGER NOT NULL DEFAULT 0,
+          agent_kind TEXT,
+          config TEXT,
+          last_comment_cursor TEXT,
+          last_review_comment_cursor TEXT,
+          last_review_cursor TEXT,
+          last_check_key TEXT,
+          active_thread_id TEXT,
+          last_error TEXT,
+          PRIMARY KEY (project_id, pr_number)
+        );
+      "#)?,
+        29 => add_column(conn, "projects", "workspace_id", "TEXT")?,
+        31 => add_column(conn, "projects", "worktree_location", "TEXT")?,
+        32 => add_column(conn, "pr_watches", "blocked_reason", "TEXT")?,
+        33 => add_column(conn, "projects", "gh_account", "TEXT")?,
+        34 => add_column(conn, "projects", "icon", "TEXT")?,
+        35 => {
+            add_column(conn, "threads", "archived_at", "TEXT")?
+            conn.batch("UPDATE threads SET archived_at = updated_at WHERE archived = 1 AND archived_at IS NULL")?
+        }
+        37 => add_column(conn, "threads", "workspace_id", "TEXT")?,
+        38 => create_parent_index(conn)?,
+        42 => conn.batch(r#"
+        CREATE TABLE IF NOT EXISTS main_created_threads (
+          thread_id TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE
+        );
+      "#)?,
+        43 => conn.batch(r#"
+        CREATE TABLE IF NOT EXISTS thread_terminal_scrollback (
+          thread_id TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+          transcript TEXT NOT NULL,
+          output_length INTEGER NOT NULL
+        );
+      "#)?,
+        44 => {
+            add_column(conn, "pr_watches", "blocked_reason", "TEXT")?
+            add_column(conn, "projects", "gh_account", "TEXT")?
+        }
+        45 => conn.batch(r#"
+        CREATE TABLE IF NOT EXISTS checkpoint_revert_operations (
+          operation_key TEXT PRIMARY KEY,
+          thread_id TEXT NOT NULL,
+          checkpoint_item_id TEXT NOT NULL,
+          num_turns INTEGER NOT NULL,
+          project_location_json TEXT,
+          config_json TEXT,
+          provider_phase TEXT NOT NULL,
+          files_phase TEXT NOT NULL,
+          truncate_phase TEXT NOT NULL,
+          removed_anchors_json TEXT,
+          outcome TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_checkpoint_revert_ops_thread
+          ON checkpoint_revert_operations (thread_id, updated_at);
+      "#)?,
+        46 => add_column(conn, "checkpoint_revert_operations", "provider_anchor_json", "TEXT")?,
+        47 => {
+            add_column(conn, "remote_command_receipts", "principal_id", "TEXT")?
+            add_column(conn, "remote_command_receipts", "request_digest", "TEXT")?
+            conn.batch(r#"
+        CREATE INDEX IF NOT EXISTS idx_remote_command_receipts_principal
+          ON remote_command_receipts (principal_id, updated_at);
+        UPDATE remote_command_receipts SET state = 'uncertain' WHERE state = 'in_progress';
+      "#)?
+        }
+        48 => conn.batch(r#"
+        CREATE TABLE IF NOT EXISTS runtime_persistence_epoch (
+          id        INTEGER PRIMARY KEY CHECK (id = 1),
+          epoch     INTEGER NOT NULL DEFAULT 0,
+          armed     INTEGER NOT NULL DEFAULT 0,
+          armed_at  INTEGER
+        );
+        INSERT OR IGNORE INTO runtime_persistence_epoch (id, epoch, armed) VALUES (1, 0, 0);
+        CREATE TABLE IF NOT EXISTS thread_runtime_gaps (
+          thread_id       TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+          reason          TEXT NOT NULL,
+          refused_events  INTEGER NOT NULL DEFAULT 0,
+          refused_bytes   INTEGER NOT NULL DEFAULT 0,
+          epoch           INTEGER NOT NULL,
+          created_at      INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS thread_runtime_epoch_touches (
+          thread_id   TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+          epoch       INTEGER NOT NULL,
+          touched_at  INTEGER NOT NULL,
+          PRIMARY KEY (thread_id, epoch)
+        );
+      "#)?,
+        51 => conn.batch(r#"
+        UPDATE checkpoint_revert_operations
+        SET provider_phase = 'ambiguous'
+        WHERE outcome IN ('running', 'failed')
+          AND provider_phase = 'pending'
+          AND provider_anchor_json IS NULL
+          AND num_turns > 0;
+      "#)?,
+        53 => create_runtime_stream_head_schema(conn)?,
+        54 => create_runtime_payload_origin_schema(conn)?,
+        55 => create_grants55(conn)?,
+        58 => conn.batch("CREATE INDEX IF NOT EXISTS idx_runtime_items_thread_goal ON thread_runtime_items (thread_id, position) WHERE type = 'goal'")?,
+        60 => conn.batch("DELETE FROM thread_runtime_gap_notices WHERE source = 'suspect' AND reason = 'unclean-epoch' AND refused_events = 0 AND refused_bytes = 0")?,
+        61 => conn.batch(r#"UPDATE thread_runtime_items AS thought
+         SET state = 'completed'
+         FROM (
+           SELECT turn.thread_id, MAX(anchor.position) AS position
+           FROM thread_completed_turns AS turn
+           JOIN thread_runtime_items AS anchor
+             ON anchor.thread_id = turn.thread_id AND anchor.item_id = turn.anchor_item_id
+           GROUP BY turn.thread_id
+         ) AS settled
+         WHERE thought.type = 'reasoning' AND thought.state != 'completed'
+           AND thought.parent_item_id IS NULL
+           AND thought.thread_id = settled.thread_id
+           AND thought.position <= settled.position"#)?,
+        62 => {
+            conn.batch("ALTER TABLE usage_events ADD COLUMN cost_details TEXT")?
+            conn.batch("ALTER TABLE usage_token_ledger ADD COLUMN cost_details TEXT")?
+            conn.batch("CREATE INDEX idx_usage_token_ledger_scope ON usage_token_ledger (scope_id, epoch)")?
+        }
+        63 => create_search_schema(conn)?,
+        64 => {
+            add_column(conn, "threads", "forked_from", "TEXT")?
+            conn.batch(r#"CREATE TABLE IF NOT EXISTS thread_fork_contexts (
+         thread_id TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+         version INTEGER NOT NULL CHECK(version = 1),
+         content TEXT NOT NULL,
+         delivered INTEGER NOT NULL DEFAULT 0 CHECK(delivered IN (0, 1))
+       )"#)?
+        }
+        65 => add_column(conn, "pr_watches", "review_scope", "TEXT")?,
+        66 => conn.batch(r#"
+         CREATE INDEX IF NOT EXISTS idx_threads_catalog_manual ON threads(sort_order, id);
+         CREATE INDEX IF NOT EXISTS idx_projects_catalog_manual ON projects(sort_order, id);
+       "#)?,
+        67 => conn.batch(r#"CREATE TABLE IF NOT EXISTS thread_token_usage (
+         thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+         member TEXT NOT NULL,
+         provider TEXT NOT NULL,
+         model TEXT NOT NULL DEFAULT '',
+         input INTEGER NOT NULL DEFAULT 0,
+         output INTEGER NOT NULL DEFAULT 0,
+         cache_read INTEGER NOT NULL DEFAULT 0,
+         cache_write INTEGER NOT NULL DEFAULT 0,
+         total INTEGER NOT NULL DEFAULT 0,
+         cost_usd REAL NOT NULL DEFAULT 0,
+         priced_total INTEGER NOT NULL DEFAULT 0,
+         updated_at INTEGER NOT NULL,
+         PRIMARY KEY (thread_id, member, provider, model)
+       )"#)?,
+        68 => {
+            add_column(conn, "usage_token_samples", "counted", "INTEGER")?
+            add_column(conn, "usage_token_samples", "counted_tokens", "TEXT")?
+        }
+        69 => {
+            add_column(conn, "projects", "worktree_base_branch", "TEXT")?
+            add_column(conn, "projects", "pinned_branches", "TEXT")?
+        }
+        70 => {
+            add_column(conn, "threads", "interrupted_turn", "TEXT")?
+            add_column(conn, "projects", "worktree_base_branch", "TEXT")?
+            add_column(conn, "projects", "pinned_branches", "TEXT")?
+            conn.batch(r#"
+         CREATE INDEX IF NOT EXISTS idx_threads_catalog_manual ON threads(sort_order, id);
+         CREATE INDEX IF NOT EXISTS idx_projects_catalog_manual ON projects(sort_order, id);
+       "#)?
+        }
+        71 => add_column(conn, "projects", "plugin_overrides", "TEXT")?,
+        73 => create_history_cache_revision_schema(conn)?,
+        74 => add_column(conn, "threads", "error_message", "TEXT")?,
+        76 => conn.batch(r#"
+         CREATE TABLE IF NOT EXISTS memory_entries (
+           id TEXT PRIMARY KEY,
+           scope TEXT NOT NULL,
+           project_id TEXT,
+           category TEXT NOT NULL,
+           summary TEXT NOT NULL,
+           body TEXT NOT NULL,
+           confidence REAL NOT NULL,
+           polarity TEXT NOT NULL,
+           quote TEXT,
+           locked_by_user INTEGER NOT NULL DEFAULT 0,
+           pinned INTEGER NOT NULL DEFAULT 0,
+           archived INTEGER NOT NULL DEFAULT 0,
+           usage_count INTEGER NOT NULL DEFAULT 0,
+           last_used_at TEXT,
+           created_at TEXT NOT NULL,
+           updated_at TEXT NOT NULL,
+           source TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_memory_entries_scope
+           ON memory_entries (scope, project_id, archived);
+         CREATE TABLE IF NOT EXISTS memory_candidates (
+           id TEXT PRIMARY KEY,
+           thread_id TEXT,
+           project_id TEXT,
+           scope TEXT NOT NULL,
+           category TEXT NOT NULL,
+           statement TEXT NOT NULL,
+           quote TEXT,
+           polarity TEXT NOT NULL,
+           confidence REAL NOT NULL,
+           explicit INTEGER NOT NULL DEFAULT 0,
+           status TEXT NOT NULL,
+           created_at TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS memory_capture_spool (
+           id TEXT PRIMARY KEY,
+           thread_id TEXT NOT NULL,
+           project_id TEXT,
+           text TEXT NOT NULL,
+           created_at TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS memory_thread_state (
+           thread_id TEXT PRIMARY KEY,
+           mode TEXT NOT NULL DEFAULT 'learn',
+           last_item_position INTEGER NOT NULL DEFAULT -1,
+           next_attempt_at TEXT,
+           updated_at TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS memory_dream_runs (
+           id TEXT PRIMARY KEY,
+           scope_key TEXT NOT NULL,
+           started_at TEXT NOT NULL,
+           finished_at TEXT,
+           report_json TEXT NOT NULL,
+           undo_json TEXT,
+           undone INTEGER NOT NULL DEFAULT 0
+         );
+         CREATE TABLE IF NOT EXISTS memory_skill_suggestions (
+           id TEXT PRIMARY KEY,
+           project_id TEXT,
+           name TEXT NOT NULL,
+           description TEXT NOT NULL,
+           body TEXT NOT NULL,
+           scope TEXT NOT NULL,
+           availability TEXT NOT NULL,
+           why TEXT NOT NULL,
+           status TEXT NOT NULL,
+           created_at TEXT NOT NULL,
+           updated_at TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS memory_meta (
+           key TEXT PRIMARY KEY,
+           value TEXT NOT NULL
+         );
+       "#)?,
+        77 => {
+            add_column(conn, "memory_entries", "repo_key", "TEXT")?
+            conn.batch(r#"
+         CREATE INDEX IF NOT EXISTS idx_memory_entries_repo
+           ON memory_entries (scope, repo_key, archived);
+         CREATE TABLE IF NOT EXISTS memory_tombstones (
+           id TEXT PRIMARY KEY,
+           scope TEXT NOT NULL,
+           project_id TEXT,
+           repo_key TEXT,
+           deleted_at TEXT NOT NULL
+         );
+       "#)?
+        }
+        78 => add_column(conn, "project_notes", "revision", "TEXT")?,
+        80 => add_column(conn, "thread_terminal_scrollback", "column_changes", "TEXT")?,
+        82 => conn.batch(r#"
+         CREATE TABLE IF NOT EXISTS thread_cross_host_read_grants (
+           receiving_thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+           foreign_thread_ref TEXT NOT NULL,
+           source_host_id TEXT NOT NULL,
+           source_thread_id TEXT NOT NULL,
+           source_item_id TEXT NOT NULL,
+           grant_id TEXT NOT NULL,
+           state TEXT NOT NULL CHECK (state IN ('pending', 'active')),
+           created_at TEXT NOT NULL,
+           PRIMARY KEY (receiving_thread_id, foreign_thread_ref, grant_id)
+         )
+       "#)?,
+        83 => add_column(conn, "thread_terminal_scrollback", "generation_boundaries", "TEXT")?,
+        84 => conn.batch(r#"
+         CREATE TABLE IF NOT EXISTS thread_terminal_stream_ledger (
+           execution_generation_id TEXT NOT NULL,
+           stream_generation_id TEXT NOT NULL,
+           scope_key TEXT NOT NULL,
+           root_id TEXT NOT NULL,
+           committed_high_water_byte INTEGER NOT NULL CHECK(committed_high_water_byte >= 0),
+           commit_seq INTEGER NOT NULL CHECK(commit_seq > 0),
+           committed_at TEXT NOT NULL,
+           PRIMARY KEY (execution_generation_id, stream_generation_id)
+         );
+         CREATE INDEX IF NOT EXISTS idx_stream_ledger_scope
+           ON thread_terminal_stream_ledger (scope_key);
+       "#)?,
+        85 => conn.batch(r#"
+         CREATE TABLE IF NOT EXISTS thread_pull_requests (
+           thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+           project_id TEXT NOT NULL,
+           repository TEXT NOT NULL,
+           pr_number INTEGER NOT NULL CHECK(pr_number > 0),
+           url TEXT NOT NULL,
+           source TEXT NOT NULL,
+           head_branch TEXT,
+           base_branch TEXT,
+           title TEXT,
+           state TEXT,
+           is_draft INTEGER NOT NULL DEFAULT 0,
+           is_in_merge_queue INTEGER NOT NULL DEFAULT 0,
+           merge_queue_json TEXT,
+           additions INTEGER,
+           deletions INTEGER,
+           checks_status TEXT,
+           review_decision TEXT,
+           mergeable TEXT,
+           merge_state_status TEXT,
+           stack_json TEXT,
+           dismissed INTEGER NOT NULL DEFAULT 0,
+           linked_at TEXT NOT NULL,
+           updated_at TEXT NOT NULL,
+           PRIMARY KEY (thread_id, project_id, repository, pr_number)
+         );
+         CREATE INDEX IF NOT EXISTS idx_thread_pull_requests_thread
+           ON thread_pull_requests (thread_id, dismissed);
+         CREATE INDEX IF NOT EXISTS idx_thread_pull_requests_project_pr
+           ON thread_pull_requests (project_id, pr_number);
+       "#)?,
+        86 => create_repository_schema(conn)?,
+        _ => return false,
+    }
+    true
+}

@@ -1,0 +1,220 @@
+namespace hostdb.writes
+
+pub fn set_state(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let key = hostdb.need_text(params, "key")?
+    let value = hostdb.need_text(params, "value")?
+    put_state(conn, key, value)?
+    .Null
+}
+pub fn put_state(conn: hostdb.Db, key: str, value: str) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let _ = conn.run("INSERT INTO app_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", [.Text(key), .Text(value)])?
+}
+pub fn state_text(conn: hostdb.Db, key: str) -> Option<str> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    conn.find_text("SELECT value FROM app_state WHERE key=?", [.Text(key)])?
+}
+pub fn need_project(conn: hostdb.Db, id: str) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if !conn.has_project(id)? { fail hostdb.Fault { code: "project_not_found", message: "Project not found." } }
+}
+
+// The project of the home folder. Its row keeps what the user set, whoever
+// asks for it first.
+pub fn ensure_home_project(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite, std.sys.Clock } fails { hostdb.Fault } {
+    let home = "__lightcode_home__"
+    let path = hostdb.need_text(params, "path")?
+    let kind = hostdb.need_text(params, "kind")?
+    if path.is_empty() || (kind != "posix" && kind != "windows") { fail hostdb.failed("Invalid Home project location") }
+    conn.begin()?
+    defer conn.finish()
+    let found = hostdb.reads.catalog_projects_by_ids(conn, [home.clone()])?
+    let created = found.is_empty()
+    let project = if created {
+        let location = hostdb.record([("kind", .Str(kind)), ("path", .Str(path))])
+        hostdb.record([("id", .Str(home.clone())), ("name", .string("Home")), ("location", location), ("disabled", .Bool(true)), ("createdAt", .Str(hostdb.now_iso()))])
+    } else { found[0].clone() }
+    if created { hostdb.upsert_project(conn, project, 0)? }
+    conn.commit()?
+    hostdb.record([("project", project), ("created", .Bool(created))])
+}
+
+pub fn upsert_project(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let project = hostdb.need(params, "project")?
+    let order = params.int_at("sortOrder") ?? 0
+    conn.begin()?
+    defer conn.finish()
+    guard_selection(conn, PROJECT_DRAFT, hostdb.need_text(project, "id")?)?
+    hostdb.upsert_project(conn, project, order)?
+    conn.commit()?
+    .Null
+}
+
+// The columns that hold a location.
+pub struct Place { pub kind: str, pub path: Option<str>, pub distro: Option<str>, pub linux: Option<str>, pub unc: Option<str> }
+pub fn place_of_project(project: hostdb.J) -> Place {
+    let location = if project.object_at("location") is .Some(v) { v.to_owned() } else { hostdb.J.object() }
+    let kind = location.owned_at("kind") ?? ""
+    if kind == "wsl" {
+        return Place { kind, path: .None, distro: location.owned_at("distro"), linux: location.owned_at("linuxPath"), unc: location.owned_at("uncPath") }
+    }
+    Place { kind, path: location.owned_at("path"), distro: .None, linux: .None, unc: .None }
+}
+
+priv fn catalog_project(conn: hostdb.Db, id: str) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let found = hostdb.reads.catalog_projects_by_ids(conn, [id.clone()])?
+    if found.is_empty() { fail hostdb.failed("Project no longer exists.") }
+    found[0].clone()
+}
+// The catalog leaves MCP definitions out, so an edit uses the complete row.
+priv fn complete_project(conn: hostdb.Db, id: str) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let project = hostdb.reads.project_by_id(conn, id)?
+    if project.is_null() { fail hostdb.failed("Project no longer exists.") }
+    project
+}
+
+priv fn identity(id: str, move location: hostdb.J) -> str {
+    hostdb.migrations.project_identity(hostdb.record([("id", .string(id)), ("location", location)]), std.os.target() is .MacOs)
+}
+// The project that shows this folder. The home project never does.
+priv fn find_location(conn: hostdb.Db, location: hostdb.J, except: Option<view str>) -> Option<str> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let kind = location.owned_at("kind") ?? ""
+    let valid = match kind {
+        "posix" | "windows" => filled_at(location, "path") is .Some(_),
+        "wsl" => filled_at(location, "linuxPath") is .Some(_) && filled_at(location, "distro") is .Some(_) && filled_at(location, "uncPath") is .Some(_),
+        _ => false
+    }
+    if !valid { fail hostdb.failed("Invalid project location.") }
+    let wanted = identity("", location.clone())
+    let rows = conn.query("SELECT id, location_path, location_distro, location_linux_path FROM projects WHERE location_kind=?", [.Text(kind)])?
+    defer rows.end()
+    while rows.next()? {
+        let id = rows.text(0)?
+        if except is .Some(own_id) { if id == own_id { continue } }
+        let place = if kind == "wsl" {
+            hostdb.record([("kind", .string(kind)), ("distro", .maybe(rows.text_opt(2)?)), ("linuxPath", .maybe(rows.text_opt(3)?))])
+        } else { hostdb.record([("kind", .string(kind)), ("path", .maybe(rows.text_opt(1)?))]) }
+        if identity(id, place) == wanted { return .Some(id) }
+    }
+    .None
+}
+
+pub fn project_by_location(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    conn.begin_deferred()?
+    defer conn.finish()
+    let result: hostdb.J = if find_location(conn, params.copy_at("location"), .None)? is .Some(id) { catalog_project(conn, id)? } else { .Null }
+    conn.commit()?
+    result
+}
+
+// Add a project, or return the one that already has the folder.
+pub fn register_project(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite, std.sys.Clock } fails { hostdb.Fault } {
+    let project = params.copy_at("project")
+    let id = hostdb.need_text(project, "id")?
+    let order = hostdb.need_int(params, "sortOrder", "Invalid project sort order.")?
+    conn.begin()?
+    defer conn.finish()
+    if find_location(conn, project.copy_at("location"), .None)? is .Some(known) { return catalog_project(conn, known)? }
+    if conn.has_project(id)? { fail hostdb.failed("Project id already exists.") }
+    hostdb.upsert_project(conn, project, order)?
+    // A project made from folders is saved with them or not at all.
+    let now = hostdb.now_iso()
+    if params.array_at("addedRepositories") is .Some(items) {
+        for item in items {
+            let repository = hostdb.need_text(item, "repositoryId")?
+            let path = hostdb.need_text(item, "path")?
+            insert_repository(conn, Repository { project: id, id: repository, source: "added", path }, now, false)?
+        }
+    }
+    conn.commit()?
+    .Null
+}
+
+// The plain spelling of a verbatim drive or share path. Others have none.
+priv fn plain_windows_path(path: str) -> Option<str> {
+    if path.starts_with(r"\\?\UNC\") { return .Some("\\\\${path[8..path.len()]}") }
+    if !path.starts_with(r"\\?\") { return .None }
+    let rest = path[4..path.len()]
+    if rest.len() >= 3 && std.text.is_ascii_alpha(rest.byte(0)) && rest.byte(1) == 58 && rest.byte(2) == 92 { .Some(rest.clone()) } else { .None }
+}
+// Earlier hosts could store the path that Windows canonicalize returns. Only
+// the text changes, and a folder that another project owns stays as it is.
+pub fn repair_project_paths(conn: hostdb.Db) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    conn.begin()?
+    defer conn.finish()
+    let found: Vec<(str, str)> = []
+    {
+        let rows = conn.query(r"SELECT id, location_path FROM projects
+               WHERE location_kind='windows' AND location_path LIKE '\\?\%'
+               ORDER BY sort_order, id", [])?
+        defer rows.end()
+        while rows.next()? { found.push((rows.text(0)?, rows.text(1)?)) }
+    }
+    for row in found {
+        let .Some(plain) = plain_windows_path(row.1) else { continue }
+        let place = hostdb.record([("kind", .string("windows")), ("path", .string(plain))])
+        if find_location(conn, place, .Some(row.0))? is .Some(_) { continue }
+        let _ = conn.run("UPDATE projects SET location_path=? WHERE id=?", [.Text(plain), .Text(row.0)])?
+    }
+    conn.commit()?
+    .Null
+}
+
+// Each setting of an edit names its column here, so a request can never choose
+// one. The value is what a complete upsert of the project would store.
+priv struct Setting { column: str, value: Option<str> }
+priv fn none_if(empty: bool, project: hostdb.J, field: str) -> Option<str> { if empty { .None } else { project.script_at(field) } }
+priv fn setting_of(project: hostdb.J, field: str) -> Option<Setting> {
+    let (column, value) = match field {
+        "name" => ("name", filled_at(project, "name")),
+        "icon" => ("icon", project.owned_at("icon")),
+        "scripts" => ("scripts", project.script_at("scripts")),
+        "searchSettings" => ("search_settings", project.script_at("searchSettings")),
+        "worktreeLocation" => ("worktree_location", project.script_at("worktreeLocation")),
+        "mcpServers" => ("mcp_servers", project.script_at("mcpServers")),
+        "ghAccount" => ("gh_account", project.script_at("ghAccount")),
+        "worktreeBaseBranch" => ("worktree_base_branch", project.owned_at("worktreeBaseBranch")),
+        "pinnedBranches" => ("pinned_branches", none_if((project.array_at(field) ?? []).is_empty(), project, field)),
+        "pluginOverrides" => ("plugin_overrides", none_if(project.object_at(field) is .None || project.copy_at(field).len() == 0, project, field)),
+        "workspaceId" => ("workspace_id", project.owned_at("workspaceId")),
+        _ => return .None
+    }
+    if field == "name" && value is .None { return .None }
+    .Some(Setting { column, value })
+}
+
+pub fn patch_project(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let change = Record { name: "Change", fields: [field("before", .Any), field("after", .Any)], strict: true }
+    let input = decoded_or(params, .Row(Record { name: "Patch", fields: [field("id", .Text), field("createdAt", .Text), field("changes", mapped(.Row(change)))], strict: true }),
+                           "Invalid project edit.")?
+    let id = input.owned_at("id") ?? ""
+    let changes = input.copy_at("changes")
+    let fields = changes.keys()
+    sort_texts(mut fields)
+    conn.begin()?
+    defer conn.finish()
+    let project = complete_project(conn, id)?
+    if !project.is_text("createdAt", input.str_at("createdAt") ?? "") { fail hostdb.failed("The project was replaced. Refresh before editing.") }
+    for name in fields {
+        let step = changes.copy_at(name)
+        if !project.copy_at(name).same(step.copy_at("before")) { fail hostdb.failed("Project settings changed. Refresh before editing.") }
+        project.set(name, step.copy_at("after"))
+    }
+    if changes.has("location") {
+        if find_location(conn, project.copy_at("location"), .Some(id))? is .Some(_) { fail hostdb.failed("Another project already owns this location.") }
+    }
+    for name in fields {
+        if name == "location" {
+            let p = place_of_project(project)
+            let _ = conn.run("UPDATE projects SET location_kind=?,location_path=?,location_distro=?,location_linux_path=?,location_unc_path=? WHERE id=?",
+                             [.Text(p.kind), hostdb.text_or_null(p.path), hostdb.text_or_null(p.distro), hostdb.text_or_null(p.linux), hostdb.text_or_null(p.unc), .Text(id)])?
+            continue
+        }
+        if name == "disabled" {
+            let _ = conn.run("UPDATE projects SET disabled=? WHERE id=?", [hostdb.flag(project.is_on("disabled")), .Text(id)])?
+            continue
+        }
+        let .Some(next) = setting_of(project, name) else { fail hostdb.failed("Invalid project edit field.") }
+        let _ = conn.run("UPDATE projects SET ${next.column}=? WHERE id=?", [hostdb.text_or_null(next.value), .Text(id)])?
+    }
+    let saved = complete_project(conn, id)?
+    conn.commit()?
+    saved
+}

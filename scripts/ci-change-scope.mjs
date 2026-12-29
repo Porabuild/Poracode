@@ -61,6 +61,8 @@ const BLOOD_PACKAGING_PATHS = [
   /^src\/shared\/contracts\/(?:execd(?:Artifact)?|ptyJobOwner|serverServiceLauncher)\.ts$/u,
   /^src\/shared\/(?:runtimeResourceInventory|windowsGuiExecutable|ptyJobOwnerArtifact|serverServiceLauncherArtifact)\.ts$/u,
   /^native\/(?:wslfs|wslexec)\/src\/protocol\.rs$/u,
+  // The Blood job compares both storage writers, so a change of the Rust one needs it as well.
+  /^(?:native\/hostdb-writer\/|scripts\/prepare-hostdb-writer\.mjs$)/u,
   /^\.github\/workflows\/(?:ci|_blood-helpers|_build|_server-artifact|release-nightly)\.yml$/u,
 ];
 

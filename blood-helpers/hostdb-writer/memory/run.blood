@@ -1,0 +1,197 @@
+namespace hostdb.memory
+
+// What a Dream changed, as `memory_dream_runs.undo_json` keeps it. Older rows
+// lack some lists, and the last one is written only when it has members.
+pub struct Undo { pub restore: Vec<Entry>, pub created: Vec<str>, pub suggestions: Vec<str>, pub candidates: Vec<str>, pub conflicts: Vec<str> }
+pub fn Undo.new() -> Undo { Undo { restore: [], created: [], suggestions: [], candidates: [], conflicts: [] } }
+priv const UNDO_NAMES: [str; 5] = ["restore", "createdIds", "suggestionIds", "candidateIds", "conflictCandidateIds"]
+pub fn read_undo(raw: str) -> Undo fails { hostdb.Fault } {
+    let .Some(given) = hostdb.read_json(raw) else { fail bad() }
+    let v = by_position(given, UNDO_NAMES, 0)?
+    let ids = [if v.has(key) { texts(v, key)? } else { [] } for key in UNDO_NAMES[1..5]]
+    Undo {
+        restore: if v.has("restore") { [read_entry(e)? for e in items(v, "restore")?] } else { [] },
+        created: ids[0].clone(), suggestions: ids[1].clone(), candidates: ids[2].clone(), conflicts: ids[3].clone()
+    }
+}
+pub fn Undo.stored(u: Undo) -> str {
+    let v = hostdb.J.object()
+    v.set("restore", entry_values(u.restore))
+    v.set("createdIds", hostdb.J.strings(u.created))
+    v.set("suggestionIds", hostdb.J.strings(u.suggestions))
+    v.set("candidateIds", hostdb.J.strings(u.candidates))
+    if !u.conflicts.is_empty() { v.set("conflictCandidateIds", hostdb.J.strings(u.conflicts)) }
+    v.serde()
+}
+priv fn add_new(mut ids: Vec<str>, more: [str]) {
+    let seen: Set<str> = Set.new()
+    for id in ids { let _ = seen.insert(id.clone()) }
+    for id in more { if seen.insert(id.clone()) { ids.push(id.clone()) } }
+}
+// Add a later batch of the same run. The oldest version of a note is the one
+// to restore, and a note that the run made has none.
+pub fn Undo.merge(mut u: Undo, next: Undo) {
+    let known: Set<str> = Set.new()
+    for id in u.created { let _ = known.insert(id.clone()) }
+    for e in u.restore { let _ = known.insert(e.id.clone()) }
+    for e in next.restore { if known.insert(e.id.clone()) { u.restore.push(e.to_copy()) } }
+    add_new(mut u.created, next.created)
+    add_new(mut u.suggestions, next.suggestions)
+    add_new(mut u.candidates, next.candidates)
+    add_new(mut u.conflicts, next.conflicts)
+}
+
+// The notes while a Dream changes them.
+pub struct Run {
+    pub now: str
+    pub latest: str
+    pub entries: Vec<Entry>
+    pub undo: Undo
+    pub updated: Set<str>
+    pub promoted: i64
+    pub retired: i64
+    priv restored: Set<str>
+    // The words of each note, filled in when a comparison needs them.
+    priv phrases: Vec<Phrase>
+    priv ready: Vec<bool>
+}
+pub fn Run.new(now: str, move entries: Vec<Entry>) -> Run {
+    let phrases = [Phrase { key: "", words: Set.new() } for e in entries]
+    let ready = [false for e in entries]
+    Run { now: now.clone(), latest: now.clone(), entries, undo: Undo.new(), updated: Set.new(), promoted: 0, retired: 0, restored: Set.new(), phrases, ready }
+}
+priv fn Run.prepare(mut r: Run, i: u64) {
+    if r.ready[i] { return }
+    r.phrases[i] = Phrase.new(r.entries[i].summary)
+    r.ready[i] = true
+}
+
+// A long run can touch a note that was changed after it began. Times never go
+// back, because other hosts keep the later version.
+priv fn Run.stamp(mut r: Run, before: str) -> str {
+    let at = if hostdb.is_after(before, r.now) { before.clone() } else { r.now.clone() }
+    if hostdb.is_after(at, r.latest) { r.latest = at.clone() }
+    at
+}
+priv fn Run.remember(mut r: Run, i: u64) {
+    let id = r.entries[i].id.clone()
+    if !r.undo.created.contains(id) && r.restored.insert(id) { r.undo.restore.push(r.entries[i].to_copy()) }
+}
+
+pub fn Run.reverses(mut r: Run, n: Note, said: Phrase) -> bool {
+    for i in 0..r.entries.len() {
+        // The words are needed only for a rule of the other polarity.
+        if !n.matches(r.entries[i]) || is_compatible(r.entries[i].polarity, n.polarity) { continue }
+        r.prepare(i)
+        if n.conflicts(said, r.entries[i], r.phrases[i]) { return true }
+    }
+    false
+}
+
+// Make the note active, or give its words to the note that says the same. The
+// user's own notes stay as they are.
+pub fn Run.promote(mut r: Run, conn: hostdb.Db, n: Note, said: Phrase, confidence: f64) -> bool needs { hostdb.Engine } fails { hostdb.Fault } {
+    let place = Option<u64>.None
+    for i in 0..r.entries.len() {
+        if !n.matches(r.entries[i]) || n.scope != r.entries[i].scope || !is_compatible(r.entries[i].polarity, n.polarity) { continue }
+        r.prepare(i)
+        if is_near(r.phrases[i], said) { place = .Some(i); break }
+    }
+    if place is .Some(i) {
+        if r.entries[i].locked { return false }
+        let at = r.stamp(r.entries[i].updated.clone())
+        let entry = n.entry("", .Some(r.entries[i].to_copy()), confidence, at, "dream")
+        entry.save(conn)?
+        let _ = r.updated.insert(entry.id.clone())
+        r.remember(i)
+        r.entries[i] = entry
+        r.ready[i] = false
+    } else {
+        let at = r.stamp("")
+        let entry = n.entry(hostdb.new_uuid()?, .None, confidence, at, "dream")
+        entry.save(conn)?
+        let _ = r.updated.insert(entry.id.clone())
+        r.undo.created.push(entry.id.clone())
+        r.entries.push(entry)
+        r.phrases.push(Phrase { key: "", words: Set.new() })
+        r.ready.push(false)
+    }
+    r.promoted += 1
+    true
+}
+
+// Archive the notes with these ids. The user's notes and what this run wrote
+// stay.
+pub fn Run.retire(mut r: Run, conn: hostdb.Db, ids: Set<str>, expired: Set<str>) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    for i in 0..r.entries.len() {
+        let id = r.entries[i].id.clone()
+        if r.entries[i].archived || r.entries[i].locked || r.entries[i].pinned || r.updated.contains_str(id) || !(ids.contains_str(id) || expired.contains_str(id)) { continue }
+        let at = r.stamp(r.entries[i].updated.clone())
+        r.remember(i)
+        r.entries[i].archived = true
+        r.entries[i].updated = at.clone()
+        let _ = conn.run_cached("UPDATE memory_entries SET archived=1,updated_at=? WHERE id=?", [.Text(at), .Text(id)])?
+        r.retired += 1
+    }
+}
+// Notes that nobody used or changed for this many days.
+pub fn expired_ids(conn: hostdb.Db, now: str, days: i64) -> Set<str> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let found: Set<str> = Set.new()
+    if days <= 0 { return found }
+    let rows = conn.cached(r#"SELECT id FROM memory_entries WHERE archived=0
+        AND julianday(COALESCE(last_used_at,updated_at)) < julianday(?1)-?2"#, [.Text(now), .Int(days)])?
+    defer rows.end()
+    while rows.next()? { let _ = found.insert(rows.text(0)?) }
+    found
+}
+
+// Close a waiting candidate.
+pub fn Run.mark(mut r: Run, conn: hostdb.Db, id: str, status: str) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let .Some(before) = conn.find_text("SELECT status FROM memory_candidates WHERE id=? AND status IN ('pending','conflict')", [.Text(id)])? else { return }
+    if conn.run_cached("UPDATE memory_candidates SET status=? WHERE id=? AND status IN ('pending','conflict')", [.Text(status), .Text(id)])? == 0 { return }
+    if before == "conflict" { r.undo.conflicts.push(id.clone()) } else { r.undo.candidates.push(id.clone()) }
+}
+
+pub struct Skill { pub name: str, pub description: str, pub body: str, pub scope: str, pub project: Option<str>, pub why: str }
+pub fn Run.suggest(mut r: Run, conn: hostdb.Db, s: Skill) needs { hostdb.Engine } fails { hostdb.Fault } {
+    if conn.exists("SELECT 1 FROM memory_skill_suggestions WHERE name=? AND project_id IS ? LIMIT 1", [.Text(s.name), hostdb.text_or_null(s.project)])? { return }
+    let id = hostdb.new_uuid()?
+    let v = hostdb.J.object()
+    v.set_text("id", id)
+    v.set("projectId", hostdb.J.maybe(s.project))
+    v.set_text("name", s.name)
+    v.set_text("description", s.description)
+    v.set_text("body", s.body)
+    v.set_text("scope", s.scope)
+    v.set_text("availability", "poracode")
+    v.set_text("why", s.why)
+    v.set_text("status", "suggested")
+    v.set_text("createdAt", r.now)
+    v.set_text("updatedAt", r.now)
+    let _ = upsert_suggestion(conn, v)?
+    r.undo.suggestions.push(id)
+}
+
+@derive(Copy)
+pub struct Counts { pub promoted: u64, pub suggested: u64, pub retired: u64 }
+// "Promoted 3. Suggested 1 skill. Retired 2."
+pub fn Counts.text(c: Counts) -> str {
+    let tail = if c.retired > 0 { " Retired ${c.retired}." } else { "" }
+    let ending = if c.suggested == 1 { "" } else { "s" }
+    "Promoted ${c.promoted}. Suggested ${c.suggested} skill$ending.$tail"
+}
+// The numbers of a stored report, or none when it has none.
+pub fn read_report(report: str) -> Option<Counts> {
+    let promoted = number_after(report, "Promoted ")
+    let suggested = number_after(report, "Suggested ")
+    let retired = number_after(report, "Retired ")
+    if promoted is .None && suggested is .None && retired is .None { return .None }
+    .Some(Counts { promoted: promoted ?? 0, suggested: suggested ?? 0, retired: retired ?? 0 })
+}
+priv fn number_after(s: str, label: str) -> Option<u64> {
+    let from = (std.text.find(s, label) catch { NotFound { .. } => return .None }) + label.len()
+    let end = from
+    while end < s.len() && s.byte(end) >= 48 && s.byte(end) <= 57 { end += 1 }
+    if end == from { return .None }
+    try std.num.parse_u64(s[from..end])
+}

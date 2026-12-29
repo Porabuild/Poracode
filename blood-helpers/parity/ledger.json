@@ -2526,6 +2526,3081 @@
       },
       "protocol": 1
     },
+    "hostdb-writer": {
+      "contract": {
+        "hello": {
+          "helper": "poracode-hostdb-writer",
+          "helperVersion": "0.2.0",
+          "protocolVersion": 1,
+          "latestSchemaVersion": 86,
+          "registryDigest": "39742151f53bff3e637e772b7a54e9704952a31702f92b02959430c5699eed1f"
+        }
+      },
+      "modes": {
+        "--hello": ["hello"],
+        "--database": ["arguments"],
+        "--data-dir": ["arguments"],
+        "--migrate": ["arguments", "migrate-fresh", "migrate-markers", "migrate-unchanged"],
+        "--compact": [
+          "arguments",
+          "compact-nothing-to-do",
+          "compact-orphans",
+          "compact-several-batches",
+          "compact-free-pages",
+          "compact-legacy",
+          "compact-legacy-clean",
+          "compact-full-vacuum",
+          "compact-wal",
+          "compact-legacy-wal",
+          "compact-newer-schema",
+          "compact-damaged-marker",
+          "compact-refusals",
+          "compact-open-reader"
+        ],
+        "--batch": ["batch-framing", "batch-not-text"],
+        "--serve": ["serve-framing", "serve-not-text"],
+        "--export-session": ["exports.threads", "exports.database"],
+        "--thread-id": ["exports.absent"],
+        "--runtime-notice": ["exports.notice"],
+        "--import-transfer": ["imports.request", "imports.arguments"],
+        "--thread-file": ["imports.request"],
+        "--parse-only": ["imports.check"],
+        "--items-out": ["imports.check"],
+        "--chromium-import-stdio": ["imports.chromium"]
+      },
+      "commands": {
+        "acknowledge_runtime_gap": ["writes.acknowledged_gaps", "writes.activity_session"],
+        "acknowledge_thread_fork_initial_instructions": ["schedules.fork_contexts"],
+        "add_project_repository": ["writes.repositories", "writes.other_connection"],
+        "admit_schedule_execution": ["reads.timers", "schedules.admissions"],
+        "advance_checkpoint_revert": [
+          "schedules.checkpoint_plan",
+          "writes.revert_steps",
+          "schedules.checkpoint_receipts"
+        ],
+        "analyze_memory_observations": [
+          "memory.analysis_of_model_text",
+          "memory.analysis_of_user_text",
+          "memory.analysis_random_1",
+          "memory.analysis_random_10"
+        ],
+        "append_thread_completed_turn": [
+          "writes.failed_reads",
+          "writes.turns_and_usage",
+          "writes.forks"
+        ],
+        "append_thread_terminal_output_v2": [
+          "writes.terminal_parameters",
+          "writes.old_terminals",
+          "writes.terminal_columns",
+          "writes.terminal_window"
+        ],
+        "append_usage_events": ["schedules.usage_events"],
+        "apply_runtime_event_batches": [
+          "writes.damaged_streams",
+          "writes.full_tail",
+          "writes.profile_counts",
+          "writes.damaged_items"
+        ],
+        "apply_thread_runtime_events": [
+          "writes.busy_batches",
+          "writes.event_requests",
+          "writes.failed_counts",
+          "writes.rolled_back_batches"
+        ],
+        "archive_done_threads": ["writes.housekeeping"],
+        "begin_checkpoint_revert": [
+          "schedules.checkpoint_plan",
+          "schedules.checkpoint_finish",
+          "writes.revert_claims",
+          "writes.revert_steps"
+        ],
+        "begin_thread_workspace_grant_operation": [
+          "schedules.grant_requests",
+          "schedules.grant_conflicts",
+          "schedules.grant_steps"
+        ],
+        "capture_delegated_runs": ["writes.delegated_runs"],
+        "capture_memory": [
+          "memory.shares_of_what_the_user_said",
+          "memory.capture_rolls_back",
+          "memory.shares_of_equal_words",
+          "memory.shares_of_a_reversed_rule"
+        ],
+        "catalog_archive_threads": ["writes.thread_fields"],
+        "catalog_intent_v2": ["writes.future_selections", "writes.catalog_order", "writes.crews"],
+        "catalog_save_thread": ["writes.saved_threads", "writes.session_imports"],
+        "catalog_thread_edit": ["writes.thread_edits", "writes.owned_edits", "writes.group_edits"],
+        "catalog_thread_patch": ["writes.thread_fields"],
+        "change_review_watch": ["schedules.watch_removals_and_receipts"],
+        "change_schedule_timer": ["schedules.timer_changes"],
+        "claim_checkpoint_revert_operation": [
+          "writes.revert_claims",
+          "writes.revert_updates",
+          "schedules.checkpoint_receipts"
+        ],
+        "claim_remote_checkpoint_revert": ["schedules.checkpoint_receipts"],
+        "claim_remote_command": [
+          "schedules.receipt_states",
+          "schedules.claims",
+          "schedules.reviews",
+          "schedules.legacy_retry"
+        ],
+        "claim_remote_command_v2": [
+          "schedules.claims",
+          "schedules.legacy_retry",
+          "schedules.receipts_random_0",
+          "schedules.receipts_random_1"
+        ],
+        "clear_thread_runtime_items": ["writes.replaced_items", "writes.replacement_clears_gaps"],
+        "clear_thread_terminal_scrollback_v2": [
+          "writes.damaged_terminals",
+          "writes.terminal_ledger"
+        ],
+        "close_runtime_epoch": ["writes.epoch_session"],
+        "commit_thread_workspace_grants": ["schedules.grant_conflicts", "schedules.grant_steps"],
+        "compare_and_set_project_notes": ["writes.project_notes", "writes.other_connection"],
+        "complete_remote_command": [
+          "schedules.reviews",
+          "schedules.settled_commands",
+          "schedules.receipts_random_0",
+          "schedules.receipts_random_1"
+        ],
+        "consolidate_memory": [
+          "memory.dream_requests",
+          "memory.dreams_with_defaults",
+          "memory.dreams",
+          "memory.dreams_random_1"
+        ],
+        "create_thread_fork_context": ["schedules.fork_contexts"],
+        "cross_host_grants": ["writes.cross_host_grants"],
+        "delete_checkpoint_repositories": ["writes.checkpoint_repositories"],
+        "delete_memory_entry": ["memory.entry_rows", "memory.dreams"],
+        "delete_memory_spool": ["memory.spool_rows"],
+        "delete_memory_suggestion": ["memory.suggestion_rows"],
+        "delete_pr_watch": ["schedules.watch_fields", "schedules.watch_removals_and_receipts"],
+        "delete_project": [
+          "writes.worktree_repositories",
+          "writes.deletions",
+          "writes.activity_session"
+        ],
+        "delete_project_reviewed": [
+          "memory.spooled_deletions",
+          "writes.captured_memory",
+          "writes.deletions"
+        ],
+        "delete_schedule": ["schedules.admissions", "schedules.removals"],
+        "delete_schedule_runs": [
+          "schedules.removals",
+          "schedules.schedules_random_1",
+          "schedules.schedules_random_10",
+          "schedules.schedules_random_2"
+        ],
+        "delete_thread": [
+          "memory.spooled_deletions",
+          "writes.captured_memory",
+          "writes.housekeeping",
+          "writes.deletions"
+        ],
+        "delete_thread_reviewed": ["writes.deletions"],
+        "delete_worktree_repositories": ["writes.worktree_repositories"],
+        "edit_memory_catalog": ["memory.catalog_edits"],
+        "ensure_home_project": ["writes.home_project"],
+        "execution_custody_commit": ["custody.wsl_claims", "custody.job_names"],
+        "execution_custody_open": [
+          "custody.open_accepts_empty_file",
+          "custody.open_accepts_other_spacing",
+          "custody.open_ignores_older_inventory",
+          "custody.open_new",
+          "custody.open_parameters",
+          "custody.open_path_forms",
+          "custody.open_quarantines_conflicts",
+          "custody.open_read_only_file",
+          "custody.open_refuses_authority_epoch",
+          "custody.open_refuses_authority_owner",
+          "custody.open_refuses_contradiction_array",
+          "custody.open_refuses_contradiction_text",
+          "custody.open_refuses_damaged_file",
+          "custody.open_refuses_dangling_link",
+          "custody.open_refuses_digest_mismatch",
+          "custody.open_refuses_epoch_mismatch",
+          "custody.open_refuses_exhausted_epoch",
+          "custody.open_refuses_extra_column",
+          "custody.open_refuses_extra_table",
+          "custody.open_refuses_folder",
+          "custody.open_refuses_foreign_keys",
+          "custody.open_refuses_future_version",
+          "custody.open_refuses_inventory_items",
+          "custody.open_refuses_inventory_number",
+          "custody.open_refuses_inventory_text",
+          "custody.open_refuses_link_to_journal",
+          "custody.open_refuses_missing_index",
+          "custody.open_refuses_missing_trigger",
+          "custody.open_refuses_negative_version",
+          "custody.open_refuses_no_authority",
+          "custody.open_refuses_no_sequence",
+          "custody.open_refuses_null_value",
+          "custody.open_refuses_other_version",
+          "custody.open_refuses_pipe",
+          "custody.open_refuses_scope_mismatch",
+          "custody.open_refuses_sequence_behind",
+          "custody.open_refuses_unversioned",
+          "custody.open_unreadable_file",
+          "custody.open_unwritable_folder",
+          "custody.open_version_0",
+          "custody.open_version_1",
+          "custody.open_version_2",
+          "custody.open_version_3",
+          "custody.open_version_3_constraints",
+          "custody.open_version_4",
+          "custody.open_version_5",
+          "custody.open_version_6",
+          "custody.open_version_7"
+        ],
+        "execution_custody_read": ["custody.reads", "custody.authority_checks"],
+        "experiment_intent": [
+          "writes.experiment_life",
+          "writes.experiment_projects",
+          "writes.experiment_recreated",
+          "writes.experiment_refusals"
+        ],
+        "experiment_snapshot": [
+          "writes.experiment_life",
+          "writes.experiment_projects",
+          "writes.experiment_recreated",
+          "writes.experiment_refusals"
+        ],
+        "fail_remote_command": [
+          "schedules.settled_commands",
+          "schedules.receipts_random_0",
+          "schedules.receipts_random_1",
+          "schedules.receipts_random_10"
+        ],
+        "finish_checkpoint_ref_cleanup": ["writes.checkpoint_repositories"],
+        "finish_checkpoint_revert": [
+          "writes.revert_finishes",
+          "schedules.checkpoint_finish",
+          "writes.revert_steps",
+          "schedules.checkpoint_receipts"
+        ],
+        "fork_thread_snapshot": ["reads.fork-copies", "writes.forks"],
+        "get_state": ["reads.unreadable-state", "reads.state", "writes.state_writes"],
+        "index_pending_conversations": ["schedules.search_index"],
+        "insert_memory_candidate": [
+          "memory.dream_buckets",
+          "memory.dream_contexts",
+          "memory.sizes_of_buckets",
+          "memory.dream_schedules"
+        ],
+        "insert_memory_dream_run": ["memory.run_rows", "memory.undo_of_stored_runs"],
+        "insert_schedule_run": [
+          "schedules.run_fields",
+          "schedules.interruptions",
+          "schedules.retries",
+          "schedules.run_states"
+        ],
+        "inspect_session_import": ["writes.session_imports"],
+        "inspect_thread_housekeeping": ["writes.housekeeping"],
+        "integrity_check": ["reads.thread-list", "reads.empty-catalog"],
+        "interrupt_schedule_runs": [
+          "schedules.interruptions",
+          "schedules.schedules_random_0",
+          "schedules.schedules_random_11",
+          "schedules.schedules_random_1"
+        ],
+        "link_thread_pull_request": ["writes.pull_requests"],
+        "mark_live_threads_inactive": [
+          "writes.failed_recovery",
+          "writes.projected_recovery",
+          "writes.recovery"
+        ],
+        "mark_memory_dream_undone": ["memory.run_rows"],
+        "mark_remote_command_uncertain": [
+          "schedules.settled_commands",
+          "schedules.receipts_random_0",
+          "schedules.receipts_random_1",
+          "schedules.receipts_random_10"
+        ],
+        "mark_thread_terminal_generation": ["writes.terminal_boundaries", "writes.terminal_growth"],
+        "mark_thread_workspace_grant_dispatched": [
+          "schedules.grant_conflicts",
+          "schedules.grant_steps"
+        ],
+        "migrate": ["batch-framing", "serve-framing"],
+        "normalize_schedule_ids": ["schedules.schedule_ids"],
+        "patch_pr_watch_runtime": ["schedules.watch_patches"],
+        "patch_project": ["writes.project_patches"],
+        "patch_project_repository": ["writes.repositories"],
+        "patch_schedule_runtime": [
+          "schedules.guarded_patches",
+          "schedules.schedule_patches",
+          "schedules.admissions",
+          "schedules.schedules_random_0"
+        ],
+        "persist_thread_state": [
+          "writes.thread_states",
+          "writes.turn_records",
+          "writes.old_grok_threads",
+          "writes.turn_timing"
+        ],
+        "ping": ["batch-framing", "serve-framing"],
+        "plan_thread_fork": ["reads.forks", "writes.forks", "reads.random-5", "reads.random-1"],
+        "preclean_memory_dream": [
+          "memory.precleaning_requests",
+          "memory.precleaning",
+          "memory.precleaning_random_1",
+          "memory.precleaning_random_10"
+        ],
+        "prepare_runtime_epoch": ["writes.owner_cleanup", "writes.epoch_session"],
+        "profile_snapshot": ["writes.device_profile"],
+        "prune_trailing_interrupted_reasoning_items": ["writes.trailing_reasoning"],
+        "quick_check": ["reads.thread-list"],
+        "read_automations_snapshot": [
+          "reads.inbox",
+          "schedules.schedule_ids",
+          "schedules.interruptions",
+          "schedules.inbox_pages"
+        ],
+        "read_bounded_history_items": [
+          "history.image_budget",
+          "history.budgets",
+          "history.exact_caps",
+          "history.groups"
+        ],
+        "read_bounded_snapshot": [
+          "history.old_snapshots",
+          "history.budgets",
+          "history.groups",
+          "history.too_large"
+        ],
+        "read_catalog_membership": [
+          "reads.lookups",
+          "reads.random-5",
+          "reads.random-1",
+          "reads.random-0"
+        ],
+        "read_catalog_project_page": [
+          "reads.shortened-pages",
+          "reads.catalog-cursors",
+          "reads.fitting-caps",
+          "reads.catalog-negotiation"
+        ],
+        "read_catalog_project_phase1": [
+          "reads.catalog-cursors",
+          "reads.icon-cache-array",
+          "reads.icon-cache-blob",
+          "reads.icon-cache-list"
+        ],
+        "read_catalog_project_summaries": ["reads.projects"],
+        "read_catalog_shell": [
+          "reads.overlays",
+          "reads.fitting-caps",
+          "reads.catalog-negotiation",
+          "reads.icons"
+        ],
+        "read_catalog_thread_page": [
+          "reads.overlays",
+          "reads.shortened-pages",
+          "reads.catalog-cursors",
+          "reads.fitting-caps"
+        ],
+        "read_checkpoint_context": [
+          "reads.fork-copies",
+          "reads.forks",
+          "reads.random-5",
+          "reads.random-1"
+        ],
+        "read_checkpoint_ref_cleanup": ["writes.truncation", "writes.checkpoint_repositories"],
+        "read_checkpoint_repositories": ["writes.checkpoint_repositories"],
+        "read_checkpoint_revert": [
+          "writes.revert_claims",
+          "writes.revert_updates",
+          "writes.revert_steps",
+          "schedules.checkpoint_receipts"
+        ],
+        "read_checkpoint_turns": ["writes.checkpoint_repositories"],
+        "read_committed_runtime_snapshot": [
+          "history.old_snapshots",
+          "history.tools",
+          "history.transcript_0",
+          "history.transcript_11"
+        ],
+        "read_completed_turn_page": [
+          "history.exact_caps",
+          "history.turns",
+          "history.tools",
+          "history.transcript_0"
+        ],
+        "read_completed_turns": [
+          "writes.revert_finishes",
+          "writes.turn_records",
+          "writes.turn_timing",
+          "writes.turns_and_usage"
+        ],
+        "read_context_usage": [
+          "writes.item_life",
+          "writes.turns_and_usage",
+          "history.usage",
+          "history.tools"
+        ],
+        "read_conversation_search": ["history.search", "history.parameters"],
+        "read_experiment_authority": ["writes.experiment_checkouts"],
+        "read_handoff_transcript": [
+          "history.handoff",
+          "history.tools",
+          "history.transcript_0",
+          "history.transcript_11"
+        ],
+        "read_history_detail": [
+          "history.budgets",
+          "history.exact_caps",
+          "history.too_large",
+          "history.transcript_0"
+        ],
+        "read_history_resume": [
+          "history.turns",
+          "history.tools",
+          "history.transcript_0",
+          "history.transcript_11"
+        ],
+        "read_history_revision": ["reads.lookups"],
+        "read_image_reference": ["history.references"],
+        "read_latest_thread_goal": [
+          "history.usage",
+          "history.tools",
+          "history.transcript_0",
+          "history.transcript_11"
+        ],
+        "read_launch_memory": [
+          "memory.launches_random_1",
+          "memory.launches_random_10",
+          "memory.launches_random_11",
+          "memory.launches_random_12"
+        ],
+        "read_legacy_shell_catalog": [
+          "reads.legacy-refusal",
+          "reads.equal-positions",
+          "reads.damaged-page",
+          "reads.listed-projects"
+        ],
+        "read_legacy_thread_catalog": [
+          "reads.equal-positions",
+          "reads.thread-pages",
+          "reads.damaged-page",
+          "reads.mixed-orders"
+        ],
+        "read_location_registry": [
+          "reads.loose-rows",
+          "reads.lookups",
+          "reads.empty-catalog",
+          "reads.random-5"
+        ],
+        "read_memory_capture_hints": [
+          "memory.capture_hints",
+          "memory.sizes_of_hints",
+          "memory.spaces_do_not_complete_secrets",
+          "memory.categories_cannot_leave_the_block"
+        ],
+        "read_memory_capture_slice": [
+          "memory.capture_slice_streams",
+          "memory.sizes_of_slices",
+          "memory.capture_slices",
+          "memory.modes_of_launches"
+        ],
+        "read_memory_dream_buckets": [
+          "memory.dream_requests",
+          "memory.dream_buckets",
+          "memory.sizes_of_buckets",
+          "memory.candidate_rows"
+        ],
+        "read_memory_dream_context": [
+          "memory.dream_contexts",
+          "memory.shares_of_a_reversed_rule",
+          "memory.rows_stored_before_the_filters",
+          "memory.candidate_rows"
+        ],
+        "read_memory_dream_schedule": [
+          "memory.sizes_of_buckets",
+          "memory.dream_schedules",
+          "memory.candidate_rows",
+          "memory.capture_bursts"
+        ],
+        "read_memory_entries": [
+          "memory.user_saves",
+          "memory.catalog_edits",
+          "memory.entry_rows",
+          "memory.shares_of_what_the_user_said"
+        ],
+        "read_memory_project_ids": ["memory.scoped_reads"],
+        "read_memory_spool": ["memory.spool_rows", "memory.capture_rolls_back"],
+        "read_memory_status": [
+          "memory.run_rows",
+          "memory.thread_states",
+          "memory.candidate_rows",
+          "memory.capture_bursts"
+        ],
+        "read_memory_suggestions": [
+          "memory.suggestion_rows",
+          "memory.candidate_rows",
+          "memory.capture_bursts",
+          "memory.capture_grounding"
+        ],
+        "read_memory_thread_mode": ["memory.thread_states"],
+        "read_mutation_admission": ["writes.deletions"],
+        "read_notification_info": ["reads.threads", "reads.loose-rows", "reads.lookups"],
+        "read_presentation_sources": [
+          "reads.large-presentations",
+          "reads.presentations",
+          "reads.random-5",
+          "reads.random-1"
+        ],
+        "read_profile_core_stats": [
+          "reads.streaks",
+          "reads.upper-case",
+          "reads.calendar-limits",
+          "reads.profile-0"
+        ],
+        "read_profile_token_stats": [
+          "reads.priced",
+          "reads.profile-costs",
+          "reads.calendar-limits",
+          "reads.profile-0"
+        ],
+        "read_project": [
+          "reads.icon-cache-array",
+          "reads.icon-cache-blob",
+          "reads.icon-cache-list",
+          "reads.icon-cache-no-entries"
+        ],
+        "read_project_by_location": ["writes.registration"],
+        "read_project_notes": [
+          "reads.notes",
+          "writes.project_notes",
+          "writes.other_connection",
+          "reads.random-5"
+        ],
+        "read_project_repositories": ["writes.registration", "writes.repositories"],
+        "read_project_thread_ids": ["reads.loose-rows", "reads.lookups"],
+        "read_projects": [
+          "writes.refused_project",
+          "reads.icon-cache-array",
+          "reads.icon-cache-blob",
+          "reads.icon-cache-list"
+        ],
+        "read_prompt_index": [
+          "reads.prompts",
+          "reads.random-5",
+          "reads.random-1",
+          "reads.random-0"
+        ],
+        "read_review_watches": [
+          "reads.timer-list",
+          "schedules.reviewed_watches",
+          "schedules.newer_selections",
+          "schedules.watch_fields"
+        ],
+        "read_saved_session": ["schedules.session_reads", "schedules.grant_steps"],
+        "read_schedule_inbox": ["reads.inbox", "schedules.inbox_pages"],
+        "read_schedule_run": [
+          "reads.inbox",
+          "schedules.run_fields",
+          "schedules.retries",
+          "schedules.run_states"
+        ],
+        "read_schedule_run_result_items": [
+          "reads.run-items",
+          "reads.random-5",
+          "reads.random-1",
+          "reads.random-0"
+        ],
+        "read_schedule_runs": ["reads.schedule-runs", "schedules.pruning"],
+        "read_schedule_timer": [
+          "reads.timer-list",
+          "schedules.schedule_fields",
+          "schedules.schedule_patches",
+          "schedules.admissions"
+        ],
+        "read_schedules": [
+          "reads.schedules",
+          "schedules.reviewed_schedules",
+          "schedules.guarded_patches",
+          "schedules.schedule_fields"
+        ],
+        "read_state_keys": ["reads.state", "writes.mirrored_duplicates"],
+        "read_terminal_baseline": [
+          "writes.terminal_parameters",
+          "writes.old_terminals",
+          "writes.terminal_columns",
+          "writes.terminal_window"
+        ],
+        "read_terminal_recovery": [
+          "writes.terminal_places",
+          "writes.old_terminals",
+          "writes.terminal_columns",
+          "writes.terminal_window"
+        ],
+        "read_thread": [
+          "reads.threads",
+          "writes.interrupted_turns",
+          "writes.thread_states",
+          "writes.old_grok_threads"
+        ],
+        "read_thread_context": [
+          "reads.threads",
+          "reads.loose-rows",
+          "reads.lookups",
+          "reads.random-5"
+        ],
+        "read_thread_conversation_page": [
+          "history.tools",
+          "history.transcript_0",
+          "history.transcript_11",
+          "history.transcript_13"
+        ],
+        "read_thread_launch": [
+          "reads.fork-copies",
+          "reads.forks",
+          "reads.random-5",
+          "reads.random-1"
+        ],
+        "read_thread_open_request_items": [
+          "history.usage",
+          "history.tools",
+          "history.transcript_0",
+          "history.transcript_11"
+        ],
+        "read_thread_runtime_cursor": [
+          "history.usage",
+          "history.tools",
+          "history.transcript_0",
+          "history.transcript_11"
+        ],
+        "read_thread_runtime_item": [
+          "history.transcript_0",
+          "history.transcript_11",
+          "history.transcript_13",
+          "history.transcript_15"
+        ],
+        "read_thread_runtime_items": [
+          "writes.damaged_items",
+          "writes.empty_reasoning",
+          "writes.odd_stream_names",
+          "writes.old_streams"
+        ],
+        "read_thread_runtime_items_after": [
+          "history.tools",
+          "history.transcript_0",
+          "history.transcript_11",
+          "history.transcript_13"
+        ],
+        "read_thread_runtime_page": [
+          "history.groups",
+          "history.tools",
+          "history.transcript_0",
+          "history.transcript_11"
+        ],
+        "read_threads": [
+          "writes.owned_edits",
+          "writes.owner_cleanup",
+          "writes.projected_recovery",
+          "writes.recovery"
+        ],
+        "read_threads_page": [
+          "reads.thread-pages",
+          "reads.damaged-page",
+          "reads.mixed-orders",
+          "reads.empty-catalog"
+        ],
+        "read_token_usage": [
+          "writes.price_table",
+          "writes.usage_calls",
+          "writes.usage_prices",
+          "writes.usage_totals"
+        ],
+        "read_transfer_source": ["schedules.session_reads", "schedules.grant_steps"],
+        "read_tray_snapshot": [
+          "reads.listed-projects",
+          "reads.thread-list",
+          "reads.empty-catalog",
+          "reads.random-5"
+        ],
+        "read_workspace_launch": [
+          "schedules.grant_requests",
+          "schedules.session_reads",
+          "schedules.grant_steps"
+        ],
+        "read_worktree_repositories": ["writes.worktree_repositories"],
+        "read_worktree_threads": ["reads.loose-rows", "reads.lookups"],
+        "read_wsl_distros": ["reads.lookups"],
+        "reclaim_database_space": ["writes.reclaimed_space", "writes.inline_images"],
+        "reconcile_worktree_links": ["writes.worktree_links"],
+        "record_runtime_gap": ["writes.epoch_session"],
+        "record_usage_token_sample": [
+          "schedules.usage_fields",
+          "schedules.usage_random_0",
+          "schedules.usage_random_1",
+          "schedules.usage_random_2"
+        ],
+        "register_project": ["writes.registration"],
+        "remove_project_repository": ["writes.repositories"],
+        "repair_project_paths": ["writes.verbatim_paths"],
+        "replace_thread_completed_turns": ["writes.turns_and_usage"],
+        "replace_thread_context_usage": ["writes.extreme_numbers", "writes.turns_and_usage"],
+        "replace_thread_runtime_items": [
+          "writes.replaced_items",
+          "writes.replacement_clears_gaps",
+          "writes.inline_images"
+        ],
+        "replace_thread_runtime_snapshot": ["writes.snapshots"],
+        "reset_remote_command": [
+          "schedules.legacy_retry",
+          "schedules.settled_commands",
+          "schedules.receipts_random_0",
+          "schedules.receipts_random_1"
+        ],
+        "save_checkpoint_repositories": ["writes.checkpoint_repositories"],
+        "save_user_memory": [
+          "memory.quotes_are_filtered",
+          "memory.user_saves",
+          "memory.spaces_do_not_complete_secrets",
+          "memory.categories_cannot_leave_the_block"
+        ],
+        "save_worktree_repositories": ["writes.worktree_repositories"],
+        "select_purge_candidate_thread_ids": ["reads.lookups"],
+        "set_checkpoint_repository_phase": ["writes.checkpoint_repositories"],
+        "set_memory_candidate_status": ["memory.dream_schedules", "memory.candidate_rows"],
+        "set_memory_meta": [
+          "memory.meta_and_start",
+          "memory.capture_slices",
+          "memory.dream_schedules"
+        ],
+        "set_memory_thread_state": [
+          "memory.capture_slices",
+          "memory.launches",
+          "memory.thread_states",
+          "memory.capture_origins"
+        ],
+        "set_project_notes": ["writes.project_notes", "writes.other_connection"],
+        "set_project_repository_selection": ["writes.repositories"],
+        "set_state": [
+          "writes.device_profile",
+          "writes.experiment_checkouts",
+          "writes.state_writes",
+          "writes.experiment_projects"
+        ],
+        "set_thread_group": ["writes.thread_fields"],
+        "set_threads_done": ["writes.thread_fields"],
+        "settle_delegated_runs": ["writes.delegated_runs"],
+        "settle_session_import": ["writes.session_imports"],
+        "settle_thread_workspace_grant_failure": [
+          "schedules.grant_requests",
+          "schedules.grant_conflicts",
+          "schedules.grant_steps"
+        ],
+        "spool_memory_capture": [
+          "memory.shares_of_what_the_user_said",
+          "memory.spool_rows",
+          "memory.capture_rolls_back",
+          "memory.shares_of_equal_words"
+        ],
+        "stage_thread_transfer": ["transfer.staged"],
+        "start_memory_capture": ["memory.meta_and_start"],
+        "sync_all": ["writes.mirrored_snapshot", "writes.mirrored_duplicates"],
+        "sync_changes": ["writes.mirrored_changes", "writes.captured_memory"],
+        "sync_memory": [
+          "memory.sync_requests",
+          "memory.quotes_are_filtered",
+          "memory.tombstone_rows",
+          "memory.syncing_random_1"
+        ],
+        "sync_thread_pull_request_snapshots": ["writes.pull_requests"],
+        "touch_memory_entries": ["memory.touched_rows"],
+        "touch_runtime_threads": ["writes.epoch_session"],
+        "touch_thread_updated_at": [
+          "writes.thread_fields",
+          "writes.activity_session",
+          "writes.other_connection"
+        ],
+        "transition_schedule_retry": [
+          "schedules.retries",
+          "schedules.schedules_random_8",
+          "schedules.schedules_random_4"
+        ],
+        "truncate_thread_runtime_after": ["writes.truncation", "writes.forks"],
+        "undo_memory_dream": [
+          "memory.precleaning_requests",
+          "memory.dreams_with_defaults",
+          "memory.dreams",
+          "memory.dreams_random_1"
+        ],
+        "unlink_thread_pull_request": ["writes.pull_requests"],
+        "update_checkpoint_revert_phases": [
+          "schedules.checkpoint_finish",
+          "writes.revert_updates",
+          "schedules.checkpoint_receipts"
+        ],
+        "update_schedule_run": [
+          "schedules.run_updates",
+          "schedules.schedules_random_0",
+          "schedules.schedules_random_11",
+          "schedules.schedules_random_1"
+        ],
+        "update_schedule_run_state": [
+          "schedules.run_states",
+          "schedules.inbox_pages",
+          "schedules.schedules_random_0",
+          "schedules.schedules_random_11"
+        ],
+        "upsert_memory_entry": [
+          "memory.capture_hints",
+          "memory.launches_random_1",
+          "memory.launches_random_10",
+          "memory.launches_random_11"
+        ],
+        "upsert_memory_suggestion": ["memory.suggestion_rows"],
+        "upsert_memory_tombstone": [
+          "memory.tombstone_rows",
+          "memory.syncing_random_1",
+          "memory.syncing_random_10",
+          "memory.syncing_random_11"
+        ],
+        "upsert_pr_watch": [
+          "schedules.newer_selections",
+          "schedules.watch_fields",
+          "schedules.watch_patches",
+          "schedules.watch_removals_and_receipts"
+        ],
+        "upsert_pr_watch_reviewed": ["schedules.reviewed_watches"],
+        "upsert_project": [
+          "writes.future_selections",
+          "writes.pinned_branches",
+          "writes.upsert_projects",
+          "writes.crews"
+        ],
+        "upsert_schedule": [
+          "schedules.guarded_patches",
+          "schedules.newer_selections",
+          "schedules.run_fields",
+          "schedules.schedule_fields"
+        ],
+        "upsert_schedule_reviewed": ["schedules.reviewed_schedules"],
+        "upsert_thread": [
+          "writes.interrupted_turns",
+          "writes.old_grok_threads",
+          "writes.upsert_threads",
+          "writes.crews"
+        ],
+        "shutdown": ["batch-framing", "serve-framing"]
+      },
+      "errors": {
+        "unknown-op": ["batch-framing", "serve-framing", "operation-names"],
+        "bad arguments": ["arguments"],
+        "arguments that are not UTF-8": ["arguments-not-text"],
+        "input that is not UTF-8": ["batch-not-text", "serve-not-text"],
+        "database that cannot be opened": ["batch-unusable-file", "serve-unusable-file"],
+        "newer or damaged schema version": ["migrate-markers"],
+        "full disk": ["migrate-starved"],
+        "busy database": ["migrate-contended"],
+        "reader that goes away": ["broken-pipe"],
+        "import refusals": ["imports.check", "imports.request"],
+        "reader of errors that goes away": ["no-reader-of-errors"]
+      },
+      "edges": {
+        "kill and reopen by the other writer": ["killed-then-reopened"],
+        "log shared with other connections": ["migrate-sidecars"],
+        "pages, lists and statistics of odd stores": [
+          "reads.broken-prompt",
+          "reads.extreme-tokens",
+          "reads.failing-events",
+          "reads.profile-1",
+          "reads.profile-2",
+          "reads.profile-3",
+          "reads.random-2",
+          "reads.random-3",
+          "reads.random-4",
+          "reads.schedules-bad-automation",
+          "reads.schedules-bad-config",
+          "reads.schedules-bad-last_status",
+          "reads.schedules-bad-recurrence",
+          "reads.schedules-bad-repositories"
+        ],
+        "transcripts of odd stores": [
+          "history.huge_image_sizes",
+          "history.inline_previews",
+          "history.shared_positions",
+          "history.transcript_10",
+          "history.transcript_12",
+          "history.transcript_14",
+          "history.transcript_16",
+          "history.transcript_17",
+          "history.transcript_18",
+          "history.transcript_19",
+          "history.transcript_2",
+          "history.transcript_20",
+          "history.transcript_21",
+          "history.transcript_22",
+          "history.transcript_23",
+          "history.transcript_3",
+          "history.transcript_4",
+          "history.transcript_5",
+          "history.transcript_6",
+          "history.transcript_7",
+          "history.transcript_8",
+          "history.transcript_9"
+        ],
+        "writes with odd parameters and stores": [
+          "writes.experiment_size",
+          "writes.random_events",
+          "writes.user_requests"
+        ],
+        "journals of every version and damage": [
+          "custody.adoption_ambiguity",
+          "custody.adoption_blocked_scope",
+          "custody.adoption_completion",
+          "custody.adoption_flow",
+          "custody.adoption_other_epoch",
+          "custody.adoption_requests",
+          "custody.adoption_resolution",
+          "custody.adoption_resolution_while_retiring",
+          "custody.adoptions_in_every_claim_state",
+          "custody.evidence_accepted",
+          "custody.evidence_accepted_negative",
+          "custody.evidence_accepted_null",
+          "custody.evidence_authority",
+          "custody.evidence_bad_item",
+          "custody.evidence_big_witness",
+          "custody.evidence_claim_bad_ticks",
+          "custody.evidence_claim_other_ticks",
+          "custody.evidence_claim_process",
+          "custody.evidence_empty_scope",
+          "custody.evidence_epoch",
+          "custody.evidence_global_constraint",
+          "custody.evidence_items_many",
+          "custody.evidence_items_null",
+          "custody.evidence_long_scope",
+          "custody.evidence_negative_witness",
+          "custody.evidence_no_witness",
+          "custody.evidence_not_admitted",
+          "custody.evidence_notice",
+          "custody.evidence_notice_constraint",
+          "custody.evidence_notice_identity",
+          "custody.evidence_notice_inventory",
+          "custody.evidence_notice_other",
+          "custody.evidence_notice_phase",
+          "custody.evidence_notice_store",
+          "custody.evidence_orphaned_3",
+          "custody.evidence_orphaned_4",
+          "custody.evidence_orphaned_5",
+          "custody.evidence_real_witness",
+          "custody.evidence_root",
+          "custody.evidence_store",
+          "custody.evidence_that_lost_members",
+          "custody.evidence_unrelated",
+          "custody.evidence_upper_item",
+          "custody.evidence_valid",
+          "custody.executor_adoption_by_new_authority",
+          "custody.executor_barrier",
+          "custody.executor_epochs",
+          "custody.executor_registration",
+          "custody.executor_registration_first",
+          "custody.first_epoch",
+          "custody.inventory_leases_acknowledged_completed",
+          "custody.inventory_leases_acknowledged_dispatching",
+          "custody.inventory_leases_acknowledged_failed",
+          "custody.inventory_leases_ambiguous_completed",
+          "custody.inventory_leases_ambiguous_dispatching",
+          "custody.inventory_leases_ambiguous_failed",
+          "custody.inventory_leases_completed_completed",
+          "custody.inventory_leases_completed_dispatching",
+          "custody.inventory_leases_completed_failed",
+          "custody.inventory_leases_dispatching_completed",
+          "custody.inventory_leases_dispatching_dispatching",
+          "custody.inventory_leases_dispatching_failed",
+          "custody.inventory_leases_failed_completed",
+          "custody.inventory_leases_failed_dispatching",
+          "custody.inventory_leases_failed_failed",
+          "custody.inventory_leases_prepared_completed",
+          "custody.inventory_leases_prepared_dispatching",
+          "custody.inventory_leases_prepared_failed",
+          "custody.inventory_neighbours_400",
+          "custody.inventory_neighbours_401",
+          "custody.inventory_neighbours_402",
+          "custody.inventory_neighbours_403",
+          "custody.inventory_neighbours_404",
+          "custody.inventory_neighbours_405",
+          "custody.inventory_neighbours_406",
+          "custody.inventory_neighbours_407",
+          "custody.inventory_neighbours_408",
+          "custody.inventory_neighbours_409",
+          "custody.inventory_neighbours_410",
+          "custody.inventory_neighbours_411",
+          "custody.inventory_neighbours_412",
+          "custody.inventory_neighbours_413",
+          "custody.inventory_neighbours_414",
+          "custody.inventory_neighbours_415",
+          "custody.inventory_neighbours_416",
+          "custody.inventory_neighbours_417",
+          "custody.inventory_neighbours_418",
+          "custody.inventory_neighbours_419",
+          "custody.inventory_neighbours_420",
+          "custody.inventory_neighbours_421",
+          "custody.inventory_neighbours_422",
+          "custody.inventory_neighbours_423",
+          "custody.inventory_neighbours_424",
+          "custody.inventory_neighbours_425",
+          "custody.inventory_neighbours_426",
+          "custody.inventory_neighbours_427",
+          "custody.inventory_neighbours_428",
+          "custody.inventory_neighbours_429",
+          "custody.inventory_neighbours_430",
+          "custody.inventory_neighbours_431",
+          "custody.inventory_neighbours_432",
+          "custody.inventory_neighbours_433",
+          "custody.inventory_neighbours_434",
+          "custody.inventory_neighbours_435",
+          "custody.inventory_neighbours_436",
+          "custody.inventory_neighbours_437",
+          "custody.inventory_neighbours_438",
+          "custody.inventory_neighbours_439",
+          "custody.inventory_neighbours_440",
+          "custody.inventory_neighbours_441",
+          "custody.inventory_neighbours_442",
+          "custody.inventory_neighbours_443",
+          "custody.inventory_neighbours_444",
+          "custody.inventory_neighbours_445",
+          "custody.inventory_neighbours_446",
+          "custody.inventory_neighbours_447",
+          "custody.inventory_neighbours_448",
+          "custody.inventory_neighbours_449",
+          "custody.inventory_neighbours_450",
+          "custody.inventory_neighbours_451",
+          "custody.inventory_neighbours_452",
+          "custody.inventory_neighbours_453",
+          "custody.inventory_neighbours_454",
+          "custody.inventory_neighbours_455",
+          "custody.inventory_neighbours_456",
+          "custody.inventory_neighbours_457",
+          "custody.inventory_neighbours_458",
+          "custody.inventory_neighbours_459",
+          "custody.inventory_neighbours_460",
+          "custody.inventory_neighbours_461",
+          "custody.inventory_neighbours_462",
+          "custody.inventory_neighbours_463",
+          "custody.inventory_neighbours_464",
+          "custody.inventory_neighbours_465",
+          "custody.inventory_neighbours_466",
+          "custody.inventory_neighbours_467",
+          "custody.inventory_neighbours_468",
+          "custody.inventory_neighbours_469",
+          "custody.inventory_neighbours_470",
+          "custody.inventory_neighbours_471",
+          "custody.inventory_neighbours_472",
+          "custody.inventory_neighbours_473",
+          "custody.inventory_neighbours_474",
+          "custody.inventory_neighbours_475",
+          "custody.inventory_neighbours_476",
+          "custody.inventory_neighbours_477",
+          "custody.inventory_neighbours_478",
+          "custody.inventory_neighbours_479",
+          "custody.inventory_neighbours_480",
+          "custody.inventory_neighbours_481",
+          "custody.inventory_neighbours_482",
+          "custody.inventory_neighbours_483",
+          "custody.inventory_neighbours_484",
+          "custody.inventory_neighbours_485",
+          "custody.inventory_neighbours_486",
+          "custody.inventory_neighbours_487",
+          "custody.inventory_neighbours_488",
+          "custody.inventory_neighbours_489",
+          "custody.inventory_neighbours_490",
+          "custody.inventory_neighbours_491",
+          "custody.inventory_neighbours_492",
+          "custody.inventory_neighbours_493",
+          "custody.inventory_neighbours_494",
+          "custody.inventory_neighbours_495",
+          "custody.inventory_neighbours_496",
+          "custody.inventory_neighbours_497",
+          "custody.inventory_neighbours_498",
+          "custody.inventory_neighbours_499",
+          "custody.inventory_neighbours_500",
+          "custody.inventory_neighbours_501",
+          "custody.inventory_neighbours_502",
+          "custody.inventory_neighbours_503",
+          "custody.inventory_neighbours_504",
+          "custody.inventory_neighbours_505",
+          "custody.inventory_neighbours_506",
+          "custody.inventory_neighbours_507",
+          "custody.inventory_neighbours_508",
+          "custody.inventory_neighbours_509",
+          "custody.inventory_neighbours_510",
+          "custody.inventory_neighbours_511",
+          "custody.inventory_neighbours_512",
+          "custody.inventory_neighbours_513",
+          "custody.inventory_neighbours_514",
+          "custody.inventory_neighbours_515",
+          "custody.inventory_neighbours_516",
+          "custody.inventory_neighbours_517",
+          "custody.inventory_neighbours_518",
+          "custody.inventory_neighbours_519",
+          "custody.inventory_neighbours_520",
+          "custody.inventory_neighbours_521",
+          "custody.inventory_neighbours_522",
+          "custody.inventory_neighbours_523",
+          "custody.inventory_neighbours_524",
+          "custody.inventory_neighbours_525",
+          "custody.inventory_neighbours_526",
+          "custody.inventory_neighbours_527",
+          "custody.inventory_neighbours_528",
+          "custody.inventory_neighbours_529",
+          "custody.inventory_neighbours_530",
+          "custody.inventory_neighbours_531",
+          "custody.inventory_neighbours_532",
+          "custody.inventory_neighbours_533",
+          "custody.inventory_neighbours_534",
+          "custody.inventory_neighbours_535",
+          "custody.inventory_neighbours_536",
+          "custody.inventory_neighbours_537",
+          "custody.inventory_neighbours_538",
+          "custody.inventory_neighbours_539",
+          "custody.inventory_neighbours_540",
+          "custody.inventory_neighbours_541",
+          "custody.inventory_neighbours_542",
+          "custody.inventory_neighbours_543",
+          "custody.inventory_neighbours_544",
+          "custody.inventory_neighbours_545",
+          "custody.inventory_neighbours_546",
+          "custody.inventory_neighbours_547",
+          "custody.inventory_neighbours_548",
+          "custody.inventory_neighbours_549",
+          "custody.inventory_neighbours_550",
+          "custody.inventory_neighbours_551",
+          "custody.inventory_neighbours_552",
+          "custody.inventory_neighbours_553",
+          "custody.inventory_neighbours_554",
+          "custody.inventory_neighbours_555",
+          "custody.inventory_neighbours_556",
+          "custody.inventory_neighbours_557",
+          "custody.inventory_neighbours_558",
+          "custody.inventory_neighbours_559",
+          "custody.inventory_neighbours_560",
+          "custody.inventory_neighbours_561",
+          "custody.inventory_neighbours_562",
+          "custody.inventory_neighbours_563",
+          "custody.inventory_neighbours_564",
+          "custody.inventory_neighbours_565",
+          "custody.inventory_neighbours_566",
+          "custody.inventory_neighbours_567",
+          "custody.inventory_neighbours_568",
+          "custody.inventory_neighbours_569",
+          "custody.inventory_neighbours_570",
+          "custody.inventory_neighbours_571",
+          "custody.inventory_neighbours_572",
+          "custody.inventory_neighbours_573",
+          "custody.inventory_neighbours_574",
+          "custody.inventory_neighbours_575",
+          "custody.inventory_neighbours_576",
+          "custody.inventory_neighbours_577",
+          "custody.inventory_neighbours_578",
+          "custody.inventory_neighbours_579",
+          "custody.inventory_neighbours_580",
+          "custody.inventory_neighbours_581",
+          "custody.inventory_neighbours_582",
+          "custody.inventory_neighbours_583",
+          "custody.inventory_neighbours_584",
+          "custody.inventory_neighbours_585",
+          "custody.inventory_neighbours_586",
+          "custody.inventory_neighbours_587",
+          "custody.inventory_neighbours_588",
+          "custody.inventory_neighbours_589",
+          "custody.inventory_neighbours_590",
+          "custody.inventory_neighbours_591",
+          "custody.inventory_neighbours_592",
+          "custody.inventory_neighbours_593",
+          "custody.inventory_neighbours_594",
+          "custody.inventory_neighbours_595",
+          "custody.inventory_neighbours_596",
+          "custody.inventory_neighbours_597",
+          "custody.inventory_neighbours_598",
+          "custody.inventory_neighbours_599",
+          "custody.inventory_neighbours_600",
+          "custody.inventory_neighbours_601",
+          "custody.inventory_neighbours_602",
+          "custody.inventory_neighbours_603",
+          "custody.inventory_neighbours_604",
+          "custody.inventory_neighbours_605",
+          "custody.inventory_neighbours_606",
+          "custody.inventory_neighbours_607",
+          "custody.inventory_neighbours_608",
+          "custody.inventory_neighbours_609",
+          "custody.inventory_neighbours_610",
+          "custody.inventory_neighbours_611",
+          "custody.inventory_neighbours_612",
+          "custody.inventory_neighbours_613",
+          "custody.inventory_neighbours_614",
+          "custody.inventory_neighbours_615",
+          "custody.inventory_neighbours_616",
+          "custody.inventory_neighbours_617",
+          "custody.inventory_neighbours_618",
+          "custody.inventory_neighbours_619",
+          "custody.inventory_neighbours_620",
+          "custody.inventory_neighbours_621",
+          "custody.inventory_neighbours_622",
+          "custody.inventory_neighbours_623",
+          "custody.inventory_neighbours_624",
+          "custody.inventory_neighbours_625",
+          "custody.inventory_neighbours_626",
+          "custody.inventory_neighbours_627",
+          "custody.inventory_neighbours_628",
+          "custody.inventory_neighbours_629",
+          "custody.inventory_neighbours_630",
+          "custody.inventory_neighbours_631",
+          "custody.inventory_neighbours_632",
+          "custody.inventory_neighbours_633",
+          "custody.inventory_neighbours_634",
+          "custody.inventory_neighbours_635",
+          "custody.inventory_neighbours_636",
+          "custody.inventory_neighbours_637",
+          "custody.inventory_neighbours_638",
+          "custody.inventory_neighbours_639",
+          "custody.inventory_non_executor_launch",
+          "custody.inventory_random_0",
+          "custody.inventory_random_1",
+          "custody.inventory_random_10",
+          "custody.inventory_random_100",
+          "custody.inventory_random_101",
+          "custody.inventory_random_102",
+          "custody.inventory_random_103",
+          "custody.inventory_random_104",
+          "custody.inventory_random_105",
+          "custody.inventory_random_106",
+          "custody.inventory_random_107",
+          "custody.inventory_random_108",
+          "custody.inventory_random_109",
+          "custody.inventory_random_11",
+          "custody.inventory_random_110",
+          "custody.inventory_random_111",
+          "custody.inventory_random_112",
+          "custody.inventory_random_113",
+          "custody.inventory_random_114",
+          "custody.inventory_random_115",
+          "custody.inventory_random_116",
+          "custody.inventory_random_117",
+          "custody.inventory_random_118",
+          "custody.inventory_random_119",
+          "custody.inventory_random_12",
+          "custody.inventory_random_120",
+          "custody.inventory_random_121",
+          "custody.inventory_random_122",
+          "custody.inventory_random_123",
+          "custody.inventory_random_124",
+          "custody.inventory_random_125",
+          "custody.inventory_random_126",
+          "custody.inventory_random_127",
+          "custody.inventory_random_128",
+          "custody.inventory_random_129",
+          "custody.inventory_random_13",
+          "custody.inventory_random_130",
+          "custody.inventory_random_131",
+          "custody.inventory_random_132",
+          "custody.inventory_random_133",
+          "custody.inventory_random_134",
+          "custody.inventory_random_135",
+          "custody.inventory_random_136",
+          "custody.inventory_random_137",
+          "custody.inventory_random_138",
+          "custody.inventory_random_139",
+          "custody.inventory_random_14",
+          "custody.inventory_random_140",
+          "custody.inventory_random_141",
+          "custody.inventory_random_142",
+          "custody.inventory_random_143",
+          "custody.inventory_random_144",
+          "custody.inventory_random_145",
+          "custody.inventory_random_146",
+          "custody.inventory_random_147",
+          "custody.inventory_random_148",
+          "custody.inventory_random_149",
+          "custody.inventory_random_15",
+          "custody.inventory_random_150",
+          "custody.inventory_random_151",
+          "custody.inventory_random_152",
+          "custody.inventory_random_153",
+          "custody.inventory_random_154",
+          "custody.inventory_random_155",
+          "custody.inventory_random_156",
+          "custody.inventory_random_157",
+          "custody.inventory_random_158",
+          "custody.inventory_random_159",
+          "custody.inventory_random_16",
+          "custody.inventory_random_17",
+          "custody.inventory_random_18",
+          "custody.inventory_random_19",
+          "custody.inventory_random_2",
+          "custody.inventory_random_20",
+          "custody.inventory_random_21",
+          "custody.inventory_random_22",
+          "custody.inventory_random_23",
+          "custody.inventory_random_24",
+          "custody.inventory_random_25",
+          "custody.inventory_random_26",
+          "custody.inventory_random_27",
+          "custody.inventory_random_28",
+          "custody.inventory_random_29",
+          "custody.inventory_random_3",
+          "custody.inventory_random_30",
+          "custody.inventory_random_31",
+          "custody.inventory_random_32",
+          "custody.inventory_random_33",
+          "custody.inventory_random_34",
+          "custody.inventory_random_35",
+          "custody.inventory_random_36",
+          "custody.inventory_random_37",
+          "custody.inventory_random_38",
+          "custody.inventory_random_39",
+          "custody.inventory_random_4",
+          "custody.inventory_random_40",
+          "custody.inventory_random_41",
+          "custody.inventory_random_42",
+          "custody.inventory_random_43",
+          "custody.inventory_random_44",
+          "custody.inventory_random_45",
+          "custody.inventory_random_46",
+          "custody.inventory_random_47",
+          "custody.inventory_random_48",
+          "custody.inventory_random_49",
+          "custody.inventory_random_5",
+          "custody.inventory_random_50",
+          "custody.inventory_random_51",
+          "custody.inventory_random_52",
+          "custody.inventory_random_53",
+          "custody.inventory_random_54",
+          "custody.inventory_random_55",
+          "custody.inventory_random_56",
+          "custody.inventory_random_57",
+          "custody.inventory_random_58",
+          "custody.inventory_random_59",
+          "custody.inventory_random_6",
+          "custody.inventory_random_60",
+          "custody.inventory_random_61",
+          "custody.inventory_random_62",
+          "custody.inventory_random_63",
+          "custody.inventory_random_64",
+          "custody.inventory_random_65",
+          "custody.inventory_random_66",
+          "custody.inventory_random_67",
+          "custody.inventory_random_68",
+          "custody.inventory_random_69",
+          "custody.inventory_random_7",
+          "custody.inventory_random_70",
+          "custody.inventory_random_71",
+          "custody.inventory_random_72",
+          "custody.inventory_random_73",
+          "custody.inventory_random_74",
+          "custody.inventory_random_75",
+          "custody.inventory_random_76",
+          "custody.inventory_random_77",
+          "custody.inventory_random_78",
+          "custody.inventory_random_79",
+          "custody.inventory_random_8",
+          "custody.inventory_random_80",
+          "custody.inventory_random_81",
+          "custody.inventory_random_82",
+          "custody.inventory_random_83",
+          "custody.inventory_random_84",
+          "custody.inventory_random_85",
+          "custody.inventory_random_86",
+          "custody.inventory_random_87",
+          "custody.inventory_random_88",
+          "custody.inventory_random_89",
+          "custody.inventory_random_9",
+          "custody.inventory_random_90",
+          "custody.inventory_random_91",
+          "custody.inventory_random_92",
+          "custody.inventory_random_93",
+          "custody.inventory_random_94",
+          "custody.inventory_random_95",
+          "custody.inventory_random_96",
+          "custody.inventory_random_97",
+          "custody.inventory_random_98",
+          "custody.inventory_random_99",
+          "custody.inventory_requests",
+          "custody.inventory_settles_claims",
+          "custody.journal_without_wal",
+          "custody.launch_identity",
+          "custody.launch_progress",
+          "custody.launches",
+          "custody.open_constraints_4_0",
+          "custody.open_constraints_4_1",
+          "custody.open_constraints_4_2",
+          "custody.open_constraints_4_3",
+          "custody.open_constraints_4_4",
+          "custody.open_constraints_5_0",
+          "custody.open_constraints_5_1",
+          "custody.open_constraints_5_2",
+          "custody.open_constraints_5_3",
+          "custody.open_constraints_5_4",
+          "custody.open_constraints_6_0",
+          "custody.open_constraints_6_1",
+          "custody.open_constraints_6_2",
+          "custody.open_constraints_6_3",
+          "custody.open_constraints_6_4",
+          "custody.open_constraints_7_0",
+          "custody.open_constraints_7_1",
+          "custody.open_constraints_7_2",
+          "custody.open_constraints_7_3",
+          "custody.open_constraints_7_4",
+          "custody.operations_of_other_scopes",
+          "custody.orphans_with_processes",
+          "custody.outcome_identity",
+          "custody.outcomes",
+          "custody.paged_adoption_rows",
+          "custody.paged_agrees_with_history",
+          "custody.paged_damage",
+          "custody.paged_damaged_claims",
+          "custody.paged_damaged_counters",
+          "custody.paged_leases_acknowledged_completed",
+          "custody.paged_leases_acknowledged_dispatching",
+          "custody.paged_leases_acknowledged_failed",
+          "custody.paged_leases_ambiguous_completed",
+          "custody.paged_leases_ambiguous_dispatching",
+          "custody.paged_leases_ambiguous_failed",
+          "custody.paged_leases_completed_completed",
+          "custody.paged_leases_completed_dispatching",
+          "custody.paged_leases_completed_failed",
+          "custody.paged_leases_dispatching_completed",
+          "custody.paged_leases_dispatching_dispatching",
+          "custody.paged_leases_dispatching_failed",
+          "custody.paged_leases_failed_completed",
+          "custody.paged_leases_failed_dispatching",
+          "custody.paged_leases_failed_failed",
+          "custody.paged_leases_prepared_completed",
+          "custody.paged_leases_prepared_dispatching",
+          "custody.paged_leases_prepared_failed",
+          "custody.paged_neighbours_700",
+          "custody.paged_neighbours_701",
+          "custody.paged_neighbours_702",
+          "custody.paged_neighbours_703",
+          "custody.paged_neighbours_704",
+          "custody.paged_neighbours_705",
+          "custody.paged_neighbours_706",
+          "custody.paged_neighbours_707",
+          "custody.paged_neighbours_708",
+          "custody.paged_neighbours_709",
+          "custody.paged_neighbours_710",
+          "custody.paged_neighbours_711",
+          "custody.paged_neighbours_712",
+          "custody.paged_neighbours_713",
+          "custody.paged_neighbours_714",
+          "custody.paged_neighbours_715",
+          "custody.paged_neighbours_716",
+          "custody.paged_neighbours_717",
+          "custody.paged_neighbours_718",
+          "custody.paged_neighbours_719",
+          "custody.paged_neighbours_720",
+          "custody.paged_neighbours_721",
+          "custody.paged_neighbours_722",
+          "custody.paged_neighbours_723",
+          "custody.paged_neighbours_724",
+          "custody.paged_neighbours_725",
+          "custody.paged_neighbours_726",
+          "custody.paged_neighbours_727",
+          "custody.paged_neighbours_728",
+          "custody.paged_neighbours_729",
+          "custody.paged_neighbours_730",
+          "custody.paged_neighbours_731",
+          "custody.paged_neighbours_732",
+          "custody.paged_neighbours_733",
+          "custody.paged_neighbours_734",
+          "custody.paged_neighbours_735",
+          "custody.paged_neighbours_736",
+          "custody.paged_neighbours_737",
+          "custody.paged_neighbours_738",
+          "custody.paged_neighbours_739",
+          "custody.paged_neighbours_740",
+          "custody.paged_neighbours_741",
+          "custody.paged_neighbours_742",
+          "custody.paged_neighbours_743",
+          "custody.paged_neighbours_744",
+          "custody.paged_neighbours_745",
+          "custody.paged_neighbours_746",
+          "custody.paged_neighbours_747",
+          "custody.paged_neighbours_748",
+          "custody.paged_neighbours_749",
+          "custody.paged_neighbours_750",
+          "custody.paged_neighbours_751",
+          "custody.paged_neighbours_752",
+          "custody.paged_neighbours_753",
+          "custody.paged_neighbours_754",
+          "custody.paged_neighbours_755",
+          "custody.paged_neighbours_756",
+          "custody.paged_neighbours_757",
+          "custody.paged_neighbours_758",
+          "custody.paged_neighbours_759",
+          "custody.paged_neighbours_760",
+          "custody.paged_neighbours_761",
+          "custody.paged_neighbours_762",
+          "custody.paged_neighbours_763",
+          "custody.paged_neighbours_764",
+          "custody.paged_neighbours_765",
+          "custody.paged_neighbours_766",
+          "custody.paged_neighbours_767",
+          "custody.paged_neighbours_768",
+          "custody.paged_neighbours_769",
+          "custody.paged_neighbours_770",
+          "custody.paged_neighbours_771",
+          "custody.paged_neighbours_772",
+          "custody.paged_neighbours_773",
+          "custody.paged_neighbours_774",
+          "custody.paged_neighbours_775",
+          "custody.paged_neighbours_776",
+          "custody.paged_neighbours_777",
+          "custody.paged_neighbours_778",
+          "custody.paged_neighbours_779",
+          "custody.paged_neighbours_780",
+          "custody.paged_neighbours_781",
+          "custody.paged_neighbours_782",
+          "custody.paged_neighbours_783",
+          "custody.paged_neighbours_784",
+          "custody.paged_neighbours_785",
+          "custody.paged_neighbours_786",
+          "custody.paged_neighbours_787",
+          "custody.paged_neighbours_788",
+          "custody.paged_neighbours_789",
+          "custody.paged_neighbours_790",
+          "custody.paged_neighbours_791",
+          "custody.paged_neighbours_792",
+          "custody.paged_neighbours_793",
+          "custody.paged_neighbours_794",
+          "custody.paged_neighbours_795",
+          "custody.paged_neighbours_796",
+          "custody.paged_neighbours_797",
+          "custody.paged_neighbours_798",
+          "custody.paged_neighbours_799",
+          "custody.paged_neighbours_800",
+          "custody.paged_neighbours_801",
+          "custody.paged_neighbours_802",
+          "custody.paged_neighbours_803",
+          "custody.paged_neighbours_804",
+          "custody.paged_neighbours_805",
+          "custody.paged_neighbours_806",
+          "custody.paged_neighbours_807",
+          "custody.paged_neighbours_808",
+          "custody.paged_neighbours_809",
+          "custody.paged_neighbours_810",
+          "custody.paged_neighbours_811",
+          "custody.paged_neighbours_812",
+          "custody.paged_neighbours_813",
+          "custody.paged_neighbours_814",
+          "custody.paged_neighbours_815",
+          "custody.paged_neighbours_816",
+          "custody.paged_neighbours_817",
+          "custody.paged_neighbours_818",
+          "custody.paged_neighbours_819",
+          "custody.paged_neighbours_820",
+          "custody.paged_neighbours_821",
+          "custody.paged_neighbours_822",
+          "custody.paged_neighbours_823",
+          "custody.paged_neighbours_824",
+          "custody.paged_neighbours_825",
+          "custody.paged_neighbours_826",
+          "custody.paged_neighbours_827",
+          "custody.paged_neighbours_828",
+          "custody.paged_neighbours_829",
+          "custody.paged_neighbours_830",
+          "custody.paged_neighbours_831",
+          "custody.paged_neighbours_832",
+          "custody.paged_neighbours_833",
+          "custody.paged_neighbours_834",
+          "custody.paged_neighbours_835",
+          "custody.paged_neighbours_836",
+          "custody.paged_neighbours_837",
+          "custody.paged_neighbours_838",
+          "custody.paged_neighbours_839",
+          "custody.paged_neighbours_840",
+          "custody.paged_neighbours_841",
+          "custody.paged_neighbours_842",
+          "custody.paged_neighbours_843",
+          "custody.paged_neighbours_844",
+          "custody.paged_neighbours_845",
+          "custody.paged_neighbours_846",
+          "custody.paged_neighbours_847",
+          "custody.paged_neighbours_848",
+          "custody.paged_neighbours_849",
+          "custody.paged_neighbours_850",
+          "custody.paged_neighbours_851",
+          "custody.paged_neighbours_852",
+          "custody.paged_neighbours_853",
+          "custody.paged_neighbours_854",
+          "custody.paged_neighbours_855",
+          "custody.paged_neighbours_856",
+          "custody.paged_neighbours_857",
+          "custody.paged_neighbours_858",
+          "custody.paged_neighbours_859",
+          "custody.paged_never_attempted",
+          "custody.paged_numbers_of_other_operations",
+          "custody.paged_overlaps",
+          "custody.paged_random_200",
+          "custody.paged_random_201",
+          "custody.paged_random_202",
+          "custody.paged_random_203",
+          "custody.paged_random_204",
+          "custody.paged_random_205",
+          "custody.paged_random_206",
+          "custody.paged_random_207",
+          "custody.paged_random_208",
+          "custody.paged_random_209",
+          "custody.paged_random_210",
+          "custody.paged_random_211",
+          "custody.paged_random_212",
+          "custody.paged_random_213",
+          "custody.paged_random_214",
+          "custody.paged_random_215",
+          "custody.paged_random_216",
+          "custody.paged_random_217",
+          "custody.paged_random_218",
+          "custody.paged_random_219",
+          "custody.paged_random_220",
+          "custody.paged_random_221",
+          "custody.paged_random_222",
+          "custody.paged_random_223",
+          "custody.paged_random_224",
+          "custody.paged_random_225",
+          "custody.paged_random_226",
+          "custody.paged_random_227",
+          "custody.paged_random_228",
+          "custody.paged_random_229",
+          "custody.paged_random_230",
+          "custody.paged_random_231",
+          "custody.paged_random_232",
+          "custody.paged_random_233",
+          "custody.paged_random_234",
+          "custody.paged_random_235",
+          "custody.paged_random_236",
+          "custody.paged_random_237",
+          "custody.paged_random_238",
+          "custody.paged_random_239",
+          "custody.paged_random_240",
+          "custody.paged_random_241",
+          "custody.paged_random_242",
+          "custody.paged_random_243",
+          "custody.paged_random_244",
+          "custody.paged_random_245",
+          "custody.paged_random_246",
+          "custody.paged_random_247",
+          "custody.paged_random_248",
+          "custody.paged_random_249",
+          "custody.paged_random_250",
+          "custody.paged_random_251",
+          "custody.paged_random_252",
+          "custody.paged_random_253",
+          "custody.paged_random_254",
+          "custody.paged_random_255",
+          "custody.paged_random_256",
+          "custody.paged_random_257",
+          "custody.paged_random_258",
+          "custody.paged_random_259",
+          "custody.paged_random_260",
+          "custody.paged_random_261",
+          "custody.paged_random_262",
+          "custody.paged_random_263",
+          "custody.paged_random_264",
+          "custody.paged_random_265",
+          "custody.paged_random_266",
+          "custody.paged_random_267",
+          "custody.paged_random_268",
+          "custody.paged_random_269",
+          "custody.paged_random_270",
+          "custody.paged_random_271",
+          "custody.paged_random_272",
+          "custody.paged_random_273",
+          "custody.paged_random_274",
+          "custody.paged_random_275",
+          "custody.paged_random_276",
+          "custody.paged_random_277",
+          "custody.paged_random_278",
+          "custody.paged_random_279",
+          "custody.paged_random_280",
+          "custody.paged_random_281",
+          "custody.paged_random_282",
+          "custody.paged_random_283",
+          "custody.paged_random_284",
+          "custody.paged_random_285",
+          "custody.paged_random_286",
+          "custody.paged_random_287",
+          "custody.paged_random_288",
+          "custody.paged_random_289",
+          "custody.paged_random_290",
+          "custody.paged_random_291",
+          "custody.paged_random_292",
+          "custody.paged_random_293",
+          "custody.paged_random_294",
+          "custody.paged_random_295",
+          "custody.paged_random_296",
+          "custody.paged_random_297",
+          "custody.paged_random_298",
+          "custody.paged_random_299",
+          "custody.paged_random_300",
+          "custody.paged_random_301",
+          "custody.paged_random_302",
+          "custody.paged_random_303",
+          "custody.paged_random_304",
+          "custody.paged_random_305",
+          "custody.paged_random_306",
+          "custody.paged_random_307",
+          "custody.paged_random_308",
+          "custody.paged_random_309",
+          "custody.paged_random_310",
+          "custody.paged_random_311",
+          "custody.paged_random_312",
+          "custody.paged_random_313",
+          "custody.paged_random_314",
+          "custody.paged_random_315",
+          "custody.paged_random_316",
+          "custody.paged_random_317",
+          "custody.paged_random_318",
+          "custody.paged_random_319",
+          "custody.paged_random_320",
+          "custody.paged_random_321",
+          "custody.paged_random_322",
+          "custody.paged_random_323",
+          "custody.paged_random_324",
+          "custody.paged_random_325",
+          "custody.paged_random_326",
+          "custody.paged_random_327",
+          "custody.paged_random_328",
+          "custody.paged_random_329",
+          "custody.paged_random_330",
+          "custody.paged_random_331",
+          "custody.paged_random_332",
+          "custody.paged_random_333",
+          "custody.paged_random_334",
+          "custody.paged_random_335",
+          "custody.paged_random_336",
+          "custody.paged_random_337",
+          "custody.paged_random_338",
+          "custody.paged_random_339",
+          "custody.paged_random_340",
+          "custody.paged_random_341",
+          "custody.paged_random_342",
+          "custody.paged_random_343",
+          "custody.paged_random_344",
+          "custody.paged_random_345",
+          "custody.paged_random_346",
+          "custody.paged_random_347",
+          "custody.paged_random_348",
+          "custody.paged_random_349",
+          "custody.paged_random_350",
+          "custody.paged_random_351",
+          "custody.paged_random_352",
+          "custody.paged_random_353",
+          "custody.paged_random_354",
+          "custody.paged_random_355",
+          "custody.paged_random_356",
+          "custody.paged_random_357",
+          "custody.paged_random_358",
+          "custody.paged_random_359",
+          "custody.paged_random_360",
+          "custody.paged_random_361",
+          "custody.paged_random_362",
+          "custody.paged_random_363",
+          "custody.paged_random_364",
+          "custody.paged_random_365",
+          "custody.paged_random_366",
+          "custody.paged_random_367",
+          "custody.paged_random_368",
+          "custody.paged_random_369",
+          "custody.paged_random_370",
+          "custody.paged_random_371",
+          "custody.paged_random_372",
+          "custody.paged_random_373",
+          "custody.paged_random_374",
+          "custody.paged_random_375",
+          "custody.paged_random_376",
+          "custody.paged_random_377",
+          "custody.paged_random_378",
+          "custody.paged_random_379",
+          "custody.projection_refuses_damage",
+          "custody.reads_of_empty_journal",
+          "custody.refusals_of_started_launches",
+          "custody.retirements",
+          "custody.sizes_of_pages",
+          "custody.wsl_adoption",
+          "custody.wsl_inventory",
+          "custody.wsl_inventory_requests"
+        ],
+        "notes, captures and Dreams": [
+          "memory.analysis_random_11",
+          "memory.analysis_random_12",
+          "memory.analysis_random_13",
+          "memory.analysis_random_14",
+          "memory.analysis_random_15",
+          "memory.analysis_random_16",
+          "memory.analysis_random_17",
+          "memory.analysis_random_18",
+          "memory.analysis_random_19",
+          "memory.analysis_random_2",
+          "memory.analysis_random_20",
+          "memory.analysis_random_21",
+          "memory.analysis_random_22",
+          "memory.analysis_random_23",
+          "memory.analysis_random_24",
+          "memory.analysis_random_25",
+          "memory.analysis_random_3",
+          "memory.analysis_random_4",
+          "memory.analysis_random_5",
+          "memory.analysis_random_6",
+          "memory.analysis_random_7",
+          "memory.analysis_random_8",
+          "memory.analysis_random_9",
+          "memory.dreams_random_10",
+          "memory.dreams_random_11",
+          "memory.dreams_random_12",
+          "memory.dreams_random_13",
+          "memory.dreams_random_14",
+          "memory.dreams_random_15",
+          "memory.dreams_random_16",
+          "memory.dreams_random_17",
+          "memory.dreams_random_18",
+          "memory.dreams_random_19",
+          "memory.dreams_random_2",
+          "memory.dreams_random_20",
+          "memory.dreams_random_21",
+          "memory.dreams_random_22",
+          "memory.dreams_random_23",
+          "memory.dreams_random_24",
+          "memory.dreams_random_25",
+          "memory.dreams_random_26",
+          "memory.dreams_random_27",
+          "memory.dreams_random_28",
+          "memory.dreams_random_29",
+          "memory.dreams_random_3",
+          "memory.dreams_random_30",
+          "memory.dreams_random_31",
+          "memory.dreams_random_32",
+          "memory.dreams_random_33",
+          "memory.dreams_random_34",
+          "memory.dreams_random_35",
+          "memory.dreams_random_36",
+          "memory.dreams_random_37",
+          "memory.dreams_random_38",
+          "memory.dreams_random_39",
+          "memory.dreams_random_4",
+          "memory.dreams_random_40",
+          "memory.dreams_random_5",
+          "memory.dreams_random_6",
+          "memory.dreams_random_7",
+          "memory.dreams_random_8",
+          "memory.dreams_random_9",
+          "memory.launches_random_2",
+          "memory.launches_random_3",
+          "memory.launches_random_4",
+          "memory.launches_random_5",
+          "memory.launches_random_6",
+          "memory.launches_random_7",
+          "memory.launches_random_8",
+          "memory.launches_random_9",
+          "memory.lengths_of_a_talk",
+          "memory.letters_of_words",
+          "memory.places_of_notes",
+          "memory.precleaning_random_11",
+          "memory.precleaning_random_12",
+          "memory.precleaning_random_13",
+          "memory.precleaning_random_14",
+          "memory.precleaning_random_15",
+          "memory.precleaning_random_16",
+          "memory.precleaning_random_17",
+          "memory.precleaning_random_18",
+          "memory.precleaning_random_19",
+          "memory.precleaning_random_2",
+          "memory.precleaning_random_20",
+          "memory.precleaning_random_3",
+          "memory.precleaning_random_4",
+          "memory.precleaning_random_5",
+          "memory.precleaning_random_6",
+          "memory.precleaning_random_7",
+          "memory.precleaning_random_8",
+          "memory.precleaning_random_9",
+          "memory.syncing_random_12",
+          "memory.syncing_random_13",
+          "memory.syncing_random_14",
+          "memory.syncing_random_15",
+          "memory.syncing_random_16",
+          "memory.syncing_random_17",
+          "memory.syncing_random_18",
+          "memory.syncing_random_19",
+          "memory.syncing_random_2",
+          "memory.syncing_random_20",
+          "memory.syncing_random_21",
+          "memory.syncing_random_22",
+          "memory.syncing_random_23",
+          "memory.syncing_random_24",
+          "memory.syncing_random_25",
+          "memory.syncing_random_26",
+          "memory.syncing_random_27",
+          "memory.syncing_random_28",
+          "memory.syncing_random_29",
+          "memory.syncing_random_3",
+          "memory.syncing_random_30",
+          "memory.syncing_random_31",
+          "memory.syncing_random_32",
+          "memory.syncing_random_33",
+          "memory.syncing_random_34",
+          "memory.syncing_random_35",
+          "memory.syncing_random_36",
+          "memory.syncing_random_37",
+          "memory.syncing_random_38",
+          "memory.syncing_random_39",
+          "memory.syncing_random_4",
+          "memory.syncing_random_40",
+          "memory.syncing_random_5",
+          "memory.syncing_random_6",
+          "memory.syncing_random_7",
+          "memory.syncing_random_8",
+          "memory.syncing_random_9"
+        ],
+        "schedules, runs and receipts": [
+          "schedules.receipts_random_11",
+          "schedules.receipts_random_2",
+          "schedules.receipts_random_3",
+          "schedules.receipts_random_4",
+          "schedules.receipts_random_5",
+          "schedules.receipts_random_6",
+          "schedules.receipts_random_7",
+          "schedules.receipts_random_8",
+          "schedules.receipts_random_9",
+          "schedules.schedules_random_3",
+          "schedules.schedules_random_5",
+          "schedules.schedules_random_6",
+          "schedules.schedules_random_7",
+          "schedules.schedules_random_9",
+          "schedules.usage_random_3",
+          "schedules.usage_random_4",
+          "schedules.usage_random_5",
+          "schedules.usage_random_6",
+          "schedules.usage_random_7",
+          "schedules.usage_random_8",
+          "schedules.usage_random_9"
+        ],
+        "what only the server mode does": [
+          "serve-activity",
+          "serve-epoch",
+          "serve-export-at-end",
+          "serve-exports",
+          "serve-statistics"
+        ],
+        "documents of every kind of thread": [
+          "exports.items",
+          "exports.lone_halves",
+          "exports.references",
+          "exports.seeds_of_heads",
+          "exports.transcript_0",
+          "exports.transcript_1",
+          "exports.transcript_10",
+          "exports.transcript_11",
+          "exports.transcript_12",
+          "exports.transcript_13",
+          "exports.transcript_14",
+          "exports.transcript_15",
+          "exports.transcript_16",
+          "exports.transcript_17",
+          "exports.transcript_18",
+          "exports.transcript_19",
+          "exports.transcript_2",
+          "exports.transcript_20",
+          "exports.transcript_21",
+          "exports.transcript_22",
+          "exports.transcript_23",
+          "exports.transcript_3",
+          "exports.transcript_4",
+          "exports.transcript_5",
+          "exports.transcript_6",
+          "exports.transcript_7",
+          "exports.transcript_8",
+          "exports.transcript_9"
+        ],
+        "packages of every kind": ["imports.no", "imports.old", "imports.staged"],
+        "modules behind the requests": [
+          "blood:JavaScript lengths and slices count UTF-16 units",
+          "blood:a batch of documents ends with the item that fills it",
+          "blood:a failed read drops the partial rollup",
+          "blood:a full image reference gives back its bytes",
+          "blood:a live payload gets references for its large images",
+          "blood:a page ends with the last scan that found rows",
+          "blood:a receipt is the stored row, or null after a removal",
+          "blood:a stored image size that no image has does not stop a read",
+          "blood:a timer change names the timer of its receipt",
+          "blood:a watch change names the watch of its receipt",
+          "blood:an offline snapshot is checked and not changed",
+          "blood:an old receipt matches only the revert that it was made for",
+          "blood:an unfinished transaction rolls back, and a kept statement can be reused",
+          "blood:definitions compare without spacing and IF NOT EXISTS",
+          "blood:equality follows the representation of a number",
+          "blood:gzip streams split anywhere",
+          "blood:invalid UTF-8 is described as Rust describes it",
+          "blood:normalized text stays as it is",
+          "blood:paths compare by their components",
+          "blood:patterns prefer the leftmost match and the first alternative",
+          "blood:random bytes behind an image header have a possible size or none",
+          "blood:refusals name serde's problem and place",
+          "blood:rules for different numbers are no reversal",
+          "blood:slices of random text agree with a list of units",
+          "blood:the JSON of an export allows what JavaScript allows",
+          "blood:the SQLite layer reports codes, positions and types",
+          "blood:the characters that stand for halves keep their meaning",
+          "blood:the current time is the time of day",
+          "blood:the greatest day of a heatmap can be below zero",
+          "blood:times and dates"
+        ],
+        "generated Unicode, pattern and price data": [
+          "table.hostdb_letter_tables",
+          "table.hostdb_pricing",
+          "table.hostdb_word_tables",
+          "table.nfkc_tables"
+        ],
+        "upgrades of odd tables": ["migrate-odd-tables"],
+        "end of a server": ["abandoned-export", "shutdown-is-complete"]
+      },
+      "platforms": {
+        "custody.open_path_forms": ["darwin", "linux"],
+        "custody.open_refuses_dangling_link": ["darwin", "linux"],
+        "custody.open_refuses_link_to_journal": ["darwin", "linux"],
+        "custody.open_refuses_pipe": ["darwin", "linux"],
+        "arguments-not-text": ["darwin", "linux"],
+        "killed-then-reopened": ["darwin", "linux"],
+        "migrate-starved": ["darwin", "linux"],
+        "blood:a managed session refuses a replaced file on macOS": ["darwin"],
+        "blood:a managed session refuses a replaced file on Linux": ["linux"],
+        "no-reader-of-errors": ["darwin", "linux"]
+      },
+      "internalFlags": {},
+      "rustTests": {
+        "src/base_schema.rs::base_schema_ddl_sha256_matches_pinned_digest": [
+          "blood:the registry digest is the pinned one"
+        ],
+        "src/chromium_import.rs::reads_cookies_with_and_without_partition_key_column": [
+          "imports.chromium"
+        ],
+        "src/chromium_import.rs::reads_logins_and_base64_encodes_encrypted_password_blobs": [
+          "imports.chromium"
+        ],
+        "src/chromium_import.rs::refuses_relative_and_missing_paths": ["imports.chromium"],
+        "src/export_session.rs::assembles_stream_tails_elision_images_and_codex_projection": [
+          "exports.indexed_streams",
+          "exports.stubs",
+          "exports.created_files"
+        ],
+        "src/export_session.rs::elision_keeps_a_single_line_head_even_without_a_newline": [
+          "exports.plain_streams",
+          "exports.indexed_streams"
+        ],
+        "src/export_session.rs::exports_public_summary_items_turns_usage_and_footer": [
+          "exports.threads"
+        ],
+        "src/export_session.rs::missing_thread_is_structured_not_found": ["exports.absent"],
+        "src/export_session.rs::runtime_notice_is_echoed_verbatim": ["exports.notice"],
+        "src/export_session.rs::schema_less_database_is_an_error_not_not_found": [
+          "exports.database",
+          "exports.without"
+        ],
+        "src/export_session.rs::scrollback_chunked_utf16_length_and_lone_surrogate_escape": [
+          "exports.outputs",
+          "blood:halves of pairs survive and join"
+        ],
+        "src/export_session/projections/codex.rs::empty_diff_add_change_keeps_stored_diff_summary": [
+          "exports.created_files",
+          "blood:the count of a file without text stays as it is stored"
+        ],
+        "src/js_json.rs::integer_numbers_keep_exact_values": [
+          "blood:stored numbers are written as JSON.stringify writes them"
+        ],
+        "src/js_json.rs::matches_json_stringify_for_usage_cost_values": [
+          "blood:stored numbers are written as JSON.stringify writes them"
+        ],
+        "src/js_json.rs::negative_zero_serializes_as_zero": [
+          "blood:stored numbers are written as JSON.stringify writes them"
+        ],
+        "src/js_json.rs::preserves_object_insertion_order_and_arrays": [
+          "blood:objects keep insertion order, and a removal moves the last member"
+        ],
+        "src/js_json.rs::strings_and_control_escapes_match_json_stringify": [
+          "blood:text is escaped as JSON.stringify escapes it"
+        ],
+        "src/migrations.rs::catalog_date_indexes_support_seek_on_new_and_reopened_databases": [
+          "blood:catalog pages by date use an index, also after it was lost"
+        ],
+        "src/migrations.rs::clean_shutdown_keeps_wal_and_sidecars_for_other_connections": [
+          "migrate-sidecars"
+        ],
+        "src/migrations.rs::configure_connection_and_open_and_migrate_set_bounded_pragmas": [
+          "migrate-sidecars",
+          "blood:a connection keeps its memory small"
+        ],
+        "src/migrations.rs::digest_text_rejects_no_empty_registry": [
+          "blood:the registry digest is the pinned one"
+        ],
+        "src/migrations.rs::fresh_migration_reaches_schema_86": [
+          "migrate-fresh",
+          "migrate-empty",
+          "migrate-seed-0",
+          "migrate-seed-1",
+          "migrate-seed-2",
+          "migrate-seed-3"
+        ],
+        "src/migrations.rs::fresh_schema_rolls_back_as_a_unit_on_storage_exhaustion": [
+          "migrate-starved",
+          "blood:a new database that runs out of space stays empty"
+        ],
+        "src/migrations.rs::interrupted_schema_changes_roll_back_and_resume": [
+          "migrate-starved",
+          "blood:an interrupted migration rolls back and resumes"
+        ],
+        "src/migrations.rs::migration_is_idempotent_at_latest_version": [
+          "migrate-empty",
+          "migrate-seed-0",
+          "migrate-seed-1",
+          "migrate-seed-2",
+          "migrate-seed-3",
+          "blood:a migration that another connection finished is not replayed"
+        ],
+        "src/migrations.rs::missing_marker_on_migrated_profile_cannot_replay_migrations": [
+          "migrate-markers"
+        ],
+        "src/migrations.rs::refuses_invalid_or_newer_schema_before_writing": ["migrate-markers"],
+        "src/migrations.rs::registry_digest_matches_pinned_value": [
+          "blood:the registry digest is the pinned one"
+        ],
+        "src/migrations.rs::repairs_multiple_missing_columns_in_one_table": [
+          "blood:missing columns of one table are repaired together"
+        ],
+        "src/migrations.rs::schedule_search_text_matches_javascript_nfkc_lowercase": [
+          "blood:search text is NFKC in lowercase"
+        ],
+        "src/migrations.rs::schema_85_database_with_worktree_threads_opens_unchanged": [
+          "migrate-empty",
+          "migrate-seed-0",
+          "migrate-seed-1",
+          "migrate-seed-2",
+          "migrate-seed-3"
+        ],
+        "src/migrations/contention_tests.rs::creating_a_database_survives_a_concurrent_commit": [
+          "migrate-raced"
+        ],
+        "src/migrations/contention_tests.rs::does_not_replay_migrations_another_connection_finished": [
+          "blood:a migration that another connection finished is not replayed"
+        ],
+        "src/migrations/contention_tests.rs::migrating_a_current_database_leaves_the_file_unchanged": [
+          "migrate-unchanged"
+        ],
+        "src/migrations/contention_tests.rs::rebuilding_the_search_generation_survives_concurrent_commits": [
+          "migrate-contended"
+        ],
+        "src/migrations/contention_tests.rs::reopening_a_current_database_survives_concurrent_commits": [
+          "migrate-contended"
+        ],
+        "src/migrations/contention_tests.rs::upgrading_an_older_database_survives_concurrent_commits": [
+          "migrate-contended"
+        ],
+        "src/migrations/profile.rs::refuses_drift_before_runtime_admission": [
+          "blood:drift is refused before a host writes"
+        ],
+        "src/migrations/transforms.rs::a_cut_webp_exif_chunk_asks_for_more_bytes": [
+          "blood:a WebP whose EXIF chunk is cut asks for more"
+        ],
+        "src/migrations/transforms.rs::a_project_merge_keeps_a_watch_selection_from_a_newer_app": [
+          "blood:a merge of two projects keeps a watch selection from a newer app"
+        ],
+        "src/migrations/transforms.rs::base64_dimension_probe_is_utf8_boundary_safe": [
+          "blood:text around a multi-byte character is not an image"
+        ],
+        "src/migrations/transforms.rs::classify_inline_image_is_utf8_boundary_safe": [
+          "blood:text around a multi-byte character is not an image"
+        ],
+        "src/migrations/transforms.rs::classify_inline_image_keeps_javascript_prefix_semantics": [
+          "blood:an image is known by its first characters",
+          "blood:text around a multi-byte character is not an image"
+        ],
+        "src/migrations/transforms.rs::context_suffix_matching_is_utf8_boundary_safe": [
+          "blood:a context size is split from ASCII digits only"
+        ],
+        "src/migrations/transforms.rs::duplicate_folders_merge_when_upgrading_from_before_schema_50": [
+          "migrate-empty",
+          "migrate-seed-0",
+          "migrate-seed-1",
+          "migrate-seed-2",
+          "migrate-seed-3"
+        ],
+        "src/migrations/transforms.rs::inline_image_backfill_covers_multiple_batches": [
+          "blood:the image backfill covers several batches and is repeatable"
+        ],
+        "src/migrations/transforms.rs::jpeg_height_comes_from_the_frame_header": [
+          "blood:a JPEG height comes from the frame header"
+        ],
+        "src/migrations/transforms.rs::png_orientation_comes_from_the_exif_chunk": [
+          "blood:a PNG turns by its eXIf chunk"
+        ],
+        "src/reader.rs::activity_keeps_a_contiguous_suffix_with_gaps_for_omissions": [
+          "history.handoff"
+        ],
+        "src/reader.rs::bounded_history_classifies_parents_outside_the_selected_window": [
+          "history.groups"
+        ],
+        "src/reader.rs::bounded_history_items_empty_window_builds_page": ["history.turns"],
+        "src/reader.rs::bounded_snapshot_empty_thread_returns_control_plane": ["history.turns"],
+        "src/reader.rs::cache_write_hour_cost_uses_token_count": [
+          "reads.profile-costs",
+          "blood:cache writes that last an hour have their own price"
+        ],
+        "src/reader.rs::catalog_pages_walk_mixed_integer_and_fractional_orders": [
+          "reads.mixed-orders",
+          "blood:every row of a mixed order arrives once"
+        ],
+        "src/reader.rs::catalog_project_page_pages_paint_cursor": [
+          "reads.catalog-negotiation",
+          "reads.catalog-cursors"
+        ],
+        "src/reader.rs::catalog_project_phase1_and_summaries_preserve_bounds_and_ignore_private_json": [
+          "reads.projects",
+          "reads.catalog-negotiation",
+          "reads.empty-catalog"
+        ],
+        "src/reader.rs::catalog_project_phase1_counts_cached_icon_bytes_for_packing": [
+          "reads.icons"
+        ],
+        "src/reader.rs::catalog_shell_continues_after_fractional_orders": ["reads.mixed-orders"],
+        "src/reader.rs::catalog_shell_page_returns_prefix_hash_and_rejects_malformed_overlay": [
+          "reads.overlays",
+          "reads.catalog-negotiation"
+        ],
+        "src/reader.rs::catalog_shell_scoped_git_preserves_prefix_and_hash": [
+          "blood:a host is asked for the Git state of the threads of a page only"
+        ],
+        "src/reader.rs::catalog_thread_page_pages_paint_and_inventory_walks": [
+          "reads.catalog-negotiation",
+          "reads.catalog-cursors",
+          "reads.overlays"
+        ],
+        "src/reader.rs::catalog_thread_page_requests_git_only_for_packed_threads": [
+          "blood:a host is asked for the Git state of the threads of a page only"
+        ],
+        "src/reader.rs::catalog_thread_phase1_ignores_colliding_project_icon_cache_entries": [
+          "reads.icons"
+        ],
+        "src/reader.rs::committed_runtime_snapshot_bundles_the_legacy_history": [
+          "history.old_snapshots",
+          "history.transcript_1"
+        ],
+        "src/reader.rs::completed_turn_page_paginates_with_exact_cursor": ["history.turns"],
+        "src/reader.rs::conversation_search_batch_extracts_index_text": [
+          "blood:the search index gets the text of finished messages",
+          "blood:code blocks stay in the index and visuals leave their title"
+        ],
+        "src/reader.rs::conversation_search_pages_fts_results_and_validates_cursors": [
+          "history.search"
+        ],
+        "src/reader.rs::cut_catalog_page_continues_after_its_last_row": [
+          "reads.shortened-pages",
+          "blood:every thread arrives when the caps cut each page"
+        ],
+        "src/reader.rs::empty_or_excluded_thread_has_no_handoff": ["history.handoff"],
+        "src/reader.rs::handoff_clip_ascii_fast_path_matches_non_ascii_boundaries": [
+          "history.handoff",
+          "blood:clipping never cuts a character"
+        ],
+        "src/reader.rs::handoff_fast_path_ignores_malformed_or_non_string_streams": [
+          "history.handoff"
+        ],
+        "src/reader.rs::integer_orders_keep_the_released_cursor": [
+          "reads.thread-pages",
+          "reads.mixed-orders"
+        ],
+        "src/reader.rs::legacy_config_mode_is_omitted_without_touching_approval_policy": [
+          "reads.projects",
+          "reads.threads",
+          "reads.schedules"
+        ],
+        "src/reader.rs::legacy_reservation_excludes_unselected_stream_tails": [
+          "history.old_snapshots"
+        ],
+        "src/reader.rs::legacy_shell_catalog_pages_threads_with_summaries": [
+          "reads.catalog-negotiation"
+        ],
+        "src/reader.rs::legacy_stream_shapes_preserved_and_indexed_corruption_rejected": [
+          "history.plain_streams",
+          "history.indexed_streams",
+          "history.seeds_of_heads"
+        ],
+        "src/reader.rs::preserves_task_and_recent_conversation_ahead_of_large_tools": [
+          "history.handoff"
+        ],
+        "src/reader.rs::profile_core_rollup_folds_usage_events_into_buckets": [
+          "reads.profile-0",
+          "blood:the snapshot of the activity has tagged counts for each provider and day"
+        ],
+        "src/reader.rs::profile_token_rollup_omits_first_exact_timestamp_without_exact_rows": [
+          "blood:the snapshot of the tokens keeps the events of today apart"
+        ],
+        "src/reader.rs::profile_token_rollup_scans_rows_and_prices_legacy_samples": [
+          "reads.priced",
+          "blood:the snapshot of the tokens keeps the events of today apart"
+        ],
+        "src/reader.rs::project_icon_cache_attaches_data_urls_across_all_project_reads_and_respects_exclusions": [
+          "reads.icons"
+        ],
+        "src/reader.rs::project_icon_cache_hydrates_reads_and_catalog_wire_bounds": ["reads.icons"],
+        "src/reader.rs::project_icon_cache_ignores_unknown_version_malformed_and_oversized_entries": [
+          "reads.icons",
+          "reads.icon-cache-version2",
+          "reads.icon-cache-version1.0",
+          "reads.icon-cache-text-version",
+          "reads.icon-cache-no-entries",
+          "reads.icon-cache-list",
+          "reads.icon-cache-not-json",
+          "reads.icon-cache-array",
+          "reads.icon-cache-blob"
+        ],
+        "src/reader.rs::read_completed_turns_matches_db_get_thread_completed_turns_shape": [
+          "history.usage"
+        ],
+        "src/reader.rs::read_context_usage_returns_the_stored_object_or_null": ["history.usage"],
+        "src/reader.rs::read_latest_thread_goal_returns_newest_goal_without_tails": [
+          "history.items"
+        ],
+        "src/reader.rs::read_legacy_thread_catalog_pages_threads_and_summarizes_non_archived": [
+          "reads.thread-pages",
+          "reads.damaged-page"
+        ],
+        "src/reader.rs::read_project_notes_matches_db_get_project_notes_shape": ["reads.notes"],
+        "src/reader.rs::read_projects_matches_db_get_projects_shape_and_order": [
+          "reads.projects",
+          "reads.listed-projects",
+          "reads.lookups"
+        ],
+        "src/reader.rs::read_prompt_index_matches_db_read_thread_prompt_index": ["reads.prompts"],
+        "src/reader.rs::read_schedule_runs_matches_db_list_schedule_runs_shape_and_order": [
+          "reads.schedule-runs"
+        ],
+        "src/reader.rs::read_schedules_matches_db_get_schedules_shape_and_order": [
+          "reads.schedules"
+        ],
+        "src/reader.rs::read_state_keys_returns_requested_values_in_request_order": ["reads.state"],
+        "src/reader.rs::read_thread_conversation_page_pages_top_level_messages": [
+          "history.items",
+          "history.transcript_1"
+        ],
+        "src/reader.rs::read_thread_runtime_cursor_returns_max_position_or_minus_one": [
+          "history.usage"
+        ],
+        "src/reader.rs::read_thread_runtime_item_honors_include_streams_and_missing_rows": [
+          "history.items"
+        ],
+        "src/reader.rs::read_thread_runtime_items_after_returns_newer_evidence_ascending": [
+          "history.items"
+        ],
+        "src/reader.rs::read_thread_runtime_items_assembles_heads_and_elided_tails": [
+          "history.plain_streams",
+          "history.indexed_streams"
+        ],
+        "src/reader.rs::read_thread_runtime_items_matches_transcript_shape_and_order": [
+          "history.items"
+        ],
+        "src/reader.rs::read_threads_matches_db_get_threads_shape_and_order": [
+          "reads.threads",
+          "reads.thread-list"
+        ],
+        "src/reader.rs::read_threads_page_pages_by_sort_order_and_id": ["reads.thread-pages"],
+        "src/reader.rs::read_token_usage_matches_db_get_thread_token_usage_shape": [
+          "history.usage"
+        ],
+        "src/reader.rs::read_tray_snapshot_matches_db_get_tray_snapshot_shape": [
+          "reads.thread-list",
+          "reads.threads"
+        ],
+        "src/reader.rs::read_user_message_recovers_legacy_image_attachments": ["history.items"],
+        "src/reader.rs::rejects_invalid_handoff_parameters": ["history.parameters"],
+        "src/reader.rs::request_previews_exclude_completed_and_non_request_rows": ["history.items"],
+        "src/reader.rs::runtime_page_pages_groups_and_projects_crossagent_routes": [
+          "history.groups",
+          "history.routes"
+        ],
+        "src/reader.rs::runtime_reads_apply_only_proved_complete_payloads": [
+          "history.created_files",
+          "history.old_snapshots"
+        ],
+        "src/reader.rs::runtime_reads_preserve_unknown_origins_and_rehydrate_verified_images": [
+          "history.created_files",
+          "history.stubs",
+          "history.image_budget",
+          "blood:images come back only within the budget and for the right hash"
+        ],
+        "src/reader.rs::runtime_summaries_count_all_items_and_keep_first_at_highest_position": [
+          "reads.equal-positions"
+        ],
+        "src/reader.rs::sha1_matches_reference_digest": ["reads.catalog-negotiation"],
+        "src/reader.rs::stored_halves_of_surrogate_pairs_do_not_close_a_thread": [
+          "history.lone_halves"
+        ],
+        "src/reader.rs::stream_head_tail_and_elision_are_included": ["history.handoff"],
+        "src/reader.rs::thread_pages_walk_mixed_integer_and_fractional_orders": [
+          "reads.mixed-orders",
+          "blood:every row of a mixed order arrives once"
+        ],
+        "src/reader.rs::transcript_includes_only_visible_content_in_order": ["history.handoff"],
+        "src/reader.rs::transfer_anchors_snapshot_before_late_writes_and_filters_descendants": [
+          "transfer.staged",
+          "blood:a staged export does not see what is written after its pin"
+        ],
+        "src/reader/catalog.rs::full_shell_serialization_matches_render": [
+          "reads.catalog-negotiation",
+          "reads.fitting-caps"
+        ],
+        "src/reader/catalog.rs::thread_catalog_keeps_link_snapshots_and_legacy_number_only_rows": [
+          "reads.catalog-negotiation"
+        ],
+        "src/reader/history.rs::borrowed_body_matches_page_serialization": [
+          "blood:a page has its items oldest first and the cursor behind them"
+        ],
+        "src/reader/history.rs::detail_enforces_negotiated_wire_and_decode_caps": [
+          "history.exact_caps"
+        ],
+        "src/reader/history.rs::json_size_check_matches_serialized_bytes": [
+          "blood:a limit on JSON counts the escapes"
+        ],
+        "src/reader/inline_images.rs::a_wrong_stored_size_is_corrected_from_the_image": [
+          "history.stubs"
+        ],
+        "src/reader/lookup.rs::membership_is_bounded_ordered_and_atomic": ["reads.lookups"],
+        "src/reader/profile.rs::absurd_calendar_values_get_a_bounded_reply": [
+          "reads.calendar-limits",
+          "blood:absurd days and offsets give a bounded reply"
+        ],
+        "src/reader/profile.rs::filtered_projections_do_not_rescan_previous_usage_rows": [
+          "blood:a projection does not read earlier events again"
+        ],
+        "src/reader/profile.rs::incremental_matches_fresh_across_appends_pruning_and_calendar_changes": [
+          "blood:an incremental rollup equals a fresh one across appends, pruning and calendar changes"
+        ],
+        "src/reader/profile.rs::recent_token_periods_match_snapshot_and_preserve_costs": [
+          "reads.profile-costs",
+          "blood:the snapshot of the tokens keeps the events of today apart"
+        ],
+        "src/reader/profile.rs::token_ranks_include_estimated_cost_usd_for_providers_accounts_and_recent_periods": [
+          "reads.priced",
+          "reads.profile-0"
+        ],
+        "src/reader/schedule_runs.rs::partial_results_of_older_hosts_read_as_complete_results": [
+          "reads.schedule-runs"
+        ],
+        "src/reader/schedule_runs.rs::result_projection_is_cursor_scoped_deduped_and_compact": [
+          "reads.run-items"
+        ],
+        "src/reader/schedule_runs.rs::summary_fallback_joins_text_and_limits_to_two_thousand_utf16_units": [
+          "reads.run-items"
+        ],
+        "src/transfer_import.rs::a_refused_fork_context_leaves_no_scratch_file": ["imports.deny"],
+        "src/transfer_import.rs::enforces_the_decompressed_byte_cap": [
+          "imports.check",
+          "blood:each cap refuses what is one too much"
+        ],
+        "src/transfer_import.rs::enforces_the_item_count_cap": [
+          "imports.check",
+          "blood:each cap refuses what is one too much"
+        ],
+        "src/transfer_import.rs::import_error_codes_are_stable": [
+          "blood:the codes of a failure decide about the exit status"
+        ],
+        "src/transfer_import.rs::imports_a_valid_package_into_the_database": [
+          "imports.store",
+          "imports.request"
+        ],
+        "src/transfer_import.rs::imports_in_parse_only_mode_and_writes_ndjson": ["imports.check"],
+        "src/transfer_import.rs::local_file_urls_match_the_shared_helper": [
+          "blood:local addresses are those of the shared helper"
+        ],
+        "src/transfer_import.rs::normalize_item_rejects_a_null_parent_and_non_string_streams": [
+          "imports.check",
+          "blood:an item keeps its known members in order"
+        ],
+        "src/transfer_import.rs::normalize_item_strips_unknown_keys_and_keeps_zod_order": [
+          "imports.check",
+          "blood:an item keeps its known members in order"
+        ],
+        "src/transfer_import.rs::parses_proc_status_vm_hwm_in_kib": ["imports.check"],
+        "src/transfer_import.rs::refuses_a_thread_that_already_exists": ["imports.request"],
+        "src/transfer_import.rs::rejects_a_corrupt_items_part_checksum": ["imports.check"],
+        "src/transfer_import.rs::rejects_a_missing_through_item_id": ["imports.check"],
+        "src/transfer_import.rs::rejects_a_package_with_the_wrong_magic": ["imports.check"],
+        "src/transfer_import.rs::rejects_duplicate_item_ids": ["imports.check"],
+        "src/transfer_import.rs::rejects_trailing_commas_and_bytes_after_the_transcript": [
+          "imports.check"
+        ],
+        "src/transfer_import.rs::rewrites_attachment_paths_like_the_service": ["imports.request"],
+        "src/writer.rs::catalog_launch_and_switch_guard_identity_and_fractional_order": [
+          "writes.saved_threads"
+        ],
+        "src/writer.rs::checks_boot_and_exact_counts_before_accumulating_once": [
+          "writes.acknowledged_gaps"
+        ],
+        "src/writer.rs::failed_notice_restores_gap_and_old_touch": ["writes.acknowledged_gaps"],
+        "src/writer.rs::get_state_reports_a_failed_read": [
+          "reads.unreadable-state",
+          "writes.state_writes"
+        ],
+        "src/writer.rs::home_project_reuses_the_existing_id_and_user_metadata": [
+          "writes.home_project"
+        ],
+        "src/writer.rs::project_thread_notes_round_trip": [
+          "writes.project_notes",
+          "writes.upsert_threads"
+        ],
+        "src/writer.rs::reopen_normalizes_legacy_and_saved_session_owners_without_rewriting_modern_rows": [
+          "writes.old_grok_threads",
+          "blood:a saved session decides about the runtime of a Grok thread"
+        ],
+        "src/writer.rs::sqlite_failure_codes_serialize_like_better_sqlite3": [
+          "blood:SQLite failures carry the code that the host sorts them by",
+          "writes.other_connection"
+        ],
+        "src/writer.rs::terminal_append_and_ledger_commit": [
+          "writes.terminal_parameters",
+          "writes.terminal_ledger",
+          "writes.damaged_terminals"
+        ],
+        "src/writer.rs::terminal_read_failure_is_not_an_absent_thread": [
+          "writes.failed_terminal_read"
+        ],
+        "src/writer.rs::upsert_project_sqlite_failure_serializes_like_better_sqlite3": [
+          "writes.refused_project"
+        ],
+        "src/writer/activity.rs::evidence_tracks_acknowledgement_and_removal": [
+          "writes.activity_session",
+          "blood:activity reports lost history, its acknowledgement and its removal"
+        ],
+        "src/writer/activity.rs::projection_tracks_only_committed_changes": [
+          "writes.activity_session",
+          "blood:activity follows committed changes only"
+        ],
+        "src/writer/catalog_intents.rs::drafts_require_explicit_values_and_protect_future_bindings": [
+          "writes.catalog_order",
+          "writes.future_selections"
+        ],
+        "src/writer/catalog_intents.rs::preserves_exact_fractional_and_integer_slots": [
+          "writes.catalog_order"
+        ],
+        "src/writer/catalog_intents.rs::sql_failures_roll_back_and_do_not_report_missing_rows": [
+          "writes.catalog_order"
+        ],
+        "src/writer/catalog_project.rs::edits_preserve_opaque_fields_and_guard_competing_writes": [
+          "writes.project_patches",
+          "writes.other_connection"
+        ],
+        "src/writer/catalog_project.rs::mcp_edits_compare_the_stored_definitions": [
+          "writes.project_patches"
+        ],
+        "src/writer/catalog_project.rs::registration_checks_normalized_paths_and_relocation_under_lock": [
+          "writes.registration",
+          "writes.project_patches"
+        ],
+        "src/writer/catalog_project.rs::verbatim_windows_prefixes_are_removed_without_merging_rows": [
+          "writes.verbatim_paths"
+        ],
+        "src/writer/catalog_thread.rs::combined_edits_roll_back_if_mirror_membership_changed": [
+          "writes.group_edits",
+          "writes.thread_edits"
+        ],
+        "src/writer/catalog_thread.rs::edits_preserve_opaque_fields_and_validate_owner_under_lock": [
+          "writes.thread_edits",
+          "writes.owned_edits"
+        ],
+        "src/writer/catalog_thread.rs::group_compare_and_set_and_pair_rollback": [
+          "writes.group_edits"
+        ],
+        "src/writer/cluster2.rs::a_pair_across_two_blocks_survives_the_return_to_json": [
+          "writes.pair_across_blocks"
+        ],
+        "src/writer/cluster2.rs::apply_batches_externalizes_images_origins_and_usage_in_one_tx": [
+          "writes.inline_images",
+          "writes.payload_origins",
+          "writes.usage_calls"
+        ],
+        "src/writer/cluster2.rs::apply_batches_rolls_back_certified_on_failure": [
+          "writes.rolled_back_batches",
+          "writes.busy_batches"
+        ],
+        "src/writer/cluster2.rs::apply_non_ascii_payload_and_historical_usage_estimate": [
+          "writes.item_life",
+          "writes.usage_prices"
+        ],
+        "src/writer/cluster2.rs::apply_single_merge_origin_rules_and_stream_replace": [
+          "writes.payload_origins",
+          "writes.stream_limits",
+          "writes.streamed_text"
+        ],
+        "src/writer/cluster2.rs::failed_reads_never_count_as_a_stored_batch": [
+          "writes.failed_reads",
+          "writes.unset_streams"
+        ],
+        "src/writer/cluster2.rs::fork_rechecks_source_and_commits_context_with_image_refs_and_owner": [
+          "writes.forks"
+        ],
+        "src/writer/cluster2.rs::parsed_batches_borrow_event_payloads": [
+          "blood:batches lend the events of the request"
+        ],
+        "src/writer/cluster2.rs::rebase_rolls_back_and_preserves_newer_refusals_and_current_touch": [
+          "writes.snapshots"
+        ],
+        "src/writer/cluster2.rs::runtime_items_replace_truncate_and_turns": [
+          "writes.replaced_items",
+          "writes.turns_and_usage",
+          "writes.truncation"
+        ],
+        "src/writer/cluster2.rs::runtime_usage_is_transactional_and_never_rejects_a_transcript_on_stat_failure": [
+          "writes.profile_counts",
+          "writes.failed_counts"
+        ],
+        "src/writer/cluster2/runtime_usage.rs::provider_names_and_paths_are_classified_without_content": [
+          "writes.profile_counts"
+        ],
+        "src/writer/cluster3.rs::capture_caps_bursts_and_deduplicates_near_duplicates": [
+          "memory.capture_bursts"
+        ],
+        "src/writer/cluster3.rs::capture_demotes_assistant_only_explicit_notes_and_skips_scheduled_threads": [
+          "memory.capture_grounding",
+          "memory.capture_slices"
+        ],
+        "src/writer/cluster3.rs::capture_slice_limits_are_applied_before_transport": [
+          "memory.capture_slices"
+        ],
+        "src/writer/cluster3.rs::conflict_reversal_reaches_dream_and_undo_restores_conflict_status": [
+          "memory.capture_bursts",
+          "memory.dreams_random_1"
+        ],
+        "src/writer/cluster3.rs::dream_promotes_non_git_projects_preserves_fresh_over_expired_and_handles_pre_upgrade_undo": [
+          "memory.precleaning",
+          "memory.undo_of_stored_runs",
+          "memory.dream_schedules"
+        ],
+        "src/writer/cluster3.rs::failed_dream_or_undo_rolls_back_and_preserves_approved_suggestions": [
+          "memory.dreams_without_a_model"
+        ],
+        "src/writer/cluster3.rs::memory_entry_candidate_and_meta_round_trip": [
+          "memory.entry_rows",
+          "memory.touched_rows",
+          "memory.meta_and_start"
+        ],
+        "src/writer/cluster3.rs::preclean_retires_noise_and_near_duplicates_preserving_protected_and_undo": [
+          "memory.precleaning"
+        ],
+        "src/writer/cluster3.rs::rejected_capture_preserves_spool_and_replay_cannot_duplicate": [
+          "memory.capture_rolls_back"
+        ],
+        "src/writer/cluster3.rs::scoped_dream_buckets_separate_projects_backfill_repo_orphans_and_undo_multi_batch": [
+          "memory.dreams",
+          "memory.dream_buckets"
+        ],
+        "src/writer/cluster3.rs::stale_model_result_cannot_restore_deleted_content": [
+          "memory.dreams"
+        ],
+        "src/writer/cluster3.rs::sync_propagates_new_deletions_even_without_a_local_entry": [
+          "memory.syncing"
+        ],
+        "src/writer/cluster3.rs::sync_rejects_cross_repository_deletions_and_is_idempotent": [
+          "memory.syncing"
+        ],
+        "src/writer/cluster3/memory.rs::a_saved_quote_is_filtered_like_the_note": [
+          "memory.quotes_are_filtered"
+        ],
+        "src/writer/cluster3/memory.rs::ephemeral_code_inventory_avoids_slash_pairs_and_rust_doc_urls": [
+          "memory.analysis_of_model_text"
+        ],
+        "src/writer/cluster3/memory.rs::skill_slug_handles_non_ascii_without_panicking": [
+          "memory.analysis_of_model_text"
+        ],
+        "src/writer/cluster3/memory.rs::stop_words_are_sorted_and_near_dup_index_matches_pairwise": [
+          "blood:the index of near duplicates agrees with every pair",
+          "memory.precleaning"
+        ],
+        "src/writer/cluster3/memory/launch.rs::a_category_cannot_leave_the_memory_block": [
+          "memory.categories_cannot_leave_the_block"
+        ],
+        "src/writer/cluster3/memory/launch.rs::enforces_utf16_budget_and_returns_null_when_nothing_fits": [
+          "memory.launches"
+        ],
+        "src/writer/cluster3/memory/launch.rs::filters_and_redacts_entries_and_returns_only_included_ids": [
+          "memory.launches"
+        ],
+        "src/writer/cluster3/memory/launch.rs::fresh_learned_feedback_and_prompt_matches_beat_stale_unrelated_dream_notes": [
+          "memory.launches"
+        ],
+        "src/writer/cluster3/memory/launch.rs::requires_valid_budget_settings": ["memory.launches"],
+        "src/writer/cluster3/memory/launch.rs::scopes_project_memories_and_keeps_global_notes_available": [
+          "memory.launches"
+        ],
+        "src/writer/cluster3/memory/observations.rs::extracts_deduplicated_user_observations_and_redacts_secrets": [
+          "memory.analysis_of_user_text"
+        ],
+        "src/writer/cluster3/memory/observations.rs::ignores_questions_turn_directives_and_assistant_lines": [
+          "memory.analysis_of_user_text"
+        ],
+        "src/writer/cluster3/memory/observations.rs::model_gate_only_counts_the_user_turns": [
+          "memory.analysis_of_user_text"
+        ],
+        "src/writer/cluster3/memory/observations.rs::parses_dream_skill_suggestions": [
+          "memory.analysis_of_model_text"
+        ],
+        "src/writer/cluster3/memory/observations.rs::parses_model_fields_coerces_invalid_values_and_redacts": [
+          "memory.analysis_of_model_text"
+        ],
+        "src/writer/cluster3/memory/observations.rs::rejects_nightly_chatter_questions_and_qa_directives_and_scopes_project_fallback": [
+          "memory.analysis_of_user_text",
+          "memory.analysis_of_model_text"
+        ],
+        "src/writer/cluster3/memory/observations.rs::tracks_model_parse_validity": [
+          "memory.analysis_of_model_text"
+        ],
+        "src/writer/cluster3/memory/transcript.rs::protects_secrets_and_tags_before_trimming_and_keeps_display_text": [
+          "memory.capture_slices",
+          "blood:a transcript protects secrets before it is cut"
+        ],
+        "src/writer/cluster3/memory/transcript.rs::removed_tags_never_join_into_tags_or_secrets": [
+          "memory.removed_tags_do_not_join",
+          "memory.spaces_do_not_complete_secrets",
+          "blood:removed tags never join into tags or secrets"
+        ],
+        "src/writer/cluster4.rs::schedule_run_and_pr_watch_round_trip": [
+          "schedules.schedule_fields",
+          "schedules.schedule_patches",
+          "schedules.watch_fields"
+        ],
+        "src/writer/cluster4.rs::scheduled_admission_and_runtime_patch_reject_changed_schedule": [
+          "schedules.admissions",
+          "schedules.guarded_patches"
+        ],
+        "src/writer/cluster4.rs::watch_save_checks_existence_selection_and_scope_in_one_transaction": [
+          "schedules.reviewed_watches"
+        ],
+        "src/writer/cluster4/runs.rs::changed_config_or_deleted_schedule_cannot_be_replaced_by_a_stale_review": [
+          "schedules.reviewed_schedules"
+        ],
+        "src/writer/cluster4/runs.rs::prune_refusal_rolls_back_the_run_insert": [
+          "schedules.pruning"
+        ],
+        "src/writer/cluster4/runs.rs::retry_updates_preserve_details_and_reject_stale_completion": [
+          "schedules.retries",
+          "schedules.interruptions"
+        ],
+        "src/writer/cluster4/runs.rs::snapshot_pages_ties_searches_unicode_and_counts_the_whole_inbox": [
+          "schedules.run_states",
+          "schedules.inbox_pages"
+        ],
+        "src/writer/cluster4/runs.rs::unread_changes_do_not_overwrite_corrupt_rows_or_acknowledge_failed_readback": [
+          "schedules.run_states"
+        ],
+        "src/writer/cluster5.rs::checkpoint_claim_and_remote_receipt_round_trip": [
+          "schedules.checkpoint_receipts",
+          "schedules.claims"
+        ],
+        "src/writer/cluster5.rs::checkpoint_finish_rolls_back_or_replays_the_exact_cut": [
+          "schedules.checkpoint_finish"
+        ],
+        "src/writer/cluster5.rs::checkpoint_plan_resumes_only_safe_effects": [
+          "schedules.checkpoint_plan"
+        ],
+        "src/writer/cluster5.rs::checkpoint_remote_replay_validates_legacy_target_before_retry": [
+          "schedules.checkpoint_receipts"
+        ],
+        "src/writer/cluster5.rs::claim_remote_command_waits_for_concurrent_wal_writer_via_begin_immediate": [
+          "schedules.claim_beside_a_writer",
+          "blood:a claim needs the write lock before it reads"
+        ],
+        "src/writer/cluster5.rs::legacy_retry_has_one_winner_and_stays_unbound": [
+          "schedules.legacy_retry",
+          "schedules.receipt_states"
+        ],
+        "src/writer/cluster5.rs::search_rebuild_is_atomic_and_ignores_stale_revisions": [
+          "schedules.search_index",
+          "blood:the search index ignores a stale revision"
+        ],
+        "src/writer/cluster5.rs::stale_review_cannot_release_a_different_remote_receipt": [
+          "schedules.reviews"
+        ],
+        "src/writer/cluster6.rs::cumulative_and_per_call_samples": [
+          "schedules.usage_totals",
+          "schedules.usage_events"
+        ],
+        "src/writer/crew.rs::pins_large_and_runtime_specific_crews_but_leaves_unknown_data_unchanged": [
+          "writes.crews"
+        ],
+        "src/writer/custody.rs::recovery_reads_are_authority_fenced_and_match_latest_binding": [
+          "custody.reads",
+          "custody.authority_checks"
+        ],
+        "src/writer/custody.rs::refuses_redirected_journals": [
+          "custody.open_parameters",
+          "custody.open_refuses_dangling_link",
+          "custody.open_refuses_link_to_journal"
+        ],
+        "src/writer/custody.rs::upgrades_each_revision_and_preserves_root_authority": [
+          "custody.open_version_0",
+          "custody.open_version_1",
+          "custody.open_version_2",
+          "custody.open_version_3",
+          "custody.open_version_4",
+          "custody.open_version_5",
+          "custody.open_version_6",
+          "custody.open_version_7"
+        ],
+        "src/writer/custody.rs::zero_process_group_is_only_valid_without_a_pid": [
+          "custody.job_names"
+        ],
+        "src/writer/custody/evidence.rs::legacy_unverified_retirement_is_reported_as_quarantined_without_outcome": [
+          "custody.reads"
+        ],
+        "src/writer/custody/evidence.rs::returns_null_for_missing_operation_and_exact_not_admitted_evidence": [
+          "custody.reads"
+        ],
+        "src/writer/custody/inventory_v6.rs::claim_changes_invalidate_prepared_receipt_and_missing_proof_is_rejected": [
+          "custody.paged_requests",
+          "custody.paged_replaces_stale_attempts"
+        ],
+        "src/writer/custody/inventory_v6.rs::fresh_authority_retires_only_unreferenced_older_staging": [
+          "custody.paged_replaces_stale_attempts"
+        ],
+        "src/writer/custody/inventory_v6.rs::migrated_launch_and_readoption_require_current_activated_receipt": [
+          "custody.paged_flow"
+        ],
+        "src/writer/custody/inventory_v6.rs::pages_are_ordered_idempotent_and_fenced_before_activation": [
+          "custody.paged_flow",
+          "custody.paged_requests"
+        ],
+        "src/writer/custody/managed_session.rs::managed_retirement_index_tracks_mutations_and_rollbacks": [
+          "blood:the retirement index follows changes and rollbacks"
+        ],
+        "src/writer/custody/managed_session.rs::managed_scope_clearance_requires_no_live_or_unproven_claims": [
+          "blood:a managed session answers which scopes are clear"
+        ],
+        "src/writer/custody/managed_session.rs::managed_session_accepts_repeated_inventories": [
+          "blood:a managed session accepts repeated inventories"
+        ],
+        "src/writer/custody/managed_session.rs::managed_session_preserves_authority_and_public_commit": [
+          "blood:a managed session keeps the authority rules"
+        ],
+        "src/writer/custody/managed_session.rs::managed_session_refuses_replaced_file": [
+          "blood:a managed session refuses a replaced file on macOS",
+          "blood:a managed session refuses a replaced file on Linux"
+        ],
+        "src/writer/custody/managed_session.rs::managed_start_commits_identity_and_launch_together": [
+          "blood:identity and start of a launch commit together"
+        ],
+        "src/writer/custody/managed_session.rs::orphan_retirement_requires_exact_active_evidence_and_preserves_quarantine": [
+          "blood:an orphan retires only with exact active evidence"
+        ],
+        "src/writer/custody/projection.rs::commit_returns_receipt_and_projection_from_the_same_mutation": [
+          "custody.wsl_claims"
+        ],
+        "src/writer/custody/projection.rs::projection_tracks_active_quarantined_and_global_state": [
+          "custody.reads_with_global_contradiction",
+          "blood:a managed session answers which scopes are clear"
+        ],
+        "src/writer/custody/provision.rs::credentials_are_immutable_and_epoch_fences_old_controllers": [
+          "custody.provisioning",
+          "custody.epoch_reservation"
+        ],
+        "src/writer/delegated.rs::indexed_inventory_overlays_retired_events_and_ignores_raw_mcp": [
+          "writes.delegated_runs"
+        ],
+        "src/writer/delegated.rs::settlement_rechecks_ids_and_rolls_back_the_entire_thread": [
+          "writes.delegated_runs"
+        ],
+        "src/writer/experiment.rs::changes_all_requested_fields_once": ["writes.experiment_life"],
+        "src/writer/experiment.rs::failed_store_write_rolls_back_candidate_rows": [
+          "writes.experiment_refusals"
+        ],
+        "src/writer/experiment.rs::retirement_does_not_cover_a_recreated_candidate": [
+          "writes.experiment_recreated"
+        ],
+        "src/writer/grants.rs::cross_host_grant_batch_rolls_back_and_skips_local_ids": [
+          "writes.cross_host_grants"
+        ],
+        "src/writer/housekeeping.rs::never_purges_a_changed_incarnation_or_after_ownership_changes": [
+          "writes.housekeeping"
+        ],
+        "src/writer/imports.rs::import_collision_and_late_abort_preserve_the_first_owner": [
+          "writes.session_imports"
+        ],
+        "src/writer/imports.rs::import_row_failure_rolls_back_the_marker": [
+          "writes.session_imports"
+        ],
+        "src/writer/imports.rs::replacement_with_same_timestamp_survives_recovery": [
+          "writes.owner_cleanup",
+          "blood:recovery of imports keeps reused ids and continued threads"
+        ],
+        "src/writer/maintenance.rs::compact_database_drains_all_orphan_blobs_and_incremental_freelist": [
+          "blood:compacting drains every unused image and all free pages"
+        ],
+        "src/writer/maintenance.rs::compact_database_fails_closed_on_missing_path_and_newer_schema": [
+          "blood:compacting refuses a missing file and a newer schema without a change"
+        ],
+        "src/writer/maintenance.rs::compact_database_reports_checkpoint_busy_with_active_reader": [
+          "blood:compacting reports a reader that is in the way"
+        ],
+        "src/writer/maintenance.rs::compact_database_upgrades_legacy_db_preserves_pragmas_and_is_idempotent": [
+          "blood:compacting an old file turns on incremental vacuum and keeps the rest"
+        ],
+        "src/writer/maintenance.rs::import_recovery_protects_reused_ids_and_continued_threads": [
+          "writes.owner_cleanup",
+          "blood:recovery of imports keeps reused ids and continued threads"
+        ],
+        "src/writer/maintenance.rs::online_reclaim_stays_non_blocking_on_legacy_non_incremental_db": [
+          "blood:compacting an old file turns on incremental vacuum and keeps the rest"
+        ],
+        "src/writer/maintenance.rs::owner_preparation_is_atomic_and_idempotent": [
+          "writes.owner_cleanup",
+          "blood:a new owner cleans up once, and all of it or nothing"
+        ],
+        "src/writer/maintenance.rs::reclamation_is_bounded_and_keeps_referenced_images": [
+          "writes.reclaimed_space"
+        ],
+        "src/writer/mirror.rs::capture_rechecks_project_cascade_and_commits_view_once": [
+          "writes.captured_memory",
+          "writes.mirrored_changes"
+        ],
+        "src/writer/mirror.rs::explicit_delete_rechecks_journal_and_cascade_in_transaction": [
+          "writes.deletions"
+        ],
+        "src/writer/mirror.rs::incremental_acknowledges_created_rows_reorders_and_releases_revert": [
+          "writes.mirrored_changes"
+        ],
+        "src/writer/mirror.rs::mirror_rejects_unknown_binding_before_delete_and_rolls_back_failed_insert": [
+          "writes.future_selections",
+          "writes.mirrored_changes"
+        ],
+        "src/writer/mirror.rs::rehomes_omitted_duplicate_and_protects_history_until_mirrored": [
+          "writes.mirrored_duplicates",
+          "writes.mirrored_snapshot"
+        ],
+        "src/writer/notes.rs::failed_readback_rolls_back_before_reporting_success": [
+          "writes.project_notes"
+        ],
+        "src/writer/notes.rs::first_guarded_edit_requires_an_explicit_base": [
+          "writes.project_notes"
+        ],
+        "src/writer/notes.rs::project_disappearing_before_commit_never_creates_orphan_notes": [
+          "writes.unreadable_notes"
+        ],
+        "src/writer/notes.rs::unreadable_protected_row_is_never_treated_as_absent": [
+          "writes.unreadable_notes"
+        ],
+        "src/writer/profile.rs::catalog_device_registration_keeps_local_id_and_remote_history": [
+          "writes.device_profile"
+        ],
+        "src/writer/recovery.rs::invalid_scope_and_blocked_update_failure_never_partially_reset_a_generation": [
+          "writes.recovery",
+          "writes.failed_recovery"
+        ],
+        "src/writer/recovery.rs::projected_recovery_returns_committed_delta_and_masks_private_stop": [
+          "writes.projected_recovery"
+        ],
+        "src/writer/repositories.rs::an_added_repository_is_unique_and_an_edit_cannot_revive_it": [
+          "writes.repositories"
+        ],
+        "src/writer/repositories.rs::an_interrupted_restore_is_found_again": [
+          "writes.checkpoint_repositories"
+        ],
+        "src/writer/repositories.rs::deleting_a_thread_or_cutting_history_queues_its_snapshot_refs": [
+          "writes.checkpoint_repositories",
+          "writes.truncation"
+        ],
+        "src/writer/repositories.rs::merging_duplicate_projects_keeps_their_repositories": [
+          "writes.mirrored_duplicates"
+        ],
+        "src/writer/repositories.rs::patches_keep_other_settings_and_null_clears_one": [
+          "writes.repositories"
+        ],
+        "src/writer/repositories.rs::rows_leave_with_their_owner_but_checkouts_outlive_the_project": [
+          "writes.worktree_repositories"
+        ],
+        "src/writer/repositories.rs::worktree_rows_save_whole_or_not_at_all": [
+          "writes.worktree_repositories"
+        ],
+        "src/writer/runtime_epoch.rs::close_retries_loss_and_disarms_atomically": [
+          "writes.epoch_session",
+          "blood:a close stores the pending loss and the end of the epoch together"
+        ],
+        "src/writer/runtime_epoch.rs::reopens_after_crash_and_only_disarms_its_own_epoch": [
+          "writes.epoch_session",
+          "blood:a new session reopens after a crash, and only closes its own epoch"
+        ],
+        "src/writer/terminal_recovery.rs::terminal_recovery_rejects_mismatched_identity_or_damaged_tail": [
+          "writes.damaged_terminals"
+        ],
+        "src/writer/terminal_recovery.rs::terminal_recovery_returns_metadata_history_and_matching_ledger": [
+          "writes.terminal_places",
+          "writes.terminal_growth"
+        ],
+        "src/writer/terminal_recovery.rs::terminal_recovery_uses_persisted_location_and_presentation": [
+          "writes.terminal_places"
+        ],
+        "src/writer/terminal_recovery.rs::terminal_reset_is_atomic_scoped_and_does_not_reuse_an_old_ledger": [
+          "writes.terminal_ledger",
+          "writes.damaged_terminals"
+        ],
+        "src/writer/terminal_recovery.rs::terminal_watch_and_recovery_preserve_a_split_surrogate_at_the_window_edge": [
+          "writes.terminal_growth",
+          "writes.terminal_window"
+        ],
+        "src/writer/terminal_recovery.rs::terminal_watch_distinguishes_absent_cleared_and_legacy_gui_rows": [
+          "writes.old_terminals"
+        ],
+        "src/writer/thread_pull_requests.rs::upgrades_from_schema_84_and_round_trips_links_tombstones_and_snapshots": [
+          "writes.pull_requests"
+        ],
+        "src/writer/thread_state.rs::only_a_working_state_moves_the_activity_time": [
+          "writes.turn_timing"
+        ],
+        "src/writer/thread_state.rs::only_the_current_provider_can_close_a_turn_and_anchor_failure_rolls_back": [
+          "writes.turn_records",
+          "writes.turn_timing"
+        ],
+        "src/writer/usage_pricing.rs::cache_write_ttl_rules_match_the_oracle": [
+          "writes.usage_prices"
+        ],
+        "src/writer/usage_pricing.rs::candidate_normalization_matches_the_typescript_oracle": [
+          "writes.usage_prices"
+        ],
+        "src/writer/usage_pricing.rs::cost_details_serialize_estimate_last": [
+          "writes.usage_prices",
+          "writes.usage_totals"
+        ],
+        "src/writer/usage_pricing.rs::exact_model_amount_and_date_snapshots": [
+          "writes.usage_prices",
+          "writes.price_table",
+          "blood:a price counts from its day, and never falls back for a listed model"
+        ],
+        "src/writer/usage_pricing.rs::max_input_cap_and_long_context_tiers": [
+          "writes.usage_prices",
+          "writes.price_table"
+        ],
+        "src/writer/usage_pricing.rs::openrouter_fallback_and_exact_model_no_fallback": [
+          "writes.usage_prices",
+          "writes.price_table"
+        ],
+        "src/writer/worktrees.rs::worktree_ambiguous_branch_is_not_a_move": [
+          "writes.worktree_links"
+        ],
+        "src/writer/worktrees.rs::worktree_windows_path_precedes_branch_and_relocation_refuses": [
+          "writes.worktree_links"
+        ]
+      },
+      "protocol": 1,
+      "minimumComparisons": {
+        "migrate-seed-0": 84,
+        "migrate-seed-3": 84,
+        "migrate-markers": 18,
+        "migrate-contended": 5,
+        "imports.check": 141,
+        "operation-names": 2
+      }
+    },
     "wslfs": {
       "contract": {
         "hello": {

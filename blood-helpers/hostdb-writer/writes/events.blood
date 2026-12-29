@@ -1,0 +1,238 @@
+namespace hostdb.writes
+
+// Runtime events, stored in batches. The images of a payload go into their own
+// table, and each payload keeps the format that its provider wrote it in.
+// The events stay in the request, since a batch can hold large payloads.
+priv struct Batch { thread: str, events: [hostdb.J] }
+// Owner keys of payload formats by batch and event.
+priv struct Origins { owners: Map<str, str> }
+priv fn event_key(batch: u64, event: u64) -> str { "$batch:$event" }
+
+priv fn batches_of(params: hostdb.J) -> Vec<Batch> from { params } fails { hostdb.Fault } {
+    let .Some(all) = params.array_at("batches") else { fail hostdb.failed("params.batches must be an array") }
+    let found: Vec<Batch> = []
+    for i in 0..all.len() {
+        if !all[i].is_object() { fail hostdb.failed("params.batches entries must be objects") }
+        let .Some(thread) = all[i].owned_at("threadId") else { fail hostdb.failed("batch.threadId must be a string") }
+        let .Some(events) = all[i].array_at("events") else { fail hostdb.failed("batch.events must be an array") }
+        found.push(Batch { thread, events })
+    }
+    found
+}
+priv fn owns_payload(event: hostdb.J) -> bool {
+    if !event.has("payload") { return false }
+    match event.str_at("type") ?? "" { "item.started" => !event.is_text("itemType", "user_message"), "item.updated" | "item.completed" => true, _ => false }
+}
+priv fn origins_of(batches: [Batch], params: hostdb.J) -> Origins {
+    let found: Map<str, str> = Map.new()
+    for entry in params.array_at("origins") ?? [] {
+        let .Some(parts) = entry.as_array() else { continue }
+        if parts.len() != 3 { continue }
+        let .Some(batch) = parts[0].as_unsigned() else { continue }
+        let .Some(event) = parts[1].as_unsigned() else { continue }
+        let .Some(owner) = parts[2].as_str() else { continue }
+        if !hostdb.images.is_owner_key(owner) || batch >= batches.len() { continue }
+        if event >= batches[batch].events.len() { continue }
+        if owns_payload(batches[batch].events[event]) { found.insert(event_key(batch, event), owner.to_owned()) }
+    }
+    Origins { owners: found }
+}
+
+priv struct Item { kind: str, state: str, payload: Option<str> }
+priv fn read_item(conn: hostdb.Db, thread: str, item: str) -> Option<Item> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let r = conn.cached("SELECT type, state, payload FROM thread_runtime_items WHERE thread_id = ? AND item_id = ?", [.Text(thread), .Text(item)])?
+    defer r.end()
+    if r.next()? { .Some(Item { kind: r.text(0)?, state: r.text(1)?, payload: r.text_opt(2)? }) } else { .None }
+}
+priv fn update_item(conn: hostdb.Db, thread: str, item: str, state: str, payload: Option<str>) -> i64 needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    conn.run_cached("UPDATE thread_runtime_items SET state = ?, payload = ? WHERE thread_id = ? AND item_id = ?", [.Text(state), hostdb.text_or_null(payload), .Text(thread), .Text(item)])?
+}
+priv fn stored_payload(row: Item) -> Option<hostdb.J> { hostdb.read_json(row.payload ?? "") }
+priv fn stored_references(conn: hostdb.Db, thread: str, item: str, row: Item) -> Vec<hostdb.images.Reference> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if (row.payload ?? "").is_empty() { return [] }
+    hostdb.images.item_references(conn, thread, item) catch { f => fail f.plain() }
+}
+
+priv fn has_members(v: hostdb.J) -> bool { v.is_object() || v.is_array() }
+// Object.assign: an array counts as an object with its indexes.
+priv fn assign_members(mut into: hostdb.J, v: hostdb.J) {
+    match v {
+        .Obj(m) => { let keys = m[0].keys_view(); let values = m[0].values_view(); for i in 0..keys.len() { into.set(keys[i], values[i].clone()) } },
+        .Arr(items) => { for i in 0..items.len() { into.set("$i", items[i].clone()) } },
+        _ => {}
+    }
+}
+priv fn merged_payload(before: Option<hostdb.J>, next: Option<view hostdb.J>) -> Option<hostdb.J> {
+    let .Some(new) = next else { return .None }
+    if before is .Some(old) {
+        if has_members(old) && has_members(new) {
+            let merged = hostdb.J.object()
+            assign_members(mut merged, old)
+            assign_members(mut merged, new)
+            return .Some(merged)
+        }
+    }
+    .Some(new.to_owned())
+}
+// A merge of two formats has no single owner.
+priv fn merged_origin(conn: hostdb.Db, thread: str, item: str, current: Option<str>, before: Option<hostdb.J>, next: Option<view hostdb.J>) -> Option<str> needs { hostdb.Sqlite } {
+    let mixes = if before is .Some(old) { if next is .Some(new) { has_members(old) && has_members(new) } else { false } } else { false }
+    if current is .None || !mixes || same_text(hostdb.images.payload_owner(conn, thread, item), current) { return current.clone() }
+    .None
+}
+
+// Record who wrote the payload. The write of the item has just cleared it.
+priv fn install_origin(conn: hostdb.Db, thread: str, item: str, kind: str, payload: Option<str>, written: i64, owner: Option<str>) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let .Some(key) = owner else { return }
+    if written != 1 || kind == "user_message" { return }
+    if conn.int("PRAGMA foreign_keys", [])? != 1 { fail hostdb.failed("Payload origin installation requires foreign-key enforcement.") }
+    let .Some(row) = read_item(conn, thread, item)? else { fail hostdb.failed("Payload origin installation requires an existing runtime item.") }
+    if row.kind != kind || !same_text(row.payload, payload) { fail hostdb.failed("Payload origin installation does not match the installed type and payload.") }
+    let _ = conn.run_cached(r#"INSERT INTO thread_runtime_item_payload_origins (thread_id, item_id, format_owner_key, origin_format_version) VALUES (?, ?, ?, 1)
+         ON CONFLICT(thread_id, item_id) DO UPDATE SET format_owner_key = excluded.format_owner_key, origin_format_version = excluded.origin_format_version"#,
+                            [.Text(thread), .Text(item), .Text(key)])?
+}
+
+priv const REQUEST: str = "pending_request"
+
+// One thread of a batch. The next free position is read once.
+priv struct Run { thread: str, streams: StreamWriter, next: Option<i64> }
+
+// Damaged positions wrap here instead of ending the host.
+@overflow(wrap)
+priv fn Run.add_item(mut run: Run, conn: hostdb.Db, item: str, kind: str, payload: Option<view hostdb.J>, parent: Option<str>, owner: Option<str>) needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    let position = if run.next is .Some(n) { n } else {
+        conn.int("SELECT COALESCE(MAX(position), -1) + 1 FROM thread_runtime_items WHERE thread_id = ?", [.Text(run.thread)])?
+    }
+    run.next = .Some(position)
+    let stored = externalized(conn, owned_json(payload), .None, [])?
+    let written = conn.run_cached(r#"INSERT OR IGNORE INTO thread_runtime_items (thread_id, item_id, position, type, state, payload, streams, parent_item_id)
+             VALUES (?, ?, ?, ?, 'started', ?, '{}', ?)"#,
+                                  [.Text(run.thread), .Text(item), .Int(position), .Text(kind), hostdb.text_or_null(stored.text), hostdb.text_or_null(parent)])?
+    if written == 1 && !stored.refs.is_empty() { sync_images(conn, run.thread, item, stored.refs, [])? }
+    install_origin(conn, run.thread, item, kind, stored.text, written, owner)?
+    run.next = .Some(position + 1)
+}
+
+priv fn Run.start_item(mut run: Run, conn: hostdb.Db, event: hostdb.J, owner: Option<str>) needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    let item = need_event_text(event, "itemId")?
+    let kind = need_event_text(event, "itemType")?
+    run.add_item(conn, item, kind, event.get("payload"), event.owned_at("parentItemId"), owner)?
+}
+priv fn change_item(conn: hostdb.Db, thread: str, event: hostdb.J, owner: Option<str>, completes: bool) needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    let item = need_event_text(event, "itemId")?
+    let .Some(row) = read_item(conn, thread, item)? else { return }
+    if completes && row.kind == "reasoning" && !stream_has_content(conn, thread, item, "reasoning_text")? {
+        let _ = conn.run_cached("DELETE FROM thread_runtime_items WHERE thread_id = ? AND item_id = ?", [.Text(thread), .Text(item)])?
+        return
+    }
+    let before = stored_payload(row)
+    let references = stored_references(conn, thread, item, row)?
+    let next = event.get("payload")
+    let keeps = completes && next is .None
+    let payload = if keeps { before.clone() } else { merged_payload(before, next) }
+    let origin = if keeps { Option<str>.None } else { merged_origin(conn, thread, item, owner, before, next) }
+    let stored = externalized(conn, payload, view_json(before), references)?
+    if keeps && (before is .Some(_) || same_text(stored.text, row.payload)) { origin = hostdb.images.payload_owner(conn, thread, item) }
+    let state = if completes || row.state == "completed" { "completed" } else { "updated" }
+    let written = update_item(conn, thread, item, state, stored.text)?
+    sync_images(conn, thread, item, stored.refs, references)?
+    install_origin(conn, thread, item, row.kind, stored.text, written, origin)?
+}
+priv fn view_json(v: Option<hostdb.J>) -> Option<view hostdb.J> from { v } { if v is .Some(x) { .Some(x) } else { .None } }
+
+priv fn merge_context(conn: hostdb.Db, thread: str, usage: hostdb.J) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let merged = hostdb.J.object()
+    let raw = conn.find_text("SELECT usage FROM thread_context_usage WHERE thread_id = ?", [.Text(thread)])?
+    assign_members(mut merged, hostdb.read_json(raw ?? "") ?? .Null)
+    assign_members(mut merged, usage)
+    replace_usage(conn, thread, .Some(merged))?
+}
+
+priv fn Run.open_request(mut run: Run, conn: hostdb.Db, event: hostdb.J) needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    let id = need_event_text(event, "requestId")?
+    let item = "$REQUEST:$id"
+    let payload = hostdb.record([("requestId", .Str(id)), ("requestType", .Str(event.owned_at("requestType") ?? ""))])
+    if event.has("payload") { payload.set("payload", event.copy_at("payload")) }
+    let thread = run.thread.clone()
+    let .Some(row) = read_item(conn, thread, item)? else { run.add_item(conn, item, REQUEST, .Some(payload), .None, .None)?; return }
+    let before = stored_payload(row)
+    let references = stored_references(conn, thread, item, row)?
+    let stored = externalized(conn, .Some(payload), view_json(before), references)?
+    let _ = update_item(conn, thread, item, "started", stored.text)?
+    sync_images(conn, thread, item, stored.refs, references)?
+}
+
+priv fn Run.apply(mut run: Run, conn: hostdb.Db, event: hostdb.J, owner: Option<str>) needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    let kind = event.str_at("type") ?? ""
+    if kind != "content.delta" { run.streams.reset() }
+    let thread = run.thread.clone()
+    match kind {
+        "item.started" => run.start_item(conn, event, owner)?,
+        "item.updated" => change_item(conn, thread, event, owner, false)?,
+        "item.completed" => change_item(conn, thread, event, owner, true)?,
+        "content.delta" => run.streams.append(conn, thread, event)?,
+        "context.updated" => merge_context(conn, thread, event.copy_at("usage"))?,
+        "turn.completed" => {
+            if event.is_text("state", "interrupted") || event.is_text("state", "cancelled") { prune_reasoning(conn, thread)? }
+            // Nobody waits for an answer after the turn.
+            let _ = conn.run_cached("UPDATE thread_runtime_items SET state = 'completed' WHERE thread_id = ? AND type = 'pending_request' AND state != 'completed'", [.Text(thread)])?
+        },
+        "request.opened" => run.open_request(conn, event)?,
+        "request.resolved" => {
+            let item = "$REQUEST:${need_event_text(event, "requestId")?}"
+            if read_item(conn, thread, item)? is .Some(row) { let _ = update_item(conn, thread, item, "completed", row.payload)? }
+        },
+        _ => {}
+    }
+}
+priv fn apply_batch(conn: hostdb.Db, thread: str, events: [hostdb.J], batch: u64, origins: Origins) needs { hostdb.Engine } fails { hostdb.Fault } {
+    // A failed read is not a missing thread. The batch must not count as stored.
+    if !conn.has_thread(thread)? { return }
+    let run = Run { thread: thread.clone(), streams: idle_stream(), next: .None }
+    for i in 0..events.len() { run.apply(conn, events[i], origins.owners.lookup_str(event_key(batch, i)))? }
+    record_spending(conn, thread, events)?
+}
+// Events of one thread without known formats, inside of an open transaction.
+pub fn apply_events(conn: hostdb.Db, thread: str, events: [hostdb.J]) needs { hostdb.Engine } fails { hostdb.Fault } {
+    apply_batch(conn, thread, events, 0, Origins { owners: Map.new() })?
+}
+
+priv struct Ending { outcome: str, fault: Option<hostdb.Fault>, stats: Stats }
+// The supervisor waits for the reply, so a busy database is reported soon. The
+// caller may repeat the batch only when it is certain that nothing was stored.
+priv fn commit_batches(conn: hostdb.Db, batches: [Batch], origins: Origins, times: hostdb.J) -> Ending needs { hostdb.Engine } {
+    let before = conn.int("PRAGMA busy_timeout", []) ?? 5000
+    conn.attempt("PRAGMA busy_timeout=250")
+    let ending = try {
+        conn.batch("BEGIN IMMEDIATE")?
+        for i in 0..batches.len() { apply_batch(conn, batches[i].thread, batches[i].events, i, origins)? }
+        let stats = observe_safely(conn, batches, times)?
+        conn.batch("COMMIT")?
+        Ending { outcome: "committed", fault: .None, stats }
+    } catch { f => {
+        if !conn.is_autocommit() { conn.attempt("ROLLBACK") }
+        Ending { outcome: if conn.is_autocommit() { "rolled-back" } else { "thrown" }, fault: .Some(f), stats: .Quiet }
+    } }
+    conn.attempt("PRAGMA busy_timeout=${std.num.max(before, 0)}")
+    ending
+}
+priv fn ending_json(e: Ending, single: bool) -> hostdb.J {
+    if e.fault is .Some(f) { return hostdb.record([("outcome", .string(if single { "failed" } else { e.outcome })), ("error", hostdb.server.fault_json(f))]) }
+    let v = hostdb.tagged("outcome", "committed")
+    if e.stats == .Noted { v.set("usageRecorded", .Bool(true)) }
+    if e.stats == .Failed { v.set("usageFailed", .Bool(true)) }
+    v
+}
+
+pub fn apply_event_batches(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let batches = batches_of(params)?
+    ending_json(commit_batches(conn, batches, origins_of(batches, params), params.copy_at("usageTimes")), false)
+}
+pub fn apply_thread_events(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let thread = hostdb.need_text(params, "threadId")?
+    let events = hostdb.need_array(params, "events", "params.events must be an array")?
+    if events.is_empty() { return hostdb.tagged("outcome", "committed") }
+    let batches: Vec<Batch> = [Batch { thread, events }]
+    ending_json(commit_batches(conn, batches, origins_of(batches, params), params.copy_at("usageTimes")), true)
+}

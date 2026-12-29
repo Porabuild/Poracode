@@ -1,0 +1,118 @@
+namespace hostdb.custody
+
+priv struct Contradiction { id: i64, evidence: hostdb.J }
+
+// Version 3 blocked the scopes of every rejected inventory. Version 4 keeps a
+// constraint for each row, and frees the scopes that no other evidence relates to.
+pub fn migrate_rejected(db: hostdb.Db, root: str) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let found: Vec<Contradiction> = []
+    {
+        let rows = db.query("SELECT id,evidence FROM executor_contradictions WHERE global=0 ORDER BY id", [])?
+        defer rows.end()
+        while rows.next()? { found.push(Contradiction { id: rows.int(0)?, evidence: stored_json(rows.text(1)?, 1)? }) }
+    }
+    if found.is_empty() { return }
+    let snapshots: Vec<hostdb.J> = []
+    for text in db.texts("SELECT evidence FROM executor_inventory ORDER BY id", [])? { snapshots.push(stored_json(text, 0)?) }
+    let index = claim_index(db)?
+    for one in found {
+        if !one.evidence.is_text("rootId", root) { continue }
+        let .Some(items) = one.evidence.array_at("items") else { continue }
+        for at in 0..items.len() {
+            free_unrelated(db, root, index, found, snapshots, one, items, at)?
+            keep_constraint(db, index, one.id, items[at])?
+            release_retired(db, root, snapshots, one, items[at])?
+        }
+    }
+}
+
+priv fn free_unrelated(db: hostdb.Db, root: str, index: ClaimIndex, found: [Contradiction], snapshots: [hostdb.J], one: Contradiction,
+    items: [hostdb.J], at: u64) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let item = items[at]
+    if item.is_text("state", "not-admitted") || is_claimed(index, item) || is_repeated(items, at) { return }
+    if may_repeat(one.evidence) {
+        for other in snapshots { if conflicts_before(one.evidence, other, root, item) { return } }
+        for other in found { if other.id != one.id && conflicts_before(one.evidence, other.evidence, root, item) { return } }
+    }
+    let _ = db.run_cached("DELETE FROM executor_contradiction_scopes WHERE contradiction_id=?1 AND scope_key=?2 AND execution_generation_id=?3",
+        [.Int(one.id), .Text(item.text_at("scopeKey")), .Text(item.text_at("executionGenerationId"))])?
+}
+priv fn is_claimed(index: ClaimIndex, item: hostdb.J) -> bool {
+    let generation = item.text_at("executionGenerationId")
+    let operation = item.text_at("operationId")
+    let lease = item.str_at("leaseId")
+    let job = item.str_at("jobName")
+    for claim in index.claims {
+        if claim.generation == generation || (lease is .Some(_) && hostdb.peek(claim.lease) == lease) || (job is .Some(_) && hostdb.peek(claim.job) == job) { return true }
+        if index.launches.get_view_str(claim.generation) is .Some(launch) {
+            if launch.operation == operation || (launch.sequence is .Some(_) && launch.sequence == item.int_at("operationSeq")) { return true }
+        }
+    }
+    false
+}
+// Reusing even one identity field makes a row ambiguous.
+priv fn is_repeated(items: [hostdb.J], at: u64) -> bool {
+    let item = items[at]
+    for i in 0..items.len() {
+        if i == at { continue }
+        for key in ["executionGenerationId", "operationId", "operationSeq", "leaseId"] { if item.same_at(items[i], key) { return true } }
+        if item.str_at("jobName") is .Some(_) { if item.same_at(items[i], "jobName") { return true } }
+    }
+    false
+}
+priv fn may_repeat(evidence: hostdb.J) -> bool {
+    let .Some(reasons) = evidence.array_at("reasons") else { return true }
+    for reason in reasons { if (reason.as_str() ?? "") == "Executor inventory contradicts previously witnessed rows" { return true } }
+    false
+}
+priv fn conflicts_before(evidence: hostdb.J, other: hostdb.J, root: str, item: hostdb.J) -> bool {
+    if other.int_at("rootEpoch") is .Some(theirs) { if evidence.int_at("rootEpoch") is .Some(ours) { if theirs > ours { return false } } }
+    if !other.is_text("rootId", root) || !other.same_at(evidence, "executorStoreId") { return false }
+    let .Some(older) = other.array_at("items") else { return false }
+    for old in older {
+        let related = old.same_at(item, "executionGenerationId") || old.same_at(item, "operationId") || old.same_at(item, "operationSeq")
+            || old.same_at(item, "leaseId")
+        if related && (!old.same_at(item, "leaseId") || identity_changed(old, item)) { return true }
+    }
+    false
+}
+
+priv fn keep_constraint(db: hostdb.Db, index: ClaimIndex, id: i64, item: hostdb.J) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if item.is_text("state", "not-admitted") || is_known_retirement(db, item)? { return }
+    let generation = item.text_at("executionGenerationId")
+    constrain(db, id, item.text_at("scopeKey"), generation)?
+    let pid = item.int_at("pid")
+    if pid is .None { return }
+    let ticks = item.str_at("creationTicks")
+    for claim in index.claims {
+        if claim.pid == pid && (claim.ticks is .None || ticks is .None || hostdb.peek(claim.ticks) == ticks) { constrain(db, id, claim.scope, generation)? }
+    }
+}
+pub fn constrain(db: hostdb.Db, id: i64, scope: str, generation: str) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let _ = db.run_cached("INSERT OR IGNORE INTO executor_rejected_constraints(contradiction_id,scope_key,execution_generation_id) VALUES (?1,?2,?3)",
+        [.Int(id), .Text(scope), .Text(generation)])?
+}
+
+priv fn release_retired(db: hostdb.Db, root: str, snapshots: [hostdb.J], one: Contradiction, item: hostdb.J)
+    needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    for accepted in snapshots {
+        if !accepted.is_text("rootId", root) || !accepted.same_at(one.evidence, "executorStoreId") { continue }
+        if !lists_sequence(accepted, item) || !attests(accepted, item) { continue }
+        let _ = db.run("DELETE FROM executor_rejected_constraints WHERE contradiction_id=?1 AND execution_generation_id=?2",
+            [.Int(one.id), .Text(item.text_at("executionGenerationId"))])?
+    }
+}
+priv fn lists_sequence(accepted: hostdb.J, item: hostdb.J) -> bool {
+    let .Some(sequences) = accepted.array_at("provenRetiredOrphanOperationSeqs") else { return false }
+    for sequence in sequences { if sequence.as_int() == item.int_at("operationSeq") { return true } }
+    false
+}
+priv fn attests(accepted: hostdb.J, item: hostdb.J) -> bool {
+    let .Some(rows) = accepted.array_at("items") else { return false }
+    for row in rows {
+        if !all_equal(row, item, ["executionGenerationId", "operationId", "operationSeq", "scopeKey", "leaseId"]) { continue }
+        if (is_blank(item, "pid") || row.same_at(item, "pid")) && (is_blank(item, "creationTicks") || row.same_at(item, "creationTicks"))
+            && (is_blank(item, "jobName") || row.same_at(item, "jobName")) && row.is_text("state", "retired") && proof_at(row, "proof") { return true }
+    }
+    false
+}

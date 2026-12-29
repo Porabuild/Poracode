@@ -1,0 +1,128 @@
+namespace hostdb.writes
+
+// Runs of other agents that a stopped supervisor left behind. They are listed
+// once, before the next supervisor starts. A retry can only shorten the list.
+priv const INVENTORY: str = r#"SELECT thread_id, item_id, payload FROM thread_runtime_items
+    WHERE type = 'tool_call' AND (state != 'completed' OR
+    (?1 AND (instr(payload,'running') > 0 OR instr(payload,char(92)||'u') > 0)
+    AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.status') END = 'running'))"#
+
+priv fn is_orphan(payload: hostdb.J) -> bool {
+    if payload.is_text("status", "success") || payload.is_text("status", "error") { return false }
+    if payload.is_true("isCrossagent") { return !hostdb.history.is_mcp_tool(payload) && (!payload.has("crossagentStatus") || payload.is_text("crossagentStatus", "running")) }
+    hostdb.history.is_agent_tool(payload)
+}
+priv fn note_orphan(mut found: Map<str, Vec<str>>, thread: str, item: str, payload: hostdb.J) {
+    if !is_orphan(payload) { return }
+    if found.get_view_str(thread) is .Some(items) { if items.contains(item) { return } }
+    found.push_entry(thread.clone(), item.clone())
+}
+priv fn payload_at(rows: hostdb.Rows, i: u64) -> hostdb.J needs { hostdb.Sqlite } {
+    let raw = match rows.cell(i) { .Text(s) => s.clone(), .Blob(b) => std.text.from_utf8(b) ?? "", _ => "" }
+    let v = hostdb.read_json(raw) ?? .Null
+    if v.is_object() { v } else { .object() }
+}
+
+pub fn capture_delegated(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let .Some(legacy) = params.bool_at("includeLegacyCompleted") else { fail hostdb.failed("Missing boot mode") }
+    let pending = hostdb.need_array(params, "pending", "Missing pending starts and updates")?
+    // Events that are not stored yet, by item. A pending end does not remove
+    // an item from the list: its thread still has to be written.
+    let patches: Map<str, Vec<u64>> = Map.new()
+    for i in 0..pending.len() {
+        let thread = hostdb.need_text(pending[i], "threadId")?
+        patches.push_entry(item_key(thread, hostdb.need_text(pending[i], "itemId")?), i)
+    }
+    let found: Map<str, Vec<str>> = Map.new()
+    let rows = conn.cached(INVENTORY, [hostdb.flag(legacy)])?
+    defer rows.end()
+    while rows.next()? {
+        let thread = rows.text(0)?
+        let item = rows.text(1)?
+        let payload = payload_at(rows, 2)
+        note_orphan(mut found, thread, item, payload)
+        if patches.remove(item_key(thread, item)) is .Some(events) { overlay(mut found, thread, item, .Some(payload), pending, events) }
+    }
+    for entry in patches.into_entries() {
+        let first = pending[entry.1[0]]
+        overlay(mut found, first.owned_at("threadId") ?? "", first.owned_at("itemId") ?? "", .None, pending, entry.1)
+    }
+    let out: Vec<hostdb.J> = []
+    for entry in found.into_entries() { out.push(hostdb.record([("threadId", .string(entry.0)), ("itemIds", .strings(entry.1))])) }
+    .Arr(out)
+}
+priv fn item_key(thread: str, item: str) -> str { hostdb.J.strings([thread.clone(), item.clone()]).serde() }
+
+priv fn overlay(mut found: Map<str, Vec<str>>, thread: str, item: str, stored: Option<hostdb.J>, pending: [hostdb.J], events: [u64]) {
+    let known = stored is .Some(_)
+    let payload = stored ?? hostdb.J.object()
+    for i in events {
+        let event = pending[i]
+        if event.is_text("type", "item.started") && event.is_text("itemType", "tool_call") {
+            payload = if event.object_at("payload") is .Some(p) { p.to_owned() } else { hostdb.J.object() }
+            known = true
+        } else if event.is_text("type", "item.updated") {
+            if known { if event.object_at("payload") is .Some(p) { for key in p.keys() { payload.set(key, p.copy_at(key)) } } }
+        } else { continue }
+        if known { note_orphan(mut found, thread, item, payload) }
+    }
+}
+
+priv fn interrupt(mut payload: hostdb.J, message: str) {
+    let cross = payload.is_true("isCrossagent")
+    payload.set_text("status", "error")
+    if payload.is_text("subAgentStatus", "running") || payload.is_text("subAgentStatus", "paused") { payload.set_text("subAgentStatus", "failed") }
+    if cross { payload.set_text("crossagentStatus", "failed") }
+    if !payload.has("result") { payload.set("result", if cross { .string(message) } else { hostdb.tagged("error", message) }) }
+}
+
+priv fn check_settler(conn: hostdb.Db, params: hostdb.J) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let .Some(owner) = params.get("currentEpoch") else { fail hostdb.failed("Missing runtime epoch") }
+    if owner.is_null() {
+        // A file without any runtime may be settled directly.
+        if conn.holds("SELECT EXISTS(SELECT 1 FROM runtime_persistence_epoch WHERE id=1 AND armed=1)",
+            [])? { fail hostdb.failed("Cannot settle another runtime's delegated runs") }
+        return
+    }
+    let .Some(epoch) = owner.as_int() else { fail hostdb.failed("Invalid runtime epoch") }
+    check_owner(conn, epoch)?
+}
+
+pub fn settle_delegated(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let thread = hostdb.need_text(params, "threadId")?
+    let message = hostdb.need_text(params, "message")?
+    let ids = hostdb.need_array(params, "itemIds", "Missing delegated item ids")?
+    conn.begin()?
+    defer conn.finish()
+    check_settler(conn, params)?
+    let events: Vec<hostdb.J> = []
+    let budget = hostdb.history.IMAGE_BUDGET
+    let seen: Set<str> = Set.new()
+    for value in ids {
+        let .Some(name) = value.as_str() else { fail hostdb.failed("Invalid delegated item id") }
+        let id = hostdb.own(name)
+        if !seen.insert(id.clone()) { continue }
+        let .Some(raw) = running_call(conn, thread, id)? else { continue }
+        let payload = hostdb.read_json(raw) ?? hostdb.J.Null
+        interrupt(mut payload, message)
+        if raw.contains(hostdb.images.STUB_MARKER) {
+            if hostdb.history.rehydrate(conn, thread, id, mut payload, mut budget)? is .None { fail hostdb.failed("Delegated recovery exceeded the image response budget") }
+        }
+        events.push(hostdb.record([("type", .string("item.completed")), ("threadId", .string(thread)), ("itemId", .Str(id)), ("payload", payload)]))
+    }
+    // The usual writer keeps origins, image references and usage right.
+    if !events.is_empty() { apply_events(conn, thread, events)? }
+    conn.commit()?
+    .Arr(events)
+}
+// The stored payload of a call that still counts as running.
+priv fn running_call(conn: hostdb.Db, thread: str, item: str) -> Option<str> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.cached("SELECT state,payload FROM thread_runtime_items WHERE thread_id=? AND item_id=? AND type='tool_call'", [.Text(thread), .Text(item)])?
+    defer rows.end()
+    if !rows.next()? { return .None }
+    let state = rows.text(0)?
+    let .Some(raw) = rows.text_opt(1)? else { return .None }
+    let payload = hostdb.read_json(raw) ?? hostdb.J.Null
+    if !payload.is_object() || (state == "completed" && !payload.is_text("status", "running")) || !is_orphan(payload) { return .None }
+    .Some(raw)
+}

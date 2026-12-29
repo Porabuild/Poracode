@@ -1,0 +1,48 @@
+namespace hostdb.schedules
+
+priv fn asked(text: str) -> hostdb.J { hostdb.read_json(text) ?? .Null }
+priv fn counts(conn: hostdb.Db) -> (i64, i64) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    (conn.int("SELECT count(*) FROM conversation_search_documents", [])?, conn.int("SELECT count(*) FROM conversation_search_pending", [])?)
+}
+
+// The requests of the comparison cannot change the file between the two halves
+// of the operation.
+test "the search index ignores a stale revision" {
+    provide { hostdb.Sqlite, oscrypto.Native } {
+        let conn = hostdb.Db.open(":memory:", hostdb.READ_WRITE)?
+        defer conn.close()
+        let _ = hostdb.migrations.migrate(conn, false)?
+        conn.batch(r#"INSERT INTO projects(id,name,location_kind,created_at) VALUES('p','project','posix','a');
+            INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at) VALUES('t','p','Title','test','{}','idle','none','a','a');
+            INSERT INTO thread_runtime_items(thread_id,item_id,position,type,state,payload,streams) VALUES ('t','a',1,'assistant_message','completed','{}','{"assistant_text":"first"}'),
+                ('t','b',2,'assistant_message','completed','{}','{"assistant_text":"second"}'), ('t','c',3,'assistant_message','completed','{}','{"assistant_text":"third"}')"#)?
+        let before = hostdb.history.pending_documents(conn)?
+        conn.batch(r#"UPDATE thread_runtime_items SET streams='{"assistant_text":"replacement"}' WHERE item_id='a'; DELETE FROM thread_runtime_items WHERE item_id='c'"#)?
+        store_documents(conn, before)?
+        assert counts(conn)? == (1, 1)
+        let _ = index_conversations(conn)?
+        assert counts(conn)? == (2, 0)
+        assert conn.text("SELECT text FROM conversation_search_documents WHERE item_id='a'", [])? == "replacement"
+    }
+}
+
+test "a claim needs the write lock before it reads" {
+    provide { std.sys.Host, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, oscrypto.Native } {
+        std.test.with_temp_dir("claim") { dir =>
+            let path = "$dir/busy.sqlite"
+            let conn = hostdb.migrations.open_and_migrate(path)?
+            defer conn.close()
+            let other = hostdb.Db.open(path, hostdb.READ_WRITE)?
+            defer other.close()
+            let ask = asked(r#"{"commandId":"c","route":"r","principalId":"p","requestDigest":"d","now":1000}"#)
+            conn.busy_timeout(0)?
+            other.begin()?
+            let refused = try { claim_command(conn, ask, false)?.serde() } catch { hostdb.Fault { code, .. } => code }
+            assert refused == "SQLITE_BUSY"
+            // With nothing to index there is no need for the lock.
+            assert index_conversations(conn)?.is_null()
+            other.finish()
+            assert claim_command(conn, ask, false)?.serde() == "{\"state\":\"claimed\"}"
+        }?
+    }
+}

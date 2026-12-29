@@ -1,0 +1,132 @@
+namespace hostdb.writes
+
+// Streams of an item. The first 256000 units are the head, stored in blocks of
+// UTF-16 with counters that spare readers the text. The rest is in chunks.
+priv const HEAD_CHARS: i64 = hostdb.migrations.HEAD_CHARS
+priv const BLOCK_CHARS: i64 = hostdb.migrations.HEAD_BLOCK_CHARS
+
+priv fn has_content(s: str) -> bool { !hostdb.js_trim(s).is_empty() }
+
+@derive(Copy)
+priv struct Counters { chars: i64 = 0, wire: i64 = 0, json: i64 = 0, content: i64 = 0, last: i64 = -1 }
+// Bytes and units of the text inside JSON.stringify.
+priv fn measured(s: str) -> Counters {
+    let n = Counters {}
+    for c in hostdb.raw(s) {
+        if c >= 0x80 {
+            n.wire += 1
+            if (c & 0xc0) != 0x80 { let units: i64 = if c >= 0xf0 { 2 } else { 1 }; n.chars += units; n.json += units }
+            continue
+        }
+        let size: i64 = if c == 34 || c == 92 || (c >= 8 && c <= 13 && c != 11) { 2 } else if c < 32 { 6 } else { 1 }
+        n.chars += 1
+        n.wire += size
+        n.json += size
+    }
+    if s.is_empty() { return n }
+    n.content = if has_content(s) { 1 } else { 0 }
+    let at = s.len() - 1
+    while at > 0 && !s.is_char_boundary(at) { at -= 1 }
+    let c = std.text.decode_char(s, at).c
+    n.last = if c < 0x10000 { c.to_i64() } else { (0xdc00 + ((c - 0x10000) & 0x3ff)).to_i64() }
+    n
+}
+
+priv struct Head { count: Counters, next: i64, open: Option<i64>, open_chars: i64 }
+priv fn read_head(conn: hostdb.Db, id: i64) -> Head needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    try {
+        let r = conn.cached("SELECT head_chars, next_seq, open_seq, open_chars, head_wire_bytes, head_json_units, head_has_content, head_last_unit FROM thread_runtime_item_stream_heads WHERE head_id = ?", [.Int(id)])?
+        defer r.end()
+        r.expect()?
+        Head { count: Counters { chars: r.int(0)?, wire: r.int(4)?, json: r.int(5)?, content: r.int(6)?, last: r.int(7)? }, next: r.int(1)?, open: r.int_opt(2)?, open_chars: r.int(3)? }
+    } catch { hostdb.Fault { .. } => fail hostdb.failed("Runtime stream head is missing.") }
+}
+priv fn stream_key(stream: str) -> str { hostdb.J.string(stream).script() }
+
+priv fn insert_head(conn: hostdb.Db, thread: str, item: str, stream: str, order: i64, seed: str) -> i64 needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let n = measured(seed)
+    let key = stream_key(stream)
+    let _ = conn.run_cached(r#"INSERT INTO thread_runtime_item_stream_heads
+           (thread_id, item_id, stream_key, stream_order, seed_chars, head_chars, next_seq,
+            open_seq, open_chars, head_wire_bytes, head_json_units, head_has_content, head_last_unit)
+         VALUES (?, ?, ?, ?, ?, ?, 0, NULL, 0, ?, ?, ?, ?)"#,
+                            [.Text(thread), .Text(item), .Text(key), .Int(order), .Int(n.chars), .Int(n.chars), .Int(n.wire), .Int(n.json), .Int(n.content), .Int(n.last)])?
+    conn.last_rowid()
+}
+
+priv fn open_block(conn: hostdb.Db, head: i64, seq: i64) -> Option<(i64, Vec<u8>)> needs { hostdb.Sqlite } {
+    try {
+        let r = conn.cached("SELECT chars, data FROM thread_runtime_item_stream_head_blocks WHERE head_id = ? AND seq = ?", [.Int(head), .Int(seq)])?
+        defer r.end()
+        if !r.next()? { return .None }
+        Option.Some((r.int(0)?, r.blob(1)?))
+    } catch { hostdb.Fault { .. } => .None }
+}
+
+// Append what fits into the head. Returns where the rest of the text starts.
+priv fn append_head(conn: hostdb.Db, id: i64, delta: str) -> u64 needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let head = read_head(conn, id)?
+    if delta.is_empty() || head.count.chars >= HEAD_CHARS { return 0 }
+    // A pair that starts inside the room is kept whole.
+    let place = hostdb.unit_place(delta, 0, (HEAD_CHARS - head.count.chars).to_u64())
+    let end = if place.split { place.byte + 4 } else { place.byte }
+    let units = utf16_bytes(delta[0..end])
+    let at: u64 = 0
+    if head.open is .Some(seq) {
+        let .Some(block) = open_block(conn, id, seq) else { fail hostdb.failed("Runtime stream head open block is missing.") }
+        if block.0 != head.open_chars { fail hostdb.failed("Invalid runtime stream head open block length.") }
+        at = std.num.min(units.len(), 2 * std.num.max(BLOCK_CHARS - head.open_chars, 0).to_u64())
+        let data = block.1.clone()
+        data.push_bytes(units.view_range(0, at))
+        head.open_chars += (at / 2).to_i64()
+        let _ = conn.run_cached("UPDATE thread_runtime_item_stream_head_blocks SET chars = ?, data = ? WHERE head_id = ? AND seq = ?",
+                                [.Int(head.open_chars), .Blob(data), .Int(id), .Int(seq)])?
+        if head.open_chars == BLOCK_CHARS { head.open = .None; head.open_chars = 0 }
+    }
+    while at < units.len() {
+        let stop = std.num.min(at + 2 * BLOCK_CHARS.to_u64(), units.len())
+        let chars = ((stop - at) / 2).to_i64()
+        let _ = conn.run_cached("INSERT INTO thread_runtime_item_stream_head_blocks (head_id, seq, chars, data) VALUES (?, ?, ?, ?)",
+                                [.Int(id), .Int(head.next), .Int(chars), .Blob(units.view_range(at, stop))])?
+        let full = chars == BLOCK_CHARS
+        head.open = if full { .None } else { .Some(head.next) }
+        head.open_chars = if full { 0 } else { chars }
+        head.next += 1
+        at = stop
+    }
+    // No text starts with the second half of a pair, so the counters add up.
+    let n = measured(delta[0..end])
+    let chars = head.count.chars + n.chars
+    if chars >= HEAD_CHARS { head.open = .None; head.open_chars = 0 }
+    let content: i64 = if head.count.content != 0 || n.content != 0 { 1 } else { 0 }
+    let _ = conn.run_cached(r#"UPDATE thread_runtime_item_stream_heads SET head_chars = ?, next_seq = ?, open_seq = ?, open_chars = ?, head_wire_bytes = ?,
+             head_json_units = ?, head_has_content = ?, head_last_unit = ? WHERE head_id = ?"#,
+                            [.Int(chars), .Int(head.next), hostdb.int_or_null(head.open), .Int(head.open_chars), .Int(head.count.wire + n.wire), .Int(head.count.json + n.json),
+                             .Int(content), .Int(n.last), .Int(id)])?
+    end
+}
+
+// Write all streams of an item that has none yet.
+pub fn write_item_streams(conn: hostdb.Db, thread: str, item: str, streams: hostdb.J) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let _ = conn.run_cached("UPDATE thread_runtime_items SET streams = '{}' WHERE thread_id = ? AND item_id = ?", [.Text(thread), .Text(item)])?
+    for table in ["thread_runtime_item_stream_chunks", "thread_runtime_item_stream_state"] {
+        let _ = conn.run_cached("DELETE FROM $table WHERE thread_id = ? AND item_id = ?", [.Text(thread), .Text(item)])?
+    }
+    let names = streams.keys()
+    names.retain { name => streams.str_at(name) is .Some(_) }
+    if names.all({ name => !hostdb.exports.is_inherited(name) }) {
+        for name in names {
+            let text = streams.owned_at(name) ?? ""
+            let .Ready { head, .. } = prepare_stream(conn, thread, item, name, true)? else { return }
+            let .Some(id) = head else { return }
+            hostdb.migrations.append_tail(conn, hostdb.migrations.StreamKey { thread, item, name }, text, append_head(conn, id, text)?)?
+        }
+        return
+    }
+    let heads = hostdb.J.object()
+    for name in names {
+        let head = hostdb.migrations.append_stream(conn, hostdb.migrations.StreamKey { thread, item, name }, streams.owned_at(name) ?? "", "")?
+        heads.set_text(name, head ?? "")
+    }
+    let _ = conn.run_cached("UPDATE thread_runtime_items SET streams = ? WHERE thread_id = ? AND item_id = ?", [.Text(heads.script()), .Text(thread), .Text(item)])?
+}

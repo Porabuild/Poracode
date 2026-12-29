@@ -1,0 +1,247 @@
+namespace hostdb.imports
+
+// Logins and cookies of a Chromium browser. The caller sends one request with
+// the path of a private copy, and gets every row with its secrets still
+// encrypted. The copy is opened for reading only.
+const MAX_REQUEST: u64 = 64 * 1024
+const MAX_ROWS: u64 = 100000
+const MAX_VALUE: u64 = 16 * 1024 * 1024
+const MAX_REPLY: u64 = 64 * 1024 * 1024
+
+priv fn refused(message: str) -> hostdb.Fault { hostdb.Fault { code: "bad-request", message: hostdb.own(message) } }
+priv fn unread(message: str) -> hostdb.Fault { hostdb.Fault { code: "chromium-import-failed", message: hostdb.own(message) } }
+
+@derive(Copy, Eq)
+priv enum What { Logins, Cookies }
+priv struct Wanted { what: What, path: str }
+
+// {"kind": "logins" | "cookies", "path"} or ["logins", path], refused with the
+// words of the reference parser.
+priv fn wanted(raw: [u8]) -> Wanted fails { hostdb.Fault, wire.Invalid } {
+    let doc = wire.document(raw, .LastWins) catch {
+        bad => {
+            let problem = wire.syntax(raw, bad)
+            // What follows the request counts only when the request is right.
+            if problem.message == "trailing characters" { let _ = wanted(raw[0..problem.offset - 1])? }
+            check_start(raw, problem.offset)?
+            fail refused(wire.describe(raw, problem))
+        }
+    }
+    let root = doc.root()
+    let end = wire.previous_token(raw, raw.len())
+    if !root.is_object() && !root.is_array() { fail wire.wrong_type(raw, root, "internally tagged enum ChromiumImportRequest", end) }
+    let kind: Option<What> = .None
+    let at = wire.token_at(raw, 0) + 1
+    if root.is_array() {
+        let .Some(first) = root.at(0) else { fail wire.at_position(raw, "missing field ${wire.quoted("kind")}", end) }
+        let what = kind_of(raw, first, wire.token_at(raw, at) + first.raw_bytes().len())?
+        let .Some(path) = root.at(1) else {
+            fail refused("invalid length 0, expected struct variant ChromiumImportRequest::${if what == .Logins { "Logins" } else { "Cookies" }} with 1 element")
+        }
+        let found = path_of(path)?
+        if root.at(2) is .Some(_) { fail refused("invalid length ${count(root) - 1}, expected 1 element in sequence") }
+        return Wanted { what, path: found }
+    }
+    let it = root.fields()
+    while it.next(root) is .Some(item) {
+        let part = wire.member_extent(raw, at, item.value.raw_bytes().len())?
+        at = part.end
+        if item.key_str() != "kind" { continue }
+        if kind is .Some(_) { fail wire.at_position(raw, "duplicate field ${wire.quoted("kind")}", part.key_end) }
+        kind = .Some(kind_of(raw, item.value, part.end)?)
+    }
+    let .Some(what) = kind else { fail wire.at_position(raw, "missing field ${wire.quoted("kind")}", end) }
+    let path: Option<str> = .None
+    let fields = root.fields()
+    while fields.next(root) is .Some(item) {
+        let key = item.key_str()
+        if key == "kind" { continue }
+        if key != "path" { fail refused("unknown field ${wire.quoted(key)}, expected ${wire.quoted("path")}") }
+        if path is .Some(_) { fail refused("duplicate field ${wire.quoted("path")}") }
+        path = .Some(path_of(item.value)?)
+    }
+    let .Some(found) = path else { fail refused("missing field ${wire.quoted("path")}") }
+    Wanted { what, path: found.clone() }
+}
+// The reference reads the members one by one, so a wrong kind counts before a
+// broken text behind it. Members end before `limit`, where the text breaks.
+priv fn check_start(raw: [u8], limit: u64) fails { wire.Invalid } {
+    let at = wire.token_at(raw, 0)
+    if at >= raw.len() || (raw[at] != 91 && raw[at] != 123) { return }
+    let object = raw[at] == 123
+    let known = false
+    while true {
+        at = wire.token_at(raw, at + 1)
+        let decides = !object
+        if object {
+            let .Some(key) = std.json.scan_string_span(raw, at, .Reject) else { return }
+            decides = (try wire.document(raw[at..key.end], .LastWins)) is .Ok(name) && name.root().as_str() == .Some("kind")
+            if decides && known { fail wire.at_position(raw, "duplicate field ${wire.quoted("kind")}", key.end) }
+            at = wire.token_at(raw, key.end)
+            if at >= raw.len() || raw[at] != 58 { return }
+            at = wire.token_at(raw, at + 1)
+        }
+        if at >= raw.len() { return }
+        if decides {
+            // A list or an object is refused by its first character.
+            let part = std.bytes.Bytes.new()
+            part.push_bytes(raw[0..at])
+            if raw[at] == 91 { part.push_bytes("[]") } else if raw[at] == 123 { part.push_bytes("{}") } else { part.push_bytes(raw[at..value_end(raw, at)]) }
+            let value = try wire.document(part.view_range(at, part.len()), .LastWins)
+            if value is .Ok(doc) { let _ = kind_of(part, doc.root(), part.len())? } else { return }
+            known = true
+        }
+        at = wire.token_at(raw, value_end(raw, at))
+        if !object || at >= std.num.min(limit, raw.len()) || raw[at] != 44 { return }
+    }
+}
+// The end of a value, or of the text.
+priv fn value_end(raw: [u8], start: u64) -> u64 {
+    let depth: u64 = 0
+    let at = start
+    if raw[at] == 45 || std.text.is_ascii_digit(raw[at]) {
+        // A number ends at the first character that no number has.
+        while at < raw.len() && (std.text.is_ascii_digit(raw[at]) || raw[at] == 43 || raw[at] == 45 || raw[at] == 46 || raw[at] == 69 || raw[at] == 101) { at += 1 }
+        return at
+    }
+    while at < raw.len() {
+        let c = raw[at]
+        if c == 34 {
+            let .Some(span) = std.json.scan_string_span(raw, at, .Reject) else { return raw.len() }
+            at = span.end
+        } else if c == 91 || c == 123 { depth += 1; at += 1 }
+        else if c == 93 || c == 125 { if depth == 0 { return at }; depth -= 1; at += 1 }
+        else if depth == 0 && (c == 44 || c <= 32) { return at }
+        else { at += 1 }
+        if depth == 0 && (c == 34 || c == 93 || c == 125) { return at }
+    }
+    at
+}
+priv fn count(list: std.json.DocNode) -> u64 {
+    let n: u64 = 0
+    let it = list.elems()
+    while it.next(list) is .Some(_) { n += 1 }
+    n
+}
+priv fn kind_of(raw: [u8], node: std.json.DocNode, end: u64) -> What fails { wire.Invalid } {
+    let .Some(name) = node.as_str() else { fail wire.wrong_type(raw, node, "variant identifier", end) }
+    if name == "logins" { return .Logins }
+    if name == "cookies" { return .Cookies }
+    fail wire.at_position(raw, "unknown variant ${wire.quoted(name)}, expected ${wire.quoted("logins")} or ${wire.quoted("cookies")}", end)
+}
+priv fn path_of(node: std.json.DocNode) -> str fails { wire.Invalid } {
+    let .Some(path) = node.as_str() else { fail wire.value_mismatch(node, "path string") }
+    path
+}
+
+// Another process may still have the original open, but nobody may swap this
+// copy for a link.
+priv fn open_copy(path: str) -> hostdb.Db needs { hostdb.Sqlite, std.sys.Fs } fails { hostdb.Fault } {
+    if !std.path.is_abs_in(std.path.host_flavor(), path) { fail refused("Chromium database path must be absolute.") }
+    let stat = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => fail unread("Chromium database is unavailable.") }
+    if stat.kind != std.sys.FileKind.File { fail refused("Chromium database path must be a regular file.") }
+    let conn = hostdb.Db.open(path, hostdb.READ_ONLY) catch { hostdb.Fault { .. } => fail unread("Unable to open Chromium database.") }
+    errdefer conn.close()
+    conn.busy_timeout(750) catch { hostdb.Fault { .. } => fail unread("Unable to configure Chromium database.") }
+    conn.batch("PRAGMA query_only = ON; PRAGMA trusted_schema = OFF;") catch { hostdb.Fault { .. } => fail unread("Unable to lock Chromium database read-only.") }
+    conn
+}
+
+// How a column is passed on: text or null, bytes as base64 text, or any value.
+@derive(Copy, Eq)
+priv enum Shape { Text, Secret, Any }
+priv fn shape_of(name: str) -> Shape {
+    match name {
+        "password_value" | "encrypted_value" => .Secret,
+        "blacklisted_by_user" | "expires_utc" | "is_secure" | "is_httponly" | "samesite" => .Any,
+        _ => .Text
+    }
+}
+priv fn shown(cell: hostdb.Cell, shape: Shape) -> hostdb.J fails { hostdb.Fault } {
+    match cell {
+        .Blob(data) => {
+            if shape != .Secret { return .Null }
+            if data.len() > MAX_VALUE { fail unread("Chromium database blob value exceeds limit.") }
+            return .Str(hostdb.images.encode64(data))
+        },
+        .Text(text) => {
+            if shape == .Secret { return .Str("") }
+            if text.len() > MAX_VALUE { fail unread("Chromium database text value exceeds limit.") }
+            return .Str(text.clone())
+        },
+        .Broken(data) => {
+            if shape == .Secret { return .Str("") }
+            if data.len() > MAX_VALUE { fail unread("Chromium database text value exceeds limit.") }
+            return .Str(std.text.from_utf8_lossy(data))
+        },
+        .Int(n) => { if shape == .Any { return .Int(n) } },
+        .Real(n) => { if shape == .Any { return hostdb.J.real(n) } },
+        .Null => {}
+    }
+    if shape == .Secret { .Str("") } else { .Null }
+}
+
+// All rows of a table. `label` is the word for them in a refusal.
+priv fn rows_of(conn: hostdb.Db, table: str, columns: [str]) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.query("SELECT ${std.text.join(columns.to_vec(), ", ")} FROM $table", []) catch { hostdb.Fault { .. } => fail unread("Unable to query Chromium $table.") }
+    defer rows.end()
+    let found = hostdb.J.array()
+    while true {
+        let more = rows.next() catch { hostdb.Fault { .. } => fail unread("Unable to iterate Chromium $table.") }
+        if !more { break }
+        if found.len() >= MAX_ROWS { fail unread("Chromium $table exceed row limit.") }
+        let v = hostdb.J.object()
+        for i in 0..columns.len() {
+            let shape = shape_of(columns[i])
+            v.set(if shape == .Secret { "${columns[i]}_base64" } else { columns[i].clone() }, shown(rows.cell(i), shape)?)
+        }
+        found.push(v)
+    }
+    found
+}
+// The version of a cookie store, or zero when it has none that counts.
+priv fn cookie_version(conn: hostdb.Db) -> i64 needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.query("SELECT value FROM meta WHERE key = 'version' LIMIT 1", [])?
+    defer rows.end()
+    if !rows.next()? { return 0 }
+    let version = match rows.cell(0) {
+        .Int(n) => n,
+        .Real(n) => if n.to_i64().to_f64() == n { n.to_i64() } else { 0 },
+        .Text(text) => hostdb.parse_int(hostdb.trim(text)) ?? 0,
+        .Null | .Blob(_) | .Broken(_) => 0
+    }
+    std.num.max(version, 0)
+}
+
+const LOGINS: [str; 6] = ["origin_url", "action_url", "signon_realm", "username_value", "password_value", "blacklisted_by_user"]
+const COOKIES: [str; 9] = ["host_key", "name", "value", "encrypted_value", "path", "expires_utc", "is_secure", "is_httponly", "samesite"]
+priv fn read_copy(w: Wanted) -> hostdb.J needs { hostdb.Sqlite, std.sys.Fs } fails { hostdb.Fault } {
+    let conn = open_copy(w.path)?
+    defer conn.close()
+    let v = hostdb.J.object()
+    if w.what == .Logins { v.set("rows", rows_of(conn, "logins", LOGINS)?); return v }
+    let version = cookie_version(conn) ?? 0
+    let columns = COOKIES.to_vec()
+    if version >= 15 { columns.push("top_frame_site_key") }
+    let cookies = rows_of(conn, "cookies", columns)?
+    if version < 15 { for i in 0..cookies.len() { cookies.edit_item(i) { mut row => row.set("top_frame_site_key", .Null) } } }
+    v.set("databaseVersion", .Int(version))
+    v.set("cookies", cookies)
+    v
+}
+
+priv fn serve_chromium() needs { hostdb.Sqlite, hostdb.Os, std.sys.Fs, std.sys.Stdio } fails { hostdb.Fault } {
+    let raw = std.bytes.Bytes.new()
+    while raw.len() <= MAX_REQUEST { if (std.sys.Stdio.read_in(mut raw) catch { e => fail refused(hostdb.io_text(e)) }) == 0 { break } }
+    if raw.len() > MAX_REQUEST { fail refused("Chromium import request exceeds size limit.") }
+    let request = wanted(raw) catch { wire.Invalid { reason } => fail refused(reason), _ => ? }
+    let reply = std.bytes.Bytes.new()
+    hostdb.put_json(mut reply, read_copy(request)?, .Serde)
+    if reply.len() > MAX_REPLY { fail unread("Chromium import response exceeds size limit.") }
+    reply.push_byte(10)
+    std.sys.Stdio.write_out_no_sigpipe(reply) catch { e => fail unread(hostdb.io_text(e)) }
+}
+// `--chromium-import-stdio`. Returns the exit status of the program.
+pub fn chromium_status() -> u8 needs { hostdb.Sqlite, hostdb.Os, std.sys.Fs, std.sys.Stdio } {
+    try { serve_chromium()?; 0 } catch { hostdb.Fault { code, message } => hostdb.complain(code, message, if code == "bad-request" { 2 } else { 1 }) }
+}

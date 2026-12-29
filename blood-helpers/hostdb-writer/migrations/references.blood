@@ -1,0 +1,221 @@
+namespace hostdb.migrations
+
+priv struct Notes { doc: Option<str>, todos: str, updated: str, revision: Option<str> }
+priv fn read_notes(conn: hostdb.Db, project: str, guarded: bool) -> Option<Notes> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let extra = if guarded { ", revision" } else { "" }
+    // A table of another shape refuses the upgrade. The notes are deleted after this.
+    let rows = conn.query("SELECT doc, todos, updated_at$extra FROM project_notes WHERE project_id = ?", [.Text(project)])?
+    defer rows.end()
+    try { read_note(rows, guarded)? } catch { hostdb.Fault { .. } => .None }
+}
+
+priv fn read_note(rows: hostdb.Rows, guarded: bool) -> Option<Notes> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if !rows.next()? { return .None }
+    .Some(Notes {
+        doc: rows.text_opt(0)?, todos: rows.text(1)?, updated: rows.text(2)?,
+        revision: if guarded { rows.text_opt(3)? } else { .None }
+    })
+}
+
+priv fn note_content(raw: str) -> Vec<hostdb.J> {
+    if read_object(raw) is .Some(doc) { if doc.array_at("content") is .Some(items) { return items.to_vec() } }
+    let text = hostdb.J.object()
+    text.set_text("type", "text")
+    text.set_text("text", raw)
+    let paragraph = hostdb.J.object()
+    paragraph.set_text("type", "paragraph")
+    paragraph.set("content", .Arr([text]))
+    [paragraph]
+}
+priv fn merge_documents(canonical: Option<str>, duplicate: Option<str>) -> Option<str> {
+    let .Some(ours) = canonical else { return .None }
+    let .Some(theirs) = duplicate else { return .Some(ours.clone()) }
+    if ours == theirs { return .Some(ours.clone()) }
+    let all = note_content(ours)
+    for item in note_content(theirs) { all.push(item.clone()) }
+    let doc = hostdb.J.object()
+    doc.set_text("type", "doc")
+    doc.set("content", .Arr(all))
+    .Some(doc.script())
+}
+
+priv fn stored_list(raw: str) -> Vec<hostdb.J> {
+    if hostdb.read_json(raw) is .Some(v) { if v.as_array() is .Some(items) { return items.to_vec() } }
+    []
+}
+priv fn merge_notes(ours: Notes, theirs: Notes, from: str) -> Notes {
+    let todos = stored_list(ours.todos)
+    let known: Map<str, str> = Map.new()
+    for todo in todos { if todo.str_at("id") is .Some(id) { known.insert(id.to_owned(), todo.script()) } }
+    for todo in stored_list(theirs.todos) {
+        let id = (todo.str_at("id") ?? "").to_owned()
+        let next = todo.clone()
+        if known.get_view_str(id) is .Some(prior) {
+            if prior == todo.script() { continue }
+            next.set_text("id", "$from:$id")
+        }
+        todos.push(next)
+    }
+    Notes {
+        doc: merge_documents(ours.doc, theirs.doc), todos: hostdb.J.Arr(todos).script(),
+        updated: if std.text.cmp(ours.updated, theirs.updated) is .Greater { ours.updated.clone() } else { theirs.updated.clone() },
+        revision: if ours.revision is .Some(r) { .Some(r.clone()) } else { theirs.revision.clone() }
+    }
+}
+
+priv fn rehome_notes(conn: hostdb.Db, from: str, to: str, guarded: bool) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if read_notes(conn, from, guarded)? is .Some(theirs) {
+        let merged = if read_notes(conn, to, guarded)? is .Some(ours) { merge_notes(ours, theirs, from) } else { theirs.clone() }
+        if guarded {
+            let _ = conn.run(r#"INSERT INTO project_notes (project_id, doc, todos, updated_at, revision)
+                     VALUES (?, ?, ?, ?, ?)
+                     ON CONFLICT(project_id) DO UPDATE SET doc = excluded.doc, todos = excluded.todos,
+                       updated_at = excluded.updated_at, revision = excluded.revision"#,
+                             [.Text(to), hostdb.text_or_null(merged.doc), .Text(merged.todos), .Text(merged.updated), hostdb.text_or_null(merged.revision)])?
+        } else {
+            let _ = conn.run(r#"INSERT INTO project_notes (project_id, doc, todos, updated_at)
+                     VALUES (?, ?, ?, ?)
+                     ON CONFLICT(project_id) DO UPDATE SET doc = excluded.doc, todos = excluded.todos,
+                       updated_at = excluded.updated_at"#,
+                             [.Text(to), hostdb.text_or_null(merged.doc), .Text(merged.todos), .Text(merged.updated)])?
+        }
+    }
+    let _ = conn.run("DELETE FROM project_notes WHERE project_id = ?", [.Text(from)])?
+}
+
+priv fn filled(row: hostdb.J, key: str) -> bool { !(row.str_at(key) ?? "").is_empty() }
+priv fn enabled(row: hostdb.J) -> bool { (row.int_at("watch_enabled") ?? 0) != 0 || (row.int_at("auto_merge") ?? 0) != 0 }
+
+// Two watches of one pull request: the one with work in progress stays.
+priv fn rehome_watches(conn: hostdb.Db, from: str, to: str) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    // Without the table there is nothing to move. Only the statement is tried, not the read.
+    let probe: Result<hostdb.Rows, hostdb.Fault> = try conn.query("SELECT * FROM pr_watches WHERE project_id = ?", [.Text(from)])
+    if probe is .Ok(rows) { rows.end() } else { return }
+    let blocked = "duplicate-project-watches"
+    for theirs in star_rows(conn, "SELECT * FROM pr_watches WHERE project_id = ?", [.Text(from)])? {
+        let number = theirs.int_at("pr_number") ?? 0
+        let digits = "$number"
+        let found = star_rows(conn, "SELECT * FROM pr_watches WHERE project_id = ? AND pr_number = ?", [.Text(to), .Text(digits)])?
+        let rename = "UPDATE pr_watches SET project_id = ? WHERE project_id = ? AND pr_number = ?"
+        if found.is_empty() {
+            let _ = conn.run(rename, [.Text(to), .Text(from), .Int(number)])?
+            continue
+        }
+        let ours = found[0].clone()
+        let active = filled(ours, "active_thread_id")
+        let other = filled(theirs, "active_thread_id")
+        let replace = !active && (other || (!enabled(ours) && enabled(theirs)))
+        // The other row is deleted. Never discard a selection a newer app wrote.
+        if (if replace { ours.str_at("config") } else { theirs.str_at("config") }) is .Some(raw) {
+            let config = hostdb.parse_json(raw) catch { hostdb.Unreadable { message } => fail hostdb.failed(message) }
+            hostdb.guard_incoming(.Some(config))?
+        }
+        let _ = conn.run("DELETE FROM pr_watches WHERE project_id = ? AND pr_number = ?", [.Text(if replace { to } else { from }), .Int(number)])?
+        if replace { let _ = conn.run(rename, [.Text(to), .Text(from), .Int(number)])? }
+        if ours.is_text("blocked_reason", blocked) || theirs.is_text("blocked_reason", blocked) || (active && other) {
+            let _ = conn.run("UPDATE pr_watches SET watch_enabled = 0, auto_merge = 0, last_error = NULL, blocked_reason = 'duplicate-project-watches' WHERE project_id = ? AND pr_number = ?",
+                             [.Text(to), .Int(number)])?
+        }
+    }
+}
+
+priv fn table_exists(conn: hostdb.Db, table: str) -> bool needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    conn.exists("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ? COLLATE NOCASE", [.Text(table)])?
+}
+
+pub fn rehome_references(conn: hostdb.Db, moved: [Rehomed]) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let guarded = column_names(conn, "project_notes").contains("revision")
+    for m in moved {
+        let _ = conn.run("UPDATE threads SET project_id = ? WHERE project_id = ?", [.Text(m.to), .Text(m.from)])?
+        if column_names(conn, "scheduled_tasks").contains("project_id") {
+            let _ = conn.run("UPDATE scheduled_tasks SET project_id = ? WHERE project_id = ?", [.Text(m.to), .Text(m.from)])?
+        }
+        rehome_watches(conn, m.from, m.to)?
+        rehome_notes(conn, m.from, m.to, guarded)?
+        // The canonical project's own choice wins. What is left of the other's
+        // goes with its row. These tables are new in schema 86.
+        for table in ["project_repositories", "project_repository_selections", "worktree_repositories"] {
+            if table_exists(conn, table)? {
+                let _ = conn.run("UPDATE OR IGNORE $table SET project_id = ? WHERE project_id = ?", [.Text(m.to), .Text(m.from)])?
+            }
+        }
+    }
+    let places: Map<str, str> = Map.new()
+    for m in moved { places.insert(m.from.clone(), m.to.clone()) }
+    for key in ["view", "groupLayouts", "poracode-experiments-v1"] { repair_state(conn, key, places)? }
+}
+
+priv fn repair_state(conn: hostdb.Db, key: str, places: Map<str, str>) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let found = conn.find_text("SELECT value FROM app_state WHERE key = ?", [.Text(key)]) ?? .None
+    let .Some(raw) = found else { return }
+    let .Some(state) = hostdb.read_json(raw) else { return }
+    let next = match key {
+        "view" => remap_view(state, places),
+        "groupLayouts" => remap_layouts(state, places),
+        _ => remap_experiments(state, places)
+    }
+    let text = next.script()
+    if text != raw { let _ = conn.run("UPDATE app_state SET value = ? WHERE key = ?", [.Text(text), .Text(key)])? }
+}
+
+priv fn remap_member(mut v: hostdb.J, places: Map<str, str>) {
+    let to = Option<str>.None
+    if v.str_at("projectId") is .Some(id) { to = places.lookup_str(id) }
+    if to is .Some(id) { v.set_text("projectId", id) }
+}
+priv fn remap_experiments(state: hostdb.J, places: Map<str, str>) -> hostdb.J {
+    let next = state.clone()
+    let .Some(inner) = state.object_at("state") else { return next }
+    let .Some(all) = inner.object_at("experiments") else { return next }
+    for key in all.keys() {
+        next.edit("state") { mut s => s.edit("experiments") { mut e => e.edit(key) { mut one => remap_member(mut one, places) } } }
+    }
+    next
+}
+
+// draft:<project> or draft:<project>#<number>
+pub fn remap_pane(id: str, places: Map<str, str>) -> str {
+    if !id.starts_with("draft:") { return hostdb.own(id) }
+    let end = std.bytes.find_byte(id, 6, id.len(), 35)
+    if places.get_view_str(id[6..end]) is .Some(to) { "draft:$to${id[end..id.len()]}" } else { hostdb.own(id) }
+}
+priv fn remap_layout(layout: hostdb.J, places: Map<str, str>) -> hostdb.J {
+    let next = layout.clone()
+    if !layout.is_object() { return next }
+    if layout.is_text("kind", "leaf") {
+        if layout.str_at("paneId") is .Some(id) { next.set("paneId", .Str(remap_pane(id, places))) }
+    } else if layout.array_at("children") is .Some(items) {
+        next.set("children", .Arr([remap_layout(child, places) for child in items]))
+    }
+    next
+}
+priv fn remap_panes(state: hostdb.J, places: Map<str, str>) -> hostdb.J {
+    if !state.is_object() { return state.clone() }
+    let before: Vec<hostdb.J> = if state.array_at("panes") is .Some(items) { items.to_vec() } else { [] }
+    let after: Vec<hostdb.J> = []
+    for pane in before { after.push(if pane.as_str() is .Some(id) { hostdb.J.Str(remap_pane(id, places)) } else { pane.clone() }) }
+    let next = state.clone()
+    let same = hostdb.J.Arr(after.clone()).same(hostdb.J.Arr(before))
+    if state.get("paneLayout") is .Some(layout) {
+        let moved = remap_layout(layout, places)
+        if !moved.same(layout) { same = false }
+        next.set("paneLayout", moved)
+    }
+    if same { return state.clone() }
+    next.set("panes", .Arr(after))
+    next
+}
+pub fn remap_view(view_: hostdb.J, places: Map<str, str>) -> hostdb.J {
+    let kind = view_.str_at("kind") ?? ""
+    if kind == "draft" || kind == "experiment" {
+        let next = view_.clone()
+        remap_member(mut next, places)
+        return next
+    }
+    if kind == "thread" { remap_panes(view_, places) } else { view_.clone() }
+}
+priv fn remap_layouts(layouts: hostdb.J, places: Map<str, str>) -> hostdb.J {
+    let next = layouts.clone()
+    if layouts.is_object() { for key in layouts.keys() { next.set(key, remap_panes(layouts.copy_at(key), places)) } }
+    next
+}

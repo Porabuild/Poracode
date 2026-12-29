@@ -1,0 +1,47 @@
+namespace hostdb.history
+
+// One stored item of a transcript.
+pub struct Row {
+    pub id: str
+    pub position: i64
+    pub kind: str
+    pub state: str
+    pub payload: Option<str>
+    pub streams: Option<str>
+    pub parent: Option<str>
+    pub has_children: bool = false
+}
+pub const COLUMNS: str = "item_id, position, type, state, payload, streams, parent_item_id"
+pub const TOP_LEVEL: str = "parent_item_id IS NULL AND type IN ('user_message', 'assistant_message')"
+
+pub fn read_row(rows: hostdb.Rows) -> Row needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    Row { id: rows.text(0)?, position: rows.int(1)?, kind: rows.text(2)?, state: rows.text(3)?, payload: rows.text_opt(4)?,
+          streams: rows.text_opt(5)?, parent: rows.text_opt(6)? }
+}
+// The items that follow `SELECT <columns> FROM thread_runtime_items WHERE thread_id = ?`.
+pub fn items(conn: hostdb.Db, rest: str, args: [hostdb.Arg]) -> Vec<Row> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.cached("SELECT $COLUMNS FROM thread_runtime_items WHERE thread_id = ? $rest", args)?
+    defer rows.end()
+    let found: Vec<Row> = []
+    while rows.next()? { found.push(read_row(rows)?) }
+    found
+}
+pub fn item_by_id(conn: hostdb.Db, thread: str, item: str) -> Option<Row> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let found = items(conn, "AND item_id = ?", [.Text(thread), .Text(item)])?
+    found.try_pop()
+}
+// Newer replies and file changes, oldest first. At most 500, the newest ones.
+pub fn items_after(conn: hostdb.Db, thread: str, cursor: i64) -> Vec<Row> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let found = items(conn, "AND position > ? AND type IN ('assistant_message', 'file_change') ORDER BY position DESC LIMIT 500", [.Text(thread), .Int(cursor)])?
+    found.reverse()
+    found
+}
+pub fn has_image_refs(conn: hostdb.Db, thread: str) -> bool needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    conn.exists("SELECT 1 FROM thread_runtime_item_image_refs WHERE thread_id = ? LIMIT 1", [.Text(thread)])?
+}
+
+// A stored payload, or none when it is absent or damaged.
+pub fn parsed(raw: Option<str>) -> Option<hostdb.J> {
+    let .Some(text) = raw else { return .None }
+    hostdb.exports.read_stored(text)
+}

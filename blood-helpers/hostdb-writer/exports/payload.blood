@@ -1,0 +1,60 @@
+namespace hostdb.exports
+
+// A path into a payload, or none. JavaScript takes 1.0 for an index too.
+priv fn image_path(raw: str) -> Option<Vec<hostdb.images.Step>> {
+    let .Some(parsed) = parse(raw) else { return .None }
+    let .Some(steps) = parsed.as_array() else { return .None }
+    let path: Vec<hostdb.images.Step> = []
+    for step in steps {
+        if step.as_str() is .Some(key) { path.push(.Key(key.to_owned())); continue }
+        let n = safe_int(step)?
+        path.push(.Index(if n < 0 { std.u64.MAX } else { n.to_u64() }))
+    }
+    .Some(path)
+}
+priv fn is_stub_of(v: hostdb.J, hash: str) -> bool {
+    if v.int_at(hostdb.images.STUB_MARKER) != .Some(1) || !v.is_text("hash", hash) || hash.len() != 64 { return false }
+    for c in hostdb.raw(hash) { if !(std.text.is_ascii_digit(c) || (c >= 97 && c <= 102)) { return false } }
+    if (v.str_at("mime") ?? "").is_empty() || (safe_at(v, "bytes") ?? 0) <= 0 { return false }
+    if v.has("width") && (safe_at(v, "width") ?? 0) <= 0 { return false }
+    if v.has("height") && (safe_at(v, "height") ?? 0) <= 0 { return false }
+    !v.has("oriented") || v.int_at("oriented") == .Some(1)
+}
+priv struct Ref { path: str, hash: str }
+priv fn refs_of(conn: hostdb.Db, thread: str, item: str) -> Vec<Ref> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let refs: Vec<Ref> = []
+    let rows = conn.cached("SELECT path_json, blob_hash FROM thread_runtime_item_image_refs WHERE thread_id = ? AND item_id = ?", [.Text(thread), .Text(item)])?
+    defer rows.end()
+    while rows.next()? { refs.push(Ref { path: rows.text(0)?, hash: rows.text(1)? }) }
+    refs
+}
+// The text of a stored image. An image that cannot be read keeps its stub.
+priv fn stored_image(conn: hostdb.Db, hash: str) -> Option<str> needs { hostdb.Sqlite } {
+    try {
+        let rows = conn.cached("SELECT encoding, header, raw_bytes FROM runtime_inline_image_blobs WHERE blob_hash = ?", [.Text(hash)])?
+        defer rows.end()
+        if !rows.next()? { return .None }
+        let encoding = rows.text(0)?
+        let header = rows.text(1)?
+        if encoding != "data_url" && encoding != "raw_base64" && encoding != "raw_svg" { return .None }
+        Option.Some(from_text(hostdb.images.reconstruct(encoding, header, rows.blob(2)?)))
+    } catch { hostdb.Fault { .. } => .None }
+}
+
+// The payload of an item with its images, repaired where that is proved.
+priv fn export_payload(conn: hostdb.Db, thread: str, item: str, row: Item, raw: str) -> Option<hostdb.J> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let .Some(payload) = parse(raw) else { return .None }
+    let size = hostdb.js_len(raw).to_i64()
+    if raw.contains(hostdb.images.STUB_MARKER) {
+        for r in refs_of(conn, thread, item)? {
+            let .Some(path) = image_path(r.path) else { continue }
+            let .Some(stub) = hostdb.images.read_at(payload, path) else { continue }
+            if !is_stub_of(stub, r.hash) { continue }
+            let old = hostdb.js_len(written(stub)).to_i64()
+            let .Some(inline) = stored_image(conn, r.hash) else { continue }
+            size += units(inline) - old
+            hostdb.images.set_at(mut payload, path, .Str(inline))
+        }
+    }
+    .Some(project_payload(conn, thread, item, row.kind, payload, std.num.max(size, 0))?)
+}

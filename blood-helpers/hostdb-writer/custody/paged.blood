@@ -1,0 +1,261 @@
+namespace hostdb.custody
+
+priv const PAGE_RECORDS: u64 = 128
+priv const PAGE_BYTES: u64 = 262144
+priv const STALE_RECEIPT: str = "Inventory receipt mismatch"
+priv const RECEIPT: [str; 3] = ["receiptId", "digest", "claimRevision"]
+
+pub fn page_number(v: hostdb.J, key: str, least: i64) -> i64 fails { hostdb.Fault } { int_in(v, key, least, hostdb.MAX_SAFE, "Invalid paged inventory number")? }
+priv fn check_id(v: hostdb.J, key: str) fails { hostdb.Fault } {
+    let text = text_or(v, key, "Invalid paged inventory identity")?
+    if uuid_of(text)? != text { fail hostdb.failed("Invalid paged inventory identity") }
+}
+priv fn exact_keys(v: hostdb.J, keys: [str]) fails { hostdb.Fault } {
+    let exact = v.is_object() && v.len() == keys.len()
+    for key in keys { if !v.has(key) { exact = false } }
+    if !exact { fail hostdb.failed("Invalid paged inventory fields") }
+}
+// The text that is stored and hashed.
+priv fn canonical(v: hostdb.J) -> str { sorted(v).serde() }
+
+// The identity of a snapshot, which no later request may change.
+priv fn binding_of(params: hostdb.J) -> hostdb.J fails { hostdb.Fault } {
+    let b = params.copy_at("binding")
+    exact_keys(b, ["snapshotId", "rootId", "executorStoreId", "migrationId", "rootEpoch", "authorityInstanceId", "executorInstanceId", "incarnation",
+        "revision", "recordCount", "highestAdmittedOperationSeq", "highestAcceptedEpoch"])?
+    for key in ["snapshotId", "rootId", "executorStoreId", "migrationId", "authorityInstanceId", "executorInstanceId"] { check_id(b, key)? }
+    for key in ["rootEpoch", "incarnation"] { let _ = page_number(b, key, 1)? }
+    for key in ["revision", "recordCount", "highestAdmittedOperationSeq", "highestAcceptedEpoch"] { let _ = page_number(b, key, 0)? }
+    if !all_equal(b, params.copy_at("authority"), ["rootId", "rootEpoch", "authorityInstanceId"])
+        || page_number(b, "highestAcceptedEpoch", 0)? > page_number(b, "rootEpoch", 1)? { fail hostdb.failed("Paged inventory authority mismatch") }
+    b
+}
+
+priv struct Snapshot { revision: i64, next_page: i64, last: i64, count: i64, receipt: Option<str>, digest: Option<str>, phase: str }
+priv fn stored_snapshot(db: hostdb.Db, b: hostdb.J) -> Snapshot needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = db.query("SELECT binding,claim_revision,next_page,last_seq,row_count,receipt_id,digest,phase FROM inventory_v6_receipts WHERE snapshot_id=?1",
+        [b.text_arg("snapshotId")])?
+    defer rows.end()
+    if !rows.next()? { fail hostdb.failed("Unknown paged inventory snapshot") }
+    if rows.text(0)? != canonical(b) { fail hostdb.failed("Paged inventory binding changed") }
+    Snapshot {
+        revision: rows.int(1)?, next_page: rows.int(2)?, last: rows.int(3)?, count: rows.int(4)?, receipt: rows.text_opt(5)?, digest: rows.text_opt(6)?,
+        phase: rows.text(7)?
+    }
+}
+priv fn claim_revision(db: hostdb.Db) -> i64 needs { hostdb.Sqlite } fails { hostdb.Fault } { db.int("SELECT revision FROM inventory_v6_revision WHERE id=1", [])? }
+
+// Any change of the claims since the snapshot began makes it useless.
+priv fn check_current(db: hostdb.Db, b: hostdb.J, revision: i64) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if claim_revision(db)? != revision { fail hostdb.failed("Execution claims changed during inventory recovery") }
+    let valid = db.holds(r#"SELECT EXISTS(SELECT 1 FROM executor_instances WHERE executor_instance_id=?1 AND root_id=?2
+        AND authority_instance_id=?3 AND root_epoch=?4 AND executor_store_id=?5
+        AND highest_minted_controller_incarnation=?6 AND highest_accepted_epoch<=?8
+        AND highest_admitted_operation_seq<=?7)"#, [
+        b.text_arg("executorInstanceId"), b.text_arg("rootId"), b.text_arg("authorityInstanceId"), int_arg(b, "rootEpoch"), b.text_arg("executorStoreId"),
+        int_arg(b, "incarnation"), int_arg(b, "highestAdmittedOperationSeq"), int_arg(b, "highestAcceptedEpoch")
+    ])?
+    if !valid { fail hostdb.failed("Executor inventory binding is not current") }
+}
+
+// Once a root uses paged inventories, a launch needs an active one of the
+// current controller.
+pub fn require_open(db: hostdb.Db, authority: hostdb.J, executor: str, incarnation: Option<i64>) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let root = text_or(authority, "rootId", "Invalid execution root")?
+    if !db.holds("SELECT EXISTS(SELECT 1 FROM inventory_v6_migrations WHERE root_id=?1)", [.Text(root)])? { return }
+    let open = db.holds(r#"SELECT EXISTS(SELECT 1 FROM inventory_v6_receipts r JOIN inventory_v6_migrations m
+        ON m.root_id=r.root_id AND m.store_id=r.store_id
+        WHERE r.root_id=?1 AND r.phase='active'
+        AND json_extract(r.binding,'$.rootEpoch')=?2
+        AND json_extract(r.binding,'$.authorityInstanceId')=?3
+        AND json_extract(r.binding,'$.executorInstanceId')=?4
+        AND json_extract(r.binding,'$.incarnation')=?5)"#,
+        [.Text(root), int_arg(authority, "rootEpoch"), authority.text_arg("authorityInstanceId"), .Text(executor), hostdb.int_or_null(incarnation)])?
+    if !open { fail hostdb.failed("Executor inventory recovery has not been activated") }
+}
+
+// An item with every member, plus what is left of its output.
+priv fn paged_item(v: hostdb.J, witness: i64) -> hostdb.J fails { hostdb.Fault } {
+    exact_keys(v, ["executionGenerationId", "operationId", "operationSeq", "scopeKey", "leaseId", "state", "pid", "creationTicks", "jobName",
+        "remainingLeaseMs", "proof", "exitCode", "finalFromByte", "finalToByte", "outputDisposition"])?
+    if v.present("proof") is .Some(proof) { exact_keys(proof, PROOFS)? }
+    let item = normal_item(v, witness)?
+    if item.is_text("state", "retired") {
+        if !proof_at(item, "proof") { fail hostdb.failed("Missing executor retirement proof") }
+    } else if !is_blank(item, "proof") { fail hostdb.failed("Unexpected executor retirement proof") }
+    let disposition = v.text_at("outputDisposition")
+    if !hostdb.listed(["unknown", "pending", "acknowledged", "gap"], disposition) { fail hostdb.failed("Invalid executor output disposition") }
+    let open = is_blank(v, "finalFromByte")
+    let bad = (disposition == "pending") == open || open != is_blank(v, "finalToByte")
+    if !bad && !open { bad = page_number(v, "finalFromByte", 0)? > page_number(v, "finalToByte", 0)? }
+    if bad { fail hostdb.failed("Invalid executor final output range") }
+    if !is_blank(v, "exitCode") { let _ = int_in(v, "exitCode", 0, MAX_PID, "Invalid executor exit code")? }
+    for key in ["exitCode", "finalFromByte", "finalToByte", "outputDisposition"] { item.set(key, v.copy_at(key)) }
+    item
+}
+
+// Drop the rows of older attempts of this migration. Receipts and page hashes
+// stay to detect a replay, and evidence that is in use is never touched.
+priv fn retire_stale(db: hostdb.Db, b: hostdb.J) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let candidates = r#"SELECT r.snapshot_id FROM inventory_v6_receipts r
+        WHERE r.root_id=?1 AND r.store_id=?2 AND r.phase IN ('staging','prepared','fenced')
+        AND json_type(r.binding,'$.rootEpoch')='integer'
+        AND json_extract(r.binding,'$.rootEpoch')<?3
+        AND json_extract(r.binding,'$.authorityInstanceId')!=?4
+        AND json_extract(r.binding,'$.migrationId')=?5
+        AND NOT EXISTS(SELECT 1 FROM inventory_v6_quarantine q WHERE q.snapshot_id=r.snapshot_id)
+        AND NOT EXISTS(SELECT 1 FROM inventory_v6_rejected e WHERE e.snapshot_id=r.snapshot_id)"#
+    for sql in ["DELETE FROM inventory_v6_rows WHERE snapshot_id IN ($candidates)",
+        "UPDATE inventory_v6_receipts SET phase='abandoned' WHERE snapshot_id IN ($candidates)"] {
+        let _ = db.run(sql, [b.text_arg("rootId"), b.text_arg("executorStoreId"), int_arg(b, "rootEpoch"), b.text_arg("authorityInstanceId"), b.text_arg("migrationId")])?
+    }
+}
+
+priv fn begin_snapshot(db: hostdb.Db, b: hostdb.J, snapshot: str) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let revision = claim_revision(db)?
+    check_current(db, b, revision)?
+    {
+        let rows = db.query("SELECT store_id,migration_id FROM inventory_v6_migrations WHERE root_id=?1", [b.text_arg("rootId")])?
+        defer rows.end()
+        if rows.next()? {
+            if !b.is_text("executorStoreId", rows.text(0)?) || !b.is_text("migrationId", rows.text(1)?) { fail hostdb.failed("Executor inventory migration identity changed") }
+        }
+    }
+    let _ = db.run("INSERT OR IGNORE INTO inventory_v6_migrations VALUES(?1,?2,?3)", [b.text_arg("rootId"), b.text_arg("executorStoreId"), b.text_arg("migrationId")])?
+    let text = canonical(b)
+    let inserted = db.run(r#"INSERT OR IGNORE INTO inventory_v6_receipts(snapshot_id,binding,root_id,store_id,claim_revision,phase)
+        VALUES(?1,?2,?3,?4,?5,'staging')"#,
+        [.Text(snapshot), .Text(text), b.text_arg("rootId"), b.text_arg("executorStoreId"), .Int(revision)])?
+    let row = stored_snapshot(db, b)?
+    if row.revision != revision || row.phase == "abandoned" { fail hostdb.failed("Stale inventory snapshot") }
+    if inserted == 1 { retire_stale(db, b)? }
+    let result = hostdb.J.object()
+    result.set("claimRevision", .Int(revision))
+    result
+}
+
+priv fn drop_pages(db: hostdb.Db, snapshot: str) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let _ = db.run("DELETE FROM inventory_v6_pages WHERE snapshot_id=?1", [.Text(snapshot)])?
+    let _ = db.run("DELETE FROM inventory_v6_rows WHERE snapshot_id=?1", [.Text(snapshot)])?
+}
+priv fn set_phase(db: hostdb.Db, snapshot: str, phase: str) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let _ = db.run("UPDATE inventory_v6_receipts SET phase=?2 WHERE snapshot_id=?1", [.Text(snapshot), .Text(phase)])?
+}
+
+priv fn staged(next: i64, last: i64) -> hostdb.J {
+    let result = hostdb.J.object()
+    result.set("nextOrdinal", .Int(next))
+    result.set("lastSeq", .Int(last))
+    result
+}
+// A damaged journal can hold any page number.
+@overflow(wrap)
+priv fn stage_page(db: hostdb.Db, params: hostdb.J, b: hostdb.J, snapshot: str, row: Snapshot) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    if row.phase != "staging" { fail hostdb.failed("Inventory snapshot is not staging") }
+    let page = params.copy_at("page")
+    exact_keys(page, ["ordinal", "afterSeq", "items"])?
+    let ordinal = page_number(page, "ordinal", 0)?
+    let after = page_number(page, "afterSeq", 0)?
+    let items = page.array_at("items") ?? []
+    if items.len() == 0 || items.len() > PAGE_RECORDS { fail hostdb.failed("Invalid inventory page size") }
+    let encoded = canonical(page)
+    if encoded.len() > PAGE_BYTES { fail hostdb.failed("Inventory page exceeds byte limit") }
+    let hash = hostdb.sha256_hex(encoded)
+    if ordinal == row.next_page - 1 {
+        // The reply to this page was lost, so the same page may come again.
+        let rows = db.query("SELECT after_seq,digest FROM inventory_v6_pages WHERE snapshot_id=?1 AND ordinal=?2", [.Text(snapshot), .Int(ordinal)])?
+        defer rows.end()
+        if rows.next()? { if rows.int(0)? == after && rows.text(1)? == hash { return staged(row.next_page, row.last) } }
+        fail hostdb.failed("Conflicting inventory page retransmission")
+    }
+    if ordinal != row.next_page || after != row.last { fail hostdb.failed("Inventory page is out of order") }
+    let witness = page_number(b, "highestAdmittedOperationSeq", 0)?
+    let cursor = row.last
+    let secrets = control_keys(db)?
+    for given in items {
+        let item = paged_item(given, witness)?
+        let sequence = page_number(item, "operationSeq", 1)?
+        if sequence <= cursor { fail hostdb.failed("Inventory sequence is out of order") }
+        let body = canonical(item)
+        for key in secrets { if body.contains(key) { fail hostdb.failed("Invalid executor inventory evidence") } }
+        let _ = db.run_cached("INSERT INTO inventory_v6_rows(snapshot_id,seq,operation_id,generation_id,lease_id,job_name,pid,scope_key,body) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)", [
+            .Text(snapshot), .Int(sequence), item.text_arg("operationId"), item.text_arg("executionGenerationId"), item.text_arg("leaseId"),
+            item.text_arg("jobName"), int_arg(item, "pid"), item.text_arg("scopeKey"), .Text(body)
+        ])?
+        cursor = sequence
+    }
+    let total = row.count + items.len().to_i64()
+    if row.count > 0 && total < 0 { fail hostdb.failed("Inventory count overflow") }
+    if total > page_number(b, "recordCount", 0)? { fail hostdb.failed("Inventory count exceeded") }
+    let _ = db.run("INSERT INTO inventory_v6_pages VALUES(?1,?2,?3,?4)", [.Text(snapshot), .Int(ordinal), .Int(after), .Text(hash)])?
+    let _ = db.run("UPDATE inventory_v6_receipts SET next_page=next_page+1,last_seq=?1,row_count=?2 WHERE snapshot_id=?3", [.Int(cursor), .Int(total), .Text(snapshot)])?
+    staged(row.next_page + 1, cursor)
+}
+
+priv fn receipt_of(id: Option<str>, digest: Option<str>, revision: i64) -> hostdb.J {
+    let result = hostdb.J.object()
+    result.set("receiptId", hostdb.J.maybe(id))
+    result.set("digest", hostdb.J.maybe(digest))
+    result.set("claimRevision", .Int(revision))
+    result
+}
+priv fn prepare_snapshot(db: hostdb.Db, params: hostdb.J, b: hostdb.J, snapshot: str, row: Snapshot) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let end = params.copy_at("end")
+    exact_keys(end, ["pageCount", "lastSeq"])?
+    if page_number(end, "pageCount", 0)? != row.next_page || page_number(end, "lastSeq", 0)? != row.last || row.count != page_number(b, "recordCount", 0)? {
+        fail hostdb.failed("Incomplete executor inventory")
+    }
+    if row.phase == "prepared" || row.phase == "fenced" { return receipt_of(row.receipt, row.digest, row.revision) }
+    if row.phase != "staging" { fail hostdb.failed("Inventory snapshot is not staging") }
+    check_snapshot_rows(db, b, snapshot)?
+    let hash: Option<str> = .Some(snapshot_digest(db, snapshot)?)
+    let id: Option<str> = .Some(hostdb.new_uuid()?)
+    let _ = db.run("UPDATE inventory_v6_receipts SET phase='prepared',receipt_id=?1,digest=?2 WHERE snapshot_id=?3", [hostdb.text_or_null(id), hostdb.text_or_null(hash), .Text(snapshot)])?
+    receipt_of(id, hash, row.revision)
+}
+// SHA-256 over every body with its length in front.
+priv fn snapshot_digest(db: hostdb.Db, snapshot: str) -> str needs { hostdb.Engine } fails { hostdb.Fault } {
+    let data = std.bytes.Bytes.new()
+    let rows = db.query("SELECT body FROM inventory_v6_rows WHERE snapshot_id=?1 ORDER BY seq", [.Text(snapshot)])?
+    defer rows.end()
+    while rows.next()? {
+        let body = rows.text(0)?
+        for i in 0..8u64 { data.push_byte(((body.len() >> (56 - i * 8)) & 255).to_u8()) }
+        data.push_str(body)
+    }
+    hostdb.sha256_hex(data.view_of())
+}
+
+// Inventories arrive in pages. A complete one gets a receipt, the executor is
+// fenced, and only then the evidence becomes active.
+pub fn page_inventory(db: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let b = binding_of(params)?
+    let snapshot = b.text_at("snapshotId")
+    let action = params.text_at("action")
+    if action == "beginInventoryV6" { return begin_snapshot(db, b, snapshot)? }
+    let row = stored_snapshot(db, b)?
+    if action == "abandonInventoryV6" {
+        if row.phase != "active" { set_phase(db, snapshot, "abandoned")?; drop_pages(db, snapshot)? }
+        return hostdb.J.object()
+    }
+    let receipt = params.copy_at("receipt")
+    let matches = receipt.str_at("receiptId") == hostdb.peek(row.receipt) && receipt.str_at("digest") == hostdb.peek(row.digest)
+        && receipt.int_at("claimRevision") == .Some(row.revision)
+    if row.phase == "active" && action == "activateInventoryV6" {
+        exact_keys(receipt, RECEIPT)?
+        if !matches { fail hostdb.failed(STALE_RECEIPT) }
+        return receipt
+    }
+    check_current(db, b, row.revision)?
+    if action == "stageInventoryPageV6" { return stage_page(db, params, b, snapshot, row)? }
+    if action == "prepareInventoryV6" { return prepare_snapshot(db, params, b, snapshot, row)? }
+    exact_keys(receipt, RECEIPT)?
+    if !matches { fail hostdb.failed(STALE_RECEIPT) }
+    if action == "fenceInventoryV6" && (row.phase == "prepared" || row.phase == "fenced") { set_phase(db, snapshot, "fenced")? } else if action == "activateInventoryV6" && row.phase == "fenced" {
+        if !hostdb.says(row.digest, snapshot_digest(db, snapshot)?) { fail hostdb.failed("Inventory receipt digest changed") }
+        publish(db, b, snapshot)?
+        set_phase(db, snapshot, "active")?
+        drop_pages(db, snapshot)?
+    } else { fail hostdb.failed("Invalid inventory receipt phase") }
+    receipt
+}

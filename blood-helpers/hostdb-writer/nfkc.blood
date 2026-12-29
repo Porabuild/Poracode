@@ -1,0 +1,127 @@
+namespace hostdb
+
+// The first index whose key is not below the wanted one.
+priv fn lower_bound(keys: [u32], want: u32) -> u64 {
+    let low: u64 = 0
+    let high = keys.len()
+    while low < high {
+        let mid = (low + high) / 2
+        if keys[mid] < want { low = mid + 1 } else { high = mid }
+    }
+    low
+}
+
+// The value of the range [first, last, value] that holds the scalar, or zero.
+priv fn ranged(table: [u32], c: u32) -> u32 {
+    let low: u64 = 0
+    let high = table.len() / 3
+    while low < high {
+        let mid = (low + high) / 2
+        if table[mid * 3 + 1] < c { low = mid + 1 } else { high = mid }
+    }
+    if low * 3 < table.len() && table[low * 3] <= c { table[low * 3 + 2] } else { 0 }
+}
+priv fn combining(c: u32) -> u32 { if c < 0x300 { 0 } else { ranged(COMBINING, c) } }
+
+priv fn composed(a: u32, b: u32) -> u32 {
+    if a >= 0x1100 && a < 0x1113 && b >= 0x1161 && b < 0x1176 { return 0xac00 + ((a - 0x1100) * 21 + b - 0x1161) * 28 }
+    if a >= 0xac00 && a < 0xd7a4 && (a - 0xac00) % 28 == 0 && b > 0x11a7 && b < 0x11c3 { return a + b - 0x11a7 }
+    let want = (a.to_u64() << 32) | b.to_u64()
+    let low: u64 = 0
+    let high = COMPOSED_PAIR.len()
+    while low < high {
+        let mid = (low + high) / 2
+        if COMPOSED_PAIR[mid] < want { low = mid + 1 } else { high = mid }
+    }
+    if low < COMPOSED_PAIR.len() && COMPOSED_PAIR[low] == want { COMPOSED[low] } else { 0 }
+}
+
+pub fn nfkc(s: str) -> str {
+    if std.bytes.is_ascii(s) { return own(s) }
+    // Decompose and put the marks behind each starter in order.
+    let chars: Vec<u32> = []
+    let ranks: Vec<u32> = []
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        at += d.len
+        if d.c >= 0xac00 && d.c < 0xd7a4 {
+            let i = d.c - 0xac00
+            put_mark(mut chars, mut ranks, 0x1100 + i / 588)
+            put_mark(mut chars, mut ranks, 0x1161 + i % 588 / 28)
+            if i % 28 > 0 { put_mark(mut chars, mut ranks, 0x11a7 + i % 28) }
+            continue
+        }
+        let i = if d.c < 0xa0 { DECOMPOSED.len() } else { lower_bound(DECOMPOSED, d.c) }
+        if i < DECOMPOSED.len() && DECOMPOSED[i] == d.c {
+            let from = if i == 0 { 0u32 } else { DECOMPOSED_END[i - 1] }
+            for k in from.to_u64()..DECOMPOSED_END[i].to_u64() { put_mark(mut chars, mut ranks, DECOMPOSED_TEXT[k]) }
+        } else { put_mark(mut chars, mut ranks, d.c) }
+    }
+    // Compose each mark with its starter unless an equal or higher mark is between them.
+    let out: Vec<u32> = []
+    let starter = std.u64.MAX
+    let before: u32 = 0
+    for i in 0..chars.len() {
+        let c = chars[i]
+        let rank = ranks[i]
+        if starter != std.u64.MAX && (before < rank || (before == 0 && starter + 1 == out.len())) {
+            let joined = composed(out[starter], c)
+            if joined != 0 { out[starter] = joined; continue }
+        }
+        if rank == 0 { starter = out.len() }
+        before = rank
+        out.push(c)
+    }
+    let text = std.text.with_capacity(s.len())
+    for c in out { text.push_scalar(c) }
+    text
+}
+
+priv fn put_mark(mut chars: Vec<u32>, mut ranks: Vec<u32>, c: u32) {
+    let rank = combining(c)
+    let at = chars.len()
+    chars.push(c)
+    ranks.push(rank)
+    if rank == 0 { return }
+    while at > 0 && ranks[at - 1] > rank {
+        chars[at] = chars[at - 1]
+        ranks[at] = ranks[at - 1]
+        at -= 1
+    }
+    chars[at] = c
+    ranks[at] = rank
+}
+
+// normalize("NFKC").toLowerCase()
+pub fn search_text(s: str) -> str { lowercase(nfkc(s)) }
+
+// str::to_lowercase. A sigma that ends a word has a form of its own, and the
+// dotted capital I is the only scalar with a lowercase of two.
+pub fn lowercase(s: str) -> str {
+    if std.bytes.is_ascii(s) { return own(std.text.ascii_lower_str(s)) }
+    let chars: Vec<u32> = []
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        chars.push(d.c.to_u64().to_u32())
+        at += d.len
+    }
+    let out = std.text.with_capacity(s.len())
+    for i in 0..chars.len() {
+        let c = chars[i]
+        if c == 0x130 { out.push("i\u{307}") }
+        else if c == 0x3a3 { out.push(if ends_word(chars, i) { "\u{3c2}" } else { "\u{3c3}" }) }
+        else if c < 128 { out.push_byte(std.text.ascii_lower(c.to_u8())) }
+        else { out.push(std.text.lower(std.text.from_scalar(c))) }
+    }
+    out
+}
+priv fn ends_word(chars: [u32], i: u64) -> bool {
+    let left = i
+    while left > 0 && ranged(SIGMA, chars[left - 1]) == 1 { left -= 1 }
+    if left == 0 || ranged(SIGMA, chars[left - 1]) != 2 { return false }
+    let right = i + 1
+    while right < chars.len() && ranged(SIGMA, chars[right]) == 1 { right += 1 }
+    right == chars.len() || ranged(SIGMA, chars[right]) != 2
+}

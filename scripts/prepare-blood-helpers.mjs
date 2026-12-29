@@ -43,6 +43,7 @@ import { spec as chrome } from "./prepare-chrome-native-host.mjs";
 import { spec as credstore } from "./prepare-credstore.mjs";
 import { spec as git } from "./prepare-git-helper.mjs";
 import { spec as hook } from "./prepare-hook.mjs";
+import { spec as hostdb } from "./prepare-hostdb-writer.mjs";
 import { spec as mcp } from "./prepare-mcp-relay.mjs";
 import { spec as relay } from "./prepare-relay.mjs";
 import { spec as usage } from "./prepare-usage-scanner.mjs";
@@ -85,6 +86,7 @@ const specs = {
   "usage-scanner": usage,
   hook,
   "chrome-native-host": chrome,
+  "hostdb-writer": hostdb,
   wslfs: wslSpec("wslfs", "WSLFS_PROTOCOL_VERSION"),
   wslexec: wslSpec("wslexec", "WSLEXEC_PROTOCOL_VERSION"),
 };
@@ -112,8 +114,11 @@ export function validateBloodHello(slot, hello, path, platform, arch) {
   const spec = specs[slot];
   const version = spec.expectedVersion();
   spec.validateHello(hello, path, version);
-  assert.equal(hello.platform, platform);
-  assert.equal(hello.arch, arch);
+  // The handshake of the storage writer names no system. `checkLinks` has read it from the image.
+  if (slot !== "hostdb-writer") {
+    assert.equal(hello.platform, platform);
+    assert.equal(hello.arch, arch);
+  }
   const crate = readFileSync(join(spec.crateRoot, "Cargo.toml"), "utf8");
   assert.equal(hello.helperVersion, /^version\s*=\s*"([^"]+)"/mu.exec(crate)?.[1]);
   return spec.manifestFields(hello, version);
@@ -153,7 +158,20 @@ export function checkLinks(path, platform, arch, slot) {
       isWindowsGuiExecutable(bytes, "win32-x64", bytes.length),
       "Expected a Windows GUI image: " + path,
     );
+  } else if (platform === "win32") {
+    assert(isWindowsX64Image(readFileSync(path)), "Expected a Windows x64 image: " + path);
   }
+}
+
+function isWindowsX64Image(bytes) {
+  if (bytes.length < 64 || bytes.readUInt16LE(0) !== 0x5a4d) return false;
+  const pe = bytes.readUInt32LE(0x3c);
+  return (
+    pe <= bytes.length - 26 &&
+    bytes.readUInt32LE(pe) === 0x4550 &&
+    bytes.readUInt16LE(pe + 4) === 0x8664 &&
+    bytes.readUInt16LE(pe + 24) === 0x20b
+  );
 }
 
 function inspect(path, slot, platform, arch) {

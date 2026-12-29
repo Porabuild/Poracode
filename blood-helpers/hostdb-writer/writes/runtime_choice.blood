@@ -1,0 +1,56 @@
+namespace hostdb.writes
+
+// Which runtime a Grok thread uses. A saved session decides over the stored
+// choice, and cursor threads of older apps become Grok threads.
+priv fn is_grok(kind: str) -> bool { kind == "grok" || kind.starts_with("grok:") }
+
+// A thread whose runtime is gone. Its saved settings may not be overwritten.
+priv fn is_retired(kind: str, config: hostdb.J) -> bool {
+    is_grok(kind) && (config.is_text("runtimeVariant", "history-without-session") || config.is_text("runtimeVariant", "retired"))
+}
+
+// normalizeProviderRuntimeSelection. `legacy_only` leaves every other thread as it is.
+pub fn normalized_selection(thread: hostdb.J, legacy_only: bool) -> hostdb.J {
+    let next = thread.clone()
+    if !thread.is_object() { return next }
+    let kind = thread.owned_at("agentKind") ?? ""
+    if legacy_only && hostdb.migrations.legacy_grok_target(kind) is .None { return next }
+    let present = if legacy_only { thread.has("sessionRef") } else { thread.present("sessionRef") is .Some(_) }
+    let session: Option<str> = if thread.get("sessionRef") is .Some(s) { s.owned_at("providerSessionId") } else { .None }
+    let config = if thread.object_at("config") is .Some(c) { c.to_owned() } else { hostdb.J.object() }
+    if hostdb.migrations.migrate_grok(kind, mut config, hostdb.migrations.GrokThread { session: present, provider_session: session.clone() }) is .Some(target) {
+        next.set_text("agentKind", target)
+        next.set("config", config)
+        kind = target.clone()
+    }
+    let current = next.copy_at("config")
+    if !is_grok(kind) || is_retired(kind, current) { return next }
+    let chosen = current.owned_at("runtimeVariant")
+    let mode = next.owned_at("presentationMode")
+    let variant: Option<str> = if filled(session) is .Some(id) {
+        .Some(if id.starts_with("sdk:") { "sdk" } else if (mode ?? "") == "terminal" { "cli" } else { "acp" })
+    } else { chosen.clone() }
+    if variant is .Some(name) {
+        if current.is_object() && !current.is_text("runtimeVariant", name) { next.edit("config") { mut c => c.set_text("runtimeVariant", name) } }
+        if mode is .None && (name == "sdk" || name == "acp") { next.set_text("presentationMode", "gui") }
+    }
+    next
+}
+
+pub struct StoredThread { pub kind: str, pub instance: Option<str>, pub config: str, pub resumable: i64, pub session: Option<str>, pub mode: str }
+pub fn read_stored_thread(conn: hostdb.Db, id: str) -> Option<StoredThread> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.cached("SELECT agent_kind, agent_instance_id, config, can_resume_with_config, session_ref, presentation_mode FROM threads WHERE id = ?", [.Text(id)])?
+    defer rows.end()
+    if !rows.next()? { return .None }
+    .Some(StoredThread { kind: rows.text(0)?, instance: rows.text_opt(1)?, config: rows.text(2)?, resumable: rows.int(3)?, session: rows.text_opt(4)?, mode: rows.text(5)? })
+}
+pub fn is_blocked(stored: StoredThread) -> bool {
+    let config: hostdb.J = hostdb.read_json(stored.config) ?? .Null
+    let kind = stored.kind.clone()
+    if config.is_object() {
+        let session = Option<str>.None
+        if stored.session is .Some(raw) { if hostdb.read_json(raw) is .Some(s) { session = s.owned_at("providerSessionId") } }
+        if hostdb.migrations.migrate_grok(kind, mut config, hostdb.migrations.GrokThread { session: stored.session is .Some(_), provider_session: session }) is .Some(target) { kind = target.clone() }
+    }
+    is_retired(hostdb.migrations.legacy_grok_target(kind) ?? kind.clone(), config)
+}

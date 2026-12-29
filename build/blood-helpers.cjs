@@ -15,6 +15,7 @@ const slots = [
   { slot: "execd", dir: "execd", platforms: everywhere },
   { slot: "hook", dir: "wsl-helpers/hook", platforms: everywhere, wsl: true },
   { slot: "chrome-native-host", dir: "chrome-native-host", platforms: everywhere },
+  { slot: "hostdb-writer", dir: "hostdb-writer", platforms: everywhere },
   { slot: "wslfs", dir: "wsl-helpers/wslfs", platforms: ["linux"], wsl: true },
   { slot: "wslexec", dir: "wsl-helpers/wslexec", platforms: ["linux"], wsl: true },
   { slot: "service-launcher", dir: "service-launcher", platforms: ["win32"] },

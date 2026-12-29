@@ -1,0 +1,169 @@
+namespace hostdb.schedules
+
+priv const MAX_READ_RUNS: i64 = 20
+
+// Threads of a schedule are never captured into memory. That has to hold after
+// their runs are gone.
+priv fn keep_out_of_memory(conn: hostdb.Db, schedule: str, now: str) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let _ = conn.run(r#"INSERT INTO memory_thread_state(thread_id, mode, last_item_position, updated_at)
+         SELECT DISTINCT thread_id, 'recall', -1, ?2 FROM scheduled_task_runs
+         WHERE schedule_id = ?1 AND thread_id IS NOT NULL AND thread_id != ''
+         ON CONFLICT(thread_id) DO NOTHING"#, [.Text(schedule), .Text(now)])?
+}
+
+// Keep the newest runs that the user has read. Unread runs, and those that
+// still wait for something, are never removed.
+priv fn prune_runs(conn: hostdb.Db, schedule: str, now: str) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    keep_out_of_memory(conn, schedule, now)?
+    let _ = conn.run(r#"DELETE FROM scheduled_task_runs
+         WHERE schedule_id = ? AND unread = 0
+           AND status NOT IN ('running', 'waiting-for-approval')
+           AND COALESCE(json_extract(result, '$.stopReason'), '') != 'retry-pending'
+           AND id NOT IN (
+             SELECT id FROM scheduled_task_runs
+             WHERE schedule_id = ? AND unread = 0
+               AND status NOT IN ('running', 'waiting-for-approval')
+               AND COALESCE(json_extract(result, '$.stopReason'), '') != 'retry-pending'
+             ORDER BY started_at DESC, rowid DESC LIMIT ?)"#, [.Text(schedule), .Text(schedule), .Int(MAX_READ_RUNS)])?
+}
+
+priv fn insert_run(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let run = hostdb.nested(params, "run")?
+    let result = run.copy_at("result")
+    let stored = run.script_at("result")
+    let started = hostdb.own(run.str_at("startedAt") ?? "")
+    let thread = hostdb.own(run.str_at("threadId") ?? "")
+    let due = run.owned_at("scheduledFor") ?? started
+    let automation = automation_of(run, "automationSnapshot")
+    conn.begin()?
+    defer conn.finish()
+    let _ = conn.run(r#"INSERT INTO scheduled_task_runs (
+           id, schedule_id, thread_id, scheduled_for, trigger, attempt, iteration, started_at, completed_at, status, summary, error, result,
+           automation_snapshot, unread, archived_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"#,
+                     [text_of(run, "id"), text_of(run, "scheduleId"), .Text(thread), .Text(due), .Text(run.str_at("trigger") ?? "scheduled"),
+                      int_of(run, "attempt", 1), int_of(run, "iteration", 1), .Text(started), run.text_arg("completedAt"), text_of(run, "status"), run.text_arg("summary"),
+                      run.text_arg("error"), hostdb.text_or_null(stored), .Text(automation), hostdb.flag(result.is_true("unread")), result.text_arg("archivedAt")])?
+    if !thread.is_empty() {
+        let _ = conn.run(r#"INSERT INTO memory_thread_state(thread_id, mode, last_item_position, updated_at)
+             VALUES (?1, 'recall', -1, ?2) ON CONFLICT(thread_id) DO NOTHING"#, [.Text(thread), .Text(started)])?
+    }
+    prune_runs(conn, hostdb.own(run.str_at("scheduleId") ?? ""), started)?
+    conn.commit()?
+    .Null
+}
+
+priv fn update_run(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let id = hostdb.need_text(params, "id")?
+    let patch = hostdb.nested(params, "patch")?
+    let change = Change.new()
+    // Null clears the first kind of column. The other kind cannot be empty.
+    for (field, column, clears) in [("completedAt", "completed_at", true), ("status", "status", false), ("summary", "summary", true), ("error", "error", true),
+                                    ("attempt", "attempt", false), ("iteration", "iteration", false)] {
+        if patch.has(field) && (clears || patch.present(field) is .Some(_)) { change.set(column, patch.copy_at(field)) }
+    }
+    if patch.has("result") {
+        let result = patch.copy_at("result")
+        change.set("result", .maybe(patch.script_at("result")))
+        change.set("unread", .Bool(result.is_true("unread")))
+        change.set("archived_at", result.copy_at("archivedAt"))
+    }
+    if change.sets.is_empty() { return .Null }
+    if change.run(conn, "scheduled_task_runs", "id = ?", [.string(id)])? != 1 { fail hostdb.failed("Scheduled run no longer exists") }
+    .Null
+}
+
+// Store the changed result of a run. A missing or broken row is never an empty
+// result, which a late reader or a retry could overwrite.
+priv fn store_result(conn: hostdb.Db, id: str, result: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let .Some(unread) = result.bool_at("unread") else { fail hostdb.failed("Invalid unread status") }
+    let text = result.script()
+    let changed = conn.run("UPDATE scheduled_task_runs SET result=?, unread=?, archived_at=? WHERE id=?",
+        [.Text(text), hostdb.flag(unread), result.text_arg("archivedAt"), .Text(id)])?
+    if changed != 1 { fail hostdb.failed("Scheduled run update refused") }
+    let committed = hostdb.reads.schedule_run_by_id(conn, id)?
+    if committed.is_null() { fail hostdb.failed("Missing scheduled run after update") }
+    conn.commit()?
+    committed
+}
+
+priv fn update_run_state(conn: hostdb.Db, input: hostdb.J) -> hostdb.J needs { hostdb.Sqlite, std.sys.Clock } fails { hostdb.Fault } {
+    let id = hostdb.need_text(input, "id")?
+    let archived = input.bool_at("archived")
+    let unread = input.bool_at("unread")
+    if archived is .None && unread is .None { fail hostdb.failed("Expected archived or unread") }
+    conn.begin()?
+    defer conn.finish()
+    let run = hostdb.reads.schedule_run_by_id(conn, id)?
+    if run.is_null() { return .Null }
+    let result = run.copy_at("result")
+    if result.is_null() {
+        let severity = if (run.str_at("error") ?? "").is_empty() { "info" } else { "error" }
+        result = hostdb.record([("outcome", .string("unknown")), ("summary", run.copy_at("summary")), ("severity", .string(severity)), ("unread", .Bool(false)),
+                                ("archivedAt", .Null), ("changedFiles", .array()), ("stopReason", .Null)])
+    }
+    if unread is .Some(on) { result.set("unread", .Bool(on)) }
+    if archived is .Some(on) {
+        // An archived run is read.
+        if on { result.set("unread", .Bool(false)) }
+        result.set("archivedAt", if on { hostdb.J.Str(input.owned_at("archivedAt") ?? hostdb.now_iso()) } else { hostdb.J.Null })
+    }
+    store_result(conn, id, result)?
+}
+
+priv fn retry_run(conn: hostdb.Db, input: hostdb.J) -> hostdb.J needs { hostdb.Sqlite, std.sys.Clock } fails { hostdb.Fault } {
+    let id = hostdb.need_text(input, "id")?
+    let phase = hostdb.need_text(input, "phase")?
+    conn.begin()?
+    defer conn.finish()
+    let run = hostdb.reads.schedule_run_by_id(conn, id)?
+    if run.is_null() { fail hostdb.failed("Scheduled run no longer exists") }
+    let result = run.copy_at("result")
+    if !run.is_text("status", "failed") || !result.is_object() { fail hostdb.failed("Retry requires a failed attempt with a result") }
+    let reason = hostdb.own(result.str_at("stopReason") ?? "")
+    let fits = match phase {
+        "retry-pending" => reason != "retry-attempt" && reason != "retry-cancelled",
+        "retry-attempt" | "retry-cancelled" => reason == "retry-pending",
+        _ => false
+    }
+    if !fits { fail hostdb.failed("Stale schedule retry transition") }
+    result.set("unread", .Bool(phase == "retry-cancelled"))
+    result.set("archivedAt", if phase == "retry-attempt" { hostdb.J.Str(hostdb.now_iso()) } else { hostdb.J.Null })
+    result.set("stopReason", .string(phase))
+    let _ = store_result(conn, id, result)?
+    .Null
+}
+
+priv fn delete_runs(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite, std.sys.Clock } fails { hostdb.Fault } {
+    let id = params.owned_at("scheduleId") ?? hostdb.need_text(params, "id")?
+    conn.begin()?
+    defer conn.finish()
+    keep_out_of_memory(conn, id, hostdb.now_iso())?
+    let _ = conn.run("DELETE FROM scheduled_task_runs WHERE schedule_id = ?", [.Text(id)])?
+    conn.commit()?
+    .Null
+}
+
+priv struct OpenRun { id: str, summary: Option<str> }
+// Settle the runs that nothing works on any more.
+priv fn interrupt_runs(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let schedule = hostdb.need_text(params, "scheduleId")?
+    let completed = hostdb.need_text(params, "completedAt")?
+    conn.begin()?
+    defer conn.finish()
+    let open: Vec<OpenRun> = []
+    {
+        let rows = conn.query(r#"SELECT id, summary FROM scheduled_task_runs
+             WHERE schedule_id = ? AND (status IN ('running', 'waiting-for-approval') OR json_extract(result, '$.stopReason') = 'retry-pending')"#, [.Text(schedule)])?
+        defer rows.end()
+        while rows.next()? { open.push(OpenRun { id: rows.text(0)?, summary: rows.text_opt(1)? }) }
+    }
+    for run in open {
+        let result = hostdb.record([("outcome", .string("needs-attention")), ("summary", .maybe(run.summary)), ("severity", .string("warning")), ("unread", .Bool(true)),
+                                    ("archivedAt", .Null), ("changedFiles", .array()), ("stopReason", .string("interrupted"))]).script()
+        let _ = conn.run("UPDATE scheduled_task_runs SET status = 'interrupted', completed_at = ?, result = ?, unread = 1, archived_at = NULL WHERE id = ?",
+                         [.Text(completed), .Text(result), .Text(run.id)])?
+    }
+    conn.commit()?
+    .Null
+}

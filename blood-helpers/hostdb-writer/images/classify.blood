@@ -1,0 +1,205 @@
+namespace hostdb.images
+
+// Images that were stored inside a payload, and how each is written there.
+@derive(Copy, Eq)
+pub enum Kind { DataUrl, RawSvg, Base64 }
+pub struct Class { pub kind: Kind, pub mime: str }
+
+pub const MIN_BYTES: u64 = 8192
+// The member that marks the object in the place of a stored image.
+pub const STUB_MARKER: str = "$$poracodeInlineImageBlob"
+
+priv fn has_prefix(value: str, prefix: str) -> bool {
+    value.len() >= prefix.len() && std.bytes.eq_ignore_ascii_case(value, 0, prefix.len(), prefix)
+}
+
+priv fn is_svg(head: str) -> bool {
+    if has_prefix(head, "<?xml") { return true }
+    if !has_prefix(head, "<svg") || head.len() == 4 { return false }
+    let next = std.text.decode_char(head, 4).c
+    next == 62 || hostdb.is_space(next)
+}
+
+// /^\s*data:([^;,]+)[;,]/i
+priv fn data_url_mime(value: str) -> str {
+    let text = hostdb.trim_start(value)
+    if has_prefix(text, "data:") {
+        let end = std.bytes.find_byte2(text, 5, text.len(), 59, 44)
+        if end > 5 && end < text.len() {
+            let mime = hostdb.lowercase(text[5..end])
+            if mime.starts_with("image/") { return mime }
+        }
+    }
+    "image/png"
+}
+
+pub fn classify(value: str) -> Option<Class> {
+    let start = hostdb.js_slice(value, 0, 16)
+    let head = hostdb.trim_start(start)
+    if has_prefix(head, "data:image/") {
+        let comma = std.bytes.find_byte(value, 0, value.len(), 44)
+        if comma == value.len() || hostdb.trim_start(value[comma + 1..value.len()]).is_empty() { return .None }
+        return .Some(Class { kind: .DataUrl, mime: data_url_mime(value) })
+    }
+    if is_svg(head) { return .Some(Class { kind: .RawSvg, mime: "image/svg+xml" }) }
+    let mime = if value.starts_with("iVBORw0KGgo") { "image/png" }
+        else if value.starts_with("/9j/") { "image/jpeg" }
+        else if value.starts_with("R0lGOD") { "image/gif" }
+        else if value.starts_with("UklGR") { "image/webp" }
+        else if value.starts_with("PHN2Zw") || value.starts_with("PD94bWwg") { "image/svg+xml" }
+        else { return .None }
+    .Some(Class { kind: .Base64, mime })
+}
+
+pub struct Extracted {
+    pub hash: str
+    pub encoding: str
+    pub header: str
+    pub mime: str
+    pub bytes: Vec<u8>
+    pub inline_bytes: i64
+    pub size: Option<Size>
+}
+
+pub fn decode64(text: [u8]) -> Option<Vec<u8>> { try wire.base64_decode(text) }
+pub fn encode64(bytes: [u8]) -> str { std.enc.base64_str(bytes, .Standard) }
+
+pub fn reconstruct(encoding: str, header: str, bytes: [u8]) -> str {
+    if encoding == "data_url" { "$header${encode64(bytes)}" }
+    else if encoding == "raw_base64" { encode64(bytes) }
+    else { std.text.from_utf8_lossy(bytes) }
+}
+
+// The bytes of a large image, when they give back exactly the stored text.
+pub fn extract(value: str, class: Class) -> Option<Extracted> needs { oscrypto.Native } {
+    if value.len() < MIN_BYTES { return .None }
+    let header = ""
+    let encoding = "raw_svg"
+    let bytes: Vec<u8> = []
+    match class.kind {
+        .DataUrl => {
+            let comma = std.bytes.find_byte(value, 0, value.len(), 44)
+            if comma == value.len() { return .None }
+            header = value[0..comma + 1].clone()
+            if !hostdb.lowercase(header).ends_with(";base64,") { return .None }
+            bytes = decode64(value[comma + 1..value.len()])?
+            encoding = "data_url"
+        },
+        .Base64 => {
+            bytes = decode64(value)?
+            encoding = "raw_base64"
+        },
+        .RawSvg => { bytes = std.bytes.of_str(value) }
+    }
+    if bytes.is_empty() || reconstruct(encoding, header, bytes) != value { return .None }
+    .Some(Extracted {
+        hash: hostdb.sha256_hex(value), encoding, header, mime: class.mime.clone(), bytes,
+        inline_bytes: value.len().to_i64(), size: dimensions(value, class)
+    })
+}
+
+// One step of a path into a payload: a member or an array index.
+pub enum Step { Key(str), Index(u64) }
+pub struct Found { pub path: Vec<Step>, pub value: str, pub class: Class }
+
+pub fn collect(value: hostdb.J, mut path: Vec<Step>, depth: u64, mut out: Vec<Found>) {
+    if depth > 12 { return }
+    match value {
+        .Str(s) => { if classify(s) is .Some(class) { out.push(Found { path: path.clone(), value: s.clone(), class: class.clone() }) } },
+        .Arr(items) => {
+            for i in 0..items.len() {
+                path.push(.Index(i))
+                collect(items[i], mut path, depth + 1, mut out)
+                let _ = path.pop() ?? Step.Index(0)
+            }
+        },
+        .Obj(m) => {
+            let keys = m[0].keys_view()
+            let values = m[0].values_view()
+            for i in 0..keys.len() {
+                path.push(.Key(keys[i].clone()))
+                collect(values[i], mut path, depth + 1, mut out)
+                let _ = path.pop() ?? Step.Index(0)
+            }
+        },
+        .Null | .Bool(_) | .Int(_) | .Big(_) | .Real(_) => {}
+    }
+}
+
+pub fn path_json(path: [Step]) -> str {
+    let steps: Vec<hostdb.J> = []
+    for step in path { steps.push(match step { .Key(k) => hostdb.J.Str(k.clone()), .Index(i) => hostdb.J.unsigned(i) }) }
+    hostdb.J.Arr(steps).script()
+}
+
+// A stored path. A negative index is legal there but never finds anything.
+pub fn parse_path(raw: str) -> Option<Vec<Step>> {
+    let .Some(parsed) = hostdb.read_json(raw) else { return .None }
+    let .Some(items) = parsed.as_array() else { return .None }
+    let path: Vec<Step> = []
+    for item in items {
+        if item.as_str() is .Some(key) { path.push(.Key(key.to_owned())); continue }
+        let .Some(n) = item.as_int() else { return .None }
+        if n > hostdb.MAX_SAFE { return .None }
+        path.push(.Index(if n < 0 { std.u64.MAX } else { n.to_u64() }))
+    }
+    .Some(path)
+}
+
+pub fn read_at(root: hostdb.J, path: [Step]) -> Option<view hostdb.J> from { root } {
+    let at: view hostdb.J = root
+    for step in path {
+        let next = match step { .Key(k) => at.get(k), .Index(i) => at.at(i) }
+        let .Some(child) = next else { return .None }
+        at = child
+    }
+    .Some(at)
+}
+
+// Replace the value at a path that exists. The last member may be new.
+pub fn set_at(mut root: hostdb.J, path: [Step], move value: hostdb.J) {
+    if path.is_empty() { root = value; return }
+    let rest = path[1..path.len()]
+    match path[0] {
+        .Key(k) => {
+            if !root.is_object() { return }
+            if rest.is_empty() { root.set(k, value); return }
+            if !root.has(k) { return }
+            let child = root.lift(k)
+            set_at(mut child, rest, value)
+            root.set(k, child)
+        },
+        .Index(i) => {
+            if i >= root.len() || !root.is_array() { return }
+            let child = root.lift_item(i)
+            set_at(mut child, rest, value)
+            root.put_item(i, mut child)
+        }
+    }
+}
+
+// The object that replaces an image in a payload.
+pub fn stub(hash: str, mime: str, inline_bytes: i64, size: Option<Size>) -> hostdb.J {
+    let v = hostdb.J.object()
+    v.set(STUB_MARKER, .Int(1))
+    v.set_text("hash", hash)
+    v.set_text("mime", mime)
+    v.set("bytes", .Int(inline_bytes))
+    if size is .Some(s) {
+        v.set("width", .Int(s.width))
+        v.set("height", .Int(s.height))
+        v.set("oriented", .Int(1))
+    }
+    v
+}
+
+pub fn is_stub(v: hostdb.J) -> bool {
+    if v.int_at(STUB_MARKER) != .Some(1) { return false }
+    let hash = v.str_at("hash") ?? ""
+    if hash.len() != 64 { return false }
+    for c in hostdb.raw(hash) { if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) { return false } }
+    if (v.str_at("mime") ?? "").is_empty() || (v.int_at("bytes") ?? 0) <= 0 { return false }
+    if v.has("width") && (v.int_at("width") ?? 0) <= 0 { return false }
+    if v.has("height") && (v.int_at("height") ?? 0) <= 0 { return false }
+    !v.has("oriented") || v.int_at("oriented") == .Some(1)
+}

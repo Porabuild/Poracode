@@ -1,0 +1,207 @@
+namespace hostdb.custody
+
+// Reasons to reject an inventory, and the scopes that they concern. `global`
+// means that the evidence does not name what it affects.
+pub struct Problems { priv reasons: Vec<str>, priv scopes: Vec<Blocked>, priv global: bool }
+pub fn Problems.new() -> Problems { Problems { reasons: [], scopes: [], global: false } }
+pub fn Problems.is_empty(p: Problems) -> bool { p.reasons.is_empty() }
+pub fn Problems.blocks_all(p: Problems) -> bool { p.global || (!p.reasons.is_empty() && p.scopes.is_empty()) }
+pub fn Problems.block(mut p: Problems, reason: str) {
+    p.reasons.push(reason.clone())
+    p.global = true
+}
+priv fn Problems.add_scope(mut p: Problems, row: hostdb.J) {
+    p.scopes.push(Blocked { scope: row.text_at("scopeKey"), generation: generation_of(row) })
+}
+// The row and every claim that shares an identity with it.
+priv fn Problems.blame(mut p: Problems, inventory: Inventory, item: hostdb.J) {
+    p.add_scope(item)
+    for i in 0..inventory.claims.len() {
+        let claim = inventory.claims[i]
+        if is_about(item, claim, inventory.launches[inventory.launch_of[i]]) || (!is_blank(claim, "jobName") && claim.same_at(item, "jobName"))
+            || is_same_process(item, claim) { p.add_scope(claim) }
+    }
+}
+priv fn is_about(item: hostdb.J, claim: hostdb.J, launch: hostdb.J) -> bool {
+    item.same_at(claim, "executionGenerationId") || item.same_at(launch, "operationId") || item.same_at(launch, "operationSeq") || item.same_at(claim, "leaseId")
+}
+
+pub fn Problems.persist(p: Problems, db: hostdb.Db, inventory: Inventory) -> str needs { hostdb.Engine } fails { hostdb.Fault } {
+    let evidence = hostdb.J.object()
+    for key in inventory.input.keys() {
+        if hostdb.listed(["rootId", "rootEpoch", "authorityInstanceId", "executorStoreId", "highestAcceptedEpoch", "highestAdmittedOperationSeq", "items"], key) {
+            evidence.set(key, inventory.input.copy_at(key))
+        }
+    }
+    evidence.set("reasons", hostdb.J.strings(p.reasons))
+    let scopes: Vec<Blocked> = []
+    if !p.global {
+        let seen: Set<str> = Set.new()
+        for one in p.scopes { if seen.insert("${one.scope}\u{0}${one.generation}") { scopes.push(Blocked { scope: one.scope.clone(), generation: one.generation.clone() }) } }
+        scopes.sort_by { a, b => if a.scope == b.scope { std.text.cmp(a.generation, b.generation) } else { std.text.cmp(a.scope, b.scope) } }
+    }
+    let id = record_contradiction(db, inventory.input.text_at("executorInstanceId"), p.reasons[0], evidence, scopes)?
+    if !p.global {
+        for item in inventory.input.array_at("items") ?? [] {
+            if item.is_text("state", "not-admitted") || is_known_retirement(db, item)? { continue }
+            constrain(db, id, item.text_at("scopeKey"), generation_of(item))?
+            for claim in inventory.claims { if is_same_process(item, claim) { constrain(db, id, claim.text_at("scopeKey"), generation_of(item))? } }
+        }
+    }
+    p.reasons[0].clone()
+}
+
+// Positions of the items. The last one with a repeated identity counts.
+pub struct Places { priv by_sequence: Map<i64, u64>, priv by_generation: Map<str, u64> }
+
+pub fn check_identities(inventory: Inventory, mut problems: Problems) -> Places {
+    let items = inventory.input.array_at("items") ?? []
+    let root = inventory.input.text_at("rootId")
+    let places = Places { by_sequence: Map.new(), by_generation: Map.new() }
+    let operations: Map<str, u64> = Map.new()
+    let leases: Map<str, u64> = Map.new()
+    let jobs: Map<str, u64> = Map.new()
+    for i in 0..items.len() {
+        let item = items[i]
+        if item.is_text("state", "not-admitted") {
+            if !is_blank(item, "pid") || !is_blank(item, "creationTicks") || !is_blank(item, "proof")
+                || !item.same_as("operationId", item, "executionGenerationId") || !is_job_of(root, generation_of(item), item) {
+                problems.reasons.push("Executor inventory contradicts non-admission identity")
+                problems.blame(inventory, item)
+            }
+        }
+        let same: Vec<u64> = []
+        if places.by_sequence.replace(sequence_of(item), i) is .Some(k) { same.push(k) }
+        if places.by_generation.replace(generation_of(item), i) is .Some(k) { same.push(k) }
+        if operations.replace(item.text_at("operationId"), i) is .Some(k) { same.push(k) }
+        if leases.replace(item.text_at("leaseId"), i) is .Some(k) { same.push(k) }
+        if item.str_at("jobName") is .Some(job) { if jobs.replace(job.to_owned(), i) is .Some(k) { same.push(k) } }
+        if same.is_empty() { continue }
+        problems.reasons.push("Executor inventory contains duplicate identities")
+        problems.blame(inventory, item)
+        for k in same { problems.blame(inventory, items[k]) }
+    }
+    // Rejected evidence can limit later identities. It never proves a retirement.
+    for old in inventory.previous {
+        let matched = places.by_sequence.get_cloned(sequence_of(old))
+        if matched is .Some(k) { if is_lease_kept(inventory, generation_of(old), old, items[k]) && !identity_changed(old, items[k]) { continue } }
+        problems.reasons.push("Executor inventory contradicts previously witnessed rows")
+        problems.blame(inventory, old)
+        if matched is .Some(k) { problems.blame(inventory, items[k]) }
+        if places.by_generation.get_cloned_str(generation_of(old)) is .Some(k) { problems.blame(inventory, items[k]) }
+        if operations.get_cloned_str(old.text_at("operationId")) is .Some(k) { problems.blame(inventory, items[k]) }
+        if leases.get_cloned_str(old.text_at("leaseId")) is .Some(k) { problems.blame(inventory, items[k]) }
+    }
+    places
+}
+
+priv fn is_refused(launch: hostdb.J) -> bool { launch.is_text("outcome", NOT_ADMITTED) || launch.is_text("outcome", INVENTORY_NOT_ADMITTED) }
+
+// How an item contradicts a claim that it is about, or an empty text.
+priv fn contradiction(inventory: Inventory, item: hostdb.J, claim: hostdb.J, launch: hostdb.J, highest: i64) -> str {
+    let refused = is_no_admission(item, claim, launch, highest)
+    if claim.is_text("state", "retired") && launch.is_text("state", "rejected") {
+        if is_refused(launch) && refused { return "" }
+        return if is_blank(claim, "executorInstanceId") { "Executor inventory contradicts a non-executor launch" } else { "Executor inventory contradicts a rejected launch" }
+    }
+    if item.is_text("state", "not-admitted") && !refused { return "Executor inventory contradicts non-admission identity" }
+    let moved = !is_blank(claim, "leaseId") && !is_lease_kept(inventory, generation_of(claim), claim, item)
+    let other = !item.same_at(claim, "executionGenerationId") || !item.same_at(launch, "operationId")
+        || (!is_blank(launch, "operationSeq") && sequence_of(item) != sequence_of(launch)) || !item.same_at(claim, "scopeKey") || moved
+    for key in ["pid", "creationTicks", "jobName"] { if !is_blank(claim, key) && !is_blank(item, key) && !claim.same_at(item, key) { other = true } }
+    if !is_blank(claim, "executorInstanceId") && !is_blank(item, "jobName")
+        && !is_job_of(inventory.input.text_at("rootId"), generation_of(claim), item) { other = true }
+    if other { return "Executor inventory contradicts immutable launch identity" }
+    if claim.is_text("state", "retired") && (!item.is_text("state", "retired") || !proof_at(item, "proof")) { return "Executor inventory contradicts a retired launch" }
+    ""
+}
+pub fn check_launches(inventory: Inventory, mut problems: Problems) {
+    let highest = inventory.input.int_at("highestAcceptedEpoch") ?? 0
+    for item in inventory.input.array_at("items") ?? [] {
+        for i in 0..inventory.claims.len() {
+            let claim = inventory.claims[i]
+            let launch = inventory.launches[inventory.launch_of[i]]
+            if !is_about(item, claim, launch) { continue }
+            let reason = contradiction(inventory, item, claim, launch, highest)
+            if reason.is_empty() { continue }
+            problems.reasons.push(reason)
+            problems.blame(inventory, item)
+        }
+    }
+}
+
+// Older inventories either had not reached the launch or had proved its refusal.
+priv fn was_never_seen(snapshots: [hostdb.J], launch: hostdb.J) -> bool {
+    for snapshot in snapshots {
+        if snapshot.int_at("highestAdmittedOperationSeq") is .Some(n) { if n < sequence_of(launch) { continue } }
+        let listed = false
+        for sequence in snapshot.array_at("provenRejectedOperationSeqs") ?? [] { if sequence.as_int() == .Some(sequence_of(launch)) { listed = true } }
+        if !listed { return false }
+    }
+    true
+}
+
+// Every number up to the witness must belong to an item or to an operation
+// that needs none.
+pub fn check_coverage(mut inventory: Inventory, places: Places, readoptions: [hostdb.J], mut problems: Problems) {
+    let witness = inventory.input.int_at("highestAdmittedOperationSeq") ?? 0
+    let highest = inventory.input.int_at("highestAcceptedEpoch") ?? 0
+    let covered = places.by_sequence.keys()
+    let rejected: Vec<i64> = []
+    let items = inventory.input.array_at("items") ?? []
+    for i in 0..inventory.claims.len() {
+        let claim = inventory.claims[i]
+        let launch = inventory.launches[inventory.launch_of[i]]
+        let sequence = sequence_of(launch)
+        if sequence == 0 || sequence > witness { continue }
+        let at = places.by_sequence.get_cloned(sequence)
+        if is_blank(claim, "executorInstanceId") {
+            if at is .Some(k) {
+                problems.reasons.push("Executor inventory contradicts a non-executor launch")
+                problems.blame(inventory, items[k])
+            }
+            covered.push(sequence)
+        } else if launch.is_text("state", "rejected") {
+            if at is .Some(k) {
+                if !is_refused(launch) || !is_no_admission(items[k], claim, launch, highest) {
+                    problems.reasons.push("Executor inventory contradicts a rejected launch")
+                    problems.blame(inventory, items[k])
+                }
+            } else if launch.is_text("outcome", NOT_ATTEMPTED) && was_never_seen(inventory.snapshots, launch) {
+                rejected.push(sequence)
+                covered.push(sequence)
+            }
+        }
+    }
+    // A re-adoption moves the witness without a second launch row.
+    for operation in readoptions {
+        let settled = hostdb.listed(["completed", "failed"], operation.text_at("state"))
+        for i in 0..inventory.claims.len() {
+            let claim = inventory.claims[i]
+            if generation_of(claim) != generation_of(operation) { continue }
+            let at = places.by_generation.get_cloned_str(generation_of(operation))
+            let seen = if at is .Some(k) { is_adopted(items[k], claim, inventory.launches[inventory.launch_of[i]], operation) } else { false }
+            if settled || seen { covered.push(sequence_of(operation)) }
+            break
+        }
+    }
+    covered.sort()
+    let complete = covered.len().to_i64() == witness
+    if complete { for i in 0..covered.len() { if covered[i] != i.to_i64() + 1 { complete = false } } }
+    if !complete {
+        let known: Set<i64> = Set.new()
+        for n in covered { let _ = known.insert(n) }
+        let missing: Set<i64> = Set.new()
+        for launch in inventory.launches {
+            let sequence = sequence_of(launch)
+            if sequence > 0 && sequence <= witness && !known.contains(sequence) { problems.add_scope(launch); let _ = missing.insert(sequence) }
+        }
+        problems.reasons.push("Executor inventory does not cover its admission witness")
+        if witness != (known.len() + missing.len()).to_i64() { problems.global = true }
+    }
+    inventory.proven_rejected = rejected
+}
+priv fn is_adopted(item: hostdb.J, claim: hostdb.J, launch: hostdb.J, operation: hostdb.J) -> bool {
+    for key in ["pid", "creationTicks", "jobName", "scopeKey"] { if is_blank(claim, key) || !item.same_at(claim, key) { return false } }
+    item.same_at(launch, "operationId") && sequence_of(item) == sequence_of(launch) && (item.same_at(claim, "leaseId") || item.same_at(operation, "leaseId"))
+}

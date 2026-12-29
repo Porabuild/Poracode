@@ -1,0 +1,191 @@
+namespace hostdb.custody
+
+priv const UNCOVERED: str = "Executor inventory does not cover its admission witness"
+
+priv fn stored_object(text: str, message: str) -> hostdb.J fails { hostdb.Fault } {
+    let found = hostdb.read_json(text)
+    if move found is .Some(v) { return v }
+    fail hostdb.failed(message)
+}
+priv fn is_lease_forward(db: hostdb.Db, generation: str, old: hostdb.J, new: hostdb.J) -> bool needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if old.same_at(new, "leaseId") { return true }
+    db.holds(r#"SELECT EXISTS(SELECT 1 FROM execution_operations a JOIN execution_operations b
+        ON b.execution_generation_id=a.execution_generation_id
+        WHERE a.execution_generation_id=?1 AND a.lease_id=?2 AND b.lease_id=?3
+        AND a.operation_seq IS NOT NULL AND b.operation_seq>a.operation_seq
+        AND (a.kind='launch' OR (a.kind='re-adopt' AND a.state IN ('dispatching','acknowledged','ambiguous','completed')))
+        AND b.kind='re-adopt' AND b.state IN ('dispatching','acknowledged','ambiguous','completed'))"#,
+        [.Text(generation), old.text_arg("leaseId"), new.text_arg("leaseId")])?
+}
+priv fn staged_item(db: hostdb.Db, snapshot: str, sequence: i64) -> Option<hostdb.J> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let body = db.find_text("SELECT body FROM inventory_v6_rows WHERE snapshot_id=?1 AND seq=?2", [.Text(snapshot), .Int(sequence)])?
+    if body is .Some(text) { .Some(stored_object(text, "Invalid stored inventory item")?) } else { .None }
+}
+// None is less than any number, as in Rust.
+priv fn is_less(a: Option<i64>, b: Option<i64>) -> bool {
+    let .Some(y) = b else { return false }
+    if a is .Some(x) { x < y } else { true }
+}
+
+// Everything that was seen before must still be there and may only move on.
+priv fn check_history(db: hostdb.Db, snapshot: str, old: hostdb.J) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let sequence = page_number(old, "operationSeq", 1)?
+    let .Some(now) = staged_item(db, snapshot, sequence)? else { fail hostdb.failed("Executor inventory omitted previously witnessed rows") }
+    let generation = text_or(old, "executionGenerationId", "Invalid historical inventory")?
+    let before = old.str_at("outputDisposition")
+    let after = now.str_at("outputDisposition")
+    let final_ = old.is_text("outputDisposition", "acknowledged") || old.is_text("outputDisposition", "gap")
+    let shrunk = old.is_text("outputDisposition", "pending") && (now.is_text("outputDisposition", "unknown") || (now.is_text("outputDisposition", "pending")
+        && (is_less(now.int_at("finalFromByte"), old.int_at("finalFromByte")) || !old.same_at(now, "finalToByte"))))
+    if !is_lease_forward(db, generation, old, now)? || identity_changed(old, now) || (final_ && before != after) || shrunk {
+        fail hostdb.failed("Executor inventory contradicts previously witnessed rows")
+    }
+}
+
+// No earlier inventory reached this number without proving its refusal.
+priv fn is_proven_absent(db: hostdb.Db, b: hostdb.J, sequence: i64) -> bool needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if db.holds(r#"SELECT EXISTS(SELECT 1 FROM executor_inventory i WHERE i.root_id=?1 AND i.executor_store_id=?2
+        AND i.highest_admitted_operation_seq>=?3
+        AND NOT EXISTS(SELECT 1 FROM json_each(i.evidence,'$.provenRejectedOperationSeqs') e WHERE e.value=?3))"#,
+        [b.text_arg("rootId"), b.text_arg("executorStoreId"), .Int(sequence)])? { return false }
+    !db.holds(r#"SELECT EXISTS(SELECT 1 FROM inventory_v6_receipts r WHERE r.root_id=?1 AND r.store_id=?2 AND r.phase='active'
+        AND json_extract(r.binding,'$.highestAdmittedOperationSeq')>=?3
+        AND NOT EXISTS(SELECT 1 FROM inventory_v6_rejected e WHERE e.snapshot_id=r.snapshot_id AND e.seq=?3))"#,
+        [b.text_arg("rootId"), b.text_arg("executorStoreId"), .Int(sequence)])?
+}
+
+pub struct Claimed { pub claim: hostdb.J, pub launch: hostdb.J }
+pub fn claimed(db: hostdb.Db, generation: str) -> Option<Claimed> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = db.cached(r#"SELECT json_object('executionGenerationId',c.execution_generation_id,'rootId',c.root_id,
+        'rootEpoch',c.root_epoch,'scopeKey',c.scope_key,'executorInstanceId',c.executor_instance_id,
+        'leaseId',c.lease_id,'pid',c.os_pid,'creationTicks',c.os_creation_time,'jobName',c.job_name,
+        'state',c.state,'desiredState',c.desired_state),
+        json_object('operationId',o.operation_id,'operationSeq',o.operation_seq,'state',o.state,'outcome',o.outcome)
+        FROM execution_claims c JOIN execution_operations o ON o.execution_generation_id=c.execution_generation_id
+        AND o.kind='launch' WHERE c.execution_generation_id=?1"#, [.Text(generation)])?
+    defer rows.end()
+    if !rows.next()? { return .None }
+    .Some(Claimed { claim: stored_object(rows.text(0)?, "Invalid execution claim")?, launch: stored_object(rows.text(1)?, "Invalid launch operation")? })
+}
+
+priv fn check_overlap(db: hostdb.Db, item: hostdb.J, generation: str, sequence: i64) -> bool needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    {
+        // Every shared identity must mean the same launch, also through
+        // another scope or an old lease.
+        let rows = db.cached(r#"SELECT execution_generation_id FROM execution_claims WHERE execution_generation_id=?1
+            UNION SELECT execution_generation_id FROM execution_operations WHERE operation_seq=?2 OR operation_id=?1 OR lease_id=?3
+            UNION SELECT execution_generation_id FROM execution_claims WHERE lease_id=?3
+            UNION SELECT execution_generation_id FROM execution_claims WHERE job_name=?4
+            AND (os_creation_time IS NULL OR ?6 IS NULL OR os_creation_time=?6)
+            UNION SELECT execution_generation_id FROM execution_claims WHERE os_pid=?5
+            AND (os_creation_time IS NULL OR ?6 IS NULL OR os_creation_time=?6)"#, [
+            .Text(generation), .Int(sequence), item.text_arg("leaseId"), item.text_arg("jobName"), int_arg(item, "pid"), item.text_arg("creationTicks")
+        ])?
+        defer rows.end()
+        while rows.next()? { if rows.text(0)? != generation { fail hostdb.failed("Executor inventory overlaps another claim") } }
+    }
+    let rows = db.cached("SELECT execution_generation_id,kind FROM execution_operations WHERE operation_seq=?1", [.Int(sequence)])?
+    defer rows.end()
+    if !rows.next()? { return false }
+    if rows.text(0)? != generation || rows.text(1)? != "launch" { fail hostdb.failed("Executor inventory overlaps another operation") }
+    true
+}
+
+priv fn check_item(db: hostdb.Db, b: hostdb.J, snapshot: str, item: hostdb.J) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let generation = text_or(item, "executionGenerationId", "Invalid inventory generation")?
+    let root = b.text_at("rootId")
+    let sequence = page_number(item, "operationSeq", 1)?
+    if !item.same_as("operationId", item, "executionGenerationId") || is_blank(item, "pid") != is_blank(item, "creationTicks")
+        || (item.is_text("state", "not-admitted") && (!is_blank(item, "pid") || !is_blank(item, "creationTicks"))) || !is_job_of(root, generation, item) {
+        fail hostdb.failed("Invalid executor inventory identity")
+    }
+    let known = check_overlap(db, item, generation, sequence)?
+    let retired = item.is_text("state", "retired") && proof_at(item, "proof")
+    let historical = false
+    if claimed(db, generation)? is .Some(found) {
+        let same_store = db.holds("SELECT EXISTS(SELECT 1 FROM executor_instances WHERE executor_instance_id=?1 AND root_id=?2 AND executor_store_id=?3)",
+            [found.claim.text_arg("executorInstanceId"), .Text(root), b.text_arg("executorStoreId")])?
+        let changed = false
+        for key in ["pid", "creationTicks", "jobName"] { if !is_blank(found.claim, key) && !found.claim.same_at(item, key) { changed = true } }
+        let refused = item.is_text("state", "not-admitted")
+        if !found.launch.same_at(item, "operationId") || !found.launch.same_at(item, "operationSeq") || !found.claim.same_at(item, "scopeKey") || !same_store
+            || !is_lease_forward(db, generation, found.claim, item)? || changed
+            || (refused && !is_no_admission(item, found.claim, found.launch, page_number(b, "highestAcceptedEpoch", 0)?))
+            || (found.claim.is_text("state", "retired") && !refused && !retired) { fail hostdb.failed("Executor inventory contradicts launch identity") }
+        historical = (found.claim.is_text("state", "retired") && refused && found.launch.is_text("outcome", INVENTORY_NOT_ADMITTED))
+            || is_known_retirement(db, item)?
+    } else {
+        if known { fail hostdb.failed("Executor inventory has no matching claim") }
+        let live = db.holds("SELECT EXISTS(SELECT 1 FROM execution_claims INDEXED BY execution_claims_live_scope WHERE scope_key=?1 AND state<>'retired')",
+            [item.text_arg("scopeKey")])?
+        historical = !live && retired
+    }
+    let _ = db.run_cached("UPDATE inventory_v6_rows SET historical=?1 WHERE snapshot_id=?2 AND seq=?3",
+        [hostdb.flag(historical), .Text(snapshot), .Int(sequence)])?
+}
+
+// The rows must agree with all older evidence, with every claim, and with
+// each other, and must cover every operation up to the witness.
+pub fn check_snapshot_rows(db: hostdb.Db, b: hostdb.J, snapshot: str) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let witness = page_number(b, "highestAdmittedOperationSeq", 0)?
+    if db.holds(r#"SELECT EXISTS(SELECT 1 FROM inventory_v6_receipts WHERE root_id=?1 AND store_id=?2 AND phase='active'
+        AND (json_extract(binding,'$.highestAdmittedOperationSeq')>?3
+        OR json_extract(binding,'$.highestAcceptedEpoch')>?4))"#,
+        [b.text_arg("rootId"), b.text_arg("executorStoreId"), .Int(witness), int_arg(b, "highestAcceptedEpoch")])? { fail hostdb.failed("Executor inventory witness rolled back") }
+    for sql in [
+        r#"SELECT e.value FROM executor_inventory i, json_each(i.evidence,'$.items') e WHERE i.root_id=?1 AND i.executor_store_id=?2"#,
+        r#"SELECT e.value FROM executor_contradictions i, json_each(i.evidence,'$.items') e
+            WHERE json_extract(i.evidence,'$.rootId')=?1 AND json_extract(i.evidence,'$.executorStoreId')=?2"#,
+        "SELECT body FROM inventory_v6_evidence WHERE root_id=?1 AND store_id=?2"
+    ] {
+        let rows = db.query(sql, [b.text_arg("rootId"), b.text_arg("executorStoreId")])?
+        defer rows.end()
+        while rows.next()? { check_history(db, snapshot, stored_object(rows.text(0)?, "Invalid historical inventory")?)? }
+    }
+    {
+        let rows = db.query("SELECT body FROM inventory_v6_rows WHERE snapshot_id=?1 ORDER BY seq", [.Text(snapshot)])?
+        defer rows.end()
+        while rows.next()? { check_item(db, b, snapshot, stored_object(rows.text(0)?, "Invalid staged inventory")?)? }
+    }
+    if db.holds(r#"SELECT EXISTS(SELECT 1 FROM inventory_v6_rows WHERE snapshot_id=?1 AND historical=0
+        GROUP BY scope_key HAVING COUNT(*)>1)"#, [.Text(snapshot)])? { fail hostdb.failed("Executor inventory contains overlapping live scopes") }
+    if db.holds(r#"SELECT EXISTS(SELECT 1 FROM inventory_v6_rows WHERE snapshot_id=?1 AND pid IS NOT NULL
+        GROUP BY pid HAVING COUNT(*)>1 AND
+        (COUNT(json_extract(body,'$.creationTicks'))<COUNT(*)
+        OR COUNT(DISTINCT json_extract(body,'$.creationTicks'))<COUNT(*)))"#, [.Text(snapshot)])? { fail hostdb.failed("Executor inventory contains overlapping processes") }
+    let rows = db.query(r#"SELECT o.operation_id,o.execution_generation_id,o.operation_seq,o.kind,o.state,o.outcome,o.lease_id,
+        c.executor_instance_id,c.lease_id,c.os_pid,c.os_creation_time,c.job_name,c.scope_key
+        FROM execution_operations o JOIN execution_claims c USING(execution_generation_id)
+        WHERE o.kind IN ('launch','re-adopt') AND o.operation_seq IS NOT NULL AND o.operation_seq<=?1
+        ORDER BY o.operation_seq"#, [.Int(witness)])?
+    defer rows.end()
+    while rows.next()? { check_operation(db, b, snapshot, rows)? }
+}
+
+// One launch or re-adoption that the witness covers.
+priv fn check_operation(db: hostdb.Db, b: hostdb.J, snapshot: str, rows: hostdb.Rows) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let sequence = rows.int(2)?
+    let item = staged_item(db, snapshot, sequence)?
+    if rows.text(3)? == "launch" {
+        if rows.is_null(7) {
+            if item is .Some(_) { fail hostdb.failed("Executor inventory contradicts a non-executor launch") }
+            return
+        }
+        if item is .Some(_) { return }
+        if rows.text(4)? != "rejected" || !hostdb.says(rows.text_opt(5)?, NOT_ATTEMPTED) || !is_proven_absent(db, b, sequence)? { fail hostdb.failed(UNCOVERED) }
+        let _ = db.run("INSERT OR IGNORE INTO inventory_v6_rejected VALUES(?1,?2)", [.Text(snapshot), .Int(sequence)])?
+        return
+    }
+    if hostdb.listed(["completed", "failed"], rows.text(4)?) { return }
+    let body = db.find_text("SELECT body FROM inventory_v6_rows WHERE snapshot_id=?1 AND generation_id=?2", [.Text(snapshot), .Text(rows.text(1)?)])?
+    let held = stored_object(body ?? "", "Executor inventory does not cover re-adoption")?
+    let lease = held.str_at("leaseId")
+    let old_lease = rows.text_opt(6)?
+    let claim_lease = rows.text_opt(8)?
+    let ticks = rows.text_opt(10)?
+    let job = rows.text_opt(11)?
+    if held.int_at("pid") != rows.int_opt(9)? || held.str_at("creationTicks") != hostdb.peek(ticks) || held.str_at("jobName") != hostdb.peek(job)
+        || !held.is_text("scopeKey", rows.text(12)?) || (lease != hostdb.peek(old_lease) && lease != hostdb.peek(claim_lease)) {
+        fail hostdb.failed("Executor inventory contradicts re-adoption")
+    }
+}

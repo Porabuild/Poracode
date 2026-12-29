@@ -1,0 +1,6 @@
+namespace hostdb.history
+
+priv fn int_or_none(params: hostdb.J, key: str) -> Option<i64> fails { hostdb.Fault } {
+    if params.present(key) is .None { return .None }
+    .Some(hostdb.reads.int_param(params, key)?)
+}

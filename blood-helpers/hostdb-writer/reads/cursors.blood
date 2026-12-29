@@ -1,0 +1,15 @@
+namespace hostdb.reads
+
+// A page cursor is a prefix and base64url of a small JSON object.
+pub fn encode_cursor(prefix: str, payload: hostdb.J) -> str { "$prefix${std.enc.base64_str(hostdb.raw(payload.script()), .UrlNoPad)}" }
+pub fn decode_cursor(cursor: str, prefix: str) -> Option<hostdb.J> {
+    if !cursor.starts_with(prefix) { return .None }
+    let bytes = std.enc.base64_decode_vec_with(hostdb.raw(cursor[prefix.len()..cursor.len()]), .UrlNoPad, .Strict) catch { std.Malformed { .. } => return .None }
+    let text = hostdb.owned_text(bytes) catch { std.Malformed { .. } => return .None }
+    let v = hostdb.read_json(text)?
+    if v.is_object() { .Some(v) } else { .None }
+}
+priv fn cursor_text(v: hostdb.J, key: str) -> Option<str> {
+    let .Some(s) = v.str_at(key) else { return .None }
+    if s.is_empty() { .None } else { .Some(s.to_owned()) }
+}

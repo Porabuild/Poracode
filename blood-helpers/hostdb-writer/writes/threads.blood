@@ -1,0 +1,192 @@
+namespace hostdb.writes
+
+// Who decides about the runtime columns of an existing thread.
+@derive(Copy, Eq)
+pub enum RuntimeOwner {
+    // The request, unless the stored runtime is retired.
+    Request,
+    // The stored row. A replica never changes them.
+    Stored,
+    // The request in any case.
+    Retarget
+}
+// `reports`: whether status source and error message are written too.
+@derive(Copy)
+pub struct UpsertOptions { pub owner: RuntimeOwner = RuntimeOwner.Request, pub reports: bool = true }
+
+// `order` keeps the exact SQL value, which can be a fraction.
+pub fn upsert_thread_row(conn: hostdb.Db, given: hostdb.J, order: hostdb.Arg, options: UpsertOptions) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let thread = normalized_selection(given, true)
+    if thread.object_at("config") is .Some(_) { thread.edit("config") { mut c => hostdb.pin_crew(mut c) } }
+    hostdb.guard_incoming(thread.get("config"))?
+    if !thread.is_object() { fail hostdb.failed("thread must be an object") }
+    let id = thread.owned_at("id") ?? ""
+    let stored = read_stored_thread(conn, id)?
+    let kept = false
+    if stored is .Some(row) {
+        guard_stored(row.config)?
+        kept = options.owner == .Stored || (options.owner == .Request && is_blocked(row))
+    }
+    let runtime = if kept { stored ?? new_runtime(thread) } else { new_runtime(thread) }
+    let status = thread.str_at("status") ?? ""
+    let error: Option<str> = if options.reports && status == "error" { thread.owned_at("errorMessage") } else { .None }
+    let source: Option<str> = if options.reports { thread.owned_at("threadStatusSource") } else { .None }
+    let forked = thread.script_at("forkedFrom")
+    let reports = if options.reports { "error_message = excluded.error_message, thread_status_source = excluded.thread_status_source," } else { "" }
+    let _ = conn.run_cached("INSERT INTO threads (
+      id, project_id, workspace_id, title, agent_kind, agent_instance_id, config, status,
+      attention, error_message, thread_status_source, can_resume_with_config, session_ref, terminal_prompt, worktree_path,
+      worktree_branch, pr_number, group_id, group_name, parent_thread_id, forked_from, archived, archived_at, done, done_at,
+      starred, presentation_mode, sort_order, created_at, updated_at,
+      active_turn_started_at, last_turn_started_at, last_turn_ended_at
+    ) VALUES (
+      ?, ?, ?, ?, ?, ?, ?, ?,
+      ?, ?, ?, ?, ?, NULL, ?,
+      ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+      ?, ?, ?, ?, ?,
+      ?, ?, ?
+    )
+    ON CONFLICT(id) DO UPDATE SET
+      workspace_id = excluded.workspace_id,
+      title = excluded.title,
+      agent_kind = excluded.agent_kind,
+      agent_instance_id = excluded.agent_instance_id,
+      config = excluded.config,
+      status = excluded.status,
+      attention = excluded.attention,
+      $reports
+      can_resume_with_config = excluded.can_resume_with_config,
+      session_ref = excluded.session_ref,
+      terminal_prompt = excluded.terminal_prompt,
+      worktree_path = excluded.worktree_path,
+      worktree_branch = excluded.worktree_branch,
+      pr_number = excluded.pr_number,
+      group_id = excluded.group_id,
+      group_name = excluded.group_name,
+      parent_thread_id = excluded.parent_thread_id,
+      forked_from = excluded.forked_from,
+      archived = excluded.archived,
+      archived_at = excluded.archived_at,
+      done = excluded.done,
+      done_at = excluded.done_at,
+      starred = excluded.starred,
+      presentation_mode = excluded.presentation_mode,
+      sort_order = excluded.sort_order,
+      updated_at = excluded.updated_at,
+      active_turn_started_at = excluded.active_turn_started_at,
+      last_turn_started_at = excluded.last_turn_started_at,
+      last_turn_ended_at = excluded.last_turn_ended_at", [
+        .Text(id), .Text(thread.str_at("projectId") ?? ""), thread.text_arg("workspaceId"), .Text(thread.str_at("title") ?? ""),
+        .Text(runtime.kind), hostdb.text_or_null(runtime.instance), .Text(runtime.config), .Text(status),
+        .Text(thread.str_at("attention") ?? ""), hostdb.text_or_null(error), hostdb.text_or_null(source), .Int(runtime.resumable),
+        hostdb.text_or_null(runtime.session), thread.text_arg("worktreePath"), thread.text_arg("worktreeBranch"),
+        hostdb.int_or_null(thread.int_at("prNumber")), thread.text_arg("groupId"), thread.text_arg("groupName"),
+        thread.text_arg("parentThreadId"), hostdb.text_or_null(forked), hostdb.flag(thread.is_on("archived")),
+        thread.text_arg("archivedAt"), hostdb.flag(thread.is_on("done")), thread.text_arg("doneAt"),
+        hostdb.flag(thread.is_on("starred")), .Text(runtime.mode), order,
+        .Text(thread.str_at("createdAt") ?? ""), .Text(thread.str_at("updatedAt") ?? ""), thread.text_arg("activeTurnStartedAt"),
+        thread.text_arg("lastTurnStartedAt"), thread.text_arg("lastTurnEndedAt")
+    ])?
+}
+priv fn new_runtime(thread: hostdb.J) -> StoredThread {
+    StoredThread {
+        kind: thread.owned_at("agentKind") ?? "", instance: thread.owned_at("agentInstanceId"),
+        config: if thread.get("config") is .Some(c) { c.script() } else { "{}" },
+        resumable: if thread.is_on("canResumeWithConfig") { 1 } else { 0 },
+        session: thread.script_at("sessionRef"), mode: thread.owned_at("presentationMode") ?? "terminal"
+    }
+}
+// A text member as an argument. Anything else is NULL.
+
+pub fn set_interrupted_turn(conn: hostdb.Db, id: str, value: Option<view hostdb.J>) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let stored = Option<str>.None
+    if value is .Some(v) { stored = if v.as_str() is .Some(s) { .Some(s.to_owned()) } else if v.is_null() { .None } else { .Some(v.script()) } }
+    let _ = conn.run_cached("UPDATE threads SET interrupted_turn = ? WHERE id = ? AND interrupted_turn IS NOT ?",
+                            [hostdb.text_or_null(stored), .Text(id), hostdb.text_or_null(stored)])?
+}
+
+// The slot of an existing thread, with the type SQLite gave it.
+pub fn thread_slot(conn: hostdb.Db, id: str) -> Option<hostdb.Cell> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.query("SELECT sort_order FROM threads WHERE id=?", [.Text(id)])?
+    defer rows.end()
+    if rows.next()? { .Some(rows.cell(0)) } else { .None }
+}
+pub fn cell_arg(cell: hostdb.Cell) -> hostdb.Arg from { cell } {
+    match cell { .Null => .Null, .Int(n) => .Int(n), .Real(n) => .Real(n), .Text(s) => .Text(s), .Blob(b) | .Broken(b) => .Blob(b) }
+}
+
+pub fn upsert_thread(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let thread = hostdb.need(params, "thread")?
+    let order = params.int_at("sortOrder") ?? 0
+    let replica = params.bool_at("replica") ?? false
+    let id = thread.owned_at("id") ?? ""
+    conn.begin()?
+    defer conn.finish()
+    let fresh = thread_slot(conn, id)? is .None
+    upsert_thread_row(conn, thread, .Int(order), UpsertOptions { owner: if replica { .Stored } else { .Request }, reports: !replica })?
+    if fresh { let _ = conn.run("INSERT OR IGNORE INTO main_created_threads (thread_id) VALUES (?)", [.Text(id)])? }
+    if params.has("interruptedTurn") { set_interrupted_turn(conn, id, params.get("interruptedTurn"))? }
+    conn.commit()?
+    .Null
+}
+
+pub fn set_threads_done(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let ids = texts_at(params, "threadIds")?
+    if ids.is_empty() { return .Int(0) }
+    let at = hostdb.need_text(params, "doneAt")?
+    let args: Vec<hostdb.Arg> = [.Text(at), .Text(at)]
+    for id in ids { args.push(.Text(id)) }
+    let marks = std.text.repeat(", ?", ids.len() - 1)
+    .Int(conn.run("UPDATE threads
+        SET done = 1, done_at = ?, starred = 0, updated_at = ?
+        WHERE done = 0 AND id IN (?$marks)", args)?)
+}
+pub fn touch_thread(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let id = hostdb.need_text(params, "threadId")?
+    let at = hostdb.need_text(params, "updatedAt")?
+    .Bool(conn.run("UPDATE threads SET updated_at = ? WHERE id = ? AND updated_at < ?", [.Text(at), .Text(id), .Text(at)])? > 0)
+}
+pub fn set_thread_group(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let id = hostdb.need_text(params, "threadId")?
+    let group = hostdb.need_text(params, "groupId")?
+    let name = hostdb.need_text(params, "groupName")?
+    let _ = conn.run("UPDATE threads SET group_id = ?, group_name = ? WHERE id = ?", [.Text(group), .Text(name), .Text(id)])?
+    .Null
+}
+
+// Save a thread for a launch, an import or a switch to another agent. Without
+// an expected thread it must be new. Otherwise the stored one must still be
+// what the caller read, apart from its order.
+pub fn save_thread(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let thread = hostdb.need(params, "thread")?
+    let id = hostdb.need_text(thread, "id")?
+    let expected = hostdb.need(params, "expected")?
+    let kind = hostdb.need_text(params, "kind")?
+    if !hostdb.listed(["retarget", "launch", "import"], kind) { fail hostdb.failed("Unknown thread write.") }
+    let retarget = kind == "retarget"
+    conn.begin()?
+    defer conn.finish()
+    let slot = thread_slot(conn, id)?
+    let fresh = slot is .None
+    if kind == "import" {
+        if !fresh || !expected.is_null() { fail hostdb.failed("Import target already exists") }
+        validate_import(conn, thread)?
+    }
+    let order: hostdb.Cell = .Null
+    if slot is .Some(cell) {
+        let same = !expected.is_null() && expected.same_at(thread, "projectId") && (!retarget || expected.same_at(thread, "createdAt"))
+        if !same || !hostdb.reads.edited_thread(conn, id)?.same(expected) { fail hostdb.failed(THREAD_CHANGED) }
+        order = cell.clone()
+    } else {
+        if !expected.is_null() || retarget { fail hostdb.failed(THREAD_CHANGED) }
+        order = .Int(hostdb.need_int(params, "sortOrder", "Missing thread order.")?)
+    }
+    upsert_thread_row(conn, thread, cell_arg(order), UpsertOptions { owner: if retarget { .Retarget } else { .Request } })?
+    if fresh { let _ = conn.run("INSERT INTO main_created_threads (thread_id) VALUES (?)", [.Text(id)])? }
+    if retarget { set_interrupted_turn(conn, id, .None)? }
+    let saved = hostdb.reads.edited_thread(conn, id)?
+    if kind == "import" { saved = hostdb.record([("thread", saved), ("owner", .Str(begin_import(conn, id)?))]) }
+    conn.commit()?
+    saved
+}
+priv const THREAD_CHANGED: str = "The thread changed before the write. Refresh and retry."

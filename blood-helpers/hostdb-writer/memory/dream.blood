@@ -1,0 +1,363 @@
+namespace hostdb.memory
+
+// A pass without a model at the start of a Dream. It retires noise, repeated
+// and expired notes, and candidates that say nothing new, and can be undone.
+pub fn preclean(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let input = by_position(params, ["runId", "now", "projectRepoKeys", "archiveUnusedDays", "recordLastDream"], 2)?
+    let id = text(input, "runId")?
+    let now = text(input, "now")?
+    let keys = if input.has("projectRepoKeys") { repo_keys(input, "projectRepoKeys")? } else { Map.new() }
+    let days: i64 = if input.has("archiveUnusedDays") { int(input, "archiveUnusedDays")? } else { 0 }
+    let record = flag_or(input, "recordLastDream", true)?
+    let entries = active_entries(conn)?
+    let expired = expired_ids(conn, now, days)?
+    let inventory = Inventory.new()
+    // Rules of opposite polarity never replace each other here.
+    let kept: Map<str, NearIndex> = Map.new()
+    let retired: Set<str> = Set.new()
+    let groups: Map<str, Vec<u64>> = Map.new()
+    for i in 0..entries.len() {
+        let e = entries[i]
+        let .Some(bucket) = e.bucket(keys) else { continue }
+        if e.locked || e.pinned {
+            let at = kept.ensure(side(e.polarity, bucket), NearIndex.new())
+            kept.with_value_mut(at) { mut index => index.insert(Phrase.new(e.summary)) }
+        } else if expired.contains_str(e.id) { let _ = retired.insert(e.id.clone()) } else { groups.push_entry(bucket, i) }
+    }
+    for bucket in groups.keys() {
+        let members = groups.get_cloned_str(bucket) ?? []
+        // The strongest copy of a note stays.
+        members.sort_by { i, k =>
+            let a = entries[i]
+            let b = entries[k]
+            then(order(if a.source == "dream" { 0 } else { 1 }, if b.source == "dream" { 0 } else { 1 }), then(order_real(b.confidence, a.confidence),
+                then(order(b.uses, a.uses), then(std.text.cmp(b.updated, a.updated), std.text.cmp(a.id, b.id)))))
+        }
+        for i in members {
+            let e = entries[i]
+            let fresh = false
+            if !is_low_signal(e.summary) && !inventory.finds(e.summary) {
+                let at = kept.ensure(side(e.polarity, bucket), NearIndex.new())
+                kept.with_value_mut(at) { mut index => fresh = index.is_new(e.summary) }
+            }
+            if !fresh { let _ = retired.insert(e.id.clone()) }
+        }
+    }
+    let covered = covered_candidates(conn, keys, inventory, mut kept)?
+    let run = Run.new(now, move entries)
+    run.retire(conn, retired, Set.new())?
+    for candidate in covered { run.mark(conn, candidate, "reviewed")? }
+    let result = hostdb.J.object()
+    if run.retired == 0 && run.undo.candidates.is_empty() {
+        result.set("changed", .Bool(false))
+        result.set("retired", .Int(0))
+        result.set("candidatesCleared", .Int(0))
+        return result
+    }
+    let report = Counts { promoted: 0, suggested: 0, retired: run.retired.to_u64() }.text()
+    save_run(conn, id, now, .Some(run.latest.clone()), report, .Some(run.undo.stored()), false)?
+    if record { set_meta(conn, "lastDreamAt", now)? }
+    result.set("changed", .Bool(true))
+    result.set_text("report", report)
+    result.set_text("runId", id)
+    result.set("promoted", .Int(0))
+    result.set("retired", .Int(run.retired))
+    result.set("suggested", .Int(0))
+    result.set("candidatesCleared", .Int(run.undo.candidates.len().to_i64()))
+    result
+}
+priv fn side(polarity: str, bucket: str) -> str { if polarity == "negative" { "-$bucket" } else { "+$bucket" } }
+
+// Candidates that are noise, or that a note or an older candidate covers. A
+// reversal of a rule always waits for the model.
+priv fn covered_candidates(conn: hostdb.Db, keys: Map<str, str>, inventory: Inventory, mut kept: Map<str, NearIndex>) -> Vec<str>
+    needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.cached(r#"SELECT id, scope, project_id, statement, polarity FROM memory_candidates
+        WHERE status='pending' ORDER BY created_at, rowid"#, [])?
+    defer rows.end()
+    let seen: Map<str, NearIndex> = Map.new()
+    let found: Vec<str> = []
+    while rows.next()? {
+        let statement = rows.text(3)?
+        let .Some(bucket) = bucket_key(rows.text(1)?, rows.text_opt(2)?, .None, keys) else { continue }
+        let key = side(rows.text(4)?, bucket)
+        let covered = is_low_signal(statement) || inventory.finds(statement)
+        if !covered {
+            if kept.index_of_str_opt(key) is .Some(at) { kept.with_value_mut(at) { mut index => covered = index.contains(Phrase.new(statement)) } }
+        }
+        if !covered {
+            let at = seen.ensure(key, NearIndex.new())
+            seen.with_value_mut(at) { mut index => covered = !index.is_new(statement) }
+        }
+        if covered { found.push(rows.text(0)?) }
+    }
+    found
+}
+
+// Pending candidates that say the same, for a Dream without a model.
+priv struct Group { key: str, notes: Vec<Note>, ids: Vec<str>, confidences: Vec<f64> }
+priv fn group_key(n: Note, said: Phrase) -> str {
+    "${n.scope}\u{0}${if n.project is .Some(id) { "p$id" } else { "" }}\u{0}${said.key}"
+}
+priv fn candidate_groups(conn: hostdb.Db, keys: Map<str, str>, inventory: Inventory) -> Vec<Group> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.cached(r#"SELECT id,project_id,scope,category,statement,quote,polarity,explicit,confidence
+        FROM memory_candidates WHERE status='pending' ORDER BY created_at,rowid"#, [])?
+    defer rows.end()
+    let places: Map<str, u64> = Map.new()
+    let groups: Vec<Group> = []
+    while rows.next()? {
+        let project = rows.text_opt(1)?
+        let repo = if project is .Some(id) { keys.get_cloned_str(id) } else { Option<str>.None }
+        let n = Note {
+            project, repo, scope: rows.text(2)?, category: rows.text(3)?, statement: rows.text(4)?, quote: rows.text_opt(5)?, polarity: rows.text(6)?, explicit: rows.flag(7)?
+        }
+        let confidence = rows.real(8)?
+        n.normalize()
+        if !n.is_valid(inventory) { continue }
+        let key = group_key(n, Phrase.new(n.statement))
+        let at = places.ensure(key.clone(), groups.len())
+        let i = places.values_view()[at]
+        if i == groups.len() { groups.push(Group { key, notes: [], ids: [], confidences: [] }) }
+        groups[i].notes.push(n)
+        groups[i].ids.push(rows.text(0)?)
+        groups[i].confidences.push(confidence)
+    }
+    groups
+}
+
+// Decide a group that the answer of the model did not cover.
+priv fn settle_group(conn: hostdb.Db, mut run: Run, g: Group, accepted: Set<str>, reviewed: Set<str>) needs { hostdb.Engine } fails { hostdb.Fault } {
+    let open: Vec<u64> = []
+    for i in 0..g.ids.len() {
+        if accepted.contains_str(g.key) { run.mark(conn, g.ids[i], "promoted")? } else if reviewed.contains_str(g.ids[i]) { run.mark(conn, g.ids[i], "reviewed")? } else { open.push(i) }
+    }
+    if open.is_empty() { return }
+    let top = open[0]
+    for i in open { if g.confidences[i] > g.confidences[top] { top = i } }
+    if !g.notes[top].explicit && g.confidences[top] < 0.7 && open.len() < 2 { return }
+    let confidence = std.num.min(g.confidences[top] + 0.05 * (open.len() - 1).to_f64(), 0.95)
+    let said = Phrase.new(g.notes[top].statement)
+    let promoted = !run.reverses(g.notes[top], said) && run.promote(conn, g.notes[top], said, confidence)?
+    for i in open { run.mark(conn, g.ids[i], if promoted { "promoted" } else { "kept" })? }
+}
+priv fn repeated_skill(n: Note, count: u64) -> Skill {
+    let slug = skill_slug(n.statement)
+    let name = if slug.is_empty() { "learned-workflow" } else { slug }
+    let description = hostdb.own(hostdb.take_scalars(n.statement, 180))
+    let head = description.replace("\n", " ")
+    let body = "---\nname: $name\ndescription: $head\ndisable-model-invocation: true\n---\n\n# When to use\n\n${n.statement}\n\n# Procedure\n\n1. Follow the preference above.\n2. Do not widen it to unrelated work.\n\n# Verification\n\n- The result matches the preference.\n\n# Why this was suggested\n\nSeen in $count captured notes.\n"
+    Skill { name, description, body, scope: n.scope.clone(), project: n.project.clone(), why: "Repeated across $count notes." }
+}
+
+priv struct Proposal { name: str, description: str, why: Option<str>, body: Option<str> }
+priv fn read_proposals(input: hostdb.J) -> Vec<Proposal> fails { hostdb.Fault } {
+    let found: Vec<Proposal> = []
+    if !input.has("skillSuggestions") { return found }
+    for given in items(input, "skillSuggestions")? {
+        let v = by_position(given, ["name", "description", "why", "body"], 2)?
+        found.push(Proposal { name: text(v, "name")?, description: text(v, "description")?, why: text_opt(v, "why")?, body: text_opt(v, "body")? })
+    }
+    found
+}
+priv fn proposed_skill(p: Proposal, name: str, bucket: Option<Bucket>) -> Skill {
+    let why = text_or(p.why, "Repeated across saved workflow notes.")
+    let head = p.description.replace("\n", " ")
+    let body = text_or(p.body, "---\nname: $name\ndescription: $head\ndisable-model-invocation: true\n---\n\n# When to use\n\n${p.description}\n\n# Why this was suggested\n\n$why\n")
+    let skill = Skill { name: name.clone(), description: p.description.clone(), body, scope: "global", project: .None, why }
+    if bucket is .Some(b) {
+        skill.scope = b.scope.clone()
+        if b.scope == "project" { skill.project = b.project.clone() }
+    }
+    skill
+}
+
+// Projects that a consolidated note may name: those with notes, candidates or
+// a repository, and every registered one.
+priv fn known_projects(conn: hostdb.Db, entries: [Entry], groups: [Group], keys: Map<str, str>) -> Set<str> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let known: Set<str> = Set.new()
+    for e in entries { if e.project is .Some(id) { let _ = known.insert(id.clone()) } }
+    for g in groups { if g.notes[0].project is .Some(id) { let _ = known.insert(id.clone()) } }
+    for id in keys.keys_view() { let _ = known.insert(id.clone()) }
+    for id in conn.texts(r#"SELECT id FROM projects
+        UNION SELECT DISTINCT project_id FROM memory_candidates
+        WHERE status IN ('pending','conflict') AND project_id IS NOT NULL"#, [])? { if !id.is_empty() && !hostdb.is_home(id) { let _ = known.insert(id.clone()) } }
+    known
+}
+
+priv const DREAM_NAMES: [str; 15] = [
+    "runId", "revision", "now", "projectRepoKeys", "consolidated", "retireIds", "reviewedCandidateIds", "suggestSkills", "skillThreshold",
+    "archiveUnusedDays", "bucket", "modelReview", "appendRun", "expireUnused", "skillSuggestions"
+]
+
+// Write the answer of the model: retire what it replaces, promote its notes,
+// and close the candidates that it saw.
+pub fn consolidate(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let input = by_position(params, DREAM_NAMES, 10)?
+    let id = text(input, "runId")?
+    let revision = text_opt(input, "revision")?
+    let now = text(input, "now")?
+    let keys = repo_keys(input, "projectRepoKeys")?
+    let notes = read_notes(input, "consolidated")?
+    let retire = text_set(input, "retireIds")?
+    let reviewed = texts(input, "reviewedCandidateIds")?
+    let suggest = flag(input, "suggestSkills")?
+    let threshold = count(input, "skillThreshold")?
+    let days = int(input, "archiveUnusedDays")?
+    let bucket = read_bucket(input, "bucket")?
+    let by_model = flag_or(input, "modelReview", false)? || bucket is .Some(_)
+    let append = flag_or(input, "appendRun", false)?
+    let expire = flag_or(input, "expireUnused", true)?
+    let proposals = read_proposals(input)?
+
+    let entries = active_entries(conn)?
+    if revision is .Some(seen) {
+        let current = if bucket is .Some(b) { scoped_revision(conn, entries, b, keys)? } else { unscoped_revision(conn)? }
+        if seen != current { fail hostdb.failed("Memory changed during consolidation. Retry Dream.") }
+    }
+    let inventory = Inventory.new()
+    let projects = repo_projects(conn, keys)?
+    let groups = if by_model { [] } else { candidate_groups(conn, keys, inventory)? }
+    let known = known_projects(conn, entries, groups, keys)?
+    let run = Run.new(now, move entries)
+    // Retire first, so that a new rule does not collide with the ones it replaces.
+    run.retire(conn, retire, expired_ids(conn, now, if expire { days } else { 0 })?)?
+    let accepted = promote_notes(conn, mut run, notes, bucket, keys, projects, known, inventory)?
+
+    let closed: Set<str> = Set.new()
+    for candidate in reviewed { let _ = closed.insert(candidate.clone()) }
+    if by_model {
+        let ids = closed.items()
+        ids.sort()
+        for candidate in ids { run.mark(conn, candidate, "reviewed")? }
+        if suggest {
+            for p in proposals {
+                let name = skill_slug(p.name)
+                if name.len() < 3 || hostdb.trim(p.description).is_empty() { continue }
+                run.suggest(conn, proposed_skill(p, name, bucket))?
+            }
+        }
+    } else {
+        for g in groups {
+            settle_group(conn, mut run, g, accepted, closed)?
+            if suggest && g.ids.len() >= threshold { run.suggest(conn, repeated_skill(g.notes[0], g.ids.len()))? }
+        }
+    }
+    store_run(conn, run, id, append)?
+}
+
+priv fn promote_notes(conn: hostdb.Db, mut run: Run, notes: [Note], bucket: Option<Bucket>, keys: Map<str, str>, projects: Map<str, str>, known: Set<str>, inventory: Inventory)
+    -> Set<str> needs { hostdb.Engine } fails { hostdb.Fault } {
+    let accepted: Set<str> = Set.new()
+    let places: Vec<str> = []
+    let phrases: Vec<Phrase> = []
+    for given in notes {
+        let n = Note {
+            scope: given.scope.clone(), project: given.project.clone(), repo: given.repo.clone(), category: given.category.clone(), statement: given.statement.clone(),
+            quote: given.quote.clone(), polarity: given.polarity.clone(), explicit: given.explicit
+        }
+        // The host knows the bucket. The model only repeats it.
+        if bucket is .Some(b) { n.scope = b.scope.clone(); n.project = b.project.clone(); n.repo = b.repo.clone() }
+        n.normalize()
+        if n.scope == "project" && n.project is .None { if n.repo is .Some(repo) { n.project = projects.get_cloned_str(repo) } }
+        if !n.is_valid(inventory) { continue }
+        if n.project is .Some(project) {
+            let repo = keys.get_cloned_str(project)
+            if !known.contains_str(project) || (n.repo is .Some(_) && hostdb.peek(n.repo) != hostdb.peek(repo)) { continue }
+            if n.repo is .None { n.repo = repo }
+        }
+        let said = Phrase.new(n.statement)
+        if said.key.is_empty() { continue }
+        let place = "${n.scope}\u{0}${if n.project is .Some(x) { "p$x" } else { "" }}\u{0}${if n.repo is .Some(x) { "r$x" } else { "" }}"
+        let repeated = for i in 0..phrases.len() { if places[i] == place && is_near(phrases[i], said) { break true } } else { false }
+        if repeated || run.reverses(n, said) { continue }
+        if run.promote(conn, n, said, 0.85)? { let _ = accepted.insert(group_key(n, said)) }
+        places.push(place)
+        phrases.push(said)
+    }
+    accepted
+}
+
+// Several batches can share one run, which is then undone at once.
+priv fn store_run(conn: hostdb.Db, run: Run, id: str, append: bool) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let suggested = run.undo.suggestions.len().to_i64()
+    let total = Counts { promoted: run.promoted.to_u64(), suggested: suggested.to_u64(), retired: run.retired.to_u64() }
+    let found = false
+    let old_report = ""
+    let old_finished = ""
+    let old_undo: Option<str> = .None
+    if append {
+        let rows = conn.query("SELECT report_json, finished_at, undo_json FROM memory_dream_runs WHERE id=? AND undone=0", [.Text(id)])?
+        defer rows.end()
+        if rows.next()? { found = true; old_report = rows.text(0)?; old_finished = rows.text_opt(1)? ?? ""; old_undo = rows.text_opt(2)? }
+    }
+    let report = ""
+    if found {
+        // The numbers of a stored report can be anything, so they wrap as in Rust.
+        if read_report(old_report) is .Some(old) {
+            total = Counts { promoted: wrap(total.promoted, old.promoted), suggested: wrap(total.suggested, old.suggested), retired: wrap(total.retired, old.retired) }
+        }
+        let undo = if old_undo is .Some(raw) { read_undo(raw) ?? Undo.new() } else { Undo.new() }
+        undo.merge(run.undo)
+        report = total.text()
+        let finished = if hostdb.is_after(old_finished, run.latest) { old_finished } else { run.latest.clone() }
+        let stored = undo.stored()
+        let _ = conn.run("UPDATE memory_dream_runs SET finished_at=?1, report_json=?2, undo_json=?3 WHERE id=?4",
+            [.Text(finished), .Text(report), .Text(stored), .Text(id)])?
+    } else {
+        report = total.text()
+        save_run(conn, id, run.now, .Some(run.latest.clone()), report, .Some(run.undo.stored()), false)?
+    }
+    set_meta(conn, "lastDreamAt", run.now)?
+    let result = hostdb.J.object()
+    result.set_text("report", report)
+    result.set_text("runId", id)
+    result.set("promoted", hostdb.J.unsigned(total.promoted))
+    result.set("retired", hostdb.J.unsigned(total.retired))
+    result.set("suggested", hostdb.J.unsigned(total.suggested))
+    result.set("batchPromoted", .Int(run.promoted))
+    result.set("batchRetired", .Int(run.retired))
+    result.set("batchSuggested", .Int(suggested))
+    result.set("touchedIds", hostdb.J.strings(run.updated.items_view()))
+    result
+}
+@overflow(wrap)
+priv fn wrap(a: u64, b: u64) -> u64 { a + b }
+
+pub fn undo_dream(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let id = hostdb.need_text(params, "id")?
+    let now = hostdb.need_text(params, "now")?
+    let result = hostdb.J.object()
+    let finished = ""
+    let raw = ""
+    {
+        let rows = conn.query(r#"SELECT COALESCE(finished_at, started_at), undo_json FROM memory_dream_runs
+            WHERE id=? AND undone=0 AND undo_json IS NOT NULL"#, [.Text(id)])?
+        defer rows.end()
+        if !rows.next()? { result.set("ok", .Bool(false)); return result }
+        finished = rows.text(0)?
+        raw = rows.text(1)?
+    }
+    let undo = read_undo(raw) catch { hostdb.Fault { .. } => fail hostdb.failed("Invalid Dream undo snapshot") }
+    let current: Map<str, Entry> = Map.new()
+    for e in all_entries(conn)? {
+        // What the user or a later Dream wrote stays, and so does a deletion.
+        if !e.locked && !hostdb.is_after(e.updated, finished) { current.insert(e.id.clone(), e.to_copy()) }
+    }
+    for key in undo.created { if current.contains_str(key) { remove(conn, key, now, true)? } }
+    for old in undo.restore {
+        let .Some(latest) = current.get_view_str(old.id) else { continue }
+        let e = old.to_copy()
+        e.updated = now.clone()
+        e.uses = latest.uses
+        e.used_at = latest.used_at.clone()
+        e.save(conn)?
+    }
+    for key in undo.suggestions { let _ = conn.run_cached("DELETE FROM memory_skill_suggestions WHERE id=? AND status='suggested'", [.Text(key)])? }
+    for key in undo.candidates { let _ = conn.run_cached(r#"UPDATE memory_candidates SET status='pending'
+        WHERE id=? AND status IN ('promoted','reviewed','kept')"#, [.Text(key)])? }
+    for key in undo.conflicts { let _ = conn.run_cached(r#"UPDATE memory_candidates SET status='conflict'
+        WHERE id=? AND status IN ('promoted','reviewed','kept')"#, [.Text(key)])? }
+    let _ = conn.run("UPDATE memory_dream_runs SET undone=1 WHERE id=?", [.Text(id)])?
+    result.set("ok", .Bool(true))
+    result
+}

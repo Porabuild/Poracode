@@ -1,0 +1,86 @@
+namespace hostdb.memory
+
+// An edit from another device. It never brings back a deleted note or moves
+// one, so its scope is checked against the row that it changes.
+pub fn edit_catalog(conn: hostdb.Db, input: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let project = input.owned_at("projectId")
+    if project is .Some(id) {
+        if !conn.holds("SELECT EXISTS(SELECT 1 FROM projects WHERE id=?)", [.Text(id)])? { return hostdb.tagged("refusal", "project_not_found") }
+    }
+    let id = input.owned_at("id")
+    let old = if id is .Some(s) { find_entry(conn, s)? } else { Option<Entry>.None }
+    if input.is_text("action", "save") {
+        let whole = input.is_text("scope", "global")
+        if old is .Some(e) {
+            if !input.is_text("scope", e.scope) || hostdb.peek(e.project) != hostdb.peek(project) { return hostdb.tagged("refusal", "memory_scope_conflict") }
+        } else if id is .Some(_) { return hostdb.tagged("refusal", "memory_not_found") } else if input.is_text("scope", "project") && real_project(project) is .None {
+            return hostdb.tagged("refusal", "invalid_memory_scope")
+        }
+        if whole && (project is .Some(_) || input.is_text("category", "project")) { return hostdb.tagged("refusal", "invalid_memory_scope") }
+        return save_user(conn, input)?
+    }
+    if !input.is_text("action", "delete") { fail hostdb.failed("Invalid catalog action") }
+    if project is .Some(_) {
+        if old is .Some(e) {
+            let real = real_project(project)
+            let repo = if real is .None { Option<str>.None } else { input.owned_at("repoKey") }
+            if e.archived || !e.applies(real, repo) { return hostdb.tagged("refusal", "memory_not_found") }
+        }
+    }
+    let _ = delete_entry(conn, input)?
+    let done = hostdb.J.object()
+    done.set("ok", .Bool(true))
+    done
+}
+
+priv const SAVE_NAMES: [str; 12] = ["id", "scope", "projectId", "repoKey", "hostRepoKey", "category", "summary", "body", "polarity", "pinned", "quote", "now"]
+
+// A note that the user wrote or edited. It is locked: no capture and no Dream
+// may change it. Use and creation come from the version that is stored now.
+pub fn save_user(conn: hostdb.Db, given: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let input = by_position(given, SAVE_NAMES, SAVE_NAMES.len())?
+    let given_id = text_opt(input, "id")?
+    let scope = text(input, "scope")?
+    let project = text_opt(input, "projectId")?
+    let repo = text_opt(input, "repoKey")?
+    let host_repo = text_opt(input, "hostRepoKey")?
+    let category = text(input, "category")?
+    let summary = text(input, "summary")?
+    let body = text(input, "body")?
+    let polarity = text(input, "polarity")?
+    let pinned = flag(input, "pinned")?
+    let quote = text_opt(input, "quote")?
+    let now = text(input, "now")?
+    let id = if given_id is .Some(s) { s.clone() } else { hostdb.new_uuid()? }
+    let old = find_entry(conn, id)?
+    // Notes reach prompts and other hosts, so nothing secret may be stored.
+    let privacy = Privacy.new()
+    let clean = privacy.clean(summary)
+    let clean_body = if body == summary { clean.clone() } else { privacy.clean(body) }
+    if quote is .Some(s) { quote = .Some(privacy.clean(s)) }
+    if clean.is_empty() { fail hostdb.failed("Memory text is empty.") }
+    if scope == "global" {
+        if category == "project" { fail hostdb.failed("Project memories require project scope.") }
+        project = .None
+        repo = .None
+    } else if scope == "project" {
+        if repo is .None { if old is .Some(e) { if e.scope == "project" && hostdb.peek(e.project) == hostdb.peek(project) { repo = e.repo.clone() } } }
+        if real_project(project) is .None && repo is .None { fail hostdb.failed("Pick a project for a project memory.") }
+        if repo is .None { repo = host_repo.clone() }
+    } else { fail hostdb.failed("Invalid memory scope") }
+    let entry = Entry {
+        id, scope, project, repo, category, summary: clean, body: clean_body, confidence: 1.0, polarity, quote, locked: true, pinned, archived: false,
+        uses: 0, used_at: .None, created: now.clone(), updated: now, source: "user"
+    }
+    let had_repo = false
+    if old is .Some(e) {
+        entry.uses = e.uses
+        entry.used_at = e.used_at.clone()
+        entry.created = e.created.clone()
+        had_repo = e.repo is .Some(_)
+    }
+    entry.save(conn)?
+    // Saving keeps a stored repository. A move to another project must not.
+    if entry.repo is .None && had_repo { let _ = conn.run("UPDATE memory_entries SET repo_key=NULL WHERE id=?", [.Text(entry.id)])? }
+    entry.value()
+}

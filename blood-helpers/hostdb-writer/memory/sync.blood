@@ -1,0 +1,161 @@
+namespace hostdb.memory
+
+priv struct State { entries: Vec<Entry>, tombstones: Vec<Tombstone> }
+priv fn read_tombstone(given: hostdb.J) -> Tombstone fails { hostdb.Fault } {
+    let v = by_position(given, ["id", "scope", "projectId", "repoKey", "deletedAt"], 5)?
+    Tombstone { id: text(v, "id")?, scope: text(v, "scope")?, project: text_opt(v, "projectId")?, repo: text_opt(v, "repoKey")?, deleted: text(v, "deletedAt")? }
+}
+priv fn read_state(input: hostdb.J) -> Option<State> fails { hostdb.Fault } {
+    let .Some(given) = input.present("state") else { return .None }
+    let v = by_position(given, ["entries", "tombstones"], 2)?
+    .Some(State { entries: [read_entry(e)? for e in items(v, "entries")?], tombstones: [read_tombstone(t)? for t in items(v, "tombstones")?] })
+}
+
+// The place of a note that means the same on every host: nothing for a global
+// one, or its repository. None for a note that only this host understands.
+priv fn shared_place(scope: str, repo: Option<str>) -> Option<str> {
+    if scope == "global" { return .Some("") }
+    if scope == "project" { if repo is .Some(s) { if !hostdb.trim(s).is_empty() { return .Some(hostdb.own(s)) } } }
+    .None
+}
+priv fn Entry.place(e: Entry) -> Option<str> { shared_place(e.scope, e.repo) }
+priv fn Tombstone.place(t: Tombstone) -> Option<str> { shared_place(t.scope, t.repo) }
+
+// Everything that is stored, with the repository of each project note.
+priv fn snapshot(conn: hostdb.Db, keys: Map<str, str>) -> State needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let entries = all_entries(conn)?
+    for i in 0..entries.len() {
+        if entries[i].scope == "global" { entries[i].project = .None; entries[i].repo = .None; continue }
+        if entries[i].repo is .Some(_) { continue }
+        let known = if entries[i].project is .Some(id) { keys.get_cloned_str(id) } else { Option<str>.None }
+        let .Some(repo) = known else { continue }
+        let _ = conn.run_cached("UPDATE memory_entries SET repo_key=?1 WHERE id=?2 AND repo_key IS NULL", [.Text(repo), .Text(entries[i].id)])?
+        entries[i].repo = .Some(repo)
+    }
+    let tombstones: Vec<Tombstone> = []
+    let rows = conn.cached("SELECT id,scope,project_id,repo_key,deleted_at FROM memory_tombstones", [])?
+    defer rows.end()
+    while rows.next()? {
+        let t = Tombstone { id: rows.text(0)?, scope: rows.text(1)?, project: rows.text_opt(2)?, repo: rows.text_opt(3)?, deleted: rows.text(4)? }
+        if t.scope == "global" { t.project = .None; t.repo = .None } else if t.repo is .None { if t.project is .Some(id) { t.repo = keys.get_cloned_str(id) } }
+        tombstones.push(t)
+    }
+    State { entries, tombstones }
+}
+// What another host can use.
+priv fn State.shown(s: State) -> hostdb.J {
+    let entries: Vec<hostdb.J> = []
+    for e in s.entries { if e.place() is .Some(_) { if !(e.scope == "global" && e.category == "project") { entries.push(e.value()) } } }
+    let tombstones: Vec<hostdb.J> = []
+    for t in s.tombstones {
+        if t.place() is .None { continue }
+        let v = hostdb.J.object()
+        v.set_text("id", t.id)
+        v.set_text("scope", t.scope)
+        v.set("projectId", hostdb.J.maybe(t.project))
+        v.set("repoKey", hostdb.J.maybe(t.repo))
+        v.set_text("deletedAt", t.deleted)
+        tombstones.push(v)
+    }
+    let result = hostdb.J.object()
+    result.set("entries", .Arr(entries))
+    result.set("tombstones", .Arr(tombstones))
+    result
+}
+
+// The later write wins, then the user's own note, then the smaller id.
+priv fn wins(a: Entry, b: Entry) -> bool {
+    then(std.text.cmp(a.updated, b.updated), then(order(if a.locked { 1 } else { 0 }, if b.locked { 1 } else { 0 }), std.text.cmp(b.id, a.id))) is .Greater
+}
+
+// The rows of this host during a merge, by id and by what they say.
+priv struct Merge { rows: Map<str, Entry>, graves: Map<str, Tombstone>, meanings: Map<str, str>, changed: bool }
+priv fn meaning(place: str, e: Entry) -> str { "$place\u{0}${normal_words(e.summary)}" }
+
+priv fn Merge.bury_all(mut m: Merge, conn: hostdb.Db, incoming: [Tombstone], projects: Map<str, str>) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    for given in incoming {
+        let .Some(place) = given.place() else { continue }
+        if m.graves.get_view_str(given.id) is .Some(old) { if hostdb.peek(old.place()) != .Some(place) || !hostdb.is_after(given.deleted, old.deleted) { continue } }
+        let t = Tombstone { id: given.id.clone(), scope: given.scope.clone(), project: given.project.clone(), repo: given.repo.clone(), deleted: given.deleted.clone() }
+        if m.rows.get_view_str(given.id) is .Some(old) {
+            if hostdb.peek(old.place()) != .Some(place) || hostdb.is_after(old.updated, given.deleted) { continue }
+            remove(conn, given.id, given.deleted, true)?
+            let _ = m.rows.shift_remove(given.id)
+        } else {
+            t.project = projects.get_cloned_str(place)
+            if t.scope == "global" { t.repo = .None }
+            bury(conn, t)?
+        }
+        let id = t.id.clone()
+        m.graves.insert(id, t)
+        // Also the deletion of an unknown note has to reach the next host.
+        m.changed = true
+    }
+}
+
+// Two notes that say the same are one. An active one stands for them.
+priv fn Merge.index(mut m: Merge) {
+    let rows = m.rows.values_view()
+    let found: Map<str, str> = Map.new()
+    for e in rows {
+        let .Some(place) = e.place() else { continue }
+        let key = meaning(place, e)
+        let take = true
+        if found.get_view_str(key) is .Some(id) { if m.rows.get_view_str(id) is .Some(known) { take = known.archived && !e.archived } }
+        if take { found.insert(key, e.id.clone()) }
+    }
+    m.meanings = found
+}
+
+priv fn Merge.take(mut m: Merge, conn: hostdb.Db, given: Entry, projects: Map<str, str>) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let e = given.to_copy()
+    if e.scope == "global" {
+        if e.category == "project" { return }
+        e.repo = .None
+    }
+    let .Some(place) = e.place() else { return }
+    if m.graves.get_view_str(e.id) is .Some(t) { if hostdb.peek(t.place()) != .Some(place) || !hostdb.is_after(e.updated, t.deleted) { return } }
+    e.project = projects.get_cloned_str(place)
+    let key = meaning(place, e)
+    let same = if m.rows.contains_str(e.id) { Option.Some(e.id.clone()) } else { m.meanings.get_cloned_str(key) }
+    let old = Option<Entry>.None
+    if same is .Some(id) { if m.rows.get_view_str(id) is .Some(row) { old = .Some(row.to_copy()) } }
+    if old is .Some(row) {
+        if hostdb.peek(row.place()) != .Some(place) || !wins(e, row) { return }
+        let old_key = meaning(place, row)
+        if hostdb.peek(m.meanings.get_cloned_str(old_key)) == .Some(row.id) { let _ = m.meanings.remove(old_key) }
+        if row.id != e.id {
+            remove(conn, row.id, row.updated, true)?
+            let _ = m.rows.shift_remove(row.id)
+            m.graves.insert(row.id.clone(), Tombstone { id: row.id.clone(), scope: row.scope.clone(), project: row.project.clone(), repo: row.repo.clone(), deleted: row.updated.clone() })
+        }
+    }
+    e.save(conn)?
+    m.changed = true
+    m.meanings.insert(key, e.id.clone())
+    let id = e.id.clone()
+    m.rows.insert(id, e)
+}
+
+pub fn sync(conn: hostdb.Db, given: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let input = by_position(given, ["projectRepoKeys", "state", "omitSnapshot"], 2)?
+    let keys = repo_keys(input, "projectRepoKeys")?
+    let incoming = read_state(input)?
+    let omit = flag_or(input, "omitSnapshot", false)?
+    let local = snapshot(conn, keys)?
+    let .Some(other) = incoming else { return local.shown() }
+    let projects = registered_repos(conn, keys)?
+    let m = Merge { rows: Map.new(), graves: Map.new(), meanings: Map.new(), changed: false }
+    for e in local.entries { m.rows.insert(e.id.clone(), e.to_copy()) }
+    for t in local.tombstones {
+        m.graves.insert(t.id.clone(), Tombstone { id: t.id.clone(), scope: t.scope.clone(), project: t.project.clone(), repo: t.repo.clone(), deleted: t.deleted.clone() })
+    }
+    m.bury_all(conn, other.tombstones, projects)?
+    m.index()
+    for e in other.entries { m.take(conn, e, projects)? }
+    let result = hostdb.J.object()
+    result.set("changed", .Bool(m.changed))
+    let none = State { entries: [], tombstones: [] }
+    result.set("state", if omit { none.shown() } else { snapshot(conn, keys)?.shown() })
+    result
+}

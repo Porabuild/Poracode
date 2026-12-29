@@ -22,3 +22,20 @@ test "RFC 4231 HMAC case one and fail closed on missing key" {
         assert random(32) != random(32)
     }
 }
+
+test "a digest of parts is the digest of the whole" {
+    provide { Native, Digests } {
+        let whole = Vec.filled<u8>(100000, 7)
+        for size in [1u64, 63, 64, 65, 99999] {
+            let state = Digests.open()
+            assert state != 0
+            assert Digests.add(state, whole.view_range(0, size)) == 1 && Digests.add(state, whole.view_range(size, 100000)) == 1
+            let sum = Vec.filled<u8>(32, 0)
+            assert Digests.end(state, mut sum.slice_mut(0, 32)) == 1
+            assert sha256(whole) == .Some(sum)
+        }
+        let unused = Digests.open()
+        let none = Vec.filled<u8>(1, 0)
+        assert Digests.end(unused, mut none.slice_mut(0, 0)) == 0
+    }
+}

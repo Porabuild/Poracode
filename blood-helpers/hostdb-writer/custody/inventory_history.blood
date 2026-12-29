@@ -1,0 +1,121 @@
+namespace hostdb.custody
+
+// Equal members, where a missing one differs from null.
+priv fn is_identical(a: hostdb.J, b: hostdb.J, key: str) -> bool { a.has(key) == b.has(key) && a.same_at(b, key) }
+
+priv fn is_proven_retired(item: hostdb.J) -> bool { item.is_text("state", "retired") && proof_at(item, "proof") }
+priv fn is_claimed_by(claims: [hostdb.J], generation: str) -> bool {
+    for claim in claims { if generation_of(claim) == generation { return true } }
+    false
+}
+priv fn is_launched(launches: [hostdb.J], item: hostdb.J) -> bool {
+    for launch in launches { if launch.same_at(item, "operationId") || launch.same_at(item, "operationSeq") { return true } }
+    false
+}
+priv fn has_twin(items: [hostdb.J], at: u64) -> bool {
+    for i in 0..items.len() { if i != at && is_same_process(items[at], items[i]) { return true } }
+    false
+}
+priv fn holds_lease_or_job(claim: hostdb.J, item: hostdb.J) -> bool {
+    claim.same_at(item, "leaseId") || (!is_blank(claim, "jobName") && claim.same_at(item, "jobName"))
+}
+
+// A retired process that no claim, launch or other row knows.
+priv fn is_proven_orphan(inventory: Inventory, items: [hostdb.J], at: u64, root: str) -> bool {
+    let item = items[at]
+    let generation = generation_of(item)
+    if is_claimed_by(inventory.claims, generation) || !item.is_text("operationId", generation) || !is_job_of(root, generation, item)
+        || is_blank(item, "pid") != is_blank(item, "creationTicks") || !is_proven_retired(item) { return false }
+    for claim in inventory.claims {
+        if holds_lease_or_job(claim, item) { return false }
+        if !claim.is_text("state", "retired") && (claim.same_at(item, "scopeKey") || is_same_process(item, claim)) { return false }
+    }
+    !is_launched(inventory.launches, item) && !has_twin(items, at)
+}
+
+// Rows that an older inventory of this store accepted as such orphans.
+priv fn attested_orphans(inventory: Inventory, root: str, store: str) -> Vec<hostdb.J> {
+    let found: Vec<hostdb.J> = []
+    for snapshot in inventory.snapshots {
+        if !snapshot.is_text("rootId", root) || !snapshot.is_text("executorStoreId", store) { continue }
+        let sequences = snapshot.array_at("provenRetiredOrphanOperationSeqs") ?? []
+        for item in snapshot.array_at("items") ?? [] {
+            let .Some(own) = item.get("operationSeq") else { continue }
+            for sequence in sequences { if own.same(sequence) { found.push(item.clone()); break } }
+        }
+    }
+    found
+}
+priv fn is_historical_orphan(inventory: Inventory, items: [hostdb.J], at: u64, attested: [hostdb.J]) -> bool {
+    let item = items[at]
+    if is_claimed_by(inventory.claims, generation_of(item)) || !is_proven_retired(item) { return false }
+    let known = for old in attested {
+        let same = proof_at(old, "proof")
+        for key in ["executionGenerationId", "operationId", "operationSeq", "scopeKey", "leaseId", "pid", "creationTicks", "jobName", "state"] {
+            if !is_identical(old, item, key) { same = false }
+        }
+        if same { break true }
+    } else { false }
+    if !known || is_launched(inventory.launches, item) { return false }
+    for i in 0..inventory.claims.len() {
+        let claim = inventory.claims[i]
+        if holds_lease_or_job(claim, item) { return false }
+        if claim.is_text("state", "retired") { continue }
+        if is_same_process(item, claim) { return false }
+        // A claim that came later may reuse the scope.
+        if inventory.launches[inventory.launch_of[i]].int_at("operationSeq") is .Some(n) {
+            if claim.same_at(item, "scopeKey") && n <= sequence_of(item) { return false }
+        }
+    }
+    !has_twin(items, at)
+}
+
+// The row repeats the end of a claim that is already retired.
+priv fn is_known_end(inventory: Inventory, item: hostdb.J, root: str) -> bool {
+    let generation = generation_of(item)
+    for i in 0..inventory.claims.len() {
+        let claim = inventory.claims[i]
+        if generation_of(claim) != generation { continue }
+        let launch = inventory.launches[inventory.launch_of[i]]
+        if !claim.is_text("state", "retired") || is_blank(claim, "executorInstanceId") || launch.is_text("state", "rejected") { return false }
+        for key in ["pid", "creationTicks", "jobName"] { if !is_blank(claim, key) && !claim.same_at(item, key) { return false } }
+        return launch.same_at(item, "operationId") && launch.same_at(item, "operationSeq") && claim.same_at(item, "leaseId") && claim.same_at(item, "scopeKey")
+            && is_blank(item, "pid") == is_blank(item, "creationTicks") && is_job_of(claim.str_at("rootId") ?? root, generation, item) && is_proven_retired(item)
+    }
+    false
+}
+
+// Another row of the scope may still run.
+priv fn is_scope_shared(items: [hostdb.J], at: u64) -> bool {
+    for i in 0..items.len() {
+        if i != at && items[i].same_at(items[at], "scopeKey") && !hostdb.listed(["retired", "not-admitted"], items[i].text_at("state")) { return true }
+    }
+    false
+}
+
+// Find the rows that already carry the proof of an old retirement.
+pub fn classify(mut inventory: Inventory) {
+    let root = inventory.input.text_at("rootId")
+    let store = inventory.input.text_at("executorStoreId")
+    let items = inventory.input.array_at("items") ?? []
+    let attested = attested_orphans(inventory, root, store)
+    let orphans: Set<str> = Set.new()
+    let historical: Set<str> = Set.new()
+    let retirements: Set<str> = Set.new()
+    let releasable: Set<str> = Set.new()
+    for i in 0..items.len() {
+        let generation = generation_of(items[i])
+        let orphan = is_proven_orphan(inventory, items, i, root)
+        let old = is_historical_orphan(inventory, items, i, attested)
+        if orphan { let _ = orphans.insert(generation.clone()) }
+        if old { let _ = historical.insert(generation.clone()) }
+        if orphan && !is_scope_shared(items, i) { let _ = releasable.insert(generation.clone()) }
+        if orphan || old || items[i].is_text("state", "not-admitted") || is_known_end(inventory, items[i], root) {
+            let _ = retirements.insert(generation.clone())
+        }
+    }
+    inventory.proven_orphans = orphans
+    inventory.historical_orphans = historical
+    inventory.retirements = retirements
+    inventory.releasable = releasable
+}

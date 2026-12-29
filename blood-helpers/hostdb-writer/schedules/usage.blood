@@ -1,0 +1,51 @@
+namespace hostdb.schedules
+
+priv const ADD_EVENT: str = "INSERT INTO usage_events (ts, kind, provider, model, mode, fast, effort, name, value, cost_details) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+
+priv fn append_usage(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let events = params.array_at("events") ?? []
+    if events.is_empty() { return .Null }
+    conn.begin_deferred()?
+    defer conn.finish()
+    for e in events {
+        if !e.is_object() { continue }
+        let details = e.script_at("costDetails")
+        let _ = conn.run_cached(ADD_EVENT, [int_of(e, "ts", 0), text_of(e, "kind"), e.text_arg("provider"), e.text_arg("model"), e.text_arg("mode"), hostdb.flag(e.is_true("fast")),
+                                            e.text_arg("effort"), e.text_arg("name"), .Real(e.real_at("value") ?? 1.0), hostdb.text_or_null(details)])?
+    }
+    conn.commit()?
+    .Null
+}
+
+// A thread that is gone, or that cannot be read, has no usage.
+priv fn readable_agent(conn: hostdb.Db, id: str) -> Option<hostdb.writes.ThreadAgent> needs { hostdb.Sqlite } {
+    try { hostdb.writes.thread_agent(conn, id)? } catch { hostdb.Fault { .. } => .None }
+}
+
+// One sample of the token use of a thread.
+priv fn record_sample(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite, std.sys.Clock } fails { hostdb.Fault } {
+    let thread = hostdb.need_text(params, "threadId")?
+    let usage = if params.has("usage") { params.copy_at("usage") } else { params.clone() }
+    if !usage.is_object() { fail hostdb.failed("usage must be an object") }
+    let .Some(agent) = readable_agent(conn, thread) else { return .Null }
+    let model = (hostdb.read_json(agent.config) ?? hostdb.J.Null).owned_at("model")
+    let helper = usage.object_at("helper")
+    let provider = agent.kind.clone()
+    if helper is .Some(h) { provider = h.owned_at("agentKind") ?? provider }
+    let at = usage.int_at("occurredAt") ?? hostdb.writes.now_of(params)
+    let counter = hostdb.need_int(usage, "counter", "usage.counter must be a number")?
+    let sample = hostdb.writes.Sample {
+        provider: provider.clone(), scope: usage.owned_at("scopeId") ?? "", epoch: usage.int_at("epoch") ?? 0, counter, fresh: usage.is_true("fresh"),
+        cumulative: usage.is_text("counterKind", "cumulative"), id: usage.owned_at("sampleId") ?? "", at,
+        tokens: hostdb.writes.tokens_of(usage.get("tokens")), cost: hostdb.writes.money_of(usage.get("cost"))
+    }
+    conn.begin_deferred()?
+    defer conn.finish()
+    if hostdb.writes.count_sample(conn, sample)? is .Some(counted) {
+        let done = hostdb.writes.account_sample(conn, thread, provider, usage.owned_at("model"), model, helper, counted, at)?
+        let _ = conn.run_cached(ADD_EVENT, [.Int(at), .Text("tokens_v2"), .Text(provider), hostdb.text_or_null(done.model), .Null, .Int(0), .Null, .Null, .Real(done.amount.to_f64()), .Text(done.details)])?
+    }
+    // A sample that adds nothing may still have stored a new total.
+    conn.commit()?
+    .Null
+}

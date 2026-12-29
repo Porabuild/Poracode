@@ -1,0 +1,86 @@
+namespace hostdb
+
+// split_whitespace
+pub fn words(s: str) -> Vec<str> {
+    let found: Vec<str> = []
+    let start: u64 = 0
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        if is_space(d.c) {
+            if at > start { found.push(s[start..at].clone()) }
+            start = at + d.len
+        }
+        at += d.len
+    }
+    if s.len() > start { found.push(s[start..s.len()].clone()) }
+    found
+}
+
+pub shareable extern service Os {
+    fn text(code: i32, mut out: [u8]) -> i32 = "pc_os_text"
+    fn peak() -> i64 = "pc_os_peak"
+}
+
+// The code that the system gives for a kind of failure.
+priv fn os_code(kind: std.sys.IoKind) -> i32 {
+    let windows = std.os.target() is .Windows
+    let mac = std.os.target() is .MacOs
+    match kind {
+        .NotFound => 2,
+        .Denied => if windows { 5 } else { 13 },
+        .NotPermitted => 1,
+        .Exists => if windows { 183 } else { 17 },
+        .NotDir => if windows { 267 } else { 20 },
+        .IsDir => if windows { 5 } else { 21 },
+        .Invalid => if windows { 87 } else { 22 },
+        .NotEmpty => if windows { 145 } else if mac { 66 } else { 39 },
+        .TimedOut => if windows { 258 } else if mac { 60 } else { 110 },
+        .BrokenPipe => if windows { 109 } else { 32 },
+        .WouldBlock => if windows { 33 } else if mac { 35 } else { 11 },
+        .UnexpectedEof => 0,
+        .Other { code } => code
+    }
+}
+pub fn os_text(code: i32) -> str needs { Os } {
+    let bytes = Vec.filled<u8>(1024, 0)
+    let size = Os.text(code, mut bytes.slice_mut(0, 1024)).to_u64()
+    "${std.text.from_utf8_lossy(bytes.view_of()[0..size])} (os error $code)"
+}
+// std::io::Error as text
+pub fn io_text(e: std.sys.IoError) -> str needs { Os } {
+    if e.kind is .UnexpectedEof { return "failed to fill whole buffer" }
+    os_text(os_code(e.kind))
+}
+
+// One line on standard error. False when nobody reads it: a closed pipe must
+// not end the program by a signal.
+pub fn tell(line: str) -> bool needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_err_bytes_no_sigpipe(std.bytes.of_str("$line\n"))?; true } catch { std.sys.IoError { .. } => false }
+}
+// The report of a failed run, and its exit status. Without a reader of the
+// report it is the one of a Rust panic.
+pub fn complain(code: str, message: str, status: u8) -> u8 needs { std.sys.Stdio } { if tell("error[$code]: $message") { status } else { 101 } }
+
+// Everything an operation may use.
+pub bundle Engine = { Sqlite, Os, Zlib, oscrypto.Native, std.sys.Clock, std.sys.Fs }
+
+pub fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    let found: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
+    if found is .Some(s) { s.kind is .Dir } else { false }
+}
+// std::fs::create_dir_all: the error is the one of the deepest folder that the
+// system refused, not of the first that exists.
+pub fn make_dirs(path: str) needs { std.sys.Fs, Os } fails { Fault } {
+    if path.is_empty() { return }
+    let made: Result<(), std.sys.IoError> = try std.sys.Fs.create_dir_mode(path, 511)
+    if made is .Err(e) {
+        if e.kind is .NotFound {
+            let parent = std.path.parent_in(std.path.host_flavor(), path) ?? ""
+            if parent == path { fail failed("failed to create whole tree") }
+            make_dirs(parent)?
+            made = try std.sys.Fs.create_dir_mode(path, 511)
+        }
+    }
+    if made is .Err(e) { if !is_dir(path) { fail failed(io_text(e)) } }
+}

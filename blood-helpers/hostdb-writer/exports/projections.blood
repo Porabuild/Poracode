@@ -1,0 +1,55 @@
+namespace hostdb.exports
+
+// Repair of stored payloads whose format and origin are proved. It is chosen
+// from the snapshot that the caller reads, never from the payload alone.
+
+const HAS_ORIGIN: str = r#"SELECT EXISTS(SELECT 1 FROM thread_runtime_item_payload_origins o
+         JOIN thread_runtime_items i ON i.thread_id = o.thread_id AND i.item_id = o.item_id
+         WHERE o.thread_id = ? AND o.item_id = ? AND o.format_owner_key = ?
+           AND o.origin_format_version = 1 AND i.type = ?
+           AND NOT EXISTS (SELECT 1 FROM thread_runtime_item_stream_state s
+             WHERE s.thread_id = o.thread_id AND s.item_id = o.item_id AND s.elided_chars > 0))"#
+
+priv fn applies(conn: hostdb.Db, thread: str, item: str, kind: str, size: i64) -> bool needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if kind != CREATED_ITEM || size < 0 || size > MAX_STORED_UNITS { return false }
+    let rows = conn.cached(HAS_ORIGIN, [.Text(thread), .Text(item), .Text(CREATED_OWNER), .Text(kind)])?
+    defer rows.end()
+    rows.expect()?
+    rows.flag(0)?
+}
+
+// How many bytes the repair of an item can add.
+pub fn expansion(conn: hostdb.Db, thread: str, item: str, kind: str) -> i64 needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let found = applies(conn, thread, item, kind, 0) catch { f => fail f.plain() }
+    if found { 16 } else { 0 }
+}
+
+// The stored bytes of the origins of all items, or of the newest ones.
+pub fn origin_bytes(conn: hostdb.Db, thread: str, newest: Option<i64>) -> i64 needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if newest == .Some(0) { return 0 }
+    let chosen = if newest is .Some(_) { " AND o.item_id IN (SELECT item_id FROM thread_runtime_items WHERE thread_id = ?1 ORDER BY position DESC LIMIT ?4)" } else { "" }
+    let sql = "SELECT COALESCE(SUM(length(CAST(o.item_id AS BLOB)) + length(CAST(o.format_owner_key AS BLOB))),0)
+        FROM thread_runtime_item_payload_origins o JOIN thread_runtime_items i ON i.thread_id = o.thread_id AND i.item_id = o.item_id
+        WHERE o.thread_id = ?1 AND o.format_owner_key = ?2 AND o.origin_format_version = 1 AND i.type = ?3 $chosen
+        AND NOT EXISTS (SELECT 1 FROM thread_runtime_item_stream_state s
+            WHERE s.thread_id = o.thread_id AND s.item_id = o.item_id AND s.elided_chars > 0)"
+    if newest is .Some(limit) { return conn.int(sql, [.Text(thread), .Text(CREATED_OWNER), .Text(CREATED_ITEM), .Int(limit)])? }
+    conn.int(sql, [.Text(thread), .Text(CREATED_OWNER), .Text(CREATED_ITEM)])?
+}
+
+// Repair an export payload. `size` is the length of its stored JSON.
+pub fn project_payload(conn: hostdb.Db, thread: str, item: str, kind: str, move payload: hostdb.J, size: i64) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if applies(conn, thread, item, kind, size)? { let _ = recount(mut payload, size) }
+    payload
+}
+// The same for a payload in ordinary texts. `delta` is what its images add to
+// the length of the stored JSON.
+pub fn project_for_read(conn: hostdb.Db, thread: str, item: str, kind: str, mut payload: hostdb.J, raw: str, delta: i64) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if kind != CREATED_ITEM { return }
+    let size = std.num.max(hostdb.js_len(raw).to_i64() + delta, 0)
+    let found = applies(conn, thread, item, kind, size) catch { f => fail f.plain() }
+    if !found { return }
+    let .Some(copy) = parse(payload.script()) else { return }
+    if !recount(mut copy, size) { return }
+    payload = hostdb.parse_json(written(copy)) catch { hostdb.Unreadable { message } => fail hostdb.failed(message) }
+}

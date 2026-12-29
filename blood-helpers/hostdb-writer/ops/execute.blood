@@ -1,0 +1,23 @@
+namespace hostdb.ops
+
+// The operations of the storage protocol. Each group answers its own names.
+pub fn execute(conn: hostdb.Db, op: str, params: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    if op == "ping" {
+        let v = hostdb.J.object()
+        v.set("pong", .Bool(true))
+        return v
+    }
+    let custody = hostdb.custody.execute(conn, op, params)?
+    if move custody is .Some(v) { return v }
+    let history = hostdb.history.execute(conn, op, params)?
+    if move history is .Some(v) { return v }
+    let memory = hostdb.memory.execute(conn, op, params)?
+    if move memory is .Some(v) { return v }
+    let reads = hostdb.reads.execute(conn, op, params)?
+    if move reads is .Some(v) { return v }
+    let schedules = hostdb.schedules.execute(conn, op, params)?
+    if move schedules is .Some(v) { return v }
+    let writes = hostdb.writes.execute(conn, op, params)?
+    if move writes is .Some(v) { return v }
+    fail hostdb.Fault { code: "unknown-op", message: "unknown op: $op" }
+}

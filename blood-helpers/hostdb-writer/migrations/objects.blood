@@ -1,0 +1,268 @@
+namespace hostdb.migrations
+
+pub const HEAD_CHARS: i64 = 256000
+pub const HEAD_BLOCK_CHARS: i64 = 8192
+// ceil((HEAD_CHARS + 1) / HEAD_BLOCK_CHARS)
+pub const HEAD_MAX_BLOCKS: i64 = 32
+
+pub fn create_runtime_stream_head_schema(conn: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    conn.batch("
+    CREATE TABLE IF NOT EXISTS thread_runtime_item_stream_heads (
+      head_id INTEGER PRIMARY KEY,
+      thread_id TEXT NOT NULL,
+      item_id TEXT NOT NULL,
+      stream_key TEXT NOT NULL,
+      stream_order INTEGER NOT NULL CHECK(stream_order >= 0),
+      seed_chars INTEGER NOT NULL CHECK(seed_chars >= 0),
+      head_chars INTEGER NOT NULL CHECK(head_chars BETWEEN 0 AND ${HEAD_CHARS + 1} AND head_chars >= seed_chars),
+      next_seq INTEGER NOT NULL CHECK(next_seq BETWEEN 0 AND ${HEAD_MAX_BLOCKS}),
+      open_seq INTEGER,
+      open_chars INTEGER NOT NULL CHECK(open_chars BETWEEN 0 AND ${HEAD_BLOCK_CHARS - 1}),
+      head_wire_bytes INTEGER NOT NULL CHECK(head_wire_bytes BETWEEN 0 AND head_chars * 6),
+      head_json_units INTEGER NOT NULL CHECK(head_json_units BETWEEN 0 AND head_chars * 6),
+      head_has_content INTEGER NOT NULL CHECK(head_has_content IN (0,1)),
+      head_last_unit INTEGER NOT NULL CHECK(
+        (head_chars = 0 AND head_last_unit = -1) OR
+        (head_chars > 0 AND head_last_unit BETWEEN 0 AND 65535)
+      ),
+      CHECK(
+        (open_seq IS NULL AND open_chars = 0) OR
+        (open_seq IS NOT NULL AND open_seq >= 0 AND open_seq = next_seq - 1 AND open_chars > 0)
+      ),
+      UNIQUE(thread_id, item_id, stream_key),
+      UNIQUE(thread_id, item_id, stream_order),
+      FOREIGN KEY(thread_id, item_id)
+        REFERENCES thread_runtime_items(thread_id, item_id) ON DELETE CASCADE ON UPDATE CASCADE
+    );
+    CREATE TABLE IF NOT EXISTS thread_runtime_item_stream_head_blocks (
+      head_id INTEGER NOT NULL
+        REFERENCES thread_runtime_item_stream_heads(head_id) ON DELETE CASCADE ON UPDATE CASCADE,
+      seq INTEGER NOT NULL CHECK(seq BETWEEN 0 AND ${HEAD_MAX_BLOCKS - 1}),
+      chars INTEGER NOT NULL CHECK(chars BETWEEN 1 AND ${HEAD_BLOCK_CHARS}),
+      data BLOB NOT NULL CHECK(typeof(data) = 'blob' AND length(data) = chars * 2),
+      PRIMARY KEY(head_id, seq)
+    ) WITHOUT ROWID;
+    CREATE TRIGGER IF NOT EXISTS runtime_stream_head_seed_reset
+    BEFORE UPDATE OF streams ON thread_runtime_items BEGIN
+      DELETE FROM thread_runtime_item_stream_heads
+      WHERE thread_id = OLD.thread_id AND item_id = OLD.item_id;
+    END;
+  ")?
+}
+
+pub fn create_runtime_payload_origin_schema(conn: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    conn.batch(r#"
+    CREATE TABLE IF NOT EXISTS thread_runtime_item_payload_origins (
+      thread_id TEXT NOT NULL,
+      item_id TEXT NOT NULL,
+      format_owner_key TEXT NOT NULL CHECK(
+        typeof(format_owner_key) = 'text'
+        AND length(CAST(format_owner_key AS BLOB)) BETWEEN 1 AND 128
+        AND instr(format_owner_key, char(0)) = 0
+        AND substr(format_owner_key, 1, 1) GLOB '[a-z0-9]'
+        AND format_owner_key NOT GLOB '*[^a-z0-9._/-]*'
+      ),
+      origin_format_version INTEGER NOT NULL CHECK(
+        typeof(origin_format_version) = 'integer'
+        AND origin_format_version = 1
+      ),
+      PRIMARY KEY(thread_id, item_id),
+      FOREIGN KEY(thread_id, item_id)
+        REFERENCES thread_runtime_items(thread_id, item_id) ON DELETE CASCADE ON UPDATE CASCADE
+    ) WITHOUT ROWID;
+    CREATE TRIGGER IF NOT EXISTS runtime_payload_origin_insert_reset
+      AFTER INSERT ON thread_runtime_items BEGIN
+        DELETE FROM thread_runtime_item_payload_origins
+          WHERE thread_id = NEW.thread_id AND item_id = NEW.item_id;
+      END;
+    CREATE TRIGGER IF NOT EXISTS runtime_payload_origin_update_reset
+      AFTER UPDATE OF payload, type, thread_id, item_id ON thread_runtime_items BEGIN
+        DELETE FROM thread_runtime_item_payload_origins
+          WHERE thread_id = OLD.thread_id AND item_id = OLD.item_id;
+        DELETE FROM thread_runtime_item_payload_origins
+          WHERE thread_id = NEW.thread_id AND item_id = NEW.item_id;
+      END;
+  "#)?
+}
+
+// Repositories of a project, of a thread folder and of a checkpoint.
+//
+// `worktree_repositories` has no foreign key on purpose: a row records a
+// checkout on disk, so it outlives its project until cleanup removes both. It
+// keeps the source checkout that cleanup then needs.
+pub fn create_repository_schema(conn: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    conn.batch(r#"
+    CREATE TABLE IF NOT EXISTS project_repositories (
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE ON UPDATE CASCADE,
+      repository_id TEXT NOT NULL,
+      source TEXT NOT NULL CHECK(source IN ('root', 'found', 'added')),
+      path TEXT NOT NULL,
+      description TEXT,
+      base_branch TEXT,
+      hidden INTEGER NOT NULL DEFAULT 0 CHECK(hidden IN (0, 1)),
+      setup_script TEXT,
+      copy_patterns_json TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (project_id, repository_id)
+    );
+    CREATE TABLE IF NOT EXISTS project_repository_selections (
+      project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE ON UPDATE CASCADE,
+      repository_ids_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS worktree_repositories (
+      worktree_path TEXT NOT NULL,
+      repository_id TEXT NOT NULL,
+      project_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      location_kind TEXT NOT NULL CHECK(location_kind IN ('posix', 'windows', 'wsl')),
+      location_distro TEXT,
+      source_path TEXT NOT NULL,
+      checkout_path TEXT NOT NULL,
+      branch TEXT NOT NULL,
+      base_ref TEXT,
+      base_commit TEXT,
+      created_by_us INTEGER NOT NULL CHECK(created_by_us IN (0, 1)),
+      state TEXT NOT NULL CHECK(state IN ('creating', 'ready', 'removing')),
+      operation_key TEXT,
+      copied_files_json TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (worktree_path, repository_id),
+      CHECK((location_kind = 'wsl') = (location_distro IS NOT NULL))
+    );
+    CREATE INDEX IF NOT EXISTS idx_worktree_repositories_project
+      ON worktree_repositories (project_id);
+    CREATE TABLE IF NOT EXISTS checkpoint_repositories (
+      thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE ON UPDATE CASCADE,
+      checkpoint_item_id TEXT NOT NULL,
+      repository_id TEXT NOT NULL,
+      location_kind TEXT NOT NULL CHECK(location_kind IN ('posix', 'windows', 'wsl')),
+      location_distro TEXT,
+      checkout_path TEXT NOT NULL,
+      git_dir TEXT NOT NULL,
+      head_commit TEXT,
+      snapshot_ref TEXT,
+      snapshot_commit TEXT,
+      captured_at TEXT NOT NULL,
+      base_item_id TEXT,
+      changed_files_json TEXT,
+      safety_snapshot_ref TEXT,
+      restore_phase TEXT NOT NULL DEFAULT 'none'
+        CHECK(restore_phase IN ('none', 'prepared', 'restoring', 'restored', 'rolling_back')),
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (thread_id, checkpoint_item_id, repository_id),
+      CHECK((location_kind = 'wsl') = (location_distro IS NOT NULL))
+    );
+    CREATE TABLE IF NOT EXISTS checkpoint_ref_cleanup (
+      location_kind TEXT NOT NULL,
+      location_distro TEXT NOT NULL,
+      git_dir TEXT NOT NULL,
+      ref_name TEXT NOT NULL,
+      PRIMARY KEY (location_distro, git_dir, ref_name)
+    );
+    CREATE TRIGGER IF NOT EXISTS checkpoint_repositories_queue_ref_cleanup
+      AFTER DELETE ON checkpoint_repositories BEGIN
+        INSERT OR IGNORE INTO checkpoint_ref_cleanup(location_kind, location_distro, git_dir, ref_name)
+          SELECT OLD.location_kind, COALESCE(OLD.location_distro, ''), OLD.git_dir, value
+          FROM (SELECT OLD.snapshot_ref AS value UNION ALL SELECT OLD.safety_snapshot_ref)
+          WHERE value LIKE 'refs/%';
+      END;
+  "#)?
+    add_column(conn, "scheduled_tasks", "repositories", "TEXT")?
+}
+
+pub fn create_runtime_inline_image_schema(conn: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    conn.batch(r#"
+    CREATE TABLE IF NOT EXISTS runtime_inline_image_blobs (
+      blob_hash TEXT PRIMARY KEY CHECK(
+        typeof(blob_hash) = 'text'
+        AND length(blob_hash) = 64
+        AND blob_hash NOT GLOB '*[^0-9a-f]*'
+      ),
+      encoding TEXT NOT NULL CHECK(encoding IN ('data_url', 'raw_base64', 'raw_svg')),
+      header TEXT NOT NULL DEFAULT '',
+      mime TEXT NOT NULL CHECK(typeof(mime) = 'text' AND length(mime) > 0),
+      raw_bytes BLOB NOT NULL CHECK(typeof(raw_bytes) = 'blob' AND length(raw_bytes) > 0),
+      inline_utf8_bytes INTEGER NOT NULL CHECK(
+        typeof(inline_utf8_bytes) = 'integer'
+        AND inline_utf8_bytes > 0
+      ),
+      width INTEGER CHECK(width IS NULL OR (typeof(width) = 'integer' AND width > 0)),
+      height INTEGER CHECK(height IS NULL OR (typeof(height) = 'integer' AND height > 0))
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS thread_runtime_item_image_refs (
+      thread_id TEXT NOT NULL,
+      item_id TEXT NOT NULL,
+      path_json TEXT NOT NULL CHECK(typeof(path_json) = 'text' AND length(path_json) >= 3),
+      blob_hash TEXT NOT NULL REFERENCES runtime_inline_image_blobs(blob_hash),
+      PRIMARY KEY (thread_id, item_id, path_json),
+      FOREIGN KEY (thread_id, item_id)
+        REFERENCES thread_runtime_items(thread_id, item_id) ON DELETE CASCADE ON UPDATE CASCADE
+    ) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS idx_runtime_item_image_refs_blob
+      ON thread_runtime_item_image_refs (blob_hash);
+  "#)?
+}
+
+pub struct NamedSql { pub name: str, pub sql: str }
+
+pub fn history_revision_triggers() -> Vec<NamedSql> {
+    let blocks = "thread_runtime_item_stream_head_blocks"
+    let found: Vec<NamedSql> = []
+    for table in ["thread_runtime_items", "thread_runtime_item_stream_chunks", "thread_runtime_item_stream_state",
+                  "thread_runtime_item_stream_heads", "thread_runtime_item_payload_origins",
+                  "thread_runtime_item_image_refs", "thread_completed_turns", "thread_context_usage",
+                  "thread_runtime_item_stream_head_blocks"] {
+        for operation in ["INSERT", "UPDATE", "DELETE"] {
+            let rows: Vec<str> = if operation == "UPDATE" { ["OLD", "NEW"] } else if operation == "DELETE" { ["OLD"] } else { ["NEW"] }
+            let ids: Vec<str> = []
+            for row in rows {
+                ids.push(if table == blocks {
+                    "SELECT thread_id FROM thread_runtime_item_stream_heads WHERE head_id = $row.head_id"
+                } else { "SELECT $row.thread_id" })
+            }
+            let name = "history_revision_${table}_${std.text.ascii_lower_str(operation)}"
+            let when = if operation == "DELETE" { "BEFORE" } else { "AFTER" }
+            let sql = "CREATE TRIGGER IF NOT EXISTS ${name} ${when} ${operation} ON ${table} BEGIN
+          INSERT INTO thread_history_revisions(thread_id)
+          SELECT id FROM threads WHERE id IN (${std.text.join(ids, " UNION ")})
+          ON CONFLICT(thread_id) DO UPDATE SET revision = revision + 1;
+        END;"
+            found.push(NamedSql { name, sql })
+        }
+    }
+    found
+}
+
+pub fn create_history_cache_revision_schema(conn: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    conn.batch(r#"
+    CREATE TABLE IF NOT EXISTS thread_history_revisions (
+      thread_id TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE ON UPDATE CASCADE,
+      incarnation TEXT NOT NULL DEFAULT (lower(hex(randomblob(16)))),
+      revision INTEGER NOT NULL DEFAULT 0 CHECK(revision >= 0)
+    );
+    INSERT OR IGNORE INTO thread_history_revisions(thread_id) SELECT id FROM threads;
+  "#)?
+    for trigger in history_revision_triggers() { conn.batch(trigger.sql)? }
+}
+
+pub fn create_terminal_scrollback_chunks_schema(conn: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let columns = column_names(conn, "thread_terminal_scrollback")
+    for column in ["chunked", "stored_chars", "next_seq"] {
+        if !columns.contains(column) {
+            conn.batch("ALTER TABLE thread_terminal_scrollback ADD COLUMN $column INTEGER NOT NULL DEFAULT 0")?
+        }
+    }
+    conn.batch(r#"
+    CREATE TABLE IF NOT EXISTS thread_terminal_scrollback_chunks (
+      thread_id TEXT NOT NULL REFERENCES thread_terminal_scrollback(thread_id) ON DELETE CASCADE,
+      seq INTEGER NOT NULL,
+      chars INTEGER NOT NULL CHECK(chars > 0 AND chars <= 8192),
+      data BLOB NOT NULL CHECK(length(data) = chars * 2),
+      PRIMARY KEY(thread_id, seq)
+    ) WITHOUT ROWID;
+  "#)?
+}

@@ -1,0 +1,160 @@
+namespace hostdb.reads
+
+priv const READS: str = "bounded-v1"
+
+// The most items for which `fits` holds, when fewer items always fit too.
+pub fn most_that_fit(count: u64, fits: |u64| -> bool) -> u64 {
+    let low: u64 = 0
+    let high = count
+    while low < high {
+        let mid = low + (high - low + 1) / 2
+        if fits(mid) { low = mid } else { high = mid - 1 }
+    }
+    low
+}
+priv fn first_items(mut page: hostdb.J, key: str, count: u64) {
+    let items = page.lift(key)
+    if move items is .Arr(rows) {
+        rows.truncate(count)
+        page.set(key, .Arr(rows))
+    }
+}
+// Keep the first threads and what the page says about them.
+priv fn first_threads(mut page: hostdb.J, count: u64) {
+    first_items(mut page, "threads", count)
+    let kept: Set<str> = Set.new()
+    for thread in page.array_at("threads") ?? [] { if thread.str_at("id") is .Some(id) { let _ = kept.insert(id.to_owned()) } }
+    for key in ["runtimeSummariesByThread", "gitSummariesByThread"] {
+        let all = page.lift(key)
+        let some = hostdb.J.object()
+        for id in all.keys() { if kept.contains_str(id) { some.set(id, all.lift(id)) } }
+        page.set(key, some)
+    }
+}
+
+// The page as text, with as many rows as the caps allow. `after` is the cursor
+// behind a row: a shorter page has to continue after its own last row.
+priv fn page_reply(page: hostdb.J, table: Table, caps: Caps, after: |u64| -> hostdb.J from {}) -> hostdb.J {
+    let full = "${page.script()}\n"
+    if caps.fits(full) { return .Str(full) }
+    let threads = table == .Threads
+    let resource = if threads { "thread" } else { "project" }
+    let rows = page.array_at(if threads { "threads" } else { "projects" }) ?? []
+    if rows.is_empty() { return exact_refusal(resource, .None, full, caps) }
+    let best = most_that_fit(rows.len() - 1) { n => caps.fits(shorter_page(page, threads, n, after(n - 1))) }
+    if best > 0 { return .Str(shorter_page(page, threads, best, after(best - 1))) }
+    exact_refusal(resource, rows[0].owned_at("id"), shorter_page(page, threads, 1, after(0)), caps)
+}
+priv fn shorter_page(page: hostdb.J, threads: bool, count: u64, next: hostdb.J) -> str {
+    let short = page.clone()
+    if count < (page.array_at(if threads { "threads" } else { "projects" }) ?? []).len() {
+        if threads { first_threads(mut short, count) } else { first_items(mut short, "projects", count) }
+        short.set(if threads { "nextCursor" } else { "projectsNextCursor" }, next.clone())
+    }
+    "${short.script()}\n"
+}
+
+priv fn ids_of(rows: [Meta]) -> Vec<str> { [row.id.clone() for row in rows] }
+priv fn thread_ids(threads: [hostdb.J]) -> Vec<str> { [(thread.str_at("id") ?? "").to_owned() for thread in threads] }
+
+// A page of threads. `git` returns the Git state of the threads of the page.
+priv fn thread_page(conn: hostdb.Db, negotiation: hostdb.J, cursor: Option<str>, projection: hostdb.J, git: |[str]| -> hostdb.J from {}) -> Option<hostdb.J> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let .Some(caps) = read_caps(negotiation) else { return .None }
+    let .Some(mode) = negotiation.owned_at("mode") else { return .None }
+    let .Some(order) = negotiation.owned_at("order") else { return .None }
+    let .Some(limit) = negotiation.int_at("limit") else { return .None }
+    let .Some(summaries) = negotiation.bool_at("summaries") else { return .None }
+    let ids_only = mode == "inventory" && negotiation.is_true("inventoryIds")
+    let first = cursor is .None
+    let .Some(found) = find_rows(conn, Walk { table: .Threads, mode: mode.clone(), order: order.clone(), limit, cursor: cursor.clone(), ids_only })? else {
+        return if first { .None } else { .Some(cursor_refusal("thread")) }
+    }
+    pack_rows(mut found, caps)
+    let refused = oversized("thread", found.rows, caps)
+    if refused is .Some(_) { return refused }
+    let next = if found.more && !found.rows.is_empty() { thread_cursor(mode, order, found.rows[found.rows.len() - 1], found.frontier) } else { hostdb.J.Null }
+    let ids = ids_of(found.rows)
+    if ids_only {
+        // Another walk brings the contents. This one only tells which ids exist.
+        let page = hostdb.record([("reads", .Str(READS)), ("threads", .array()), ("inventoryIds", .strings(ids)), ("runtimeSummariesByThread", .object()), ("nextCursor", next)])
+        if first { page.set_some("inventoryFrontier", found.frontier) }
+        let raw = "${page.script()}\n"
+        return .Some(if caps.fits(raw) { .Str(raw) } else { exact_refusal("thread", .None, raw, caps) })
+    }
+    let threads = threads_by_ids(conn, ids)?
+    if !overlay_threads(mut threads, projection) { return .None }
+    order_members(mut threads, .Threads)
+    let runtime = if summaries { runtime_summaries(conn, shown_ids(threads))? } else { hostdb.J.object() }
+    let git_state = git(thread_ids(threads))
+    let page = hostdb.record([("threads", .Arr(threads)), ("runtimeSummariesByThread", runtime), ("gitSummariesByThread", git_state), ("nextCursor", next), ("reads", .Str(READS))])
+    if mode == "inventory" && first { page.set_some("inventoryFrontier", found.frontier) }
+    .Some(page_reply(page, .Threads, caps) { i => thread_cursor(mode, order, found.rows[i], found.frontier) })
+}
+
+priv fn project_page(conn: hostdb.Db, negotiation: hostdb.J, cursor: Option<str>) -> Option<hostdb.J> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let .Some(caps) = read_caps(negotiation) else { return .None }
+    let .Some(mode) = negotiation.owned_at("mode") else { return .None }
+    let .Some(limit) = negotiation.int_at("projectLimit") else { return .None }
+    let first = cursor is .None
+    let .Some(found) = find_rows(conn, Walk { table: .Projects, mode: mode.clone(), order: "manual", limit, cursor: cursor.clone(), ids_only: false })? else {
+        return if first { .None } else { .Some(cursor_refusal("project")) }
+    }
+    pack_rows(mut found, caps)
+    let refused = oversized("project", found.rows, caps)
+    if refused is .Some(_) { return refused }
+    let projects = catalog_projects_by_ids(conn, ids_of(found.rows))?
+    let next = if found.more && !found.rows.is_empty() { project_cursor(mode, found.rows[found.rows.len() - 1], found.frontier) } else { hostdb.J.Null }
+    order_members(mut projects, .Projects)
+    let page = hostdb.record([("projects", .Arr(projects)), ("projectsNextCursor", next), ("reads", .Str(READS))])
+    if mode == "inventory" && first { page.set_some("inventoryFrontier", found.frontier) }
+    .Some(page_reply(page, .Projects, caps) { i => project_cursor(mode, found.rows[i], found.frontier) })
+}
+
+priv const BAD_REQUEST: str = "Invalid catalog negotiation or projection."
+priv fn page_cursor(params: hostdb.J) -> Option<Option<str>> {
+    let .Some(v) = params.present("cursor") else { return .Some(.None) }
+    if v.as_str() is .Some(s) { .Some(.Some(s.to_owned())) } else { .None }
+}
+
+pub fn catalog_thread_page_with(conn: hostdb.Db, params: hostdb.J, git: |[str]| -> hostdb.J from {}) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let .Some(negotiation) = params.object_at("negotiation") else { fail hostdb.failed("params.negotiation must be an object") }
+    let .Some(projection) = params.object_at("projection") else { fail hostdb.failed("params.projection must be an object") }
+    let .Some(cursor) = page_cursor(params) else { return cursor_refusal("thread") }
+    conn.begin_deferred()?
+    defer conn.finish()
+    let .Some(page) = thread_page(conn, negotiation, cursor, projection, git)? else { fail hostdb.failed(BAD_REQUEST) }
+    conn.commit()?
+    page
+}
+pub fn catalog_thread_page(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let projection = params.copy_at("projection")
+    catalog_thread_page_with(conn, params) { ids => pick_git(projection, ids) }?
+}
+pub fn catalog_project_page(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let .Some(negotiation) = params.object_at("negotiation") else { fail hostdb.failed("params.negotiation must be an object") }
+    let .Some(cursor) = page_cursor(params) else { return cursor_refusal("project") }
+    conn.begin_deferred()?
+    defer conn.finish()
+    let .Some(page) = project_page(conn, negotiation, cursor)? else { fail hostdb.failed(BAD_REQUEST) }
+    conn.commit()?
+    page
+}
+
+// The first pass of a project page alone.
+pub fn catalog_project_rows(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let .Some(query) = params.object_at("query") else { fail hostdb.failed("params.query must be an object") }
+    let mode = (query.str_at("mode") ?? "").to_owned()
+    if mode != "inventory" && mode != "page" { fail hostdb.failed("params.query.mode must be 'inventory' or 'page'") }
+    let limit = query.int_at("limit") ?? 0
+    if limit < 1 || limit > 200 { fail hostdb.failed("Catalog page limit must be an integer between 1 and 200.") }
+    let .Some(cursor) = page_cursor(query) else { return cursor_refusal("project") }
+    let .Some(found) = find_rows(conn, Walk { table: .Projects, mode, order: "manual", limit, cursor, ids_only: false })? else { return cursor_refusal("project") }
+    let rows = hostdb.J.array()
+    for row in found.rows {
+        rows.push(hostdb.record([("id", .string(row.id)), ("sortOrder", row.order.value()), ("updatedAt", .string(row.updated)), ("createdAt", .string(row.created)),
+                                 ("boundWireBytes", .Int(row.bound)), ("lowerBoundWireBytes", .Int(row.wire)), ("lowerBoundDecodeBytes", .Int(row.decode))]))
+    }
+    let page = hostdb.record([("rows", rows), ("moreBeyondWindow", .Bool(found.more))])
+    page.set_some("frontier", found.frontier)
+    page
+}
