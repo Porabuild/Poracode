@@ -163,6 +163,9 @@ def verify_hostdb():
         "linux": (CPU + "-unknown-linux-musl", {f"CC_{CPU}_unknown_linux_musl": "musl-gcc", "BLOOD_MUSL_PREFIX": str(CACHE / "musl"), "BLOOD_MUSL_CC": "clang"}),
         "win32": ("x86_64-pc-windows-msvc", {"CARGO_ENCODED_RUSTFLAGS": "-C\x1ftarget-feature=+crt-static"}),
     }[sys.platform]
+    if os.name == "nt" and "RUNNER_TEMP" in os.environ:
+        # The system drive of the hosted machines is several times slower than this folder.
+        env |= dict.fromkeys(("TEMP", "TMP"), os.environ["RUNNER_TEMP"])
     # A target folder of its own holds exactly one copy of each library.
     target = TARGET.with_name("blood-hostdb")
     env |= dict(CARGO_TARGET_DIR=str(target), CARGO_BUILD_BUILD_DIR=str(target))

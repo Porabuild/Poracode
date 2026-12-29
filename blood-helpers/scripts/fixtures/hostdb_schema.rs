@@ -43,6 +43,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let db = rusqlite::Connection::open(&args[0])?;
     let wanted: i64 = args[1].parse()?;
     configure_connection(&db, false)?;
+    // Each step is a transaction. Nobody needs this file after a power cut.
+    db.execute_batch("PRAGMA synchronous=OFF")?;
     db.execute_batch(BASE_SCHEMA_DDL)?;
     for (version, _, _) in REGISTRY_MIGRATIONS.iter().filter(|m| m.0 <= wanted) {
         let _ = transforms::apply_transform(&db, *version)? || sql::apply_pure_sql(&db, *version)?;

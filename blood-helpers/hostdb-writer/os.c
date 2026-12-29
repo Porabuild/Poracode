@@ -30,6 +30,23 @@ int32_t pc_os_text(int32_t code, uint8_t *out, size_t room) {
 #endif
 }
 
+// Windows tells a missing folder (3) from a missing file (2).
+int32_t pc_os_not_found(const uint8_t *path, size_t size) {
+#ifdef _WIN32
+    wchar_t wide[4096];
+    while (size && path[size - 1] != '\\' && path[size - 1] != '/') --size;
+    if (!size) return 2;
+    int n = MultiByteToWideChar(CP_UTF8, 0, (const char *)path, (int)size, wide, 4095);
+    if (n <= 0) return 2;
+    wide[n] = 0;
+    return GetFileAttributesW(wide) == INVALID_FILE_ATTRIBUTES ? 3 : 2;
+#else
+    (void)path;
+    (void)size;
+    return 2;
+#endif
+}
+
 #ifdef _WIN32
 int64_t pc_os_peak(void) { return 0; }
 #else

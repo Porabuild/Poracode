@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import sqlite3
 import stat
+import tempfile
 import time
 import uuid
 
@@ -35,7 +36,14 @@ def uid(name):
 @functools.cache
 def journal(version):
     """The bytes of an empty journal of an older app. The Rust writer refuses it if this differs from its own."""
-    db = sqlite3.connect(":memory:", isolation_level=None)
+    with tempfile.TemporaryDirectory() as folder:
+        with database(Path(folder) / "journal", isolation_level=None) as db:
+            fill(db, version)
+        return (Path(folder) / "journal").read_bytes()
+
+
+def fill(db, version):
+    db.execute("PRAGMA synchronous=OFF")
     for v in range(1, version + 1):
         if v == 2:
             db.execute(SQL["MARK_RETIREMENTS"], ["retirement-proof-v1"])
@@ -46,9 +54,6 @@ def journal(version):
                     db.execute(f"CREATE TRIGGER inventory_v6_revision_{table}_{action} AFTER {action} ON {table}\n                 "
                                "BEGIN UPDATE inventory_v6_revision SET revision=revision+1 WHERE id=1; END;")
         db.execute(f"PRAGMA user_version={v}")
-    data = db.serialize()
-    db.close()
-    return data
 
 
 def present(value, results):

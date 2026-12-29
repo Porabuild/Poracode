@@ -1475,7 +1475,10 @@ POSIX_ONLY = {"open_path_forms", "open_refuses_dangling_link", "open_refuses_lin
 
 def run(rust, blood, folder):
     """Every case in both server modes: {case: requests compared}. Raises when anything differs."""
-    return hostdb_run.run(__name__, COMPARE, rust, blood, folder, skip=POSIX_ONLY if os.name == "nt" else ())
+    if os.name == "nt":
+        # A start takes long there, and these are almost 4,000 of them. The other systems run both modes.
+        return hostdb_run.run(__name__, COMPARE, rust, blood, folder, modes=("--batch",), skip=POSIX_ONLY)
+    return hostdb_run.run(__name__, COMPARE, rust, blood, folder)
 
 
 # --- The unit tests of the Rust writer. A managed session has no storage op, so Blood tests cover it.

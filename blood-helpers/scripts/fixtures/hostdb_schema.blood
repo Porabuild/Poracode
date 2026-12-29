@@ -7,6 +7,8 @@ pub fn main() -> u8 fails { hostdb.Fault } {
         let conn = hostdb.Db.open(args[0], hostdb.READ_WRITE)?
         defer conn.close()
         hostdb.migrations.configure(conn)?
+        // Each step is a transaction. Nobody needs this file after a power cut.
+        conn.batch("PRAGMA synchronous=OFF")?
         conn.batch(hostdb.migrations.BASE_SCHEMA)?
         hostdb.migrations.apply_until(conn, hostdb.parse_int(args[1]) ?? 0)?
         0

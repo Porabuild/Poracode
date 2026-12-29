@@ -19,6 +19,7 @@ pub fn words(s: str) -> Vec<str> {
 
 pub shareable extern service Os {
     fn text(code: i32, mut out: [u8]) -> i32 = "pc_os_text"
+    fn not_found(path: [u8]) -> i32 = "pc_os_not_found"
     fn peak() -> i64 = "pc_os_peak"
 }
 
@@ -30,7 +31,7 @@ priv fn os_code(kind: std.sys.IoKind) -> i32 {
         .NotFound => 2,
         .Denied => if windows { 5 } else { 13 },
         .NotPermitted => 1,
-        .Exists => if windows { 183 } else { 17 },
+        .Exists => if windows { 80 } else { 17 },
         .NotDir => if windows { 267 } else { 20 },
         .IsDir => if windows { 5 } else { 21 },
         .Invalid => if windows { 87 } else { 22 },
@@ -51,6 +52,7 @@ pub fn os_text(code: i32) -> str needs { Os } {
 // std::io::Error as text
 pub fn io_text(e: std.sys.IoError) -> str needs { Os } {
     if e.kind is .UnexpectedEof { return "failed to fill whole buffer" }
+    if e.kind is .NotFound { return os_text(Os.not_found(std.bytes.of_str(e.path))) }
     os_text(os_code(e.kind))
 }
 
@@ -83,5 +85,9 @@ pub fn make_dirs(path: str) needs { std.sys.Fs, Os } fails { Fault } {
             made = try std.sys.Fs.create_dir_mode(path, 511)
         }
     }
-    if made is .Err(e) { if !is_dir(path) { fail failed(io_text(e)) } }
+    if made is .Err(e) {
+        if is_dir(path) { return }
+        // Windows has another number for a folder that exists than for a file.
+        fail failed(if e.kind is .Exists && std.os.target() is .Windows { os_text(183) } else { io_text(e) })
+    }
 }

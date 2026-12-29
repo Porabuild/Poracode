@@ -13,7 +13,7 @@ Package {
             "pc_sq_bind_blob", "pc_sq_step", "pc_sq_width", "pc_sq_kind", "pc_sq_int", "pc_sq_real", "pc_sq_size",
             "pc_sq_read", "pc_sq_name", "pc_sq_changes", "pc_sq_total", "pc_sq_rowid", "pc_sq_auto", "pc_sq_busy",
             "pc_sq_search", "pc_sq_blob_open", "pc_sq_blob_write", "pc_sq_blob_read", "pc_sq_blob_size", "pc_sq_blob_close",
-            "pc_sq_search_text", "pc_os_text", "pc_os_peak",
+            "pc_sq_search_text", "pc_os_text", "pc_os_not_found", "pc_os_peak",
             "pc_cu_moved", "pc_gz_room", "pc_gz_place", "pc_gz_open", "pc_gz_close", "pc_gz_again", "pc_gz_run"
         ]
         common: Link {
