@@ -43,7 +43,7 @@ test "isolated kit respects the measured disabled icon ink on both themes" {
     for dark in [true,false] {
         let model=new(.Browser,dark)
         assert model.kit_open(KitSpec {scene:"kit-buttons",variant:"composer",dark},390.0)
-        let expected=hero.core.rgba32(model.appearance_ui.css.paint.composer_disabled_fg)
+        let expected=hero.core.rgba32(model.appearance_ui.css.view().paint.composer_disabled_fg)
         let h=hero.scene.Harness.open<Model,Msg>(move model,390.0,844.0,dark)
         h.redraw()
         let tree=h.scene.slab.v.decl

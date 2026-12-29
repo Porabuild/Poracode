@@ -374,7 +374,7 @@ priv fn Model.respond(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .PullRequests(event) => s.pullreq_action(event)
-        .ReviewNavigate {tab,focus}=>if s.pullreq.open && s.pullreq.selected && review_section_control(focus) {
+        .ReviewNavigate {tab,focus}=>if s.pullreq.view().open && s.pullreq.view().selected && review_section_control(focus) {
             s.pullreq_action(.Tab(tab))
             cmds.focus(focus)
         }

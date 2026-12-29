@@ -107,7 +107,7 @@ pub fn Model.find_chat_has_highlights(s: Model) -> bool {
 
 pub fn Model.find_git_open(s: Model) -> bool {
     if !s.find.chrome.git.is_open { return false }
-    (s.git.visible && !s.git.files) || s.pullreq.open
+    (s.git.visible && !s.git.files) || s.pullreq.view().open
 }
 
 pub fn Model.find_terminal_open(s: Model) -> bool {
@@ -167,7 +167,7 @@ priv fn Model.find_sync_bridges(mut s: Model) {
 priv fn find_focus_element(s: Model) -> state.FindFocusElement {
     let focus = s.keys.focus
     let in_settings = s.page == .Settings || s.project_options.open
-    let in_git = !in_settings && ((s.git.visible && !s.git.files) || s.pullreq.open)
+    let in_git = !in_settings && ((s.git.visible && !s.git.files) || s.pullreq.view().open)
     let in_tree = !in_settings && ((s.git.visible && s.git.files) || s.explorer.session.active())
     let in_chat = s.page == .Conversation && !s.terminal_open && !terminal_thread_presentation(s)
     let editor = !in_settings && s.explorer.session.active() && s.explorer.is_document(focus)
@@ -213,7 +213,7 @@ priv fn find_routing_snapshot(s: Model) -> state.FindRouting {
         settings_open: s.page == .Settings
         project_settings_open: s.project_options.open
         git_overlay_open: s.git.visible && !s.git.files
-        pr_overlay_open: s.pullreq.open
+        pr_overlay_open: s.pullreq.view().open
         file_editor_overlay_open: (s.git.visible && s.git.files) || s.explorer.session.active()
         native_browser: s.surface == .Desktop && s.browser.requested
     }

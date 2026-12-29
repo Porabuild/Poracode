@@ -12,7 +12,7 @@ priv fn review_metadata(s:Model,mut v:ui.View<Msg>,d:protocol.Details,t:hero.the
     let sans=ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM,explicit_face:true}
     let who=if name.is_empty() {0.0f32} else {22.0+advance(s,mut v,name,sans)+advance(s,mut v,age,sans)+21.0}
     let stats=advance(s,mut v,"$added $removed · $count",sans)+16.0
-    let available=if small {v.width()-22.4} else {v.width()-(if v.width()<890.0 || s.pullreq.sidebar_hidden {96.0} else {398.0})}
+    let available=if small {v.width()-22.4} else {v.width()-(if v.width()<890.0 || s.pullreq.view().sidebar_hidden {96.0} else {398.0})}
     let tight=available<who+stats+100.0
     let free=std.f32.max(32.0,available-(if tight {0.0} else {who+stats})-35.0)
     let base=std.f32.min(free*0.46,advance(s,mut v,d.base_branch,mono)+5.0)

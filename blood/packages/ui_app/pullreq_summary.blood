@@ -1,7 +1,7 @@
 namespace ui_app
 
 priv fn summary_tab(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool) {
-    let p = s.pullreq
+    let p = s.pullreq.view()
     let .Some(details) = p.details else { return }
     let ready = p.readiness()
     // Description.

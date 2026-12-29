@@ -1,7 +1,7 @@
 namespace ui_app
 
 priv fn list_head(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool, show_title: bool) {
-    let p = s.pullreq
+    let p = s.pullreq.view()
     if show_title && !small {
         let title=std.text.upper(s.catalog.text("Pull requests").to_owned())
         let title_w=std.f32.min(188.0,std.f32.max(114.4,v.measure_text(title,ui.Font {size_pt:12.0,face:ui.FACE_SEMIBOLD})+4.0))
@@ -52,12 +52,12 @@ priv fn search_box(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bo
     let input_theme=hero.theme.Theme {
         field:if small {t.field} else {t.surface},field_border_width:0.0,field_radius:4.0,..t
     }
-    app_search(s,mut v,"search",hint,s.pullreq.query,input_theme,hero.Input {size:.Sm},"") {move edit=>.QueryField {field:.PullRequests,edit:move edit}}
+    app_search(s,mut v,"search",hint,s.pullreq.view().query,input_theme,hero.Input {size:.Sm},"") {move edit=>.QueryField {field:.PullRequests,edit:move edit}}
     v.key(.Enter,ui.Mods {},.PullRequests(.SubmitSearch))
 }
 
 priv fn list_body(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool) {
-    let p = s.pullreq
+    let p = s.pullreq.view()
     let visible = protocol.filter_sort_entries(p.entries, p.query, p.filters, p.sort)
     let stacks = protocol.stack_positions(p.entries)
     let groups = protocol.group_entries(visible)

@@ -14,7 +14,7 @@ fn Model.mobile_dismissals(s:Model,mut stack:state.MobileBackStack) {
         if !s.workspaces_ui.project_picker.is_empty() {add_mobile_layer(mut stack,"workspace-project")}
         return
     }
-    if s.pullreq.open && s.pullreq.selected {add_mobile_layer(mut stack,"pull-request")}
+    if s.pullreq.view().open && s.pullreq.view().selected {add_mobile_layer(mut stack,"pull-request")}
     if s.workflow.open {add_mobile_layer(mut stack,"workflow")}
     if s.composer.menu!=.Closed {add_mobile_layer(mut stack,"picker")}
     if s.navigation.menu!=.Closed || s.navigation.expanded_overlay {add_mobile_layer(mut stack,"navigation")}

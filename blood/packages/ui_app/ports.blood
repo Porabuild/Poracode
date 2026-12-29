@@ -19,7 +19,7 @@ priv fn ports_managed(s:Model) -> bool {
 pub fn Model.reconcile_ports(mut s:Model) {
     if !s.ports.open || s.quick_drawing {return}
     if !s.ports_available() || s.ports.local!=ports_managed(s) || s.page==.Settings ||
-        s.automations.open || s.pullreq.open || s.project_options.open || s.gh_actions.open || s.workflow.open ||
+        s.automations.open || s.pullreq.view().open || s.project_options.open || s.gh_actions.open || s.workflow.open ||
         s.usage_rail.open || s.git.visible {
         s.ports.close(mut s.connection)
     } else {s.ports.refresh(mut s.connection,s.catalog)}

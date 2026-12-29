@@ -29094,5 +29094,936 @@
         "cases": [1, 2, 3, 4, 5, 6]
       }
     }
+  },
+  "m2c2-harvest-project-settings-loader": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_settings.blood",
+      "packages/protocol/project_sync.blood",
+      "packages/state/project_sync_rows.blood",
+      "packages/state/project_options.blood"
+    ],
+    "checks": [
+      "packages/state/project_settings_tests.blood#project-settings: loads authoritative settings into the root row and a catalog refresh retains them",
+      "packages/state/project_settings_tests.blood#project-settings: an activation swap fences the late response and retires the loaded marker",
+      "packages/state/project_settings_tests.blood#project-settings: an offline managed root rejects the returned promise instead of throwing",
+      "packages/state/project_settings_tests.blood#project-settings: a refused read changes nothing and the next authoritative load re-reads",
+      "packages/state/project_settings_tests.blood#project-settings: refuses an authoritative read for a row that no longer exists",
+      "packages/state/project_settings_tests.blood#project-settings: loaded-empty is distinct from not-loaded and the display path stays coalesced",
+      "packages/state/project_settings_tests.blood#project-settings: the authoritative load re-reads the endpoint instead of serving the display cache",
+      "packages/state/project_settings_tests.blood#project-settings: removing a row retires its loaded marker, so a same-id re-creation re-reads",
+      "packages/state/project_settings_tests.blood#project-settings: does not suppress one project's read when another project's response arrives first",
+      "packages/state/project_settings_tests.blood#project-settings: rejects a late read after a row is removed and recreated under the same activation",
+      "packages/state/project_settings_tests.blood#project-settings: keeps a newer successful read when an older display read finishes later",
+      "packages/state/project_settings_tests.blood#project-settings: does not treat a successor activation's successful read as proof for a retired request",
+      "packages/state/project_settings_tests.blood#project-settings: accepts a pending read across a public catalog refresh of the same project",
+      "packages/state/project_settings_tests.blood#project-settings: drops a paired response after the row moves to another owner",
+      "packages/state/project_settings_tests.blood#project-settings: refuses an authoritative paired read after its row disappears",
+      "packages/state/project_settings_tests.blood#project-settings: a reconnect to the same host retires the marker and fences the old client's read",
+      "packages/state/project_settings_tests.blood#project-settings: removing a paired row retires its marker so same-owner re-projection re-reads",
+      "packages/state/project_settings_tests.blood#project-settings: never fetch and always count as loaded",
+      "packages/state/project_settings_tests.blood#project-settings: keeps the Home row out of the fetch paths"
+    ],
+    "suites": {
+      "src/renderer/state/projectSettings/projectSettingsLoader.test.ts": {
+        "digest": "d093dc02b3afbecb7af2784a2b4b72fa2d3a341a90f16bf261a20d3d74999f3e",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+      }
+    }
+  },
+  "m2c2-harvest-sidebar-flat-project-cases": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/sidebar_rows.blood",
+      "packages/state/sidebar_rows_display.blood",
+      "packages/state/sidebar_rows_flat.blood",
+      "packages/state/sidebar_rows_groups.blood",
+      "packages/state/sidebar_rows_order.blood",
+      "packages/state/sidebar_rows_plan.blood",
+      "packages/state/sidebar_rows_project_model.blood",
+      "packages/state/sidebar_rows_projects.blood",
+      "packages/state/sidebar_rows_scope.blood",
+      "packages/state/sidebar_rows_state.blood",
+      "packages/state/sidebar_rows_types.blood"
+    ],
+    "checks": [
+      "packages/state/sidebar_rows_project_tests.blood#sidebar flat: keeps date order and locks reordering outside manual order",
+      "packages/state/sidebar_rows_project_tests.blood#sidebar flat: keeps Home threads and the new-thread row when the only workspace project is unreachable",
+      "packages/state/sidebar_rows_project_tests.blood#sidebar flat: hides remote threads while the server reports an error (e.g. relay answering for an off machine)",
+      "packages/state/sidebar_rows_project_tests.blood#sidebar flat: keeps a reconnecting machine's threads listed but not as new-thread targets",
+      "packages/state/sidebar_rows_project_tests.blood#sidebar flat: shows remote threads while the server is online",
+      "packages/state/sidebar_rows_project_tests.blood#sidebar flat: tags remote-project rows with the machine name; local rows carry none",
+      "packages/state/sidebar_rows_project_tests.blood#sidebar flat: carries a project's custom icon in the row tag at the tag's scale",
+      "packages/state/sidebar_rows_project_tests.blood#sidebar flat: tags WSL project rows with the WSL marker; native rows carry none",
+      "packages/state/sidebar_rows_project_tests.blood#sidebar flat: scopes Home threads to the workspace they were filed under",
+      "packages/state/sidebar_rows_project_tests.blood#sidebar flat: keeps a Home thread with a dangling workspace tag visible",
+      "packages/state/sidebar_rows_project_tests.blood#sidebar flat: hides Home threads when home scope is disabled",
+      "packages/state/sidebar_rows_project_tests.blood#sidebar flat: filters threads to the selected projects and targets new threads there",
+      "packages/state/sidebar_rows_project_tests.blood#sidebar flat: expands a saved filter to every machine of the selected project",
+      "packages/state/sidebar_rows_project_tests.blood#sidebar flat: ignores a saved selection that is not visible here, even when a sibling is",
+      "packages/state/sidebar_rows_project_tests.blood#sidebar flat: treats a persisted selection covering every visible project as no filter",
+      "packages/state/sidebar_rows_project_tests.blood#sidebar flat: ignores stale project ids in the persisted filter",
+      "packages/state/sidebar_rows_project_tests.blood#sidebar flat: falls back to the first filtered project for new threads when the filter has none",
+      "packages/state/sidebar_rows_project_tests.blood#sidebar flat: omits the project filter when only one project is visible",
+      "packages/state/sidebar_rows_project_tests.blood#sidebar flat: keeps the only disabled project in the filter so it can be re-enabled",
+      "packages/state/sidebar_rows_project_tests.blood#sidebar flat: docks the new-thread control into the filter head row when several projects are visible",
+      "packages/state/sidebar_rows_project_tests.blood#sidebar flat: pins the filter/new-thread head above the scrolling rows",
+      "packages/state/sidebar_rows_project_tests.blood#sidebar flat: pins the Done section below the scrolling rows"
+    ],
+    "suites": {
+      "src/renderer/views/MainView/parts/Sidebar/parts/SidebarFlatThreadList.test.tsx": {
+        "digest": "2d32b42ac62a77f348b4bb3e1c64349a224c9b047c9fb0006ffaff3daa534259",
+        "cases": [
+          7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28
+        ]
+      }
+    }
+  },
+  "m2c2-harvest-workspace-picker-filter": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/workspace_picker.blood",
+      "packages/state/workspace_picker.blood",
+      "packages/state/workspace_picker_actions.blood",
+      "packages/state/workspace_picker_groups.blood",
+      "packages/state/workspace_picker_intents.blood",
+      "packages/state/workspace_picker_layers.blood",
+      "packages/state/workspace_picker_menu_view.blood",
+      "packages/state/workspace_picker_menus.blood",
+      "packages/state/workspace_picker_rows.blood",
+      "packages/state/workspace_picker_view.blood"
+    ],
+    "checks": [
+      "packages/state/workspace_picker_tests.blood#workspace picker: moves the hosting machine into a connection tooltip while preserving the selected label",
+      "packages/state/workspace_picker_tests.blood#workspace picker: lists a project on several environments as one row that toggles every environment",
+      "packages/state/workspace_picker_tests.blood#workspace picker: dismisses keyboard connection details before closing the project filter",
+      "packages/state/workspace_picker_tests.blood#workspace picker: uses the same Home, local, remote ordering as the new-thread pickers",
+      "packages/state/workspace_picker_tests.blood#workspace picker: keeps Home first without disturbing the other projects' order",
+      "packages/state/workspace_picker_tests.blood#workspace picker: keeps Home first in the mobile project sheet",
+      "packages/state/workspace_picker_tests.blood#workspace picker: offers Active and Done views above the projects in the compact sheet",
+      "packages/state/workspace_picker_tests.blood#workspace picker: marks the compact filter trigger active while Done is selected",
+      "packages/state/workspace_picker_tests.blood#workspace picker: keeps connection details out of the mobile sheet's dialog description",
+      "packages/state/workspace_picker_tests.blood#workspace picker: keeps the machine name on a single-machine row in the mobile sheet",
+      "packages/state/workspace_picker_tests.blood#workspace picker: groups canonical and mirrored Home into one row",
+      "packages/state/workspace_picker_filters_tests.blood#workspace picker: keeps unavailable combined rows compact with connection details on hover",
+      "packages/state/workspace_picker_filters_tests.blood#workspace picker: shows a project selected when a saved filter holds one of its machines",
+      "packages/state/workspace_picker_filters_tests.blood#workspace picker: labels the trigger with the current selection",
+      "packages/state/workspace_picker_filters_tests.blood#workspace picker: labels the trigger with the project name when one project is selected",
+      "packages/state/workspace_picker_filters_tests.blood#workspace picker: labels the trigger with the count when several projects are selected",
+      "packages/state/workspace_picker_filters_tests.blood#workspace picker: unchecking a project in the all state filters to the remaining projects",
+      "packages/state/workspace_picker_filters_tests.blood#workspace picker: toggling a project adds it to an active filter",
+      "packages/state/workspace_picker_filters_tests.blood#workspace picker: resetting via All projects clears the filter",
+      "packages/state/workspace_picker_filters_tests.blood#workspace picker: deselecting the last selected project collapses back to all projects",
+      "packages/state/workspace_picker_filters_tests.blood#workspace picker: selecting every project individually collapses back to all projects",
+      "packages/state/workspace_picker_filters_tests.blood#workspace picker: keeps the mobile project drawer open while the controlled selection changes",
+      "packages/state/workspace_picker_filters_tests.blood#workspace picker: animates the mobile project drawer before unmounting it",
+      "packages/state/workspace_picker_filters_tests.blood#workspace picker: closes when the trigger is pressed again",
+      "packages/state/workspace_picker_filters_tests.blood#workspace picker: shows per-project thread counts in the menu",
+      "packages/state/workspace_picker_filters_tests.blood#workspace picker: renders one divider when every listed project is unavailable",
+      "packages/state/workspace_picker_filters_tests.blood#workspace picker: keeps a single divider between All projects and a filterable-only list",
+      "packages/state/workspace_picker_filters_tests.blood#workspace picker: separates filterable and unavailable projects with one extra divider",
+      "packages/state/workspace_picker_filters_tests.blood#workspace picker: stacks the project context menu on top of the open filter menu",
+      "packages/state/workspace_picker_filters_tests.blood#workspace picker: opens the project terminal from the overflow menu",
+      "packages/state/workspace_picker_filters_tests.blood#workspace picker: keeps a disabled project available for re-enabling",
+      "packages/state/workspace_picker_filters_tests.blood#workspace picker: stacks project and nested action drawers on mobile",
+      "packages/state/workspace_picker_menu_tests.blood#workspace picker: opens settings for a selectable project on mobile without changing the filter",
+      "packages/state/workspace_picker_menu_tests.blood#workspace picker: hides host actions while a project is disabled",
+      "packages/state/workspace_picker_menu_tests.blood#workspace picker: keeps a disabled project available for re-enabling on mobile",
+      "packages/state/workspace_picker_menu_tests.blood#workspace picker: keeps host actions disabled for an unreachable remote project",
+      "packages/state/workspace_picker_menu_tests.blood#workspace picker: offers only the local sync action for a mirrored project on mobile",
+      "packages/state/workspace_picker_menu_tests.blood#workspace picker: right-aligns the overflow button on unavailable rows like the selectable ones",
+      "packages/state/workspace_picker_menu_tests.blood#workspace picker: closes both menus once an action is picked",
+      "packages/state/workspace_picker_menu_tests.blood#workspace picker: dismisses the overflow menu when a filter checkbox is toggled",
+      "packages/state/workspace_picker_menu_tests.blood#workspace picker: does not blur-close the overflow menu when hover moves focus into the filter menu",
+      "packages/state/workspace_picker_menu_tests.blood#workspace picker: blur-closes the overflow menu when focus leaves all menus",
+      "packages/state/workspace_picker_menu_tests.blood#workspace picker: dismisses both menus on a press outside them",
+      "packages/state/workspace_picker_menu_tests.blood#workspace picker: swallows the overflow press so the row neither toggles nor takes focus",
+      "packages/state/workspace_picker_menu_tests.blood#workspace picker: dismisses through its backdrop without disturbing the filter",
+      "packages/state/workspace_picker_menu_tests.blood#workspace picker: peels the stack top-down on Escape, wherever focus sits",
+      "packages/state/workspace_picker_menu_tests.blood#workspace picker: offers no overflow button for the Home project",
+      "packages/state/workspace_picker_menu_tests.blood#workspace picker: renders All workspaces and workspace rows in the mobile filter drawer and highlights when filtered"
+    ],
+    "suites": {
+      "src/renderer/views/MainView/parts/Sidebar/parts/SidebarProjectFilter.test.tsx": {
+        "digest": "f2efb6396a1dd17307adaf35d452b33eb0285ed02c3b9fa2ca10609e8f318c97",
+        "cases": [
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+          26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48
+        ]
+      }
+    }
+  },
+  "m2c2-harvest-repository-selection": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/group_index_repository_selection.blood",
+      "packages/protocol/group_index_repositories.blood"
+    ],
+    "checks": [
+      "packages/state/group_index_repository_selection_tests.blood#repository selection: a single repository",
+      "packages/state/group_index_repository_selection_tests.blood#repository selection: a superproject with a downloaded one",
+      "packages/state/group_index_repository_selection_tests.blood#repository selection: a superproject with nothing downloaded",
+      "packages/state/group_index_repository_selection_tests.blood#repository selection: a folder with one",
+      "packages/state/group_index_repository_selection_tests.blood#repository selection: a folder with two",
+      "packages/state/group_index_repository_selection_tests.blood#repository selection: separate folders",
+      "packages/state/group_index_repository_selection_tests.blood#repository selection: takes all of up to 8 repositories and none of more",
+      "packages/state/group_index_repository_selection_tests.blood#repository selection: takes what the last thread used and is still usable",
+      "packages/state/group_index_repository_selection_tests.blood#repository selection: never takes the project's own repository or a hidden one",
+      "packages/state/group_index_repository_selection_tests.blood#repository selection: leads the list only when the others were added next to it",
+      "packages/state/group_index_repository_selection_tests.blood#repository selection: is always used when it is listed, and can be used alone",
+      "packages/state/group_index_repository_selection_tests.blood#repository selection: stays alone after a thread that used it alone",
+      "packages/state/group_index_repository_selection_tests.blood#repository selection: prefers the branch chosen for this thread, then the repository's own",
+      "packages/state/group_index_repository_selection_tests.blood#repository selection: reports a base that does not exist or cannot be checked",
+      "packages/state/group_index_repository_selection_tests.blood#repository selection: uses the project's base branch for its own repository while it exists",
+      "packages/state/group_index_repository_selection_tests.blood#repository selection: does not take a detached HEAD for a branch",
+      "packages/state/group_index_repository_selection_tests.blood#repository selection: starts from the current branch when changes come along",
+      "packages/state/group_index_repository_selection_tests.blood#repository selection: shortens a list of names to what fits",
+      "packages/state/group_index_repository_selection_tests.blood#repository selection: counts in how many repositories a branch exists"
+    ],
+    "suites": {
+      "src/renderer/state/projectRepositories/repositorySelection.test.ts": {
+        "digest": "cab385add717c42670d6224fa3a3f48589440fcf62519b493c5cb424215e283a",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+      }
+    }
+  },
+  "m2c2-harvest-task-progress-row": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/task_progress_view.blood",
+      "packages/state/task_progress.blood",
+      "packages/protocol/task_progress.blood"
+    ],
+    "checks": [
+      "packages/state/task_progress_view_tests.blood#derives the purpose and genuine progress once without a progress placeholder",
+      "packages/state/task_progress_view_tests.blood#shows a command equal to the purpose once and clamps it to two lines when expanded",
+      "packages/state/task_progress_view_tests.blood#keeps a multiline command to one muted line in the panel and two lines when expanded in the composer",
+      "packages/state/task_progress_view_tests.blood#keeps a described task's title on one line in the panel",
+      "packages/state/task_progress_view_tests.blood#renders full details when expanded on non-hover touch/compact devices without duplicating on desktop",
+      "packages/state/task_progress_view_tests.blood#renders distinct provider-neutral category labels and legacy fallback",
+      "packages/state/task_progress_view_tests.blood#treats a genuine empty response as no output yet",
+      "packages/state/task_progress_view_tests.blood#marks a truncated reply as the end of the output",
+      "packages/state/task_progress_view_tests.blood#preserves whitespace-only output and still renders the truncation hint",
+      "packages/state/task_progress_view_tests.blood#renders old payloads without inventing timing, progress, Stop or output reads"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ThreadBackgroundTaskRow.test.tsx": {
+        "digest": "352820f92380287fc81d255ecd67b038c2fb312ddfb4bcc9c73a5b59fed3acab",
+        "cases": [1, 2, 3, 4, 7, 8, 11, 12, 13, 28]
+      }
+    }
+  },
+  "m2c2-harvest-task-progress-preview": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/task_progress_view.blood",
+      "packages/protocol/task_progress.blood"
+    ],
+    "checks": [
+      "packages/state/task_progress_view_tests.blood#lists every task up to the limit",
+      "packages/state/task_progress_view_tests.blood#summarizes the tasks past the limit"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ThreadBackgroundTasksPreview.test.tsx": {
+        "digest": "534f648b0a48b47af5126c2abb9ea516eb0228fde5dd5065212a2a08a123b116",
+        "cases": [1, 2]
+      }
+    }
+  },
+  "m2c2-harvest-task-progress-dock": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/task_progress_view.blood",
+      "packages/state/task_progress.blood",
+      "packages/state/task_progress_apply.blood",
+      "packages/state/task_progress_finished.blood",
+      "packages/protocol/task_progress.blood"
+    ],
+    "checks": [
+      "packages/state/task_progress_view_tests.blood#folds finished tasks behind Older while active tasks run, auto-expands on new active task, and auto-collapses once all tasks finish",
+      "packages/state/task_progress_view_tests.blood#restores Older finished rows when a new active task arrives after dismissing an active right-panel dock",
+      "packages/state/task_progress_view_tests.blood#preserves collapsed across thread switches and keeps finished row state isolated per thread",
+      "packages/state/task_progress_view_tests.blood#excludes finished tasks and Older disclosure when placement is composer even alongside active tasks"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ThreadBackgroundTasksDock.test.tsx": {
+        "digest": "a15deef3a508d5b7ab70ea5bca456e6a5aa29eb516e35fd4ede49caa47f94d18",
+        "cases": [5, 6, 7, 8]
+      }
+    }
+  },
+  "m2c2-harvest-command-search-prompt-history": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/command_search_prompt.blood"],
+    "checks": [
+      "packages/state/command_search_prompt_tests.blood#lists the thread's prompts newest first",
+      "packages/state/command_search_prompt_tests.blood#leaves out sub-agent messages and live voice transcripts",
+      "packages/state/command_search_prompt_tests.blood#leaves out prompts the app sent on the user's behalf",
+      "packages/state/command_search_prompt_tests.blood#collapses consecutive identical prompts but keeps repeats further apart",
+      "packages/state/command_search_prompt_tests.blood#is empty for a thread with no loaded items",
+      "packages/state/command_search_prompt_tests.blood#leaves out legacy prompt-only rows",
+      "packages/state/command_search_prompt_tests.blood#recalls the newest prompt on Up from an empty composer",
+      "packages/state/command_search_prompt_tests.blood#leaves Up alone when the composer has a draft",
+      "packages/state/command_search_prompt_tests.blood#leaves Up alone when the thread has no prompts",
+      "packages/state/command_search_prompt_tests.blood#leaves Down alone until browsing starts",
+      "packages/state/command_search_prompt_tests.blood#steps older and newer while browsing",
+      "packages/state/command_search_prompt_tests.blood#lets the caret move when it is not on the edge line",
+      "packages/state/command_search_prompt_tests.blood#stays on the oldest prompt",
+      "packages/state/command_search_prompt_tests.blood#returns to an empty composer on Down from the newest prompt"
+    ],
+    "suites": {
+      "src/renderer/components/thread/promptHistory.test.ts": {
+        "digest": "dd487a554a75859168e3e9629fad6da99ec95363d1740f58c242f38608a30dc5",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+      }
+    }
+  },
+  "m2c2-harvest-experiment-store": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/experiments.blood", "packages/protocol/experiments.blood"],
+    "checks": [
+      "packages/state/experiments_tests.blood#experiment store projection matches canonical host ownership rules"
+    ],
+    "suites": {
+      "src/renderer/state/experimentStore.test.ts": {
+        "digest": "726b7b663d13f2edbc00681b168afe8de43840f66b318b20e3e61254e95f54d9",
+        "cases": [1, 2, 3, 4, 5]
+      }
+    }
+  },
+  "m2c2-harvest-root-experiment-authority": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/experiments.blood", "packages/protocol/experiments.blood"],
+    "checks": [
+      "packages/state/experiments_tests.blood#experiment authority preserves a newer host snapshot when an older command acknowledgement arrives",
+      "packages/state/experiments_tests.blood#experiment authority keeps an acknowledged create uncertain when its required refresh fails",
+      "packages/state/experiments_tests.blood#experiment authority projects a removal only after the host confirms and refuses removal of a successor record",
+      "packages/state/experiments_tests.blood#experiment authority reads the successor record and CAS token before its first mutation",
+      "packages/state/experiments_tests.blood#experiment authority retries an uncertain command under the same id and body then confirms it"
+    ],
+    "suites": {
+      "src/renderer/state/managedRootCatalog/rootExperimentAuthority.test.ts": {
+        "digest": "c67326e0c513da0978cec99cb446981ddf52cad02fbfc56216c63138478ec364",
+        "cases": [4, 5, 6, 7, 8]
+      }
+    }
+  },
+  "m2c2-harvest-launch-intent-draft": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/launch_intent.blood",
+      "packages/state/launch_intent_draft.blood",
+      "packages/state/launch_intent_steps.blood",
+      "packages/state/launch_intent_types.blood"
+    ],
+    "checks": [
+      "packages/state/launch_intent_draft_tests.blood#retries an unprojected browser draft only for a current confirmed refusal",
+      "packages/state/launch_intent_draft_tests.blood#retries an unprojected browser draft only for a current confirmed uncertain",
+      "packages/state/launch_intent_draft_tests.blood#retries an unprojected browser draft only for a current confirmed replaced",
+      "packages/state/launch_intent_draft_tests.blood#retries an unprojected browser draft only for a current confirmed replaced-during-snapshot",
+      "packages/state/launch_intent_draft_tests.blood#retries an unprojected browser draft only for a current confirmed archived",
+      "packages/state/launch_intent_draft_tests.blood#retries an unprojected browser draft only for a current confirmed repeat-refusal",
+      "packages/state/launch_intent_draft_tests.blood#only retries a managed draft after a confirmed refusal outcome",
+      "packages/state/launch_intent_draft_tests.blood#only retries a managed draft after a confirmed uncertain outcome",
+      "packages/state/launch_intent_draft_tests.blood#only retries a managed draft after a confirmed available outcome",
+      "packages/state/launch_intent_draft_tests.blood#replaces a refused retained replay with the snapshot and a fresh command id",
+      "packages/state/launch_intent_draft_tests.blood#handles a paired relay draft after refusal without duplicating its prompt",
+      "packages/state/launch_intent_draft_tests.blood#handles a paired relay draft after uncertain without duplicating its prompt",
+      "packages/state/launch_intent_draft_tests.blood#handles a paired relay draft after may-have-committed without duplicating its prompt",
+      "packages/state/launch_intent_draft_tests.blood#handles a paired relay draft after repeat-refusal without duplicating its prompt",
+      "packages/state/launch_intent_draft_tests.blood#handles a paired relay draft after replay-refusal without duplicating its prompt",
+      "packages/state/launch_intent_draft_tests.blood#does not retry a refused draft archived during snapshot materialization",
+      "packages/state/launch_intent_draft_tests.blood#preserves caller identity for an empty first turn without generating a title from silence",
+      "packages/state/launch_intent_draft_tests.blood#remembers the launched crew for the next draft and recent picker entries",
+      "packages/state/launch_intent_draft_tests.blood#opens a local thread before its new worktree finishes provisioning",
+      "packages/state/launch_intent_draft_tests.blood#defers a new worktree's full refresh without delaying launch or setup (project removed: false)",
+      "packages/state/launch_intent_draft_tests.blood#defers a new worktree's full refresh without delaying launch or setup (project removed: true)",
+      "packages/state/launch_intent_draft_tests.blood#refreshes an existing worktree immediately after launch",
+      "packages/state/launch_intent_draft_tests.blood#starts title generation while the worktree is still provisioning",
+      "packages/state/launch_intent_draft_tests.blood#launches inline when the thread's pane was closed during worktree provisioning",
+      "packages/state/launch_intent_draft_tests.blood#marks the thread failed when the inline launch cannot start",
+      "packages/state/launch_intent_draft_tests.blood#launches a local non-worktree thread inline over the bridge",
+      "packages/state/launch_intent_draft_tests.blood#starts a non-worktree title before its agent launch is confirmed",
+      "packages/state/launch_intent_draft_tests.blood#tags a Home thread with the active workspace at creation",
+      "packages/state/launch_intent_draft_tests.blood#leaves a Home thread untagged when no workspace is active",
+      "packages/state/launch_intent_draft_tests.blood#never tags a real project's thread with a workspace",
+      "packages/state/launch_intent_draft_tests.blood#refuses to launch on a paired project whose host is offline",
+      "packages/state/launch_intent_draft_tests.blood#marks a local non-worktree thread failed when the bridge launch fails",
+      "packages/state/launch_intent_draft_tests.blood#preserves the host-confirmed recovery reference when the launch RPC rejects afterward",
+      "packages/state/launch_intent_draft_tests.blood#does not grant recovery from incomplete launch confirmation: {\\\"hasSessionRef\\\":false,\\\"canResumeWithConfig\\\":true}",
+      "packages/state/launch_intent_draft_tests.blood#does not grant recovery from incomplete launch confirmation: {\\\"hasSessionRef\\\":true,\\\"canResumeWithConfig\\\":false}",
+      "packages/state/launch_intent_draft_tests.blood#shows a provisioning failure on the thread opened for a new local worktree",
+      "packages/state/launch_intent_draft_tests.blood#warns when remote worktree creation may have completed without a response",
+      "packages/state/launch_intent_draft_tests.blood#removes a new worktree if its optimistic thread was deleted while provisioning",
+      "packages/state/launch_intent_draft_tests.blood#keeps an archived optimistic thread stopped after worktree provisioning",
+      "packages/state/launch_intent_draft_tests.blood#starts a paired project's draft through the same flow as the desktop's own",
+      "packages/state/launch_intent_draft_tests.blood#starts a paired Home draft with the canonical Home id and the host's home location",
+      "packages/state/launch_intent_draft_tests.blood#runs a paired project's new worktree setup once, from this client",
+      "packages/state/launch_intent_draft_tests.blood#keeps a paired worktree and paints a definite failure when the host refuses the start",
+      "packages/state/launch_intent_draft_tests.blood#reads an ambiguous paired start back once and keeps its worktree"
+    ],
+    "suites": {
+      "src/renderer/actions/threadLaunchActions.test.ts": {
+        "digest": "60abffa2bab1f459ef783a329249219ccc068501a84f0f746353aeabf4f3ae9d",
+        "cases": [
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28,
+          29, 30, 31, 32, 33, 34
+        ]
+      }
+    }
+  },
+  "m2c2-harvest-launch-intent-initial": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/launch_intent.blood",
+      "packages/state/launch_intent_steps.blood",
+      "packages/state/launch_intent_types.blood"
+    ],
+    "checks": [
+      "packages/state/launch_intent_initial_tests.blood#stays quiet when an automatic ensure-running reopen has an unknown outcome",
+      "packages/state/launch_intent_initial_tests.blood#keeps an empty launch carrying a user message on the mutation path",
+      "packages/state/launch_intent_initial_tests.blood#forwards providerSwitch on a switched remote launch and drops the stale session",
+      "packages/state/launch_intent_initial_tests.blood#lets the supervisor order a switched prompt after the handoff divider",
+      "packages/state/launch_intent_initial_tests.blood#launches a local thread over the bridge with the MCP launch snapshot",
+      "packages/state/launch_intent_initial_tests.blood#ensures a saved GUI session is running instead of replacing an existing host runtime",
+      "packages/state/launch_intent_initial_tests.blood#reuses an optimistic user message created before provider launch",
+      "packages/state/launch_intent_initial_tests.blood#sends automaticPrompt for a launch that paints no row (a CLI target)",
+      "packages/state/launch_intent_initial_tests.blood#sends the mark alongside an already painted row",
+      "packages/state/launch_intent_initial_tests.blood#sends it over the host connection of a mirrored thread too",
+      "packages/state/launch_intent_initial_tests.blood#paints its own row as automatic when the caller marks the prompt",
+      "packages/state/launch_intent_initial_tests.blood#sends no mark for a typed prompt"
+    ],
+    "suites": {
+      "src/renderer/actions/threadLaunchActions.test.ts": {
+        "digest": "60abffa2bab1f459ef783a329249219ccc068501a84f0f746353aeabf4f3ae9d",
+        "cases": [36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47]
+      }
+    }
+  },
+  "m2c2-harvest-devices-surface-preview": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/devices_surface_preview.blood"],
+    "checks": [
+      "packages/state/devices_surface_tests.blood#preview renders without a lease or stale error and never opens capture",
+      "packages/state/devices_surface_tests.blood#preview keeps one lease across responsive rerenders and closes its exact ID once",
+      "packages/state/devices_surface_tests.blood#preview joins a held old setup and close before retry and never installs over the replacement lease",
+      "packages/state/devices_surface_tests.blood#preview keeps a cancelled prior request failure out of the replacement error and consent state",
+      "packages/state/devices_surface_tests.blood#preview joins a snapshot mode close before reopening and preserves the same consent",
+      "packages/state/devices_surface_tests.blood#preview refuses a changed access grant and allows explicit retry without elevating consent"
+    ],
+    "suites": {
+      "src/renderer/components/devices/useDeviceLivePreview.test.tsx": {
+        "digest": "a95254d7d287d111d299adb42c7b2822cf778ce9f7e1313a77460f4a4621c810",
+        "cases": [1, 2, 3, 4, 5, 6]
+      }
+    }
+  },
+  "m2c2-harvest-devices-surface-workspace": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/devices_surface_authority.blood",
+      "packages/state/devices_surface_controls.blood",
+      "packages/state/devices_surface_lifecycle.blood",
+      "packages/state/devices_surface_live.blood",
+      "packages/state/devices_surface_preview.blood",
+      "packages/state/devices_surface_receipts.blood",
+      "packages/state/devices_surface_refresh.blood",
+      "packages/state/devices_surface_settlement.blood",
+      "packages/state/devices_surface_workspace.blood"
+    ],
+    "checks": [
+      "packages/state/devices_surface_tests.blood#workspace moves the same controller to a separate window and returns it without losing input",
+      "packages/state/devices_surface_tests.blood#workspace returns the preview to the panel when its window closes and keeps it when blocked",
+      "packages/state/devices_surface_tests.blood#workspace makes the rotated preview view-only and restores input in flat view",
+      "packages/state/devices_surface_tests.blood#workspace admits only advertised settings retains explicit shutdown confirmation and sends typed controls",
+      "packages/state/devices_surface_tests.blood#workspace opens view only on press and control from row actions without agent consent",
+      "packages/state/devices_surface_tests.blood#workspace reports an older host without endless loading and refreshes failed start diagnostics",
+      "packages/state/devices_surface_tests.blood#workspace starts a stopped device through a temporary control lease before opening it",
+      "packages/state/devices_surface_tests.blood#workspace opens a stopped device once the running poll observes it and supports row start",
+      "packages/state/devices_surface_tests.blood#workspace pauses hidden capture and input while preserving the lease across visibility changes",
+      "packages/state/devices_surface_tests.blood#workspace retires the captured creating host on unmount and late attach without replacement ownership",
+      "packages/state/devices_surface_tests.blood#workspace closes hidden live media before reopening with the same lease",
+      "packages/state/devices_surface_tests.blood#workspace retires failed live media resumes snapshots and permits an explicit retry",
+      "packages/state/devices_surface_tests.blood#workspace keeps explicitly selected snapshots after live startup fails",
+      "packages/state/devices_surface_tests.blood#workspace retires a stalled reconnect instead of holding the preview indefinitely",
+      "packages/state/devices_surface_tests.blood#workspace ignores stale inspection results and reports an expired current lease",
+      "packages/state/devices_surface_tests.blood#workspace blocks duplicate pending text submissions and preserves replacement text after old completion",
+      "packages/state/devices_surface_tests.blood#workspace renders split control state gates live recents and keeps read-only surfaces available",
+      "packages/state/devices_surface_tests.blood#workspace folds from controls labels the pose and refreshes shared fold state while preserving focus state",
+      "packages/state/devices_surface_tests.blood#workspace disables fold controls in view-only sessions and explains missing host fold controls",
+      "packages/state/devices_surface_tests.blood#workspace creates a duo from runtime availability and adopts agent or preopened sessions",
+      "packages/state/devices_surface_tests.blood#workspace escape guard respects exact target layers and detached docking",
+      "packages/state/devices_surface_tests.blood#workspace shows a generic live startup error and retries the preview after snapshots",
+      "packages/state/devices_surface_tests.blood#workspace keeps live preview across folds and updates external fold pose without teardown"
+    ],
+    "suites": {
+      "src/renderer/components/devices/DeviceWorkspace.test.tsx": {
+        "digest": "ba5d9f1e9c148f74b68e4c3861de0de297422c2bd4248e68a6837412604e0c0c",
+        "cases": [
+          1, 2, 3, 4, 5, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+          32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45
+        ]
+      }
+    }
+  },
+  "m2c2-harvest-image-motion-dismiss": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/image_motion_dismiss.blood",
+      "packages/state/image_motion_geometry.blood",
+      "packages/state/image_motion_gesture.blood",
+      "packages/state/image_motion_pager.blood",
+      "packages/state/image_motion_release.blood",
+      "packages/state/image_motion_touch.blood",
+      "packages/state/image_motion_wheel.blood",
+      "packages/state/image_motion_zoom.blood"
+    ],
+    "checks": [
+      "packages/state/image_motion_dismiss_tests.blood#image motion: first vertical movement past slop locks dismissal for the gesture",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: movement inside swipe slop is ignored",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: zoomed vertical drag pans and never dismisses",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: zoomed back out dismisses again",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: second finger cancels dismissal and pinch takes over",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: second finger before lock starts no dismissal",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: pointer cancel snaps dismissal back",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: new drag takes over snap back in flight",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: page change drops in-flight dismissal drag",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: long horizontal drag pages at dx -120 dy 110",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: stepped drag locks pager at first movement past slop",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: slightly more vertical first movement dismisses",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: slightly more horizontal first movement pages",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: mouse drag neither pages nor dismisses",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: pen horizontal drag has no pager",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: committed close survives image change and closes once",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: committed close timer survives image change and closes once",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: committed close survives live relocation and closes once",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: reduced motion closes immediately and page change does not repeat",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: page change resets uncommitted drag without closing",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: page change drops snap back without closing",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: video slide ignores gestures",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: drag moves do not bump render revision",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: reduced motion closes on commit without animated close frame",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: reduced motion snaps back instantly",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: reduced motion second finger cancels instantly"
+    ],
+    "suites": {
+      "src/renderer/components/composer/ImageLightbox.dismiss.test.tsx": {
+        "digest": "88b2bc65d831129a9fb814613ecda803fe505d31d577c5f4931fe81200b32a61",
+        "cases": [
+          18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39,
+          40, 41, 42, 43
+        ]
+      }
+    }
+  },
+  "m2c2-harvest-image-motion-pager": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/image_motion_dismiss.blood",
+      "packages/state/image_motion_geometry.blood",
+      "packages/state/image_motion_gesture.blood",
+      "packages/state/image_motion_pager.blood",
+      "packages/state/image_motion_release.blood",
+      "packages/state/image_motion_touch.blood",
+      "packages/state/image_motion_wheel.blood",
+      "packages/state/image_motion_zoom.blood"
+    ],
+    "checks": [
+      "packages/state/image_motion_dismiss_tests.blood#image motion: pager drags the track while current image keeps its transform",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: pager commits at 30 percent and navigates after transition",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: pager commits a short fast flick with clamped duration",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: pager flicks backwards to previous",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: pager snaps back from a slow 20 percent release",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: pager ignores a flick opposing the drag direction",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: pager rubber bands at first image and never navigates past it",
+      "packages/state/image_motion_pager_tests.blood#image motion: pager rubber bands at last image and never navigates past it",
+      "packages/state/image_motion_pager_tests.blood#image motion: pager catch freezes offset and drags back without navigating old settle",
+      "packages/state/image_motion_pager_tests.blood#image motion: pager catch release decides from whole displayed offset",
+      "packages/state/image_motion_pager_tests.blood#image motion: pager continues an interrupted rubber band bounce",
+      "packages/state/image_motion_pager_tests.blood#image motion: pager ignores late timer and transition of interrupted settle",
+      "packages/state/image_motion_pager_tests.blood#image motion: pager catch near start snaps back instead of committing",
+      "packages/state/image_motion_pager_tests.blood#image motion: pager fallback timer completes settle once",
+      "packages/state/image_motion_pager_tests.blood#image motion: pager drops settle when another control changes image",
+      "packages/state/image_motion_pager_tests.blood#image motion: second finger during locked swipe is ignored",
+      "packages/state/image_motion_pager_tests.blood#image motion: native gesture under locked swipe is prevented without zoom",
+      "packages/state/image_motion_pager_tests.blood#image motion: first finger lift during locked swipe settles from current offset",
+      "packages/state/image_motion_pager_tests.blood#image motion: two fingers before swipe lock pinch instead",
+      "packages/state/image_motion_pager_tests.blood#image motion: pointer cancel settles pager back without navigating",
+      "packages/state/image_motion_pager_tests.blood#image motion: pager swipes away from an unready page",
+      "packages/state/image_motion_pager_tests.blood#image motion: pager swipes away from a failed page with no card",
+      "packages/state/image_motion_pager_tests.blood#image motion: zoomed right edge outward drag pages next",
+      "packages/state/image_motion_pager_tests.blood#image motion: zoomed left edge outward drag pages previous",
+      "packages/state/image_motion_pager_tests.blood#image motion: zoomed inward drag at edge pans and elsewhere also pans",
+      "packages/state/image_motion_pager_tests.blood#image motion: zoomed vertical first lock keeps panning for the gesture",
+      "packages/state/image_motion_pager_tests.blood#image motion: thumbnail navigation switches instantly without animating",
+      "packages/state/image_motion_pager_tests.blood#image motion: direct writes keep render revision through drag and phase-change settle",
+      "packages/state/image_motion_pager_tests.blood#image motion: reduced motion navigates on release while finger tracks",
+      "packages/state/image_motion_pager_tests.blood#image motion: reduced motion fast drag and release returns track to rest",
+      "packages/state/image_motion_pager_tests.blood#image motion: reduced motion snap back at once"
+    ],
+    "suites": {
+      "src/renderer/components/composer/ImageLightbox.pager.test.tsx": {
+        "digest": "010e5aa45ab8d5dc7297ccac3737dc0b818c212b4ffce52caf087b8df3929dbe",
+        "cases": [
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+          26, 28, 39, 40, 43, 44, 45
+        ]
+      }
+    }
+  },
+  "m2c2-harvest-image-motion-lightbox": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/image_motion_dismiss.blood",
+      "packages/state/image_motion_geometry.blood",
+      "packages/state/image_motion_gesture.blood",
+      "packages/state/image_motion_pager.blood",
+      "packages/state/image_motion_release.blood",
+      "packages/state/image_motion_touch.blood",
+      "packages/state/image_motion_wheel.blood",
+      "packages/state/image_motion_zoom.blood"
+    ],
+    "checks": [
+      "packages/state/image_motion_tests.blood#image motion: double click toggles fit to 2x at the click anchor and back",
+      "packages/state/image_motion_tests.blood#image motion: only ctrl wheel zooms and anchors at the pointer",
+      "packages/state/image_motion_tests.blood#image motion: wheel deltas normalize pixel line and page units",
+      "packages/state/image_motion_tests.blood#image motion: batched wheel increments accumulate and clamp scale",
+      "packages/state/image_motion_tests.blood#image motion: pinch zooms out and in with two distinct touch pointers",
+      "packages/state/image_motion_tests.blood#image motion: pinch translates the midpoint and continues with the remaining pointer",
+      "packages/state/image_motion_tests.blood#image motion: cancelled pointers are ignored on later moves",
+      "packages/state/image_motion_tests.blood#image motion: a gesture suppresses dismissal but a fresh backdrop click closes",
+      "packages/state/image_motion_tests.blood#image motion: native gesture scale applies and blocks ctrl wheel while active",
+      "packages/state/image_motion_tests.blood#image motion: native gesture scale is ignored while two touch pointers pinch",
+      "packages/state/image_motion_tests.blood#image motion: navigation resets zoom and ignores stale pointer moves",
+      "packages/state/image_motion_tests.blood#image motion: identical source navigation resets captures and gestures",
+      "packages/state/image_motion_tests.blood#image motion: stage origin touch captures stage and still dismisses a backdrop tap",
+      "packages/state/image_motion_tests.blood#image motion: a small stage tap is not suppressed",
+      "packages/state/image_motion_tests.blood#image motion: pinch starts when the first touch lands on the stage",
+      "packages/state/image_motion_tests.blood#image motion: second pointer without motion still suppresses dismissal",
+      "packages/state/image_motion_tests.blood#image motion: a real stage drag suppresses dismissal",
+      "packages/state/image_motion_tests.blood#image motion: active pan continues when a live relocation keeps the image key"
+    ],
+    "suites": {
+      "src/renderer/components/composer/ImageLightbox.test.tsx": {
+        "digest": "6d3ffb2739f8d7c2cf9674350fae489b0e9799b88a326ce657e40e09de609ba3",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 36]
+      }
+    }
+  },
+  "m2c2-harvest-transcript-images-view": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/transcript_images_view.blood",
+      "packages/state/transcript_images_dimensions.blood"
+    ],
+    "checks": [
+      "packages/state/transcript_images_view_tests.blood#resolves every tool image while the transcript card keeps its first image",
+      "packages/state/transcript_images_view_tests.blood#keeps the card's unresolved first reference without resolving later candidates",
+      "packages/state/transcript_images_view_tests.blood#does not promote external URLs or errored tool images in plural resolution",
+      "packages/state/transcript_images_view_tests.blood#resolves raw base64 PNG from a string result into a data URL",
+      "packages/state/transcript_images_view_tests.blood#prefers payload.images (the provider-agnostic channel) over result",
+      "packages/state/transcript_images_view_tests.blood#passes through an existing data: URL result",
+      "packages/state/transcript_images_view_tests.blood#strips whitespace/newlines from chunked base64",
+      "packages/state/transcript_images_view_tests.blood#reads base64 from an object result field (b64_json)",
+      "packages/state/transcript_images_view_tests.blood#reads an image entry out of a result array",
+      "packages/state/transcript_images_view_tests.blood#detects a JPEG magic prefix",
+      "packages/state/transcript_images_view_tests.blood#repairs a URL-safe body inside a data: URL result",
+      "packages/state/transcript_images_view_tests.blood#corrects a mislabelled format so the download name matches the pixels",
+      "packages/state/transcript_images_view_tests.blood#falls back to the accordion for an inline payload that is not an image",
+      "packages/state/transcript_images_view_tests.blood#still renders a body padded with heavy whitespace",
+      "packages/state/transcript_images_view_tests.blood#does NOT render agent-supplied URLs or file paths (inline-only, no outbound requests)",
+      "packages/state/transcript_images_view_tests.blood#returns null for non-image text results",
+      "packages/state/transcript_images_view_tests.blood#falls back to a generic filename/alt when no prompt is present",
+      "packages/state/transcript_images_view_tests.blood#builds a source from a canonical assistant-message image block",
+      "packages/state/transcript_images_view_tests.blood#returns null for a non-image / missing data URL",
+      "packages/state/transcript_images_view_tests.blood#is true only for a non-errored payload that carries a renderable image",
+      "packages/state/transcript_images_view_tests.blood#is false when the tool errored even if a renderable image is present",
+      "packages/state/transcript_images_view_tests.blood#preserves candidate order when projection leaves a small image inline",
+      "packages/state/transcript_images_view_tests.blood#resolves a reference through the installed resolver",
+      "packages/state/transcript_images_view_tests.blood#resolves a reference through the current remote pane",
+      "packages/state/transcript_images_view_tests.blood#resolves a referenced assistant image block through the current remote pane",
+      "packages/state/transcript_images_view_tests.blood#groups as an inline image so the timeline does not demote the row",
+      "packages/state/transcript_images_view_tests.blood#falls back to the accordion when nothing can resolve the reference",
+      "packages/state/transcript_images_view_tests.blood#shows the accordion for an errored payload even with a reference",
+      "packages/state/transcript_images_view_tests.blood#still renders payloads that kept their inline bytes"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/imageViewSource.test.ts": {
+        "digest": "ff554399712e0bba8340d91bc22de6a2ad6372a780c80dd024c58f198118c893",
+        "cases": [
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+          26, 27, 28, 29
+        ]
+      }
+    }
+  },
+  "m2c2-harvest-transcript-images-authority": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/transcript_images_authority.blood"],
+    "checks": [
+      "packages/state/transcript_images_authority_tests.blood#routes an owner-less row through the bound bridge host",
+      "packages/state/transcript_images_authority_tests.blood#prefers hook-held readiness and falls back to the bridge client as custody",
+      "packages/state/transcript_images_authority_tests.blood#keeps the bridge for a row whose connection record is absent",
+      "packages/state/transcript_images_authority_tests.blood#keeps the bridge for the host the bridge client talks to",
+      "packages/state/transcript_images_authority_tests.blood#never routes a malformed connection id to the bridge",
+      "packages/state/transcript_images_authority_tests.blood#uses the owning connection's image session",
+      "packages/state/transcript_images_authority_tests.blood#does not use the bound bridge host in a remote client that is bound elsewhere",
+      "packages/state/transcript_images_authority_tests.blood#is unavailable when the connection record is absent or malformed",
+      "packages/state/transcript_images_authority_tests.blood#uses the managed host's loopback image session",
+      "packages/state/transcript_images_authority_tests.blood#stays managed but cannot serve refs while the session is offline",
+      "packages/state/transcript_images_authority_tests.blood#has no owner without a thread",
+      "packages/state/transcript_images_authority_tests.blood#has no owner for an own-host row that is not a managed root",
+      "packages/state/transcript_images_authority_tests.blood#is undefined for the desktop's own attachments",
+      "packages/state/transcript_images_authority_tests.blood#resolves a paired host's attachment through its connection",
+      "packages/state/transcript_images_authority_tests.blood#resolves through the bridge in a remote client when the bridge owns the row",
+      "packages/state/transcript_images_authority_tests.blood#finds a record by its connection key and rejects malformed keys"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadImageAuthority.test.ts": {
+        "digest": "cefd6fff1630abe73a200698720e553f037b86cf34db4ff5c69f77fe90c46f5c",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+      }
+    }
+  },
+  "m2c2-harvest-transcript-images-layout": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/transcript_images_layout.blood"],
+    "checks": [
+      "packages/state/transcript_images_layout_tests.blood#derives the box the loaded image will settle on",
+      "packages/state/transcript_images_layout_tests.blood#uses no percentage term, which would collapse the box to 0x0",
+      "packages/state/transcript_images_layout_tests.blood#undefined, undefined",
+      "packages/state/transcript_images_layout_tests.blood#369, undefined",
+      "packages/state/transcript_images_layout_tests.blood#0, 800",
+      "packages/state/transcript_images_layout_tests.blood#-1, 800",
+      "packages/state/transcript_images_layout_tests.blood#keeps the height cap as a statically discoverable Tailwind utility",
+      "packages/state/transcript_images_layout_tests.blood#preserves full-resolution metadata when downscaled variant shares the same aspect ratio",
+      "packages/state/transcript_images_layout_tests.blood#transposes pre-upgrade unrotated metadata when EXIF-oriented pixels load",
+      "packages/state/transcript_images_layout_tests.blood#undefined, undefined, 960, 540",
+      "packages/state/transcript_images_layout_tests.blood#800, 600, 1200, 400"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/chatImageClass.test.ts": {
+        "digest": "82cbfc8e0b868ff4cdb08bd6e425e277468d707772cad03a254e3705308e69bf",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+      }
+    }
+  },
+  "m2c2-harvest-quick-draft-pending": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/quick_draft_session.blood",
+      "packages/state/quick_draft_project.blood",
+      "packages/state/quick_draft_refresh.blood"
+    ],
+    "checks": [
+      "packages/state/quick_draft_session_tests.blood#quick draft submit animates sending before dismissal and hands off the exact submission",
+      "packages/state/quick_draft_session_tests.blood#quick draft client receipt failure does not clear draft and accepted settlement clears it once",
+      "packages/state/quick_draft_session_tests.blood#quick draft rejects an empty model submission without launch dismiss or draft clear",
+      "packages/state/quick_draft_session_tests.blood#quick draft pending form keeps project selections attachments and choices across reopen and replacement",
+      "packages/state/quick_draft_session_tests.blood#quick draft pending form settles every acceptance and external replacement combination",
+      "packages/state/quick_draft_session_tests.blood#quick draft failure restores the preserved draft and external replacement resolves another project"
+    ],
+    "suites": {
+      "src/renderer/views/QuickComposerOverlay/QuickComposerOverlay.pending.test.tsx": {
+        "digest": "4e5a1920455b5f425c9d50df3e6e9ead51c0093c701ab4c4e2764232ac79ec51",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
+  "m2c2-harvest-quick-draft-session": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/quick_draft_session.blood",
+      "packages/state/quick_draft_project.blood",
+      "packages/state/quick_draft_refresh.blood"
+    ],
+    "checks": [
+      "packages/state/quick_draft_session_tests.blood#quick draft overlay mount focuses refreshes and shows replay the enter sequence but DOM focus does not",
+      "packages/state/quick_draft_session_tests.blood#quick draft close animates before dismissing and a newer show invalidates a pending reveal",
+      "packages/state/quick_draft_session_tests.blood#quick draft submit animates sending before dismissal and hands off the exact submission",
+      "packages/state/quick_draft_session_tests.blood#quick draft refusal surfaces once restores idle and tolerates immediate retry",
+      "packages/state/quick_draft_session_tests.blood#quick draft pending form keeps project selections attachments and choices across reopen and replacement",
+      "packages/state/quick_draft_session_tests.blood#quick draft local project switches submit to the selected project and remote owner handoff routes selected owner",
+      "packages/state/quick_draft_session_tests.blood#quick draft pending form stays mounted when its remote host disconnects",
+      "packages/state/quick_draft_session_tests.blood#quick draft projector exposes mirrored Home detection offline reason file access and Git gating",
+      "packages/state/quick_draft_session_tests.blood#quick draft projector opens the composer as soon as an enabled agent finishes while discovery is pending"
+    ],
+    "suites": {
+      "src/renderer/views/QuickComposerOverlay/QuickComposerOverlay.test.tsx": {
+        "digest": "f7165d8350e97bae2ae1ab71beed721f634af4bc14c034d8d648284dece9f683",
+        "cases": [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17, 20, 22]
+      }
+    }
+  },
+  "m2c2-harvest-chat-window-path": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/chat_window_path.blood"],
+    "checks": [
+      "packages/state/chat_window_path_tests.blood#chat window path: Windows path inside the project",
+      "packages/state/chat_window_path_tests.blood#chat window path: Windows path outside the project",
+      "packages/state/chat_window_path_tests.blood#chat window path: preserves an out-of-project network root",
+      "packages/state/chat_window_path_tests.blood#chat window path: relativizes a file within a network project root",
+      "packages/state/chat_window_path_tests.blood#chat window path: normalizes Windows project-absolute paths to project-relative paths",
+      "packages/state/chat_window_path_tests.blood#chat window path: normalizes POSIX project-absolute paths to project-relative paths",
+      "packages/state/chat_window_path_tests.blood#chat window path: normalizes POSIX file URIs to project-relative paths",
+      "packages/state/chat_window_path_tests.blood#chat window path: preserves out-of-project absolute POSIX paths for external-file editor routing",
+      "packages/state/chat_window_path_tests.blood#chat window path: preserves out-of-project file URIs as absolute paths",
+      "packages/state/chat_window_path_tests.blood#chat window path: normalizes WSL Linux paths to project-relative paths",
+      "packages/state/chat_window_path_tests.blood#chat window path: normalizes WSL UNC paths to project-relative paths",
+      "packages/state/chat_window_path_tests.blood#chat window path: removes the URL-style slash from Windows display paths",
+      "packages/state/chat_window_path_tests.blood#chat window path: relativizes a Windows worktree-absolute path to a project-relative path",
+      "packages/state/chat_window_path_tests.blood#chat window path: relativizes a POSIX project-absolute path",
+      "packages/state/chat_window_path_tests.blood#chat window path: WSL Linux path",
+      "packages/state/chat_window_path_tests.blood#chat window path: WSL UNC path",
+      "packages/state/chat_window_path_tests.blood#chat window path: keeps out-of-root Windows paths absolute with their original separators",
+      "packages/state/chat_window_path_tests.blood#chat window path: keeps out-of-root POSIX paths absolute",
+      "packages/state/chat_window_path_tests.blood#chat window path: passes already-relative paths through unchanged",
+      "packages/state/chat_window_path_tests.blood#chat window path: renders the working dir itself as a dot"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/chatPathUtils.test.ts": {
+        "digest": "72ad6a322feeaa615ed73ecd74f0e4afa60ac2a95785f49ad75f15c51eb39078",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+      }
+    }
+  },
+  "m2c2-harvest-c-feedback-delivery": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/feedback_delivery.blood",
+      "packages/state/feedback_delivery.blood"
+    ],
+    "checks": [
+      "packages/state/feedback_delivery_tests.blood#feedback delivery expires the stored receipt while preserving the draft for a new send",
+      "packages/state/feedback_delivery_tests.blood#feedback delivery retains the draft on service failure and resumes the same receipt after reopening",
+      "packages/protocol/feedback_delivery_tests.blood#feedback delivery builds restricted prepare resume and complete JSON without paths or credentials"
+    ],
+    "suites": {
+      "src/renderer/components/common/FeedbackDialog.test.tsx": {
+        "digest": "424b5a3fba95e918750bf13d487deea6fa5e3240b9e7a4ec83dd0e5d6ba98141",
+        "cases": [1, 4]
+      }
+    }
+  },
+  "m2c2-harvest-c-login-session": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/login_session.blood"],
+    "checks": [
+      "packages/state/login_session_tests.blood#agent login: provider confirmation closes once and dismisses the active shell",
+      "packages/state/login_session_tests.blood#agent login: old close timers cannot dismiss a replacement login or second install",
+      "packages/state/login_session_tests.blood#agent login: WSL URL handoff opens wrapped and long auth links after debounce",
+      "packages/state/login_session_tests.blood#agent login: Windows PowerShell env and WSL POSIX env prefix",
+      "packages/state/login_session_tests.blood#agent login: native Windows does not intercept login URLs",
+      "packages/state/login_session_tests.blood#agent login: device URL normalization clips prompt text and trailing path digits",
+      "packages/state/login_session_tests.blood#agent login: skips loopback callbacks and opens a generic WSL link",
+      "packages/state/login_session_tests.blood#agent login: repeated device link opens once and disabled interception opens nothing",
+      "packages/state/login_session_tests.blood#agent login: nonzero exit marks failed and zero exit auto-closes after 1200ms"
+    ],
+    "suites": {
+      "src/renderer/actions/agentLoginActions.test.ts": {
+        "digest": "c9bc82c84ab1aaef0e29981552ad863cbfa939dacca1d938dcc6ead012d26a89",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+      }
+    }
+  },
+  "m2c2-harvest-c-quick-draft-project": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/quick_draft_project.blood"],
+    "checks": [
+      "packages/state/quick_draft_project_tests.blood#quick draft project resolution prefers active pane then explicit selection and hides disabled Home scopes"
+    ],
+    "suites": {
+      "src/renderer/views/QuickComposerOverlay/QuickComposerOverlay.test.tsx": {
+        "digest": "f7165d8350e97bae2ae1ab71beed721f634af4bc14c034d8d648284dece9f683",
+        "cases": [16, 18, 19, 21]
+      }
+    }
+  },
+  "m2c2-harvest-c-pr-ask": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/ui_app/pr_ask.blood"],
+    "checks": [
+      "packages/ui_app/pr_ask_tests.blood#PR Ask opens from desktop floating button, launches thread, renders transcript, follows up, stops and opens as thread",
+      "packages/ui_app/pr_ask_tests.blood#PR Ask works across Electron, desktop PWA, narrow desktop drawer and compact (<768px) layouts"
+    ],
+    "suites": {
+      "src/renderer/views/PullRequestsOverlay/chat/PrAskFloatingButton.test.tsx": {
+        "digest": "20567f19e5e41f11bef40c25f73856b60d202c865fd39f6a01fea19654369775",
+        "cases": [1]
+      },
+      "src/renderer/views/PullRequestsOverlay/chat/PrAskChatPanel.test.tsx": {
+        "digest": "0635e2c64d5f708be5ee55f4235bc216273ac779153690f979571c99eaf6ff14",
+        "cases": [3]
+      }
+    }
+  },
+  "m2c2-harvest-c-form-answers": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/protocol/form_answers.blood"],
+    "checks": [
+      "packages/protocol/form_answers_tests.blood#recovers selected choices and multiline custom answers from the existing prompt format",
+      "packages/protocol/form_answers_tests.blood#recognizes a custom answer to a question with suggested choices",
+      "packages/protocol/form_answers_tests.blood#preserves ambiguous legacy text while structured submissions keep both answers intact",
+      "packages/protocol/form_answers_tests.blood#leaves unrelated or incomplete replies as ordinary messages: %s",
+      "packages/protocol/form_answers_tests.blood#message reply form text renders questions and option labels",
+      "packages/protocol/form_answers_tests.blood#checks hidden fallback from a raw payload and display text"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/messageReplyAnswerPayload.test.ts": {
+        "digest": "0fee9c93b9438426e5cbf1d9fa228a6ac0c3e69acddf38ae07b095f99993e1db",
+        "cases": [1, 2, 3, 4]
+      },
+      "src/renderer/components/thread/messageReplyForms.test.ts": {
+        "digest": "35005724cadcb273702c2e9ccd9c160b0727fb11f729946922e18325d6a063df",
+        "cases": [1]
+      }
+    }
+  },
+  "m2c2-harvest-c-sidebar-rows-flat": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/sidebar_rows_flat.blood"],
+    "checks": [
+      "packages/state/sidebar_rows_flat_tests.blood#sidebar flat: does not rebuild parent rows for background command, config, or turn-timing updates",
+      "packages/state/sidebar_rows_flat_tests.blood#sidebar flat: rebuilds rows when order, protection, visibility, or grouping changes",
+      "packages/state/sidebar_rows_flat_tests.blood#sidebar flat: offers one new-thread target per project and remembers its reachable environment",
+      "packages/state/sidebar_rows_flat_tests.blood#sidebar flat: shows Home threads alongside project threads with the new-thread row",
+      "packages/state/sidebar_rows_flat_tests.blood#sidebar flat: shows manual order across projects with starred threads first and lets live rows reorder",
+      "packages/state/sidebar_rows_flat_tests.blood#sidebar flat: leaves remote mirror rows draggable in manual order and keeps them in the stored order"
+    ],
+    "suites": {
+      "src/renderer/views/MainView/parts/Sidebar/parts/SidebarFlatThreadList.test.tsx": {
+        "digest": "2d32b42ac62a77f348b4bb3e1c64349a224c9b047c9fb0006ffaff3daa534259",
+        "cases": [1, 2, 3, 4, 5, 6]
+      }
+    }
   }
 }

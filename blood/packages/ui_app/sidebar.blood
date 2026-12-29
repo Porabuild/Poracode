@@ -219,6 +219,9 @@ fn expanded_sidebar(s:Model,mut v:ui.View<Msg>,width:f32,floating:bool) {
             }
         }
         let new_active = s.page == .Draft || (s.page == .Start && !web)
+        // Resolve against the opaque sidebar token when native translucency drops alpha below 1.0,
+        // avoiding linear-light GPU blending on the 85% foreground label.
+        let new_ground = control_ground(mut v, hero.core.rgba32(s.appearance_ui.css.view().paint.sidebar_panel_background))
         // Two or more projects are needed for a filter to choose between.
         if s.side.filtered && !s.side.grouped {v.row("filter", ui.Box { h: .Fixed(32.0), gap: 4.0 }) { mut v =>
             let button = v.scope_id().child("all").child("action")
@@ -226,7 +229,7 @@ fn expanded_sidebar(s:Model,mut v:ui.View<Msg>,width:f32,floating:bool) {
                 ActionStyle { muted: true, icon: .Some(.ListFilter), trailing: .Some(.ChevronsUpDown), expanded: s.context_menu.target is .Filter }, .Side(.Filter { button }))
             let label = s.catalog.text("New thread")
             let btn_t = if new_active || v.is_hovered(v.scope_id().child("new").child("action")) { t } else {
-                hero.theme.Theme { foreground: grouped_ink(hero.core.with_alpha(t.foreground, 0.85), control_ground(mut v, fill)), ..t }
+                hero.theme.Theme { foreground: grouped_ink(hero.core.with_alpha(t.foreground, 0.85), new_ground), ..t }
             }
             action(mut v, "new", label, label, btn_t,
                 ActionStyle { center: true, width: 100.0, inset: 3.0, glyph: 12.0, icon: .Some(.Plus), active: new_active }, .NewThread)
@@ -234,7 +237,7 @@ fn expanded_sidebar(s:Model,mut v:ui.View<Msg>,width:f32,floating:bool) {
         else if !s.side.grouped {
             let label=s.catalog.text("New thread")
             let btn_t = if new_active || v.is_hovered(v.scope_id().child("new").child("action")) { t } else {
-                hero.theme.Theme { foreground: grouped_ink(hero.core.with_alpha(t.foreground, 0.85), control_ground(mut v, fill)), ..t }
+                hero.theme.Theme { foreground: grouped_ink(hero.core.with_alpha(t.foreground, 0.85), new_ground), ..t }
             }
             action(mut v,"new",label,label,btn_t,ActionStyle {icon:.Some(.Plus),glyph:14.0,active:new_active},.NewThread)
         }

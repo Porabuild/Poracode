@@ -297,7 +297,7 @@ pub struct Model {
     pub pictures:Map<u32,Texture> = Map.new()
     pub voice_job:state.VoiceJob=state.VoiceJob.new()
     pub workflow:state.Workflow = state.Workflow.new()
-    pub pullreq:state.PullRequests=state.PullRequests.new()
+    pub pullreq:std.Box<state.PullRequests>=std.Box.new(state.PullRequests.new())
     pub pr_activity:state.PrActivityState=state.PrActivityState.new()
     pub pr_events:state.ReviewEventList=state.ReviewEventList.new()
     pub automations:Automations = Automations {}

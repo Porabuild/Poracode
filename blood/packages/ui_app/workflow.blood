@@ -94,7 +94,7 @@ priv fn Model.live_deadline(s:Model) -> u64 {
     if copied!=0 && (run==0 || copied<run) {run=copied}
     let actions=s.gh_actions_deadline()
     if actions!=0 && (run==0 || actions<run) {run=actions}
-    let checks=s.pullreq.check_due
+    let checks=s.pullreq.view().check_due
     if checks!=0 && (run==0 || checks<run) {run=checks}
     let schedule=s.automations.data.view().deadline()
     if schedule!=0 && (run==0 || schedule<run) {run=schedule}
@@ -144,7 +144,8 @@ pub fn Model.tick_reads(mut s:Model, now:u64) {
     s.sync_pictures()
     s.reconcile_gh_actions()
     s.update_automations()
-    s.pullreq.update_checks(s.connection)
+    let pr = s.pullreq.view_of_mut()
+    pr[0].update_checks(s.connection)
     if s.mentions.listening() {s.update_palette()}
     s.voice_tick()
     s.feedback_tick(now)

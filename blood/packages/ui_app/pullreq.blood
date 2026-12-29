@@ -76,30 +76,36 @@ pub fn Model.open_pullreq(mut s: Model) {
     if s.workflow.open {s.workflow_action(.Close)}
     s.composer.menu=.Closed
     let project = s.selected_project.clone()
-    let _ = s.pullreq.open_on(mut s.connection, project)
+    let pr = s.pullreq.view_of_mut()
+    let _ = pr[0].open_on(mut s.connection, project)
 }
 
 pub fn Model.close_pullreq(mut s: Model) {
     s.pr_ask_close_all()
     s.pr_events.reset()
     s.pr_activity.release(mut s.connection)
-    s.pullreq.close(mut s.connection)
+    let pr = s.pullreq.view_of_mut()
+    pr[0].close(mut s.connection)
 }
 
 pub fn Model.update_pullreq(mut s: Model) {
-    state.pr_activity_update(mut s.pullreq,mut s.pr_activity,mut s.connection)
-    s.pr_events.refresh(s.pullreq,s.pr_activity,s.catalog,s.connection.wall_ms)
+    {
+        let pr = s.pullreq.view_of_mut()
+        state.pr_activity_update(mut pr[0],mut s.pr_activity,mut s.connection)
+    }
+    s.pr_events.refresh(s.pullreq.view(),s.pr_activity,s.catalog,s.connection.wall_ms)
     s.reconcile_pr_ask()
 }
 
 pub fn Model.select_pullreq(mut s: Model, key: str) -> bool {
-    if !s.pullreq.open { return false }
+    if !s.pullreq.view().open { return false }
     let worktree = matching_worktree(s, key)
-    s.pullreq.select_key(mut s.connection, key, worktree)
+    let pr = s.pullreq.view_of_mut()
+    pr[0].select_key(mut s.connection, key, worktree)
 }
 
 priv fn matching_worktree(s: Model, key: str) -> str {
-    for entry in s.pullreq.entries {
+    for entry in s.pullreq.view().entries {
         if protocol.entry_key(entry) != key { continue }
         if s.git.repo.project != entry.project.id || s.git.repo.host != s.connection.host_id { return "" }
         let branch = entry.summary.head_branch
@@ -112,227 +118,281 @@ priv fn matching_worktree(s: Model, key: str) -> str {
 }
 
 pub fn Model.pullreq_action(mut s: Model, event: PullRequestsAction) {
-    defer {s.pr_events.refresh(s.pullreq,s.pr_activity,s.catalog,s.connection.wall_ms)}
+    defer {s.pr_events.refresh(s.pullreq.view(),s.pr_activity,s.catalog,s.connection.wall_ms)}
     let t = s.theme
     match event {
         .Close => s.close_pullreq()
         .Sidebar {visible} => {
-            s.pullreq.sidebar_hidden = !visible
-            s.pullreq.sidebar_open = visible
+            let pr = s.pullreq.view_of_mut()
+            pr[0].sidebar_hidden = !visible
+            pr[0].sidebar_open = visible
         }
         .Back => {
-            if s.pullreq.selected { s.pullreq.deselect(mut s.connection) }
-            else { s.close_pullreq() }
+            if s.pullreq.view().selected {
+                let pr = s.pullreq.view_of_mut()
+                pr[0].deselect(mut s.connection)
+            } else { s.close_pullreq() }
         }
-        .RefreshList => { let _ = s.pullreq.refresh_list(mut s.connection) }
+        .RefreshList => {
+            let pr = s.pullreq.view_of_mut()
+            let _ = pr[0].refresh_list(mut s.connection)
+        }
         .RefreshDetail => {
-            s.pullreq.close_menus()
-            let _ = s.pullreq.reload_detail(mut s.connection)
+            let pr = s.pullreq.view_of_mut()
+            pr[0].close_menus()
+            let _ = pr[0].reload_detail(mut s.connection)
         }
         .SetListState { state } => {
-            s.pullreq.filter_menu = false
-            let _ = s.pullreq.set_list_state(mut s.connection, state)
+            let pr = s.pullreq.view_of_mut()
+            pr[0].filter_menu = false
+            let _ = pr[0].set_list_state(mut s.connection, state)
         }
         .SetSort { sort } => {
-            s.pullreq.sort_menu = false
-            s.pullreq.set_sort(sort)
+            let pr = s.pullreq.view_of_mut()
+            pr[0].sort_menu = false
+            pr[0].set_sort(sort)
         }
-        .SetDraftFilter { value } => s.pullreq.filters.draft = value
-        .SetReviewFilter { value } => s.pullreq.filters.review = value
-        .SetChecksFilter { value } => s.pullreq.filters.checks = value
-        .ToggleLabel { name } => s.pullreq.toggle_filter_label(name)
-        .ToggleProject { id } => s.pullreq.toggle_filter_project(id)
-        .ToggleAccount { key } => s.pullreq.toggle_filter_account(key)
+        .SetDraftFilter { value } => { let pr = s.pullreq.view_of_mut(); pr[0].filters.draft = value }
+        .SetReviewFilter { value } => { let pr = s.pullreq.view_of_mut(); pr[0].filters.review = value }
+        .SetChecksFilter { value } => { let pr = s.pullreq.view_of_mut(); pr[0].filters.checks = value }
+        .ToggleLabel { name } => { let pr = s.pullreq.view_of_mut(); pr[0].toggle_filter_label(name) }
+        .ToggleProject { id } => { let pr = s.pullreq.view_of_mut(); pr[0].toggle_filter_project(id) }
+        .ToggleAccount { key } => { let pr = s.pullreq.view_of_mut(); pr[0].toggle_filter_account(key) }
         .ClearFilters => {
-            s.pullreq.filter_menu = false
-            s.pullreq.clear_filters(mut s.connection)
+            let pr = s.pullreq.view_of_mut()
+            pr[0].filter_menu = false
+            pr[0].clear_filters(mut s.connection)
         }
-        .ToggleGroup { group } => s.pullreq.toggle_group(group)
-        .Query { value } => s.pullreq.set_query(value)
+        .ToggleGroup { group } => { let pr = s.pullreq.view_of_mut(); pr[0].toggle_group(group) }
+        .Query { value } => { let pr = s.pullreq.view_of_mut(); pr[0].set_query(value) }
         .SubmitSearch => {
-            let key = s.pullreq.search_reference()
+            let key = {
+                let pr = s.pullreq.view_of_mut()
+                pr[0].search_reference()
+            }
             if !key.is_empty() { let _ = s.select_pullreq(key) }
         }
         .ToggleSearch => {
-            s.pullreq.set_search_open(!s.pullreq.search_open)
-            if !s.pullreq.search_open {
-                s.pullreq.set_query("")
-                s.pullreq.reference_miss = false
+            let pr = s.pullreq.view_of_mut()
+            let next = !pr[0].search_open
+            pr[0].set_search_open(next)
+            if !pr[0].search_open {
+                pr[0].set_query("")
+                pr[0].reference_miss = false
             }
         }
         .CloseSearch => {
-            s.pullreq.set_search_open(false)
-            s.pullreq.set_query("")
-            s.pullreq.reference_miss = false
+            let pr = s.pullreq.view_of_mut()
+            pr[0].set_search_open(false)
+            pr[0].set_query("")
+            pr[0].reference_miss = false
         }
         .Select { key } => {
-            s.pullreq.close_menus()
-            if s.select_pullreq(key) {s.pullreq.sidebar_open=false}
+            {
+                let pr = s.pullreq.view_of_mut()
+                pr[0].close_menus()
+            }
+            if s.select_pullreq(key) {
+                let pr = s.pullreq.view_of_mut()
+                pr[0].sidebar_open=false
+            }
         }
         .TimelineFilter(filter)=>{
-            if s.pullreq.tab!=.Timeline || !s.pullreq.timeline_menu {return}
+            if s.pullreq.view().tab!=.Timeline || !s.pullreq.view().timeline_menu {return}
             if filter!="all" && filter!="events" && filter!="commits" && filter!="reviews" {return}
             s.pr_activity.set_timeline_filter(filter)
-            s.pullreq.close_menus()
+            let pr = s.pullreq.view_of_mut()
+            pr[0].close_menus()
         }
-        .TimelineOrder=>if s.pullreq.tab==.Timeline {s.pr_activity.toggle_timeline_order()}
+        .TimelineOrder=>if s.pullreq.view().tab==.Timeline {s.pr_activity.toggle_timeline_order()}
         .TimelineEvent {revision,index}=>{
-            let _=s.pullreq.visit_event(mut s.connection,s.pr_events,revision,index)
+            let pr = s.pullreq.view_of_mut()
+            let _=pr[0].visit_event(mut s.connection,s.pr_events,revision,index)
         }
         .TimelineMore=>s.pr_events.shown=s.pr_events.shown.saturating_add(80)
-        .ClearFocus=>s.pullreq.clear_review_focus(mut s.connection)
-        .RetryFocus {generation}=>s.pullreq.retry_review_focus(mut s.connection,generation)
-        .ScrollFocus {generation,selection,top,column}=>s.pullreq.scroll_focus(s.connection,generation,selection,top,column)
+        .ClearFocus=>{ let pr = s.pullreq.view_of_mut(); pr[0].clear_review_focus(mut s.connection) }
+        .RetryFocus {generation}=>{ let pr = s.pullreq.view_of_mut(); pr[0].retry_review_focus(mut s.connection,generation) }
+        .ScrollFocus {generation,selection,top,column}=>{ let pr = s.pullreq.view_of_mut(); pr[0].scroll_focus(s.connection,generation,selection,top,column) }
         .Tab {tab} => {
-            s.pullreq.close_menus()
-            s.pullreq.tab=tab
-            s.pullreq.checks_expanded=false
-            s.pullreq.update_checks(s.connection)
-            s.pullreq.revision+=1
+            let pr = s.pullreq.view_of_mut()
+            pr[0].close_menus()
+            pr[0].tab=tab
+            pr[0].checks_expanded=false
+            pr[0].update_checks(s.connection)
+            pr[0].revision+=1
         }
         .PatchLayout {generation,layout}=>{
-            if s.pullreq.open && s.pullreq.selected && s.pullreq.tab==.Changes &&
-                s.pullreq.detail_generation==generation {
-                s.pullreq.patch.mode=.Some(layout)
-                if s.pullreq.focus.active() {s.pullreq.focus.patch.mode=.Some(layout)}
-                s.pullreq.revision+=1
+            let pr = s.pullreq.view_of_mut()
+            if pr[0].open && pr[0].selected && pr[0].tab==.Changes &&
+                pr[0].detail_generation==generation {
+                pr[0].patch.mode=.Some(layout)
+                if pr[0].focus.active() {pr[0].focus.patch.mode=.Some(layout)}
+                pr[0].revision+=1
             }
         }
         .Reveal {section,generation}=>{
-            if s.pullreq.open && s.pullreq.selected && s.pullreq.detail_generation==generation {
-                s.pullreq.limits.reveal(section)
-                s.pullreq.revision+=1
+            let pr = s.pullreq.view_of_mut()
+            if pr[0].open && pr[0].selected && pr[0].detail_generation==generation {
+                pr[0].limits.reveal(section)
+                pr[0].revision+=1
             }
         }
         .ExpandChecks=>{
-            s.pullreq.checks_expanded=!s.pullreq.checks_expanded
-            s.pullreq.update_checks(s.connection)
-            s.pullreq.revision+=1
+            let pr = s.pullreq.view_of_mut()
+            pr[0].checks_expanded=!pr[0].checks_expanded
+            pr[0].update_checks(s.connection)
+            pr[0].revision+=1
         }
         .OpenCheck {index,generation,target,in_app}=>{
-            if !s.pullreq.check_link(s.connection,index,generation,target) {return}
+            if !s.pullreq.view().check_link(s.connection,index,generation,target) {return}
             if in_app {
                 let .Some(id)=protocol.actions_run_id(target) else {return}
-                let project=s.pullreq.detail_project.clone()
+                let project=s.pullreq.view().detail_project.clone()
                 s.close_pullreq()
                 s.gh_actions.open(mut s.connection,project,id)
                 s.gh_title=std.text.upper(s.catalog.text("GitHub Actions").to_owned())
             } else {
-                s.pullreq.open_check(s.connection,index,generation,target)
+                let pr = s.pullreq.view_of_mut()
+                pr[0].open_check(s.connection,index,generation,target)
             }
         }
         .OpenMenu { menu } => {
-            s.pullreq.close_menus()
+            let pr = s.pullreq.view_of_mut()
+            pr[0].close_menus()
             match menu {
-                "timeline"=>if s.pullreq.tab==.Timeline {s.pullreq.timeline_menu=true}
-                "host" => s.pullreq.host_menu=true
-                "filter" => s.pullreq.filter_menu = true
-                "sort" => s.pullreq.sort_menu = true
+                "timeline"=>if pr[0].tab==.Timeline {pr[0].timeline_menu=true}
+                "host" => pr[0].host_menu=true
+                "filter" => pr[0].filter_menu = true
+                "sort" => pr[0].sort_menu = true
                 "checkout" => {
-                    s.pullreq.checkout_menu=true
-                    let _=s.pullreq.inspect_checkout(mut s.connection)
+                    pr[0].checkout_menu=true
+                    let _=pr[0].inspect_checkout(mut s.connection)
                 }
-                "state" => s.pullreq.state_menu = true
-                "more" => s.pullreq.more_menu = true
-                "merge" => s.pullreq.merge_menu = true
+                "state" => pr[0].state_menu = true
+                "more" => pr[0].more_menu = true
+                "merge" => pr[0].merge_menu = true
                 _ => ()
             }
-            s.pullreq.revision += 1
+            pr[0].revision += 1
         }
-        .CloseMenu => s.pullreq.close_menus()
-        .Merge { method } => { let _ = s.pullreq.ask_merge(method) }
-        .AskEnqueue => { let _ = s.pullreq.ask_enqueue() }
-        .ToggleBypass => s.pullreq.toggle_merge_bypass()
-        .ConfirmMerge => { let _ = s.pullreq.confirm_merge(mut s.connection) }
-        .DismissMerge => s.pullreq.dismiss_merge()
-        .Dequeue => { let _ = s.pullreq.dequeue(mut s.connection) }
+        .CloseMenu => { let pr = s.pullreq.view_of_mut(); pr[0].close_menus() }
+        .Merge { method } => { let pr = s.pullreq.view_of_mut(); let _ = pr[0].ask_merge(method) }
+        .AskEnqueue => { let pr = s.pullreq.view_of_mut(); let _ = pr[0].ask_enqueue() }
+        .ToggleBypass => { let pr = s.pullreq.view_of_mut(); pr[0].toggle_merge_bypass() }
+        .ConfirmMerge => { let pr = s.pullreq.view_of_mut(); let _ = pr[0].confirm_merge(mut s.connection) }
+        .DismissMerge => { let pr = s.pullreq.view_of_mut(); pr[0].dismiss_merge() }
+        .Dequeue => { let pr = s.pullreq.view_of_mut(); let _ = pr[0].dequeue(mut s.connection) }
         .ClosePr => {
-            s.pullreq.state_menu = false
-            s.pullreq.more_menu = false
-            let _ = s.pullreq.request_close(mut s.connection)
+            let pr = s.pullreq.view_of_mut()
+            pr[0].state_menu = false
+            pr[0].more_menu = false
+            let _ = pr[0].request_close(mut s.connection)
         }
         .ReopenPr => {
-            s.pullreq.state_menu = false
-            s.pullreq.more_menu = false
-            let _ = s.pullreq.request_reopen(mut s.connection)
+            let pr = s.pullreq.view_of_mut()
+            pr[0].state_menu = false
+            pr[0].more_menu = false
+            let _ = pr[0].request_reopen(mut s.connection)
         }
         .MarkReady => {
-            s.pullreq.state_menu = false
-            s.pullreq.more_menu = false
-            let _ = s.pullreq.request_ready(mut s.connection)
+            let pr = s.pullreq.view_of_mut()
+            pr[0].state_menu = false
+            pr[0].more_menu = false
+            let _ = pr[0].request_ready(mut s.connection)
         }
         .ConvertToDraft => {
-            s.pullreq.state_menu = false
-            s.pullreq.more_menu = false
-            let _ = s.pullreq.request_draft(mut s.connection)
+            let pr = s.pullreq.view_of_mut()
+            pr[0].state_menu = false
+            pr[0].more_menu = false
+            let _ = pr[0].request_draft(mut s.connection)
         }
-        .UpdateBranch => { let _ = s.pullreq.request_update_branch(mut s.connection) }
+        .UpdateBranch => { let pr = s.pullreq.view_of_mut(); let _ = pr[0].request_update_branch(mut s.connection) }
         .CheckoutExisting=>{
-            s.pullreq.checkout_menu=false
-            let _=s.pullreq.checkout_existing(s.connection)
+            let pr = s.pullreq.view_of_mut()
+            pr[0].checkout_menu=false
+            let _=pr[0].checkout_existing(s.connection)
         }
         .CheckoutRepository | .CheckoutNew=>{
-            s.pullreq.checkout_menu=false
-            let _=s.pullreq.begin_checkout(mut s.connection,event is .CheckoutNew)
+            let pr = s.pullreq.view_of_mut()
+            pr[0].checkout_menu=false
+            let _=pr[0].begin_checkout(mut s.connection,event is .CheckoutNew)
         }
         .BeginEditTitle => {
-            s.pullreq.close_menus()
-            s.pullreq.begin_edit_title()
+            let pr = s.pullreq.view_of_mut()
+            pr[0].close_menus()
+            pr[0].begin_edit_title()
         }
         .BeginEditBody => {
-            s.pullreq.close_menus()
-            s.pullreq.begin_edit_body()
+            let pr = s.pullreq.view_of_mut()
+            pr[0].close_menus()
+            pr[0].begin_edit_body()
         }
-        .EditTitle { value } => { s.pullreq.edit_title = value.clone(); s.pullreq.revision += 1 }
-        .EditBody { value } => { s.pullreq.edit_body = value.clone(); s.pullreq.revision += 1 }
-        .CancelEdit => s.pullreq.cancel_edit()
-        .SaveEdit => { let _ = s.pullreq.save_edit(mut s.connection) }
+        .EditTitle { value } => { let pr = s.pullreq.view_of_mut(); pr[0].edit_title = value.clone(); pr[0].revision += 1 }
+        .EditBody { value } => { let pr = s.pullreq.view_of_mut(); pr[0].edit_body = value.clone(); pr[0].revision += 1 }
+        .CancelEdit => { let pr = s.pullreq.view_of_mut(); pr[0].cancel_edit() }
+        .SaveEdit => { let pr = s.pullreq.view_of_mut(); let _ = pr[0].save_edit(mut s.connection) }
         .ToggleReview => {
-            s.pullreq.close_menus()
-            if s.pullreq.review_open { s.pullreq.close_review() } else { s.pullreq.open_review() }
+            let pr = s.pullreq.view_of_mut()
+            pr[0].close_menus()
+            if pr[0].review_open { pr[0].close_review() } else { pr[0].open_review() }
         }
-        .SetReviewDecision { value } => s.pullreq.set_review_decision(value)
-        .SetReviewBody { value } => s.pullreq.set_review_body(value)
-        .SubmitReview => { let _ = s.pullreq.request_review(mut s.connection) }
-        .CommentDraft { value } => s.pullreq.set_comment_draft(value)
-        .SubmitComment => { let _ = s.pullreq.request_comment(mut s.connection) }
-        .RetryWithAdmin => { let _ = s.pullreq.retry_with_admin(mut s.connection) }
+        .SetReviewDecision { value } => { let pr = s.pullreq.view_of_mut(); pr[0].set_review_decision(value) }
+        .SetReviewBody { value } => { let pr = s.pullreq.view_of_mut(); pr[0].set_review_body(value) }
+        .SubmitReview => { let pr = s.pullreq.view_of_mut(); let _ = pr[0].request_review(mut s.connection) }
+        .CommentDraft { value } => { let pr = s.pullreq.view_of_mut(); pr[0].set_comment_draft(value) }
+        .SubmitComment => { let pr = s.pullreq.view_of_mut(); let _ = pr[0].request_comment(mut s.connection) }
+        .RetryWithAdmin => { let pr = s.pullreq.view_of_mut(); let _ = pr[0].retry_with_admin(mut s.connection) }
         .OpenSource {generation}=>{
-            s.pullreq.close_menus()
-            let _=s.pullreq.open_source(s.connection,generation)
+            let pr = s.pullreq.view_of_mut()
+            pr[0].close_menus()
+            let _=pr[0].open_source(s.connection,generation)
         }
         .CopyLink => {
-            s.pullreq.close_menus()
-            if s.pullreq.pr is .Some(pr) && !pr.url.is_empty() {
-                s.selection.offer("pullreq:link", .None, pr.url.clone())
-                s.pullreq.action_notice = s.catalog.text("Copied link").to_owned()
-                s.pullreq.revision += 1
+            let url = {
+                let pr = s.pullreq.view_of_mut()
+                pr[0].close_menus()
+                if pr[0].pr is .Some(item) { item.url.clone() } else { "" }
+            }
+            if !url.is_empty() {
+                s.selection.offer("pullreq:link", .None, move url)
+                let notice = s.catalog.text("Copied link").to_owned()
+                let pr = s.pullreq.view_of_mut()
+                pr[0].action_notice = move notice
+                pr[0].revision += 1
             }
         }
         .CopyNumber => {
-            s.pullreq.close_menus()
-            if s.pullreq.selected {
-                s.selection.offer("pullreq:number", .None, "#${s.pullreq.detail_number}")
-                s.pullreq.action_notice = s.catalog.text("Copied number").to_owned()
-                s.pullreq.revision += 1
+            let (selected, number) = {
+                let pr = s.pullreq.view_of_mut()
+                pr[0].close_menus()
+                (pr[0].selected, pr[0].detail_number)
+            }
+            if selected {
+                s.selection.offer("pullreq:number", .None, "#$number")
+                let notice = s.catalog.text("Copied number").to_owned()
+                let pr = s.pullreq.view_of_mut()
+                pr[0].action_notice = move notice
+                pr[0].revision += 1
             }
         }
         .DismissNotice => {
-            s.pullreq.action_notice = ""
-            s.pullreq.action_error = ""
-            s.pullreq.revision += 1
+            let pr = s.pullreq.view_of_mut()
+            pr[0].action_notice = ""
+            pr[0].action_error = ""
+            pr[0].revision += 1
         }
     }
     let _ = t
 }
 
 priv fn detail_title(s: Model) -> str {
-    if s.pullreq.details is .Some(details) && !details.title.is_empty() { return details.title.clone() }
-    if s.pullreq.pr is .Some(pr) && !pr.title.is_empty() { return pr.title.clone() }
-    "#${s.pullreq.detail_number}"
+    let p = s.pullreq.view()
+    if p.details is .Some(details) && !details.title.is_empty() { return details.title.clone() }
+    if p.pr is .Some(pr) && !pr.title.is_empty() { return pr.title.clone() }
+    "#${p.detail_number}"
 }
 
 priv fn detail_head_branch(s: Model) -> str {
-    if s.pullreq.details is .Some(details) { return details.head_branch.clone() }
+    if s.pullreq.view().details is .Some(details) { return details.head_branch.clone() }
     ""
 }

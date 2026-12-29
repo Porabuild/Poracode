@@ -38,7 +38,7 @@ pub struct PrAskUi {
 }
 
 pub fn Model.pr_ask_open(s: Model) -> bool {
-    s.pullreq.open && s.pullreq.selected && s.pr_ask.session.open
+    s.pullreq.view().open && s.pullreq.view().selected && s.pr_ask.session.open
 }
 
 pub fn pr_ask_prompt_id(s: Model, surface_kind: u64) -> ui.Id {
@@ -64,7 +64,7 @@ priv fn Model.pr_ask_focus_prompt(s: Model, mut cmds: ui.Cmds<Msg>) {
 }
 
 priv fn pr_ask_build_inputs(s: Model) -> (Option<state.PrAskScope>, Option<protocol.PrAskAgentSelection>, state.PrAskReviewData) {
-    let p = s.pullreq
+    let p = s.pullreq.view()
     if !p.open || !p.selected || p.detail_project.is_empty() || p.detail_number == 0 {
         return (.None, .None, state.PrAskReviewData {})
     }
@@ -109,10 +109,10 @@ pub fn Model.pr_ask_sync_now(mut s: Model) {
     let (scope, selection, review) = pr_ask_build_inputs(s)
     let reachable = s.connection.phase == .Live
     state.pr_ask_sync(mut s.pr_ask.session, s.connection, scope, selection, reachable, review)
-    s.pr_ask.last_pr_rev = s.pullreq.revision
+    s.pr_ask.last_pr_rev = s.pullreq.view().revision
     s.pr_ask.last_conn_rev = s.connection.revision
     s.pr_ask.last_model_rev = s.connection.model_revision
-    s.pr_ask.last_open = s.pullreq.open
+    s.pr_ask.last_open = s.pullreq.view().open
     if s.pr_ask.session.key != s.pr_ask.synced_key {
         s.pr_ask.synced_key = s.pr_ask.session.key.clone()
         s.pr_ask.doc = hero.TextAreaState.new(s.pr_ask.session.draft.clone())
@@ -153,7 +153,7 @@ pub fn Model.pr_ask_action(mut s: Model, action: PrAskAction, mut cmds: ui.Cmds<
         }
         .Submit => {
             s.pr_ask_sync_now()
-            if s.pullreq.read_only() || !s.pr_ask.session.available || s.pr_ask.session.starting ||
+            if s.pullreq.view().read_only() || !s.pr_ask.session.available || s.pr_ask.session.starting ||
                 s.pr_ask.session.busy || s.pr_ask.session.error.is_some() { return }
             let text = protocol.trim_js(s.pr_ask.doc.value().to_owned())
             if text.is_empty() { return }
@@ -172,7 +172,7 @@ pub fn Model.pr_ask_action(mut s: Model, action: PrAskAction, mut cmds: ui.Cmds<
         }
         .AskWithContext { prompt, context } => {
             s.pr_ask_sync_now()
-            if s.pullreq.read_only() || !s.pr_ask.session.available || s.pr_ask.session.starting || s.pr_ask.session.busy { return }
+            if s.pullreq.view().read_only() || !s.pr_ask.session.available || s.pr_ask.session.starting || s.pr_ask.session.busy { return }
             let res = state.pr_ask_send(mut s.pr_ask.session, mut s.connection, prompt, .Some(context.clone()))
             if res.started {
                 s.pr_ask.pending_seq = res.seq
@@ -243,11 +243,11 @@ pub fn Model.pr_ask_close_all(mut s: Model) {
 }
 
 pub fn Model.reconcile_pr_ask(mut s: Model) {
-    if !s.pullreq.open {
+    if !s.pullreq.view().open {
         s.pr_ask_close_all()
         return
     }
-    let dirty = !s.pr_ask.last_open || s.pullreq.revision != s.pr_ask.last_pr_rev ||
+    let dirty = !s.pr_ask.last_open || s.pullreq.view().revision != s.pr_ask.last_pr_rev ||
         s.connection.revision != s.pr_ask.last_conn_rev || s.connection.model_revision != s.pr_ask.last_model_rev
     if dirty { s.pr_ask_sync_now() }
     let progressed = state.pr_ask_update(mut s.pr_ask.session, mut s.connection)

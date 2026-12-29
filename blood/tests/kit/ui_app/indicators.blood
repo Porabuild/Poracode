@@ -30,7 +30,7 @@ fn kit_indicators(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
                 ] {
                     v.row_at("cell",i,ui.Box {w:.Fixed(48.0),h:.Fixed(36.0),align:.Center,justify:.Center}) {mut v=>
                         context_indicator(mut v,"trigger",ContextIndicatorData {percent:pct,open,disabled:s.kit.spec.disabled},
-                            t,label,description,s.appearance_ui.css.metrics,.Kit(.Activate))
+                            t,label,description,s.appearance_ui.css.view().metrics,.Kit(.Activate))
                     }
                 }
             }

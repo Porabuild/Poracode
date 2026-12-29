@@ -93,7 +93,10 @@ priv fn chat_header(s: Model, mut v: ui.View<Msg>, width: f32) {
         else if s.page==.Conversation {
             thread_done_control(s,mut v,t)
             if s.tool_header_visible(width,ToolRailContext {}) {thread_header_tools_button(s,mut v,24.0)}
-            header_action(s,mut v,"back",s.catalog.text("Close pane"),.Builtin(.X),t,false,.Home,.None,true)
+            let ground=control_ground(mut v,t.background)
+            let subtle_ink=grouped_ink(hero.core.with_alpha(t.muted,hero.core.rgba32(s.appearance_ui.css.view().paint.icon_button_subtle).a),ground)
+            let close_t=hero.theme.Theme {muted:if v.is_hovered(v.scope_id().child("back").child("action")) {t.foreground} else {subtle_ink},..t}
+            header_action(s,mut v,"back",s.catalog.text("Close pane"),.Builtin(.X),close_t,false,.Home,.None,false)
         } else {compact_action(mut v,"new",s.catalog.text("New thread"),.SquarePen,t,24.0,.NewThread)}
     }
 }
@@ -104,7 +107,7 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
     install_keys(s, mut v)
     if s.gh_actions.open { gh_actions_view(s, mut v); return }
     if s.project_options.open { project_options_view(s, mut v); return }
-    if s.pullreq.open {pullreq_view(s,mut v);return}
+    if s.pullreq.view().open {pullreq_view(s,mut v);return}
     if s.automations.open { automations_view(s, mut v); return }
     if s.page==.Settings { settings_view(s,mut v); return }
     let width = v.width()

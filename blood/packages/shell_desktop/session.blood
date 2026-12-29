@@ -89,21 +89,21 @@ pub fn synchronize(mut model: ui_app.Model, thread: str, panel: str) -> transpor
                     if selected && open_pullreq {
                         open_pullreq=false
                         model.open_pullreq()
-                        if !model.pullreq.open {fail .Bootstrap}
+                        if !model.pullreq.view().open {fail .Bootstrap}
                         continue
                     }
                     if selected && review {
-                        if !model.pullreq.selected {
-                            let .Some(index)=model.pullreq.entries.find_index {entry=>
+                        if !model.pullreq.view().selected {
+                            let .Some(index)=model.pullreq.view().entries.find_index {entry=>
                                 entry.summary.pr.number==7 && entry.summary.pr.title=="Keep garden notes with the project"
                             } else {fail .Bootstrap}
-                            let key=protocol.entry_key(model.pullreq.entries[index])
+                            let key=protocol.entry_key(model.pullreq.view().entries[index])
                             model.pullreq_action(.Select(move key))
-                            if !model.pullreq.selected {fail .Bootstrap}
+                            if !model.pullreq.view().selected {fail .Bootstrap}
                             continue
                         }
-                        if model.pullreq.loading_detail || model.pullreq.details.is_none() ||
-                            model.pullreq.patch.doc.lines.is_empty() {fail .Bootstrap}
+                        if model.pullreq.view().loading_detail || model.pullreq.view().details.is_none() ||
+                            model.pullreq.view().patch.doc.lines.is_empty() {fail .Bootstrap}
                         if panel=="pr-timeline" {model.pullreq_action(.Tab(.Timeline))}
                         if panel=="pr-changes" {model.pullreq_action(.Tab(.Changes))}
                     }

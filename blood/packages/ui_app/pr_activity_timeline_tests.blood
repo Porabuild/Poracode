@@ -3,38 +3,41 @@ namespace ui_app
 priv fn review_with_timeline()->Model needs {std.sys.Fs}
     fails {protocol.InvalidLink,protocol.Rejection,std.sys.IoError,std.Malformed,std.json.Bad} {
     let model=review_with_checks()?
-    let .Some(d)=model.pullreq.details.take() else {fail .Invalid}
-    let alice=protocol.Author {login:"alice"}
-    let bob=protocol.Author {login:"bob"}
-    let sha="1234567890abcdef1234567890abcdef12345678"
-    let extra=protocol.PrActivityDetailExtras {timeline_present:true,timeline:[
-        protocol.PrActivityTimelineEvent {id:"e1",kind:"opened",created_at:"2026-07-01T08:00:00Z",actor:.Some(alice.clone())}
-        protocol.PrActivityTimelineEvent {id:"e2",kind:"labeled",created_at:"2026-07-01T09:00:00Z",actor:.Some(alice.clone()),label:.Some(protocol.Label {name:"needs-review",color:""})}
-        protocol.PrActivityTimelineEvent {id:"e3",kind:"review-requested",created_at:"2026-07-01T09:30:00Z",actor:.Some(alice.clone()),
-            reviewer:.Some(protocol.PrActivityReviewer {id:"9",login:"carol",name:"Carol"})}
-        protocol.PrActivityTimelineEvent {id:"e4",kind:"force-pushed",created_at:"2026-07-03T09:00:00Z",actor:.Some(alice.clone()),from_ref:sha.clone(),to_ref:"fedcba0987654321fedcba0987654321fedcba09"}
-        protocol.PrActivityTimelineEvent {id:"e5",kind:"base-changed",created_at:"2026-07-03T10:00:00Z",actor:.Some(alice.clone()),from_ref:"main",to_ref:"release"}
-        protocol.PrActivityTimelineEvent {id:"e6",kind:"renamed",created_at:"2026-07-03T11:00:00Z",actor:.Some(alice.clone()),from_ref:"Old title",to_ref:"New title"}
-        protocol.PrActivityTimelineEvent {id:"e7",kind:"ready",created_at:"2026-07-03T12:00:00Z",actor:.Some(alice.clone())}
-        protocol.PrActivityTimelineEvent {id:"e7a",kind:"queued",created_at:"2026-07-03T12:30:00Z",actor:.Some(alice.clone())}
-        protocol.PrActivityTimelineEvent {id:"e7b",kind:"dequeued",created_at:"2026-07-03T12:45:00Z",actor:.Some(bob.clone()),text:"checks failed"}
-        protocol.PrActivityTimelineEvent {id:"e8",kind:"closed",created_at:"2026-07-04T08:00:00Z",actor:.Some(bob.clone())}
-        protocol.PrActivityTimelineEvent {id:"e9",kind:"system",created_at:"2026-07-04T09:00:00Z",text:"Conversation locked"}
-        protocol.PrActivityTimelineEvent {id:"e10",kind:"from-the-future",created_at:"2026-07-04T10:00:00Z",actor:.Some(bob.clone())}
-    ]}
-    d.commits=[protocol.Commit {oid:sha.clone(),abbreviated_oid:"1234567",headline:"Add the rail",authored_date:"2026-07-02T08:00:00Z",author:.Some(alice.clone())}]
-    d.comments=[protocol.Comment {id:"k1",author:bob.clone(),body:"Looks good overall",created_at:"2026-07-02T13:00:00Z"}]
-    d.reviews=[protocol.Review {id:"review",author:bob.clone(),state:"CHANGES_REQUESTED",body:"Please split this up\nsecond line",submitted_at:"2026-07-02T09:00:00Z"}]
-    d.threads=[
-        protocol.ReviewThread {id:"t1",path:"src/app.ts",line:.Some(12),side:"LEFT",comments:[protocol.Comment {id:"tc1",author:bob.clone(),body:"Rename this",created_at:"2026-07-02T14:00:00Z"}]}
-        protocol.ReviewThread {id:"t2",resolved:true,comments:[protocol.Comment {id:"tc2",author:bob.clone(),body:"General thought",created_at:"2026-07-02T15:00:00Z"}]}
-    ]
-    model.pullreq.details=.Some(move d)
-    let .Some(src)=model.pullreq.detail_source.take() else {fail .Invalid}
-    src.capabilities.commit_diffs=true
-    model.pullreq.detail_source=.Some(move src)
-    model.pr_activity.extras=move extra
-    model.pullreq.patch=state.Patch.parse("",false,"diff --git a/src/app.ts b/src/app.ts\n--- a/src/app.ts\n+++ b/src/app.ts\n@@ -12 +12 @@\n-old\n+new\n")?
+    {
+        let pr = model.pullreq.view_of_mut()
+        let .Some(d)=pr[0].details.take() else {fail .Invalid}
+        let alice=protocol.Author {login:"alice"}
+        let bob=protocol.Author {login:"bob"}
+        let sha="1234567890abcdef1234567890abcdef12345678"
+        let extra=protocol.PrActivityDetailExtras {timeline_present:true,timeline:[
+            protocol.PrActivityTimelineEvent {id:"e1",kind:"opened",created_at:"2026-07-01T08:00:00Z",actor:.Some(alice.clone())}
+            protocol.PrActivityTimelineEvent {id:"e2",kind:"labeled",created_at:"2026-07-01T09:00:00Z",actor:.Some(alice.clone()),label:.Some(protocol.Label {name:"needs-review",color:""})}
+            protocol.PrActivityTimelineEvent {id:"e3",kind:"review-requested",created_at:"2026-07-01T09:30:00Z",actor:.Some(alice.clone()),
+                reviewer:.Some(protocol.PrActivityReviewer {id:"9",login:"carol",name:"Carol"})}
+            protocol.PrActivityTimelineEvent {id:"e4",kind:"force-pushed",created_at:"2026-07-03T09:00:00Z",actor:.Some(alice.clone()),from_ref:sha.clone(),to_ref:"fedcba0987654321fedcba0987654321fedcba09"}
+            protocol.PrActivityTimelineEvent {id:"e5",kind:"base-changed",created_at:"2026-07-03T10:00:00Z",actor:.Some(alice.clone()),from_ref:"main",to_ref:"release"}
+            protocol.PrActivityTimelineEvent {id:"e6",kind:"renamed",created_at:"2026-07-03T11:00:00Z",actor:.Some(alice.clone()),from_ref:"Old title",to_ref:"New title"}
+            protocol.PrActivityTimelineEvent {id:"e7",kind:"ready",created_at:"2026-07-03T12:00:00Z",actor:.Some(alice.clone())}
+            protocol.PrActivityTimelineEvent {id:"e7a",kind:"queued",created_at:"2026-07-03T12:30:00Z",actor:.Some(alice.clone())}
+            protocol.PrActivityTimelineEvent {id:"e7b",kind:"dequeued",created_at:"2026-07-03T12:45:00Z",actor:.Some(bob.clone()),text:"checks failed"}
+            protocol.PrActivityTimelineEvent {id:"e8",kind:"closed",created_at:"2026-07-04T08:00:00Z",actor:.Some(bob.clone())}
+            protocol.PrActivityTimelineEvent {id:"e9",kind:"system",created_at:"2026-07-04T09:00:00Z",text:"Conversation locked"}
+            protocol.PrActivityTimelineEvent {id:"e10",kind:"from-the-future",created_at:"2026-07-04T10:00:00Z",actor:.Some(bob.clone())}
+        ]}
+        d.commits=[protocol.Commit {oid:sha.clone(),abbreviated_oid:"1234567",headline:"Add the rail",authored_date:"2026-07-02T08:00:00Z",author:.Some(alice.clone())}]
+        d.comments=[protocol.Comment {id:"k1",author:bob.clone(),body:"Looks good overall",created_at:"2026-07-02T13:00:00Z"}]
+        d.reviews=[protocol.Review {id:"review",author:bob.clone(),state:"CHANGES_REQUESTED",body:"Please split this up\nsecond line",submitted_at:"2026-07-02T09:00:00Z"}]
+        d.threads=[
+            protocol.ReviewThread {id:"t1",path:"src/app.ts",line:.Some(12),side:"LEFT",comments:[protocol.Comment {id:"tc1",author:bob.clone(),body:"Rename this",created_at:"2026-07-02T14:00:00Z"}]}
+            protocol.ReviewThread {id:"t2",resolved:true,comments:[protocol.Comment {id:"tc2",author:bob.clone(),body:"General thought",created_at:"2026-07-02T15:00:00Z"}]}
+        ]
+        pr[0].details=.Some(move d)
+        let .Some(src)=pr[0].detail_source.take() else {fail .Invalid}
+        src.capabilities.commit_diffs=true
+        pr[0].detail_source=.Some(move src)
+        model.pr_activity.extras=move extra
+        pr[0].patch=state.Patch.parse("",false,"diff --git a/src/app.ts b/src/app.ts\n--- a/src/app.ts\n+++ b/src/app.ts\n@@ -12 +12 @@\n-old\n+new\n")?
+    }
     model.pullreq_action(.Tab(.Timeline))
     move model
 }
@@ -69,7 +72,7 @@ test "timeline phrases every lifecycle event and displays commits, reviews, comm
     assert h.speak("$content/activity/#0/meta/title").contains("Conversation locked")
     assert h.speak("$content/activity/#15/meta/title").contains("opened this")
     h.model.pullreq_action(.TimelineEvent {revision:prior,index:3})
-    assert h.model.pullreq.tab==.Timeline && h.model.connection.take().is_none()
+    assert h.model.pullreq.view().tab==.Timeline && h.model.connection.take().is_none()
 }
 
 test "timeline filters preserve stable ordering and distinct empty states" {
@@ -81,20 +84,26 @@ test "timeline filters preserve stable ordering and distinct empty states" {
         assert h.click("$content/timeline-controls/filter/action")
         h.redraw()
         let _=h.settle(90)
-        assert h.model.pullreq.timeline_menu
+        assert h.model.pullreq.view().timeline_menu
         assert h.click("surface/review-filters/place/panel/$key/action")
         h.redraw()
         let _=h.settle(90)
-        assert !h.model.pullreq.timeline_menu && h.model.pr_events.rows.len()==n
+        assert !h.model.pullreq.view().timeline_menu && h.model.pr_events.rows.len()==n
         if key=="commits" {assert h.speak("$content/commits/#0/open/excerpt/headline").contains("Add the rail")}
     }
-    h.model.pullreq.details=.Some(protocol.Details {})
+    {
+        let pr = h.model.pullreq.view_of_mut()
+        pr[0].details=.Some(protocol.Details {})
+    }
     h.model.pr_activity.extras=protocol.PrActivityDetailExtras {}
     h.model.pullreq_action(.Tab(.Timeline))
     h.redraw()
     assert h.speak("$content/empty").contains("No activity yet.")
-    h.model.pullreq.details=.None
-    h.model.pullreq.loading_detail=true
+    {
+        let pr = h.model.pullreq.view_of_mut()
+        pr[0].details=.None
+        pr[0].loading_detail=true
+    }
     h.model.pullreq_action(.Tab(.Timeline))
     h.redraw()
     assert h.find("$content/empty").is_none() && h.find("$content/loading").is_some()
@@ -108,58 +117,61 @@ test "timeline links target a host-scoped commit, old-side thread and unanchored
     let content="surface/pullreq/desktop/detail/detail-pane/content"
     assert h.click("$content/commits/#0/open/action")
     h.redraw()
-    assert h.model.pullreq.tab==.Changes && h.model.pullreq.focus.nav.commit=="1234567890abcdef1234567890abcdef12345678"
+    assert h.model.pullreq.view().tab==.Changes && h.model.pullreq.view().focus.nav.commit=="1234567890abcdef1234567890abcdef12345678"
     let .Some(req)=h.model.connection.take() else {assert false;return}
     assert protocol.call_name(req.body)?=="forgeGetPrCommitDiff"
     let body=std.json.Cursor.new(req.body).field("payload")?
-    assert body.field("commit")?.as_str()?==h.model.pullreq.focus.nav.commit
+    assert body.field("commit")?.as_str()?==h.model.pullreq.view().focus.nav.commit
     assert body.field("prNumber")?.as_u64()?==1
     assert body.field("forgeRepository")?.as_str()?=="example/app"
     assert h.model.connection.accept(req,200,r#"{"result":{"diff":"--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-x\n+y\n"}}"#,"")
     h.model.reconcile()
     h.redraw()
-    assert !h.model.pullreq.focus.failed && h.model.pullreq.focus.patch.doc.lines.len()==5
-    assert h.model.pullreq.patch.doc.source.contains("src/app.ts")
+    assert !h.model.pullreq.view().focus.failed && h.model.pullreq.view().focus.patch.doc.lines.len()==5
+    assert h.model.pullreq.view().patch.doc.source.contains("src/app.ts")
     assert h.click("$content/changes/scope/all/action")
-    assert !h.model.pullreq.focus.active()
+    assert !h.model.pullreq.view().focus.active()
     h.model.pullreq_action(.Tab(.Timeline))
     h.redraw()
     assert h.speak("$content/activity/#6/open/action").contains("Open src/app.ts:12 in changes")
     assert h.click("$content/activity/#6/open/action")
     h.redraw()
-    let nav=h.model.pullreq.focus.nav
-    assert h.model.pullreq.tab==.Changes && nav.file=="src/app.ts" && nav.line==.Some(12) && nav.side=="LEFT"
-    assert !h.model.pullreq.focus.failed
+    let nav=h.model.pullreq.view().focus.nav
+    assert h.model.pullreq.view().tab==.Changes && nav.file=="src/app.ts" && nav.line==.Some(12) && nav.side=="LEFT"
+    assert !h.model.pullreq.view().focus.failed
     assert h.speak("$content/changes/scope/old").contains("Old side")
     h.model.pullreq_action(.Tab(.Timeline))
     h.redraw()
     assert h.speak("$content/activity/#7/open/action").contains("Open thread in summary")
     assert h.click("$content/activity/#7/open/action")
-    assert h.model.pullreq.tab==.Summary
+    assert h.model.pullreq.view().tab==.Summary
     h.model.pullreq_action(.Tab(.Timeline))
     h.redraw()
     assert h.click("$content/activity/#5/open/action")
-    assert h.model.pullreq.tab==.Summary && h.model.connection.take().is_none()
+    assert h.model.pullreq.view().tab==.Summary && h.model.connection.take().is_none()
 }
 
 test "a deep old-line target is visible on the first frame in either layout and manual scrolling wins" {
     let model=provide {std.sys.Host} {review_with_timeline()?}
     let patch="diff --git a/src/app.ts b/src/app.ts\n--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1,850 +1,850 @@\n"
     for i in 1..851u64 {patch.push("-line $i\n+changed $i\n")}
-    model.pullreq.patch=state.Patch.parse("",false,move patch)?
-    let .Some(d)=model.pullreq.details.take() else {assert false;return}
-    d.threads[0].line=.Some(810)
-    model.pullreq.details=.Some(move d)
+    {
+        let pr = model.pullreq.view_of_mut()
+        pr[0].patch=state.Patch.parse("",false,move patch)?
+        let .Some(d)=pr[0].details.take() else {assert false;return}
+        d.threads[0].line=.Some(810)
+        pr[0].details=.Some(move d)
+    }
     model.pullreq_action(.Tab(.Timeline))
     let revision=model.pr_events.revision
     model.pullreq_action(.TimelineEvent {revision,index:6})
     let h=hero.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)
     let path="surface/pullreq/desktop/detail/detail-pane/content/changes"
-    let generation=h.model.pullreq.detail_generation
+    let generation=h.model.pullreq.view().detail_generation
     for layout in [poradiff.Layout.Unified,poradiff.Layout.Split] {
         h.model.pullreq_action(.PatchLayout {generation,layout})
         h.redraw()
-        let f=h.model.pullreq.focus
+        let f=h.model.pullreq.view().focus
         let target=poradiff.Position {side:.Deletions,line:810}
         assert f.position==.Some(target)
         let .Some(index)=f.patch.doc.index_of(layout,target) else {assert false;return}
@@ -168,11 +180,11 @@ test "a deep old-line target is visible on the first frame in either layout and 
         assert h.speak("$path/focused/#$index/$suffix").contains("-line 810")
         assert h.find("$path/focused/#0").is_none()
     }
-    let selection=h.model.pullreq.revision
+    let selection=h.model.pullreq.view().revision
     h.model.pullreq_action(.ScrollFocus {generation,selection:selection+1,top:60.0,column:7})
-    assert h.model.pullreq.focus.patch.column==0
+    assert h.model.pullreq.view().focus.patch.column==0
     h.model.pullreq_action(.ScrollFocus {generation,selection,top:60.0,column:7})
-    assert h.model.pullreq.focus.top(.Split,20.0)==60.0 && h.model.pullreq.focus.patch.column==7
+    assert h.model.pullreq.view().focus.top(.Split,20.0)==60.0 && h.model.pullreq.view().focus.patch.column==7
     assert h.model.connection.take().is_none()
 }
 
@@ -185,23 +197,23 @@ test "a failed scoped commit read retries once and releases the token when the v
     model.reconcile()
     let h=hero.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)
     h.redraw()
-    let generation=h.model.pullreq.detail_generation
-    assert h.model.pullreq.focus.failed
+    let generation=h.model.pullreq.view().detail_generation
+    assert h.model.pullreq.view().focus.failed
     h.model.pullreq_action(.RetryFocus(generation+1))
     assert h.model.connection.take().is_none()
     let path="surface/pullreq/desktop/detail/detail-pane/content/changes"
     assert h.click("$path/retry/action")
     h.redraw()
-    assert h.model.pullreq.focus.loading
+    assert h.model.pullreq.view().focus.loading
     let .Some(again)=h.model.connection.take() else {assert false;return}
     assert again.body==req.body
     h.model.pullreq_action(.RetryFocus(generation))
     assert h.model.connection.take().is_none()
     assert h.click("$path/scope/all/action")
-    assert !h.model.pullreq.focus.active() && !h.model.pullreq.focus.loading
+    assert !h.model.pullreq.view().focus.active() && !h.model.pullreq.view().focus.loading
     let _=h.model.connection.accept(again,200,r#"{"result":{"diff":"@@ -1 +1 @@\n-before\n+after\n"}}"#,"")
     h.model.reconcile()
-    assert h.model.pullreq.focus.patch.doc.lines.is_empty() && h.model.pullreq.patch.doc.source.contains("src/app.ts")
+    assert h.model.pullreq.view().focus.patch.doc.lines.is_empty() && h.model.pullreq.view().patch.doc.source.contains("src/app.ts")
 }
 
 test "the source action opens the selected link once and rejects changed identity or untrusted URLs" {
@@ -209,7 +221,7 @@ test "the source action opens the selected link once and rejects changed identit
     let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
     h.redraw()
     let path="surface/pullreq/desktop/detail/detail-pane/header"
-    let generation=h.model.pullreq.detail_generation
+    let generation=h.model.pullreq.view().detail_generation
     assert h.speak("$path/links/open/action").contains("Open on source host")
     assert h.click("$path/links/open/action")
     assert h.model.take_external_url()=="https://github.com/example/app/pull/1"
@@ -217,9 +229,12 @@ test "the source action opens the selected link once and rejects changed identit
     h.model.pullreq_action(.OpenSource(generation+1))
     assert h.model.take_external_url().is_empty()
     h.model.pullreq_action(.OpenSource(generation))
-    let .Some(pr)=h.model.pullreq.pr.take() else {assert false;return}
-    pr.url="https://token@private.example.test/"
-    h.model.pullreq.pr=.Some(move pr)
+    {
+        let pr_slot = h.model.pullreq.view_of_mut()
+        let .Some(pr)=pr_slot[0].pr.take() else {assert false;return}
+        pr.url="https://token@private.example.test/"
+        pr_slot[0].pr=.Some(move pr)
+    }
     assert h.model.take_external_url().is_empty()
     h.model.pullreq_action(.OpenSource(generation))
     assert h.model.take_external_url().is_empty()

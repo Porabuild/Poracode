@@ -9,7 +9,7 @@ pub enum NewsAction {
 priv fn news_panel_visible(s:Model) -> bool {
     if !s.news.device.loaded || s.connection.phase!=.Live || s.surface==.ChatSidebar ||
         s.terminal_open || s.explorer.session.active() || s.quick_drawing || s.connection.settings.is_empty() ||
-        s.project_index().is_none() || s.automations.open || s.pullreq.open || s.gh_actions.open {return false}
+        s.project_index().is_none() || s.automations.open || s.pullreq.view().open || s.gh_actions.open {return false}
     if s.page==.Draft {return true}
     s.page==.Start && s.surface==.Desktop && (!s.managed || !s.connection.workspace.threads.is_empty() ||
         (s.connection.workspace.projects.any {project=>!state.sidebar_rows_is_home_id(project.id)}))

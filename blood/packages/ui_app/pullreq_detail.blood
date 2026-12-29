@@ -1,7 +1,7 @@
 namespace ui_app
 
 priv fn compact_detail(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, width: f32) {
-    let p = s.pullreq
+    let p = s.pullreq.view()
     compact_header(s, mut v, t, true)
     notice_area(s, mut v, t)
     v.scroll("content", ui.Box {
@@ -38,7 +38,7 @@ priv fn compact_detail(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, width
 }
 
 priv fn can_review(s: Model) -> bool {
-    let p = s.pullreq
+    let p = s.pullreq.view()
     if p.read_only() || p.details is .None { return false }
     let ready = p.readiness()
     if p.pr is .Some(pr) {
@@ -48,7 +48,7 @@ priv fn can_review(s: Model) -> bool {
 }
 
 priv fn detail_content(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool) {
-    let p = s.pullreq
+    let p = s.pullreq.view()
     if p.details is .None && p.load_error.is_empty() {
         utility_loader(s, mut v,"loading",s.catalog.text("Loading"),t,false)
         return

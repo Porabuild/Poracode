@@ -1,7 +1,7 @@
 namespace ui_app
 
 priv fn merge_dialog(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool) {
-    let p = s.pullreq
+    let p = s.pullreq.view()
     let method = p.active_merge_method()
     if method.is_empty() { return }
     let ready = p.readiness()
@@ -67,7 +67,7 @@ priv fn merge_dialog(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: 
 }
 
 priv fn edit_dialog(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool) {
-    let p = s.pullreq
+    let p = s.pullreq.view()
     let editing_title = p.editing_title
     let title = if editing_title { s.catalog.text("Edit title") } else { s.catalog.text("Edit description") }
     let panel = hero.Panel { header_icon: .Some(.Pencil), padding: 16.0, gap: 10.0 }
@@ -90,7 +90,7 @@ priv fn edit_dialog(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: b
 }
 
 priv fn review_choice(s: Model, mut v: ui.View<Msg>, key: str, label: str, value: str, t: hero.theme.Theme) {
-    let p = s.pullreq
+    let p = s.pullreq.view()
     let ready = p.readiness()
     let allowed = if value == "approve" { ready.can_approve }
         else if value == "request-changes" { ready.can_request_changes }
@@ -103,7 +103,7 @@ priv fn review_choice(s: Model, mut v: ui.View<Msg>, key: str, label: str, value
 }
 
 priv fn review_dialog(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool) {
-    let p = s.pullreq
+    let p = s.pullreq.view()
     let panel = hero.Panel { header_icon: .Some(.MessageSquare), padding: 16.0, gap: 10.0 }
     let title = s.catalog.text("Review changes")
     modal(s, mut v, "pullreq-review", title, t, panel, Msg.PullRequests(.ToggleReview)) { mut v =>

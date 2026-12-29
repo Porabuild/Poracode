@@ -358,3 +358,27 @@ test "newsline: returns focus to the trigger when the release note card closes" 
     let closed = discovery_news_highlight_close(mut state, now)
     assert closed.card.is_none() && closed.focus_request == 1u64
 }
+
+test "newsline: keeps the mounted catalog on same-locale updates and replaces it on locale change" {
+    let now = 1_000_000u64
+    let world = news_basic_world(now)
+    let state = discovery_news_state()
+    let _ = discovery_news_mount(mut state, .Some(1u64), 7u32, world, Catalog.source(), now)
+    {
+        let l_slot = state.labels.view_of_mut()
+        l_slot[0].reasoning = "MARKER"
+    }
+    let next_world = news_basic_world(now)
+    next_world.activity_enabled = false
+    let _ = discovery_news_set_world(mut state, next_world, Catalog.source(), now)
+    assert !state.world.view().activity_enabled
+    assert state.labels.view().locale == "en" && state.labels.view().reasoning == "MARKER"
+    discovery_news_unmount(mut state)
+    let _ = discovery_news_mount(mut state, .Some(1u64), 7u32, world, Catalog.source(), now)
+    assert state.labels.view().locale == "en" && state.labels.view().reasoning == "MARKER"
+    let fr_world = news_basic_world(now)
+    fr_world.locale = "fr"
+    let fr = Catalog { locale: "fr", reasoning: "FR_REASONING", messages: Map.new<str, str>() }
+    let _ = discovery_news_set_world(mut state, fr_world, fr, now)
+    assert state.labels.view().locale == "fr" && state.labels.view().reasoning == "FR_REASONING"
+}

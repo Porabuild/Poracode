@@ -1,7 +1,7 @@
 namespace ui_app
 
 priv fn swatch(s:Model,t:hero.theme.Theme,i:u64) -> (str,u32) {
-    let c=s.appearance_ui.css.paint
+    let c=s.appearance_ui.css.view().paint
     let raw=s.theme
     match i {
         0=>("Window",raw.background.packed())
@@ -50,8 +50,8 @@ fn kit_tokens(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
     let w=std.f32.floor(std.f32.min(if phone {112.0} else {172.0},
         (v.width()-32.0-gap*(count-1).to_f32())/count.to_f32()))
     let h:f32=if phone {28.0} else {60.0}
-    let m=s.appearance_ui.css.metrics
-    let p=s.appearance_ui.css.paint
+    let m=s.appearance_ui.css.view().metrics
+    let p=s.appearance_ui.css.view().paint
     v.col("tokens",ui.Box {w:.Fill,h:.Fill,align:.Center,justify:.Center,gap:gap}) {mut v=>
         for row in 0..(36u64/count) {
             v.row_at("row",row,ui.Box {w:.Hug,gap:gap}) {mut v=>

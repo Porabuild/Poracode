@@ -1,7 +1,7 @@
 namespace ui_app
 
 priv fn checks_more(s:Model,count:u64) -> str {
-    if s.pullreq.checks_expanded {return s.catalog.text("Show fewer").to_owned()}
+    if s.pullreq.view().checks_expanded {return s.catalog.text("Show fewer").to_owned()}
     // All localized versions of this message use one ICU other branch.
     s.catalog.text("{hidden, plural, other {Show # more}}").to_owned()
         .replace("{hidden, plural, other {","").replace("}}","").replace("#","$count")
@@ -21,10 +21,10 @@ priv fn check_item(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,item:protocol.C
         _=>hero.theme.IconName.Clock
     }
     let state_text=s.catalog.text(presentation.label())
-    let duration=item.duration(s.pullreq.check_time)
+    let duration=item.duration(s.pullreq.view().check_time)
     let status=if duration.is_empty(){state_text.to_owned()}else{"$duration · $state_text"}
-    let can_open=protocol.external_link(item.url) && !s.pullreq.read_only()
-    let generation=s.pullreq.detail_generation
+    let can_open=protocol.external_link(item.url) && !s.pullreq.view().read_only()
+    let generation=s.pullreq.view().detail_generation
     v.row_ix(index,ui.Box {align:.Start,gap:8.0}) {mut v=>
         draw_icon(mut v,"icon",glyph,14.0,tint,"")
         v.col("check",ui.Box {w:.Fill}) {mut v=>
@@ -55,11 +55,11 @@ fn pullreq_checks(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,checks:Vec<proto
             hero.text(mut v,"label",s.catalog.text("Checks"),t,hero.Text {size:12.0,face:ui.FACE_SEMIBOLD,width:.Fill})
             hero.text(mut v,"summary",summary,t,hero.Text {size:11.0,muted:true})
         }
-        for i in 0..s.pullreq.visible_check_count() {check_item(s,mut v,t,checks[i],i)}
+        for i in 0..s.pullreq.view().visible_check_count() {check_item(s,mut v,t,checks[i],i)}
         if checks.len()>5 {
             let more=checks_more(s,checks.len()-5)
             action(mut v,"expand",more,more,t,ActionStyle {
-                height:24.0,size:11.0,muted:true,inset:0.0,toggle:.Some(s.pullreq.checks_expanded)
+                height:24.0,size:11.0,muted:true,inset:0.0,toggle:.Some(s.pullreq.view().checks_expanded)
             },.PullRequests(.ExpandChecks))
         }
     }

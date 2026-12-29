@@ -165,8 +165,14 @@ pub fn discovery_news_mount(mut s: DiscoveryNewsState, visit_key: Option<u64>, s
     s.visit_key = visit_key
     let w_slot = s.world.view_of_mut()
     w_slot[0] = world.clone()
-    let l_slot = s.labels.view_of_mut()
-    l_slot[0] = labels.clone()
+    let same_visit = if visit_key is .Some(key) {
+        s.remembered is .Some(prev) && prev.view().key == key
+    } else { false }
+    let locale_changed = s.labels.view().locale != labels.locale
+    if !same_visit || locale_changed {
+        let l_slot = s.labels.view_of_mut()
+        l_slot[0] = labels.clone()
+    }
     s.enabled = false
     let p_slot = s.pool.view_of_mut()
     p_slot[0] = DiscoveryNewsPool {}
@@ -256,8 +262,11 @@ pub fn discovery_news_reset_visits(mut s: DiscoveryNewsState) {
 pub fn discovery_news_set_world(mut s: DiscoveryNewsState, world: DiscoveryNewsWorld, labels: Catalog, now_ms: u64) -> DiscoveryNewsView {
     let w_slot = s.world.view_of_mut()
     w_slot[0] = world.clone()
-    let l_slot = s.labels.view_of_mut()
-    l_slot[0] = labels.clone()
+    let locale_changed = s.labels.view().locale != labels.locale
+    if locale_changed {
+        let l_slot = s.labels.view_of_mut()
+        l_slot[0] = labels.clone()
+    }
     if s.mounted { discovery_news_rebuild(mut s, now_ms) }
     discovery_news_view(s)
 }

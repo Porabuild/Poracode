@@ -23,7 +23,7 @@ pub fn vision_ui_new() -> AgentVisionUi { AgentVisionUi {} }
 
 pub fn Model.vision_visible(s: Model) -> bool {
     s.page==.Conversation && s.thread_docks.panel=="thread-info" &&
-        !s.terminal_open && !s.quick_drawing && !s.pullreq.open && !s.automations.open &&
+        !s.terminal_open && !s.quick_drawing && !s.pullreq.view().open && !s.automations.open &&
         !s.gh_actions.open && !s.project_options.open && !s.browser.requested &&
         s.connection.phase==.Live && !s.connection.timeline.thread.is_empty()
 }

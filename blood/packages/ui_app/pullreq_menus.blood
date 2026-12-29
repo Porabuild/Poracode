@@ -26,7 +26,7 @@ priv fn menu_choice(s: Model, mut v: ui.View<Msg>, key: str, label: str, t: hero
 }
 
 priv fn filter_menu(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool, width: f32) {
-    let p = s.pullreq
+    let p = s.pullreq.view()
     menu_surface(s, mut v, "pullreq-filter-menu", s.catalog.text("Filter pull requests"), t, small, width, 680.0, false) { mut v =>
         menu_title(s, mut v, "State", t)
         menu_choice(s, mut v, "state-open", s.catalog.text("Open"), t, small, p.list_state == .Open, false, .PullRequests(.SetListState { state: .Open }))
@@ -88,7 +88,7 @@ priv fn filter_menu(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: b
 }
 
 priv fn sort_menu(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool, width: f32) {
-    let p = s.pullreq
+    let p = s.pullreq.view()
     menu_surface(s, mut v, "pullreq-sort-menu", s.catalog.text("Sort pull requests"), t, small, width, 230.0, true) { mut v =>
         menu_title(s, mut v, "Sort by", t)
         menu_choice(s, mut v, "updated", s.catalog.text("Recently updated"), t, small, p.sort == .Updated, false, .PullRequests(.SetSort { sort: .Updated }))
@@ -101,7 +101,7 @@ priv fn sort_menu(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: boo
 priv fn state_menu(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool, width: f32) {
     let items = state_items(s)
     menu_surface(s, mut v, "pullreq-state-menu", s.catalog.text("Change state"), t, small, width, 230.0, false) { mut v =>
-        let p = s.pullreq
+        let p = s.pullreq.view()
         let busy = p.busy() || p.read_only()
         for item in items {
             let label = match item {
@@ -127,7 +127,7 @@ priv fn state_menu(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bo
 }
 
 priv fn checkout_menu(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool, width: f32) {
-    let p = s.pullreq
+    let p = s.pullreq.view()
     let availability = p.checkout_availability(s.connection)
     let busy = p.busy() || p.read_only()
     menu_surface(s, mut v, "pullreq-checkout-menu", s.catalog.text("Check out"), t, small, width, 320.0, true) { mut v =>
@@ -152,7 +152,7 @@ priv fn checkout_menu(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small:
 }
 
 priv fn more_menu(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool, width: f32) {
-    let p = s.pullreq
+    let p = s.pullreq.view()
     let busy = p.busy()
     menu_surface(s, mut v, "pullreq-more-menu", s.catalog.text("More actions"), t, small, width, if small {430.0} else if width<710.0 {322.0} else {96.0}, true) { mut v =>
         let expanded=small || width<710.0
@@ -176,7 +176,7 @@ priv fn more_menu(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: boo
 }
 
 priv fn merge_menu(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool, width: f32) {
-    let p = s.pullreq
+    let p = s.pullreq.view()
     let ready = p.readiness()
     let busy = p.busy() || p.read_only()
     menu_surface(s, mut v, "pullreq-merge-menu", s.catalog.text("Merge method"), t, small, width, 290.0, true) { mut v =>

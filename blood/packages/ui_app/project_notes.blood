@@ -405,7 +405,7 @@ pub fn Model.update_project_notes(mut s: Model) {
     s.notes.store.update(mut s.connection)
     drain_project_notes_notices(mut s)
     if s.notes.open {
-        let blocking = s.page == .Settings || s.pullreq.open || s.automations.open ||
+        let blocking = s.page == .Settings || s.pullreq.view().open || s.automations.open ||
             s.project_options.open || s.gh_actions.open || s.git.visible || s.ports.open ||
             s.workflow.open || s.usage_rail.open || s.quick_drawing
         if blocking { s.close_project_notes() }

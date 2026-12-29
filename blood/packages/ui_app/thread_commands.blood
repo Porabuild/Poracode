@@ -103,9 +103,14 @@ fn thread_done_control(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
         let blocked=c.phase!=.Live || c.awaiting_baseline() || !c.permits("thread-command") ||
             !s.thread_commands.jobs.is_empty() || !s.ordinary_thread(row.id)
         let label=s.catalog.text(if row.done {"Unmark Done"} else {"Mark Done"})
-        let colors=if row.done {hero.theme.Theme {muted:t.success,..t}} else {t}
+        let ground=control_ground(mut v,t.background)
+        let subtle_ink=grouped_ink(hero.core.with_alpha(t.muted,hero.core.rgba32(s.appearance_ui.css.view().paint.icon_button_subtle).a),ground)
+        let hovered=!blocked && v.is_hovered(v.scope_id().child("done").child("action"))
+        let colors=if row.done {hero.theme.Theme {muted:t.success,..t}}
+            else if hovered {hero.theme.Theme {muted:t.foreground,..t}}
+            else {hero.theme.Theme {muted:subtle_ink,..t}}
         header_action(s,mut v,"done",label,.Extra(.CircleCheck),colors,blocked,
-            .ToggleDone {epoch:c.epoch,selection:s.thread_docks.panel_generation,done:row.done},.None,!row.done)
+            .ToggleDone {epoch:c.epoch,selection:s.thread_docks.panel_generation,done:row.done},.None,false)
         break
     }
 }

@@ -292,7 +292,7 @@ pub fn Model.key_action(s: Model, chord: str, id: ui.Id, input: bool) -> Option<
     for i in 0..s.keys.chords.len() {
         if s.keys.chords[i] != chord { continue }
         let item = s.keys.file[i]
-        if (s.pullreq.open || s.project_options.open) && item.command != "find.open" { continue }
+        if (s.pullreq.view().open || s.project_options.open) && item.command != "find.open" { continue }
         if !state.key_catalog_binding_eligible(item, context) { continue }
         if command(s, item.command, id) is .Some(action) { return .Some(move action) }
     }

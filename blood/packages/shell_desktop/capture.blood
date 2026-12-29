@@ -107,9 +107,9 @@ pub fn capture_set(model: ui_app.Model, input: str) -> u8
                 "project-mcp"=>if !copy.server_page.project_scope || !copy.server_page.loaded {fail .Bootstrap}
                 "project-search"=>if !copy.project_options.open || copy.project_options.section!=.Search {fail .Bootstrap}
                 "project-settings"=>if !copy.project_options.open {fail .Bootstrap}
-                "pull-requests"=>if !copy.pullreq.open {fail .Bootstrap}
+                "pull-requests"=>if !copy.pullreq.view().open {fail .Bootstrap}
                 "pr-summary" | "pr-timeline" | "pr-changes"=>{
-                    let review=copy.pullreq
+                    let review=copy.pullreq.view()
                     if !review.open || !review.selected || review.detail_number!=7 ||
                         review.details.is_none() || review.loading_detail ||
                         (shot.scene=="pr-summary" && review.tab!=.Summary) ||

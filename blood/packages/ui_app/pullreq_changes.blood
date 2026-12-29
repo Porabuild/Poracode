@@ -3,11 +3,11 @@ namespace ui_app
 fn more_review(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,section:state.ReviewSection) {
     app_button(s,mut v,"continue",s.catalog.text("Show more"),t,
         hero.Button {variant:.Ghost,full_width:true},
-        .PullRequests(.Reveal {section,generation:s.pullreq.detail_generation}))
+        .PullRequests(.Reveal {section,generation:s.pullreq.view().detail_generation}))
 }
 
 priv fn changes_tab(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool) {
-    let p = s.pullreq
+    let p = s.pullreq.view()
     let .Some(details) = p.details else { return }
     v.col("changes", ui.Box { gap: 6.0 }) { mut v =>
         let scoped=p.focus.active()
@@ -61,7 +61,7 @@ priv fn changes_tab(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: b
 }
 
 priv fn change_patch(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool,patch:state.Patch) {
-    let p=s.pullreq
+    let p=s.pullreq.view()
     if !patch.doc.lines.is_empty() {
         let rail=if v.width()<890.0 {!p.sidebar_open} else {p.sidebar_hidden}
         let width=std.f32.max(1.0,v.width()-(if small {28.0} else if rail {88.0} else {390.0}))
@@ -98,7 +98,7 @@ priv fn change_patch(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool,pa
 }
 
 priv fn state_items(s: Model) -> Vec<str> {
-    let p = s.pullreq
+    let p = s.pullreq.view()
     let .Some(pr) = p.pr else { return [] }
     let ready = p.readiness()
     let items: Vec<str> = []

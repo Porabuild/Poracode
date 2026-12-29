@@ -127,7 +127,7 @@ test "pullreq desktop list filters, reference search and detail navigation" {
         ui_pr_summary(3, "Update docs", "docs/readme", "2026-07-11T11:00:00.000Z", "")
     ]
     ui_pr_accept_list(mut h, ui_pr_vlist(list_entries))
-    assert h.model.pullreq.entries.len() == 3
+    assert h.model.pullreq.view().entries.len() == 3
     let row0 = "surface/pullreq/desktop/sidebar/list/entries-scroll/entries/section/#0/row/#0/open"
     assert h.speak(row0).contains("#1 Fix the pixel renderer")
     // Search qualifier hides non-matching rows.
@@ -135,39 +135,39 @@ test "pullreq desktop list filters, reference search and detail navigation" {
     assert h.find(search).is_some()
     ui_pr_replace(mut h, search, "label:bug")
     h.redraw()
-    assert h.model.pullreq.query == "label:bug"
+    assert h.model.pullreq.view().query == "label:bug"
     assert h.speak(row0).contains("#1 Fix the pixel renderer")
     assert h.find("surface/pullreq/desktop/sidebar/list/entries-scroll/entries/section/#0/row/#1/open").is_none()
     // Clearing the query restores rows; pasting a PR URL selects and loads it.
     ui_pr_clear(mut h, search)
     h.redraw()
-    assert h.model.pullreq.entries.len() == 3
+    assert h.model.pullreq.view().entries.len() == 3
     h.input(.Focus(hero.scene.id(search)))
     h.input(.Commit { text: "https://github.com/example/app/pull/1" })
     h.input(.Key { key: .Enter, mods: ui.Mods {} })
     h.redraw()
-    assert h.model.pullreq.selected && h.model.pullreq.detail_number == 1
-    assert h.model.pullreq.query.is_empty()
+    assert h.model.pullreq.view().selected && h.model.pullreq.view().detail_number == 1
+    assert h.model.pullreq.view().query.is_empty()
     ui_pr_finish_detail(mut h, 1, "Fix the pixel renderer", "Renders pixels correctly.", "fix/pixels", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
-    assert h.model.pullreq.content_ready && !h.model.pullreq.read_only()
+    assert h.model.pullreq.view().content_ready && !h.model.pullreq.view().read_only()
     assert h.speak("surface/pullreq/desktop/detail/detail-pane/content/title-block/title-row/title").contains("Fix the pixel renderer")
     assert h.speak("surface/pullreq/desktop/detail/detail-pane/content/description/body").contains("Renders pixels correctly.")
     assert h.find("surface/pullreq/desktop/detail/detail-pane/content/conversation/comment/#0/body").is_some()
     // Tabs switch content.
     assert h.click("surface/pullreq/desktop/detail/detail-pane/content/tabs/changes/action")
     h.redraw()
-    assert h.model.pullreq.tab == .Changes
+    assert h.model.pullreq.view().tab == .Changes
     assert h.find("surface/pullreq/desktop/detail/detail-pane/content/changes/files-head").is_some()
     assert h.click("surface/pullreq/desktop/detail/detail-pane/content/tabs/timeline/action")
     h.redraw()
-    assert h.model.pullreq.tab == .Timeline
+    assert h.model.pullreq.view().tab == .Timeline
     let commit="surface/pullreq/desktop/detail/detail-pane/content/commits/#0/open"
     assert h.speak("$commit/excerpt/headline").contains("First commit")
     assert h.speak("$commit/action").contains("Show changes of commit")
     assert h.speak("$commit/action").contains("First commit")
     assert h.click("surface/pullreq/desktop/detail/detail-pane/content/tabs/summary/action")
     h.redraw()
-    assert h.model.pullreq.tab == .Summary
+    assert h.model.pullreq.view().tab == .Summary
     // Sort menu updates local ordering without a host call.
     assert h.click("surface/pullreq/desktop/sidebar/list/head/sort/action")
     h.redraw()
@@ -176,7 +176,7 @@ test "pullreq desktop list filters, reference search and detail navigation" {
     assert h.click("surface/pullreq-sort-menu/place/panel/largest/action")
     h.redraw()
     ui_pr_settle(mut h)
-    assert h.model.pullreq.sort == .Largest
+    assert h.model.pullreq.view().sort == .Largest
     assert h.model.connection.take().is_none()
     assert h.click("surface/pullreq/desktop/sidebar/list/head/refresh/action")
     let .Some(refetch)=h.model.connection.take() else {assert false;return}
@@ -184,16 +184,16 @@ test "pullreq desktop list filters, reference search and detail navigation" {
     assert h.model.connection.accept(refetch,200,ui_pr_list(ui_pr_vlist(list_entries)),"")
     h.model.reconcile()
     h.redraw()
-    assert h.model.connection.take().is_none() && h.model.pullreq.sort==.Largest && !h.model.pullreq.loading
+    assert h.model.connection.take().is_none() && h.model.pullreq.view().sort==.Largest && !h.model.pullreq.view().loading
     // Group collapse hides and restores its rows.
     let toggle = "surface/pullreq/desktop/sidebar/list/entries-scroll/entries/section/#0/toggle/action"
     assert h.click(toggle)
     h.redraw()
-    assert h.model.pullreq.collapsed.contains("others")
+    assert h.model.pullreq.view().collapsed.contains("others")
     assert h.find("surface/pullreq/desktop/sidebar/list/entries-scroll/entries/section/#0/row/#0/open").is_none()
     assert h.click(toggle)
     h.redraw()
-    assert h.model.pullreq.collapsed.is_empty()
+    assert h.model.pullreq.view().collapsed.is_empty()
     assert h.find("surface/pullreq/desktop/sidebar/list/entries-scroll/entries/section/#0/row/#0/open").is_some()
     // Filter menu changes state and reads through the state-aware procedure.
     assert h.click("surface/pullreq/desktop/sidebar/list/controls/filter/action")
@@ -202,7 +202,7 @@ test "pullreq desktop list filters, reference search and detail navigation" {
     assert h.click("surface/pullreq-filter-menu/place/panel/state-closed/action")
     h.redraw()
     ui_pr_settle(mut h)
-    assert h.model.pullreq.list_state == .Closed
+    assert h.model.pullreq.view().list_state == .Closed
     let .Some(closed_req) = h.model.connection.take() else { assert false; return }
     assert protocol.call_name(closed_req.body)? == "forgeListPullRequestsInState"
     assert std.json.Cursor.new(closed_req.body).field("payload")?.field("state")?.as_str()? == "closed"
@@ -210,17 +210,17 @@ test "pullreq desktop list filters, reference search and detail navigation" {
     h.model.reconcile()
     h.redraw()
     ui_pr_settle(mut h)
-    assert h.model.pullreq.entries.len() == 1
+    assert h.model.pullreq.view().entries.len() == 1
     assert h.speak("surface/pullreq/desktop/sidebar/list/entries-scroll/entries/section/#0/row/#0/open").contains("#9 Closed review")
     // Return to app closes the overlay.
     assert h.click("surface/pullreq/desktop/sidebar/footer/back/action")
     h.redraw()
-    assert !h.model.pullreq.open
+    assert !h.model.pullreq.view().open
     assert h.find("surface/pullreq").is_none()
 }
 
 priv fn observe_pr_merge(mut h:hero.scene.Harness<Model,Msg>) {
-    assert h.model.pullreq.pr is .Some(waiting) && waiting.state=="open" && h.model.pullreq.read_only()
+    assert h.model.pullreq.view().pr is .Some(waiting) && waiting.state=="open" && h.model.pullreq.view().read_only()
     let .Some(confirm)=h.model.connection.take() else {assert false;return}
     assert ui_pr_is_call(confirm,"forgeGetPrDetails")
     let next=ui_pr_details(1,"Fix the pixel renderer","Renders pixels correctly.","fix/pixels",std.text.repeat("a",40))
@@ -237,20 +237,20 @@ test "pullreq desktop merge split confirmation, admin retry and rejection" {
     ui_pr_accept_list(mut h, ui_pr_vlist([ui_pr_summary(1, "Fix the pixel renderer", "fix/pixels", "2026-07-13T11:00:00.000Z", "")]))
     assert h.click("surface/pullreq/desktop/sidebar/list/entries-scroll/entries/section/#0/row/#0/open")
     h.redraw()
-    assert h.model.pullreq.selected
+    assert h.model.pullreq.view().selected
     ui_pr_finish_detail(mut h, 1, "Fix the pixel renderer", "Renders pixels correctly.", "fix/pixels", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
     let merge_btn = "surface/pullreq/desktop/detail/detail-pane/header/merge-split/merge/action"
     assert h.speak(merge_btn).contains("Merge")
     assert h.click(merge_btn)
     h.redraw()
     ui_pr_settle(mut h)
-    assert h.model.pullreq.active_merge_method() == "squash"
+    assert h.model.pullreq.view().active_merge_method() == "squash"
     assert h.find("surface/pullreq-merge/place/panel/actions/confirm/action").is_some()
     assert h.model.connection.take().is_none()
     assert h.click("surface/pullreq-merge/place/panel/actions/cancel/action")
     h.redraw()
     ui_pr_settle(mut h)
-    assert h.model.pullreq.active_merge_method().is_empty() && h.model.connection.take().is_none()
+    assert h.model.pullreq.view().active_merge_method().is_empty() && h.model.connection.take().is_none()
     assert h.click("surface/pullreq/desktop/detail/detail-pane/header/merge-split/merge-menu/action")
     h.redraw()
     ui_pr_settle(mut h)
@@ -258,7 +258,7 @@ test "pullreq desktop merge split confirmation, admin retry and rejection" {
     assert h.click("surface/pullreq-merge-menu/place/panel/method-rebase/action")
     h.redraw()
     ui_pr_settle(mut h)
-    assert h.model.pullreq.active_merge_method() == "rebase"
+    assert h.model.pullreq.view().active_merge_method() == "rebase"
     assert h.click("surface/pullreq-merge/place/panel/actions/confirm/action")
     h.redraw()
     let .Some(merge_req) = h.model.connection.take() else { assert false; return }
@@ -270,7 +270,7 @@ test "pullreq desktop merge split confirmation, admin retry and rejection" {
     h.model.reconcile()
     h.redraw()
     ui_pr_settle(mut h)
-    assert h.model.pullreq.retry_admin && h.model.pullreq.action_error == "branch_protection"
+    assert h.model.pullreq.view().retry_admin && h.model.pullreq.view().action_error == "branch_protection"
     assert h.find("surface/pullreq/desktop/detail/detail-pane/error/retry-admin/action").is_some()
     assert h.click("surface/pullreq/desktop/detail/detail-pane/error/retry-admin/action")
     h.redraw()
@@ -280,16 +280,16 @@ test "pullreq desktop merge split confirmation, admin retry and rejection" {
     h.model.reconcile()
     h.redraw()
     ui_pr_settle(mut h)
-    assert h.model.pullreq.action_notice == "Merge requested. Refresh to check its progress."
+    assert h.model.pullreq.view().action_notice == "Merge requested. Refresh to check its progress."
     observe_pr_merge(mut h)
-    assert h.model.pullreq.pr is .Some(merged) && merged.state == "merged"
+    assert h.model.pullreq.view().pr is .Some(merged) && merged.state == "merged"
     assert h.find("surface/pullreq/desktop/detail/detail-pane/notice/text").is_some()
     assert h.click("surface/pullreq/desktop/detail/detail-pane/notice/dismiss/action")
     h.redraw()
-    assert h.model.pullreq.action_notice.is_empty()
+    assert h.model.pullreq.view().action_notice.is_empty()
     h.model.close_pullreq()
     h.redraw()
-    assert !h.model.pullreq.open && h.find("surface/pullreq").is_none()
+    assert !h.model.pullreq.view().open && h.find("surface/pullreq").is_none()
 }
 
 test "pullreq desktop edit dialogs, comment composer and review submission" {
@@ -307,7 +307,7 @@ test "pullreq desktop edit dialogs, comment composer and review submission" {
     assert h.find("surface/pullreq-edit/place/panel/title/edit").is_some()
     ui_pr_replace(mut h, "surface/pullreq-edit/place/panel/title/edit", "Renamed title")
     h.redraw()
-    assert h.model.pullreq.edit_title == "Renamed title"
+    assert h.model.pullreq.view().edit_title == "Renamed title"
     assert h.click("surface/pullreq-edit/place/panel/actions/save/action")
     h.redraw()
     let .Some(read_live) = h.model.connection.take() else { assert false; return }
@@ -320,7 +320,7 @@ test "pullreq desktop edit dialogs, comment composer and review submission" {
     assert h.model.connection.accept(edit_req, 200, "{}", "")
     h.model.reconcile()
     h.redraw()
-    assert !h.model.pullreq.editing_title && h.model.pullreq.pr is .Some(updated) && updated.title == "Renamed title"
+    assert !h.model.pullreq.view().editing_title && h.model.pullreq.view().pr is .Some(updated) && updated.title == "Renamed title"
     assert h.speak("surface/pullreq/desktop/detail/detail-pane/content/title-block/title-row/title").contains("Renamed title")
     // Drain the automatic refresh started by a successful edit before continuing.
     let .Some(refresh_list) = h.model.connection.take() else { assert false; return }
@@ -342,7 +342,7 @@ test "pullreq desktop edit dialogs, comment composer and review submission" {
     h.model.update_pullreq()
     h.redraw()
     ui_pr_settle(mut h)
-    assert h.model.pullreq.content_ready
+    assert h.model.pullreq.view().content_ready
     // Body edit uses the description dialog and updates the body.
     assert h.click("surface/pullreq/desktop/detail/detail-pane/content/description/head/edit-body/action")
     h.redraw()
@@ -360,10 +360,10 @@ test "pullreq desktop edit dialogs, comment composer and review submission" {
     assert h.model.connection.accept(edit_body_req, 200, "{}", "")
     h.model.reconcile()
     h.redraw()
-    assert h.model.pullreq.details is .Some(edited_details) && edited_details.body == "Updated description"
+    assert h.model.pullreq.view().details is .Some(edited_details) && edited_details.body == "Updated description"
     h.model.close_pullreq()
     h.redraw()
-    assert !h.model.pullreq.open
+    assert !h.model.pullreq.view().open
 }
 
 test "pullreq desktop comment composer and review dialog submit mutations" {
@@ -379,7 +379,7 @@ test "pullreq desktop comment composer and review dialog submit mutations" {
     h.input(.Focus(hero.scene.id(comment_input)))
     h.input(.Commit { text: "New comment" })
     h.redraw()
-    assert h.model.pullreq.comment_draft == "New comment"
+    assert h.model.pullreq.view().comment_draft == "New comment"
     assert h.click("surface/pullreq/desktop/detail/detail-pane/content/conversation/comment-form/comment-submit/action")
     h.redraw()
     let .Some(comment_req) = h.model.connection.take() else { assert false; return }
@@ -388,7 +388,7 @@ test "pullreq desktop comment composer and review dialog submit mutations" {
     assert h.model.connection.accept(comment_req, 200, comment_reply, "")
     h.model.reconcile()
     h.redraw()
-    assert h.model.pullreq.details is .Some(commented) && commented.comments.len() == 2
+    assert h.model.pullreq.view().details is .Some(commented) && commented.comments.len() == 2
     assert h.speak("surface/pullreq/desktop/detail/detail-pane/content/conversation/comment/#1/body").contains("New comment")
     assert h.click("surface/pullreq/desktop/detail/detail-pane/content/tabs/changes/action")
     h.redraw()
@@ -407,10 +407,10 @@ test "pullreq desktop comment composer and review dialog submit mutations" {
     assert h.model.connection.accept(review_req, 200, "{}", "")
     h.model.reconcile()
     h.redraw()
-    assert !h.model.pullreq.review_open && h.model.pullreq.action_notice == "Approved"
+    assert !h.model.pullreq.view().review_open && h.model.pullreq.view().action_notice == "Approved"
     h.model.close_pullreq()
     h.redraw()
-    assert !h.model.pullreq.open
+    assert !h.model.pullreq.view().open
 }
 
 test "pullreq compact phone list bottom bar, review detail, more menu and back flow" {
@@ -436,24 +436,24 @@ test "pullreq compact phone list bottom bar, review detail, more menu and back f
     assert h.click("surface/pullreq-filter-menu/place/panel/menu-scroll/state-closed/action")
     h.redraw()
     ui_pr_settle(mut h)
-    assert h.model.pullreq.list_state == .Closed
+    assert h.model.pullreq.view().list_state == .Closed
     let .Some(closed_req) = h.model.connection.take() else { assert false; return }
     assert h.model.connection.accept(closed_req, 200, ui_pr_list(ui_pr_vlist([ui_pr_closed_summary(9, "Closed review", "old/branch")])), "")
     h.model.reconcile()
     h.redraw()
     ui_pr_settle(mut h)
-    assert h.model.pullreq.entries.len() == 1
+    assert h.model.pullreq.view().entries.len() == 1
     let closed_row = "surface/pullreq/compact/list/entries-scroll/entries/section/#0/row/#0/open"
     assert h.speak(closed_row).contains("#9 Closed review")
     assert h.click(closed_row)
     h.redraw()
-    assert h.model.pullreq.selected
+    assert h.model.pullreq.view().selected
     ui_pr_finish_detail(mut h, 9, "Closed review", "Closed body", "old/branch", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
     assert h.speak("surface/pullreq/compact/compact-header/heading/title").contains("Closed review")
     assert h.find("surface/pullreq/compact/compact-bar/tabs/summary/action").is_some()
     assert h.click("surface/pullreq/compact/compact-bar/tabs/changes/action")
     h.redraw()
-    assert h.model.pullreq.tab == .Changes
+    assert h.model.pullreq.view().tab == .Changes
     assert h.find("surface/pullreq/compact/compact-bar/review/action").is_some()
     assert h.click("surface/pullreq/compact/compact-header/more/action")
     h.redraw()
@@ -475,15 +475,15 @@ test "pullreq compact phone list bottom bar, review detail, more menu and back f
     h.model.update_pullreq()
     h.redraw()
     ui_pr_settle(mut h)
-    assert h.model.pullreq.details is .Some(det) && det.title == "Phone title"
+    assert h.model.pullreq.view().details is .Some(det) && det.title == "Phone title"
     assert h.click("surface/pullreq/compact/compact-header/back/action")
     h.redraw()
     ui_pr_settle(mut h)
-    assert !h.model.pullreq.selected
+    assert !h.model.pullreq.view().selected
     assert h.find("surface/pullreq/compact/list").is_some()
     assert h.click("surface/pullreq/compact/compact-header/back/action")
     h.redraw()
-    assert !h.model.pullreq.open && h.find("surface/pullreq").is_none()
+    assert !h.model.pullreq.view().open && h.find("surface/pullreq").is_none()
 }
 
 test "pullreq compact merge sheet asks before merging" {
@@ -497,7 +497,7 @@ test "pullreq compact merge sheet asks before merging" {
     assert h.click("surface/pullreq/compact/compact-bar/merge/action")
     h.redraw()
     ui_pr_settle(mut h)
-    assert h.model.pullreq.active_merge_method() == "squash"
+    assert h.model.pullreq.view().active_merge_method() == "squash"
     assert h.find("surface/pullreq-merge/place/panel/actions/confirm/action").is_some()
     assert h.click("surface/pullreq-merge/place/panel/actions/cancel/action")
     h.redraw()
@@ -513,7 +513,7 @@ test "pullreq compact merge sheet asks before merging" {
     assert h.click("surface/pullreq-merge/place/panel/method-merge/action")
     h.redraw()
     ui_pr_settle(mut h)
-    assert h.model.pullreq.active_merge_method() == "merge"
+    assert h.model.pullreq.view().active_merge_method() == "merge"
     assert h.click("surface/pullreq-merge/place/panel/actions/confirm/action")
     h.redraw()
     let .Some(merge_req) = h.model.connection.take() else { assert false; return }
@@ -522,7 +522,7 @@ test "pullreq compact merge sheet asks before merging" {
     h.model.reconcile()
     h.redraw()
     observe_pr_merge(mut h)
-    assert h.model.pullreq.pr is .Some(merged) && merged.state == "merged"
+    assert h.model.pullreq.view().pr is .Some(merged) && merged.state == "merged"
 }
 
 test "pullreq breakpoint keeps desktop browser at 768 and mobile compact at 767" {

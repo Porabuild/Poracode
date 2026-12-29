@@ -2770,22 +2770,22 @@
         "never completes from the echoed command text or after force close"
       ],
       "mapped": {
-        "1": ["client-login-session-2"],
-        "2": ["client-login-session-2"],
-        "3": ["client-login-session-2"],
-        "4": ["client-login-session-2"],
-        "5": ["client-login-session-2"],
-        "6": ["client-login-session-2"],
-        "7": ["client-login-session-2"],
-        "8": ["client-login-session-2"],
-        "9": ["client-login-session-2"],
-        "10": ["client-login-session-2"],
-        "11": ["client-login-session-2"],
-        "12": ["client-login-session-2"],
-        "13": ["client-login-session-2"],
-        "14": ["client-login-session-2"],
-        "15": ["client-login-session-2"],
-        "16": ["client-login-session-2"],
+        "1": ["client-login-session-2", "m2c2-harvest-c-login-session"],
+        "2": ["client-login-session-2", "m2c2-harvest-c-login-session"],
+        "3": ["client-login-session-2", "m2c2-harvest-c-login-session"],
+        "4": ["client-login-session-2", "m2c2-harvest-c-login-session"],
+        "5": ["client-login-session-2", "m2c2-harvest-c-login-session"],
+        "6": ["client-login-session-2", "m2c2-harvest-c-login-session"],
+        "7": ["client-login-session-2", "m2c2-harvest-c-login-session"],
+        "8": ["client-login-session-2", "m2c2-harvest-c-login-session"],
+        "9": ["client-login-session-2", "m2c2-harvest-c-login-session"],
+        "10": ["client-login-session-2", "m2c2-harvest-c-login-session"],
+        "11": ["client-login-session-2", "m2c2-harvest-c-login-session"],
+        "12": ["client-login-session-2", "m2c2-harvest-c-login-session"],
+        "13": ["client-login-session-2", "m2c2-harvest-c-login-session"],
+        "14": ["client-login-session-2", "m2c2-harvest-c-login-session"],
+        "15": ["client-login-session-2", "m2c2-harvest-c-login-session"],
+        "16": ["client-login-session-2", "m2c2-harvest-c-login-session"],
         "17": ["client-login-session-2"],
         "20": ["client-login-session-2"],
         "21": ["client-login-session-2"],
@@ -2797,7 +2797,7 @@
         "27": ["client-login-session-2"],
         "28": ["client-login-session-2"]
       },
-      "verifiedCases": 0,
+      "verifiedCases": 16,
       "status": "partial"
     },
     {
@@ -4044,9 +4044,53 @@
         "paints its own row as automatic when the caller marks the prompt",
         "sends no mark for a typed prompt"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["m2c2-harvest-launch-intent-draft"],
+        "2": ["m2c2-harvest-launch-intent-draft"],
+        "3": ["m2c2-harvest-launch-intent-draft"],
+        "4": ["m2c2-harvest-launch-intent-draft"],
+        "5": ["m2c2-harvest-launch-intent-draft"],
+        "6": ["m2c2-harvest-launch-intent-draft"],
+        "7": ["m2c2-harvest-launch-intent-draft"],
+        "8": ["m2c2-harvest-launch-intent-draft"],
+        "9": ["m2c2-harvest-launch-intent-draft"],
+        "10": ["m2c2-harvest-launch-intent-draft"],
+        "11": ["m2c2-harvest-launch-intent-draft"],
+        "12": ["m2c2-harvest-launch-intent-draft"],
+        "13": ["m2c2-harvest-launch-intent-draft"],
+        "14": ["m2c2-harvest-launch-intent-draft"],
+        "18": ["m2c2-harvest-launch-intent-draft"],
+        "19": ["m2c2-harvest-launch-intent-draft"],
+        "20": ["m2c2-harvest-launch-intent-draft"],
+        "21": ["m2c2-harvest-launch-intent-draft"],
+        "22": ["m2c2-harvest-launch-intent-draft"],
+        "23": ["m2c2-harvest-launch-intent-draft"],
+        "24": ["m2c2-harvest-launch-intent-draft"],
+        "25": ["m2c2-harvest-launch-intent-draft"],
+        "26": ["m2c2-harvest-launch-intent-draft"],
+        "27": ["m2c2-harvest-launch-intent-draft"],
+        "28": ["m2c2-harvest-launch-intent-draft"],
+        "29": ["m2c2-harvest-launch-intent-draft"],
+        "30": ["m2c2-harvest-launch-intent-draft"],
+        "31": ["m2c2-harvest-launch-intent-draft"],
+        "32": ["m2c2-harvest-launch-intent-draft"],
+        "33": ["m2c2-harvest-launch-intent-draft"],
+        "34": ["m2c2-harvest-launch-intent-draft"],
+        "36": ["m2c2-harvest-launch-intent-initial"],
+        "37": ["m2c2-harvest-launch-intent-initial"],
+        "38": ["m2c2-harvest-launch-intent-initial"],
+        "39": ["m2c2-harvest-launch-intent-initial"],
+        "40": ["m2c2-harvest-launch-intent-initial"],
+        "41": ["m2c2-harvest-launch-intent-initial"],
+        "42": ["m2c2-harvest-launch-intent-initial"],
+        "43": ["m2c2-harvest-launch-intent-initial"],
+        "44": ["m2c2-harvest-launch-intent-initial"],
+        "45": ["m2c2-harvest-launch-intent-initial"],
+        "46": ["m2c2-harvest-launch-intent-initial"],
+        "47": ["m2c2-harvest-launch-intent-initial"]
+      },
+      "verifiedCases": 43,
+      "status": "partial"
     },
     {
       "source": "src/renderer/actions/threadLaunchActions.uncertain.test.ts",
@@ -5423,9 +5467,12 @@
         "always includes diagnostics without an opt-out or preview control",
         "sends without a challenge and retries the same receipt after reopening"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["m2c2-harvest-c-feedback-delivery"],
+        "4": ["m2c2-harvest-c-feedback-delivery"]
+      },
+      "verifiedCases": 2,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/common/FormContrast.chromium.test.tsx",
@@ -6587,34 +6634,34 @@
         "15": ["image-motion-imagelightbox-dismiss-partial"],
         "16": ["image-motion-imagelightbox-dismiss-partial"],
         "17": ["image-motion-imagelightbox-dismiss-partial"],
-        "18": ["image-motion-imagelightbox-dismiss-partial"],
-        "19": ["image-motion-imagelightbox-dismiss-partial"],
-        "20": ["image-motion-imagelightbox-dismiss-partial"],
-        "21": ["image-motion-imagelightbox-dismiss-partial"],
-        "22": ["image-motion-imagelightbox-dismiss-partial"],
-        "23": ["image-motion-imagelightbox-dismiss-partial"],
-        "24": ["image-motion-imagelightbox-dismiss-partial"],
-        "25": ["image-motion-imagelightbox-dismiss-partial"],
-        "26": ["image-motion-imagelightbox-dismiss-partial"],
-        "27": ["image-motion-imagelightbox-dismiss-partial"],
-        "28": ["image-motion-imagelightbox-dismiss-partial"],
-        "29": ["image-motion-imagelightbox-dismiss-partial"],
-        "30": ["image-motion-imagelightbox-dismiss-partial"],
-        "31": ["image-motion-imagelightbox-dismiss-partial"],
-        "32": ["image-motion-imagelightbox-dismiss-partial"],
-        "33": ["image-motion-imagelightbox-dismiss-partial"],
-        "34": ["image-motion-imagelightbox-dismiss-partial"],
-        "35": ["image-motion-imagelightbox-dismiss-partial"],
-        "36": ["image-motion-imagelightbox-dismiss-partial"],
-        "37": ["image-motion-imagelightbox-dismiss-partial"],
-        "38": ["image-motion-imagelightbox-dismiss-partial"],
-        "39": ["image-motion-imagelightbox-dismiss-partial"],
-        "40": ["image-motion-imagelightbox-dismiss-partial"],
-        "41": ["image-motion-imagelightbox-dismiss-partial"],
-        "42": ["image-motion-imagelightbox-dismiss-partial"],
-        "43": ["image-motion-imagelightbox-dismiss-partial"]
+        "18": ["image-motion-imagelightbox-dismiss-partial", "m2c2-harvest-image-motion-dismiss"],
+        "19": ["image-motion-imagelightbox-dismiss-partial", "m2c2-harvest-image-motion-dismiss"],
+        "20": ["image-motion-imagelightbox-dismiss-partial", "m2c2-harvest-image-motion-dismiss"],
+        "21": ["image-motion-imagelightbox-dismiss-partial", "m2c2-harvest-image-motion-dismiss"],
+        "22": ["image-motion-imagelightbox-dismiss-partial", "m2c2-harvest-image-motion-dismiss"],
+        "23": ["image-motion-imagelightbox-dismiss-partial", "m2c2-harvest-image-motion-dismiss"],
+        "24": ["image-motion-imagelightbox-dismiss-partial", "m2c2-harvest-image-motion-dismiss"],
+        "25": ["image-motion-imagelightbox-dismiss-partial", "m2c2-harvest-image-motion-dismiss"],
+        "26": ["image-motion-imagelightbox-dismiss-partial", "m2c2-harvest-image-motion-dismiss"],
+        "27": ["image-motion-imagelightbox-dismiss-partial", "m2c2-harvest-image-motion-dismiss"],
+        "28": ["image-motion-imagelightbox-dismiss-partial", "m2c2-harvest-image-motion-dismiss"],
+        "29": ["image-motion-imagelightbox-dismiss-partial", "m2c2-harvest-image-motion-dismiss"],
+        "30": ["image-motion-imagelightbox-dismiss-partial", "m2c2-harvest-image-motion-dismiss"],
+        "31": ["image-motion-imagelightbox-dismiss-partial", "m2c2-harvest-image-motion-dismiss"],
+        "32": ["image-motion-imagelightbox-dismiss-partial", "m2c2-harvest-image-motion-dismiss"],
+        "33": ["image-motion-imagelightbox-dismiss-partial", "m2c2-harvest-image-motion-dismiss"],
+        "34": ["image-motion-imagelightbox-dismiss-partial", "m2c2-harvest-image-motion-dismiss"],
+        "35": ["image-motion-imagelightbox-dismiss-partial", "m2c2-harvest-image-motion-dismiss"],
+        "36": ["image-motion-imagelightbox-dismiss-partial", "m2c2-harvest-image-motion-dismiss"],
+        "37": ["image-motion-imagelightbox-dismiss-partial", "m2c2-harvest-image-motion-dismiss"],
+        "38": ["image-motion-imagelightbox-dismiss-partial", "m2c2-harvest-image-motion-dismiss"],
+        "39": ["image-motion-imagelightbox-dismiss-partial", "m2c2-harvest-image-motion-dismiss"],
+        "40": ["image-motion-imagelightbox-dismiss-partial", "m2c2-harvest-image-motion-dismiss"],
+        "41": ["image-motion-imagelightbox-dismiss-partial", "m2c2-harvest-image-motion-dismiss"],
+        "42": ["image-motion-imagelightbox-dismiss-partial", "m2c2-harvest-image-motion-dismiss"],
+        "43": ["image-motion-imagelightbox-dismiss-partial", "m2c2-harvest-image-motion-dismiss"]
       },
-      "verifiedCases": 0,
+      "verifiedCases": 26,
       "status": "partial"
     },
     {
@@ -6675,43 +6722,43 @@
         "shows no status for a plain image or while only a Loading… stage waits"
       ],
       "mapped": {
-        "1": ["image-motion-imagelightbox-pager-partial"],
-        "2": ["image-motion-imagelightbox-pager-partial"],
-        "3": ["image-motion-imagelightbox-pager-partial"],
-        "4": ["image-motion-imagelightbox-pager-partial"],
-        "5": ["image-motion-imagelightbox-pager-partial"],
-        "6": ["image-motion-imagelightbox-pager-partial"],
-        "7": ["image-motion-imagelightbox-pager-partial"],
-        "8": ["image-motion-imagelightbox-pager-partial"],
-        "9": ["image-motion-imagelightbox-pager-partial"],
-        "10": ["image-motion-imagelightbox-pager-partial"],
-        "11": ["image-motion-imagelightbox-pager-partial"],
-        "12": ["image-motion-imagelightbox-pager-partial"],
-        "13": ["image-motion-imagelightbox-pager-partial"],
-        "14": ["image-motion-imagelightbox-pager-partial"],
-        "15": ["image-motion-imagelightbox-pager-partial"],
-        "16": ["image-motion-imagelightbox-pager-partial"],
-        "17": ["image-motion-imagelightbox-pager-partial"],
-        "18": ["image-motion-imagelightbox-pager-partial"],
-        "19": ["image-motion-imagelightbox-pager-partial"],
-        "20": ["image-motion-imagelightbox-pager-partial"],
-        "21": ["image-motion-imagelightbox-pager-partial"],
-        "22": ["image-motion-imagelightbox-pager-partial"],
-        "23": ["image-motion-imagelightbox-pager-partial"],
-        "24": ["image-motion-imagelightbox-pager-partial"],
-        "25": ["image-motion-imagelightbox-pager-partial"],
-        "26": ["image-motion-imagelightbox-pager-partial"],
+        "1": ["image-motion-imagelightbox-pager-partial", "m2c2-harvest-image-motion-pager"],
+        "2": ["image-motion-imagelightbox-pager-partial", "m2c2-harvest-image-motion-pager"],
+        "3": ["image-motion-imagelightbox-pager-partial", "m2c2-harvest-image-motion-pager"],
+        "4": ["image-motion-imagelightbox-pager-partial", "m2c2-harvest-image-motion-pager"],
+        "5": ["image-motion-imagelightbox-pager-partial", "m2c2-harvest-image-motion-pager"],
+        "6": ["image-motion-imagelightbox-pager-partial", "m2c2-harvest-image-motion-pager"],
+        "7": ["image-motion-imagelightbox-pager-partial", "m2c2-harvest-image-motion-pager"],
+        "8": ["image-motion-imagelightbox-pager-partial", "m2c2-harvest-image-motion-pager"],
+        "9": ["image-motion-imagelightbox-pager-partial", "m2c2-harvest-image-motion-pager"],
+        "10": ["image-motion-imagelightbox-pager-partial", "m2c2-harvest-image-motion-pager"],
+        "11": ["image-motion-imagelightbox-pager-partial", "m2c2-harvest-image-motion-pager"],
+        "12": ["image-motion-imagelightbox-pager-partial", "m2c2-harvest-image-motion-pager"],
+        "13": ["image-motion-imagelightbox-pager-partial", "m2c2-harvest-image-motion-pager"],
+        "14": ["image-motion-imagelightbox-pager-partial", "m2c2-harvest-image-motion-pager"],
+        "15": ["image-motion-imagelightbox-pager-partial", "m2c2-harvest-image-motion-pager"],
+        "16": ["image-motion-imagelightbox-pager-partial", "m2c2-harvest-image-motion-pager"],
+        "17": ["image-motion-imagelightbox-pager-partial", "m2c2-harvest-image-motion-pager"],
+        "18": ["image-motion-imagelightbox-pager-partial", "m2c2-harvest-image-motion-pager"],
+        "19": ["image-motion-imagelightbox-pager-partial", "m2c2-harvest-image-motion-pager"],
+        "20": ["image-motion-imagelightbox-pager-partial", "m2c2-harvest-image-motion-pager"],
+        "21": ["image-motion-imagelightbox-pager-partial", "m2c2-harvest-image-motion-pager"],
+        "22": ["image-motion-imagelightbox-pager-partial", "m2c2-harvest-image-motion-pager"],
+        "23": ["image-motion-imagelightbox-pager-partial", "m2c2-harvest-image-motion-pager"],
+        "24": ["image-motion-imagelightbox-pager-partial", "m2c2-harvest-image-motion-pager"],
+        "25": ["image-motion-imagelightbox-pager-partial", "m2c2-harvest-image-motion-pager"],
+        "26": ["image-motion-imagelightbox-pager-partial", "m2c2-harvest-image-motion-pager"],
         "27": ["image-motion-imagelightbox-pager-partial"],
-        "28": ["image-motion-imagelightbox-pager-partial"],
+        "28": ["image-motion-imagelightbox-pager-partial", "m2c2-harvest-image-motion-pager"],
         "29": ["image-motion-imagelightbox-pager-partial"],
         "30": ["image-motion-imagelightbox-pager-partial"],
-        "39": ["image-motion-imagelightbox-pager-partial"],
-        "40": ["image-motion-imagelightbox-pager-partial"],
-        "43": ["image-motion-imagelightbox-pager-partial"],
-        "44": ["image-motion-imagelightbox-pager-partial"],
-        "45": ["image-motion-imagelightbox-pager-partial"]
+        "39": ["image-motion-imagelightbox-pager-partial", "m2c2-harvest-image-motion-pager"],
+        "40": ["image-motion-imagelightbox-pager-partial", "m2c2-harvest-image-motion-pager"],
+        "43": ["image-motion-imagelightbox-pager-partial", "m2c2-harvest-image-motion-pager"],
+        "44": ["image-motion-imagelightbox-pager-partial", "m2c2-harvest-image-motion-pager"],
+        "45": ["image-motion-imagelightbox-pager-partial", "m2c2-harvest-image-motion-pager"]
       },
-      "verifiedCases": 0,
+      "verifiedCases": 32,
       "status": "partial"
     },
     {
@@ -6825,27 +6872,27 @@
         "swipes horizontally between images on touch without dismissing and ignores swipe while zoomed"
       ],
       "mapped": {
-        "1": ["image-motion-imagelightbox-partial"],
-        "2": ["image-motion-imagelightbox-partial"],
-        "3": ["image-motion-imagelightbox-partial"],
-        "4": ["image-motion-imagelightbox-partial"],
-        "5": ["image-motion-imagelightbox-partial"],
-        "6": ["image-motion-imagelightbox-partial"],
-        "7": ["image-motion-imagelightbox-partial"],
-        "8": ["image-motion-imagelightbox-partial"],
-        "9": ["image-motion-imagelightbox-partial"],
-        "10": ["image-motion-imagelightbox-partial"],
-        "11": ["image-motion-imagelightbox-partial"],
-        "12": ["image-motion-imagelightbox-partial"],
-        "13": ["image-motion-imagelightbox-partial"],
-        "14": ["image-motion-imagelightbox-partial"],
-        "15": ["image-motion-imagelightbox-partial"],
-        "16": ["image-motion-imagelightbox-partial"],
-        "17": ["image-motion-imagelightbox-partial"],
-        "36": ["image-motion-imagelightbox-partial"],
+        "1": ["image-motion-imagelightbox-partial", "m2c2-harvest-image-motion-lightbox"],
+        "2": ["image-motion-imagelightbox-partial", "m2c2-harvest-image-motion-lightbox"],
+        "3": ["image-motion-imagelightbox-partial", "m2c2-harvest-image-motion-lightbox"],
+        "4": ["image-motion-imagelightbox-partial", "m2c2-harvest-image-motion-lightbox"],
+        "5": ["image-motion-imagelightbox-partial", "m2c2-harvest-image-motion-lightbox"],
+        "6": ["image-motion-imagelightbox-partial", "m2c2-harvest-image-motion-lightbox"],
+        "7": ["image-motion-imagelightbox-partial", "m2c2-harvest-image-motion-lightbox"],
+        "8": ["image-motion-imagelightbox-partial", "m2c2-harvest-image-motion-lightbox"],
+        "9": ["image-motion-imagelightbox-partial", "m2c2-harvest-image-motion-lightbox"],
+        "10": ["image-motion-imagelightbox-partial", "m2c2-harvest-image-motion-lightbox"],
+        "11": ["image-motion-imagelightbox-partial", "m2c2-harvest-image-motion-lightbox"],
+        "12": ["image-motion-imagelightbox-partial", "m2c2-harvest-image-motion-lightbox"],
+        "13": ["image-motion-imagelightbox-partial", "m2c2-harvest-image-motion-lightbox"],
+        "14": ["image-motion-imagelightbox-partial", "m2c2-harvest-image-motion-lightbox"],
+        "15": ["image-motion-imagelightbox-partial", "m2c2-harvest-image-motion-lightbox"],
+        "16": ["image-motion-imagelightbox-partial", "m2c2-harvest-image-motion-lightbox"],
+        "17": ["image-motion-imagelightbox-partial", "m2c2-harvest-image-motion-lightbox"],
+        "36": ["image-motion-imagelightbox-partial", "m2c2-harvest-image-motion-lightbox"],
         "46": ["image-motion-imagelightbox-partial"]
       },
-      "verifiedCases": 0,
+      "verifiedCases": 18,
       "status": "partial"
     },
     {
@@ -7884,9 +7931,48 @@
         "updates pose when an external fold switches the active display without tearing down live preview",
         "auto-opens the Devices panel and adopts the session when a working thread opens a device"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["m2c2-harvest-devices-surface-workspace"],
+        "2": ["m2c2-harvest-devices-surface-workspace"],
+        "3": ["m2c2-harvest-devices-surface-workspace"],
+        "4": ["m2c2-harvest-devices-surface-workspace"],
+        "5": ["m2c2-harvest-devices-surface-workspace"],
+        "13": ["m2c2-harvest-devices-surface-workspace"],
+        "14": ["m2c2-harvest-devices-surface-workspace"],
+        "15": ["m2c2-harvest-devices-surface-workspace"],
+        "16": ["m2c2-harvest-devices-surface-workspace"],
+        "17": ["m2c2-harvest-devices-surface-workspace"],
+        "18": ["m2c2-harvest-devices-surface-workspace"],
+        "19": ["m2c2-harvest-devices-surface-workspace"],
+        "20": ["m2c2-harvest-devices-surface-workspace"],
+        "21": ["m2c2-harvest-devices-surface-workspace"],
+        "22": ["m2c2-harvest-devices-surface-workspace"],
+        "23": ["m2c2-harvest-devices-surface-workspace"],
+        "24": ["m2c2-harvest-devices-surface-workspace"],
+        "25": ["m2c2-harvest-devices-surface-workspace"],
+        "26": ["m2c2-harvest-devices-surface-workspace"],
+        "27": ["m2c2-harvest-devices-surface-workspace"],
+        "28": ["m2c2-harvest-devices-surface-workspace"],
+        "29": ["m2c2-harvest-devices-surface-workspace"],
+        "30": ["m2c2-harvest-devices-surface-workspace"],
+        "31": ["m2c2-harvest-devices-surface-workspace"],
+        "32": ["m2c2-harvest-devices-surface-workspace"],
+        "33": ["m2c2-harvest-devices-surface-workspace"],
+        "34": ["m2c2-harvest-devices-surface-workspace"],
+        "35": ["m2c2-harvest-devices-surface-workspace"],
+        "36": ["m2c2-harvest-devices-surface-workspace"],
+        "37": ["m2c2-harvest-devices-surface-workspace"],
+        "38": ["m2c2-harvest-devices-surface-workspace"],
+        "39": ["m2c2-harvest-devices-surface-workspace"],
+        "40": ["m2c2-harvest-devices-surface-workspace"],
+        "41": ["m2c2-harvest-devices-surface-workspace"],
+        "42": ["m2c2-harvest-devices-surface-workspace"],
+        "43": ["m2c2-harvest-devices-surface-workspace"],
+        "44": ["m2c2-harvest-devices-surface-workspace"],
+        "45": ["m2c2-harvest-devices-surface-workspace"]
+      },
+      "verifiedCases": 38,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/devices/devicePreviewSockets.test.ts",
@@ -7931,9 +8017,16 @@
         "joins a snapshot-mode close before reopening and preserves the same consent",
         "refuses a changed access grant and allows an explicit retry without elevating consent"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["m2c2-harvest-devices-surface-preview"],
+        "2": ["m2c2-harvest-devices-surface-preview"],
+        "3": ["m2c2-harvest-devices-surface-preview"],
+        "4": ["m2c2-harvest-devices-surface-preview"],
+        "5": ["m2c2-harvest-devices-surface-preview"],
+        "6": ["m2c2-harvest-devices-surface-preview"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/experiment/ExperimentDraftTargets.test.tsx",
@@ -12251,29 +12344,29 @@
         "renders the working dir itself as \".\""
       ],
       "mapped": {
-        "1": ["chat-window-chatPathUtils-2-covered"],
-        "2": ["chat-window-chatPathUtils-2-covered"],
-        "3": ["chat-window-chatPathUtils-2-covered"],
-        "4": ["chat-window-chatPathUtils-2-covered"],
-        "5": ["chat-window-chatPathUtils-2-covered"],
-        "6": ["chat-window-chatPathUtils-2-covered"],
-        "7": ["chat-window-chatPathUtils-2-covered"],
-        "8": ["chat-window-chatPathUtils-2-covered"],
-        "9": ["chat-window-chatPathUtils-2-covered"],
-        "10": ["chat-window-chatPathUtils-2-covered"],
-        "11": ["chat-window-chatPathUtils-2-covered"],
-        "12": ["chat-window-chatPathUtils-2-covered"],
-        "13": ["chat-window-chatPathUtils-2-covered"],
-        "14": ["chat-window-chatPathUtils-2-covered"],
-        "15": ["chat-window-chatPathUtils-2-covered"],
-        "16": ["chat-window-chatPathUtils-2-covered"],
-        "17": ["chat-window-chatPathUtils-2-covered"],
-        "18": ["chat-window-chatPathUtils-2-covered"],
-        "19": ["chat-window-chatPathUtils-2-covered"],
-        "20": ["chat-window-chatPathUtils-2-covered"]
+        "1": ["chat-window-chatPathUtils-2-covered", "m2c2-harvest-chat-window-path"],
+        "2": ["chat-window-chatPathUtils-2-covered", "m2c2-harvest-chat-window-path"],
+        "3": ["chat-window-chatPathUtils-2-covered", "m2c2-harvest-chat-window-path"],
+        "4": ["chat-window-chatPathUtils-2-covered", "m2c2-harvest-chat-window-path"],
+        "5": ["chat-window-chatPathUtils-2-covered", "m2c2-harvest-chat-window-path"],
+        "6": ["chat-window-chatPathUtils-2-covered", "m2c2-harvest-chat-window-path"],
+        "7": ["chat-window-chatPathUtils-2-covered", "m2c2-harvest-chat-window-path"],
+        "8": ["chat-window-chatPathUtils-2-covered", "m2c2-harvest-chat-window-path"],
+        "9": ["chat-window-chatPathUtils-2-covered", "m2c2-harvest-chat-window-path"],
+        "10": ["chat-window-chatPathUtils-2-covered", "m2c2-harvest-chat-window-path"],
+        "11": ["chat-window-chatPathUtils-2-covered", "m2c2-harvest-chat-window-path"],
+        "12": ["chat-window-chatPathUtils-2-covered", "m2c2-harvest-chat-window-path"],
+        "13": ["chat-window-chatPathUtils-2-covered", "m2c2-harvest-chat-window-path"],
+        "14": ["chat-window-chatPathUtils-2-covered", "m2c2-harvest-chat-window-path"],
+        "15": ["chat-window-chatPathUtils-2-covered", "m2c2-harvest-chat-window-path"],
+        "16": ["chat-window-chatPathUtils-2-covered", "m2c2-harvest-chat-window-path"],
+        "17": ["chat-window-chatPathUtils-2-covered", "m2c2-harvest-chat-window-path"],
+        "18": ["chat-window-chatPathUtils-2-covered", "m2c2-harvest-chat-window-path"],
+        "19": ["chat-window-chatPathUtils-2-covered", "m2c2-harvest-chat-window-path"],
+        "20": ["chat-window-chatPathUtils-2-covered", "m2c2-harvest-chat-window-path"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 20,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/chatScrollGeometry.test.ts",
@@ -13718,20 +13811,53 @@
         "800, 600, 1200, 400"
       ],
       "mapped": {
-        "1": ["transcript-images-chatImageClass-14-covered"],
-        "2": ["transcript-images-chatImageClass-14-covered"],
-        "3": ["transcript-images-chatImageClass-14-covered"],
-        "4": ["transcript-images-chatImageClass-14-covered"],
-        "5": ["transcript-images-chatImageClass-14-covered"],
-        "6": ["transcript-images-chatImageClass-14-covered"],
-        "7": ["transcript-images-chatImageClass-15-covered"],
-        "8": ["transcript-images-chatImageClass-16-covered"],
-        "9": ["transcript-images-chatImageClass-16-covered"],
-        "10": ["transcript-images-chatImageClass-16-covered"],
-        "11": ["transcript-images-chatImageClass-16-covered"]
+        "1": [
+          "transcript-images-chatImageClass-14-covered",
+          "m2c2-harvest-transcript-images-layout"
+        ],
+        "2": [
+          "transcript-images-chatImageClass-14-covered",
+          "m2c2-harvest-transcript-images-layout"
+        ],
+        "3": [
+          "transcript-images-chatImageClass-14-covered",
+          "m2c2-harvest-transcript-images-layout"
+        ],
+        "4": [
+          "transcript-images-chatImageClass-14-covered",
+          "m2c2-harvest-transcript-images-layout"
+        ],
+        "5": [
+          "transcript-images-chatImageClass-14-covered",
+          "m2c2-harvest-transcript-images-layout"
+        ],
+        "6": [
+          "transcript-images-chatImageClass-14-covered",
+          "m2c2-harvest-transcript-images-layout"
+        ],
+        "7": [
+          "transcript-images-chatImageClass-15-covered",
+          "m2c2-harvest-transcript-images-layout"
+        ],
+        "8": [
+          "transcript-images-chatImageClass-16-covered",
+          "m2c2-harvest-transcript-images-layout"
+        ],
+        "9": [
+          "transcript-images-chatImageClass-16-covered",
+          "m2c2-harvest-transcript-images-layout"
+        ],
+        "10": [
+          "transcript-images-chatImageClass-16-covered",
+          "m2c2-harvest-transcript-images-layout"
+        ],
+        "11": [
+          "transcript-images-chatImageClass-16-covered",
+          "m2c2-harvest-transcript-images-layout"
+        ]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 11,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/items/chatLinkLabel.test.ts",
@@ -14098,38 +14224,95 @@
         "still renders payloads that kept their inline bytes"
       ],
       "mapped": {
-        "1": ["transcript-images-imageViewSource-1-covered"],
-        "2": ["transcript-images-imageViewSource-1-covered"],
-        "3": ["transcript-images-imageViewSource-1-covered"],
-        "4": ["transcript-images-imageViewSource-2-covered"],
-        "5": ["transcript-images-imageViewSource-2-covered"],
-        "6": ["transcript-images-imageViewSource-2-covered"],
-        "7": ["transcript-images-imageViewSource-2-covered"],
-        "8": ["transcript-images-imageViewSource-2-covered"],
-        "9": ["transcript-images-imageViewSource-2-covered"],
-        "10": ["transcript-images-imageViewSource-2-covered"],
-        "11": ["transcript-images-imageViewSource-2-covered"],
-        "12": ["transcript-images-imageViewSource-2-covered"],
-        "13": ["transcript-images-imageViewSource-2-covered"],
-        "14": ["transcript-images-imageViewSource-2-covered"],
-        "15": ["transcript-images-imageViewSource-2-covered"],
-        "16": ["transcript-images-imageViewSource-2-covered"],
-        "17": ["transcript-images-imageViewSource-2-covered"],
-        "18": ["transcript-images-imageViewSource-3-covered"],
-        "19": ["transcript-images-imageViewSource-3-covered"],
-        "20": ["transcript-images-imageViewSource-3-covered"],
-        "21": ["transcript-images-imageViewSource-3-covered"],
-        "22": ["transcript-images-imageViewSource-4-covered"],
-        "23": ["transcript-images-imageViewSource-4-covered"],
-        "24": ["transcript-images-imageViewSource-4-covered"],
-        "25": ["transcript-images-imageViewSource-4-covered"],
-        "26": ["transcript-images-imageViewSource-4-covered"],
-        "27": ["transcript-images-imageViewSource-4-covered"],
-        "28": ["transcript-images-imageViewSource-4-covered"],
-        "29": ["transcript-images-imageViewSource-4-covered"]
+        "1": ["transcript-images-imageViewSource-1-covered", "m2c2-harvest-transcript-images-view"],
+        "2": ["transcript-images-imageViewSource-1-covered", "m2c2-harvest-transcript-images-view"],
+        "3": ["transcript-images-imageViewSource-1-covered", "m2c2-harvest-transcript-images-view"],
+        "4": ["transcript-images-imageViewSource-2-covered", "m2c2-harvest-transcript-images-view"],
+        "5": ["transcript-images-imageViewSource-2-covered", "m2c2-harvest-transcript-images-view"],
+        "6": ["transcript-images-imageViewSource-2-covered", "m2c2-harvest-transcript-images-view"],
+        "7": ["transcript-images-imageViewSource-2-covered", "m2c2-harvest-transcript-images-view"],
+        "8": ["transcript-images-imageViewSource-2-covered", "m2c2-harvest-transcript-images-view"],
+        "9": ["transcript-images-imageViewSource-2-covered", "m2c2-harvest-transcript-images-view"],
+        "10": [
+          "transcript-images-imageViewSource-2-covered",
+          "m2c2-harvest-transcript-images-view"
+        ],
+        "11": [
+          "transcript-images-imageViewSource-2-covered",
+          "m2c2-harvest-transcript-images-view"
+        ],
+        "12": [
+          "transcript-images-imageViewSource-2-covered",
+          "m2c2-harvest-transcript-images-view"
+        ],
+        "13": [
+          "transcript-images-imageViewSource-2-covered",
+          "m2c2-harvest-transcript-images-view"
+        ],
+        "14": [
+          "transcript-images-imageViewSource-2-covered",
+          "m2c2-harvest-transcript-images-view"
+        ],
+        "15": [
+          "transcript-images-imageViewSource-2-covered",
+          "m2c2-harvest-transcript-images-view"
+        ],
+        "16": [
+          "transcript-images-imageViewSource-2-covered",
+          "m2c2-harvest-transcript-images-view"
+        ],
+        "17": [
+          "transcript-images-imageViewSource-2-covered",
+          "m2c2-harvest-transcript-images-view"
+        ],
+        "18": [
+          "transcript-images-imageViewSource-3-covered",
+          "m2c2-harvest-transcript-images-view"
+        ],
+        "19": [
+          "transcript-images-imageViewSource-3-covered",
+          "m2c2-harvest-transcript-images-view"
+        ],
+        "20": [
+          "transcript-images-imageViewSource-3-covered",
+          "m2c2-harvest-transcript-images-view"
+        ],
+        "21": [
+          "transcript-images-imageViewSource-3-covered",
+          "m2c2-harvest-transcript-images-view"
+        ],
+        "22": [
+          "transcript-images-imageViewSource-4-covered",
+          "m2c2-harvest-transcript-images-view"
+        ],
+        "23": [
+          "transcript-images-imageViewSource-4-covered",
+          "m2c2-harvest-transcript-images-view"
+        ],
+        "24": [
+          "transcript-images-imageViewSource-4-covered",
+          "m2c2-harvest-transcript-images-view"
+        ],
+        "25": [
+          "transcript-images-imageViewSource-4-covered",
+          "m2c2-harvest-transcript-images-view"
+        ],
+        "26": [
+          "transcript-images-imageViewSource-4-covered",
+          "m2c2-harvest-transcript-images-view"
+        ],
+        "27": [
+          "transcript-images-imageViewSource-4-covered",
+          "m2c2-harvest-transcript-images-view"
+        ],
+        "28": [
+          "transcript-images-imageViewSource-4-covered",
+          "m2c2-harvest-transcript-images-view"
+        ],
+        "29": ["transcript-images-imageViewSource-4-covered", "m2c2-harvest-transcript-images-view"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 29,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/items/imageViewportPriority.test.tsx",
@@ -14319,9 +14502,14 @@
         "preserves ambiguous legacy text while structured submissions keep both answers intact",
         "leaves unrelated or incomplete replies as ordinary messages: %s"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["m2c2-harvest-c-form-answers"],
+        "2": ["m2c2-harvest-c-form-answers"],
+        "3": ["m2c2-harvest-c-form-answers"],
+        "4": ["m2c2-harvest-c-form-answers"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/items/ordinaryPlainProse.test.ts",
@@ -16143,9 +16331,20 @@
         "marks stop requested before the Stop RPC settles and clears the mark if Stop fails",
         "attaches an in-flight output read to the finished row when a task finishes mid-read"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["m2c2-harvest-task-progress-row"],
+        "2": ["m2c2-harvest-task-progress-row"],
+        "3": ["m2c2-harvest-task-progress-row"],
+        "4": ["m2c2-harvest-task-progress-row"],
+        "7": ["m2c2-harvest-task-progress-row"],
+        "8": ["m2c2-harvest-task-progress-row"],
+        "11": ["m2c2-harvest-task-progress-row"],
+        "12": ["m2c2-harvest-task-progress-row"],
+        "13": ["m2c2-harvest-task-progress-row"],
+        "28": ["m2c2-harvest-task-progress-row"]
+      },
+      "verifiedCases": 10,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/ThreadBackgroundTasksDock.chromium.test.tsx",
@@ -16176,9 +16375,13 @@
         "excludes finished tasks and Older disclosure when placement is composer even alongside active tasks"
       ],
       "mapped": {
-        "4": ["m2c1-dock-tasks-ui"]
+        "4": ["m2c1-dock-tasks-ui"],
+        "5": ["m2c2-harvest-task-progress-dock"],
+        "6": ["m2c2-harvest-task-progress-dock"],
+        "7": ["m2c2-harvest-task-progress-dock"],
+        "8": ["m2c2-harvest-task-progress-dock"]
       },
-      "verifiedCases": 1,
+      "verifiedCases": 5,
       "status": "partial"
     },
     {
@@ -16186,9 +16389,12 @@
       "domain": "src/renderer/components/thread",
       "digest": "534f648b0a48b47af5126c2abb9ea516eb0228fde5dd5065212a2a08a123b116",
       "cases": ["lists every task up to the limit", "summarizes the tasks past the limit"],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["m2c2-harvest-task-progress-preview"],
+        "2": ["m2c2-harvest-task-progress-preview"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ThreadChangesBubble.test.tsx",
@@ -18159,9 +18365,11 @@
         "reuses projections through content deltas and unrelated state updates",
         "keeps pending and failed delivery retryable, then retires the form after acceptance"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["m2c2-harvest-c-form-answers"]
+      },
+      "verifiedCases": 1,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/moveCrewAvailability.test.ts",
@@ -18217,23 +18425,65 @@
         "returns to an empty composer on Down from the newest prompt"
       ],
       "mapped": {
-        "1": ["command-search-promptHistory-3-covered"],
-        "2": ["command-search-promptHistory-3-covered"],
-        "3": ["command-search-promptHistory-3-covered"],
-        "4": ["command-search-promptHistory-3-covered"],
-        "5": ["command-search-promptHistory-3-covered"],
-        "6": ["command-search-promptHistory-3-covered"],
-        "7": ["command-search-promptHistory-3-covered"],
-        "8": ["command-search-promptHistory-3-covered"],
-        "9": ["command-search-promptHistory-3-covered"],
-        "10": ["command-search-promptHistory-3-covered"],
-        "11": ["command-search-promptHistory-3-covered"],
-        "12": ["command-search-promptHistory-3-covered"],
-        "13": ["command-search-promptHistory-3-covered"],
-        "14": ["command-search-promptHistory-3-covered"]
+        "1": [
+          "command-search-promptHistory-3-covered",
+          "m2c2-harvest-command-search-prompt-history"
+        ],
+        "2": [
+          "command-search-promptHistory-3-covered",
+          "m2c2-harvest-command-search-prompt-history"
+        ],
+        "3": [
+          "command-search-promptHistory-3-covered",
+          "m2c2-harvest-command-search-prompt-history"
+        ],
+        "4": [
+          "command-search-promptHistory-3-covered",
+          "m2c2-harvest-command-search-prompt-history"
+        ],
+        "5": [
+          "command-search-promptHistory-3-covered",
+          "m2c2-harvest-command-search-prompt-history"
+        ],
+        "6": [
+          "command-search-promptHistory-3-covered",
+          "m2c2-harvest-command-search-prompt-history"
+        ],
+        "7": [
+          "command-search-promptHistory-3-covered",
+          "m2c2-harvest-command-search-prompt-history"
+        ],
+        "8": [
+          "command-search-promptHistory-3-covered",
+          "m2c2-harvest-command-search-prompt-history"
+        ],
+        "9": [
+          "command-search-promptHistory-3-covered",
+          "m2c2-harvest-command-search-prompt-history"
+        ],
+        "10": [
+          "command-search-promptHistory-3-covered",
+          "m2c2-harvest-command-search-prompt-history"
+        ],
+        "11": [
+          "command-search-promptHistory-3-covered",
+          "m2c2-harvest-command-search-prompt-history"
+        ],
+        "12": [
+          "command-search-promptHistory-3-covered",
+          "m2c2-harvest-command-search-prompt-history"
+        ],
+        "13": [
+          "command-search-promptHistory-3-covered",
+          "m2c2-harvest-command-search-prompt-history"
+        ],
+        "14": [
+          "command-search-promptHistory-3-covered",
+          "m2c2-harvest-command-search-prompt-history"
+        ]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 14,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/revertedPrompt.test.ts",
@@ -18667,25 +18917,73 @@
         "finds a record by its connection key and rejects malformed keys"
       ],
       "mapped": {
-        "1": ["transcript-images-threadImageAuthority-5-covered"],
-        "2": ["transcript-images-threadImageAuthority-5-covered"],
-        "3": ["transcript-images-threadImageAuthority-5-covered"],
-        "4": ["transcript-images-threadImageAuthority-5-covered"],
-        "5": ["transcript-images-threadImageAuthority-5-covered"],
-        "6": ["transcript-images-threadImageAuthority-6-covered"],
-        "7": ["transcript-images-threadImageAuthority-6-covered"],
-        "8": ["transcript-images-threadImageAuthority-6-covered"],
-        "9": ["transcript-images-threadImageAuthority-7-covered"],
-        "10": ["transcript-images-threadImageAuthority-7-covered"],
-        "11": ["transcript-images-threadImageAuthority-8-covered"],
-        "12": ["transcript-images-threadImageAuthority-8-covered"],
-        "13": ["transcript-images-threadImageAuthority-9-covered"],
-        "14": ["transcript-images-threadImageAuthority-9-covered"],
-        "15": ["transcript-images-threadImageAuthority-9-covered"],
-        "16": ["transcript-images-threadImageAuthority-10-covered"]
+        "1": [
+          "transcript-images-threadImageAuthority-5-covered",
+          "m2c2-harvest-transcript-images-authority"
+        ],
+        "2": [
+          "transcript-images-threadImageAuthority-5-covered",
+          "m2c2-harvest-transcript-images-authority"
+        ],
+        "3": [
+          "transcript-images-threadImageAuthority-5-covered",
+          "m2c2-harvest-transcript-images-authority"
+        ],
+        "4": [
+          "transcript-images-threadImageAuthority-5-covered",
+          "m2c2-harvest-transcript-images-authority"
+        ],
+        "5": [
+          "transcript-images-threadImageAuthority-5-covered",
+          "m2c2-harvest-transcript-images-authority"
+        ],
+        "6": [
+          "transcript-images-threadImageAuthority-6-covered",
+          "m2c2-harvest-transcript-images-authority"
+        ],
+        "7": [
+          "transcript-images-threadImageAuthority-6-covered",
+          "m2c2-harvest-transcript-images-authority"
+        ],
+        "8": [
+          "transcript-images-threadImageAuthority-6-covered",
+          "m2c2-harvest-transcript-images-authority"
+        ],
+        "9": [
+          "transcript-images-threadImageAuthority-7-covered",
+          "m2c2-harvest-transcript-images-authority"
+        ],
+        "10": [
+          "transcript-images-threadImageAuthority-7-covered",
+          "m2c2-harvest-transcript-images-authority"
+        ],
+        "11": [
+          "transcript-images-threadImageAuthority-8-covered",
+          "m2c2-harvest-transcript-images-authority"
+        ],
+        "12": [
+          "transcript-images-threadImageAuthority-8-covered",
+          "m2c2-harvest-transcript-images-authority"
+        ],
+        "13": [
+          "transcript-images-threadImageAuthority-9-covered",
+          "m2c2-harvest-transcript-images-authority"
+        ],
+        "14": [
+          "transcript-images-threadImageAuthority-9-covered",
+          "m2c2-harvest-transcript-images-authority"
+        ],
+        "15": [
+          "transcript-images-threadImageAuthority-9-covered",
+          "m2c2-harvest-transcript-images-authority"
+        ],
+        "16": [
+          "transcript-images-threadImageAuthority-10-covered",
+          "m2c2-harvest-transcript-images-authority"
+        ]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 16,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/threadImageReadiness.test.ts",
@@ -21914,9 +22212,15 @@
         "remaps experiments when a duplicate project is collapsed",
         "retains candidate ownership when a thread row is missing"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["m2c2-harvest-experiment-store"],
+        "2": ["m2c2-harvest-experiment-store"],
+        "3": ["m2c2-harvest-experiment-store"],
+        "4": ["m2c2-harvest-experiment-store"],
+        "5": ["m2c2-harvest-experiment-store"]
+      },
+      "verifiedCases": 5,
+      "status": "partial"
     },
     {
       "source": "src/renderer/state/featureUsageTracking.test.ts",
@@ -22790,9 +23094,15 @@
         "retries an uncertain command under the same id and body, then confirms it",
         "rebases a revision conflict onto the fresh host record under a new command id"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "4": ["m2c2-harvest-root-experiment-authority"],
+        "5": ["m2c2-harvest-root-experiment-authority"],
+        "6": ["m2c2-harvest-root-experiment-authority"],
+        "7": ["m2c2-harvest-root-experiment-authority"],
+        "8": ["m2c2-harvest-root-experiment-authority"]
+      },
+      "verifiedCases": 5,
+      "status": "partial"
     },
     {
       "source": "src/renderer/state/managedRootCatalog/rootHistoryFollowups.integration.test.ts",
@@ -23535,9 +23845,24 @@
         "shortens a list of names to what fits",
         "counts in how many repositories a branch exists"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["m2c2-harvest-repository-selection"],
+        "2": ["m2c2-harvest-repository-selection"],
+        "3": ["m2c2-harvest-repository-selection"],
+        "4": ["m2c2-harvest-repository-selection"],
+        "5": ["m2c2-harvest-repository-selection"],
+        "6": ["m2c2-harvest-repository-selection"],
+        "7": ["m2c2-harvest-repository-selection"],
+        "8": ["m2c2-harvest-repository-selection"],
+        "9": ["m2c2-harvest-repository-selection"],
+        "10": ["m2c2-harvest-repository-selection"],
+        "11": ["m2c2-harvest-repository-selection"],
+        "12": ["m2c2-harvest-repository-selection"],
+        "13": ["m2c2-harvest-repository-selection"],
+        "14": ["m2c2-harvest-repository-selection"]
+      },
+      "verifiedCases": 14,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/projectRepositories/repositoryStatuses.test.ts",
@@ -23597,9 +23922,29 @@
         "never fetch and always count as loaded",
         "keeps the Home row out of the fetch paths"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["m2c2-harvest-project-settings-loader"],
+        "2": ["m2c2-harvest-project-settings-loader"],
+        "3": ["m2c2-harvest-project-settings-loader"],
+        "4": ["m2c2-harvest-project-settings-loader"],
+        "5": ["m2c2-harvest-project-settings-loader"],
+        "6": ["m2c2-harvest-project-settings-loader"],
+        "7": ["m2c2-harvest-project-settings-loader"],
+        "8": ["m2c2-harvest-project-settings-loader"],
+        "9": ["m2c2-harvest-project-settings-loader"],
+        "10": ["m2c2-harvest-project-settings-loader"],
+        "11": ["m2c2-harvest-project-settings-loader"],
+        "12": ["m2c2-harvest-project-settings-loader"],
+        "13": ["m2c2-harvest-project-settings-loader"],
+        "14": ["m2c2-harvest-project-settings-loader"],
+        "15": ["m2c2-harvest-project-settings-loader"],
+        "16": ["m2c2-harvest-project-settings-loader"],
+        "17": ["m2c2-harvest-project-settings-loader"],
+        "18": ["m2c2-harvest-project-settings-loader"],
+        "19": ["m2c2-harvest-project-settings-loader"]
+      },
+      "verifiedCases": 19,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/projectSettings/useResidentProjectMcpServers.test.ts",
@@ -30533,41 +30878,107 @@
         "keeps and re-opens the project draft selected from the new-thread dropdown instead of jumping to a newer thread's project"
       ],
       "mapped": {
-        "1": ["sidebar-rows-sidebarflatthreadlist-partial"],
-        "2": ["sidebar-rows-sidebarflatthreadlist-partial"],
-        "3": ["sidebar-rows-sidebarflatthreadlist-partial"],
-        "4": ["sidebar-rows-sidebarflatthreadlist-partial"],
-        "5": ["sidebar-rows-sidebarflatthreadlist-partial"],
-        "6": ["sidebar-rows-sidebarflatthreadlist-partial"],
-        "7": ["sidebar-rows-sidebarflatthreadlist-partial"],
-        "8": ["sidebar-rows-sidebarflatthreadlist-partial"],
-        "9": ["sidebar-rows-sidebarflatthreadlist-partial"],
-        "10": ["sidebar-rows-sidebarflatthreadlist-partial"],
-        "11": ["sidebar-rows-sidebarflatthreadlist-partial"],
-        "12": ["sidebar-rows-sidebarflatthreadlist-partial"],
-        "13": ["sidebar-rows-sidebarflatthreadlist-partial"],
-        "14": ["sidebar-rows-sidebarflatthreadlist-partial"],
-        "15": ["sidebar-rows-sidebarflatthreadlist-partial"],
-        "16": ["sidebar-rows-sidebarflatthreadlist-partial"],
-        "17": ["sidebar-rows-sidebarflatthreadlist-partial"],
-        "18": ["sidebar-rows-sidebarflatthreadlist-partial"],
-        "19": ["sidebar-rows-sidebarflatthreadlist-partial"],
-        "20": ["sidebar-rows-sidebarflatthreadlist-partial"],
-        "21": ["sidebar-rows-sidebarflatthreadlist-partial"],
-        "22": ["sidebar-rows-sidebarflatthreadlist-partial"],
-        "23": ["sidebar-rows-sidebarflatthreadlist-partial"],
-        "24": ["sidebar-rows-sidebarflatthreadlist-partial"],
-        "25": ["sidebar-rows-sidebarflatthreadlist-partial"],
-        "26": ["sidebar-rows-sidebarflatthreadlist-partial"],
-        "27": ["sidebar-rows-sidebarflatthreadlist-partial"],
-        "28": ["sidebar-rows-sidebarflatthreadlist-partial"],
+        "1": ["sidebar-rows-sidebarflatthreadlist-partial", "m2c2-harvest-c-sidebar-rows-flat"],
+        "2": ["sidebar-rows-sidebarflatthreadlist-partial", "m2c2-harvest-c-sidebar-rows-flat"],
+        "3": ["sidebar-rows-sidebarflatthreadlist-partial", "m2c2-harvest-c-sidebar-rows-flat"],
+        "4": ["sidebar-rows-sidebarflatthreadlist-partial", "m2c2-harvest-c-sidebar-rows-flat"],
+        "5": ["sidebar-rows-sidebarflatthreadlist-partial", "m2c2-harvest-c-sidebar-rows-flat"],
+        "6": ["sidebar-rows-sidebarflatthreadlist-partial", "m2c2-harvest-c-sidebar-rows-flat"],
+        "7": [
+          "sidebar-rows-sidebarflatthreadlist-partial",
+          "m2c2-harvest-sidebar-flat-project-cases"
+        ],
+        "8": [
+          "sidebar-rows-sidebarflatthreadlist-partial",
+          "m2c2-harvest-sidebar-flat-project-cases"
+        ],
+        "9": [
+          "sidebar-rows-sidebarflatthreadlist-partial",
+          "m2c2-harvest-sidebar-flat-project-cases"
+        ],
+        "10": [
+          "sidebar-rows-sidebarflatthreadlist-partial",
+          "m2c2-harvest-sidebar-flat-project-cases"
+        ],
+        "11": [
+          "sidebar-rows-sidebarflatthreadlist-partial",
+          "m2c2-harvest-sidebar-flat-project-cases"
+        ],
+        "12": [
+          "sidebar-rows-sidebarflatthreadlist-partial",
+          "m2c2-harvest-sidebar-flat-project-cases"
+        ],
+        "13": [
+          "sidebar-rows-sidebarflatthreadlist-partial",
+          "m2c2-harvest-sidebar-flat-project-cases"
+        ],
+        "14": [
+          "sidebar-rows-sidebarflatthreadlist-partial",
+          "m2c2-harvest-sidebar-flat-project-cases"
+        ],
+        "15": [
+          "sidebar-rows-sidebarflatthreadlist-partial",
+          "m2c2-harvest-sidebar-flat-project-cases"
+        ],
+        "16": [
+          "sidebar-rows-sidebarflatthreadlist-partial",
+          "m2c2-harvest-sidebar-flat-project-cases"
+        ],
+        "17": [
+          "sidebar-rows-sidebarflatthreadlist-partial",
+          "m2c2-harvest-sidebar-flat-project-cases"
+        ],
+        "18": [
+          "sidebar-rows-sidebarflatthreadlist-partial",
+          "m2c2-harvest-sidebar-flat-project-cases"
+        ],
+        "19": [
+          "sidebar-rows-sidebarflatthreadlist-partial",
+          "m2c2-harvest-sidebar-flat-project-cases"
+        ],
+        "20": [
+          "sidebar-rows-sidebarflatthreadlist-partial",
+          "m2c2-harvest-sidebar-flat-project-cases"
+        ],
+        "21": [
+          "sidebar-rows-sidebarflatthreadlist-partial",
+          "m2c2-harvest-sidebar-flat-project-cases"
+        ],
+        "22": [
+          "sidebar-rows-sidebarflatthreadlist-partial",
+          "m2c2-harvest-sidebar-flat-project-cases"
+        ],
+        "23": [
+          "sidebar-rows-sidebarflatthreadlist-partial",
+          "m2c2-harvest-sidebar-flat-project-cases"
+        ],
+        "24": [
+          "sidebar-rows-sidebarflatthreadlist-partial",
+          "m2c2-harvest-sidebar-flat-project-cases"
+        ],
+        "25": [
+          "sidebar-rows-sidebarflatthreadlist-partial",
+          "m2c2-harvest-sidebar-flat-project-cases"
+        ],
+        "26": [
+          "sidebar-rows-sidebarflatthreadlist-partial",
+          "m2c2-harvest-sidebar-flat-project-cases"
+        ],
+        "27": [
+          "sidebar-rows-sidebarflatthreadlist-partial",
+          "m2c2-harvest-sidebar-flat-project-cases"
+        ],
+        "28": [
+          "sidebar-rows-sidebarflatthreadlist-partial",
+          "m2c2-harvest-sidebar-flat-project-cases"
+        ],
         "29": ["sidebar-rows-sidebarflatthreadlist-partial"],
         "30": ["sidebar-rows-sidebarflatthreadlist-partial"],
         "31": ["sidebar-rows-sidebarflatthreadlist-partial"],
         "32": ["sidebar-rows-sidebarflatthreadlist-partial"],
         "33": ["sidebar-rows-sidebarflatthreadlist-partial"]
       },
-      "verifiedCases": 0,
+      "verifiedCases": 28,
       "status": "partial"
     },
     {
@@ -30662,57 +31073,201 @@
         "renders All workspaces and workspace rows in the mobile filter drawer and highlights when filtered"
       ],
       "mapped": {
-        "1": ["workspace-picker-sidebarprojectfilter-partial"],
-        "2": ["workspace-picker-sidebarprojectfilter-partial"],
-        "3": ["workspace-picker-sidebarprojectfilter-partial"],
-        "4": ["workspace-picker-sidebarprojectfilter-partial"],
-        "5": ["workspace-picker-sidebarprojectfilter-partial"],
-        "6": ["workspace-picker-sidebarprojectfilter-partial"],
-        "7": ["workspace-picker-sidebarprojectfilter-partial"],
-        "8": ["workspace-picker-sidebarprojectfilter-partial"],
-        "9": ["workspace-picker-sidebarprojectfilter-partial"],
-        "10": ["workspace-picker-sidebarprojectfilter-partial"],
-        "11": ["workspace-picker-sidebarprojectfilter-partial"],
-        "12": ["workspace-picker-sidebarprojectfilter-partial"],
-        "13": ["workspace-picker-sidebarprojectfilter-partial"],
-        "14": ["workspace-picker-sidebarprojectfilter-partial"],
-        "15": ["workspace-picker-sidebarprojectfilter-partial"],
-        "16": ["workspace-picker-sidebarprojectfilter-partial"],
-        "17": ["workspace-picker-sidebarprojectfilter-partial"],
-        "18": ["workspace-picker-sidebarprojectfilter-partial"],
-        "19": ["workspace-picker-sidebarprojectfilter-partial"],
-        "20": ["workspace-picker-sidebarprojectfilter-partial"],
-        "21": ["workspace-picker-sidebarprojectfilter-partial"],
-        "22": ["workspace-picker-sidebarprojectfilter-partial"],
-        "23": ["workspace-picker-sidebarprojectfilter-partial"],
-        "24": ["workspace-picker-sidebarprojectfilter-partial"],
-        "25": ["workspace-picker-sidebarprojectfilter-partial"],
-        "26": ["workspace-picker-sidebarprojectfilter-partial"],
-        "27": ["workspace-picker-sidebarprojectfilter-partial"],
-        "28": ["workspace-picker-sidebarprojectfilter-partial"],
-        "29": ["workspace-picker-sidebarprojectfilter-partial"],
-        "30": ["workspace-picker-sidebarprojectfilter-partial"],
-        "31": ["workspace-picker-sidebarprojectfilter-partial"],
-        "32": ["workspace-picker-sidebarprojectfilter-partial"],
-        "33": ["workspace-picker-sidebarprojectfilter-partial"],
-        "34": ["workspace-picker-sidebarprojectfilter-partial"],
-        "35": ["workspace-picker-sidebarprojectfilter-partial"],
-        "36": ["workspace-picker-sidebarprojectfilter-partial"],
-        "37": ["workspace-picker-sidebarprojectfilter-partial"],
-        "38": ["workspace-picker-sidebarprojectfilter-partial"],
-        "39": ["workspace-picker-sidebarprojectfilter-partial"],
-        "40": ["workspace-picker-sidebarprojectfilter-partial"],
-        "41": ["workspace-picker-sidebarprojectfilter-partial"],
-        "42": ["workspace-picker-sidebarprojectfilter-partial"],
-        "43": ["workspace-picker-sidebarprojectfilter-partial"],
-        "44": ["workspace-picker-sidebarprojectfilter-partial"],
-        "45": ["workspace-picker-sidebarprojectfilter-partial"],
-        "46": ["workspace-picker-sidebarprojectfilter-partial"],
-        "47": ["workspace-picker-sidebarprojectfilter-partial"],
-        "48": ["workspace-picker-sidebarprojectfilter-partial"]
+        "1": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "2": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "3": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "4": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "5": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "6": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "7": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "8": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "9": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "10": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "11": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "12": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "13": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "14": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "15": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "16": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "17": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "18": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "19": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "20": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "21": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "22": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "23": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "24": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "25": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "26": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "27": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "28": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "29": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "30": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "31": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "32": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "33": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "34": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "35": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "36": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "37": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "38": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "39": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "40": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "41": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "42": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "43": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "44": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "45": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "46": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "47": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ],
+        "48": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
+        ]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 48,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/MainView/parts/Sidebar/parts/SidebarProjectHeader.test.tsx",
@@ -31770,9 +32325,11 @@
         "has no title row of its own, since the page header carries it",
         "still renders the thread pane once the thread exists"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "3": ["m2c2-harvest-c-pr-ask"]
+      },
+      "verifiedCases": 1,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/chat/PrAskFloatingButton.test.tsx",
@@ -31783,9 +32340,11 @@
         "is hidden while the chat is open",
         "is hidden when no agent can start a chat"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["m2c2-harvest-c-pr-ask"]
+      },
+      "verifiedCases": 1,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/chat/PrAskPageHeaderActions.test.tsx",
@@ -32900,12 +33459,12 @@
         "refuses an empty-model submission without launching or clearing the draft"
       ],
       "mapped": {
-        "1": ["client-quick-draft-1287"],
-        "2": ["client-quick-draft-1287"],
-        "3": ["client-quick-draft-1287"]
+        "1": ["client-quick-draft-1287", "m2c2-harvest-quick-draft-pending"],
+        "2": ["client-quick-draft-1287", "m2c2-harvest-quick-draft-pending"],
+        "3": ["client-quick-draft-1287", "m2c2-harvest-quick-draft-pending"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/QuickComposerOverlay/QuickComposerOverlay.test.tsx",
@@ -32937,29 +33496,29 @@
       ],
       "mapped": {
         "1": ["client-quick-draft-1288"],
-        "2": ["client-quick-draft-1288"],
-        "3": ["client-quick-draft-1288"],
-        "4": ["client-quick-draft-1288"],
-        "5": ["client-quick-draft-1288"],
-        "6": ["client-quick-draft-1288"],
-        "7": ["client-quick-draft-1288"],
-        "8": ["client-quick-draft-1288"],
-        "9": ["client-quick-draft-1288"],
-        "10": ["client-quick-draft-1288"],
-        "11": ["client-quick-draft-1288"],
-        "12": ["client-quick-draft-1288"],
-        "13": ["client-quick-draft-1288"],
-        "14": ["client-quick-draft-1288"],
-        "15": ["client-quick-draft-1288"],
-        "16": ["client-quick-draft-1288"],
-        "17": ["client-quick-draft-1288"],
-        "18": ["client-quick-draft-1288"],
-        "19": ["client-quick-draft-1288"],
-        "20": ["client-quick-draft-1288"],
-        "21": ["client-quick-draft-1288"],
-        "22": ["client-quick-draft-1288"]
+        "2": ["client-quick-draft-1288", "m2c2-harvest-quick-draft-session"],
+        "3": ["client-quick-draft-1288", "m2c2-harvest-quick-draft-session"],
+        "4": ["client-quick-draft-1288", "m2c2-harvest-quick-draft-session"],
+        "5": ["client-quick-draft-1288", "m2c2-harvest-quick-draft-session"],
+        "6": ["client-quick-draft-1288", "m2c2-harvest-quick-draft-session"],
+        "7": ["client-quick-draft-1288", "m2c2-harvest-quick-draft-session"],
+        "8": ["client-quick-draft-1288", "m2c2-harvest-quick-draft-session"],
+        "9": ["client-quick-draft-1288", "m2c2-harvest-quick-draft-session"],
+        "10": ["client-quick-draft-1288", "m2c2-harvest-quick-draft-session"],
+        "11": ["client-quick-draft-1288", "m2c2-harvest-quick-draft-session"],
+        "12": ["client-quick-draft-1288", "m2c2-harvest-quick-draft-session"],
+        "13": ["client-quick-draft-1288", "m2c2-harvest-quick-draft-session"],
+        "14": ["client-quick-draft-1288", "m2c2-harvest-quick-draft-session"],
+        "15": ["client-quick-draft-1288", "m2c2-harvest-quick-draft-session"],
+        "16": ["client-quick-draft-1288", "m2c2-harvest-c-quick-draft-project"],
+        "17": ["client-quick-draft-1288", "m2c2-harvest-quick-draft-session"],
+        "18": ["client-quick-draft-1288", "m2c2-harvest-c-quick-draft-project"],
+        "19": ["client-quick-draft-1288", "m2c2-harvest-c-quick-draft-project"],
+        "20": ["client-quick-draft-1288", "m2c2-harvest-quick-draft-session"],
+        "21": ["client-quick-draft-1288", "m2c2-harvest-c-quick-draft-project"],
+        "22": ["client-quick-draft-1288", "m2c2-harvest-quick-draft-session"]
       },
-      "verifiedCases": 0,
+      "verifiedCases": 21,
       "status": "partial"
     },
     {

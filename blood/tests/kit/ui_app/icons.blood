@@ -23,8 +23,8 @@ fn kit_chrome(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
 }
 
 fn kit_icon_strip(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
-    let p=s.appearance_ui.css.paint
-    let m=s.appearance_ui.css.metrics
+    let p=s.appearance_ui.css.view().paint
+    let m=s.appearance_ui.css.view().metrics
     let step=m.unit*10.0
     let size=m.unit*6.0
     let weight=[1.5f32,1.75,2.0,2.5,3.0,4.0,1.75,2.0]

@@ -42,17 +42,20 @@ test "Git and PR layout controls switch cached projections and leave original pa
     assert h.model.git.repo.patch.mode==.Some(poradiff.Layout.Unified)
     let review=provide {std.sys.Host} {review_with_checks()?}
     review.pullreq_action(.Tab {tab:.Changes})
-    review.pullreq.patch=state.Patch.parse("",false,h.model.git.repo.patch.doc.source.clone())?
+    {
+        let pr = review.pullreq.view_of_mut()
+        pr[0].patch=state.Patch.parse("",false,h.model.git.repo.patch.doc.source.clone())?
+    }
     let r=hero.scene.Harness.open<Model,Msg>(move review,1280.0,900.0,true)
     r.redraw()
     let root="surface/pullreq/desktop/detail/detail-pane/content/changes"
     assert r.find("$root/diff-lines/#6/line/source/right/row").is_some()
-    let generation=r.model.pullreq.detail_generation
+    let generation=r.model.pullreq.view().detail_generation
     r.model.pullreq_action(.PatchLayout {generation:generation+1,layout:.Unified})
-    assert r.model.pullreq.patch.mode.is_none()
+    assert r.model.pullreq.view().patch.mode.is_none()
     assert r.click("$root/toolbar/unified/action")
     r.redraw()
-    assert r.model.pullreq.patch.mode==.Some(poradiff.Layout.Unified)
+    assert r.model.pullreq.view().patch.mode==.Some(poradiff.Layout.Unified)
     assert r.find("$root/diff-lines/#7/line/source").is_some()
     assert r.model.connection.take().is_none()
 }

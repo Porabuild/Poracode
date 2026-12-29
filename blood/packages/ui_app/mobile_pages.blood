@@ -37,10 +37,10 @@ pub fn Model.mobile_route_snapshot(s: Model) -> state.MobileNavState {
     } else if s.gh_actions.open {
         nav.page = .GithubActions
         nav.github_actions = true
-    } else if s.pullreq.open {
+    } else if s.pullreq.view().open {
         nav.page = .PullRequests
         nav.pull_requests_overlay = true
-        nav.review_open = s.pullreq.selected
+        nav.review_open = s.pullreq.view().selected
     } else if s.automations.open {
         nav.page = .Schedules
     } else if s.mobile_pages.page != .None {
@@ -57,8 +57,8 @@ pub fn Model.mobile_route_snapshot(s: Model) -> state.MobileNavState {
         nav.page = .Workspace
         nav.git_overlay_open = s.mobile_pages.workspace.git_overlay_open
     }
-    nav.review_open = s.pullreq.selected
-    nav.pull_requests_overlay = s.pullreq.open
+    nav.review_open = s.pullreq.view().selected
+    nav.pull_requests_overlay = s.pullreq.view().open
     s.mobile_dismissals(mut nav.back_stack)
     move nav
 }
@@ -109,7 +109,7 @@ pub fn Model.mobile_history_activate(mut s: Model, compact_layout: bool) {
 
 fn Model.mobile_apply_nav(mut s: Model, nav: state.MobileNavState) {
     if nav.page == .None {
-        if s.pullreq.open {s.close_pullreq()}
+        if s.pullreq.view().open {s.close_pullreq()}
         if s.ports.open {s.port_action(.Close)}
         if s.automations.open {s.close_automations()}
         if s.gh_actions.open {s.close_gh_actions()}
@@ -349,7 +349,7 @@ pub fn Model.mobile_action(mut s: Model, event: MobileEvent) {
 }
 
 pub fn Model.mobile_page_covered(s: Model) -> bool {
-    state.mobile_page_covered(state.MobilePageCover { pull_requests_overlay: s.pullreq.open, review_open: s.pullreq.selected })
+    state.mobile_page_covered(state.MobilePageCover { pull_requests_overlay: s.pullreq.view().open, review_open: s.pullreq.view().selected })
 }
 
 priv fn mobile_page_shell(s: Model, mut v: ui.View<Msg>, title: str, t: hero.theme.Theme, body: (mut ui.View<Msg>) -> ()) {

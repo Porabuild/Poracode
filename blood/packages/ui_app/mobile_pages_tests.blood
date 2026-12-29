@@ -183,18 +183,18 @@ test "compact utility page is hidden from keyboard and screen readers while cove
     h.redraw()
     assert h.find("surface/workspace/body/mobile-page").is_some()
     assert !h.model.mobile_page_covered()
-    h.model.pullreq.open = true
+    { let pr = h.model.pullreq.view_of_mut(); pr[0].open = true }
     h.redraw()
     assert h.model.mobile_page_covered()
     assert h.find("surface/workspace/body/mobile-page").is_none()
-    h.model.pullreq.open = false
+    { let pr = h.model.pullreq.view_of_mut(); pr[0].open = false }
     h.redraw()
     assert h.find("surface/workspace/body/mobile-page").is_some()
-    h.model.pullreq.selected = true
+    { let pr = h.model.pullreq.view_of_mut(); pr[0].selected = true }
     h.redraw()
     assert h.model.mobile_page_covered()
     assert h.find("surface/workspace/body/mobile-page").is_none()
-    h.model.pullreq.selected = false
+    { let pr = h.model.pullreq.view_of_mut(); pr[0].selected = false }
     h.redraw()
     assert h.find("surface/workspace/body/mobile-page").is_some()
 }

@@ -24,7 +24,7 @@ priv fn project_examples(mut s:Model,colorful:bool) {
 }
 
 fn kit_projects(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
-    let step=s.appearance_ui.css.metrics.unit*10.0
+    let step=s.appearance_ui.css.view().metrics.unit*10.0
     let states=["open","merged","closed","draft","open","open","open","open"]
     let tones=["","","","","","danger","warning",""]
     v.col("project-icons",ui.Box {w:.Fill,h:.Fill,align:.Center,justify:.Center}) {mut v=>

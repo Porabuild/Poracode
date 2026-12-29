@@ -46,7 +46,7 @@ priv fn review_section_count(s:Model,tab:protocol.PrTab)->u64 {
     match tab {
         .Summary=>pullreq_tab_count(s)
         .Timeline=>0
-        .Changes=>s.pullreq.detail_files.len()
+        .Changes=>s.pullreq.view().detail_files.len()
     }
 }
 
@@ -61,7 +61,7 @@ priv fn detail_tabs(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool) {
         align:.Center,pad:ui.Insets.xy(inset,0.0),style:v.style(panel)}) {mut v=>
         for i in 0..tabs.len() {
             let item=tabs[i]
-            let active=s.pullreq.tab==item
+            let active=s.pullreq.view().tab==item
             let key=review_section_name(item)
             let label=s.catalog.text(review_section_title(item)).to_owned()
             let count=if small {0u64} else {review_section_count(s,item)}

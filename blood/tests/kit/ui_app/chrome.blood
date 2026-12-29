@@ -33,11 +33,11 @@ priv fn chrome_panel_header(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,native
 
 priv fn chrome_heading(s:Model,mut v:ui.View<Msg>,key:str,name:str,icon:hero.theme.IconName,
     t:hero.theme.Theme) {
-    let shift=if has_inset_chrome(s) {s.appearance_ui.css.metrics.sidebar_project_shift} else {0.0f32}
+    let shift=if has_inset_chrome(s) {s.appearance_ui.css.view().metrics.sidebar_project_shift} else {0.0f32}
     v.col(key,ui.Box {h:.Fixed(28.0),pad:ui.Insets {top:shift}}) {mut v=>
         let row_t=chrome_row_theme(s,t,true)
         action_with_leading(mut v,"button",name,"",row_t,ActionStyle {disabled:s.kit.spec.disabled,
-            height:28.0,radius:s.appearance_ui.css.metrics.thread_row_radius,inset:8.0,gap:0.0,label:false,muted:true
+            height:28.0,radius:s.appearance_ui.css.view().metrics.thread_row_radius,inset:8.0,gap:0.0,label:false,muted:true
         },Msg.Kit(.Activate)) {mut v=>
             v.row("lead",ui.Box {h:.Fill,w:.Fill,align:.Center,gap:0.0}) {mut v=>
                 v.decorative()
@@ -55,7 +55,7 @@ priv fn chrome_heading(s:Model,mut v:ui.View<Msg>,key:str,name:str,icon:hero.the
 priv fn chrome_thread_row(s:Model,mut v:ui.View<Msg>,key:str,label:str,t:hero.theme.Theme,active:bool) {
     chrome_nav_row(s,mut v,key,label,label,t,ActionStyle {disabled:s.kit.spec.disabled,
         icon:.Some(.MessageSquare),height:28.0,size:12.0,face:ui.FACE_REGULAR,glyph:14.0,
-        gap:8.0,inset:8.0,radius:s.appearance_ui.css.metrics.thread_row_radius,muted:!active,active:active
+        gap:8.0,inset:8.0,radius:s.appearance_ui.css.view().metrics.thread_row_radius,muted:!active,active:active
     },true,Msg.Kit(.Activate))
 }
 
@@ -65,7 +65,7 @@ priv fn chrome_footer_row(s:Model,mut v:ui.View<Msg>,key:str,label:str,spec:Acti
 }
 
 priv fn chrome_footer(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
-    let p=s.appearance_ui.css.paint
+    let p=s.appearance_ui.css.view().paint
     let side_bg=hero.core.rgba32(p.sidebar_panel_background)
     let hairline=css_over(side_bg,hero.core.rgba32(p.hairline))
     v.col("footer",ui.Box {w:.Fill,h:.Hug}) {mut v=>
@@ -90,7 +90,7 @@ priv fn chrome_footer(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
                 v.col("hide_grow",ui.Box {w:.Fill,h:.Fill}) {mut v=>
                     chrome_nav_row(s,mut v,"hide_sidebar","Hide sidebar","Hide sidebar",t,ActionStyle {disabled:s.kit.spec.disabled,
                         extra:.Some(.PanelLeftClose),height:32.0,size:14.0,face:ui.FACE_REGULAR,
-                        glyph:16.0,gap:8.0,inset:8.0,radius:s.appearance_ui.css.metrics.thread_row_radius,muted:true
+                        glyph:16.0,gap:8.0,inset:8.0,radius:s.appearance_ui.css.view().metrics.thread_row_radius,muted:true
                     },true,Msg.Kit(.Activate))
                 }
                 rail_button(s,mut v,"feedback",.Feedback,t,.Kit(.Activate),RailAppearance {disabled:s.kit.spec.disabled})
@@ -101,7 +101,7 @@ priv fn chrome_footer(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
 }
 
 priv fn chrome_expanded_sidebar(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,native:bool) {
-    let p=s.appearance_ui.css.paint
+    let p=s.appearance_ui.css.view().paint
     let side_bg=hero.ink(hero.core.rgba32(p.sidebar_panel_background))
     v.row("expanded",ui.Box {w:.Fixed(350.0),h:.Fill}) {mut v=>
         v.col("content",ui.Box {w:.Fixed(350.0),h:.Fill,
@@ -131,7 +131,7 @@ priv fn chrome_expanded_sidebar(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,na
 }
 
 priv fn chrome_rail(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,native:bool) {
-    let p=s.appearance_ui.css.paint
+    let p=s.appearance_ui.css.view().paint
     let side_raw=hero.core.rgba32(p.sidebar_panel_background)
     let side_bg=hero.ink(side_raw)
     let hairline=css_over(side_raw,hero.core.rgba32(p.hairline))
@@ -162,7 +162,7 @@ priv fn chrome_rail(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,native:bool) {
 }
 
 priv fn chrome_center(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
-    let p=s.appearance_ui.css.paint
+    let p=s.appearance_ui.css.view().paint
     let content_raw=hero.core.rgba32(p.content_background)
     let bg=hero.ink(content_raw)
     let slash_ink=t.muted
@@ -187,17 +187,17 @@ priv fn chrome_center(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
                 pad:ui.Insets {top:if s.surface==.Desktop {4.0} else {0.0}}}) {mut v=>
                 chrome_nav_row(s,mut v,"done","Mark done","",action_t,ActionStyle {disabled:s.kit.spec.disabled,
                     icon:.Some(.CircleCheck),width:24.0,height:24.0,glyph:14.0,center:true,label:false,
-                    inset:0.0,gap:0.0,radius:s.appearance_ui.css.metrics.thread_row_radius,muted:true
+                    inset:0.0,gap:0.0,radius:s.appearance_ui.css.view().metrics.thread_row_radius,muted:true
                 },false,Msg.Kit(.Activate))
                 chrome_nav_row(s,mut v,"thread_menu","Thread actions","",action_t,ActionStyle {disabled:s.kit.spec.disabled,
                     icon:.Some(.Ellipsis),width:24.0,height:24.0,glyph:14.0,center:true,label:false,
-                    inset:0.0,gap:0.0,radius:s.appearance_ui.css.metrics.thread_row_radius,muted:true
+                    inset:0.0,gap:0.0,radius:s.appearance_ui.css.view().metrics.thread_row_radius,muted:true
                 },false,Msg.Kit(.Activate))
             }
         }
         v.col("editor",ui.Box {h:.Fill,w:.Fill,
             pad:ui.Insets {left:16.0,right:16.0,top:12.0,bottom:0.0}}) {mut v=>
-            let metrics=s.appearance_ui.css.metrics
+            let metrics=s.appearance_ui.css.view().metrics
             let lines=[
                 "export function shellChrome() {",
                 "  return {",
@@ -244,7 +244,7 @@ priv fn chrome_sheet_file_list(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
 }
 
 priv fn chrome_sheet(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,h:f32,first:bool) {
-    let p=s.appearance_ui.css.paint
+    let p=s.appearance_ui.css.view().paint
     let sheet_raw=hero.core.rgba32(p.right_panel)
     let sheet_bg=hero.ink(sheet_raw)
     let border=hero.ink(css_over(sheet_raw,hero.core.rgba32(p.right_panel_border)))
@@ -293,7 +293,7 @@ priv fn chrome_sheet(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,h:f32,first:b
                 }
                 chrome_nav_row(s,mut v,"close_split","Close Split","",t,ActionStyle {disabled:s.kit.spec.disabled,
                     icon:.Some(.X),width:22.0,height:22.0,glyph:12.0,center:true,label:false,
-                    inset:0.0,gap:0.0,radius:s.appearance_ui.css.metrics.thread_row_radius,muted:true
+                    inset:0.0,gap:0.0,radius:s.appearance_ui.css.view().metrics.thread_row_radius,muted:true
                 },false,Msg.Kit(.Activate))
             }
             v.col("content",ui.Box {h:.Fill,w:.Fill,
@@ -305,7 +305,7 @@ priv fn chrome_sheet(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,h:f32,first:b
 }
 
 priv fn chrome_right(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,native:bool) {
-    let p=s.appearance_ui.css.paint
+    let p=s.appearance_ui.css.view().paint
     let bg=hero.ink(hero.core.rgba32(p.content_background))
     let total=v.height()
     let split_h=total-8.0-44.0
@@ -331,7 +331,7 @@ priv fn chrome_desktop(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
 }
 
 priv fn chrome_compact_row(s:Model,mut v:ui.View<Msg>,key:str,title:str,t:hero.theme.Theme,active:bool) {
-    let m=s.appearance_ui.css.metrics
+    let m=s.appearance_ui.css.view().metrics
     let (row_color,quiet)=mobile_thread_inks(s,active)
     let style=v.style(mobile_thread_style(s,t,s.kit.spec.disabled))
     v.stack(key,ui.Box {w:.Fill,h:.Fixed(m.thread_row_height),style:v.style(mobile_thread_base(s,t))}) {mut v=>
@@ -357,7 +357,7 @@ priv fn chrome_compact_row(s:Model,mut v:ui.View<Msg>,key:str,title:str,t:hero.t
 
 priv fn chrome_compact(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
     let page=hero.ink(t.background)
-    let m=s.appearance_ui.css.metrics
+    let m=s.appearance_ui.css.view().metrics
     let glass=utility_glass(t)
     v.col("compact",ui.Box {w:.Fill,h:.Fill,style:v.style(ui.Style {bg:.Some(page)})}) {mut v=>
         v.row("header",ui.Box {w:.Fill,h:.Fixed(48.0),align:.Center,
@@ -415,7 +415,7 @@ test "isolated kit chrome fills the shell desktop and compact phone without host
     assert desktop.find("kit/chrome/center/topbar").is_some()
     assert desktop.find("kit/chrome/right/primary").is_some()
     assert desktop.find("kit/chrome/right/splitter").is_some()
-    let metric=desktop.model.appearance_ui.css.metrics
+    let metric=desktop.model.appearance_ui.css.view().metrics
     assert metric.thread_row_radius==6.0 && metric.popover_radius==8.0
     assert chrome_radius(desktop.scene.slab.v.decl,"kit/chrome/rail/content/top/home/action")==metric.thread_row_radius
     assert chrome_radius(desktop.scene.slab.v.decl,"kit/chrome/right/nav/group")==metric.popover_radius

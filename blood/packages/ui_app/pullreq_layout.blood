@@ -13,7 +13,7 @@ priv fn list_panel(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bo
 }
 
 priv fn compact_list_bar(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
-    let p = s.pullreq
+    let p = s.pullreq.view()
     let count = protocol.filter_badge_count(p.list_state, p.filters)
     let filter_label = if count > 0 {
         s.catalog.text("Filter and sort ({count} active)").to_owned().replace("{count}", "${count}")
@@ -31,7 +31,7 @@ priv fn compact_list_bar(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
 }
 
 priv fn pr_rail(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
-    let p = s.pullreq
+    let p = s.pullreq.view()
     v.col("rail", ui.Box {
         w:.Fixed(48.0),h:.Fill,gap:4.0,align:.Center,
         pad:ui.Insets {top:if s.surface==.Desktop {32.0} else {8.0},bottom:8.0,left:8.0,right:8.0}
@@ -86,7 +86,7 @@ priv fn full_sidebar(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32) {
 pub fn pullreq_view(s: Model, mut v: ui.View<Msg>) {
     let small = compact(s.surface, v.width())
     let t = if small { phone_theme(s) } else { page_theme(s) }
-    let p = s.pullreq
+    let p = s.pullreq.view()
     let width = v.width()
     let height = v.height()
     v.row("pullreq", ui.Box { h: .Fill, w: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(t.background)) }) }) { mut v =>
@@ -128,7 +128,7 @@ pub fn pullreq_view(s: Model, mut v: ui.View<Msg>) {
 }
 
 priv fn desktop_surface(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, width: f32) {
-    let p = s.pullreq
+    let p = s.pullreq.view()
     let narrow=if width<890.0 {!p.sidebar_open} else {p.sidebar_hidden}
     let ask_inline = s.pr_ask_open() && width >= 980.0
     let ask_w: f32 = if ask_inline { std.f32.clamp(width * 0.32, 320.0, 440.0) } else { 0.0 }

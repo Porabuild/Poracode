@@ -94,7 +94,8 @@ pub fn thread_header_tools_button(s: Model, mut v: ui.View<Msg>, side: f32) {
                 .Leave => .ToolRail(.MenuHoverLeave)
             }
         }
-        let rest=hero.core.with_alpha(t.muted,hero.core.rgba32(s.appearance_ui.css.view().paint.icon_button_subtle).a)
+        let ground=control_ground(mut v,t.background)
+        let rest=grouped_ink(hero.core.with_alpha(t.muted,hero.core.rgba32(s.appearance_ui.css.view().paint.icon_button_subtle).a),ground)
         let hovered=v.is_hovered(v.scope_id().child("action"))
         v.col("face",ui.Box {w:.Fill,h:.Fill,justify:.Center,align:.Center}) {mut v=>
             v.decorative()

@@ -129,13 +129,13 @@ pub fn deadline(handle:u64) -> u64 {
 pub fn tick_reads(handle:u64,now_ms:u64) {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
     defer { std.hot.box_put<State>(handle,move s) }
-    let revision=s.model.pullreq.revision
+    let revision=s.model.pullreq.view().revision
     let news=s.model.news.revision
     let notices=s.model.notices.revision
     let fb_active=s.model.feedback.config_pending || s.model.feedback.busy
     s.model.tick_reads(now_ms)
     if notices!=s.model.notices.revision || s.model.unsent.store.wanted {invalidate_frame(mut s)}
-    if news!=s.model.news.revision || revision!=s.model.pullreq.revision || fb_active!=(s.model.feedback.config_pending || s.model.feedback.busy) {invalidate_frame(mut s)}
+    if news!=s.model.news.revision || revision!=s.model.pullreq.view().revision || fb_active!=(s.model.feedback.config_pending || s.model.feedback.busy) {invalidate_frame(mut s)}
 }
 
 @export("poracode_next")

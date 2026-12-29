@@ -3,7 +3,7 @@
 namespace ui_app
 
 priv fn pr_ask_title(s: Model) -> str {
-    s.catalog.text("Ask about PR #{prNumber}").to_owned().replace("{prNumber}", "${s.pullreq.detail_number}")
+    s.catalog.text("Ask about PR #{prNumber}").to_owned().replace("{prNumber}", "${s.pullreq.view().detail_number}")
 }
 
 priv fn pr_ask_reason(s: Model) -> str {
@@ -11,7 +11,7 @@ priv fn pr_ask_reason(s: Model) -> str {
     if !sess.available {
         return s.catalog.text("Ask is unavailable: no agent can start a chat for this project.").to_owned()
     }
-    if s.pullreq.read_only() {
+    if s.pullreq.view().read_only() {
         return s.catalog.text("Ask is unavailable while this pull request is loading or offline.").to_owned()
     }
     if sess.error is .Some(err) {
