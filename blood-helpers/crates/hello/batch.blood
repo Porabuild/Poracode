@@ -1,0 +1,116 @@
+namespace hello
+
+// Each catalog entry has exactly one answer slot. A live child owns one
+// bounded exchange and, only while asking for inventory, its primary hello.
+priv struct Running {
+    index: u64,
+    exchange: Exchange,
+    primary: Option<std.json.Value>
+}
+
+priv struct Batch {
+    jobs: Vec<Running>,
+    answers: Vec<Result<std.json.Value, Reason>>,
+    env: Option<Vec<str>>,
+    deadline: u64
+}
+
+priv fn batch_for(count: u64) -> Batch needs { std.sys.Clock, std.sys.Env } {
+    let answers = Vec.filled<Result<std.json.Value, Reason>>(count, .Err(.Invalid))
+    let deadline = std.sys.Clock.now().saturating_add(PREFLIGHT_MS * 1000000)
+    Batch { jobs: Vec.new_linear<Running>(), answers, env: .Some(isolated_environment()), deadline }
+}
+
+priv fn failure(error: ProbeError) -> Reason {
+    match error {
+        .TimedOut => .Timeout,
+        .Io(_) | .InvalidData => .Invalid
+    }
+}
+
+priv fn launch(mut batch: Batch, candidate: Candidate, index: u64, root: str, move primary: Option<std.json.Value>)
+    needs { std.sys.Process, provider_child.Native, std.sys.Clock, std.sys.Fs } {
+    let image = candidate.image
+    if !current(candidate, root) { return }
+    // A foreign image only needs a validated manifest and digest. A Windows
+    // process must not attempt to execute a Linux helper.
+    if !image.foreign.is_empty() {
+        let parts = image.foreign.split("-")
+        if parts.len() == 2 { batch.answers[index] = .Ok(identity(image.spec, parts[0], parts[1])) }
+        return
+    }
+    if std.sys.Clock.now() >= batch.deadline { batch.answers[index] = .Err(.Timeout); return }
+    let flag = if primary.is_some() { "--hello-v6" } else if image.spec.version_only { "--version" } else { "--hello" }
+    let child = start(executable(image, root), flag, batch.env) catch {
+        err => { batch.answers[index] = .Err(failure(err)); return }
+    }
+    let exchange = Exchange { child: move child }
+    batch.jobs.push_linear(Running { index, exchange: move exchange, primary })
+}
+
+priv fn response(spec: Spec, output: Output, inventory: bool) -> std.json.Value fails { Reason } {
+    if !(output.status is .Code(0)) { fail .Invalid }
+    if spec.version_only {
+        if std.text.from_utf8_lossy(output.stdout) != "poracode-${spec.slot} ${spec.version}\n" { fail .Invalid }
+        return identity(spec, wire.platform(), host_arch())
+    }
+    let result = wire.parse(output.stdout) catch { std.json.Bad { .. } => fail .Invalid }
+    if !validate(spec, result, inventory) { fail .Invalid }
+    result
+}
+
+priv fn retire(mut batch: Batch, move job: Running, candidate: Candidate, root: str, status: provider_child.Exit)
+    needs { std.sys.Process, provider_child.Native, std.sys.Clock, std.sys.Fs } {
+    let Running { index, exchange, primary } = move job
+    let spec = candidate.image.spec
+    let value = response(spec, finish(move exchange, status), primary.is_some()) catch {
+        reason => { batch.answers[index] = .Err(reason); return }
+    }
+    if primary is .Some(hello) {
+        batch.answers[index] = .Ok(with_inventory(hello))
+    } else if spec.slot == "execd" {
+        launch(mut batch, candidate, index, root, .Some(value))
+    } else {
+        batch.answers[index] = .Ok(value)
+    }
+}
+
+priv fn cancel(move job: Running) needs { std.sys.Process, provider_child.Native } {
+    let Running { exchange, .. } = move job
+    abort(move exchange)
+}
+
+// Rotate all active streams once before waiting. A slow child cannot prevent
+// the others from reporting an error, exiting, or starting their next probe.
+priv fn collect(move batch: Batch, candidates: Vec<Candidate>, root: str) -> Vec<Result<std.json.Value, Reason>>
+    needs { std.sys.Process, provider_child.Native, std.sys.ProcSys, std.sys.Clock, std.sys.Fs } {
+    let ready = Vec.new_linear<Running>()
+    let delay: i64 = 1
+    while batch.jobs.len_linear() > 0 {
+        std.mem.swap(mut ready, mut batch.jobs)
+        let progress = false
+        while ready.len_linear() > 0 {
+            let job = ready.pop_linear() catch { NotFound { .. } => break }
+            let index = job.index
+            let step = advance(mut job.exchange, HELLO_BYTES, batch.deadline, false) catch {
+                err => {
+                    batch.answers[index] = .Err(failure(err))
+                    cancel(move job)
+                    continue
+                }
+            }
+            if step != .Idle { progress = true }
+            if step is .Done(status) { retire(mut batch, move job, candidates[index], root, status) }
+            else { batch.jobs.push_linear(move job) }
+        }
+        if progress { delay = 1 }
+        else if batch.jobs.len_linear() > 0 {
+            std.sys.Clock.sleep(std.time.millis(delay))
+            delay = std.num.min(8, delay * 2)
+        }
+    }
+    Vec.drain_with(move ready) { move job => cancel(move job) }
+    let Batch { jobs, answers, .. } = move batch
+    Vec.drain_with(move jobs) { move job => cancel(move job) }
+    answers
+}

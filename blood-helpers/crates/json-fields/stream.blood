@@ -1,0 +1,139 @@
+namespace json_fields
+
+// File readers can supply a large record a page at a time. Only selected
+// values, the current object key and an explicit container stack survive a
+// feed. Skipping a string, array or number never buffers the skipped token.
+@derive(Copy, Eq)
+priv enum State { Value, FirstKey, Key, Colon, FirstElement, Separator, End }
+
+@derive(Copy)
+priv enum Pick { Skip, All, Node(u64) }
+
+@derive(Copy)
+priv struct Level {
+    close: u8,
+    pick: Pick,
+    written: bool = false
+}
+
+pub struct ProjectionReader {
+    priv fields: view JsonFields,
+    priv stack: Vec<Level> = [],
+    priv state: State = .Value,
+    priv pick: Pick = .Node(0),
+    priv token: Token = .Idle,
+    priv key_start: u64 = 0,
+    priv projected: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv offset: u64 = 0
+}
+
+pub fn JsonFields.stream(fields: JsonFields) -> ProjectionReader from { fields } {
+    let pick: Pick = if fields.nodes[0].subtree { .All } else { .Node(0) }
+    ProjectionReader { fields, pick }
+}
+
+pub fn ProjectionReader.retained_bytes(r: ProjectionReader) -> u64 { r.projected.len() }
+
+priv fn invalid(r: ProjectionReader, expected: str) -> std.json.Bad {
+    std.json.Bad { at: r.offset, expected: expected.clone(), found: .Other }
+}
+
+priv fn done_value(mut r: ProjectionReader) {
+    r.state = if r.stack.is_empty() { .End } else { .Separator }
+}
+
+priv fn select_key(mut r: ProjectionReader) fails { std.json.Bad } {
+    let parent = r.stack.len() - 1
+    let choice = r.stack[parent].pick
+    r.pick = .Skip
+    if choice is .All { r.pick = .All }
+    if choice is .Node(index) {
+        let start = r.key_start + (if r.stack[parent].written { 1u64 } else { 0u64 })
+        if lookup(r.fields.nodes[index], r.projected.view_of(), mut start)? is .Some(child) {
+            r.pick = if r.fields.nodes[child].subtree { .All } else { .Node(child) }
+        }
+    }
+    if !(r.pick is .Skip) {
+        r.stack[parent].written = true
+        r.projected.push_byte(58)
+    } else { r.projected.truncate(r.key_start) }
+    r.state = .Colon
+}
+
+priv fn open_level(mut r: ProjectionReader, c: u8) fails { std.json.Bad } {
+    let array = c == 91
+    if !(r.pick is .Skip) && r.stack.len() >= 127 { fail invalid(r, "shallower JSON value") }
+    if array && r.pick is .Node(_) {
+        r.projected.push_str("null")
+        r.pick = .Skip
+    }
+    if !(r.pick is .Skip) { r.projected.push_byte(c) }
+    r.stack.push(Level { close: if array { 93 } else { 125 }, pick: r.pick })
+    r.state = if array { .FirstElement } else { .FirstKey }
+}
+
+priv fn close_level(mut r: ProjectionReader) fails { std.json.Bad } {
+    let top = r.stack.pop() catch { std.NotFound { .. } => fail invalid(r, "open container") }
+    if !(top.pick is .Skip) { r.projected.push_byte(top.close) }
+    done_value(mut r)
+}
+
+priv fn value_start(mut r: ProjectionReader, c: u8) fails { std.json.Bad } {
+    if c == 123 || c == 91 { open_level(mut r, c)?; return }
+    r.token = token_start(r, c)?
+    if !(r.pick is .Skip) { r.projected.push_byte(c) }
+}
+
+priv fn punctuation(mut r: ProjectionReader, c: u8) fails { std.json.Bad } {
+    if c == 32 || c == 9 || c == 10 || c == 13 { return }
+    match r.state {
+        .Value => value_start(mut r, c)?,
+        .FirstElement => {
+            if c == 93 { close_level(mut r)? } else { value_start(mut r, c)? }
+        },
+        .Key | .FirstKey => {
+            if r.state == .FirstKey && c == 125 { close_level(mut r)?; return }
+            if c != 34 { fail invalid(r, "object key") }
+            r.pick = r.stack[r.stack.len() - 1].pick
+            r.key_start = r.projected.len()
+            if !(r.pick is .Skip) {
+                if r.stack[r.stack.len() - 1].written { r.projected.push_byte(44) }
+                r.projected.push_byte(c)
+            }
+            r.token = .String
+        },
+        .Colon => {
+            if c != 58 { fail invalid(r, "colon") }
+            r.state = .Value
+        },
+        .Separator => {
+            let outer = r.stack[r.stack.len() - 1]
+            if c == outer.close { close_level(mut r)?; return }
+            if c != 44 { fail invalid(r, "comma") }
+            r.pick = outer.pick
+            if outer.close == 93 {
+                if r.pick is .All { r.projected.push_byte(c) }
+                r.state = .Value
+            } else { r.state = .Key }
+        },
+        .End => fail invalid(r, "end of JSON input")
+    }
+}
+
+pub fn ProjectionReader.feed(mut r: ProjectionReader, chunk: [u8]) fails { std.json.Bad } {
+    for c in chunk {
+        if r.token is .Idle { punctuation(mut r, c)? }
+        else { advance_token(mut r, c)? }
+        r.offset += 1
+    }
+}
+
+pub fn ProjectionReader.finish(move r: ProjectionReader) -> std.json.Value fails { std.json.Bad } {
+    if complete(r.token) { done_value(mut r) }
+    if r.state != .End || !r.stack.is_empty() {
+        fail std.json.Bad { at: r.offset, expected: "complete JSON value", found: .End }
+    }
+    // Parse only the projected fields through the same scalar and duplicate
+    // handling as the slice path. All omitted input has already been checked.
+    r.fields.parse_bytes(r.projected)?
+}

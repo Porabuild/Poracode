@@ -1,0 +1,82 @@
+namespace paths
+
+@derive(Copy, Eq)
+pub enum LinkPolicy { Reject, FollowContained }
+
+@derive(Copy, Eq)
+pub enum Refusal {
+    NotRelative, InvalidComponent, ReparsePoint, EscapesRoot, DepthLimit, WrongKind, UnsupportedPlatform
+}
+
+@derive(Copy, Eq)
+pub enum ContainmentError { Refused(Refusal), Io(i64) }
+
+pub fn Refusal.message(reason: Refusal) -> str {
+    match reason {
+        .NotRelative => "path is not a normal relative path",
+        .InvalidComponent => "path component is not a valid contained component",
+        .ReparsePoint => "path traverses a symlink or reparse point",
+        .EscapesRoot => "link target escapes the containment root",
+        .DepthLimit => "link resolution depth exceeded",
+        .WrongKind => "final object has the wrong kind",
+        .UnsupportedPlatform => "containment is unsupported on this platform"
+    }
+}
+
+// Input from native clients must never round-trip through replacement characters.
+pub fn path_text(bytes: [u8]) -> str fails { ContainmentError } {
+    std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => fail .Refused(.InvalidComponent) }
+}
+
+priv fn reserved(name: str) -> bool {
+    if name.ends_with(" ") || name.ends_with(".") { return true }
+    let end = std.bytes.find_byte(name, 0, name.len(), 46)
+    if end < 3 || end > 5 { return false }
+    let stem = std.text.ascii_lower_str(name[0..end].clone())
+    if stem == "con" || stem == "nul" || stem == "aux" || stem == "prn" { return true }
+    if !stem.starts_with("com") && !stem.starts_with("lpt") { return false }
+    let digit = stem[3..end]
+    (end == 4 && digit.byte(0) >= 48 && digit.byte(0) <= 57) || digit == "¹" || digit == "²" || digit == "³"
+}
+
+priv fn valid_part(name: str, windows: bool) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains("/") && !name.contains("\\") &&
+        !name.contains(":") && !name.contains("\0") && !(windows && reserved(name))
+}
+
+pub fn validate_component(name: str) fails { ContainmentError } {
+    if !valid_part(name, std.os.target() is .Windows) { fail .Refused(.InvalidComponent) }
+}
+
+// Rust Path::components coalesces separators and drops inner "." components,
+// but a leading "." is a CurDir. Normality alone proves no filesystem property.
+priv fn relative(text: str, windows: bool) -> bool {
+    if text.is_empty() || text.starts_with("/") || text == "." || text.starts_with("./") { return false }
+    if windows && text.len() >= 2 && text.byte(1) == 58 {
+        let c = text.byte(0)
+        if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) { return false }
+    }
+    text != ".." && !text.starts_with("../") && !text.ends_with("/..") && !text.contains("/../")
+}
+
+pub fn is_normal_relative_path(path: str) -> bool {
+    if std.os.target() is .Windows { return relative(std.text.replace(path, "\\", "/"), true) }
+    relative(path, false)
+}
+
+priv fn components_in(path: str, windows: bool) -> Vec<str> fails { ContainmentError } {
+    if !relative(path, windows) { fail .Refused(.NotRelative) }
+    let result: Vec<str> = []
+    for part in move path.split("/") {
+        if part.is_empty() || part == "." { continue }
+        if !valid_part(part, windows) { fail .Refused(.InvalidComponent) }
+        result.push(move part)
+    }
+    if result.is_empty() { fail .Refused(.NotRelative) }
+    result
+}
+
+pub fn components(path: str) -> Vec<str> fails { ContainmentError } {
+    if std.os.target() is .Windows { return components_in(std.text.replace(path, "\\", "/"), true)? }
+    components_in(path, false)?
+}

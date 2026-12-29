@@ -1,0 +1,101 @@
+namespace forge_http
+
+pub extern service Native {
+    fn fetch(url: std.ffi.CStr, method: std.ffi.CStr, proxy: std.ffi.CStr, fields: [u8],
+        body: [u8], has_body: u8, roots: [u8], timeout: u64, max_body: u64) -> i64 = "pc_forge_fetch"
+    fn status(handle: i64) -> u16 = "pc_forge_status"
+    fn size(handle: i64, headers: u8) -> u64 = "pc_forge_size"
+    fn copy(handle: i64, headers: u8, mut out: [u8]) -> i32 = "pc_forge_copy"
+    fn release(handle: i64) = "pc_forge_release"
+    fn native_decoding() -> i32 = "pc_forge_native_decoding"
+    fn brotli(handle: i64) -> i32 = "pc_forge_brotli"
+}
+
+priv fn request_fields(request: Request) -> std.bytes.Bytes {
+    let keys = request.headers.keys()
+    keys.sort()
+    let fields = std.bytes.Bytes.new()
+    let names: Set<str> = Set.new()
+    for key in keys {
+        let .Some(value) = request.headers.get_view(key) else { continue }
+        let _ = names.insert(std.text.ascii_lower_str(key))
+        fields.push_str(key)
+        fields.push_str(if value.is_empty() { ";" } else { ": " })
+        fields.push_str(value)
+        fields.push_byte(0)
+    }
+    // Suppress libcurl defaults unless the API caller supplied them.
+    for key in ["accept", "content-type", "expect"] {
+        if !names.contains(key) { fields.push_str("$key:\0") }
+    }
+    if !names.contains("accept-encoding") {
+        fields.push_str("Accept-Encoding: gzip, br\0")
+    }
+    fields
+}
+
+priv fn perform(request: Request, url: std.url.Url, proxy: Option<Proxy>, config: TlsConfig) -> i64
+    needs { Native } fails { Error } {
+    let fields = request_fields(request)
+    let endpoint = if proxy is .Some(p) && !p.is_no_proxy(url.host) { p.endpoint.clone() } else { "" }
+    provide { std.mem.Arena } {
+        let target = std.ffi.CStr.from_str(url.text) catch { std.Malformed { .. } => fail .InvalidUrl }
+        let method = std.ffi.CStr.from_str(request.method) catch { std.Malformed { .. } => fail .InvalidMethod }
+        let tunnel = std.ffi.CStr.from_str(endpoint) catch { std.Malformed { .. } => fail .InvalidProxy }
+        if request.body is .Some(body) {
+            return Native.fetch(target, method, tunnel, fields, body, 1, config.pem, REQUEST_TIMEOUT_MS, MAX_RESPONSE_BYTES)
+        }
+        Native.fetch(target, method, tunnel, fields, "", 0, config.pem, REQUEST_TIMEOUT_MS, MAX_RESPONSE_BYTES)
+    }
+}
+
+priv fn take(handle: i64, head: u8) -> std.bytes.Bytes needs { Native } fails { Error } {
+    let n = Native.size(handle, head)
+    let out = std.bytes.Bytes.with_capacity(n)
+    out.resize(n, 0)
+    if Native.copy(handle, head, mut out.slice_mut(0, n)) != 1 { fail .RequestFailed }
+    out
+}
+
+// Static curl on Windows and Linux has no optional content codecs.
+// Apply the same post-inflation byte limit as the native transfer callback.
+priv fn decompress(bytes: [u8], encoding: str, limit: u64) -> std.bytes.Bytes fails { Error } {
+    let data = if encoding == "br" {
+        brotli.decompress(bytes, limit) catch { _ => fail .RequestFailed }
+    } else {
+        std.compress.gzip.decompress(bytes, limit) catch { _ => fail .RequestFailed }
+    }
+    std.bytes.Bytes.from_vec(move data)
+}
+
+priv fn response_body(handle: i64, mut headers: Map<str, str>) -> std.bytes.Bytes
+    needs { Native } fails { Error } {
+    let encoding = headers.lookup("content-encoding") ?? ""
+    if encoding != "gzip" && encoding != "br" { return take(handle, 0)? }
+    let _ = headers.remove("content-encoding")
+    let _ = headers.remove("content-length")
+    if encoding == "br" && std.os.target() is .MacOs {
+        if Native.brotli(handle) != 1 { fail .RequestFailed }
+        return take(handle, 0)?
+    }
+    let bytes = take(handle, 0)?
+    if Native.native_decoding() == 1 { return bytes }
+    decompress(bytes, encoding, MAX_RESPONSE_BYTES)?
+}
+
+// One bounded exchange. Run it on a worker, never on a host service loop.
+pub fn fetch(request: Request) -> Reply
+    needs { std.sys.Fs, std.sys.Env, std.sys.TlsRoots, transport.Native, Native } fails { Error } {
+    let url = validate(request)?
+    let proxy = proxy_for(url, request.proxy_url, request.no_proxy)?
+    let config = tls_config()?
+    let client = transport.Native.open()
+    if client == 0 { fail .RequestFailed }
+    defer transport.Native.close(client)
+    let handle = perform(request, url, proxy, config)?
+    if handle == 0 { fail .RequestFailed }
+    defer Native.release(handle)
+    let headers = headers_of(take(handle, 1)?)?
+    let body = response_body(handle, mut headers)?
+    Reply { status: Native.status(handle), headers, body }
+}

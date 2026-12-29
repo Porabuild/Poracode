@@ -1,0 +1,39 @@
+namespace provider_child
+
+// A partial count means bytes accepted by the OS. There is no unobserved
+// background write when a transport acknowledges or cancels an input.
+pub fn Child.write_some(mut child: Child, data: [u8]) -> u64 needs { Native } fails { std.sys.IoError } {
+    if data.is_empty() { return 0 }
+    if std.os.target() is .Windows {
+        let n = Native.write(child.job, data)
+        if n < 0 { fail win_error(n) }
+        return n.to_u64()
+    }
+    let io = child.pipes.pop_linear() catch { NotFound { .. } => fail std.sys.io(.BrokenPipe, "") }
+    let count = io.write_some(data) catch {
+        error => { child.pipes.push_linear(move io); fail error }
+    }
+    child.pipes.push_linear(move io)
+    count
+}
+
+priv fn read_pipe(mut child: Child, errors: bool, mut out: std.bytes.Bytes, wait_ns: u64) -> u64 needs { Native } fails { std.sys.IoError } {
+    if std.os.target() is .Windows {
+        return win_read(child.job, errors, mut out, wait_ns)?
+    }
+    let io = child.pipes.pop_linear() catch { NotFound { .. } => fail std.sys.io(.Invalid, "") }
+    let count = try {
+        if errors { io.read_stderr_within(mut out, wait_ns)? }
+        else { io.read_stdout_within(mut out, wait_ns)? }
+    } catch { error => { child.pipes.push_linear(move io); fail error } }
+    child.pipes.push_linear(move io)
+    count
+}
+
+pub fn Child.read_stdout_within(mut child: Child, mut out: std.bytes.Bytes, wait_ns: u64) -> u64 needs { Native } fails { std.sys.IoError } {
+    read_pipe(mut child, false, mut out, wait_ns)?
+}
+
+pub fn Child.read_stderr_within(mut child: Child, mut out: std.bytes.Bytes, wait_ns: u64) -> u64 needs { Native } fails { std.sys.IoError } {
+    read_pipe(mut child, true, mut out, wait_ns)?
+}

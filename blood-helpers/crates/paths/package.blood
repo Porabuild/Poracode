@@ -1,0 +1,18 @@
+Package {
+    name: "paths"
+    deps: [Dep { name: "wire", caps: [] }]
+    caps: []
+    test_caps: [.Fs, .Process, .Env, .Clock, .Random, .Scheduler]
+    ffi: Ffi {
+        symbols: [
+            "pc_path_root", "pc_path_real", "pc_path_dup", "pc_path_close",
+            "pc_path_open", "pc_path_resolve", "pc_path_link", "pc_path_stat",
+            "pc_path_statat", "pc_path_list", "pc_path_next", "pc_path_unlist",
+            "pc_path_read", "pc_path_write", "pc_path_truncate", "pc_path_change",
+            "pc_path_rename"
+        ]
+        macos: Link { c_sources: ["posix.c"] }
+        linux: Link { c_sources: ["posix.c"] }
+        windows: Link { c_sources: ["windows.c"] }
+    }
+}

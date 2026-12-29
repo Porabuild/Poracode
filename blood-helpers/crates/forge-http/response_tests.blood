@@ -1,0 +1,56 @@
+namespace forge_http
+
+test "duplicate headers, binary payloads, and order survive the wire" {
+    let headers = headers_of("HTTP/1.1 404 Missing\r\nX-Z: z\r\nLink: one\r\nLINK: two\r\n\r\n")?
+    let body = std.bytes.Bytes.new()
+    body.push_byte(0)
+    body.push_byte(255)
+    let reply = Reply { status: 404, headers, body }
+    assert reply.encode()?.to_str()? == r#"{"ok":true,"status":404,"headers":{"link":"one, two","x-z":"z"},"bodyBase64":"AP8="}"#
+    assert (try headers_of("X-Name: snowman ☃\r\n")) is .Err(.InvalidHeaders)
+}
+
+test "extra roots augment platform PEM and unreadable files fail closed" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.TlsRoots.Test } {
+        assert tls_config()?.pem.is_empty()
+        std.sys.Env.Test.set("NODE_EXTRA_CA_CERTS", "/extra.pem")
+        assert (try tls_config()) is .Err(.MissingRoots)
+        std.sys.Fs.write("/extra.pem", b"unrelated text")?
+        assert (try tls_config()) is .Err(.EmptyRoots)
+        std.sys.Fs.write("/extra.pem", b"-----BEGIN CERTIFICATE-----\nbmV3\n-----END CERTIFICATE-----\n")?
+        std.sys.TlsRoots.Test.set_pem("-----BEGIN CERTIFICATE-----\nb2xk\n-----END CERTIFICATE-----\n")
+        let config = tls_config()?
+        assert certificates(config.pem) == [b"old", b"new"]
+    }
+}
+
+test "read failures and broken replies never echo request secrets" {
+    provide { Native, transport.Native, std.sys.TlsRoots.Empty, std.sys.Env.Empty, std.sys.MemFs } {
+        provide { std.sys.Stdio.Capture } {
+            std.sys.Stdio.Capture.feed_text(r#"{"url":"http://secrets","method":"GET","headers":{}}"#)
+            serve()?
+            assert std.sys.Stdio.Capture.stdout_text()? == "{\"ok\":false,\"error\":\"request-failed\"}\n"
+            assert std.sys.Stdio.Capture.stderr_bytes().is_empty()
+        }
+        provide { std.sys.Stdio.BrokenPipe } {
+            assert (try serve()).is_err()
+        }
+    }
+}
+
+test "wire round trips arbitrary body bytes" (seed: u64) {
+    let body = std.bytes.Bytes.new()
+    for i in 0..(seed % 1025) { body.push_byte((i % 256).to_u8()) }
+    let reply = Reply { status: 200, headers: Map.new(), body }
+    let obj = wire.parse(reply.encode()?)?
+    assert wire.base64_decode(wire.string(obj, "bodyBase64"))? == reply.body.view_of().to_vec()
+}
+
+test "the static HTTP decoder accepts Brotli and enforces the inflated limit" {
+    let data: Vec<u8> = [11, 7, 128, 102, 111, 114, 103, 101, 32, 112, 97, 121, 108, 111, 97, 100, 0, 255, 3]
+    let out = decompress(data, "br", 15)?
+    assert out.len() == 15 && out.byte(13) == 0 && out.byte(14) == 255
+    assert std.bytes.cmp(out.view_range(0, 13), "forge payload") == .Equal
+    assert (try decompress(data, "br", 14)) is .Err(.RequestFailed)
+    assert (try decompress(data[0..17], "br", 15)) is .Err(.RequestFailed)
+}

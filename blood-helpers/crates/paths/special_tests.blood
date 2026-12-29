@@ -1,0 +1,44 @@
+namespace paths
+
+test "file reads reject directories and never wait for a FIFO writer" {
+    provide { Native, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        std.sys.Fs.create_dir(tmp.join("directory")?)?
+        let root = ContainedRoot.open(tmp.path())?
+        defer ContainedRoot.close(move root)
+        assert file_error(try root.open_file("directory")).is_some()
+        if !(std.os.target() is .Windows) {
+            let cmd = std.sys.command("/usr/bin/mkfifo")
+            cmd.args = [tmp.join("queue")?]
+            let _ = std.sys.Process.run(cmd)?
+            assert file_error(try root.open_file("queue")) == .Some(.Refused(.WrongKind))
+            assert file_error(try root.open_file_follow_contained("queue")) == .Some(.Refused(.WrongKind))
+            assert file_error(try root.open_file_write("queue")).is_some()
+        }
+    }
+}
+
+@target(os: "linux")
+test "invalid byte names cannot alias a printable filename during removal" {
+    provide { Native, std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        std.sys.Fs.create_dir(tmp.join("dir")?)?
+        let raw = std.bytes.Bytes.new()
+        raw.push_str(tmp.join("dir/raw-")?)
+        raw.push_byte(255)
+        std.os.replace_file_bytes(raw, "hidden", .RenameOnly)?
+        defer std.os.unlink_bytes_quiet(raw)
+        let display = tmp.join("dir/raw-�")?
+        std.sys.Fs.write(display, b"visible")?
+        let root = ContainedRoot.open(tmp.path())?
+        defer ContainedRoot.close(move root)
+        let dir = root.open_dir("dir", .Reject)?
+        defer ContainedDir.close(move dir)
+        let items = dir.entries()?
+        assert items.len() == 1 && items[0].name == "raw-�"
+        assert (try root.remove_dir_all("dir")) is .Err(.Refused(.InvalidComponent))
+        assert std.sys.Fs.read_text(display)? == "visible"
+    }
+}

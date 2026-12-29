@@ -1,0 +1,161 @@
+namespace watch
+
+// inotify is one descriptor per directory. Tests drive this policy with
+// deterministic directory changes; live registration goes through the same
+// calls, including both halves of a move.
+pub service Registration {
+    fn add(fd: i32, path: str) -> i32 fails { std.sys.IoError }
+    fn remove(fd: i32, wd: i32)
+    fn subdirectories(path: str) -> Vec<str> fails { std.sys.IoError }
+}
+
+priv struct Folders {
+    fd: i32,
+    registered: Set<str> = Set.new(),
+    watched: std.BTreeMap<str, i32> = std.BTreeMap.new<str, i32>(),
+    names: Map<i32, Vec<str>> = Map.new()
+}
+
+priv fn is_registered(t: Folders, folder: str) -> bool {
+    if t.registered.contains(folder) { return true }
+    let end = folder.len()
+    while end > 1 {
+        while end > 0 && folder.byte(end - 1) != 47 { end -= 1 }
+        if end == 0 { break }
+        if end > 1 { end -= 1 }
+        if t.registered.contains(folder[0..end]) { return true }
+    }
+    false
+}
+
+priv fn watched_below(t: Folders, folder: str) -> Vec<str> {
+    let found: Vec<str> = []
+    if t.watched.contains(folder) { found.push(folder.clone()) }
+    let stem = if folder == "/" { "" } else { folder.clone() }
+    // A slash sorts directly before a zero, so this range is the subtree.
+    t.watched.for_each_range(.Excluded { value: "$stem/" }, .Excluded { value: "${stem}0" }) {
+        path, _ => found.push(path.clone())
+    }
+    found
+}
+
+priv fn release(mut t: Folders, folders: Vec<str>) needs { Registration } {
+    for name in folders {
+        let .Some(wd) = t.watched.remove(name) else { continue }
+        let .Some(names) = t.names.remove(wd) else { continue }
+        names.retain { path => path != name }
+        if names.is_empty() { Registration.remove(t.fd, wd) }
+        else { t.names.insert(wd, names) }
+    }
+}
+
+priv fn release_unwanted(mut t: Folders, filter: NoiseFilter, root: str) needs { Registration } {
+    let nearby = watched_below(t, root)
+    let parent = parent_name(root)
+    while parent is .Some(path) {
+        if t.watched.contains(path) { nearby.push(path.clone()) }
+        parent = parent_name(path)
+    }
+    nearby.retain { path => !is_registered(t, path) || filter.ignores(path, true) }
+    release(mut t, nearby)
+}
+
+priv fn register(mut t: Folders, path: str) needs { Registration } fails { std.sys.IoError } {
+    if t.watched.contains(path) { return }
+    let wd = Registration.add(t.fd, path)?
+    if wd < 0 { return }
+    // A bind mount can give the same directory more than one spelling.
+    let names = t.names.remove(wd) ?? []
+    names.push(path.clone())
+    t.names.insert(wd, names)
+    t.watched.insert(path.clone(), wd)
+}
+
+priv fn real_directory(path: str) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.stat(path)) is .Ok(std.sys.Stat { kind: .Dir, .. })
+}
+
+priv fn children(folder: str, mut out: Vec<str>) needs { Registration } fails { std.sys.IoError } {
+    let entries = Registration.subdirectories(folder) catch {
+        std.sys.IoError { kind, path } => {
+            if kind is .Invalid | .Other { code: 23 } | .Other { code: 24 } { fail std.sys.io(kind, path) }
+            // A vanished or unreadable child cannot prevent sibling coverage.
+            return
+        }
+    }
+    for name in entries { out.push(std.path.join_in(.Posix, folder, name)) }
+}
+
+priv fn cover(mut t: Folders, filter: NoiseFilter, start: str)
+    needs { Registration } fails { std.sys.IoError } {
+    let level: Vec<str> = [start.clone()]
+    while !level.is_empty() {
+        level.retain { path => !filter.ignores(path, true) }
+        // Watch before listing each level. A concurrently created folder
+        // must be in the listing or in a subsequent event.
+        for path in level { register(mut t, path)? }
+        let next: Vec<str> = []
+        for path in level { children(path, mut next)? }
+        level = next
+    }
+}
+
+priv fn set_folders(mut t: Folders, mut filter: NoiseFilter, move next: NoiseFilter)
+    needs { Registration } fails { std.sys.IoError } {
+    let changed: Vec<str> = []
+    for path in filter.kinds.keys_view() {
+        if next.kinds.lookup(path) != filter.kinds.lookup(path) { changed.push(path.clone()) }
+    }
+    for path in next.kinds.keys_view() { if !filter.kinds.contains(path) { changed.push(path.clone()) } }
+    filter = move next
+    for root in changed { release_unwanted(mut t, filter, root) }
+    for root in changed {
+        if !filter.kinds.contains(root) { continue }
+        let start = root.clone()
+        let above = parent_name(root)
+        while above is .Some(parent) {
+            if t.watched.contains(parent) || !is_registered(t, parent) { break }
+            start = parent.clone()
+            above = parent_name(parent)
+        }
+        if is_registered(t, start) { cover(mut t, filter, start)? }
+    }
+}
+
+priv fn watch_root(mut t: Folders, filter: NoiseFilter, root: str)
+    needs { Registration } fails { std.sys.IoError } {
+    let added = t.registered.insert(root.clone())
+    errdefer {
+        if added { let _ = t.registered.remove(root) }
+        release_unwanted(mut t, filter, root)
+    }
+    cover(mut t, filter, root)?
+    if !t.watched.contains(root) { fail std.sys.io(.NotFound, root) }
+}
+
+priv fn unwatch_root(mut t: Folders, filter: NoiseFilter, root: str) needs { Registration } {
+    let _ = t.registered.remove(root)
+    release_unwanted(mut t, filter, root)
+}
+
+priv fn follow_change(mut t: Folders, filter: NoiseFilter, event: Event)
+    needs { Registration } fails { std.sys.IoError } {
+    let removed = match event.kind {
+        .Added | .AddedFolder | .AddedFile => false,
+        .Removed | .RemovedFolder | .RemovedFile | .Renamed | .RenamedFrom | .RenamedTo => true,
+        // Both halves of a combined rename were already reported.
+        .Modified | .RenamedBoth | .Rescan => return
+    }
+    for path in event.paths {
+        if removed {
+            // The path can already refer to a replacement. Drop its old
+            // kernel watches before deciding whether to enter it again.
+            let stale = watched_below(t, path)
+            release(mut t, stale)
+        }
+        if event.kind is .AddedFile | .RemovedFile { continue }
+        if !t.watched.contains(path) && is_registered(t, path) {
+            cover(mut t, filter, path)?
+        }
+    }
+}

@@ -1,0 +1,181 @@
+namespace terminal
+
+priv fn status_spec(move id: str, move pattern: str, status: TerminalStatus, priority: i32) -> StatusRuleSpec {
+    let attention: StatusAttention = match status {
+        .Working => .Working, .NeedsReply => .NeedsReply, .NeedsApproval => .NeedsApproval,
+        .Error => .Error, _ => .None
+    }
+    StatusRuleSpec { id, status, attention, priority, pattern }
+}
+
+test "status_match_carries_extended_terminal_status_hints" {
+    let spec = status_spec("plan", "plan mode", .Idle, 10)
+    spec.hints = StatusHints {
+        plan_mode: .Some(true), approval_policy: .Some("autopilot"), model: .Some("model"),
+        effort: .Some("high"), corroborated: .Some(true)
+    }
+    let table = StatusRuleTable.try_new([spec, status_spec("plain", "ready", .Idle, 0)])?
+    let m = StatusMatcher.new(move table)
+    let matched = m.evaluate("plan mode")
+    assert matched == .Some(StatusMatch {
+        rule_id: "plan", line: "plan mode", status: .Idle, attention: .None,
+        plan_mode: .Some(true), approval_policy: .Some("autopilot"), model: .Some("model"),
+        effort: .Some("high"), corroborated: .Some(true)
+    })
+    assert m.evaluate("ready") == .Some(StatusMatch {
+        rule_id: "plain", line: "ready", status: .Idle, attention: .None,
+        plan_mode: .None, approval_policy: .None, model: .None, effort: .None, corroborated: .None
+    })
+}
+
+test "status_rules_match_substrings_and_regexes" {
+    let working = status_spec("working", "(?i)esc to interrupt", .Working, 10)
+    working.kind = .Regex
+    let table = StatusRuleTable.try_new([
+        status_spec("approval", "Do you want to proceed?", .NeedsApproval, 10), working
+    ])?
+    assert !table.is_empty() && table.rules().len() == 2
+    let m = StatusMatcher.new(move table)
+    let approval = m.evaluate("Do you want to proceed?")
+    assert approval is .Some(a) && a.rule_id == "approval" && a.status == .NeedsApproval
+    assert m.status() == .NeedsApproval && m.attention() == .NeedsApproval
+    assert m.evaluate("Thinking… ESC TO INTERRUPT") is .Some(w) && w.rule_id == "working"
+    assert m.status() == .Working
+}
+
+test "status_priority_wins_across_lines_and_table_order_breaks_ties" {
+    let table = StatusRuleTable.try_new([
+        status_spec("low", "done", .Idle, 1),
+        status_spec("first-high", "done", .Error, 5),
+        status_spec("second-high", "done", .NeedsReply, 5),
+        status_spec("line-one", "alpha", .Working, 1),
+        status_spec("line-two", "beta", .Error, 2)
+    ])?
+    let m = StatusMatcher.new(move table)
+    assert m.evaluate("done") is .Some(a) && a.rule_id == "first-high" && a.status == .Error
+    assert m.evaluate("alpha\nbeta") is .Some(b) && b.rule_id == "line-two" && b.line == "beta"
+}
+
+test "status_state_rules_require_the_current_status" {
+    let finish = status_spec("finish-working", "turn complete", .Idle, 10)
+    finish.condition = .CurrentStatus(.Working)
+    let fail_idle = status_spec("fail-idle", "fatal:", .Error, 10)
+    fail_idle.condition = .CurrentStatus(.Idle)
+    let m = StatusMatcher.new(StatusRuleTable.try_new([finish, fail_idle])?)
+    assert m.evaluate("turn complete").is_none()
+    assert m.status() == .Inactive
+    m.set_state(.Working, .Working)
+    assert m.evaluate("turn complete") is .Some(a) && a.status == .Idle && m.status() == .Idle
+    assert m.evaluate("fatal: disk error") is .Some(b) && b.status == .Error
+}
+
+test "status_conditions_read_one_state_snapshot_per_evaluation" {
+    let working = status_spec("enter-working", "working", .Working, 1)
+    working.condition = .CurrentStatus(.Inactive)
+    let error = status_spec("enter-error", "error", .Error, 2)
+    error.condition = .CurrentStatus(.Inactive)
+    let m = StatusMatcher.new(StatusRuleTable.try_new([working, error])?)
+    assert m.evaluate("working\nerror") is .Some(a) && a.rule_id == "enter-error"
+    assert m.status() == .Error
+}
+
+test "status_evaluation_ignores_empty_lines_and_reports_invalid_regexes" {
+    let table = StatusRuleTable.try_new([status_spec("idle", "ready", .Idle, 0)])?
+    let m = StatusMatcher.new(move table)
+    assert m.evaluate("").is_none()
+    assert m.evaluate("\n\n").is_none()
+    assert m.status() == .Inactive
+    let bad = status_spec("broken", "(", .Idle, 0)
+    bad.kind = .Regex
+    let result = try StatusRuleTable.try_new([bad])
+    assert result is .Err(err) && err.rule_id == "broken" && err.pattern == "(" && !err.message.is_empty()
+    assert result is .Err(reason) && reason.describe().starts_with("invalid rule broken pattern \"(\": ")
+}
+
+test "status_rules_match_ansi_stripped_terminal_output" {
+    let working = status_spec("working", "^Thinking", .Working, 10)
+    working.kind = .Regex
+    let approval = status_spec("approval", "Do you want to proceed?", .NeedsApproval, 10)
+    let m = StatusMatcher.new(StatusRuleTable.try_new([working, approval])?)
+    let s = AnsiStripper.new()
+    let first = s.push("\u{1b}[1mThinking\u{1b}[0m")
+    assert first.text == "Thinking"
+    assert m.evaluate(first.text) is .Some(a) && a.rule_id == "working"
+    let second = s.push("\u{1b}]0;title\u{7}Do you want to proceed?")
+    assert m.evaluate(second.text) is .Some(b) && b.status == .NeedsApproval
+}
+
+test "auto_response_uses_priority_and_state_conditions" {
+    let table = AutoResponseTable.try_new([
+        AutoResponseRuleSpec { id: "rate-limit", response: "2", priority: 10, kind: .Regex, pattern: "(?i)rate limit" },
+        AutoResponseRuleSpec { id: "approval", response: "y", priority: 10, condition: .CurrentStatus(.NeedsApproval), pattern: "Approve?" }
+    ])?
+    assert !table.is_empty() && table.rules().len() == 2
+    assert table.first_match("Rate limit reached. Retry?", .Working) is .Some(a) && a.response == "2"
+    assert table.first_match("Approve?", .Working).is_none()
+    assert table.first_match("Approve?", .NeedsApproval) is .Some(b) && b.rule_id == "approval"
+    let bad = AutoResponseRuleSpec { id: "broken", response: "y", kind: .Regex, pattern: "[" }
+    assert (try AutoResponseTable.try_new([bad])) is .Err(err) && err.rule_id == "broken"
+}
+
+test "auto_response_prefers_higher_priority_and_table_order_for_ties" {
+    let table = AutoResponseTable.try_new([
+        AutoResponseRuleSpec { id: "low", response: "1", priority: 1, pattern: "retry" },
+        AutoResponseRuleSpec { id: "first-high", response: "2", priority: 5, pattern: "retry" },
+        AutoResponseRuleSpec { id: "second-high", response: "3", priority: 5, pattern: "retry" }
+    ])?
+    assert table.first_match("retry now", .Working) == .Some(AutoResponseMatch {
+        rule_id: "first-high", response: "2", line: "retry now"
+    })
+}
+
+test "a tie uses the first matching line and only strips CR before LF" {
+    let table = AutoResponseTable.try_new([
+        AutoResponseRuleSpec { id: "second", response: "s", pattern: "second" },
+        AutoResponseRuleSpec { id: "first", response: "f", pattern: "first" }
+    ])?
+    assert table.first_match("first\r\nsecond", .Idle) is .Some(a) && a.line == "first" && a.response == "f"
+    assert table.first_match("second\r", .Idle) is .Some(b) && b.line == "second\r"
+}
+
+test "unicode regex and smallest priority match a nonempty line" {
+    let rule = StatusRuleSpec {
+        id: "unicode", pattern: r#"^\p{Greek}+\s+\p{Nd}+$"#, kind: .Regex,
+        priority: std.i32.MIN, status: .Finished, attention: .None
+    }
+    let m = StatusMatcher.with_state(StatusRuleTable.try_new([rule])?, .Launching, .Working)
+    assert m.status() == .Launching && m.attention() == .Working
+    assert m.evaluate("\nκόσμος ४२") is .Some(a) && a.status == .Finished
+}
+
+test "reused regex work lists match single-line executor semantics" {
+    let work = RuleScratch.new()
+    for pattern in [
+        "", "a*", "(a?)*", "^abc$", "^(a|bc)+", "(?:ab|a)*b", "(?m)^δ",
+        "(?i)esc to interrupt", r#"\bπ\b"#, r#"\p{Greek}\s+\d"#,
+        r#"[a-z&&[^x]]+"#, r#"\A(?:ja|nein)\z"#, r#"\Bπ"#, r#"a?.*"#, "(?:a||b)*$"
+    ] {
+        let regex = compile_regex(pattern)?
+        for line in ["", "a", "ab", "aab", "abc", "x", "BCabc", "κόσμος ४", "π", "ππ", "δ", "\nδ", "nein", "🎉", "ESC TO INTERRUPT"] {
+            assert scan_expression(mut work, regex, line) == regex_matches(regex, line)
+        }
+    }
+    work.epoch = std.u64.MAX
+    let final_rule = compile_regex("ready")?
+    assert scan_expression(mut work, final_rule, "ready")
+    assert !scan_expression(mut work, final_rule, "missing")
+}
+
+@budget(max_heap_allocs: 0)
+priv fn warm_scan(mut m: StatusMatcher, text: str) -> bool { m.evaluate(text).is_none() }
+
+test "a repeated negative rule scan allocates nothing after warmup" {
+    let rule = StatusRuleSpec {
+        id: "question", status: .NeedsReply, attention: .NeedsReply,
+        pattern: "(?i)(approve|retry) now", kind: .Regex
+    }
+    let matcher = StatusMatcher.new(StatusRuleTable.try_new([rule])?)
+    let text = std.text.repeat("still running...\n", 256)
+    assert matcher.evaluate(text).is_none()
+    assert warm_scan(mut matcher, text)
+}

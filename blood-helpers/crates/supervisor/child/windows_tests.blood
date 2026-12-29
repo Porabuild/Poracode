@@ -1,0 +1,18 @@
+namespace provider_child
+
+test "the Windows launch block preserves arguments, empty values and Unicode" {
+    let cmd = std.sys.command("tool.exe")
+    cmd.cwd = "C:\\work area"
+    cmd.args = ["", "a \"b\"", "π", "trailing\\"]
+    let data = encode(cmd, ["KEY=a=b", "EMPTY="])?
+    assert std.bytes.eq(data, "\0C:\\work area\0tool.exe\0\0a \"b\"\0π\0trailing\\\0KEY\0a=b\0EMPTY\0\0")
+    for bad in ["missing", "=invalid", "NAME=bad\0"] { assert (try encode(cmd, [bad.clone()])).is_err() }
+    cmd.args = ["ok", "bad\0"]
+    assert (try encode(cmd, [])).is_err()
+}
+
+test "Windows pipe EOF, startup errors and polling deadlines remain distinct" {
+    assert win_error(-2).kind == .NotFound && win_error(-5).kind == .Denied
+    assert win_error(-121).kind == .TimedOut && win_error(-267).kind == .NotDir
+    for status in [-109i64, -232, -233] { assert win_error(status).kind == .BrokenPipe }
+}

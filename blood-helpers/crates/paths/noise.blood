@@ -1,0 +1,7 @@
+namespace paths
+
+// Use the very same filters as the standalone Git and WSL helpers. A trailing
+// slash asks whether the whole subtree can be skipped during registration.
+pub fn ignored_tree(name: str) -> bool { wire.ignored_tree(name) }
+pub fn project_noise(name: str) -> bool { wire.project_noise(name) }
+pub fn git_noise(name: str) -> bool { wire.git_noise(name) }

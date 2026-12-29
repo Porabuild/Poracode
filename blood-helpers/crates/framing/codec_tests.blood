@@ -1,0 +1,125 @@
+namespace framing
+
+priv const LIMIT: FrameLimit = FrameLimit { max_bytes: 1024 }
+
+test "limit_includes_the_maximum" {
+    let limit = FrameLimit { max_bytes: 4 }
+    assert (try limit.validate(0)).is_ok()
+    assert (try limit.validate(4)).is_ok()
+    assert (try limit.validate(5)) == .Err(.TooLarge { actual: 5, maximum: 4 })
+}
+
+test "json_frames_round_trip" {
+    let json = r#"{"type":"opened","v":5}"#
+    let bytes = encode_json_frame(LIMIT, json)?
+    assert std.bytes.load_u32_be(bytes, 0).to_u64() == json.len()
+    assert bytes.byte(4) == FRAME_KIND_JSON
+    let .Ok(.Some(pair)) = (try decode_frame(LIMIT, bytes)) else { assert false; return }
+    let (frame, consumed) = pair
+    assert consumed == bytes.len() && frame.kind() == FRAME_KIND_JSON
+    let .Json(payload) = frame else { assert false; return }
+    assert std.bytes.cmp(payload, json) == .Equal
+}
+
+test "pty_frames_round_trip_raw_bytes_and_cursors" {
+    let data: Vec<u8> = [255, 0, 27, 91, 51, 50, 109, 195, 169]
+    let bytes = encode_pty_output_frame(LIMIT, "gen-1", 41, 50, data)?
+    let .Ok(.Some(pair)) = (try decode_frame(LIMIT, bytes)) else { assert false; return }
+    let (frame, consumed) = pair
+    assert consumed == bytes.len() && frame.kind() == FRAME_KIND_PTY_OUTPUT
+    let .PtyOutput(output) = frame else { assert false; return }
+    assert std.bytes.cmp(output.exec_id, "gen-1") == .Equal
+    assert output.from_byte == 41 && output.to_byte == 50
+    assert std.bytes.cmp(output.data, data) == .Equal
+}
+
+test "mismatched_cursors_are_refused_on_encode_and_decode" {
+    assert (try encode_pty_output_frame(LIMIT, "gen", 0, 3, "ab")) is .Err(.Invalid(.Mismatch))
+    let bytes = encode_pty_output_frame(LIMIT, "gen", 0, 2, "ab")?
+    bytes.put_u64_be(20, 1)
+    assert (try decode_frame(LIMIT, bytes)) is .Err(.Invalid(.Mismatch))
+    assert (try encode_pty_output_frame(LIMIT, "", 0, 0, "")) is .Err(.Invalid(.EmptyId))
+    assert (try encode_pty_output_frame(LIMIT, "gen", 2, 1, "")) is .Err(.Invalid(.Reversed))
+}
+
+test "the_limit_applies_to_payloads_not_the_header" {
+    let limit = FrameLimit { max_bytes: 8 }
+    let .Ok(maximum) = (try encode_json_frame(limit, "xxxxxxxx")) else { assert false; return }
+    assert maximum.len() == 13
+    assert (try encode_json_frame(limit, "xxxxxxxxx")) is .Err(.TooLarge { actual: 9, maximum: 8 })
+    assert (try encode_pty_output_frame(limit, "gen", 0, 0, "")) is .Err(.TooLarge { actual: 23, maximum: 8 })
+    let header: Vec<u8> = [0, 0, 0, 9, 1]
+    assert (try decode_frame(limit, header)) is .Err(.TooLarge { actual: 9, maximum: 8 })
+}
+
+test "decode_waits_for_the_whole_frame" {
+    let bytes = encode_json_frame(LIMIT, r#"{"a":1}"#)?
+    for cut in 0..bytes.len() {
+        assert decode_frame(LIMIT, bytes.view_range(0, cut))?.is_none()
+    }
+    assert decode_frame(LIMIT, bytes)?.is_some()
+}
+
+test "decoder_handles_partial_reads_and_multiple_frames" {
+    let first = encode_json_frame(LIMIT, r#"{"type":"opened"}"#)?
+    let raw: Vec<u8> = [0, 1, 254, 255]
+    let second = encode_pty_output_frame(LIMIT, "gen-2", 0, 4, raw)?
+    let third = encode_json_frame(LIMIT, r#"{"type":"retired"}"#)?
+    let all = std.bytes.Bytes.new()
+    all.push_bytes(first)
+    all.push_bytes(second)
+    all.push_bytes(third)
+    let d = FrameDecoder.new(LIMIT)
+    let at: u64 = 0
+    let kinds: Vec<u8> = []
+    while at < all.len() {
+        let end = std.num.min(at + 3, all.len())
+        d.push(all.view_range(at, end))
+        while d.next()? is .Some(frame) {
+            kinds.push(frame.kind())
+            if frame is .PtyOutput(output) {
+                assert std.bytes.cmp(output.exec_id, "gen-2") == .Equal
+                assert std.bytes.cmp(output.data, raw) == .Equal
+            }
+        }
+        at = end
+    }
+    let expected: Vec<u8> = [1, 2, 1]
+    assert kinds == expected && d.buffered_len() == 0
+    for i in 0..first.len() {
+        d.push(first.view_range(i, i + 1))
+        assert d.next()?.is_some() == (i + 1 == first.len())
+    }
+    d.push(second.view_range(0, second.len() - 1))
+    assert d.next()?.is_none() && d.buffered_len() > 0
+    d.push(second.view_range(second.len() - 1, second.len()))
+    assert d.next()? is .Some(.PtyOutput(_))
+}
+
+test "decoder_preserves_earlier_frames_when_a_later_one_is_malformed" {
+    let good = encode_json_frame(LIMIT, "{}")?
+    let bad: Vec<u8> = [0, 0, 0, 2, 127, 123, 125]
+    let d = FrameDecoder.new(LIMIT)
+    d.push(good)
+    d.push(bad)
+    assert d.next()? is .Some(.Json(_))
+    assert (try d.next()) is .Err(.Invalid(.UnknownKind))
+    assert d.buffered_len() == bad.len()
+}
+
+test "raw bytes and non-ASCII ids survive all chunk sizes" (seed: u64) {
+    let raw = Vec.filled<u8>(seed % 513, (seed % 256).to_u8())
+    let packet = encode_pty_output_frame(LIMIT, "é🌐", 10, 10 + raw.len(), raw)?
+    let d = FrameDecoder.new(LIMIT)
+    let at: u64 = 0
+    while at < packet.len() {
+        let end = std.num.min(at + 1 + seed % 37, packet.len())
+        d.push(packet.view_range(at, end))
+        if end != packet.len() { assert d.next()?.is_none() }
+        at = end
+    }
+    let .Some(.PtyOutput(output)) = d.next()? else { assert false; return }
+    assert std.bytes.cmp(output.exec_id, "é🌐") == .Equal
+    assert std.bytes.cmp(output.data, raw) == .Equal
+    assert d.buffered_len() == 0
+}

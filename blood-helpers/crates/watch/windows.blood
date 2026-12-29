@@ -1,0 +1,136 @@
+namespace watch
+
+// One outstanding read per watched tree. Only its IOCP completion proves
+// that the kernel has finished with the OVERLAPPED storage. Cancelling an
+// old root never invalidates a new subscription for the same path.
+priv struct WinTree {
+    root: str,
+    dir: std.sys.WinWatchDir,
+    cell: std.sys.WinWatchCell,
+    extended: bool,
+    retiring: bool = false
+}
+
+priv struct Notifications {
+    root: str = "",
+    bytes: std.bytes.Bytes = std.bytes.Bytes.new(),
+    cursor: u64 = 0,
+    extended: bool = false
+}
+
+priv struct Windows {
+    keys: Map<str, u64> = Map.new(),
+    live: Map<u64, WinTree> = Map.new(),
+    next: u64 = 1,
+    completions: Vec<std.sys.WinWatchCompletion> = [],
+    offset: u64 = 0,
+    batch: Notifications = Notifications {}
+}
+
+priv fn dispose(move tree: WinTree) needs { std.sys.Fs } {
+    std.sys.pal_watch_win_close_dir(move tree.dir)
+    std.sys.pal_watch_win_cell_free(move tree.cell)
+}
+
+priv fn win_watch(port: std.sys.WinWatchPort, mut state: Windows, root: str)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let name = folded(root, true)
+    if state.keys.contains(name) { return }
+    if state.next == std.u64.MAX { fail std.sys.io(.Invalid, root) }
+    let key = state.next
+    state.next += 1
+    let .Some(dir) = std.sys.pal_watch_win_open_dir(root) else { fail std.sys.io(.NotFound, root) }
+    errdefer std.sys.pal_watch_win_close_dir(move dir)
+    let .Some(cell) = std.sys.pal_watch_win_cell_alloc() else { fail std.sys.io_of(12, root) }
+    errdefer std.sys.pal_watch_win_cell_free(move cell)
+    if !std.sys.pal_watch_win_iocp_associate(dir, port, key) { fail std.sys.io_of(5, root) }
+    let cap = std.sys.PAL_WATCH_WIN_BUF_CAP
+    let extended = std.sys.pal_watch_win_arm(dir, cell, cap, .Extended).armed
+    if !extended && !std.sys.pal_watch_win_arm(dir, cell, cap, .Basic).armed { fail std.sys.io_of(5, root) }
+    state.keys.insert(name, key)
+    state.live.insert(key, WinTree { root: root.clone(), dir, cell, extended })
+}
+
+priv fn win_unwatch(mut state: Windows, root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(key) = state.keys.remove(folded(root, true)) else { fail std.sys.io(.NotFound, root) }
+    let .Some(tree) = state.live.remove(key) else { fail std.sys.io(.NotFound, root) }
+    if state.batch.root == tree.root { state.batch.bytes.clear(); state.batch.cursor = 0 }
+    tree.retiring = true
+    let _ = std.sys.pal_watch_win_cancel(tree.dir, tree.cell)
+    state.live.insert(key, tree)
+}
+
+priv fn completion(port: std.sys.WinWatchPort, mut state: Windows, timeout: u32)
+    -> Option<std.sys.WinWatchCompletion> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if state.offset == state.completions.len() {
+        let reply = std.sys.pal_watch_win_poll(port, timeout, mut state.completions)
+        state.offset = 0
+        if !reply.ok { fail std.sys.io_of(5, "IOCP") }
+        if reply.timed_out || reply.count == 0 { return .None }
+    }
+    let done = state.completions[state.offset]
+    state.offset += 1
+    .Some(done)
+}
+
+priv fn win_close(move port: std.sys.WinWatchPort, move state: Windows) needs { std.sys.Fs } {
+    for key in state.live.keys() {
+        let .Some(tree) = state.live.get_view(key) else { continue }
+        if !tree.retiring { let _ = std.sys.pal_watch_win_cancel(tree.dir, tree.cell) }
+    }
+    while !state.live.is_empty() {
+        let done = completion(port, mut state, std.sys.PAL_WATCH_WIN_INFINITE) catch {
+            // If the port failed, closing its directory is still required.
+            // The PAL refuses to free any cell that remains in flight.
+            std.sys.IoError { .. } => break
+        }
+        let .Some(item) = done else { break }
+        if state.live.remove(item.key) is .Some(tree) { dispose(move tree) }
+    }
+    for key in state.live.keys() {
+        if state.live.remove(key) is .Some(tree) { dispose(move tree) }
+    }
+    std.sys.pal_watch_win_close_port(move port)
+}
+
+priv fn fill_batch(mut batch: Notifications, tree: WinTree)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let result = std.sys.pal_watch_win_overlapped_result(tree.dir, tree.cell)
+    let n = if result.ok { result.transferred } else { 0u32 }
+    batch.cursor = 0
+    batch.root = tree.root.clone()
+    batch.extended = tree.extended
+    std.sys.pal_watch_win_cell_copy(tree.cell, n.to_u64(), mut batch.bytes)
+    // 1022 (ERROR_NOTIFY_ENUM_DIR) and a zero-length success both request
+    // a scan. Other failures require the owner to rebuild this registration.
+    if !result.ok && result.gle != 1022 { fail std.sys.io_of(5, tree.root) }
+    let mode: std.sys.WinWatchInfoClass = if tree.extended { .Extended } else { .Basic }
+    let armed = std.sys.pal_watch_win_arm(tree.dir, tree.cell, std.sys.PAL_WATCH_WIN_BUF_CAP, mode)
+    if !armed.armed { fail std.sys.io_of(5, tree.root) }
+}
+
+priv fn win_next(port: std.sys.WinWatchPort, mut state: Windows, timeout: i32)
+    -> Option<Event> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let delay = if timeout < 0 { std.sys.PAL_WATCH_WIN_INFINITE } else { timeout.to_u32() }
+    loop {
+        if state.batch.cursor < state.batch.bytes.len() { return .Some(decode_notification(mut state.batch)) }
+        let .Some(done) = completion(port, mut state, delay)? else { return .None }
+        delay = 0
+        let .Some(tree) = state.live.remove(done.key) else { fail std.sys.io_of(5, "IOCP") }
+        if !tree.cell.owns(done.ov_ptr) {
+            state.live.insert(done.key, tree)
+            fail std.sys.io_of(5, "IOCP")
+        }
+        if tree.retiring { dispose(move tree); continue }
+        fill_batch(mut state.batch, tree) catch {
+            e => {
+                let _ = state.keys.remove(folded(tree.root, true))
+                state.batch.bytes.clear()
+                dispose(move tree)
+                fail e
+            }
+        }
+        state.live.insert(done.key, tree)
+        if state.batch.bytes.is_empty() { return .Some(Event { kind: .Rescan, paths: [state.batch.root.clone()] }) }
+    }
+}

@@ -1,0 +1,151 @@
+namespace paths
+
+priv struct Anchor { fd: i64, prefixes: Vec<str> }
+pub linear struct ContainedRoot { priv anchor: Anchor }
+pub linear struct ContainedDir { priv anchor: Anchor, priv fd: i64, priv names: Vec<str> }
+pub linear struct ContainedFile { priv fd: i64 }
+pub linear struct Listing { priv handle: i64 }
+
+// The caller has already authorized the root itself, which can resolve
+// through links. Record both spellings for absolute link targets. Neither
+// spelling will ever be used to reopen the root.
+pub fn ContainedRoot.open(path: str) -> ContainedRoot needs { Native } fails { ContainmentError } {
+    if path.contains("\0") { fail .Refused(.InvalidComponent) }
+    let fd = checked(Native.root(path))?
+    let limit: u64 = if std.os.target() is .Windows { PATH_BYTES } else { 4096 }
+    let buffer = Vec.filled<u8>(limit, 0)
+    let n = Native.real(fd, mut buffer.slice_mut(0, limit))
+    let prefixes: Vec<str> = []
+    if n > 0 && (try path_text(buffer[0..n.to_u64()])) is .Ok(text) {
+        prefixes.push(prefix(text))
+    }
+    if std.path.OsPath.from_str(path).is_absolute() && !prefixes.contains(prefix(path)) {
+        prefixes.push(prefix(path))
+    }
+    ContainedRoot { anchor: Anchor { fd, prefixes } }
+}
+
+pub fn ContainedRoot.close(move root: ContainedRoot) needs { Native } {
+    let ContainedRoot { anchor } = root
+    Native.close(anchor.fd)
+}
+
+pub fn ContainedDir.close(move dir: ContainedDir) needs { Native } {
+    let ContainedDir { anchor, fd, .. } = dir
+    Native.close(fd)
+    Native.close(anchor.fd)
+}
+
+pub fn ContainedFile.close(move file: ContainedFile) needs { Native } {
+    let ContainedFile { fd } = file
+    Native.close(fd)
+}
+
+pub fn Listing.close(move listing: Listing) needs { Native } {
+    let Listing { handle } = listing
+    Native.unlist(handle)
+}
+
+pub fn ContainedRoot.open_file(root: ContainedRoot, relative: str)
+    -> ContainedFile needs { Native } fails { ContainmentError } {
+    ContainedFile { fd: strict(root.anchor.fd, components(relative)?, READ)? }
+}
+
+pub fn ContainedRoot.open_file_follow_contained(root: ContainedRoot, relative: str)
+    -> ContainedFile needs { Native } fails { ContainmentError } {
+    let parts = components(relative)?
+    if std.os.target() is .Windows { fail .Refused(.UnsupportedPlatform) }
+    let pinned = follow(root.anchor, parts, false)?
+    ContainedFile { fd: pinned.fd }
+}
+
+// A directory can outlive its originating root. Give it its own reference
+// to the anchor for later traversal through authorized contained links.
+priv fn directory(anchor: Anchor, move pinned: Pinned) -> ContainedDir needs { Native } fails { ContainmentError } {
+    let copy = checked(Native.dup(anchor.fd)) catch { e => { Native.close(pinned.fd); fail e } }
+    ContainedDir { anchor: Anchor { fd: copy, prefixes: anchor.prefixes.clone() },
+        fd: pinned.fd, names: move pinned.names }
+}
+
+pub fn ContainedRoot.root_dir(root: ContainedRoot) -> ContainedDir needs { Native } fails { ContainmentError } {
+    directory(root.anchor, Pinned { fd: checked(Native.dup(root.anchor.fd))?, names: [] })?
+}
+
+pub fn ContainedRoot.open_dir(root: ContainedRoot, relative: str, policy: LinkPolicy)
+    -> ContainedDir needs { Native } fails { ContainmentError } {
+    let names = components(relative)?
+    let pinned = if policy == .FollowContained { follow(root.anchor, names, true)? }
+        else { Pinned { fd: strict(root.anchor.fd, names, DIRECTORY)?, names } }
+    directory(root.anchor, move pinned)?
+}
+
+pub fn ContainedDir.open_child_dir(dir: ContainedDir, name: str, policy: LinkPolicy)
+    -> ContainedDir needs { Native } fails { ContainmentError } {
+    validate_component(name)?
+    let names = dir.names.clone()
+    names.push(name.clone())
+    let pinned = if policy == .FollowContained { follow(dir.anchor, names, true)? }
+        else { Pinned { fd: checked(Native.open(dir.fd, name, DIRECTORY))?, names } }
+    directory(dir.anchor, move pinned)?
+}
+
+pub fn ContainedDir.open_child_file(dir: ContainedDir, name: str)
+    -> ContainedFile needs { Native } fails { ContainmentError } {
+    validate_component(name)?
+    ContainedFile { fd: checked(Native.open(dir.fd, name, READ))? }
+}
+
+pub fn ContainedDir.metadata(dir: ContainedDir) -> Metadata needs { Native } fails { ContainmentError } {
+    if std.os.target() is .Windows { fail .Refused(.UnsupportedPlatform) }
+    metadata(dir.fd)?
+}
+
+pub fn ContainedFile.metadata(file: ContainedFile) -> Metadata needs { Native } fails { ContainmentError } {
+    metadata(file.fd)?
+}
+
+pub fn ContainedFile.read(file: ContainedFile, mut buffer: [u8]) -> u64 needs { Native } fails { ContainmentError } {
+    checked(Native.read(file.fd, mut buffer))?.to_u64()
+}
+
+pub fn ContainedFile.write_all(file: ContainedFile, data: [u8]) needs { Native } fails { ContainmentError } {
+    let _ = checked(Native.write(file.fd, data))?
+}
+
+pub fn ContainedFile.set_len(file: ContainedFile, size: u64) needs { Native } fails { ContainmentError } {
+    let _ = checked(Native.truncate(file.fd, size))?
+}
+
+// Each enumerator gets an independent kernel cursor. A paged consumer can
+// stop early without buffering the rest of the folder.
+pub fn ContainedDir.list(dir: ContainedDir) -> Listing needs { Native } fails { ContainmentError } {
+    Listing { handle: checked(Native.list(dir.fd))? }
+}
+
+priv fn next_entry(handle: i64, strict_names: bool)
+    -> Option<ContainedEntry> needs { Native } fails { ContainmentError } {
+    let kind = [0u8]
+    let buffer = [0u8; 1024]
+    loop {
+        let n = checked(Native.next(handle, mut kind, mut buffer))?
+        if n == 0 { return .None }
+        let name = path_text(buffer[0..n.to_u64()]) catch {
+            e => { if strict_names { fail e }; continue }
+        }
+        if name == "." || name == ".." { continue }
+        if !strict_names && !valid_part(name, std.os.target() is .Windows) { continue }
+        return .Some(ContainedEntry { name, kind: entry_kind(kind[0]) })
+    }
+}
+
+pub fn Listing.next(mut listing: Listing) -> Option<ContainedEntry> needs { Native } fails { ContainmentError } {
+    next_entry(listing.handle, false)?
+}
+
+pub fn ContainedDir.entries(dir: ContainedDir) -> Vec<ContainedEntry> needs { Native } fails { ContainmentError } {
+    let listing = dir.list()?
+    defer Listing.close(move listing)
+    let entries: Vec<ContainedEntry> = []
+    while listing.next()? is .Some(entry) { entries.push(move entry) }
+    entries
+}

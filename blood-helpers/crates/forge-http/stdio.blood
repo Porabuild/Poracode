@@ -1,0 +1,55 @@
+namespace forge_http
+
+priv fn failure(code: str) -> std.bytes.Bytes from {} {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"ok\":false,\"error\":\"$code\"}")
+    out
+}
+
+priv fn dispatch(raw: [u8], distro: bool) -> std.bytes.Bytes from {}
+    needs { std.sys.Fs, std.sys.Env, std.sys.TlsRoots, transport.Native, Native } fails { Error } {
+    let request = parse_request(raw)?
+    if distro { with_distro_environment(mut request)? }
+    let reply = fetch(request)?
+    reply.encode()?
+}
+
+pub fn answer(raw: [u8], distro: bool) -> std.bytes.Bytes from {}
+    needs { std.sys.Fs, std.sys.Env, std.sys.TlsRoots, transport.Native, Native } {
+    dispatch(raw, distro) catch { reason => failure(reason.code()) }
+}
+
+priv fn Error.code(reason: Error) -> str {
+    match reason {
+        .LargeRequest => "request-too-large",
+        .InvalidRequest => "invalid-request",
+        .ResponseTooLarge => "response-too-large",
+        .InvalidUrl | .InvalidMethod | .InvalidHeaders | .BodyForbidden | .InvalidProxy |
+        .UnsupportedProxy | .InvalidCredentials | .InvalidBypass | .InvalidPort |
+        .MissingRoots | .EmptyRoots | .RequestFailed => "request-failed"
+    }
+}
+
+priv fn serve_with_environment(distro: bool)
+    needs { std.sys.Fs, std.sys.Env, std.sys.TlsRoots, std.sys.Stdio, transport.Native, Native } fails { std.sys.IoError } {
+    let input = std.sys.Stdio.read_all_bytes(MAX_REQUEST_BYTES) catch {
+        std.sys.IoError { kind: .Invalid, .. } => {
+            std.sys.Stdio.write_out_no_sigpipe("{\"ok\":false,\"error\":\"request-too-large\"}\n")?
+            return
+        },
+        _ => ?
+    }
+    let output = answer(input, distro)
+    output.push_byte(10)
+    std.sys.Stdio.write_out_no_sigpipe(output)?
+}
+
+pub fn serve()
+    needs { std.sys.Fs, std.sys.Env, std.sys.TlsRoots, std.sys.Stdio, transport.Native, Native } fails { std.sys.IoError } {
+    serve_with_environment(false)?
+}
+
+pub fn serve_distro_stdio()
+    needs { std.sys.Fs, std.sys.Env, std.sys.TlsRoots, std.sys.Stdio, transport.Native, Native } fails { std.sys.IoError } {
+    serve_with_environment(true)?
+}

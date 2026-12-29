@@ -1,0 +1,49 @@
+namespace framing
+
+// An arbitrary read may contain many frames. Drain next() before reading
+// again, so the only bytes retained across reads are an incomplete frame.
+pub struct FrameDecoder {
+    priv limit: FrameLimit,
+    priv buffer: std.bytes.Bytes,
+    priv start: u64 = 0
+}
+
+pub fn FrameDecoder.new(limit: FrameLimit) -> FrameDecoder {
+    FrameDecoder { limit, buffer: std.bytes.Bytes.with_capacity(std.num.min(limit.max_bytes, 65536)) }
+}
+
+pub fn FrameDecoder.limit(d: FrameDecoder) -> FrameLimit { d.limit }
+
+@budget(max_heap_allocs: 0)
+pub fn FrameDecoder.buffered_len(d: FrameDecoder) -> u64 { d.buffer.len() - d.start }
+
+pub fn FrameDecoder.push(mut d: FrameDecoder, bytes: [u8]) {
+    // When reading and draining at different rates, compact only once the
+    // consumed prefix covers the cost of moving the remaining tail.
+    if d.start > 0 && d.start >= d.buffered_len() {
+        d.buffer.consume(d.start)
+        d.start = 0
+    }
+    d.buffer.push_bytes(bytes)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn FrameDecoder.next(mut d: FrameDecoder) -> Option<Frame> from { d } fails { FrameError } {
+    let .Some(decoded) = decode_frame(d.limit, d.buffer.view_range(d.start, d.buffer.len()))? else { return .None }
+    let (frame, consumed) = decoded
+    d.start += consumed
+    .Some(frame)
+}
+
+@derive(Copy, Eq)
+pub struct Header { pub length: u64, pub kind: u8 }
+
+// A channel accepting a subset of kinds can reject an unsupported kind
+// before waiting for a body, without weakening generic frame decoding.
+@budget(max_heap_allocs: 0)
+pub fn FrameDecoder.header(d: FrameDecoder) -> Option<Header> fails { FrameError } {
+    if d.buffered_len() < FRAME_HEADER_BYTES { return .None }
+    let length = std.bytes.load_u32_be(d.buffer, d.start).to_u64()
+    d.limit.validate(length)?
+    .Some(Header { length, kind: d.buffer.byte(d.start + 4) })
+}

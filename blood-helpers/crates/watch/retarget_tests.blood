@@ -1,0 +1,25 @@
+namespace watch
+
+@target(os: "linux", os: "macos")
+test "a renamed watch ancestor cannot widen directory coverage" {
+    provide { paths.Native, Inotify, std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
+        provide { Live } {
+            let tmp = std.r#test.TempDir.new()?
+            defer std.r#test.TempDir.close(move tmp)?
+            let root = if std.os.target() is .MacOs {
+                std.sys.pal_watch_darwin_canonical(tmp.path()) ?? tmp.path()
+            } else { tmp.path() }
+            let path = "$root/project/known/child"
+            std.sys.Fs.make_dir_all("$path/visible")?
+            std.sys.Fs.make_dir_all("$root/outside/child/private")?
+            let before: Vec<str> = []
+            children(path, mut before)?
+            assert before == ["$path/visible"]
+            std.sys.Fs.rename("$root/project/known", "$root/original")?
+            std.os.symlink("$root/outside", "$root/project/known")?
+            let after: Vec<str> = []
+            children(path, mut after)?
+            assert after.is_empty()
+        }
+    }
+}

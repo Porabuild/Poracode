@@ -1,0 +1,31 @@
+namespace paths
+
+@target(os: "macos", os: "linux")
+test "an open directory stays bound to its original target across a rename" {
+    provide { Native, std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = if std.os.target() is .MacOs {
+            std.sys.pal_watch_darwin_canonical(tmp.path()) ?? tmp.path()
+        } else { tmp.path() }
+        std.sys.Fs.make_dir_all("$root/parent/inner")?
+        std.sys.Fs.make_dir_all("$root/replacement/other")?
+        std.sys.Fs.write("$root/parent/file", b"omit")?
+        let pin = DirectoryPin.open("$root/parent")?
+        defer DirectoryPin.close(move pin)
+        std.sys.Fs.rename("$root/parent", "$root/moved")?
+        std.os.symlink("$root/replacement", "$root/parent")?
+        assert pin.subdirectories()? == ["inner"]
+        assert pin.subdirectories()? == ["inner"]
+        for path in ["$root/parent", "$root/parent/other", "$root/moved/../replacement", "", "nul\0"] {
+            if (try DirectoryPin.open(path)) is .Ok(unexpected) {
+                DirectoryPin.close(move unexpected)
+                assert false
+            }
+        }
+        if std.os.target() is .Linux {
+            let listing = std.sys.Fs.list(pin.linux_proc_path())?
+            assert listing.len() == 2
+        }
+    }
+}

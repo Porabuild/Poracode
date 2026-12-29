@@ -1,0 +1,13 @@
+Package {
+    name: "terminal"
+    deps: [Dep { name: "wire", caps: [] }]
+    caps: []
+    ffi: Ffi {
+        symbols: [
+            "pc_term_owner_pid", "pc_term_absent", "pc_term_signal_group",
+            "pc_term_stat", "pc_term_open", "pc_term_next", "pc_term_close",
+            "pc_term_pin", "pc_term_release", "pc_term_signal", "pc_term_wait"
+        ]
+        linux: Link { c_sources: ["session_linux.c"] }
+    }
+}

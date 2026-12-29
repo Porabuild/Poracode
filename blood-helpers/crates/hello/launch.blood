@@ -1,0 +1,97 @@
+namespace hello
+
+// Keep these in host memory only. An immutable capture prevents a later
+// environment change from silently switching one child to another build.
+pub const OVERRIDES: [(str, str); 7] = [
+    ("PORACODE_CREDSTORE_BIN", "credstore"),
+    ("PORACODE_USAGE_SCANNER_BIN", "usage-scanner"),
+    ("PORACODE_RELAY_BIN", "relay"),
+    ("PORACODE_GIT_HELPER_BIN", "git-helper"),
+    ("PORACODE_MCP_RELAY_BIN", "mcp-relay"),
+    ("PORACODE_EXECD_PATH", "execd"),
+    ("PORACODE_EXECD_BIN", "execd")
+]
+
+priv const CONTROLS: [str; 5] = [
+    "PORACODE_HELPER_BACKEND", "PORACODE_HELPER_RESOURCES",
+    "PORACODE_DESKTOP_HELPER_BACKEND", "PORACODE_HELPER_FALLBACK",
+    "PORACODE_PINNED_SERVICE_V2"
+]
+
+@budget(max_heap_allocs: 0)
+pub fn host_only(name: str) -> bool {
+    for key in CONTROLS { if std.text.eq_ignore_ascii_case(name, key) { return true } }
+    for (key, _) in OVERRIDES { if std.text.eq_ignore_ascii_case(name, key) { return true } }
+    false
+}
+
+pub struct Launch { priv inputs: Map<str, str> }
+
+pub fn capture() -> Launch needs { std.sys.Env } {
+    let inputs: Map<str, str> = Map.new()
+    for key in CONTROLS {
+        if std.sys.Env.var(key) is .Some(value) { inputs.insert(key.clone(), value) }
+    }
+    for (key, _) in OVERRIDES {
+        if std.sys.Env.var(key) is .Some(value) { inputs.insert(key.clone(), value) }
+    }
+    Launch { inputs }
+}
+
+pub fn Launch.input(launch: Launch, key: str) -> Option<str> {
+    if launch.inputs.get_view(key) is .Some(value) { .Some(value.to_owned()) } else { .None }
+}
+
+pub fn Launch.pinned_service(launch: Launch) -> bool {
+    launch.input("PORACODE_PINNED_SERVICE_V2") == .Some("1")
+}
+
+pub fn Launch.backend_override(launch: Launch) -> Option<bool> {
+    if launch.pinned_service() { return .Some(false) }
+    match launch.input("PORACODE_HELPER_BACKEND") {
+        .Some("blood") => .Some(true),
+        .Some("rust") => .Some(false),
+        _ => .None
+    }
+}
+
+priv fn absolute(path: str) -> bool {
+    if path.contains("\0") { return false }
+    if std.os.target() is .Windows { return std.path.is_fully_qualified_win(path) }
+    std.path.is_abs_in(.Posix, path)
+}
+
+pub fn resources_dir(exe: str) -> Option<str> {
+    if !absolute(exe) { return .None }
+    let flavor = wire.path_flavor()
+    let target = std.path.parent_view_in(flavor, exe)?
+    let hostd = std.path.parent_view_in(flavor, target)?
+    let root = std.path.parent_view_in(flavor, hostd)?
+    if std.path.file_name_view_in(flavor, hostd)? != "hostd" { return .None }
+    let name = std.path.file_name_view_in(flavor, root)?
+    if name == "resources" { return .Some(root.to_owned()) }
+    if name == "Resources" && std.os.target() is .MacOs {
+        let parent = std.path.parent_view_in(flavor, root)?
+        if std.path.file_name_view_in(flavor, parent)? == "Contents" { return .Some(root.to_owned()) }
+    }
+    .None
+}
+
+pub fn Launch.resources(launch: Launch, hostd: Option<str>) -> Option<str> {
+    if hostd is .Some(exe) && resources_dir(exe) is .Some(root) { return .Some(root) }
+    let path = launch.input("PORACODE_HELPER_RESOURCES")?
+    if absolute(path) { .Some(path) } else { .None }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn blood_path(path: str) -> bool {
+    let flavor = wire.path_flavor()
+    let start: u64 = 0
+    for i in 0..=path.len() {
+        if i == path.len() || std.path.is_sep_in(flavor, path.byte(i)) {
+            if i - start == 13 && std.text.eq_ignore_ascii_case(path[start..i], "blood-helpers") { return true }
+            start = i + 1
+        }
+    }
+    false
+}

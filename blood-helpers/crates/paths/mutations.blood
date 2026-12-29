@@ -1,0 +1,159 @@
+namespace paths
+
+// Validate the full request before touching disk. The Windows reference
+// refuses mutations and no-follow stat until the corresponding NT operations
+// are implemented. Keep the same explicit refusal instead of path-based I/O.
+priv fn mutable_path(name: str) -> Vec<str> fails { ContainmentError } {
+    let parts = components(name)?
+    if std.os.target() is .Windows { fail .Refused(.UnsupportedPlatform) }
+    parts
+}
+
+priv struct Parent { fd: i64, name: str }
+
+priv fn parent_of(root: ContainedRoot, move parts: Vec<str>) -> Parent needs { Native } fails { ContainmentError } {
+    let name = parts.pop() catch { std.NotFound { .. } => fail .Refused(.NotRelative) }
+    Parent { fd: strict(root.anchor.fd, parts, DIRECTORY)?, name }
+}
+
+pub fn ContainedRoot.stat_no_follow(root: ContainedRoot, path: str)
+    -> Metadata needs { Native } fails { ContainmentError } {
+    let p = parent_of(root, mutable_path(path)?)?
+    defer Native.close(p.fd)
+    let info = FileInfo {}
+    let _ = checked(Native.stat_at(p.fd, p.name, mut info))?
+    describe(info)
+}
+
+// Opening for write deliberately leaves the original bytes intact. The
+// caller compares metadata, then writes and truncates through this handle.
+pub fn ContainedRoot.open_file_write(root: ContainedRoot, path: str)
+    -> ContainedFile needs { Native } fails { ContainmentError } {
+    ContainedFile { fd: strict(root.anchor.fd, mutable_path(path)?, WRITE)? }
+}
+
+pub fn ContainedRoot.create_file_new(root: ContainedRoot, path: str)
+    -> ContainedFile needs { Native } fails { ContainmentError } {
+    let p = parent_of(root, mutable_path(path)?)?
+    defer Native.close(p.fd)
+    ContainedFile { fd: checked(Native.open(p.fd, p.name, CREATE))? }
+}
+
+priv fn enter(parent: i64, name: str) -> i64 needs { Native } fails { ContainmentError } {
+    let child = Native.open(parent, name, ENTER)
+    if child != -2 { return checked(child)? }
+    let _ = checked(Native.change(parent, name, 0))?
+    checked(Native.open(parent, name, ENTER))?
+}
+
+pub fn ContainedRoot.create_dir(root: ContainedRoot, path: str, recursive: bool)
+    needs { Native } fails { ContainmentError } {
+    let parts = mutable_path(path)?
+    if !recursive {
+        let p = parent_of(root, move parts)?
+        defer Native.close(p.fd)
+        let _ = checked(Native.change(p.fd, p.name, 0))?
+        return
+    }
+    let current = checked(Native.dup(root.anchor.fd))?
+    for part in parts {
+        let child = try enter(current, part)
+        Native.close(current)
+        current = child?
+    }
+    Native.close(current)
+}
+
+pub fn ContainedRoot.remove_file(root: ContainedRoot, path: str) needs { Native } fails { ContainmentError } {
+    let p = parent_of(root, mutable_path(path)?)?
+    defer Native.close(p.fd)
+    let _ = checked(Native.change(p.fd, p.name, 1))?
+}
+
+pub fn ContainedRoot.remove_dir(root: ContainedRoot, path: str) needs { Native } fails { ContainmentError } {
+    let p = parent_of(root, mutable_path(path)?)?
+    defer Native.close(p.fd)
+    let _ = checked(Native.change(p.fd, p.name, 2))?
+}
+
+priv struct Level {
+    fd: i64,
+    name: str,
+    remaining: Vec<ContainedEntry> = []
+}
+
+priv fn descend(parent: i64, name: str) -> Level needs { Native } fails { ContainmentError } {
+    let fd = checked(Native.open(parent, name, DIRECTORY))?
+    errdefer Native.close(fd)
+    let listing = checked(Native.list(fd))?
+    defer Native.unlist(listing)
+    let level = Level { fd, name: name.clone() }
+    // Read the complete directory first. Deleting while readdir is in
+    // progress can invalidate the scan position. Never address a lossy name.
+    while next_entry(listing, true)? is .Some(entry) { level.remaining.push(move entry) }
+    level.remaining.reverse()
+    level
+}
+
+priv fn close_levels(stack: Vec<Level>) needs { Native } {
+    for level in stack { Native.close(level.fd) }
+}
+
+pub fn ContainedRoot.remove_dir_all(root: ContainedRoot, path: str) needs { Native } fails { ContainmentError } {
+    let p = parent_of(root, mutable_path(path)?)?
+    defer Native.close(p.fd)
+    // An explicit stack keeps recursion off the host stack. Every deletion
+    // addresses exactly one child of a live directory handle. An exchanged
+    // symlink is unlinked as a leaf, including a swap during descent.
+    let stack: Vec<Level> = [descend(p.fd, p.name)?]
+    defer close_levels(stack)
+    while !stack.is_empty() {
+        let i = stack.len() - 1
+        let parent = stack[i].fd
+        let popped = try stack[i].remaining.pop()
+        if (move popped) is .Ok(entry) {
+            if entry.kind == .Directory {
+                let child = descend(parent, entry.name) catch {
+                    ContainmentError.Refused(.ReparsePoint) | ContainmentError.Refused(.WrongKind) | ContainmentError.Io(2) => {
+                        let _ = checked(Native.change(parent, entry.name, 1))?
+                        continue
+                    },
+                    e => fail e
+                }
+                stack.push(move child)
+            } else {
+                let _ = checked(Native.change(parent, entry.name, 1))?
+            }
+        } else {
+            let from = if i == 0 { p.fd } else { stack[i - 1].fd }
+            let _ = checked(Native.change(from, stack[i].name, 2))?
+            Native.close(parent)
+            stack.truncate(i)
+        }
+    }
+}
+
+priv fn rename_checked(root: ContainedRoot, from: str, to: str, exclusive: bool)
+    needs { Native } fails { ContainmentError } {
+    let old = components(from)?
+    let new = components(to)?
+    if std.os.target() is .Windows { fail .Refused(.UnsupportedPlatform) }
+    let src = parent_of(root, move old)?
+    defer Native.close(src.fd)
+    let dst = parent_of(root, move new)?
+    defer Native.close(dst.fd)
+    let info = FileInfo {}
+    // These checks enforce the link policy. Containment itself relies only
+    // on pinned parents and the rename syscall never following either leaf.
+    if Native.stat_at(src.fd, src.name, mut info) == 0 && info.kind == 2 { fail .Refused(.ReparsePoint) }
+    if !exclusive && Native.stat_at(dst.fd, dst.name, mut info) == 0 && info.kind == 2 { fail .Refused(.ReparsePoint) }
+    let _ = checked(Native.rename(src.fd, src.name, dst.fd, dst.name, if exclusive { 1 } else { 0 }))?
+}
+
+pub fn ContainedRoot.rename(root: ContainedRoot, from: str, to: str) needs { Native } fails { ContainmentError } {
+    rename_checked(root, from, to, false)?
+}
+
+pub fn ContainedRoot.move_no_replace(root: ContainedRoot, from: str, to: str) needs { Native } fails { ContainmentError } {
+    rename_checked(root, from, to, true)?
+}

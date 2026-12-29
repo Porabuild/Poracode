@@ -1,0 +1,99 @@
+namespace forge_http
+
+test "rejects_non_https_and_credential_bearing_urls" {
+    for url in ["http://forge.example/api", "https://user:secret@forge.example/api", "https://forge.example/api#token"] {
+        assert (try validate(Request { url: url.clone(), method: "GET" })) is .Err(.InvalidUrl)
+    }
+}
+
+test "a_delete_may_carry_a_body_and_a_read_may_not" {
+    provide { Native, transport.Native, std.sys.TlsRoots.Empty, std.sys.Env.Empty, std.sys.MemFs } {
+        let request = Request { url: "https://127.0.0.1:1/api", method: "GET", body: .Some("{}") }
+        assert (try fetch(request)) is .Err(.BodyForbidden)
+        request.method = "DELETE"
+        assert (try fetch(request)) is .Err(.RequestFailed)
+    }
+}
+
+test "rejects_unsupported_proxy_schemes" {
+    let target = std.url.parse("https://forge.example/api")?
+    assert (try proxy_for(target, .Some("socks5://proxy.example:1080"), .None)) is .Err(.UnsupportedProxy)
+}
+
+test "matches_port_qualified_no_proxy_entries_to_the_target_port" {
+    let target = std.url.parse("https://forge.example/api")?
+    assert matching_no_proxy_hosts("forge.example:443,internal.example:80,.corp", target)? == ["forge.example", ".corp"]
+    assert matching_no_proxy_hosts("[::1]:443,::2,[::3]:1234", target)? == ["[::1]", "::2"]
+    assert (try matching_no_proxy_hosts("forge.example:99999", target)) is .Err(.InvalidPort)
+    assert (try matching_no_proxy_hosts("forge.example:q", target)) is .Err(.InvalidBypass)
+}
+
+test "bypasses_proxy_for_ip_ranges" {
+    let target = std.url.parse("https://192.168.1.40/api")?
+    assert ip_range_bypasses_proxy("192.168.1.1-192.168.1.100", target)
+    assert !ip_range_bypasses_proxy("192.168.1.1-192.168.1.20", target)
+    assert proxy_for(target, .Some("invalid"), .Some("192.168.1.40-192.168.1.40"))?.is_none()
+}
+
+test "distro_helper_rejects_caller_supplied_proxy_configuration" {
+    provide { std.sys.Env.Test } {
+        let r = Request { url: "https://forge.example/api", method: "GET",
+            proxy_url: .Some("http://windows-proxy.example:8080") }
+        assert (try with_distro_environment(mut r)) is .Err(.InvalidRequest)
+        r.proxy_url = .None
+        r.no_proxy = .Some("")
+        assert (try with_distro_environment(mut r)) is .Err(.InvalidRequest)
+        r.no_proxy = .None
+        std.sys.Env.Test.set("HTTPS_PROXY", "http://local:8000")
+        std.sys.Env.Test.set("https_proxy", "http://other:9000")
+        std.sys.Env.Test.set("no_proxy", "example")
+        std.sys.Env.Test.set("NODE_OPTIONS", "--use-env-proxy-wrong")
+        with_distro_environment(mut r)?
+        assert r.proxy_url.is_none() && r.no_proxy.is_none()
+        std.sys.Env.Test.set("NODE_OPTIONS", "--inspect\t--use-env-proxy\n")
+        with_distro_environment(mut r)?
+        assert r.proxy_url == .Some("http://local:8000") && r.no_proxy == .Some("example")
+    }
+}
+
+test "strict request schema rejects duplicates and keeps the last map entry" {
+    let req = parse_request(r#"{"method":"GET","url":"https://host/","headers":{"a":"x","a":"y"}}"#)?
+    assert req.headers.lookup("a") == .Some("y")
+    let arr = parse_request(r#"["https://host/","POST",{},"body"]"#)?
+    assert arr.body == .Some("body")
+    for raw in [r#"{"url":"x","headers":{},"method":"GET","url":"z"}"#,
+        r#"{"url":"x","headers":{},"method":"GET","extra":0}"#,
+        r#"["x","GET",{"a":1}]"#, r#"["x","GET",{},null,null,null,null]"#,
+        r#"{"method":"GET","url":"x"}"#, "{}", "{"] {
+        assert (try parse_request(raw)) is .Err(.InvalidRequest)
+    }
+}
+
+test "bypass patterns stay scoped and case insensitive" {
+    let target = std.url.parse("https://host.example:444/api")?
+    let .Some(route) = proxy_for(target, .Some("https://user:p%40ss@proxy.example"),
+        .Some(".example:444,other.example:443,*.corp,prefix*,exact"))? else { assert false; return }
+    assert route.is_no_proxy("HOST.EXAMPLE") && route.is_no_proxy("exact") && route.is_no_proxy("prefix.a")
+    assert !route.is_no_proxy("example") && !route.is_no_proxy("notexact") && !route.is_no_proxy("corp")
+    assert route.endpoint == "https://user:p%40ss@proxy.example:443"
+    assert (try proxy_for(target, .Some("https://proxy/a"), .None)) is .Err(.InvalidProxy)
+    assert (try proxy_for(target, .Some("http://%ff@proxy/"), .None)) is .Err(.InvalidCredentials)
+}
+
+test "line breaks, oversized fields and unsupported methods stop before dispatch" {
+    let request = Request { url: "https://example.invalid", method: "GET" }
+    request.headers.insert("X-Test", "line\r\nAuthorization: stolen")
+    assert (try validate(request)) is .Err(.InvalidHeaders)
+    request.headers.insert("X-Test", std.text.repeat("x", MAX_HEADER_BYTES - 6))
+    assert (try validate(request)).is_ok()
+    request.headers.insert("X-Test", std.text.repeat("x", MAX_HEADER_BYTES - 5))
+    assert (try validate(request)) is .Err(.InvalidHeaders)
+    request.method = "TRACE"
+    assert (try validate(request)) is .Err(.InvalidMethod)
+}
+
+test "bypass ports are exact" (seed: u64) {
+    let port = seed % 65534 + 1
+    let target = std.url.parse("https://example.invalid:$port/")?
+    assert matching_no_proxy_hosts("self:$port,other:${port + 1}", target)? == ["self"]
+}

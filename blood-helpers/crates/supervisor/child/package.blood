@@ -1,0 +1,12 @@
+Package {
+    name: "provider_child"
+    caps: []
+    ffi: Ffi {
+        symbols: [
+            "pc_sup_launch", "pc_sup_pid", "pc_sup_peek", "pc_sup_read", "pc_sup_write",
+            "pc_sup_end", "pc_sup_status", "pc_sup_kill", "pc_sup_close"
+        ]
+        windows: Link { c_sources: ["job.c"], libs: ["kernel32"] }
+    }
+    test_caps: [.Process, .Fs, .Clock, .Env]
+}

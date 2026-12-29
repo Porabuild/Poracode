@@ -1,0 +1,146 @@
+namespace terminal
+
+pub const MAX_OSC_BODY_BYTES: u64 = 65536
+priv const MAX_CUF_SPACES: u64 = 8192
+
+pub struct AnsiChunk { pub text: str = "", pub events: Vec<OscEvent> = [] }
+
+@derive(Copy, Eq)
+priv enum Escape { Ground, Esc, Intermediate, Csi, Osc, EndOsc, Other, EndOther }
+
+// CSI can span any number of reads. Only the syntax class and clamped column
+// count affect output. Never retain the parameter string itself.
+@derive(Copy)
+priv struct Layout {
+    numeric: bool = true,
+    columns: bool = true,
+    count: u64 = 0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn layout_param(mut data: Layout, c: u32) {
+    if c >= 48 && c <= 57 {
+        data.count = std.num.min(MAX_CUF_SPACES, data.count * 10 + (c - 48).to_u64())
+    } else {
+        data.columns = false
+        if c != 59 { data.numeric = false }
+    }
+}
+
+priv fn finish_csi(layout: Layout, c: u32, mut text: str) {
+    if (c == 72 || c == 102) && layout.numeric { text.push("\n") }
+    if c == 67 && layout.columns {
+        let n = std.num.max(1u64, layout.count)
+        let spaces = "                                                                "
+        while n >= spaces.len() { text.push(spaces); n -= spaces.len() }
+        text.push(spaces[0..n])
+    }
+}
+
+pub struct AnsiStripper {
+    priv state: Escape = .Ground,
+    priv body: str = "",
+    priv overflow: bool = false,
+    priv layout: Layout = Layout {},
+    priv preserve: bool = false
+}
+
+pub fn AnsiStripper.new() -> AnsiStripper { AnsiStripper {} }
+pub fn AnsiStripper.new_preserving_layout() -> AnsiStripper { AnsiStripper { preserve: true } }
+pub fn AnsiStripper.with_layout_preservation(preserve: bool) -> AnsiStripper { AnsiStripper { preserve } }
+pub fn AnsiStripper.preserve_layout(s: AnsiStripper) -> bool { s.preserve }
+
+pub fn AnsiStripper.set_preserve_layout(mut s: AnsiStripper, preserve: bool) {
+    s.preserve = preserve
+    s.layout = Layout {}
+}
+
+pub fn AnsiStripper.reset(mut s: AnsiStripper) {
+    s.state = .Ground
+    clear_body(mut s)
+    s.layout = Layout {}
+}
+
+priv fn clear_body(mut s: AnsiStripper) {
+    // UPSTREAM(blood/str-clear-vm): str.clear() needs a native runtime in tape tests.
+    s.body = ""
+    s.overflow = false
+}
+
+priv fn osc_char(mut s: AnsiStripper, c: u32) {
+    // The limit is checked before appending each whole scalar.
+    if s.body.len() < MAX_OSC_BODY_BYTES { s.body.push_scalar(c) }
+    else { s.overflow = true }
+}
+
+priv fn finish_osc(mut s: AnsiStripper, mut out: AnsiChunk) {
+    if !s.overflow && parse_osc(s.body) is .Some(event) { out.events.push(event) }
+    clear_body(mut s)
+    s.state = .Ground
+}
+
+priv fn control(mut s: AnsiStripper, c: u32, mut out: AnsiChunk) {
+    match s.state {
+        .Ground => {},
+        .Esc | .Intermediate => {
+            if s.state == .Esc && c == 91 { s.layout = Layout {}; s.state = .Csi }
+            else if s.state == .Esc && c == 93 { s.state = .Osc }
+            else if s.state == .Esc && (c == 80 || c == 88 || c == 94 || c == 95) { s.state = .Other }
+            else if c >= 32 && c <= 47 { s.state = .Intermediate }
+            else {
+                s.state = .Ground
+                if c < 48 || c > 126 { out.text.push_scalar(c) }
+            }
+        },
+        .Csi => {
+            if c >= 32 && c <= 63 {
+                if s.preserve { layout_param(mut s.layout, c) }
+            } else {
+                if c < 64 || c > 126 { out.text.push_scalar(c) }
+                else if s.preserve { finish_csi(s.layout, c, mut out.text) }
+                s.state = .Ground
+            }
+        },
+        .Osc | .EndOsc => {
+            if s.state == .EndOsc {
+                if c == 92 { finish_osc(mut s, mut out); return }
+                // A bare ESC is part of the payload.
+                osc_char(mut s, 27)
+                s.state = .Osc
+            }
+            if c == 7 { finish_osc(mut s, mut out) }
+            else if c == 27 { s.state = .EndOsc }
+            else { osc_char(mut s, c) }
+        },
+        .Other => {
+            if c == 7 { s.state = .Ground }
+            else if c == 27 { s.state = .EndOther }
+        },
+        .EndOther => { s.state = if c == 92 { .Ground } else { .Other } }
+    }
+}
+
+// Append to the caller's batch. In normal text only ESC has special meaning,
+// so long printable runs are copied once, with no intermediate scalar vector.
+pub fn AnsiStripper.push_into(mut s: AnsiStripper, chunk: str, mut out: AnsiChunk) {
+    let at: u64 = 0
+    while at < chunk.len() {
+        if s.state == .Ground {
+            let end = std.bytes.find_byte(chunk, at, chunk.len(), 27)
+            out.text.push(chunk[at..end])
+            if end == chunk.len() { break }
+            s.state = .Esc
+            at = end + 1
+        } else {
+            let scalar = std.text.decode_char_bounded(chunk, at, chunk.len())
+            control(mut s, scalar.c.to_u64().to_u32(), mut out)
+            at += scalar.len
+        }
+    }
+}
+
+pub fn AnsiStripper.push(mut s: AnsiStripper, chunk: str) -> AnsiChunk {
+    let out = AnsiChunk {}
+    s.push_into(chunk, mut out)
+    out
+}

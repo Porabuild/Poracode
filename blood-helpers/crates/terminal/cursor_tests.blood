@@ -1,0 +1,139 @@
+namespace terminal
+
+priv fn offsets(bytes: u64, units: u64) -> TextCursor {
+    TextCursor { bytes: ByteOffset { value: bytes }, utf16: Utf16Offset { value: units } }
+}
+
+test "advances_raw_bytes_and_arbitrary_utf16_units_independently" {
+    let c = TextCursor {}.checked_advance(7, [97u16, 0xd83d, 0xde00, 0xe9])
+    assert c == .Some(offsets(7, 4))
+    assert offsets(7, 4).checked_advance(1, [0xd800u16, 97, 0xdc00]) == .Some(offsets(8, 7))
+    let empty: Vec<u16> = []
+    assert TextCursor {}.checked_advance(3, empty) == .Some(offsets(3, 0))
+}
+
+test "rejects_offset_overflow" {
+    let empty: Vec<u16> = []
+    assert offsets(std.u64.MAX, 0).checked_advance(1, empty).is_none()
+    assert offsets(0, std.u64.MAX).checked_advance(0, [0xd800u16]).is_none()
+    let d = Utf8StreamDecoder.with_cursor(offsets(std.u64.MAX - 1, std.u64.MAX))
+    assert d.push("abc").len() == 3 && d.cursor() == offsets(std.u64.MAX, std.u64.MAX)
+}
+
+test "utf16_helpers_count_surrogate_pairs_as_two_units" {
+    assert utf16_len("A👩\u{200d}💻B") == 7
+    assert utf16_code_units("👩") == [0xd83du16, 0xdc69]
+    assert utf16_code_units("").is_empty()
+}
+
+test "decoder_counts_ascii_empty_and_control_chunks" {
+    let d = Utf8StreamDecoder.new()
+    assert d.push("Hello") == [72u16, 101, 108, 108, 111]
+    assert d.push("").is_empty()
+    assert d.push("\r\n") == [13u16, 10]
+    assert d.push([0xefu8, 0xbb, 0xbf, 0]) == [0xfeffu16, 0]
+    assert d.cursor() == offsets(11, 9)
+    assert d.pending_bytes().len() == 0
+}
+
+test "decoder_holds_multibyte_sequences_across_chunks" {
+    let d = Utf8StreamDecoder.new()
+    assert d.push([0xe4u8]).is_empty()
+    assert d.pending_bytes().len() == 1 && d.pending_bytes()[0] == 0xe4
+    assert d.push([0xb8u8]).is_empty()
+    assert d.push("").is_empty()
+    assert d.push([0xadu8]) == [20013u16]
+    assert d.cursor() == offsets(3, 1)
+    let combining = Utf8StreamDecoder.new()
+    assert combining.push([101u8, 0xcc]) == [101u16]
+    assert combining.push([0x81u8]) == [769u16]
+    assert combining.cursor() == offsets(3, 2)
+}
+
+test "decoder_counts_astral_scalars_as_two_units" {
+    let d = Utf8StreamDecoder.new()
+    let text = "👩🏽\u{200d}💻"
+    assert d.push(text) == [0xd83du16, 0xdc69, 0xd83c, 0xdffd, 0x200d, 0xd83d, 0xdcbb]
+    assert d.cursor() == offsets(text.len(), 7)
+}
+
+test "decoder_replaces_malformed_utf8_like_node" {
+    let d = Utf8StreamDecoder.new()
+    assert d.push([0xe2u8, 0x82, 65]) == [0xfffdu16, 65]
+    assert d.push([0xedu8, 0xa0, 0x80]) == [0xfffdu16, 0xfffd, 0xfffd]
+    assert d.push([0xe2u8, 0x82]).is_empty()
+    assert d.finish() == [0xfffdu16]
+    assert d.cursor() == offsets(8, 6)
+    assert d.push([0xedu8, 0xa0]).is_empty()
+    assert d.finish() == [0xfffdu16, 0xfffd]
+    assert d.finish().is_empty()
+}
+
+test "decoder_resumes_from_a_nonzero_cursor" {
+    let d = Utf8StreamDecoder.with_cursor(offsets(10, 5))
+    assert d.push("é") == [233u16]
+    assert d.cursor() == offsets(12, 6)
+}
+
+// Deterministic corpus for guarded native runs. The VM fuzzer also supplies
+// raw bytes and split points independently.
+priv fn draw(mut seed: u64, limit: u64) -> u64 {
+    seed = (seed % 4294967296 * 1664525 + 1013904223) % 4294967296
+    (seed >> 8) % limit
+}
+
+priv fn check_splits(raw: [u8], mut rng: u64, cuts: u64) -> Vec<u16> needs { std.test.Asserts } {
+    let d = Utf8StreamDecoder.new()
+    let out: Vec<u16> = []
+    let at: u64 = 0
+    for _ in 0..cuts {
+        let end = at + draw(mut rng, 64) % (raw.len() - at + 1)
+        d.push_into(raw[at..end], mut out)
+        assert d.cursor() == offsets(end, out.len())
+        assert d.pending_bytes().len() <= 3
+        at = end
+    }
+    d.push_into(raw[at..raw.len()], mut out)
+    assert d.cursor() == offsets(raw.len(), out.len())
+    out.append_copy(d.finish())
+    assert d.pending_bytes().len() == 0
+    assert d.cursor() == offsets(raw.len(), out.len())
+    out
+}
+
+test "valid_utf8_is_chunk_boundary_invariant" (seed: u64) {
+    let rng = seed
+    let text = ""
+    let count = draw(mut rng, 128)
+    for _ in 0..count {
+        let c = draw(mut rng, 0x110000).to_u32()
+        if c < 0xd800 || c > 0xdfff { text.push_scalar(c) }
+    }
+    let cuts = draw(mut rng, 16)
+    let emitted = check_splits(text, mut rng, cuts)
+    assert emitted.len() == utf16_len(text)
+    assert emitted == utf16_code_units(text)
+}
+
+test "arbitrary_bytes_never_panic_and_match_single_shot" (seed: u64) {
+    let rng = seed
+    let raw: Vec<u8> = []
+    let count = draw(mut rng, 256)
+    for _ in 0..count { raw.push(draw(mut rng, 256).to_u8()) }
+    let d = Utf8StreamDecoder.new()
+    let single = d.push(raw)
+    single.append_copy(d.finish())
+    let cuts = draw(mut rng, 24)
+    assert check_splits(raw, mut rng, cuts) == single
+}
+
+test "text_cursor_checked_advance_handles_boundaries" (seed: u64) {
+    let rng = seed
+    let a = if draw(mut rng, 2) == 1 { std.u64.MAX - draw(mut rng, 17) } else { draw(mut rng, 10000) }
+    let b = if draw(mut rng, 2) == 1 { std.u64.MAX - draw(mut rng, 17) } else { draw(mut rng, 10000) }
+    let bytes = draw(mut rng, 32)
+    let units = draw(mut rng, 32)
+    let result = offsets(a, b).checked_advance(bytes, Vec.filled<u16>(units, 65))
+    if a > std.u64.MAX - bytes || b > std.u64.MAX - units { assert result.is_none() }
+    else { assert result == .Some(offsets(a + bytes, b + units)) }
+}

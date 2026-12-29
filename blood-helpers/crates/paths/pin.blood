@@ -1,0 +1,33 @@
+namespace paths
+
+// UPSTREAM(blood/dirfd-layer-windows): share the existing handle walk
+// with the POSIX watcher. Reject links even in the first component.
+// A rename cannot retarget an established listing or subscription.
+pub linear struct DirectoryPin { priv fd: i64 }
+
+pub fn DirectoryPin.open(path: str) -> DirectoryPin needs { Native } fails { ContainmentError } {
+    if std.os.target() is .Windows { fail .Refused(.UnsupportedPlatform) }
+    if path.is_empty() || path.contains("\0") { fail .Refused(.InvalidComponent) }
+    let parts = split(path, false)
+    if parts.contains("..") { fail .Refused(.EscapesRoot) }
+    let base = checked(Native.root(if path.starts_with("/") { "/" } else { "." }))?
+    defer Native.close(base)
+    DirectoryPin { fd: strict(base, parts, DIRECTORY)? }
+}
+
+pub fn DirectoryPin.close(move pin: DirectoryPin) needs { Native } {
+    let DirectoryPin { fd } = move pin
+    Native.close(fd)
+}
+
+pub fn DirectoryPin.linux_proc_path(pin: DirectoryPin) -> str { "/proc/self/fd/${pin.fd}" }
+
+pub fn DirectoryPin.subdirectories(pin: DirectoryPin) -> Vec<str> needs { Native } fails { ContainmentError } {
+    let listing = Listing { handle: checked(Native.list(pin.fd))? }
+    defer Listing.close(move listing)
+    let names: Vec<str> = []
+    while next_entry(listing.handle, true)? is .Some(entry) {
+        if entry.kind == .Directory { names.push(entry.name) }
+    }
+    names
+}

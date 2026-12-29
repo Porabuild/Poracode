@@ -1,0 +1,35 @@
+namespace paths
+
+// Consume a linear handle even on a failed expectation. A regression must
+// never leave a live directory handle pointing into the test tree.
+priv fn file_error(move result: Result<ContainedFile, ContainmentError>) -> Option<ContainmentError> needs { Native } {
+    match result {
+        .Ok(file) => { ContainedFile.close(move file); .None },
+        .Err(reason) => .Some(reason)
+    }
+}
+
+priv fn dir_error(move result: Result<ContainedDir, ContainmentError>) -> Option<ContainmentError> needs { Native } {
+    match result {
+        .Ok(dir) => { ContainedDir.close(move dir); .None },
+        .Err(reason) => .Some(reason)
+    }
+}
+
+priv fn read_text(move file: ContainedFile) -> str needs { Native } fails { ContainmentError } {
+    defer ContainedFile.close(move file)
+    let buf = [0u8; 1024]
+    let n = file.read(mut buf)?
+    path_text(buf[0..n])?
+}
+
+// Use junctions on Windows, where creating a symlink can require elevated
+// rights. Only fixture paths and constant arguments are passed to cmd.
+priv fn dir_link(target: str, link: str)
+    needs { std.os.Libc, std.sys.Process } fails { std.os.Errno, std.sys.IoError, std.sys.Nonzero } {
+    if std.os.target() is .Windows {
+        let cmd = std.sys.command("cmd.exe")
+        cmd.args = ["/d", "/c", "mklink", "/J", std.text.replace(link, "/", "\\"), std.text.replace(target, "/", "\\")]
+        let _ = std.sys.Process.run(cmd)?
+    } else { std.os.symlink(target, link)? }
+}

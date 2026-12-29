@@ -1,0 +1,9 @@
+Package {
+    name: "watch"
+    deps: [Dep { name: "wire", caps: [] }, Dep { name: "paths", caps: [], allow_ffi: true }]
+    caps: [.Fs]
+    test_caps: [.Env, .Clock]
+    ffi: Ffi {
+        symbols: ["inotify_add_watch", "read"]
+    }
+}

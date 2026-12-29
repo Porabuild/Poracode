@@ -1,0 +1,64 @@
+namespace hello
+
+priv fn valid_caps(value: std.json.Value) -> bool {
+    let .Some(caps) = value.get_view("capabilities") else { return true }
+    if !caps.is_array() { return false }
+    for i in 0..caps.len() {
+        let .Some(v) = caps.at_view(i) else { return false }
+        if !v.is_str() { return false }
+    }
+    true
+}
+
+priv fn has(value: std.json.Value, field: str, wanted: str) -> bool {
+    let .Some(items) = value.get_view(field) else { return false }
+    if !items.is_array() { return false }
+    for i in 0..items.len() {
+        if items.at_view(i) is .Some(entry) && entry.as_str_view() is .Some(s) && s == wanted { return true }
+    }
+    false
+}
+
+priv fn executor_caps(value: std.json.Value, inventory: bool) -> bool {
+    for cap in ["executor-inventory-v2", "epoch-barrier-v1", "pipe-custody-v1",
+        "mutual-hmac-v1", "lease-renewal-v1", "execution-readoption-v1",
+        "stream-writeback-v1", "pipe-stderr-merge-v1", "pipe-stderr-tail-v1"] {
+        if !has(value, "capabilities", cap) { return false }
+    }
+    let platform: [str; 3] = if std.os.target() is .Windows {
+        ["windows-conpty-v2", "named-job-custody-v1", "named-pipe-custody-v1"]
+    } else { ["posix-pty-v1", "process-group-custody-v1", "unix-socket-custody-v1"] }
+    for cap in platform { if !has(value, "capabilities", cap) { return false } }
+    !inventory || has(value, "capabilities", "executor-inventory-pages-v1")
+}
+
+priv fn validate(spec: Spec, value: std.json.Value, inventory: bool) -> bool {
+    let version = if inventory { 6u64 } else { spec.protocol }
+    if wire.string(value, "helper") != "poracode-${spec.slot}" ||
+        wire.string(value, "helperVersion") != spec.version ||
+        wire.string(value, "platform") != wire.platform() ||
+        wire.string(value, "arch") != host_arch() ||
+        wire.field(value, protocol_key(spec.slot)).as_u64() != .Some(version) || !valid_caps(value) {
+        return false
+    }
+    match spec.slot {
+        "credstore" => {
+            let backend = wire.string(value, "backend")
+            match std.os.target() {
+                .MacOs => backend == "macos-keychain" && has(value, "capabilities", "macos-keychain-write-v1"),
+                .Windows => backend == "windows-dpapi",
+                .Linux => backend == "linux-secret-service",
+                .Wasm => false
+            }
+        },
+        "mcp-relay" => {
+            if value.get_view("protocolVersion").is_some() { return false }
+            for key in ["probe", "httpRelay", "scopedLaunch"] {
+                if wire.field(value, key).as_bool() != .Some(true) { return false }
+            }
+            true
+        },
+        "execd" => executor_caps(value, inventory),
+        _ => true
+    }
+}

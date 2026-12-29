@@ -1,0 +1,106 @@
+namespace hello
+
+priv const MAX_BINARY: u64 = 64 * 1024 * 1024
+priv const MAX_SETTINGS: u64 = 16 * 1024 * 1024
+
+priv fn read_json(path: str, limit: u64) -> Option<std.json.Value> needs { std.sys.Fs } {
+    let meta = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return .None }
+    if meta.kind != .File || meta.len == 0 || meta.len > limit { return .None }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, limit) catch { std.sys.IoError { .. } => return .None }
+    if bytes.len() != meta.len { return .None }
+    .Some(wire.parse(bytes) catch { std.json.Bad { .. } => return .None })
+}
+
+pub fn saved_blood(root: str) -> bool needs { std.sys.Fs } {
+    let .Some(settings) = read_json(wire.path(root, "settings.json"), MAX_SETTINGS) else { return false }
+    wire.string(settings, "bloodHelpersBackend") == "blood"
+}
+
+priv fn installed(root: str, with_wsl: bool) -> Vec<Image> needs { std.sys.Fs } {
+    let result: Vec<Image> = []
+    for spec in move specs(wire.platform()) { result.push(Image { spec }) }
+    if with_wsl {
+        for spec in SPECS {
+            if spec.slot != "hook" && spec.slot != "wslfs" && spec.slot != "wslexec" { continue }
+            let manifest = read_json(manifest_path(spec, root), HELLO_BYTES) ?? .Null
+            for foreign in WSL_TARGETS {
+                let image = Image { spec: spec.clone(), foreign: foreign.clone() }
+                if has(manifest, "targets", foreign) || (std.sys.Fs.exists(executable(image, root)) ?? false) {
+                    result.push(image)
+                }
+            }
+        }
+    }
+    result
+}
+
+// The manifest may vouch for a digest but never supplies a launch path.
+// Reject links at each level, including the helper set itself.
+priv fn complete(image: Image, root: str) -> bool needs { std.sys.Fs } {
+    let folder = wire.path(root, image.spec.dir)
+    let parent = wire.path(folder, target(image))
+    let outer = if image.spec.dir.starts_with("wsl-helpers/") { wire.path(root, "wsl-helpers") } else { root.clone() }
+    for path in [root.clone(), outer, folder, parent] {
+        let stat = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return false }
+        if stat.kind != .Dir { return false }
+    }
+    for path in [manifest_path(image.spec, root), executable(image, root)] {
+        let stat = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return false }
+        if stat.kind != .File || stat.len == 0 { return false }
+    }
+    true
+}
+
+priv fn digest_file(path: str, size: u64) -> Option<(str, std.sys.Stat)> needs { std.sys.Fs, oscrypto.Native } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) catch { std.sys.IoError { .. } => return .None }
+    defer std.sys.Fs.close_quiet(move fd)
+    let before = std.sys.Fs.stat_fd(fd) catch { std.sys.IoError { .. } => return .None }
+    if before.kind != .File || before.len != size || std.sys.Fs.native_fd(fd).is_none() { return .None }
+    let digest = if std.os.target() is .Windows {
+        (std.os.with_win32_handle(fd.borrow()) { handle => oscrypto.sha256_file(handle.to_i64()) })?
+    } else { oscrypto.sha256_file(fd.borrow().raw_fd().to_i64()) }
+    let after = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return .None }
+    if before != after { return .None }
+    .Some((std.enc.hex_str(digest?), after))
+}
+
+priv fn artifact(image: Image, manifest: std.json.Value) -> Option<std.json.Value> {
+    let spec = image.spec
+    if wire.string(manifest, "helperVersion") != spec.version ||
+        wire.field(manifest, protocol_key(spec.slot)).as_u64() != .Some(spec.protocol) {
+        return .None
+    }
+    let platform = target(image)
+    if spec.slot == "execd" || spec.version_only {
+        let record = wire.field(wire.field(manifest, "targets"), platform)
+        if wire.field(manifest, "formatVersion").as_u64() != .Some(1) ||
+            wire.string(record, "relativePath") != "$platform/${filename(image)}" { return .None }
+        return .Some(record)
+    }
+    if wire.string(manifest, "helper") != "poracode-${spec.slot}" || !has(manifest, "targets", platform) { return .None }
+    .Some(wire.field(wire.field(manifest, "artifacts"), platform))
+}
+
+priv struct Stamp { binary: std.sys.Stat, manifest: std.sys.Stat }
+
+priv fn verify_bytes(image: Image, root: str) -> Option<Stamp> needs { std.sys.Fs, oscrypto.Native } {
+    let path = manifest_path(image.spec, root)
+    let stamp = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return .None }
+    let manifest = read_json(path, HELLO_BYTES)?
+    let record = artifact(image, manifest)?
+    let limit = if image.spec.slot == "execd" || image.spec.version_only { 8388608u64 } else { MAX_BINARY }
+    let size = wire.field(record, "bytes").as_u64()?
+    if size == 0 || size > limit { return .None }
+    let (digest, binary) = digest_file(executable(image, root), size)?
+    if digest == wire.string(record, "sha256") { .Some(Stamp { binary, manifest: stamp }) } else { .None }
+}
+
+// The digest stage can finish before the probe worker is scheduled. Refuse
+// replacements while it waited, including a new manifest or a linked parent.
+// As in the Rust owner, the installation must stay immutable during launch.
+priv fn unchanged(image: Image, root: str, stamp: Stamp) -> bool needs { std.sys.Fs } {
+    if !complete(image, root) { return false }
+    let manifest = std.sys.Fs.lstat(manifest_path(image.spec, root)) catch { std.sys.IoError { .. } => return false }
+    let binary = std.sys.Fs.lstat(executable(image, root)) catch { std.sys.IoError { .. } => return false }
+    binary == stamp.binary && manifest == stamp.manifest
+}

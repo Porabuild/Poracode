@@ -1,0 +1,66 @@
+namespace paths
+
+test "an_ignored_folder_ignores_everything_below_it" {
+    let parts: Vec<str> = ["", ".git", "objects", "logs", "worktrees", "topic", "refs", "index", "index.lock",
+        "fsmonitor--daemon", ".watchman-cookie-1", "node_modules", "dist", "build", "target", "x86_64-linux",
+        "debug", ".poracode", ".cache", "src"]
+    let ignored: u64 = 0
+    let filters: Vec<fn(str) -> bool> = [project_noise, git_noise, ignored_tree]
+    for a in parts {
+        for b in parts {
+            for c in parts {
+                let folder = ""
+                for part in [a.clone(), b.clone(), c.clone()] {
+                    if !part.is_empty() { folder.push(part); folder.push("/") }
+                }
+                for filter in filters {
+                    if !filter(folder) { continue }
+                    ignored += 1
+                    for part in parts {
+                        if part.is_empty() { continue }
+                        assert filter("$folder$part")
+                        assert filter("$folder$part/x")
+                    }
+                }
+            }
+        }
+    }
+    assert ignored > 1000
+}
+
+test "project_noise_keeps_git_changes_that_matter" {
+    for name in [".git", ".git/", ".git/HEAD", ".git/index", ".git/refs/heads/dist/x", ".git/worktrees/topic/",
+        ".git/worktrees/topic/HEAD", "node_modules", "src/"] {
+        assert !project_noise(name)
+    }
+    for name in [".git/objects/", ".git/index.lock", ".git/worktrees/topic/logs/", "vendor/lib/.git/HEAD",
+        "node_modules/", ".poracode/worktrees/", "app/node_modules/pkg/index.js"] {
+        assert project_noise(name)
+    }
+}
+
+test "build_gate_writes_are_quiet_but_similarly_named_refs_are_not" {
+    for name in ["poracode-heavy-gate", "poracode-heavy-gate/slot-0/heartbeat", "poracode-heavy-gate/fast/slot-1/owner.json"] {
+        assert git_noise(name)
+    }
+    assert !git_noise("refs/heads/poracode-heavy-gate")
+    assert !git_noise("poracode-heavy-gate-other/heartbeat")
+}
+
+test "read_only_git_activity_is_quiet_in_both_git_directories" {
+    for base in ["", "worktrees/topic/"] {
+        for name in ["fsmonitor--daemon/cookies/123-4", "fsmonitor--daemon.ipc", "FETCH_HEAD.lock",
+            "FETCH_HEAD", "logs/HEAD", "index.lock"] {
+            assert git_noise("$base$name")
+        }
+        for name in ["refs/heads/fsmonitor--daemon", "HEAD", "config", "packed-refs", "refs/remotes/origin/main"] {
+            assert !git_noise("$base$name")
+        }
+    }
+}
+
+test "index_changes_are_observable_but_lock_files_are_noise" {
+    assert !git_noise("index")
+    assert git_noise("index.lock")
+    assert !git_noise("HEAD")
+}

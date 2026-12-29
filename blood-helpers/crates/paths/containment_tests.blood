@@ -1,0 +1,183 @@
+namespace paths
+
+test "reads_nested_files_through_the_contained_walk" {
+    provide { Native, std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        std.sys.Fs.make_dir_all(tmp.join("a/b")?)?
+        std.sys.Fs.write(tmp.join("a/b/c.txt")?, b"deep contents")?
+        let root = ContainedRoot.open(tmp.path())?
+        defer ContainedRoot.close(move root)
+        assert read_text(root.open_file("a/b/c.txt")?)? == "deep contents"
+    }
+}
+
+test "enumerates_entries_with_kinds" {
+    provide { Native, std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        std.sys.Fs.write(tmp.join("plain.txt")?, b"x")?
+        std.sys.Fs.create_dir(tmp.join("subdir")?)?
+        std.sys.Fs.write(tmp.join("subdir/inner.txt")?, b"inner")?
+        dir_link(tmp.join("subdir")?, tmp.join("linked")?)?
+        let root = ContainedRoot.open(tmp.path())?
+        defer ContainedRoot.close(move root)
+        let dir = root.root_dir()?
+        defer ContainedDir.close(move dir)
+        let kinds: Map<str, EntryKind> = Map.new()
+        for item in move dir.entries()? { kinds.insert(move item.name, item.kind) }
+        assert kinds.lookup("plain.txt") == .Some(.File)
+        assert kinds.lookup("subdir") == .Some(.Directory)
+        assert kinds.lookup("linked") == .Some(.Symlink)
+    }
+}
+
+test "child_opens_chain_from_enumerated_dirs" {
+    provide { Native, std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        std.sys.Fs.make_dir_all(tmp.join("top/mid")?)?
+        std.sys.Fs.write(tmp.join("top/mid/leaf.txt")?, b"leaf")?
+        let root = ContainedRoot.open(tmp.path())?
+        defer ContainedRoot.close(move root)
+        let top = root.open_dir("top", .Reject)?
+        defer ContainedDir.close(move top)
+        let mid = top.open_child_dir("mid", .Reject)?
+        defer ContainedDir.close(move mid)
+        assert read_text(mid.open_child_file("leaf.txt")?)? == "leaf"
+        for hostile in ["../leaf", "a/b", "a\\b", "x\0", "", ".", ".."] {
+            assert file_error(try mid.open_child_file(hostile)) == .Some(.Refused(.InvalidComponent))
+            assert dir_error(try top.open_child_dir(hostile, .Reject)) == .Some(.Refused(.InvalidComponent))
+        }
+    }
+}
+
+test "reject_policy_refuses_junctions_at_every_position" {
+    provide { Native, std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        std.sys.Fs.make_dir_all(tmp.join("real")?)?
+        std.sys.Fs.write(tmp.join("real/file.txt")?, b"x")?
+        dir_link(tmp.join("real")?, tmp.join("linkdir")?)?
+        let root = ContainedRoot.open(tmp.path())?
+        defer ContainedRoot.close(move root)
+        assert dir_error(try root.open_dir("linkdir", .Reject)).is_some()
+        assert file_error(try root.open_file("linkdir/file.txt")).is_some()
+    }
+}
+
+test "follow_contained_resolves_contained_junctions" {
+    provide { Native, std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        std.sys.Fs.make_dir_all(tmp.join("real")?)?
+        std.sys.Fs.write(tmp.join("real/file.txt")?, b"inside")?
+        dir_link(tmp.join("real")?, tmp.join("linkdir")?)?
+        let root = ContainedRoot.open(tmp.path())?
+        defer ContainedRoot.close(move root)
+        let dir = root.open_dir("linkdir", .FollowContained)?
+        defer ContainedDir.close(move dir)
+        assert dir.entries()?.len() == 1
+        assert read_text(dir.open_child_file("file.txt")?)? == "inside"
+        assert file_error(try root.open_file("linkdir/file.txt")).is_some()
+    }
+}
+
+test "follow_contained_refuses_escapes" {
+    provide { Native, std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        std.sys.Fs.create_dir(tmp.join("in")?)?
+        std.sys.Fs.create_dir(tmp.join("inside")?)?
+        std.sys.Fs.write(tmp.join("inside/secret.txt")?, b"secret")?
+        dir_link(tmp.join("inside")?, tmp.join("in/outlink")?)?
+        let root = ContainedRoot.open(tmp.join("in")?)?
+        defer ContainedRoot.close(move root)
+        assert dir_error(try root.open_dir("outlink", .FollowContained)) == .Some(.Refused(.EscapesRoot))
+    }
+}
+
+test "link_loops_hit_the_depth_bound" {
+    provide { Native, std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        std.sys.Fs.create_dir(tmp.join("loopdir")?)?
+        dir_link(tmp.path(), tmp.join("loopdir/self")?)?
+        let root = ContainedRoot.open(tmp.path())?
+        defer ContainedRoot.close(move root)
+        assert dir_error(try root.open_dir("loopdir/self/self/self/self", .FollowContained)).is_some()
+        let deep = std.text.repeat("loopdir/self/", 64)
+        let refusal = dir_error(try root.open_dir(deep, .FollowContained))
+        if std.os.target() is .Windows { assert refusal == .Some(.Refused(.DepthLimit)) }
+        else { assert refusal == .Some(.Refused(.ReparsePoint)) }
+    }
+}
+
+test "case_and_separator_aliases_stay_contained" {
+    assert components_in("subdir/file.txt", true)? == ["subdir", "file.txt"]
+    provide { Native, std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        std.sys.Fs.create_dir(tmp.join("SubDir")?)?
+        std.sys.Fs.write(tmp.join("SubDir/File.TXT")?, b"aliased")?
+        let root = ContainedRoot.open(tmp.path())?
+        defer ContainedRoot.close(move root)
+        if std.os.target() is .Windows {
+            assert read_text(root.open_file("subdir\\file.txt")?)? == "aliased"
+        } else {
+            assert read_text(root.open_file("SubDir//File.TXT")?)? == "aliased"
+            assert file_error(try root.open_file("SubDir\\File.TXT")) == .Some(.Refused(.InvalidComponent))
+        }
+    }
+}
+
+test "independent_enumerations_do_not_share_scan_state" {
+    provide { Native, std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        for i in 0..40 { std.sys.Fs.write(tmp.join("file$i")?, b"x")? }
+        let root = ContainedRoot.open(tmp.path())?
+        defer ContainedRoot.close(move root)
+        let first = root.root_dir()?
+        defer ContainedDir.close(move first)
+        let second = root.root_dir()?
+        defer ContainedDir.close(move second)
+        let list = first.list()?
+        defer Listing.close(move list)
+        assert list.next()?.is_some()
+        assert first.entries()?.len() == 40
+        assert second.entries()?.len() == 40
+        let n: u64 = 0
+        while list.next()?.is_some() { n += 1 }
+        assert n == 39
+    }
+}
+
+test "relative_symlinks_resolve_inside_the_root" {
+    provide { Native, std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        std.sys.Fs.create_dir(tmp.join("holder")?)?
+        std.sys.Fs.create_dir(tmp.join("real")?)?
+        std.sys.Fs.write(tmp.join("real/file")?, b"target")?
+        let root = ContainedRoot.open(tmp.path())?
+        defer ContainedRoot.close(move root)
+        let holder = root.open_dir("holder", .Reject)?
+        defer ContainedDir.close(move holder)
+        if (try std.os.symlink("../real", tmp.join("holder/rel")?)).is_ok() {
+            let child = holder.open_child_dir("rel", .FollowContained)?
+            defer ContainedDir.close(move child)
+            assert read_text(child.open_child_file("file")?)? == "target"
+        } else {
+            // Windows without symlink privilege still checks target replay.
+            assert std.os.target() is .Windows
+            let walk = Walk { names: ["holder"] }
+            let todo: Vec<str> = []
+            expand(root.anchor, mut walk, mut todo, "..\\real", false)?
+            assert todo == ["real"]
+            let child = root.open_dir(todo[0], .Reject)?
+            defer ContainedDir.close(move child)
+            assert read_text(child.open_child_file("file")?)? == "target"
+        }
+    }
+}

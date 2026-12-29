@@ -1,0 +1,140 @@
+namespace watch
+
+priv struct Stream {
+    root: str,
+    physical: str,
+    context: std.sys.DarwinWatchCtx
+}
+
+priv struct Darwin {
+    streams: Vec<Stream> = [],
+    cursor: u64 = 0,
+    scratch: std.bytes.Bytes = std.bytes.Bytes.new(),
+    pending: DarwinFlags = DarwinFlags {},
+    path: str = "",
+    origin: str = ""
+}
+
+priv fn darwin_watch(h: std.sys.DarwinWatchHandles, mut state: Darwin, root: str)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    for i in 0..state.streams.len() { if state.streams[i].root == root { return } }
+    let .Some(physical) = std.sys.pal_watch_darwin_canonical(root) else { fail std.sys.io(.NotFound, root) }
+    if !real_directory(physical) { fail std.sys.io(.NotDir, root) }
+    let .Some(context) = std.sys.pal_watch_darwin_stream_open(h, physical) else { fail std.sys.io_of(5, root) }
+    state.streams.push(Stream { root: root.clone(), physical, context })
+}
+
+priv fn darwin_unwatch(h: std.sys.DarwinWatchHandles, mut state: Darwin, root: str)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    for i in 0..state.streams.len() {
+        if state.streams[i].root != root { continue }
+        let stream = state.streams.swap_remove(i) catch { std.NotFound { .. } => fail std.sys.io(.NotFound, root) }
+        if state.origin == root { state.pending = DarwinFlags {}; state.path = ""; state.origin = "" }
+        std.sys.pal_watch_darwin_stream_stop(h, stream.context)
+        std.sys.pal_watch_darwin_queue_barrier(h)
+        std.sys.pal_watch_darwin_ctx_free(move stream.context)
+        return
+    }
+    fail std.sys.io(.NotFound, root)
+}
+
+priv fn darwin_close(move h: std.sys.DarwinWatchHandles, move state: Darwin) needs { std.sys.Fs } {
+    // All callbacks share one serial queue. Stop every producer before a
+    // single barrier, then free the pinned rings and finally the wake pipe.
+    for i in 0..state.streams.len() { std.sys.pal_watch_darwin_stream_stop(h, state.streams[i].context) }
+    std.sys.pal_watch_darwin_queue_barrier(h)
+    for stream in move state.streams { std.sys.pal_watch_darwin_ctx_free(move stream.context) }
+    std.sys.pal_watch_darwin_close(move h)
+}
+
+// A single FSEvents record can report several changes. Preserve notify's
+// create, rename, metadata, data and remove order even when coalesced.
+@derive(Copy)
+priv struct DarwinFlags {
+    kinds: [Change; 12] = [Change.Modified; 12],
+    count: u64 = 0,
+    index: u64 = 0
+}
+
+priv fn DarwinFlags.add(mut group: DarwinFlags, kind: Change) {
+    group.kinds[group.count] = kind
+    group.count += 1
+}
+
+@budget(max_heap_allocs: 0)
+priv fn translate(flags: u32) -> DarwinFlags {
+    let group = DarwinFlags {}
+    if flags & 0x10 != 0 { return group } // HistoryDone
+    if flags & 0x0f != 0 { group.add(.Rescan) }
+    let folder = flags & std.sys.PAL_WATCH_DARWIN_ITEM_IS_DIR != 0
+    let file = flags & 0x00010000 != 0
+    let removed: Change = if folder { .RemovedFolder } else if file { .RemovedFile } else { .Removed }
+    let root = flags & std.sys.PAL_WATCH_DARWIN_ROOT_CHANGED != 0
+    let rename = flags & std.sys.PAL_WATCH_DARWIN_ITEM_RENAMED != 0
+    let gone = flags & std.sys.PAL_WATCH_DARWIN_ITEM_REMOVED != 0
+    if root { group.add(if gone { removed } else if rename { .RenamedFrom } else { .Removed }) }
+    if flags & std.sys.PAL_WATCH_DARWIN_MOUNT != 0 { group.add(.Added) }
+    if flags & std.sys.PAL_WATCH_DARWIN_UNMOUNT != 0 { group.add(.Removed) }
+    if flags & std.sys.PAL_WATCH_DARWIN_ITEM_CREATED != 0 {
+        group.add(if folder { .AddedFolder } else if file { .AddedFile } else { .Added })
+    }
+    if !root && rename { group.add(.Renamed) }
+    for mask in [std.sys.PAL_WATCH_DARWIN_ITEM_INODE_META_MOD, std.sys.PAL_WATCH_DARWIN_ITEM_FINDER_INFO_MOD,
+        std.sys.PAL_WATCH_DARWIN_ITEM_CHANGE_OWNER, std.sys.PAL_WATCH_DARWIN_ITEM_XATTR_MOD,
+        std.sys.PAL_WATCH_DARWIN_ITEM_MODIFIED] {
+        if flags & mask != 0 { group.add(.Modified) }
+    }
+    if !root && gone { group.add(removed) }
+    group
+}
+
+priv fn darwin_pending(mut state: Darwin) -> Option<Event> {
+    if state.pending.index == state.pending.count { return .None }
+    let kind = state.pending.kinds[state.pending.index]
+    state.pending.index += 1
+    let path = if state.pending.index == state.pending.count { std.mem.replace(mut state.path, "") }
+        else { state.path.clone() }
+    .Some(Event { kind, paths: [path] })
+}
+
+priv fn darwin_ready(mut state: Darwin) -> Option<Event> needs { std.sys.Fs } {
+    if state.pending.index < state.pending.count { return darwin_pending(mut state) }
+    // Round-robin across independent FSEvents rings so one noisy tree
+    // cannot starve the other projects.
+    for i in 0..state.streams.len() {
+        if state.cursor >= state.streams.len() { state.cursor = 0 }
+        let .Some(stream) = state.streams.get_view(state.cursor) else { continue }
+        state.cursor += 1
+        if std.sys.pal_watch_darwin_take_overrun(stream.context) != 0 {
+            return .Some(Event { kind: .Rescan, paths: [stream.root.clone()] })
+        }
+        let .Some(record) = std.sys.pal_watch_darwin_next(stream.context, mut state.scratch) else { continue }
+        let actions = translate(record.flags)
+        if actions.count == 0 { continue }
+        let raw = std.text.from_utf8_slice(state.scratch) catch {
+            std.Malformed { .. } => return .Some(Event { kind: .Rescan, paths: [stream.root.clone()] })
+        }
+        if raw.is_empty() { return .Some(Event { kind: .Rescan, paths: [stream.root.clone()] }) }
+        let path = raw
+        if stream.root != stream.physical {
+            if path == stream.physical { path = stream.root.clone() }
+            else if path.starts_with("${stream.physical}/") {
+                path = "${stream.root}${path[stream.physical.len()..path.len()]}"
+            }
+        }
+        if actions.count == 1 { return .Some(Event { kind: actions.kinds[0], paths: [path] }) }
+        state.pending = actions
+        state.path = move path
+        state.origin = stream.root.clone()
+        return darwin_pending(mut state)
+    }
+    .None
+}
+
+priv fn darwin_next(h: std.sys.DarwinWatchHandles, mut state: Darwin, timeout: i32)
+    -> Option<Event> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let found = darwin_ready(mut state)
+    if found.is_some() { return found }
+    if !std.sys.pal_watch_darwin_wait(h, timeout)? { return .None }
+    darwin_ready(mut state)
+}

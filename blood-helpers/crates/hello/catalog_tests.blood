@@ -1,0 +1,110 @@
+namespace hello
+
+priv fn set_field(value: std.json.Value, key: str, replacement: std.json.Value) -> std.json.Value {
+    let builder = std.json.object()
+    if value is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] != key { builder.push(keys[i], values[i]) }
+        }
+    }
+    builder.push(key, replacement)
+    std.json.ObjectBuilder.finish(move builder)
+}
+
+priv fn fixture_frame(spec: Spec, inventory: bool) -> std.json.Value {
+    let value = std.json.object()
+    value.push("helper", .Str("poracode-${spec.slot}"))
+    value.push("helperVersion", .Str(spec.version.clone()))
+    value.push("platform", .Str(wire.platform()))
+    value.push("arch", .Str(host_arch()))
+    value.push(protocol_key(spec.slot), std.json.Value.from_u64(if inventory { 6 } else { spec.protocol }))
+    match spec.slot {
+        "execd" => {
+            let flags: Vec<str> = ["executor-inventory-v2", "epoch-barrier-v1", "pipe-custody-v1",
+                "mutual-hmac-v1", "lease-renewal-v1", "execution-readoption-v1",
+                "stream-writeback-v1", "pipe-stderr-merge-v1", "pipe-stderr-tail-v1"]
+            if std.os.target() is .Windows {
+                flags.push("windows-conpty-v2")
+                flags.push("named-job-custody-v1")
+                flags.push("named-pipe-custody-v1")
+            } else {
+                flags.push("posix-pty-v1")
+                flags.push("process-group-custody-v1")
+                flags.push("unix-socket-custody-v1")
+            }
+            if inventory { flags.push("executor-inventory-pages-v1") }
+            let items = std.buf.new<std.json.Value>()
+            for flag in move flags { items.push(.Str(flag)) }
+            value.push("capabilities", .List { items })
+        },
+        "credstore" => {
+            let backend = match std.os.target() {
+                .MacOs => "macos-keychain",
+                .Windows => "windows-dpapi",
+                _ => "linux-secret-service"
+            }
+            value.push("backend", .Str(backend))
+            if std.os.target() is .MacOs {
+                value.push("capabilities", .List { items: std.buf.one<std.json.Value>(.Str("macos-keychain-write-v1")) })
+            }
+        },
+        "mcp-relay" => {
+            for flag in ["probe", "scopedLaunch", "httpRelay"] { value.push(flag, .Bool(true)) }
+        },
+        _ => {}
+    }
+    std.json.ObjectBuilder.finish(move value)
+}
+
+test "verifies_every_slot_including_config_version_and_inventory_capability" {
+    for spec in SPECS {
+        if spec.version_only { continue }
+        let valid = fixture_frame(spec, false)
+        assert validate(spec, valid, false)
+        for key in ["helper", "helperVersion", "platform", "arch", protocol_key(spec.slot)] {
+            assert !validate(spec, set_field(valid, key, .Str("wrong")), false)
+        }
+        assert !validate(spec, set_field(valid, "capabilities", .Bool(true)), false)
+        if spec.slot == "execd" {
+            assert validate(spec, fixture_frame(spec, true), true)
+            assert !validate(spec, set_field(valid, "protocolVersion", std.json.Value.from_u64(6)), true)
+        }
+        if spec.slot == "mcp-relay" {
+            assert !validate(spec, set_field(valid, "protocolVersion", std.json.Value.from_u64(1)), false)
+            for key in ["probe", "scopedLaunch", "httpRelay"] {
+                assert !validate(spec, set_field(valid, key, .Bool(false)), false)
+            }
+        }
+    }
+}
+
+test "each_platform_requires_its_own_programs" {
+    let common = specs("darwin")
+    let linux = specs("linux")
+    let windows = specs("win32")
+    assert common.len() == 8
+    assert linux.len() == 10 && windows.len() == 10
+    for i in 0..8 {
+        assert common[i].slot == linux[i].slot
+        assert common[i].slot == windows[i].slot
+    }
+    assert linux[8].slot == "wslfs" && linux[9].slot == "wslexec"
+    assert windows[8].slot == "service-launcher" && windows[9].slot == "pty-job-owner"
+    assert known_slot("execd") && !known_slot("anything-else")
+}
+
+test "old_unknown_and_invalid_settings_never_request_blood" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("settings.json")?
+        assert !saved_blood(dir.path())
+        for data in [r#"{"themeMode":"dark"}"#, r#"{"bloodHelpersBackend":true}"#,
+            r#"{"bloodHelpersBackend":"future"}"#, "{"] {
+            std.sys.Fs.write(path, std.bytes.of_str(data))?
+            assert !saved_blood(dir.path())
+        }
+        std.sys.Fs.write(path, std.bytes.of_str(r#"{"bloodHelpersBackend":"blood"}"#))?
+        assert saved_blood(dir.path())
+    }
+}
