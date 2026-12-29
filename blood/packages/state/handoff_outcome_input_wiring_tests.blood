@@ -1,0 +1,276 @@
+namespace state
+
+priv fn ho_wire_read(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../protocol/remote/v3/fixtures/$name.json")?
+}
+
+priv fn ho_wire_connection() -> Connection needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let s = Connection.new()
+    s.start(protocol.parse_pairing("https://example.test/tunnels/a#token=one-time")?, "desktop")?
+    let .Some(discover) = s.take() else { fail .Invalid }
+    s.answer(discover.epoch, discover.serial, 200, ho_wire_read("environment")?, "")?
+    let .Some(grant) = s.take() else { fail .Invalid }
+    s.answer(grant.epoch, grant.serial, 200, ho_wire_read("pairing-token-response")?, "")?
+    let .Some(shell) = s.take() else { fail .Invalid }
+    s.answer(shell.epoch, shell.serial, 200, ho_wire_read("shell-snapshot")?, "")?
+    let .Some(ticket) = s.take() else { fail .Invalid }
+    s.answer(ticket.epoch, ticket.serial, 200, "{\"ticket\":\"once\",\"expiresAt\":\"soon\"}", "")?
+    let _ = s.take()
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    let graph = protocol.Schema.load(source)?
+    s.contract = .Some(move graph)
+    s.nonce = "client"
+    s.phase = .Live
+    move s
+}
+
+priv fn ho_wire_project() -> Project fails { std.json.Bad, protocol.Rejection } {
+    let raw = "{\"id\":\"project-1\",\"name\":\"Repo\",\"location\":{\"kind\":\"posix\",\"path\":\"/repo\"},\"createdAt\":\"2026-01-01T00:00:00.000Z\"}"
+    let parsed = project(std.json.Cursor.new(raw))?
+    parsed
+}
+
+priv fn ho_wire_session(id: str) -> str {
+    "{\"providerSessionId\":\"${id}\",\"discoveredAt\":\"2026-01-01T00:00:00.000Z\"}"
+}
+
+priv fn ho_wire_thread(session_id: str, remote: bool) -> Thread
+    fails { std.json.Bad, protocol.Rejection } {
+    let session = if session_id.is_empty() { "" } else { ",\"sessionRef\":${ho_wire_session(session_id)}" }
+    let remote_field = if remote { ",\"remoteServerId\":\"desktop-1\"" } else { "" }
+    let raw = "{\"id\":\"thread-1\",\"projectId\":\"project-1\",\"title\":\"Thread\",\"agentKind\":\"sample\",\"config\":{\"model\":\"basic\"},\"status\":\"idle\",\"attention\":\"none\",\"canResumeWithConfig\":true$session,\"presentationMode\":\"gui\",\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"updatedAt\":\"2026-01-01T00:00:00.000Z\"$remote_field}"
+    let parsed = thread(std.json.Cursor.new(raw))?
+    parsed
+}
+
+priv fn ho_wire_segments() -> Vec<protocol.PromptSegment> {
+    let segments: Vec<protocol.PromptSegment> = [protocol.prompt_text("hello")]
+    move segments
+}
+
+priv fn ho_wire_location() -> str {
+    "{\"kind\":\"posix\",\"path\":\"/repo\"}"
+}
+
+priv fn ho_wire_checkpoint_reply(item: str) -> str {
+    "{\"result\":{\"checkpoint\":{\"threadId\":\"thread-1\",\"checkpointItemId\":${std.json.encode(item)},\"ref\":\"refs/poracode/$item\",\"commit\":\"1111111\",\"capturedAt\":\"2026-01-01T00:00:00.000Z\"}}}"
+}
+
+priv fn ho_wire_setup(mut c: Connection, thread: Thread) fails { std.json.Bad, protocol.Rejection } {
+    let project = ho_wire_project()?
+    c.workspace.projects = [project]
+    c.workspace.threads = [thread.clone()]
+    c.workspace.index_threads()
+}
+
+priv fn ho_wire_rollbacks(input: HandoffOutcomeInput) -> u64 {
+    let count = 0u64
+    for index in 0..input.effects.runtime_updates.len() {
+        if input.effects.runtime_updates[index].status != "working" { count += 1 }
+    }
+    count
+}
+
+test "thread input submit paints and sends an attachment-only message" {
+    let c = provide { std.sys.Host } { ho_wire_connection()? }
+    let thread = ho_wire_thread("ses_1", false)?
+    let attachment: Vec<protocol.PromptSegment> = [protocol.side_chat_attachment("/tmp/shot.png", "")]
+    let options = HandoffOutcomeSubmitOptions {
+        prompt: "", segments: attachment.clone(),
+        allow_resume: true, project_location: ho_wire_location()
+    }
+    let input = HandoffOutcomeInput.new()
+    assert handoff_outcome_input_submit_perform(mut input, mut c, thread, options)
+    let started = 0u64
+    for index in 0..input.effects.events.len() {
+        let event = input.effects.events[index]
+        if event.kind == "item.started" && event.item_type == "user_message" { started += 1 }
+    }
+    assert started == 1
+    let .Some(send) = c.take() else { assert false; return }
+    assert send.operation == "thread-send" && send.path == "/api/threads/thread-1/send"
+    let body = std.json.Cursor.new(send.body)
+    assert body.field("prompt")?.as_str()? == ""
+    let sent = protocol.parse_prompt_segments(protocol.field_json(body, "segments"))?
+    assert sent.len() == 1 && sent[0].kind == "attachment" && sent[0].path == "/tmp/shot.png"
+    let painted = input.effects.events[0]
+    assert painted.payload_json.contains("\"kind\":\"image\"") && painted.payload_json.contains("/tmp/shot.png")
+    assert c.accept(send, 200, "{\"ok\":true}", "")
+    assert handoff_outcome_input_update(mut input, mut c, 1000)
+    assert input.delivery == "accepted" && ho_wire_rollbacks(input) == 0
+    assert input.effects.touched_threads.len() == 1 && input.effects.touched_threads[0] == "thread-1"
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "thread input submit captures a file checkpoint for a managed and a paired host's thread" {
+    for paired in [false, true] {
+        let c = provide { std.sys.Host } { ho_wire_connection()? }
+        let thread = ho_wire_thread("ses_1", paired)?
+        ho_wire_setup(mut c, thread)?
+        let input = HandoffOutcomeInput.new()
+        assert handoff_outcome_input_submit_thread(mut input, mut c, "thread-1", "hello", ho_wire_segments(), "")
+        let .Some(checkpoint) = c.take() else { assert false; return }
+        assert checkpoint.operation == "procedure-call"
+        assert protocol.call_name(checkpoint.body)? == "createFileCheckpoint"
+        let payload = std.json.Cursor.new(checkpoint.body).field("payload")?
+        assert payload.field("threadId")?.as_str()? == "thread-1"
+        let item = payload.field("checkpointItemId")?.as_str()?
+        assert item.starts_with("user-")
+        assert payload.field("projectLocation")?.field("kind")?.as_str()? == "posix"
+        assert payload.field("projectLocation")?.field("path")?.as_str()? == "/repo"
+        assert c.accept(checkpoint, 200, ho_wire_checkpoint_reply(item), "")
+        let .Some(send) = c.take() else { assert false; return }
+        assert send.operation == "thread-send"
+        assert std.json.Cursor.new(send.body).field("userMessageItemId")?.as_str()? == item
+        assert c.accept(send, 200, "{\"ok\":true}", "")
+        assert handoff_outcome_input_update(mut input, mut c, 1000)
+        assert input.delivery == "accepted" && c.take().is_none() && c.receipts_idle()
+        assert input.effects.checkpoints.len() == 1
+        let upsert = input.effects.checkpoints[0]
+        assert upsert.thread == "thread-1" && upsert.item_id == item
+        assert upsert.ref == "refs/poracode/$item" && upsert.commit == "1111111"
+        assert upsert.captured_at == "2026-01-01T00:00:00.000Z"
+        assert input.effects.touched_threads.len() == 1 && input.effects.touched_threads[0] == "thread-1"
+    }
+}
+
+test "thread input submit relaunches with the freshest thread snapshot and the optimistic item id" {
+    let c = provide { std.sys.Host } { ho_wire_connection()? }
+    let thread = ho_wire_thread("ses_1", false)?
+    ho_wire_setup(mut c, thread)?
+    let input = HandoffOutcomeInput.new()
+    assert handoff_outcome_input_submit_thread(mut input, mut c, "thread-1", "hello", ho_wire_segments(), "")
+    let .Some(checkpoint) = c.take() else { assert false; return }
+    let payload = std.json.Cursor.new(checkpoint.body).field("payload")?
+    let item = payload.field("checkpointItemId")?.as_str()?
+    assert c.accept(checkpoint, 200, ho_wire_checkpoint_reply(item), "")
+    let .Some(send) = c.take() else { assert false; return }
+    let send_body = std.json.Cursor.new(send.body)
+    let user_id = send_body.field("userMessageItemId")?.as_str()?
+    assert c.accept(send, 422, "{\"error\":{\"code\":\"unknown_thread_session\",\"message\":\"Unknown thread session: thread-1\"}}", "")
+    let fresh = ho_wire_thread("ses_2", false)?
+    c.workspace.threads = [fresh]
+    c.workspace.index_threads()
+    assert handoff_outcome_input_update(mut input, mut c, 1000)
+    assert input.pending_input_released && input.pending_released_before_resume
+    assert input.effects.checkpoints.len() == 1 && input.effects.checkpoints[0].item_id == item
+    let .Some(resume) = c.take() else { assert false; return }
+    assert resume.operation == "thread-start-existing"
+    let body = std.json.Cursor.new(resume.body)
+    assert body.field("threadId")?.as_str()? == "thread-1"
+    assert body.field("sessionRef")?.field("providerSessionId")?.as_str()? == "ses_2"
+    assert body.field("userMessageItemId")?.as_str()? == user_id
+    assert body.field("prompt")?.as_str()? == "hello"
+    assert body.field("projectLocation")?.field("kind")?.as_str()? == "posix"
+    assert body.field("projectLocation")?.field("path")?.as_str()? == "/repo"
+    assert body.field("initialSize")?.field("cols")?.as_u64()? == 120
+    assert body.field("initialSize")?.field("rows")?.as_u64()? == 30
+    let wire_segments = protocol.parse_prompt_segments(protocol.field_json(body, "segments"))?
+    assert wire_segments.len() == 1 && wire_segments[0].content == "hello"
+    assert c.accept(resume, 200, "{\"threadId\":\"thread-1\"}", "")
+    assert handoff_outcome_input_update(mut input, mut c, 2000)
+    assert input.delivery == "accepted" && input.resumed && ho_wire_rollbacks(input) == 0
+    assert input.effects.touched_threads.len() == 1 && input.effects.touched_threads[0] == "thread-1"
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "thread input submit sends client context with the input but paints only the user's text" {
+    let c = provide { std.sys.Host } { ho_wire_connection()? }
+    let thread = ho_wire_thread("ses_1", false)?
+    ho_wire_setup(mut c, thread)?
+    let client_context = "{\"browserFocus\":{\"activeTab\":{\"tabId\":4,\"title\":\"Page\",\"url\":\"https://p.test/\"}}}"
+    let input = HandoffOutcomeInput.new()
+    assert handoff_outcome_input_submit_thread(mut input, mut c, "thread-1", "hello", ho_wire_segments(), client_context)
+    let .Some(checkpoint) = c.take() else { assert false; return }
+    let payload = std.json.Cursor.new(checkpoint.body).field("payload")?
+    let item = payload.field("checkpointItemId")?.as_str()?
+    assert c.accept(checkpoint, 200, ho_wire_checkpoint_reply(item), "")
+    let .Some(send) = c.take() else { assert false; return }
+    assert send.path == "/api/threads/thread-1/send"
+    let body = std.json.Cursor.new(send.body)
+    assert body.field("prompt")?.as_str()? == "hello"
+    assert body.field("clientContext")?.field("browserFocus")?.field("activeTab")?.field("url")?.as_str()? == "https://p.test/"
+    assert protocol.field_json(body, "segments")?.contains("hello")
+    let painted = input.effects.events[0]
+    assert painted.kind == "item.started" && painted.item_type == "user_message"
+    assert painted.payload_json.contains("{\"kind\":\"text\",\"text\":\"hello\"}")
+    assert !painted.json.contains("p.test") && !painted.payload_json.contains("p.test")
+    assert c.accept(send, 200, "{\"ok\":true}", "")
+    assert handoff_outcome_input_update(mut input, mut c, 1000)
+    assert input.delivery == "accepted" && c.take().is_none() && c.receipts_idle()
+}
+
+test "thread input submit relaunches a gone session with the context the user sent" {
+    let c = provide { std.sys.Host } { ho_wire_connection()? }
+    let thread = ho_wire_thread("ses_1", false)?
+    ho_wire_setup(mut c, thread)?
+    let client_context = "{\"browserFocus\":{}}"
+    let input = HandoffOutcomeInput.new()
+    assert handoff_outcome_input_submit_thread(mut input, mut c, "thread-1", "hello", ho_wire_segments(), client_context)
+    let .Some(checkpoint) = c.take() else { assert false; return }
+    let payload = std.json.Cursor.new(checkpoint.body).field("payload")?
+    let item = payload.field("checkpointItemId")?.as_str()?
+    assert c.accept(checkpoint, 200, ho_wire_checkpoint_reply(item), "")
+    let .Some(send) = c.take() else { assert false; return }
+    assert c.accept(send, 422, "{\"error\":{\"code\":\"request_failed\",\"message\":\"Unknown thread session: thread-1\"}}", "")
+    assert handoff_outcome_input_update(mut input, mut c, 1000)
+    assert input.pending_input_released && input.pending_released_before_resume
+    let .Some(resume) = c.take() else { assert false; return }
+    let body = std.json.Cursor.new(resume.body)
+    assert body.field("prompt")?.as_str()? == "hello"
+    assert body.field("clientContext")?.field("browserFocus")?.kind()? is .Object
+    assert c.accept(resume, 200, "{\"threadId\":\"thread-1\"}", "")
+    assert handoff_outcome_input_update(mut input, mut c, 2000)
+    assert input.delivery == "accepted" && input.resumed
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "thread input submit does not relaunch a thread that disappeared between send and resume" {
+    let c = provide { std.sys.Host } { ho_wire_connection()? }
+    let thread = ho_wire_thread("ses_1", false)?
+    ho_wire_setup(mut c, thread)?
+    c.workspace.threads = []
+    c.workspace.index_threads()
+    let missing = HandoffOutcomeInput.new()
+    assert !handoff_outcome_input_submit_thread(mut missing, mut c, "thread-1", "hello", ho_wire_segments(), "")
+    assert missing.error == "Thread not found." && missing.effects.events.is_empty()
+    assert c.take().is_none()
+    let c2 = provide { std.sys.Host } { ho_wire_connection()? }
+    let thread2 = ho_wire_thread("ses_1", false)?
+    ho_wire_setup(mut c2, thread2)?
+    let gone = HandoffOutcomeInput.new()
+    assert handoff_outcome_input_submit_thread(mut gone, mut c2, "thread-1", "hello", ho_wire_segments(), "")
+    let .Some(checkpoint) = c2.take() else { assert false; return }
+    let payload = std.json.Cursor.new(checkpoint.body).field("payload")?
+    let item = payload.field("checkpointItemId")?.as_str()?
+    assert c2.accept(checkpoint, 200, ho_wire_checkpoint_reply(item), "")
+    let .Some(send) = c2.take() else { assert false; return }
+    assert c2.accept(send, 422, "{\"error\":{\"code\":\"request_failed\",\"message\":\"Unknown thread session: thread-1\"}}", "")
+    c2.workspace.threads = []
+    c2.workspace.index_threads()
+    assert handoff_outcome_input_update(mut gone, mut c2, 1000)
+    assert gone.error == "Thread not found." && gone.delivery == "failed"
+    assert gone.stage == .Done && !gone.resume_attempted
+    assert ho_wire_rollbacks(gone) == 1 && c2.take().is_none() && c2.receipts_idle()
+}
+
+test "thread input submit fences a stale connection reply and reports uncertainty" {
+    let c = provide { std.sys.Host } { ho_wire_connection()? }
+    let thread = ho_wire_thread("ses_1", false)?
+    ho_wire_setup(mut c, thread)?
+    let input = HandoffOutcomeInput.new()
+    assert handoff_outcome_input_submit_thread(mut input, mut c, "thread-1", "hello", ho_wire_segments(), "")
+    let .Some(checkpoint) = c.take() else { assert false; return }
+    let payload = std.json.Cursor.new(checkpoint.body).field("payload")?
+    let item = payload.field("checkpointItemId")?.as_str()?
+    assert c.accept(checkpoint, 200, ho_wire_checkpoint_reply(item), "")
+    let .Some(send) = c.take() else { assert false; return }
+    assert send.operation == "thread-send"
+    let other = provide { std.sys.Host } { ho_wire_connection()? }
+    other.nonce = "other-client"
+    assert handoff_outcome_input_update(mut input, mut other, 1000)
+    assert input.delivery == "uncertain" && input.uncertain
+    assert ho_wire_rollbacks(input) == 0 && input.effects.warnings.len() == 1
+    assert c.jobs.any { job => job.token != 0 }
+}

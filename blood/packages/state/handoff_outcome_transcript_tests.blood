@@ -1,0 +1,261 @@
+namespace state
+
+priv fn ho_transcript_thread() -> Thread fails { std.json.Bad, protocol.Rejection } {
+    let raw = "{\"id\":\"thread-1\",\"projectId\":\"project-1\",\"title\":\"Incident triage\",\"agentKind\":\"sample\",\"config\":{\"model\":\"basic\"},\"status\":\"idle\",\"attention\":\"none\",\"canResumeWithConfig\":true,\"sessionRef\":{\"providerSessionId\":\"ses_1\",\"discoveredAt\":\"2026-01-01T00:00:00.000Z\"},\"presentationMode\":\"gui\",\"createdAt\":\"2026-09-01T00:00:00.000Z\",\"updatedAt\":\"2026-09-01T00:00:00.000Z\"}"
+    let parsed = thread(std.json.Cursor.new(raw))?
+    parsed
+}
+
+priv fn ho_transcript_item(id: str, kind: str, payload: str) -> Item {
+    Item { id: id.clone(), kind: kind.clone(), status: "completed", payload: payload.clone() }
+}
+
+priv fn ho_transcript_item_stream(id: str, kind: str, payload: str, role: str, stream: str) -> Item {
+    let item = ho_transcript_item(id, kind, payload)
+    item.streams.push(Stream.hydrate(role, stream))
+    move item
+}
+
+priv fn ho_user_payload(text: str) -> str {
+    "{\"content\":[{\"kind\":\"text\",\"text\":${std.json.encode(text)}}]}"
+}
+
+priv fn ho_assistant_payload(text: str) -> str {
+    "{\"content\":[{\"kind\":\"text\",\"text\":${std.json.encode(text)}}]}"
+}
+
+priv fn ho_user(text: str) -> Item {
+    ho_transcript_item("u", "user_message", ho_user_payload(text))
+}
+
+priv fn ho_assistant(id: str, text: str) -> Item {
+    ho_transcript_item_stream(id, "assistant_message", ho_assistant_payload(text), "assistant_text", text)
+}
+
+test "handoff transcript returns null when the thread has no stored rows" {
+    let thread = ho_transcript_thread()?
+    let items: Vec<Item> = []
+    let context = handoff_outcome_build_context(thread, "Agent", items, 400000, "2026-09-01T00:00:00.000Z")
+    assert context is .None
+}
+
+test "handoff transcript tags the result as a verbatim transcript with a chat-history header" {
+    let thread = ho_transcript_thread()?
+    let items: Vec<Item> = [ho_user("Fix the flaky test")]
+    let result = handoff_outcome_build_context(thread, "Agent", items, 400000, "2026-09-01T00:00:00.000Z")
+    let .Some(context) = result else { assert false; return }
+    assert context.content_kind == "transcript"
+    assert context.summary.starts_with("Chat history of this conversation from the Agent session")
+    assert context.summary.contains("User:\nFix the flaky test")
+    assert context.source_provider == "sample" && context.source_session_id == "ses_1"
+    assert context.extracted_at == "2026-09-01T00:00:00.000Z"
+}
+
+test "handoff transcript keeps prompts the app sent on the user's behalf" {
+    let thread = ho_transcript_thread()?
+    let automatic = "{\"content\":[{\"kind\":\"text\",\"text\":\"[Context from previous sample session]\\n\\nEarlier work\\n\\nContinue.\"}],\"automatic\":true}"
+    let items: Vec<Item> = [
+        ho_user("Fix the flaky test"),
+        ho_transcript_item("auto", "user_message", automatic),
+        ho_assistant("a1", "On it.")
+    ]
+    let result = handoff_outcome_build_context(thread, "Agent", items, 400000, "2026-09-01T00:00:00.000Z")
+    let .Some(context) = result else { assert false; return }
+    let summary = context.summary
+    assert summary.contains("User:\nFix the flaky test")
+    assert summary.contains("User:\n[Context from previous sample session]\n\nEarlier work")
+    assert summary.contains("Assistant:\nOn it.")
+}
+
+test "handoff transcript keeps command lines and file changes but drops output and tool noise" {
+    let thread = ho_transcript_thread()?
+    let cmd = ho_transcript_item_stream("cmd", "command_execution",
+        "{\"command\":\"pnpm run build\"}", "command_output", std.text.repeat("x", 60000))
+    let file = ho_transcript_item("file", "file_change",
+        "{\"path\":\"src/index.ts\",\"changeKind\":\"edit\"}")
+    let tool = ho_transcript_item("tool", "tool_call",
+        "{\"title\":\"Read\",\"status\":\"completed\"}")
+    let items: Vec<Item> = [ho_user("Build it"), cmd, file, tool]
+    let result = handoff_outcome_build_context(thread, "Agent", items, 400000, "2026-09-01T00:00:00.000Z")
+    let .Some(context) = result else { assert false; return }
+    let summary = context.summary
+    assert summary.contains("Command: pnpm run build")
+    assert summary.contains("File edit: src/index.ts")
+    assert !summary.contains("xxxx")
+    assert !summary.contains("Tool completed")
+    assert !summary.contains("Read")
+}
+
+test "handoff transcript keeps visible assistant attachments while omitting suppressed display text" {
+    let thread = ho_transcript_thread()?
+    let payload = "{\"content\":[{\"kind\":\"text\",\"text\":\"\"},{\"kind\":\"image\",\"mimeType\":\"image/png\",\"dataUrl\":\"data:image/png;base64,eA==\",\"name\":\"kept.png\"}],\"displayAuthoritative\":true}"
+    let item = ho_transcript_item_stream("assistant", "assistant_message", payload,
+        "assistant_text", "Suppressed secret")
+    let items: Vec<Item> = [item]
+    let result = handoff_outcome_build_context(thread, "Agent", items, 400000, "2026-09-01T00:00:00.000Z")
+    let .Some(context) = result else { assert false; return }
+    assert context.summary.contains("Assistant:\n[image: kept.png]")
+    assert !context.summary.contains("Suppressed secret")
+}
+
+test "handoff transcript always keeps the first user message and marks omitted turns when the budget fills" {
+    let thread = ho_transcript_thread()?
+    let long = std.text.repeat("y", protocol.HANDOFF_OUTCOME_MAX_MESSAGE_CHARS - 10u64)
+    let items: Vec<Item> = [ho_user("Original ask: migrate the auth module")]
+    for index in 0..12u64 {
+        items.push(ho_assistant("a${index}", "${index}:${long}"))
+    }
+    items.push(ho_user("Latest follow-up"))
+    let result = handoff_outcome_build_context(thread, "Agent", items, 50000, "2026-09-01T00:00:00.000Z")
+    let .Some(context) = result else { assert false; return }
+    let summary = context.summary
+    assert summary.contains("User:\nOriginal ask: migrate the auth module")
+    assert summary.contains("User:\nLatest follow-up")
+    assert summary.contains("[turns omitted]")
+    assert !summary.contains("[earlier turns omitted]")
+    let original = summary.find("Original ask") ?? 999999u64
+    let latest = summary.find("Latest follow-up") ?? 0u64
+    assert original < latest
+    assert protocol.utf16_len(summary) < 52000
+}
+
+test "handoff transcript spends the budget on conversation before tool activity" {
+    let thread = ho_transcript_thread()?
+    let long = std.text.repeat("z", protocol.HANDOFF_OUTCOME_MAX_MESSAGE_CHARS - 10u64)
+    let items: Vec<Item> = []
+    for index in 0..20u64 {
+        items.push(ho_transcript_item("cmd${index}", "command_execution",
+            "{\"command\":${std.json.encode("pnpm test cmd${index} ${std.text.repeat("-", 460u64)}")}}"))
+    }
+    for index in 0..8u64 {
+        items.push(ho_assistant("a${index}", "${index}:${long}"))
+    }
+    let result = handoff_outcome_build_context(thread, "Agent", items, 50000, "2026-09-01T00:00:00.000Z")
+    let .Some(context) = result else { assert false; return }
+    let summary = context.summary
+    assert summary.contains("0:zzz")
+    assert summary.contains("7:zzz")
+    assert summary.contains("Command: pnpm test cmd19 ")
+    assert !summary.contains("Command: pnpm test cmd0 ")
+    assert summary.contains("[earlier turns omitted]")
+}
+
+test "handoff transcript truncates a single oversized user message from the tail keeping its start" {
+    let thread = ho_transcript_thread()?
+    let text = "ASK ${std.text.repeat("w", protocol.HANDOFF_OUTCOME_MAX_MESSAGE_CHARS * 2u64)}"
+    let items: Vec<Item> = [ho_user(text)]
+    let result = handoff_outcome_build_context(thread, "Agent", items, 50000, "2026-09-01T00:00:00.000Z")
+    let .Some(context) = result else { assert false; return }
+    assert context.summary.contains("User:\nASK ")
+    assert context.summary.contains("[message truncated]")
+}
+
+test "handoff transcript keeps the original ask when the destination budget is smaller than one message" {
+    let thread = ho_transcript_thread()?
+    let items: Vec<Item> = [
+        ho_user("Original ask: ${std.text.repeat("x", 6000u64)}"),
+        ho_assistant("a1", std.text.repeat("y", 6000u64))
+    ]
+    let budget = protocol.handoff_outcome_budget("1k")
+    let result = handoff_outcome_build_context(thread, "Source", items, budget, "2026-09-01T00:00:00.000Z")
+    let .Some(context) = result else { assert false; return }
+    assert context.summary.contains("User:\nOriginal ask:")
+    assert context.summary.contains("[message truncated]")
+    assert protocol.utf16_len(context.summary) <= budget
+}
+
+test "handoff transcript stays near the character budget when interleaved rows force gap markers" {
+    let thread = ho_transcript_thread()?
+    let items: Vec<Item> = []
+    for index in 0..1500u64 {
+        items.push(ho_transcript_item("cmd${index}", "command_execution",
+            "{\"command\":${std.json.encode("pnpm test ${index} ${std.text.repeat("-", 45u64)}")}}"))
+        let prefix = "${index}:"
+        let padded = "${prefix}${std.text.repeat("0", 16u64 - protocol.utf16_len(prefix))}"
+        items.push(ho_assistant("a${index}", padded))
+    }
+    let result = handoff_outcome_build_context(thread, "Agent", items, 50000, "2026-09-01T00:00:00.000Z")
+    let .Some(context) = result else { assert false; return }
+    assert context.summary.contains("[turns omitted]")
+    assert protocol.utf16_len(context.summary) <= 50000
+}
+
+test "handoff transcript uses stored id order and skips missing and child rows" {
+    let thread = ho_transcript_thread()?
+    let first = ho_transcript_item("first", "user_message", ho_user_payload("First"))
+    let second = ho_transcript_item_stream("second", "assistant_message",
+        ho_assistant_payload("Second"), "assistant_text", "Second")
+    let child = ho_transcript_item("child", "user_message", ho_user_payload("Hidden child"))
+    child.parent = "first"
+    let items: Vec<Item> = [first, child, second]
+    let order: Vec<str> = ["second", "missing", "child", "first"]
+    let rows = handoff_outcome_stored_rows(order, items)
+    assert rows.len() == 2 && rows[0].id == "second" && rows[1].id == "first"
+    let result = handoff_outcome_build_context(thread, "Agent", rows, 400000, "2026-09-01T00:00:00.000Z")
+    let .Some(context) = result else { assert false; return }
+    assert context.summary == "Chat history of this conversation from the Agent session, oldest turn first. Tool output is omitted; rerun commands if you need their results.\n\nAssistant:\nSecond\n\nUser:\nFirst"
+}
+
+test "handoff transcript keeps rows at the exact reserved budget edge" {
+    let user_text = std.text.repeat("u", 40u64)
+    let assistant_text = std.text.repeat("a", 40u64)
+    let items: Vec<Item> = [ho_user(user_text), ho_assistant("a1", assistant_text)]
+    let expected_user = "User:\n$user_text"
+    let expected_both = "${expected_user}\n\nAssistant:\n$assistant_text"
+    // User row: 6 + 40 + (2 separator + 25 gap allowance) = 73.
+    // Assistant row: 11 + 40 + 27 = 78. Exact combined reservation = 151.
+    let exact = handoff_outcome_format_items(items, 151)
+    let .Some(text) = exact else { assert false; return }
+    assert text == expected_both
+    let tight = handoff_outcome_format_items(items, 150)
+    let .Some(short) = tight else { assert false; return }
+    assert short == expected_user && protocol.utf16_len(short) == 46
+}
+
+test "handoff transcript drops malformed and child-only stored rows" {
+    let thread = ho_transcript_thread()?
+    let malformed: Vec<Item> = [ho_transcript_item("bad", "user_message", "not JSON")]
+    assert handoff_outcome_build_context(thread, "Agent", malformed, 400000, "2026-09-01T00:00:00.000Z") is .None
+    let child = ho_user("Hidden child")
+    child.parent = "parent"
+    let children: Vec<Item> = [child]
+    assert handoff_outcome_build_context(thread, "Agent", children, 400000, "2026-09-01T00:00:00.000Z") is .None
+}
+
+test "handoff budget floors the fractional budget for 1001 tokens" {
+    assert protocol.handoff_outcome_budget("1001") == 1401
+}
+
+test "handoff budget keeps the last uncapped token budget" {
+    assert protocol.handoff_outcome_budget("2857142") == 3999998
+}
+
+test "handoff budget reaches the exact character limit after flooring" {
+    assert protocol.handoff_outcome_budget("2857143") == 4000000
+}
+
+test "handoff budget caps the first token budget above the character limit" {
+    assert protocol.handoff_outcome_budget("2857144") == 4000000
+}
+
+test "handoff budget falls back just above the maximum parsed context size" {
+    assert protocol.handoff_outcome_budget("10000001") == 400000
+}
+
+test "handoff budget budgets destination windows without exceeding delivery limits" {
+    for (size, expected) in [
+        ("1k", 1400u64), ("32k", 44800u64), ("200k", 280000u64), ("272k", 380800u64),
+        ("272,000", 380800u64), (" 1M ", 1400000u64), ("1.05M", 1470000u64), ("10m", 4000000u64)
+    ] {
+        assert protocol.handoff_outcome_budget(size) == expected
+            && protocol.handoff_outcome_budget_opt(.Some(size.clone())) == expected
+    }
+}
+
+test "handoff budget uses the fallback for unknown or invalid context sizes" {
+    assert protocol.handoff_outcome_budget_opt(.None) == 400000
+    for size in ["", "default", "unlimited", "20m", "0", "999", "1e9"] {
+        assert protocol.handoff_outcome_budget(size) == 400000
+        assert protocol.handoff_outcome_budget_opt(.Some(size.clone())) == 400000
+    }
+}

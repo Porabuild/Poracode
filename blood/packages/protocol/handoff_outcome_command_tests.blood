@@ -1,0 +1,109 @@
+namespace protocol
+
+test "handoff outcome classify explicit uncertain 409 as may-have-committed" {
+    assert handoff_outcome_may_have_committed([
+        handoff_outcome_failure(409, "command_outcome_uncertain", .Dispatched, .None)
+    ])
+    assert handoff_outcome_may_have_committed([
+        handoff_outcome_failure(409, "command_outcome_uncertain", .Presend, .None)
+    ])
+    assert handoff_outcome_may_have_committed([
+        handoff_outcome_wire_failure(409,
+            r#"{"error":{"code":"command_outcome_uncertain","message":"outcome uncertain"}}"#,
+            .Dispatched)
+    ])
+}
+
+test "handoff outcome keeps other 409 rejections definite" {
+    for code in ["command_id_conflict", "command_in_progress", "command_failed"] {
+        assert !handoff_outcome_may_have_committed([
+            handoff_outcome_failure(409, code, .Dispatched, .None)
+        ])
+    }
+}
+
+test "handoff outcome keeps dispatched timeout and network failures ambiguous" {
+    assert handoff_outcome_may_have_committed([
+        handoff_outcome_failure(0, "timeout", .Dispatched, .Some(true))
+    ])
+    assert handoff_outcome_may_have_committed([
+        handoff_outcome_failure(0, "network", .Dispatched, .Some(true))
+    ])
+    assert handoff_outcome_may_have_committed([handoff_outcome_disconnect_failure()])
+}
+
+test "handoff outcome keeps HTTP 5xx mutation failures ambiguous" {
+    assert handoff_outcome_may_have_committed([
+        handoff_outcome_failure(500, "internal_error", .Dispatched, .None)
+    ])
+    assert handoff_outcome_may_have_committed([
+        handoff_outcome_failure(503, "request_failed", .Dispatched, .None)
+    ])
+}
+
+test "handoff outcome keeps presend pinned-TLS refusal definite even at 5xx" {
+    assert !handoff_outcome_may_have_committed([
+        handoff_outcome_failure(502, "certificate_fingerprint_mismatch", .Presend, .Some(false))
+    ])
+    assert !handoff_outcome_may_have_committed([
+        handoff_outcome_failure(502, "certificate_fingerprint_mismatch", .Presend, .None)
+    ])
+}
+
+test "handoff outcome keeps authorization rejections and unclassified errors definite" {
+    assert !handoff_outcome_may_have_committed([
+        handoff_outcome_failure(401, "unauthorized", .Dispatched, .None)
+    ])
+    let empty: Vec<HandoffOutcomeFailure> = []
+    assert !handoff_outcome_may_have_committed(empty)
+    assert !handoff_outcome_may_have_committed([handoff_outcome_wrapper_failure()])
+    assert !handoff_outcome_may_have_committed([
+        handoff_outcome_wire_failure(401,
+            r#"{"error":{"code":"unauthorized","message":"expired"}}"#, .Dispatched)
+    ])
+    // Distinguish typed remote errors from undefined, a plain Error and a
+    // structural plain object that merely carries the uncertain fields.
+    assert !handoff_outcome_error_may_have_committed(handoff_outcome_undefined_error())
+    assert !handoff_outcome_error_may_have_committed(handoff_outcome_unclassified_error())
+    assert !handoff_outcome_error_may_have_committed(
+        handoff_outcome_plain_object_error(409u64, "command_outcome_uncertain"))
+    assert !handoff_outcome_error_may_have_committed(
+        handoff_outcome_plain_object_error(500u64, "internal_error"))
+    assert !handoff_outcome_error_may_have_committed(handoff_outcome_remote_error([
+        handoff_outcome_failure(401, "unauthorized", .Dispatched, .None)
+    ]))
+    assert handoff_outcome_error_may_have_committed(handoff_outcome_remote_error([
+        handoff_outcome_failure(409, "command_outcome_uncertain", .Dispatched, .None)
+    ]))
+}
+
+test "handoff outcome follows a wrapper error preserved transport cause" {
+    let transport = handoff_outcome_failure(0, "timeout", .Dispatched, .Some(true))
+    assert handoff_outcome_may_have_committed([
+        handoff_outcome_wrapper_failure(), transport
+    ])
+    assert !handoff_outcome_may_have_committed([
+        handoff_outcome_wrapper_failure(),
+        handoff_outcome_failure(401, "unauthorized", .Dispatched, .None)
+    ])
+    assert handoff_outcome_may_have_committed([
+        handoff_outcome_wrapper_failure(),
+        handoff_outcome_wire_failure(500, r#"{"error":{"code":"internal_error","message":"boom"}}"#, .Dispatched)
+    ])
+}
+
+test "handoff outcome bounds wrapper cause depth and recognizes unknown-session refusals" {
+    assert handoff_outcome_may_have_committed([
+        handoff_outcome_wrapper_failure(), handoff_outcome_wrapper_failure(),
+        handoff_outcome_wrapper_failure(), handoff_outcome_wrapper_failure(),
+        handoff_outcome_disconnect_failure()
+    ])
+    assert !handoff_outcome_may_have_committed([
+        handoff_outcome_wrapper_failure(), handoff_outcome_wrapper_failure(),
+        handoff_outcome_wrapper_failure(), handoff_outcome_wrapper_failure(),
+        handoff_outcome_wrapper_failure(), handoff_outcome_disconnect_failure()
+    ])
+    assert handoff_outcome_unknown_session("unknown_thread_session", "")
+    assert handoff_outcome_unknown_session("request_failed", "Unknown thread session: thread-1")
+    assert !handoff_outcome_unknown_session("request_failed", "boom")
+}

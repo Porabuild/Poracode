@@ -3229,9 +3229,28 @@
         "budgets the destination window %s without exceeding delivery limits",
         "uses the fallback for an unknown or invalid context size %s"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["handoff-outcome-handoffTranscript-1-covered"],
+        "2": ["handoff-outcome-handoffTranscript-1-covered"],
+        "3": ["handoff-outcome-handoffTranscript-1-covered"],
+        "4": ["handoff-outcome-handoffTranscript-1-covered"],
+        "5": ["handoff-outcome-handoffTranscript-1-covered"],
+        "6": ["handoff-outcome-handoffTranscript-1-covered"],
+        "7": ["handoff-outcome-handoffTranscript-1-covered"],
+        "8": ["handoff-outcome-handoffTranscript-1-covered"],
+        "9": ["handoff-outcome-handoffTranscript-1-covered"],
+        "10": ["handoff-outcome-handoffTranscript-1-covered"],
+        "11": ["handoff-outcome-handoffTranscript-1-covered"],
+        "12": ["handoff-outcome-handoffTranscript-2-covered"],
+        "13": ["handoff-outcome-handoffTranscript-2-covered"],
+        "14": ["handoff-outcome-handoffTranscript-2-covered"],
+        "15": ["handoff-outcome-handoffTranscript-2-covered"],
+        "16": ["handoff-outcome-handoffTranscript-2-covered"],
+        "17": ["handoff-outcome-handoffTranscript-2-covered"],
+        "18": ["handoff-outcome-handoffTranscript-2-covered"]
+      },
+      "verifiedCases": 18,
+      "status": "verified"
     },
     {
       "source": "src/renderer/actions/moveThreadRepositoriesActions.test.ts",
@@ -3759,9 +3778,24 @@
         "bounds the local supervisor read with a deadline without a second attempt",
         "skips a local read whose thread disappeared while it was in flight"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["handoff-outcome-threadCommandOutcomeActions-3-covered"],
+        "2": ["handoff-outcome-threadCommandOutcomeActions-3-covered"],
+        "3": ["handoff-outcome-threadCommandOutcomeActions-3-covered"],
+        "4": ["handoff-outcome-threadCommandOutcomeActions-3-covered"],
+        "5": ["handoff-outcome-threadCommandOutcomeActions-3-covered"],
+        "6": ["handoff-outcome-threadCommandOutcomeActions-3-covered"],
+        "7": ["handoff-outcome-threadCommandOutcomeActions-3-covered"],
+        "8": ["handoff-outcome-threadCommandOutcomeActions-4-integration"],
+        "9": ["handoff-outcome-threadCommandOutcomeActions-4-integration"],
+        "10": ["handoff-outcome-threadCommandOutcomeActions-4-integration"],
+        "11": ["handoff-outcome-threadCommandOutcomeActions-4-integration"],
+        "12": ["handoff-outcome-threadCommandOutcomeActions-4-integration"],
+        "13": ["handoff-outcome-threadCommandOutcomeActions-4-integration"],
+        "14": ["handoff-outcome-threadCommandOutcomeActions-4-integration"]
+      },
+      "verifiedCases": 7,
+      "status": "partial"
     },
     {
       "source": "src/renderer/actions/threadConfigDispatch.integration.test.ts",
@@ -3993,9 +4027,24 @@
         "relaunches a gone session with the context the user sent",
         "does not relaunch a thread that disappeared between send and resume"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["handoff-outcome-threadRuntimeActions-5-covered"],
+        "2": ["handoff-outcome-threadRuntimeActions-5-covered"],
+        "3": ["handoff-outcome-threadRuntimeActions-5-covered"],
+        "4": ["handoff-outcome-threadRuntimeActions-5-covered"],
+        "5": ["handoff-outcome-threadRuntimeActions-5-covered"],
+        "6": ["handoff-outcome-threadRuntimeActions-5-covered"],
+        "7": ["handoff-outcome-threadRuntimeActions-5-covered"],
+        "8": ["handoff-outcome-threadRuntimeActions-5-covered"],
+        "9": ["handoff-outcome-threadRuntimeActions-6-integration"],
+        "10": ["handoff-outcome-threadRuntimeActions-6-integration"],
+        "11": ["handoff-outcome-threadRuntimeActions-6-integration"],
+        "12": ["handoff-outcome-threadRuntimeActions-6-integration"],
+        "13": ["handoff-outcome-threadRuntimeActions-6-integration"],
+        "14": ["handoff-outcome-threadRuntimeActions-6-integration"]
+      },
+      "verifiedCases": 8,
+      "status": "partial"
     },
     {
       "source": "src/renderer/actions/threadRuntimeActions.uncertain.test.ts",

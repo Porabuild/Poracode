@@ -1,0 +1,91 @@
+/// Pure formatting and budgeting for the stored thread handoff transcript.
+/// The character budget reuses the shared side-chat context-size parser and
+/// handoff share rule; no transport, store or UI state lives here.
+namespace protocol
+
+pub const HANDOFF_OUTCOME_MAX_MESSAGE_CHARS: u64 = 6000
+pub const HANDOFF_OUTCOME_MAX_ACTIVITY_CHARS: u64 = 500
+
+pub fn handoff_outcome_header(source_label: str) -> str {
+    "Chat history of this conversation from the ${source_label} session, oldest turn first. Tool output is omitted; rerun commands if you need their results.\n\n"
+}
+
+/// Character budget for the destination; unknown sizes use a bounded fallback.
+pub fn handoff_outcome_budget(context_size: str) -> u64 {
+    side_chat_handoff_budget(context_size)
+}
+
+/// Optional model context-size input: `undefined` (no configured model/context)
+/// and an empty/invalid size share the same bounded fallback.
+pub fn handoff_outcome_budget_opt(context_size: Option<str>) -> u64 {
+    let value = context_size ?? ""
+    side_chat_handoff_budget(value)
+}
+
+priv fn ho_outcome_field_string(row: std.json.Cursor, key: str) -> Option<str> fails { std.json.Bad } {
+    let .Some(value) = row.get_field(key)? else { return .None }
+    if value.kind()? is .Str { return .Some(value.as_str()?) }
+    .None
+}
+
+priv fn ho_content_text_checked(payload: str, include_text: bool) -> str fails { std.json.Bad } {
+    if payload.is_empty() { return "" }
+    let root = std.json.Cursor.new(payload)
+    if !(root.kind()? is .Object) { return "" }
+    let .Some(content) = root.get_field("content")? else { return "" }
+    if !(content.kind()? is .Array) { return "" }
+    let parts: Vec<str> = []
+    let walk = content
+    while walk.next_elem()? is .Some(block) {
+        if !(block.kind()? is .Object) { continue }
+        let kind = ho_outcome_field_string(block, "kind")? ?? ""
+        let text = ""
+        if kind == "text" {
+            if include_text {
+                if ho_outcome_field_string(block, "text")? is .Some(value) { text = value.clone() }
+            }
+        } else if kind == "file" {
+            if ho_outcome_field_string(block, "path")? is .Some(path) { text = "@$path" }
+        } else if kind == "mcp" {
+            if ho_outcome_field_string(block, "name")? is .Some(name) { text = "@$name" }
+        } else if kind == "thread" {
+            if ho_outcome_field_string(block, "title")? is .Some(title) &&
+                ho_outcome_field_string(block, "threadId")? is .Some(thread_id) {
+                let label = if title.is_empty() { thread_id } else { title }
+                text = "@$label"
+            }
+        } else if kind == "image" {
+            if ho_outcome_field_string(block, "path")? is .Some(path) {
+                text = "@$path"
+            } else if ho_outcome_field_string(block, "name")? is .Some(name) {
+                text = "[image: $name]"
+            } else {
+                text = "[image]"
+            }
+        }
+        if text.is_empty() { continue }
+        parts.push(move text)
+    }
+    std.text.join(parts, "\n")
+}
+
+/// Project runtime content blocks to the transcript text. Non-text blocks keep
+/// their reference markers (`@path`, `@name`, `[image: name]`). Malformed
+/// payloads project to the empty string.
+pub fn handoff_outcome_content_text(payload: str, include_text: bool) -> str {
+    let parsed: Option<str> = try { .Some(ho_content_text_checked(payload, include_text)?) }
+        catch { std.json.Bad { .. } => .None }
+    parsed ?? ""
+}
+
+/// Keep the start: the ask sits at the top of a user message.
+pub fn handoff_outcome_truncate_head(text: str, max_chars: u64) -> str {
+    if utf16_len(text) <= max_chars { return text.clone() }
+    "${side_chat_slice_head(text, max_chars)}\n[message truncated]"
+}
+
+/// Keep the end: the conclusion sits at the bottom of an assistant message.
+pub fn handoff_outcome_truncate_tail(text: str, max_chars: u64) -> str {
+    if utf16_len(text) <= max_chars { return text.clone() }
+    "[message truncated]\n${side_chat_slice_tail(text, max_chars)}"
+}

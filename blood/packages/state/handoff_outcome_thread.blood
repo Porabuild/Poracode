@@ -1,0 +1,120 @@
+/// Thread metadata helpers shared by handoff transcripts, command outcome
+/// reconciliation and resume ownership. Only data already present on the
+/// projected Thread row is consulted.
+namespace state
+
+/// Authority a pending request was issued under. A reply from a replaced host,
+/// epoch or client generation is never promoted to current state.
+pub struct HandoffOutcomeOwner {
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub client: str = ""
+    pub endpoint: str = ""
+    pub origin: str = ""
+}
+
+pub fn handoff_outcome_owner_capture(c: Connection) -> HandoffOutcomeOwner {
+    HandoffOutcomeOwner {
+        host: c.host_id.clone(), epoch: c.epoch,
+        client: c.nonce.clone(), endpoint: c.endpoint.clone(),
+        origin: c.origin.clone()
+    }
+}
+
+pub fn handoff_outcome_owner_current(owner: HandoffOutcomeOwner, c: Connection) -> bool {
+    owner.host == c.host_id && owner.epoch == c.epoch &&
+        owner.client == c.nonce && owner.endpoint == c.endpoint &&
+        owner.origin == c.origin
+}
+
+/// Same connection family without requiring the same epoch; used only to
+/// retire an abandoned token on a connection that merely reconnected.
+pub fn handoff_outcome_owner_same_connection(owner: HandoffOutcomeOwner, c: Connection) -> bool {
+    owner.host == c.host_id && owner.client == c.nonce && owner.endpoint == c.endpoint
+}
+
+/// A projected row with a paired host handle is read back from that host.
+pub fn handoff_outcome_thread_owned(thread: Thread) -> bool {
+    if thread.raw.is_empty() { return false }
+    let row = std.json.Cursor.new(thread.raw)
+    let remote = row.str_or("remoteServerId","") ?? ""
+    !remote.is_empty()
+}
+
+pub fn handoff_outcome_thread_remote_server_id(thread: Thread) -> str {
+    if thread.raw.is_empty() { return "" }
+    let row = std.json.Cursor.new(thread.raw)
+    let remote = row.str_or("remoteServerId","") ?? ""
+    remote
+}
+
+pub fn handoff_outcome_thread_remote_id(thread: Thread) -> str {
+    if thread.raw.is_empty() { return "" }
+    let row = std.json.Cursor.new(thread.raw)
+    let remote = row.str_or("remoteId","") ?? ""
+    remote
+}
+
+/// The owning host's thread id; a projected paired row addresses the host id.
+pub fn handoff_outcome_thread_host_id(thread: Thread) -> str {
+    let remote = handoff_outcome_thread_remote_id(thread)
+    if remote.is_empty() { thread.id.clone() } else { remote }
+}
+
+pub fn handoff_outcome_thread_can_resume(thread: Thread) -> bool {
+    if thread.raw.is_empty() { return false }
+    let row = std.json.Cursor.new(thread.raw)
+    row.bool_or("canResumeWithConfig", false) ?? false
+}
+
+priv fn ho_session_ref_checked(raw: str) -> Option<str>
+    fails { std.json.Bad, std.Malformed } {
+    let row = std.json.Cursor.new(raw)
+    if !(row.kind()? is .Object) { return .None }
+    let .Some(reference) = row.get_field("sessionRef")? else { return .None }
+    if !(reference.kind()? is .Object) { return .None }
+    if !(protocol.session_ref(reference)?) { return .None }
+    let bytes = reference.raw()?
+    let text = std.text.from_utf8_slice(bytes)?
+    .Some(text)
+}
+
+/// The validated raw sessionRef JSON object, or empty when absent or malformed.
+pub fn handoff_outcome_thread_session_ref_json(thread: Thread) -> str {
+    if thread.raw.is_empty() { return "" }
+    let result: Option<str> = ho_session_ref_checked(thread.raw) catch {
+        std.json.Bad { .. } | std.Malformed { .. } => .None
+    }
+    result ?? ""
+}
+
+pub fn handoff_outcome_thread_session_id(thread: Thread) -> str {
+    let reference = handoff_outcome_thread_session_ref_json(thread)
+    if reference.is_empty() { return thread.id.clone() }
+    let row = std.json.Cursor.new(reference)
+    let id = row.str_or("providerSessionId", "") ?? ""
+    if id.is_empty() { thread.id.clone() } else { id }
+}
+
+/// A thread can be relaunched when it still carries a session reference or
+/// its provider config permits resuming.
+pub fn handoff_outcome_thread_resumable(thread: Thread) -> bool {
+    !handoff_outcome_thread_session_ref_json(thread).is_empty() ||
+        handoff_outcome_thread_can_resume(thread)
+}
+
+pub fn handoff_outcome_thread_lookup(c: Connection, id: str) -> Option<Thread> {
+    for row in c.workspace.threads {
+        if row.id == id { return .Some(row.clone()) }
+    }
+    .None
+}
+
+pub fn handoff_outcome_project_location(c: Connection, thread: Thread) -> str {
+    for project in c.workspace.projects {
+        if project.id != thread.project { continue }
+        if project.location.is_empty() { return "" }
+        return protocol.side_chat_resolve_project_location(project.location, thread.worktree)
+    }
+    ""
+}

@@ -23261,5 +23261,159 @@
         "cases": [6, 7, 8, 9]
       }
     }
+  },
+  "handoff-outcome-handoffTranscript-1-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/handoff_outcome_transcript.blood",
+      "packages/state/handoff_outcome_transcript.blood",
+      "packages/state/handoff_outcome_thread.blood"
+    ],
+    "checks": [
+      "packages/state/handoff_outcome_transcript_tests.blood#handoff transcript returns null when the thread has no stored rows",
+      "packages/state/handoff_outcome_transcript_tests.blood#handoff transcript tags the result as a verbatim transcript with a chat-history header",
+      "packages/state/handoff_outcome_transcript_tests.blood#handoff transcript keeps prompts the app sent on the user's behalf",
+      "packages/state/handoff_outcome_transcript_tests.blood#handoff transcript keeps command lines and file changes but drops output and tool noise",
+      "packages/state/handoff_outcome_transcript_tests.blood#handoff transcript keeps visible assistant attachments while omitting suppressed display text",
+      "packages/state/handoff_outcome_transcript_tests.blood#handoff transcript always keeps the first user message and marks omitted turns when the budget fills",
+      "packages/state/handoff_outcome_transcript_tests.blood#handoff transcript spends the budget on conversation before tool activity",
+      "packages/state/handoff_outcome_transcript_tests.blood#handoff transcript truncates a single oversized user message from the tail keeping its start",
+      "packages/state/handoff_outcome_transcript_tests.blood#handoff transcript keeps the original ask when the destination budget is smaller than one message",
+      "packages/state/handoff_outcome_transcript_tests.blood#handoff transcript stays near the character budget when interleaved rows force gap markers",
+      "packages/state/handoff_outcome_transcript_tests.blood#handoff transcript uses stored id order and skips missing and child rows",
+      "packages/state/handoff_outcome_transcript_tests.blood#handoff transcript keeps rows at the exact reserved budget edge",
+      "packages/state/handoff_outcome_transcript_tests.blood#handoff transcript drops malformed and child-only stored rows"
+    ],
+    "suites": {
+      "src/renderer/actions/handoffTranscript.test.ts": {
+        "digest": "b37786e2120d21debe6bb082327589a5aa75b97d864dbf50822414a5b0919ef4",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+      }
+    }
+  },
+  "handoff-outcome-handoffTranscript-2-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/protocol/handoff_outcome_transcript.blood"],
+    "checks": [
+      "packages/state/handoff_outcome_transcript_tests.blood#handoff budget floors the fractional budget for 1001 tokens",
+      "packages/state/handoff_outcome_transcript_tests.blood#handoff budget keeps the last uncapped token budget",
+      "packages/state/handoff_outcome_transcript_tests.blood#handoff budget reaches the exact character limit after flooring",
+      "packages/state/handoff_outcome_transcript_tests.blood#handoff budget caps the first token budget above the character limit",
+      "packages/state/handoff_outcome_transcript_tests.blood#handoff budget budgets destination windows without exceeding delivery limits",
+      "packages/state/handoff_outcome_transcript_tests.blood#handoff budget falls back just above the maximum parsed context size",
+      "packages/state/handoff_outcome_transcript_tests.blood#handoff budget uses the fallback for unknown or invalid context sizes"
+    ],
+    "suites": {
+      "src/renderer/actions/handoffTranscript.test.ts": {
+        "digest": "b37786e2120d21debe6bb082327589a5aa75b97d864dbf50822414a5b0919ef4",
+        "cases": [12, 13, 14, 15, 16, 17, 18]
+      }
+    }
+  },
+  "handoff-outcome-threadCommandOutcomeActions-3-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/handoff_outcome_command.blood",
+      "packages/state/handoff_outcome_command.blood"
+    ],
+    "checks": [
+      "packages/protocol/handoff_outcome_command_tests.blood#handoff outcome classify explicit uncertain 409 as may-have-committed",
+      "packages/protocol/handoff_outcome_command_tests.blood#handoff outcome keeps other 409 rejections definite",
+      "packages/protocol/handoff_outcome_command_tests.blood#handoff outcome keeps dispatched timeout and network failures ambiguous",
+      "packages/protocol/handoff_outcome_command_tests.blood#handoff outcome keeps HTTP 5xx mutation failures ambiguous",
+      "packages/protocol/handoff_outcome_command_tests.blood#handoff outcome keeps presend pinned-TLS refusal definite even at 5xx",
+      "packages/protocol/handoff_outcome_command_tests.blood#handoff outcome keeps authorization rejections and unclassified errors definite",
+      "packages/protocol/handoff_outcome_command_tests.blood#handoff outcome follows a wrapper error preserved transport cause",
+      "packages/state/handoff_outcome_command_tests.blood#handoff outcome classifies real command receipts including disconnect ambiguity"
+    ],
+    "suites": {
+      "src/renderer/actions/threadCommandOutcomeActions.test.ts": {
+        "digest": "c90652becde7d6317c23c860097cd3b79b305cae436df481fbc14c00aca28ef5",
+        "cases": [1, 2, 3, 4, 5, 6, 7]
+      }
+    }
+  },
+  "handoff-outcome-threadCommandOutcomeActions-4-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/state/handoff_outcome_command.blood",
+      "packages/state/handoff_outcome_thread.blood"
+    ],
+    "checks": [
+      "packages/state/handoff_outcome_command_tests.blood#handoff reconcile reads a host-owned thread back once from its host",
+      "packages/state/handoff_outcome_command_tests.blood#handoff reconcile bounds the host read with a deadline and ignores the late reply",
+      "packages/state/handoff_outcome_command_tests.blood#handoff reconcile reports an absent or unreadable host row as not applied without a second attempt",
+      "packages/state/handoff_outcome_command_tests.blood#handoff reconcile re-reads a local thread for that thread only",
+      "packages/state/handoff_outcome_command_tests.blood#handoff reconcile reports a failed local read without throwing",
+      "packages/state/handoff_outcome_command_tests.blood#handoff reconcile bounds the local read with a deadline without a second attempt",
+      "packages/state/handoff_outcome_command_tests.blood#handoff reconcile skips a local read whose thread disappeared while in flight",
+      "packages/state/handoff_outcome_command_tests.blood#handoff reconcile uses the view id as host thread id when no remote id is projected",
+      "packages/state/handoff_outcome_command_tests.blood#handoff reconcile adopts a missing host row requests catalog refresh and arbitrates snapshots",
+      "packages/state/handoff_outcome_command_tests.blood#handoff reconcile fails closed without permission and fences host switching and disconnect"
+    ],
+    "suites": {
+      "src/renderer/actions/threadCommandOutcomeActions.test.ts": {
+        "digest": "c90652becde7d6317c23c860097cd3b79b305cae436df481fbc14c00aca28ef5",
+        "cases": [8, 9, 10, 11, 12, 13, 14]
+      }
+    }
+  },
+  "handoff-outcome-threadRuntimeActions-5-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/handoff_outcome_input.blood",
+      "packages/state/handoff_outcome_thread.blood",
+      "packages/state/handoff_outcome_command.blood"
+    ],
+    "checks": [
+      "packages/state/handoff_outcome_input_tests.blood#thread input submit resumes the thread instead of dropping the prompt when the session is gone",
+      "packages/state/handoff_outcome_input_tests.blood#thread input submit resumes on the host's typed 422 unknown_thread_session RemoteClientError like the plain-error cases",
+      "packages/state/handoff_outcome_input_tests.blood#thread input submit rolls back and rejects when the resume launch itself fails",
+      "packages/state/handoff_outcome_input_tests.blood#thread input submit shows bounded connecting state while resuming an inactive GUI input",
+      "packages/state/handoff_outcome_input_tests.blood#thread input submit leaves a failed inactive recovery in error with its resume identity intact",
+      "packages/state/handoff_outcome_input_tests.blood#thread input submit rolls back and rejects for any other transport error",
+      "packages/state/handoff_outcome_input_tests.blood#thread input submit sends an ordinary next turn after a live structured turn error without relaunching",
+      "packages/state/handoff_outcome_input_tests.blood#thread input submit keeps the old failure behavior without a resume hook or a resumable thread",
+      "packages/state/handoff_outcome_input_tests.blood#thread input submit consumes a prepared optimistic input and restores the prior snapshot on failure",
+      "packages/state/handoff_outcome_input_tests.blood#thread input submit carries model switch and question answer through resume and releases pending input before relaunch",
+      "packages/state/handoff_outcome_input_tests.blood#thread input submit touches only while the row updatedAt stays unchanged",
+      "packages/state/handoff_outcome_input_tests.blood#thread input submit fails closed on a pre-dispatch permission refusal without rollback of a fake success",
+      "packages/state/handoff_outcome_input_tests.blood#thread input submit treats disconnect after dispatch as uncertain without rolling back"
+    ],
+    "suites": {
+      "src/renderer/actions/threadRuntimeActions.resume.test.ts": {
+        "digest": "5cbe2b5d4afae7063fcec720b724c6a3ca38c585278a2cbedcbf9ab9d93b9f70",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8]
+      }
+    }
+  },
+  "handoff-outcome-threadRuntimeActions-6-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/state/handoff_outcome_input.blood",
+      "packages/state/handoff_outcome_thread.blood",
+      "packages/state/handoff_outcome_command.blood"
+    ],
+    "checks": [
+      "packages/state/handoff_outcome_input_wiring_tests.blood#thread input submit paints and sends an attachment-only message",
+      "packages/state/handoff_outcome_input_wiring_tests.blood#thread input submit captures a file checkpoint for a managed and a paired host's thread",
+      "packages/state/handoff_outcome_input_wiring_tests.blood#thread input submit relaunches with the freshest thread snapshot and the optimistic item id",
+      "packages/state/handoff_outcome_input_wiring_tests.blood#thread input submit sends client context with the input but paints only the user's text",
+      "packages/state/handoff_outcome_input_wiring_tests.blood#thread input submit relaunches a gone session with the context the user sent",
+      "packages/state/handoff_outcome_input_wiring_tests.blood#thread input submit does not relaunch a thread that disappeared between send and resume",
+      "packages/state/handoff_outcome_input_wiring_tests.blood#thread input submit fences a stale connection reply and reports uncertainty"
+    ],
+    "suites": {
+      "src/renderer/actions/threadRuntimeActions.resume.test.ts": {
+        "digest": "5cbe2b5d4afae7063fcec720b724c6a3ca38c585278a2cbedcbf9ab9d93b9f70",
+        "cases": [9, 10, 11, 12, 13, 14]
+      }
+    }
   }
 }

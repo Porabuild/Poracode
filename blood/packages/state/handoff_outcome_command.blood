@@ -1,0 +1,552 @@
+/// One bounded authoritative read after an uncertain command.
+///
+/// A host-owned row uses the real bounded compact launch read over the existing
+/// `thread-history` route (no new route): newest bounded tail, compact details,
+/// one completed turn, no scrollback, then snapshotSeq arbitration before
+/// adopting the host row and requesting catalog refresh.
+///
+/// A row no host owns uses the local supervisor snapshot boundary instead of an
+/// HTTP history response: the state emits a `getThreadSnapshots` read effect,
+/// accepts its reply through `complete_local`/`fail_local`, filters snapshots
+/// to the requested thread, and emits the exact `reconcileRuntimeSnapshots`
+/// effect including `preserveHostOwnedRootRows`. No local supervisor route is
+/// manufactured on Connection.
+namespace state
+
+pub const HANDOFF_OUTCOME_RECONCILE_READ_TIMEOUT_MS: u64 = 30000
+
+@derive(Copy, Eq)
+pub enum HandoffOutcomeReadKind { HostOwned, Local }
+
+/// One supervisor `ThreadRuntimeSnapshot` from `getThreadSnapshots`.
+pub struct HandoffOutcomeRuntimeSnapshot {
+    pub thread_id: str = ""
+    pub agent_kind: str = ""
+    pub has_agent_kind: bool = false
+    pub status: str = ""
+    pub attention: str = ""
+    pub has_attention: bool = false
+    pub config: str = ""
+    pub has_config: bool = false
+    pub launch_config: str = ""
+    pub has_launch_config: bool = false
+    pub thread_mention_tools_available: bool = false
+    pub has_thread_mention_tools_available: bool = false
+    pub cross_host_thread_reads_available: bool = false
+    pub has_cross_host_thread_reads_available: bool = false
+    pub session_ref: str = ""
+    pub has_session_ref: bool = false
+    pub can_resume_with_config: bool = false
+    pub has_can_resume_with_config: bool = false
+    pub error_message: str = ""
+    pub has_error_message: bool = false
+    pub thread_status_source: str = ""
+    pub has_thread_status_source: bool = false
+    pub slash_commands: str = ""
+    pub has_slash_commands: bool = false
+    pub session_config_options: str = ""
+    pub has_session_config_options: bool = false
+    pub raw: str = ""
+}
+
+/// The store action equivalent of `reconcileRuntimeSnapshots` arguments.
+pub struct HandoffOutcomeRuntimeReconcile {
+    pub snapshots: Vec<HandoffOutcomeRuntimeSnapshot> = []
+    pub requested_thread_ids: Vec<str> = []
+    pub preserve_host_owned_root_rows: bool = false
+}
+
+pub struct HandoffOutcomeReconcileEffects {
+    /// Nonzero when the shell must call `getThreadSnapshots()` for this request.
+    pub request_local_snapshots: u64 = 0
+    /// Exact filtered store reconcile action; applied only after a successful
+    /// local reply and a still-resident requested thread.
+    pub reconcile: Option<HandoffOutcomeRuntimeReconcile> = .None
+    /// Host-owned path asks the owning host to refresh its catalog once.
+    pub catalog_refresh: bool = false
+}
+
+pub struct HandoffOutcomeReconcile {
+    pub active: bool = false
+    pub completed: bool = false
+    pub applied: bool = false
+    pub timed_out: bool = false
+    pub failed: bool = false
+    pub thread: str = ""
+    /// `present`, `absent`, `unknown` (or empty before completion).
+    pub existence: str = ""
+    pub revision: u64 = 0
+    /// Caller sets from host runtime (`isManagedRootDesktopRuntime()` equivalent)
+    /// before a local reconcile; it is passed unchanged into the store action.
+    pub preserve_host_owned_root_rows: bool = false
+    /// Per-thread applied live-event sequence for snapshotSeq arbitration.
+    pub applied_event_seq: Option<u64> = .None
+    priv effects: HandoffOutcomeReconcileEffects = HandoffOutcomeReconcileEffects {}
+    priv host: str = ""
+    priv epoch: u64 = 0
+    priv client: str = ""
+    priv endpoint: str = ""
+    priv origin: str = ""
+    priv token: u64 = 0
+    priv started_ms: u64 = 0
+    priv kind: HandoffOutcomeReadKind = .Local
+    priv local_request_id: u64 = 0
+    priv local_seq: u64 = 0
+    priv local_pending: bool = false
+    priv view_thread: Option<Thread> = .None
+}
+
+pub fn handoff_outcome_reconcile_new() -> HandoffOutcomeReconcile {
+    HandoffOutcomeReconcile {}
+}
+
+pub fn HandoffOutcomeReconcile.deadline(r: HandoffOutcomeReconcile) -> u64 {
+    r.started_ms.saturating_add(HANDOFF_OUTCOME_RECONCILE_READ_TIMEOUT_MS)
+}
+
+pub fn handoff_outcome_reconcile_take_effects(mut r: HandoffOutcomeReconcile) -> HandoffOutcomeReconcileEffects {
+    std.mem.replace(mut r.effects, HandoffOutcomeReconcileEffects {})
+}
+
+pub fn handoff_outcome_receipt_uncertain(receipt: Receipt) -> bool {
+    receipt.possibly_applied()
+}
+
+pub fn handoff_outcome_receipt_resolved(receipt: Receipt) -> bool {
+    receipt.completed && receipt.code != 0 && receipt.error == "command_failed"
+}
+
+priv fn ho_reconcile_owner(r: HandoffOutcomeReconcile) -> HandoffOutcomeOwner {
+    HandoffOutcomeOwner {
+        host: r.host.clone(), epoch: r.epoch, client: r.client.clone(),
+        endpoint: r.endpoint.clone(), origin: r.origin.clone()
+    }
+}
+
+struct HoHostSnapshot {
+    snapshot_seq: u64
+    row: Thread
+}
+
+priv fn ho_host_snapshot_checked(data: str, expected_id: str) -> HoHostSnapshot
+    fails { std.json.Bad, protocol.Rejection } {
+    let _ = protocol.bounded_history_meta(data)?
+    let root = std.json.Cursor.new(data)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    let snapshot_seq = root.field("snapshotSeq")?.as_u64()?
+    let row = thread(root.field("thread")?)?
+    if row.id != expected_id { fail .Stale }
+    HoHostSnapshot { snapshot_seq, row }
+}
+
+priv fn ho_host_snapshot(data: str, expected_id: str) -> Option<HoHostSnapshot> {
+    let parsed: Option<HoHostSnapshot> = try ho_host_snapshot_checked(data, expected_id)
+    parsed
+}
+
+priv fn ho_runtime_snapshots_checked(text: str) -> Vec<HandoffOutcomeRuntimeSnapshot>
+    fails { std.json.Bad, protocol.Rejection } {
+    let root = std.json.Cursor.new(text)
+    if !(root.kind()? is .Array) { fail .Invalid }
+    let result: Vec<HandoffOutcomeRuntimeSnapshot> = []
+    let walk = root
+    while walk.next_elem()? is .Some(entry) {
+        if result.len() >= 100000 { fail .Limit }
+        if !(entry.kind()? is .Object) { fail .Invalid }
+        let raw = std.text.from_utf8_slice(entry.raw()?) ?? ""
+        let snap = HandoffOutcomeRuntimeSnapshot {
+            thread_id: protocol.required(entry, "threadId")?,
+            status: protocol.required(entry, "status")?,
+            raw: move raw
+        }
+        let agent_kind = entry.get_field("agentKind")?
+        if agent_kind is .Some(value) {
+            if !(value.kind()? is .Str) { fail .Invalid }
+            snap.agent_kind = value.as_str()?
+            snap.has_agent_kind = true
+        }
+        let attention = entry.get_field("attention")?
+        if attention is .Some(value) {
+            if !(value.kind()? is .Str) { fail .Invalid }
+            snap.attention = value.as_str()?
+            snap.has_attention = true
+        }
+        let config = entry.get_field("config")?
+        if config is .Some(value) {
+            if !(value.kind()? is .Object) { fail .Invalid }
+            snap.config = std.text.from_utf8_slice(value.raw()?) ?? ""
+            snap.has_config = true
+        }
+        let launch_config = entry.get_field("launchConfig")?
+        if launch_config is .Some(value) {
+            if !(value.kind()? is .Object) { fail .Invalid }
+            snap.launch_config = std.text.from_utf8_slice(value.raw()?) ?? ""
+            snap.has_launch_config = true
+        }
+        let mention_tools = entry.get_field("threadMentionToolsAvailable")?
+        if mention_tools is .Some(value) {
+            if !(value.kind()? is .Bool) { fail .Invalid }
+            snap.thread_mention_tools_available = value.as_bool()?
+            snap.has_thread_mention_tools_available = true
+        }
+        let cross_reads = entry.get_field("crossHostThreadReadsAvailable")?
+        if cross_reads is .Some(value) {
+            if !(value.kind()? is .Bool) { fail .Invalid }
+            snap.cross_host_thread_reads_available = value.as_bool()?
+            snap.has_cross_host_thread_reads_available = true
+        }
+        let session_ref = entry.get_field("sessionRef")?
+        if session_ref is .Some(value) {
+            if !(value.kind()? is .Object) { fail .Invalid }
+            snap.session_ref = std.text.from_utf8_slice(value.raw()?) ?? ""
+            snap.has_session_ref = true
+        }
+        let can_resume = entry.get_field("canResumeWithConfig")?
+        if can_resume is .Some(value) {
+            if !(value.kind()? is .Bool) { fail .Invalid }
+            snap.can_resume_with_config = value.as_bool()?
+            snap.has_can_resume_with_config = true
+        }
+        let error_message = entry.get_field("errorMessage")?
+        if error_message is .Some(value) {
+            if !(value.kind()? is .Str) { fail .Invalid }
+            snap.error_message = value.as_str()?
+            snap.has_error_message = true
+        }
+        let status_source = entry.get_field("threadStatusSource")?
+        if status_source is .Some(value) {
+            if !(value.kind()? is .Str) { fail .Invalid }
+            snap.thread_status_source = value.as_str()?
+            snap.has_thread_status_source = true
+        }
+        let slash_commands = entry.get_field("slashCommands")?
+        if slash_commands is .Some(value) {
+            if !(value.kind()? is .Array) { fail .Invalid }
+            snap.slash_commands = std.text.from_utf8_slice(value.raw()?) ?? ""
+            snap.has_slash_commands = true
+        }
+        let session_options = entry.get_field("sessionConfigOptions")?
+        if session_options is .Some(value) {
+            let option_kind = value.kind()?
+            if !(option_kind is .Array) && !(option_kind is .Null) { fail .Invalid }
+            snap.session_config_options = std.text.from_utf8_slice(value.raw()?) ?? ""
+            snap.has_session_config_options = true
+        }
+        result.push(move snap)
+    }
+    move result
+}
+
+priv fn ho_runtime_snapshots(text: str) -> Option<Vec<HandoffOutcomeRuntimeSnapshot>> {
+    let parsed: Option<Vec<HandoffOutcomeRuntimeSnapshot>> = try ho_runtime_snapshots_checked(text)
+    parsed
+}
+
+priv fn ho_find_thread_index(c: Connection, id: str) -> Option<u64> {
+    let found: Option<u64> = .None
+    for index in 0..c.workspace.threads.len() {
+        if c.workspace.threads[index].id == id {
+            found = .Some(index)
+            break
+        }
+    }
+    found
+}
+
+/// Build the store-namespace row from a host row, preserving the projected view
+/// id and ownership markers that map it to its owning host.
+priv fn ho_adopted_thread(view: Thread, host_row: Thread) -> Option<Thread> {
+    if host_row.raw.is_empty() { return .None }
+    let remote_server = handoff_outcome_thread_remote_server_id(view)
+    let remote_id = handoff_outcome_thread_remote_id(view)
+    let patch = "{\"id\":${std.json.encode(view.id)},\"projectId\":${std.json.encode(view.project)}"
+    if !remote_server.is_empty() {
+        patch.push(",\"remoteServerId\":${std.json.encode(remote_server)}")
+    }
+    if !remote_id.is_empty() {
+        patch.push(",\"remoteId\":${std.json.encode(remote_id)}")
+    }
+    patch.push("}")
+    let merged_opt: Option<str> = try merge(host_row.raw, patch)
+    let .Some(merged) = merged_opt else { return .None }
+    let parsed: Option<Thread> = try thread(std.json.Cursor.new(merged))
+    parsed
+}
+
+/// Issue the single bounded authoritative read for one thread.
+///
+/// Host-owned threads issue the bounded compact launch read over the actual
+/// `thread-history` route and wait for the reply through `update`. Local
+/// threads issue no HTTP request; they request the supervisor snapshot read
+/// through the typed effect and await `complete_local` / `fail_local`.
+pub fn handoff_outcome_reconcile_start(mut r: HandoffOutcomeReconcile, mut c: Connection,
+    thread: Thread, now_ms: u64) -> bool {
+    if r.active || r.completed { return false }
+    r.active = false
+    r.completed = false
+    r.applied = false
+    r.timed_out = false
+    r.failed = false
+    r.existence = ""
+    r.effects = HandoffOutcomeReconcileEffects {}
+    r.thread = thread.id.clone()
+    r.revision += 1
+    let owner = handoff_outcome_owner_capture(c)
+    r.host = owner.host.clone()
+    r.epoch = owner.epoch
+    r.client = owner.client.clone()
+    r.endpoint = owner.endpoint.clone()
+    r.origin = owner.origin.clone()
+    r.started_ms = now_ms
+    r.kind = if handoff_outcome_thread_owned(thread) { .HostOwned } else { .Local }
+    r.view_thread = .Some(thread.clone())
+    r.token = 0
+    r.local_request_id = 0
+    r.local_pending = false
+    if r.kind == .Local {
+        r.local_seq += 1
+        r.local_request_id = r.local_seq
+        r.local_pending = true
+        r.active = true
+        r.effects.request_local_snapshots = r.local_request_id
+        r.revision += 1
+        return true
+    }
+    if c.phase != .Live || c.contract.is_none() || !c.permits("thread-history") ||
+        c.host_id.is_empty() {
+        r.completed = true
+        r.failed = true
+        r.existence = "unknown"
+        r.effects.catalog_refresh = true
+        r.revision += 1
+        return false
+    }
+    let host_thread_id = handoff_outcome_thread_host_id(thread)
+    let path_opt: Option<str> = try protocol.handoff_outcome_launch_read_path(host_thread_id)
+    let .Some(path) = path_opt else {
+        r.completed = true
+        r.failed = true
+        r.existence = "unknown"
+        r.effects.catalog_refresh = true
+        r.revision += 1
+        return false
+    }
+    let .Ok(token) = try c.request_json("thread-history", Command { path: move path }) else {
+        r.completed = true
+        r.failed = true
+        r.existence = "unknown"
+        r.effects.catalog_refresh = true
+        r.revision += 1
+        return false
+    }
+    r.token = token
+    r.active = true
+    r.revision += 1
+    true
+}
+
+/// Advance a pending read: deadline/authority fences for both read kinds and
+/// the host receipt for a host-owned read.
+pub fn handoff_outcome_reconcile_update(mut r: HandoffOutcomeReconcile, mut c: Connection,
+    now_ms: u64) -> bool {
+    if !r.active { return false }
+    let owner = ho_reconcile_owner(r)
+    if !handoff_outcome_owner_current(owner, c) {
+        if r.kind == .HostOwned && r.token != 0 &&
+            handoff_outcome_owner_same_connection(ho_reconcile_owner(r), c) && r.epoch != c.epoch {
+            c.retire_epoch(r.token, r.epoch)
+        }
+        r.token = 0
+        r.active = false
+        r.completed = true
+        r.failed = true
+        r.applied = false
+        r.existence = "unknown"
+        r.local_pending = false
+        r.revision += 1
+        return true
+    }
+    if now_ms >= r.started_ms.saturating_add(HANDOFF_OUTCOME_RECONCILE_READ_TIMEOUT_MS) {
+        if r.kind == .HostOwned && r.token != 0 {
+            c.release_read(r.token)
+        }
+        r.token = 0
+        r.active = false
+        r.completed = true
+        r.timed_out = true
+        r.failed = true
+        r.applied = false
+        r.existence = "unknown"
+        r.local_pending = false
+        r.revision += 1
+        return true
+    }
+    if r.kind == .Local { return false }
+    let .Some(reply) = c.receipt(r.token) else { return false }
+    r.token = 0
+    r.active = false
+    r.completed = true
+    r.effects.catalog_refresh = true
+    r.revision += 1
+    if !reply.ok() {
+        r.existence = if reply.code == 404 { "absent" } else { "unknown" }
+        r.failed = true
+        r.applied = false
+        return true
+    }
+    let host_thread_id = match r.view_thread.clone() {
+        .Some(thread) => handoff_outcome_thread_host_id(thread),
+        .None => r.thread.clone()
+    }
+    let parsed = ho_host_snapshot(reply.data, host_thread_id)
+    let .Some(snapshot) = parsed else {
+        r.existence = "unknown"
+        r.failed = true
+        r.applied = false
+        return true
+    }
+    let row_present = ho_find_thread_index(c, r.thread) is .Some(_)
+    let stale = r.applied_event_seq is .Some(applied) && snapshot.snapshot_seq < applied
+    if stale && row_present {
+        // Newer live events already advanced this row; keep resident state.
+        r.existence = "present"
+        r.applied = true
+        r.failed = false
+        return true
+    }
+    let .Some(view) = r.view_thread.clone() else {
+        r.existence = "unknown"
+        r.failed = true
+        r.applied = false
+        return true
+    }
+    let adopted = ho_adopted_thread(view, snapshot.row)
+    let .Some(next_row) = adopted else {
+        r.existence = "unknown"
+        r.failed = true
+        r.applied = false
+        return true
+    }
+    match ho_find_thread_index(c, r.thread) {
+        .Some(index) => { c.workspace.threads[index] = next_row.clone() }
+        .None => { c.workspace.threads.push(next_row.clone()) }
+    }
+    c.workspace.index_threads()
+    c.revision += 1
+    r.existence = "present"
+    r.applied = true
+    r.failed = false
+    true
+}
+
+/// Accept one successful `getThreadSnapshots()` reply for the pending local
+/// request. The filtered snapshots and requested-id set become the exact store
+/// reconcile effect; a missing thread row skips the effect and reports false.
+pub fn handoff_outcome_reconcile_complete_local(mut r: HandoffOutcomeReconcile, mut c: Connection,
+    request_id: u64, snapshots_text: str, now_ms: u64) -> bool {
+    if !r.active || !r.local_pending || r.kind != .Local || r.local_request_id != request_id {
+        return false
+    }
+    let owner = ho_reconcile_owner(r)
+    if !handoff_outcome_owner_current(owner, c) {
+        r.local_pending = false
+        r.active = false
+        r.completed = true
+        r.failed = true
+        r.applied = false
+        r.existence = "unknown"
+        r.revision += 1
+        return true
+    }
+    if now_ms >= r.started_ms.saturating_add(HANDOFF_OUTCOME_RECONCILE_READ_TIMEOUT_MS) {
+        r.local_pending = false
+        r.active = false
+        r.completed = true
+        r.timed_out = true
+        r.failed = true
+        r.applied = false
+        r.existence = "unknown"
+        r.revision += 1
+        return true
+    }
+    let parsed = ho_runtime_snapshots(snapshots_text)
+    let .Some(snapshots) = parsed else {
+        r.local_pending = false
+        r.active = false
+        r.completed = true
+        r.failed = true
+        r.applied = false
+        r.existence = "unknown"
+        r.revision += 1
+        return true
+    }
+    r.local_pending = false
+    r.active = false
+    r.completed = true
+    r.revision += 1
+    // The store membership is checked after the awaited read: a row removed
+    // while the read was in flight never receives snapshots.
+    if ho_find_thread_index(c, r.thread) is .None {
+        r.existence = "absent"
+        r.failed = false
+        r.applied = false
+        return true
+    }
+    let filtered: Vec<HandoffOutcomeRuntimeSnapshot> = []
+    for index in 0..snapshots.len() {
+        if snapshots[index].thread_id == r.thread {
+            filtered.push(snapshots[index].clone())
+        }
+    }
+    let requested: Vec<str> = [r.thread.clone()]
+    r.effects.reconcile = .Some(HandoffOutcomeRuntimeReconcile {
+        snapshots: move filtered,
+        requested_thread_ids: move requested,
+        preserve_host_owned_root_rows: r.preserve_host_owned_root_rows
+    })
+    r.existence = "present"
+    r.applied = true
+    r.failed = false
+    true
+}
+
+/// Report a rejected `getThreadSnapshots()` read. No store reconcile effect is
+/// emitted and no retry is started.
+pub fn handoff_outcome_reconcile_fail_local(mut r: HandoffOutcomeReconcile, c: Connection,
+    request_id: u64, now_ms: u64) -> bool {
+    if !r.active || !r.local_pending || r.kind != .Local || r.local_request_id != request_id {
+        return false
+    }
+    let owner = ho_reconcile_owner(r)
+    let stale = !handoff_outcome_owner_current(owner, c)
+    // An obsolete request is retired regardless of its deadline. Do not
+    // attribute another client's stale rejection to a local timeout.
+    let expired = !stale && now_ms >= r.started_ms.saturating_add(HANDOFF_OUTCOME_RECONCILE_READ_TIMEOUT_MS)
+    r.local_pending = false
+    r.active = false
+    r.completed = true
+    r.timed_out = expired
+    r.failed = true
+    r.applied = false
+    r.existence = "unknown"
+    r.revision += 1
+    true
+}
+
+/// Release any in-flight read without touching a replaced connection family.
+pub fn handoff_outcome_reconcile_dispose(mut r: HandoffOutcomeReconcile, mut c: Connection) {
+    if r.token != 0 {
+        let owner = ho_reconcile_owner(r)
+        if handoff_outcome_owner_current(owner, c) {
+            c.release_read(r.token)
+        } else if handoff_outcome_owner_same_connection(owner, c) {
+            c.retire_epoch(r.token, r.epoch)
+        }
+    }
+    r.token = 0
+    r.active = false
+    r.completed = true
+    r.applied = false
+    r.local_pending = false
+    r.revision += 1
+}
