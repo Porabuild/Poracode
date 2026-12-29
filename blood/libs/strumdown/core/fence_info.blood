@@ -1,0 +1,64 @@
+namespace strumdown
+
+// The block parser returns the raw info string. Decode only CommonMark
+// punctuation escapes and complete (semicolon-terminated) references.
+// In particular an escaped ampersand cannot start a second substitution.
+priv fn punctuation(c: u8) -> bool {
+    (c >= 33 && c <= 47) || (c >= 58 && c <= 64) ||
+        (c >= 91 && c <= 96) || (c >= 123 && c <= 126)
+}
+
+priv fn numeric_entity(value: [u8]) -> Option<u32> {
+    let hex = value.len() > 1 && (value[1] == 'x' || value[1] == 'X')
+    let first = if hex { 2u64 } else { 1u64 }
+    if value.len() <= first || value.len() > 8 { return .None }
+    let radix = if hex { 16u32 } else { 10u32 }
+    let scalar = 0u32
+    for i in first..value.len() {
+        let digit = std.enc.HEX_VALUES[value[i].to_u64()].to_u32()
+        if digit >= radix { return .None }
+        scalar = scalar * radix + digit
+    }
+    if scalar == 0 || (scalar >= 0xd800 && scalar <= 0xdfff) || scalar > 0x10ffff {
+        return .Some(0xfffd)
+    }
+    .Some(scalar)
+}
+
+priv fn fence_info(raw: [u8]) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    let i = 0u64
+    while i < raw.len() {
+        let c = raw[i]
+        i += 1
+        if c == '\\' && i < raw.len() && punctuation(raw[i]) {
+            bytes.push(raw[i])
+            i += 1
+            continue
+        }
+        if c == '&' {
+            let stop = std.num.min(raw.len(), i + html.MAX_ENTITY_NAME_LEN + 1)
+            let end = std.bytes.find_byte(raw, i, stop, ';')
+            if end < stop && end > i {
+                let name = raw[i..end]
+                if name[0] == '#' {
+                    if numeric_entity(name) is .Some(code) {
+                        let _ = bytes.push_scalar(code)
+                        i = end + 1
+                        continue
+                    }
+                } else {
+                    let buf = [0u8; 6]
+                    let size = html.named_entity_into(name, mut buf)
+                    if size > 0 {
+                        bytes.push_bytes(buf[0..size])
+                        i = end + 1
+                        continue
+                    }
+                }
+            }
+        }
+        bytes.push(c)
+    }
+    bytes
+}

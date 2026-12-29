@@ -1,0 +1,87 @@
+namespace strumdown
+
+priv fn text_event(mut b: Builder, content: [u8], source: [u8], masking: Mask, mut used: u64) {
+    let i = 0u64
+    while used < masking.items.len() && i < content.len() {
+        let j = std.bytes.find_byte(content, i, content.len(), masking.mark)
+        if j == content.len() { break }
+        if j > i { leaf(mut b, TEXT, content[i..j]) }
+        let m = masking.items[used]
+        let payload = source[m.start + m.delimiter..m.end - m.delimiter]
+        leaf(mut b, if m.display { DISPLAY_MATH } else { MATH }, trim(payload))
+        used += 1
+        i = j + 1
+    }
+    if i < content.len() { leaf(mut b, TEXT, content[i..content.len()]) }
+}
+
+priv fn link_open(mut b: Builder, kind: u32, dest: [u8], title: Option<[u8]>, safe: bool) {
+    let flags = if safe && !b.preview { SAFE } else { 0u32 }
+    // Never hand the UI a rejected destination, even via the byte pool.
+    let target: [u8] = if safe { dest } else { dest[0..0] }
+    begin(mut b, Node { kind, flags }, target, title ?? b"")
+}
+
+priv fn autolink(mut b: Builder, kind: md.AutoKind, text: [u8], safe: bool) {
+    let flags = if safe && !b.preview { AUTO | SAFE } else { AUTO }
+    let node = Node { kind: LINK, flags }
+    if safe && (kind is .Email | .Www) {
+        let dest: Vec<u8> = []
+        if kind is .Email { dest.push_bytes(b"mailto:") }
+        else { dest.push_bytes(b"http://") }
+        dest.push_bytes(text)
+        begin(mut b, node, dest, b"")
+    } else {
+        begin(mut b, node, if safe { text } else { text[0..0] }, b"")
+    }
+    leaf(mut b, TEXT, text)
+    close(mut b)
+}
+
+priv fn inline_event(mut b: Builder, token: md.Inline, data: [u8], masking: Mask, mut used: u64) {
+    if b.failed { return }
+    match token {
+        .Text(text) => text_event(mut b, text, data, masking, mut used)
+        .Code(text) => leaf(mut b, CODE, text)
+        .Html(text) => leaf(mut b, HTML, text)
+        .Autolink { kind, text, safe } => autolink(mut b, kind, text, safe)
+        .Open(tag) => {
+            let kind = match tag { .Em => EMPHASIS, .Strong => STRONG, .Del => STRIKE }
+            open(mut b, Node { kind })
+        }
+        .Close(_) | .EndLink | .EndImage => close(mut b)
+        .Link { dest, title, safe } => link_open(mut b, LINK, dest, title, safe)
+        .Image { dest, title, safe } => link_open(mut b, IMAGE, dest, title, safe)
+        .Break(kind) => {
+            let flags = if kind is .Hard { HARD } else { 0u32 }
+            add(mut b, Node { kind: BREAK, flags }, b"\n", b"")
+        }
+    }
+}
+
+priv fn inlines(mut b: Builder, data: [u8], mut sc: md.Inlines, cell: bool) {
+    if data.len() == 0 || b.failed { return }
+    let m = if b.math { mask(data) } else { Mask {} }
+    let input: [u8] = if m.bytes.is_empty() { data } else { m.bytes.view_of() }
+    let first = b.doc.nodes.len()
+    let offset = b.doc.pool.len()
+    let used = 0u64
+    if cell {
+        sc.parse_cell(input) { token => inline_event(mut b, token, data, m, mut used) }
+    } else {
+        sc.parse(input) { token => inline_event(mut b, token, data, m, mut used) }
+    }
+    if !b.failed && used != m.items.len() {
+        // An opaque Markdown construct consumed a placeholder. Discard
+        // this inline pass before it can expose a substituted destination.
+        b.doc.nodes.truncate(first)
+        b.doc.pool.truncate(offset)
+        let plain = Mask {}
+        let none = 0u64
+        if cell {
+            sc.parse_cell(data) { token => inline_event(mut b, token, data, plain, mut none) }
+        } else {
+            sc.parse(data) { token => inline_event(mut b, token, data, plain, mut none) }
+        }
+    }
+}

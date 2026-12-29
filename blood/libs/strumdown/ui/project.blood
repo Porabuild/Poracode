@@ -1,0 +1,78 @@
+namespace strumdown.ui
+
+priv fn block_kind(k: u32) -> bool {
+    k == strumdown.HEADING || k == strumdown.PARAGRAPH || k == strumdown.ROW ||
+        k == strumdown.ITEM || k == strumdown.QUOTE
+}
+
+/// Prepare one subtree, normally at a top-level index. A host can cache
+/// these independently. The next sibling is doc.nodes()[start].end.
+/// Use Stream.source() for live input. A complete parse needs no source.
+pub fn prepare(doc: strumdown.Document, source: [u8], start: u64, width: f32, theme: Theme,
+    measure: (str, ui.Font) -> f32, size: Slot -> ui.Size) -> Option<Layout> {
+    let nodes = doc.nodes()
+    if start >= nodes.len() || !width.is_finite() || width <= 0.0 ||
+        !theme.body.is_finite() || theme.body <= 0.0 || !theme.line.is_finite() || theme.line <= 0.0 {
+        return .None
+    }
+    let end = nodes[start].end.to_u64()
+    let ctx = Context { stop: end, size: theme.body, face: theme.regular }
+    let parents: Vec<Context> = []
+    let f = Flow { layout: Layout { width } }
+    let covered = start
+    for i in start..end {
+        if i < covered { continue }
+        while !parents.is_empty() && ctx.stop <= i {
+            ctx = parents.pop() ?? ctx
+        }
+        let n = nodes[i]
+        let k = n.kind
+        if block_kind(k) && (i == start || nodes[i - 1].kind != strumdown.ITEM) {
+            finish_line(mut f, ctx)
+        }
+        if k == strumdown.ROW {
+            table_row(mut f, doc, source, i, ctx, theme, measure, size)
+            covered = n.end.to_u64()
+            if f.failed { return .None }
+            continue
+        }
+        if n.end.to_u64() > i + 1 {
+            parents.push(ctx)
+            ctx.stop = n.end.to_u64()
+            enter(mut f, mut ctx, n, i, theme)
+            continue
+        }
+        if k == strumdown.BREAK {
+            if (n.flags & strumdown.HARD) != 0 { finish_line(mut f, ctx) }
+            else { words(mut f, ctx, i, k, " ", theme, measure) }
+            continue
+        }
+        if k == strumdown.THEMATIC {
+            finish_line(mut f, ctx)
+            run(mut f, ctx, i, k, "", width - ctx.indent, 1.0)
+            finish_line(mut f, ctx)
+            continue
+        }
+        if k == strumdown.CELL || k == strumdown.LINK || k == strumdown.IMAGE { continue }
+        if k == strumdown.ITEM { enter(mut f, mut ctx, n, i, theme); continue }
+        if k == strumdown.TAIL && n.to.to_u64() > source.len() { return .None }
+        let bytes = if k == strumdown.TAIL { source[n.from.to_u64()..n.to.to_u64()] } else { doc.text(n) }
+        let text = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => return .None }
+        let kind = if k == strumdown.TAIL { n.value } else { k }
+        if kind == strumdown.CODE_BLOCK || kind == strumdown.DISPLAY_MATH || kind == strumdown.MATH {
+            let block = kind != strumdown.MATH
+            if block { finish_line(mut f, ctx) }
+            let available = width - ctx.indent
+            let extent = size(Slot { node: i, kind, width: available })
+            let style = Context { face: theme.mono, ..ctx }
+            run(mut f, style, i, kind, move text, if block { available } else { extent.w }, extent.h)
+            if block { finish_line(mut f, ctx) }
+        } else {
+            let style = if k == strumdown.CODE { Context { face: theme.mono, ..ctx } } else { ctx }
+            words(mut f, style, i, kind, text, theme, measure)
+        }
+    }
+    if f.failed { return .None }
+    finish_line(mut f, ctx)
+    .Some(move f.layout)
+}

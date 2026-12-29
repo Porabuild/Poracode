@@ -1,0 +1,123 @@
+namespace strumdown
+
+// Synthesize closing punctuation only in the short, uncommitted preview.
+// Completed input is always parsed verbatim. Source coordinates are clamped
+// to the actual prefix, so synthetic bytes never escape into offsets.
+priv const LIVE_BYTES: u64 = 512
+
+priv fn table_suffix(src: [u8], mut suffix: Vec<u8>) -> bool {
+    let n = src.len()
+    let last = std.bytes.find_byte(src, 0, n, '\n')
+    let head = trim(src[0..last])
+    if head.len() < 3 || head[0] != '|' || head[head.len() - 1] != '|' { return false }
+    let cells: Vec<md.Span> = []
+    md.split_table_row(head, mut cells)
+    if cells.len() < 2 { return false }
+    let seen = 0u64
+    if last < n {
+        for c in src[last + 1..n] {
+            if c == '|' { seen += 1 }
+            else if c != '-' && c != ':' && c != ' ' { return false }
+        }
+        if seen > cells.len() { return false }
+        if seen == 0 { suffix.push('|') }
+        else { seen -= 1 }
+    } else { suffix.push_bytes(b"\n|") }
+    while seen < cells.len() {
+        suffix.push_bytes(b"---|")
+        seen += 1
+    }
+    true
+}
+
+priv fn terminator(src: [u8]) -> Vec<u8> {
+    let tail: Vec<u8> = []
+    if src.is_empty() || src.len() > LIVE_BYTES { return tail }
+    if table_suffix(src, mut tail) { return tail }
+    let markers: Vec<u8> = []
+    let i = 0u64
+    let link = 0u64
+    let parens = 0u64
+    while i < src.len() {
+        let c = src[i]
+        if c == '\\' { i += 2; continue }
+        if parens != 0 {
+            if c == '(' { parens += 1 }
+            if c == ')' { parens -= 1 }
+            i += 1
+            continue
+        }
+        if c == 96 {
+            let at = i
+            while i < src.len() && src[i] == c { i += 1 }
+            if i - at >= 3 || i == src.len() { return tail }
+            let width = i - at
+            let closed = false
+            while i < src.len() {
+                let from = std.bytes.find_byte(src, i, src.len(), c)
+                i = from
+                while i < src.len() && src[i] == c { i += 1 }
+                if i - from == width { closed = true; break }
+            }
+            if !closed {
+                for _j in 0..width { tail.push(c) }
+                break
+            }
+            continue
+        }
+        if c == '[' { link += 1 }
+        else if c == ']' && link > 0 {
+            link -= 1
+            if i + 1 < src.len() && src[i + 1] == '(' {
+                parens = 1
+                i += 2
+                continue
+            }
+        } else if c == '*' || c == '_' || c == '~' {
+            let start = i
+            while i < src.len() && src[i] == c { i += 1 }
+            let run = i - start
+            if run > 3 { continue }
+            if c == '~' && run != 2 &&
+                (run != 1 || markers.len() == 0 || markers[markers.len() - 1] != c) { continue }
+            let left = start > 0 && !white(src[start - 1])
+            let right = i < src.len() && !white(src[i])
+            if c == '_' && left && right { continue }
+            let rest = run
+            while left && rest > 0 && markers.len() > 0 && markers[markers.len() - 1] == c {
+                let _ = markers.pop() ?? 0
+                rest -= 1
+            }
+            if right {
+                for _k in 0..rest { markers.push(c) }
+            }
+            continue
+        }
+        i += 1
+    }
+    if parens > 0 && parens < 16 {
+        for _i in 0..parens { tail.push(')') }
+    }
+    if link == 1 { tail.push_bytes(b"]()") }
+    if markers.len() <= 24 {
+        while !markers.is_empty() { tail.push(markers.pop() ?? 0) }
+    }
+    tail
+}
+
+priv fn preview(mut b: Builder, src: [u8], at: u64) {
+    b.preview = true
+    // Streamdown trims an isolated trailing space on a live prefix.
+    // Two spaces are the Markdown hard-break marker and stay intact.
+    let end = src.len()
+    if end > at && src[end - 1] == ' ' && (end - at == 1 || src[end - 2] != ' ') { end -= 1 }
+    let pending = src[at..end]
+    let suffix = terminator(pending)
+    if suffix.is_empty() {
+        parse_range(mut b, pending, .Gfm, at, src.len())
+    } else {
+        let copy = pending.to_vec()
+        copy.push_bytes(suffix)
+        parse_range(mut b, copy, .Gfm, at, src.len())
+    }
+}

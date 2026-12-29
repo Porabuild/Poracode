@@ -1,0 +1,113 @@
+namespace strumdown
+
+priv struct Patch {
+    cursor: Cursor
+    suffix: Document
+    fix: Option<Repair> = .None
+}
+
+priv fn splice_start(edit: Patch) -> u64 {
+    if edit.fix is .Some(repair) { return repair.first.to_u64() }
+    edit.cursor.replace.to_u64()
+}
+
+// The scanner seals unambiguous blocks. A small preview can be re-tokenized
+// immediately. Beyond LIVE_BYTES, snapshots grow geometrically while one
+// source-backed TAIL exposes every newly received scalar without copying
+// previously displayed text. The cost of the large snapshots sums to O(n).
+priv fn plan(old: Cursor, src: [u8], finish: bool) -> Option<Patch> {
+    if src.len() > MAX_INPUT || !valid_cursor(old, src.len()) { return .None }
+    let valid = if finish { src.len() } else { std.bytes.utf8_safe_prefix_len(src, src.len()) }
+    if valid < old.valid.to_u64() || !std.bytes.is_valid_utf8(src[old.valid.to_u64()..valid]) {
+        return .None
+    }
+    let next = old
+    scan(mut next, src, valid)
+    if finish { next.stable = valid.to_u32(); next.sealed = 1 }
+    let at = next.stable.to_u64()
+    let last = old.stable.to_u64()
+    if !finish && next.hold == LIVE_FENCE && last == at {
+        return live_fence(old, next, src[0..valid])
+    }
+    if !finish && at == last && next.hold == 0 && next.fence == 0 && valid - at > LIVE_BYTES &&
+        (old.hold == LIVE_TABLE || old.snapshot.to_u64() - last <= LIVE_BYTES) {
+        if live_table(old, next, src[0..valid]) is .Some(patch) { return .Some(move patch) }
+    }
+    let b = Builder {}
+    if !finish && at == last && old.hold != LIVE_TABLE && valid - at > LIVE_BYTES &&
+        valid - at < 2 * (old.snapshot.to_u64() - last) {
+        next.replace = old.ready_nodes
+        next.replace_text = old.ready_text
+        b.node_base = next.replace.to_u64()
+        b.pool_base = next.replace_text.to_u64()
+        b.lo = old.snapshot.to_u64()
+        b.hi = valid
+        let kind = if next.fence == 0 { TEXT } else { CODE_BLOCK }
+        add(mut b, Node { kind: TAIL, value: kind, flags: PENDING }, b"", b"")
+    } else {
+        // The FFI cursor consists solely of integers. Refuse an invalid
+        // UTF-8 start even if a foreign caller supplied a damaged offset.
+        if !std.bytes.is_valid_utf8(src[last..valid]) { return .None }
+        next.replace = old.stable_nodes
+        next.replace_text = old.stable_text
+        b.node_base = next.replace.to_u64()
+        b.pool_base = next.replace_text.to_u64()
+        next.scanned = old.scanned.saturating_add((valid - last).to_u32())
+        if at > last {
+            parse_range(mut b, src[last..at], .Gfm, last, at)
+            next.stable_nodes = node_count(b).to_u32()
+            next.stable_text = text_count(b).to_u32()
+        }
+        if valid > at { preview(mut b, src[0..valid], at) }
+        next.snapshot = valid.to_u32()
+        next.ready_nodes = node_count(b).to_u32()
+        next.ready_text = text_count(b).to_u32()
+    }
+    if b.failed { return .None }
+    .Some(Patch { cursor: next, suffix: move b.doc })
+}
+
+/// A stream owns the original byte sequence and latest projected document.
+/// The prefix before cursor.replace is stable across the most recent push.
+pub struct Stream {
+    priv input: Vec<u8> = []
+    priv doc: Document = Document {}
+    priv state: Cursor = Cursor {}
+}
+
+pub fn Stream.new() -> Stream { Stream {} }
+pub fn Stream.cursor(s: Stream) -> Cursor { s.state }
+pub fn Stream.document(s: Stream) -> view Document { s.doc }
+pub fn Stream.source(s: Stream) -> [u8] { s.input[0..s.state.valid.to_u64()] }
+
+/// Return false on invalid bytes, over-budget input, or append after EOF.
+/// The previous projection remains valid. Chunks may split a UTF-8 scalar.
+pub fn Stream.push(mut s: Stream, chunk: [u8], finish: bool = false) -> bool {
+    let n = s.input.len()
+    if s.state.sealed != 0 || chunk.len() > MAX_INPUT - n { return false }
+    s.input.push_bytes(chunk)
+    if !finish && prose(s.state, s.input) is .Some(next) {
+        push_prose(mut s, next)
+        return true
+    }
+    let .Some(edit) = plan(s.state, s.input, finish) else {
+        s.input.truncate(n)
+        return false
+    }
+    s.doc.nodes.truncate(splice_start(edit))
+    if edit.fix is .Some(repair) { s.doc.nodes[edit.cursor.replace.to_u64()] = repair.root }
+    s.doc.pool.truncate(edit.cursor.replace_text.to_u64())
+    s.doc.nodes.append_move(move edit.suffix.nodes)
+    s.doc.pool.append_move(move edit.suffix.pool)
+    s.state = edit.cursor
+    true
+}
+
+pub fn Stream.finish(mut s: Stream) -> bool { s.push(b"", true) }
+
+pub fn Stream.clear(mut s: Stream) {
+    s.input.clear()
+    s.doc.nodes.clear()
+    s.doc.pool.clear()
+    s.state = Cursor {}
+}

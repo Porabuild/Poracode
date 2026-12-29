@@ -1,0 +1,154 @@
+namespace strumdown
+
+// Mask math before Markdown sees TeX's backslashes or underscores.
+// One byte per formula keeps emphasis and links spanning formulas intact.
+// The control byte is never sent as a URL or rendered.
+
+@derive(Copy)
+priv struct Formula {
+    start: u64
+    end: u64
+    delimiter: u64
+    display: bool
+}
+
+priv struct Mask {
+    mark: u8 = 0
+    bytes: Vec<u8> = []
+    items: Vec<Formula> = []
+}
+
+priv fn number(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn tick_end(data: [u8], start: u64) -> u64 {
+    let i = start
+    while i < data.len() && data[i] == 96 { i += 1 }
+    let n = i - start
+    while i < data.len() {
+        let next = std.bytes.find_byte(data, i, data.len(), 96)
+        i = next
+        while i < data.len() && data[i] == 96 { i += 1 }
+        if i - next == n { break }
+    }
+    i
+}
+
+priv fn url_end(data: [u8], start: u64) -> u64 {
+    let depth = 1u64
+    let i = start + 2
+    while i < data.len() {
+        let c = data[i]
+        i += 1
+        if c == '\\' && i < data.len() { i += 1 }
+        else if c == '(' { depth += 1 }
+        else if c == ')' {
+            depth -= 1
+            if depth == 0 { break }
+        }
+    }
+    i
+}
+
+// One forward pass, including rejected dollar pairs. A second opener
+// can replace a rejected currency candidate ("cost $5, so $x$").
+priv fn mask(data: [u8]) -> Mask {
+    let n = data.len()
+    let result = Mask {}
+    if std.bytes.find_byte3(data, 0, n, 36, '\\', '&') == n { return result }
+    result.mark = marker(data)
+    if result.mark == 0 { return result }
+    let i = 0u64
+    let copied = 0u64
+    let tag_end = 0u64
+    let start = 0u64
+    let width = 0u64
+    let closer = 0u8
+    while i < n {
+        let c = data[i]
+        let next = if i + 1 < n { data[i + 1] } else { 0u8 }
+        if width == 0 {
+            if c == 96 { i = tick_end(data, i); continue }
+            if c == ']' && next == '(' { i = url_end(data, i); continue }
+            if c == '&' {
+                let end = control_end(data, i)
+                if end > i {
+                    result.bytes.push_bytes(data[copied..i])
+                    let _ = result.bytes.push_scalar(0xfffd)
+                    copied = end
+                    i = end
+                    continue
+                }
+            }
+            if bare_url(data, i) {
+                while i < n && !white(data[i]) && data[i] != '<' && data[i] != '>' { i += 1 }
+                continue
+            }
+            if c == '<' && i >= tag_end && next != 0 && !white(next) {
+                let stop = tag_stop(data, i)
+                tag_end = stop
+                if stop < n && data[stop] == '>' { i = stop + 1; continue }
+            }
+            if c == '\\' {
+                if next == '(' || (next == '[' && i == 0 && data[n-1] == ']') {
+                    start = i
+                    width = 2
+                    closer = if next == '(' { ')' } else { ']' }
+                }
+                i += 2
+                continue
+            }
+            if c == 36 && i + 1 < n && !white(next) {
+                start = i
+                width = if next == 36 { 2 } else { 1 }
+                closer = 36
+                i += width
+                continue
+            }
+            i += 1
+            continue
+        }
+        let done = false
+        if closer == 36 && c == 36 {
+            let after = i + 1
+            while after < n && data[after] == 36 { after += 1 }
+            if after - i != width { i = after; continue }
+            if width == 2 { done = true }
+            else if white(data[i - 1]) || number(next) {
+                // Reconsider this dollar once as a new opener.
+                width = 0
+                continue
+            } else { done = true }
+        }
+        if c == '\\' && closer != 36 {
+            if next == closer { done = true }
+            else { i += 2; continue }
+        }
+        if done {
+            if i > start + width {
+                result.bytes.push_bytes(data[copied..start])
+                result.bytes.push(result.mark)
+                copied = i + width
+                result.items.push(Formula {
+                    start, end: copied, delimiter: width, display: closer == ']' && i + width == n
+                })
+            }
+            i += width
+            width = 0
+        } else { i += 1 }
+    }
+    if copied != 0 { result.bytes.push_bytes(data[copied..n]) }
+    result
+}
+
+priv fn display_body(data: [u8]) -> Option<[u8]> {
+    let s = trim(data)
+    if s.len() < 5 { return .None }
+    let n = s.len()
+    let dollars = s[0] == 36 && s[1] == 36 && s[n-2] == 36 && s[n-1] == 36
+    let brackets = s[0] == '\\' && s[1] == '[' && s[n-2] == '\\' && s[n-1] == ']'
+    if !dollars && !brackets { return .None }
+    if dollars && s[2] != 28 && s[2] != 30 && s[2] != '\n' && s[2] != '\r' { return .None }
+    let parts = mask(s)
+    if parts.items.len() != 1 || parts.bytes.len() != 1 { return .None }
+    .Some(s[2..n-2])
+}

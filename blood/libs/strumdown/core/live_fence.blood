@@ -1,0 +1,65 @@
+namespace strumdown
+
+// A standalone, unindented, LF-only fence has a contiguous unescaped
+// body. Keep it as one keyed code (or math) node however large it grows.
+// A closing line or a CR/NUL returns to the normalizing block parser.
+priv const LIVE_FENCE: u32 = 128
+priv const INFO_LIMIT: u64 = 128
+
+priv fn closing_prefix(src: [u8], c: Cursor, end: u64) -> bool {
+    let line = c.line.to_u64()
+    if line >= end || end - line > INFO_LIMIT { return false }
+    let i = line
+    while i < end && src[i] == ' ' && i - line < 4 { i += 1 }
+    if i - line > 3 { return false }
+    let start = i
+    while i < end && src[i].to_u32() == c.fence { i += 1 }
+    if i - start < c.run.to_u64() { return false }
+    while i < end && (src[i] == ' ' || src[i] == '\t') { i += 1 }
+    i == end
+}
+
+priv fn live_fence(old: Cursor, state: Cursor, src: [u8]) -> Option<Patch> {
+    let start = state.stable.to_u64()
+    let stop = std.num.min(start + INFO_LIMIT + 1, src.len())
+    let lf = std.bytes.find_byte(src, start, stop, '\n')
+    let info = start + state.run.to_u64()
+    if lf == stop || info > lf || state.run < 3 || state.fence == 0 ||
+        lf >= state.line.to_u64() { return .None }
+    let raw = trim(src[info..lf])
+    let decoded: Vec<u8> = if std.bytes.find_byte2(raw, 0, raw.len(), '&', '\\') < raw.len() {
+        fence_info(raw)
+    } else { [] }
+    let label: [u8] = if decoded.is_empty() { raw } else { decoded.view_of() }
+    let word = std.bytes.find_byte2(label, 0, label.len(), ' ', '\t')
+    let math = std.bytes.eq(label[0..word], b"math")
+    let aux = if math { label[0..0] } else { label }
+    let body = lf + 1
+    let end = src.len()
+    if end > body && src[end - 1] == ' ' && src[end - 2] != ' ' { end -= 1 }
+    let to = if end > 0 && src[end - 1] == '\n' { end - 1 } else { end }
+    let last = if closing_prefix(src, state, end) { state.line.to_u64() } else { end }
+    if last > body && src[last - 1] == '\n' { last -= 1 }
+    let length = last - body
+    let kept = 0u64
+    if old.hold == LIVE_FENCE && old.ready_nodes == old.stable_nodes + 1 {
+        let previous = (old.ready_text - old.stable_text).to_u64()
+        if previous >= aux.len() { kept = std.num.min(previous - aux.len(), length) }
+    }
+    let offset = state.stable_text.to_u64()
+    if offset + length + aux.len() > MAX_TEXT || state.stable_nodes.to_u64() >= MAX_NODES { return .None }
+    let doc = Document {}
+    doc.pool.push_bytes(src[body + kept..last])
+    doc.pool.push_bytes(aux)
+    doc.nodes.push(Node {
+        kind: if math { DISPLAY_MATH } else { CODE_BLOCK }, flags: PENDING,
+        from: state.stable, to: to.to_u32(), text: state.stable_text, length: length.to_u32(),
+        aux: (offset + length).to_u32(), size: aux.len().to_u32(), end: state.stable_nodes + 1
+    })
+    let cursor = Cursor {
+        replace: state.stable_nodes, replace_text: (offset + kept).to_u32(),
+        ready_nodes: state.stable_nodes + 1, ready_text: (offset + length + aux.len()).to_u32(),
+        snapshot: state.valid, ..state
+    }
+    .Some(Patch { cursor, suffix: move doc })
+}

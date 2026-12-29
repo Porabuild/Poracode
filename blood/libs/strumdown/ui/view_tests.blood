@@ -1,0 +1,78 @@
+namespace strumdown.ui
+
+priv fn measure(text: str, _font: ui.Font) -> f32 { 8.0 * text.len().to_f32() }
+
+priv fn size(slot: Slot) -> ui.Size {
+    ui.Size { w: if slot.kind == strumdown.MATH { 32.0 } else { slot.width }, h: 28.0 }
+}
+
+priv fn draw(l: Layout, mut v: ui.View<u64>) {
+    v.col("page", ui.Box { h: .Fill }) { mut v =>
+        block(mut v, "markdown", l, Theme {}, { target => target }, { mut v, move slot =>
+            v.text("syntax", "colored", v.style(ui.Style {}))
+            slot.kind == strumdown.CODE_BLOCK
+        }) { mut v, move slot =>
+            v.text("math", "formula", v.style(ui.Style {}))
+            slot.kind == strumdown.MATH || slot.kind == strumdown.DISPLAY_MATH
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn paint(mut scene: ui.Scene<u64>, layout: Layout, mut shell: ui.FakeShell) {
+    scene.invalidate()
+    let _ = scene.step_with(layout, mut shell, ui.TestText {}, draw)
+}
+
+test "portable block replay uses custom slots and no heap after warmup" {
+    let .Some(d) = strumdown.parse("$$x^2$$ and **bold** words to wrap\n\n~~~rust\nlet a = 1;\n~~~") else { assert false; return }
+    let scene = ui.Scene.open<u64>(128, 180.0, 190.0)
+    let shell = ui.FakeShell {}
+    let .Some(l) = prepare(d, b"", 0, 125.0, Theme {}, measure, size) else { assert false; return }
+    assert l.line_count() >= 2 && l.height >= 50.0
+    let _ = scene.step_with(l, mut shell, ui.TestText {}, draw)
+    let root = ui.Id.root().child("page").child("markdown").index(0).index(0)
+    assert scene.rect_of(root.child("math")).is_some()
+    paint(mut scene, l, mut shell)
+    let start = d.nodes()[0].end.to_u64()
+    let .Some(code) = prepare(d, b"", start, 125.0, Theme {}, measure, size) else { assert false; return }
+    scene.invalidate()
+    let _ = scene.step_with(code, mut shell, ui.TestText {}, draw)
+    assert scene.rect_of(root.child("syntax")).is_some()
+    assert scene.rect_of(root.child("math")).is_none()
+}
+
+test "inert raw tags and blocked links never receive a navigation id" {
+    let .Some(d) = strumdown.parse("x [bad](javascript:alert(1)) <b>safe</b> [ok](/guide)") else { assert false; return }
+    let .Some(l) = prepare(d, b"", 0, 360.0, Theme {}, measure, size) else { assert false; return }
+    let active = 0u64
+    for run in l.runs {
+        if run.link > 0 {
+            assert run.content == "ok"
+            active += 1
+        }
+    }
+    assert active == 1
+}
+
+test "long cells wrap inside their columns while preserving right alignment" {
+    let source = "| Name | N |\n| :-- | --: |\n| a very long entry | 42 |\n"
+    let .Some(d) = strumdown.parse(source) else { assert false; return }
+    let .Some(layout) = prepare(d, b"", 0, 144.0, Theme {}, measure, size) else { assert false; return }
+    assert layout.line_count() >= 4
+    let amount = false
+    for line in layout.lines {
+        let x = 0.0f32
+        for i in line.first..line.end {
+            let at = layout.runs[i]
+            assert at.x >= x
+            x = at.x + at.slot.width
+            assert x <= layout.width
+            if at.content == "42" {
+                assert x == 136.0
+                amount = true
+            }
+        }
+    }
+    assert amount
+}
