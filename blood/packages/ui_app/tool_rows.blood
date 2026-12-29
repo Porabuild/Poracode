@@ -148,7 +148,10 @@ pub fn tool_row(s: Model, mut v: ui.View<Msg>, index: u64, item: state.Item, too
                 let category = if tool.advice(1) is .Some(header) {
                     match header.category { "view" | "list" => protocol.Activity.View, "search" => protocol.Activity.Search, _ => tool.category }
                 } else { tool.category }
-                draw_icon(mut v, "icon", tool_icon(category),14.0,t.muted,"")
+                if category==.Plan {
+                    let busy=item.status=="started" || item.status=="streaming" || item.status=="running"
+                    plan_icon(mut v,"icon",busy,14.0,if busy {t.foreground} else {t.muted},s.indicator_clock)
+                } else {draw_icon(mut v,"icon",tool_icon(category),14.0,t.muted)}
                 if !tool.display.context.is_empty() && tool.advice(2).is_none() {
                     hero.text(mut v, "context", tool.display.context,t,hero.Text { size: 11.0, muted: true })
                 }

@@ -59,6 +59,8 @@ pub enum Msg {
     Meter { action:MeterAction }
     UsageRail {event:UsageRailAction}
     UsageHint {event:UsageHint}
+    ContextHint {event:UsageHint}
+    ContextToggle {revision:u64}
     ExpandError
     HideError
     Show { menu: Menu }
@@ -113,6 +115,7 @@ pub enum Msg {
 }
 
 pub struct Model {
+    pub indicator_clock:IndicatorClock=IndicatorClock {}
     pub pixel_scale:f32=2.0
     pub artwork: Artwork = Artwork {}
     pub file_marks:Option<poraicons.Atlas> = .None
@@ -130,6 +133,7 @@ pub struct Model {
     pub managed: bool = false
     pub surface: Surface
     pub page: Page = .Start
+    pub deferred_thread:Option<state.ThreadActivation> = .None
     pub notification_link:state.NotificationTarget=state.NotificationTarget.new()
     pub fork: state.Fork = state.Fork {}
     pub explorer: Explorer = Explorer {}
@@ -180,6 +184,8 @@ pub struct Model {
     pub request_ui:RequestUi=RequestUi {}
     pub news:state.News=state.News {}
     pub meter: Meter = Meter {}
+    pub context_window:state.ContextWindow=state.ContextWindow.new()
+    pub context_hover:UsageHover=UsageHover {}
     pub usage_rail:state.UsageRail=state.UsageRail.new()
     pub usage_press:UsagePress=UsagePress {}
     pub area_sizes:Vec<AreaSize>=[]
@@ -295,6 +301,9 @@ impl ui.App<Msg> for Model {
         if s.quick_drawing && (s.quick.session.pending_form.is_some() || s.quick.session.phase==.Closing)
             && !(msg is .Quick {..}) {return}
         if msg is .Thread {..} | .Home | .Settings | .NewThread {s.hovered_answer=ui.Id.none()}
+        if s.deferred_thread.is_some() && (msg is .Home | .Settings | .NewThread | .Project {..} |
+            .Edit {..} | .ToggleFiles | .ToggleTerminal | .Git {..} | .Navigate {..} | .Show {..} |
+            .SidebarLink {..} | .Dismiss | .OpenFolder | .AddProject | .Submit) {s.deferred_thread=.None}
         if s.explorer.session.active() && (msg is .Thread { .. } | .Home | .Settings | .NewThread | .ToggleTerminal) {
             s.editor_action(.Back {small:false})
             if s.explorer.session.active() {return}
@@ -481,6 +490,11 @@ impl ui.App<Msg> for Model {
             .Meter(action) => s.meter_action(action)
             .UsageRail(event)=>s.usage_rail_action(event)
             .UsageHint(event)=>s.usage_hint_action(event,mut cmds)
+            .ContextHint(event)=>s.context_hint_event(event,mut cmds)
+            .ContextToggle(revision)=>if s.context_visible() {
+                s.cancel_context_hint()
+                s.context_window.toggle(s.connection,revision)
+            }
             .ExpandError => {
                 s.meter.preview = false
                 s.error_expanded = !s.error_expanded

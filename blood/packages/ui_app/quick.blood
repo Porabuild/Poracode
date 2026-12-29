@@ -8,6 +8,7 @@ pub enum QuickAction { Toggle, Dismiss, AddProject, CheckLaunch }
 /// capability catalog and one preference owner. Only the draft and controls
 /// that belong to a window are exchanged around its input and draw calls.
 pub struct QuickBuffer {
+    pub indicator_clock:IndicatorClock=IndicatorClock {}
     pub page: Page = .Draft
     pub project: str = ""
     pub composer: Composer = Composer {}
@@ -31,6 +32,7 @@ pub fn QuickBuffer.exchange(mut other:QuickBuffer,mut s:Model) {
     std.mem.swap(mut s.git,mut other.git)
     std.mem.swap(mut s.media,mut other.media)
     std.mem.swap(mut s.pixel_scale,mut other.pixel_scale)
+    std.mem.swap(mut s.indicator_clock,mut other.indicator_clock)
     std.mem.swap(mut s.pictures,mut other.pictures)
     std.mem.swap(mut s.additions,mut other.additions)
     std.mem.swap(mut s.servers,mut other.servers)

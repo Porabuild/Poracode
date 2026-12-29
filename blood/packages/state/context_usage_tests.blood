@@ -1,0 +1,172 @@
+namespace state
+
+priv fn context_t_messages_catalog() -> Catalog {
+    let messages = Map.new<str, str>()
+    messages.insert("Used", "GENUTZT")
+    messages.insert("Unknown", "UNBEKANNT")
+    messages.insert("Context", "KONTEXT")
+    messages.insert("Context usage", "KONTEXTNUTZUNG")
+    messages.insert("{maxLabel} context", "{maxLabel} KONTEXT")
+    messages.insert("{percent}% full", "{percent}% VOLL")
+    messages.insert("Provider has not reported token usage.", "KEINE NUTZUNG GEMELDET.")
+    messages.insert("{usedLabel} tokens", "{usedLabel} TOKEN")
+    messages.insert("{usedLabel} / {maxLabel} tokens", "{usedLabel} / {maxLabel} TOKEN")
+    Catalog { locale: "xx", messages: move messages }
+}
+
+priv fn context_t_usage_thread(context_size: str, model: str) -> str {
+    let config = if context_size.is_empty() {
+        "{\"model\":${std.json.encode(model)}}"
+    } else {
+        "{\"model\":${std.json.encode(model)},\"contextSize\":${std.json.encode(context_size)}}"
+    }
+    "{\"presentationMode\":\"gui\",\"config\":$config}"
+}
+
+priv fn context_t_usage_agent() -> str {
+    r#"{"capabilities":{"presentationMode":"gui","contextSizes":[{"id":"200k","label":"200K"},{"id":"1m","label":"1M"}],"defaultContextSize":"200k"}}"#
+}
+
+// ----- Context usage -------------------------------------------------------
+
+test "thread context usage formats compact token counts with JS rounding" {
+    assert context_token_count(595u64) == "595"
+    assert context_token_count(8400u64) == "8.4K"
+    assert context_token_count(200000u64) == "200K"
+    assert context_token_count(1000000u64) == "1M"
+    assert context_token_count(1500000u64) == "1.5M"
+    assert context_token_count(24767000u64) == "24.8M"
+    assert context_token_count(150000000u64) == "150M"
+    assert context_token_count(0u64) == "0"
+    assert context_token_count(999u64) == "999"
+    assert context_token_count(1000u64) == "1K"
+    assert context_token_count(9999u64) == "10K"
+    assert context_token_count(10499u64) == "10K"
+    assert context_token_count(10500u64) == "11K"
+    assert context_token_count(999999u64) == "1000K"
+    assert context_token_count(1000000u64) == "1M"
+}
+
+test "thread context usage combines reported usage with the configured context limit" {
+    let catalog = Catalog.source()
+    let summary = thread_context_summary(
+        context_t_usage_thread("200k", "alpha-model-1"),
+        context_t_usage_agent(),
+        r#"{"usedTokens":71000,"breakdown":[{"id":"input","label":"Input","tokens":71000}]}"#,
+        catalog,
+    )
+    assert summary.max_tokens == .Some(200000u64)
+    assert summary.used_tokens == .Some(71000u64)
+    assert summary.percent == .Some(36u64)
+    assert summary.remaining_tokens == .Some(129000u64)
+    assert summary.detail == "71K / 200K tokens"
+    assert summary.remaining_label == "129K"
+    assert summary.used_label == "71K"
+    assert summary.max_label == "200K"
+    assert summary.percent_label == "36%"
+    assert summary.headline == "36% full"
+    assert summary.breakdown.len() == 1
+    assert summary.breakdown[0].id == "input" && summary.breakdown[0].label == "Input"
+    assert summary.breakdown[0].tokens == 71000u64
+}
+
+test "thread context usage uses the session-pinned runtime context catalog" {
+    let thread = r#"{"presentationMode":"gui","config":{"model":"sdk-model"},"sessionRef":{"providerSessionId":"sdk:session-1","discoveredAt":"2026-01-01T00:00:00.000Z"}}"#
+    let agent = r#"{"capabilities":{"presentationMode":"gui","contextSizes":[{"id":"200k","label":"200K"},{"id":"1m","label":"1M"}],"defaultContextSize":"200k"},"runtimeVariants":{"sdk":{"presentationMode":"gui","installed":true,"authState":"authenticated","authUsesProviderLogin":false,"capabilities":{"presentationMode":"gui","contextSizes":[{"id":"272k","label":"272K"}],"modelContextSizes":{"sdk-model":["272k"]},"defaultContextSize":"272k"}}},"sessionRuntimeRouting":{"prefixes":{"sdk:":"sdk"}}}"#
+    let summary = thread_context_summary(
+        thread, agent, r#"{"usedTokens":68000}"#, Catalog.source(),
+    )
+    assert summary.max_tokens == .Some(272000u64)
+    assert summary.percent == .Some(25u64)
+    assert summary.detail == "68K / 272K tokens"
+    assert summary.remaining_label == "204K"
+}
+
+test "thread context usage keeps reported max authoritative over the selected context intent" {
+    let summary = thread_context_summary(
+        context_t_usage_thread("1m", "alpha-model-1"),
+        context_t_usage_agent(),
+        r#"{"usedTokens":71000,"maxTokens":200000}"#,
+        Catalog.source(),
+    )
+    assert summary.max_tokens == .Some(200000u64)
+    assert summary.detail == "71K / 200K tokens"
+    assert summary.remaining_label == "129K"
+}
+
+test "thread context usage treats zero-token reported usage as reportable" {
+    assert !has_context_data("")
+    assert reported_context("") is .None
+    assert !has_context_data("{}")
+    assert !has_context_data(r#"{"maxTokens":200000}"#)
+    assert has_context_data(r#"{"usedTokens":0,"maxTokens":200000}"#)
+    assert has_context_data(r#"{"usedTokens":1,"maxTokens":200000}"#)
+    assert has_context_data(r#"{"breakdown":[{"id":"input","label":"Input","tokens":0}]}"#)
+    assert !has_reported_context(.None)
+    assert !has_reported_context(.Some(ReportedContext {}))
+    let zero = ReportedContext { used_tokens: .Some(0u64), max_tokens: .Some(200000u64) }
+    assert has_reported_context(.Some(zero))
+    let one = ReportedContext { used_tokens: .Some(1u64), max_tokens: .Some(200000u64) }
+    assert has_reported_context(.Some(one))
+}
+
+test "thread context usage infers bracket context suffixes from model ids" {
+    let thread = context_t_usage_thread("", "fixture-model[context=272k,reasoning=medium,fast=false]")
+    let summary = thread_context_summary(thread, "", "", Catalog.source())
+    assert summary.max_tokens == .Some(272000u64)
+    assert summary.headline == "272K context"
+    assert summary.used_label == "Unknown"
+    assert summary.max_label == "272K"
+    assert summary.remaining_label == "Unknown"
+    assert summary.percent_label == "Context"
+    assert summary.detail == "Unknown / 272K tokens"
+    assert summary.percent.is_none() && summary.remaining_tokens.is_none()
+    assert summary.breakdown.is_empty()
+}
+
+test "thread context usage parses context limits and bracket suffixes defensively" {
+    assert parse_context_limit("200K") == .Some(200000u64)
+    assert parse_context_limit("1.5M") == .Some(1500000u64)
+    assert parse_context_limit("272k") == .Some(272000u64)
+    assert parse_context_limit("x128k,") == .Some(128000u64)
+    assert parse_context_limit("200KB") is .None
+    assert parse_context_limit("0k") is .None
+    assert parse_context_limit("") is .None
+    assert model_context_suffix("model[context= 64k ]") == .Some("64k")
+    assert model_context_suffix("model[context=64k,fast=true]") == .Some("64k")
+    assert model_context_suffix("model[128k]") == .Some("128k")
+    assert model_context_suffix("model[reasoning=high]") is .None
+    assert model_context_suffix("model[context=,fast=true]") is .None
+    assert model_context_suffix("") is .None
+    let plain = thread_context_summary(
+        context_t_usage_thread("", "fixture-model[128k]"), "", "", Catalog.source(),
+    )
+    assert plain.max_tokens == .Some(128000u64) && plain.headline == "128K context"
+}
+
+test "thread context usage localizes every summary string through exact catalog keys" {
+    let catalog = context_t_messages_catalog()
+    let empty = thread_context_summary("{}", "", "", catalog)
+    assert empty.used_label == "UNBEKANNT" && empty.max_label == "UNBEKANNT"
+    assert empty.remaining_label == "UNBEKANNT" && empty.percent_label == "KONTEXT"
+    assert empty.headline == "KONTEXTNUTZUNG"
+    assert empty.detail == "KEINE NUTZUNG GEMELDET."
+    let combined = thread_context_summary(
+        context_t_usage_thread("200k", "alpha-model-1"), context_t_usage_agent(),
+        r#"{"usedTokens":71000}"#, catalog,
+    )
+    assert combined.headline == "36% VOLL"
+    assert combined.detail == "71K / 200K TOKEN"
+    assert combined.breakdown[0].label == "GENUTZT"
+    let max_only = thread_context_summary(
+        context_t_usage_thread("200k", "alpha-model-1"), context_t_usage_agent(), "{}", catalog,
+    )
+    assert max_only.headline == "200K KONTEXT"
+    assert max_only.detail == "UNBEKANNT / 200K TOKEN"
+    let used_only = thread_context_summary(
+        "{}", "", r#"{"usedTokens":71000}"#, catalog,
+    )
+    assert used_only.headline == "KONTEXTNUTZUNG"
+    assert used_only.detail == "71K TOKEN"
+    assert used_only.percent_label == "KONTEXT"
+}

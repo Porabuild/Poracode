@@ -1,0 +1,107 @@
+namespace ui_app
+
+priv fn reported_thread_meter(surface:Surface)->Model needs {std.sys.Fs}
+    fails {protocol.InvalidLink,protocol.Rejection,std.sys.IoError,std.Malformed,std.json.Bad} {
+    let model=ready_model(surface)?
+    model.page=.Conversation
+    model.connection.timeline=state.Timeline.new("thread-fixture-001","")
+    model.connection.workspace.threads[0].presentation="gui"
+    model.connection.workspace.threads[0].config=r#"{"contextSize":"200k"}"#
+    model.media.available=true
+    model.reconcile()
+    move model
+}
+
+priv fn publish_context(mut s:Model,report:str) fails {protocol.Rejection,std.json.Bad} {
+    let event=protocol.RuntimeEvent {kind:"context.updated",thread:s.connection.timeline.thread.clone(),payload:report.clone()}
+    s.connection.timeline.apply(event)?
+    s.update_meter()
+}
+
+test "composer context ring carries no printed figure and exposes the live breakdown on one press" {
+    let model=provide {std.sys.Host} {reported_thread_meter(.Browser)?}
+    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    let root="surface/workspace/body/stage/compose"
+    let slot="$root/card/tools/context"
+    let edit="$slot/action"
+    let dock="$root/context-window"
+    h.redraw()
+    assert h.find(edit).is_none()
+    publish_context(mut h.model,r#"{"maxTokens":200000}"#)?
+    h.redraw()
+    assert h.find(edit).is_none()
+    publish_context(mut h.model,r#"{"usedTokens":71000,"breakdown":[{"id":"input","label":"Input","tokens":71000}]}"#)?
+    h.redraw()
+    assert h.model.context_window.summary.max_tokens==.Some(200000)
+    assert h.model.context_window.summary.percent==.Some(36) && context_tone(.Some(36.0))==.Normal
+    assert h.speak(edit).contains("Show context usage details")
+    assert h.speak(edit).contains("36% full: 71K / 200K tokens")
+    let .Some(trigger)=h.find(edit) else {assert false;return}
+    let .Some(ring)=h.find("$slot/center/ring") else {assert false;return}
+    assert ring.w==16.0 && ring.h==16.0
+    assert trigger.w>ring.w && trigger.h==36.0
+    assert h.find("$slot/percent").is_none() && h.find(dock).is_none()
+    let .Some(canvas)=h.scene.slab.v.decl.find(hero.scene.id("$slot/center/ring")) else {assert false;return}
+    assert h.scene.slab.v.decl.canvases.any {r=>r.node==canvas && r.to-r.from==2}
+    assert h.click(edit)
+    h.redraw()
+    assert h.model.context_window.expanded && h.speak(edit).contains("Hide context usage details")
+    assert h.speak(dock).contains("Thread context usage")
+    assert h.speak("$dock/header/progress").contains("36% Full")
+    assert h.speak("$dock/summary/used").contains("71K used")
+    assert h.speak("$dock/summary/limit").contains("200K limit")
+    assert h.speak("$dock/breakdown/entry/#0/name").contains("Input")
+    assert h.speak("$dock/breakdown/entry/#0/value").contains("71,000")
+    publish_context(mut h.model,r#"{"usedTokens":93000,"maxTokens":100000}"#)?
+    h.redraw()
+    assert h.model.context_window.expanded && h.model.context_window.critical
+    assert h.speak("$dock/header/progress").contains("93% Full")
+    assert h.click("$dock/header/close/action")
+    h.redraw()
+    assert h.find(dock).is_none() && h.speak(edit).contains("Show context usage details")
+    assert h.click(edit)
+    h.redraw()
+    assert h.model.context_window.expanded
+    publish_context(mut h.model,"{}")?
+    h.redraw()
+    assert !h.model.context_window.expanded && h.find(edit).is_none() && h.find(dock).is_none()
+}
+
+test "composer context is bound to the active peer and never replaces the compact account ring" {
+    let model=provide {std.sys.Host} {reported_thread_meter(.Browser)?}
+    publish_context(mut model,r#"{"usedTokens":0,"maxTokens":200000}"#)?
+    let rev=model.context_window.revision
+    assert model.context_window.available && model.context_window.summary.percent==.Some(0)
+    model.context_window.toggle(model.connection,rev)
+    assert model.context_window.expanded
+    let _=model.theme_viewport(390.0)
+    let h=hero.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+    h.redraw()
+    let slot="surface/workspace/body/stage/compose/card/tools/context/action"
+    assert !h.model.context_visible() && !h.model.context_window.expanded
+    assert h.find(slot).is_none()
+    let _=h.model.theme_viewport(768.0)
+    h.input(.Resize {width:768.0,height:844.0})
+    h.redraw()
+    assert h.model.context_visible() && h.find(slot).is_some()
+    h.model.connection.epoch+=1
+    assert !h.model.context_visible()
+    h.model.context_window.toggle(h.model.connection,rev)
+    assert !h.model.context_window.expanded
+    h.model.connection.phase=.Recovering
+    h.model.update_meter()
+    assert !h.model.context_window.available
+    h.model.connection.phase=.Live
+    h.model.connection.workspace.threads[0].presentation="terminal"
+    h.model.remote_session=false
+    h.model.update_meter()
+    assert !h.model.context_visible()
+    h.model.remote_session=true
+    h.model.update_meter()
+    assert h.model.context_visible()
+    h.model.context_window.toggle(h.model.connection,rev)
+    assert !h.model.context_window.expanded
+    h.model.connection.timeline.thread="other-thread"
+    h.model.update_meter()
+    assert !h.model.context_visible() && h.model.context_window.counts.is_empty()
+}

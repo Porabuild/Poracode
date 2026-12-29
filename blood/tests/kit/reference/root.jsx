@@ -10,6 +10,7 @@ import { Surfaces } from "./surfaces";
 import { Inputs } from "./inputs";
 import { ProjectStrip } from "./projects";
 import { Artmarks } from "./artmarks";
+import { Indicators } from "./indicators";
 import { IconStrip } from "./icons";
 import { Overlays } from "./overlays";
 import { Tokens } from "./tokens";
@@ -54,7 +55,8 @@ i18n.loadAndActivate({ locale: "en", messages: {} });
 const scenes = {
   "kit-tokens": Tokens,
   "kit-overlays": Overlays,
-  "kit-chrome": ({ variant }) => {
+  "kit-chrome": ({ variant, disabled }) => {
+    if (variant === "indicators") return <Indicators compact={compact} disabled={disabled} />;
     if (variant === "filemarks") return <FileMarks compact={compact} />;
     if (variant === "artmarks") return <Artmarks compact={compact} />;
     if (variant === "icons") return <IconStrip />;

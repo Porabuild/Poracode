@@ -130,6 +130,18 @@ The `filemarks` strip passed 10/10 with no exceptions in the paired, strict, tol
 
 `python3 blood/tests/managed.py` started the actual desktop owner with private profiles, connected through the v1 grant over HTTP and WebSocket, persisted settings and MCP permissions across restarts, and rejected missing or mismatched established credentials. All five checks passed, and the disposable roots were removed. See `tmp/blood/file-marks-managed.log`. The parity audit reported only the outstanding kit, features and suites. Six inventory checks and `bun run check:changed --format` passed in `tmp/blood/file-marks-gate.log`.
 
+### Status marks, context and early thread selection
+
+The `indicators` strip uses the renderer's two animated marks, context button and provider usage rings. Terminal and plan motion share a mount-relative clock. A busy terminal keeps its cursor separate while forwarding the same tint and stroke width to both layers. The guarded paint-only replay checked 240 frames with zero heap allocations after warmup and no frame requests once activity ended. `tmp/blood/indicators-check06.log` records the 23/23 focused pass. The [stroke proposal](upstream/blood/018-stroke-envelope.md) also passed the isolated guard against a disposable patch of the pinned Blood source.
+
+The host history owns context usage. The dock uses reported capacity first, then the pinned runtime and model limits. It recognizes reported zero usage and hides when the thread or grant no longer owns the record. The original trigger has no printed number. Compact web releases the dock at 767 CSS pixels and shows the separate account controls. Returning to 768 preserves the report and keeps the dock closed.
+
+A user can select a row from the initial shell snapshot before the socket is ready. Holding the WebSocket ticket against an isolated CLI host reproduced a lost click in `tmp/blood/context-hold-before.log`. The client now defers one selection, checks the owner, epoch, scopes, stream, project and row again after replay and discards it if the user moved on. `cd blood && blood test --guard -k "snapshot activation" -k "composer context"` covered reorder, replacement, cancellation and ownership in five passing tests. `blood load . --all-errors`, `blood check --all-errors` and `blood lint` passed with zero findings.
+
+`python3 blood/scripts/build.py all` produced a 20,943,237-byte desktop executable and a 16,890,760-byte Wasm module. `node --test --test-concurrency=1 blood/tests/{context-window,usage-browser,hero-frames,hero-runtime,composer-tools,visual-controls,kit/owners}.test.mjs` passed 21/21, including the click while the real ticket was held, exactly one authorized history read, the live usage breakdown and a resize across the compact boundary. `python3 blood/tests/hero_runtime_test.py` passed 5/5. See `tmp/blood/indicators-04.log`. The tracker identified a stale location after separating the animation clock. `python3 blood/upstream/check.py --write` followed by `python3 blood/upstream/check.py` corrected and verified 44 issues, 96 sites and 23 patch proposals.
+
+The final `python3 blood/scripts/visual_parity.py --scene kit-chrome --variant indicators --guard-kit` run passed all 29 isolated guards and 10/10 paired comparisons. Minimum foreground IoU was 0.989280. Raw, strict-ui, tolerant and color checks were green. Blood passed 210/210 interaction checks. Electron and React passed 120/210. The original context buttons produce byte-identical rest, hover and down images, so those 90 liveness failures stay visible as source defects. The gate requires every Blood pointer and keyboard check and never accepts that exemption for the candidate. See `tmp/blood/indicators-05.log` and `tmp/pr-shots/blood-kit/details/indicators-<surface>-<theme>-<backend>.png`. The main chrome fixture is still pending.
+
 ## Contract issue to resolve upstream
 
 The Rust host accepts `--host-mode cli` in `native/hostd/src/main.rs` and reports `"hostMode":"cli"` from its environment endpoint. The v3 `remoteHostModeSchema` in `src/shared/remote/protocol/core.ts` currently admits only `desktop` and `helper` when this optional field is present. A real large-file transfer to a CLI owner exposed this discrepancy during capability refresh.
@@ -145,8 +157,8 @@ The scoped AI Helpers page can only use models, effort options, runtime capabili
 | Gate                                   |        Verified | Partial | Planned |
 | -------------------------------------- | --------------: | ------: | ------: |
 | Feature inventory                      |      227 of 813 |     148 |     438 |
-| Reference suites                       |    197 of 1,510 |     121 |   1,192 |
-| Individual test declarations           | 2,255 of 14,739 |         |         |
+| Reference suites                       |    200 of 1,510 |     121 |   1,189 |
+| Individual test declarations           | 2,276 of 14,739 |         |         |
 | JSON fixtures present in this checkout |        77 of 77 |       0 |       0 |
 | TLS certificate fixtures               |          2 of 2 |       0 |       0 |
 

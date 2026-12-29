@@ -17,6 +17,7 @@ const names = [
   "disabled-rest",
   "disabled-hover",
 ];
+import { assignOwners, ownersFor } from "./owners.mjs";
 import registry from "./registry.json" with { type: "json" };
 
 function controlDir(job, which, name) {
@@ -24,15 +25,17 @@ function controlDir(job, which, name) {
 }
 
 async function targetsFor(job, which) {
-  const labels = registry[job.scene][job.variant];
+  const labels = ownersFor(registry[job.scene][job.variant], job.surface);
   if (!labels.length) return [];
   const path = which === "ref" ? job.ref : job.after;
   const tree = JSON.parse(await readFile(path.replace(/\.png$/u, ".json"), "utf8"));
   const list = [];
-  for (const [index, name] of labels.entries()) {
-    const matches = tree.filter((c) => c.label === name);
-    assert.equal(matches.length, 1, which + " must have one " + name + " control");
-    const { x, y, w, h } = matches[0];
+  for (const [index, owner] of assignOwners(labels, tree, which).entries()) {
+    const {
+      name,
+      label,
+      control: { x, y, w, h },
+    } = owner;
     const rect = [
       Math.floor(x * job.dpr),
       Math.floor(y * job.dpr),
@@ -49,6 +52,7 @@ async function targetsFor(job, which) {
       dir,
       files,
       name,
+      label,
       index,
       dismiss,
       compact: job.surface === "mobile-pwa",
@@ -102,6 +106,15 @@ export async function referenceFinding(scene, row, failed) {
         return "compact-disabled-sheet-hover";
     }
   }
+  if (
+    scene === "kit-chrome" &&
+    row.variant === "indicators" &&
+    ["context-normal", "context-unknown", "context-expanded"].includes(row.name) &&
+    has("HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER") &&
+    (await identical("rest", "hover")) &&
+    (await identical("hover", "pressed"))
+  )
+    return "indicator-identical-hover-and-press";
   if (scene !== "kit-inputs") return null;
   if (
     row.name === "Enable alerts" &&
@@ -367,13 +380,45 @@ export async function browserStates(page, host, job, source) {
       assert.ok(hiddenClose, "Expected the original sheet's keyboard dismissal control");
     }
     await page.keyboard.press(listBox && row.index > 0 ? "ArrowDown" : "Tab");
+    if (job.scene === "kit-chrome" && row.variant === "indicators") {
+      // The reference Tooltip.Trigger is itself tabbable. Follow the actual
+      // keyboard path into its native child and assert the owning rect.
+      const owner = () =>
+        page.evaluate(() => {
+          const el = document.activeElement;
+          const bounds = el.getBoundingClientRect();
+          const child =
+            el.tagName !== "BUTTON" &&
+            el.getAttribute("role") === "button" &&
+            el.querySelector("button");
+          return {
+            wrapper: !!child && child.getAttribute("aria-label"),
+            label: el.ariaLabel,
+            x: bounds.x + bounds.width / 2,
+            y: bounds.y + bounds.height / 2,
+          };
+        });
+      const first = await owner();
+      if (source !== "wasm" && first.wrapper) {
+        assert.equal(first.wrapper, row.label);
+        assert.ok(Math.abs(first.x - row.x) < 0.5 && Math.abs(first.y - row.y) < 0.5);
+        await page.keyboard.press("Tab");
+      }
+      const active = await owner();
+      assert.equal(active.label, row.label);
+      assert.ok(
+        Math.abs(active.x - row.x) < 0.5 && Math.abs(active.y - row.y) < 0.5,
+        "Expected Tab to reach " + row.name + " rather than another instance",
+      );
+      await writeFile(join(row.dir, "focus-owner.json"), JSON.stringify({ first, active }) + "\n");
+    }
     await paint(page, row.files.focus);
     if (job.scene === "kit-inputs" || job.scene === "kit-overlays") {
       const active = await page.evaluate(() => {
         const el = document.activeElement;
         return el.ariaLabel || el.textContent.trim();
       });
-      assert.equal(active, row.name, source + " Tab owner at position " + (row.index + 1));
+      assert.equal(active, row.label, source + " Tab owner at position " + (row.index + 1));
     }
   }
   // Chromium retains the text-compositing layer on a previously scaled
@@ -442,7 +487,7 @@ export async function browserStates(page, host, job, source) {
 }
 
 export async function webStates(browser, host, job) {
-  if (!registry[job.scene][job.variant].length) return [];
+  if (!ownersFor(registry[job.scene][job.variant], job.surface).length) return [];
   // A phone-width viewport can still have a mouse. The paired rest
   // screenshot uses touch capability; hover checks need a fine pointer.
   const page = await kitPage(browser, job, true);

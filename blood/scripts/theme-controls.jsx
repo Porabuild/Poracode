@@ -1,7 +1,9 @@
 // The same production wrappers and DOM slots are measured for each theme.
 // Leaving out a data-slot silently loses compact minimum touch sizes.
 import { ProjectAvatar } from "../../src/renderer/components/common/ProjectIcon";
-import { ColorfulBadges } from "./renderer-settings";
+import { ColorfulBadges, RemainingUsage } from "./renderer-settings";
+import { ThreadContextIndicator } from "../../src/renderer/components/thread/ThreadContextIndicator";
+import { ProviderUsageCircle } from "../../src/renderer/components/providers/ProviderUsageCircle";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { Button } from "../../src/renderer/components/common/Button";
@@ -26,6 +28,28 @@ export function mountControls(element) {
   flushSync(() =>
     view.render(
       <>
+        <I18nProvider i18n={i18n}>
+          <div data-context-probe="">
+            {[32, 75, 95, undefined].map((percent, i) => (
+              <ThreadContextIndicator
+                key={i}
+                summary={{ percent, headline: "Context", detail: "Sample" }}
+                isOpen={false}
+                onToggle={() => {}}
+              />
+            ))}
+          </div>
+          <div data-usage-probe="">
+            <ProviderUsageCircle kind="fixture" showProviderIcon={false} windows={undefined} />
+            <RemainingUsage>
+              <ProviderUsageCircle
+                kind="fixture"
+                showProviderIcon={false}
+                windows={[{ id: "fixture", label: "Session", usedPercent: 100 }]}
+              />
+            </RemainingUsage>
+          </div>
+        </I18nProvider>
         <div data-avatar-probe="">
           <ProjectAvatar projectId="demo" fallbackName="Example" />
           <ProjectAvatar projectId="demo" fallbackName="Example" size="xs" />
@@ -153,6 +177,20 @@ export function mountControls(element) {
     icons: ["sm", "md", "lg"].map((size) =>
       get('[data-density="' + size + '"] > .button--icon-only'),
     ),
+    indicator: get('[data-context-probe] [data-tone="normal"]'),
+    ringProgress: ["normal", "warning", "danger"].map((tone) =>
+      get(
+        '[data-context-probe] [data-tone="' +
+          tone +
+          '"] .poracode-context-indicator__ring-progress',
+      ),
+    ),
+    unknownRing: get(
+      '[data-context-probe] [data-tone="unknown"] .poracode-context-indicator__ring',
+    ),
+    ringTrack: get("[data-context-probe] .poracode-context-indicator__ring-track"),
+    usageTrack: get("[data-usage-probe] > :first-child circle"),
+    usageExhausted: get("[data-usage-probe] > :last-child circle"),
     avatar: get("[data-avatar-probe] > :nth-child(1)"),
     smallAvatar: get("[data-avatar-probe] > :nth-child(2)"),
     coloredAvatar: get("[data-avatar-probe] > :nth-child(3)"),

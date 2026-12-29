@@ -155,24 +155,20 @@ priv fn up_refresh_warning(s: Model, mut v: ui.View<Msg>, key: str) {
     draw_icon(mut v, key, .TriangleAlert, 14.0, t.warning, s.catalog.text("Usage refresh failed"))
 }
 
-priv fn up_usage_circle(s: Model, mut v: ui.View<Msg>, id: str, windows: Vec<state.UsageWindowData>, side: f32) {
-    let t = page_theme(s)
-    let outer = if windows.is_empty() { -1.0f32 } else {
-        let best = 0u64
-        for i in 1..windows.len() { if windows[i].used_percent > windows[best].used_percent { best = i } }
-        windows[best].used_percent.to_f32()
+priv fn up_usage_circle(s:Model,mut v:ui.View<Msg>,id:str,
+    snapshot:Option<state.UsageSnapshotData>,side:f32) {
+    let t=page_theme(s)
+    let rings=UsageCircleData {mode:if s.usage_remaining {.Remaining} else {.Used}}
+    if snapshot is .Some(row) {
+        if row.outer is .Some(i) && i<row.windows.len() {
+            rings.outer=.Some(UsageRingWindow {used_percent:.Some(row.windows[i].used_percent.to_f32())})
+        }
+        if row.inner is .Some(i) && i<row.windows.len() {
+            rings.inner=.Some(UsageRingWindow {used_percent:.Some(row.windows[i].used_percent.to_f32())})
+        }
     }
-    v.stack("circle", ui.Box { w: .Fixed(side), h: .Fixed(side) }) { mut v =>
-        v.decorative()
-        v.canvas_static("ring", ui.Size { w: side, h: side }) { mut ctx =>
-            let scale = side / 24.0
-            usage_arc(mut ctx, ui.canvas.Pt.new(side * 0.5, side * 0.5), 11.0 * scale, 1.75 * scale,
-                t, s.usage_remaining, outer)
-        }
-        v.row("mark", ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center }) { mut v =>
-            v.decorative()
-            agent_mark(s, mut v, "provider", id, side * 10.0 / 26.0, t.foreground)
-        }
+    usage_circle_with_mark(mut v,"circle",rings,side,t) {mut v=>
+        agent_mark(s,mut v,"provider",id,USAGE_MARK_SIZE,status_ink(s,t,.Inactive))
     }
 }
 
@@ -284,7 +280,7 @@ priv fn up_current_provider_row(s: Model, mut v: ui.View<Msg>, index: u64, item:
         gap: row_gap, pad: ui.Insets.xy(14.0, 10.0), style: v.style(scoped_surface(s, t))
     }) { mut v =>
         v.row("top", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-            up_usage_circle(s, mut v, item.id.clone(), windows.clone(), 26.0)
+            up_usage_circle(s,mut v,item.id,snapshot,26.0)
             v.col("text", ui.Box { gap: 2.0, w: .Fill }) { mut v =>
                 v.row("title-row", ui.Box { gap: 6.0, align: .Center }) { mut v =>
                     hero.text(mut v, "name", label, t, hero.Text {

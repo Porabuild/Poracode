@@ -167,12 +167,14 @@ export async function captureControls(page, image, reference) {
         )
       )
         continue;
+      const unfiltered = role === "textbox" ? "" : read(el.innerText);
+      const screenOnly = el.querySelector(".sr-only");
       const text =
         role === "textbox"
           ? ""
-          : el.querySelector("number-flow-react")
+          : screenOnly || el.querySelector("number-flow-react")
             ? read(paintedText(el))
-            : read(el.innerText);
+            : unfiltered;
       const ids = read(el.getAttribute("aria-labelledby")).split(" ");
       const heading = ids.map((id) => document.getElementById(id)?.textContent).join(" ");
       // Never capture field values, link targets, or hidden attributes.
@@ -185,7 +187,12 @@ export async function captureControls(page, image, reference) {
         text ||
         read(el.placeholder) ||
         read(el.title);
-      raw.push({ role, label, text, ...rectOf(rect) });
+      raw.push({
+        role,
+        label: label || unfiltered,
+        text: screenOnly ? unfiltered : text,
+        ...rectOf(rect),
+      });
       const target = painted.get(el) ?? el;
       const box = clips.get(target);
       if (!isOnscreen(box) || (react && covered(target, box))) continue;
@@ -198,7 +205,7 @@ export async function captureControls(page, image, reference) {
         if (["x", "y", "width", "height"].every((key) => Math.abs(inner[key] - rect[key]) < 0.5))
           continue;
       }
-      controls.push({ role, label, text, ...rectOf(box) });
+      controls.push({ role, label: label || unfiltered, text, ...rectOf(box) });
     }
     const layout = [];
     if (react) {

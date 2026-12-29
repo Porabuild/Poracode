@@ -1,0 +1,133 @@
+namespace ui_app
+
+pub const USAGE_CIRCLE_SIZE: f32 = 28.0
+pub const USAGE_MARK_SIZE: f32 = 10.0
+
+@derive(Copy, Eq)
+pub enum UsageMode { Used, Remaining }
+
+@derive(Copy, Eq)
+pub struct UsageRingWindow {
+    pub used_percent: Option<f32> = .None
+}
+
+@derive(Copy, Eq)
+pub struct UsageCircleData {
+    pub outer: Option<UsageRingWindow> = .None
+    pub inner: Option<UsageRingWindow> = .None
+    pub mode: UsageMode = .Used
+}
+
+/// Usage window percentage normalized for the active display mode. Matches
+/// usageDisplayPercent: non-finite readings return 0, valid values clamp to
+/// 0..100 and Remaining inverts after clamping.
+pub fn usage_display_percent(used_percent: Option<f32>, mode: UsageMode) -> f32 {
+    let .Some(value) = used_percent else { return 0.0 }
+    if !std.f32.is_finite(value) { return 0.0 }
+    let clamped = std.f32.clamp(value, 0.0, 100.0)
+    if mode == .Remaining { 100.0 - clamped } else { clamped }
+}
+
+/// Outer/inner radius and stroke width for a usage circle at `size`.
+pub fn usage_circle_geometry(size: f32) -> (f32, f32, f32) {
+    let scale = size / 24.0
+    (11.0 * scale, 7.5 * scale, 1.75 * scale)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn paint_usage_arc(mut ctx: ui.canvas.Ctx, center: ui.canvas.Pt, radius: f32,
+    stroke_width: f32, ink: hero.core.RgbaColor, fraction: f32) {
+    let start = -std.f32.TAU * 0.25
+    let pen = ui.canvas.StrokeStyle { width: stroke_width, ink: hero.ink(ink), caps: ui.CAP_ROUND }
+    if !(fraction > 0.0) {
+        // A zero-length round-capped SVG dash renders one cap dot at the start.
+        // Keep the arc span above f16 angle quantization so the caps are emitted.
+        ctx.arc(center, radius, start - 0.005, start + 0.005, pen)
+        return
+    }
+    let span = std.f32.min(1.0, fraction) * std.f32.TAU
+    ctx.arc(center, radius, start, start + span, pen)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn usage_exhausted_remaining(window: UsageRingWindow, mode: UsageMode) -> bool {
+    let .Some(value) = window.used_percent else { return false }
+    std.f32.is_finite(value) && mode == .Remaining &&
+        usage_display_percent(window.used_percent, mode) <= 0.0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn paint_usage_ring(mut ctx: ui.canvas.Ctx, window: UsageRingWindow, mode: UsageMode,
+    center: ui.canvas.Pt, radius: f32, stroke_width: f32,
+    t: hero.theme.Theme, base: hero.core.RgbaColor) {
+    let exhausted = usage_exhausted_remaining(window, mode)
+    let track = if exhausted {
+        css_over(base,hero.core.with_alpha(t.danger,hero.core.rgba32(css_swatch(t).quota_exhausted).a))
+    } else {
+        css_over(base,hero.core.with_alpha(t.foreground,hero.core.rgba32(css_swatch(t).quota_track).a))
+    }
+    ctx.arc(center, radius, 0.0, std.f32.TAU,
+        ui.canvas.StrokeStyle { width: stroke_width, ink: hero.ink(track) })
+    let finite = match window.used_percent {
+        .Some(value) => std.f32.is_finite(value)
+        .None => false
+    }
+    if !finite || exhausted { return }
+    let fraction = usage_display_percent(window.used_percent, mode) / 100.0
+    let ink = match usage_tone(window.used_percent) {
+        .Danger => t.danger
+        .Warning => t.warning
+        .Normal => t.foreground
+        .Unknown => t.muted
+    }
+    paint_usage_arc(mut ctx, center, radius, stroke_width, ink, fraction)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn paint_usage_circle(mut ctx: ui.canvas.Ctx, data: UsageCircleData, size: f32,
+    t: hero.theme.Theme, base: hero.core.RgbaColor) {
+    let (outer_radius, inner_radius, stroke_width) = usage_circle_geometry(size)
+    let center = ui.canvas.Pt.new(size * 0.5, size * 0.5)
+    if data.outer is .Some(window) {
+        paint_usage_ring(mut ctx, window, data.mode, center, outer_radius, stroke_width, t, base)
+    } else {
+        let track = css_over(base,hero.core.with_alpha(t.foreground,hero.core.rgba32(css_swatch(t).quota_track).a))
+        ctx.arc(center, outer_radius, 0.0, std.f32.TAU,
+            ui.canvas.StrokeStyle { width: stroke_width, ink: hero.ink(track) })
+    }
+    if data.inner is .Some(window) {
+        paint_usage_ring(mut ctx, window, data.mode, center, inner_radius, stroke_width, t, base)
+    }
+}
+
+priv fn usage_circle_rings(mut v: ui.View<Msg>, key: str, data: UsageCircleData,
+    size: f32, t: hero.theme.Theme, base: hero.core.RgbaColor) {
+    v.canvas_static(key, ui.Size { w: size, h: size }) { mut ctx =>
+        paint_usage_circle(mut ctx, data, size, t, base)
+    }
+}
+
+/// ProviderUsageCircle port with declared ring data only. Outer and inner
+/// windows/radii/strokes match the 24-unit source geometry scaled to `size`.
+/// Ring-only variant for surfaces whose provider glyph is supplied elsewhere.
+pub fn usage_circle(mut v: ui.View<Msg>, key: str, data: UsageCircleData, size: f32, t: hero.theme.Theme) {
+    let edge = if size.is_finite() { std.f32.clamp(size, 1.0, 2048.0) } else { USAGE_CIRCLE_SIZE }
+    let base = control_ground(mut v, t.background)
+    v.stack(key, ui.Box { w: .Fixed(edge), h: .Fixed(edge) }) { mut v =>
+        usage_circle_rings(mut v, "rings", data, edge, t, base)
+    }
+}
+
+/// Ring variant with a centered 10-point provider mark supplied by the caller.
+pub fn usage_circle_with_mark(mut v: ui.View<Msg>, key: str, data: UsageCircleData,
+    size: f32, t: hero.theme.Theme, mark: (mut ui.View<Msg>) -> ()) {
+    let edge = if size.is_finite() { std.f32.clamp(size, 1.0, 2048.0) } else { USAGE_CIRCLE_SIZE }
+    let base = control_ground(mut v, t.background)
+    v.stack(key, ui.Box { w: .Fixed(edge), h: .Fixed(edge) }) { mut v =>
+        usage_circle_rings(mut v, "rings", data, edge, t, base)
+        v.row("mark", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            mark(mut v)
+        }
+    }
+}

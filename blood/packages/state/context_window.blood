@@ -1,0 +1,111 @@
+namespace state
+
+/// A read-only view over the active thread. Reproject only when the host
+/// report, model descriptor, session pin or translations can change.
+pub struct ContextWindow {
+    pub available:bool=false
+    pub expanded:bool=false
+    pub revision:u64=0
+    pub summary:ContextUsageSummary=ContextUsageSummary {}
+    pub spoken:str=""
+    pub tooltip:str=""
+    pub usage_label:str=""
+    pub limit_label:str=""
+    pub progress_label:str=""
+    pub counts:Vec<str>=[]
+    pub warn:bool=false
+    pub critical:bool=false
+    priv thread:str=""
+    priv host:str=""
+    priv epoch:u64=0
+    priv endpoint:str=""
+    priv nonce:str=""
+    priv locale:str=""
+    priv reported:str=""
+    priv config:str=""
+    priv model_revision:u64=0
+    priv provider:str=""
+    priv raw_thread:str=""
+}
+
+pub fn ContextWindow.new() -> ContextWindow {ContextWindow {}}
+
+pub fn ContextWindow.clear(mut s:ContextWindow) {
+    if !s.thread.is_empty() || s.available {
+        s=ContextWindow {revision:s.revision+1}
+    }
+}
+
+@budget(max_heap_allocs:0)
+pub fn ContextWindow.belongs(s:ContextWindow,c:Connection) -> bool {
+    !s.thread.is_empty() && c.timeline.thread==s.thread && s.host==c.host_id &&
+        c.epoch==s.epoch && c.endpoint==s.endpoint && c.nonce==s.nonce
+}
+
+pub fn ContextWindow.toggle(mut s:ContextWindow,c:Connection,revision:u64) {
+    if revision==s.revision && s.available && s.belongs(c) {s.expanded=!s.expanded}
+}
+
+priv fn context_count(value:u64,locale:str) -> str {
+    let count=profile_number(value)
+    match locale {
+        "de" | "it" | "pt-BR" | "pt"=>count.replace(",",".")
+        "es"=>if value<10000 {"$value"} else {count.replace(",",".")}
+        "fr"=>count.replace(","," ")
+        "ru" | "uk" | "pl"=>if locale=="pl" && value<10000 {"$value"} else {count.replace(","," ")}
+        _=>count
+    }
+}
+
+pub fn ContextWindow.project(mut s:ContextWindow,c:Connection,row:Thread,catalog:Catalog,remote:bool) {
+    let report=c.timeline.context
+    if row.id!=c.timeline.thread || report.is_empty() || report=="null" ||
+        (row.presentation=="terminal" && !remote) || c.phase!=.Live {
+        s.clear()
+        return
+    }
+    let bound=s.belongs(c) && s.provider==row.provider
+    if bound && s.reported==report && s.model_revision==c.model_revision &&
+        s.locale==catalog.locale && s.config==row.config && s.raw_thread==row.raw {return}
+    let keep=bound && s.expanded
+    s=ContextWindow {
+        revision:s.revision+1,thread:row.id.clone(),host:c.host_id.clone(),epoch:c.epoch,
+        endpoint:c.endpoint.clone(),nonce:c.nonce.clone(),reported:report.clone(),
+        model_revision:c.model_revision,locale:catalog.locale.clone(),config:row.config.clone(),
+        provider:row.provider.clone(),raw_thread:row.raw.clone()
+    }
+    if !has_context_data(report) {return}
+    let source=context_source(row.raw)
+    source.config=row.config.clone()
+    if !row.presentation.is_empty() {source.presentation=.Some(row.presentation.clone())}
+    let distro=protocol.execution_distro(std.json.Cursor.new(row.config)) ?? ""
+    let agent=for entry in c.providers {
+        if entry.kind==row.provider && entry.distro==distro {break entry.raw.clone()}
+    } else {""}
+    let summary=context_summary(source,agent,report,catalog)
+    if summary.max_tokens.is_none() || (summary.used_tokens.is_none() && summary.breakdown.is_empty()) {return}
+    s.available=true
+    s.expanded=keep
+    let percent=summary.percent ?? 0u64
+    s.critical=percent>=90
+    s.warn=!s.critical && (percent>=60 || (summary.used_tokens ?? 0u64)>=300000)
+    s.spoken=context_description(summary)
+    s.tooltip=context_hint(summary)
+    s.usage_label=catalog.text("{0} used").to_owned().replace("{0}",summary.used_label)
+    s.limit_label=catalog.text("{0} limit").to_owned().replace("{0}",summary.max_label)
+    s.progress_label=if summary.percent.is_none() {catalog.text("Usage unknown").to_owned()}
+        else {catalog.text("<0/>% Full").to_owned().replace("<0/>","$percent")}
+    for item in summary.breakdown {s.counts.push(context_count(item.tokens,catalog.locale))}
+    s.summary=move summary
+}
+
+/// Expose the complete accessible label even when the visible hint is abbreviated.
+pub fn context_description(value:ContextUsageSummary)->str {
+    if value.detail.is_empty() {return value.headline.clone()}
+    "${value.headline}: ${value.detail}"
+}
+
+pub fn context_hint(value:ContextUsageSummary)->str {
+    if value.used_tokens.is_none() && value.max_tokens.is_none() {return value.headline.clone()}
+    "${value.headline} · ${value.used_label} / ${value.max_label}"
+}

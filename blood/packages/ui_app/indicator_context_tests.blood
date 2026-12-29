@@ -1,0 +1,81 @@
+namespace ui_app
+
+@derive(Copy)
+priv struct ContextFixture {
+    percent: Option<f32> = .Some(36.0)
+    open: bool = false
+    clicks: u64 = 0
+}
+
+impl ui.App<Msg> for ContextFixture {
+    fn draw(s: ContextFixture, mut v: ui.View<Msg>) {
+        let t = hero.theme.Theme.dark()
+        v.col("preview", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
+            v.row("context", ui.Box { w: .Hug, h: .Fixed(36.0), align: .Center }) { mut v =>
+                let label=if s.open {"Hide context usage details"} else {"Show context usage details"}
+                context_indicator(mut v,"trigger",ContextIndicatorData {percent:s.percent,open:s.open},t,
+                    label,"36% full: 71K / 200K tokens",protocol.theme_metrics(.Electron,"comfortable"),.Dismiss)
+            }
+            v.row("ring", ui.Box { w: .Hug, h: .Fixed(18.0), align: .Center }) { mut v =>
+                context_usage_ring(mut v, "usage-ring", s.percent, t)
+            }
+        }
+    }
+
+    fn on(mut s: ContextFixture, event: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match event {
+            .Dismiss => s.clicks += 1
+            _ => ()
+        }
+    }
+}
+
+test "isolated kit indicators resolve context thresholds fractions and tones" {
+    assert context_tone(.None) == IndicatorTone.Unknown
+    assert context_tone(.Some(69.9)) == IndicatorTone.Normal
+    assert context_tone(.Some(70.0)) == IndicatorTone.Warning
+    assert context_tone(.Some(89.9)) == IndicatorTone.Warning
+    assert context_tone(.Some(90.0)) == IndicatorTone.Danger
+    assert context_tone(.Some(125.0)) == IndicatorTone.Danger
+    assert context_progress_fraction(.None) == 0.0
+    assert context_progress_fraction(.Some(-5.0)) == 0.0
+    assert std.f32.abs(context_progress_fraction(.Some(36.0)) - 0.36) < 1.0e-6
+    assert context_progress_fraction(.Some(125.0)) == 1.0
+    assert context_progress_fraction(.Some(0.0)) == 0.0
+    assert usage_tone(.None) == IndicatorTone.Unknown
+    assert usage_tone(.Some(std.f32.NAN)) == IndicatorTone.Unknown
+    assert usage_tone(.Some(69.9)) == IndicatorTone.Normal
+    assert usage_tone(.Some(70.0)) == IndicatorTone.Warning
+    assert usage_tone(.Some(90.0)) == IndicatorTone.Danger
+    let c=state.Catalog.source()
+    let summary=state.thread_context_summary("{}","",r#"{"usedTokens":71000,"maxTokens":200000}"#,c)
+    assert state.context_description(summary)=="36% full: 71K / 200K tokens"
+    assert state.context_hint(summary)=="36% full · 71K / 200K"
+    assert state.context_description(state.ContextUsageSummary {headline:"Context usage"})=="Context usage"
+
+}
+
+test "isolated kit indicators keep context trigger geometry labels pressed state and activation" {
+    let h = hero.scene.Harness.open<ContextFixture, Msg>(ContextFixture {}, 200.0, 120.0, true)
+    h.redraw()
+    let .Some(action) = h.find("preview/context/trigger/action") else { assert false; return }
+    assert action.w==protocol.theme_metrics(.Electron,"comfortable").context_trigger_width && action.h==36.0
+    let .Some(ring) = h.find("preview/context/trigger/center/ring") else { assert false; return }
+    assert ring.w == 16.0 && ring.h == 16.0
+    let .Some(usage_ring) = h.find("preview/ring/usage-ring") else { assert false; return }
+    assert usage_ring.w == 18.0 && usage_ring.h == 18.0
+    assert h.speak("preview/context/trigger/action").contains("Show context usage details")
+    let .Some(flags) = h.flags("preview/context/trigger/action") else { assert false; return }
+    assert (flags & ui.SELECTABLE) != 0u8 && (flags & ui.SELECTED) == 0u8
+    assert h.click("preview/context/trigger/action")
+    h.redraw()
+    assert h.model.clicks == 1
+    assert !h.scene.wants_frame_now()
+    h.model.open = true
+    h.model.percent = .None
+    h.redraw()
+    assert h.speak("preview/context/trigger/action").contains("Hide context usage details")
+    let .Some(open_flags) = h.flags("preview/context/trigger/action") else { assert false; return }
+    assert (open_flags & ui.SELECTABLE) != 0u8 && (open_flags & ui.SELECTED) != 0u8
+    assert !h.scene.wants_frame_now()
+}

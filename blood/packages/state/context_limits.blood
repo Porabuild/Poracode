@@ -1,0 +1,215 @@
+namespace state
+
+priv fn context_agent_presentation(agent_json: str) -> Option<str> fails { std.json.Bad } {
+    if protocol.trim_js(agent_json).is_empty() { return .None }
+    let root = std.json.Cursor.new(agent_json)
+    if !(root.kind()? is .Object) { return .None }
+    let .Some(caps) = root.opt_field("capabilities")? else { return .None }
+    if !(caps.kind()? is .Object) { return .None }
+    caps.opt_str("presentationMode")?
+}
+
+priv fn context_variant_presentation(variants: std.json.Cursor, key: str) -> Option<str> fails { std.json.Bad } {
+    let .Some(variant) = variants.opt_field(key)? else { return .None }
+    if !(variant.kind()? is .Object) { return .None }
+    variant.opt_str("presentationMode")?
+}
+
+priv fn context_variant_installed(variants: std.json.Cursor, key: str) -> bool fails { std.json.Bad } {
+    let .Some(variant) = variants.opt_field(key)? else { return false }
+    if !(variant.kind()? is .Object) { return false }
+    variant.bool_or("installed", false)?
+}
+
+priv fn context_single_variant(variants: std.json.Cursor, presentation: str, installed_only: bool) -> Option<str> fails { std.json.Bad } {
+    let found: Option<str> = .None
+    let count = 0u64
+    let list = variants
+    while list.next_field()? is .Some(pair) {
+        let key = pair.key_str()?
+        let variant = pair.value
+        if !(variant.kind()? is .Object) { continue }
+        if variant.opt_str("presentationMode")? is .Some(mode) && mode == presentation {
+            if !installed_only || variant.bool_or("installed", false)? {
+                count += 1
+                found = .Some(key)
+            }
+        }
+    }
+    if count == 1 { found } else { .None }
+}
+
+priv fn context_read_limits(caps: std.json.Cursor) -> ContextLimits fails { std.json.Bad } {
+    let out = ContextLimits {}
+    if !(caps.kind()? is .Object) { return move out }
+    if caps.opt_field("contextSizes")? is .Some(list) && list.kind()? is .Array {
+        let entries = list
+        while entries.next_elem()? is .Some(entry) {
+            if !(entry.kind()? is .Object) { continue }
+            let id = entry.opt_str("id")? ?? ""
+            let label = entry.opt_str("label")?
+            out.context_sizes.push((id, label))
+        }
+    }
+    if caps.opt_field("modelContextSizes")? is .Some(map) && map.kind()? is .Object {
+        let fields = map
+        while fields.next_field()? is .Some(pair) {
+            let key = pair.key_str()?
+            let list = pair.value
+            if !(list.kind()? is .Array) { continue }
+            let values: Vec<str> = []
+            while list.next_elem()? is .Some(item) {
+                if item.kind()? is .Str { values.push(item.as_str()?) }
+            }
+            out.model_context_sizes.insert(key, move values)
+        }
+    }
+    out.default_context_size = caps.opt_str("defaultContextSize")?
+    move out
+}
+
+priv fn context_runtime_limits(agent_json: str, presentation: str, provider_session_id: Option<str>) -> ContextLimits fails { std.json.Bad } {
+    let empty = ContextLimits {}
+    if protocol.trim_js(agent_json).is_empty() { return empty }
+    let root = std.json.Cursor.new(agent_json)
+    if !(root.kind()? is .Object) { return empty }
+    let variants_raw = root.opt_field("runtimeVariants")?
+    let has_variants = variants_raw is .Some(v) && v.kind()? is .Object
+    let selected: Option<str> = .None
+    if has_variants {
+        let .Some(variants) = root.opt_field("runtimeVariants")? else { return empty }
+        let routing_raw = root.opt_field("sessionRuntimeRouting")?
+        let has_routing = routing_raw is .Some(r) && r.kind()? is .Object
+        let provider_id = provider_session_id.clone() ?? ""
+        if provider_id.is_empty() || !has_routing {
+            let preferred: Option<str> = .None
+            if has_routing {
+                let .Some(route) = root.opt_field("sessionRuntimeRouting")? else { return empty }
+                preferred = route.opt_str("fallbackRuntime")?
+            }
+            if preferred is .Some(pref_key) {
+                let mode = context_variant_presentation(variants, pref_key)?
+                if mode is .Some(mode_value) && mode_value == presentation {
+                    if context_variant_installed(variants, pref_key)? {
+                        selected = .Some(pref_key)
+                    } else {
+                        let single = context_single_variant(variants, presentation, true)?
+                        if single is .Some(installed_key) {
+                            selected = .Some(installed_key)
+                        } else {
+                            selected = .Some(pref_key)
+                        }
+                    }
+                }
+            }
+            if selected.is_none() {
+                selected = context_single_variant(variants, presentation, false)?
+            }
+        } else {
+            let .Some(route) = root.opt_field("sessionRuntimeRouting")? else { return empty }
+            let prefixes_raw = route.opt_field("prefixes")?
+            let matched: Option<str> = .None
+            let matched_len = -1i64
+            if prefixes_raw is .Some(table) && table.kind()? is .Object {
+                let .Some(prefixes) = route.opt_field("prefixes")? else { return empty }
+                let entries = prefixes
+                while entries.next_field()? is .Some(pair) {
+                    let prefix = pair.key_str()?
+                    let runtime = pair.value
+                    if !(runtime.kind()? is .Str) { continue }
+                    let runtime_key = runtime.as_str()?
+                    let prefix_len = protocol.utf16_len(prefix).to_i64()
+                    if prefix_len > matched_len && provider_id.starts_with(prefix) {
+                        let mode = context_variant_presentation(variants, runtime_key)?
+                        if mode is .Some(mode_value) && mode_value == presentation {
+                            matched = .Some(runtime_key.clone())
+                            matched_len = prefix_len
+                        }
+                    }
+                }
+            }
+            let runtime = matched
+            if runtime.is_none() {
+                runtime = route.opt_str("fallbackRuntime")?
+            }
+            if runtime is .Some(key) {
+                let mode = context_variant_presentation(variants, key)?
+                if mode is .Some(mode_value) && mode_value == presentation {
+                    selected = .Some(key)
+                }
+            }
+        }
+    }
+    if selected is .Some(key) {
+        let .Some(variants) = root.opt_field("runtimeVariants")? else { return empty }
+        let .Some(variant) = variants.opt_field(key)? else { return empty }
+        if !(variant.kind()? is .Object) { return empty }
+        let .Some(caps) = variant.opt_field("capabilities")? else { return empty }
+        return context_read_limits(caps)?
+    }
+    let .Some(base) = root.opt_field("capabilities")? else { return empty }
+    if !(base.kind()? is .Object) { return empty }
+    let .Some(base_caps) = root.opt_field("capabilities")? else { return empty }
+    if base_caps.opt_field("presentationCapabilities")? is .Some(by_mode) && by_mode.kind()? is .Object {
+        let .Some(modes) = base_caps.opt_field("presentationCapabilities")? else { return empty }
+        if modes.opt_field(presentation)? is .Some(override_caps) && override_caps.kind()? is .Object {
+            return context_read_limits(override_caps)?
+        }
+    }
+    context_read_limits(base_caps)?
+}
+
+priv fn context_configured_limit(thread: ContextSource, agent_json: str) -> Option<u64> fails { std.json.Bad } {
+    let model: Option<str> = .None
+    let context_size: Option<str> = .None
+    if !protocol.trim_js(thread.config).is_empty() {
+        let config = std.json.Cursor.new(thread.config)
+        if config.kind()? is .Object {
+            model = config.opt_str("model")?
+            context_size = config.opt_str("contextSize")?
+        }
+    }
+    let agent_presentation = context_agent_presentation(agent_json)?
+    let presentation = "terminal"
+    if thread.presentation is .Some(value) {
+        presentation = value.clone()
+    } else if agent_presentation is .Some(value) {
+        presentation = value.clone()
+    }
+    let caps = context_runtime_limits(agent_json, presentation, thread.session_provider_id)?
+    let context_id: Option<str> = context_size.clone()
+    if context_id.is_none() {
+        if model is .Some(model_value) {
+            context_id = model_context_suffix(model_value)
+        }
+    }
+    if context_id.is_none() {
+        if model is .Some(model_value) && !model_value.is_empty() {
+            if caps.model_context_sizes.get_view(model_value) is .Some(values) && !values.is_empty() {
+                context_id = .Some(values[0].clone())
+            }
+        }
+    }
+    if context_id.is_none() { context_id = caps.default_context_size.clone() }
+    let option_label: Option<str> = .None
+    if context_id is .Some(context_key) && !context_key.is_empty() {
+        for (id, label) in caps.context_sizes {
+            if id == context_key {
+                option_label = label.clone()
+                break
+            }
+        }
+    }
+    if option_label is .Some(label) {
+        let parsed = parse_context_limit(label)
+        if parsed is .Some(value) { return .Some(value) }
+    }
+    if context_id is .Some(context_key) {
+        let parsed = parse_context_limit(context_key)
+        if parsed is .Some(value) { return .Some(value) }
+    }
+    if model is .Some(model_value) {
+        return parse_context_limit(model_value)
+    }
+    .None
+}

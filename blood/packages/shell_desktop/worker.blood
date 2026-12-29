@@ -379,6 +379,7 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
             scene.set_pixel_scale(display.scale)
             scene.invalidate()
         }
+        ui_app.advance_indicators(mut model.indicator_clock,mut scene)
         let frame = scene.step_host(model, mut sh)
         announce_notices(mut notices,sh,scene.a11y)
         model.fit_terminal(scene)

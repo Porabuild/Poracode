@@ -1,0 +1,220 @@
+namespace ui_app
+
+/// Timing for the terminal icon's breathing cursor. CSS keyframes hold the
+/// 0.15/1.0/0.15 opacity envelope over one second with ease-in-out segments.
+pub const TERMINAL_CURSOR_PERIOD_NS: u64 = 1_000_000_000u64
+pub const TERMINAL_CURSOR_LOW: f32 = 0.15
+/// Timing for the plan icon's two animated checks.
+pub const PLAN_CHECK_PERIOD_NS: u64 = 2_200_000_000u64
+pub const INDICATOR_ICON_VIEWBOX: f32 = 24.0
+
+priv fn indicator_pt(x: f32, y: f32, k: f32) -> ui.canvas.Pt {
+    ui.canvas.Pt.new(x * k, y * k)
+}
+
+priv fn indicator_pen(side: f32, tint: hero.core.RgbaColor, stroke_width:f32=2.0) -> ui.canvas.StrokeStyle {
+    let k = side / INDICATOR_ICON_VIEWBOX
+    ui.canvas.StrokeStyle { width: stroke_width * k, ink: hero.ink(tint), caps: ui.CAP_ROUND }
+}
+
+/// Whether continuous motion is enabled for this draw. Reduced and Instant
+/// motion keep the settled endpoint and schedule no further frames.
+priv fn indicator_continuous(v: ui.View<Msg>) -> bool {
+    v.springs.pref == .Full
+}
+
+/// Local keyframe opacity of AnimatedTerminalIcon's cursor over its 1s loop.
+/// `t_ns` is elapsed time since the indicator mounted. Reduced motion returns
+/// the CSS animation:none endpoint, opacity 1.
+pub fn terminal_cursor_opacity(t_ns: u64, reduced: bool) -> f32 {
+    if reduced { return 1.0 }
+    let period = TERMINAL_CURSOR_PERIOD_NS.to_f32()
+    let phase = (t_ns % TERMINAL_CURSOR_PERIOD_NS).to_f32() / period
+    let half: f32 = 0.5
+    if phase < half {
+        let p = motion.ease_at(.Bezier {x1:0.42,y1:0.0,x2:0.58,y2:1.0},phase / half)
+        TERMINAL_CURSOR_LOW + (1.0 - TERMINAL_CURSOR_LOW) * p
+    } else {
+        let p = motion.ease_at(.Bezier {x1:0.42,y1:0.0,x2:0.58,y2:1.0},(phase - half) / half)
+        1.0 - (1.0 - TERMINAL_CURSOR_LOW) * p
+    }
+}
+
+/// Local keyframe opacity of AnimatingPlanIcon's check 1 or check 2 over its
+/// 2.2s loop. Check values follow the CSS keyframes with cubic-bezier(.4,0,.2,1)
+/// on each ramp. Reduced motion returns the animation:none endpoint, opacity 1.
+pub fn plan_check_opacity(t_ns: u64, check: u8, reduced: bool) -> f32 {
+    if reduced { return 1.0 }
+    if check != 1u8 && check != 2u8 { return 0.0 }
+    let period = PLAN_CHECK_PERIOD_NS.to_f32()
+    let phase = (t_ns % PLAN_CHECK_PERIOD_NS).to_f32() / period
+    let start: f32 = if check == 1u8 { 0.15 } else { 0.45 }
+    let full: f32 = if check == 1u8 { 0.25 } else { 0.55 }
+    if phase < start { return 0.0 }
+    if phase < full {
+        let p = motion.ease_at(.Bezier {x1:0.4,y1:0.0,x2:0.2,y2:1.0},(phase - start) / (full - start))
+        return p
+    }
+    if phase <= 0.80 { return 1.0 }
+    if phase < 0.90 {
+        let p = motion.ease_at(.Bezier {x1:0.4,y1:0.0,x2:0.2,y2:1.0},(phase - 0.80) / 0.10)
+        return 1.0 - p
+    }
+    0.0
+}
+
+/// Draw the square-terminal body without the cursor stroke. Geometry matches
+/// glyphs.SquareTerminal exactly (viewBox 0 0 24 24, stroke 2, round joins).
+@budget(max_heap_allocs: 0)
+priv fn paint_terminal_body(mut ctx: ui.canvas.Ctx, side: f32, tint: hero.core.RgbaColor,stroke_width:f32) {
+    let k = side / INDICATOR_ICON_VIEWBOX
+    let pen = indicator_pen(side, tint,stroke_width)
+    ctx.line(indicator_pt(7.0, 11.0, k), indicator_pt(9.0, 9.0, k), pen)
+    ctx.line(indicator_pt(9.0, 9.0, k), indicator_pt(7.0, 7.0, k), pen)
+    ctx.line(indicator_pt(5.0, 3.0, k), indicator_pt(19.0, 3.0, k), pen)
+    ctx.cubic_bezier(indicator_pt(19.0, 3.0, k), indicator_pt(19.5304, 3.0, k), indicator_pt(20.0391, 3.2107, k), indicator_pt(20.4142, 3.5858, k), pen)
+    ctx.cubic_bezier(indicator_pt(20.4142, 3.5858, k), indicator_pt(20.7893, 3.9609, k), indicator_pt(21.0, 4.4696, k), indicator_pt(21.0, 5.0, k), pen)
+    ctx.line(indicator_pt(21.0, 5.0, k), indicator_pt(21.0, 19.0, k), pen)
+    ctx.cubic_bezier(indicator_pt(21.0, 19.0, k), indicator_pt(21.0, 19.5304, k), indicator_pt(20.7893, 20.0391, k), indicator_pt(20.4142, 20.4142, k), pen)
+    ctx.cubic_bezier(indicator_pt(20.4142, 20.4142, k), indicator_pt(20.0391, 20.7893, k), indicator_pt(19.5304, 21.0, k), indicator_pt(19.0, 21.0, k), pen)
+    ctx.line(indicator_pt(19.0, 21.0, k), indicator_pt(5.0, 21.0, k), pen)
+    ctx.cubic_bezier(indicator_pt(5.0, 21.0, k), indicator_pt(4.4696, 21.0, k), indicator_pt(3.9609, 20.7893, k), indicator_pt(3.5858, 20.4142, k), pen)
+    ctx.cubic_bezier(indicator_pt(3.5858, 20.4142, k), indicator_pt(3.2107, 20.0391, k), indicator_pt(3.0, 19.5304, k), indicator_pt(3.0, 19.0, k), pen)
+    ctx.line(indicator_pt(3.0, 19.0, k), indicator_pt(3.0, 5.0, k), pen)
+    ctx.cubic_bezier(indicator_pt(3.0, 5.0, k), indicator_pt(3.0, 4.4696, k), indicator_pt(3.2107, 3.9609, k), indicator_pt(3.5858, 3.5858, k), pen)
+    ctx.cubic_bezier(indicator_pt(3.5858, 3.5858, k), indicator_pt(3.9609, 3.2107, k), indicator_pt(4.4696, 3.0, k), indicator_pt(5.0, 3.0, k), pen)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn paint_terminal_cursor(mut ctx: ui.canvas.Ctx, side: f32, tint: hero.core.RgbaColor,stroke_width:f32) {
+    let k = side / INDICATOR_ICON_VIEWBOX
+    let pen = ui.canvas.StrokeStyle {
+        width: stroke_width * k
+        ink: hero.ink(tint)
+        caps: ui.CAP_ROUND
+        drift: .Breathe { period_ns: TERMINAL_CURSOR_PERIOD_NS, low: 1.0 }
+    }
+    ctx.line(indicator_pt(11.0, 13.0, k), indicator_pt(15.0, 13.0, k), pen)
+}
+
+priv fn terminal_icon_draw(mut v: ui.View<Msg>, key: str, busy: bool, side: f32, tint: hero.core.RgbaColor, clock:IndicatorClock, stroke_width:f32) {
+    let continuous = indicator_continuous(v)
+    if busy && continuous {
+        v.stack(key, ui.Box { w: .Fixed(side), h: .Fixed(side) }) { mut v =>
+            let color=grouped_ink(tint,control_ground(mut v,hero.core.with_alpha(tint,0.0)))
+            // Keep the frame stationary. Only its separate cursor is live.
+            v.canvas_static("body",ui.Size {w:side,h:side}) {mut ctx=>
+                paint_terminal_body(mut ctx,side,color,stroke_width)
+            }
+            v.decorative()
+            v.canvas("terminal-motion",ui.Size {w:side,h:side}) {mut ctx,_=>
+                paint_terminal_cursor(mut ctx,side,color,stroke_width)
+            }
+            v.decorative()
+            initialize_indicator(mut v,clock)
+        }
+    } else {
+        glyph(mut v,key,.SquareTerminal,side,tint,stroke_width)
+    }
+}
+
+/// AnimatedTerminalIcon port. `busy` breathes the cursor stroke over one second.
+/// Reduced/instant motion and the idle state render one static glyph with no
+/// retained drift. An empty label is decorative; a label adds read-only
+/// semantics without changing the glyph bounds.
+pub fn terminal_icon(mut v:ui.View<Msg>,key:str,busy:bool,side:f32,tint:hero.core.RgbaColor,clock:IndicatorClock,
+    stroke_width:f32=2.0,label:str="") {
+    let width=if stroke_width.is_finite() && stroke_width>0.0 {stroke_width} else {2.0}
+    let edge = if side.is_finite() { std.f32.clamp(side, 1.0, 2048.0) } else { 14.0 }
+    if label.is_empty() {
+        terminal_icon_draw(mut v, key, busy, edge, tint,clock,width)
+    } else {
+        v.stack(key, ui.Box { w: .Fixed(edge), h: .Fixed(edge) }) { mut v =>
+            terminal_icon_draw(mut v, "vector", busy, edge, tint,clock,width)
+        }
+        v.describe(ui.READ_ONLY, label)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn paint_plan(mut ctx: ui.canvas.Ctx, side: f32, tint: hero.core.RgbaColor, active: bool) {
+    let k = side / INDICATOR_ICON_VIEWBOX
+    let pen = indicator_pen(side, tint)
+    ctx.line(indicator_pt(13.0, 6.0, k), indicator_pt(21.0, 6.0, k), pen)
+    ctx.line(indicator_pt(13.0, 12.0, k), indicator_pt(21.0, 12.0, k), pen)
+    ctx.line(indicator_pt(13.0, 18.0, k), indicator_pt(21.0, 18.0, k), pen)
+    let check = if active {
+        ui.canvas.StrokeStyle {
+            width: 2.0 * k
+            ink: hero.ink(tint)
+            caps: ui.CAP_ROUND
+            drift: .Breathe { period_ns: PLAN_CHECK_PERIOD_NS, low: 1.0 }
+        }
+    } else { pen }
+    ctx.line(indicator_pt(3.0, 7.0, k), indicator_pt(5.0, 9.0, k), check)
+    ctx.line(indicator_pt(5.0, 9.0, k), indicator_pt(9.0, 5.0, k), check)
+    ctx.line(indicator_pt(3.0, 17.0, k), indicator_pt(5.0, 19.0, k), check)
+    ctx.line(indicator_pt(5.0, 19.0, k), indicator_pt(9.0, 15.0, k), check)
+}
+
+priv fn plan_icon_draw(mut v: ui.View<Msg>, key: str, active: bool, side: f32, tint: hero.core.RgbaColor, clock:IndicatorClock) {
+    if active && indicator_continuous(v) {
+        v.stack(key,ui.Box {w:.Fixed(side),h:.Fixed(side)}) {mut v=>
+            v.canvas("plan-motion",ui.Size {w:side,h:side}) {mut ctx,_=>
+                paint_plan(mut ctx,side,tint,true)
+            }
+            initialize_indicator(mut v,clock)
+        }
+    } else {
+        v.canvas_static(key, ui.Size { w: side, h: side }) { mut ctx =>
+            paint_plan(mut ctx, side, tint, false)
+        }
+    }
+}
+
+/// AnimatingPlanIcon port. `active` cycles the two checkmarks over 2.2 seconds.
+/// Reduced/instant motion and the settled state render the complete static
+/// icon with no retained drift. An empty label is decorative.
+pub fn plan_icon(mut v: ui.View<Msg>, key: str, active: bool, side: f32, tint: hero.core.RgbaColor, clock:IndicatorClock, label: str = "") {
+    let edge = if side.is_finite() { std.f32.clamp(side, 1.0, 2048.0) } else { 12.0 }
+    if label.is_empty() {
+        plan_icon_draw(mut v, key, active, edge, tint,clock)
+    } else {
+        v.stack(key, ui.Box { w: .Fixed(edge), h: .Fixed(edge) }) { mut v =>
+            plan_icon_draw(mut v, "vector", active, edge, tint,clock)
+        }
+        v.describe(ui.READ_ONLY, label)
+    }
+}
+
+/// A retained stroke is always sampled from the stationary body, even
+/// after a keyframe reached zero. Sampling the previous frame would make
+/// an animation disappear permanently on the first fade.
+@budget(max_heap_allocs:0)
+priv fn tint_indicator(mut stroke:ui.engine.StrokeInst,source:ui.engine.StrokeInst,alpha:f32) {
+    stroke.ink=ui.canvas.scale_alpha(source,alpha).ink
+}
+
+@budget(max_heap_allocs:0)
+fn refresh_indicator(mut d:ui.engine.Decl,rec:ui.canvas.Rec,ns:u64) {
+    if !rec.drifts || rec.to<=rec.from {return}
+    let node=rec.node.to_u64()
+    let from=rec.from.to_u64()
+    let end=rec.to.to_u64()
+    let parent=d.parent[node].to_u64()
+    if parent>=d.id.len() {return}
+    if d.id[node]==d.id[parent].child("terminal-motion") && end-from==1 && from>0 {
+        // The stationary frame immediately precedes the cursor in this
+        // stack. Its last stroke carries the unattenuated presentation.
+        let body=d.strokes[from-1]
+        tint_indicator(mut d.strokes[from],body,terminal_cursor_opacity(ns,false))
+    } else if d.id[node]==d.id[parent].child("plan-motion") && end-from==7 {
+        let body=d.strokes[from]
+        let one=ui.canvas.scale_alpha(body,plan_check_opacity(ns,1,false)).ink
+        let two=ui.canvas.scale_alpha(body,plan_check_opacity(ns,2,false)).ink
+        d.strokes[from+3].ink=one
+        d.strokes[from+4].ink=one
+        d.strokes[from+5].ink=two
+        d.strokes[from+6].ink=two
+    }
+}

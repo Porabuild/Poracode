@@ -110,20 +110,8 @@ priv fn rail_circle(s:Model,mut v:ui.View<Msg>,position:u64,count:u64,column:boo
             }
         }
         usage_hover_target(s,mut v,index)
-        v.row("rings",ui.Box {h:.Fill,align:.Center,justify:.Center}) {mut v=>
-            v.decorative()
-            v.canvas_static("meter",ui.Size {w:28.0,h:28.0}) {mut ctx=>
-                let used=if account is .Some(q) && q.outer is .Some(i) {q.windows[i].used} else {-1.0f32}
-                let center=ui.canvas.Pt.new(14.0,14.0)
-                usage_arc(mut ctx,center,11.0*(28.0/24.0),1.75*(28.0/24.0),t,s.meter.remaining,used)
-                if account is .Some(q) && q.inner is .Some(i) {
-                    usage_arc(mut ctx,center,7.5*(28.0/24.0),1.75*(28.0/24.0),t,s.meter.remaining,q.windows[i].used)
-                }
-            }
-        }
-        v.row("center",ui.Box {h:.Fill,align:.Center,justify:.Center}) {mut v=>
-            v.decorative()
-            agent_mark(s,mut v,"icon",item.id,10.0,t.muted)
+        usage_circle_with_mark(mut v,"rings",quota_ring_data(account,s.meter.remaining),28.0,t) {mut v=>
+            agent_mark(s,mut v,"icon",item.id,USAGE_MARK_SIZE,status_ink(s,t,.Inactive))
         }
     }
 }

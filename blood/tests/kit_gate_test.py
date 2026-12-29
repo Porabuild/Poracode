@@ -133,6 +133,16 @@ class KitGateTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify()
 
+    def test_variant_owners_are_distinct_and_breakpoint_specific(self):
+        spec={"desktop":[{"name":"rail","label":"Search"},{"name":"nav","label":"Search"}],"compact":["Search"]}
+        self.assertEqual(kit.layout_owners(spec,"mobile-pwa"),[("Search","Search")])
+        self.assertEqual(kit.layout_owners(spec,"electron"),[("rail","Search"),("nav","Search")])
+        self.assertEqual(kit.layout_owners(spec,"desktop-pwa"),kit.layout_owners(spec,"electron"))
+        with self.assertRaises(ValueError):
+            kit.layout_owners(["Duplicate key","duplicate-key"],"electron")
+        with self.assertRaises(ValueError):
+            kit.layout_owners(["../escape"],"mobile-pwa")
+
     def test_interactions_are_required_per_owner(self):
         for field in ("stateChecks","comparedControls"):
             doc=copy.deepcopy(self.snapshot)

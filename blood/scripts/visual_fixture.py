@@ -100,6 +100,25 @@ def seed(root: Path, env: dict[str, str], rich: bool, workflow=False, servers=Fa
         db.close()
 
 
+def seed_context(fixture: Path):
+    """Populate only the seeded tools history, before starting its isolated owner."""
+    usage = {"usedTokens": 71000, "maxTokens": 200000,
+             "breakdown": [{"id": "input", "label": "Input", "tokens": 71000}]}
+    db = sqlite3.connect(fixture / "data/state.sqlite")
+    try:
+        with db:
+            if db.execute("SELECT COUNT(*) FROM threads WHERE id='sample-tools'").fetchone()[0] != 1:
+                raise ValueError("Missing context fixture thread")
+            db.execute("CREATE TABLE IF NOT EXISTS thread_context_usage ("
+                       "thread_id TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE, "
+                       "usage TEXT NOT NULL)")
+            db.execute("INSERT INTO thread_context_usage(thread_id, usage) VALUES (?,?) "
+                       "ON CONFLICT(thread_id) DO UPDATE SET usage=excluded.usage",
+                       ("sample-tools", json.dumps(usage)))
+    finally:
+        db.close()
+
+
 def seed_usage_cache(data: Path):
     """Provide one deterministic reading to a new mock owner's cache."""
     source = (REPO / "native/hostd/src/native_supervisor/usage/mod.rs").read_text()

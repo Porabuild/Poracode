@@ -93,6 +93,7 @@ pub fn Model.update_hint(mut s: Model) {
 
 pub fn Model.draft(mut s: Model, project: str) {
     if s.quick_drawing {s.quick_project(project,true);return}
+    s.deferred_thread=.None
     s.connection.focus_git("")
     s.terminal_open = false
     s.page = .Draft
@@ -109,7 +110,13 @@ pub fn Model.draft(mut s: Model, project: str) {
 }
 
 pub fn Model.conversation(mut s: Model, index: u64) {
+    s.deferred_thread=.None
     if index >= s.connection.workspace.threads.len() { return }
+    if s.connection.phase!=.Live {
+        s.deferred_thread=state.ThreadActivation.defer_open(s.connection,index)
+        if s.deferred_thread.is_some() && s.notification_link.pending() {s.notification_link.cancel(mut s.connection)}
+        return
+    }
     let row = s.connection.workspace.threads[index]
     let id = row.id.clone()
     let title = row.title.clone()
@@ -329,6 +336,14 @@ pub fn Model.reconcile(mut s: Model) {
     s.update_usage_prefs()
     if s.profile.open && (s.page!=.Settings || s.directory.active!="profile") {s.close_profile()}
     if s.profile.open || s.profile.data.saving || s.profile.data.host!=s.connection.host_id {s.update_profile()}
+    if s.deferred_thread is .Some(target) {
+        if !target.valid(s.connection) {s.deferred_thread=.None}
+        else if s.connection.phase==.Live {
+            let index=target.resolve(s.connection)
+            s.deferred_thread=.None
+            if index is .Some(i) {s.conversation(i)}
+        }
+    }
     if s.notification_link.pending() {
         // An explicit choice or a new draft wins a race with a cold
         // notification history read. Never steal the composer's focus.

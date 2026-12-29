@@ -1,0 +1,97 @@
+namespace ui_app
+
+@derive(Copy)
+priv struct UsageFixture {
+    mode: UsageMode = .Used
+    used: Option<f32> = .Some(42.0)
+    inner: Option<f32> = .Some(88.0)
+}
+
+impl ui.App<Msg> for UsageFixture {
+    fn draw(s: UsageFixture, mut v: ui.View<Msg>) {
+        let t = hero.theme.Theme.dark()
+        v.col("preview", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
+            v.row("usage", ui.Box { w: .Hug, h: .Fixed(44.0), align: .Center }) { mut v =>
+                usage_circle(mut v, "circle", UsageCircleData {
+                    outer: .Some(UsageRingWindow { used_percent: s.used })
+                    inner: if s.inner is .Some(value) { .Some(UsageRingWindow { used_percent: .Some(value) }) } else { .None }
+                    mode: s.mode
+                }, 28.0, t)
+            }
+            v.row("marked", ui.Box { w: .Hug, h: .Fixed(44.0), align: .Center }) { mut v =>
+                usage_circle_with_mark(mut v, "circle", UsageCircleData {
+                    outer: .Some(UsageRingWindow { used_percent: .Some(35.0) })
+                }, 16.0, t) { mut v =>
+                    v.rect("dot", ui.Box { w: .Fixed(4.0), h: .Fixed(4.0), style: v.style(ui.Style {
+                        bg: .Some(hero.ink(t.foreground)), radius: 2.0
+                    })})
+                }
+            }
+        }
+    }
+
+    fn on(mut _s: UsageFixture, _event: Msg, mut _cmds: ui.Cmds<Msg>) {}
+}
+
+test "isolated kit indicators compute usage geometry modes and remaining exhaustion" {
+    let (outer, inner, stroke) = usage_circle_geometry(28.0)
+    assert std.f32.abs(outer - 12.833333) < 1.0e-4
+    assert std.f32.abs(inner - 8.75) < 1.0e-4
+    assert std.f32.abs(stroke - 2.041667) < 1.0e-4
+    let (outer16, inner16, stroke16) = usage_circle_geometry(16.0)
+    assert std.f32.abs(outer16 - 7.333333) < 1.0e-4
+    assert std.f32.abs(inner16 - 5.0) < 1.0e-4
+    assert std.f32.abs(stroke16 - 1.166667) < 1.0e-4
+    assert std.f32.abs(usage_display_percent(.Some(42.0), .Used) - 42.0) < 1.0e-6
+    assert std.f32.abs(usage_display_percent(.Some(42.0), .Remaining) - 58.0) < 1.0e-6
+    assert usage_display_percent(.Some(125.0), .Used) == 100.0
+    assert usage_display_percent(.Some(125.0), .Remaining) == 0.0
+    assert usage_display_percent(.None, .Remaining) == 0.0
+    assert usage_display_percent(.Some(std.f32.NAN), .Remaining) == 0.0
+    assert std.f32.abs(usage_display_percent(.Some(100.0), .Remaining)) < 1.0e-6
+}
+
+test "isolated kit indicators keep usage circle geometry static and support a centered mark" {
+    let h = hero.scene.Harness.open<UsageFixture, Msg>(UsageFixture {}, 200.0, 160.0, true)
+    h.redraw()
+    let .Some(circle) = h.find("preview/usage/circle") else { assert false; return }
+    assert circle.w == 28.0 && circle.h == 28.0
+    let .Some(rings) = h.find("preview/usage/circle/rings") else { assert false; return }
+    assert rings.w == 28.0 && rings.h == 28.0
+    let .Some(marked) = h.find("preview/marked/circle") else { assert false; return }
+    assert marked.w == 16.0 && marked.h == 16.0
+    let .Some(mark) = h.find("preview/marked/circle/mark") else { assert false; return }
+    assert mark.w == 16.0 && mark.h == 16.0
+    let .Some(dot) = h.find("preview/marked/circle/mark/dot") else { assert false; return }
+    assert dot.w == 4.0 && dot.h == 4.0
+    assert std.f32.abs(dot.x + dot.w * 0.5 - (mark.x + mark.w * 0.5)) < 1.0e-4
+    assert std.f32.abs(dot.y + dot.h * 0.5 - (mark.y + mark.h * 0.5)) < 1.0e-4
+    assert !h.scene.wants_frame_now()
+    assert !h.scene.slab.v.decl.drifting()
+    for mode in [UsageMode.Used, UsageMode.Remaining] {
+        let next = hero.scene.Harness.open<UsageFixture, Msg>(UsageFixture {
+            mode, used: .Some(100.0), inner: .None
+        }, 200.0, 160.0, true)
+        next.redraw()
+        assert next.find("preview/usage/circle").is_some()
+        assert !next.scene.wants_frame_now()
+        assert !next.scene.slab.v.decl.drifting()
+    }
+}
+
+test "context meter and usage snapshots keep host-selected outer and inner windows independent" {
+    let source=r#"{"fromCache":false,"ringLayouts":{"sample":{"outerWindowId":"daily","innerWindowId":"monthly"}},"snapshots":[{"providerId":"sample","fetchedAt":2,"status":"ok","windows":[{"id":"monthly","label":"Monthly","usedPercent":94},{"id":"extra","label":"Other","usedPercent":100},{"id":"daily","label":"Daily","usedPercent":0}]},{"providerId":"sample","fetchedAt":1,"status":"ok","windows":[]}]}"#
+    let response=state.usage_response(source)?
+    assert response.snapshots.len()==1 && response.rail.accounts.len()==1
+    let row=response.snapshots[0]
+    assert row.outer==.Some(2) && row.inner==.Some(0)
+    let selected=quota_ring_data(response.rail.find("sample"),true)
+    let .Some(outer)=selected.outer else {assert false;return}
+    let .Some(inner)=selected.inner else {assert false;return}
+    assert selected.mode==.Remaining
+    assert outer.used_percent==.Some(0.0) && inner.used_percent==.Some(94.0)
+    assert usage_display_percent(outer.used_percent,selected.mode)==100.0
+    assert usage_display_percent(inner.used_percent,selected.mode)==6.0
+    let missing=quota_ring_data(response.rail.find("different"),false)
+    assert missing.inner.is_none() && missing.outer.is_none() && missing.mode==.Used
+}

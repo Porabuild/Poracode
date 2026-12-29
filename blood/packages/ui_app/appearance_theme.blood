@@ -222,6 +222,7 @@ pub fn Model.theme_viewport(mut s:Model,width:f32) -> bool {
     let small=compact(s.surface,width)
     if small==s.appearance_ui.phone {return false}
     s.appearance_ui.phone=small
+    if small {s.context_window.expanded=false;s.cancel_context_hint()}
     if s.project_options.open {s.sync_project_areas()}
     s.apply_theme()
     true

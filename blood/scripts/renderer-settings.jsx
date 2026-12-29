@@ -8,6 +8,14 @@ export function useSharedSettings(selector) {
   return selector(useContext(Settings));
 }
 
+export function RemainingUsage({ children }) {
+  return (
+    <Settings.Provider value={{ ...defaults, usageDisplayMode: "remaining" }}>
+      {children}
+    </Settings.Provider>
+  );
+}
+
 export function ColorfulBadges({ children }) {
   return (
     <Settings.Provider value={{ ...defaults, colorfulProjectBadges: true }}>

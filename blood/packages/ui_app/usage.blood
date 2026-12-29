@@ -33,11 +33,16 @@ pub fn Model.meter_action(mut s:Model, action:MeterAction) {
 pub fn Model.update_meter(mut s:Model) {
     let c = s.connection
     if s.page != .Conversation {
+        s.context_window.clear()
+        s.cancel_context_hint()
         if !s.meter.owner.is_empty() { s.meter = Meter {} }
         return
     }
     for row in c.workspace.threads {
         if row.id != c.timeline.thread { continue }
+        let rev=s.context_window.revision
+        s.context_window.project(c,row,s.catalog,s.remote_session)
+        if rev!=s.context_window.revision {s.cancel_context_hint()}
         s.meter.worktree = !row.worktree.is_empty()
         if s.meter.owner == row.id && s.meter.revision == c.model_revision && s.meter.account == row.provider { return }
         let name = row.provider.clone()
@@ -55,26 +60,26 @@ pub fn Model.update_meter(mut s:Model) {
         }
         return
     }
+    s.context_window.clear()
+    s.cancel_context_hint()
 }
 
 priv fn tone(t:hero.theme.Theme, used:f32) -> hero.core.RgbaColor {
     if used >= 90.0 { t.danger } else if used >= 70.0 { t.warning } else { t.foreground }
 }
 
-priv fn ring(mut ctx:ui.canvas.Ctx, radius:f32, t:hero.theme.Theme, remaining:bool, used:f32) {
-    usage_arc(mut ctx,ui.canvas.Pt.new(9.0,9.0),radius,1.3125,t,remaining,used)
-}
-
-pub fn usage_arc(mut ctx:ui.canvas.Ctx, center:ui.canvas.Pt, radius:f32, stroke:f32, t:hero.theme.Theme, remaining:bool, used:f32) {
-    let empty = remaining && used == 100.0
-    let track = if empty { hero.core.with_alpha(t.danger,0.38) } else { hero.core.with_alpha(t.foreground,0.18) }
-    ctx.arc(center,radius,0.0,std.f32.TAU,ui.canvas.StrokeStyle { width:stroke,ink:hero.ink(track) })
-    if used < 0.0 || empty { return }
-    let fraction = (if remaining { 100.0-used } else { used }) / 100.0
-    if fraction <= 0.0 { return }
-    let start = -std.f32.TAU * 0.25
-    ctx.arc(center,radius,start,start+fraction*std.f32.TAU,
-        ui.canvas.StrokeStyle { width:stroke,ink:hero.ink(tone(t,used)),caps:ui.CAP_ROUND })
+/// Keep the two host-declared windows in order. Never infer a provider
+/// from its id or compute quota usage from a context token count.
+fn quota_ring_data(quota:Option<view state.Quota>,remaining:bool) -> UsageCircleData {
+    let data=UsageCircleData {mode:if remaining {.Remaining} else {.Used}}
+    let .Some(account)=quota else {return data}
+    if account.outer is .Some(i) && i<account.windows.len() {
+        data.outer=.Some(UsageRingWindow {used_percent:.Some(account.windows[i].used)})
+    }
+    if account.inner is .Some(i) && i<account.windows.len() {
+        data.inner=.Some(UsageRingWindow {used_percent:.Some(account.windows[i].used)})
+    }
+    data
 }
 
 priv fn meter_label(s:Model) -> view str from { s } {
@@ -96,11 +101,7 @@ pub fn usage_button(s:Model, mut v:ui.View<Msg>, t:hero.theme.Theme) {
         v.describe(if s.meter.preview { ui.EXPANDED } else { 0u8 },"")
         v.row("center",ui.Box { h:.Fill,align:.Center,justify:.Center }) { mut v =>
             v.decorative()
-            v.canvas_static("quota",ui.Size { w:18.0,h:18.0 }) { mut ctx =>
-                let outer = if data is .Some(q) && q.outer is .Some(i) { q.windows[i].used } else { -1.0f32 }
-                ring(mut ctx,8.25,t,s.meter.remaining,outer)
-                if data is .Some(q) && q.inner is .Some(i) { ring(mut ctx,5.625,t,s.meter.remaining,q.windows[i].used) }
-            }
+            usage_circle(mut v,"quota",quota_ring_data(data,s.meter.remaining),18.0,t)
         }
     }
 }

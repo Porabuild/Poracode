@@ -4926,9 +4926,13 @@
         "splits the breathing cursor onto an overlaid root SVG layer without inline style when busy",
         "forwards stroke presentation props consistently to the overlaid cursor layer"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["terminal-cursor-layers"],
+        "2": ["terminal-cursor-layers"],
+        "3": ["terminal-cursor-layers"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/common/BottomSheet.test.tsx",
@@ -15808,9 +15812,12 @@
         "renders the context ring without any number and toggles the dock",
         "renders the composer context breakdown dock"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["thread-context-visibility"],
+        "2": ["thread-context-visibility"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ThreadDetailsDocks.test.tsx",
@@ -17553,9 +17560,26 @@
         "usedTokens 1, maxTokens 200000",
         "infers Cursor-style context suffixes from model ids"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["thread-context-accounting"],
+        "2": ["thread-context-accounting"],
+        "3": ["thread-context-accounting"],
+        "4": ["thread-context-accounting"],
+        "5": ["thread-context-accounting"],
+        "6": ["thread-context-accounting"],
+        "7": ["thread-context-accounting"],
+        "8": ["thread-context-accounting"],
+        "9": ["thread-context-accounting"],
+        "10": ["thread-context-accounting"],
+        "11": ["thread-context-accounting"],
+        "12": ["thread-context-accounting"],
+        "13": ["thread-context-accounting"],
+        "14": ["thread-context-accounting"],
+        "15": ["thread-context-accounting"],
+        "16": ["thread-context-accounting"]
+      },
+      "verifiedCases": 16,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/threadDockCache.test.ts",

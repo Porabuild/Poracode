@@ -18,6 +18,8 @@
 - Trace visual discrepancies to the shared component first. Fix shared causes once and verify affected callers across desktop, desktop PWA and compact PWA, retaining intentional platform differences.
 - Resolve Lucide names and weights with `draw_icon` or `draw_lucide` and regenerate with `python3 blood/scripts/icons.py --write`. Gate visible stroke and alpha differences, leaving imperceptible raster rounding and aligned baselines alone.
 - Generate project glyphs and search metadata together from the renderer catalog. Render project, pull request and registered provider marks with shared helpers at the actual display scale. Use a separate external `BLOOD_DB` for each test workspace.
+- Keep early thread choices bound to the displayed host and row identity until replay completes. Recheck scopes and membership before requesting history and cancel on a new choice.
+- Animate status marks through the retained indicator clock. Stop frame requests on idle, replacement and reduced motion. Name repeated controls by fixture slot while preserving every original accessible label.
 - Use `file_mark` for file or folder identity and keep disclosure separate. Regenerate the local pack from installed assets and verify it against the renderer lookup table. Never fetch icons from user paths.
 - Route buttons through `app_button` with the generated color and sizing roles. Verify hover, down, keyboard focus, pointer release and disabled states, including the inside perimeter on momentary buttons.
 - Render cards and groups with the shared content surface, use `inline_alert` for status or failure feedback and `empty_state` for centered copy. Borrow localized strings, preserve live roles and bound frame strokes independently of viewport width.

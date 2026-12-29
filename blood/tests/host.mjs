@@ -125,6 +125,9 @@ export async function standalone(exercise, options = {}) {
               (options.seedArchive ? "True" : "False") +
               ")",
             ...(options.seedCatalog ? ["seed_catalog(fixture)"] : []),
+            ...(options.seedContext
+              ? ["from blood.scripts.visual_fixture import seed_context", "seed_context(fixture)"]
+              : []),
             "(fixture/'data').rename(sys.argv[2])",
           ].join("\n"),
           dir,

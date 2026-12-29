@@ -12,6 +12,7 @@ priv fn strip_symbol(row:u64,column:u64) -> Option<Lucide> {
 
 fn kit_chrome(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
     match s.kit.spec.variant {
+        "indicators"=>kit_indicators(s,mut v,t)
         "filemarks"=>kit_filemarks(s,mut v,t)
         "artmarks"=>kit_artmarks(s,mut v,t)
         "icons"=>kit_icon_strip(s,mut v,t)

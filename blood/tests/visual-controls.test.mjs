@@ -221,3 +221,32 @@ await test("reused settings captures can navigate from a lower section to an upp
     assert.ok(await control(n).isVisible());
   }
 });
+
+await test("screen-reader summaries stay in the raw export without creating a second visible tooltip owner", async (t) => {
+  const dir = await mkdtemp(new URL("../../tmp/blood/tooltip-tree-", import.meta.url));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setContent(`<style>
+    .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+    [role=button],button{display:block;width:40px;height:36px;margin:0;padding:0}
+  </style>
+  <div role=button><button aria-label="Show details"><span class="sr-only">36% full</span></button></div>
+  <button><span class="sr-only">Accessible only</span></button>
+  <div role=button aria-label="Container"><button aria-label="Nested">Run</button></div>`);
+  await captureControls(page, join(dir, "owners.png"), true);
+  const raw = JSON.parse(await readFile(join(dir, "owners.raw.json"), "utf8"));
+  const projected = JSON.parse(await readFile(join(dir, "owners.json"), "utf8"));
+  assert.equal(raw.length, 5);
+  assert.equal(raw[0].text, "36% full");
+  assert.deepEqual(
+    projected.map(({ label, text }) => [label, text]),
+    [
+      ["Show details", ""],
+      ["Accessible only", ""],
+      ["Container", "Run"],
+      ["Nested", "Run"],
+    ],
+  );
+});

@@ -78,7 +78,7 @@ priv fn chat_header(s: Model, mut v: ui.View<Msg>, width: f32) {
         if !small && s.page==.Conversation {
             for row in s.connection.workspace.threads {
                 if row.id!=s.connection.timeline.thread {continue}
-                if row.presentation=="terminal" {glyph(mut v,"provider",.SquareTerminal,16.0,t.muted)}
+                if row.presentation=="terminal" {terminal_icon(mut v,"provider",row.tone()==.Working,16.0,t.muted,s.indicator_clock)}
                 else {status_mark(s,mut v,"provider",row.provider,row.tone(),14.0,t)}
                 break
             }
@@ -170,6 +170,7 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
         }
         if s.usage_rail.chooser {usage_rail_host(s,mut v)}
         if !small && s.usage_hint.visible {usage_hover(s,mut v)}
+        if !small && s.context_hover.visible {context_hover_card(s,mut v)}
     }
     if small && !s.workflow.open && !s.git.visible && !s.terminal_open && (s.page == .Draft || (s.page == .Conversation && s.composer.expanded)) {
         v.key(.Escape, ui.Mods {}, .CloseComposer)

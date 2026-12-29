@@ -32,7 +32,7 @@ priv fn filter_name(s: Model) -> view str from { s } {
 pub fn thread_mark(s:Model,mut v: ui.View<Msg>, row: state.Thread, t: hero.theme.Theme) {
     let tint=status_ink(s,t,row.tone())
     if row.starred { draw_icon(mut v,"mark",.Star,16.0,tint,"") }
-    else if row.presentation == "terminal" { draw_icon(mut v,"mark",.Terminal,16.0,tint,"") }
+    else if row.presentation == "terminal" {terminal_icon(mut v,"mark",row.tone()==.Working,16.0,tint,s.indicator_clock)}
     else {status_mark(s,mut v,"mark",row.provider,row.tone(),16.0,t)}
 }
 

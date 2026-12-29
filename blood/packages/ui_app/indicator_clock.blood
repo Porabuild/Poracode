@@ -1,0 +1,60 @@
+namespace ui_app
+
+@derive(Copy)
+priv struct PulseStart {
+    id:ui.Id
+    ns:u64
+    seen:bool
+}
+
+/// Mount times belong to a single scene. Rebuilding the view must not
+/// restart a running cursor. Removing an icon forgets its phase.
+pub struct IndicatorClock {
+    priv starts:Vec<PulseStart>=[]
+}
+
+@budget(max_heap_allocs:0)
+fn IndicatorClock.elapsed(c:IndicatorClock,id:ui.Id,now:u64) -> u64 {
+    for slot in c.starts {
+        if slot.id==id {return now.saturating_sub(slot.ns)}
+    }
+    0
+}
+
+priv fn IndicatorClock.retain(mut c:IndicatorClock,id:ui.Id,start:u64,now:u64) -> u64 {
+    for slot in mut c.starts {
+        if slot.id==id {
+            slot.seen=true
+            return now.saturating_sub(slot.ns)
+        }
+    }
+    c.starts.push(PulseStart {id,ns:start,seen:true})
+    now.saturating_sub(start)
+}
+
+/// Keep keyframes on the compositor's existing paint clock. Only the
+/// two animated leaves opt in. Static and reduced motion declare no
+/// drift at all, so an idle scene never asks for another frame.
+// UPSTREAM(blood/stroke-envelope): advance_indicators samples phased ink on paint-only frames until Drift supports an envelope.
+pub fn advance_indicators(mut clock:IndicatorClock,mut scene:ui.Scene<Msg>) {
+    let now=scene.now_ns
+    let start=scene.slab.v.now_ns
+    for slot in mut clock.starts {slot.seen=false}
+    let length=scene.slab.v.decl.canvases.len()
+    for i in 0..length {
+        let rec=scene.slab.v.decl.canvases[i]
+        if !rec.drifts {continue}
+        let node=rec.node.to_u64()
+        let id=scene.slab.v.decl.id[node]
+        let since=clock.retain(id,start,now)
+        refresh_indicator(mut scene.slab.v.decl,rec,since)
+    }
+    if !clock.starts.is_empty() {clock.starts.retain {slot=>slot.seen}}
+}
+
+fn initialize_indicator(mut v:ui.View<Msg>,clock:IndicatorClock) {
+    if v.decl.canvases.is_empty() || v.is_probe {return}
+    let rec=v.decl.canvases[v.decl.canvases.len()-1]
+    let since=clock.elapsed(v.decl.id[rec.node.to_u64()],v.now_ns)
+    refresh_indicator(mut v.decl,rec,since)
+}

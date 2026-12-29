@@ -1,0 +1,37 @@
+namespace state
+
+/// A snapshot can already be on screen before the socket is ready. Carry
+/// only the user's target across that gap. Never read history, send a watch,
+/// or keep the row's title, configuration or index until replay has finished.
+pub struct ThreadActivation {
+    priv owner:CatalogAuthority
+    priv origin:str
+    priv thread:str
+    priv project:str
+    priv archived:bool
+}
+
+pub fn ThreadActivation.defer_open(c:Connection,index:u64) -> Option<ThreadActivation> {
+    if (c.phase!=.Synchronizing && c.phase!=.Recovering) || index>=c.workspace.threads.len() ||
+        !c.permits("thread-history") {return .None}
+    let row=c.workspace.threads[index]
+    let owner=CatalogAuthority.capture(c)
+    if row.id.is_empty() || row.project.is_empty() || !owner.matches(c) {return .None}
+    .Some(ThreadActivation {
+        owner:move owner,origin:c.origin.clone(),thread:row.id.clone(),
+        project:row.project.clone(),archived:row.archived
+    })
+}
+
+pub fn ThreadActivation.valid(a:ThreadActivation,c:Connection) -> bool {
+    (c.phase==.Synchronizing || c.phase==.Recovering || c.phase==.Live) &&
+        a.owner.matches(c) && (a.origin.is_empty() || a.origin==c.origin) &&
+        c.permits("thread-history")
+}
+
+pub fn ThreadActivation.resolve(a:ThreadActivation,c:Connection) -> Option<u64> {
+    if c.phase!=.Live || c.socket==0 || !a.valid(c) {return .None}
+    c.workspace.threads.find_index {row=>
+        row.id==a.thread && row.project==a.project && row.archived==a.archived
+    }
+}

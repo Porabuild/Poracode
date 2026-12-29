@@ -141,6 +141,8 @@ pub fn composer(s: Model, mut v: ui.View<Msg>, width: f32, draft: bool) {
     let field = hero.theme.Theme { field: fill, fill, fill_hover:fill, surface:fill, field_foreground: if s.composer.current.doc.value().is_empty() { t.muted } else { t.foreground }, field_border_width: 0.0, field_radius: 7.0, ..t }
     let sending = s.media.transfer.busy() || (s.quick_drawing && s.quick.session.pending_form.is_some()) || (!s.quick_drawing && s.connection.sending && s.connection.sending_to == s.connection.timeline.thread)
     v.col("compose", ui.Box { w: .Fixed(width), gap: if small && draft {4.0} else if small {14.0} else {6.0} }) { mut v =>
+        let show_context=!draft && !small && s.context_visible()
+        if show_context && s.context_window.expanded {context_dock(s,mut v,t,width)}
         if draft { project_choice(s, mut v, small) }
         attachment_rows(s,mut v,width,t)
         if s.composer.current.invalid || s.composer.current.blocked {
@@ -175,8 +177,10 @@ pub fn composer(s: Model, mut v: ui.View<Msg>, width: f32, draft: bool) {
                 if small && s.media.available {plus_button(s,mut v,t,true)}
                 let mic=if !s.voice.enabled {0.0f32} else if s.surface==.Desktop {40.0f32} else {36.0f32}
                 let add=if !s.media.available {0.0f32} else if small {36.0f32} else {40.0f32}
-                mode_controls(s,mut v,width-mic-add)
+                let gauge=if show_context {s.appearance_ui.css.metrics.context_trigger_width+4.0} else {0.0}
+                mode_controls(s,mut v,width-mic-add-gauge)
                 v.spacer("space", .Fill, .Hug)
+                if show_context {composer_context(s,mut v,t)}
                 if !small && s.media.available {plus_button(s,mut v,t,false)}
                 if s.voice.enabled {mic_control(s,mut v,t)}
                 if !s.voice.active() && s.composer.current.files.empty() && s.working() && doc.value().trim_view().is_empty() {

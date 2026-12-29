@@ -16944,5 +16944,133 @@
       "tests/kit/ui_app/filemarks.blood#isolated kit file marks resolve all installed formats on desktop and compact mobile"
     ],
     "suites": {}
+  },
+  "thread-context-accounting": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/context_limits.blood",
+      "packages/state/context_usage.blood",
+      "packages/state/context_window.blood"
+    ],
+    "checks": [
+      "packages/state/context_usage_tests.blood#thread context usage formats compact token counts with JS rounding",
+      "packages/state/context_usage_tests.blood#thread context usage combines reported usage with the configured context limit",
+      "packages/state/context_usage_tests.blood#thread context usage uses the session-pinned runtime context catalog",
+      "packages/state/context_usage_tests.blood#thread context usage keeps reported max authoritative over the selected context intent",
+      "packages/state/context_usage_tests.blood#thread context usage treats zero-token reported usage as reportable",
+      "packages/state/context_usage_tests.blood#thread context usage infers bracket context suffixes from model ids",
+      "packages/state/context_usage_tests.blood#thread context usage parses context limits and bracket suffixes defensively",
+      "packages/state/context_usage_tests.blood#thread context usage localizes every summary string through exact catalog keys"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadContextUsage.test.ts": {
+        "digest": "198ec327a2f602c1a96c73402cd1a5ef0b5e07a622dfd44e31fcbd06cf34d583",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+      }
+    }
+  },
+  "thread-context-visibility": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/context_limits.blood",
+      "packages/state/context_usage.blood",
+      "packages/state/context_window.blood",
+      "packages/ui_app/indicator_context.blood",
+      "packages/ui_app/context_window.blood",
+      "packages/ui_app/composer.blood",
+      "packages/app_web/edit.blood"
+    ],
+    "checks": [
+      "packages/ui_app/context_window_tests.blood#composer context ring carries no printed figure and exposes the live breakdown on one press",
+      "packages/ui_app/context_window_tests.blood#composer context is bound to the active peer and never replaces the compact account ring",
+      "packages/ui_app/indicator_context_tests.blood#isolated kit indicators resolve context thresholds fractions and tones",
+      "packages/ui_app/indicator_context_tests.blood#isolated kit indicators keep context trigger geometry labels pressed state and activation",
+      "tests/context-window.test.mjs#thread context is sourced from owner history and closes independently across the compact boundary"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ThreadContextIndicator.test.tsx": {
+        "digest": "340a035ce3c699e2a3e1cdb9f7370c5fc06be084e484012b75536dbe13cf53ff",
+        "cases": [1, 2]
+      }
+    }
+  },
+  "terminal-cursor-layers": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/ui_app/indicator_icons.blood",
+      "packages/ui_app/indicator_clock.blood",
+      "packages/shell_desktop/worker.blood",
+      "packages/app_web/frame_generated.blood"
+    ],
+    "checks": [
+      "packages/ui_app/indicator_icons_tests.blood#isolated kit indicators keep stable icon geometry and idle without frame requests",
+      "packages/ui_app/indicator_icons_tests.blood#isolated kit indicators animate only active icons and never under reduced or instant motion",
+      "packages/ui_app/indicator_icons_tests.blood#isolated kit indicators preserve terminal and plan animation timing envelopes",
+      "packages/ui_app/indicator_icons_tests.blood#isolated kit indicators sample phased live ink without layout, allocations or cumulative fading",
+      "packages/ui_app/indicator_icons_tests.blood#isolated kit indicators use one static terminal layer and separate the busy cursor with shared tint and weight"
+    ],
+    "suites": {
+      "src/renderer/components/common/AnimatedTerminalIcon.test.tsx": {
+        "digest": "922fe2b069a108799027cfd4ee338eb97d990af130d5f0430339c799967dbc19",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
+  "cross-surface-status-indicators": {
+    "complete": false,
+    "features": [
+      "component:common",
+      "component:thread",
+      "component:terminal",
+      "component:providers",
+      "component:composer"
+    ],
+    "implementation": [
+      "packages/ui_app/indicator_usage.blood",
+      "packages/state/usage_prefs.blood",
+      "packages/ui_app/usage.blood",
+      "packages/ui_app/usage_prefs_current.blood",
+      "packages/ui_app/usage_rail.blood",
+      "packages/ui_app/indicator_context.blood",
+      "packages/ui_app/context_window.blood",
+      "packages/ui_app/composer.blood",
+      "packages/app_web/edit.blood",
+      "packages/ui_app/indicator_icons.blood",
+      "packages/ui_app/indicator_clock.blood",
+      "packages/shell_desktop/worker.blood",
+      "packages/app_web/frame_generated.blood"
+    ],
+    "checks": [
+      "packages/ui_app/indicator_icons_tests.blood#isolated kit indicators keep stable icon geometry and idle without frame requests",
+      "packages/ui_app/indicator_icons_tests.blood#isolated kit indicators animate only active icons and never under reduced or instant motion",
+      "packages/ui_app/indicator_icons_tests.blood#isolated kit indicators preserve terminal and plan animation timing envelopes",
+      "packages/ui_app/indicator_icons_tests.blood#isolated kit indicators sample phased live ink without layout, allocations or cumulative fading",
+      "packages/ui_app/indicator_icons_tests.blood#isolated kit indicators use one static terminal layer and separate the busy cursor with shared tint and weight",
+      "packages/ui_app/indicator_usage_tests.blood#isolated kit indicators compute usage geometry modes and remaining exhaustion",
+      "packages/ui_app/indicator_usage_tests.blood#isolated kit indicators keep usage circle geometry static and support a centered mark",
+      "packages/ui_app/indicator_usage_tests.blood#context meter and usage snapshots keep host-selected outer and inner windows independent",
+      "packages/ui_app/indicator_context_tests.blood#isolated kit indicators resolve context thresholds fractions and tones",
+      "packages/ui_app/indicator_context_tests.blood#isolated kit indicators keep context trigger geometry labels pressed state and activation"
+    ],
+    "suites": {}
+  },
+  "snapshot-thread-activation": {
+    "complete": false,
+    "features": ["http:thread-history", "component:thread"],
+    "implementation": [
+      "packages/state/thread_activation.blood",
+      "packages/ui_app/drafts.blood",
+      "packages/ui_app/app.blood"
+    ],
+    "checks": [
+      "packages/ui_app/thread_activation_tests.blood#snapshot activation opens the selected identity once after replay even when the sidebar reorders",
+      "packages/ui_app/thread_activation_tests.blood#snapshot activation is single choice and Home cancels it while waiting",
+      "packages/ui_app/thread_activation_tests.blood#snapshot activation cannot cross host, grant, epoch, stream or catalog changes",
+      "tests/context-window.test.mjs#thread context is sourced from owner history and closes independently across the compact boundary"
+    ],
+    "suites": {}
   }
 }

@@ -356,6 +356,8 @@ pub fn project_controls(mut s: State, mut frame: ui.web.FrameHeader) {
     let visible = s.surface.win.slab.shown
     let n = std.num.min(tree.len(), std.num.min(visible.id.len(), visible.exiting_from.to_u64()))
     let overlay = 0u64
+    let region_end=0u64
+    let region_owner=0u64
     for i in 0..n {
         if tree.is_overlay(i) { overlay = std.num.max(overlay, tree.end[i].to_u64()) }
         if tree.id[i] != visible.id[i] || i >= visible.alpha.len() || visible.alpha[i] <= 0.0 { continue }
@@ -363,11 +365,22 @@ pub fn project_controls(mut s: State, mut frame: ui.web.FrameHeader) {
         // HeroUI draws the progress graphic as a canvas inside a
         // read-only semantic group. Keep its description on the image.
         let spinner=item.role==.Group && (item.flags&ui.READ_ONLY)!=0 && item.id==item.parent.child("spinner")
-        if !(item.role is .Label | .Heading) && !spinner {continue}
+        let owner=tree.parent[i].to_u64()
+        let landmark=item.role==.Group && (item.flags&ui.READ_ONLY)!=0 && owner<i &&
+            item.id==tree.id[owner].child("context-window")
+        if !(item.role is .Label | .Heading) && !spinner && !landmark {continue}
         if item.label_len+item.value_len==0 {continue}
         if item.bounds.w <= 0.0 || item.bounds.h <= 0.0 { continue }
         let label = item.to_abi(item.label_at, item.value_at)
         label.reserved = if spinner {2u16|16384u16} else {2u16}
+        if landmark {
+            region_owner=item.id.bits
+            region_end=tree.end[i].to_u64()
+            label.reserved=label.reserved|8192u16
+        } else if i<region_end {
+            label.parent=region_owner
+            label.reserved=label.reserved|256u16
+        }
         if item.role==.Heading {label.reserved=label.reserved|512u16}
         if item.role==.Label && tree.parent[i].to_u64()<i {
             // Include the local grouping id even if the native tree

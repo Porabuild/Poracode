@@ -190,6 +190,7 @@
       "source": "src/renderer/components/common",
       "status": "partial",
       "proofs": [
+        "cross-surface-status-indicators",
         "shared-brand-project-and-review-marks",
         "shared-feedback-controls",
         "shared-file-marks",
@@ -203,6 +204,7 @@
       "proofs": [
         "composer-server-scope",
         "composer-tool-workflows",
+        "cross-surface-status-indicators",
         "desktop-quick-composer",
         "dictation",
         "pending-quick-draft",
@@ -306,6 +308,7 @@
       "source": "src/renderer/components/providers",
       "status": "partial",
       "proofs": [
+        "cross-surface-status-indicators",
         "pending-login-session",
         "permission-picker",
         "registered-artwork",
@@ -342,17 +345,19 @@
       "id": "component:terminal",
       "source": "src/renderer/components/terminal",
       "status": "partial",
-      "proofs": ["terminal-ui"]
+      "proofs": ["cross-surface-status-indicators", "terminal-ui"]
     },
     {
       "id": "component:thread",
       "source": "src/renderer/components/thread",
       "status": "partial",
       "proofs": [
+        "cross-surface-status-indicators",
         "fork-conversation",
         "markdown",
         "pending-pr-ask",
         "pending-prompt-index",
+        "snapshot-thread-activation",
         "ui-chat"
       ]
     },
@@ -1836,7 +1841,7 @@
       "method": "GET",
       "path": "/api/threads/{threadId}/history",
       "status": "partial",
-      "proofs": ["chat", "fork-conversation"]
+      "proofs": ["chat", "fork-conversation", "snapshot-thread-activation"]
     },
     {
       "id": "http:thread-history-changes",

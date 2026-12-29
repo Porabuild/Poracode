@@ -62,6 +62,8 @@ pub struct UsageSnapshotData {
     pub plan: str = ""
     pub authenticated_as: str = ""
     pub windows: Vec<UsageWindowData> = []
+    pub outer:Option<u64> = .None
+    pub inner:Option<u64> = .None
     pub cost: Option<UsageCostData> = .None
     pub credits: Option<UsageCreditsData> = .None
     pub local_activity: Option<UsageLocalActivity> = .None
@@ -325,7 +327,18 @@ pub fn usage_response(raw: str) -> UsageResponseData fails { std.json.Bad, proto
             snapshots.push(move record)
         }
     }
-    UsageResponseData { snapshots:move snapshots, from_cache, rail:Usage.read(raw)? }
+    let rail=Usage.read(raw)?
+    // Both projections retain the first position of a provider and use
+    // the same latest snapshot. Use only its declared window identities.
+    if rail.accounts.len()!=snapshots.len() {fail .Invalid}
+    for i in 0..snapshots.len() {
+        let q=rail.accounts[i]
+        if q.account!=snapshots[i].provider_id || q.at!=snapshots[i].fetched_at ||
+            q.windows.len()!=snapshots[i].windows.len() {fail .Invalid}
+        snapshots[i].outer=q.outer
+        snapshots[i].inner=q.inner
+    }
+    UsageResponseData {snapshots:move snapshots,from_cache,rail:move rail}
 }
 
 pub fn usage_snapshot_find(snapshots: Vec<UsageSnapshotData>, provider_id: str) -> Option<UsageSnapshotData> {

@@ -116,6 +116,13 @@ pub struct ThemePaint {
     pub inline_alert_info_bg:u32
     pub inline_alert_info_fg:u32
     pub inline_alert_info_border:u32
+    pub context_ring_normal:u32
+    pub context_ring_warning:u32
+    pub context_ring_danger:u32
+    pub context_ring_unknown:u32
+    pub context_ring_track:u32
+    pub quota_track:u32
+    pub quota_exhausted:u32
     pub mark_inactive:u32
     pub mark_working:u32
     pub mark_finished:u32
@@ -178,6 +185,12 @@ pub struct ThemeType {
 }
 
 pub struct ThemeMetrics {
+    pub context_trigger_width:f32
+    pub context_trigger_height:f32
+    pub context_trigger_radius:f32
+    pub context_ring_side:f32
+    pub context_ring_stroke:f32
+    pub context_ring_radius:f32
     pub mark_opacity:f32
     pub avatar_md_side:f32
     pub avatar_xs_side:f32
@@ -525,6 +538,13 @@ priv fn css_paint_0() -> ThemePaint {
         inline_alert_info_bg:0x8892EF14u32
         inline_alert_info_fg:0xB9C1F6FFu32
         inline_alert_info_border:0x8892EF47u32
+        context_ring_normal:0xFAFAFAA6u32
+        context_ring_warning:0xFFC83AFFu32
+        context_ring_danger:0xEE362FFFu32
+        context_ring_unknown:0x9A9FA580u32
+        context_ring_track:0x9A9FA566u32
+        quota_track:0xFAFAFA2Eu32
+        quota_exhausted:0xED4A4A61u32
         mark_inactive:0xA0A4AAFFu32
         mark_working:0x40CE71FFu32
         mark_finished:0x96C5FFFFu32
@@ -690,6 +710,13 @@ priv fn css_paint_1() -> ThemePaint {
         inline_alert_info_bg:0x5F6CD914u32
         inline_alert_info_fg:0x3D457DFFu32
         inline_alert_info_border:0x5F6CD947u32
+        context_ring_normal:0x18181BA6u32
+        context_ring_warning:0xFFC83AFFu32
+        context_ring_danger:0xEE362FFFu32
+        context_ring_unknown:0x68686F80u32
+        context_ring_track:0x68686F66u32
+        quota_track:0x18181B2Eu32
+        quota_exhausted:0xB3001861u32
         mark_inactive:0x636369FFu32
         mark_working:0x00772FFFu32
         mark_finished:0x306CE2FFu32
@@ -855,6 +882,13 @@ priv fn css_paint_2() -> ThemePaint {
         inline_alert_info_bg:0x8892EF14u32
         inline_alert_info_fg:0xB9C1F6FFu32
         inline_alert_info_border:0x8892EF47u32
+        context_ring_normal:0xFAFAFAA6u32
+        context_ring_warning:0xFFC83AFFu32
+        context_ring_danger:0xEE362FFFu32
+        context_ring_unknown:0x9A9FA580u32
+        context_ring_track:0x9A9FA566u32
+        quota_track:0xFAFAFA2Eu32
+        quota_exhausted:0xED4A4A61u32
         mark_inactive:0xA0A4AAFFu32
         mark_working:0x40CE71FFu32
         mark_finished:0x96C5FFFFu32
@@ -1020,6 +1054,13 @@ priv fn css_paint_3() -> ThemePaint {
         inline_alert_info_bg:0x5F6CD914u32
         inline_alert_info_fg:0x3D457DFFu32
         inline_alert_info_border:0x5F6CD947u32
+        context_ring_normal:0x18181BA6u32
+        context_ring_warning:0xFFC83AFFu32
+        context_ring_danger:0xEE362FFFu32
+        context_ring_unknown:0x68686F80u32
+        context_ring_track:0x68686F66u32
+        quota_track:0x18181B2Eu32
+        quota_exhausted:0xB3001861u32
         mark_inactive:0x636369FFu32
         mark_working:0x00772FFFu32
         mark_finished:0x306CE2FFu32
@@ -1076,6 +1117,12 @@ priv fn css_paint_3() -> ThemePaint {
 
 priv fn css_metrics_0() -> ThemeMetrics {
     ThemeMetrics {
+        context_trigger_width:27.1875
+        context_trigger_height:36.0
+        context_trigger_radius:4.0
+        context_ring_side:16.0
+        context_ring_stroke:1.5
+        context_ring_radius:6.0
         mark_opacity:0.78
         avatar_md_side:16.0
         avatar_xs_side:10.0
@@ -1302,6 +1349,12 @@ priv fn css_metrics_0() -> ThemeMetrics {
 
 priv fn css_metrics_1() -> ThemeMetrics {
     ThemeMetrics {
+        context_trigger_width:27.1875
+        context_trigger_height:36.0
+        context_trigger_radius:4.0
+        context_ring_side:16.0
+        context_ring_stroke:1.5
+        context_ring_radius:6.0
         mark_opacity:0.78
         avatar_md_side:16.0
         avatar_xs_side:10.0
@@ -1528,6 +1581,12 @@ priv fn css_metrics_1() -> ThemeMetrics {
 
 priv fn css_metrics_2() -> ThemeMetrics {
     ThemeMetrics {
+        context_trigger_width:27.1875
+        context_trigger_height:36.0
+        context_trigger_radius:4.0
+        context_ring_side:16.0
+        context_ring_stroke:1.5
+        context_ring_radius:6.0
         mark_opacity:0.78
         avatar_md_side:16.0
         avatar_xs_side:10.0
@@ -1754,6 +1813,12 @@ priv fn css_metrics_2() -> ThemeMetrics {
 
 priv fn css_metrics_3() -> ThemeMetrics {
     ThemeMetrics {
+        context_trigger_width:27.1875
+        context_trigger_height:36.0
+        context_trigger_radius:4.0
+        context_ring_side:16.0
+        context_ring_stroke:1.5
+        context_ring_radius:6.0
         mark_opacity:0.78
         avatar_md_side:16.0
         avatar_xs_side:10.0
@@ -1980,6 +2045,12 @@ priv fn css_metrics_3() -> ThemeMetrics {
 
 priv fn css_metrics_4() -> ThemeMetrics {
     ThemeMetrics {
+        context_trigger_width:27.1875
+        context_trigger_height:36.0
+        context_trigger_radius:4.0
+        context_ring_side:16.0
+        context_ring_stroke:1.5
+        context_ring_radius:6.0
         mark_opacity:0.78
         avatar_md_side:16.0
         avatar_xs_side:10.0
@@ -2206,6 +2277,12 @@ priv fn css_metrics_4() -> ThemeMetrics {
 
 priv fn css_metrics_5() -> ThemeMetrics {
     ThemeMetrics {
+        context_trigger_width:27.1875
+        context_trigger_height:36.0
+        context_trigger_radius:4.0
+        context_ring_side:16.0
+        context_ring_stroke:1.5
+        context_ring_radius:6.0
         mark_opacity:0.78
         avatar_md_side:16.0
         avatar_xs_side:10.0

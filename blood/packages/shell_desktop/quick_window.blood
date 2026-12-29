@@ -136,6 +136,7 @@ priv fn quick_window_pump(mut q:QuickWindow,mut main:ui.Window,mut model:ui_app.
             q.scene.set_pixel_scale(display.scale)
             q.scene.invalidate()
         }
+        ui_app.advance_indicators(mut model.indicator_clock,mut q.scene)
         let frame=q.scene.step_host(model,mut q.window)
         announce_notices(mut q.notices,q.window,q.scene.a11y)
         model.track_controls(q.scene)

@@ -1,0 +1,226 @@
+namespace ui_app
+
+priv struct IndicatorFixture {
+    indicator_clock:IndicatorClock=IndicatorClock {}
+    busy: bool = false
+    active: bool = false
+    clicks: u64 = 0
+}
+
+impl ui.App<Msg> for IndicatorFixture {
+    fn draw(s: IndicatorFixture, mut v: ui.View<Msg>) {
+        let t = hero.theme.Theme.dark()
+        v.col("preview", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
+            v.row("icons", ui.Box { w: .Hug, h: .Fixed(32.0), gap: 8.0, align: .Center }) { mut v =>
+                v.row("terminal", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0), align: .Center, justify: .Center }) { mut v =>
+                    terminal_icon(mut v, "icon", s.busy, 14.0, t.foreground,s.indicator_clock)
+                }
+                v.row("plan", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0), align: .Center, justify: .Center }) { mut v =>
+                    plan_icon(mut v, "icon", s.active, 12.0, t.foreground,s.indicator_clock)
+                }
+            }
+            v.row("usage", ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center }) { mut v =>
+                usage_circle(mut v, "circle", UsageCircleData {
+                    outer: .Some(UsageRingWindow { used_percent: .Some(42.0) })
+                    inner: .Some(UsageRingWindow { used_percent: .Some(88.0) })
+                }, 28.0, t)
+            }
+        }
+    }
+
+    fn on(mut s: IndicatorFixture, event: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match event {
+            .Dismiss => s.clicks += 1
+            _ => ()
+        }
+    }
+}
+
+test "isolated kit indicators keep stable icon geometry and idle without frame requests" {
+    let h = hero.scene.Harness.open<IndicatorFixture, Msg>(IndicatorFixture {}, 200.0, 160.0, true)
+    h.redraw()
+    let .Some(terminal) = h.find("preview/icons/terminal/icon") else { assert false; return }
+    let .Some(plan) = h.find("preview/icons/plan/icon") else { assert false; return }
+    assert terminal.w == 14.0 && terminal.h == 14.0
+    assert plan.w == 12.0 && plan.h == 12.0
+    let .Some(usage) = h.find("preview/usage/circle") else { assert false; return }
+    assert usage.w == 28.0 && usage.h == 28.0
+    assert !h.scene.wants_frame_now()
+    let _ = h.frame(16666667)
+    assert !h.scene.wants_frame_now()
+    assert !h.scene.slab.v.decl.drifting()
+}
+
+test "isolated kit indicators animate only active icons and never under reduced or instant motion" {
+    let h = hero.scene.Harness.open<IndicatorFixture, Msg>(IndicatorFixture { busy: true, active: true }, 200.0, 160.0, true)
+    h.redraw()
+    let .Some(terminal) = h.find("preview/icons/terminal/icon") else { assert false; return }
+    let .Some(plan) = h.find("preview/icons/plan/icon") else { assert false; return }
+    assert terminal.w == 14.0 && terminal.h == 14.0
+    assert plan.w == 12.0 && plan.h == 12.0
+    assert h.scene.slab.v.decl.drifting()
+    assert h.scene.wants_frame_now()
+    assert !h.settle(12)
+    for pref in [ui.MotionPref.Reduced, ui.MotionPref.Instant] {
+        let still = hero.scene.Harness.open<IndicatorFixture, Msg>(IndicatorFixture { busy: true, active: true }, 200.0, 160.0, true)
+        still.scene.prefer(pref)
+        still.redraw()
+        assert still.find("preview/icons/terminal/icon").is_some()
+        assert still.find("preview/icons/plan/icon").is_some()
+        assert !still.scene.wants_frame_now()
+        assert !still.scene.slab.v.decl.drifting()
+        let _ = still.frame(16666667)
+        assert !still.scene.wants_frame_now()
+    }
+}
+
+test "isolated kit indicators preserve terminal and plan animation timing envelopes" {
+    assert std.f32.abs(terminal_cursor_opacity(0, false) - 0.15) < 1.0e-5
+    assert std.f32.abs(terminal_cursor_opacity(500_000_000, false) - 1.0) < 1.0e-5
+    assert std.f32.abs(terminal_cursor_opacity(1_000_000_000, false) - 0.15) < 1.0e-5
+    assert std.f32.abs(terminal_cursor_opacity(250_000_000, false) - 0.575) < 1.0e-4
+    assert std.f32.abs(terminal_cursor_opacity(750_000_000, false) - 0.575) < 1.0e-4
+    assert terminal_cursor_opacity(123_456_789, true) == 1.0
+
+    let p = PLAN_CHECK_PERIOD_NS
+    assert plan_check_opacity(0, 1, false) == 0.0
+    assert plan_check_opacity((p * 15u64) / 100u64, 1, false) == 0.0
+    assert std.f32.abs(plan_check_opacity((p * 25u64) / 100u64, 1, false) - 1.0) < 1.0e-5
+    assert std.f32.abs(plan_check_opacity((p * 50u64) / 100u64, 1, false) - 1.0) < 1.0e-5
+    assert plan_check_opacity((p * 45u64) / 100u64, 2, false) == 0.0
+    assert std.f32.abs(plan_check_opacity((p * 50u64) / 100u64, 2, false) - 0.77556) < 1.0e-4
+    assert std.f32.abs(plan_check_opacity((p * 55u64) / 100u64, 2, false) - 1.0) < 1.0e-5
+    assert std.f32.abs(plan_check_opacity((p * 80u64) / 100u64, 1, false) - 1.0) < 1.0e-5
+    assert std.f32.abs(plan_check_opacity((p * 80u64) / 100u64, 2, false) - 1.0) < 1.0e-5
+    assert std.f32.abs(plan_check_opacity((p * 90u64) / 100u64, 1, false)) < 1.0e-5
+    assert std.f32.abs(plan_check_opacity((p * 90u64) / 100u64, 2, false)) < 1.0e-5
+    assert plan_check_opacity((p * 98u64) / 100u64, 1, false) == 0.0
+    assert plan_check_opacity(987_654_321, 1, true) == 1.0
+    assert plan_check_opacity(987_654_321, 2, true) == 1.0
+    assert plan_check_opacity(123, 3, false) == 0.0
+}
+
+priv fn live_alpha(h:hero.scene.Harness<IndicatorFixture,Msg>,path:str,from_end:u64) -> f32 {
+    let owner=hero.scene.id(path)
+    for rec in h.scene.slab.shown.lives {
+        if h.scene.slab.shown.id[rec.node.to_u64()]!=owner {continue}
+        let at=rec.to.to_u64()-from_end
+        assert at>=rec.from.to_u64()
+        let ink=std.simd.f16x4.to_array(h.scene.slab.shown.live[at].ink)
+        return ink[3].to_f32()
+    }
+    -1.0
+}
+
+priv fn pulse_frame(mut h:hero.scene.Harness<IndicatorFixture,Msg>,stamp:u64) {
+    h.now_ns=1000000000u64+stamp
+    h.input(.Tick(h.now_ns))
+    advance_indicators(mut h.model.indicator_clock,mut h.scene)
+    let kind=h.scene.step_outline_with(h.model,mut h.window,ui.OutlineText {advance:7.0}) {model,mut v=>
+        ui.App.draw(model,mut v)
+    }
+    assert kind is .Paint
+}
+
+test "isolated kit indicators sample phased live ink without layout, allocations or cumulative fading" {
+    let h=hero.scene.Harness.open<IndicatorFixture,Msg>(IndicatorFixture {busy:true,active:true},200.0,160.0,true)
+    h.redraw()
+    let terminal="preview/icons/terminal/icon/terminal-motion"
+    let plan="preview/icons/plan/icon/plan-motion"
+    assert std.f32.abs(live_alpha(h,terminal,1)-0.15)<0.001
+    let tree=h.scene.slab.v.decl
+    let .Some(element)=tree.find(hero.scene.id(plan)) else {assert false;return}
+    let u=element.to_u64()
+    assert tree.id[u]==tree.id[tree.parent[u].to_u64()].child("plan-motion")
+    let .Some(ci)=tree.canvases.find_index {rec=>rec.node==element} else {assert false;return}
+    let rec=tree.canvases[ci]
+    assert rec.drifts
+    assert rec.to-rec.from==7
+    let source=tree.strokes[rec.from.to_u64()]
+    assert std.simd.f16x4.to_array(ui.canvas.scale_alpha(source,0.0).ink)[3].to_f32()==0.0
+    assert std.simd.f16x4.to_array(tree.strokes[rec.from.to_u64()+3].ink)[3].to_f32()==0.0
+    assert std.simd.f16x4.to_array(tree.strokes[rec.from.to_u64()+6].ink)[3].to_f32()==0.0
+    assert live_alpha(h,plan,4)==0.0
+    assert live_alpha(h,plan,1)==0.0
+    pulse_frame(mut h,250000000)
+    assert std.f32.abs(live_alpha(h,terminal,1)-0.575)<0.001
+    pulse_frame(mut h,500000000)
+    assert live_alpha(h,terminal,1)==1.0
+    pulse_frame(mut h,660000000)
+    assert live_alpha(h,plan,4)==1.0 && live_alpha(h,plan,1)==0.0
+    pulse_frame(mut h,1430000000)
+    assert live_alpha(h,plan,4)==1.0 && live_alpha(h,plan,1)==1.0
+    pulse_frame(mut h,2100000000)
+    assert live_alpha(h,plan,4)==0.0 && live_alpha(h,plan,1)==0.0
+    let before=std.perf.heap_allocs()
+    for i in 1..=240u64 {pulse_frame(mut h,2100000000u64+i*8333333u64)}
+    assert std.perf.heap_allocs()==before
+    pulse_frame(mut h,5830000000)
+    assert live_alpha(h,plan,4)==1.0 && live_alpha(h,plan,1)==1.0
+    h.model.busy=false
+    h.model.active=false
+    h.redraw()
+    let _=h.settle(90)
+    assert !h.scene.slab.v.decl.drifting() && !h.scene.wants_frame_now()
+}
+
+priv struct TerminalMarkFixture {
+    busy:bool=false
+    clock:IndicatorClock=IndicatorClock {}
+}
+
+impl ui.App<Msg> for TerminalMarkFixture {
+    fn draw(p:TerminalMarkFixture,mut v:ui.View<Msg>) {
+        v.row("root",ui.Box {w:.Fill,h:.Fill}) {mut v=>
+            terminal_icon(mut v,"terminal",p.busy,16.0,hero.core.rgba32(0xff0000ffu32),p.clock,1.5)
+        }
+    }
+    fn on(mut _p:TerminalMarkFixture,_event:Msg,mut _cmds:ui.Cmds<Msg>) {}
+}
+
+priv fn matching_stroke(d:ui.engine.Decl,layer:ui.canvas.Rec,x:f32,y:f32,end_x:f32,end_y:f32)->u64 {
+    for i in layer.from.to_u64()..layer.to.to_u64() {
+        let start=std.simd.f32x4.to_array(d.strokes[i].ctrl)
+        let end=std.simd.f32x4.to_array(d.strokes[i].end_w)
+        if std.f32.abs(start[0]-x*16.0/24.0)<0.001 && std.f32.abs(start[1]-y*16.0/24.0)<0.001 &&
+            std.f32.abs(end[0]-end_x*16.0/24.0)<0.001 && std.f32.abs(end[1]-end_y*16.0/24.0)<0.001 {return i}
+    }
+    std.u64.MAX
+}
+
+test "isolated kit indicators use one static terminal layer and separate the busy cursor with shared tint and weight" {
+    for busy in [false,true] {
+        let h=hero.scene.Harness.open<TerminalMarkFixture,Msg>(TerminalMarkFixture {busy},64.0,64.0,true)
+        h.redraw()
+        let .Some(box)=h.find("root/terminal") else {assert false;return}
+        assert box.w==16.0 && box.h==16.0
+        let d=h.scene.slab.v.decl
+        assert d.canvases.len()==(if busy {2u64} else {1u64})
+        let body=d.canvases[0]
+        assert !body.drifts && body.dropped==0
+        assert matching_stroke(d,body,7.0,11.0,9.0,9.0)!=std.u64.MAX
+        assert matching_stroke(d,body,9.0,9.0,7.0,7.0)!=std.u64.MAX
+        assert matching_stroke(d,body,5.0,3.0,19.0,3.0)!=std.u64.MAX
+        assert matching_stroke(d,body,21.0,5.0,21.0,19.0)!=std.u64.MAX
+        let cursor=matching_stroke(d,body,11.0,13.0,15.0,13.0)
+        if busy {
+            assert cursor==std.u64.MAX && body.pure
+            let layer=d.canvases[1]
+            assert layer.from==body.to && !layer.pure
+            assert layer.drifts && layer.to-layer.from==1 && layer.dropped==0
+            assert matching_stroke(d,layer,11.0,13.0,15.0,13.0)==layer.from.to_u64()
+            let .Some(overlay)=h.find("root/terminal/terminal-motion") else {assert false;return}
+            assert overlay.x==box.x && overlay.y==box.y && overlay.w==box.w && overlay.h==box.h
+            assert h.scene.a11y.node(hero.scene.id("root/terminal/terminal-motion")).is_none()
+        } else {
+            assert cursor!=std.u64.MAX && h.find("root/terminal/terminal-motion").is_none()
+            assert !h.scene.wants_frame_now()
+        }
+        for item in d.strokes {
+            let ink=std.simd.f16x4.to_array(item.ink)
+            let end=std.simd.f32x4.to_array(item.end_w)
+            assert ink[3].to_f32()>0.0 && ink[0]==ink[3] && ink[1].to_f32()==0.0 && ink[2].to_f32()==0.0
+            assert std.f32.abs(end[2]-0.5)<0.001
+        }
+    }
+}

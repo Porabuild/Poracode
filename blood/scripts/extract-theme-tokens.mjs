@@ -346,6 +346,15 @@ function extract({ display, theme, densities: steps, assets }) {
     line.remove();
     return offset - Math.floor((glyphs.fontBoundingBoxAscent - glyphs.fontBoundingBoxDescent) / 2);
   };
+  for (const [index, name] of ["normal", "warning", "danger"].entries()) {
+    color["context-ring-" + name] = paint(getComputedStyle(live.ringProgress[index]).stroke);
+  }
+  color["context-ring-unknown"] = paint(
+    getComputedStyle(live.unknownRing).getPropertyValue("--lc-context-ring"),
+  );
+  color["context-ring-track"] = paint(getComputedStyle(live.ringTrack).stroke);
+  color["quota-track"] = paint(getComputedStyle(live.usageTrack).stroke);
+  color["quota-exhausted"] = paint(getComputedStyle(live.usageExhausted).stroke);
   const statuses = {};
   for (const tone of ["inactive", "working", "finished"]) {
     const node = element("span", "poracode-provider-icon poracode-provider-icon--" + tone);
@@ -456,6 +465,12 @@ function extract({ display, theme, densities: steps, assets }) {
     textSamples.form_area = live.area;
     textSamples.form_select = live.selectValue;
     const metrics = {
+      context_trigger_width: live.indicator.getBoundingClientRect().width,
+      context_trigger_height: live.indicator.getBoundingClientRect().height,
+      context_trigger_radius: px(getComputedStyle(live.indicator).borderTopLeftRadius),
+      context_ring_side: px(getComputedStyle(live.unknownRing).width),
+      context_ring_stroke: px(getComputedStyle(live.ringTrack).strokeWidth),
+      context_ring_radius: live.ringTrack.r.baseVal.value,
       mark_opacity: Number(statuses.inactive.opacity),
       avatar_md_side: px(getComputedStyle(live.avatar).width),
       avatar_xs_side: px(getComputedStyle(live.smallAvatar).width),

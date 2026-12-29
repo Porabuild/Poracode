@@ -37,6 +37,11 @@
     "icons": [],
     "projects": [],
     "colorful": [],
+    "indicators": [
+      { "name": "context-normal", "label": "Show context usage details" },
+      { "name": "context-unknown", "label": "Show context usage details" },
+      { "name": "context-expanded", "label": "Hide context usage details" }
+    ],
     "filemarks": [],
     "artmarks": []
   },

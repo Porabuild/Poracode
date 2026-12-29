@@ -32,6 +32,8 @@ def window(source, replace):
         noticeOwner: !field && (reserved & 2) && (reserved & 5120) ? d.getBigUint64(A11Y.parent, true) : null,
         heading: !field && !!(reserved & 2) && !!(reserved & 512),
         progressImage: !field && !!(reserved & 2) && !!(reserved & 16384),
+        regionLabel: !field && (reserved & 8194) === 8194,
+        regionOwner: !field && (reserved & 258) === 258 ? d.getBigUint64(A11Y.parent, true) : null,
         menuCommand: !field && !!(reserved & 32768),
         menuRadio: !field && !(reserved & 2) && !!(reserved & 16384),
         expandable: !field && !!(reserved & 8192),
@@ -215,6 +217,7 @@ def host(source, replace):
       }""")
     # UPSTREAM(blood/web-semantic-roles): host exposes headings, alerts and progress images from the passive labels.
     source = replace(source, "  function send(type = 0,", """
+    const regions=new Map()
     const names = document.createElement('div')
     names.className = 'semantic-text'
     surface.append(names)
@@ -322,9 +325,37 @@ def host(source, replace):
         }
         if(node.textContent!==text)node.textContent=text
       }
+      // A labelled dock owns its visible text exactly once. Keep the
+      // landmark stable while its values change or focus moves.
+      const currentRegions=new Map()
+      for(const row of frame.labels){
+        if(row.regionLabel)currentRegions.set(row.id,{name:row.name || row.value,parts:[]})
+        else if(row.regionOwner!=null)currentRegions.get(row.regionOwner)?.parts.push(row.name || row.value)
+      }
+      for(const [id,node] of regions)if(!currentRegions.has(id)){node.remove();regions.delete(id)}
+      for(const [id,region] of currentRegions){
+        let node=regions.get(id)
+        if(!node){
+          node=document.createElement('section')
+          node.className='semantic-text'
+          node.setAttribute('role','region')
+          surface.append(node)
+          regions.set(id,node)
+        }
+        if(node.ariaLabel!==region.name)node.ariaLabel=region.name
+        const value=region.parts.join('\\n')
+        if(node.textContent!==value){
+          node.replaceChildren(...region.parts.flatMap((part,i)=>{
+            const span=document.createElement('span')
+            span.textContent=part
+            return i===0 ? [span] : ['\\n',span]
+          }))
+        }
+      }
       // Preserve text order and the actual heading roles exported by ui.
       // Keep stable nodes while the view is painting the same labels.
-      const labels = frame.labels.filter(label => !label.invalid && !label.progressImage && !label.noticeRole)
+      const labels = frame.labels.filter(label => !label.invalid && !label.progressImage && !label.noticeRole &&
+        !label.regionLabel && !currentRegions.has(label.regionOwner))
       const content = labels.map(label => label.name || label.value).join('\\n')
       const positions = labels.flatMap((label,i)=>label.heading ? [i] : []).join(',')
       if(content !== names.textContent || lastHeadingPositions !== positions) {

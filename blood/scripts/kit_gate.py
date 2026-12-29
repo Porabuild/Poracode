@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from hashlib import sha256
 from pathlib import Path
 import struct
@@ -52,6 +53,10 @@ def original_response(scene, label, failures):
             return "compact-close-identical-hover", ("rest","hover")
         if label in {"Alpha","Beta","Gamma"} and failures == {"PRESS_DISTINCT_FROM_HOVER","DISABLED_SILENCE"}:
             return "compact-disabled-sheet-hover", ("hover","pressed")
+    if scene=="kit-chrome" and label in {"context-normal","context-unknown","context-expanded"} and failures=={
+        "HOVER_LIVENESS","PRESS_LIVENESS","PRESS_DISTINCT_FROM_HOVER"
+    }:
+        return "indicator-identical-hover-and-press", ("rest","hover","pressed")
     if scene == "kit-inputs":
         if label == "Enable alerts" and failures == same_press:
             return "switch-identical-press", ("hover","pressed")
@@ -68,6 +73,12 @@ def verify_unchanged_response(folder, scene, label, failures, record, rest):
     require(record["source"] == "ref", "reference evidence cannot excuse the candidate")
     name, states = original_response(scene, label, failures)
     require(record["referenceIssue"] == name, f"wrong source diagnostic on {label}")
+    if scene=="kit-chrome":
+        require("indicators" in folder.parts and name=="indicator-identical-hover-and-press",
+                "misplaced source indicator diagnostic")
+        proof=read(folder/"focus-owner.json")
+        require(proof["active"]["label"]==("Hide" if label=="context-expanded" else "Show")+" context usage details",
+                "wrong focused indicator")
     if scene == "kit-overlays":
         require("mobile-pwa" in folder.parts, "unexpected desktop diagnostic")
         if name == "compact-disabled-sheet-hover":
@@ -121,8 +132,20 @@ def verified_edge(report, key, iou):
             report == read(ROOT / "tests/kit/reviewed-edge.json"), "unreviewed raster finding")
 
 
+def layout_owners(spec, surface):
+    entries=spec if isinstance(spec,list) else spec["compact" if surface=="mobile-pwa" else "desktop"]
+    require(isinstance(entries,list),"missing layout controls")
+    pairs=[(e,e) if isinstance(e,str) else (e["name"],e["label"]) for e in entries]
+    ids=[name.lower().replace(" ","-") for name,_ in pairs]
+    require(len(ids)==len(set(ids)) and all(i and i[0].isalnum() and
+            all(ch.isalnum() or ch in ".-" for ch in i) for i in ids),"colliding state owners")
+    return pairs
+
+
 def verify_pair(folder, expected, scale, targets):
     gate = read(folder / "gate.json")
+    pairs=layout_owners(targets,gate["surface"])
+    targets=[name for name,_ in pairs]
     require(gate["colorExit"] == gate["strictExit"] == 0, "red paired gate")
     edge = gate.get("reviewedEdge")
     if edge:
@@ -139,8 +162,9 @@ def verify_pair(folder, expected, scale, targets):
     for name in ("reference", "blood"):
         tree = read(folder / f"{name}.json")
         require(isinstance(tree, list) and all(0 < c["w"] and 0 < c["h"] for c in tree), "invalid controls")
-        for label in targets:
-            require(sum(c["label"] == label for c in tree) == 1, f"unmatched {label}")
+        for label,count in Counter(label for _,label in pairs).items():
+            matches=[tuple(c[k] for k in ("x","y","w","h")) for c in tree if c["label"]==label]
+            require(len(matches)==len(set(matches))==count,f"unmatched {label}")
     sheet = dimensions(folder / "comparison.png")
     require(sheet[0] >= 3 * expected[0] and sheet[1] >= expected[1], "missing full-resolution before/after sheet")
     for key in COLORS:
@@ -305,7 +329,7 @@ def expected_runs(registry, scenes=SCENES):
             for surface, (size, dpr, backends) in CONTEXTS.items():
                 for backend in backends:
                     for theme in ("dark","light"):
-                        yield (scene,variant,surface,theme,size,backend), dpr, labels
+                        yield (scene,variant,surface,theme,size,backend),dpr,[key for key,_ in layout_owners(labels,surface)]
 
 
 def kit_receipt():

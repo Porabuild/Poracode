@@ -4,6 +4,7 @@
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { build } from "esbuild";
+import { parse } from "@babel/parser";
 import { transformAsync } from "@babel/core";
 
 const repo = resolve(import.meta.dirname, "../..");
@@ -38,6 +39,47 @@ export async function renderBundle(entry, globalName) {
             const { referenceFileMarks } = await import("./file-icons.mjs");
             return { contents: await referenceFileMarks(), loader: "js" };
           });
+          // ThreadDockUI depends on a barrel with unrelated host-owned features.
+          buildContext.onResolve({ filter: /^@\/renderer\/components\/common$/ }, ({ importer }) =>
+            importer.endsWith("/ThreadDockUI.tsx")
+              ? { path: join(repo, "src/renderer/components/common/Button.tsx") }
+              : undefined,
+          );
+          // Keep the installed ring selectors and format function. Their
+          // barrel also registers account management, private profiles and
+          // network collectors that have no place in an isolated control.
+          buildContext.onResolve({ filter: /^\.\/usageProviders$/ }, ({ importer }) =>
+            importer.endsWith("/ProviderUsageCircle.tsx")
+              ? { path: join(repo, "packages/agents-usage/src/providers.ts") }
+              : undefined,
+          );
+          buildContext.onLoad(
+            { filter: /\/src\/renderer\/components\/providers\/usageFormat\.ts$/ },
+            async ({ path }) => {
+              const text = await readFile(path, "utf8");
+              const ast = parse(text, { sourceType: "module", plugins: ["typescript"] });
+              const fn = ast.program.body.find(
+                (n) =>
+                  n.type === "ExportNamedDeclaration" &&
+                  n.declaration?.id?.name === "usageDisplayPercent",
+              );
+              if (fn?.declaration.type !== "FunctionDeclaration")
+                throw Error("Review renamed usage formatter");
+              return { contents: text.slice(fn.start, fn.end), loader: "ts" };
+            },
+          );
+          // These indicators use the real ring-only option. Fail if a
+          // fixture accidentally requests a registry it has not installed.
+          buildContext.onResolve({ filter: /^\.\/ProviderIcon$/ }, ({ importer }) =>
+            importer.endsWith("/ProviderUsageCircle.tsx")
+              ? { path: "absent-usage-registry", namespace: "kit-usage" }
+              : undefined,
+          );
+          buildContext.onLoad({ filter: /.*/, namespace: "kit-usage" }, () => ({
+            contents:
+              'export function ProviderIcon(){throw Error("Unexpected provider lookup in the ring-only fixture")}',
+            loader: "js",
+          }));
           // Produce the reference imports in memory from the real registry.
           buildContext.onResolve({ filter: /^\.\/artmarks-assets$/ }, (args) => ({
             path: join(args.resolveDir, "artmarks-assets.js"),

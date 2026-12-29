@@ -1,0 +1,137 @@
+namespace ui_app
+
+pub const CONTEXT_USAGE_RING_SIZE: f32 = 18.0
+
+@derive(Copy, Eq)
+pub enum IndicatorTone { Unknown, Normal, Warning, Danger }
+
+/// ThreadContextIndicator's threshold mapping. Undefined stays unknown;
+/// 70..89 is warning and 90+ is danger.
+pub fn context_tone(percent: Option<f32>) -> IndicatorTone {
+    let .Some(value) = percent else { return .Unknown }
+    if value >= 90.0 { .Danger } else if value >= 70.0 { .Warning } else { .Normal }
+}
+
+/// Usage-window threshold mapping shared with the usage circle's progress stroke.
+pub fn usage_tone(used_percent: Option<f32>) -> IndicatorTone {
+    let .Some(value) = used_percent else { return .Unknown }
+    if !std.f32.is_finite(value) { return .Unknown }
+    if value >= 90.0 { .Danger } else if value >= 70.0 { .Warning } else { .Normal }
+}
+
+/// Clamp a percentage to a 0..1 ring fraction. Undefined or non-finite values
+/// have no derived progress.
+pub fn context_progress_fraction(percent: Option<f32>) -> f32 {
+    let .Some(value) = percent else { return 0.0 }
+    if !std.f32.is_finite(value) { return 0.0 }
+    std.f32.clamp(value / 100.0, 0.0, 1.0)
+}
+
+@derive(Copy)
+pub struct ContextIndicatorData {
+    pub percent:Option<f32> = .None
+    pub open:bool=false
+    pub disabled:bool=false
+}
+
+@budget(max_heap_allocs: 0)
+priv fn paint_ring_progress(mut ctx: ui.canvas.Ctx, center: ui.canvas.Pt, radius: f32,
+    stroke_width: f32, ink: hero.core.RgbaColor, fraction: f32) {
+    let start = -std.f32.TAU * 0.25
+    let pen = ui.canvas.StrokeStyle { width: stroke_width, ink: hero.ink(ink), caps: ui.CAP_ROUND }
+    if !(fraction > 0.0) {
+        // A zero-length round-capped SVG dash renders one cap dot at the start.
+        // Keep the arc span above f16 angle quantization so the caps are emitted.
+        ctx.arc(center, radius, start - 0.005, start + 0.005, pen)
+        return
+    }
+    let span = std.f32.min(1.0, fraction) * std.f32.TAU
+    ctx.arc(center, radius, start, start + span, pen)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn paint_context_button_ring(mut ctx: ui.canvas.Ctx, data: ContextIndicatorData,
+    t: hero.theme.Theme, base: hero.core.RgbaColor, metrics:protocol.ThemeMetrics) {
+    let paint=css_swatch(t)
+    let center=ui.canvas.Pt.new(metrics.context_ring_side*0.5,metrics.context_ring_side*0.5)
+    let radius=metrics.context_ring_radius
+    let stroke_width=metrics.context_ring_stroke
+    let track=css_over(base,hero.core.with_alpha(t.muted,hero.core.rgba32(paint.context_ring_track).a))
+    ctx.arc(center, radius, 0.0, std.f32.TAU,
+        ui.canvas.StrokeStyle { width: stroke_width, ink: hero.ink(track) })
+    let .Some(_) = data.percent else { return }
+    let ink = match context_tone(data.percent) {
+        .Unknown => css_over(track,hero.core.with_alpha(t.muted,hero.core.rgba32(paint.context_ring_unknown).a))
+        .Normal => css_over(track,hero.core.with_alpha(t.foreground,hero.core.rgba32(paint.context_ring_normal).a))
+        .Warning => hero.core.rgba32(paint.context_ring_warning)
+        .Danger => hero.core.rgba32(paint.context_ring_danger)
+    }
+    paint_ring_progress(mut ctx, center, radius, stroke_width, ink,
+        context_progress_fraction(data.percent))
+}
+
+/// ThreadContextIndicator trigger port. Geometry matches the 36-point button with
+/// a centered 16-point ring, 1.5 stroke, radius 6, and the closed/open labels,
+/// selectable/pressed semantics and toggle callback. The normalized ring uses
+/// generated theme tokens for all tones.
+pub fn context_indicator(mut v: ui.View<Msg>, key: str, data: ContextIndicatorData,
+    t:hero.theme.Theme,label:view str,description:view str,m:protocol.ThemeMetrics,
+    move toggle:Msg,hint:Option<UsageHover> = .None,generation:u64=0) {
+    let base = control_ground(mut v, t.background)
+    let flags=ui.SELECTABLE | (if data.open {ui.SELECTED} else {0u8}) | (if data.disabled {ui.DISABLED} else {0u8})
+    let clear=ui.Color.clear()
+    let paint=css_swatch(t)
+    let over=if data.disabled {clear} else {hero.ink(css_over(base,hero.core.rgba32(paint.row_hover)))}
+    let down=if data.disabled {clear} else {hero.ink(css_over(base,hero.core.rgba32(paint.row_active)))}
+    let hit=v.style(ui.Style {
+        color:.Some(clear),bg:.Some(clear),hover_bg:.Some(over),pressed_bg:.Some(down),
+        pad:ui.Insets.zero(),radius:m.context_trigger_radius
+    })
+    v.stack(key,ui.Box {w:.Fixed(m.context_trigger_width),h:.Fixed(m.context_trigger_height)}) {mut v=>
+        v.button_box("action", label, .Fill, .Fill, hit, move toggle)
+        v.describe(flags,description)
+        if hint is .Some(hover) && !data.disabled {
+            hero.hover_target(mut v,hover.active && generation==hover.generation) {event=>
+                match event {
+                    .Enter(rect)=>.ContextHint(.Enter {generation,index:0,anchor:rect})
+                    .Leave=>.ContextHint(.Leave {generation,index:0})
+                }
+            }
+        }
+        v.row("center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            v.canvas_static("ring", ui.Size { w: m.context_ring_side, h: m.context_ring_side }) { mut ctx =>
+                paint_context_button_ring(mut ctx,data,t,base,m)
+            }
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn paint_context_usage_ring(mut ctx: ui.canvas.Ctx, percent: Option<f32>,
+    t: hero.theme.Theme, base: hero.core.RgbaColor) {
+    let center = ui.canvas.Pt.new(CONTEXT_USAGE_RING_SIZE * 0.5, CONTEXT_USAGE_RING_SIZE * 0.5)
+    let radius = 11.0 * CONTEXT_USAGE_RING_SIZE / 24.0
+    let stroke_width = 1.75 * CONTEXT_USAGE_RING_SIZE / 24.0
+    let track = css_over(base,hero.core.with_alpha(t.foreground,hero.core.rgba32(css_swatch(t).quota_track).a))
+    ctx.arc(center, radius, 0.0, std.f32.TAU,
+        ui.canvas.StrokeStyle { width: stroke_width, ink: hero.ink(track) })
+    let .Some(_) = percent else { return }
+    let ink = match context_tone(percent) {
+        .Danger => t.danger
+        .Warning => t.warning
+        .Normal | .Unknown => t.foreground
+    }
+    paint_ring_progress(mut ctx, center, radius, stroke_width, ink,
+        context_progress_fraction(percent))
+}
+
+/// ContextUsageRing port. The 18-point summary ring scales the 24-unit usage
+/// geometry to its 16-unit viewBox, always drawing zero progress when a known
+/// percentage is present and hiding progress for an unknown value.
+pub fn context_usage_ring(mut v: ui.View<Msg>, key: str, percent: Option<f32>, t: hero.theme.Theme) {
+    let base = control_ground(mut v, t.background)
+    v.canvas_static(key, ui.Size { w: CONTEXT_USAGE_RING_SIZE, h: CONTEXT_USAGE_RING_SIZE }) { mut ctx =>
+        paint_context_usage_ring(mut ctx, percent, t, base)
+    }
+}
