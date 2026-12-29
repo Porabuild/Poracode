@@ -100,6 +100,15 @@ static int refused_program(const char *cwd, const char *file) {
 #endif
 }
 
+// Both systems pass over a missing candidate. Only Darwin's execvp also passes
+// over a PATH entry that loops or is too long.
+static int skipped_program(int error) {
+#ifdef __APPLE__
+    if (error == ELOOP || error == ENAMETOOLONG) return 1;
+#endif
+    return error == ENOENT || error == ENOTDIR;
+}
+
 // posix_spawnp searches the parent's PATH. Resolve each candidate under
 // the child's cwd and environment, without changing the owner. An empty PATH
 // entry means the current directory.
@@ -110,6 +119,7 @@ static int spawn_selected(pid_t *pid, const char *cwd, const posix_spawn_file_ac
     struct stat folder;
     if (*cwd && stat(cwd, &folder) < 0) return errno;
     if (*cwd && !S_ISDIR(folder.st_mode)) return ENOTDIR;
+    if (*cwd && faccessat(AT_FDCWD, cwd, X_OK, AT_EACCESS) < 0) return errno;
     const char *path = _PATH_DEFPATH;
     for (size_t i = 0; env[i]; ++i) {
         if (!strncmp(env[i], "PATH=", 5)) path = env[i] + 5;
@@ -127,7 +137,7 @@ static int spawn_selected(pid_t *pid, const char *cwd, const posix_spawn_file_ac
             memcpy(candidate + len, argv[0], name_len + 1);
             int rc = spawn_file(pid, candidate, actions, attrs, argv, env);
             if (rc == EACCES) denied |= refused_program(cwd, candidate);
-            else if (rc != ENOENT && rc != ENOTDIR) return rc;
+            else if (!skipped_program(rc)) return rc;
         }
         if (!end) break;
         path = end + 1;

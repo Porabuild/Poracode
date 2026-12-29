@@ -5,15 +5,15 @@ Blood 0.0.25 had higher median throughput than Rust 1.101.0 on all 11
 processing workloads.
 The stripped Blood benchmark was 258,208 bytes
 larger (40.2%).
-Median process launch took 2.176 ms in Blood and 2.184 ms in Rust.
+Median process launch took 2.941 ms in Blood and 2.983 ms in Rust.
 
-A live framed transport delivers a sparse notification in 0.048 ms, against
-10.3 ms before it waited for readiness instead of polling. Rust takes 0.058 ms.
-After a burst of 4 MiB messages it holds 8.2 MiB, against 18.2 MiB before and
+A live framed transport delivers a sparse notification in 0.047 ms, against
+10.0 ms before it waited for readiness instead of polling. Rust takes 0.047 ms.
+After a burst of 4 MiB messages it holds 8.2 MiB, against 18.1 MiB before and
 37.4 MiB in Rust.
 
-Four-subscriber delivery used 5.59 MiB in Blood and 6.31 MiB in Rust at peak.
-Dispatcher lookup used 2.73 MiB and 2.44 MiB respectively.
+Four-subscriber delivery used 5.61 MiB in Blood and 6.38 MiB in Rust at peak.
+Dispatcher lookup used 2.73 MiB and 2.47 MiB respectively.
 These measurements cover the release drivers on this machine. Other worktrees
 were active. The shipping host still uses Rust.
 
@@ -23,36 +23,36 @@ Each timed row has 7 interleaved pairs. A pair runs one fresh Rust process and o
 
 | Workload               |   Items | Unit         |         Rust |        Blood | Rate change | ns per item, Rust / Blood |
 | :--------------------- | ------: | :----------- | -----------: | -----------: | ----------: | ------------------------: |
-| Encode frames          | 262,144 | MiB/s        |     29,129.5 |     58,767.2 |     +101.7% |               34.1 / 16.9 |
-| Decode borrowed frames | 524,288 | MiB/s        |    148,312.4 |    205,580.8 |      +38.6% |                 6.7 / 4.8 |
-| Reassemble frames      | 131,072 | MiB/s        |     25,550.4 |     37,192.3 |      +45.6% |               38.9 / 26.7 |
-| Event buffer           | 100,000 | deliveries/s |  3,380,934.1 |  5,370,533.2 |      +58.8% |             295.8 / 186.2 |
-| Dispatcher             | 100,000 | decisions/s  | 19,406,796.3 | 33,193,180.7 |      +71.0% |               51.5 / 30.1 |
-| Four subscribers       | 400,000 | deliveries/s |  3,189,028.7 |  5,049,190.2 |      +58.3% |             313.6 / 198.1 |
-| NDJSON                 | 100,000 | MiB/s        |        470.3 |        708.2 |      +50.6% |             407.7 / 270.7 |
-| ACP                    | 100,000 | MiB/s        |        304.1 |        524.8 |      +72.6% |             742.4 / 430.1 |
-| UTF-8 cursor           |   5,632 | MiB/s        |        676.2 |        702.4 |       +3.9% |         5,642.6 / 5,432.0 |
-| ANSI and OSC           |   5,632 | MiB/s        |        450.1 |        712.3 |      +58.2% |         8,476.9 / 5,357.1 |
-| Workflow               |  16,384 | stages/s     |    371,960.7 |  3,865,784.8 |     +939.3% |           2,688.5 / 258.7 |
+| Encode frames          | 262,144 | MiB/s        |     25,891.3 |     53,891.3 |     +108.1% |               38.4 / 18.4 |
+| Decode borrowed frames | 524,288 | MiB/s        |    139,896.9 |    189,427.7 |      +35.4% |                 7.1 / 5.2 |
+| Reassemble frames      | 131,072 | MiB/s        |     23,900.1 |     34,405.9 |      +44.0% |               41.6 / 28.9 |
+| Event buffer           | 100,000 | deliveries/s |  2,785,799.8 |  4,120,468.8 |      +47.9% |             359.0 / 242.7 |
+| Dispatcher             | 100,000 | decisions/s  | 16,916,180.3 | 30,000,372.0 |      +77.3% |               59.1 / 33.3 |
+| Four subscribers       | 400,000 | deliveries/s |  2,548,859.1 |  3,832,887.7 |      +50.4% |             392.3 / 260.9 |
+| NDJSON                 | 100,000 | MiB/s        |        455.5 |        703.4 |      +54.4% |             420.9 / 272.6 |
+| ACP                    | 100,000 | MiB/s        |        290.8 |        496.0 |      +70.6% |             776.3 / 455.2 |
+| UTF-8 cursor           |   5,632 | MiB/s        |        648.7 |        696.3 |       +7.3% |         5,881.8 / 5,479.6 |
+| ANSI and OSC           |   5,632 | MiB/s        |        469.9 |        704.7 |      +50.0% |         8,120.2 / 5,414.5 |
+| Workflow               |  16,384 | stages/s     |    376,264.9 |  3,654,525.1 |     +871.3% |           2,657.7 / 273.6 |
 
 ## CPU, memory and elapsed time
 
 Values in each cell are Rust / Blood. Work starts after loading the input bytes. Wall time includes process startup, reading the input and process exit. CPU time is user plus system time. The runner reads peak RSS per process through `wait4`.
 
-| Workload               |      Work (ms) |      Wall (ms) |       CPU (ms) | Peak RSS (MiB) |
-| :--------------------- | -------------: | -------------: | -------------: | -------------: |
-| Encode frames          |    8.95 / 4.43 |   11.59 / 7.14 |   10.41 / 5.91 |    2.39 / 2.59 |
-| Decode borrowed frames |    3.51 / 2.54 |    6.14 / 5.11 |    4.90 / 4.01 |    2.39 / 2.59 |
-| Reassemble frames      |    5.10 / 3.50 |    7.49 / 6.03 |    6.45 / 4.97 |    2.39 / 2.61 |
-| Event buffer           |  29.58 / 18.62 |  32.55 / 22.15 |  31.19 / 20.05 |    3.53 / 3.55 |
-| Dispatcher             |    5.15 / 3.01 |    8.05 / 6.12 |    6.43 / 4.49 |    2.44 / 2.73 |
-| Four subscribers       | 125.43 / 79.22 | 128.43 / 82.45 | 126.89 / 80.48 |    6.31 / 5.59 |
-| NDJSON                 |  40.77 / 27.07 |  44.29 / 31.28 |  42.32 / 28.85 |    2.97 / 2.78 |
-| ACP                    |  74.24 / 43.01 |  78.35 / 47.23 |  75.76 / 44.68 |    3.05 / 2.83 |
-| UTF-8 cursor           |  31.78 / 30.59 |  35.61 / 34.31 |  33.26 / 31.99 |    2.58 / 2.86 |
-| ANSI and OSC           |  47.74 / 30.17 |  51.52 / 33.96 |  49.15 / 31.57 |    2.67 / 2.95 |
-| Workflow               |   44.05 / 4.24 |   47.67 / 8.00 |   45.41 / 5.75 |    2.91 / 2.62 |
-| Process launch         |    2.18 / 2.18 |    2.18 / 2.18 |    1.26 / 1.26 |    2.02 / 2.23 |
+| Workload               |       Work (ms) |       Wall (ms) |        CPU (ms) | Peak RSS (MiB) |
+| :--------------------- | --------------: | --------------: | --------------: | -------------: |
+| Encode frames          |    10.07 / 4.84 |    14.48 / 9.24 |    11.49 / 6.55 |    2.39 / 2.59 |
+| Decode borrowed frames |     3.73 / 2.75 |     7.74 / 6.84 |     5.54 / 4.59 |    2.39 / 2.61 |
+| Reassemble frames      |     5.45 / 3.79 |     9.07 / 7.62 |     7.18 / 5.50 |    2.39 / 2.61 |
+| Event buffer           |   35.90 / 24.27 |   40.03 / 28.52 |   36.50 / 25.74 |    3.59 / 3.56 |
+| Dispatcher             |     5.91 / 3.33 |    10.09 / 7.53 |     7.69 / 5.23 |    2.47 / 2.73 |
+| Four subscribers       | 156.93 / 104.36 | 161.12 / 109.52 | 153.59 / 103.56 |    6.38 / 5.61 |
+| NDJSON                 |   42.09 / 27.26 |   45.72 / 31.31 |   43.77 / 28.89 |    2.97 / 2.78 |
+| ACP                    |   77.63 / 45.52 |   81.73 / 49.96 |   77.21 / 46.24 |    3.05 / 2.83 |
+| UTF-8 cursor           |   33.13 / 30.86 |   37.89 / 35.15 |   33.96 / 31.98 |    2.58 / 2.86 |
+| ANSI and OSC           |   45.73 / 30.49 |   49.93 / 34.94 |   47.23 / 32.07 |    2.67 / 2.95 |
+| Workflow               |    43.54 / 4.48 |    47.63 / 8.75 |    44.91 / 6.21 |    2.91 / 2.61 |
+| Process launch         |     2.98 / 2.94 |     2.98 / 2.94 |     1.56 / 1.64 |    2.02 / 2.23 |
 
 ## Startup and image size
 
@@ -60,8 +60,8 @@ Startup covers 21 pairs from spawn to the exit of a process writing the same eig
 
 | Implementation | Median (ms) | p95 (ms) | Release bytes | Stripped bytes |
 | :------------- | ----------: | -------: | ------------: | -------------: |
-| Rust           |       2.184 |    2.678 |       641,744 |        641,784 |
-| Blood          |       2.176 |    2.447 |       899,992 |        899,992 |
+| Rust           |       2.983 |    3.683 |       641,744 |        641,784 |
+| Blood          |       2.941 |    7.152 |       899,992 |        899,992 |
 
 The p95 value uses the nearest rank. Both release profiles already remove symbols. A second strip pass can change Mach-O alignment and code-signature size.
 
@@ -71,19 +71,19 @@ The p95 value uses the nearest rank. Both release profiles already remove symbol
 
 | One framed ACP transport         |  Rust | Blood before | Blood |
 | :------------------------------- | ----: | -----------: | ----: |
-| Sparse notification, median (ms) | 0.058 |       10.262 | 0.048 |
-| Sparse notification, p95 (ms)    | 0.101 |       18.007 | 0.086 |
-| Steady stream, median (ms)       | 0.035 |        1.793 | 0.023 |
-| Steady stream, p95 (ms)          | 0.054 |        7.969 | 0.046 |
-| 4 MiB message, median (ms)       |  3.56 |        16.19 |  2.45 |
-| 4 MiB message, p95 (ms)          |  4.49 |        26.07 |  3.81 |
-| CPU for all notifications (ms)   |  7.66 |        12.56 |  6.67 |
-| CPU for the burst (ms)           | 17.40 |        22.67 |  6.93 |
-| RSS before the burst (MiB)       |  7.08 |         2.84 |  2.81 |
-| RSS 1.4 s after the burst (MiB)  | 37.39 |        18.17 |  8.22 |
-| Idle wakeups per second          |  37.0 |         56.5 |   0.0 |
+| Sparse notification, median (ms) | 0.047 |       10.003 | 0.047 |
+| Sparse notification, p95 (ms)    | 0.093 |       18.016 | 0.072 |
+| Steady stream, median (ms)       | 0.018 |        1.742 | 0.020 |
+| Steady stream, p95 (ms)          | 0.044 |        7.598 | 0.052 |
+| 4 MiB message, median (ms)       |  3.58 |        21.37 |  2.43 |
+| 4 MiB message, p95 (ms)          |  5.78 |        26.79 |  3.73 |
+| CPU for all notifications (ms)   |  6.60 |         9.98 |  7.83 |
+| CPU for the burst (ms)           | 17.70 |        19.78 |  7.12 |
+| RSS before the burst (MiB)       |  7.06 |         2.84 |  2.81 |
+| RSS 1.4 s after the burst (MiB)  | 37.42 |        18.14 |  8.22 |
+| Idle wakeups per second          |  34.8 |         56.5 |   0.0 |
 
-Sub-millisecond rows depend on what else the machine runs. Three complete runs on the same day measured a sparse median between 0.048 and 0.100 ms for Blood, and between 0.049 and 0.058 ms for Rust.
+Sub-millisecond rows depend on what else the machine runs. Four complete runs on the same day measured a sparse median between 0.047 and 0.100 ms for Blood, and between 0.047 and 0.058 ms for Rust.
 
 A large line grows inside the line reader with room for the frame header in front, so forwarding it needs no second copy. Buffers above 256 KiB return to the allocator after 500 ms without progress. macOS can keep those pages resident, so the RSS after the burst includes them.
 
@@ -93,12 +93,12 @@ A large line grows inside the line reader with room for the frame header in fron
 
 | Path                           | Unit         |     Owned |  Optimized | Ratio | Peak RSS (MiB) |
 | :----------------------------- | :----------- | --------: | ---------: | ----: | -------------: |
-| Four subscribers, shared batch | deliveries/s | 4,982,127 | 15,279,422 | 3.07x |    5.66 / 3.70 |
-| ANSI, reused buffers           | MiB/s        |       660 |        722 | 1.09x |    3.02 / 2.97 |
-| Relay, 128 B lines             | MiB/s        |       388 |        817 | 2.11x |    2.78 / 2.73 |
-| Relay, 256 B lines             | MiB/s        |       765 |      1,559 | 2.04x |    2.81 / 2.75 |
-| Relay, 1 KiB lines             | MiB/s        |     2,537 |      4,759 | 1.88x |    2.91 / 2.84 |
-| Relay, 512 KiB lines           | MiB/s        |    11,686 |     14,290 | 1.22x |  14.50 / 12.09 |
+| Four subscribers, shared batch | deliveries/s | 4,726,640 | 14,667,820 | 3.10x |    5.66 / 3.69 |
+| ANSI, reused buffers           | MiB/s        |       669 |        743 | 1.11x |    3.02 / 2.97 |
+| Relay, 128 B lines             | MiB/s        |       393 |        823 | 2.09x |    2.80 / 2.73 |
+| Relay, 256 B lines             | MiB/s        |       773 |      1,575 | 2.04x |    2.80 / 2.75 |
+| Relay, 1 KiB lines             | MiB/s        |     2,579 |      4,859 | 1.88x |    2.91 / 2.84 |
+| Relay, 512 KiB lines           | MiB/s        |    11,920 |     14,649 | 1.23x |  14.48 / 12.09 |
 
 ## Dispatcher API comparison
 

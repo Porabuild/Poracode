@@ -50,6 +50,11 @@ def refusals(cmd, root):
             cases = [(str(cwd / path), cwd) for path in ("missing", "plain", "closed")]
             # Relative entries belong to the provider's directory, not the owner's.
             cases += [("../closed", cwd / "plain"), (os.defpath, cwd / "plain/test-refused")]
+            # The directory refuses the launch even when no PATH entry is searchable.
+            cases += [(str(cwd / "closed"), cwd / "closed")]
+            if sys.platform == "darwin":
+                (cwd / "loop").symlink_to("loop")
+                cases += [("loop:missing", cwd)]
             for path, folder in cases:
                 with exchange(cmd, cwd) as peer:
                     peer.request("refused", command="test-refused", args=[], cwd=str(folder), env={"PATH": path})

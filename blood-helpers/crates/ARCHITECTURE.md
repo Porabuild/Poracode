@@ -63,8 +63,9 @@ child is all it waits for. Buffers above 256 KiB are released after 500 ms
 without progress. Partial lines, incomplete frames and unsent output are
 never released.
 
-On macOS and Linux the launcher resolves a bare program name in the provider's
-own `PATH` and working directory, never the owner's. Only descriptors 0, 1 and
+On macOS and Linux the transport launcher (`StreamChild`) resolves a bare
+program name in the provider's own `PATH` and working directory, never the
+owner's. Windows leaves the lookup to `CreateProcessW`, which uses the owner's. Only descriptors 0, 1 and
 2 reach the child. A wrapper script without an interpreter line runs through
 `/bin/sh`, as `execvp` would do.
 
@@ -150,7 +151,7 @@ from native Windows and Linux execution.
 
 The [macOS receipt](evidence/darwin-arm64.json) covers 479 native Rust tests,
 758 guarded Blood tests, 40 properties with 150 seeds each, 32 fuzz tests
-with 250 inputs each and 9,517 paired comparisons. All 432 runtime
+with 250 inputs each and 9,519 paired comparisons. All 432 runtime
 mutations and seven resource mutations were detected. Of 496 runtime
 contracts, 472 ran on their native platform and 23 exercised portable
 counterparts. The Windows probe and two loader cases require Windows.
