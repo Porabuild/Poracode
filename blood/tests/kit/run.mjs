@@ -60,22 +60,22 @@ async function live(jobs, temp) {
     const mac = jobs.filter((j) => j.surface === "electron");
     if (mac.length) {
       await native(mac, join(temp, "native"));
-      for (const size of new Set(mac.map((j) => j.width + "x" + j.height))) {
-        const row = mac.filter((j) => j.width + "x" + j.height === size);
+      // Isolate reference state across scene and theme changes. Keep every
+      // remount and interaction in that scenario on the same renderer so
+      // a changing reference frame still fails its own stability check.
+      for (const [index, job] of mac.entries()) {
         const electron = await windowFor(
-          row[0],
-          urlFor(http.url, row[0], "electron"),
-          join(temp, "electron-" + size),
+          job,
+          urlFor(http.url, job, "electron"),
+          join(temp, "electron-" + index),
         );
         try {
-          for (const job of row) {
-            await mount(electron.page, http.url, job, "electron");
-            await screenshot(electron.page, job.ref, true);
-            job.states = [
-              ...(await browserStates(electron.page, http.url, job, "electron")),
-              ...(await nativeStates(job, temp)),
-            ];
-          }
+          await mount(electron.page, http.url, job, "electron");
+          await screenshot(electron.page, job.ref, true);
+          job.states = [
+            ...(await browserStates(electron.page, http.url, job, "electron")),
+            ...(await nativeStates(job, temp)),
+          ];
         } finally {
           await electron.close();
         }

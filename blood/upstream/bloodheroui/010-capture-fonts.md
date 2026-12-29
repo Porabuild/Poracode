@@ -21,9 +21,10 @@ Register Geist Regular at `ui.FACE_USER` on a desktop window and draw “Field b
 <!-- sites -->
 
 - [`scripts/kit_build.py`](../../scripts/kit_build.py) — capture_fonts adds window face registration to an isolated capture build only.
+- [`tests/kit/desktop/main.blood`](../../tests/kit/desktop/main.blood) — Register the same bundled faces before measuring a kit or host-backed capture.
 
 <!-- /sites -->
 
 ## Cleanup and verification
 
-Delete the test builder's disposable workspace adaptation once the pinned release provides this API. Native and browser application packages must never receive modified dependency sources. Use `python3 blood/scripts/visual_parity.py --scene kit-tokens --surface electron --guard-kit` to check the exported rectangles and Retina pixels, then check kit-buttons and kit-inputs. Remove a staged font in a disposable copy and require the capture to fail before emitting an image.
+Delete the test builder's disposable workspace adaptation once the pinned release provides this API. Native and browser application packages must never receive modified dependency sources. Use `python3 blood/scripts/visual_parity.py --scene kit-tokens --surface electron --guard-kit` to check the exported rectangles and Retina pixels, then check kit-buttons, kit-inputs and a host-backed draft. The same binding must be active in the capture window and in the control export window. Remove a staged font in a disposable copy and require the capture to fail before emitting an image.

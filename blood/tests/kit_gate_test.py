@@ -148,6 +148,40 @@ class KitGateTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify()
 
+    def test_noop_attachment_hover_requires_the_same_reachable_mobile_reference(self):
+        import json
+        import tempfile
+        prefix=b"\x89PNG\r\n\x1a\n"+bytes(4)+b"IHDR"+bytes([0,0,0,1,0,0,0,1])
+        with tempfile.TemporaryDirectory() as work:
+            root=Path(work)/"composer/mobile-pwa/dark/390x844/canvas"
+            folder=root/"states/ref/add-attachment-or-capability"
+            folder.mkdir(parents=True)
+            label="Add attachment or capability"
+            record={"source":"ref","referenceIssue":"compact-add-identical-hover"}
+            def check(source=record):
+                kit.verify_unchanged_response(folder,"kit-buttons",label,{"HOVER_LIVENESS"},source,
+                    folder/"rest.png","composer","mobile-pwa")
+            node={"x":30,"y":50,"w":32,"h":32,"label":label}
+            (root/"reference.json").write_text(json.dumps([node]))
+            hit={"x":46,"y":66,"trusted":True,"enabled":True,"hover":True,"role":"button"}
+            for file in ("hover","rest"):
+                (folder/(file+".png")).write_bytes(prefix)
+            proof=folder/"pointer-owner.json"
+            proof.write_text(json.dumps(hit))
+            check()
+            with self.assertRaises(ValueError):
+                check({**record,"source":"blood"})
+            for field,value in (("x",14),("trusted",False),("hover",False),("enabled",False),("role","link")):
+                proof.write_text(json.dumps({**hit,field:value}))
+                with self.subTest(field=field),self.assertRaises(ValueError):
+                    check()
+            proof.write_text(json.dumps(hit))
+            (folder/"hover.png").write_bytes(prefix+b"changed")
+            with self.assertRaises(ValueError):
+                check()
+            with self.assertRaises(ValueError):
+                kit.original_response("kit-buttons",label,{"HOVER_LIVENESS"},"composer","desktop-pwa")
+
     def test_confirmed_uidiff_rank_bugs_are_bound_to_delayed_frames_and_tools(self):
         manifest=kit.read(kit.ROOT/"tests/kit/reviewed-swatches.json")
         for key,row in manifest["samples"].items():

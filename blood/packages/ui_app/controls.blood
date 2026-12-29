@@ -93,7 +93,7 @@ fn raw_icon_material(s:Model,t:hero.theme.Theme,options:IconOptions=IconOptions 
 /// Layout and material options shared by the toolbar, form pickers and
 /// regular text actions. The renderer applies one neutral primary scale.
 @derive(Copy, Eq)
-pub enum ButtonUse { Standard, Tight, Icon {options:IconOptions}, Field, Composer, Circle, Dialog }
+pub enum ButtonUse { Standard, Tight, Icon {options:IconOptions}, Field, Composer, ComposerAdd, ComposerPillAdd, ComposerMic, Circle, Dialog }
 
 /// Resolve the actual container. The same CSS wash can occur on a page,
 /// a card and a dialog in one frame. Do not mix in overlays from siblings.
@@ -205,12 +205,19 @@ pub fn draw_icon(mut v:ui.View<Msg>,key:str,icon:hero.theme.IconName,side:f32,ti
 /// layout box alone leaves every vector in the old coordinate space.
 // UPSTREAM(bloodheroui/composite-labels): fit_button_glyph scales the button's own stroke geometry to its measured CSS icon size.
 @budget(max_heap_allocs:0)
-priv fn fit_button_glyph(mut v:ui.View<Msg>,id:ui.Id,side:f32,stroke:f32) {
+priv fn fit_button_glyph(mut v:ui.View<Msg>,id:ui.Id,side:f32,stroke:f32,disabled_ink:Option<hero.core.RgbaColor>) {
     if !side.is_finite() || side<=0.0 || v.decl.canvases.is_empty() {return}
     let rec=v.decl.canvases[v.decl.canvases.len()-1]
     let i=rec.node.to_u64()
     if i>=v.decl.len() || v.decl.id[i]!=id || rec.to.to_u64()>v.decl.strokes.len() {return}
     let .Fixed(original)=v.decl.w[i] else {return}
+    // UPSTREAM(bloodheroui/disabled-paint): Apply the resolved disabled foreground to the same monochrome icon as its label.
+    if disabled_ink is .Some(color) {
+        let opacity=ui.clamp01(color.a)
+        let ink=std.simd.f16x4.from_array([(color.r*opacity).to_f16(),(color.g*opacity).to_f16(),
+            (color.b*opacity).to_f16(),opacity.to_f16()])
+        for j in rec.from.to_u64()..rec.to.to_u64() {v.decl.strokes[j].ink=ink}
+    }
     if (original==side && stroke==2.0) || original<=0.0 || !stroke.is_finite() || stroke<=0.0 {return}
     let scale=side/original
     v.decl.w[i]=.Fixed(side)
@@ -235,6 +242,40 @@ priv struct ButtonPaint {
     ink:hero.core.RgbaColor
 }
 
+priv fn composer_button(role:ButtonUse) -> bool {
+    role==.Composer || role==.ComposerAdd || role==.ComposerPillAdd || role==.ComposerMic
+}
+
+/// Toolbar colors are element colors. Resolve each wash on this exact
+/// editor or collapsed pill before applying any group opacity.
+priv fn composer_button_paint(s:Model,base:hero.core.RgbaColor,spec:hero.Button,usage:ButtonUse) -> ButtonPaint {
+    let p=s.appearance_ui.css.paint
+    let blocked=spec.disabled || spec.pending
+    let (fill,over,down,ink)=if usage==.ComposerAdd {
+        (p.composer_add_bg,p.composer_add_hovered,p.composer_add_pressed,p.composer_add_fg)
+    } else if usage==.ComposerPillAdd {
+        (p.composer_collapsed_add_bg,p.composer_collapsed_add_hovered,p.composer_collapsed_add_pressed,p.composer_collapsed_add_fg)
+    } else if usage==.ComposerMic {
+        (p.composer_collapsed_voice_bg,p.composer_collapsed_voice_hovered,p.composer_collapsed_voice_pressed,p.composer_collapsed_voice_fg)
+    } else if blocked {
+        (p.composer_disabled_bg,p.composer_disabled_hovered,p.composer_disabled_pressed,p.composer_disabled_fg)
+    } else {
+        (p.composer_submit_bg,p.composer_submit_hovered,p.composer_submit_pressed,p.composer_submit_fg)
+    }
+    let rest=css_over(base,hero.core.rgba32(fill))
+    let label=css_over(rest,hero.core.rgba32(ink))
+    if blocked {
+        let opacity=if usage==.Composer {s.appearance_ui.css.metrics.composer_disabled_alpha} else {s.theme.disabled_opacity}
+        let muted=control_tint(base,rest,opacity.to_f64())
+        return ButtonPaint {bg:muted,hover:muted,down:muted,ink:control_tint(base,label,opacity.to_f64())}
+    }
+    let hover=if over!=fill {css_over(base,hero.core.rgba32(over))}
+        else {css_over(rest,hero.core.rgba32(p.ghost_button_bg_hover))}
+    let pressed=if down!=fill && down!=over {css_over(base,hero.core.rgba32(down))}
+        else {css_over(rest,hero.core.rgba32(p.ghost_button_bg_pressed))}
+    ButtonPaint {bg:rest,hover,down:pressed,ink:label}
+}
+
 priv fn button_paint(s:Model,t:hero.theme.Theme,base:hero.core.RgbaColor,
     spec:hero.Button,usage:ButtonUse) -> ButtonPaint {
     let p=s.appearance_ui.css.paint
@@ -242,12 +283,8 @@ priv fn button_paint(s:Model,t:hero.theme.Theme,base:hero.core.RgbaColor,
     let hover=hero.core.rgba32(p.button_bg_hover)
     let down=hero.core.rgba32(p.button_bg_pressed)
     let ink=t.foreground
-    if usage==.Composer && spec.variant==.Primary {
-        fill=t.accent
-        ink=t.accent_foreground
-        hover=t.hover(.Accent)
-        down=t.pressed(.Accent)
-    } else if usage==.Field {
+    if composer_button(usage) {return composer_button_paint(s,base,spec,usage)}
+    if usage==.Field {
         fill=t.field
         hover=hero.core.rgba32(p.picker_button_bg_hover)
         down=hero.core.rgba32(p.picker_button_bg_pressed)
@@ -305,16 +342,18 @@ pub fn app_button(s:Model,mut v:ui.View<Msg>,key:str,label:str,t:hero.theme.Them
         surface:base,default_hover:.Some(paint.hover),disabled_opacity:1.0,..t
     }
     let kind:hero.core.Variant=if spec.variant==.Outline {hero.core.Variant.Outline} else {.Tertiary}
-    let shape:hero.core.Radius=if usage==.Circle || (usage==.Composer && spec.radius==.Full) {.Full}
+    let shape:hero.core.Radius=if usage==.Circle || (composer_button(usage) && spec.radius==.Full) {.Full}
         else if spec.radius==.None {.None} else {.Lg}
     let id=v.scope_id().child(key)
     let start=v.decl.len()
     let held=s.appearance_ui.held==id && !spec.disabled && !spec.pending
     let button=hero.Button {variant:kind,radius:shape,..spec}
+    // UPSTREAM(bloodheroui/button-name): Copy an icon-only accessible label straight into the retained control bytes.
+    let native_label:view str=if spec.icon_only {""} else {label}
     if spec.disabled || spec.pending {
-        hero.button(mut v,key,label,theme,button,move click)
+        hero.button(mut v,key,native_label,theme,button,move click)
     } else {
-        hero.pressable(mut v,key,label,held,theme,button) {event=>
+        hero.pressable(mut v,key,native_label,held,theme,button) {event=>
             match event {
                 .Activate=>click.clone()
                 .Down=>.HoldButton(id)
@@ -322,17 +361,18 @@ pub fn app_button(s:Model,mut v:ui.View<Msg>,key:str,label:str,t:hero.theme.Them
             }
         }
     }
+    if spec.icon_only && !label.is_empty() {label_control(mut v,id.child("action"),label)}
     let .Some(owner)=v.decl.find(id.child("action")) else {return}
     let leaf=owner.to_u64()
     let h=if usage is .Icon(options) {icon_material(s,t,options,false).side}
-        else if usage==.Composer && compact(s.surface,v.width()) {m.composer_control_height}
+        else if composer_button(usage) {m.composer_control_height}
         else {shared_button_height(s,v.width(),spec.size)}
     let (inset,gap,regular_glyph,margin)=match spec.size {
         .Sm=>(m.button_sm_inset,m.button_sm_gap,m.glyph_sm_side,m.glyph_sm_margin)
         .Md=>(m.button_md_inset,m.button_md_gap,m.glyph_md_side,m.glyph_md_margin)
         .Lg=>(m.button_lg_inset,m.button_lg_gap,m.glyph_lg_side,m.glyph_lg_margin)
     }
-    let glyph=if usage==.Field && spec.icon.is_some() {
+    let glyph=if composer_button(usage) {m.composer_icon} else if usage==.Field && spec.icon.is_some() {
         m.picker_glyph_side
     } else {regular_glyph}
     let with_icon=spec.pending || spec.icon.is_some()
@@ -379,8 +419,9 @@ pub fn app_button(s:Model,mut v:ui.View<Msg>,key:str,label:str,t:hero.theme.Them
     let at=v.decl.intern_style(owner,style)
     v.decl.style[leaf]=at
     // UPSTREAM(bloodheroui/composite-labels): app_button centers the leading icon and its label together with the CSS gap.
-    if spec.icon.is_some() && !spec.pending && (!only || stroke_width!=2.0) {
-        fit_button_glyph(mut v,id.child("mark").child("icon"),glyph,stroke_width)
+    if spec.icon.is_some() && !spec.pending && (!only || stroke_width!=2.0 || composer_button(usage) || spec.disabled) {
+        fit_button_glyph(mut v,id.child("mark").child("icon"),glyph,stroke_width,
+            if spec.disabled {.Some(paint.ink)} else {.None})
     }
     if with_icon && !only && v.decl.find(id.child("mark")) is .Some(mark) {
         let n=mark.to_u64()
@@ -594,6 +635,36 @@ priv fn field_material(s:Model,mut v:ui.View<Msg>,id:ui.Id,t:hero.theme.Theme,sp
     v.decl.pad[i]=inset
     v.decl.h[i]=.Fixed(height)
     v.decl.style[i]=v.decl.intern_style(index,style)
+}
+
+/// Keep the same HeroUI field owner, including marked text and undo,
+/// while matching the CSS contenteditable line and padding on each surface.
+fn composer_edit(s:Model,mut v:ui.View<Msg>,draft:bool,hint:view str,name:view str,
+    doc:hero.TextAreaState,height:f32,t:hero.theme.Theme,spec:hero.Input,generation:u64) {
+    let m=control_metrics(s,v.width())
+    let side=if draft {m.composer_draft_inset} else {m.composer_reply_inset}
+    let top=if draft {m.composer_draft_top} else {m.composer_reply_top}
+    let line=if draft {m.composer_draft_line} else {m.composer_reply_line}
+    let first=if draft {m.composer_draft_height} else {m.composer_reply_height}
+    let weight=if draft {m.composer_draft_weight} else {m.composer_reply_weight}
+    let size=if draft {m.composer_draft_font} else {m.composer_reply_font}
+    let font=ui.Font {size_pt:size,line_height:line,explicit_face:true,
+        face:if weight>=600.0 {ui.FACE_SEMIBOLD} else if weight>=500.0 {ui.FACE_MEDIUM} else {ui.FACE_REGULAR}}
+    let inset=ui.Insets {left:side,right:side,top,bottom:std.f32.max(0.0,first-top-line)}
+    let id=v.scope_id().child("prompt")
+    hero.text_area(mut v,"prompt",name,doc,height,t,spec) {move change=>
+        .Edit {generation,change:move change}
+    }
+    field_material(s,mut v,id,t,spec,inset,height,true)
+    if v.decl.find(id) is .Some(index) {
+        let i=index.to_u64()
+        let style=v.decl.styles[v.decl.style[i].to_u64()]
+        style.font=font
+        style.color=.Some(hero.ink(if doc.value().is_empty() {t.field_placeholder} else {t.field_foreground}))
+        v.decl.font[i]=font
+        v.decl.style[i]=v.decl.intern_style(index,style)
+    }
+    if name!=hint && doc.value().is_empty() {label_control(mut v,id,hint)}
 }
 
 pub fn app_input(s:Model,mut v:ui.View<Msg>,key:str,label:str,value:str,t:hero.theme.Theme,

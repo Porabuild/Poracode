@@ -58,21 +58,3 @@ priv fn inline_cursor(text:str,caret:u64,key:ui.KeyIn) -> u64 {
     }
     target
 }
-
-fn inline_prompt(mut v:ui.View<Msg>,hint:str,doc:hero.TextAreaState,height:f32,t:hero.theme.Theme,
-    disabled:bool,generation:u64) {
-    let text=doc.value()
-    let style=ui.Style {
-        font:ui.Font {size_pt:14.0,face:ui.FACE_MEDIUM,line_height:20.0}
-        color:.Some(hero.ink(if text.is_empty() {t.field_placeholder} else {t.field_foreground}))
-        bg:.Some(ui.Color.clear()),caret_ink:.Some(hero.ink(t.accent)),clip_children:true,pad:ui.Insets.xy(12.0,9.0)
-    }
-    v.platform_field_with_hint("prompt",hint,hint,text,doc.range(),doc.revision(),true,
-        ui.FieldSpec {w:.Fill,h:.Fixed(height),style:v.style(style)})
-    if disabled {v.describe(ui.DISABLED,text);return}
-    let rtl=v.rtl()
-    v.on_input {move event=>
-        let .Some(change)=inline_edit(doc,move event,rtl) else {return .Pass}
-        .Send(.Edit {generation,change:move change})
-    }
-}

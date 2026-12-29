@@ -1,0 +1,59 @@
+namespace ui_app
+
+fn kit_composer_buttons(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+    let phone=compact(s.surface,v.width())
+    let m=control_metrics(s,v.width())
+    let disabled=s.kit.spec.disabled
+    let panel=composer_frame(s,mut v,.Standalone)
+    let pad=ui.Insets {top:m.composer_draft_height+m.composer_draft_before+m.composer_draft_edge,
+        bottom:m.composer_draft_after+m.composer_draft_edge}
+    v.col("actions",ui.Box {w:.Fill,h:.Fill,justify:.Center,align:.Center}) {mut v=>
+        v.row("composer",ui.Box {w:.Fixed(300.0),gap:m.unit,pad,align:.Center,justify:.Center,style:v.style(panel)}) {mut v=>
+            let send=hero.Button {size:.Sm,icon_only:true,disabled,icon:.Some(.ArrowUp),radius:if phone {.Full} else {.Lg}}
+            app_button(s,mut v,"add","Add attachment or capability",t,
+                hero.Button {icon:.Some(.Plus),variant:.Ghost,..send},.Kit(.Activate),.ComposerAdd)
+            app_button(s,mut v,"send","Send message",t,send,.Kit(.Activate),.Composer)
+            app_button(s,mut v,"launch","Launch thread",t,hero.Button {disabled:true,..send},.Kit(.Activate),.Composer)
+        }
+    }
+}
+
+test "isolated kit keeps composer controls on their own grid and refuses disabled sends" {
+    for surface in [Surface.Desktop,Surface.Browser] {
+        let w=if surface==.Desktop {1280.0f32} else {390.0f32}
+        let model=new(surface,true)
+        assert model.kit_open(KitSpec {scene:"kit-buttons",variant:"composer"},w)
+        let h=hero.scene.Harness.open<Model,Msg>(move model,w,800.0,true)
+        h.redraw()
+        let .Some(add)=h.find("kit/actions/composer/add/action") else {assert false;return}
+        let .Some(send)=h.find("kit/actions/composer/send/action") else {assert false;return}
+        let .Some(launch)=h.find("kit/actions/composer/launch/action") else {assert false;return}
+        let side=if surface==.Desktop {36.0f32} else {32.0f32}
+        assert add.w==side && send.w==side && launch.w==side && send.h==side
+        assert add.y==send.y && add.y==launch.y && send.x-add.x==side+4.0 && launch.x-send.x==side+4.0
+        assert h.click("kit/actions/composer/add/action")
+        assert h.click("kit/actions/composer/send/action")
+        let _=h.click("kit/actions/composer/launch/action")
+        h.redraw()
+        assert h.model.kit.activations==2
+    }
+}
+
+test "isolated kit respects the measured disabled icon ink on both themes" {
+    for dark in [true,false] {
+        let model=new(.Browser,dark)
+        assert model.kit_open(KitSpec {scene:"kit-buttons",variant:"composer",dark},390.0)
+        let expected=hero.core.rgba32(model.appearance_ui.css.paint.composer_disabled_fg)
+        let h=hero.scene.Harness.open<Model,Msg>(move model,390.0,844.0,dark)
+        h.redraw()
+        let tree=h.scene.slab.v.decl
+        let rec=tree.canvases[tree.canvases.len()-1]
+        assert tree.id[rec.node.to_u64()]==hero.scene.id("kit/actions/composer/launch/mark/icon")
+        assert rec.to>rec.from
+        for i in rec.from.to_u64()..rec.to.to_u64() {
+            let rgba=std.simd.f16x4.to_array(tree.strokes[i].ink)
+            assert rgba[0]==expected.r.to_f16() && rgba[1]==expected.g.to_f16() && rgba[2]==expected.b.to_f16()
+            assert rgba[3].to_f32()==1.0
+        }
+    }
+}

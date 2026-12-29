@@ -168,6 +168,7 @@ test "the phone draft leads with Add and keeps microphone and Send reachable whi
         let .Some(send)=h.find("$tools/send/action") else {assert false;return}
         let .Some(box)=h.find("$path/card") else {assert false;return}
         assert add.w>=32.0 && mic.w>=32.0 && send.w>=32.0
+        assert h.speak("$tools/add-file/add/action").contains("Add attachment or capability")
         assert send.x+send.w<=box.x+box.w && mic.x+mic.w<=send.x && send.x+send.w<=width
         assert add.x>=box.x && model_button.x>=box.x
         if tiny {

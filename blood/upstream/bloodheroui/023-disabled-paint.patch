@@ -1,0 +1,26 @@
+--- a/packages/components/buttons/button.blood
++++ b/packages/components/buttons/button.blood
+@@ -6,2 +6,7 @@
+ pub enum ButtonEdge { Alone, First, Middle, Last, Top, Bottom }
++
++/// Automatic applies built-in dimming. AsProvided uses the final action
++/// palette supplied in the theme without a second contrast or opacity pass.
++@derive(Copy, Eq)
++pub enum DisabledButtonPaint { Automatic, AsProvided }
+
+@@ -24,2 +29,4 @@
+     pub disabled: bool = false
++    /// This setting affects paint alone. Disabled input is always blocked.
++    pub disabled_paint: DisabledButtonPaint = .Automatic
+     /// Show a progress arc and block duplicate submissions. Default false.
+@@ -120,3 +127,4 @@
+     let (raw_fill, raw_fg, hover, down) = action_colors(t, spec)
+-    let light_disabled = spec.disabled && !t.is_dark()
++    let supplied = spec.disabled && spec.disabled_paint == .AsProvided
++    let light_disabled = spec.disabled && !supplied && !t.is_dark()
+     let (fill, fg, border_color) = if light_disabled { light_disabled_colors(t, spec) } else { (raw_fill, raw_fg, t.border) }
+@@ -132,3 +140,3 @@
+     // Keep Dark mode at t.disabled_opacity; Light mode uses pre-muted opaque tones so separate bg/text alpha never washes labels out.
+-    let tint = if light_disabled { 1.0 } else { opacity(t, spec.disabled) }
++    let tint = if supplied || light_disabled { 1.0 } else { opacity(t, spec.disabled) }
+     let width: ui.Sizing = if only { .Fixed(h) } else if spec.full_width { .Fill } else { .Hug }

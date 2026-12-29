@@ -120,16 +120,15 @@ pub fn Model.transfer_tick(mut s:Model) {
     }
 }
 
-pub fn plus_button(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool) {
+pub fn plus_button(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,collapsed:bool) {
     let disabled=s.media.transfer.busy() || s.connection.sending || s.connection.phase!=.Live
-    let size=if small {32.0f32} else {36.0f32}
-    let style=ui.Style {
-        radius:size*0.5,bg:if small {.Some(hero.ink(hero.core.with_alpha(t.foreground,0.07)))} else {.None}
-    }
-    v.col("add-file",ui.Box {w:.Fixed(size),h:.Fixed(size),style:v.style(style)}) {mut v=>
-        action(mut v,"add",s.catalog.text("Add attachment or capability"),"",t,ActionStyle {
-            icon:.Some(.Plus),height:size,glyph:16.0,inset:0.0,center:true,label:false,disabled
-        },.Media(.Show))
+    let size=control_metrics(s,v.width()).composer_control_height
+    let phone=compact(s.surface,v.width())
+    v.col("add-file",ui.Box {w:.Fixed(size),h:.Fixed(size)}) {mut v=>
+        app_button(s,mut v,"add",s.catalog.text("Add attachment or capability"),t,hero.Button {
+            variant:.Ghost,size:.Sm,icon:.Some(.Plus),icon_only:true,disabled
+            radius:if phone {.Full} else {.Lg}
+        },.Media(.Show),if collapsed {.ComposerPillAdd} else {.ComposerAdd})
     }
 }
 

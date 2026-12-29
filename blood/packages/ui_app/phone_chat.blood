@@ -196,8 +196,7 @@ pub fn phone_chat(s: Model, mut v: ui.View<Msg>, width: f32) {
             v.spacer("center",.Fill,.Hug)
             if s.voice.enabled {mic_control(s,mut v,t)}
             if submit {
-                let button=hero.theme.Theme {accent:t.foreground,accent_foreground:t.background,..t}
-                app_button(s,mut v,"send",s.catalog.text("Send message"),button,hero.Button {
+                app_button(s,mut v,"send",s.catalog.text("Send message"),t,hero.Button {
                     icon:.Some(.ArrowUp),icon_only:true,radius:.Full,size:.Sm,
                     disabled:!s.can_submit(),pending:s.connection.sending
                 },.Submit,.Composer)

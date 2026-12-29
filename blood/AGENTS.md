@@ -8,6 +8,7 @@
 - Fix drift once in the CSS generator or shared kit, rerun kit gates, then recapture pages. Check proposed patches against a disposable copy of the exact pinned revision. Keep temporary HeroUI adaptations in `ui_app/{controls,dialog_controls,panels,appearance_theme}.blood` and propose fixes locally under `blood/upstream/`.
 - Regenerate status cache expectations with `node blood/scripts/status-policies.mjs --write`. Keep registered names out of portable sources and preserve real profile and retirement relationships in the test fixture.
 - Derive settings ownership with `node blood/scripts/settings-keys.mjs --write`. Never infer host write permission from the wider read schema or publish private device keys.
+- Match the composer's actual shell and its nested control surfaces. Require the exact disabled icon ink, independent pointer and keyboard states and the matching bundled faces in all native and web captures.
 - Retain a checkpoint when truncating a transcript. Rebaseline on a missing checkpoint and discard continuations issued for the old history.
 - Fence terminal watches by host, connection and generation. Only the authoritative live suffix may answer VT queries, and a failed write must never replay input.
 - Inventory actual test registrations, including parameterized callbacks and fixture aliases. Never promote a view or component while a suite in its renderer domain is incomplete.
@@ -27,6 +28,7 @@
 - Animate status marks through the retained indicator clock. Stop frame requests on idle, replacement and reduced motion. Name repeated controls by fixture slot while preserving every original accessible label.
 - Retire a refresh grant only on a definitive rejection at the token endpoint. Preserve a new grant through policy errors, transient failures and a retried resource 401. Release retired streams and recheck the owner before resuming.
 - Keep visible captions separate from accessible names and report every focusable separator in both capture trees. Gate split controls with pointer, key, release and reload checks.
+- Isolate Electron kit scenarios in fresh renderers. Keep each scenario’s remount checks in the same renderer and retain the independent reference drift gate.
 - Capture chrome rest and hover in the same document. Verify full control trees and every distinct remounted frame separately with uidiff.
 - Capture trigger feedback before delayed overlays, then verify the visible hint separately. Keep the React browser independent of Wasm backend flags.
 - Sample tooltip padding on every backend. Retain raw exits and re-review changed captures, trees, tools or findings. Only the two recorded WebGPU hint fixtures can vary by one RGB step on ≤0.1% of pixels.

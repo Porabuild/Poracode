@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "inputs": "be1d040857a7e8bdc6f48d83b3e37d27640a1b48b9ca323123b3225bda475b89",
+  "inputs": "1f69b1556decf4492a1801bb2b152876dcbd5b15e83f0673d59ea3409b57169e",
   "comparisons": [
     {
       "key": "kit-tokens/main/electron/dark/1280x800/metal",
@@ -394,6 +394,196 @@
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "grouped-trigger-identical-press"
+        }
+      ],
+      "absoluteContrastFindings": 3,
+      "pairedExit": 0,
+      "colorExit": 0,
+      "strictExit": 0,
+      "stateExit": 0
+    },
+    {
+      "key": "kit-buttons/composer/electron/dark/1280x800/metal",
+      "dpr": 2,
+      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "comparedControls": 3,
+      "fgIoU": 0.9899392947275083,
+      "maxSwatchDelta": null,
+      "stateChecks": 14,
+      "referenceFindings": [],
+      "absoluteContrastFindings": 2,
+      "pairedExit": 0,
+      "colorExit": 0,
+      "strictExit": 0,
+      "stateExit": 0
+    },
+    {
+      "key": "kit-buttons/composer/electron/light/1280x800/metal",
+      "dpr": 2,
+      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "comparedControls": 3,
+      "fgIoU": 0.9901429107404754,
+      "maxSwatchDelta": null,
+      "stateChecks": 14,
+      "referenceFindings": [],
+      "absoluteContrastFindings": 4,
+      "pairedExit": 0,
+      "colorExit": 0,
+      "strictExit": 0,
+      "stateExit": 0
+    },
+    {
+      "key": "kit-buttons/composer/desktop-pwa/dark/1280x800/webgpu",
+      "dpr": 2,
+      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "comparedControls": 3,
+      "fgIoU": 0.999727241732015,
+      "maxSwatchDelta": null,
+      "stateChecks": 14,
+      "referenceFindings": [],
+      "absoluteContrastFindings": 2,
+      "pairedExit": 0,
+      "colorExit": 0,
+      "strictExit": 0,
+      "stateExit": 0
+    },
+    {
+      "key": "kit-buttons/composer/desktop-pwa/light/1280x800/webgpu",
+      "dpr": 2,
+      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "comparedControls": 3,
+      "fgIoU": 0.9996846151879096,
+      "maxSwatchDelta": null,
+      "stateChecks": 14,
+      "referenceFindings": [],
+      "absoluteContrastFindings": 5,
+      "pairedExit": 0,
+      "colorExit": 0,
+      "strictExit": 0,
+      "stateExit": 0
+    },
+    {
+      "key": "kit-buttons/composer/desktop-pwa/dark/1280x800/canvas",
+      "dpr": 2,
+      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "comparedControls": 3,
+      "fgIoU": 0.9997357654278896,
+      "maxSwatchDelta": null,
+      "stateChecks": 14,
+      "referenceFindings": [],
+      "absoluteContrastFindings": 3,
+      "pairedExit": 0,
+      "colorExit": 0,
+      "strictExit": 0,
+      "stateExit": 0
+    },
+    {
+      "key": "kit-buttons/composer/desktop-pwa/light/1280x800/canvas",
+      "dpr": 2,
+      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "comparedControls": 3,
+      "fgIoU": 0.9997698543263125,
+      "maxSwatchDelta": null,
+      "stateChecks": 14,
+      "referenceFindings": [],
+      "absoluteContrastFindings": 2,
+      "pairedExit": 0,
+      "colorExit": 0,
+      "strictExit": 0,
+      "stateExit": 0
+    },
+    {
+      "key": "kit-buttons/composer/mobile-pwa/dark/390x844/webgpu",
+      "dpr": 3,
+      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "comparedControls": 3,
+      "fgIoU": 1,
+      "maxSwatchDelta": null,
+      "stateChecks": 14,
+      "referenceFindings": [
+        {
+          "source": "ref",
+          "label": "Add attachment or capability",
+          "passed": 6,
+          "inset": "PASS",
+          "failed": ["HOVER_LIVENESS"],
+          "status": 2,
+          "referenceIssue": "compact-add-identical-hover"
+        }
+      ],
+      "absoluteContrastFindings": 4,
+      "pairedExit": 0,
+      "colorExit": 0,
+      "strictExit": 0,
+      "stateExit": 0
+    },
+    {
+      "key": "kit-buttons/composer/mobile-pwa/light/390x844/webgpu",
+      "dpr": 3,
+      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "comparedControls": 3,
+      "fgIoU": 0.9998920035077261,
+      "maxSwatchDelta": null,
+      "stateChecks": 14,
+      "referenceFindings": [
+        {
+          "source": "ref",
+          "label": "Add attachment or capability",
+          "passed": 6,
+          "inset": "PASS",
+          "failed": ["HOVER_LIVENESS"],
+          "status": 2,
+          "referenceIssue": "compact-add-identical-hover"
+        }
+      ],
+      "absoluteContrastFindings": 2,
+      "pairedExit": 0,
+      "colorExit": 0,
+      "strictExit": 0,
+      "stateExit": 0
+    },
+    {
+      "key": "kit-buttons/composer/mobile-pwa/dark/390x844/canvas",
+      "dpr": 3,
+      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "comparedControls": 3,
+      "fgIoU": 0.9999654845111744,
+      "maxSwatchDelta": null,
+      "stateChecks": 14,
+      "referenceFindings": [
+        {
+          "source": "ref",
+          "label": "Add attachment or capability",
+          "passed": 6,
+          "inset": "PASS",
+          "failed": ["HOVER_LIVENESS"],
+          "status": 2,
+          "referenceIssue": "compact-add-identical-hover"
+        }
+      ],
+      "absoluteContrastFindings": 6,
+      "pairedExit": 0,
+      "colorExit": 0,
+      "strictExit": 0,
+      "stateExit": 0
+    },
+    {
+      "key": "kit-buttons/composer/mobile-pwa/light/390x844/canvas",
+      "dpr": 3,
+      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "comparedControls": 3,
+      "fgIoU": 0.9998056247867272,
+      "maxSwatchDelta": null,
+      "stateChecks": 14,
+      "referenceFindings": [
+        {
+          "source": "ref",
+          "label": "Add attachment or capability",
+          "passed": 6,
+          "inset": "PASS",
+          "failed": ["HOVER_LIVENESS"],
+          "status": 2,
+          "referenceIssue": "compact-add-identical-hover"
         }
       ],
       "absoluteContrastFindings": 3,
@@ -2997,7 +3187,7 @@
             [18, 18, 23],
             [19, 19, 23]
           ],
-          "iou": 0.9994656685246213,
+          "iou": 0.9994663466102499,
           "passed": true,
           "material": true,
           "colorExit": 2,
@@ -3017,10 +3207,10 @@
             "correctedFindings": 0,
             "controlCount": 41,
             "replay": {
-              "candidate": "20d3f723a0e239ac4b04b29a0d08dd44c4985554e36dea9212cee21a6ae0bbce",
-              "pixels": 44,
-              "tokens": "f9bbf3d1ac2cb7ad9295a765279b66b16cf6041a99fd0345203f06731c0a7a17",
-              "support": "49745743069a64fada19e454a662e3e366e52af342fdb117f81f64e157b028b0"
+              "candidate": "bc566b5bee1b54d95cca417967a1277f333525445b696d31251704388561e477",
+              "pixels": 486,
+              "tokens": "0e11f2761ca0fcc1ad908d49202da114fd8970966c14ce01b0c9a1c88a1e53ad",
+              "support": "c56dbf88b645976e3b5dec388377e84a1886900b3cd44f2eaabe744902c967aa"
             }
           }
         },
@@ -3042,7 +3232,7 @@
           "ink": [2185, 2202],
           "tints": [
             [18, 18, 22],
-            [18, 18, 22]
+            [18, 18, 23]
           ],
           "iou": 0.9994806833100125,
           "passed": true,
@@ -3405,49 +3595,22 @@
           "ink": [1210, 1190],
           "tints": [
             [250, 251, 252],
-            [249, 250, 251]
+            [250, 251, 252]
           ],
-          "iou": 0.9994149239096355,
+          "iou": 0.9994155935619132,
           "passed": true,
           "material": true,
           "colorExit": 0,
-          "strictExit": 2,
-          "column": {
-            "key": "kit-chrome/main/desktop-pwa/light/1280x800/webgpu/hints/rail-home",
-            "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
-            "reference": "fbe1064758ad4eca1e144dfac7aa7374bf6941984b230fd56da71b4bd342bdab",
-            "candidate": "20c02a5d49614aa5231e840644be45f70e7baccb618ebadaa13e44d171db2b5c",
-            "referenceControlTree": "3356f02f0a35dde8471699e0ca62ec866e1cb1e37098dd9fbb9510381218b381",
-            "candidateControlTree": "41317ead729294c7d1f8f002662c46f37be2be1b3b290c99b55edb78304c73f8",
-            "rect": [43, 12, 48.3125, 32],
-            "profile": "strict-ui",
-            "strictExit": 2,
-            "box": {
-              "kind": "MISSING",
-              "x": 182,
-              "y": 61,
-              "w": 1,
-              "h": 11,
-              "diff_px": 11,
-              "ref_px": 11,
-              "after_px": 0,
-              "max_delta": 9
-            },
-            "reason": "The Home tooltip has identical bounds on both clients. Its fractional right edge blends into the shadow on WebGPU. The single antialiased column differs by at most nine channel steps. The label and every control are present.",
-            "replay": {
-              "candidate": "2ddb21311fd3b14d2247aeae64693dbb70c401e6567819a0ed5fcaa4b76ae865",
-              "pixels": 2777
-            }
-          }
+          "strictExit": 0
         },
         {
           "label": "rail-search",
-          "ink": [863, 850],
+          "ink": [863, 851],
           "tints": [
             [251, 252, 253],
             [251, 252, 253]
           ],
-          "iou": 0.9993689472082157,
+          "iou": 0.9993696280873207,
           "passed": true,
           "material": true,
           "colorExit": 0,
@@ -3455,12 +3618,12 @@
         },
         {
           "label": "rail-browser",
-          "ink": [1203, 1189],
+          "ink": [1203, 1184],
           "tints": [
             [251, 252, 253],
-            [250, 251, 252]
+            [250, 251, 253]
           ],
-          "iou": 0.9993775890098456,
+          "iou": 0.9993775709027928,
           "passed": true,
           "material": true,
           "colorExit": 0,
@@ -3468,12 +3631,12 @@
         },
         {
           "label": "New thread",
-          "ink": [6188, 6191],
+          "ink": [6188, 6188],
           "tints": [
             [250, 251, 252],
             [250, 251, 252]
           ],
-          "iou": 0.9993391984254159,
+          "iou": 0.9993391997634888,
           "passed": true,
           "material": true,
           "colorExit": 0,
@@ -3486,7 +3649,7 @@
             [251, 252, 253],
             [250, 251, 253]
           ],
-          "iou": 0.999328072484602,
+          "iou": 0.9993280774658614,
           "passed": true,
           "material": true,
           "colorExit": 0,
@@ -3507,12 +3670,12 @@
         },
         {
           "label": "Send feedback",
-          "ink": [1424, 1420],
+          "ink": [1424, 1436],
           "tints": [
             [251, 252, 253],
             [250, 251, 253]
           ],
-          "iou": 0.9993208035312815,
+          "iou": 0.9993208182047726,
           "passed": true,
           "material": true,
           "colorExit": 0,
@@ -3523,9 +3686,9 @@
           "ink": [1305, 1313],
           "tints": [
             [251, 252, 253],
-            [251, 252, 253]
+            [250, 251, 252]
           ],
-          "iou": 0.9993149866742974,
+          "iou": 0.9993149917596545,
           "passed": true,
           "material": true,
           "colorExit": 0,
@@ -4290,7 +4453,7 @@
             [250, 251, 252],
             [250, 251, 252]
           ],
-          "iou": 0.9996173489256309,
+          "iou": 0.9996173491847844,
           "passed": true,
           "material": true,
           "colorExit": 0,

@@ -127,6 +127,8 @@ def main():
         parser.error("--verify-fork requires a new disposable owner and tools as the final scene")
     TMP.mkdir(exist_ok=True, parents=True)
     OUT.mkdir(exist_ok=True, parents=True)
+    import kit_build
+    kit_build.ensure_pages()
     env = dict(os.environ, PORACODE_TELEMETRY_ENABLED="0", DO_NOT_TRACK="1",
                PORACODE_DISABLE_USAGE_COLLECTION="1", PORACODE_DEV_AGENT_STATUS_SEED="")
     env["PORACODE_BLOOD_VERIFY_FORK"] = "1" if args.verify_fork else "0"

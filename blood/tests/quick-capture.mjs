@@ -51,11 +51,7 @@ try {
     const url = new URL(address.pairingUrl);
     assert.ok(url.hostname === "127.0.0.1" && url.origin === new URL(address.endpoint).origin);
     assert.ok(new URLSearchParams(url.hash.slice(1)).has("token"));
-    const executable = join(
-      repo,
-      "dist/desktop-blood",
-      process.platform === "win32" ? "Poracode.exe" : "Poracode",
-    );
+    const executable = join(repo, "tmp/blood/kit/native");
     const result = spawnSync(executable, ["--scene", "remote", "--snap", plans[0].file], {
       cwd: work,
       env,

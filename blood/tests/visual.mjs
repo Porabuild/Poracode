@@ -222,11 +222,7 @@ async function link() {
 }
 
 async function nativeCapture(thread, selected) {
-  const executable = join(
-    repo,
-    "dist/desktop-blood",
-    process.platform === "win32" ? "Poracode.exe" : "Poracode",
-  );
+  const executable = join(repo, "tmp/blood/kit/native");
   const env = isolated(profile);
   const plans = [];
   const listeners = selected.some(portScene) ? await desktopListeners(electron) : "";

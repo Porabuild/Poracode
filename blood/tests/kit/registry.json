@@ -17,7 +17,8 @@
       "New item",
       "Commit",
       "Commit options"
-    ]
+    ],
+    "composer": ["Add attachment or capability", "Send message"]
   },
   "kit-surfaces": {
     "main": []

@@ -1,5 +1,5 @@
 import { ButtonGroup } from "@heroui/react";
-import { Check, ChevronDown, Plus, Search } from "lucide-react";
+import { ArrowUp, Check, ChevronDown, Plus, Search } from "lucide-react";
 import { Button } from "../../../../src/renderer/components/common/Button";
 import { IconButton } from "../../../../src/renderer/components/common/IconButton";
 
@@ -8,7 +8,59 @@ function record(name) {
     window.kitInvoked = name;
   };
 }
-export function Buttons({ compact, disabled }) {
+// Keep the real empty prompt's line box. Otherwise the shell's focus-within
+// border touches the button perimeter sampled by the focus-ring check.
+function ComposerButtons({ disabled, compact }) {
+  return (
+    <section className="poracode-composer-shell content-surface" style={{ width: 300 }}>
+      <div data-composer-input-anchor="" aria-hidden="true">
+        <div className="poracode-mention-input" />
+      </div>
+      <div
+        className={
+          "poracode-composer-toolbar flex items-center justify-center" +
+          (compact ? " poracode-composer-toolbar--compact" : "")
+        }
+      >
+        <div className="poracode-composer-actions flex shrink-0 items-end gap-1">
+          <Button
+            size="sm"
+            isIconOnly
+            variant="ghost"
+            className="poracode-composer-menu poracode-composer-add-menu min-w-9 px-2"
+            aria-label="Add attachment or capability"
+            isDisabled={disabled}
+            onPress={record("Add attachment or capability")}
+          >
+            <Plus className="size-4" />
+          </Button>
+          <Button
+            size="sm"
+            isIconOnly
+            className="poracode-composer-send"
+            aria-label="Send message"
+            isDisabled={disabled}
+            onPress={record("Send message")}
+          >
+            <ArrowUp className="size-4" />
+          </Button>
+          <Button
+            size="sm"
+            isIconOnly
+            className="poracode-composer-send"
+            aria-label="Launch thread"
+            isDisabled
+          >
+            <ArrowUp className="size-4" />
+          </Button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+export function Buttons({ compact, disabled, variant }) {
+  if (variant === "composer") return <ComposerButtons disabled={disabled} compact={compact} />;
   const panel = { display: "grid", gap: 16, width: compact ? 344 : 528 };
   const pair = { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 };
   const group = { display: "flex", alignItems: "center", justifyContent: "center", gap: 16 };

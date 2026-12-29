@@ -11,6 +11,20 @@ priv struct KitCapture {
     height:u64
 }
 
+// UPSTREAM(bloodheroui/capture-fonts): Register the same bundled faces before measuring a kit or host-backed capture.
+fn capture_faces(root:str) -> Vec<hero.capture.Face> {
+    let faces:Vec<hero.capture.Face>=[]
+    for i in 0..7u64 {
+        let face=i.to_u8()
+        faces.push(hero.capture.Face {slot:ui.FACE_USER+face,spec:bundled_face(root,face)})
+        let digits=bundled_figures(root,face)
+        if !digits.is_empty() {
+            faces.push(hero.capture.Face {slot:ui.FACE_USER+face+ui_app.TABULAR_OFFSET,spec:digits})
+        }
+    }
+    move faces
+}
+
 priv fn kit_batch() -> u8
     needs {ui.WindowHost,Installation,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Stdio}
     fails {Startup,std.sys.IoError,std.Malformed,std.json.Bad} {
@@ -36,15 +50,7 @@ priv fn kit_batch() -> u8
             model.artwork=move artwork
         }
         if !model.kit_open(shot.spec.clone(),shot.width.to_f32()) {fail .Install}
-        let faces:Vec<hero.capture.Face>=[]
-        for i in 0..7u64 {
-            let face=i.to_u8()
-            faces.push(hero.capture.Face {slot:ui.FACE_USER+face,spec:bundled_face(root,face)})
-            let digits=bundled_figures(root,face)
-            if !digits.is_empty() {
-                faces.push(hero.capture.Face {slot:ui.FACE_USER+face+ui_app.TABULAR_OFFSET,spec:digits})
-            }
-        }
+        let faces=capture_faces(root)
         model.appearance_ui.faces=BUNDLED_FACES
         let options=hero.capture.Options {
             faces:move faces

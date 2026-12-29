@@ -1,0 +1,29 @@
+namespace hero
+
+priv struct NameProbe {
+    label:str
+}
+
+impl ui.App<u64> for NameProbe {
+    fn draw(p:NameProbe,mut v:ui.View<u64>) {
+        button(mut v,"add",p.label,hero.theme.Theme.dark(),Button {
+            icon:.Some(.Plus),icon_only:true,variant:.Ghost
+        },1)
+    }
+    fn on(mut _p:NameProbe,_event:u64,mut _cmds:ui.Cmds<u64>) {}
+}
+
+@budget(max_heap_allocs:0)
+priv fn redraw_named_button(mut h:hero.scene.Harness<NameProbe,u64>) {h.redraw()}
+
+test "button name proposal borrows a long localized caption on settled redraw" {
+    let name="Attach referenced assets and enable more tools"
+    let h=hero.scene.Harness.open<NameProbe,u64>(NameProbe {label:name.clone()},180.0,100.0,true)
+    h.redraw()
+    h.redraw()
+    let _=h.settle(90)
+    assert h.speak("add/action").contains(name)
+    let before=std.perf.heap_allocs()
+    redraw_named_button(mut h)
+    assert std.perf.heap_allocs()==before
+}

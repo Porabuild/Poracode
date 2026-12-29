@@ -177,7 +177,11 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
         v.key(.Escape, ui.Mods {}, .CloseComposer)
         if !s.error_expanded && !s.requests.panel.visible() {
             let outer: f32 = if s.page == .Draft { 184.0 } else { 92.0 }
-            let estimate=std.f32.max(1.0,v.height()-outer-editor_height(s.composer.current.doc.value(),true))
+            let m=control_metrics(s,v.width())
+            let first=if s.page==.Draft {m.composer_draft_height} else {m.composer_reply_height}
+            let line=if s.page==.Draft {m.composer_draft_line} else {m.composer_reply_line}
+            let editor=first+line*(editor_rows(s.composer.current.doc.value(),true)-1).to_f32()
+            let estimate=std.f32.max(1.0,v.height()-outer-editor)
             let blank=if s.composer.scrim_height>0.0 {std.f32.min(s.composer.scrim_height,estimate)} else {estimate}
             let clear = ui.Color.clear()
             let hit = ui.Style {

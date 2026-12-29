@@ -5,6 +5,7 @@ priv fn sample_action(s:Model,mut v:ui.View<Msg>,key:str,label:str,t:hero.theme.
 }
 
 fn kit_buttons(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+    if s.kit.spec.variant=="composer" {kit_composer_buttons(s,mut v,t);return}
     let disabled=s.kit.spec.disabled
     let phone=compact(s.surface,v.width())
     let width:f32=if phone {344.0} else {528.0}

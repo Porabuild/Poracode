@@ -344,6 +344,30 @@ priv fn content_surface_style(s: Model, base: ui.Style) -> ui.Style {
     }
 }
 
+@derive(Copy,Eq)
+enum ComposerFrame { Standalone, Draft, Reply }
+
+/// The standalone composer is a content surface. Inside the home bubble
+/// the draft field is translucent. The thread bubble owns its own edge.
+fn composer_frame(s:Model,mut v:ui.View<Msg>,frame:ComposerFrame) -> ui.Style {
+    let p=s.appearance_ui.css.paint
+    let m=s.appearance_ui.css.metrics
+    let base=content_surface_style(s,ui.Style {})
+    if frame==.Standalone {
+        base.bg=.Some(hero.ink(app_composer_color(s)))
+        return base
+    }
+    let draft=frame==.Draft
+    let surface=control_ground(mut v,hero.core.rgba32(p.content_background))
+    let fill=css_over(surface,hero.core.rgba32(if draft {p.composer_editor_fill} else {p.composer_reply_fill}))
+    let border=css_over(fill,hero.core.rgba32(if draft {p.composer_editor_edge} else {p.composer_reply_edge}))
+    ui.Style {
+        bg:.Some(hero.ink(fill)),border:.Some(hero.ink(border))
+        radius:if draft {m.composer_draft_radius} else {m.composer_reply_radius}
+        border_w:if draft {m.composer_draft_edge} else {m.composer_reply_edge},..base
+    }
+}
+
 /// Renderer borders live inside the CSS border-box. Blood strokes do not consume layout space,
 /// so add the frame width to the content inset to preserve CSS geometry.
 priv fn content_inset(box: ui.Box, border: f32) -> ui.Insets {

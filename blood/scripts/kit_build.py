@@ -87,8 +87,11 @@ def capture_fonts(root):
     model.appearance_ui.faces=install_families(mut platform,model.appearance,install_dir()?)
     if model.appearance_ui.faces!=BUNDLED_FACES {fail .Install}"""))
     capture = shell / "capture.blood"
-    capture.write_text(build.replace(capture.read_text(), "needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio }",
-                                    "needs { ui.WindowHost, Installation, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio }"))
+    content = build.replace(capture.read_text(), "needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio }",
+                            "needs { ui.WindowHost, Installation, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio }")
+    capture.write_text(build.replace(content, "        let options = hero.capture.Options {", """        copy.appearance_ui.faces=BUNDLED_FACES
+        let options = hero.capture.Options {
+            faces:capture_faces(install_dir()?)"""))
 
 
 def fixture(root):
@@ -120,7 +123,7 @@ def fixture(root):
     shutil.copyfile(KIT / "desktop/main.blood", root / "packages/shell_desktop/kit_entry.blood")
     entry = root / "packages/shell_desktop/main.blood"
     entry.write_text(build.replace(entry.read_text(), "        launch() catch {",
-                                   '        if !std.os.args().contains("--desktop") {return kit_main()}\n        launch() catch {'))
+                                   '        if !std.os.args().contains("remote") || std.sys.Env.var("PORACODE_CAPTURE_SET").is_none() {return kit_main()}\n        launch() catch {'))
     shutil.copyfile(KIT / "web/kit.blood", root / "packages/app_web/kit.blood")
 
 
@@ -161,9 +164,15 @@ def ensure(target="all", guard=False):
     native = DEST / "native"
     wasm = DEST / "web/surface.wasm"
     stamp = DEST / "source.sha256"
-    if not guard and stamp.is_file() and stamp.read_text() == tag and native.is_file() and wasm.is_file():
-        return
+    native_stamp = DEST / "native.sha256"
+    if not guard and native.is_file():
+        if target == "native" and native_stamp.is_file() and native_stamp.read_text() == tag:
+            return
+        if stamp.is_file() and stamp.read_text() == tag and wasm.is_file():
+            return
     stamp.unlink(missing_ok=True)
+    if target in ("native", "all"):
+        native_stamp.unlink(missing_ok=True)
     env = {**os.environ, "BLOOD_JOBS": "3", "BLOOD_THREADS": "3", "BLOOD_CC": str(ROOT / "scripts/blood-cc")}
     with tempfile.TemporaryDirectory(prefix="kit-input-", dir=DEST.parent) as temp, \
             tempfile.TemporaryDirectory(prefix="kit-db-") as db:
@@ -198,8 +207,24 @@ def ensure(target="all", guard=False):
             web(wasm.parent)
         if fingerprint() != tag:
             raise RuntimeError("Kit sources changed during compilation")
+        if target in ("native", "all"):
+            native_stamp.write_text(tag)
         if target == "all":
             stamp.write_text(tag)
+
+
+def ensure_pages():
+    """Use the same Retina capture and accessibility renderer for live scenes.
+
+    The test executable can only attach using a private pipe. No host helpers
+    or credentials are staged with it. Page data comes from the same sources
+    as the regular desktop build.
+    """
+    ensure(target="native")
+    build.usage_inventory.stage(REPO, DEST)
+    build.public_content(DEST)
+    shutil.copyfile(ROOT / "contracts/v3.schema", DEST / "contract.json")
+    build.catalogs.export(DEST / "locales")
 
 
 if __name__ == "__main__":

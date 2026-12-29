@@ -47,6 +47,9 @@ def dimensions(file):
 def original_response(scene, label, failures, variant="", surface="", theme=""):
     """Literal only. A source interaction finding can never stand in for a candidate result."""
     same_press = {"PRESS_DISTINCT_FROM_HOVER"}
+    if (scene == "kit-buttons" and variant == "composer" and surface == "mobile-pwa"
+            and label == "Add attachment or capability" and failures == {"HOVER_LIVENESS"}):
+        return "compact-add-identical-hover", ("rest","hover")
     if scene == "kit-buttons" and label == "Commit options" and failures == same_press:
         return "grouped-trigger-identical-press", ("hover","pressed")
     if scene == "kit-overlays":
@@ -118,6 +121,16 @@ def verify_unchanged_response(folder, scene, label, failures, record, rest, vari
                 "misplaced source chrome diagnostic")
         if "KEYBOARD_FOCUS_VISIBLE" in failures:
             require(read(folder/"focus-owner.json")["active"]["name"]==label,"wrong original focus name")
+    if name=="compact-add-identical-hover":
+        require("composer" in folder.parts and "mobile-pwa" in folder.parts and folder.parent.name=="ref",
+                "misplaced source attachment diagnostic")
+        hit=read(folder/"pointer-owner.json")
+        matches=[row for row in read(folder.parents[2]/"reference.json") if row["label"]==label]
+        require(len(matches)==1,"ambiguous attachment control")
+        node=matches[0]
+        require(hit["trusted"] and hit["hover"] and hit["enabled"] and hit["role"]=="button"
+                and abs(hit["x"]-node["x"]-node["w"]/2)<1 and abs(hit["y"]-node["y"]-node["h"]/2)<1,
+                "reference attachment control did not receive the hover")
     if scene=="kit-chrome" and variant=="indicators":
         require("indicators" in folder.parts and name=="indicator-identical-hover-and-press",
                 "misplaced source indicator diagnostic")

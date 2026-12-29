@@ -85,6 +85,27 @@ export async function referenceFinding(scene, row, failed) {
     (await readFile(row.files[a])).equals(await readFile(row.files[b]));
   if (
     scene === "kit-buttons" &&
+    row.variant === "composer" &&
+    row.compact &&
+    row.name === "Add attachment or capability" &&
+    has("HOVER_LIVENESS") &&
+    (await identical("rest", "hover"))
+  ) {
+    // The compact toolbar selector fixes the background over the
+    // normal ghost hover. Verify that we actually reached that control.
+    const hit = JSON.parse(await readFile(join(row.dir, "pointer-owner.json"), "utf8"));
+    if (
+      hit.trusted &&
+      hit.hover &&
+      hit.enabled &&
+      hit.role === "button" &&
+      Math.abs(hit.x - row.x) < 1 &&
+      Math.abs(hit.y - row.y) < 1
+    )
+      return "compact-add-identical-hover";
+  }
+  if (
+    scene === "kit-buttons" &&
     row.name === "Commit options" &&
     has("PRESS_DISTINCT_FROM_HOVER") &&
     (await identical("hover", "pressed"))
@@ -490,7 +511,10 @@ export async function browserStates(page, host, job, source) {
       await page.mouse.move(row.x, row.y);
       await paint(page, row.files.hover);
     }
-    const prove = job.scene === "kit-chrome" && job.variant === "main" && row.which === "ref";
+    const prove =
+      row.which === "ref" &&
+      ((job.scene === "kit-chrome" && job.variant === "main") ||
+        (job.scene === "kit-buttons" && job.variant === "composer"));
     if (prove) await watchPress(page);
     await page.mouse.down();
     if (prove) await provePress(page, row);
