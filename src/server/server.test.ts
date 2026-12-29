@@ -3,7 +3,12 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { readServerInvocation, releaseMigrations, resolveReleaseProgram } from "./server";
+import {
+  readServerInvocation,
+  releaseMigrations,
+  resolveReleaseProgram,
+  takeBaseDir,
+} from "./server";
 import { resolveRunningBuildIdentity } from "./serverBuildIdentity";
 import { resolveServerInstallLayout } from "./serverInstallLayout";
 import { assertChannelProfile, defaultServerProfile } from "./serverProfile";
@@ -35,6 +40,21 @@ describe("server invocation", () => {
     expect(readServerInvocation(args)).toEqual({ kind: "serve", options });
   });
 
+  it("reads the profile that the Windows launcher of earlier releases names", () => {
+    // native/server-service-launcher: node lib/server.cjs --base-dir PROFILE serve [--config FILE]
+    expect(takeBaseDir(["--base-dir", "/profile", "serve"])).toEqual({
+      baseDir: "/profile",
+      args: ["serve"],
+    });
+    const configured = takeBaseDir(["--base-dir", "/profile", "serve", "--config", "/c.json"]);
+    expect(readServerInvocation(configured.args)).toEqual({
+      kind: "serve",
+      options: { config: "/c.json" },
+    });
+    expect(takeBaseDir(["serve", "--base-dir"])).toEqual({ args: ["serve", "--base-dir"] });
+    expect(takeBaseDir([])).toEqual({ args: [] });
+  });
+
   it("answers the two questions of the SSH runtime", () => {
     expect(readServerInvocation(["pair", "--json"])).toEqual({ kind: "pair" });
     expect(readServerInvocation(["status", "--json"])).toEqual({ kind: "status" });
@@ -62,7 +82,6 @@ describe("server invocation", () => {
     ["serve", "--port", "none"],
     ["serve", "--help"],
     ["--version"],
-    ["--base-dir", "/profile", "status", "--json"],
     ["-p", "hello"],
   ])("leaves %j to the program", (...args) => {
     expect(readServerInvocation(args)).toEqual({ kind: "program" });

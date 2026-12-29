@@ -21,8 +21,8 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { releaseScratchRoot } from "./server-host-tools.mjs";
-import { standaloneCliRelativePath } from "./standalone-runtime.mjs";
+import { releaseScratchRoot, sleepSync } from "./server-host-tools.mjs";
+import { activeProgram } from "./standalone-runtime.mjs";
 
 const SECRET = "qualification-secret-value";
 const windows = process.platform === "win32";
@@ -34,10 +34,7 @@ const agent = resolve(
 const args = process.argv.slice(2);
 const option = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
 const prefix = option("--prefix");
-const target = `${process.platform}-${process.arch}`;
-const program =
-  option("--program") ??
-  (prefix && join(prefix, "current", ...standaloneCliRelativePath(target).split("/")));
+const program = option("--program") ?? (prefix && activeProgram(prefix));
 assert(program, "Usage: cli-host-qualification.mjs --prefix <prefix> | --program <poracode>");
 const cli = resolve(program);
 
@@ -65,7 +62,7 @@ function poracode(line, { status = 0, input, cwd = scratch } = {}) {
     spawnSync(cli, line, { env, cwd, input: input ?? "", encoding: "utf8", timeout: 120_000 });
   let run = attempt();
   if (run.stderr?.includes("64 changes a minute")) {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 61_000);
+    sleepSync(61_000);
     run = attempt();
   }
   const text = `${run.stdout ?? ""}${run.stderr ?? ""}`;
@@ -85,9 +82,6 @@ const file = (name, value) => {
 };
 const step = (name) => process.stdout.write(`- ${name}\n`);
 
-function agentEnvironment(extra = {}) {
-  return { STRUCTURED_LOAD_RATE_PER_SEC: "0", STRUCTURED_LOAD_MODELS: "alpha,beta", ...extra };
-}
 function addAgent(id, extra) {
   const definition = file(`${id}.json`, {
     binary: process.execPath,
@@ -97,7 +91,16 @@ function addAgent(id, extra) {
   });
   const added = ask(
     ...["providers", "custom", "add", id, "--name", "Scripted agent"],
-    ...["--config-file", definition, "--env-file", file(`${id}-env.json`, agentEnvironment(extra))],
+    ...[
+      "--config-file",
+      definition,
+      "--env-file",
+      file(`${id}-env.json`, {
+        STRUCTURED_LOAD_RATE_PER_SEC: "0",
+        STRUCTURED_LOAD_MODELS: "alpha,beta",
+        ...extra,
+      }),
+    ],
   );
   return added.agent.kind;
 }

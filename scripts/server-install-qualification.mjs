@@ -4,12 +4,13 @@
  *
  * Installs a tarball to a prefix outside the checkout, runs doctor, starts,
  * pairs, sends one terminal-thread turn and reads its effect back over the
- * terminal watch, SIGTERMs, asserts the owner lease is released — then
- * upgrades the same prefix from the same tarball, re-runs doctor plus one
- * authenticated request against the upgraded install, and SIGTERMs the
- * upgraded daemon asserting the lease is released again.
+ * terminal watch, SIGTERMs, asserts the owner lease is released. A standalone
+ * archive then upgrades the same prefix from the same archive, re-runs doctor
+ * plus one authenticated request against the upgraded install, and SIGTERMs
+ * the upgraded daemon asserting the lease is released again. A plain tarball
+ * instead proves what the upgraders of earlier releases need from it.
  */
-import { spawn, execFileSync } from "node:child_process";
+import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:net";
@@ -176,7 +177,7 @@ function assertArtifactIntegrity({ tarball, artifactPath, prefix }) {
   return metadata;
 }
 
-function allocateLoopbackPort() {
+export function allocateLoopbackPort() {
   return new Promise((resolvePort, reject) => {
     const server = createServer();
     server.once("error", reject);
@@ -322,13 +323,13 @@ export function assertOutOfCheckoutCapabilities(
   }
 }
 
-function readOwnerRecord(profile) {
+export function readOwnerRecord(profile) {
   const ownerRecordPath = `${profile}.host-owner.json`;
   if (!existsSync(ownerRecordPath)) return null;
   return JSON.parse(readFileSync(ownerRecordPath, "utf8"));
 }
 
-async function waitForOwnerPhase(profile, phase, timeoutMs) {
+export async function waitForOwnerPhase(profile, phase, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     const record = readOwnerRecord(profile);
@@ -555,6 +556,65 @@ async function runUpgradePhase({ prefix, tarball, profile, port, httpBase, expec
   return { ok: true, upgradedDaemonPid: pid, current: currentAfter };
 }
 
+/** An upgrader reads a rising list that ends at the newest schema, or refuses. */
+export function assertReportedMigrations(migrations) {
+  const versions = migrations?.registry?.map((entry) => entry.version) ?? [];
+  const rising = versions.every((version, at) => at === 0 || version > versions[at - 1]);
+  if (
+    versions.length === 0 ||
+    !rising ||
+    versions.at(-1) !== migrations.latestSchemaVersion ||
+    !migrations.registry.every((entry) =>
+      ["rollback-compatible", "forward-only"].includes(entry.rollback),
+    )
+  )
+    throw new Error("doctor --json reports no usable migrations, so earlier upgraders refuse it");
+}
+
+/**
+ * Upgraders of earlier releases start `node lib/server.cjs` of a staged release
+ * and admit it only as the exact file they staged. The Windows launcher of
+ * those releases names the profile in front, which this start repeats.
+ */
+async function qualifyForEarlierUpgraders({ entry, profile, port, doctorReport }) {
+  assertReportedMigrations(doctorReport.migrations);
+  const { PORACODE_BASE_DIR: _named, ...env } = serverEnv(profile, port);
+  const cmd = childCommand(entry, ["--base-dir", profile, "serve"]);
+  const child = spawn(cmd.command, cmd.args, {
+    env: { ...env, PORACODE_UPGRADE_STAGING: "1" },
+    stdio: "ignore",
+  });
+  let failure;
+  try {
+    const status = childCommand(entry, ["status", "--details", "--json"]);
+    const deadline = Date.now() + 60_000;
+    let held;
+    while (!held) {
+      const run = spawnSync(status.command, status.args, {
+        encoding: "utf8",
+        env: serverEnv(profile, null),
+      });
+      held = run.status === 0 ? JSON.parse(run.stdout).status : undefined;
+      if (!held && Date.now() > deadline) throw new Error(`no staged host: ${run.stderr}`);
+      if (!held) await new Promise((done) => setTimeout(done, 200));
+    }
+    const wanted = sha256File(entry);
+    if (held.admission !== "held" || held.build.entrypointSha256 !== wanted)
+      throw new Error(
+        `a staged release must hold admission as ${wanted}: ${held.admission}, ${held.build.entrypointSha256}`,
+      );
+  } catch (error) {
+    failure = error;
+  }
+  try {
+    await stopChild(child, { entry, profile });
+    await waitForOwnerPhase(profile, "stopped", 20_000);
+  } catch (error) {
+    failure = combineQualificationFailures(failure, error);
+  }
+  if (failure) throw failure;
+}
+
 export async function qualifyServerInstall(options) {
   childNode = process.execPath;
   childNativeBinary = null;
@@ -692,6 +752,7 @@ export async function qualifyServerInstall(options) {
 
   // The program upgrades the archives it is installed from. The plain tarball
   // needs npm, so a new one is installed over it instead.
+  if (!standalone) await qualifyForEarlierUpgraders({ entry, profile, port, doctorReport });
   let upgrade;
   if (options.tarball && standalone) {
     upgrade = await runUpgradePhase({

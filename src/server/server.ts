@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import {
   startNodePerformanceDiagnostics,
   type NodePerformanceDiagnostics,
@@ -41,6 +41,19 @@ import {
 } from "./serverShutdown";
 import { resolveUpgradeStaging } from "./serverUpgradeJournal";
 import { resolveServerVersion } from "./serverVersion";
+
+/**
+ * The profile of `--base-dir PATH`, which the Windows launcher of earlier
+ * releases puts before `serve`, and the other arguments.
+ */
+export function takeBaseDir(args: readonly string[]): {
+  readonly baseDir?: string;
+  readonly args: readonly string[];
+} {
+  const at = args.indexOf("--base-dir");
+  const baseDir = at < 0 ? undefined : args[at + 1]?.trim();
+  return baseDir ? { baseDir, args: args.toSpliced(at, 2) } : { args };
+}
 
 /**
  * `lib/server.cjs`, the Node entry of the server. It is not a command line:
@@ -371,7 +384,8 @@ function reportRefusal(error: unknown): void {
 }
 
 export function runServer(args: readonly string[] = process.argv.slice(2)): void {
-  const invocation = readServerInvocation(args);
+  const own = takeBaseDir(args);
+  const invocation = readServerInvocation(own.args);
   if (invocation.kind === "program" || invocation.kind === "doctor") {
     try {
       if (invocation.kind === "doctor") printDoctorReport();
@@ -381,6 +395,7 @@ export function runServer(args: readonly string[] = process.argv.slice(2)): void
     }
     return;
   }
+  if (own.baseDir !== undefined) process.env.PORACODE_BASE_DIR = resolve(own.baseDir);
   if (invocation.kind !== "serve") {
     const ask =
       invocation.kind === "pair"

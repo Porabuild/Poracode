@@ -35,16 +35,15 @@ function fixture(dispose: () => Promise<void>, options?: Parameters<typeof insta
 const tick = (ms = 0) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 describe("CLI shutdown completion", () => {
-  it("reads the task exit status only after the complete owned drain", async () => {
+  it("exits only after the complete owned drain", async () => {
     const held = Promise.withResolvers<void>();
-    let code: 0 | 1 = 0;
-    const test = fixture(() => held.promise, { exitCode: () => code });
+    const test = fixture(() => held.promise);
     test.signal();
+    await tick();
     expect(test.exit).not.toHaveBeenCalled();
-    code = 1;
     held.resolve();
     await tick();
-    expect(test.exit).toHaveBeenCalledExactlyOnceWith(1);
+    expect(test.exit).toHaveBeenCalledExactlyOnceWith(0);
   });
   it("keeps the hard exit deadline armed after a rejected runtime stop", async () => {
     const test = fixture(

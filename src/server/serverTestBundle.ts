@@ -82,7 +82,7 @@ export async function buildSyntheticServerEntry(
                 "export class HeadlessCompositionShutdownError extends AggregateError {}; export const createHeadlessRemoteHost = (options) => globalThis.__serverFixture.create(options);"
               : args.path.endsWith("nodePerformanceDiagnostics")
                 ? "export const startNodePerformanceDiagnostics = () => ({stop: () => globalThis.__serverFixture.stopDiagnostics()});"
-                : "export const requestPairingFromRunningServer = () => { throw new Error('Pairing is outside this fixture.'); }; export const requestHostStatusFromRunningServer = () => { throw new Error('Status is outside this fixture.'); }; export const requestHostStatusDetailsFromRunningServer = () => { throw new Error('Detailed status is outside this fixture.'); };";
+                : "export const requestPairingFromRunningServer = () => { throw new Error('Pairing is outside this fixture.'); }; export const requestHostStatusFromRunningServer = () => { throw new Error('Status is outside this fixture.'); };";
             return { contents, loader: "js" };
           });
         },

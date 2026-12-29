@@ -194,11 +194,6 @@ export function resolveUpgradePrefixForLayout(layout: ServerInstallLayout): stri
   return prefix === releases ? null : prefix;
 }
 
-/** True when `releaseRoot` is a direct `<prefix>/releases/<id>` release. */
-function isReleaseUnderPrefix(prefix: string, releaseRoot: string): boolean {
-  return dirname(releaseRoot) === join(prefix, "releases");
-}
-
 /**
  * True when this layout is the staged candidate of an interrupted upgrade and
  * must therefore hold admission until the upgrader proves and admits it.
@@ -210,26 +205,13 @@ function isReleaseUnderPrefix(prefix: string, releaseRoot: string): boolean {
  * recovery (`upgrade --resume` / `upgrade --abandon-journal --confirm`) can
  * clear that hold.
  */
-export function isUpgradeStagingLayout(input: {
-  readonly prefix: string;
-  readonly layout: ServerInstallLayout;
-}): boolean {
-  const read = readServerUpgradeJournalState(input.prefix);
-  if (read.state === "ok") {
-    const journal = read.journal;
-    if (isTerminalUpgradePhase(journal.phase)) return false;
-    if (journal.phase === "qualified") return false;
-    return journal.releaseDir === input.layout.root;
-  }
-  if (read.state === "absent") return false;
-  return isReleaseUnderPrefix(input.prefix, input.layout.root);
-}
-
-/** Journal lookup for a running layout; absent journal or checkout → false. */
 export function isUpgradeStagingForLayout(layout: ServerInstallLayout): boolean {
   const prefix = resolveUpgradePrefixForLayout(layout);
   if (prefix === null) return false;
-  return isUpgradeStagingLayout({ prefix, layout });
+  const read = readServerUpgradeJournalState(prefix);
+  if (read.state !== "ok") return read.state !== "absent";
+  const { phase, releaseDir } = read.journal;
+  return !isTerminalUpgradePhase(phase) && phase !== "qualified" && releaseDir === layout.root;
 }
 
 /**

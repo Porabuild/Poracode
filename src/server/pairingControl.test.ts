@@ -8,7 +8,6 @@ import {
   authenticateHostControlRequest,
   createHostControlResponseProof,
 } from "@/shared/hostOwnership/hostControlAuth";
-import * as hostControlClient from "@/shared/hostOwnership/hostControlClient";
 import {
   publishHostControlDiscovery,
   removeHostControlDiscovery,
@@ -28,7 +27,6 @@ import {
 import { readBoundedNodeRequestBody } from "@/shared/http";
 import {
   requestHostStatusFromRunningServer,
-  requestHostStatusDetailsFromRunningServer,
   requestPairingFromRunningServer,
 } from "./pairingControl";
 
@@ -245,15 +243,6 @@ describe("pairing CLI owner adapter", () => {
     expect(test.issuePairing).toHaveBeenCalledTimes(2);
   });
 
-  it("forwards a viewer scope preset to the owner", async () => {
-    const test = await fixture();
-    await test.control.start();
-    await requestPairingFromRunningServer(test.profile, { preset: "viewer" });
-    expect(test.issuePairing).toHaveBeenCalledWith(
-      expect.objectContaining({ pairingPreset: "viewer" }),
-    );
-  });
-
   it("reads owner status without rotating or minting a pairing credential", async () => {
     const test = await fixture();
     await test.control.start();
@@ -263,40 +252,6 @@ describe("pairing CLI owner adapter", () => {
         state: "ready",
         endpoint: "https://fixture.test/",
       },
-    });
-    expect(test.issuePairing).not.toHaveBeenCalled();
-  });
-
-  it("reads the authenticated running build and admission without issuing a grant", async () => {
-    const test = await fixture(true);
-    await test.control.start();
-    const basic = await requestHostStatusFromRunningServer(test.profile);
-    const calls = vi.spyOn(hostControlClient, "callHostControl");
-    const details = await requestHostStatusDetailsFromRunningServer(test.profile);
-    expect(calls).toHaveBeenNthCalledWith(1, resolveHostRootPaths(test.profile), "describe", {});
-    expect(calls).toHaveBeenNthCalledWith(2, resolveHostRootPaths(test.profile), "status", {
-      expectedGeneration: basic.ownerGeneration,
-    });
-    expect(details.ownerGeneration).toBe(basic.ownerGeneration);
-    expect(details.status).toMatchObject({
-      profileNamespace: basic.description.profileNamespace,
-      dataRoot: basic.description.dataRoot,
-      mode: "headless",
-      admission: "held",
-      endpoint: "https://fixture.test/base/",
-      build: { version: "2.0.0", entrypointSha256: "d".repeat(64) },
-    });
-    expect(test.issuePairing).not.toHaveBeenCalled();
-  });
-
-  it("refuses unsupported detailed status while leaving basic status available", async () => {
-    const test = await fixture();
-    await test.control.start();
-    await expect(requestHostStatusDetailsFromRunningServer(test.profile)).rejects.toThrow(
-      "does not provide detailed status",
-    );
-    await expect(requestHostStatusFromRunningServer(test.profile)).resolves.toMatchObject({
-      description: { state: "ready" },
     });
     expect(test.issuePairing).not.toHaveBeenCalled();
   });

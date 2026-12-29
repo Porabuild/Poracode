@@ -17,7 +17,6 @@ on:
       upload:
         type: boolean
         default: false
-      # Pre-merge qualification needs one system.
       # The fast server qualification covers one machine of each system.
       without_linux_arm64:
         type: boolean

@@ -200,7 +200,7 @@ export function inspectDesktopRootPromotion(paths: HostRootPaths): DesktopRootPr
         reason:
           `an explicit offline-backup import from ${receipt.sourceBackupPath} is staged at ` +
           `${paths.dataRoot}; automatic promotion never activates an import that was ` +
-          "staged deliberately — run poracode-server activate for it.",
+          "staged deliberately. Rename that folder to start without it.",
       };
     }
     return { kind: "resumable" };
@@ -328,7 +328,7 @@ function readPromotionReceipt(paths: HostRootPaths): HostImportReceipt {
     throw new DesktopRootPromotionRefusalError(
       `an explicit offline-backup import from ${receipt.sourceBackupPath} is staged at ` +
         `${paths.dataRoot}; automatic promotion never activates an import that was staged ` +
-        "deliberately — run poracode-server activate for it.",
+        "deliberately. Rename that folder to start without it.",
     );
   }
   return receipt;

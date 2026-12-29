@@ -5,6 +5,7 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { WebSocketServer } from "ws";
 import {
+  assertReportedMigrations,
   assertUnchangedProjectCatalog,
   combineQualificationFailures,
   forceStopChild,
@@ -528,4 +529,20 @@ void test("forceStopChild uses fully-qualified taskkill.exe /PID /T /F with a bo
   exited.exit(0);
   forceStopChild(exited, { platform: "win32", env: { SystemRoot: "C:\\Windows" }, run });
   assert.equal(calls.length, 1);
+});
+
+void test("a release reports every migration to upgraders of earlier releases", () => {
+  const entry = (version, rollback = "rollback-compatible") => ({ version, name: "x", rollback });
+  assertReportedMigrations({
+    latestSchemaVersion: 3,
+    registry: [entry(2), entry(3, "forward-only")],
+  });
+  for (const migrations of [
+    undefined,
+    { latestSchemaVersion: 3, registry: [] },
+    { latestSchemaVersion: 4, registry: [entry(2), entry(3)] },
+    { latestSchemaVersion: 2, registry: [entry(3), entry(2)] },
+    { latestSchemaVersion: 2, registry: [entry(2, "unknown")] },
+  ])
+    assert.throws(() => assertReportedMigrations(migrations), /earlier upgraders refuse/u);
 });

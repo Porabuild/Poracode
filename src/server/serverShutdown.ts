@@ -1,9 +1,8 @@
 import { writeSync } from "node:fs";
 
 /**
- * Shared boilerplate for the standalone server/relay CLI entrypoints: idempotent
- * signal-driven shutdown with a bounded drain, process-fatal error handlers,
- * and a fatal-startup-error reporter. `prefix` is the log tag (e.g.
+ * How `server.cjs` ends: idempotent signal-driven shutdown with a bounded
+ * drain, process-fatal error handlers, and a fatal-startup-error reporter. `prefix` is the log tag (e.g.
  * `[poracode-server]`).
  */
 
@@ -81,8 +80,6 @@ export function installShutdown(
     readonly drainDeadlineMs?: number;
     /** Test seam; defaults to `process.platform`. */
     readonly platform?: NodeJS.Platform;
-    /** One-task owners preserve task failure after their joined drain. */
-    readonly exitCode?: () => 0 | 1;
   } = {},
 ): ShutdownControl {
   let shuttingDown = false;
@@ -93,7 +90,7 @@ export function installShutdown(
   // Armed before disposal starts and deliberately not cleared by a disposal
   // failure: the deadline is the hard bound on how long surviving handles
   // may keep the owner lease. Only confirmed disposal clears it and exits
-  // with the selected task status (zero for normal server/relay shutdown).
+  // with status zero.
   const armDeadline = (retainLoop: boolean): void => {
     if (deadline !== undefined) return;
     const timer = setTimeout(() => {
@@ -142,7 +139,7 @@ export function installShutdown(
       void dispose().then(() => {
         if (forced) return;
         clearTimeout(deadline);
-        process.exit(options.exitCode?.() ?? 0);
+        process.exit(0);
       }, unconfirmed);
     } catch (error) {
       unconfirmed(error);

@@ -19,10 +19,11 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { createServer } from "node:net";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { releaseScratchRoot } from "./server-host-tools.mjs";
+import { allocateLoopbackPort } from "./server-install-qualification.mjs";
+import { activeProgram } from "./standalone-runtime.mjs";
 
 const args = process.argv.slice(2);
 const prefixAt = args.indexOf("--prefix");
@@ -32,7 +33,7 @@ assert(
 );
 const prefix = resolve(args[prefixAt + 1]);
 const windows = process.platform === "win32";
-const cli = join(prefix, "current", "bin", windows ? "poracode.exe" : "poracode");
+const cli = activeProgram(prefix);
 const scratch = mkdtempSync(join(releaseScratchRoot(), "poracode-service-"));
 const env = { ...process.env, PORACODE_BASE_DIR: join(scratch, "profile") };
 delete env.PORACODE_APP_VERSION;
@@ -50,14 +51,6 @@ function poracode(line, wanted = 0) {
 
 const owner = () => JSON.parse(poracode(["status", "--json"]));
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
-
-async function freePort() {
-  const server = createServer();
-  await new Promise((done) => server.listen(0, "127.0.0.1", done));
-  const { port } = server.address();
-  await new Promise((done) => server.close(done));
-  return port;
-}
 
 const administrator = () =>
   windows && spawnSync("net", ["session"], { stdio: "ignore" }).status === 0;
@@ -129,7 +122,7 @@ let failure;
 try {
   assert(!(args.includes("--ordinary") && administrator()), "this process is an administrator");
   assert.match(poracode(["service", "start"], 1), /No background service is installed/u);
-  const port = await freePort();
+  const port = await allocateLoopbackPort();
   const up = ["up", "--local-only", "--port", String(port), "--no-pair"];
   if (administrator()) {
     // The service belongs to an ordinary account, so it is refused here.

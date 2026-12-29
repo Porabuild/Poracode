@@ -13,6 +13,7 @@
  */
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   STANDALONE_RUNTIME_FORMAT_VERSION,
   STANDALONE_RUNTIME_KIND,
@@ -62,6 +63,12 @@ export function standaloneHostRelativePath(target) {
 /** Where the native CLI binary lives inside a format-2 standalone release. */
 export function standaloneCliRelativePath(target) {
   return isWindowsTarget(target) ? "bin/poracode.exe" : "bin/poracode";
+}
+
+/** The `poracode` program of the active release under `prefix`. */
+export function activeProgram(prefix) {
+  const target = `${process.platform}-${process.arch}`;
+  return join(prefix, "current", ...standaloneCliRelativePath(target).split("/"));
 }
 
 /** Where the user-invoked launcher entrypoint lives inside a standalone release. */

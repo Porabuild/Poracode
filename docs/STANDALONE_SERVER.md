@@ -662,7 +662,7 @@ names the supported shapes. The five declaration variables
 `PORACODE_COMPUTER_USE_HELPER_ROOT`, `PORACODE_BUNDLED_SKILLS_DIR`,
 `PORACODE_BUNDLED_PLUGINS_DIR`) win, and each must name an existing absolute
 directory. Unset inherited ones before a manual run (§3.1). The TUI of a checkout
-needs `bun run tui:install`.
+needs `bun run tui:install` and `bun run prepare:cli`.
 
 The Rust CLI in `native/poracode-cli` is the reference that the shipped CLI
 (`blood-helpers/poracode-cli`) is compared with. It is never packaged.

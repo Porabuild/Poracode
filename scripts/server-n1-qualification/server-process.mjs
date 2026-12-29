@@ -6,18 +6,19 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { createServer } from "node:net";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { forceStopChild, stopQualificationChild } from "../server-install-qualification.mjs";
-import { standaloneCliRelativePath, standaloneHostRelativePath } from "../standalone-runtime.mjs";
+import {
+  allocateLoopbackPort,
+  forceStopChild,
+  readOwnerRecord,
+  stopQualificationChild,
+  waitForOwnerPhase,
+} from "../server-install-qualification.mjs";
+import { activeProgram, standaloneHostRelativePath } from "../standalone-runtime.mjs";
 import { redactSecrets } from "./redaction.mjs";
 
-/** The `poracode` program of the active release under `prefix`. */
-export function activeProgram(prefix) {
-  const target = `${process.platform}-${process.arch}`;
-  return join(prefix, "current", ...standaloneCliRelativePath(target).split("/"));
-}
+export { activeProgram, allocateLoopbackPort, waitForOwnerPhase };
 
 /** The newest schema the active release under `prefix` knows, from its host. */
 export function latestSchemaVersion(prefix, databasePath) {
@@ -60,23 +61,6 @@ export function pairingCredentialFromCliOutput(output) {
   );
   if (!credential) throw new Error("pair --json output carries no credential token");
   return credential;
-}
-
-export function allocateLoopbackPort() {
-  return new Promise((resolvePort, reject) => {
-    const server = createServer();
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      if (!address || typeof address === "string") {
-        server.close();
-        reject(new Error("failed to allocate port"));
-        return;
-      }
-      const port = address.port;
-      server.close((error) => (error ? reject(error) : resolvePort(port)));
-    });
-  });
 }
 
 /** Environment for a spawned server/CLI step. `port === null` selects a
@@ -226,35 +210,6 @@ export async function stopChild(child, entry, env) {
     },
     () => forceStopChild(child),
   );
-}
-
-function readOwnerRecord(profile) {
-  const path = `${profile}.host-owner.json`;
-  if (!existsSync(path)) return null;
-  return JSON.parse(readFileSync(path, "utf8"));
-}
-
-export async function waitForOwnerPhase(profile, phase, timeoutMs) {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    const record = readOwnerRecord(profile);
-    let holderGone = true;
-    if (record && Number.isSafeInteger(record.pid) && record.pid > 0) {
-      try {
-        process.kill(record.pid, 0);
-        holderGone = false;
-      } catch {
-        holderGone = true;
-      }
-    }
-    if (record?.phase === phase && holderGone) return record;
-    if (Date.now() >= deadline) {
-      throw new Error(
-        `owner lease did not reach phase=${phase}: ${JSON.stringify(readOwnerRecord(profile))}`,
-      );
-    }
-    await new Promise((resolveWait) => setTimeout(resolveWait, 250));
-  }
 }
 
 /**
