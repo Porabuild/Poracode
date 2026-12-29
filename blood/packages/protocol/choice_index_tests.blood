@@ -1,0 +1,103 @@
+namespace protocol
+
+priv fn cit_label_rules() -> ChoiceIndexLabelRules {
+    ChoiceIndexLabelRules {
+        aliases: [ChoiceIndexLabelAlias { from: "series-legacy", to: "series-2.5" }],
+        canonical_labels: [
+            ChoiceIndexLabelEntry { id: "default", label: "Auto" },
+            ChoiceIndexLabelEntry { id: "series-2.5", label: "Series 2.5" },
+            ChoiceIndexLabelEntry { id: "series-5.5", label: "Series 5.5" },
+            ChoiceIndexLabelEntry { id: "family-lead-4-1", label: "Lead 4.1" },
+            ChoiceIndexLabelEntry { id: "family-lead-4-5-20250929", label: "Lead 4.5 (20250929)" },
+            ChoiceIndexLabelEntry { id: "core-5.4-mini", label: "SYS-5.4 Mini" },
+            ChoiceIndexLabelEntry { id: "core-5.6-luna", label: "SYS-5.6 Luna" },
+            ChoiceIndexLabelEntry { id: "series-3-pro", label: "Series 3 Pro" },
+            ChoiceIndexLabelEntry { id: "bundle-5.3-core-spark", label: "Core 5.3 Spark" },
+            ChoiceIndexLabelEntry { id: "bundle-5.1-core-max", label: "Core 5.1 Max" }
+        ],
+        shortcut_bracket_hints: true
+    }
+}
+
+priv fn cit_kind_rules() -> Vec<ChoiceIndexKindLabelRules> {
+    [ChoiceIndexKindLabelRules { kind: "sample", rules: cit_label_rules() }]
+}
+
+priv fn cit_empty_rules() -> Vec<ChoiceIndexKindLabelRules> {
+    let table: Vec<ChoiceIndexKindLabelRules> = []
+    move table
+}
+
+test "choice index labels: keeps context sizes and drops Effort and Fast chips" {
+    assert choice_index_join_model_row_hints(["272K · Medium", "1M", "Fast"]) == .Some("272K · 1M")
+    assert choice_index_join_model_row_hints(["Model 2.5 · Fast"]) == .Some("Model 2.5")
+    assert choice_index_join_model_row_hints(["Extra High", "Fast"]).is_none()
+}
+
+test "choice index labels: lowercase token (5 chars), string (7 chars), string (3 chars)" {
+    assert choice_index_format_shortcut_model_label("sample", "series-5.5", "5.5", cit_empty_rules()) == "5.5"
+}
+
+test "choice index labels: lowercase token (5 chars), string (12 chars), string (8 chars)" {
+    assert choice_index_format_shortcut_model_label("sample", "series-5.4-mini", "5.4 Mini", cit_empty_rules()) == "5.4 Mini"
+}
+
+test "choice index labels: keeps curated labels unchanged" {
+    assert choice_index_format_shortcut_model_label("sample", "series-5.5", "SYS-5.5 High", cit_empty_rules()) == "SYS-5.5 High"
+}
+
+test "choice index labels: sample series-2.5[fast=true] with bracketed label" {
+    assert choice_index_format_shortcut_model_label(
+        "sample", "series-2.5[fast=true]", "Series 2.5[fast=true]", cit_kind_rules()
+    ) == "Series 2.5"
+}
+
+test "choice index labels: sample:work series-2.5[fast=true] with curated label" {
+    assert choice_index_format_shortcut_model_label(
+        "sample:work", "series-2.5[fast=true]", "Series 2.5", cit_kind_rules()
+    ) == "Series 2.5"
+}
+
+test "choice index labels: does not append Effort or Fast when a grouped row is reused" {
+    assert choice_index_format_shortcut_model_label(
+        "sample", "series-2.5[fast=true]", "Series 2.5", cit_kind_rules()
+    ) == "Series 2.5"
+    assert choice_index_format_shortcut_model_label(
+        "sample", "series-2.5[context=1m]", "Series 2.5", cit_kind_rules()
+    ) == "Series 2.5 · 1M"
+}
+
+test "choice index labels: formats host-declared base ids with shared label rules" {
+    let rules = cit_label_rules()
+    assert choice_index_format_base_model_label("default", .None, rules) == "Auto"
+    assert choice_index_format_base_model_label("series-2.5", .None, rules) == "Series 2.5"
+    assert choice_index_format_base_model_label("family-lead-4-1", .None, rules) == "Lead 4.1"
+    assert choice_index_format_base_model_label("family-lead-4-5-20250929", .None, rules) == "Lead 4.5 (20250929)"
+    assert choice_index_format_base_model_label("core-5.4-mini", .None, rules) == "SYS-5.4 Mini"
+    assert choice_index_format_base_model_label("core-5.6-luna", .None, rules) == "SYS-5.6 Luna"
+    assert choice_index_format_base_model_label("series-3-pro", .None, rules) == "Series 3 Pro"
+    assert choice_index_format_base_model_label("mystery-model", .None, rules) == "Mystery Model"
+    assert choice_index_format_base_model_label("mystery-model", .Some("Mystery model"), rules) == "Mystery model"
+}
+
+test "choice index labels: formats host-declared family model ids for shared menu labels" {
+    let rules = cit_label_rules()
+    assert choice_index_canonical_model_label("bundle-5.3-core-spark", rules) == .Some("Core 5.3 Spark")
+    assert choice_index_canonical_model_label("bundle-5.1-core-max", rules) == .Some("Core 5.1 Max")
+    assert choice_index_format_base_model_label("bundle-5.3-core-spark", .None, rules) == "Core 5.3 Spark"
+    assert choice_index_format_base_model_label("bundle-5.1-core-max", .None, rules) == "Core 5.1 Max"
+}
+
+test "choice index labels: sample series-2.5[fast=true] fallback" {
+    assert choice_index_format_shortcut_fallback_label("sample", "series-2.5[fast=true]", cit_kind_rules()) == "Series 2.5"
+}
+
+test "choice index labels: sample series-5.5 context bracket fallback" {
+    assert choice_index_format_shortcut_fallback_label(
+        "sample", "series-5.5[context=272k,reasoning=medium,fast=false]", cit_kind_rules()
+    ) == "Series 5.5 · 272K"
+}
+
+test "choice index labels: sample:work series-2.5[fast=true] fallback" {
+    assert choice_index_format_shortcut_fallback_label("sample:work", "series-2.5[fast=true]", cit_kind_rules()) == "Series 2.5"
+}

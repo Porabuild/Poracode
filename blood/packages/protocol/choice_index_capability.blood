@@ -1,0 +1,193 @@
+namespace protocol
+
+priv fn cix_opt_string_field(row: std.json.Cursor, key: str) -> Option<str> {
+    let present = row.opt_field(key) catch { std.json.Bad { .. } => return .None }
+    let .Some(value) = present else { return .None }
+    if !((value.kind() catch { std.json.Bad { .. } => return .None }) is .Str) { return .None }
+    let text = value.as_str() catch { std.json.Bad { .. } => return .None }
+    .Some(text)
+}
+
+/// Host-declared model entries in catalog order, preserving duplicates for the
+/// menu to de-duplicate per surface. Supports string ids and object entries.
+pub fn choice_index_capability_models(caps_json: str) -> Vec<ChoiceIndexModelEntry> {
+    let result: Vec<ChoiceIndexModelEntry> = []
+    let caps = std.json.Cursor.new(caps_json)
+    let present = caps.opt_field("models") catch { std.json.Bad { .. } => return move result }
+    let .Some(list) = present else { return move result }
+    let root_kind = list.kind() catch { std.json.Bad { .. } => return move result }
+    if !(root_kind is .Array) { return move result }
+    loop {
+        let next = list.next_elem() catch { std.json.Bad { .. } => break }
+        let .Some(item) = next else { break }
+        if result.len() >= 8192 { break }
+        let kind = item.kind() catch { std.json.Bad { .. } => break }
+        if kind is .Str {
+            let id = item.as_str() catch { std.json.Bad { .. } => break }
+            result.push(ChoiceIndexModelEntry { id: id.clone(), label: id })
+            continue
+        }
+        if !(kind is .Object) { continue }
+        let id_field = cix_opt_string_field(item, "id")
+        let .Some(id) = id_field else { continue }
+        if id.is_empty() { continue }
+        let label = cix_opt_string_field(item, "label") ?? id.clone()
+        let description = cix_opt_string_field(item, "description")
+        let tooltip = cix_opt_string_field(item, "tooltipDescription")
+        result.push(ChoiceIndexModelEntry {
+            id, label, description, tooltip_description: tooltip
+        })
+    }
+    move result
+}
+
+priv fn cix_sub_provider_label(caps_json: str, id: str) -> str {
+    let caps = std.json.Cursor.new(caps_json)
+    let present = caps.opt_field("subProviders") catch { std.json.Bad { .. } => return choice_index_humanize_sub_provider(id) }
+    let .Some(list) = present else { return choice_index_humanize_sub_provider(id) }
+    if !((list.kind() catch { std.json.Bad { .. } => .Null }) is .Array) {
+        return choice_index_humanize_sub_provider(id)
+    }
+    loop {
+        let next = list.next_elem() catch { std.json.Bad { .. } => break }
+        let .Some(item) = next else { break }
+        if !((item.kind() catch { std.json.Bad { .. } => .Null }) is .Object) { continue }
+        let option_id = item.str_or("id", "") catch { std.json.Bad { .. } => continue }
+        if option_id != id { continue }
+        let label = item.opt_field("label") catch { std.json.Bad { .. } => .None }
+        if label is .Some(value) {
+            if (value.kind() catch { std.json.Bad { .. } => .Null }) is .Str {
+                return value.as_str() catch { std.json.Bad { .. } => choice_index_humanize_sub_provider(id) }
+            }
+        }
+        return choice_index_humanize_sub_provider(id)
+    }
+    choice_index_humanize_sub_provider(id)
+}
+
+/// Explicit `modelSubProvider` mapping first, then a namespace prefix split on
+/// `/` or `:`. JSON cursor lookup is own-key only, so inherited names such as
+/// `constructor` or `__proto__` are ordinary model ids, never group mappings.
+pub fn choice_index_model_sub_provider(caps_json: str, model_id: str) -> Option<ChoiceIndexSubProvider> {
+    let caps = std.json.Cursor.new(caps_json)
+    let present = caps.opt_field("modelSubProvider") catch { std.json.Bad { .. } => .None }
+    if present is .Some(map) {
+        if (map.kind() catch { std.json.Bad { .. } => .Null }) is .Object {
+            let entry = map.opt_field(model_id) catch { std.json.Bad { .. } => .None }
+            if entry is .Some(value) {
+                if (value.kind() catch { std.json.Bad { .. } => .Null }) is .Str {
+                    let id = value.as_str() catch { std.json.Bad { .. } => return .None }
+                    if !id.is_empty() {
+                        return .Some(ChoiceIndexSubProvider {
+                            id: id.clone(), label: cix_sub_provider_label(caps_json, id)
+                        })
+                    }
+                }
+            }
+        }
+    }
+    let slash = model_id.find("/") ?? model_id.len()
+    let colon = model_id.find(":") ?? model_id.len()
+    let at = std.num.min(slash, colon)
+    if at > 0 && at < model_id.len() {
+        let id = model_id[0..at].clone()
+        return .Some(ChoiceIndexSubProvider {
+            id: id.clone(), label: cix_sub_provider_label(caps_json, id)
+        })
+    }
+    .None
+}
+
+priv fn cix_declared_sub_providers(caps_json: str) -> Vec<ChoiceIndexSubProvider> {
+    let result: Vec<ChoiceIndexSubProvider> = []
+    let caps = std.json.Cursor.new(caps_json)
+    let .Some(list) = caps.opt_field("subProviders") catch { std.json.Bad { .. } => .None } else { return move result }
+    if !((list.kind() catch { std.json.Bad { .. } => .Null }) is .Array) { return move result }
+    loop {
+        let next = list.next_elem() catch { std.json.Bad { .. } => break }
+        let .Some(item) = next else { break }
+        if !((item.kind() catch { std.json.Bad { .. } => .Null }) is .Object) { continue }
+        let id_field = cix_opt_string_field(item, "id")
+        let .Some(id) = id_field else { continue }
+        if id.is_empty() { continue }
+        if (result.any { entry => entry.id == id }) { continue }
+        let label = cix_opt_string_field(item, "label") ?? id.clone()
+        result.push(ChoiceIndexSubProvider { id, label })
+    }
+    move result
+}
+
+/// Declared sub-provider order first, then derived ids in appearance order.
+pub fn choice_index_sub_provider_order(caps_json: str, derived_ids: Vec<str>) -> Vec<ChoiceIndexSubProvider> {
+    let result = cix_declared_sub_providers(caps_json)
+    for id in derived_ids {
+        if id.is_empty() { continue }
+        if (result.any { entry => entry.id == id }) { continue }
+        result.push(ChoiceIndexSubProvider {
+            id: id.clone(), label: choice_index_humanize_sub_provider(id)
+        })
+    }
+    move result
+}
+
+priv fn cix_str_list(cursor: std.json.Cursor) -> Vec<str> {
+    let values: Option<Vec<str>> = try cursor.decode<Vec<str>>()
+    match values {
+        .Some(items) => items,
+        .None => []
+    }
+}
+
+/// Fixed context-window description for a single concrete size. Selectable
+/// context lists and the abstract `default` id produce no chip.
+pub fn choice_index_context_description(caps_json: str, model_id: str) -> Option<str> {
+    let caps = std.json.Cursor.new(caps_json)
+    let present = caps.opt_field("modelContextSizes") catch { std.json.Bad { .. } => return .None }
+    let .Some(map) = present else { return .None }
+    if !((map.kind() catch { std.json.Bad { .. } => .Null }) is .Object) { return .None }
+    let entry = map.opt_field(model_id) catch { std.json.Bad { .. } => return .None }
+    let .Some(list) = entry else { return .None }
+    let ids = cix_str_list(list)
+    if ids.is_empty() { return .None }
+    let concrete: Vec<str> = []
+    for id in ids {
+        if std.text.lower(id) != "default" { concrete.push(id.clone()) }
+    }
+    if concrete.len() != 1 { return .None }
+    let chosen = concrete[0].clone()
+    let label = cix_context_label(caps_json, chosen)
+    let final_label = match label {
+        .Some(value) => value,
+        .None => std.text.upper(chosen)
+    }
+    if final_label.is_empty() { return .None }
+    .Some(final_label)
+}
+
+priv fn cix_context_label(caps_json: str, chosen: str) -> Option<str> {
+    let caps = std.json.Cursor.new(caps_json)
+    let .Some(options) = caps.opt_field("contextSizes") catch { std.json.Bad { .. } => .None } else { return .None }
+    if !((options.kind() catch { std.json.Bad { .. } => .Null }) is .Array) { return .None }
+    loop {
+        let next = options.next_elem() catch { std.json.Bad { .. } => break }
+        let .Some(item) = next else { break }
+        if !((item.kind() catch { std.json.Bad { .. } => .Null }) is .Object) { continue }
+        let option_id = cix_opt_string_field(item, "id")
+        if option_id != .Some(chosen.clone()) { continue }
+        let label = cix_opt_string_field(item, "label")
+        return label
+    }
+    .None
+}
+
+/// Usable Fast flag: model listed in `fastModels` and no truthy disabled reason.
+pub fn choice_index_supports_fast(caps_json: str, model_id: str) -> bool {
+    let selection = crew_policy_capability_model_selection(caps_json, model_id) catch {
+        std.json.Bad { .. } => return false
+    }
+    if !selection.fast_supported { return false }
+    match selection.fast_disabled_reason {
+        .None => true,
+        .Some(reason) => reason.is_empty()
+    }
+}

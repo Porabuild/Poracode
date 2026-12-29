@@ -1,0 +1,1146 @@
+namespace state
+
+priv fn cit_catalog(locale: str) -> Catalog {
+    let messages = Map.new<str, str>()
+    if locale == "fr" {
+        messages.insert("Favorites", "Favoris")
+        messages.insert("Recent", "Récent")
+        messages.insert("Models", "Modèles")
+        messages.insert("Fast", "Rapide")
+        messages.insert("Free", "Gratuit")
+        messages.insert("Auto", "Automatique")
+        messages.insert("None", "Aucun")
+        messages.insert("Minimal", "Minimal")
+        messages.insert("Low", "Faible")
+        messages.insert("Medium", "Moyen")
+        messages.insert("High", "Élevé")
+        messages.insert("Extra High", "Très élevé")
+        messages.insert("Max", "Maximal")
+        messages.insert("modelSelection.lead", "Principal")
+        messages.insert("modelSelection.sidekick", "Auxiliaire")
+    } else {
+        messages.insert("Favorites", "Favorites")
+        messages.insert("Recent", "Recent")
+        messages.insert("Models", "Models")
+        messages.insert("Fast", "Fast")
+        messages.insert("Free", "Free")
+        messages.insert("Auto", "Auto")
+        messages.insert("None", "None")
+        messages.insert("Minimal", "Minimal")
+        messages.insert("Low", "Low")
+        messages.insert("Medium", "Medium")
+        messages.insert("High", "High")
+        messages.insert("Extra High", "Extra High")
+        messages.insert("Max", "Max")
+        messages.insert("modelSelection.lead", "Lead")
+        messages.insert("modelSelection.sidekick", "Sidekick")
+    }
+    Catalog { locale: locale.clone(), messages: move messages }
+}
+
+priv fn cit_caps_extra(models_json: str, extra: str) -> str {
+    "{\"models\":$models_json,\"efforts\":[],\"modelEfforts\":{},\"modes\":[\"agent\"],\"approvalPolicies\":[],\"sandboxModes\":[],\"supportsResume\":true,\"supportsDirectInput\":true,\"liveInputMode\":\"terminal\",\"presentationMode\":\"terminal\",\"settingDefs\":[]$extra}"
+}
+
+priv fn cit_caps(models_json: str) -> str {
+    cit_caps_extra(models_json, "")
+}
+
+priv fn cit_provider(kind: str, label: str, models_json: str) -> ChoiceIndexProvider {
+    ChoiceIndexProvider {
+        kind: kind.clone(), label: label.clone(), capabilities: cit_caps(models_json)
+    }
+}
+
+priv fn cit_price_terms(
+    input_min: f64,
+    input_max: f64,
+    output_min: f64,
+    output_max: f64,
+    free: bool,
+) -> protocol.ChoiceIndexPriceTerms {
+    protocol.ChoiceIndexPriceTerms {
+        input_min, input_max, output_min, output_max, free
+    }
+}
+
+priv fn cit_pricing_facts() -> Vec<protocol.ChoiceIndexDescriptionFact> {
+    let facts: Vec<protocol.ChoiceIndexDescriptionFact> = [
+        protocol.ChoiceIndexDescriptionFact {
+            kind: "pricing-rows-fixture", description: "$5 in / $25 out",
+            hint: "$5 / $25 · 1M", price: .Some(cit_price_terms(5.0, 5.0, 25.0, 25.0, false))
+        },
+        protocol.ChoiceIndexDescriptionFact {
+            kind: "pricing-rows-fixture", description: "$1 in / $2 out",
+            hint: "$1 / $2 · 1M", price: .Some(cit_price_terms(1.0, 1.0, 2.0, 2.0, false))
+        },
+        protocol.ChoiceIndexDescriptionFact {
+            kind: "pricing-rows-fixture", description: "$3 in / $6 out",
+            hint: "$3 / $6 · 1M", price: .Some(cit_price_terms(3.0, 3.0, 6.0, 6.0, false))
+        },
+        protocol.ChoiceIndexDescriptionFact {
+            kind: "pricing-rows-fixture", description: "Free",
+            hint: "Free", price: .Some(cit_price_terms(0.0, 0.0, 0.0, 0.0, true))
+        }
+    ]
+    move facts
+}
+
+priv fn cit_items_equal_except_label(left: ChoiceIndexItem, right: ChoiceIndexItem) -> bool {
+    left.kind == right.kind && left.id == right.id &&
+        left.provider_kind == right.provider_kind && left.provider_key == right.provider_key &&
+        left.hidden_models_key == right.hidden_models_key &&
+        left.provider_label == right.provider_label &&
+        left.presentation_mode == right.presentation_mode &&
+        left.runtime_variant == right.runtime_variant &&
+        left.runtime_label == right.runtime_label &&
+        left.model_id == right.model_id && left.sub_id == right.sub_id &&
+        left.sub_provider_label == right.sub_provider_label &&
+        left.context_description == right.context_description &&
+        left.price_line == right.price_line &&
+        left.tooltip_description == right.tooltip_description &&
+        left.supports_fast == right.supports_fast &&
+        left.show_provider_icon == right.show_provider_icon &&
+        left.provider_icon == right.provider_icon &&
+        left.family_model_ids == right.family_model_ids &&
+        left.favorite_ref == right.favorite_ref && left.recent_ref == right.recent_ref &&
+        left.is_favorite == right.is_favorite &&
+        left.crew_id == right.crew_id && left.name == right.name &&
+        left.lead_label == right.lead_label && left.lead_kind == right.lead_kind &&
+        left.helper_kinds == right.helper_kinds && left.details == right.details &&
+        left.is_current == right.is_current && left.is_recent == right.is_recent &&
+        left.last_used_at == right.last_used_at && left.meta == right.meta
+}
+
+priv fn cit_rows_equal_except_label(left: Vec<ChoiceIndexItem>, right: Vec<ChoiceIndexItem>) -> bool {
+    if left.len() != right.len() { return false }
+    for i in 0..left.len() {
+        if !cit_items_equal_except_label(left[i], right[i]) { return false }
+    }
+    true
+}
+
+priv fn cit_rows_equal(left: Vec<ChoiceIndexItem>, right: Vec<ChoiceIndexItem>) -> bool {
+    if left.len() != right.len() { return false }
+    for i in 0..left.len() {
+        if left[i].label != right[i].label { return false }
+        if !cit_items_equal_except_label(left[i], right[i]) { return false }
+    }
+    true
+}
+
+priv fn cit_model_rows(items: Vec<ChoiceIndexItem>) -> Vec<ChoiceIndexItem> {
+    let out: Vec<ChoiceIndexItem> = []
+    for item in items {
+        if item.kind is .Model { out.push(item.clone()) }
+    }
+    move out
+}
+
+priv fn cit_model_ids(items: Vec<ChoiceIndexItem>) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in cit_model_rows(items) { out.push(item.model_id.clone()) }
+    move out
+}
+
+priv fn cit_ids(items: Vec<ChoiceIndexItem>) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in items { out.push(item.id.clone()) }
+    move out
+}
+
+priv fn cit_find_model(items: Vec<ChoiceIndexItem>, id: str) -> Option<ChoiceIndexItem> {
+    for item in cit_model_rows(items) {
+        if item.id == id { return .Some(item.clone()) }
+    }
+    .None
+}
+
+priv fn cit_find_family_row(items: Vec<ChoiceIndexItem>) -> Option<ChoiceIndexItem> {
+    for item in cit_model_rows(items) {
+        if item.family_model_ids.is_some() { return .Some(item.clone()) }
+    }
+    .None
+}
+
+priv fn cit_find_model_by_model_id(items: Vec<ChoiceIndexItem>, model_id: str) -> Option<ChoiceIndexItem> {
+    for item in cit_model_rows(items) {
+        if item.model_id == model_id { return .Some(item.clone()) }
+    }
+    .None
+}
+
+priv fn cit_header_ids(items: Vec<ChoiceIndexItem>, kind: ChoiceIndexItemKind) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in items {
+        if item.kind == kind { out.push(item.id.clone()) }
+    }
+    move out
+}
+
+priv fn cit_header_labels(items: Vec<ChoiceIndexItem>, kind: ChoiceIndexItemKind) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in items {
+        if item.kind == kind { out.push(item.label.clone()) }
+    }
+    move out
+}
+
+priv fn cit_provider_headers(items: Vec<ChoiceIndexItem>) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in items {
+        if item.kind is .HeaderProvider { out.push(item.provider_kind.clone()) }
+    }
+    move out
+}
+
+priv fn cit_simple_provider(kind: str, label: str) -> ChoiceIndexProvider {
+    cit_provider(kind, label, "[{\"id\":\"model\",\"label\":\"Model\"}]")
+}
+
+priv fn cit_rank(kind: str, rank: u64) -> ChoiceIndexProviderRank {
+    ChoiceIndexProviderRank { kind: kind.clone(), rank }
+}
+
+priv fn cit_header_kinds(
+    providers: Vec<ChoiceIndexProvider>,
+    pins: Vec<str>,
+    ranks: Vec<ChoiceIndexProviderRank>,
+) -> Vec<str> {
+    let items = choice_index_build_provider_model_items(ChoiceIndexMenuInput {
+        providers: providers.clone(), provider_order: pins.clone(), provider_ranks: ranks.clone()
+    }, cit_catalog("en"))
+    cit_provider_headers(items)
+}
+
+priv fn cit_repo_text(relative: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../$relative")?
+}
+
+priv fn cit_registry_ranks(registry_text: str) -> Vec<ChoiceIndexProviderRank> fails { std.json.Bad } {
+    let result: Vec<ChoiceIndexProviderRank> = []
+    let registry = std.json.Cursor.new(registry_text)
+    let descriptors = registry.field("providers")?
+    while descriptors.next_field()? is .Some(field) {
+        result.push(ChoiceIndexProviderRank {
+            kind: field.key_str()?, rank: field.value.field("order")?.as_u64()?
+        })
+    }
+    move result
+}
+
+priv fn cit_family_search(provider: ChoiceIndexProvider, catalog: Catalog, query: str) -> Vec<str> {
+    cit_model_ids(choice_index_build_provider_model_items(ChoiceIndexMenuInput {
+        providers: [provider.clone()], search: query.clone()
+    }, catalog))
+}
+
+priv fn cit_family_caps() -> str {
+    r#"{"models":[{"id":"adaptive","label":"Adaptive"},{"id":"pair-a-x","label":"Fusion (Alpha Low + X)"},{"id":"pair-a-x-fast","label":"Fusion (Alpha Low + X Fast)"},{"id":"pair-a-y","label":"Fusion (Alpha Low + Y)"},{"id":"pair-b-x","label":"Fusion (Beta Low + X)"}],"efforts":[],"modelEfforts":{},"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"supportsResume":true,"supportsDirectInput":true,"liveInputMode":"server","presentationMode":"gui","settingDefs":[],"subProviders":[{"id":"adaptive-group","label":"Adaptive"},{"id":"fusion","label":"Fusion"}],"modelSubProvider":{"adaptive":"adaptive-group","pair-a-x":"fusion","pair-a-x-fast":"fusion","pair-a-y":"fusion","pair-b-x":"fusion"},"modelFamilies":[{"model":"pair-a-x","label":"Fusion","selectors":[{"id":"lead","labelKey":"modelSelection.lead","options":[{"id":"alpha","label":"Alpha"},{"id":"beta","label":"Beta"}]},{"id":"sidekick","labelKey":"modelSelection.sidekick","options":[{"id":"x","label":"X"},{"id":"y","label":"Y"}]}],"bindings":{"effort":"model","fast":"model"},"members":[{"model":"pair-a-x","selections":{"lead":"alpha","sidekick":"x"},"effort":"low","fast":false},{"model":"pair-a-x-fast","selections":{"lead":"alpha","sidekick":"x"},"effort":"low","fast":true},{"model":"pair-a-y","selections":{"lead":"alpha","sidekick":"y"},"effort":"low","fast":false},{"model":"pair-b-x","selections":{"lead":"beta","sidekick":"x"},"effort":"low","fast":false}]}]}"#
+}
+
+priv fn cit_priced_family_caps(include_y_description: bool) -> str {
+    if include_y_description {
+        return r#"{"models":[{"id":"pair-a-x","label":"Fusion (Alpha + X)","description":"$1 in / $2 out"},{"id":"pair-a-y","label":"Fusion (Alpha + Y)","description":"$3 in / $6 out"},{"id":"pair-b-x","label":"Fusion (Beta + X)","description":"Free"}],"efforts":[],"modelEfforts":{},"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"supportsResume":true,"supportsDirectInput":true,"liveInputMode":"server","presentationMode":"gui","settingDefs":[],"modelFamilies":[{"model":"pair-a-x","label":"Fusion","selectors":[{"id":"lead","labelKey":"modelSelection.lead","options":[{"id":"alpha","label":"Alpha"},{"id":"beta","label":"Beta"}]},{"id":"sidekick","labelKey":"modelSelection.sidekick","options":[{"id":"x","label":"X"},{"id":"y","label":"Y"}]}],"bindings":{"effort":"model","fast":"model"},"members":[{"model":"pair-a-x","selections":{"lead":"alpha","sidekick":"x"},"effort":"low","fast":false},{"model":"pair-a-y","selections":{"lead":"alpha","sidekick":"y"},"effort":"low","fast":false},{"model":"pair-b-x","selections":{"lead":"beta","sidekick":"x"},"effort":"low","fast":false}]}]}"#
+    }
+    r#"{"models":[{"id":"pair-a-x","label":"Fusion (Alpha + X)","description":"$1 in / $2 out"},{"id":"pair-a-y","label":"Fusion (Alpha + Y)"},{"id":"pair-b-x","label":"Fusion (Beta + X)","description":"Free"}],"efforts":[],"modelEfforts":{},"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"supportsResume":true,"supportsDirectInput":true,"liveInputMode":"server","presentationMode":"gui","settingDefs":[],"modelFamilies":[{"model":"pair-a-x","label":"Fusion","selectors":[{"id":"lead","labelKey":"modelSelection.lead","options":[{"id":"alpha","label":"Alpha"},{"id":"beta","label":"Beta"}]},{"id":"sidekick","labelKey":"modelSelection.sidekick","options":[{"id":"x","label":"X"},{"id":"y","label":"Y"}]}],"bindings":{"effort":"model","fast":"model"},"members":[{"model":"pair-a-x","selections":{"lead":"alpha","sidekick":"x"},"effort":"low","fast":false},{"model":"pair-a-y","selections":{"lead":"alpha","sidekick":"y"},"effort":"low","fast":false},{"model":"pair-b-x","selections":{"lead":"beta","sidekick":"x"},"effort":"low","fast":false}]}]}"#
+}
+
+priv fn cit_crew(id: str, favorite: Option<bool>, last_used_at: Option<u64>) -> protocol.CrewPolicySaved {
+    protocol.CrewPolicySaved {
+        id: id.clone(), name: id.clone(),
+        lead: protocol.CrewPolicySelection { agent_kind: "example", model: "lead" },
+        roles: [protocol.CrewPolicyRole {
+            id: "builder", label: "Builder",
+            selection: protocol.CrewPolicySelection { agent_kind: "example", model: "helper" }
+        }],
+        policy: "crew-only", favorite, last_used_at
+    }
+}
+
+priv fn cit_crew_row(crew: protocol.CrewPolicySaved) -> ChoiceIndexItem {
+    ChoiceIndexItem {
+        kind: .Crew, id: "crew:${crew.id}", crew_id: crew.id.clone(), name: crew.name.clone(),
+        lead_label: "Lead", lead_kind: "example", helper_kinds: [], details: "details",
+        is_current: false, is_favorite: crew.favorite == .Some(true)
+    }
+}
+
+priv fn cit_recent_model(id: str, last_used_at: Option<u64>) -> ChoiceIndexItem {
+    let reference = protocol.ChoiceIndexRef {
+        agent_kind: "example", model_id: id.clone(), last_used_at
+    }
+    ChoiceIndexItem {
+        kind: .Model, id: "recent:example:${id}", provider_kind: "example",
+        provider_key: "example", hidden_models_key: "example", provider_label: "Example",
+        model_id: id.clone(), label: id.clone(), is_favorite: false,
+        recent_ref: .Some(reference)
+    }
+}
+
+// ---- suite 143: ProviderModelMenu/parts/buildItems.test.ts ----
+
+test "choice index menu: pins native provider-menu order to the manifest and user-preference rules" {
+    let ranks: Vec<ChoiceIndexProviderRank> = [cit_rank("alpha", 10), cit_rank("beta", 20), cit_rank("gamma", 30)]
+    let providers: Vec<ChoiceIndexProvider> = [
+        cit_simple_provider("future-b", "Future B"),
+        cit_simple_provider("beta", "Beta"),
+        cit_simple_provider("gamma", "Gamma"),
+        cit_simple_provider("alpha", "Alpha"),
+        cit_simple_provider("future-a", "Future A"),
+        cit_simple_provider("beta:work", "Beta Work")
+    ]
+    assert cit_header_kinds(providers, [], ranks) == ["alpha", "beta", "beta:work", "gamma", "future-b", "future-a"]
+    assert cit_header_kinds(providers, ["future-a", "gamma"], ranks) == ["future-a", "gamma", "alpha", "beta", "beta:work", "future-b"]
+    assert cit_header_kinds(providers, ["", "gamma", "gamma", "future-a", ""], ranks) == ["gamma", "future-a", "alpha", "beta", "beta:work", "future-b"]
+    let profile_providers: Vec<ChoiceIndexProvider> = [
+        cit_simple_provider("beta", "Beta"),
+        cit_simple_provider("gamma", "Gamma"),
+        cit_simple_provider("alpha", "Alpha"),
+        cit_simple_provider("beta:work", "Beta Work")
+    ]
+    assert cit_header_kinds(profile_providers, ["beta:work"], ranks) == ["beta:work", "alpha", "beta", "gamma"]
+    let default_providers: Vec<ChoiceIndexProvider> = [
+        cit_simple_provider("gamma", "Gamma"),
+        cit_simple_provider("alpha", "Alpha"),
+        cit_simple_provider("beta", "Beta")
+    ]
+    assert cit_header_kinds(default_providers, ["", ""], ranks) == ["alpha", "beta", "gamma"]
+    assert cit_header_kinds([cit_simple_provider("future-b", "Future B"), cit_simple_provider("future-a", "Future A")], ["uninstalled"], ranks) == ["future-b", "future-a"]
+
+    let fixture = provide { std.sys.Host } { cit_repo_text("protocol/remote/v3/fixtures/client-provider-order.json")? }
+    let registry_text = provide { std.sys.Host } { cit_repo_text("ios/App/App/Features/ProviderUI/ProviderUIRegistry.json")? }
+    let root = std.json.Cursor.new(fixture)
+    assert root.field("version")?.as_u64()? == 1
+    let cases = root.field("cases")?
+    let seen = 0u64
+    while cases.next_elem()? is .Some(row) {
+        let names = row.field("providers")?.decode<Vec<str>>()?
+        let pins = row.field("order")?.decode<Vec<str>>()?
+        let expected = row.field("expected")?.decode<Vec<str>>()?
+        let fixture_providers: Vec<ChoiceIndexProvider> = []
+        for name in names { fixture_providers.push(cit_simple_provider(name, name)) }
+        let items = choice_index_build_provider_model_items(ChoiceIndexMenuInput {
+            providers: fixture_providers, provider_order: pins,
+            provider_ranks: cit_registry_ranks(registry_text)?
+        }, cit_catalog("en"))
+        assert cit_provider_headers(items) == expected
+        seen += 1
+    }
+    assert seen == 6
+}
+
+test "choice index menu: shows each model ID once per provider without merging distinct choices" {
+    let first = cit_provider("first", "First", "[{\"id\":\"auto\",\"label\":\"Auto\",\"description\":\"1x\"},{\"id\":\"auto\",\"label\":\"Auto\",\"description\":\"1x\"},{\"id\":\"other\",\"label\":\"Auto\"}]")
+    let second = cit_provider("second", "Second", "[{\"id\":\"auto\",\"label\":\"Auto\"}]")
+    for search in ["", "Auto"] {
+        let rows = cit_model_rows(choice_index_build_provider_model_items(ChoiceIndexMenuInput {
+            providers: [first.clone(), second.clone()], search: search.clone()
+        }, cit_catalog("en")))
+        assert rows.len() == 3
+        assert rows[0].provider_kind == "first" && rows[0].model_id == "auto"
+        assert rows[1].provider_kind == "first" && rows[1].model_id == "other"
+        assert rows[2].provider_kind == "second" && rows[2].model_id == "auto"
+        let seen = Set.new<str>()
+        for row in rows.clone() { assert seen.insert(row.id.clone()) }
+        assert rows[0].context_description == .Some("1x")
+    }
+}
+
+test "choice index menu: keeps meaningful groups and exact choices without repeating singleton model names" {
+    let provider = ChoiceIndexProvider {
+        kind: "agent", label: "Agent",
+        capabilities: cit_caps("[{\"id\":\"adaptive\",\"label\":\"Adaptive\"},{\"id\":\"pair-a\",\"label\":\"Pair A\"},{\"id\":\"pair-b\",\"label\":\"Pair B\"},{\"id\":\"solo\",\"label\":\"Solo model\"}]")
+    }
+    provider.capabilities = r#"{"models":[{"id":"adaptive","label":"Adaptive"},{"id":"pair-a","label":"Pair A"},{"id":"pair-b","label":"Pair B"},{"id":"solo","label":"Solo model"}],"efforts":[],"modelEfforts":{},"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"supportsResume":true,"supportsDirectInput":true,"liveInputMode":"terminal","presentationMode":"terminal","settingDefs":[],"subProviders":[{"id":"adaptive-group","label":" Adaptive "},{"id":"pairs","label":"Pairs"},{"id":"family","label":"Family"}],"modelSubProvider":{"adaptive":"adaptive-group","pair-a":"pairs","pair-b":"pairs","solo":"family"}}"#
+    let items = choice_index_build_provider_model_items(ChoiceIndexMenuInput { providers: [provider.clone()], search: "" }, cit_catalog("en"))
+    assert cit_header_labels(items, .HeaderSub) == ["Pairs", "Family"]
+    assert cit_model_ids(items) == ["adaptive", "pair-a", "pair-b", "solo"]
+    let searched = choice_index_build_provider_model_items(ChoiceIndexMenuInput { providers: [provider], search: "Adaptive" }, cit_catalog("en"))
+    let searched_rows = cit_model_rows(searched)
+    assert cit_model_ids(searched_rows) == ["adaptive"]
+    assert searched_rows[0].sub_provider_label.is_none()
+}
+
+test "choice index menu: does not treat inherited object keys as model group membership" {
+    let provider = ChoiceIndexProvider {
+        kind: "agent", label: "Agent",
+        capabilities: r#"{"models":[{"id":"constructor","label":"Constructor model"},{"id":"__proto__","label":"Proto model"}],"efforts":[],"modelEfforts":{},"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"supportsResume":true,"supportsDirectInput":true,"liveInputMode":"terminal","presentationMode":"terminal","settingDefs":[],"modelSubProvider":{}}"#
+    }
+    let items = choice_index_build_provider_model_items(ChoiceIndexMenuInput { providers: [provider], search: "" }, cit_catalog("en"))
+    assert cit_header_labels(items, .HeaderSub).is_empty()
+    assert cit_model_ids(items) == ["constructor", "__proto__"]
+}
+
+test "choice index menu: retains provider disambiguation when a searched group label repeats the model label" {
+    let same_capabilities = r#"{"models":[{"id":"same","label":"Same"}],"efforts":[],"modelEfforts":{},"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"supportsResume":true,"supportsDirectInput":true,"liveInputMode":"terminal","presentationMode":"terminal","settingDefs":[],"subProviders":[{"id":"same-group","label":"Same"}],"modelSubProvider":{"same":"same-group"}}"#
+    let alpha = ChoiceIndexProvider { kind: "a", label: "Alpha", capabilities: same_capabilities.clone() }
+    let beta = ChoiceIndexProvider { kind: "b", label: "Beta", capabilities: same_capabilities.clone() }
+    let items = choice_index_build_provider_model_items(ChoiceIndexMenuInput {
+        providers: [alpha, beta], search: "same"
+    }, cit_catalog("en"))
+    let labels: Vec<str> = []
+    for row in cit_model_rows(items) {
+        if row.sub_provider_label is .Some(value) { labels.push(value.clone()) }
+    }
+    assert labels == ["Alpha", "Beta"]
+}
+
+test "choice index menu: decorates searched rows with the provider label when several providers offer the same model" {
+    let shared = "[{\"id\":\"go/shared-model\",\"label\":\"Shared Model\"}]"
+    let alpha = ChoiceIndexProvider {
+        kind: "alpha", label: "Alpha", capabilities: cit_caps_extra(shared, ",\"subProviders\":[{\"id\":\"go\",\"label\":\"Go\"}]")
+    }
+    let beta = ChoiceIndexProvider {
+        kind: "beta", label: "Beta", capabilities: cit_caps_extra(shared, ",\"subProviders\":[{\"id\":\"go\",\"label\":\"Go\"}]")
+    }
+    let gamma = cit_provider("gamma", "Gamma", "[{\"id\":\"gamma-unique\",\"label\":\"Unique Model\"}]")
+    let items = choice_index_build_provider_model_items(ChoiceIndexMenuInput {
+        providers: [alpha, beta, gamma], search: "model", current_agent_kind: "alpha", current_model: ""
+    }, cit_catalog("en"))
+    let rows = cit_model_rows(items)
+    assert rows.len() == 3
+    let alpha_row = cit_find_model_by_model_id(rows, "go/shared-model")
+    assert alpha_row is .Some(row) && row.provider_kind == "alpha" && row.sub_provider_label == .Some("Go · Alpha")
+    let mut_beta = false
+    let mut_gamma = false
+    for row in rows {
+        if row.provider_kind == "beta" && row.model_id == "go/shared-model" && row.sub_provider_label == .Some("Go · Beta") { mut_beta = true }
+        if row.provider_kind == "gamma" && row.model_id == "gamma-unique" && row.sub_provider_label.is_none() { mut_gamma = true }
+    }
+    assert mut_beta && mut_gamma
+}
+
+test "choice index menu: leaves the unsearched grouped picker undecorated" {
+    let shared = "[{\"id\":\"go/shared-model\",\"label\":\"Shared Model\"}]"
+    let alpha = ChoiceIndexProvider {
+        kind: "alpha", label: "Alpha", capabilities: cit_caps_extra(shared, ",\"subProviders\":[{\"id\":\"go\",\"label\":\"Go\"}]")
+    }
+    let beta = ChoiceIndexProvider {
+        kind: "beta", label: "Beta", capabilities: cit_caps_extra(shared, ",\"subProviders\":[{\"id\":\"go\",\"label\":\"Go\"}]")
+    }
+    let rows = cit_model_rows(choice_index_build_provider_model_items(ChoiceIndexMenuInput {
+        providers: [alpha, beta], search: "", current_agent_kind: "alpha", current_model: ""
+    }, cit_catalog("en")))
+    assert rows.len() == 2
+    for row in rows {
+        assert row.model_id == "go/shared-model" && row.label == "Shared Model" && row.sub_provider_label.is_none()
+    }
+}
+
+test "choice index menu: decorates favorite rows while searching ambiguous models" {
+    let shared = "[{\"id\":\"go/shared-model\",\"label\":\"Shared Model\"}]"
+    let alpha = ChoiceIndexProvider {
+        kind: "alpha", label: "Alpha", capabilities: cit_caps_extra(shared, ",\"subProviders\":[{\"id\":\"go\",\"label\":\"Go\"}]")
+    }
+    let beta = ChoiceIndexProvider {
+        kind: "beta", label: "Beta", capabilities: cit_caps_extra(shared, ",\"subProviders\":[{\"id\":\"go\",\"label\":\"Go\"}]")
+    }
+    let favorites: Vec<protocol.ChoiceIndexRef> = [
+        protocol.ChoiceIndexRef { agent_kind: "alpha", model_id: "go/shared-model" },
+        protocol.ChoiceIndexRef { agent_kind: "beta", model_id: "go/shared-model" }
+    ]
+    let items = choice_index_build_provider_model_items(ChoiceIndexMenuInput {
+        providers: [alpha, beta], search: "shared", favorites,
+        current_agent_kind: "alpha", current_model: ""
+    }, cit_catalog("en"))
+    let fav_rows: Vec<ChoiceIndexItem> = []
+    for item in cit_model_rows(items) {
+        if item.id.starts_with("fav:") { fav_rows.push(item.clone()) }
+    }
+    assert fav_rows.len() == 2
+    for row in fav_rows {
+        if row.provider_kind == "alpha" { assert row.sub_provider_label == .Some("Go · Alpha") }
+        if row.provider_kind == "beta" { assert row.sub_provider_label == .Some("Go · Beta") }
+    }
+}
+
+test "choice index menu: omits selectable or Default context from parameterized model rows" {
+    let provider = ChoiceIndexProvider {
+        kind: "fixture", label: "Fixture", presentation_mode: "gui",
+        capabilities: r#"{"models":[{"id":"model-a","label":"Model A"},{"id":"model-b","label":"Model B"},{"id":"model-c","label":"Model C"}],"efforts":["low","medium","high"],"modelEfforts":{"model-a":["low","medium","high"]},"fastModels":["model-a","model-b"],"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"supportsResume":true,"supportsDirectInput":true,"liveInputMode":"server","presentationMode":"gui","settingDefs":[],"contextSizes":[{"id":"default","label":"Default"},{"id":"272k","label":"272K"},{"id":"1m","label":"1M"}],"modelContextSizes":{"model-a":["default","272k","1m"],"model-b":["default"],"model-c":["272k"]}}"#
+    }
+    let rows = cit_model_rows(choice_index_build_provider_model_items(ChoiceIndexMenuInput {
+        providers: [provider], search: "", current_agent_kind: "fixture",
+        current_model: "model-a", locked_agent_kind: "fixture"
+    }, cit_catalog("en")))
+    let a = cit_find_model_by_model_id(rows, "model-a")
+    let b = cit_find_model_by_model_id(rows, "model-b")
+    let c = cit_find_model_by_model_id(rows, "model-c")
+    assert a is .Some(row_a) && row_a.label == "Model A" && row_a.context_description.is_none()
+    assert b is .Some(row_b) && row_b.label == "Model B" && row_b.context_description.is_none()
+    assert c is .Some(row_c) && row_c.label == "Model C" && row_c.context_description == .Some("272K")
+}
+
+test "choice index menu: refreshes localized selector search tokens when the same capability changes locale" {
+    let provider = ChoiceIndexProvider { kind: "agent", label: "Agent", capabilities: cit_family_caps() }
+    assert cit_family_search(provider, cit_catalog("en"), "Lead") == ["pair-a-x"]
+    assert cit_family_search(provider, cit_catalog("en"), "Principal").is_empty()
+    assert cit_family_search(provider, cit_catalog("fr"), "Principal") == ["pair-a-x"]
+    assert cit_family_search(provider, cit_catalog("fr"), "Lead").is_empty()
+    assert cit_family_search(provider, cit_catalog("en"), "Lead") == ["pair-a-x"]
+    assert cit_family_search(provider, cit_catalog("en"), "Principal").is_empty()
+}
+
+test "choice index menu: refreshes exact favorite and recent labels without changing family membership or shortcut semantics" {
+    let providers: Vec<ChoiceIndexProvider> = [
+        ChoiceIndexProvider {
+            kind: "agent", label: "Agent",
+            capabilities: cit_family_caps().replace("\"effort\":\"low\"", "\"effort\":\"xhigh\"")
+        },
+        cit_provider("other", "Other", "[{\"id\":\"solo\",\"label\":\"Solo\"}]")
+    ]
+    let favorites: Vec<protocol.ChoiceIndexRef> = [protocol.ChoiceIndexRef { agent_kind: "agent", model_id: "pair-a-x-fast" }]
+    let recents: Vec<protocol.ChoiceIndexRef> = [
+        protocol.ChoiceIndexRef { agent_kind: "agent", model_id: "pair-a-x-fast" },
+        protocol.ChoiceIndexRef { agent_kind: "agent", model_id: "pair-a-y" },
+        protocol.ChoiceIndexRef { agent_kind: "agent", model_id: "pair-b-x" }
+    ]
+    let input = ChoiceIndexMenuInput {
+        providers: providers.clone(), search: "", favorites: favorites.clone(),
+        recents: recents.clone(), recents_limit: 1
+    }
+    let en_rows = cit_model_rows(choice_index_build_provider_model_items(input, cit_catalog("en")))
+    let en_fav = cit_find_model(en_rows, "fav:agent:pair-a-x-fast")
+    let en_recent = cit_find_model(en_rows, "recent:agent:pair-a-y")
+    assert en_fav is .Some(row) && row.label == "Fusion · Alpha · X · Fast · Extra High"
+    assert en_recent is .Some(row) && row.label == "Fusion · Alpha · Y · Extra High"
+    let fr_rows = cit_model_rows(choice_index_build_provider_model_items(input, cit_catalog("fr")))
+    let fr_fav = cit_find_model(fr_rows, "fav:agent:pair-a-x-fast")
+    let fr_recent = cit_find_model(fr_rows, "recent:agent:pair-a-y")
+    assert fr_fav is .Some(row) && row.label == "Fusion · Alpha · X · Rapide · Très élevé"
+    assert fr_recent is .Some(row) && row.label == "Fusion · Alpha · Y · Très élevé"
+    assert en_rows.len() == fr_rows.len()
+    for i in 0..en_rows.len() {
+        let a = en_rows[i]
+        let b = fr_rows[i]
+        assert a.id == b.id && a.model_id == b.model_id && a.provider_kind == b.provider_kind
+        assert a.provider_label == b.provider_label && a.hidden_models_key == b.hidden_models_key
+        assert a.is_favorite == b.is_favorite && a.supports_fast == b.supports_fast
+        assert a.family_model_ids.is_none() == b.family_model_ids.is_none()
+        assert a.context_description == b.context_description && a.price_line == b.price_line
+        if a.family_model_ids is .Some(ids) { assert b.family_model_ids == .Some(ids.clone()) }
+    }
+    assert cit_rows_equal_except_label(fr_rows, en_rows)
+    let recent_ids: Vec<str> = []
+    for row in fr_rows.clone() {
+        if row.id.starts_with("recent:") { recent_ids.push(row.model_id.clone()) }
+    }
+    assert recent_ids == ["pair-a-y"]
+    assert fr_fav is .Some(fav_row) && fav_row.model_id == "pair-a-x-fast" && fav_row.is_favorite
+    assert fr_fav is .Some(fav_row) && fav_row.family_model_ids.is_none()
+    assert fr_rows[0].id == "fav:agent:pair-a-x-fast"
+    let family_row = cit_find_model(en_rows, "model:agent:pair-a-x")
+    assert family_row is .Some(row) && row.family_model_ids == .Some(["pair-a-x", "pair-a-x-fast", "pair-a-y", "pair-b-x"])
+    let again_rows = cit_model_rows(choice_index_build_provider_model_items(input2(providers, favorites, recents), cit_catalog("en")))
+    assert again_rows.len() == en_rows.len()
+    assert cit_rows_equal(again_rows, en_rows)
+}
+
+priv fn input2(
+    providers: Vec<ChoiceIndexProvider>,
+    favorites: Vec<protocol.ChoiceIndexRef>,
+    recents: Vec<protocol.ChoiceIndexRef>,
+) -> ChoiceIndexMenuInput {
+    ChoiceIndexMenuInput {
+        providers: providers.clone(), search: "", favorites: favorites.clone(),
+        recents: recents.clone(), recents_limit: 1
+    }
+}
+
+test "choice index menu: collapses family members into one labeled family row and keeps other choices" {
+    let provider = ChoiceIndexProvider { kind: "agent", label: "Agent", capabilities: cit_family_caps() }
+    let items = choice_index_build_provider_model_items(ChoiceIndexMenuInput {
+        providers: [provider], search: ""
+    }, cit_catalog("en"))
+    let rows = cit_model_rows(items)
+    assert cit_model_ids(rows) == ["adaptive", "pair-a-x"]
+    assert rows[1].label == "Fusion"
+    assert rows[1].family_model_ids == .Some(["pair-a-x", "pair-a-x-fast", "pair-a-y", "pair-b-x"])
+    assert cit_header_labels(items, .HeaderSub).is_empty()
+}
+
+test "choice index menu: searches the family row by its label and selector options, still one row" {
+    let provider = ChoiceIndexProvider { kind: "agent", label: "Agent", capabilities: cit_family_caps() }
+    for query in ["fusion", "beta", "x", "fast"] {
+        let rows = cit_model_rows(choice_index_build_provider_model_items(ChoiceIndexMenuInput {
+            providers: [provider.clone()], search: query.clone()
+        }, cit_catalog("en")))
+        assert cit_model_ids(rows) == ["pair-a-x"]
+    }
+    let member_rows = cit_model_rows(choice_index_build_provider_model_items(ChoiceIndexMenuInput {
+        providers: [provider], search: "pair-a-x-fast"
+    }, cit_catalog("en")))
+    assert member_rows.is_empty()
+}
+
+test "choice index menu: labels favorite member rows with the family summary plus encoded Effort/Fast at an exact id" {
+    let provider = ChoiceIndexProvider { kind: "agent", label: "Agent", capabilities: cit_family_caps() }
+    let items = choice_index_build_provider_model_items(ChoiceIndexMenuInput {
+        providers: [provider], search: "",
+        favorites: [protocol.ChoiceIndexRef { agent_kind: "agent", model_id: "pair-a-x-fast" }]
+    }, cit_catalog("en"))
+    let fav_row = cit_find_model_by_model_id(cit_model_rows(items), "pair-a-x-fast")
+    let .Some(row) = fav_row else { assert false; return }
+    assert row.id == "model-exact:agent:pair-a-x-fast"
+    assert row.label == "Fusion · Alpha · X · Fast · Low"
+    assert row.is_favorite
+    assert row.sub_provider_label.is_none()
+    assert row.family_model_ids.is_none()
+}
+
+test "choice index menu: emits a distinct exact row for a favorite of the family representative" {
+    let provider = ChoiceIndexProvider { kind: "agent", label: "Agent", capabilities: cit_family_caps() }
+    let items = choice_index_build_provider_model_items(ChoiceIndexMenuInput {
+        providers: [provider.clone()], search: "",
+        favorites: [protocol.ChoiceIndexRef { agent_kind: "agent", model_id: "pair-a-x" }]
+    }, cit_catalog("en"))
+    let rows = cit_model_rows(items)
+    let family_row = cit_find_model(rows, "model:agent:pair-a-x")
+    assert family_row is .Some(_)
+    let exact_row = cit_find_model(rows, "model-exact:agent:pair-a-x")
+    let .Some(row) = exact_row else { assert false; return }
+    assert row.model_id == "pair-a-x" && row.family_model_ids.is_none() && row.is_favorite
+    assert row.label == "Fusion · Alpha · X · Low"
+    let searched = cit_model_rows(choice_index_build_provider_model_items(ChoiceIndexMenuInput {
+        providers: [provider], search: "fusion",
+        favorites: [protocol.ChoiceIndexRef { agent_kind: "agent", model_id: "pair-a-x" }]
+    }, cit_catalog("en")))
+    assert cit_find_model(searched, "model-exact:agent:pair-a-x") is .Some(_)
+}
+
+test "choice index menu: keeps raw rows and labels untouched when the surface declares no relation" {
+    let provider = ChoiceIndexProvider {
+        kind: "agent", label: "Agent",
+        capabilities: cit_caps("[{\"id\":\"pair-a-x\",\"label\":\"Fusion (Alpha Low + X)\"},{\"id\":\"pair-a-x-fast\",\"label\":\"Fusion (Alpha Low + X Fast)\"},{\"id\":\"pair-a-y\",\"label\":\"Fusion (Alpha Low + Y)\"},{\"id\":\"pair-b-x\",\"label\":\"Fusion (Beta Low + X)\"}]")
+    }
+    let rows = cit_model_rows(choice_index_build_provider_model_items(ChoiceIndexMenuInput {
+        providers: [provider], search: ""
+    }, cit_catalog("en")))
+    assert cit_model_ids(rows) == ["pair-a-x", "pair-a-x-fast", "pair-a-y", "pair-b-x"]
+    assert rows[0].label == "Fusion (Alpha Low + X)"
+}
+
+test "choice index menu: shows an exact row's own provider price and omits rows with unknown terms" {
+    let provider = ChoiceIndexProvider {
+        kind: "pricing-rows-fixture", label: "Fixture",
+        capabilities: cit_caps("[{\"id\":\"priced\",\"label\":\"Priced\",\"description\":\"$5 in / $25 out\"},{\"id\":\"mystery\",\"label\":\"Mystery\",\"description\":\"ask your accountant\"},{\"id\":\"metric\",\"label\":\"Metric\",\"description\":\"custom metric\"}]")
+    }
+    let facts = cit_pricing_facts()
+    facts.push(protocol.ChoiceIndexDescriptionFact {
+        kind: "pricing-rows-fixture", description: "custom metric",
+        hint: "Custom metric", price: .None
+    })
+    let rows = cit_model_rows(choice_index_build_provider_model_items(ChoiceIndexMenuInput {
+        providers: [provider], search: "", description_facts: facts
+    }, cit_catalog("en")))
+    let priced = cit_find_model_by_model_id(rows, "priced")
+    let mystery = cit_find_model_by_model_id(rows, "mystery")
+    let metric = cit_find_model_by_model_id(rows, "metric")
+    assert priced is .Some(row) && row.price_line == .Some("$5 / $25 · 1M")
+    assert mystery is .Some(row) && row.price_line.is_none()
+    assert metric is .Some(row) && row.price_line == .Some("Custom metric")
+}
+
+test "choice index menu: aggregates a family row's price range only when every member's price is known" {
+    let facts = cit_pricing_facts()
+    let full = ChoiceIndexProvider {
+        kind: "pricing-rows-fixture", label: "Fixture",
+        capabilities: cit_priced_family_caps(true)
+    }
+    let full_rows = cit_model_rows(choice_index_build_provider_model_items(ChoiceIndexMenuInput {
+        providers: [full], search: "", description_facts: facts.clone()
+    }, cit_catalog("en")))
+    let family_row = cit_find_model_by_model_id(full_rows, "pair-a-x")
+    assert family_row is .Some(row) && row.family_model_ids.is_some() && row.price_line == .Some("$0–3 / $0–6 · 1M")
+    let partial = ChoiceIndexProvider {
+        kind: "pricing-rows-fixture", label: "Fixture",
+        capabilities: cit_priced_family_caps(false)
+    }
+    let partial_rows = cit_model_rows(choice_index_build_provider_model_items(ChoiceIndexMenuInput {
+        providers: [partial], search: "", description_facts: facts
+    }, cit_catalog("en")))
+    let partial_row = cit_find_model_by_model_id(partial_rows, "pair-a-x")
+    assert partial_row is .Some(row) && row.family_model_ids.is_some() && row.price_line.is_none()
+
+    let component_terms = protocol.ChoiceIndexPriceTerms {
+        input_min: 10.0, input_max: 10.0, output_min: 50.0, output_max: 50.0, free: false,
+        label_key: .Some("Primary rate"),
+        components: [protocol.ChoiceIndexPriceComponent {
+            label_key: "Extra rate",
+            terms: protocol.ChoiceIndexPriceTerms { free: true }
+        }]
+    }
+    let labels: Vec<protocol.ChoiceIndexPriceLabel> = [
+        protocol.ChoiceIndexPriceLabel { key: "Primary rate", text: "Primary rate" },
+        protocol.ChoiceIndexPriceLabel { key: "Extra rate", text: "Extra rate" }
+    ]
+    assert protocol.choice_index_format_price_hint(component_terms, "Free", labels) ==
+        "Primary rate: $10 / $50 · 1M · Extra rate: Free"
+    let larger = component_terms.clone()
+    larger.input_max = 20.0
+    larger.output_max = 60.0
+    let union_pair: Vec<protocol.ChoiceIndexPriceTerms> = [component_terms.clone(), larger]
+    let merged = protocol.choice_index_union_price_terms(union_pair)
+    let .Some(merged_terms) = merged else { assert false; return }
+    assert protocol.choice_index_format_price_hint(merged_terms, "Free", labels) ==
+        "Primary rate: $10–20 / $50–60 · 1M · Extra rate: Free"
+    let other_primary = component_terms.clone()
+    other_primary.label_key = .Some("Other primary")
+    let primary_mismatch: Vec<protocol.ChoiceIndexPriceTerms> = [component_terms.clone(), other_primary]
+    assert protocol.choice_index_union_price_terms(primary_mismatch).is_none()
+    let other_component = component_terms.clone()
+    other_component.components[0].label_key = "Other component"
+    let component_mismatch: Vec<protocol.ChoiceIndexPriceTerms> = [component_terms.clone(), other_component]
+    assert protocol.choice_index_union_price_terms(component_mismatch).is_none()
+}
+
+priv fn cit_assert_exact_favorite_price(model_id: str, price: str) -> bool {
+    let facts = cit_pricing_facts()
+    let provider = ChoiceIndexProvider {
+        kind: "pricing-rows-fixture", label: "Fixture",
+        capabilities: cit_priced_family_caps(true)
+    }
+    let items = choice_index_build_provider_model_items(ChoiceIndexMenuInput {
+        providers: [provider], search: "",
+        favorites: [protocol.ChoiceIndexRef { agent_kind: "pricing-rows-fixture", model_id: model_id.clone() }],
+        description_facts: facts
+    }, cit_catalog("en"))
+    let rows = cit_model_rows(items)
+    let exact = cit_find_model(rows, "model-exact:pricing-rows-fixture:${model_id}")
+    assert exact is .Some(row) && row.price_line == .Some(price.clone())
+    let family = cit_find_family_row(rows)
+    family is .Some(row) && row.price_line == .Some("$0–3 / $0–6 · 1M")
+}
+
+test "choice index menu: keeps exact favorites on their own price beside the family range" {
+    assert cit_assert_exact_favorite_price("pair-a-x", "$1 / $2 · 1M")
+    assert cit_assert_exact_favorite_price("pair-b-x", "Free")
+}
+
+test "choice index menu: separates provider-declared primary choices above regular models without changing exact IDs" {
+    let provider = ChoiceIndexProvider {
+        kind: "primary-fixture", label: "Fixture",
+        primary_models: ["auto", "pair", "absent", "pair"],
+        capabilities: cit_caps("[{\"id\":\"regular\",\"label\":\"Regular\"},{\"id\":\"pair\",\"label\":\"Pair\"},{\"id\":\"auto\",\"label\":\"Auto\"}]")
+    }
+    let rows = choice_index_build_provider_model_items(ChoiceIndexMenuInput {
+        providers: [provider.clone()], search: ""
+    }, cit_catalog("en"))
+    assert cit_model_ids(rows) == ["auto", "pair", "regular"]
+    assert cit_ids(rows) == ["model:primary-fixture:auto", "model:primary-fixture:pair", "models:primary-fixture", "model:primary-fixture:regular"]
+    let search_rows = choice_index_build_provider_model_items(ChoiceIndexMenuInput {
+        providers: [provider.clone()], search: "Regular"
+    }, cit_catalog("en"))
+    assert cit_model_ids(search_rows) == ["regular"]
+    assert cit_header_ids(search_rows, .HeaderPlain).is_empty()
+    provider.capabilities = cit_caps("[{\"id\":\"regular\",\"label\":\"Regular\"},{\"id\":\"pair\",\"label\":\"Pair\"}]")
+    let updated = choice_index_build_provider_model_items(ChoiceIndexMenuInput {
+        providers: [provider], search: ""
+    }, cit_catalog("en"))
+    assert cit_model_ids(updated) == ["pair", "regular"]
+}
+
+test "choice index menu: removes primary group headers while retaining regular model groups" {
+    let provider = ChoiceIndexProvider {
+        kind: "grouped-primary-fixture", label: "Fixture",
+        primary_models: ["pair"],
+        capabilities: r#"{"models":[{"id":"pair","label":"Pair"},{"id":"regular","label":"Regular"}],"efforts":[],"modelEfforts":{},"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"supportsResume":true,"supportsDirectInput":true,"liveInputMode":"terminal","presentationMode":"terminal","settingDefs":[],"modelSubProvider":{"pair":"workflow","regular":"standard"},"subProviders":[{"id":"workflow","label":"Workflow"},{"id":"standard","label":"Standard"}]}"#
+    }
+    let rows = choice_index_build_provider_model_items(ChoiceIndexMenuInput {
+        providers: [provider], search: ""
+    }, cit_catalog("en"))
+    let workflow_header = false
+    let standard_header = false
+    for row in rows.clone() {
+        if row.kind is .HeaderSub && row.sub_id == "workflow" { workflow_header = true }
+        if row.kind is .HeaderSub && row.sub_id == "standard" { standard_header = true }
+    }
+    assert !workflow_header && standard_header
+    assert rows[0].id == "model:grouped-primary-fixture:pair"
+    let has_models = rows.any { row => row.id == "models:grouped-primary-fixture" }
+    assert has_models
+}
+
+test "choice index menu: excludes defaultHiddenModels from shortcut sections until unhidden" {
+    let provider = ChoiceIndexProvider {
+        kind: "default-hidden-shortcuts", label: "Default Hidden",
+        capabilities: r#"{"models":[{"id":"visible-model","label":"Visible Model"}],"efforts":[],"modelEfforts":{},"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"supportsResume":true,"supportsDirectInput":true,"liveInputMode":"terminal","presentationMode":"terminal","settingDefs":[],"defaultHiddenModels":["hidden-default"]}"#
+    }
+    let other = cit_provider("other-shortcuts", "Other", "[{\"id\":\"other-model\",\"label\":\"Other Model\"}]")
+    let favorites: Vec<protocol.ChoiceIndexRef> = [protocol.ChoiceIndexRef { agent_kind: "default-hidden-shortcuts", model_id: "hidden-default" }]
+    let recents: Vec<protocol.ChoiceIndexRef> = [protocol.ChoiceIndexRef { agent_kind: "default-hidden-shortcuts", model_id: "hidden-default" }]
+    let default_rows = choice_index_build_provider_model_items(ChoiceIndexMenuInput {
+        providers: [provider.clone(), other.clone()], search: "",
+        favorites: favorites.clone(), recents: recents
+    }, cit_catalog("en"))
+    for row in cit_model_rows(default_rows) {
+        assert row.model_id != "hidden-default"
+    }
+    let visibility_key = ""
+    for row in cit_model_rows(default_rows) {
+        if row.provider_kind == "default-hidden-shortcuts" {
+            visibility_key = row.hidden_models_key.clone()
+            break
+        }
+    }
+    assert !visibility_key.is_empty()
+    let unhidden = choice_index_build_provider_model_items(ChoiceIndexMenuInput {
+        providers: [provider, other], search: "", favorites,
+        hidden_models: [ChoiceIndexHiddenModels { key: visibility_key, hidden: [] }]
+    }, cit_catalog("en"))
+    let mut_found = false
+    for row in cit_model_rows(unhidden) {
+        if row.model_id == "hidden-default" { mut_found = true }
+    }
+    assert mut_found
+}
+
+test "choice index menu: orders declared sub-providers before ungrouped models without duplicating the Models divider" {
+    let provider = ChoiceIndexProvider {
+        kind: "sub-first-fixture", label: "Sub First",
+        show_sub_providers_before_ungrouped: true, primary_models: ["primary-choice"],
+        capabilities: r#"{"models":[{"id":"primary-choice","label":"Primary Choice"},{"id":"group-a","label":"Group A"},{"id":"group-b","label":"Group B"},{"id":"ungrouped-1","label":"Ungrouped 1"}],"efforts":[],"modelEfforts":{},"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"supportsResume":true,"supportsDirectInput":true,"liveInputMode":"terminal","presentationMode":"terminal","settingDefs":[],"subProviders":[{"id":"featured","label":"Featured"}],"modelSubProvider":{"group-a":"featured","group-b":"featured"}}"#
+    }
+    let rows = choice_index_build_provider_model_items(ChoiceIndexMenuInput {
+        providers: [provider.clone()], search: ""
+    }, cit_catalog("en"))
+    assert cit_ids(rows) == [
+        "model:sub-first-fixture:primary-choice",
+        "sub:sub-first-fixture:featured",
+        "model:sub-first-fixture:group-a",
+        "model:sub-first-fixture:group-b",
+        "models:sub-first-fixture",
+        "model:sub-first-fixture:ungrouped-1"
+    ]
+    provider.capabilities = r#"{"models":[{"id":"primary-choice","label":"Primary Choice"},{"id":"group-a","label":"Group A"},{"id":"group-b","label":"Group B"}],"efforts":[],"modelEfforts":{},"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"supportsResume":true,"supportsDirectInput":true,"liveInputMode":"terminal","presentationMode":"terminal","settingDefs":[],"subProviders":[{"id":"featured","label":"Featured"}],"modelSubProvider":{"group-a":"featured","group-b":"featured"}}"#
+    let no_ungrouped = choice_index_build_provider_model_items(ChoiceIndexMenuInput {
+        providers: [provider.clone()], search: ""
+    }, cit_catalog("en"))
+    assert cit_ids(no_ungrouped) == [
+        "model:sub-first-fixture:primary-choice",
+        "models:sub-first-fixture",
+        "sub:sub-first-fixture:featured",
+        "model:sub-first-fixture:group-a",
+        "model:sub-first-fixture:group-b"
+    ]
+    provider.capabilities = r#"{"models":[{"id":"primary-choice","label":"Primary Choice"},{"id":"ungrouped-1","label":"Ungrouped 1"}],"efforts":[],"modelEfforts":{},"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"supportsResume":true,"supportsDirectInput":true,"liveInputMode":"terminal","presentationMode":"terminal","settingDefs":[],"modelSubProvider":{}}"#
+    let only_ungrouped = choice_index_build_provider_model_items(ChoiceIndexMenuInput {
+        providers: [provider], search: ""
+    }, cit_catalog("en"))
+    assert cit_ids(only_ungrouped) == [
+        "model:sub-first-fixture:primary-choice",
+        "models:sub-first-fixture",
+        "model:sub-first-fixture:ungrouped-1"
+    ]
+}
+
+// ---- suite 144: ProviderModelMenu/parts/crewPickerItems.test.ts ----
+
+test "crew picker sections: puts crew shortcuts alongside models above fixed rows and deduplicates favorites from recent" {
+    let crews: Vec<protocol.CrewPolicySaved> = [
+        cit_crew("starred", .Some(true), .Some(30)),
+        cit_crew("used", .None, .Some(20))
+    ]
+    let crew_rows: Vec<ChoiceIndexItem> = [cit_crew_row(crews[0].clone()), cit_crew_row(crews[1].clone())]
+    let model_items: Vec<ChoiceIndexItem> = [cit_recent_model("latest", .Some(25)), cit_recent_model("older", .Some(10))]
+    let rows = choice_index_with_crew_picker_items(model_items, crew_rows, [], crews, cit_catalog("en"))
+    assert cit_ids(rows) == [
+        "header:fav",
+        "fav:crew:starred",
+        "header:recent",
+        "recent:example:latest",
+        "recent:crew:used",
+        "recent:example:older",
+        "header-crews",
+        "crew:starred",
+        "crew:used"
+    ]
+    let seen = Set.new<str>()
+    for row in rows { assert seen.insert(row.id.clone()) }
+}
+
+test "crew picker sections: omits filtered or deleted crews and retains pre-timestamp model history order" {
+    let crews: Vec<protocol.CrewPolicySaved> = [
+        cit_crew("hidden", .Some(true), .None),
+        cit_crew("used", .None, .Some(20))
+    ]
+    let model_items: Vec<ChoiceIndexItem> = [cit_recent_model("b", .None), cit_recent_model("a", .None)]
+    let rows = choice_index_with_crew_picker_items(model_items, [], [], crews, cit_catalog("en"))
+    assert cit_ids(rows) == ["header:recent", "recent:example:b", "recent:example:a"]
+}
+
+test "crew picker sections: keeps inline favorites in a locked provider list" {
+    let saved = cit_crew("saved", .None, .None)
+    let inline_favorite = ChoiceIndexItem {
+        kind: .Model, id: "model:example:lead", provider_kind: "example",
+        provider_key: "example", hidden_models_key: "example", provider_label: "Example",
+        model_id: "lead", label: "lead", is_favorite: true,
+        favorite_ref: .Some(protocol.ChoiceIndexRef { agent_kind: "example", model_id: "lead" })
+    }
+    let rows = choice_index_with_crew_picker_items(
+        [inline_favorite], [cit_crew_row(saved)], [], [saved], cit_catalog("en")
+    )
+    assert cit_ids(rows) == ["header-crews", "crew:saved", "model:example:lead"]
+}
+
+test "crew picker sections: caps the combined recent section at five entries" {
+    let crews: Vec<protocol.CrewPolicySaved> = []
+    let crew_rows: Vec<ChoiceIndexItem> = []
+    for i in 0..6 {
+        let crew = cit_crew("${i}", .None, .Some(i))
+        crew_rows.push(cit_crew_row(crew))
+        crews.push(crew)
+    }
+    let rows = choice_index_with_crew_picker_items(
+        [cit_recent_model("latest", .Some(10))], crew_rows, [], crews, cit_catalog("en")
+    )
+    let recent_ids: Vec<str> = []
+    for i in 1..6 { recent_ids.push(rows[i].id.clone()) }
+    assert recent_ids == [
+        "recent:example:latest",
+        "recent:crew:5",
+        "recent:crew:4",
+        "recent:crew:3",
+        "recent:crew:2"
+    ]
+    assert rows[6].kind is .HeaderCrews
+}
+
+// ---- suite 145: ProviderModelMenu/parts/modelShortcutLabel.test.ts (menu cases) ----
+
+test "choice index menu: sets supportsFast only on models listed in fastModels" {
+    let provider = ChoiceIndexProvider {
+        kind: "alpha", label: "Alpha",
+        capabilities: r#"{"models":[{"id":"model-a","label":"Model A"},{"id":"model-b","label":"Model B"}],"efforts":[],"modelEfforts":{},"fastModels":["model-a"],"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"supportsResume":true,"supportsDirectInput":true,"liveInputMode":"terminal","presentationMode":"terminal","settingDefs":[]}"#
+    }
+    let rows = cit_model_rows(choice_index_build_provider_model_items(ChoiceIndexMenuInput {
+        providers: [provider], search: ""
+    }, cit_catalog("en")))
+    let fast_row = cit_find_model_by_model_id(rows, "model-a")
+    let other_row = cit_find_model_by_model_id(rows, "model-b")
+    assert fast_row is .Some(row) && row.supports_fast == .Some(true)
+    assert other_row is .Some(row) && row.supports_fast.is_none()
+}
+
+test "choice index menu: suppresses supportsFast when fastDisabledReason is set" {
+    let provider = ChoiceIndexProvider {
+        kind: "alpha", label: "Alpha",
+        capabilities: r#"{"models":[{"id":"model-a","label":"Model A"},{"id":"model-b","label":"Model B"}],"efforts":[],"modelEfforts":{},"fastModels":["model-a"],"fastDisabledReason":"Disabled by org","modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"supportsResume":true,"supportsDirectInput":true,"liveInputMode":"terminal","presentationMode":"terminal","settingDefs":[]}"#
+    }
+    let rows = cit_model_rows(choice_index_build_provider_model_items(ChoiceIndexMenuInput {
+        providers: [provider], search: ""
+    }, cit_catalog("en")))
+    let fast_row = cit_find_model_by_model_id(rows, "model-a")
+    assert fast_row is .Some(row) && row.supports_fast.is_none()
+}
+
+test "choice index menu: carries supportsFast onto aggregated favorites rows" {
+    let provider = ChoiceIndexProvider {
+        kind: "alpha", label: "Alpha",
+        capabilities: r#"{"models":[{"id":"model-a","label":"Model A"},{"id":"model-b","label":"Model B"}],"efforts":[],"modelEfforts":{},"fastModels":["model-a"],"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"supportsResume":true,"supportsDirectInput":true,"liveInputMode":"terminal","presentationMode":"terminal","settingDefs":[]}"#
+    }
+    let other = ChoiceIndexProvider {
+        kind: "beta", label: "Beta",
+        capabilities: cit_caps("[]")
+    }
+    let items = choice_index_build_provider_model_items(ChoiceIndexMenuInput {
+        providers: [provider, other], search: "",
+        favorites: [protocol.ChoiceIndexRef { agent_kind: "alpha", model_id: "model-a" }]
+    }, cit_catalog("en"))
+    let favorite_row = cit_find_model(items, "fav:alpha:model-a")
+    assert favorite_row is .Some(row) && row.supports_fast == .Some(true)
+}
+
+test "choice index menu: places declared rank before lower rank and unknown providers" {
+    let providers: Vec<ChoiceIndexProvider> = [
+        cit_simple_provider("custom", "Custom"),
+        cit_simple_provider("beta", "Beta"),
+        cit_simple_provider("alpha", "Alpha"),
+        cit_simple_provider("gamma", "Gamma")
+    ]
+    let ranks: Vec<ChoiceIndexProviderRank> = [cit_rank("alpha", 20), cit_rank("beta", 40), cit_rank("gamma", 50)]
+    assert cit_header_kinds(providers, [], ranks) == ["alpha", "beta", "gamma", "custom"]
+}
+
+test "choice index menu: keeps user order as a prefix and sorts its missing tail from manifests" {
+    let providers: Vec<ChoiceIndexProvider> = [
+        cit_simple_provider("custom", "Custom"),
+        cit_simple_provider("beta", "Beta"),
+        cit_simple_provider("alpha", "Alpha"),
+        cit_simple_provider("gamma", "Gamma")
+    ]
+    let ranks: Vec<ChoiceIndexProviderRank> = [cit_rank("alpha", 20), cit_rank("beta", 40), cit_rank("gamma", 50)]
+    assert cit_header_kinds(providers, ["custom", "gamma"], ranks) == ["custom", "gamma", "alpha", "beta"]
+}
+
+test "choice index menu: keeps curated shortcut labels consistent while searching" {
+    let alpha = ChoiceIndexProvider {
+        kind: "alpha", label: "Alpha",
+        capabilities: cit_caps("[{\"id\":\"bundle-5.5\",\"label\":\"5.5\"},{\"id\":\"bundle-5.4-mini\",\"label\":\"5.4 Mini\"}]")
+    }
+    let beta = ChoiceIndexProvider {
+        kind: "beta", label: "Beta",
+        capabilities: cit_caps("[{\"id\":\"item-2.5\",\"label\":\"Item 2.5\"},{\"id\":\"bundle-5.5\",\"label\":\"5.5\"}]")
+    }
+    let favorites: Vec<protocol.ChoiceIndexRef> = [protocol.ChoiceIndexRef { agent_kind: "alpha", model_id: "bundle-5.5" }]
+    let recents: Vec<protocol.ChoiceIndexRef> = [protocol.ChoiceIndexRef { agent_kind: "alpha", model_id: "bundle-5.4-mini" }]
+    for search in ["", "bundle"] {
+        let items = choice_index_build_provider_model_items(ChoiceIndexMenuInput {
+            providers: [alpha.clone(), beta.clone()], search: search.clone(),
+            favorites: favorites.clone(), recents: recents.clone()
+        }, cit_catalog("en"))
+        let pairs: Vec<str> = []
+        for row in cit_model_rows(items) {
+            if row.provider_kind == "alpha" {
+                pairs.push(row.id.clone())
+                pairs.push(row.label.clone())
+            }
+        }
+        assert pairs == [
+            "fav:alpha:bundle-5.5", "5.5",
+            "recent:alpha:bundle-5.4-mini", "5.4 Mini",
+            "model:alpha:bundle-5.5", "5.5",
+            "model:alpha:bundle-5.4-mini", "5.4 Mini"
+        ]
+    }
+}
+
+test "choice index menu: resolves bracket-variant favorites against grouped base model rows" {
+    let alpha = ChoiceIndexProvider {
+        kind: "alpha", label: "Alpha",
+        capabilities: cit_caps("[{\"id\":\"bundle-2.5\",\"label\":\"Bracket Model 2.5\"}]")
+    }
+    let beta = ChoiceIndexProvider {
+        kind: "beta", label: "Beta",
+        capabilities: cit_caps("[{\"id\":\"item-2.5\",\"label\":\"Item 2.5\"}]")
+    }
+    let items = choice_index_build_provider_model_items(ChoiceIndexMenuInput {
+        providers: [alpha, beta], search: "",
+        favorites: [protocol.ChoiceIndexRef {
+            agent_kind: "alpha", model_id: "bundle-2.5[fast=true]"
+        }]
+    }, cit_catalog("en"))
+    let favorite = cit_find_model_by_model_id(cit_model_rows(items), "bundle-2.5[fast=true]")
+    assert favorite is .Some(row) && row.label == "Bracket Model 2.5"
+}
+
+test "choice index menu: hides explicit model visibility exclusions but preserves custom model refs" {
+    let alpha = ChoiceIndexProvider {
+        kind: "alpha", label: "Alpha",
+        capabilities: cit_caps("[{\"id\":\"base-5.5\",\"label\":\"Base 5.5\"},{\"id\":\"base-5.4-mini\",\"label\":\"Base 5.4 Mini\"}]")
+    }
+    let beta = ChoiceIndexProvider {
+        kind: "beta", label: "Beta",
+        capabilities: cit_caps("[{\"id\":\"item-2.5\",\"label\":\"Item 2.5\"},{\"id\":\"base-5.5\",\"label\":\"Base 5.5\"}]")
+    }
+    let favorites: Vec<protocol.ChoiceIndexRef> = [
+        protocol.ChoiceIndexRef { agent_kind: "alpha", model_id: "base-5.5" },
+        protocol.ChoiceIndexRef { agent_kind: "alpha", model_id: "hidden-model" },
+        protocol.ChoiceIndexRef { agent_kind: "alpha", model_id: "custom-model" }
+    ]
+    let recents: Vec<protocol.ChoiceIndexRef> = [protocol.ChoiceIndexRef { agent_kind: "beta", model_id: "custom-recent" }]
+    let items = choice_index_build_provider_model_items(ChoiceIndexMenuInput {
+        providers: [alpha, beta], search: "", favorites, recents,
+        hidden_models: [ChoiceIndexHiddenModels { key: "alpha", hidden: ["hidden-model"] }]
+    }, cit_catalog("en"))
+    let rows = cit_model_rows(items)
+    let has_fav = false
+    let has_hidden = false
+    let has_custom = false
+    let has_recent = false
+    for row in rows {
+        if row.kind is .Model && row.id == "fav:alpha:base-5.5" { has_fav = true }
+        if row.model_id == "hidden-model" { has_hidden = true }
+        if row.model_id == "custom-model" { has_custom = true }
+        if row.model_id == "custom-recent" { has_recent = true }
+    }
+    assert has_fav && !has_hidden && has_custom && has_recent
+}
+
+test "choice index menu: keeps alternate presentation surfaces as separate provider sections" {
+    let cli = ChoiceIndexProvider {
+        kind: "alpha", label: "Alpha CLI", presentation_mode: "terminal",
+        model_picker_key: "alpha:terminal", hidden_models_key: "alpha",
+        capabilities: cit_caps("[{\"id\":\"bundle-2.5\",\"label\":\"Bundle 2.5\"},{\"id\":\"bundle-5.5\",\"label\":\"Bundle 5.5\"}]")
+    }
+    let gui = ChoiceIndexProvider {
+        kind: "alpha", label: "Alpha", presentation_mode: "gui",
+        model_picker_key: "alpha:gui", hidden_models_key: "alpha-acp",
+        capabilities: cit_caps("[{\"id\":\"bundle-5.5[context=272k,reasoning=medium,fast=false]\",\"label\":\"Bundle 5.5 · 272K · Medium\"}]")
+    }
+    let items = choice_index_build_provider_model_items(ChoiceIndexMenuInput {
+        providers: [cli, gui], search: ""
+    }, cit_catalog("en"))
+    let headers = cit_header_ids(items, .HeaderProvider)
+    let header_labels = cit_header_labels(items, .HeaderProvider)
+    let header_keys: Vec<str> = []
+    for item in items.clone() {
+        if item.kind is .HeaderProvider { header_keys.push(item.hidden_models_key.clone()) }
+    }
+    assert headers.len() == 2
+    assert header_labels == ["Alpha CLI", "Alpha"]
+    assert header_keys == ["alpha", "alpha-acp"]
+    assert cit_ids(cit_model_rows(items)) == [
+        "model:alpha:terminal:bundle-2.5",
+        "model:alpha:terminal:bundle-5.5",
+        "model:alpha:gui:bundle-5.5[context=272k,reasoning=medium,fast=false]"
+    ]
+}
+
+test "choice index menu: keeps named-runtime visibility scoped to the profile" {
+    let alpha = cit_simple_provider("alpha", "Alpha")
+    let runtime = ChoiceIndexProvider {
+        kind: "profile:work", label: "Profile Day job", presentation_mode: "gui",
+        runtime_variant: "aux", grouped_runtime_label: "Aux",
+        capabilities: r#"{"models":[{"id":"bundle-1","label":"Bundle 1"}],"efforts":[],"modelEfforts":{},"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"supportsResume":true,"supportsDirectInput":true,"liveInputMode":"server","presentationMode":"gui","settingDefs":[],"runtimeLabel":"Aux","showRuntimeLabelInPicker":false}"#
+    }
+    let items = choice_index_build_provider_model_items(ChoiceIndexMenuInput {
+        providers: [alpha, runtime], search: ""
+    }, cit_catalog("en"))
+    let header_label = ""
+    for item in items.clone() {
+        if item.kind is .HeaderProvider && item.provider_kind == "profile:work" {
+            header_label = item.label.clone()
+            break
+        }
+    }
+    assert header_label == "Profile Day job"
+    let row = cit_find_model_by_model_id(cit_model_rows(items), "bundle-1")
+    let .Some(found) = row else { assert false; return }
+    assert found.provider_kind == "profile:work"
+    assert found.provider_label == "Profile Day job"
+    assert found.hidden_models_key == "profile:work-aux"
+}
+
+// ---- suite 158: common/effortLabel.test.ts ----
+
+test "effort display labels: translates the canonical reasoning ladder and refreshes it across locale changes" {
+    let ids: Vec<str> = ["minimal", "low", "medium", "high", "max"]
+    let en = cit_catalog("en")
+    let fr = cit_catalog("fr")
+    let en_labels: Vec<str> = []
+    for id in ids { en_labels.push(crew_policy_effort_label(id, en)) }
+    assert en_labels == ["Minimal", "Low", "Medium", "High", "Max"]
+    let fr_labels: Vec<str> = []
+    for id in ids { fr_labels.push(crew_policy_effort_label(id, fr)) }
+    assert fr_labels == ["Minimal", "Faible", "Moyen", "Élevé", "Maximal"]
+    assert crew_policy_effort_label("none", fr) != "None"
+    assert crew_policy_effort_label("xHigh", fr) == "Très élevé"
+    assert crew_policy_effort_label("extra-high", fr) == "Très élevé"
+    let back: Vec<str> = []
+    for id in ids { back.push(crew_policy_effort_label(id, en)) }
+    assert back == ["Minimal", "Low", "Medium", "High", "Max"]
+}
+
+test "effort display labels: preserves native custom labels and the branded effort name" {
+    let fr = cit_catalog("fr")
+    assert crew_policy_effort_label("adaptive-custom", fr) == "Adaptive-custom"
+    assert crew_policy_effort_label("ultracode", fr) == "Ultracode"
+    assert crew_policy_effort_label("constructor", fr) == "Constructor"
+}
+
+test "effort display labels: labels the provider-chosen auto effort" {
+    let en = cit_catalog("en")
+    assert crew_policy_effort_label("auto", en) == "Auto"
+}

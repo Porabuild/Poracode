@@ -1,0 +1,8 @@
+/// Slash-command catalogue adapter over existing host agent descriptors.
+namespace state
+
+/// Read the command catalogue declared in one agent descriptor's capabilities.
+/// Older or malformed capabilities expose no commands.
+pub fn agent_slash_commands(agent: Agent) -> Vec<protocol.SlashCommand> {
+    protocol.slash_commands_from_capabilities(agent.capabilities) ?? []
+}

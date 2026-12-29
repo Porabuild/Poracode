@@ -1,0 +1,63 @@
+namespace state
+
+priv fn dct_state_caps() -> str {
+    r#"{"models":[{"id":"fast-capable","label":"Fast Capable"},{"id":"plain","label":"Plain"}],"efforts":["low","high"],"modelEfforts":{"fast-capable":["low","high"],"plain":["low","high"]},"fastModels":["fast-capable"],"thinkingModels":[],"contextSizes":[{"id":"128k","label":"128K"},{"id":"256k","label":"256K"}],"modelContextSizes":{"plain":["128k","256k"]},"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"presentationMode":"gui"}"#
+}
+
+priv fn dct_state_agent(caps: str) -> Agent {
+    Agent {
+        kind: "agent", name: "Sample", installed: true, auth: "authenticated",
+        environment: "local", presentation: "gui", capabilities: caps.clone(), raw: ""
+    }
+}
+
+test "draft choice resolves agent settings project draft and provider defaults through the state adapter" {
+    let agent = dct_state_agent(dct_state_caps())
+    let settings = r#"{"providerConfigs":{},"providerModelPreferences":{},"privacy":true}"#
+    let project = r#"{"agentKind":"agent","model":"fast-capable"}"#
+    let saved = draft_choice_saved_draft(agent, project, settings)
+    assert protocol.model_choice_json_same(saved, project)
+    let resolved = draft_choice_resolve_agent_draft(agent, project, settings, false,
+        protocol.ModelChoiceProviderSpec {}, .None)
+    let expected = r#"{"model":"fast-capable","effort":"low","fast":true,"mode":"agent","approvalPolicy":"","sandboxMode":""}"#
+    assert protocol.model_choice_json_same(resolved, expected)
+}
+
+test "draft choice restores provider preset from settings when project draft targets another agent" {
+    let agent = dct_state_agent(dct_state_caps())
+    let settings = r#"{"providerConfigs":{"agent":{"model":"plain","contextSize":"256k","effort":"high","fast":false}},"providerModelPreferences":{"agent":{"plain":{"effort":"low","fast":false}}},"privacy":false}"#
+    let project = r#"{"agentKind":"other","model":"elsewhere"}"#
+    let saved = draft_choice_saved_draft(agent, project, settings)
+    let saved_expected = r#"{"model":"plain","contextSize":"256k","effort":"low","fast":false}"#
+    assert protocol.model_choice_json_same(saved, saved_expected)
+    let resolved = draft_choice_resolve_agent_draft(agent, project, settings, false,
+        protocol.ModelChoiceProviderSpec {}, .None)
+    let expected = r#"{"model":"plain","effort":"low","contextSize":"256k","mode":"agent","approvalPolicy":"","sandboxMode":""}"#
+    assert protocol.model_choice_json_same(resolved, expected)
+}
+
+test "draft choice applies permission default collapse per show all through the state adapter" {
+    let caps = r#"{"models":[{"id":"plain","label":"Plain"}],"efforts":["low"],"modelEfforts":{"plain":["low"]},"fastModels":[],"thinkingModels":[],"modes":["agent"],"approvalPolicies":[{"id":"default","label":"Default"},{"id":"auto_edit","label":"Auto Edit"},{"id":"never","label":"YOLO"}],"sandboxModes":[],"defaultApprovalPolicy":"default","presentationMode":"gui"}"#
+    let agent = dct_state_agent(caps)
+    let settings = r#"{"providerConfigs":{},"providerModelPreferences":{}}"#
+    let project = r#"{"agentKind":"agent","model":"plain"}"#
+    let hidden = draft_choice_resolve_agent_draft(agent, project, settings, false,
+        protocol.ModelChoiceProviderSpec {}, .None)
+    let shown = draft_choice_resolve_agent_draft(agent, project, settings, true,
+        protocol.ModelChoiceProviderSpec {}, .None)
+    assert protocol.model_choice_config_parse(hidden).approval_policy == .Some("never")
+    assert protocol.model_choice_config_parse(shown).approval_policy == .Some("default")
+}
+
+test "draft choice applies host-declared normalized approval alias through the state adapter" {
+    let caps = r#"{"models":[{"id":"plain","label":"Plain"}],"efforts":["low"],"modelEfforts":{"plain":["low"]},"fastModels":[],"thinkingModels":[],"modes":["agent"],"approvalPolicies":[{"id":"default","label":"Default"},{"id":"careful","label":"Careful"}],"sandboxModes":[],"defaultApprovalPolicy":"default","presentationMode":"gui"}"#
+    let agent = dct_state_agent(caps)
+    let settings = r#"{"providerConfigs":{},"providerModelPreferences":{}}"#
+    let project = r#"{"agentKind":"agent","model":"plain","approvalPolicy":"legacy-alias"}"#
+    let aliased = draft_choice_resolve_agent_draft(agent, project, settings, false,
+        protocol.ModelChoiceProviderSpec {}, .Some("careful"))
+    let plain = draft_choice_resolve_agent_draft(agent, project, settings, false,
+        protocol.ModelChoiceProviderSpec {}, .None)
+    assert protocol.model_choice_config_parse(aliased).approval_policy == .Some("careful")
+    assert protocol.model_choice_config_parse(plain).approval_policy == .Some("default")
+}

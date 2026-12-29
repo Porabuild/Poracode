@@ -1,0 +1,444 @@
+namespace state
+
+/// One capability model entry with derived search text and host price terms.
+pub struct ChoiceIndexProviderModel {
+    pub id: str = ""
+    pub label: str = ""
+    pub sub_id: str = ""
+    pub sub_label: str = ""
+    pub context_description: Option<str> = .None
+    pub model_description: Option<str> = .None
+    pub tooltip_description: Option<str> = .None
+    pub search_text: str = ""
+    pub description_hint: Option<str> = .None
+    pub price_terms: Option<protocol.ChoiceIndexPriceTerms> = .None
+}
+
+/// Exact-member shortcut label keyed by persisted model id.
+pub struct ChoiceIndexMemberLabel {
+    pub model_id: str
+    pub label: str
+}
+
+/// Exact member ids represented by one projected family row.
+pub struct ChoiceIndexFamilyMembers {
+    pub representative: str
+    pub ids: Vec<str> = []
+}
+
+/// Per-call projection of one provider capability document under a catalog.
+pub struct ChoiceIndexProviderProjection {
+    pub models: Vec<ChoiceIndexProviderModel> = []
+    pub pick_rows: Vec<ChoiceIndexProviderModel> = []
+    pub families: Vec<protocol.CrewPolicyFamily> = []
+    pub member_labels: Vec<ChoiceIndexMemberLabel> = []
+    pub family_members: Vec<ChoiceIndexFamilyMembers> = []
+}
+
+/// Provider identity surface with derived keys and search text.
+pub struct ChoiceIndexVisibleProvider {
+    pub provider: ChoiceIndexProvider = ChoiceIndexProvider {}
+    pub key: str = ""
+    pub visibility_key: str = ""
+    pub projection: ChoiceIndexProviderProjection = ChoiceIndexProviderProjection {}
+    pub search_text: str = ""
+}
+
+/// Display label for a provider surface; host-declared runtime labels may
+/// qualify it unless `showRuntimeLabelInPicker` is false, and the suffix stays
+/// idempotent.
+pub fn choice_index_provider_label_for_presentation(provider: ChoiceIndexProvider) -> str {
+    let caps = std.json.Cursor.new(provider.capabilities)
+    let show = caps.bool_or("showRuntimeLabelInPicker", true) catch { std.json.Bad { .. } => true }
+    if !show { return provider.label.clone() }
+    let runtime = ""
+    if provider.presentation_mode == "terminal" {
+        runtime = provider.legacy_terminal_runtime_label.clone()
+    }
+    if runtime.is_empty() {
+        if protocol.model_choice_capability_string(provider.capabilities, "runtimeLabel") is .Some(value) {
+            runtime = value
+        }
+    }
+    if runtime.is_empty() { return provider.label.clone() }
+    if provider.label.ends_with(" ${runtime}") { return provider.label.clone() }
+    "${provider.label} ${runtime}"
+}
+
+/// Provider menu key: explicit picker key, else kind:presentation[:runtime].
+pub fn choice_index_provider_key(provider: ChoiceIndexProvider) -> str {
+    if !provider.model_picker_key.is_empty() { return provider.model_picker_key.clone() }
+    model_choice_provider_menu_key(
+        provider.kind, provider.presentation_mode, provider.runtime_variant
+    )
+}
+
+/// Hidden-model visibility key: explicit key, else runtime-scoped host rule.
+pub fn choice_index_provider_visibility_key(provider: ChoiceIndexProvider) -> str {
+    if !provider.hidden_models_key.is_empty() { return provider.hidden_models_key.clone() }
+    let mode = provider.presentation_mode.clone()
+    if mode.is_empty() {
+        if protocol.model_choice_capability_string(provider.capabilities, "presentationMode") is .Some(value) {
+            mode = value
+        }
+    }
+    let spec = protocol.ModelChoiceProviderSpec {
+        kind: provider.kind.clone(),
+        legacy_gui_runtime_variant: provider.legacy_gui_runtime_variant.clone()
+    }
+    model_choice_visibility_key(spec, provider.kind, mode, provider.runtime_variant)
+}
+
+/// Lowercased provider search haystack (kind, label, presentation label and
+/// grouped-runtime label).
+pub fn choice_index_provider_search_text(provider: ChoiceIndexProvider) -> str {
+    let presentation_label = choice_index_provider_label_for_presentation(provider)
+    let raw = "${provider.kind}\n${provider.label}\n${presentation_label}\n${provider.grouped_runtime_label}"
+    std.text.lower(raw)
+}
+
+priv fn cix_format_model_description(description: Option<str>) -> Option<str> {
+    let .Some(raw) = description else { return .None }
+    let trimmed = protocol.trim_js(raw)
+    let n = trimmed.len()
+    if n < 2 { return .None }
+    let last = trimmed.byte(n - 1)
+    if last != 120 && last != 88 { return .None }
+    let body = trimmed[0..n - 1].clone()
+    let i = 0u64
+    let digits = 0u64
+    while i < body.len() && body.byte(i) >= 48 && body.byte(i) <= 57 {
+        i += 1
+        digits += 1
+    }
+    if digits == 0 { return .None }
+    if i < body.len() {
+        if body.byte(i) != 46 { return .None }
+        i += 1
+        let fraction = 0u64
+        while i < body.len() && body.byte(i) >= 48 && body.byte(i) <= 57 {
+            i += 1
+            fraction += 1
+        }
+        if fraction == 0 { return .None }
+    }
+    if i != body.len() { return .None }
+    .Some("${body}x")
+}
+
+/// Neutral default label for a model id (`my-model` -> `My Model`).
+pub fn choice_index_default_label(model_id: str) -> str {
+    let parts: Vec<str> = []
+    let start = 0u64
+    let i = 0u64
+    while i < model_id.len() {
+        let b = model_id.byte(i)
+        if b == 45 || b == 95 || b == 47 {
+            if i > start { parts.push(protocol.choice_index_upper_first(model_id[start..i].clone())) }
+            start = i + 1
+        }
+        i += 1
+    }
+    if start < model_id.len() {
+        parts.push(protocol.choice_index_upper_first(model_id[start..model_id.len()].clone()))
+    }
+    std.text.join(parts, " ")
+}
+
+/// Build one model entry with sub-provider, fixed-context hint, rate hint,
+/// tooltip fallback and lowercased search tokens.
+pub fn choice_index_make_model_entry(
+    caps_json: str,
+    model_id: str,
+    label: str,
+    description: Option<str>,
+    tooltip_description: Option<str>,
+) -> ChoiceIndexProviderModel {
+    let entry = ChoiceIndexProviderModel {
+        id: model_id.clone(), label: label.clone()
+    }
+    let search_parts: Vec<str> = [model_id.clone(), label.clone()]
+    if protocol.choice_index_model_sub_provider(caps_json, model_id) is .Some(sub) {
+        entry.sub_id = sub.id.clone()
+        entry.sub_label = sub.label.clone()
+        search_parts.push(sub.id.clone())
+        search_parts.push(sub.label.clone())
+    }
+    if protocol.choice_index_context_description(caps_json, model_id) is .Some(context) {
+        entry.context_description = .Some(context.clone())
+        search_parts.push(context.clone())
+    }
+    let model_description = cix_format_model_description(description)
+    if model_description is .Some(hint) {
+        entry.model_description = .Some(hint.clone())
+        search_parts.push(hint.clone())
+    }
+    let tooltip: Option<str> = .None
+    if tooltip_description is .Some(raw) {
+        let trimmed = protocol.trim_js(raw)
+        if !trimmed.is_empty() { tooltip = .Some(trimmed) }
+    }
+    if tooltip is .None {
+        if description is .Some(raw) {
+            let trimmed = protocol.trim_js(raw)
+            let model_hint = ""
+            if entry.model_description is .Some(value) { model_hint = value.clone() }
+            if !trimmed.is_empty() && trimmed != model_hint { tooltip = .Some(trimmed) }
+        }
+    }
+    if tooltip is .Some(text) { entry.tooltip_description = .Some(text) }
+    entry.search_text = std.text.lower(std.text.join(search_parts, "\n"))
+    entry
+}
+
+priv fn cix_family_member_compact_label(
+    family: protocol.CrewPolicyFamily,
+    member: protocol.CrewPolicyFamilyMember,
+    catalog: Catalog,
+) -> str {
+    let parts: Vec<str> = []
+    for selector in family.selectors.clone() {
+        let selected = ""
+        for value in member.selections {
+            if value.id == selector.id {
+                selected = value.value.clone()
+                break
+            }
+        }
+        for option in selector.options.clone() {
+            if option.id == selected {
+                if !option.label.is_empty() { parts.push(option.label.clone()) }
+                break
+            }
+        }
+    }
+    if member.fast is .Some(true) { parts.push(catalog.text("Fast").to_owned()) }
+    if member.effort is .Some(value) && !value.is_empty() {
+        parts.push(crew_policy_effort_label(value, catalog))
+    }
+    let summary = std.text.join(parts, " · ")
+    if summary.is_empty() { return family.label.clone() }
+    "${family.label} · ${summary}"
+}
+
+/// Project one provider capability surface under the active catalog. Family
+/// members collapse into one labeled row at the representative position; raw
+/// catalog rows stay untouched for exact shortcuts.
+pub fn choice_index_provider_projection(
+    provider: ChoiceIndexProvider,
+    description_facts: Vec<protocol.ChoiceIndexDescriptionFact>,
+    catalog: Catalog,
+) -> ChoiceIndexProviderProjection {
+    let result = ChoiceIndexProviderProjection {}
+    let seen: Vec<str> = []
+    for raw in protocol.choice_index_capability_models(provider.capabilities) {
+        if seen.contains(raw.id.clone()) { continue }
+        seen.push(raw.id.clone())
+        let entry = choice_index_make_model_entry(
+            provider.capabilities, raw.id, raw.label,
+            raw.description, raw.tooltip_description,
+        )
+        if entry.tooltip_description is .Some(description) {
+            let resolved = protocol.choice_index_description_fact(
+                description_facts, provider.kind, description
+            )
+            match resolved {
+                .Some(fact) => {
+                    if !fact.hint.is_empty() { entry.description_hint = .Some(fact.hint.clone()) }
+                    entry.price_terms = fact.price
+                }
+                .None => {}
+            }
+        }
+        result.models.push(entry)
+    }
+    let families = protocol.crew_policy_project_families(provider.capabilities)
+    result.families = families.clone()
+    if families.is_empty() {
+        result.pick_rows = result.models.clone()
+        return move result
+    }
+    let members: Vec<str> = []
+    for family in families.clone() {
+        for member in family.members.clone() { members.push(member.model.clone()) }
+    }
+    for entry in result.models.clone() {
+        let matched: Option<protocol.CrewPolicyFamily> = .None
+        for family in families {
+            if family.model == entry.id { matched = .Some(family.clone()); break }
+        }
+        if matched is .Some(family) {
+            let search_parts: Vec<str> = [entry.id.clone(), family.label.clone()]
+            for selector in family.selectors.clone() {
+                search_parts.push(catalog.text(selector.label_key.clone()).to_owned())
+                for option in selector.options.clone() {
+                    search_parts.push(option.id.clone())
+                    search_parts.push(option.label.clone())
+                }
+            }
+            if family.fast_bound { search_parts.push("fast") }
+            if !entry.sub_id.is_empty() {
+                search_parts.push(entry.sub_id.clone())
+                search_parts.push(entry.sub_label.clone())
+            }
+            result.pick_rows.push(ChoiceIndexProviderModel {
+                id: entry.id.clone(), label: family.label.clone(),
+                sub_id: entry.sub_id.clone(), sub_label: entry.sub_label.clone(),
+                search_text: std.text.lower(std.text.join(search_parts, "\n"))
+            })
+            continue
+        }
+        if !members.contains(entry.id.clone()) { result.pick_rows.push(entry.clone()) }
+    }
+    for family in families {
+        let ids: Vec<str> = []
+        for member in family.members.clone() {
+            ids.push(member.model.clone())
+            result.member_labels.push(ChoiceIndexMemberLabel {
+                model_id: member.model.clone(),
+                label: cix_family_member_compact_label(family, member, catalog)
+            })
+        }
+        result.family_members.push(ChoiceIndexFamilyMembers {
+            representative: family.model.clone(), ids
+        })
+    }
+    move result
+}
+
+/// Lookup a raw projected model by exact id.
+pub fn choice_index_projection_model(
+    projection: ChoiceIndexProviderProjection,
+    model_id: str,
+) -> Option<ChoiceIndexProviderModel> {
+    for model in projection.models {
+        if model.id == model_id { return .Some(model.clone()) }
+    }
+    .None
+}
+
+/// Exact member ids represented by a projected family row, if any.
+pub fn choice_index_projection_family_members(
+    projection: ChoiceIndexProviderProjection,
+    model_id: str,
+) -> Option<Vec<str>> {
+    for family in projection.family_members {
+        if family.representative == model_id { return .Some(family.ids.clone()) }
+    }
+    .None
+}
+
+/// Compact exact-member shortcut label, if this id is a family member.
+pub fn choice_index_projection_member_label(
+    projection: ChoiceIndexProviderProjection,
+    model_id: str,
+) -> Option<str> {
+    for entry in projection.member_labels {
+        if entry.model_id == model_id { return .Some(entry.label.clone()) }
+    }
+    .None
+}
+
+/// Distinct visible group label: drop a group name that repeats the model label.
+pub fn choice_index_distinct_group_label(model_label: str, group_label: str) -> Option<str> {
+    let left = std.text.lower(protocol.trim_js(group_label))
+    let right = std.text.lower(protocol.trim_js(model_label))
+    if left != right { return .Some(group_label.clone()) }
+    .None
+}
+
+/// Join model rate hint and fixed context hint for row display.
+pub fn choice_index_row_context_hint(model: ChoiceIndexProviderModel) -> Option<str> {
+    let parts: Vec<str> = []
+    if model.model_description is .Some(value) && !value.is_empty() { parts.push(value.clone()) }
+    if model.context_description is .Some(value) && !value.is_empty() { parts.push(value.clone()) }
+    if parts.is_empty() { return .None }
+    .Some(std.text.join(parts, " · "))
+}
+
+/// Resolve localized price stream labels through the active catalog and format
+/// the parsed terms with the pure protocol formatter.
+pub fn choice_index_price_hint(terms: protocol.ChoiceIndexPriceTerms, catalog: Catalog) -> str {
+    let labels: Vec<protocol.ChoiceIndexPriceLabel> = []
+    if terms.label_key is .Some(key) {
+        labels.push(protocol.ChoiceIndexPriceLabel {
+            key: key.clone(), text: catalog.text(key).to_owned()
+        })
+    }
+    for i in 0..terms.components.len() {
+        let key = terms.components[i].label_key.clone()
+        labels.push(protocol.ChoiceIndexPriceLabel {
+            key: key.clone(), text: catalog.text(key).to_owned()
+        })
+    }
+    protocol.choice_index_format_price_hint(terms, catalog.text("Free").to_owned(), labels)
+}
+
+/// Muted row price text: exact host-declared formatter hint, or family
+/// aggregation over matching complete stream meanings only.
+pub fn choice_index_model_price_line(
+    model: ChoiceIndexProviderModel,
+    projection: ChoiceIndexProviderProjection,
+    exact: bool,
+    catalog: Catalog,
+) -> Option<str> {
+    if !exact {
+        if choice_index_projection_family_members(projection, model.id) is .Some(ids) {
+            let terms: Vec<Option<protocol.ChoiceIndexPriceTerms>> = []
+            for id in ids {
+                let price: Option<protocol.ChoiceIndexPriceTerms> = .None
+                if choice_index_projection_model(projection, id) is .Some(member) {
+                    price = member.price_terms.clone()
+                }
+                terms.push(price)
+            }
+            let .Some(aggregate) = protocol.choice_index_aggregate_price_terms(terms) else { return .None }
+            return .Some(choice_index_price_hint(aggregate, catalog))
+        }
+    }
+    if model.description_hint is .Some(hint) && !hint.is_empty() {
+        return .Some(hint.clone())
+    }
+    .None
+}
+
+/// Canonical model id for a ref: exact catalog id, else stripped/alias id when
+/// that form resolves, else the input id unchanged.
+pub fn choice_index_canonical_model_id(
+    projection: ChoiceIndexProviderProjection,
+    model_id: str,
+    rules: protocol.ChoiceIndexLabelRules,
+) -> str {
+    if choice_index_projection_model(projection, model_id).is_some() {
+        return model_id.clone()
+    }
+    for alias in protocol.choice_index_model_lookup_aliases(model_id, rules) {
+        if alias == model_id { continue }
+        if choice_index_projection_model(projection, alias).is_some() {
+            return alias.clone()
+        }
+    }
+    model_id.clone()
+}
+
+/// Resolve a persisted ref against the visible catalog using bracket and alias
+/// aliases, then fall back to candidate-alias matching.
+pub fn choice_index_find_model_entry(
+    projection: ChoiceIndexProviderProjection,
+    model_id: str,
+    rules: protocol.ChoiceIndexLabelRules,
+) -> Option<ChoiceIndexProviderModel> {
+    let canonical = choice_index_canonical_model_id(projection, model_id, rules)
+    for alias in protocol.choice_index_model_lookup_aliases(canonical, rules) {
+        if choice_index_projection_model(projection, alias) is .Some(model) {
+            return .Some(model)
+        }
+    }
+    let base = protocol.choice_index_strip_bracket_params(model_id)
+    for candidate in projection.models {
+        if protocol.choice_index_model_lookup_aliases(candidate.id, rules).contains(base) {
+            return .Some(candidate.clone())
+        }
+    }
+    .None
+}

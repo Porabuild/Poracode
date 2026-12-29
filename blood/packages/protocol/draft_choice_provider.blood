@@ -1,0 +1,267 @@
+namespace protocol
+
+/// Inputs for resolving one provider draft surface from host-declared
+/// metadata. `preferred` is the optional partial saved provider draft JSON.
+/// `normalized_approval_policy` lets a host-declared composer normalizer
+/// supply an approval alias before unsupported values fall back to defaults.
+pub struct DraftChoiceResolveInput {
+    pub agent_kind: str = ""
+    pub capabilities: str = "{}"
+    pub preferred: str = "{}"
+    pub provider: ModelChoiceProviderSpec = ModelChoiceProviderSpec {}
+    pub show_all_permission_modes: bool = false
+    pub normalized_approval_policy: Option<str> = .None
+}
+
+priv struct DcDraftFields {
+    model: str = ""
+    runtime_variant: Option<str> = .None
+    effort: Option<str> = .None
+    context_size: Option<str> = .None
+    fast: Option<bool> = .None
+    thinking: Option<bool> = .None
+    mode: Option<str> = .None
+    approval_policy: Option<str> = .None
+    approvals_reviewer: Option<str> = .None
+    sandbox_mode: Option<str> = .None
+    selection_binding: Option<str> = .None
+}
+
+priv fn dc_raw_value(row: std.json.Cursor) -> str fails { std.json.Bad, std.Malformed } {
+    let bytes = row.raw()?
+    std.text.from_utf8_slice(bytes)?
+}
+
+priv fn dc_cursor_object_raw(row: std.json.Cursor, key: str) -> Option<str> {
+    let field: Option<std.json.Cursor> = row.get_field(key) catch { std.json.Bad { .. } => .None }
+    let .Some(value) = field else { return .None }
+    let kind: Option<std.json.Kind> = try value.kind()
+    if !(kind is .Some(.Object)) { return .None }
+    let raw: Option<str> = try dc_raw_value(value)
+    raw
+}
+
+priv fn dc_parse_draft_fields(raw: str) -> DcDraftFields {
+    let fields = DcDraftFields {}
+    let row = std.json.Cursor.new(if trim_js(raw).is_empty() { "{}" } else { raw })
+    let kind: Option<std.json.Kind> = try row.kind()
+    if !(kind is .Some(.Object)) { return move fields }
+    let model = dc_cursor_opt_str(row, "model")
+    if model is .Some(value) { fields.model = value.clone() }
+    fields.runtime_variant = dc_cursor_opt_str(row, "runtimeVariant")
+    fields.effort = dc_cursor_opt_str(row, "effort")
+    fields.context_size = dc_cursor_opt_str(row, "contextSize")
+    fields.fast = dc_cursor_opt_bool(row, "fast")
+    fields.thinking = dc_cursor_opt_bool(row, "thinking")
+    fields.mode = dc_cursor_opt_str(row, "mode")
+    fields.approval_policy = dc_cursor_opt_str(row, "approvalPolicy")
+    fields.approvals_reviewer = dc_cursor_opt_str(row, "approvalsReviewer")
+    fields.sandbox_mode = dc_cursor_opt_str(row, "sandboxMode")
+    fields.selection_binding = dc_cursor_object_raw(row, "selectionBinding")
+    move fields
+}
+
+priv fn dc_append_pair(mut out: str, key: str, value_json: str) {
+    if out.len() > 1 { out.push(",") }
+    out.push(std.json.encode(key))
+    out.push(":")
+    out.push(value_json)
+}
+
+priv fn dc_resolve_effort(caps_json: str, model: str, preferred: Option<str>) -> str {
+    let parsed: Option<str> = try crew_policy_capability_resolve_effort(caps_json, model, preferred)
+    parsed ?? ""
+}
+
+priv fn dc_resolve_context_size(caps_json: str, model: str, preferred: Option<str>) -> Option<str> {
+    let allowed_res: Option<Vec<str>> = try crew_policy_capability_allowed_contexts(caps_json, model)
+    let allowed = allowed_res ?? Vec.new<str>()
+    if allowed.is_empty() {
+        return model_choice_capability_string(caps_json, "defaultContextSize")
+    }
+    if preferred is .Some(value) && !value.is_empty() && allowed.contains(value.clone()) {
+        return .Some(value.clone())
+    }
+    .Some(allowed[0].clone())
+}
+
+/// Resolve the effective mode for a draft surface from its declared modes.
+/// A supported saved mode wins; otherwise the first declared mode, then the
+/// neutral agent mode.
+pub fn draft_choice_resolve_mode_value(caps_json: str, preferred: Option<str>) -> str {
+    let parsed: Option<Vec<str>> = try crew_policy_capability_string_list(caps_json, "modes")
+    let modes = parsed ?? Vec.new<str>()
+    if preferred is .Some(value) && !value.is_empty() && modes.contains(value.clone()) {
+        return value.clone()
+    }
+    if !modes.is_empty() { return modes[0].clone() }
+    "agent"
+}
+
+/// Resolve one provider draft configuration from host-declared capabilities,
+/// an optional partial saved draft, and host-declared provider normalization
+/// metadata. Family members keep their exact own carriers and saved binding;
+/// ordinary models fill defaults and projection; permission tuples preserve
+/// saved postures and fail closed for explicit read-only selections.
+pub fn draft_choice_resolve_provider_draft(input: DraftChoiceResolveInput) -> str {
+    let caps = if trim_js(input.capabilities).is_empty() { "{}" } else { input.capabilities.clone() }
+    let preferred_raw = if trim_js(input.preferred).is_empty() { "{}" } else { input.preferred.clone() }
+    let normalized_json = model_choice_normalize_config(preferred_raw, input.agent_kind, caps, input.provider)
+    let fields = dc_parse_draft_fields(normalized_json)
+    if input.normalized_approval_policy is .Some(value) {
+        fields.approval_policy = .Some(value.clone())
+    }
+    let models_res: Option<Vec<CrewPolicyModelChoice>> = try crew_policy_capability_models(caps)
+    let models = models_res ?? Vec.new<CrewPolicyModelChoice>()
+    let requested = fields.model.clone()
+    let next_model = if !requested.is_empty() && (models.any { item => item.id == requested }) {
+        requested.clone()
+    } else if !models.is_empty() {
+        models[0].id.clone()
+    } else { "" }
+    let family_opt = crew_policy_family_for_model(caps, fields.model)
+    let family_present = family_opt is .Some(_)
+    let effort_bound = false
+    let fast_bound = false
+    if family_opt is .Some(family) {
+        effort_bound = family.effort_bound
+        fast_bound = family.fast_bound
+    }
+    let next_effort = ""
+    if family_present {
+        if fields.effort is .Some(value) {
+            next_effort = value.clone()
+        } else if effort_bound {
+            next_effort = ""
+        } else {
+            next_effort = dc_resolve_effort(caps, next_model, .None)
+        }
+    } else {
+        next_effort = dc_resolve_effort(caps, next_model, fields.effort)
+    }
+    let preferred_context = fields.context_size.clone()
+    let next_context: Option<str> = if family_present && preferred_context is .Some(_) {
+        preferred_context.clone()
+    } else {
+        dc_resolve_context_size(caps, next_model, preferred_context)
+    }
+    let include_context = false
+    if next_context is .Some(value) {
+        if !value.is_empty() || (family_present && fields.context_size is .Some(_)) {
+            include_context = true
+        }
+    }
+    let supports_fast = model_choice_usable_fast(caps, next_model)
+    let fast_known = model_choice_json_get(caps, "fastModels") is .Some(_) ||
+        model_choice_json_get(caps, "fastDisabledReason") is .Some(_)
+    let next_fast = false
+    if family_present {
+        if fast_bound {
+            let bound_fast = if fields.fast is .Some(value) { value } else { false }
+            next_fast = bound_fast
+        } else if fast_known && !supports_fast {
+            next_fast = false
+        } else if fields.fast is .Some(value) {
+            next_fast = value
+        } else {
+            next_fast = draft_choice_resolve_fast_value(caps, next_model,
+                .Some(input.provider.default_fast_enabled))
+        }
+    } else {
+        let preferred_fast_value = if fields.fast is .Some(value) {
+            value
+        } else { input.provider.default_fast_enabled }
+        next_fast = draft_choice_resolve_fast_value(caps, next_model, .Some(preferred_fast_value))
+    }
+    let include_fast = supports_fast ||
+        (family_present && (fast_bound || fields.fast is .Some(_)))
+    let supports_thinking = model_choice_thinking_supported(caps, next_model)
+    let next_thinking = false
+    if family_present && fields.thinking is .Some(value) {
+        next_thinking = value
+    } else {
+        let preferred_thinking = if fields.thinking is .Some(value) { value } else { true }
+        next_thinking = draft_choice_resolve_thinking_value(caps, next_model, .Some(preferred_thinking))
+    }
+    let include_thinking = supports_thinking || (family_present && fields.thinking is .Some(_))
+    let next_mode = draft_choice_resolve_mode_value(caps, fields.mode)
+    let permission = draft_choice_resolve_permission_tuple(caps,
+        fields.approval_policy, fields.approvals_reviewer,
+        fields.sandbox_mode, input.show_all_permission_modes)
+    let out = "{"
+    dc_append_pair(mut out, "model", std.json.encode(next_model.clone()))
+    if fields.runtime_variant is .Some(value) && !value.is_empty() {
+        dc_append_pair(mut out, "runtimeVariant", std.json.encode(value.clone()))
+    }
+    dc_append_pair(mut out, "effort", std.json.encode(next_effort.clone()))
+    if include_context {
+        if next_context is .Some(value) {
+            dc_append_pair(mut out, "contextSize", std.json.encode(value.clone()))
+        }
+    }
+    if include_fast {
+        dc_append_pair(mut out, "fast", if next_fast { "true" } else { "false" })
+    }
+    if include_thinking {
+        dc_append_pair(mut out, "thinking", if next_thinking { "true" } else { "false" })
+    }
+    dc_append_pair(mut out, "mode", std.json.encode(next_mode.clone()))
+    dc_append_pair(mut out, "approvalPolicy", std.json.encode(permission.approval_policy.clone()))
+    if permission.approvals_reviewer is .Some(value) {
+        dc_append_pair(mut out, "approvalsReviewer", std.json.encode(value.clone()))
+    }
+    dc_append_pair(mut out, "sandboxMode", std.json.encode(permission.sandbox_mode.clone()))
+    if fields.selection_binding is .Some(raw) {
+        dc_append_pair(mut out, "selectionBinding", raw)
+    }
+    out.push("}")
+    move out
+}
+
+/// Project the selection fields a launch carries from a provider draft. A
+/// family member forwards its own carriers, including empty strings, false and
+/// absence, plus its recorded selection binding verbatim. Other models get the
+/// ordinary projection that omits empty/unsupported values.
+pub fn draft_choice_launch_selection_fields(config_json: str, capabilities_json: str) -> str {
+    let config = dc_parse_draft_fields(config_json)
+    let has_caps = !trim_js(capabilities_json).is_empty()
+    let family_present = false
+    if has_caps {
+        family_present = crew_policy_family_for_model(capabilities_json, config.model) is .Some(_)
+    }
+    let out = "{"
+    dc_append_pair(mut out, "model", std.json.encode(config.model.clone()))
+    if family_present {
+        if config.effort is .Some(value) {
+            dc_append_pair(mut out, "effort", std.json.encode(value.clone()))
+        }
+        if config.context_size is .Some(value) {
+            dc_append_pair(mut out, "contextSize", std.json.encode(value.clone()))
+        }
+        if config.fast is .Some(value) {
+            dc_append_pair(mut out, "fast", if value { "true" } else { "false" })
+        }
+        if config.thinking is .Some(value) {
+            dc_append_pair(mut out, "thinking", if value { "true" } else { "false" })
+        }
+        if config.selection_binding is .Some(raw) {
+            dc_append_pair(mut out, "selectionBinding", raw)
+        }
+    } else {
+        if config.effort is .Some(value) && !value.is_empty() {
+            dc_append_pair(mut out, "effort", std.json.encode(value.clone()))
+        }
+        if config.context_size is .Some(value) && !value.is_empty() {
+            dc_append_pair(mut out, "contextSize", std.json.encode(value.clone()))
+        }
+        if has_caps && model_choice_usable_fast(capabilities_json, config.model) {
+            let fast = if config.fast is .Some(value) { value } else { false }
+            dc_append_pair(mut out, "fast", if fast { "true" } else { "false" })
+        }
+        if config.thinking is .Some(value) && value {
+            dc_append_pair(mut out, "thinking", "true")
+        }
+    }
+    out.push("}")
+    move out
+}

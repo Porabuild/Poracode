@@ -1,0 +1,243 @@
+namespace state
+
+priv fn cs_prompt_text_payload(text: str) -> str {
+    "{\"content\":[{\"kind\":\"text\",\"text\":${std.json.encode(text)}}]}"
+}
+
+priv fn cs_prompt_user(id: str, text: str) -> Item {
+    Item {
+        id: id.clone(),
+        kind: "user_message",
+        status: "completed",
+        payload: cs_prompt_text_payload(text)
+    }
+}
+
+priv fn cs_prompt_user_payload(id: str, payload: str) -> Item {
+    Item {
+        id: id.clone(),
+        kind: "user_message",
+        status: "completed",
+        payload: payload.clone()
+    }
+}
+
+priv fn cs_prompt_assistant(id: str, text: str) -> Item {
+    Item {
+        id: id.clone(),
+        kind: "assistant_message",
+        status: "completed",
+        text: text.clone(),
+        payload: "{}"
+    }
+}
+
+priv fn cs_prompt_history(items: [Item]) -> Vec<PromptHistoryEntry> {
+    let ids: Vec<str> = []
+    let items_by_id = Map.new<str, Item>()
+    for item in items {
+        ids.push(item.id.clone())
+        items_by_id.insert(item.id.clone(), item.clone())
+    }
+    thread_prompt_history(.Some(ids), .Some(items_by_id))
+}
+
+priv fn cs_prompt_assert_text(entry: PromptHistoryEntry, id: str, text: str) {
+    assert entry.item_id == id
+    assert entry.content.len() == 1
+    assert entry.content[0].kind == "text"
+    assert entry.content[0].text == text
+}
+
+priv fn cs_prompt_recall(direction: PromptRecallDirection, history_length: u64,
+    composer_empty: bool, caret_at_edge: bool) -> PromptRecallInput {
+    PromptRecallInput {
+        direction: direction,
+        history_length: history_length,
+        composer_empty: composer_empty,
+        caret_at_edge: caret_at_edge
+    }
+}
+
+test "lists the thread's prompts newest first" {
+    let items: Vec<Item> = [
+        cs_prompt_user("u1", "first"),
+        cs_prompt_assistant("a1", "reply"),
+        cs_prompt_user("u2", "second"),
+        cs_prompt_assistant("a2", "reply")
+    ]
+    let entries = cs_prompt_history(items)
+    assert entries.len() == 2
+    cs_prompt_assert_text(entries[0], "u2", "second")
+    cs_prompt_assert_text(entries[1], "u1", "first")
+}
+
+test "leaves out sub-agent messages and live voice transcripts" {
+    let child = Item {
+        id: "child",
+        kind: "user_message",
+        status: "completed",
+        parent: "tool-1",
+        payload: cs_prompt_text_payload("sub-agent task")
+    }
+    let voice = cs_prompt_user_payload(
+        "voice",
+        r#"{"content":[{"kind":"text","text":"spoken words"}],"turnIndependent":true}"#
+    )
+    let items: Vec<Item> = [cs_prompt_user("u1", "prompt"), child, voice]
+    let entries = cs_prompt_history(items)
+    assert entries.len() == 1
+    cs_prompt_assert_text(entries[0], "u1", "prompt")
+}
+
+test "leaves out prompts the app sent on the user's behalf" {
+    let automatic = cs_prompt_user_payload(
+        "auto",
+        r#"{"content":[{"kind":"text","text":"Continue where the previous provider left off."}],"automatic":true}"#
+    )
+    let items: Vec<Item> = [cs_prompt_user("u1", "typed prompt"), automatic]
+    let entries = cs_prompt_history(items)
+    assert entries.len() == 1
+    cs_prompt_assert_text(entries[0], "u1", "typed prompt")
+}
+
+test "collapses consecutive identical prompts but keeps repeats further apart" {
+    let items: Vec<Item> = [
+        cs_prompt_user("u1", "continue"),
+        cs_prompt_user("u2", "fix it"),
+        cs_prompt_user("u3", "continue"),
+        cs_prompt_user("u4", "continue")
+    ]
+    let entries = cs_prompt_history(items)
+    assert entries.len() == 3
+    cs_prompt_assert_text(entries[0], "u4", "continue")
+    cs_prompt_assert_text(entries[1], "u2", "fix it")
+    cs_prompt_assert_text(entries[2], "u1", "continue")
+}
+
+test "is empty for a thread with no loaded items" {
+    assert thread_prompt_history(.None, .None).is_empty()
+}
+
+test "leaves out legacy prompt-only rows" {
+    let legacy = cs_prompt_user_payload("legacy", "{\"prompt\":\"legacy only\"}")
+    let items: Vec<Item> = [legacy, cs_prompt_user("u1", "canonical")]
+    let entries = cs_prompt_history(items)
+    assert entries.len() == 1
+    cs_prompt_assert_text(entries[0], "u1", "canonical")
+}
+
+test "recalls the newest prompt on Up from an empty composer" {
+    assert next_recall_move(.None, cs_prompt_recall(.Older, 3, true, true)) ==
+        PromptRecallMove.Show { index: 0 }
+}
+
+test "leaves Up alone when the composer has a draft" {
+    assert next_recall_move(.None, cs_prompt_recall(.Older, 3, false, true)) ==
+        PromptRecallMove.None
+}
+
+test "leaves Up alone when the thread has no prompts" {
+    assert next_recall_move(.None, cs_prompt_recall(.Older, 0, true, true)) ==
+        PromptRecallMove.None
+}
+
+test "leaves Down alone until browsing starts" {
+    assert next_recall_move(.None, cs_prompt_recall(.Newer, 3, true, true)) ==
+        PromptRecallMove.None
+}
+
+test "steps older and newer while browsing" {
+    assert next_recall_move(.Some(0), cs_prompt_recall(.Older, 3, false, true)) ==
+        PromptRecallMove.Show { index: 1 }
+    assert next_recall_move(.Some(2), cs_prompt_recall(.Newer, 3, false, true)) ==
+        PromptRecallMove.Show { index: 1 }
+}
+
+test "lets the caret move when it is not on the edge line" {
+    assert next_recall_move(.Some(1), cs_prompt_recall(.Older, 3, false, false)) ==
+        PromptRecallMove.None
+    assert next_recall_move(.Some(1), cs_prompt_recall(.Newer, 3, false, false)) ==
+        PromptRecallMove.None
+}
+
+test "stays on the oldest prompt" {
+    assert next_recall_move(.Some(2), cs_prompt_recall(.Older, 3, false, true)) ==
+        PromptRecallMove.None
+}
+
+test "returns to an empty composer on Down from the newest prompt" {
+    assert next_recall_move(.Some(0), cs_prompt_recall(.Newer, 3, false, true)) ==
+        PromptRecallMove.Clear
+}
+
+test "prompt history collapses consecutive image prompts by path without their bytes" {
+    let first = cs_prompt_user_payload(
+        "img-1",
+        r#"{"content":[{"kind":"image","mimeType":"image/png","dataUrl":"data:image/png;base64,AAAA","path":"/tmp/a.png","source":"attachment"}]}"#
+    )
+    let second = cs_prompt_user_payload(
+        "img-2",
+        r#"{"content":[{"kind":"image","mimeType":"image/png","dataUrl":"data:image/png;base64,BBBB","path":"/tmp/a.png","source":"attachment"}]}"#
+    )
+    let adjacent: Vec<Item> = [first, second]
+    let collapsed = cs_prompt_history(adjacent)
+    assert collapsed.len() == 1
+    assert collapsed[0].item_id == "img-2"
+    assert collapsed[0].content.len() == 1 && collapsed[0].content[0].kind == "image"
+    let repeat = cs_prompt_user_payload(
+        "img-3",
+        r#"{"content":[{"kind":"image","mimeType":"image/png","dataUrl":"data:image/png;base64,CCCC","path":"/tmp/b.png","source":"attachment"}]}"#
+    )
+    let repeated = cs_prompt_user_payload(
+        "img-4",
+        r#"{"content":[{"kind":"image","mimeType":"image/png","dataUrl":"data:image/png;base64,DDDD","path":"/tmp/a.png","source":"attachment"}]}"#
+    )
+    let apart: Vec<Item> = [cs_prompt_user_payload(
+        "img-0",
+        r#"{"content":[{"kind":"image","mimeType":"image/png","dataUrl":"data:image/png;base64,EEEE","path":"/tmp/a.png","source":"attachment"}]}"#
+    ), repeat, repeated]
+    let spaced = cs_prompt_history(apart)
+    assert spaced.len() == 3
+    assert spaced[0].item_id == "img-4" && spaced[1].item_id == "img-3" && spaced[2].item_id == "img-0"
+}
+
+test "prompt history skips malformed payloads and ignores missing item ids" {
+    let items: Vec<Item> = [
+        cs_prompt_user_payload("broken-json", "{broken"),
+        cs_prompt_user_payload("array-payload", r#"[{"kind":"text","text":"x"}]"#),
+        cs_prompt_user_payload("missing-content", r#"{"prompt":"legacy only"}"#),
+        cs_prompt_user_payload("non-array", r#"{"content":"x"}"#),
+        cs_prompt_user_payload("empty", r#"{"content":[]}"#),
+        cs_prompt_user_payload("unknown-block", r#"{"content":[{"kind":"unknown","text":"x"}]}"#),
+        cs_prompt_user_payload("bad-skill", r#"{"content":[{"kind":"skill"}]}"#),
+        cs_prompt_user_payload(
+            "nonbool-turn",
+            r#"{"content":[{"kind":"text","text":"x"}],"turnIndependent":"yes"}"#
+        ),
+        cs_prompt_user("u1", "kept")
+    ]
+    let entries = cs_prompt_history(items)
+    assert entries.len() == 1
+    cs_prompt_assert_text(entries[0], "u1", "kept")
+    let ids: Vec<str> = ["missing", "u1"]
+    let by_id = Map.new<str, Item>()
+    by_id.insert("u1", cs_prompt_user("u1", "kept"))
+    let filtered = thread_prompt_history(.Some(ids), .Some(by_id))
+    assert filtered.len() == 1
+    cs_prompt_assert_text(filtered[0], "u1", "kept")
+    assert thread_prompt_history(.None, .Some(Map.new<str, Item>())).is_empty()
+    assert thread_prompt_history(.Some(Vec.new<str>()), .None).is_empty()
+}
+
+test "prompt history reads the loaded timeline in transcript order" {
+    let timeline = Timeline.new("thread-search", "")
+    timeline.append(cs_prompt_user("u1", "first"))?
+    timeline.append(cs_prompt_assistant("a1", "reply"))?
+    timeline.append(cs_prompt_user("u2", "second"))?
+    timeline.append(cs_prompt_user("u3", "second"))?
+    let entries = timeline_prompt_history(timeline)
+    assert entries.len() == 2
+    cs_prompt_assert_text(entries[0], "u3", "second")
+    cs_prompt_assert_text(entries[1], "u1", "first")
+}

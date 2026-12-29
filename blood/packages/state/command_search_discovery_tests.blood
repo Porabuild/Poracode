@@ -1,0 +1,251 @@
+namespace state
+
+priv fn cs_disc_profiles() -> Vec<AgentProfileDriverDescriptor> {
+    [
+        AgentProfileDriverDescriptor { driver: "sample" },
+        AgentProfileDriverDescriptor { driver: "other" }
+    ]
+}
+
+priv fn cs_disc_agent(kind: str, label: str, installed: bool, env: str, distro: str) -> Agent {
+    Agent {
+        kind: kind.clone(),
+        name: label.clone(),
+        installed,
+        auth: "authenticated",
+        environment: env.clone(),
+        distro: distro.clone(),
+        presentation: "gui",
+        capabilities: "{}",
+        raw: "{}"
+    }
+}
+
+priv fn cs_disc_status(kind: str, label: str) -> Agent {
+    cs_disc_agent(kind, label, true, "", "")
+}
+
+priv fn cs_disc_kinds(statuses: [Agent]) -> Vec<str> {
+    let out: Vec<str> = []
+    for status in statuses { out.push(status.kind.clone()) }
+    move out
+}
+
+priv fn cs_disc_group_kinds(groups: [AgentDiscoveryGroup]) -> Vec<str> {
+    let out: Vec<str> = []
+    for group in groups { out.push(group.kind.clone()) }
+    move out
+}
+
+priv fn cs_disc_env_signatures(statuses: [Agent]) -> Vec<str> {
+    let out: Vec<str> = []
+    for status in statuses {
+        let env = if status.environment == "wsl" && !status.distro.is_empty() {
+            status.distro.clone()
+        } else {
+            "native"
+        }
+        out.push("${status.kind}@$env")
+    }
+    move out
+}
+
+priv fn cs_disc_same_agent(a: Agent, b: Agent) -> bool {
+    a.kind == b.kind && a.name == b.name && a.installed == b.installed &&
+        a.auth == b.auth && a.environment == b.environment && a.distro == b.distro &&
+        a.can_resume == b.can_resume && a.rank == b.rank && a.one_shot == b.one_shot &&
+        a.direct_input == b.direct_input && a.presentation == b.presentation &&
+        a.capabilities == b.capabilities && a.raw == b.raw
+}
+
+test "nests profiles under their base agent instead of separate cards" {
+    let profiles = cs_disc_profiles()
+    let statuses: Vec<Agent> = [
+        cs_disc_agent("sample:team", "Sample Team", true, "", ""),
+        cs_disc_agent("sample", "Sample Code", true, "", ""),
+        cs_disc_agent("sample:zeta", "Sample Zeta", true, "", ""),
+        cs_disc_agent("other:work", "Other Work", true, "", ""),
+        cs_disc_agent("other", "Other", true, "", "")
+    ]
+    let groups = group_discovered_agents(statuses, profiles)
+    assert cs_disc_group_kinds(groups) == ["sample", "other"]
+    assert cs_disc_kinds(groups[0].statuses) == ["sample", "sample:team", "sample:zeta"]
+    assert cs_disc_kinds(groups[1].statuses) == ["other", "other:work"]
+}
+
+test "keys a profile-only group by the base kind" {
+    let profiles = cs_disc_profiles()
+    let statuses: Vec<Agent> = [
+        cs_disc_agent("sample:work", "Sample Work", true, "", "")
+    ]
+    let groups = group_discovered_agents(statuses, profiles)
+    assert groups.len() == 1
+    assert groups[0].kind == "sample"
+    assert cs_disc_kinds(groups[0].statuses) == ["sample:work"]
+}
+
+test "keeps standalone registry agents as their own cards" {
+    let profiles = cs_disc_profiles()
+    let statuses: Vec<Agent> = [
+        cs_disc_agent("registry:alpha", "Registry Alpha", true, "", ""),
+        cs_disc_agent("registry:beta", "Registry Beta", true, "", "")
+    ]
+    let groups = group_discovered_agents(statuses, profiles)
+    assert cs_disc_group_kinds(groups) == ["registry:alpha", "registry:beta"]
+    assert cs_disc_kinds(groups[0].statuses) == ["registry:alpha"]
+    assert cs_disc_kinds(groups[1].statuses) == ["registry:beta"]
+}
+
+test "keeps one kind found in several environments in one card, native first" {
+    let profiles = cs_disc_profiles()
+    let statuses: Vec<Agent> = [
+        cs_disc_agent("sample", "Sample", true, "wsl", "Ubuntu"),
+        cs_disc_agent("sample", "Sample", true, "wsl", "Debian"),
+        cs_disc_agent("sample", "Sample", true, "", ""),
+        cs_disc_agent("sample:team", "Sample Team", true, "wsl", "Ubuntu")
+    ]
+    let groups = group_discovered_agents(statuses, profiles)
+    assert groups.len() == 1
+    assert groups[0].kind == "sample"
+    assert cs_disc_env_signatures(groups[0].statuses) == [
+        "sample@native", "sample@Debian", "sample@Ubuntu", "sample:team@Ubuntu"
+    ]
+}
+
+test "preserves first-arrival order across unrelated agents" {
+    let profiles = cs_disc_profiles()
+    let statuses: Vec<Agent> = [
+        cs_disc_agent("other", "Other", true, "", ""),
+        cs_disc_agent("sample:team", "Sample Team", true, "", ""),
+        cs_disc_agent("sample", "Sample Code", true, "", "")
+    ]
+    let groups = group_discovered_agents(statuses, profiles)
+    assert cs_disc_group_kinds(groups) == ["other", "sample"]
+}
+
+test "single-env: header carries the base badge, profiles are the rows" {
+    let profiles = cs_disc_profiles()
+    let statuses: Vec<Agent> = [
+        cs_disc_agent("sample:team", "Sample Team", true, "", ""),
+        cs_disc_agent("sample", "Sample Code", true, "", "")
+    ]
+    let groups = group_discovered_agents(statuses, profiles)
+    assert groups.len() == 1
+    let .Some(rows) = discovery_card_rows(groups[0], false) else { assert false; return }
+    assert rows.header.kind == "sample"
+    assert rows.base is .Some(base) && base.kind == "sample"
+    assert cs_disc_kinds(rows.detail) == ["sample:team"]
+}
+
+test "single-env without profiles: no detail rows" {
+    let profiles = cs_disc_profiles()
+    let statuses: Vec<Agent> = [cs_disc_status("sample", "Sample Code")]
+    let groups = group_discovered_agents(statuses, profiles)
+    assert groups.len() == 1
+    let .Some(rows) = discovery_card_rows(groups[0], false) else { assert false; return }
+    assert rows.base is .Some(base) && base.kind == "sample"
+    assert rows.detail.is_empty()
+}
+
+test "finds the base status even in a hand-built profile-first group" {
+    let statuses: Vec<Agent> = [
+        cs_disc_agent("sample:team", "Sample Team", true, "", ""),
+        cs_disc_agent("sample", "Sample Code", true, "", "")
+    ]
+    let group = AgentDiscoveryGroup { kind: "sample", statuses: statuses }
+    let .Some(rows) = discovery_card_rows(group, false) else { assert false; return }
+    assert rows.header.kind == "sample"
+    assert rows.base is .Some(base) && base.kind == "sample"
+    assert cs_disc_kinds(rows.detail) == ["sample:team"]
+}
+
+test "profile-only: no base for a header badge, profiles are the rows" {
+    let profiles = cs_disc_profiles()
+    let statuses: Vec<Agent> = [
+        cs_disc_agent("sample:work", "Sample Work", true, "", "")
+    ]
+    let groups = group_discovered_agents(statuses, profiles)
+    assert groups.len() == 1
+    let .Some(rows) = discovery_card_rows(groups[0], false) else { assert false; return }
+    assert rows.header.kind == "sample:work"
+    assert rows.base.is_none()
+    assert cs_disc_kinds(rows.detail) == ["sample:work"]
+}
+
+test "multi-env: every status is a row, base machines included" {
+    let profiles = cs_disc_profiles()
+    let statuses: Vec<Agent> = [
+        cs_disc_agent("sample", "Sample", true, "wsl", "Ubuntu"),
+        cs_disc_agent("sample", "Sample", true, "", ""),
+        cs_disc_agent("sample:team", "Sample Team", true, "", "")
+    ]
+    let groups = group_discovered_agents(statuses, profiles)
+    assert groups.len() == 1
+    let group = groups[0]
+    let .Some(rows) = discovery_card_rows(group, true) else { assert false; return }
+    assert rows.detail.len() == 3
+    for i in 0..rows.detail.len() {
+        assert cs_disc_same_agent(rows.detail[i], group.statuses[i])
+    }
+}
+
+test "recovers the display name by stripping the driver word first" {
+    assert profile_row_label(
+        cs_disc_agent("sample:team", "Sample Team", true, "", ""),
+        "Sample Code"
+    ) == "Team"
+    assert profile_row_label(
+        cs_disc_agent("sample:review", "Sample Code Review", true, "", ""),
+        "Sample Code"
+    ) == "Code Review"
+}
+
+test "falls back to the base label, then to the whole label" {
+    assert profile_row_label(
+        cs_disc_agent("sample:work", "Acme Work", true, "", ""),
+        "Acme"
+    ) == "Work"
+    assert profile_row_label(
+        cs_disc_agent("sample:work", "Work account", true, "", ""),
+        "Sample Code"
+    ) == "Work account"
+}
+
+test "counts each base agent once, ignoring profiles, envs, and missing agents" {
+    let profiles = cs_disc_profiles()
+    let statuses: Vec<Agent> = [
+        cs_disc_status("sample", "Sample"),
+        cs_disc_agent("sample:team", "Sample Team", true, "", ""),
+        cs_disc_agent("sample", "Sample", true, "wsl", "Ubuntu"),
+        cs_disc_agent("registry:alpha", "Registry Alpha", true, "", ""),
+        cs_disc_agent("other", "Other", false, "", "")
+    ]
+    assert count_discovered_agent_groups(statuses, profiles) == 2
+}
+
+test "discovery groups handle empty input, opaque kinds and legacy profile drivers" {
+    let profiles: Vec<AgentProfileDriverDescriptor> = [
+        AgentProfileDriverDescriptor { driver: "sample", legacy_drivers: ["legacy"] },
+        AgentProfileDriverDescriptor { driver: "", legacy_drivers: [] }
+    ]
+    let empty_statuses: Vec<Agent> = []
+    assert group_discovered_agents(empty_statuses, profiles).is_empty()
+    assert count_discovered_agent_groups(empty_statuses, profiles) == 0
+    let statuses: Vec<Agent> = [
+        cs_disc_agent("legacy:work", "Legacy Work", true, "", ""),
+        cs_disc_agent("sample:work", "Sample Work", true, "", ""),
+        cs_disc_agent("", "Empty", true, "", ""),
+        cs_disc_agent(":opaque", "Opaque", true, "", "")
+    ]
+    let groups = group_discovered_agents(statuses, profiles)
+    assert cs_disc_group_kinds(groups) == ["legacy", "sample", "", ":opaque"]
+    assert count_discovered_agent_groups(statuses, profiles) == 4
+    assert profile_row_label(
+        cs_disc_agent("legacy:work", "Legacy Team", true, "", ""),
+        "Legacy"
+    ) == "Team"
+    let none: Vec<Agent> = []
+    let empty_group = AgentDiscoveryGroup { kind: "sample", statuses: none }
+    assert discovery_card_rows(empty_group, false).is_none()
+    assert discovery_card_rows(empty_group, true).is_none()
+}

@@ -5615,10 +5615,32 @@
         "orders declared sub-providers before ungrouped models without duplicating the Models divider"
       ],
       "mapped": {
-        "1": ["host-order"]
+        "1": ["host-order", "choice-index-buildItems-1-covered"],
+        "2": ["choice-index-buildItems-2-covered"],
+        "3": ["choice-index-buildItems-2-covered"],
+        "4": ["choice-index-buildItems-2-covered"],
+        "5": ["choice-index-buildItems-2-covered"],
+        "6": ["choice-index-buildItems-2-covered"],
+        "7": ["choice-index-buildItems-2-covered"],
+        "8": ["choice-index-buildItems-2-covered"],
+        "9": ["choice-index-buildItems-2-covered"],
+        "10": ["choice-index-buildItems-3-covered"],
+        "11": ["choice-index-buildItems-3-covered"],
+        "12": ["choice-index-buildItems-3-covered"],
+        "13": ["choice-index-buildItems-3-covered"],
+        "14": ["choice-index-buildItems-3-covered"],
+        "15": ["choice-index-buildItems-3-covered"],
+        "16": ["choice-index-buildItems-3-covered"],
+        "17": ["choice-index-buildItems-4-covered"],
+        "18": ["choice-index-buildItems-4-covered"],
+        "19": ["choice-index-buildItems-4-covered"],
+        "20": ["choice-index-buildItems-5-covered"],
+        "21": ["choice-index-buildItems-5-covered"],
+        "22": ["choice-index-buildItems-5-covered"],
+        "23": ["choice-index-buildItems-5-covered"]
       },
-      "verifiedCases": 1,
-      "status": "partial"
+      "verifiedCases": 23,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/common/ProviderModelMenu/parts/crewPickerItems.test.ts",
@@ -5630,9 +5652,14 @@
         "keeps inline favorites in a locked provider list",
         "caps the combined recent section at five entries"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["choice-index-crewPickerItems-6-covered"],
+        "2": ["choice-index-crewPickerItems-6-covered"],
+        "3": ["choice-index-crewPickerItems-6-covered"],
+        "4": ["choice-index-crewPickerItems-6-covered"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/common/ProviderModelMenu/parts/modelShortcutLabel.test.ts",
@@ -5662,9 +5689,32 @@
         "keeps Cursor CLI and Cursor ACP as separate provider sections",
         "keeps Grok Build SDK profile visibility scoped to the profile"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["choice-index-modelShortcutLabel-7-covered"],
+        "2": ["choice-index-modelShortcutLabel-7-covered"],
+        "3": ["choice-index-modelShortcutLabel-7-covered"],
+        "4": ["choice-index-modelShortcutLabel-7-covered"],
+        "5": ["choice-index-modelShortcutLabel-7-covered"],
+        "6": ["choice-index-modelShortcutLabel-7-covered"],
+        "7": ["choice-index-modelShortcutLabel-7-covered"],
+        "8": ["choice-index-modelShortcutLabel-7-covered"],
+        "9": ["choice-index-modelShortcutLabel-7-covered"],
+        "10": ["choice-index-modelShortcutLabel-7-covered"],
+        "11": ["choice-index-modelShortcutLabel-7-covered"],
+        "12": ["choice-index-modelShortcutLabel-7-covered"],
+        "13": ["choice-index-modelShortcutLabel-8-covered"],
+        "14": ["choice-index-modelShortcutLabel-8-covered"],
+        "15": ["choice-index-modelShortcutLabel-8-covered"],
+        "16": ["choice-index-modelShortcutLabel-8-covered"],
+        "17": ["choice-index-modelShortcutLabel-8-covered"],
+        "18": ["choice-index-modelShortcutLabel-8-covered"],
+        "19": ["choice-index-modelShortcutLabel-8-covered"],
+        "20": ["choice-index-modelShortcutLabel-8-covered"],
+        "21": ["choice-index-modelShortcutLabel-8-covered"],
+        "22": ["choice-index-modelShortcutLabel-8-covered"]
+      },
+      "verifiedCases": 22,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/common/ProviderModelMenu/parts/useMenuSearchAutofocus.test.tsx",
@@ -5856,9 +5906,13 @@
         "preserves native custom labels and the branded effort name",
         "labels the provider-chosen auto effort"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["choice-index-effortLabel-9-covered"],
+        "2": ["choice-index-effortLabel-9-covered"],
+        "3": ["choice-index-effortLabel-9-covered"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/common/fileIcons.test.ts",
@@ -17191,9 +17245,23 @@
         "falls back to the base label, then to the whole label",
         "counts each base agent once, ignoring profiles, envs, and missing agents"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["command-search-agentDiscoveryGroups-1-covered"],
+        "2": ["command-search-agentDiscoveryGroups-1-covered"],
+        "3": ["command-search-agentDiscoveryGroups-1-covered"],
+        "4": ["command-search-agentDiscoveryGroups-1-covered"],
+        "5": ["command-search-agentDiscoveryGroups-1-covered"],
+        "6": ["command-search-agentDiscoveryGroups-1-covered"],
+        "7": ["command-search-agentDiscoveryGroups-1-covered"],
+        "8": ["command-search-agentDiscoveryGroups-1-covered"],
+        "9": ["command-search-agentDiscoveryGroups-1-covered"],
+        "10": ["command-search-agentDiscoveryGroups-1-covered"],
+        "11": ["command-search-agentDiscoveryGroups-1-covered"],
+        "12": ["command-search-agentDiscoveryGroups-1-covered"],
+        "13": ["command-search-agentDiscoveryGroups-1-covered"]
+      },
+      "verifiedCases": 13,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/agentDiscoverySignIn.test.ts",
@@ -17407,9 +17475,25 @@
         "clears independent Fast when the account disables a supported model",
         "mints with the actual instance id and drops a record owned by another one"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["draft-choice-composerSelectionMutation-2-covered"],
+        "2": ["draft-choice-composerSelectionMutation-2-covered"],
+        "3": ["draft-choice-composerSelectionMutation-2-covered"],
+        "4": ["draft-choice-composerSelectionMutation-2-covered"],
+        "5": ["draft-choice-composerSelectionMutation-2-covered"],
+        "6": ["draft-choice-composerSelectionMutation-2-covered"],
+        "7": ["draft-choice-composerSelectionMutation-2-covered"],
+        "8": ["draft-choice-composerSelectionMutation-2-covered"],
+        "9": ["draft-choice-composerSelectionMutation-2-covered"],
+        "10": ["draft-choice-composerSelectionMutation-2-covered"],
+        "11": ["draft-choice-composerSelectionMutation-2-covered"],
+        "12": ["draft-choice-composerSelectionMutation-2-covered"],
+        "13": ["draft-choice-composerSelectionMutation-2-covered"],
+        "14": ["draft-choice-composerSelectionMutation-2-covered"],
+        "15": ["draft-choice-composerSelectionMutation-2-covered"]
+      },
+      "verifiedCases": 15,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/handoffExtraction.test.ts",
@@ -17561,9 +17645,24 @@
         "stays on the oldest prompt",
         "returns to an empty composer on Down from the newest prompt"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["command-search-promptHistory-3-covered"],
+        "2": ["command-search-promptHistory-3-covered"],
+        "3": ["command-search-promptHistory-3-covered"],
+        "4": ["command-search-promptHistory-3-covered"],
+        "5": ["command-search-promptHistory-3-covered"],
+        "6": ["command-search-promptHistory-3-covered"],
+        "7": ["command-search-promptHistory-3-covered"],
+        "8": ["command-search-promptHistory-3-covered"],
+        "9": ["command-search-promptHistory-3-covered"],
+        "10": ["command-search-promptHistory-3-covered"],
+        "11": ["command-search-promptHistory-3-covered"],
+        "12": ["command-search-promptHistory-3-covered"],
+        "13": ["command-search-promptHistory-3-covered"],
+        "14": ["command-search-promptHistory-3-covered"]
+      },
+      "verifiedCases": 14,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/revertedPrompt.test.ts",
@@ -17597,9 +17696,23 @@
         "highlights a match that covers the expanded character",
         "ignores case"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["command-search-slashCommandMatching-2-covered"],
+        "2": ["command-search-slashCommandMatching-2-covered"],
+        "3": ["command-search-slashCommandMatching-2-covered"],
+        "4": ["command-search-slashCommandMatching-2-covered"],
+        "5": ["command-search-slashCommandMatching-2-covered"],
+        "6": ["command-search-slashCommandMatching-2-covered"],
+        "7": ["command-search-slashCommandMatching-2-covered"],
+        "8": ["command-search-slashCommandMatching-2-covered"],
+        "9": ["command-search-slashCommandMatching-2-covered"],
+        "10": ["command-search-slashCommandMatching-2-covered"],
+        "11": ["command-search-slashCommandMatching-2-covered"],
+        "12": ["command-search-slashCommandMatching-2-covered"],
+        "13": ["command-search-slashCommandMatching-2-covered"]
+      },
+      "verifiedCases": 13,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/switchDraftProject.test.ts",
@@ -17818,21 +17931,60 @@
         "keeps the ordinary projection for a supported model's saved carriers"
       ],
       "mapped": {
-        "1": ["composer-preferences"],
-        "19": ["composer-preferences"],
-        "20": ["composer-preferences"],
-        "21": ["composer-preferences"],
-        "22": ["composer-preferences"],
-        "23": ["composer-preferences"],
-        "24": ["composer-preferences"],
-        "25": ["composer-preferences"],
-        "26": ["composer-preferences"],
-        "27": ["composer-preferences"],
-        "28": ["composer-preferences"],
-        "29": ["composer-preferences"]
+        "1": ["composer-preferences", "draft-choice-threadDraftViewHelpers-1-covered"],
+        "19": ["composer-preferences", "draft-choice-threadDraftViewHelpers-1-covered"],
+        "20": ["composer-preferences", "draft-choice-threadDraftViewHelpers-1-covered"],
+        "21": ["composer-preferences", "draft-choice-threadDraftViewHelpers-1-covered"],
+        "22": ["composer-preferences", "draft-choice-threadDraftViewHelpers-1-covered"],
+        "23": ["composer-preferences", "draft-choice-threadDraftViewHelpers-1-covered"],
+        "24": ["composer-preferences", "draft-choice-threadDraftViewHelpers-1-covered"],
+        "25": ["composer-preferences", "draft-choice-threadDraftViewHelpers-1-covered"],
+        "26": ["composer-preferences", "draft-choice-threadDraftViewHelpers-1-covered"],
+        "27": ["composer-preferences", "draft-choice-threadDraftViewHelpers-1-covered"],
+        "28": ["composer-preferences", "draft-choice-threadDraftViewHelpers-1-covered"],
+        "29": ["composer-preferences", "draft-choice-threadDraftViewHelpers-1-covered"],
+        "2": ["draft-choice-threadDraftViewHelpers-1-covered"],
+        "3": ["draft-choice-threadDraftViewHelpers-1-covered"],
+        "4": ["draft-choice-threadDraftViewHelpers-1-covered"],
+        "5": ["draft-choice-threadDraftViewHelpers-1-covered"],
+        "6": ["draft-choice-threadDraftViewHelpers-1-covered"],
+        "7": ["draft-choice-threadDraftViewHelpers-1-covered"],
+        "8": ["draft-choice-threadDraftViewHelpers-1-covered"],
+        "9": ["draft-choice-threadDraftViewHelpers-1-covered"],
+        "10": ["draft-choice-threadDraftViewHelpers-1-covered"],
+        "11": ["draft-choice-threadDraftViewHelpers-1-covered"],
+        "12": ["draft-choice-threadDraftViewHelpers-1-covered"],
+        "13": ["draft-choice-threadDraftViewHelpers-1-covered"],
+        "14": ["draft-choice-threadDraftViewHelpers-1-covered"],
+        "15": ["draft-choice-threadDraftViewHelpers-1-covered"],
+        "16": ["draft-choice-threadDraftViewHelpers-1-covered"],
+        "17": ["draft-choice-threadDraftViewHelpers-1-covered"],
+        "18": ["draft-choice-threadDraftViewHelpers-1-covered"],
+        "30": ["draft-choice-threadDraftViewHelpers-1-covered"],
+        "31": ["draft-choice-threadDraftViewHelpers-1-covered"],
+        "32": ["draft-choice-threadDraftViewHelpers-1-covered"],
+        "33": ["draft-choice-threadDraftViewHelpers-1-covered"],
+        "34": ["draft-choice-threadDraftViewHelpers-1-covered"],
+        "35": ["draft-choice-threadDraftViewHelpers-1-covered"],
+        "36": ["draft-choice-threadDraftViewHelpers-1-covered"],
+        "37": ["draft-choice-threadDraftViewHelpers-1-covered"],
+        "38": ["draft-choice-threadDraftViewHelpers-1-covered"],
+        "39": ["draft-choice-threadDraftViewHelpers-1-covered"],
+        "40": ["draft-choice-threadDraftViewHelpers-1-covered"],
+        "41": ["draft-choice-threadDraftViewHelpers-1-covered"],
+        "42": ["draft-choice-threadDraftViewHelpers-1-covered"],
+        "43": ["draft-choice-threadDraftViewHelpers-1-covered"],
+        "44": ["draft-choice-threadDraftViewHelpers-1-covered"],
+        "45": ["draft-choice-threadDraftViewHelpers-1-covered"],
+        "46": ["draft-choice-threadDraftViewHelpers-1-covered"],
+        "47": ["draft-choice-threadDraftViewHelpers-1-covered"],
+        "48": ["draft-choice-threadDraftViewHelpers-1-covered"],
+        "49": ["draft-choice-threadDraftViewHelpers-1-covered"],
+        "50": ["draft-choice-threadDraftViewHelpers-1-covered"],
+        "51": ["draft-choice-threadDraftViewHelpers-1-covered"]
       },
-      "verifiedCases": 12,
-      "status": "partial"
+      "verifiedCases": 51,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/threadErrorState.test.ts",

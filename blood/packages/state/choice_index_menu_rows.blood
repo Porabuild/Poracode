@@ -1,0 +1,301 @@
+namespace state
+
+/// Shared per-provider row-building context for one menu build call.
+pub struct ChoiceIndexRowContext {
+    pub provider: ChoiceIndexProvider = ChoiceIndexProvider {}
+    pub key: str = ""
+    pub visibility_key: str = ""
+    pub provider_label: str = ""
+    pub runtime_variant: str = ""
+    pub runtime_label: str = ""
+    pub projection: ChoiceIndexProviderProjection = ChoiceIndexProviderProjection {}
+    pub single_provider: bool = false
+    pub favorites: Vec<protocol.ChoiceIndexRef> = []
+    pub section_favorite_set: Vec<str> = []
+    pub favorite_state_set: Vec<str> = []
+    pub visible_states: Vec<ChoiceIndexVisibleProvider> = []
+}
+
+/// Base model row shared by exact, searched and grouped rows.
+pub fn choice_index_base_model_row(
+    ctx: ChoiceIndexRowContext,
+    model: ChoiceIndexProviderModel,
+    catalog: Catalog,
+) -> ChoiceIndexItem {
+    let _ = catalog
+    let fast: Option<bool> = if protocol.choice_index_supports_fast(
+        ctx.provider.capabilities, model.id
+    ) { .Some(true) } else { .None }
+    ChoiceIndexItem {
+        kind: .Model,
+        provider_kind: ctx.provider.kind.clone(),
+        provider_key: ctx.key.clone(),
+        hidden_models_key: ctx.visibility_key.clone(),
+        provider_label: ctx.provider_label.clone(),
+        presentation_mode: ctx.provider.presentation_mode.clone(),
+        runtime_variant: ctx.runtime_variant.clone(),
+        runtime_label: ctx.runtime_label.clone(),
+        provider_icon: ctx.provider.icon.clone(),
+        model_id: model.id.clone(),
+        label: model.label.clone(),
+        context_description: choice_index_row_context_hint(model),
+        tooltip_description: model.tooltip_description.clone(),
+        supports_fast: fast,
+        show_provider_icon: false,
+        is_favorite: false
+    }
+}
+
+priv fn cix_runtime_ref_value(runtime_variant: str) -> Option<str> {
+    if runtime_variant.is_empty() { return .None }
+    .Some(runtime_variant.clone())
+}
+
+priv fn cix_sort_favorites(
+    models: Vec<ChoiceIndexProviderModel>,
+    provider_kind: str,
+    single_provider: bool,
+    section_favorite_set: Vec<str>,
+) -> Vec<ChoiceIndexProviderModel> {
+    if !single_provider { return models.clone() }
+    let favorites: Vec<ChoiceIndexProviderModel> = []
+    let rest: Vec<ChoiceIndexProviderModel> = []
+    for model in models {
+        if section_favorite_set.contains("${provider_kind}:${model.id}") {
+            favorites.push(model.clone())
+        } else {
+            rest.push(model.clone())
+        }
+    }
+    let out: Vec<ChoiceIndexProviderModel> = []
+    for model in favorites { out.push(model.clone()) }
+    for model in rest { out.push(model.clone()) }
+    move out
+}
+
+priv fn cix_normal_model_row(
+    ctx: ChoiceIndexRowContext,
+    model: ChoiceIndexProviderModel,
+    catalog: Catalog,
+) -> ChoiceIndexItem {
+    let row = choice_index_base_model_row(ctx, model, catalog)
+    row.id = "model:${ctx.key}:${model.id}"
+    row.price_line = choice_index_model_price_line(
+        model, ctx.projection, false, catalog
+    )
+    row.family_model_ids = choice_index_projection_family_members(
+        ctx.projection, model.id
+    )
+    row.is_favorite = ctx.favorite_state_set.contains(choice_index_model_ref_key(
+        ctx.provider.kind, model.id, cix_runtime_ref_value(ctx.runtime_variant)
+    ))
+    row
+}
+
+/// Ungrouped or non-searched grouped model rows keep labels and no sub label.
+pub fn choice_index_ungrouped_rows(
+    ctx: ChoiceIndexRowContext,
+    models: Vec<ChoiceIndexProviderModel>,
+    catalog: Catalog,
+) -> Vec<ChoiceIndexItem> {
+    let ordered = cix_sort_favorites(
+        models, ctx.provider.kind, ctx.single_provider, ctx.section_favorite_set
+    )
+    let rows: Vec<ChoiceIndexItem> = []
+    for model in ordered {
+        rows.push(cix_normal_model_row(ctx, model, catalog))
+    }
+    move rows
+}
+
+/// Grouped browse rows: declared sub-provider order, headers suppressed for a
+/// singleton whose group label repeats the model label.
+pub fn choice_index_grouped_rows(
+    ctx: ChoiceIndexRowContext,
+    grouped_ids: Vec<str>,
+    grouped_models: Vec<Vec<ChoiceIndexProviderModel>>,
+    catalog: Catalog,
+) -> Vec<ChoiceIndexItem> {
+    let rows: Vec<ChoiceIndexItem> = []
+    let order = protocol.choice_index_sub_provider_order(
+        ctx.provider.capabilities, grouped_ids
+    )
+    for sub in order {
+        let position = grouped_ids.find_index { id => id == sub.id }
+        let .Some(index) = position else { continue }
+        let bucket = grouped_models[index].clone()
+        if bucket.is_empty() { continue }
+        let show_header = bucket.len() != 1 ||
+            match choice_index_distinct_group_label(bucket[0].label.clone(), sub.label) {
+                .Some(value) => !value.is_empty(),
+                .None => false
+            }
+        if show_header {
+            rows.push(ChoiceIndexItem {
+                kind: .HeaderSub,
+                id: "sub:${ctx.key}:${sub.id}",
+                provider_kind: ctx.provider.kind.clone(),
+                provider_key: ctx.key.clone(),
+                hidden_models_key: ctx.visibility_key.clone(),
+                provider_label: ctx.provider_label.clone(),
+                sub_id: sub.id.clone(),
+                label: sub.label.clone()
+            })
+        }
+        let ordered = cix_sort_favorites(
+            bucket, ctx.provider.kind, ctx.single_provider, ctx.section_favorite_set
+        )
+        for model in ordered {
+            rows.push(cix_normal_model_row(ctx, model, catalog))
+        }
+    }
+    move rows
+}
+
+/// Flat searched rows: provider disambiguation only when several providers
+/// offer the exact model id; group label promoted to the right rail.
+pub fn choice_index_search_rows(
+    ctx: ChoiceIndexRowContext,
+    models: Vec<ChoiceIndexProviderModel>,
+    ambiguous_ids: Vec<str>,
+    catalog: Catalog,
+) -> Vec<ChoiceIndexItem> {
+    let rows: Vec<ChoiceIndexItem> = []
+    let ordered = cix_sort_favorites(
+        models, ctx.provider.kind, ctx.single_provider, ctx.section_favorite_set
+    )
+    let disambiguator = if !ctx.provider.grouped_runtime_label.is_empty() {
+        ctx.provider.grouped_runtime_label.clone()
+    } else {
+        ctx.provider.label.clone()
+    }
+    for model in ordered {
+        let row = choice_index_base_model_row(ctx, model, catalog)
+        row.id = "model:${ctx.key}:${model.id}"
+        let distinct: Option<str> = .None
+        if !model.sub_label.is_empty() {
+            distinct = choice_index_distinct_group_label(model.label, model.sub_label)
+        }
+        let sub_label = choice_index_disambiguated_sub_label(
+            model.id, distinct, disambiguator, ambiguous_ids
+        )
+        if sub_label is .Some(value) && !value.is_empty() {
+            row.sub_provider_label = .Some(value)
+        }
+        row.price_line = choice_index_model_price_line(
+            model, ctx.projection, false, catalog
+        )
+        row.show_provider_icon = true
+        row.family_model_ids = choice_index_projection_family_members(
+            ctx.projection, model.id
+        )
+        row.is_favorite = ctx.favorite_state_set.contains(choice_index_model_ref_key(
+            ctx.provider.kind, model.id, cix_runtime_ref_value(ctx.runtime_variant)
+        ))
+        rows.push(row)
+    }
+    move rows
+}
+
+/// Single-provider family favorites get explicit exact rows so clicking selects
+/// the exact member rather than retaining the family selection.
+pub fn choice_index_single_provider_exact_rows(
+    ctx: ChoiceIndexRowContext,
+    filtered: Vec<ChoiceIndexProviderModel>,
+    catalog: Catalog,
+) -> Vec<ChoiceIndexItem> {
+    let rows: Vec<ChoiceIndexItem> = []
+    if !ctx.single_provider { return move rows }
+    let family_members: Vec<str> = []
+    for family in ctx.projection.family_members.clone() {
+        for id in family.ids { family_members.push(id.clone()) }
+    }
+    for model in ctx.projection.models.clone() {
+        if !family_members.contains(model.id.clone()) { continue }
+        if !ctx.section_favorite_set.contains("${ctx.provider.kind}:${model.id}") { continue }
+        let has_exact = for candidate in filtered {
+            if candidate.id == model.id &&
+                choice_index_projection_family_members(ctx.projection, candidate.id).is_none() {
+                break true
+            }
+        } else { false }
+        if has_exact { continue }
+        let row = choice_index_base_model_row(ctx, model, catalog)
+        row.id = "model-exact:${ctx.key}:${model.id}"
+        if choice_index_projection_member_label(ctx.projection, model.id) is .Some(value) {
+            row.label = value
+        } else {
+            row.label = model.label.clone()
+        }
+        row.price_line = choice_index_model_price_line(
+            model, ctx.projection, true, catalog
+        )
+        row.is_favorite = true
+        rows.push(row)
+    }
+    move rows
+}
+
+/// Finish the rows appended for one provider: primary choices first (creating
+/// the Models divider when absent), then single-provider favorite promotion.
+pub fn choice_index_finish_provider_rows(
+    ctx: ChoiceIndexRowContext,
+    rows: Vec<ChoiceIndexItem>,
+    catalog: Catalog,
+) -> Vec<ChoiceIndexItem> {
+    let separated = choice_index_separate_primary_model_rows(
+        rows, ctx.key.clone(), ctx.provider.primary_models.clone(), catalog.text("Models").to_owned()
+    )
+    if !ctx.single_provider { return move separated }
+    let exact_rows: Vec<ChoiceIndexItem> = []
+    for row in separated.clone() {
+        if row.kind is .Model && row.family_model_ids is .None { exact_rows.push(row.clone()) }
+    }
+    let favorite_rows: Vec<ChoiceIndexItem> = []
+    let favorite_row_ids: Vec<str> = []
+    for reference in ctx.favorites.clone() {
+        if reference.agent_kind != ctx.provider.kind { continue }
+        let model_opt = choice_index_find_model_entry(
+            ctx.projection, reference.model_id, ctx.provider.label_rules
+        )
+        let model_id = if model_opt is .Some(model) {
+            model.id.clone()
+        } else {
+            choice_index_canonical_model_id(
+                ctx.projection, reference.model_id, ctx.provider.label_rules
+            )
+        }
+        let selected: Option<ChoiceIndexItem> = .None
+        for row in exact_rows.clone() {
+            if row.model_id == model_id {
+                selected = .Some(row.clone())
+                break
+            }
+        }
+        let .Some(row) = selected else { continue }
+        if favorite_row_ids.contains(row.id.clone()) { continue }
+        favorite_row_ids.push(row.id.clone())
+        let favorite_row = row.clone()
+        favorite_row.favorite_ref = .Some(reference.clone())
+        favorite_row.is_favorite = ctx.favorite_state_set.contains(choice_index_canonical_ref_key(
+            reference, ctx.visible_states
+        ))
+        if choice_index_projection_member_label(ctx.projection, model_id).is_none() {
+            if model_opt is .Some(model) && !model.sub_label.is_empty() {
+                if choice_index_distinct_group_label(row.label, model.sub_label) is .Some(value) && !value.is_empty() {
+                    favorite_row.sub_provider_label = .Some(model.sub_label.clone())
+                }
+            }
+        }
+        favorite_rows.push(favorite_row)
+    }
+    let rest_source: Vec<ChoiceIndexItem> = []
+    for row in separated {
+        if !favorite_row_ids.contains(row.id.clone()) { rest_source.push(row.clone()) }
+    }
+    let rest = choice_index_remove_empty_model_headers(rest_source)
+    let out: Vec<ChoiceIndexItem> = []
+    for row in favorite_rows { out.push(row.clone()) }
+    for row in rest { out.push(row.clone()) }
+    move out
+}

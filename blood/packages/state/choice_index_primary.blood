@@ -1,0 +1,79 @@
+namespace state
+
+/// Drop section headings left without model rows after rows are promoted.
+pub fn choice_index_remove_empty_model_headers(rows: Vec<ChoiceIndexItem>) -> Vec<ChoiceIndexItem> {
+    let n = rows.len()
+    if n == 0 { return rows.clone() }
+    let kept: Vec<bool> = []
+    for _ in 0..n { kept.push(false) }
+    let group_has_models = false
+    let section_has_models = false
+    let i = n
+    while i > 0 {
+        i -= 1
+        if rows[i].kind is .Model {
+            kept[i] = true
+            group_has_models = true
+            section_has_models = true
+        } else if rows[i].kind is .HeaderSub {
+            if group_has_models { kept[i] = true }
+            group_has_models = false
+        } else {
+            if section_has_models { kept[i] = true }
+            group_has_models = false
+            section_has_models = false
+        }
+    }
+    let out: Vec<ChoiceIndexItem> = []
+    for j in 0..n {
+        if kept[j] { out.push(rows[j].clone()) }
+    }
+    move out
+}
+
+/// Reorder main rows only: primary choices first, then a Models divider when
+/// regular rows remain without their own divider. Exact favorites keep their
+/// separate ids and are not touched here.
+pub fn choice_index_separate_primary_model_rows(
+    rows: Vec<ChoiceIndexItem>,
+    provider_key: str,
+    model_ids: Vec<str>,
+    models_label: str,
+) -> Vec<ChoiceIndexItem> {
+    let seen_ids = Set.new<str>()
+    let marked: Vec<bool> = []
+    for _ in 0..rows.len() { marked.push(false) }
+    let primary: Vec<ChoiceIndexItem> = []
+    for model_id in model_ids {
+        if !seen_ids.insert(model_id.clone()) { continue }
+        let target = "model:${provider_key}:${model_id}"
+        let chosen: Option<u64> = .None
+        for i in 0..rows.len() {
+            if marked[i] { continue }
+            if rows[i].kind is .Model && rows[i].id == target {
+                chosen = .Some(i)
+                break
+            }
+        }
+        if chosen is .Some(index) {
+            marked[index] = true
+            primary.push(rows[index].clone())
+        }
+    }
+    if primary.is_empty() { return rows.clone() }
+    let rest: Vec<ChoiceIndexItem> = []
+    for i in 0..rows.len() {
+        if !marked[i] { rest.push(rows[i].clone()) }
+    }
+    let regular = choice_index_remove_empty_model_headers(rest)
+    let has_models_header = regular.any { row => row.kind is .HeaderPlain && row.id == "models:${provider_key}" }
+    let out: Vec<ChoiceIndexItem> = []
+    for row in primary { out.push(row.clone()) }
+    if !regular.is_empty() && !has_models_header {
+        out.push(ChoiceIndexItem {
+            kind: .HeaderPlain, id: "models:${provider_key}", label: models_label.clone()
+        })
+    }
+    for row in regular { out.push(row.clone()) }
+    move out
+}

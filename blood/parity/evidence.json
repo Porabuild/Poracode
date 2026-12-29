@@ -18830,5 +18830,398 @@
         "cases": [10, 11, 12]
       }
     }
+  },
+  "choice-index-buildItems-1-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/choice_index_menu.blood",
+      "packages/state/choice_index_menu_projection.blood"
+    ],
+    "checks": [
+      "packages/state/choice_index_tests.blood#choice index menu: pins native provider-menu order to the manifest and user-preference rules"
+    ],
+    "suites": {
+      "src/renderer/components/common/ProviderModelMenu/parts/buildItems.test.ts": {
+        "digest": "6f7ba6bac732342619ff5fb37e3b8df91d3c512fec67408b5d8d8217cbd4f472",
+        "cases": [1]
+      }
+    }
+  },
+  "choice-index-buildItems-2-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/choice_index_menu.blood",
+      "packages/state/choice_index_menu_projection.blood",
+      "packages/state/choice_index_menu_rows.blood",
+      "packages/state/choice_index_menu_refs.blood",
+      "packages/protocol/choice_index_capability.blood"
+    ],
+    "checks": [
+      "packages/state/choice_index_tests.blood#choice index menu: shows each model ID once per provider without merging distinct choices",
+      "packages/state/choice_index_tests.blood#choice index menu: keeps meaningful groups and exact choices without repeating singleton model names",
+      "packages/state/choice_index_tests.blood#choice index menu: does not treat inherited object keys as model group membership",
+      "packages/state/choice_index_tests.blood#choice index menu: retains provider disambiguation when a searched group label repeats the model label",
+      "packages/state/choice_index_tests.blood#choice index menu: decorates searched rows with the provider label when several providers offer the same model",
+      "packages/state/choice_index_tests.blood#choice index menu: leaves the unsearched grouped picker undecorated",
+      "packages/state/choice_index_tests.blood#choice index menu: decorates favorite rows while searching ambiguous models",
+      "packages/state/choice_index_tests.blood#choice index menu: omits selectable or Default context from parameterized model rows"
+    ],
+    "suites": {
+      "src/renderer/components/common/ProviderModelMenu/parts/buildItems.test.ts": {
+        "digest": "6f7ba6bac732342619ff5fb37e3b8df91d3c512fec67408b5d8d8217cbd4f472",
+        "cases": [2, 3, 4, 5, 6, 7, 8, 9]
+      }
+    }
+  },
+  "choice-index-buildItems-3-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/choice_index_menu_projection.blood",
+      "packages/state/choice_index_menu_refs.blood",
+      "packages/state/choice_index_menu_rows.blood",
+      "packages/state/choice_index_menu.blood",
+      "packages/state/choice_index_crew.blood"
+    ],
+    "checks": [
+      "packages/state/choice_index_tests.blood#choice index menu: refreshes localized selector search tokens when the same capability changes locale",
+      "packages/state/choice_index_tests.blood#choice index menu: refreshes exact favorite and recent labels without changing family membership or shortcut semantics",
+      "packages/state/choice_index_tests.blood#choice index menu: collapses family members into one labeled family row and keeps other choices",
+      "packages/state/choice_index_tests.blood#choice index menu: searches the family row by its label and selector options, still one row",
+      "packages/state/choice_index_tests.blood#choice index menu: labels favorite member rows with the family summary plus encoded Effort/Fast at an exact id",
+      "packages/state/choice_index_tests.blood#choice index menu: emits a distinct exact row for a favorite of the family representative",
+      "packages/state/choice_index_tests.blood#choice index menu: keeps raw rows and labels untouched when the surface declares no relation"
+    ],
+    "suites": {
+      "src/renderer/components/common/ProviderModelMenu/parts/buildItems.test.ts": {
+        "digest": "6f7ba6bac732342619ff5fb37e3b8df91d3c512fec67408b5d8d8217cbd4f472",
+        "cases": [10, 11, 12, 13, 14, 15, 16]
+      }
+    }
+  },
+  "choice-index-buildItems-4-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/choice_index_prices.blood",
+      "packages/state/choice_index_menu_projection.blood",
+      "packages/state/choice_index_menu_rows.blood"
+    ],
+    "checks": [
+      "packages/state/choice_index_tests.blood#choice index menu: shows an exact row's own provider price and omits rows with unknown terms",
+      "packages/state/choice_index_tests.blood#choice index menu: aggregates a family row's price range only when every member's price is known",
+      "packages/state/choice_index_tests.blood#choice index menu: keeps exact favorites on their own price beside the family range"
+    ],
+    "suites": {
+      "src/renderer/components/common/ProviderModelMenu/parts/buildItems.test.ts": {
+        "digest": "6f7ba6bac732342619ff5fb37e3b8df91d3c512fec67408b5d8d8217cbd4f472",
+        "cases": [17, 18, 19]
+      }
+    }
+  },
+  "choice-index-buildItems-5-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/choice_index_primary.blood",
+      "packages/state/choice_index_menu.blood",
+      "packages/state/choice_index_menu_rows.blood",
+      "packages/state/choice_index_menu_refs.blood"
+    ],
+    "checks": [
+      "packages/state/choice_index_tests.blood#choice index menu: separates provider-declared primary choices above regular models without changing exact IDs",
+      "packages/state/choice_index_tests.blood#choice index menu: removes primary group headers while retaining regular model groups",
+      "packages/state/choice_index_tests.blood#choice index menu: excludes defaultHiddenModels from shortcut sections until unhidden",
+      "packages/state/choice_index_tests.blood#choice index menu: orders declared sub-providers before ungrouped models without duplicating the Models divider"
+    ],
+    "suites": {
+      "src/renderer/components/common/ProviderModelMenu/parts/buildItems.test.ts": {
+        "digest": "6f7ba6bac732342619ff5fb37e3b8df91d3c512fec67408b5d8d8217cbd4f472",
+        "cases": [20, 21, 22, 23]
+      }
+    }
+  },
+  "choice-index-crewPickerItems-6-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/choice_index_crew.blood"],
+    "checks": [
+      "packages/state/choice_index_tests.blood#crew picker sections: puts crew shortcuts alongside models above fixed rows and deduplicates favorites from recent",
+      "packages/state/choice_index_tests.blood#crew picker sections: omits filtered or deleted crews and retains pre-timestamp model history order",
+      "packages/state/choice_index_tests.blood#crew picker sections: keeps inline favorites in a locked provider list",
+      "packages/state/choice_index_tests.blood#crew picker sections: caps the combined recent section at five entries"
+    ],
+    "suites": {
+      "src/renderer/components/common/ProviderModelMenu/parts/crewPickerItems.test.ts": {
+        "digest": "1f123b2d7cdf5997e8eca44eba49b79d4b5b44d36c2a75b304ffa66d04030fc2",
+        "cases": [1, 2, 3, 4]
+      }
+    }
+  },
+  "choice-index-modelShortcutLabel-7-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/choice_index_labels.blood",
+      "packages/protocol/choice_index_types.blood"
+    ],
+    "checks": [
+      "packages/protocol/choice_index_tests.blood#choice index labels: keeps context sizes and drops Effort and Fast chips",
+      "packages/protocol/choice_index_tests.blood#choice index labels: lowercase token (5 chars), string (7 chars), string (3 chars)",
+      "packages/protocol/choice_index_tests.blood#choice index labels: lowercase token (5 chars), string (12 chars), string (8 chars)",
+      "packages/protocol/choice_index_tests.blood#choice index labels: keeps curated labels unchanged",
+      "packages/protocol/choice_index_tests.blood#choice index labels: sample series-2.5[fast=true] with bracketed label",
+      "packages/protocol/choice_index_tests.blood#choice index labels: sample:work series-2.5[fast=true] with curated label",
+      "packages/protocol/choice_index_tests.blood#choice index labels: does not append Effort or Fast when a grouped row is reused",
+      "packages/protocol/choice_index_tests.blood#choice index labels: formats host-declared base ids with shared label rules",
+      "packages/protocol/choice_index_tests.blood#choice index labels: formats host-declared family model ids for shared menu labels",
+      "packages/protocol/choice_index_tests.blood#choice index labels: sample series-2.5[fast=true] fallback",
+      "packages/protocol/choice_index_tests.blood#choice index labels: sample series-5.5 context bracket fallback",
+      "packages/protocol/choice_index_tests.blood#choice index labels: sample:work series-2.5[fast=true] fallback"
+    ],
+    "suites": {
+      "src/renderer/components/common/ProviderModelMenu/parts/modelShortcutLabel.test.ts": {
+        "digest": "3dcda0c50d3080579eec9591e9c297b315f47f31c7cdbc03c85cb4968ed6bf97",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+      }
+    }
+  },
+  "choice-index-modelShortcutLabel-8-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/choice_index_menu.blood",
+      "packages/state/choice_index_menu_rows.blood",
+      "packages/state/choice_index_menu_refs.blood",
+      "packages/state/choice_index_menu_projection.blood",
+      "packages/protocol/choice_index_capability.blood",
+      "packages/protocol/choice_index_labels.blood"
+    ],
+    "checks": [
+      "packages/state/choice_index_tests.blood#choice index menu: sets supportsFast only on models listed in fastModels",
+      "packages/state/choice_index_tests.blood#choice index menu: suppresses supportsFast when fastDisabledReason is set",
+      "packages/state/choice_index_tests.blood#choice index menu: carries supportsFast onto aggregated favorites rows",
+      "packages/state/choice_index_tests.blood#choice index menu: places declared rank before lower rank and unknown providers",
+      "packages/state/choice_index_tests.blood#choice index menu: keeps user order as a prefix and sorts its missing tail from manifests",
+      "packages/state/choice_index_tests.blood#choice index menu: keeps curated shortcut labels consistent while searching",
+      "packages/state/choice_index_tests.blood#choice index menu: resolves bracket-variant favorites against grouped base model rows",
+      "packages/state/choice_index_tests.blood#choice index menu: hides explicit model visibility exclusions but preserves custom model refs",
+      "packages/state/choice_index_tests.blood#choice index menu: keeps alternate presentation surfaces as separate provider sections",
+      "packages/state/choice_index_tests.blood#choice index menu: keeps named-runtime visibility scoped to the profile"
+    ],
+    "suites": {
+      "src/renderer/components/common/ProviderModelMenu/parts/modelShortcutLabel.test.ts": {
+        "digest": "3dcda0c50d3080579eec9591e9c297b315f47f31c7cdbc03c85cb4968ed6bf97",
+        "cases": [13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
+      }
+    }
+  },
+  "choice-index-effortLabel-9-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/crew_policy_composer.blood",
+      "packages/state/locale.blood",
+      "packages/protocol/crew_policy_family.blood"
+    ],
+    "checks": [
+      "packages/state/choice_index_tests.blood#effort display labels: translates the canonical reasoning ladder and refreshes it across locale changes",
+      "packages/state/choice_index_tests.blood#effort display labels: preserves native custom labels and the branded effort name",
+      "packages/state/choice_index_tests.blood#effort display labels: labels the provider-chosen auto effort"
+    ],
+    "suites": {
+      "src/renderer/components/common/effortLabel.test.ts": {
+        "digest": "c8485604d7a0bce97fa383f7ffd7450b09585098199d092da45d7372f6be4a3d",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
+  "draft-choice-threadDraftViewHelpers-1-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/draft_choice_provider.blood",
+      "packages/protocol/draft_choice_permission.blood",
+      "packages/state/draft_choice.blood",
+      "packages/protocol/preferences.blood"
+    ],
+    "checks": [
+      "packages/protocol/draft_choice_tests.blood#restores every shared composer preference fixture case",
+      "packages/protocol/draft_choice_tests.blood#turns Fast on for a supported model when nothing was saved",
+      "packages/protocol/draft_choice_tests.blood#keeps Fast off when the saved draft explicitly disabled it",
+      "packages/protocol/draft_choice_tests.blood#leaves Fast off for a model that does not support it",
+      "packages/protocol/draft_choice_tests.blood#leaves Fast off when the account cannot use it",
+      "packages/protocol/draft_choice_tests.blood#clears a saved Fast=true when the selected family member cannot carry it",
+      "packages/protocol/draft_choice_tests.blood#normalizes profile bracket models before resolving draft controls",
+      "packages/protocol/draft_choice_tests.blood#lifts context size from a bracketed ACP model id",
+      "packages/protocol/draft_choice_tests.blood#turns Thinking on for a supported model when nothing was saved",
+      "packages/protocol/draft_choice_tests.blood#keeps Thinking off when the saved draft explicitly disabled it",
+      "packages/protocol/draft_choice_tests.blood#leaves Thinking absent for a model that does not support it",
+      "packages/protocol/draft_choice_tests.blood#keeps a saved permission tuple while capability lists are pending",
+      "packages/protocol/draft_choice_tests.blood#keeps a saved permission tuple when capability lists arrive",
+      "packages/protocol/draft_choice_tests.blood#restores a family member's empty context and recorded binding verbatim",
+      "packages/protocol/draft_choice_tests.blood#stays off without an explicit preference",
+      "packages/protocol/draft_choice_tests.blood#honours an explicit preference for a supported model",
+      "packages/protocol/draft_choice_tests.blood#refuses an explicit preference for an unsupported model",
+      "packages/protocol/draft_choice_tests.blood#stays off without an explicit preference outside composer default resolution",
+      "packages/protocol/draft_choice_tests.blood#fills an omitted context window and model controls from app-wide preferences",
+      "packages/protocol/draft_choice_tests.blood#uses global model preferences instead of a different project's effort and Fast",
+      "packages/protocol/draft_choice_tests.blood#keeps an explicit last-draft context size over the provider preset",
+      "packages/protocol/draft_choice_tests.blood#keeps a saved family member's own carriers instead of the preference overlay",
+      "packages/protocol/draft_choice_tests.blood#keeps a saved family member's own carriers on the provider-config branch",
+      "packages/protocol/draft_choice_tests.blood#keeps the app-wide preference overlay when surface capabilities are absent",
+      "packages/protocol/draft_choice_tests.blood#keeps a saved family member's own empty context instead of the provider preset",
+      "packages/protocol/draft_choice_tests.blood#normalizes Plan mode in a plain project draft",
+      "packages/protocol/draft_choice_tests.blood#normalizes Plan mode in a family member's project draft",
+      "packages/protocol/draft_choice_tests.blood#normalizes Plan mode in a plain provider config",
+      "packages/protocol/draft_choice_tests.blood#normalizes Plan mode in a family member's provider config",
+      "packages/protocol/draft_choice_tests.blood#keeps a saved policy the surface still advertises",
+      "packages/protocol/draft_choice_tests.blood#preserves an explicit read-only selection the populated catalog stops advertising",
+      "packages/protocol/draft_choice_tests.blood#preserves an explicit read-only selection with an empty catalog",
+      "packages/protocol/draft_choice_tests.blood#falls back to the declared default for a foreign-runtime policy",
+      "packages/protocol/draft_choice_tests.blood#falls back to the declared default for an empty saved policy",
+      "packages/protocol/draft_choice_tests.blood#falls back to the declared default when nothing was saved",
+      "packages/protocol/draft_choice_tests.blood#falls back to the first policy when the declared default is not advertised either",
+      "packages/protocol/draft_choice_tests.blood#falls back to Trusted when restricted modes are hidden and there is no Auto",
+      "packages/protocol/draft_choice_tests.blood#falls back to Trusted (then Auto) when restricted modes are hidden",
+      "packages/protocol/draft_choice_tests.blood#does not preserve an undeclared policy when there is no catalog",
+      "packages/protocol/draft_choice_tests.blood#preserves the provider-declared default while the catalog is empty (approval)",
+      "packages/protocol/draft_choice_tests.blood#preserves the provider-declared bypass while the catalog is empty (approval)",
+      "packages/protocol/draft_choice_tests.blood#returns empty for an undeclared policy while the catalog is empty (approval)",
+      "packages/protocol/draft_choice_tests.blood#does not retain a declared bypass excluded by a populated catalog",
+      "packages/protocol/draft_choice_tests.blood#preserves the provider-declared default while the catalog is empty (sandbox)",
+      "packages/protocol/draft_choice_tests.blood#preserves the provider-declared bypass while the catalog is empty (sandbox)",
+      "packages/protocol/draft_choice_tests.blood#returns empty for an undeclared mode while the catalog is empty (sandbox)",
+      "packages/protocol/draft_choice_tests.blood#does not retain a declared sandbox bypass excluded by a populated catalog",
+      "packages/protocol/draft_choice_tests.blood#launches a family member's exact own carriers and binding",
+      "packages/protocol/draft_choice_tests.blood#keeps carrier absence as absence for a family member",
+      "packages/protocol/draft_choice_tests.blood#keeps the ordinary projection for a model outside a family",
+      "packages/protocol/draft_choice_tests.blood#keeps the ordinary projection for a supported model's saved carriers"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadDraftViewHelpers.test.ts": {
+        "digest": "14a675ed2352f4609718a595bbe024a4ab6bfa8c8f77efca4831c43b544bfb87",
+        "cases": [
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+          26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+          48, 49, 50, 51
+        ]
+      }
+    }
+  },
+  "draft-choice-composerSelectionMutation-2-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/draft_choice_selection.blood",
+      "packages/protocol/model_choice_binding.blood"
+    ],
+    "checks": [
+      "packages/protocol/draft_choice_tests.blood#mints a fresh record for a resolved member edit, replacing any old one",
+      "packages/protocol/draft_choice_tests.blood#preserves unrelated config fields and own-empty/false controls through the edit",
+      "packages/protocol/draft_choice_tests.blood#carries untouched live-overlay controls into the candidate",
+      "packages/protocol/draft_choice_tests.blood#routes a family-resolved patch of a non-member model as an exact pick",
+      "packages/protocol/draft_choice_tests.blood#never mints for a generic model patch without family origin",
+      "packages/protocol/draft_choice_tests.blood#drops the record for a raw same-UID same-value pick",
+      "packages/protocol/draft_choice_tests.blood#revokes only the touched carrier axis on a same-value independent edit",
+      "packages/protocol/draft_choice_tests.blood#drops the record when a carrier reduction empties it",
+      "packages/protocol/draft_choice_tests.blood#retains a still-matching record across an unrelated edit without minting",
+      "packages/protocol/draft_choice_tests.blood#persists the drop of a stale record through an empty unrelated patch",
+      "packages/protocol/draft_choice_tests.blood#clears Fast when the edit targets a member its declared fastModels list omits",
+      "packages/protocol/draft_choice_tests.blood#keeps an explicit Fast on a provider that declares no per-model Fast list",
+      "packages/protocol/draft_choice_tests.blood#preserves a model-bound Fast override across unrelated edits",
+      "packages/protocol/draft_choice_tests.blood#clears independent Fast when the account disables a supported model",
+      "packages/protocol/draft_choice_tests.blood#mints with the actual instance id and drops a record owned by another one"
+    ],
+    "suites": {
+      "src/renderer/components/thread/composerSelectionMutation.test.ts": {
+        "digest": "fde88142b318507d45bf66fb8eacb6816dece6341a30bc061bd3d5b2ead0651a",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+      }
+    }
+  },
+  "command-search-agentDiscoveryGroups-1-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/command_search_discovery.blood"],
+    "checks": [
+      "packages/state/command_search_discovery_tests.blood#nests profiles under their base agent instead of separate cards",
+      "packages/state/command_search_discovery_tests.blood#keys a profile-only group by the base kind",
+      "packages/state/command_search_discovery_tests.blood#keeps standalone registry agents as their own cards",
+      "packages/state/command_search_discovery_tests.blood#keeps one kind found in several environments in one card, native first",
+      "packages/state/command_search_discovery_tests.blood#preserves first-arrival order across unrelated agents",
+      "packages/state/command_search_discovery_tests.blood#single-env: header carries the base badge, profiles are the rows",
+      "packages/state/command_search_discovery_tests.blood#single-env without profiles: no detail rows",
+      "packages/state/command_search_discovery_tests.blood#finds the base status even in a hand-built profile-first group",
+      "packages/state/command_search_discovery_tests.blood#profile-only: no base for a header badge, profiles are the rows",
+      "packages/state/command_search_discovery_tests.blood#multi-env: every status is a row, base machines included",
+      "packages/state/command_search_discovery_tests.blood#recovers the display name by stripping the driver word first",
+      "packages/state/command_search_discovery_tests.blood#falls back to the base label, then to the whole label",
+      "packages/state/command_search_discovery_tests.blood#counts each base agent once, ignoring profiles, envs, and missing agents"
+    ],
+    "suites": {
+      "src/renderer/components/thread/agentDiscoveryGroups.test.ts": {
+        "digest": "62211c7c53d7bbe2bd94729b959e4b1bdf5f8cf9c3f677703a5ee1a6da37a721",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+      }
+    }
+  },
+  "command-search-slashCommandMatching-2-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/command_search.blood",
+      "packages/state/command_search_slash.blood"
+    ],
+    "checks": [
+      "packages/protocol/command_search_tests.blood#matches a name that starts with the query",
+      "packages/protocol/command_search_tests.blood#matches a query at the start of a later word",
+      "packages/protocol/command_search_tests.blood#treats each separator in a command name as a word boundary",
+      "packages/protocol/command_search_tests.blood#lets a word-start match run across separators",
+      "packages/protocol/command_search_tests.blood#falls back to a match inside a word",
+      "packages/protocol/command_search_tests.blood#matches every name with an empty query",
+      "packages/protocol/command_search_tests.blood#returns null when the query does not appear in the name",
+      "packages/protocol/command_search_tests.blood#restricts dollar queries to skills and highlights the name without the prefix",
+      "packages/protocol/command_search_tests.blood#matches and highlights the displayed skill name",
+      "packages/protocol/command_search_tests.blood#matches the wire id without highlighting the displayed name",
+      "packages/protocol/command_search_tests.blood#highlights the match at its position in the original name",
+      "packages/protocol/command_search_tests.blood#highlights a match that covers the expanded character",
+      "packages/protocol/command_search_tests.blood#ignores case"
+    ],
+    "suites": {
+      "src/renderer/components/thread/slashCommandMatching.test.ts": {
+        "digest": "c9a1f262729bf0ee30266c3c8d68c1d5b9760647cb3445799b71d5688a36681f",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+      }
+    }
+  },
+  "command-search-promptHistory-3-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/command_search_prompt.blood"],
+    "checks": [
+      "packages/state/command_search_prompt_tests.blood#lists the thread's prompts newest first",
+      "packages/state/command_search_prompt_tests.blood#leaves out sub-agent messages and live voice transcripts",
+      "packages/state/command_search_prompt_tests.blood#leaves out prompts the app sent on the user's behalf",
+      "packages/state/command_search_prompt_tests.blood#collapses consecutive identical prompts but keeps repeats further apart",
+      "packages/state/command_search_prompt_tests.blood#is empty for a thread with no loaded items",
+      "packages/state/command_search_prompt_tests.blood#leaves out legacy prompt-only rows",
+      "packages/state/command_search_prompt_tests.blood#recalls the newest prompt on Up from an empty composer",
+      "packages/state/command_search_prompt_tests.blood#leaves Up alone when the composer has a draft",
+      "packages/state/command_search_prompt_tests.blood#leaves Up alone when the thread has no prompts",
+      "packages/state/command_search_prompt_tests.blood#leaves Down alone until browsing starts",
+      "packages/state/command_search_prompt_tests.blood#steps older and newer while browsing",
+      "packages/state/command_search_prompt_tests.blood#lets the caret move when it is not on the edge line",
+      "packages/state/command_search_prompt_tests.blood#stays on the oldest prompt",
+      "packages/state/command_search_prompt_tests.blood#returns to an empty composer on Down from the newest prompt"
+    ],
+    "suites": {
+      "src/renderer/components/thread/promptHistory.test.ts": {
+        "digest": "dd487a554a75859168e3e9629fad6da99ec95363d1740f58c242f38608a30dc5",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+      }
+    }
   }
 }

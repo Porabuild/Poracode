@@ -1,0 +1,158 @@
+namespace state
+
+priv fn cix_sort_saved_crews_desc(crews: Vec<protocol.CrewPolicySaved>) -> Vec<protocol.CrewPolicySaved> {
+    let out = crews.clone()
+    let n = out.len()
+    if n > 1 {
+        for i in 1..n {
+            let current = out[i].clone()
+            let current_at = current.last_used_at ?? 0
+            let j = i
+            while j > 0 && (out[j - 1].last_used_at ?? 0) < current_at {
+                out[j] = out[j - 1].clone()
+                j -= 1
+            }
+            out[j] = current
+        }
+    }
+    move out
+}
+
+priv fn cix_sort_crew_rows_desc(rows: Vec<ChoiceIndexItem>) -> Vec<ChoiceIndexItem> {
+    let out = rows.clone()
+    let n = out.len()
+    if n > 1 {
+        for i in 1..n {
+            let current = out[i].clone()
+            let current_at = match current.kind {
+                .Crew => current.last_used_at ?? 0,
+                .Model => match current.recent_ref {
+                    .Some(reference) => reference.last_used_at ?? 0,
+                    .None => 0
+                },
+                _ => 0
+            }
+            let j = i
+            while j > 0 {
+                let previous = out[j - 1]
+                let previous_at = match previous.kind {
+                    .Crew => previous.last_used_at ?? 0,
+                    .Model => match previous.recent_ref {
+                        .Some(reference) => reference.last_used_at ?? 0,
+                        .None => 0
+                    },
+                    _ => 0
+                }
+                if previous_at >= current_at { break }
+                out[j] = out[j - 1].clone()
+                j -= 1
+            }
+            out[j] = current
+        }
+    }
+    move out
+}
+
+priv fn cix_shortcut_crew_rows(
+    section: str,
+    crews: Vec<protocol.CrewPolicySaved>,
+    rows_by_id: Vec<ChoiceIndexItem>,
+) -> Vec<ChoiceIndexItem> {
+    let out: Vec<ChoiceIndexItem> = []
+    for crew in crews {
+        let found: Option<ChoiceIndexItem> = .None
+        for row in rows_by_id {
+            if row.crew_id == crew.id {
+                found = .Some(row.clone())
+                break
+            }
+        }
+        let .Some(row) = found else { continue }
+        let next = row
+        next.id = "${section}:crew:${crew.id}"
+        next.is_recent = section == "recent"
+        if crew.last_used_at is .Some(value) { next.last_used_at = .Some(value) }
+        out.push(next)
+    }
+    move out
+}
+
+/// Merge crew shortcuts and rows into the model picker sections. Favorites
+/// and recents combine with model shortcuts, recents stay capped at five, and
+/// only rows built for the dedicated shortcut sections are moved.
+pub fn choice_index_with_crew_picker_items(
+    model_items: Vec<ChoiceIndexItem>,
+    crew_rows: Vec<ChoiceIndexItem>,
+    new_crew_rows: Vec<ChoiceIndexItem>,
+    shortcut_crews: Vec<protocol.CrewPolicySaved>,
+    catalog: Catalog,
+) -> Vec<ChoiceIndexItem> {
+    let out: Vec<ChoiceIndexItem> = []
+    let rows_by_id: Vec<ChoiceIndexItem> = []
+    for row in crew_rows.clone() {
+        let existing = rows_by_id.find_index { item => item.crew_id == row.crew_id }
+        if existing is .Some(index) {
+            rows_by_id[index] = row.clone()
+        } else {
+            rows_by_id.push(row.clone())
+        }
+    }
+    let favorites: Vec<protocol.CrewPolicySaved> = []
+    let favorite_ids: Vec<str> = []
+    for crew in shortcut_crews.clone() {
+        if crew.favorite == .Some(true) {
+            favorites.push(crew.clone())
+            favorite_ids.push(crew.id.clone())
+        }
+    }
+    let recents_source: Vec<protocol.CrewPolicySaved> = []
+    for crew in shortcut_crews.clone() {
+        if crew.last_used_at is .Some(_) && !favorite_ids.contains(crew.id.clone()) {
+            recents_source.push(crew.clone())
+        }
+    }
+    let recents = cix_sort_saved_crews_desc(recents_source)
+    let fav_section: Vec<ChoiceIndexItem> = []
+    let fav_crews = cix_shortcut_crew_rows("fav", favorites, rows_by_id)
+    for row in fav_crews { fav_section.push(row.clone()) }
+    for item in model_items.clone() {
+        if item.kind is .Model && item.id.starts_with("fav:") { fav_section.push(item.clone()) }
+    }
+    if !fav_section.is_empty() {
+        out.push(ChoiceIndexItem {
+            kind: .HeaderPlain, id: "header:fav", label: catalog.text("Favorites").to_owned()
+        })
+        for row in fav_section { out.push(row.clone()) }
+    }
+    let recent_raw: Vec<ChoiceIndexItem> = []
+    let recent_crews = cix_shortcut_crew_rows("recent", recents, rows_by_id)
+    for row in recent_crews { recent_raw.push(row.clone()) }
+    for item in model_items.clone() {
+        if item.kind is .Model && item.id.starts_with("recent:") { recent_raw.push(item.clone()) }
+    }
+    let recent_sorted = cix_sort_crew_rows_desc(recent_raw)
+    let recent_rows: Vec<ChoiceIndexItem> = []
+    for i in 0..recent_sorted.len() {
+        if i >= 5 { break }
+        recent_rows.push(recent_sorted[i].clone())
+    }
+    if !recent_rows.is_empty() {
+        out.push(ChoiceIndexItem {
+            kind: .HeaderPlain, id: "header:recent", label: catalog.text("Recent").to_owned()
+        })
+        for row in recent_rows { out.push(row.clone()) }
+    }
+    if !crew_rows.is_empty() || !new_crew_rows.is_empty() {
+        out.push(ChoiceIndexItem { kind: .HeaderCrews, id: "header-crews" })
+        for row in crew_rows { out.push(row.clone()) }
+        for row in new_crew_rows { out.push(row.clone()) }
+    }
+    for item in model_items {
+        if item.id == "header:fav" || item.id == "header:recent" { continue }
+        if item.kind is .Model && (item.id.starts_with("fav:") || item.id.starts_with("recent:")) {
+            continue
+        }
+        out.push(item.clone())
+    }
+    move out
+}

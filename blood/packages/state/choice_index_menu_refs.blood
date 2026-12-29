@@ -1,0 +1,305 @@
+namespace state
+
+/// Resolved favorite/recent ref with derived display label and search tokens.
+pub struct ChoiceIndexResolvedRef {
+    pub reference: protocol.ChoiceIndexRef
+    pub label: str = ""
+    pub provider_label: str = ""
+    pub sub_provider_label: Option<str> = .None
+    pub context_description: Option<str> = .None
+    pub model_description: Option<str> = .None
+    pub tooltip_description: Option<str> = .None
+    pub search_text: str = ""
+    pub provider_search_text: str = ""
+    pub price_hint: Option<str> = .None
+}
+
+/// Stable ref key: runtime variant participates, presentation does not.
+pub fn choice_index_model_ref_key(
+    agent_kind: str,
+    model_id: str,
+    runtime_variant: Option<str>,
+) -> str {
+    let suffix = ""
+    if runtime_variant is .Some(value) && !value.is_empty() { suffix = ":${value}" }
+    "${agent_kind}:${model_id}${suffix}"
+}
+
+pub fn choice_index_ref_key(reference: protocol.ChoiceIndexRef) -> str {
+    choice_index_model_ref_key(
+        reference.agent_kind, reference.model_id, reference.runtime_variant
+    )
+}
+
+/// Find the visible provider surface a ref addresses, honoring optional
+/// presentation and runtime identity.
+pub fn choice_index_find_visible_for_ref(
+    visible_providers: Vec<ChoiceIndexVisibleProvider>,
+    reference: protocol.ChoiceIndexRef,
+) -> Option<ChoiceIndexVisibleProvider> {
+    for state in visible_providers {
+        let provider = state.provider.clone()
+        if provider.kind != reference.agent_kind { continue }
+        if reference.presentation_mode is .Some(mode) {
+            if !provider.presentation_mode.is_empty() && provider.presentation_mode != mode { continue }
+        }
+        let requested_variant: Option<str> = .None
+        if reference.runtime_variant is .Some(value) {
+            requested_variant = .Some(value.clone())
+        } else if !provider.grouped_runtime_label.is_empty() {
+            if provider.presentation_mode == "terminal" {
+                requested_variant = .Some("cli")
+            } else if !provider.legacy_gui_runtime_variant.is_empty() {
+                requested_variant = .Some(provider.legacy_gui_runtime_variant.clone())
+            }
+        }
+        if requested_variant is .Some(expected) && provider.runtime_variant != expected { continue }
+        return .Some(state.clone())
+    }
+    .None
+}
+
+/// Canonical ref key after model alias resolution and grouped-runtime scoping.
+pub fn choice_index_canonical_ref_key(
+    reference: protocol.ChoiceIndexRef,
+    visible_providers: Vec<ChoiceIndexVisibleProvider>,
+) -> str {
+    if choice_index_find_visible_for_ref(visible_providers, reference) is .Some(state) {
+        let model_id = choice_index_canonical_model_id(
+            state.projection, reference.model_id, state.provider.label_rules
+        )
+        let runtime: Option<str> = .None
+        if !state.provider.grouped_runtime_label.is_empty() {
+            runtime = .Some(state.provider.runtime_variant.clone())
+        } else {
+            runtime = reference.runtime_variant.clone()
+        }
+        return choice_index_model_ref_key(reference.agent_kind, model_id, runtime)
+    }
+    choice_index_ref_key(reference)
+}
+
+pub fn choice_index_join_present_hints(first: Option<str>, second: Option<str>) -> Option<str> {
+    let parts: Vec<str> = []
+    if first is .Some(value) && !value.is_empty() { parts.push(value.clone()) }
+    if second is .Some(value) && !value.is_empty() { parts.push(value.clone()) }
+    if parts.is_empty() { return .None }
+    .Some(std.text.join(parts, " · "))
+}
+
+priv fn cix_hidden_model_aliases(
+    provider: ChoiceIndexProvider,
+    visibility_key: str,
+    hidden_models: Vec<ChoiceIndexHiddenModels>,
+) -> Vec<str> {
+    let hidden: Vec<str> = []
+    let explicit = for entry in hidden_models {
+        if entry.key == visibility_key {
+            hidden = entry.hidden.clone()
+            break true
+        }
+    } else { false }
+    if !explicit {
+        hidden = protocol.crew_policy_capability_default_hidden(provider.capabilities) catch {
+            std.json.Bad { .. } => []
+        }
+    }
+    let aliases: Vec<str> = []
+    for id in hidden {
+        for alias in protocol.choice_index_model_lookup_aliases(id, provider.label_rules) {
+            if !aliases.contains(alias.clone()) { aliases.push(alias.clone()) }
+        }
+    }
+    move aliases
+}
+
+priv fn cix_model_is_hidden(
+    provider: ChoiceIndexProvider,
+    visibility_key: str,
+    hidden_models: Vec<ChoiceIndexHiddenModels>,
+    model_id: str,
+) -> bool {
+    let aliases = cix_hidden_model_aliases(provider, visibility_key, hidden_models)
+    if aliases.is_empty() { return false }
+    for alias in protocol.choice_index_model_lookup_aliases(model_id, provider.label_rules) {
+        if aliases.contains(alias) { return true }
+    }
+    false
+}
+
+/// Resolve one persisted ref into a favorite/recent row payload. Missing
+/// catalog entries synthesize a row only when no hidden alias covers them.
+pub fn choice_index_resolve_model_ref(
+    reference: protocol.ChoiceIndexRef,
+    visible_providers: Vec<ChoiceIndexVisibleProvider>,
+    hidden_models: Vec<ChoiceIndexHiddenModels>,
+) -> Option<ChoiceIndexResolvedRef> {
+    let .Some(visible) = choice_index_find_visible_for_ref(visible_providers, reference) else {
+        return .None
+    }
+    let provider = visible.provider.clone()
+    let rules = provider.label_rules.clone()
+    let model = ChoiceIndexProviderModel {}
+    if choice_index_find_model_entry(visible.projection, reference.model_id, rules) is .Some(found) {
+        model = found
+    } else {
+        if cix_model_is_hidden(
+            provider, visible.visibility_key, hidden_models, reference.model_id
+        ) {
+            return .None
+        }
+        let fallback_label = protocol.choice_index_format_shortcut_fallback_label_for_rules(
+            reference.model_id, rules
+        )
+        model = choice_index_make_model_entry(
+            provider.capabilities, reference.model_id, fallback_label,
+            .None, .None
+        )
+    }
+    let member_label = choice_index_projection_member_label(
+        visible.projection, reference.model_id
+    )
+    let label = if member_label is .Some(value) {
+        value.clone()
+    } else {
+        protocol.choice_index_format_shortcut_model_label_for_rules(
+            reference.model_id, model.label, rules
+        )
+    }
+    let sub_provider_label: Option<str> = .None
+    if !model.sub_label.is_empty() && member_label.is_none() {
+        sub_provider_label = .Some(model.sub_label.clone())
+    }
+    .Some(ChoiceIndexResolvedRef {
+        reference: reference.clone(),
+        label,
+        provider_label: choice_index_provider_label_for_presentation(provider),
+        sub_provider_label,
+        context_description: model.context_description.clone(),
+        model_description: model.model_description.clone(),
+        tooltip_description: model.tooltip_description.clone(),
+        search_text: model.search_text.clone(),
+        provider_search_text: visible.search_text.clone(),
+        price_hint: model.description_hint
+    })
+}
+
+/// Ambiguity decoration shared by searched rows and shortcut rows.
+pub fn choice_index_disambiguated_sub_label(
+    model_id: str,
+    sub_label: Option<str>,
+    provider_label: str,
+    ambiguous_ids: Vec<str>,
+) -> Option<str> {
+    if !ambiguous_ids.contains(model_id) || provider_label.is_empty() { return sub_label.clone() }
+    let parts: Vec<str> = []
+    if sub_label is .Some(value) && !value.is_empty() { parts.push(value.clone()) }
+    if !provider_label.is_empty() { parts.push(provider_label.clone()) }
+    if parts.is_empty() { return .None }
+    .Some(std.text.join(parts, " · "))
+}
+
+/// Build one shortcut section (header only when at least one row survives).
+pub fn choice_index_shortcut_rows(
+    section_id: str,
+    header_label: str,
+    refs: Vec<protocol.ChoiceIndexRef>,
+    visible_providers: Vec<ChoiceIndexVisibleProvider>,
+    hidden_models: Vec<ChoiceIndexHiddenModels>,
+    ambiguous_ids: Vec<str>,
+    favorite_state_set: Vec<str>,
+    visible_kinds: Vec<str>,
+    is_searching: bool,
+    query: str,
+) -> Vec<ChoiceIndexItem> {
+    let out: Vec<ChoiceIndexItem> = []
+    let seen_refs = Set.new<str>()
+    let deduped: Vec<protocol.ChoiceIndexRef> = []
+    for item in refs {
+        let key = choice_index_ref_key(item)
+        if seen_refs.insert(key.clone()) { deduped.push(item.clone()) }
+    }
+    let resolved: Vec<ChoiceIndexResolvedRef> = []
+    for item in deduped {
+        if !visible_kinds.contains(item.agent_kind.clone()) { continue }
+        let found = choice_index_resolve_model_ref(
+            item, visible_providers, hidden_models
+        )
+        let .Some(entry) = found else { continue }
+        if is_searching &&
+            !entry.search_text.contains(query) &&
+            !entry.provider_search_text.contains(query) {
+            continue
+        }
+        resolved.push(entry)
+    }
+    if resolved.is_empty() { return move out }
+    out.push(ChoiceIndexItem {
+        kind: .HeaderPlain, id: "header:${section_id}", label: header_label.clone()
+    })
+    let seen_canonical = Set.new<str>()
+    for entry in resolved {
+        let .Some(visible) = choice_index_find_visible_for_ref(
+            visible_providers, entry.reference
+        ) else { continue }
+        let model_id = choice_index_canonical_model_id(
+            visible.projection, entry.reference.model_id,
+            visible.provider.label_rules
+        )
+        let canonical_key = choice_index_canonical_ref_key(
+            entry.reference, visible_providers
+        )
+        if !seen_canonical.insert(canonical_key.clone()) { continue }
+        let sub_label: Option<str> = .None
+        if !visible.provider.grouped_runtime_label.is_empty() {
+            sub_label = .Some(visible.provider.grouped_runtime_label.clone())
+        } else {
+            let distinct: Option<str> = .None
+            if entry.sub_provider_label is .Some(value) && !value.is_empty() {
+                distinct = choice_index_distinct_group_label(entry.label, value)
+            }
+            sub_label = choice_index_disambiguated_sub_label(
+                model_id, distinct, visible.provider.label, ambiguous_ids
+            )
+        }
+        let price_line = entry.price_hint.clone()
+        let fast: Option<bool> = if protocol.choice_index_supports_fast(
+            visible.provider.capabilities, model_id
+        ) { .Some(true) } else { .None }
+        let row = ChoiceIndexItem {
+            kind: .Model,
+            id: "${section_id}:${canonical_key}",
+            provider_kind: entry.reference.agent_kind.clone(),
+            provider_key: visible.key.clone(),
+            hidden_models_key: visible.visibility_key.clone(),
+            provider_label: entry.provider_label.clone(),
+            presentation_mode: match entry.reference.presentation_mode {
+                .Some(value) => value.clone(),
+                .None => ""
+            },
+            model_id: entry.reference.model_id.clone(),
+            label: entry.label.clone(),
+            context_description: choice_index_join_present_hints(
+                entry.model_description, entry.context_description
+            ),
+            tooltip_description: entry.tooltip_description.clone(),
+            price_line,
+            show_provider_icon: true,
+            provider_icon: visible.provider.icon.clone(),
+            supports_fast: fast,
+            is_favorite: favorite_state_set.contains(canonical_key.clone())
+        }
+        let mut_row = row
+        if sub_label is .Some(value) && !value.is_empty() {
+            mut_row.sub_provider_label = .Some(value.clone())
+        }
+        if !visible.provider.grouped_runtime_label.is_empty() && !visible.provider.runtime_variant.is_empty() {
+            mut_row.runtime_variant = visible.provider.runtime_variant.clone()
+            mut_row.runtime_label = visible.provider.grouped_runtime_label.clone()
+        }
+        if section_id == "fav" { mut_row.favorite_ref = .Some(entry.reference.clone()) }
+        if section_id == "recent" { mut_row.recent_ref = .Some(entry.reference.clone()) }
+        out.push(mut_row)
+    }
+    move out
+}

@@ -1,0 +1,238 @@
+namespace state
+
+/// Build the portable provider-model menu rows for the current host facts and
+/// catalog. Pure: no host calls, no fake state, no provider-specific branches.
+/// Favorites/recents render as separate sections in multi-provider surfaces;
+/// single-provider surfaces sort/promote favorites in place and emit exact
+/// family-member rows. Every group/model/template text comes from the catalog.
+pub fn choice_index_build_provider_model_items(
+    input: ChoiceIndexMenuInput,
+    catalog: Catalog,
+) -> Vec<ChoiceIndexItem> {
+    let out: Vec<ChoiceIndexItem> = []
+    let defaults = std.OrderedMap.new<str, u64>()
+    for rank in input.provider_ranks.clone() {
+        defaults.insert(rank.kind.clone(), rank.rank)
+    }
+    let candidates: Vec<ChoiceIndexProvider> = []
+    for provider in input.providers.clone() {
+        if !input.locked_agent_kind.is_empty() && provider.kind != input.locked_agent_kind {
+            continue
+        }
+        candidates.push(provider.clone())
+    }
+    let names: Vec<str> = []
+    for provider in candidates.clone() { names.push(provider.kind.clone()) }
+    let order = provider_order(names, input.provider_order, defaults)
+    let visible_states: Vec<ChoiceIndexVisibleProvider> = []
+    for index in order {
+        let provider = candidates[index].clone()
+        let projection = choice_index_provider_projection(provider, input.description_facts, catalog)
+        visible_states.push(ChoiceIndexVisibleProvider {
+            provider: provider.clone(),
+            key: choice_index_provider_key(provider),
+            visibility_key: choice_index_provider_visibility_key(provider),
+            projection,
+            search_text: choice_index_provider_search_text(provider)
+        })
+    }
+    let visible_count = visible_states.len()
+    let single_provider = visible_count == 1
+    let show_provider_headers = visible_count > 1
+    let query = std.text.lower(protocol.trim_js(input.search))
+    let is_searching = !query.is_empty()
+    let visible_kinds: Vec<str> = []
+    for state in visible_states.clone() {
+        if !visible_kinds.contains(state.provider.kind.clone()) {
+            visible_kinds.push(state.provider.kind.clone())
+        }
+    }
+    let ambiguous_ids: Vec<str> = []
+    if is_searching && visible_count > 1 {
+        let seen_ids = Set.new<str>()
+        for state in visible_states.clone() {
+            for model in state.projection.models.clone() {
+                if seen_ids.contains(model.id.clone()) {
+                    if !ambiguous_ids.contains(model.id.clone()) {
+                        ambiguous_ids.push(model.id.clone())
+                    }
+                } else {
+                    let _ = seen_ids.insert(model.id.clone())
+                }
+            }
+        }
+    }
+    let state_refs: Vec<protocol.ChoiceIndexRef> = match input.favorite_state_refs.clone() {
+        .Some(list) => list,
+        .None => input.favorites.clone()
+    }
+    let favorite_state_set: Vec<str> = []
+    for reference in state_refs {
+        let key = choice_index_canonical_ref_key(reference, visible_states)
+        if !favorite_state_set.contains(key.clone()) { favorite_state_set.push(key) }
+    }
+    let section_favorite_set: Vec<str> = []
+    for reference in input.favorites.clone() {
+        let key = choice_index_canonical_ref_key(reference, visible_states)
+        if !section_favorite_set.contains(key.clone()) { section_favorite_set.push(key) }
+    }
+    if !single_provider {
+        if !input.favorites.is_empty() {
+            let rows = choice_index_shortcut_rows(
+                "fav", catalog.text("Favorites").to_owned(), input.favorites,
+                visible_states, input.hidden_models, ambiguous_ids,
+                favorite_state_set, visible_kinds, is_searching,
+                query
+            )
+            for row in rows { out.push(row.clone()) }
+        }
+        if !input.recents.is_empty() {
+            let remaining: Vec<protocol.ChoiceIndexRef> = []
+            for reference in input.recents.clone() {
+                let key = choice_index_canonical_ref_key(reference, visible_states)
+                if !section_favorite_set.contains(key) { remaining.push(reference.clone()) }
+            }
+            let limited: Vec<protocol.ChoiceIndexRef> = []
+            for i in 0..remaining.len() {
+                if i >= input.recents_limit { break }
+                limited.push(remaining[i].clone())
+            }
+            if !limited.is_empty() {
+                let rows = choice_index_shortcut_rows(
+                    "recent", catalog.text("Recent").to_owned(), limited,
+                    visible_states, input.hidden_models, ambiguous_ids,
+                    favorite_state_set, visible_kinds, is_searching,
+                    query
+                )
+                for row in rows { out.push(row.clone()) }
+            }
+        }
+    }
+    let rendered_runtime_groups: Vec<str> = []
+    for state in visible_states.clone() {
+        let provider = state.provider.clone()
+        let key = state.key.clone()
+        let visibility_key = state.visibility_key.clone()
+        let projection = state.projection.clone()
+        let provider_hit = is_searching && state.search_text.contains(query)
+        let current_entry: Option<ChoiceIndexProviderModel> = .None
+        if !input.current_model.is_empty() &&
+            input.current_agent_kind == provider.kind &&
+            (provider.grouped_runtime_label.is_empty() || input.current_provider_key == key) &&
+            choice_index_projection_model(projection, input.current_model).is_none() {
+            current_entry = .Some(choice_index_make_model_entry(
+                provider.capabilities, input.current_model,
+                choice_index_default_label(input.current_model),
+                .None, .None
+            ))
+        }
+        let source_rows: Vec<ChoiceIndexProviderModel> = projection.pick_rows.clone()
+        if current_entry is .Some(entry) { source_rows.push(entry.clone()) }
+        let filtered: Vec<ChoiceIndexProviderModel> = []
+        for model in source_rows {
+            if !is_searching || provider_hit || model.search_text.contains(query) {
+                filtered.push(model.clone())
+            }
+        }
+        if filtered.is_empty() { continue }
+        let group_label = provider.grouped_runtime_label.clone()
+        if !group_label.is_empty() {
+            if !rendered_runtime_groups.contains(provider.kind.clone()) {
+                rendered_runtime_groups.push(provider.kind.clone())
+                out.push(ChoiceIndexItem {
+                    kind: .HeaderProvider, id: "provider:${provider.kind}",
+                    provider_kind: provider.kind.clone(), provider_key: key.clone(),
+                    hidden_models_key: visibility_key.clone(), provider_icon: provider.icon.clone(),
+                    label: provider.label.clone()
+                })
+            }
+        } else if show_provider_headers {
+            out.push(ChoiceIndexItem {
+                kind: .HeaderProvider, id: "provider:${key}",
+                provider_kind: provider.kind.clone(), provider_key: key.clone(),
+                hidden_models_key: visibility_key.clone(), provider_icon: provider.icon.clone(),
+                label: choice_index_provider_label_for_presentation(provider)
+            })
+        }
+        if !group_label.is_empty() {
+            out.push(ChoiceIndexItem {
+                kind: .HeaderSub, id: "runtime:${key}",
+                provider_kind: provider.kind.clone(), provider_key: key.clone(),
+                hidden_models_key: visibility_key.clone(), sub_id: key.clone(),
+                label: group_label.clone()
+            })
+        }
+        let runtime_variant = if !group_label.is_empty() { provider.runtime_variant.clone() } else { "" }
+        let runtime_label = if !group_label.is_empty() { group_label.clone() } else { "" }
+        let ctx = ChoiceIndexRowContext {
+            provider: provider.clone(),
+            key: key.clone(),
+            visibility_key: visibility_key.clone(),
+            provider_label: choice_index_provider_label_for_presentation(provider),
+            runtime_variant: runtime_variant.clone(),
+            runtime_label: runtime_label.clone(),
+            projection: projection.clone(),
+            single_provider,
+            favorites: input.favorites.clone(),
+            section_favorite_set: section_favorite_set.clone(),
+            favorite_state_set: favorite_state_set.clone(),
+            visible_states: visible_states.clone()
+        }
+        let rows = choice_index_single_provider_exact_rows(ctx, filtered, catalog)
+        if is_searching {
+            let searched = choice_index_search_rows(ctx, filtered, ambiguous_ids, catalog)
+            for row in searched { rows.push(row.clone()) }
+            let finished = choice_index_finish_provider_rows(ctx, rows, catalog)
+            for row in finished { out.push(row.clone()) }
+            continue
+        }
+        let grouped_ids: Vec<str> = []
+        let grouped_models: Vec<Vec<ChoiceIndexProviderModel>> = []
+        let ungrouped: Vec<ChoiceIndexProviderModel> = []
+        for model in filtered {
+            if !model.sub_id.is_empty() {
+                let position = grouped_ids.find_index { id => id == model.sub_id }
+                if position is .Some(index) {
+                    grouped_models[index].push(model.clone())
+                } else {
+                    grouped_ids.push(model.sub_id.clone())
+                    let bucket: Vec<ChoiceIndexProviderModel> = [model.clone()]
+                    grouped_models.push(bucket)
+                }
+            } else {
+                ungrouped.push(model.clone())
+            }
+        }
+        if grouped_ids.is_empty() {
+            let normal = choice_index_ungrouped_rows(ctx, ungrouped, catalog)
+            for row in normal { rows.push(row.clone()) }
+            let finished = choice_index_finish_provider_rows(ctx, rows, catalog)
+            for row in finished { out.push(row.clone()) }
+            continue
+        }
+        if provider.show_sub_providers_before_ungrouped {
+            let grouped = choice_index_grouped_rows(
+                ctx, grouped_ids, grouped_models, catalog
+            )
+            for row in grouped { rows.push(row.clone()) }
+            if !ungrouped.is_empty() {
+                rows.push(ChoiceIndexItem {
+                    kind: .HeaderPlain, id: "models:${key}",
+                    label: catalog.text("Models").to_owned()
+                })
+                let normal = choice_index_ungrouped_rows(ctx, ungrouped, catalog)
+                for row in normal { rows.push(row.clone()) }
+            }
+        } else {
+            let normal = choice_index_ungrouped_rows(ctx, ungrouped, catalog)
+            for row in normal { rows.push(row.clone()) }
+            let grouped = choice_index_grouped_rows(
+                ctx, grouped_ids, grouped_models, catalog
+            )
+            for row in grouped { rows.push(row.clone()) }
+        }
+        let finished = choice_index_finish_provider_rows(ctx, rows, catalog)
+        for row in finished { out.push(row.clone()) }
+    }
+    move out
+}

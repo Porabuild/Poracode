@@ -1,0 +1,146 @@
+namespace protocol
+
+priv fn cix_price_range(minimum: f64, maximum: f64) -> str {
+    let out = "$"
+    out.push(number_label(minimum))
+    if minimum != maximum {
+        out.push("–")
+        out.push(number_label(maximum))
+    }
+    move out
+}
+
+priv fn cix_price_stream(terms: ChoiceIndexPriceTerms, free_label: str) -> str {
+    if terms.free { return free_label.clone() }
+    let input = cix_price_range(terms.input_min, terms.input_max)
+    let output = cix_price_range(terms.output_min, terms.output_max)
+    "${input} / ${output}"
+}
+
+priv fn cix_price_label(labels: Vec<ChoiceIndexPriceLabel>, key: str) -> str {
+    for label in labels {
+        if label.key == key { return label.text.clone() }
+    }
+    key.clone()
+}
+
+/// Render parsed per-million price terms with optional localized stream labels
+/// and separately priced components. A label is shown only when components are
+/// present; `· 1M` is stated once for priced rows and omitted for pure free rows.
+pub fn choice_index_format_price_hint(
+    terms: ChoiceIndexPriceTerms,
+    free_label: str,
+    labels: Vec<ChoiceIndexPriceLabel>,
+) -> str {
+    let primary = cix_price_stream(terms, free_label)
+    if terms.label_key is .Some(key) && !terms.components.is_empty() {
+        primary = "${cix_price_label(labels, key)}: ${primary}"
+    }
+    if terms.components.is_empty() {
+        if terms.free { return primary }
+        return "${primary} · 1M"
+    }
+    let parts: Vec<str> = []
+    for component in terms.components {
+        let label = cix_price_label(labels, component.label_key)
+        let stream = cix_price_stream(component.terms, free_label)
+        parts.push("${label}: ${stream}")
+    }
+    let joined = std.text.join(parts, " · ")
+    "${primary} · 1M · ${joined}"
+}
+
+priv fn cix_same_price_meaning(left: ChoiceIndexPriceTerms, right: ChoiceIndexPriceTerms) -> bool {
+    if left.label_key != right.label_key { return false }
+    if left.components.len() != right.components.len() { return false }
+    for i in 0..left.components.len() {
+        if left.components[i].label_key != right.components[i].label_key { return false }
+    }
+    true
+}
+
+priv fn cix_union_primary_numeric(prices: Vec<ChoiceIndexPriceTerms>) -> ChoiceIndexPriceTerms {
+    let input_min = prices[0].input_min
+    let input_max = prices[0].input_max
+    let output_min = prices[0].output_min
+    let output_max = prices[0].output_max
+    let free = prices[0].free
+    for i in 1..prices.len() {
+        input_min = std.f64.min(input_min, prices[i].input_min)
+        input_max = std.f64.max(input_max, prices[i].input_max)
+        output_min = std.f64.min(output_min, prices[i].output_min)
+        output_max = std.f64.max(output_max, prices[i].output_max)
+        free = free && prices[i].free
+    }
+    ChoiceIndexPriceTerms { input_min, input_max, output_min, output_max, free }
+}
+
+priv fn cix_union_component_numeric(
+    prices: Vec<ChoiceIndexPriceTerms>,
+    component_index: u64,
+) -> ChoiceIndexPriceTerms {
+    let input_min = prices[0].components[component_index].terms.input_min
+    let input_max = prices[0].components[component_index].terms.input_max
+    let output_min = prices[0].components[component_index].terms.output_min
+    let output_max = prices[0].components[component_index].terms.output_max
+    let free = prices[0].components[component_index].terms.free
+    for i in 1..prices.len() {
+        input_min = std.f64.min(input_min, prices[i].components[component_index].terms.input_min)
+        input_max = std.f64.max(input_max, prices[i].components[component_index].terms.input_max)
+        output_min = std.f64.min(output_min, prices[i].components[component_index].terms.output_min)
+        output_max = std.f64.max(output_max, prices[i].components[component_index].terms.output_max)
+        free = free && prices[i].components[component_index].terms.free
+    }
+    ChoiceIndexPriceTerms { input_min, input_max, output_min, output_max, free }
+}
+
+/// Union prices into one honest range only when every member declares the same
+/// stream meaning (primary label and component label list). Free only when
+/// every member is free.
+pub fn choice_index_union_price_terms(prices: Vec<ChoiceIndexPriceTerms>) -> Option<ChoiceIndexPriceTerms> {
+    if prices.is_empty() { return .None }
+    for i in 1..prices.len() {
+        if !cix_same_price_meaning(prices[0], prices[i]) { return .None }
+    }
+    let merged = cix_union_primary_numeric(prices)
+    if !prices[0].components.is_empty() {
+        merged.label_key = prices[0].label_key.clone()
+        for ci in 0..prices[0].components.len() {
+            merged.components.push(ChoiceIndexPriceComponent {
+                label_key: prices[0].components[ci].label_key.clone(),
+                terms: cix_union_component_numeric(prices, ci),
+            })
+        }
+    }
+    .Some(merged)
+}
+
+/// Aggregate member terms only when every member has complete known terms and
+/// compatible stream meanings; otherwise no range is implied.
+pub fn choice_index_aggregate_price_terms(
+    terms: Vec<Option<ChoiceIndexPriceTerms>>,
+) -> Option<ChoiceIndexPriceTerms> {
+    if terms.is_empty() { return .None }
+    let prices: Vec<ChoiceIndexPriceTerms> = []
+    for i in 0..terms.len() {
+        let .Some(price) = terms[i].clone() else { return .None }
+        prices.push(move price)
+    }
+    choice_index_union_price_terms(prices)
+}
+
+/// Resolve one host-declared model description fact (the portable formatter
+/// seam): exact provider kind and raw description match, yielding the row hint
+/// and optional structured price terms.
+pub fn choice_index_description_fact(
+    facts: Vec<ChoiceIndexDescriptionFact>,
+    kind: str,
+    description: str,
+) -> Option<ChoiceIndexDescriptionFact> {
+    for fact in facts {
+        if fact.kind == kind && fact.description == description {
+            return .Some(fact.clone())
+        }
+    }
+    .None
+}

@@ -38,7 +38,7 @@ priv fn following_cased(text:str,at:u64) -> bool {
 }
 
 @derive(Copy)
-priv struct FindFold {
+struct FindFold {
     at:u64=0
     start:u64=0
     prior:bool=false
@@ -48,7 +48,7 @@ priv struct FindFold {
 /// Iterate Unicode lowercase scalars with the original UTF-8 byte interval.
 /// The two scalars produced by U+0130 map to the same source interval.
 // UPSTREAM(blood/unicode-properties): FindFold.read handles contextual sigma and expansion without losing source indices.
-priv fn FindFold.read(mut f:FindFold,text:str,sensitive:bool) -> Option<u32> {
+fn FindFold.read(mut f:FindFold,text:str,sensitive:bool) -> Option<u32> {
     if f.dot {f.dot=false;return .Some(0x307)}
     if f.at>=text.len() {return .None}
     f.start=f.at

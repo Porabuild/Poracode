@@ -1,0 +1,51 @@
+namespace protocol
+
+priv fn dc_parse_composer_patch(raw: str) -> ModelChoiceConfigPatch {
+    let row = std.json.Cursor.new(if trim_js(raw).is_empty() { "{}" } else { raw })
+    let kind: Option<std.json.Kind> = try row.kind()
+    if !(kind is .Some(.Object)) { return ModelChoiceConfigPatch {} }
+    let model = dc_cursor_opt_str(row, "model")
+    let effort = dc_cursor_opt_str(row, "effort")
+    let context_size = dc_cursor_opt_str(row, "contextSize")
+    let fast = dc_cursor_opt_bool(row, "fast")
+    let thinking = dc_cursor_opt_bool(row, "thinking")
+    let workflows = dc_cursor_opt_bool(row, "workflows")
+    let approval_policy = dc_cursor_opt_str(row, "approvalPolicy")
+    ModelChoiceConfigPatch {
+        model: model,
+        effort: effort,
+        context_size: context_size,
+        fast: fast,
+        thinking: thinking,
+        workflows: workflows,
+        approval_policy: approval_policy
+    }
+}
+
+/// Complete-config composer patch inputs: previous stored config, live
+/// normalized overlay, resolved patch, optional origin ("family-resolved" /
+/// "raw-pick" / empty), capability surface and actual selection owner.
+pub struct DraftChoiceComposerPatchInput {
+    pub previous: str = "{}"
+    pub effective: str = "{}"
+    pub patch: str = "{}"
+    pub origin: str = ""
+    pub capabilities: str = "{}"
+    pub owner: ModelChoiceBindingOwner = ModelChoiceBindingOwner { agent_kind: "", presentation_mode: "" }
+}
+
+/// Apply one resolved composer patch to the complete stored thread config.
+/// `patch` is a JSON object of any ThreadConfig fields; selection axes are
+/// classified from their own present keys, while remaining fields (mode,
+/// approval/sandbox/reviewer, MCP maps, unknown fields) overlay into the
+/// candidate untouched. A model-bearing patch mints only for a
+/// `family-resolved` edit whose model is a projected member; `raw-pick` and
+/// generic model edits drop the record; carrier edits revoke only touched
+/// axes; unrelated edits retain still-matching evidence. Independent Fast is
+/// cleared when the owning surface declares it unsupported or gated.
+pub fn draft_choice_apply_composer_patch(input: DraftChoiceComposerPatchInput) -> ModelChoiceMutationResult {
+    let patch = dc_parse_composer_patch(input.patch)
+    let effective_with_patch = model_choice_json_overlay(input.effective, input.patch)
+    model_choice_apply_composer_mutation(input.previous, effective_with_patch, patch,
+        input.origin, input.capabilities, input.owner)
+}
