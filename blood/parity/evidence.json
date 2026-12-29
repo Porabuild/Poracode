@@ -20112,5 +20112,137 @@
         "cases": [6]
       }
     }
+  },
+  "refresh-grants-refreshTokens-1-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/refresh_grants.blood",
+      "packages/protocol/failures.blood"
+    ],
+    "checks": [
+      "packages/protocol/refresh_grants_tests.blood#refresh grants keep every accepted direct root including opaque grant-shaped ids",
+      "packages/protocol/refresh_grants_tests.blood#refresh grants cannot address an environment grant from an arbitrary direct connection id",
+      "packages/protocol/refresh_grants_tests.blood#refresh grants keep cache identity kind-aware for identical id values",
+      "packages/state/refresh_grants_retirement_tests.blood#retiring a pairing or migrated write withdraws secrets while retaining a dispatched queue fence",
+      "packages/state/refresh_grants_retirement_tests.blood#failed vault reads block writes and exchange until a current shared read verifies the slot",
+      "packages/state/refresh_grants_retirement_tests.blood#malformed stored credentials are never adopted or emitted",
+      "packages/state/refresh_grants_retirement_tests.blood#a rejected replacement endpoint cannot become a trusted slot on a second read"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/refreshTokens.test.ts": {
+        "digest": "4b7fd5990571bb4af7982a9c7e6668f38304ae0316ea9201df6233d461e8d107",
+        "cases": [2, 3, 4]
+      }
+    }
+  },
+  "refresh-grants-refreshTokens-2-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/refresh_grants.blood",
+      "packages/protocol/refresh_grants.blood",
+      "packages/protocol/failures.blood"
+    ],
+    "checks": [
+      "packages/state/refresh_grants_tests.blood#refresh grants finish an accepted save after temporary owner release and strict read restores it",
+      "packages/state/refresh_grants_tests.blood#refresh grants preserve a re-pair after older writes and deletion resume",
+      "packages/state/refresh_grants_tests.blood#refresh grants fence replaced owners and removed grants against delayed writes",
+      "packages/state/refresh_grants_tests.blood#refresh grants release only clears the releasing owner's own claim",
+      "packages/state/refresh_grants_tests.blood#refresh grants share one incarnation across live writers and fence re-pair and removal",
+      "packages/state/refresh_grants_tests.blood#refresh grants revoke explicitly so a later establishment can acquire again",
+      "packages/state/refresh_grants_tests.blood#refresh grants migrate only an unambiguous legacy slot after a strict write then retire it",
+      "packages/state/refresh_grants_tests.blood#refresh grants leave an ambiguous legacy slot alone and preserve the direct grant",
+      "packages/state/refresh_grants_tests.blood#refresh grants keep the legacy slot when a migration write fails and retry it later",
+      "packages/state/refresh_grants_tests.blood#refresh grants write new roots without creating a legacy slot and older direct sweeps cannot purge them",
+      "packages/state/refresh_grants_tests.blood#refresh grants settle failed hydration and recover once the vault key restores",
+      "packages/state/refresh_grants_retirement_tests.blood#retiring a pairing or migrated write withdraws secrets while retaining a dispatched queue fence",
+      "packages/state/refresh_grants_retirement_tests.blood#failed vault reads block writes and exchange until a current shared read verifies the slot",
+      "packages/state/refresh_grants_retirement_tests.blood#malformed stored credentials are never adopted or emitted",
+      "packages/state/refresh_grants_retirement_tests.blood#a rejected replacement endpoint cannot become a trusted slot on a second read"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/refreshTokens.test.ts": {
+        "digest": "4b7fd5990571bb4af7982a9c7e6668f38304ae0316ea9201df6233d461e8d107",
+        "cases": [11, 12, 13, 14]
+      }
+    }
+  },
+  "refresh-grants-refreshTokens-2-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/state/refresh_grants.blood",
+      "packages/protocol/refresh_grants.blood",
+      "packages/protocol/failures.blood"
+    ],
+    "checks": [
+      "packages/state/refresh_grants_tests.blood#refresh grants finish an accepted save after temporary owner release and strict read restores it",
+      "packages/state/refresh_grants_tests.blood#refresh grants preserve a re-pair after older writes and deletion resume",
+      "packages/state/refresh_grants_tests.blood#refresh grants fence replaced owners and removed grants against delayed writes",
+      "packages/state/refresh_grants_tests.blood#refresh grants release only clears the releasing owner's own claim",
+      "packages/state/refresh_grants_tests.blood#refresh grants share one incarnation across live writers and fence re-pair and removal",
+      "packages/state/refresh_grants_tests.blood#refresh grants revoke explicitly so a later establishment can acquire again",
+      "packages/state/refresh_grants_tests.blood#refresh grants migrate only an unambiguous legacy slot after a strict write then retire it",
+      "packages/state/refresh_grants_tests.blood#refresh grants leave an ambiguous legacy slot alone and preserve the direct grant",
+      "packages/state/refresh_grants_tests.blood#refresh grants keep the legacy slot when a migration write fails and retry it later",
+      "packages/state/refresh_grants_tests.blood#refresh grants write new roots without creating a legacy slot and older direct sweeps cannot purge them",
+      "packages/state/refresh_grants_tests.blood#refresh grants settle failed hydration and recover once the vault key restores",
+      "packages/state/refresh_grants_retirement_tests.blood#retiring a pairing or migrated write withdraws secrets while retaining a dispatched queue fence",
+      "packages/state/refresh_grants_retirement_tests.blood#failed vault reads block writes and exchange until a current shared read verifies the slot",
+      "packages/state/refresh_grants_retirement_tests.blood#malformed stored credentials are never adopted or emitted",
+      "packages/state/refresh_grants_retirement_tests.blood#a rejected replacement endpoint cannot become a trusted slot on a second read"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/refreshTokens.test.ts": {
+        "digest": "4b7fd5990571bb4af7982a9c7e6668f38304ae0316ea9201df6233d461e8d107",
+        "cases": [5, 6, 15, 16, 17, 18, 19, 20]
+      }
+    }
+  },
+  "refresh-grants-tokenRotation-3-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/refresh_grants.blood",
+      "packages/protocol/refresh_grants.blood",
+      "packages/protocol/failures.blood"
+    ],
+    "checks": [
+      "packages/state/refresh_grants_tests.blood#refresh grants preserve single-flight rotation for concurrent callers",
+      "packages/state/refresh_grants_tests.blood#refresh grants drop a definitively refused grant from memory and vault so a dead pairing cannot loop",
+      "packages/state/refresh_grants_tests.blood#refresh grants keep the grant when a refresh fails transport-class with 429",
+      "packages/state/refresh_grants_tests.blood#refresh grants keep the grant when the refresh exchange is refused by policy not the grant",
+      "packages/state/refresh_grants_tests.blood#refresh grants keep the granted rotation when a retried request still returns 401"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/tokenRotation.test.ts": {
+        "digest": "589121ac5fda4ddee1642dfe269ff062aaabf222c22a7cc803fef2b24a20da8a",
+        "cases": [13, 14, 15, 16, 17]
+      }
+    }
+  },
+  "refresh-grants-connectionIncarnation-4-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/state/refresh_grants.blood",
+      "packages/protocol/refresh_grants.blood",
+      "packages/protocol/failures.blood"
+    ],
+    "checks": [
+      "packages/state/refresh_grants_tests.blood#refresh grants commit both pairing credentials before publishing a green connection",
+      "packages/state/refresh_grants_tests.blood#refresh grants stay connecting until the first pairing metadata is durable",
+      "packages/state/refresh_grants_tests.blood#refresh grants persist a re-pair after its first metadata save failed",
+      "packages/state/refresh_grants_tests.blood#refresh grants do not publish a pairing when its encrypted credential commit fails",
+      "packages/state/refresh_grants_tests.blood#refresh grants keep a re-pair durable bearer when a rotation was already committing",
+      "packages/state/refresh_grants_tests.blood#refresh grants fence a removed connection including its in-flight vault commit"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/connectionIncarnation.test.ts": {
+        "digest": "a1bbb85edd9107d241bbf2f4532bcd1917487f2a1b8c3fdc9dd20adddae1a4fc",
+        "cases": [3, 4, 5, 6, 9, 10]
+      }
+    }
   }
 }

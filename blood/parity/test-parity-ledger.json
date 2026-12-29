@@ -23555,9 +23555,16 @@
         "keeps its cache id across reconnect, and a pre-id record gains one only after a verified read",
         "never mints a cache id for a host whose verified identity differs from the record"
       ],
-      "mapped": {},
+      "mapped": {
+        "3": ["refresh-grants-connectionIncarnation-4-integration"],
+        "4": ["refresh-grants-connectionIncarnation-4-integration"],
+        "5": ["refresh-grants-connectionIncarnation-4-integration"],
+        "6": ["refresh-grants-connectionIncarnation-4-integration"],
+        "9": ["refresh-grants-connectionIncarnation-4-integration"],
+        "10": ["refresh-grants-connectionIncarnation-4-integration"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/state/remoteServers/connectionRefresh.test.ts",
@@ -24271,9 +24278,25 @@
         "settles hydration instead of hanging, and recovers once the key restores",
         "cannot purge the new environment grant roots"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "2": ["refresh-grants-refreshTokens-1-covered"],
+        "3": ["refresh-grants-refreshTokens-1-covered"],
+        "4": ["refresh-grants-refreshTokens-1-covered"],
+        "11": ["refresh-grants-refreshTokens-2-covered"],
+        "12": ["refresh-grants-refreshTokens-2-covered"],
+        "13": ["refresh-grants-refreshTokens-2-covered"],
+        "14": ["refresh-grants-refreshTokens-2-covered"],
+        "5": ["refresh-grants-refreshTokens-2-integration"],
+        "6": ["refresh-grants-refreshTokens-2-integration"],
+        "15": ["refresh-grants-refreshTokens-2-integration"],
+        "16": ["refresh-grants-refreshTokens-2-integration"],
+        "17": ["refresh-grants-refreshTokens-2-integration"],
+        "18": ["refresh-grants-refreshTokens-2-integration"],
+        "19": ["refresh-grants-refreshTokens-2-integration"],
+        "20": ["refresh-grants-refreshTokens-2-integration"]
+      },
+      "verifiedCases": 7,
+      "status": "partial"
     },
     {
       "source": "src/renderer/state/remoteServers/remoteHttpBridge.e2e.test.ts",
@@ -24517,11 +24540,11 @@
         "keeps the grant when a rotation commits but the retried request still 401s"
       ],
       "mapped": {
-        "13": ["session-retention-after-refusal"],
-        "14": ["session-retention-after-refusal"],
-        "15": ["session-retention-after-refusal"],
-        "16": ["session-retention-after-refusal"],
-        "17": ["session-retention-after-refusal"]
+        "13": ["session-retention-after-refusal", "refresh-grants-tokenRotation-3-covered"],
+        "14": ["session-retention-after-refusal", "refresh-grants-tokenRotation-3-covered"],
+        "15": ["session-retention-after-refusal", "refresh-grants-tokenRotation-3-covered"],
+        "16": ["session-retention-after-refusal", "refresh-grants-tokenRotation-3-covered"],
+        "17": ["session-retention-after-refusal", "refresh-grants-tokenRotation-3-covered"]
       },
       "verifiedCases": 5,
       "status": "partial"

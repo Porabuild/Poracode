@@ -1,0 +1,144 @@
+namespace protocol
+
+priv fn rg_pairing_response(scopes: str) -> str {
+    "{\"tokenType\":\"Bearer\",\"accessToken\":\"access-one\",\"expiresAt\":\"2099-01-01T00:00:00Z\",\"refreshToken\":\"refresh-one\",\"sessionId\":\"one\",\"scopes\":$scopes}"
+}
+
+test "refresh grants keep every accepted direct root including opaque grant-shaped ids" {
+    let direct = connection_refresh_subject("direct-connection")
+    let remote = remote_environment_refresh_subject("parent-connection", "11111111-1111-4111-8111-111111111111")
+    let managed = managed_environment_refresh_subject("host-desktop", "11111111-1111-4111-8111-111111111111")
+    assert refresh_subject_vault_key(direct) == "refresh.direct-connection"
+    assert refresh_subject_vault_key(remote) == "environmentRefresh.parent-connection.11111111-1111-4111-8111-111111111111"
+    assert refresh_subject_vault_key(managed) == "managedEnvironment.host-desktop.11111111-1111-4111-8111-111111111111"
+    let opaque = connection_refresh_subject("environment.parent-connection.11111111-1111-4111-8111-111111111111")
+    assert refresh_subject_vault_key(opaque) == "refresh.environment.parent-connection.11111111-1111-4111-8111-111111111111"
+    assert legacy_remote_environment_direct_alias(remote) == "environment.parent-connection.11111111-1111-4111-8111-111111111111"
+    assert legacy_remote_environment_direct_alias(direct) == "" && legacy_remote_environment_direct_alias(managed) == ""
+}
+
+test "refresh grants cannot address an environment grant from an arbitrary direct connection id" {
+    let remote = remote_environment_refresh_subject("parent-connection", "environment-id")
+    let managed = managed_environment_refresh_subject("host-desktop", "environment-id")
+    let alias_key = refresh_subject_vault_key(connection_refresh_subject("environment.parent-connection.environment-id"))
+    assert alias_key == "refresh.environment.parent-connection.environment-id"
+    assert alias_key != refresh_subject_vault_key(remote)
+    let managed_shaped = refresh_subject_vault_key(connection_refresh_subject("managedEnvironment.host-desktop.environment-id"))
+    assert managed_shaped != refresh_subject_vault_key(managed)
+    let remote_shaped = refresh_subject_vault_key(connection_refresh_subject("environmentRefresh.parent-connection.environment-id"))
+    assert remote_shaped != refresh_subject_vault_key(remote)
+}
+
+test "refresh grants keep cache identity kind-aware for identical id values" {
+    let id = "11111111-1111-4111-8111-111111111111"
+    let as_connection = refresh_subject_vault_key(connection_refresh_subject(id))
+    let as_remote = refresh_subject_vault_key(remote_environment_refresh_subject("parent-connection", id))
+    let as_managed = refresh_subject_vault_key(managed_environment_refresh_subject("host-desktop", id))
+    assert as_connection != as_remote && as_connection != as_managed && as_remote != as_managed
+    assert as_connection.starts_with("refresh.") && as_remote.starts_with("environmentRefresh.")
+    assert as_managed.starts_with("managedEnvironment.")
+}
+
+test "refresh grants keep legacy and new roots disjoint and never give non-remote subjects a legacy slot" {
+    let remote = remote_environment_refresh_subject("parent", "env")
+    let managed = managed_environment_refresh_subject("host", "env")
+    let legacy = legacy_remote_environment_vault_key(remote)
+    assert legacy == "refresh.environment.parent.env"
+    assert legacy == refresh_subject_vault_key(connection_refresh_subject(legacy_remote_environment_direct_alias(remote)))
+    assert legacy != refresh_subject_vault_key(remote)
+    assert legacy != refresh_subject_vault_key(managed)
+    assert legacy_remote_environment_vault_key(managed) == "" && legacy_remote_environment_vault_key(connection_refresh_subject("x")) == ""
+    // An older reader removes only its own direct roots; the new roots never match.
+    let old_root_keys:Vec<str> = [
+        refresh_subject_vault_key(connection_refresh_subject(legacy_remote_environment_direct_alias(remote))),
+        refresh_subject_vault_key(connection_refresh_subject("parent")),
+        refresh_subject_vault_key(connection_refresh_subject("env")),
+        refresh_subject_vault_key(connection_refresh_subject("host"))
+    ]
+    assert !old_root_keys.contains(refresh_subject_vault_key(remote))
+    assert !old_root_keys.contains(refresh_subject_vault_key(managed))
+}
+
+test "refresh grants classify only definitive token endpoint refusals as dead" {
+    let refused = "{\"error\":{\"code\":\"invalid_refresh_token\",\"message\":\"Invalid grant.\"}}"
+    assert definitive_refresh_grant_refusal(401, refused)
+    assert definitive_refresh_grant_refusal(400, "{\"error\":{\"code\":\"invalid_grant\",\"message\":\"Invalid grant.\"}}")
+    assert definitive_refresh_grant_refusal(401, "{\"error\":{\"code\":\"refresh_token_reused\",\"message\":\"Reused.\"}}")
+    assert !definitive_refresh_grant_refusal(429, "{\"error\":{\"code\":\"rate_limited\",\"message\":\"Too many attempts.\"}}")
+    assert !definitive_refresh_grant_refusal(403, "{\"error\":{\"code\":\"origin_not_allowed\",\"message\":\"Origin refused.\"}}")
+    assert !definitive_refresh_grant_refusal(401, "{\"error\":{\"code\":\"invalid_access_token\",\"message\":\"Expired bearer.\"}}")
+    assert !definitive_refresh_grant_refusal(401, "{\"error\":{\"code\":\"invalid_refresh_token\"}}")
+    assert !definitive_refresh_grant_refusal(500, "{\"error\":{\"code\":\"invalid_refresh_token\",\"message\":\"No.\"}}")
+    assert !definitive_refresh_grant_refusal(0, refused)
+    assert !definitive_refresh_grant_refusal(401, "{}") && !definitive_refresh_grant_refusal(400, "not-json")
+}
+
+priv fn rg_bad_tokens(text:str) -> bool {
+    let candidate:Option<Tokens> = try tokens(text)
+    candidate.is_none()
+}
+
+test "refresh grants validate rotated tokens and narrow unknown scopes" {
+    let grant = tokens(rg_pairing_response("[\"session:read\",\"future:observe\"]"))?
+    assert grant.access == "access-one" && grant.refresh == "refresh-one" && grant.session_id == "one"
+    assert grant.scopes == ["session:read"] && known_scopes(grant.scopes) == scope_bit("session:read")
+    assert !grant.refresh.is_empty() && header_value(grant.refresh)
+    assert rg_bad_tokens(rg_pairing_response("[\"future:read\"]"))
+    assert rg_bad_tokens(rg_pairing_response("[]"))
+    assert rg_bad_tokens(rg_pairing_response("[\"session:read\"]").replace("\"Bearer\"","\"Other\""))
+    assert rg_bad_tokens(rg_pairing_response("[\"session:read\"]").replace("access-one","bad token"))
+    assert rg_bad_tokens(rg_pairing_response("[\"session:read\"]").replace("\"refreshToken\":\"refresh-one\",","\"refreshToken\":\"\","))
+    assert rotate_request("refresh-one")? == "{\"grantType\":\"refresh_token\",\"refreshToken\":\"refresh-one\"}"
+    assert (try rotate_request("")).is_err()
+}
+
+test "refresh grants seal only negotiated scopes in a session document" {
+    let claim = Tokens {
+        access: "access-first"
+        expires: "2030-01-01T00:00:00Z"
+        refresh: "rotate-first"
+        session_id: "one"
+        scopes: ["session:read", "session:operate", "projects:manage", "future:observe"]
+    }
+    let allowed = scope_bit("session:read") | scope_bit("session:operate")
+    let sealed = session_document("https://example.test/tunnels/a", "desktop-fixture-001", claim, allowed)
+    assert !sealed.is_empty() && !sealed.contains("projects:manage") && !sealed.contains("future:observe")
+    let restored = session_grant(sealed)?
+    assert restored.endpoint == "https://example.test/tunnels/a" && restored.owner == "desktop-fixture-001"
+    assert restored.credentials.scopes == ["session:read", "session:operate"]
+    assert restored.credentials.access == "access-first" && restored.credentials.refresh == "rotate-first"
+    assert session_document("https://example.test/tunnels/a", "desktop-fixture-001", claim, 0) == ""
+    assert session_document("https://example.test/tunnels/a", "", claim, allowed) == ""
+    assert session_document("https://example.test/tunnels/a", "desktop-fixture-001", Tokens { access: "", expires: "now", scopes: ["session:read"] }, allowed) == ""
+}
+
+test "refresh grants reject malformed or untrusted persisted session grants" {
+    let claim = Tokens {
+        access: "access-first"
+        expires: "2030-01-01T00:00:00Z"
+        refresh: "rotate-first"
+        session_id: "one"
+        scopes: ["session:read"]
+    }
+    let saved = session_document("https://example.test/tunnels/a", "desktop-fixture-001", claim, ALL_SCOPES)
+    assert session_grant(saved)?.owner == "desktop-fixture-001"
+    let bad = [
+        "",
+        "{}",
+        saved.replace("\"format\":1", "\"format\":0"),
+        saved.replace("\"protocolVersion\":17", "\"protocolVersion\":1"),
+        saved.replace("\"protocolVersion\":17", "\"protocolVersion\":16"),
+        saved.replace("https://example.test", "http://192.168.1.1"),
+        saved.replace("https://example.test", "https://example.test/"),
+        saved.replace("tunnels/a", "tunnels/a?token=unexpected"),
+        saved.replace("access-first", "bad token"),
+        saved.replace("rotate-first", "bad token"),
+        saved.replace("desktop-fixture-001", ""),
+        saved.replace("\"session:read\"", "\"future:read\"")
+    ]
+    for item in bad {
+        let grant:Option<SessionGrant> = try session_grant(item)
+        assert grant.is_none()
+    }
+    assert !header_value("bad\r\ntoken") && header_value("printable-token")
+}
