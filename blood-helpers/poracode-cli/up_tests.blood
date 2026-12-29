@@ -98,8 +98,8 @@ test "service commands act only on the service of this installation" {
 test "a command settles on one profile" {
     provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
         let given = take_base_dir(["serve", "--base-dir", "/a/b", "--port", "1", "--", "--base-dir", "x"])?
-        assert given.path == .Some("/a/b") && std.text.join(given.args, " ") == "serve --port 1 -- --base-dir x"
-        assert take_base_dir(["--base-dir=/a", "up"])?.path == .Some("/a")
+        assert given.path == .Some(resolved_path("/a/b")?) && std.text.join(given.args, " ") == "serve --port 1 -- --base-dir x"
+        assert take_base_dir(["--base-dir=/a", "up"])?.path == .Some(resolved_path("/a")?)
         for line in [["--base-dir"].to_vec(), ["--base-dir", "--x"].to_vec(), ["--base-dir="].to_vec(), ["--base-dir", "/a", "--base-dir", "/b"].to_vec()] { assert (try take_base_dir(line)).is_err() }
         assert !changes_profile(["service", "stop"]) && changes_profile(["service", "install"]) && !changes_profile(["doctor"]) && changes_profile(["up"])
     }

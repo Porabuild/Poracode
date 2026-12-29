@@ -212,7 +212,10 @@ class Lab:
 
 def neutral(text, folder):
     """The text with `@` for the folder, and the paths in it as the record has them."""
-    return re.sub(r"@(?:\\{1,2}[^\\\"'\s]+)+", lambda path: re.sub(r"\\+", "/", path[0]), text.replace(folder, "@"))
+    # JSON doubles a backslash, and a command line inside JSON does so twice.
+    for times in (4, 2, 1):
+        text = text.replace(folder.replace("\\", "\\" * times), "@")
+    return re.sub(r"@(?:\\{1,4}[^\\\"'\s]+)+", lambda path: re.sub(r"\\+", "/", path[0]), text)
 
 
 def settled(sent, timed):
@@ -282,7 +285,8 @@ def terminal(line, keys, cwd, env, host, whole=False):
                 if not block:
                     break
                 shown += block
-            elif child.poll() is not None:
+            # It can write and end between the two looks.
+            elif child.poll() is not None and not select.select([ours], [], [], 0)[0]:
                 break
         if time.monotonic() >= deadline:
             child.kill()
