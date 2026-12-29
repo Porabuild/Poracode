@@ -1,0 +1,110 @@
+namespace miramath
+
+priv fn command(mut p: Parser, mut t: [Node], s: Style, name: str) -> u64 fails { Error } {
+    if name == "begin" { return array(mut p, mut t, s)? }
+    if name == "end" || name == "right" || name == "limits" || name == "nolimits" { fail .Syntax }
+    if name == "left" {
+        let l = read_delimiter(mut p)?
+        let group = sequence(mut p, mut t, s, .Right)?
+        if !control(p, "right") { fail .Syntax }
+        p.pos += 6
+        let r = read_delimiter(mut p)?
+        return surround(mut p, mut t, s, group, l, r, 0.0)?
+    }
+    if name == "frac" || name == "dfrac" || name == "tfrac" ||
+        name == "binom" || name == "dbinom" || name == "tbinom" {
+        let style = s
+        if name.starts_with("d") { style.step = 0 }
+        if name.starts_with("t") { style.step = 1 }
+        let num = atom(mut p, mut t, fraction_style(style, false))?
+        let den = atom(mut p, mut t, fraction_style(style, true))?
+        let bar = name.ends_with("frac")
+        let id = fraction(mut p, mut t, style, num, den, bar)?
+        if bar { return id }
+        let wrapped = surround(mut p, mut t, style, id, 40, 41, if style.step == 0 { 2.39 } else { 1.01 })?
+        t[wrapped].atom = ORD
+        return wrapped
+    }
+    if name == "sqrt" {
+        skip(mut p)
+        let index = 0u64
+        if consume(mut p, '[') {
+            index = sequence(mut p, mut t, Style { step: 3, ..s }, .Bracket)?
+            required(mut p, ']')?
+        }
+        let body = atom(mut p, mut t, Style { cramped: true, ..s })?
+        return root_box(mut p, mut t, s, body, index)?
+    }
+    if name == "textcolor" || name == "color" {
+        let color = ink(braced_name(mut p)?)?
+        return atom(mut p, mut t, Style { color, ..s })?
+    }
+    let accent_id = accent_code(name)
+    if accent_id != 0 {
+        let base = atom(mut p, mut t, Style { cramped: true, ..s })?
+        return accent(mut p, mut t, s, base, accent_id)?
+    }
+    if spacing(name) is .Some(width) {
+        return alloc(mut p, mut t, Node { kind: SPACE, width: width * scale(s) })?
+    }
+    let font = font_command(name)
+    if font != AUTO {
+        let literal = name.starts_with("text") || name == "mbox" || name == "operatorname" || name == "emph"
+        skip(mut p)
+        let starred = name == "operatorname" && consume(mut p, '*')
+        if starred { skip(mut p) }
+        let body = atom(mut p, mut t, Style { font, literal, ..s })?
+        if literal {
+            if t[body].kind == ROW { t[body].kind = TEXT }
+            if name == "operatorname" {
+                return named_box(mut p, mut t, body, starred)?
+            }
+        }
+        return body
+    }
+    if name == "bmod" || name == "mod" || name == "pmod" || name == "pod" {
+        return modulo(mut p, mut t, s, name)?
+    }
+    if named_operator(name) {
+        let body = text_box(mut p, mut t, Style { literal: true, font: MAIN, ..s }, name)?
+        return named_box(mut p, mut t, body, centered_limits(name))?
+    }
+    if name == "smallint" {
+        return operator_box(mut p, mut t, Style { step: std.num.max(s.step, 1), ..s }, symbol(8747, OP, MAIN))?
+    }
+    let sym = alias(name)
+    if name == "iff" || name == "implies" || name == "impliedby" {
+        let pad = 5.0f32 * scale(s) / 18.0
+        let child = glyph(s, sym)
+        child.x = pad
+        let id = alloc(mut p, mut t, child)?
+        return alloc(mut p, mut t, Node {
+            first: id, atom: REL, width: child.width + 2.0 * pad, ascent: child.ascent, descent: child.descent
+        })?
+    }
+    if name == "ne" || name == "neq" || name == "notin" {
+        let relation = glyph(s, symbol(if name == "notin" { 0x2208 } else { 61 }, REL, MAIN))
+        let base = alloc(mut p, mut t, relation)?
+        let em = scale(s)
+        let slash = alloc(mut p, mut t, Node {
+            kind: STRETCH, code: 47, em, x: relation.width * 0.2, width: relation.width * 0.6,
+            ascent: 0.69444 * em, descent: 0.19444 * em, rgba: s.color
+        })?
+        t[base].next = slash
+        return alloc(mut p, mut t, Node {
+            first: base, atom: REL, width: relation.width, ascent: t[slash].ascent, descent: t[slash].descent
+        })?
+    }
+    if sym.code != 0 { return emit_symbol(mut p, mut t, s, sym)? }
+
+    // Unknown commands are inert and individually visible, as in nonthrowing
+    // mode. Never expand definitions, open links or fetch external assets.
+    match name {
+        "def" | "gdef" | "edef" | "xdef" | "newcommand" | "renewcommand" |
+        "providecommand" | "let" | "futurelet" | "csname" => fail .Syntax
+        _ => {}
+    }
+    p.unsupported = true
+    let literal = Style { literal: true, color: ERROR_COLOR, font: MAIN, ..s }
+    text_box(mut p, mut t, literal, name, true)?
+}

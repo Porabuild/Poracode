@@ -1,0 +1,113 @@
+namespace hostdb.custody
+
+pub const FILE_NAME: str = "execution-custody.sqlite"
+priv const BAD_PATH: str = "Invalid execution custody database path"
+priv const NOT_REGULAR: str = "Execution custody requires a regular database file"
+
+// SQLITE_OPEN_NOFOLLOW | SQLITE_OPEN_NOMUTEX
+priv const SAFE_OPEN: i32 = 0x01008000
+
+priv fn on_windows() -> bool { std.os.target() is .Windows }
+priv fn is_mark(c: u8) -> bool { c == 47 || (c == 92 && on_windows()) }
+
+// The end of a path without closing separators and `.` components.
+priv fn trimmed(path: str) -> u64 {
+    let end = path.len()
+    while end > 0 {
+        if is_mark(path.byte(end - 1)) { end -= 1; continue }
+        if end > 1 && path.byte(end - 1) == 46 && is_mark(path.byte(end - 2)) { end -= 1; continue }
+        break
+    }
+    end
+}
+// Where the last component starts.
+priv fn name_start(path: str, end: u64) -> u64 {
+    let at = end
+    while at > 0 && !is_mark(path.byte(at - 1)) { at -= 1 }
+    at
+}
+
+pub fn is_same_file(a: std.sys.Stat, b: std.sys.Stat) -> bool { a.dev == b.dev && a.inode == b.inode && a.inode_hi == b.inode_hi }
+
+// The real path of a directory and its identity, or none when it is missing.
+priv struct Place { path: str, stat: std.sys.Stat }
+priv fn directory(path: str) -> Option<Place> needs { std.sys.Fs } {
+    if path.is_empty() || has_nul(path) { return .None }
+    try {
+        let real = std.sys.Fs.resolve(path)?
+        let stat = std.sys.Fs.lstat(real)?
+        if stat.kind is .Dir { Option.Some(Place { path: real, stat }) } else { .None }
+    } catch { std.sys.IoError { .. } => .None }
+}
+
+// The journal is always the sibling of the active writer database, never a
+// place that the caller chose. The caller may use a linked parent directory,
+// so the two directories are compared by identity.
+pub fn journal_path(requested: str, owner: hostdb.Db) -> str needs { hostdb.Sqlite, std.sys.Fs } fails { hostdb.Fault } {
+    let database = owner.text("SELECT file FROM pragma_database_list WHERE name='main'", []) catch { f => fail hostdb.failed(BAD_PATH) }
+    let .Some(root) = directory(hostdb.own(database[0..name_start(database, trimmed(database))])) else { fail hostdb.failed(BAD_PATH) }
+    let end = trimmed(requested)
+    let start = name_start(requested, end)
+    if !hostdb.is_absolute(requested) || requested[start..end] != FILE_NAME { fail hostdb.failed(BAD_PATH) }
+    let .Some(place) = directory(hostdb.own(requested[0..start])) else { fail hostdb.failed(BAD_PATH) }
+    if !is_same_file(place.stat, root.stat) { fail hostdb.failed(BAD_PATH) }
+    let mark = if is_mark(root.path.byte(root.path.len() - 1)) { "" } else if on_windows() { "\\" } else { "/" }
+    "${root.path}$mark$FILE_NAME"
+}
+
+// Path equality: repeated separators and `.` components do not count.
+priv fn components(path: str) -> Vec<str> {
+    let found: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..path.len() + 1 {
+        if i < path.len() && !is_mark(path.byte(i)) { continue }
+        let part = hostdb.own(path[start..i])
+        if !part.is_empty() && (part != "." || found.is_empty()) {
+            found.push(if part.len() == 2 && part.byte(1) == 58 { std.text.ascii_lower_str(part) } else { part })
+        }
+        start = i + 1
+    }
+    found
+}
+pub fn is_same_path(a: str, b: str) -> bool {
+    if hostdb.is_absolute(a) != hostdb.is_absolute(b) { return false }
+    let left = components(a)
+    let right = components(b)
+    if left.len() != right.len() { return false }
+    for i in 0..left.len() { if left[i] != right[i] { return false } }
+    true
+}
+
+pub fn is_regular(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.lstat(path)?.kind is .File } catch { std.sys.IoError { .. } => false }
+}
+
+// Create the journal for the owner only, or accept the regular file that is there.
+pub fn open_private(path: str) -> hostdb.Db needs { hostdb.Sqlite, hostdb.Os, std.sys.Fs } fails { hostdb.Fault } {
+    try {
+        let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o600)?
+        std.sys.Fs.close_quiet(move file)
+    } catch {
+        e => if !(e.kind is .Exists) {
+            fail hostdb.failed("Cannot create execution custody database: ${hostdb.io_text(e)}")
+        } else if !is_regular(path) { fail hostdb.failed(NOT_REGULAR) }
+    }
+    hostdb.Db.open(path, SAFE_OPEN | 2)?
+}
+
+pub fn requested_path(params: hostdb.J) -> str fails { hostdb.Fault } {
+    text_or(params, "path", "Execution custody path is required")?
+}
+// A connection to the existing journal. Close it when done.
+pub fn journal(owner: hostdb.Db, requested: str, writable: bool) -> hostdb.Db needs { hostdb.Sqlite, std.sys.Fs } fails { hostdb.Fault } {
+    let path = journal_path(requested, owner)?
+    if !is_regular(path) { fail hostdb.failed(NOT_REGULAR) }
+    let db = hostdb.Db.open(path, SAFE_OPEN | if writable { 2 } else { 1 })?
+    errdefer db.close()
+    if writable {
+        db.batch("PRAGMA foreign_keys='ON'")?
+        db.batch("PRAGMA synchronous='FULL'")?
+        if db.text("PRAGMA journal_mode", [])? != "wal" { fail hostdb.failed("Execution custody requires WAL") }
+    }
+    db
+}

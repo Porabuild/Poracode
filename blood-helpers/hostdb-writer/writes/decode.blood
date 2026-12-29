@@ -1,0 +1,172 @@
+namespace hostdb.writes
+
+// Records as serde reads them from a parsed value, with its messages. A record
+// may also arrive as an array of its fields in order.
+pub enum Shape {
+    Any, Text, Borrowed, Int, Flag,
+    List(Vec<Shape>),
+    Mapped(Vec<Shape>),
+    Row(Record),
+    // One of these words.
+    Word(Vec<str>),
+    // An enum with a member "kind".
+    Kinds(Kinds)
+}
+pub struct Kinds { pub name: str, pub variants: Vec<Record> }
+pub struct Field { pub name: str, pub shape: Shape, pub nullable: bool = false, pub fallback: bool = false }
+pub struct Record { pub name: str, pub fields: Vec<Field>, pub strict: bool = false }
+
+pub fn field(name: str, move shape: Shape) -> Field { Field { name: name.clone(), shape } }
+// Option<T>: a missing member and null both mean none.
+pub fn maybe(name: str, move shape: Shape) -> Field { Field { name: name.clone(), shape, nullable: true } }
+// #[serde(default)]
+pub fn fallback(name: str, move shape: Shape) -> Field { Field { name: name.clone(), shape, fallback: true } }
+pub fn list(move item: Shape) -> Shape { .List([item]) }
+pub fn mapped(move item: Shape) -> Shape { .Mapped([item]) }
+
+pub fn unexpected(v: hostdb.J) -> str {
+    match v {
+        .Null => "null",
+        .Bool(b) => "boolean ${wire.quoted(if b { "true" } else { "false" })}",
+        .Int(n) => "integer ${wire.quoted("$n")}",
+        .Big(n) => "integer ${wire.quoted("$n")}",
+        .Real(n) => "floating point ${wire.quoted(hostdb.serde_number(n))}",
+        .Str(s) => "string ${wire.debug_text(s)}",
+        .Arr(_) => "sequence",
+        .Obj(_) => "map"
+    }
+}
+priv fn mismatch(v: hostdb.J, expected: str) -> hostdb.Fault { hostdb.failed("invalid type: ${unexpected(v)}, expected $expected") }
+
+priv fn choices(names: [str]) -> str {
+    if names.len() == 1 { return wire.quoted(names[0]) }
+    if names.len() == 2 { return "${wire.quoted(names[0])} or ${wire.quoted(names[1])}" }
+    let out = "one of "
+    for i in 0..names.len() { out.push("${if i > 0 { ", " } else { "" }}${wire.quoted(names[i])}") }
+    out
+}
+
+pub fn decode(v: hostdb.J, shape: Shape) -> hostdb.J fails { hostdb.Fault } {
+    match shape {
+        .Any => {},
+        .Text => { if !v.is_str() { fail mismatch(v, "a string") } },
+        .Borrowed => { if !v.is_str() { fail mismatch(v, "a borrowed string") } },
+        .Flag => { if !v.is_bool() { fail mismatch(v, "a boolean") } },
+        .Int => {
+            if v is .Big(n) { fail hostdb.failed("invalid value: integer ${wire.quoted("$n")}, expected i64") }
+            if v.as_int() is .None { fail mismatch(v, "i64") }
+        },
+        .List(item) => {
+            let .Some(items) = v.as_array() else { fail mismatch(v, "a sequence") }
+            let out: Vec<hostdb.J> = []
+            for x in items { out.push(decode(x, item[0])?) }
+            return .Arr(out)
+        },
+        .Mapped(item) => {
+            let .Some(m) = v.as_map() else { fail mismatch(v, "a map") }
+            let out = hostdb.J.object()
+            let keys = m.names()
+            let values = m.values()
+            for i in 0..keys.len() { out.set(keys[i], decode(values[i], item[0])?) }
+            return out
+        },
+        .Row(r) => return decode_record(v, r)?,
+        .Word(names) => return .Str(word_of(v, names)?),
+        .Kinds(k) => return decode_kind(v, k.name, k.variants)?
+    }
+    v.clone()
+}
+
+priv fn word_of(v: hostdb.J, names: [str]) -> str fails { hostdb.Fault } {
+    let word = ""
+    if v.as_str() is .Some(s) { word = s.to_owned() } else {
+        let .Some(m) = v.as_map() else { fail mismatch(v, "string or map") }
+        if m.len() != 1 { fail hostdb.failed("invalid value: map, expected map with a single key") }
+        word = m.names()[0].clone()
+    }
+    if !hostdb.listed(names, word) { fail hostdb.failed("unknown variant ${wire.quoted(word)}, expected ${choices(names)}") }
+    if v.as_map() is .Some(m) { if !m.values()[0].is_null() { fail mismatch(m.values()[0], "unit") } }
+    word
+}
+
+priv fn place_of(fields: [Field], key: str) -> Option<u64> {
+    for i in 0..fields.len() { if fields[i].name == key { return .Some(i) } }
+    .None
+}
+priv fn store(mut out: hostdb.J, f: Field, v: hostdb.J) fails { hostdb.Fault } {
+    if f.nullable && v.is_null() { return }
+    out.set(f.name, decode(v, f.shape)?)
+}
+
+pub fn decode_record(v: hostdb.J, r: Record) -> hostdb.J fails { hostdb.Fault } {
+    if v is .Arr(items) { return from_items(items, r, "struct ${r.name}", 0)? }
+    let .Some(m) = v.as_map() else { fail mismatch(v, "struct ${r.name}") }
+    from_members(m, r, false)?
+}
+priv fn from_members(m: hostdb.Members, r: Record, has_tag: bool) -> hostdb.J fails { hostdb.Fault } {
+    let out = hostdb.J.object()
+    let keys = m.names()
+    let values = m.values()
+    for i in 0..keys.len() {
+        if has_tag && keys[i] == "kind" { continue }
+        if place_of(r.fields, keys[i]) is .Some(at) { store(mut out, r.fields[at], values[i])?; continue }
+        if r.strict { fail hostdb.failed("unknown field ${wire.quoted(keys[i])}, expected ${choices([f.name.clone() for f in r.fields])}") }
+    }
+    for f in r.fields {
+        if !f.nullable && !f.fallback && !m.has(f.name) { fail hostdb.failed("missing field ${wire.quoted(f.name)}") }
+    }
+    out
+}
+priv fn from_items(items: [hostdb.J], r: Record, what: str, skip: u64) -> hostdb.J fails { hostdb.Fault } {
+    let out = hostdb.J.object()
+    let count = r.fields.len()
+    let given = items.len() - skip
+    for i in 0..count {
+        if i < given { store(mut out, r.fields[i], items[i + skip])?; continue }
+        if !r.fields[i].fallback {
+            fail hostdb.failed("invalid length $i, expected $what with $count element${if count == 1 { "" } else { "s" }}")
+        }
+    }
+    if given > count {
+        if skip == 0 { fail hostdb.failed("invalid length $given, expected fewer elements in array") }
+        fail hostdb.failed("invalid length $given, expected $count element${if count == 1 { "" } else { "s" }} in sequence")
+    }
+    out
+}
+
+// An enum that names its variant in the member "kind". The result keeps it.
+// A variant without fields ignores other members, even in a strict enum.
+pub fn decode_kind(v: hostdb.J, name: str, variants: [Record]) -> hostdb.J fails { hostdb.Fault } {
+    let tag = Option<hostdb.J>.None
+    if v is .Arr(items) { if !items.is_empty() { tag = .Some(items[0].clone()) } }
+    else if v is .Obj(m) { if m[0].get("kind") is .Some(k) { tag = .Some(k.to_owned()) } }
+    else { fail mismatch(v, "internally tagged enum $name") }
+    let .Some(kind) = tag else { fail hostdb.failed("missing field ${wire.quoted("kind")}") }
+    let .Some(word) = kind.as_str() else { fail mismatch(kind, "variant identifier") }
+    for r in variants {
+        if r.name != word { continue }
+        let out = if v is .Arr(items) { from_items(items, r, "struct variant $name::${std.text.ascii_upper_str(word[0..1].clone())}${word[1..word.len()]}", 1)? }
+            else if v is .Obj(m) { if r.fields.is_empty() { hostdb.J.object() } else { from_members(m[0], r, true)? } }
+            else { hostdb.J.object() }
+        out.set_text("kind", word)
+        return out
+    }
+    fail hostdb.failed("unknown variant ${wire.quoted(word)}, expected ${choices([r.name.clone() for r in variants])}")
+}
+// The same for callers that hide what was wrong.
+pub fn decoded_or(v: hostdb.J, shape: Shape, problem: str) -> hostdb.J fails { hostdb.Fault } {
+    decode(v, shape) catch { hostdb.Fault { .. } => fail hostdb.failed(problem) }
+}
+
+// from_str::<Vec<String>>: a problem in stored text names its place. An object
+// is refused at its first byte, before the rest is read.
+pub fn stored_strings(raw: str) -> hostdb.J fails { hostdb.Fault } {
+    let first = wire.token_at(raw, 0)
+    if first < raw.len() && raw.byte(first) == 123 { fail hostdb.failed(wire.at_position(raw, "invalid type: map, expected a sequence", first).reason) }
+    let v = hostdb.parse_json(raw) catch { hostdb.Unreadable { message } => fail hostdb.failed(message) }
+    if v.is_array() && texts_in(v).len() == v.len() { return v }
+    let doc = wire.document(raw, .LastWins) catch { std.json.Bad { .. } => fail hostdb.failed("invalid type") }
+    let end = wire.token_at(raw, 0) + doc.root().raw_bytes().len()
+    let _ = wire.strings(doc.root(), raw, end) catch { wire.Invalid { reason } => fail hostdb.failed(reason) }
+    v
+}

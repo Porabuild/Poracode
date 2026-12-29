@@ -1,0 +1,81 @@
+namespace hostdb.history
+
+// The text blocks of a message, or none when it has no such block.
+priv fn text_blocks(payload: hostdb.J) -> Vec<str> {
+    let texts: Vec<str> = []
+    for block in payload.array_at("content") ?? [] {
+        if block.is_text("kind", "text") { if block.str_at("text") is .Some(text) { texts.push(text.to_owned()) } }
+    }
+    texts
+}
+
+// What a reply shows. A finished payload that says so wins, even when it is
+// blank. Otherwise the stream is newer than the payload.
+pub fn display_text(payload: hostdb.J, stream: Option<str>, completed: bool) -> str {
+    let texts = text_blocks(payload)
+    let decided = completed && !texts.is_empty() && payload.is_true("displayAuthoritative")
+    if !decided && stream is .Some(text) { if !text.is_empty() { return hostdb.own(text) } }
+    texts.retain { text => !text.is_empty() }
+    let joined = std.text.join(texts, "\n")
+    if decided && hostdb.loose_trim(joined).is_empty() { "" } else { joined }
+}
+
+priv fn stream_in(seed: Option<str>) -> Option<str> {
+    let .Some(v) = parsed(seed) else { return .None }
+    let .Some(text) = v.str_at("assistant_text") else { return .None }
+    .Some(text.to_owned())
+}
+// The assistant text of an item for readers that need no other stream. Unlike
+// the streams of a page, a damaged index does not stop them.
+pub fn assistant_stream(conn: hostdb.Db, thread: str, item: str, seed: Option<str>) -> Option<str> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let first = stream_in(seed)
+    let heads = conn.cached("SELECT head_id, stream_key, seed_chars FROM thread_runtime_item_stream_heads WHERE thread_id = ? AND item_id = ? ORDER BY stream_order",
+                            [.Text(thread), .Text(item)])?
+    defer heads.end()
+    let indexed = false
+    let head: Option<str> = .None
+    while heads.next()? {
+        indexed = true
+        let id = heads.int(0)?
+        let key = heads.text(1)?
+        let seeded = heads.int(2)? > 0
+        let name = hostdb.read_json(key) ?? hostdb.J.Null
+        if (name.as_str() ?? key) != "assistant_text" { continue }
+        let out = std.text.Builder.new()
+        if seeded { out.push_str(hostdb.exports.from_text(first ?? "")) }
+        let blocks = conn.cached("SELECT data FROM thread_runtime_item_stream_head_blocks WHERE head_id = ? ORDER BY seq", [.Int(id)])?
+        defer blocks.end()
+        while blocks.next()? { hostdb.exports.push_utf16(mut out, blocks.blob(0)?) }
+        head = .Some(hostdb.exports.to_text(std.text.Builder.finish(move out)))
+    }
+    if !indexed { return first }
+    let tail = std.text.Builder.new()
+    let rows = conn.cached("SELECT text FROM thread_runtime_item_stream_chunks WHERE thread_id = ? AND item_id = ? AND stream = 'assistant_text' ORDER BY seq", [.Text(thread), .Text(item)])?
+    defer rows.end()
+    while rows.next()? { tail.push_str(rows.text(0)?) }
+    let elided = conn.find_int("SELECT elided_chars FROM thread_runtime_item_stream_state WHERE thread_id = ? AND item_id = ? AND stream = 'assistant_text'", [.Text(thread), .Text(item)])?
+    if head is .None && elided is .None && tail.is_empty() { return .None }
+    .Some(hostdb.exports.join_elided(head ?? "", std.text.Builder.finish(move tail), elided ?? 0))
+}
+
+// The questions of a reply form as text, or none when the form is damaged.
+priv fn form_text(form: hostdb.J) -> Option<str> {
+    let parts: Vec<str> = []
+    let .Some(questions) = form.array_at("questions") else { return .None }
+    for question in questions {
+        let .Some(title) = question.str_at("question") else { return .None }
+        let lines: Vec<str> = [title.to_owned()]
+        for option in question.array_at("options") ?? [] {
+            let .Some(label) = option.str_at("label") else { return .None }
+            lines.push("- $label")
+        }
+        parts.push(std.text.join(lines, "\n"))
+    }
+    .Some(std.text.join(parts, "\n\n"))
+}
+// A reply that only repeats its form is not a text of its own.
+priv fn repeats_form(payload: hostdb.J, text: str) -> bool {
+    let .Some(form) = payload.get("replyForm") else { return false }
+    let .Some(questions) = form_text(form) else { return false }
+    hostdb.loose_trim(text).is_empty() || hostdb.loose_trim(text) == hostdb.loose_trim(questions)
+}

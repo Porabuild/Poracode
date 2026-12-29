@@ -1,0 +1,79 @@
+namespace koralist
+
+// Join the two balanced trees at a single pivot. Only the taller
+// tree's inner spine changes, so the cost is the height difference.
+priv fn join_page(mut t: [Slot], left: u32, pivot: u32, right: u32) -> u32 {
+    let a = left.to_u64()
+    let b = right.to_u64()
+    if t[a].level > t[b].level + 1 {
+        let child = t[a].right
+        let head = join_page(mut t, child, pivot, right)
+        t[a].right = head
+        return balance(mut t, a)
+    }
+    if t[b].level > t[a].level + 1 {
+        let child = t[b].left
+        let head = join_page(mut t, left, pivot, child)
+        t[b].left = head
+        return balance(mut t, b)
+    }
+    t[pivot.to_u64()].left = left
+    t[pivot.to_u64()].right = right
+    update(mut t, pivot.to_u64())
+    pivot
+}
+
+// Right to left preserves the same stable key sequence as inserting
+// the last row first. Allocate from the free chain before growing.
+priv fn page_tree(mut t: [Slot], heights: [f64], first: u64, end: u64) -> u32 {
+    if first == end { return 0 }
+    let i = (first + end) / 2
+    let r = page_tree(mut t, heights, i + 1, end)
+    let id = allocate(mut t, heights[i])
+    let l = page_tree(mut t, heights, first, i)
+    t[id.to_u64()].left = l
+    t[id.to_u64()].right = r
+    update(mut t, id.to_u64())
+    id
+}
+
+priv fn can_prepend(t: [Slot], heights: [f64]) -> bool {
+    heights.len() <= MAX_ROWS - t[root(t)].count.to_u64() &&
+        heights.len() <= std.u64.MAX - t[1].key && valid_input(heights)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn insert_page(mut t: [Slot], heights: [f64], top: f64, view: f64, pinned: bool) -> f64 {
+    let n = heights.len()
+    if n == 0 { return if pinned { limit(t, view) } else { top } }
+    let previous = t[1].left
+    let anchor: Option<Row> = .None
+    if !pinned && top < t[root(t)].sum {
+        anchor = seek(t, .Point { px: top, upper: false })
+        if anchor.is_none() { return -1.0 }
+    }
+    let pivot = allocate(mut t, heights[n - 1])
+    let page = page_tree(mut t, heights, 0, n - 1)
+    let head = join_page(mut t, page, pivot, previous)
+    t[1].left = head
+    let bottom = limit(t, view)
+    if pinned { return bottom }
+    // With no prior reading point the first unpinned page starts at zero.
+    let .Some(old) = anchor else { return top }
+    let .Some(row) = seek(t, .Index(old.index + n)) else { return bottom }
+    std.f64.min(bottom, row.top + std.f64.max(0.0, top - old.top))
+}
+
+/// Insert a complete history page in display order. Reserve once and
+/// reconcile the original reading point once, even on a large page.
+pub fn List.prepend(mut l: List, heights: [f64]) -> bool {
+    if !can_prepend(l.slots, heights) { return false }
+    let need = l.len() + 2 + heights.len()
+    if need > l.slots.len() {
+        let extra = need - l.slots.len()
+        l.slots.reserve(extra)
+        for _i in 0..extra { l.slots.push(Slot {}) }
+    }
+    l.top = insert_page(mut l.slots, heights, l.top, l.viewport, l.pinned)
+    true
+}

@@ -1,0 +1,176 @@
+namespace hostdb.custody
+
+priv fn optional_ticks(input: hostdb.J) -> Option<str> fails { hostdb.Fault } {
+    if is_blank(input, "creationTicks") { return .None }
+    if input.str_at("creationTicks") is .Some(s) { if is_ticks(s) { return .Some(hostdb.own(s)) } }
+    fail hostdb.failed("Invalid executor creation time")
+}
+
+// An executor as it introduces itself. The authority is the one that asks it.
+priv struct Executor {
+    id: str, root: str, authority: str, store: str, boot: str
+    highest: i64, witness: i64, pid: i64, ticks: Option<str>
+}
+
+// Why this executor can not serve the root, or none when it can.
+priv fn refusal(db: hostdb.Db, x: Executor, current: Option<str>) -> Option<str> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let most: i64 = 0
+    let known_store: Option<str> = .None
+    let known_witness: i64 = 0
+    {
+        let rows = db.query("SELECT executor_store_id,MAX(highest_admitted_operation_seq),(SELECT MAX(highest_accepted_epoch) FROM executor_instances)
+            FROM executor_instances", [])?
+        defer rows.end()
+        rows.expect()?
+        known_store = rows.text_opt(0)?
+        known_witness = rows.int_opt(1)? ?? 0
+        most = rows.int_opt(2)? ?? 0
+    }
+    if current is .Some(bound) { if bound != x.id { return .Some("Executor instance is already bound to this authority") } }
+    if x.highest < most { return .Some("Executor high-water rolled back") }
+    let other_store = if known_store is .Some(s) { s != x.store } else { false }
+    if other_store || x.witness < known_witness { return .Some("Executor store witness is missing or rolled back") }
+    let rows = db.query(r#"SELECT root_id,authority_instance_id,pid,boot_id,executor_store_id,
+        process_creation_time,control_key IS NOT NULL
+        FROM executor_instances WHERE executor_instance_id=?1"#, [.Text(x.id)])?
+    defer rows.end()
+    if !rows.next()? { return .None }
+    let old_ticks = rows.text_opt(5)?
+    // Only a provisioned executor may continue under another authority.
+    let adopted = rows.text(1)? == x.authority || (rows.flag(6)? && old_ticks is .Some(_) && hostdb.peek(old_ticks) == hostdb.peek(x.ticks))
+    if rows.text(0)? != x.root || !adopted || rows.int(2)? != x.pid || rows.text(3)? != x.boot || rows.text(4)? != x.store
+        || (old_ticks is .Some(_) && hostdb.peek(old_ticks) != hostdb.peek(x.ticks)) { return .Some("Executor instance identity conflict") }
+    .None
+}
+
+pub fn record_executor(db: hostdb.Db, input: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let authority = input.copy_at("authority")
+    let root = required_uuid(authority, "rootId")?
+    if required_uuid(input, "rootId")? != root { fail hostdb.failed("Executor root identity mismatch") }
+    let instance = required_uuid(authority, "authorityInstanceId")?
+    let root_epoch = epoch(authority, "rootEpoch")?
+    let id = required_uuid(input, "executorInstanceId")?
+    let store = required_uuid(input, "executorStoreId")?
+    let boot = required_uuid(input, "bootId")?
+    let highest = epoch(input, "highestAcceptedEpoch")?
+    let witness = epoch(input, "highestAdmittedOperationSeq")?
+    let pid = int_in(input, "pid", 1, MAX_PID, "Invalid executor PID")?
+    let ticks = optional_ticks(input)?
+    let current = optional_uuid(input, "currentExecutorInstanceId")?
+    let introduced = Executor {
+        id: id.clone(), root: root.clone(), authority: instance.clone(), store: store.clone(), boot: boot.clone(), highest, witness, pid, ticks: ticks.clone()
+    }
+    if refusal(db, introduced, current)? is .Some(reason) {
+        let evidence = hostdb.J.object()
+        evidence.set_text("phase", "service-ready")
+        evidence.set_text("rootId", root)
+        evidence.set_text("executorInstanceId", id)
+        evidence.set_text("executorStoreId", store)
+        evidence.set("highestAcceptedEpoch", .Int(highest))
+        evidence.set("highestAdmittedOperationSeq", .Int(witness))
+        evidence.set("pid", .Int(pid))
+        evidence.set_text("bootId", boot)
+        let prior = db.find_text("SELECT executor_instance_id FROM executor_instances ORDER BY updated_at DESC LIMIT 1", [])?
+        if prior is .Some(known) { let _ = record_contradiction(db, known, reason, evidence, [])? }
+        let answer = hostdb.J.object()
+        answer.set_text("contradiction", reason)
+        return answer
+    }
+    let endpoint: Option<str> = .None
+    let key: Option<str> = .None
+    let minted: i64 = 0
+    {
+        let rows = db.query(r#"SELECT pipe_endpoint,control_key,highest_minted_controller_incarnation
+            FROM executor_provisions WHERE executor_instance_id=?1 AND root_id=?2"#, [.Text(id), .Text(root)])?
+        defer rows.end()
+        if rows.next()? { endpoint = .Some(rows.text(0)?); key = .Some(rows.text(1)?); minted = rows.int(2)? }
+    }
+    let now = hostdb.now_ms()
+    let _ = db.run(r#"INSERT INTO executor_instances
+        (executor_instance_id,root_id,authority_instance_id,root_epoch,highest_accepted_epoch,
+        executor_store_id,highest_admitted_operation_seq,pid,boot_id,created_at,updated_at,
+        pipe_endpoint,control_key,highest_minted_controller_incarnation,process_creation_time)
+        VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10,?11,?12,?13,?14)
+        ON CONFLICT(executor_instance_id) DO UPDATE SET
+        root_epoch=excluded.root_epoch,authority_instance_id=excluded.authority_instance_id,
+        highest_accepted_epoch=excluded.highest_accepted_epoch,
+        highest_admitted_operation_seq=excluded.highest_admitted_operation_seq,
+        updated_at=excluded.updated_at,
+        process_creation_time=COALESCE(executor_instances.process_creation_time,excluded.process_creation_time)"#, [
+        .Text(id), .Text(root), .Text(instance), .Int(root_epoch), .Int(highest), .Text(store), .Int(witness), .Int(pid), .Text(boot), .Int(now),
+        hostdb.text_or_null(endpoint), hostdb.text_or_null(key), .Int(minted), hostdb.text_or_null(ticks)
+    ])?
+    if key is .Some(_) { let _ = db.run("DELETE FROM executor_provisions WHERE executor_instance_id=?1", [.Text(id)])? }
+    log_epoch(db, id, root_epoch, instance, highest, store, witness, now)?
+    let _ = db.run("UPDATE execution_sequence SET highest_assigned=MAX(highest_assigned,?1) WHERE id=1", [.Int(witness)])?
+    hostdb.J.object()
+}
+priv fn log_epoch(db: hostdb.Db, id: str, root_epoch: i64, instance: str, highest: i64, store: str, witness: i64, now: i64)
+    needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let _ = db.run(r#"INSERT INTO executor_instance_events
+        (executor_instance_id,root_epoch,authority_instance_id,highest_accepted_epoch,
+        executor_store_id,highest_admitted_operation_seq,created_at)
+        VALUES (?1,?2,?3,?4,?5,?6,?7)"#,
+        [.Text(id), .Int(root_epoch), .Text(instance), .Int(highest), .Text(store), .Int(witness), .Int(now)])?
+}
+
+pub fn confirm_epoch(db: hostdb.Db, input: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let authority = input.copy_at("authority")
+    let root = required_uuid(authority, "rootId")?
+    let instance = required_uuid(authority, "authorityInstanceId")?
+    let root_epoch = epoch(authority, "rootEpoch")?
+    let same_root = required_uuid(input, "rootId")? == root
+    let same_instance = required_uuid(input, "authorityInstanceId")? == instance
+    let same_epoch = epoch(input, "rootEpoch")? == root_epoch
+    let id = required_uuid(input, "executorInstanceId")?
+    let current = optional_uuid(input, "currentExecutorInstanceId")?
+    if !same_root || !same_epoch || !same_instance || !hostdb.says(current, id) {
+        fail hostdb.failed("Executor epoch acknowledgement does not match the current authority")
+    }
+    if input.has("controllerIncarnation") {
+        let stale = "Executor incarnation acknowledgement is stale"
+        let incarnation = int_in(input, "controllerIncarnation", 1, hostdb.MAX_SAFE, stale)?
+        let bound = db.find_int(r#"SELECT highest_minted_controller_incarnation FROM executor_instances
+            WHERE executor_instance_id=?1 AND root_id=?2 AND pipe_endpoint IS NOT NULL
+            AND control_key IS NOT NULL
+            UNION ALL
+            SELECT highest_minted_controller_incarnation FROM executor_provisions
+            WHERE executor_instance_id=?1 AND root_id=?2"#, [.Text(id), .Text(root)])?
+        if bound != .Some(incarnation) { fail hostdb.failed(stale) }
+    }
+    let highest: i64 = 0
+    let store = ""
+    let witness: i64 = 0
+    {
+        let rows = db.query(r#"SELECT highest_accepted_epoch,executor_store_id,highest_admitted_operation_seq
+            FROM executor_instances WHERE executor_instance_id=?1"#, [.Text(id)])?
+        defer rows.end()
+        if !rows.next()? { fail hostdb.failed("Executor epoch is stale") }
+        highest = rows.int(0)?
+        store = rows.text(1)?
+        witness = rows.int(2)?
+    }
+    if highest > root_epoch { fail hostdb.failed("Executor epoch is stale") }
+    if witness < db.int(r#"SELECT COALESCE(MAX(o.operation_seq),0) FROM execution_operations o
+        JOIN execution_claims c ON c.execution_generation_id=o.execution_generation_id
+        WHERE c.executor_instance_id IS NOT NULL AND o.kind='launch' AND o.state<>'rejected'"#, [])? { fail hostdb.failed("Executor store witness does not cover dispatched claims") }
+    let .Some(pending) = input.bool_at("currentExecutorInventoryRequired") else { fail hostdb.failed("Executor inventory state is required") }
+    if pending { fail hostdb.failed("Executor inventory must be reconciled before admission") }
+    let now = hostdb.now_ms()
+    let _ = db.run(r#"UPDATE executor_instances SET root_epoch=?1,highest_accepted_epoch=?1,updated_at=?2
+        WHERE executor_instance_id=?3"#, [.Int(root_epoch), .Int(now), .Text(id)])?
+    log_epoch(db, id, root_epoch, instance, root_epoch, store, witness, now)?
+    hostdb.J.object()
+}
+
+pub fn record_barrier(db: hostdb.Db, input: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let id = required_uuid(input, "executorInstanceId")?
+    let current = optional_uuid(input, "currentExecutorInstanceId")?
+    if !hostdb.says(current, id) { fail hostdb.failed("Executor instance is not bound to this authority") }
+    let .Some(evidence) = input.object_at("evidence") else { fail hostdb.failed("Executor inventory identity evidence is required") }
+    let reason = "Executor inventory identity differs"
+    let _ = record_contradiction(db, id, reason, evidence, [])?
+    let answer = hostdb.J.object()
+    answer.set_text("contradiction", reason)
+    answer
+}

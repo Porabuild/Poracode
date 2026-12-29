@@ -1,0 +1,130 @@
+namespace hostdb.reads
+
+// The first screen of a client: a page of threads, a page of projects, and the
+// state that belongs to them, under one set of caps.
+priv struct Shell { content: hostdb.J, threads: Vec<Meta>, projects: Vec<Meta>, order: str, caps: Caps }
+
+// The shell with fewer rows. The cursors move back to the last row that is left.
+priv fn Shell.body(s: Shell, threads: u64, projects: u64) -> str {
+    let page = s.content.clone()
+    if threads < s.threads.len() {
+        first_threads(mut page, threads)
+        page.set("threadsNextCursor", if threads == 0 { .Null } else { thread_cursor("page", s.order, s.threads[threads - 1], .None) })
+    }
+    if projects < s.projects.len() {
+        first_items(mut page, "projects", projects)
+        page.set("projectsNextCursor", if projects == 0 { .Null } else { project_cursor("page", s.projects[projects - 1], .None) })
+    }
+    page.script()
+}
+// The host adds the time when it sends the body, so the caps count a time too.
+priv fn stamped(body: str) -> str { "${body[0..body.len() - 1]},\"updatedAt\":\"1970-01-01T00:00:00.000Z\"}\n" }
+priv fn Shell.fits(s: Shell, threads: u64, projects: u64) -> bool { s.caps.fits(stamped(s.body(threads, projects))) }
+priv fn finished(body: str) -> hostdb.J needs { oscrypto.Native } {
+    let hash = hostdb.sha1(hostdb.raw(body))
+    hostdb.record([("jsonPrefix", .Str(body[0..body.len() - 1].clone())), ("contentHash", .Str(std.enc.base64_str(hash, .UrlNoPad)))])
+}
+priv fn Shell.finish(s: Shell) -> hostdb.J needs { oscrypto.Native } {
+    let threads = s.threads.len()
+    let projects = s.projects.len()
+    let full = s.content.script()
+    if s.caps.fits(stamped(full)) { return finished(full) }
+    if !s.fits(0, 0) { return exact_refusal("thread", .None, stamped(s.body(0, 0)), s.caps) }
+    if threads > 0 {
+        if !s.fits(1, 0) { return exact_refusal("thread", .Some(s.threads[0].id.clone()), stamped(s.body(1, 0)), s.caps) }
+        let best = most_that_fit(threads) { n => s.fits(n, projects) }
+        if best > 0 { return finished(s.body(best, projects)) }
+    }
+    let one = std.num.min(threads, 1)
+    let best = most_that_fit(projects) { n => s.fits(one, n) }
+    if best == 0 && projects > 0 { return exact_refusal("project", .Some(s.projects[0].id.clone()), stamped(s.body(one, 1)), s.caps) }
+    finished(s.body(one, best))
+}
+
+priv fn read_shell(conn: hostdb.Db, projection: hostdb.J, negotiation: hostdb.J, git: |[str]| -> hostdb.J from {}) -> Option<hostdb.J> needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    let .Some(caps) = read_caps(negotiation) else { return .None }
+    let .Some(order) = negotiation.owned_at("order") else { return .None }
+    let .Some(limit) = negotiation.int_at("limit") else { return .None }
+    let .Some(project_limit) = negotiation.int_at("projectLimit") else { return .None }
+    let .Some(summaries) = negotiation.bool_at("summaries") else { return .None }
+    let .Some(seq) = projection.int_at("seq") else { return .None }
+    let .Some(found) = find_rows(conn, Walk { table: .Threads, mode: "page", order: order.clone(), limit, cursor: .None, ids_only: false })? else { return .None }
+    pack_rows(mut found, caps)
+    let refused = oversized("thread", found.rows, caps)
+    if refused is .Some(_) { return refused }
+    let .Some(listed) = find_rows(conn, Walk { table: .Projects, mode: "page", order: "manual", limit: project_limit, cursor: .None, ids_only: false })? else { return .None }
+    pack_rows(mut listed, caps)
+    let too_big = oversized("project", listed.rows, caps)
+    if too_big is .Some(_) { return too_big }
+
+    let threads = threads_by_ids(conn, ids_of(found.rows))?
+    if !overlay_threads(mut threads, projection) { return .None }
+    let projects = catalog_projects_by_ids(conn, ids_of(listed.rows))?
+    order_members(mut threads, .Threads)
+    order_members(mut projects, .Projects)
+    let threads_next = if found.more && !threads.is_empty() { thread_cursor("page", order, found.rows[threads.len() - 1], .None) } else { hostdb.J.Null }
+    let projects_next = if listed.more && !projects.is_empty() { project_cursor("page", listed.rows[projects.len() - 1], .None) } else { hostdb.J.Null }
+    let runtime = if summaries { runtime_summaries(conn, shown_ids(threads))? } else { hostdb.J.object() }
+    let git_state = git(thread_ids(threads))
+
+    let content = hostdb.record([("snapshotSeq", .Int(seq))])
+    content.set_some("snapshotEpoch", projection.owned_at("snapshotEpoch"))
+    content.set("projects", .Arr(projects))
+    content.set("threads", .Arr(threads))
+    content.set("threadsNextCursor", threads_next)
+    content.set("reads", .Str(READS))
+    content.set("projectsNextCursor", projects_next)
+    content.set("runtimeSummariesByThread", runtime)
+    content.set("gitSummariesByThread", git_state)
+    for key in ["gitState", "workspaces"] { if projection.get(key) is .Some(v) { content.set(key, v.to_owned()) } }
+    .Some(Shell { content, threads: found.rows.clone(), projects: listed.rows.clone(), order, caps }.finish())
+}
+
+// `git` returns the Git state of the threads of the shell.
+pub fn catalog_shell_with(conn: hostdb.Db, params: hostdb.J, git: |[str]| -> hostdb.J from {}) -> hostdb.J needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    conn.begin_deferred()?
+    defer conn.finish()
+    let .Some(shell) = read_shell(conn, params.copy_at("projection"), params.copy_at("negotiation"), git)? else { fail hostdb.failed(BAD_REQUEST) }
+    conn.commit()?
+    shell
+}
+pub fn catalog_shell(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    let projection = params.copy_at("projection")
+    if !projection.has("gitSummaries") { fail hostdb.failed(BAD_REQUEST) }
+    catalog_shell_with(conn, params) { ids => pick_git(projection, ids) }?
+}
+
+// The bytes that a table stores, without its numbers. This is cheap, unlike the
+// size of the reply.
+priv fn stored_bytes(conn: hostdb.Db, table: str, source: str, args: [hostdb.Arg]) -> i64 needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let names: Vec<str> = []
+    {
+        let rows = conn.query("PRAGMA table_info($table)", [])?
+        defer rows.end()
+        while rows.next()? { names.push("\"${std.text.replace(rows.text(1)?, "\"", "\"\"")}\"") }
+    }
+    let sum = sum_of(names, "CASE WHEN typeof(@) IN ('integer', 'real') THEN 0 ELSE length(CAST(COALESCE(@, '') AS BLOB)) END")
+    conn.int("SELECT COALESCE(SUM($sum), 0) FROM $source", args)?
+}
+pub fn legacy_shell(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let limit = Option<i64>.None
+    if params.copy_at("query").present("threadListLimit") is .Some(n) { limit = .Some(page_limit(n.as_int())?) }
+    conn.begin_deferred()?
+    defer conn.finish()
+    let stored = if limit is .Some(n) { stored_bytes(conn, "threads", "(SELECT * FROM threads ORDER BY sort_order ASC, id ASC LIMIT ?)", [.Int(n + 1)])? }
+        else { stored_bytes(conn, "threads", "threads", [])? }
+    stored += stored_bytes(conn, "projects", "projects", [])?
+    if stored > LEGACY_LIMIT { return legacy_refusal("catalog", stored) }
+    let next = hostdb.J.Null
+    let threads: Vec<hostdb.J> = []
+    if limit is .Some(n) {
+        let page = read_page(conn, PageQuery { limit: n, after: .None, project: .None })?
+        for row in page.rows { threads.push(thread_value(row)?) }
+        next = page.next.clone()
+    } else { threads = listed_threads(conn)? }
+    let projects = all_projects(conn)?
+    threads = attach_all(conn, threads)?
+    let summaries = runtime_summaries(conn, shown_ids(threads))?
+    conn.commit()?
+    hostdb.record([("projects", projects), ("threads", .Arr(threads)), ("summaries", summaries), ("nextCursor", next)])
+}

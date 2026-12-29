@@ -1,0 +1,15 @@
+Package {
+    name: "strumdown"
+    version: "0.1.0"
+    caps: []
+    ffi: Ffi {
+        symbols: [
+            "strumdown_abi_version", "strumdown_allocs", "strumdown_node_bytes",
+            "strumdown_parse", "strumdown_stream_bytes", "strumdown_append"
+        ]
+    }
+    deps: [
+        Dep { name: "md", source: .Blood }
+        Dep { name: "html", source: .Blood }
+    ]
+}

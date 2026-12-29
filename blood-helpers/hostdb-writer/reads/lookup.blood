@@ -1,0 +1,118 @@
+namespace hostdb.reads
+
+// Only the registered folders. A file request must not load the config of every
+// thread, or mix projects and worktrees of different commits.
+pub fn location_registry(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let kind = text_filter(params, "kind")?
+    conn.begin_deferred()?
+    defer conn.finish()
+    let projects = hostdb.J.array()
+    {
+        let r = conn.cached("SELECT id,location_kind,location_path,location_distro,location_linux_path,location_unc_path FROM projects WHERE ?1 IS NULL OR location_kind=?1 ORDER BY sort_order,rowid",
+                            [hostdb.text_or_null(kind)])?
+        defer r.end()
+        while r.next()? {
+            let location = project_location(r.text(1)?, r.text_opt(2)?, r.text_opt(3)?, r.text_opt(4)?, r.text_opt(5)?)
+            projects.push(hostdb.record([("id", .Str(r.text(0)?)), ("location", location)]))
+        }
+    }
+    let worktrees = hostdb.J.array()
+    {
+        let r = conn.cached("SELECT t.project_id,t.worktree_path FROM threads t JOIN projects p ON p.id=t.project_id WHERE t.worktree_path IS NOT NULL AND t.worktree_path<>'' AND (?1 IS NULL OR p.location_kind=?1) ORDER BY t.sort_order,t.rowid",
+                            [hostdb.text_or_null(kind)])?
+        defer r.end()
+        while r.next()? { worktrees.push(hostdb.record([("projectId", .Str(r.text(0)?)), ("worktreePath", .Str(r.text(1)?))])) }
+    }
+    conn.commit()?
+    hostdb.record([("projects", projects), ("worktrees", worktrees)])
+}
+
+pub fn project_thread_ids(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let id = hostdb.need_text(params, "projectId")?
+    let sql = if params.is_true("workingOnly") { "SELECT id FROM threads WHERE project_id=? AND status='working' LIMIT 1" }
+        else { "SELECT id FROM threads WHERE project_id=? ORDER BY sort_order,rowid" }
+    hostdb.J.strings(conn.texts(sql, [.Text(id)])?)
+}
+
+pub fn notification_info(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let id = hostdb.need_text(params, "id")?
+    let r = conn.cached("SELECT t.title,t.thread_status_source,p.name FROM threads t LEFT JOIN projects p ON p.id=t.project_id WHERE t.id=?", [.Text(id)])?
+    defer r.end()
+    if !r.next()? { return .Null }
+    let title = r.text(0)?
+    let project = r.text_opt(2)?
+    let v = hostdb.record([("title", .Str(title)), ("project", .maybe(project))])
+    set_filled(mut v, "threadStatusSource", r.text_opt(1)?)
+    v
+}
+
+pub fn history_revision_of(conn: hostdb.Db, thread: str) -> Option<str> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    conn.find_text("SELECT incarnation || '.' || revision FROM thread_history_revisions WHERE thread_id=?", [.Text(thread)])?
+}
+pub fn history_revision(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let revision = history_revision_of(conn, hostdb.need_text(params, "threadId")?)?
+    hostdb.J.maybe(revision)
+}
+
+pub fn wsl_distros(conn: hostdb.Db) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let distros: Set<str> = Set.new()
+    for name in conn.texts("SELECT location_distro FROM projects WHERE location_kind='wsl' AND disabled=0 AND location_distro IS NOT NULL ORDER BY sort_order, rowid", [])? {
+        let _ = distros.insert(name.clone())
+    }
+    hostdb.J.strings(distros.items_view())
+}
+
+priv fn existing(conn: hostdb.Db, table: str, params: hostdb.J, key: str) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let found = hostdb.J.array()
+    if !params.has(key) { return found }
+    let ids = params.array_at(key) ?? []
+    if !params.copy_at(key).is_array() || ids.len() > 200 { fail hostdb.failed("expected at most 200 catalog ids per list") }
+    let seen: Set<str> = Set.new()
+    for x in ids {
+        let id = (x.as_str() ?? "").to_owned()
+        if id.is_empty() || hostdb.js_len(id) > 512 { fail hostdb.failed("invalid catalog id") }
+        if !seen.insert(id.clone()) { fail hostdb.failed("duplicate catalog id") }
+        if conn.exists("SELECT 1 FROM $table WHERE id=?", [.Text(id)])? { found.push(.string(id)) }
+    }
+    found
+}
+// Both lists serve one decision about deletion, so they come from one snapshot.
+pub fn membership(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if !params.is_object() { fail hostdb.failed("expected membership request") }
+    conn.begin_deferred()?
+    defer conn.finish()
+    let threads = existing(conn, "threads", params, "threadIds")?
+    let projects = existing(conn, "projects", params, "projectIds")?
+    conn.commit()?
+    hostdb.record([("existingThreadIds", threads), ("existingProjectIds", projects)])
+}
+
+// A launch must not combine a thread with another revision of its project.
+pub fn thread_context(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    conn.begin_deferred()?
+    defer conn.finish()
+    let saved = thread(conn, params)?
+    let owner = if params.has("projectId") { params.copy_at("projectId") } else { saved.copy_at("projectId") }
+    let project = if owner.is_null() { hostdb.J.Null } else { project(conn, hostdb.record([("id", owner)]))? }
+    conn.commit()?
+    hostdb.record([("thread", saved), ("project", project)])
+}
+
+pub fn worktree_threads(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let project = text_filter(params, "projectId")?
+    let r = conn.cached("SELECT t.id,t.project_id,t.worktree_path,t.worktree_branch,p.location_kind FROM threads t JOIN projects p ON t.project_id=p.id WHERE t.worktree_path IS NOT NULL AND t.worktree_path<>'' AND (?1 IS NULL OR t.project_id=?1) ORDER BY t.sort_order,t.rowid",
+                        [hostdb.text_or_null(project)])?
+    defer r.end()
+    let found = hostdb.J.array()
+    while r.next()? {
+        let v = hostdb.record([("id", .Str(r.text(0)?)), ("projectId", .Str(r.text(1)?)), ("worktreePath", .Str(r.text(2)?)), ("isWindows", .Bool(r.text(4)? == "windows"))])
+        set_filled(mut v, "worktreeBranch", r.text_opt(3)?)
+        found.push(v)
+    }
+    found
+}
+
+pub fn purge_candidates(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let cutoff = hostdb.need_text(params, "cutoff")?
+    hostdb.J.strings(conn.texts("SELECT id FROM threads WHERE archived = 1 AND COALESCE(archived_at, updated_at) <= ? ORDER BY id ASC", [.Text(cutoff)])?)
+}

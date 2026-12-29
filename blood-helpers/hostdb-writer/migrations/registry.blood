@@ -1,0 +1,107 @@
+namespace hostdb.migrations
+
+pub const LATEST_SCHEMA_VERSION: i64 = 86
+pub const PINNED_REGISTRY_DIGEST: str = "39742151f53bff3e637e772b7a54e9704952a31702f92b02959430c5699eed1f"
+
+pub struct Migration { pub version: i64, pub name: str, pub forward: bool = false }
+
+pub fn migrations() -> Vec<Migration> {
+    [
+        Migration { version: 2, name: "threads.done" },
+        Migration { version: 3, name: "threads.group_id" },
+        Migration { version: 4, name: "threads.group_name" },
+        Migration { version: 5, name: "projects.search_settings" },
+        Migration { version: 6, name: "threads.starred" },
+        Migration { version: 7, name: "normalize model context suffixes" },
+        Migration { version: 8, name: "thread presentation" },
+        Migration { version: 9, name: "thread runtime items" },
+        Migration { version: 10, name: "thread runtime parent item" },
+        Migration { version: 11, name: "thread turn timestamps" },
+        Migration { version: 12, name: "thread completed turns" },
+        Migration { version: 13, name: "projects.disabled" },
+        Migration { version: 14, name: "threads.done_at" },
+        Migration { version: 15, name: "thread context usage" },
+        Migration { version: 16, name: "project notes" },
+        Migration { version: 19, name: "usage events" },
+        Migration { version: 20, name: "thread status source" },
+        Migration { version: 21, name: "scheduled tasks" },
+        Migration { version: 22, name: "scheduled task runs" },
+        Migration { version: 23, name: "scheduled task project" },
+        Migration { version: 24, name: "project MCP servers" },
+        Migration { version: 25, name: "remote command receipts" },
+        Migration { version: 26, name: "thread parent" },
+        Migration { version: 27, name: "token usage ledger" },
+        Migration { version: 28, name: "pull request watches" },
+        Migration { version: 29, name: "project workspace" },
+        Migration { version: 30, name: "repair empty thread models" },
+        Migration { version: 31, name: "project worktree location" },
+        Migration { version: 32, name: "pr watch blocked reason" },
+        Migration { version: 33, name: "project GitHub account" },
+        Migration { version: 34, name: "projects.icon" },
+        Migration { version: 35, name: "threads.archived_at" },
+        Migration { version: 36, name: "runtime item stream chunks" },
+        Migration { version: 37, name: "threads.workspace_id" },
+        Migration { version: 38, name: "runtime item parent index" },
+        Migration { version: 39, name: "adopt Antigravity ACP provider" },
+        Migration { version: 40, name: "normalize Antigravity ACP model variants" },
+        Migration { version: 41, name: "repair Antigravity persisted model variants" },
+        Migration { version: 42, name: "main-created thread ownership" },
+        Migration { version: 43, name: "terminal scrollback" },
+        Migration { version: 44, name: "repair divergent schema 32 and 33" },
+        Migration { version: 45, name: "checkpoint revert operations journal" },
+        Migration { version: 46, name: "checkpoint revert provider anchor" },
+        Migration { version: 47, name: "remote command receipt principal and request digest", forward: true },
+        Migration { version: 48, name: "runtime durable canonical-gap evidence", forward: true },
+        Migration { version: 49, name: "runtime history notice acknowledgement", forward: true },
+        Migration { version: 50, name: "deduplicate project locations and repair divergent schema 42", forward: true },
+        Migration { version: 51, name: "fence unconfirmed relative checkpoint rollback", forward: true },
+        Migration { version: 52, name: "bounded terminal scrollback chunks", forward: true },
+        Migration { version: 53, name: "runtime growing head blocks", forward: true },
+        Migration { version: 54, name: "runtime payload origin custody", forward: true },
+        Migration { version: 55, name: "thread workspace grant custody", forward: true },
+        Migration { version: 56, name: "thread workspace owner fencing", forward: true },
+        Migration { version: 57, name: "model selection intent writer boundary", forward: true },
+        Migration { version: 58, name: "runtime latest goal index" },
+        Migration { version: 59, name: "schedule automation policies and run inbox", forward: true },
+        Migration { version: 60, name: "remove unconfirmed runtime history notices", forward: true },
+        Migration { version: 61, name: "settle reasoning in completed runtime turns" },
+        Migration { version: 62, name: "retain token categories and cost provenance", forward: true },
+        Migration { version: 63, name: "index saved conversation text", forward: true },
+        Migration { version: 64, name: "retain independent conversation fork lineage" },
+        Migration { version: 65, name: "pin review watch source identity", forward: true },
+        Migration { version: 66, name: "index manual catalog ordering" },
+        Migration { version: 67, name: "record per-thread token usage by crew member" },
+        Migration { version: 68, name: "count streamed per-call usage growth" },
+        Migration { version: 69, name: "project branch pins" },
+        Migration { version: 70, name: "remember turns cut off before they finished" },
+        Migration { version: 71, name: "project plugin overrides" },
+        Migration { version: 72, name: "externalize inline runtime images", forward: true },
+        Migration { version: 73, name: "durable thread history cache revisions" },
+        Migration { version: 74, name: "retain thread failure explanations" },
+        Migration { version: 75, name: "clear Antigravity prompt-consumption context snapshots" },
+        Migration { version: 76, name: "poracode memory" },
+        Migration { version: 77, name: "memory cross-env sync" },
+        Migration { version: 78, name: "guarded project notes", forward: true },
+        Migration { version: 79, name: "adopt OpenCode provider", forward: true },
+        Migration { version: 80, name: "terminal scrollback column history" },
+        Migration { version: 81, name: "unify Grok Build runtime selections", forward: true },
+        Migration { version: 82, name: "cross-host thread read grants" },
+        Migration { version: 83, name: "terminal generation boundaries" },
+        Migration { version: 84, name: "terminal stream write-back ledger" },
+        Migration { version: 85, name: "thread pull request links" },
+        Migration { version: 86, name: "multi-repository projects" }
+    ]
+}
+
+// The text that databaseRegistryDigestText() hashes in migrations.ts.
+pub fn registry_text() -> str {
+    let all = migrations()
+    let text = "poracode-database-registry/v1\nformatVersion\t1\nbaseDdlSha256\t$BASE_SCHEMA_SHA256\n"
+    text.push("latestSchemaVersion\t$LATEST_SCHEMA_VERSION\nmigrations\t${all.len()}\n")
+    for m in all {
+        text.push("migration\t${m.version}\t${m.name}\t${if m.forward { "forward-only" } else { "rollback-compatible" }}\n")
+    }
+    text
+}
+
+pub fn registry_digest() -> str needs { oscrypto.Native } { hostdb.sha256_hex(registry_text()) }

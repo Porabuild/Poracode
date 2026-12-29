@@ -1,0 +1,88 @@
+namespace hostdb.migrations
+
+// Check a migrated profile before a host starts to write to it. Nothing is
+// repaired here, above all no custody or history evidence.
+pub fn validate_profile(conn: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    conn.begin_deferred()?
+    defer conn.finish()
+    let version = conn.text("SELECT value FROM app_state WHERE key='schema_version'", [])?
+    if version != "$LATEST_SCHEMA_VERSION" { fail hostdb.failed("Native host returned an incompatible database schema.") }
+    let _ = grants_preflight(conn)?
+    assert_search_ready(conn)?
+    validate_columns(conn)?
+    validate_definitions(conn)?
+    conn.commit()?
+}
+
+priv fn validate_columns(conn: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let missing: Vec<str> = []
+    for line in REQUIRED_COLUMNS.split("\n") {
+        let names = line.split(" ")
+        let actual = conn.texts("SELECT name FROM pragma_table_info(?1)", [.Text(names[0])])?
+        for i in 1..names.len() { if !actual.contains(names[i]) { missing.push("${names[0]}.${names[i]}") } }
+    }
+    if !missing.is_empty() {
+        fail hostdb.failed("Database schema is incomplete; missing: ${std.text.join(missing, ", ")}.")
+    }
+}
+
+priv fn assert_definition(conn: hostdb.Db, name: str, kind: str, definition: str) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let stored = conn.find_text("SELECT sql FROM sqlite_schema WHERE name=?1 AND type=?2", [.Text(name), .Text(kind)])?
+    if stored is .Some(sql) { if normalize_schema_sql(sql) == normalize_schema_sql(definition) { return } }
+    fail hostdb.failed("Database schema has a missing or invalid $kind: $name.")
+}
+
+// Compare whole definitions with a fresh copy. Column names alone would miss
+// composite keys, reset triggers and check constraints.
+priv fn validate_definitions(conn: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let reference = hostdb.Db.open(":memory:", hostdb.READ_WRITE)?
+    defer reference.close()
+    reference.batch("CREATE TABLE thread_runtime_items(thread_id TEXT,item_id TEXT,payload TEXT,type TEXT);")?
+    create_runtime_payload_origin_schema(reference)?
+    create_runtime_inline_image_schema(reference)?
+    let rows = reference.query("SELECT name,type,sql FROM sqlite_schema WHERE sql IS NOT NULL AND name <> 'thread_runtime_items'", [])?
+    defer rows.end()
+    while rows.next()? { assert_definition(conn, rows.text(0)?, rows.text(1)?, rows.text(2)?)? }
+    for trigger in history_revision_triggers() { assert_definition(conn, trigger.name, "trigger", trigger.sql)? }
+}
+
+// A table and its columns per line, from src/migrations/required_columns.json.
+priv const REQUIRED_COLUMNS: str = r#"checkpoint_ref_cleanup location_kind location_distro git_dir ref_name
+checkpoint_repositories thread_id checkpoint_item_id repository_id location_kind location_distro checkout_path git_dir head_commit snapshot_ref snapshot_commit captured_at base_item_id changed_files_json safety_snapshot_ref restore_phase created_at updated_at
+conversation_search_documents id thread_id item_id text
+conversation_search_fts text
+conversation_search_meta id generation
+conversation_search_pending revision thread_id item_id
+main_created_threads thread_id
+memory_capture_spool id thread_id text
+memory_entries id scope repo_key summary confidence locked_by_user archived
+memory_thread_state thread_id mode last_item_position
+memory_tombstones id scope deleted_at
+pr_watches review_scope project_id pr_number head_branch worktree_path watch_enabled auto_merge agent_kind config last_comment_cursor last_review_comment_cursor last_review_cursor last_check_key active_thread_id last_error blocked_reason
+project_repositories project_id repository_id source path description base_branch hidden setup_script copy_patterns_json created_at updated_at
+project_repository_selections project_id repository_ids_json updated_at
+projects id name icon location_kind location_path location_distro location_linux_path location_unc_path last_draft_config scripts search_settings worktree_location mcp_servers gh_account worktree_base_branch pinned_branches plugin_overrides workspace_id disabled sort_order created_at
+runtime_inline_image_blobs blob_hash encoding header mime raw_bytes inline_utf8_bytes width height
+runtime_persistence_epoch id epoch armed armed_at
+scheduled_task_runs id schedule_id thread_id scheduled_for trigger attempt iteration started_at completed_at status summary error result automation_snapshot unread archived_at
+scheduled_tasks automation iteration_count repositories id name prompt agent_kind config recurrence enabled project_id next_run_at last_run_at last_completed_at last_status last_result last_error created_at updated_at
+thread_cross_host_read_grants receiving_thread_id foreign_thread_ref source_host_id source_thread_id source_item_id grant_id state created_at
+thread_fork_contexts thread_id version content delivered
+thread_history_revisions thread_id incarnation revision
+thread_runtime_epoch_touches thread_id epoch touched_at
+thread_runtime_gap_notices thread_id acknowledged_token source reason refused_events refused_bytes acknowledged_count first_acknowledged_at last_acknowledged_at
+thread_runtime_gaps thread_id reason refused_events refused_bytes epoch created_at episode_id
+thread_runtime_item_image_refs thread_id item_id path_json blob_hash
+thread_runtime_item_payload_origins thread_id item_id format_owner_key origin_format_version
+thread_runtime_item_stream_chunks thread_id item_id stream seq chars text
+thread_runtime_item_stream_head_blocks head_id seq chars data
+thread_runtime_item_stream_heads head_id thread_id item_id stream_key stream_order seed_chars head_chars next_seq open_seq open_chars head_wire_bytes head_json_units head_has_content head_last_unit
+thread_runtime_item_stream_state thread_id item_id stream next_seq tail_chars elided_chars
+thread_runtime_items thread_id item_id position type state payload streams parent_item_id
+thread_terminal_scrollback thread_id transcript output_length chunked stored_chars next_seq column_changes generation_boundaries
+thread_terminal_scrollback_chunks thread_id seq chars data
+thread_workspace_grant_operations thread_id operation_token expected_revision owner_json candidate_json state
+threads forked_from additional_directories workspace_grant_revision workspace_owner_incarnation workspace_grants_initialized id project_id title agent_kind agent_instance_id config status attention thread_status_source can_resume_with_config session_ref terminal_prompt worktree_path worktree_branch pr_number group_id group_name parent_thread_id archived archived_at done done_at starred presentation_mode sort_order created_at updated_at active_turn_started_at last_turn_started_at last_turn_ended_at interrupted_turn error_message
+usage_events cost_details
+usage_token_ledger cost_details
+worktree_repositories worktree_path repository_id project_id name location_kind location_distro source_path checkout_path branch base_ref base_commit created_by_us state operation_key copied_files_json created_at updated_at"#

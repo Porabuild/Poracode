@@ -1,0 +1,121 @@
+namespace hostdb.writes
+
+// The writer session that may record runtime evidence. Only the host that
+// drained its runtime closes it. An end of input is not a clean close.
+@derive(Copy)
+priv enum EpochState { New, Armed(i64), Closed }
+@derive(Copy)
+pub struct RuntimeEpoch { priv state: EpochState }
+pub fn RuntimeEpoch.new() -> RuntimeEpoch { RuntimeEpoch { state: .New } }
+
+pub fn check_owner(conn: hostdb.Db, epoch: i64) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if !conn.holds("SELECT EXISTS(SELECT 1 FROM runtime_persistence_epoch WHERE id=1 AND epoch=? AND armed=1)", [.Int(epoch)])? {
+        fail hostdb.failed("Runtime owner changed")
+    }
+}
+
+priv fn gap_shape() -> Record {
+    Record { name: "Gap", fields: [field("threadId", .Text), field("reason", .Text), field("refusedEvents", .Int), field("refusedBytes", .Int), fallback("renewEpisode", .Flag)] }
+}
+priv fn write_gap(conn: hostdb.Db, gap: hostdb.J, epoch: i64) needs { hostdb.Engine } fails { hostdb.Fault } {
+    let events = gap.int_at("refusedEvents") ?? 0
+    let bytes = gap.int_at("refusedBytes") ?? 0
+    if filled_at(gap, "threadId") is .None || filled_at(gap, "reason") is .None || !is_safe(events) || !is_safe(bytes) { fail hostdb.failed("Invalid gap evidence") }
+    let episode = hostdb.new_uuid()?
+    let rows = conn.query(r#"INSERT INTO thread_runtime_gaps
+           (thread_id,reason,refused_events,refused_bytes,epoch,created_at,episode_id)
+           VALUES (?1,?2,?3,?4,?5,?6,?7)
+           ON CONFLICT(thread_id) DO UPDATE SET
+             reason=excluded.reason,
+             refused_events=refused_events+excluded.refused_events,
+             refused_bytes=refused_bytes+excluded.refused_bytes,
+             episode_id=CASE WHEN ?8 THEN excluded.episode_id ELSE episode_id END,
+             epoch=excluded.epoch
+           RETURNING refused_events,refused_bytes"#,
+                          [gap.text_arg("threadId"), gap.text_arg("reason"), .Int(events), .Int(bytes), .Int(epoch), .Int(hostdb.now_ms()), .Text(episode),
+                           hostdb.flag(gap.is_true("renewEpisode"))])?
+    defer rows.end()
+    rows.expect()?
+    if !is_safe(rows.int(0)?) || !is_safe(rows.int(1)?) { fail hostdb.failed("Runtime gap counters out of range") }
+}
+
+pub fn RuntimeEpoch.arm(mut e: RuntimeEpoch, conn: hostdb.Db) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    match e.state {
+        .Armed(epoch) => return .Int(epoch),
+        .Closed => fail hostdb.failed("Runtime epoch is closed"),
+        .New => {}
+    }
+    let epoch = raise_epoch(conn)?
+    let _ = reclaim_pages(conn)?
+    e.state = .Armed(epoch)
+    .Int(epoch)
+}
+priv fn raise_epoch(conn: hostdb.Db) -> i64 needs { hostdb.Engine } fails { hostdb.Fault } {
+    conn.begin()?
+    defer conn.finish()
+    let at = hostdb.now_ms()
+    prepare_owner(conn, at)?
+    let epoch = conn.int(r#"INSERT INTO runtime_persistence_epoch(id,epoch,armed,armed_at)
+           VALUES (1,1,1,?)
+           ON CONFLICT(id) DO UPDATE SET epoch=epoch+1,armed=1,armed_at=excluded.armed_at
+           RETURNING epoch"#, [.Int(at)])?
+    if epoch < 1 || epoch > hostdb.MAX_SAFE { fail hostdb.failed("Invalid runtime epoch") }
+    conn.commit()?
+    epoch
+}
+
+// Open a transaction that this session owns.
+priv fn begin_owned(e: RuntimeEpoch, conn: hostdb.Db, params: hostdb.J) -> i64 needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let epoch = match e.state { .Armed(n) => n, _ => fail hostdb.failed("Runtime owner is not armed") }
+    if params.int_at("currentEpoch") != .Some(epoch) { fail hostdb.failed("Runtime epoch mismatch") }
+    conn.begin()?
+    errdefer conn.finish()
+    check_owner(conn, epoch)?
+    epoch
+}
+
+// Mark threads as written in this session. Returns the ids that do not exist.
+pub fn RuntimeEpoch.touch(e: RuntimeEpoch, conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let ids = hostdb.need_array(params, "threadIds", "Missing runtime thread ids")?
+    let epoch = begin_owned(e, conn, params)?
+    defer conn.finish()
+    let missing: Vec<hostdb.J> = []
+    let at = hostdb.now_ms()
+    for value in ids {
+        let .Some(id) = value.as_str() else { fail hostdb.failed("Invalid runtime thread id") }
+        let added = conn.run_cached(r#"INSERT INTO thread_runtime_epoch_touches(thread_id,epoch,touched_at)
+             SELECT id,?2,?3 FROM threads WHERE id=?1
+             ON CONFLICT(thread_id,epoch) DO NOTHING"#, [.Text(id), .Int(epoch), .Int(at)])?
+        if added == 0 && !touched(conn, hostdb.own(id), epoch)? { missing.push(value.clone()) }
+    }
+    conn.commit()?
+    .Arr(missing)
+}
+priv fn touched(conn: hostdb.Db, id: str, epoch: i64) -> bool needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.cached("SELECT 1 FROM thread_runtime_epoch_touches WHERE thread_id=? AND epoch=?", [.Text(id), .Int(epoch)])?
+    defer rows.end()
+    rows.next()?
+}
+
+pub fn RuntimeEpoch.record(e: RuntimeEpoch, conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let gap = decoded_or(params, .Row(gap_shape()), "Invalid runtime gap")?
+    let epoch = begin_owned(e, conn, params)?
+    defer conn.finish()
+    write_gap(conn, gap, epoch)?
+    conn.commit()?
+    .Int(epoch)
+}
+
+pub fn RuntimeEpoch.close(mut e: RuntimeEpoch, conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let pending = decoded_or(params.copy_at("pending"), list(.Row(gap_shape())), "Invalid pending gap evidence")?
+    let epoch = begin_owned(e, conn, params)?
+    defer conn.finish()
+    for gap in pending.as_array() ?? [] { write_gap(conn, gap, epoch)? }
+    let _ = conn.run("DELETE FROM thread_runtime_epoch_touches WHERE epoch=?", [.Int(epoch)])?
+    if conn.run("UPDATE runtime_persistence_epoch SET armed=0,armed_at=NULL WHERE id=1 AND epoch=? AND armed=1", [.Int(epoch)])? != 1 {
+        fail hostdb.failed("Runtime disarm refused")
+    }
+    conn.commit()?
+    e.state = .Closed
+    .Int(epoch)
+}

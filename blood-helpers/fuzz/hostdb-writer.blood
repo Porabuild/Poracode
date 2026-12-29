@@ -1,0 +1,92 @@
+namespace hostdb
+
+const JSON_PIECES: [str; 28] = ["{", "}", "[", "]", ":", ",", "\"", "\"a\"", "\"b\":", "0", "-0", "1e999", "2.50", "1E-7",
+    "true", "null", "\\u", "d83d", "\\ude00", "\\n", "é", "😀", " ", "\n", "[1,2]", "{\"a\":1,\"a\":2}", "\\", "."]
+const TEXT_PIECES: [str; 14] = ["a", "B", "é", "e\u{301}", "ﬁ", "😀", "\u{10ffff}", "\u{ac00}", "\u{11a8}", "İ", "Σ", " ", "\n", "\u{fffd}"]
+priv fn joined(pieces: [str], most: u64, mut t: std.Tape) -> str {
+    let out = ""
+    let count = t.pick(most)
+    for _ in 0..count { out.push(pieces[t.pick(pieces.len())]) }
+    out
+}
+priv fn some_bytes(most: u64, mut t: std.Tape) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let count = t.pick(most)
+    for _ in 0..count { out.push(t.pick(256).to_u8()) }
+    out
+}
+
+// serde_json reads more than 16 digits a unit off, so such a number may move each time. No piece has that many.
+test "stored JSON reads back as it was written" (seed: u64, mut t: std.Tape) {
+    let text = joined(JSON_PIECES, 24, mut t)
+    if seed % 2 == 0 { text = "[$text]" }
+    let strict = read_json(text)
+    if strict is .Some(v) {
+        let script = v.script()
+        let .Some(again) = read_json(script) else { assert false; return }
+        assert again.script() == script
+        let kept = read_json(v.serde())
+        assert kept is .Some(same) && same.serde() == v.serde()
+    }
+    // The parser of old text takes everything that the strict one takes, with the same result.
+    if strict is .Some(v) { assert exports.read_stored(text) is .Some(old) && old.serde() == v.serde() }
+    // Exactly one of the two holds: a value, or a reason with its place.
+    let refused: Result<J, Unreadable> = try parse_json(text)
+    if refused is .Err(why) { assert strict is .None && why.message.contains(" at line ") } else { assert strict is .Some(_) }
+}
+
+test "text keeps its length in every unit" (seed: u64, mut t: std.Tape) {
+    let text = joined(TEXT_PIECES, 30, mut t)
+    let units = js_len(text)
+    let at = t.pick(units + 3)
+    let head = js_slice(text, 0, at)
+    let tail = js_slice(text, at, units)
+    assert js_len(head) == std.num.min(at, units) && js_len(tail) == units - std.num.min(at, units)
+    let safe = if unit_place(text, 0, at).split { at - 1 } else { at }
+    assert "${js_slice(text, 0, safe)}${js_slice(text, safe, units)}" == text
+    let n = scalars(text)
+    assert take_scalars(text, n) == text && scalars(take_scalars(text, at)) == std.num.min(at, n)
+    assert exports.to_text(exports.from_text(text)) == text && exports.units(exports.from_text(text)) == units.to_i64()
+    if seed % 2 == 0 { assert trim(trim(text)) == trim(text) }
+}
+
+test "a match lies inside its text, on the borders of characters" (seed: u64, mut t: std.Tape) {
+    let sources = ["(?i)a|b+", "\\s*(e.|é)", "\\b\\w{2,3}\\b", "(?s)B.*?a", "[^a-z]+$", "^\\s+|\\s+$"]
+    let p = Pattern.new(sources[t.pick(sources.len())])
+    let text = joined(TEXT_PIECES, 24, mut t)
+    let last: u64 = 0
+    for hit in p.find_all(text) {
+        assert hit.start >= last && hit.start <= hit.end && hit.end <= text.len()
+        assert "${text[0..hit.start]}${text[hit.start..hit.end]}${text[hit.end..text.len()]}" == text
+        assert p.find(text, hit.start) is .Some(again) && again.start == hit.start
+        last = hit.end
+    }
+    assert p.matches(text) == (p.replace(text, "\u{1}$seed") != text)
+}
+
+test "a damaged image never gets an impossible size" (seed: u64, mut t: std.Tape) {
+    let starts: [Vec<u8>; 4] = [[0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52], [0xff, 0xd8, 0xff, 0xc0, 0, 17, 8],
+                               [0x47, 0x49, 0x46, 0x38, 0x39, 0x61], [0x52, 0x49, 0x46, 0x46, 1, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x58]]
+    let kinds = ["image/png", "image/jpeg", "image/gif", "image/webp"]
+    let k = t.pick(4)
+    let bytes = starts[k].clone()
+    for b in some_bytes(60, mut t) { bytes.push(b) }
+    let size = images.stored_size(bytes, kinds[k], seed % 2 == 0) ?? images.Size { width: 1, height: 1 }
+    assert size.width > 0 && size.height > 0
+}
+
+test "the path of an image finds what was put there" (seed: u64, mut t: std.Tape) {
+    let root = parse_json("{\"a\":[{\"b\":1},[2,{\"c\":\"x\"}]],\"b\":{\"c\":[null]}}")?
+    let path: Vec<images.Step> = []
+    let names = ["a", "b", "c", "é"]
+    let count = t.pick(5)
+    for _ in 0..count { if t.pick(2) == 0 { path.push(.Key(names[t.pick(4)].clone())) } else { path.push(.Index(t.pick(3))) } }
+    let raw = images.path_json(path)
+    let .Some(again) = images.parse_path(raw) else { assert false; return }
+    assert images.path_json(again) == raw
+    let before = root.script()
+    let exists = images.read_at(root, path) is .Some(_)
+    images.set_at(mut root, path, .Int(seed.to_i64() + 100))
+    if exists { assert images.read_at(root, path) is .Some(v) && v.as_int() == .Some(seed.to_i64() + 100) }
+        else if path.len() > 2 && images.read_at(root, path) is .None { assert root.script() == before }
+}

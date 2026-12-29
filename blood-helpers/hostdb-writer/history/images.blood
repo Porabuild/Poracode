@@ -1,0 +1,175 @@
+namespace hostdb.history
+
+const MAX_PREVIEW_BYTES: i64 = 8 * 1024 * 1024
+
+// An image that the item really refers to and whose place still holds its stub.
+priv struct Placed { path: Vec<hostdb.images.Step>, hash: str, stub: hostdb.J }
+
+priv fn placed_images(conn: hostdb.Db, thread: str, item: str, payload: hostdb.J) -> Vec<Placed> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let found: Vec<Placed> = []
+    let refs = hostdb.images.item_references(conn, thread, item) catch { f => fail f.plain() }
+    for r in refs {
+        let .Some(path) = hostdb.images.parse_path(r.path) else { continue }
+        if path.is_empty() { continue }
+        let .Some(stub) = hostdb.images.read_at(payload, path) else { continue }
+        if !hostdb.images.is_stub(stub) || !stub.is_text("hash", r.hash) { continue }
+        let huge = false
+        for field in ["bytes", "width", "height"] { if (stub.int_at(field) ?? 0) > hostdb.MAX_SAFE { huge = true } }
+        if !huge { found.push(Placed { path: path.clone(), hash: r.hash.clone(), stub: stub.to_owned() }) }
+    }
+    found
+}
+// How much longer the stored JSON gets when an image of this size returns.
+priv fn growth(inline: i64, stub: hostdb.J) -> i64 { inline - hostdb.js_len(stub.script()).to_i64() }
+
+// Put images back. Every place is charged, also when places share an image.
+// None means that the budget is not enough, found without loading the image.
+@overflow(wrap)
+pub fn rehydrate(conn: hostdb.Db, thread: str, item: str, mut payload: hostdb.J, mut budget: i64) -> Option<i64> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let delta: i64 = 0
+    for image in placed_images(conn, thread, item, payload)? {
+        let rows = conn.cached(r#"SELECT encoding, header, CASE WHEN length(raw_bytes) <= ? THEN raw_bytes END
+             FROM runtime_inline_image_blobs WHERE blob_hash = ?"#, [.Int(budget), .Text(image.hash)])?
+        defer rows.end()
+        if !rows.next()? { continue }
+        let encoding = rows.text(0)?
+        let header = rows.text(1)?
+        if rows.is_null(2) { return .None }
+        let inline = hostdb.images.reconstruct(encoding, header, rows.blob(2)?)
+        let size = inline.len().to_i64()
+        if size > budget { return .None }
+        budget -= size
+        delta += growth(hostdb.js_len(inline).to_i64(), image.stub)
+        hostdb.images.set_at(mut payload, image.path, .Str(inline))
+    }
+    .Some(delta)
+}
+
+// The size of an image as it is shown. Older versions stored wrong sizes, so
+// the stub counts only when the image itself gives none.
+priv fn shown_size(conn: hostdb.Db, image: Placed) -> Option<hostdb.images.Size> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let mime = image.stub.str_at("mime") ?? ""
+    if mime == "image/jpeg" || mime == "image/png" || mime == "image/webp" {
+        let rows = conn.cached("SELECT mime,substr(raw_bytes,1,32768),length(raw_bytes) FROM runtime_inline_image_blobs WHERE blob_hash=?", [.Text(image.hash)])?
+        defer rows.end()
+        if rows.next()? {
+            let bytes = rows.blob(1)?
+            let size = hostdb.images.stored_size(bytes, rows.text(0)?, rows.int(2)? > bytes.len().to_i64())
+            if size is .Some(_) { return size }
+        }
+    }
+    let .Some(width) = image.stub.int_at("width") else { return .None }
+    let .Some(height) = image.stub.int_at("height") else { return .None }
+    .Some(hostdb.images.Size { width, height })
+}
+priv fn set_size(mut v: hostdb.J, size: Option<hostdb.images.Size>) {
+    if size is .Some(s) {
+        v.set("width", .Int(s.width))
+        v.set("height", .Int(s.height))
+    }
+}
+// The object that the image route resolves later.
+priv fn reference(thread: str, item: str, path: [hostdb.images.Step], mime: str, bytes: i64, size: Option<hostdb.images.Size>) -> hostdb.J {
+    let v = hostdb.J.object()
+    v.set_text("threadId", thread)
+    v.set_text("itemId", item)
+    v.set("path", hostdb.images.path_value(path))
+    v.set_text("mime", mime)
+    v.set("bytes", .Int(bytes))
+    set_size(mut v, size)
+    v
+}
+priv fn wrapped(move reference: hostdb.J) -> hostdb.J {
+    let v = hostdb.J.object()
+    v.set("__poracodeImageRef", reference)
+    v
+}
+
+// Small previews that a desktop owner keeps. What it lacks is asked for with
+// a place and a hash, never with the image.
+pub struct Previews {
+    priv known: Option<Map<str, str>>
+    priv misses: Vec<hostdb.J>
+    priv asked: i64
+}
+pub fn Previews.none() -> Previews { Previews { known: .None, misses: [], asked: 0 } }
+pub fn Previews.of(params: hostdb.J) -> Previews {
+    let .Some(list) = params.array_at("imagePreviews") else { return Previews.none() }
+    let known: Map<str, str> = Map.new()
+    for row in list {
+        let .Some(key) = row.str_at("key") else { continue }
+        let .Some(preview) = row.str_at("preview") else { continue }
+        known.insert(key.to_owned(), preview.to_owned())
+    }
+    Previews { known: .Some(known), misses: [], asked: 0 }
+}
+pub fn Previews.decorate(mut p: Previews, mut v: hostdb.J, path: [hostdb.images.Step], bytes: i64, hash: str) {
+    let .Some(known) = p.known else { return }
+    if bytes <= 0 || bytes > MAX_PREVIEW_BYTES { return }
+    let thread = v.text_at("threadId")
+    let item = v.text_at("itemId")
+    let key = "$thread\u{0}$item\u{0}${hostdb.images.path_json(path)}\u{0}$hash"
+    if known.get_view_str(key) is .Some(preview) { v.set_text("preview", preview); return }
+    if key.len() > 4096 || p.misses.len() >= 32 || p.asked + bytes > MAX_PREVIEW_BYTES { return }
+    p.asked += bytes
+    let miss = hostdb.J.object()
+    miss.set_text("threadId", thread)
+    miss.set_text("itemId", item)
+    miss.set("path", hostdb.images.path_value(path))
+    miss.set_text("key", key)
+    miss.set_text("hash", hash)
+    miss.set("bytes", .Int(bytes))
+    p.misses.push(miss)
+}
+pub fn Previews.finish(move p: Previews, move result: hostdb.J) -> hostdb.J {
+    if p.misses.is_empty() || result.has("$$poracodeReadFailure") { return result }
+    let v = hostdb.J.object()
+    v.set("$$poracodePreviewRequests", .Arr(p.misses.clone()))
+    v.set("result", result)
+    v
+}
+
+// Replace the images of a payload by references, and repair what is proved.
+@overflow(wrap)
+priv fn project_history(conn: hostdb.Db, thread: str, row: Row, mut payload: hostdb.J, mut previews: Previews) needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    let raw = row.payload ?? ""
+    let found = if raw.contains(hostdb.images.STUB_MARKER) { placed_images(conn, thread, row.id, payload)? } else { [] }
+    let delta: i64 = 0
+    for image in found { delta += std.num.max(growth(image.stub.int_at("bytes") ?? 0, image.stub), 0) }
+    hostdb.exports.project_for_read(conn, thread, row.id, row.kind, mut payload, raw, delta)?
+    for image in found {
+        let kept = if hostdb.images.read_at(payload, image.path) is .Some(at) { at.same(image.stub) } else { false }
+        if !kept { continue }
+        let bytes = image.stub.int_at("bytes") ?? 0
+        let v = reference(thread, row.id, image.path, image.stub.str_at("mime") ?? "", bytes, shown_size(conn, image)?)
+        previews.decorate(mut v, image.path, bytes, image.hash)
+        hostdb.images.set_at(mut payload, image.path, wrapped(v))
+    }
+    if raw.len() >= hostdb.images.MIN_BYTES { reference_inline_images(thread, row.id, mut payload, mut previews) }
+}
+// The same for images that are still inside the payload.
+pub fn reference_inline_images(thread: str, item: str, mut payload: hostdb.J, mut previews: Previews) needs { oscrypto.Native } {
+    for image in inline_images(payload) {
+        let bytes = image.value.len().to_i64()
+        let v = reference(thread, item, image.path, image.class.mime, bytes, hostdb.images.dimensions(image.value, image.class))
+        let hash = if previews.known is .Some(_) { hostdb.sha256_hex(image.value) } else { "" }
+        previews.decorate(mut v, image.path, bytes, hash)
+        hostdb.images.set_at(mut payload, image.path, wrapped(v))
+    }
+}
+priv fn inline_images(payload: hostdb.J) -> Vec<hostdb.images.Found> {
+    let found: Vec<hostdb.images.Found> = []
+    let path: Vec<hostdb.images.Step> = []
+    hostdb.images.collect(payload, mut path, 0, mut found)
+    found.retain { image => image.value.len() >= hostdb.images.MIN_BYTES }
+    found
+}
+// How much shorter a payload gets when references replace its images.
+priv fn packing_delta(raw: Option<str>) -> i64 {
+    let .Some(text) = raw else { return 0 }
+    if text.len() < hostdb.images.MIN_BYTES { return 0 }
+    let .Some(payload) = parsed(raw) else { return 0 }
+    let delta: i64 = 0
+    for image in inline_images(payload) { delta += 512 + hostdb.images.path_json(image.path).len().to_i64() - image.value.len().to_i64() }
+    delta
+}

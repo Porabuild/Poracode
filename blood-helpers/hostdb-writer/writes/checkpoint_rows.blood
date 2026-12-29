@@ -1,0 +1,137 @@
+namespace hostdb.writes
+
+// What a checkpoint saved for every repository of a thread folder.
+priv fn checkpoint_shape() -> Record {
+    Record { name: "CheckpointRepositoryRow", strict: true, fields: [
+        field("threadId", .Text), field("checkpointItemId", .Text), field("repositoryId", .Text), field("locationKind", .Text), soft("locationDistro", .Text),
+        field("checkoutPath", .Text), field("gitDir", .Text), soft("headCommit", .Text), soft("snapshotRef", .Text), soft("snapshotCommit", .Text), field("capturedAt", .Text),
+        soft("baseItemId", .Text), soft("changedFiles", .Any), soft("safetySnapshotRef", .Text), field("restorePhase", .Text)
+    ] }
+}
+
+// Rows of a checkpoint or a thread. With `unsettled`, every row that a crash
+// left in the middle of a restore.
+pub fn read_checkpoint_repositories(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let thread = optional_text(params, "threadId")?
+    let item = optional_text(params, "checkpointItemId")?
+    let rows = conn.cached(r#"SELECT thread_id,checkpoint_item_id,repository_id,location_kind,location_distro,
+               checkout_path,git_dir,head_commit,snapshot_ref,snapshot_commit,captured_at,
+               base_item_id,changed_files_json,safety_snapshot_ref,restore_phase
+         FROM checkpoint_repositories
+         WHERE (?1 IS NULL OR thread_id=?1) AND (?2 IS NULL OR checkpoint_item_id=?2) AND (?3=0 OR restore_phase<>'none')
+         ORDER BY thread_id,created_at,checkpoint_item_id,rowid"#,
+                           [hostdb.text_or_null(thread), hostdb.text_or_null(item), hostdb.flag(params.is_true("unsettled"))])?
+    defer rows.end()
+    let found: Vec<hostdb.J> = []
+    while rows.next()? {
+        let v = row_object(rows, ["threadId", "checkpointItemId", "repositoryId", "locationKind", "locationDistro", "checkoutPath", "gitDir", "headCommit", "snapshotRef", "snapshotCommit",
+                                  "capturedAt", "baseItemId"], ["locationDistro", "headCommit", "snapshotRef", "snapshotCommit", "baseItemId"])?
+        let files = json_column(rows, 12)?
+        if !rows.is_null(12) { v.set("changedFiles", files) }
+        v.set_some("safetySnapshotRef", rows.text_opt(13)?)
+        v.set("restorePhase", .Str(rows.text(14)?))
+        found.push(v)
+    }
+    .Arr(found)
+}
+
+pub fn save_checkpoint_repositories(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite, std.sys.Clock } fails { hostdb.Fault } {
+    let rows = rows_of(params, "repositories", checkpoint_shape(), "repository rows")?
+    let now = hostdb.now_iso()
+    conn.begin()?
+    defer conn.finish()
+    for row in rows {
+        let files = json_at(row, "changedFiles")
+        let _ = conn.run_cached(r#"INSERT INTO checkpoint_repositories(thread_id,checkpoint_item_id,repository_id,
+                 location_kind,location_distro,checkout_path,git_dir,head_commit,snapshot_ref,
+                 snapshot_commit,captured_at,base_item_id,changed_files_json,safety_snapshot_ref,restore_phase,created_at,updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?16)
+             ON CONFLICT(thread_id,checkpoint_item_id,repository_id) DO UPDATE SET
+              location_kind=excluded.location_kind,location_distro=excluded.location_distro,
+              checkout_path=excluded.checkout_path,git_dir=excluded.git_dir,
+              head_commit=excluded.head_commit,snapshot_ref=excluded.snapshot_ref,
+              snapshot_commit=excluded.snapshot_commit,captured_at=excluded.captured_at,
+              base_item_id=excluded.base_item_id,changed_files_json=excluded.changed_files_json,
+              safety_snapshot_ref=excluded.safety_snapshot_ref,
+              restore_phase=excluded.restore_phase,updated_at=excluded.updated_at"#, [
+            row.text_arg("threadId"), row.text_arg("checkpointItemId"), row.text_arg("repositoryId"), row.text_arg("locationKind"), row.text_arg("locationDistro"),
+            row.text_arg("checkoutPath"), row.text_arg("gitDir"), row.text_arg("headCommit"), row.text_arg("snapshotRef"), row.text_arg("snapshotCommit"), row.text_arg("capturedAt"),
+            row.text_arg("baseItemId"), hostdb.text_or_null(files), row.text_arg("safetySnapshotRef"), row.text_arg("restorePhase"), .Text(now)
+        ])?
+    }
+    conn.commit()?
+    .Int(rows.len().to_i64())
+}
+
+// The safety snapshot stays when the request leaves it out. Null clears it.
+pub fn set_checkpoint_phase(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite, std.sys.Clock } fails { hostdb.Fault } {
+    let phase = hostdb.need_text(params, "restorePhase")?
+    let safety = optional_text(params, "safetySnapshotRef")?
+    let thread = hostdb.need_text(params, "threadId")?
+    let item = hostdb.need_text(params, "checkpointItemId")?
+    let id = optional_text(params, "repositoryId")?
+    let now = hostdb.now_iso()
+    .Int(conn.run(r#"UPDATE checkpoint_repositories SET restore_phase=?1,updated_at=?2,
+               safety_snapshot_ref=CASE WHEN ?3 THEN ?4 ELSE safety_snapshot_ref END
+             WHERE thread_id=?5 AND checkpoint_item_id=?6 AND (?7 IS NULL OR repository_id=?7)"#,
+                  [.Text(phase), .Text(now), hostdb.flag(params.has("safetySnapshotRef")), hostdb.text_or_null(safety), .Text(thread), .Text(item), hostdb.text_or_null(id)])?)
+}
+pub fn delete_checkpoint_repositories(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let thread = hostdb.need_text(params, "threadId")?
+    let item = optional_text(params, "checkpointItemId")?
+    .Int(conn.run("DELETE FROM checkpoint_repositories WHERE thread_id=?1 AND (?2 IS NULL OR checkpoint_item_id=?2)", [.Text(thread), hostdb.text_or_null(item)])?)
+}
+
+// Every checkpoint of a thread, with the files that its turn changed.
+pub fn read_checkpoint_turns(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let thread = hostdb.need_text(params, "threadId")?
+    let turns: Map<str, hostdb.J> = Map.new()
+    {
+        let rows = conn.cached(r#"SELECT checkpoint_item_id,MIN(captured_at),MAX(base_item_id),
+                   COALESCE(MAX(CASE WHEN repository_id='' THEN COALESCE(snapshot_commit,head_commit) END),
+                            MAX(COALESCE(snapshot_commit,head_commit))),
+                   json_group_array(repository_id)
+             FROM checkpoint_repositories WHERE thread_id=?
+             GROUP BY checkpoint_item_id ORDER BY MIN(created_at),checkpoint_item_id"#, [.Text(thread)])?
+        defer rows.end()
+        while rows.next()? {
+            let ids = texts_in(hostdb.read_json(rows.text(4)?) ?? .Null)
+            sort_texts(mut ids)
+            let item = rows.text(0)?
+            turns.insert(item.clone(), hostdb.record([("checkpointItemId", .Str(item)), ("capturedAt", .Str(rows.text(1)?)), ("baseItemId", .maybe(rows.text_opt(2)?)),
+                                                      ("commit", .maybe(rows.text_opt(3)?)), ("repositories", .strings(ids)), ("changed", .array())]))
+        }
+    }
+    let rows = conn.cached(r#"SELECT checkpoint_item_id,repository_id,changed_files_json
+         FROM checkpoint_repositories WHERE thread_id=? AND changed_files_json IS NOT NULL ORDER BY checkpoint_item_id,rowid"#, [.Text(thread)])?
+    defer rows.end()
+    while rows.next()? {
+        let files = json_column(rows, 2)?
+        let item = rows.text(0)?
+        let change = hostdb.J.Arr([.Str(rows.text(1)?), files])
+        let _ = turns.modify(item) { mut turn => turn.edit("changed") { mut all => all.push(change.clone()) } }
+    }
+    .Arr(turns.values())
+}
+
+// Snapshot refs whose checkpoint is gone. A trigger adds them, so every way to
+// delete a thread or to cut its history is covered.
+pub fn read_ref_cleanup(conn: hostdb.Db) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.cached("SELECT location_kind,location_distro,git_dir,ref_name FROM checkpoint_ref_cleanup ORDER BY location_distro,git_dir,ref_name LIMIT 2000", [])?
+    defer rows.end()
+    let found: Vec<hostdb.J> = []
+    while rows.next()? { found.push(row_object(rows, ["locationKind", "locationDistro", "gitDir", "refName"], [])?) }
+    .Arr(found)
+}
+pub fn finish_ref_cleanup(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let shape = Record { name: "CheckpointRefCleanup", fields: [field("locationKind", .Text), field("locationDistro", .Text), field("gitDir", .Text), field("refName", .Text)] }
+    let refs = rows_of(params, "refs", shape, "snapshot refs")?
+    conn.begin()?
+    defer conn.finish()
+    for entry in refs {
+        let _ = conn.run_cached("DELETE FROM checkpoint_ref_cleanup WHERE location_distro=? AND git_dir=? AND ref_name=?",
+                                [entry.text_arg("locationDistro"), entry.text_arg("gitDir"), entry.text_arg("refName")])?
+    }
+    conn.commit()?
+    .Int(refs.len().to_i64())
+}

@@ -1,0 +1,89 @@
+namespace miramath
+
+// Operators own their limits flag. Never store it in a glyph's scalar,
+// including the one-token form of \operatorname*.
+priv fn named_box(mut p: Parser, mut t: [Node], body: u64, centered: bool) -> u64 fails { Error } {
+    let source = t[body]
+    let id = body
+    if source.kind != TEXT {
+        id = alloc(mut p, mut t, Node {
+            kind: TEXT, first: body, em: source.em, width: source.width,
+            ascent: source.ascent, descent: source.descent
+        })?
+    }
+    t[id].atom = OP
+    t[id].code = if centered { 1 } else { 0 }
+    id
+}
+
+// Ordinary modulo, a parenthesized modulus, and the binary operator
+// use distinct mu spacing in display, text, and script styles.
+priv fn modulo(mut p: Parser, mut t: [Node], s: Style, name: str) -> u64 fails { Error } {
+    let mu = sigma(s, 1.0, 1.171, 1.472) / 18.0
+    let label_style = Style { literal: true, font: MAIN, ..s }
+    if name == "bmod" {
+        let id = text_box(mut p, mut t, label_style, "mod")?
+        let body = t[id]
+        let pad = (if s.step < 2 { 1.0f32 } else { 5.0f32 }) * mu
+        t[id].x = pad
+        return alloc(mut p, mut t, Node {
+            atom: BIN, first: id, width: body.width + 2.0 * pad, ascent: body.ascent,
+            descent: body.descent, em: scale(s)
+        })?
+    }
+    let bracket = name != "mod"
+    let prefix = if name == "pod" { "(" } else if bracket { "(mod" } else { "mod" }
+    let label = text_box(mut p, mut t, label_style, prefix)?
+    let body = atom(mut p, mut t, s)?
+    let pad = if s.step == 0 { 18.0f32 } else if bracket { 8.0f32 } else { 12.0f32 }
+    t[label].x = pad * mu
+    t[label].next = body
+    let skip = if name == "pod" { 0.0f32 } else { 6.0f32 * mu }
+    t[body].x = t[label].x + t[label].width + skip
+    let box = Node { first: label, em: scale(s) }
+    place(mut box, t[label])
+    place(mut box, t[body])
+    if bracket {
+        let close = alloc(mut p, mut t, glyph(s, character(41)))?
+        t[body].next = close
+        t[close].x = t[body].x + t[body].width
+        place(mut box, t[close])
+    }
+    alloc(mut p, mut t, box)?
+}
+
+/// TeX rule 13. Contour integrals use an ellipse over the matching
+/// double/triple integral because the large fonts have no contour glyph.
+priv fn operator_box(mut p: Parser, mut t: [Node], s: Style, sym: Symbol) -> u64 fails { Error } {
+    let oval = sym.code == 0x222f || sym.code == 0x2230
+    let base = if oval { symbol(sym.code - 3, OP, MAIN) } else { sym }
+    let g = glyph(s, base)
+    let shift = (g.ascent - g.descent) * 0.5 - 0.25 * g.em
+    let child = alloc(mut p, mut t, Node { y: shift, ..g })?
+    if oval {
+        let large = s.step == 0
+        let triple = sym.code == 0x2230
+        let width = if large { if triple { 1.98f32 } else { 1.472f32 } }
+            else if triple { 1.304f32 } else { 0.957f32 }
+        let h = (if large { 0.659f32 } else { 0.499f32 }) * g.em
+        let id = alloc(mut p, mut t, Node {
+            kind: STRETCH, code: sym.code, width: width * g.em, em: g.em,
+            rgba: s.color, ascent: h, y: shift + (if large { 0.08f32 } else { 0.0f32 })
+        })?
+        t[child].next = id
+    }
+    alloc(mut p, mut t, Node {
+        kind: OPERATOR, first: child, atom: OP, code: sym.code, em: g.em,
+        width: g.width, ascent: g.ascent - shift, descent: g.descent + shift,
+        italic: g.italic
+    })?
+}
+
+priv fn uses_limits(n: Node, s: Style, source: [u8]) -> bool {
+    if n.atom != OP || s.step != 0 { return false }
+    if n.kind == OPERATOR {
+        return n.code < 0x222b || n.code > 0x2230 ||
+            std.bytes.eq(source, b"\\smallint") || std.bytes.eq(source, b"\\intop")
+    }
+    n.code == 1
+}

@@ -1,0 +1,124 @@
+namespace hostdb.memory
+
+pub struct Entry {
+    pub id: str
+    pub scope: str
+    pub project: Option<str>
+    pub repo: Option<str>
+    pub category: str
+    pub summary: str
+    pub body: str
+    pub confidence: f64
+    pub polarity: str
+    pub quote: Option<str>
+    pub locked: bool
+    pub pinned: bool
+    pub archived: bool
+    pub uses: i64
+    pub used_at: Option<str>
+    pub created: str
+    pub updated: str
+    pub source: str
+}
+
+priv const NAMES: [str; 18] = [
+    "id", "scope", "projectId", "repoKey", "category", "summary", "body", "confidence", "polarity", "quote", "lockedByUser", "pinned", "archived",
+    "usageCount", "lastUsedAt", "createdAt", "updatedAt", "source"
+]
+pub fn read_entry(v: hostdb.J) -> Entry fails { hostdb.Fault } {
+    if v is .Arr(_) { return read_entry(by_position(v, NAMES, NAMES.len())?)? }
+    let .Some(confidence) = v.real_at("confidence") else { fail bad() }
+    Entry {
+        id: text(v, "id")?, scope: text(v, "scope")?, project: text_opt(v, "projectId")?, repo: text_opt(v, "repoKey")?, category: text(v, "category")?,
+        summary: text(v, "summary")?, body: text(v, "body")?, confidence, polarity: text(v, "polarity")?, quote: text_opt(v, "quote")?,
+        locked: flag(v, "lockedByUser")?, pinned: flag(v, "pinned")?, archived: flag(v, "archived")?, uses: int(v, "usageCount")?,
+        used_at: text_opt(v, "lastUsedAt")?, created: text(v, "createdAt")?, updated: text(v, "updatedAt")?, source: text(v, "source")?
+    }
+}
+pub fn Entry.value(e: Entry) -> hostdb.J {
+    let v = hostdb.J.object()
+    v.set_text("id", e.id)
+    v.set_text("scope", e.scope)
+    v.set("projectId", hostdb.J.maybe(e.project))
+    v.set("repoKey", hostdb.J.maybe(e.repo))
+    v.set_text("category", e.category)
+    v.set_text("summary", e.summary)
+    v.set_text("body", e.body)
+    v.set("confidence", hostdb.J.real(e.confidence))
+    v.set_text("polarity", e.polarity)
+    v.set("quote", hostdb.J.maybe(e.quote))
+    v.set("lockedByUser", .Bool(e.locked))
+    v.set("pinned", .Bool(e.pinned))
+    v.set("archived", .Bool(e.archived))
+    v.set("usageCount", .Int(e.uses))
+    v.set("lastUsedAt", hostdb.J.maybe(e.used_at))
+    v.set_text("createdAt", e.created)
+    v.set_text("updatedAt", e.updated)
+    v.set_text("source", e.source)
+    v
+}
+pub fn entry_values(entries: [Entry]) -> hostdb.J { .Arr([e.value() for e in entries]) }
+
+// Whether the note is for this project, or for all of them.
+pub fn Entry.applies(e: Entry, project: Option<str>, repo: Option<str>) -> bool {
+    if e.scope == "global" { return true }
+    e.scope == "project" && ((project is .Some(_) && hostdb.peek(e.project) == hostdb.peek(project)) || (repo is .Some(_) && hostdb.peek(e.repo) == hostdb.peek(repo)))
+}
+
+pub fn Entry.save(e: Entry, conn: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let _ = conn.run_cached("INSERT INTO memory_entries (id, scope, project_id, repo_key, category, summary, body, confidence, polarity, quote, locked_by_user, pinned, archived, usage_count, last_used_at, created_at, updated_at, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET scope = excluded.scope, project_id = excluded.project_id, repo_key = COALESCE(excluded.repo_key, memory_entries.repo_key), category = excluded.category, summary = excluded.summary, body = excluded.body, confidence = excluded.confidence, polarity = excluded.polarity, quote = excluded.quote, locked_by_user = excluded.locked_by_user, pinned = excluded.pinned, archived = excluded.archived, usage_count = excluded.usage_count, last_used_at = excluded.last_used_at, updated_at = excluded.updated_at, source = excluded.source", [
+        .Text(e.id), .Text(e.scope), hostdb.text_or_null(e.project), hostdb.text_or_null(e.repo), .Text(e.category), .Text(e.summary), .Text(e.body),
+        .Real(e.confidence), .Text(e.polarity), hostdb.text_or_null(e.quote), hostdb.flag(e.locked), hostdb.flag(e.pinned), hostdb.flag(e.archived),
+        .Int(e.uses), hostdb.text_or_null(e.used_at), .Text(e.created), .Text(e.updated), .Text(e.source)
+    ])?
+    // An older deletion no longer counts.
+    let _ = conn.run_cached("DELETE FROM memory_tombstones WHERE id = ? AND deleted_at <= ?", [.Text(e.id), .Text(e.updated)])?
+}
+
+// Delete a note, and leave a tombstone for the other hosts when there was one.
+pub fn remove(conn: hostdb.Db, id: str, at: str, record: bool) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if record {
+        let rows = conn.cached("SELECT scope, project_id, repo_key FROM memory_entries WHERE id = ?", [.Text(id)])?
+        defer rows.end()
+        if rows.next()? { bury(conn, Tombstone { id: id.clone(), scope: rows.text(0)?, project: rows.text_opt(1)?, repo: rows.text_opt(2)?, deleted: at.clone() })? }
+    }
+    let _ = conn.run_cached("DELETE FROM memory_entries WHERE id = ?", [.Text(id)])?
+}
+
+pub struct Tombstone { pub id: str, pub scope: str, pub project: Option<str>, pub repo: Option<str>, pub deleted: str }
+pub fn bury(conn: hostdb.Db, t: Tombstone) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let _ = conn.run_cached("INSERT INTO memory_tombstones (id, scope, project_id, repo_key, deleted_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET scope = excluded.scope, project_id = excluded.project_id, repo_key = COALESCE(excluded.repo_key, memory_tombstones.repo_key), deleted_at = CASE WHEN excluded.deleted_at > memory_tombstones.deleted_at THEN excluded.deleted_at ELSE memory_tombstones.deleted_at END",
+        [.Text(t.id), .Text(t.scope), hostdb.text_or_null(t.project), hostdb.text_or_null(t.repo), .Text(t.deleted)])?
+}
+
+priv fn columns(condition: str, order: str) -> str {
+    "SELECT id,scope,project_id,repo_key,category,summary,body,confidence,polarity,quote,locked_by_user,pinned,archived,usage_count,last_used_at,
+        created_at,updated_at,source FROM memory_entries WHERE $condition$order"
+}
+priv fn stored_entry(r: hostdb.Rows) -> Entry needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    Entry {
+        id: r.text(0)?, scope: r.text(1)?, project: r.text_opt(2)?, repo: r.text_opt(3)?, category: r.text(4)?, summary: r.text(5)?, body: r.text(6)?,
+        confidence: r.real(7)?, polarity: r.text(8)?, quote: r.text_opt(9)?, locked: r.flag(10)?, pinned: r.flag(11)?, archived: r.flag(12)?,
+        uses: r.int(13)?, used_at: r.text_opt(14)?, created: r.text(15)?, updated: r.text(16)?, source: r.text(17)?
+    }
+}
+priv fn select(conn: hostdb.Db, condition: str, args: [hostdb.Arg]) -> Vec<Entry> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.cached(columns(condition, " ORDER BY pinned DESC,confidence DESC,updated_at DESC"), args)?
+    defer rows.end()
+    let found: Vec<Entry> = []
+    while rows.next()? { found.push(stored_entry(rows)?) }
+    found
+}
+pub fn all_entries(conn: hostdb.Db) -> Vec<Entry> needs { hostdb.Sqlite } fails { hostdb.Fault } { select(conn, "1", [])? }
+pub fn active_entries(conn: hostdb.Db) -> Vec<Entry> needs { hostdb.Sqlite } fails { hostdb.Fault } { select(conn, "archived=0", [])? }
+// The active notes that a thread of this project may see.
+pub fn scoped_entries(conn: hostdb.Db, project: Option<str>, repo: Option<str>) -> Vec<Entry> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let real = real_project(project)
+    let place = if real is .None { hostdb.Arg.Null } else { hostdb.text_or_null(repo) }
+    select(conn, "archived=0 AND (scope='global' OR (scope='project' AND (project_id=?1 OR repo_key=?2)))", [hostdb.text_or_null(real), place])?
+}
+pub fn find_entry(conn: hostdb.Db, id: str) -> Option<Entry> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.cached(columns("id=?", ""), [.Text(id)])?
+    defer rows.end()
+    if rows.next()? { .Some(stored_entry(rows)?) } else { .None }
+}

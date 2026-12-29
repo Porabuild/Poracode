@@ -537,6 +537,8 @@ pub fn configure_connection(conn: &Connection, wal: bool) -> Result<(), String> 
         let _ = conn.pragma_update(None, "synchronous", "NORMAL");
     }
     let _ = conn.execute_batch("PRAGMA cache_size = -2048; PRAGMA mmap_size = 0;");
+    // The host repeats more statements than the default of 16 keeps.
+    conn.set_prepared_statement_cache_capacity(64);
     Ok(())
 }
 

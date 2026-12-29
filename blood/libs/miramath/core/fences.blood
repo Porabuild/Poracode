@@ -1,0 +1,147 @@
+namespace miramath
+
+priv fn read_delimiter(mut p: Parser) -> u32 fails { Error } {
+    skip(mut p)
+    if consume(mut p, '\\') {
+        let name = word(mut p)?
+        return match name {
+            "lbrace" | "{" => 123
+            "rbrace" | "}" => 125
+            "langle" => 0x27e8
+            "rangle" => 0x27e9
+            "lvert" | "rvert" | "vert" => 124
+            "lVert" | "rVert" | "Vert" | "|" => 0x2016
+            "lceil" => 0x2308
+            "rceil" => 0x2309
+            "lfloor" => 0x230a
+            "rfloor" => 0x230b
+            "lbrack" => 91
+            "rbrack" => 93
+            "backslash" => 92
+            _ => fail .Syntax
+        }
+    }
+    let code = scalar(mut p)?
+    match code {
+        40 | 41 | 46 | 47 | 91 | 93 | 124 | 0x27e8 | 0x27e9 | 0x2016 => code
+        60 => 0x27e8
+        62 => 0x27e9
+        _ => fail .Syntax
+    }
+}
+
+priv fn delimiter(s: Style, code: u32, min_height: f32) -> Node {
+    let em = scale(s)
+    if code == 46 { return Node { kind: SPACE, width: 0.12 } }
+    let axis = 0.25f32 * em
+    let scalar = if code == 0x2016 { 0x2225u32 } else { code }
+    for face in [MAIN, SIZE1, SIZE2, SIZE3, SIZE4] {
+        if (code == 124 || code == 0x2016) && face != MAIN { break }
+        let .Some(g) = lookup(face, scalar) else { continue }
+        let size = if face == MAIN { em } else { 1.0f32 }
+        let height = (g.ascent + g.descent) * size
+        if height > min_height {
+            if (code == 123 || code == 125) && face != MAIN {
+                return Node {
+                    kind: STRETCH, code, rgba: s.color, em, width: g.width * size,
+                    ascent: height * 0.5 + axis, descent: height * 0.5 - axis
+                }
+            }
+            return Node {
+                kind: GLYPH, face, code: scalar, rgba: s.color, em: size, width: g.width * size,
+                ascent: g.ascent * size, descent: g.descent * size,
+                y: (g.ascent - g.descent) * size * 0.5 - axis
+            }
+        }
+    }
+    // Stacked extenders advance in whole pieces, balanced about the
+    // axis. The GPU gets a continuous path at the corresponding size.
+    let unit = 0.60001f32
+    let low = if code == 124 || code == 0x2016 { 1.20002f32 }
+        else if code == 123 || code == 125 { 3.60004f32 }
+        else if code == 40 || code == 41 || code == 91 || code == 93 { 3.60004f32 }
+        else { min_height }
+    let h = low + std.f32.max(0.0, std.f32.ceil((min_height - low) / unit)) * unit
+    let width: f32 = match code {
+        124 => 0.33333
+        0x2016 => 0.55556
+        40 | 41 => 0.875
+        123 | 125 => 0.889
+        91 | 93 | 0x2308 | 0x2309 | 0x230a | 0x230b => 0.66667
+        _ => 0.736
+    }
+    Node {
+        kind: STRETCH, code, width, rgba: s.color, em,
+        ascent: h * 0.5 + axis, descent: h * 0.5 - axis
+    }
+}
+
+priv fn surround(mut p: Parser, mut t: [Node], s: Style, inner: u64,
+    left: u32, right: u32, minimum: f32) -> u64 fails { Error } {
+    let axis = 0.25f32 * scale(s)
+    let half = std.f32.max(t[inner].ascent - axis, t[inner].descent + axis)
+    let need = std.f32.max(minimum, std.f32.max(1.802 * half, 2.0 * half - 0.5))
+    let l = alloc(mut p, mut t, delimiter(s, left, need))?
+    let r = alloc(mut p, mut t, delimiter(s, right, need))?
+    t[l].next = inner
+    t[inner].next = r
+    t[inner].x = t[l].width
+    t[r].x = t[l].width + t[inner].width
+    let n = Node { kind: FENCED, atom: INNER, first: l }
+    place(mut n, t[l])
+    place(mut n, t[inner])
+    place(mut n, t[r])
+    alloc(mut p, mut t, n)?
+}
+
+priv fn accent(mut p: Parser, mut t: [Node], s: Style, base: u64, code: u32) -> u64 fails { Error } {
+    let a = t[base]
+    let em = scale(s)
+    let theta = sigma(s, 0.04, 0.049, 0.049)
+    let n = Node {
+        kind: ACCENT, code, first: base, em, width: a.width,
+        ascent: a.ascent, descent: a.descent, italic: a.italic
+    }
+    let mark = Node { kind: STRETCH, code, em, width: a.width, rgba: s.color }
+    if code == 0x203e || code == 0x5f {
+        mark.kind = RULE
+        mark.descent = theta
+        if code == 0x5f {
+            mark.y = a.descent + theta * 3.0
+            n.descent += theta * 5.0
+        } else {
+            mark.y = -a.ascent - theta * 4.0
+            n.ascent += theta * 5.0
+        }
+    } else {
+        let skew = 0.0f32
+        let child = if a.kind == GLYPH { base } else { a.first }
+        if child != 0 && t[child].kind == GLYPH && t[child].next == 0 {
+            if lookup(t[child].face, t[child].code) is .Some(m) { skew = m.skew * em }
+        }
+        let width = std.f32.max(0.42 * em, a.width)
+        mark.width = width
+        mark.x = (a.width - width) * 0.5 + skew
+        // The overlap is limited to the font x-height. TeX's accents are
+        // measured from that overlap line, including their bottom space.
+        let overhang = std.f32.max(0.0, a.ascent - 0.431 * em)
+        let rise: f32 = match code {
+            0xaf => 0.56778
+            0x2192 => 0.714
+            _ => 0.69444
+        }
+        mark.ascent = (if code == 0xaf { 0.045f32 } else { 0.175f32 }) * em
+        mark.y = mark.ascent - overhang - rise * em
+        if code == 0xaf { mark.kind = RULE }
+        else if code != 0x5e && code != 0x2192 {
+            let point = if code == 0x7e { 0x02dcu32 } else { code }
+            mark = glyph(Style { font: MAIN, ..s }, symbol(point, ORD, MAIN))
+            mark.x = (a.width - mark.width) * 0.5 + skew
+            mark.y = -overhang
+        }
+        n.ascent = std.f32.max(n.ascent, mark.ascent - mark.y)
+    }
+    let id = alloc(mut p, mut t, mark)?
+    t[base].next = id
+    alloc(mut p, mut t, n)?
+}

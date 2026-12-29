@@ -1,0 +1,12 @@
+namespace koralist
+
+test "edit tape matches dense geometry" (_seed: u64, mut tape: std.Tape) {
+    let heights: Vec<f64> = [2.0, 4.0, 12.5]
+    let view = 5.0f64
+    let top = 0.0f64
+    let .Some(l) = List.new(heights, view) else { assert false; return }
+    for _step in 0u64..12 {
+        simulate(mut l, mut heights, mut top, mut view, tape.pick(1_000_000))
+    }
+    assert l.len() == heights.len() && l.scroll_top() == top
+}

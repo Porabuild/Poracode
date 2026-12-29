@@ -1,0 +1,130 @@
+namespace hostdb.history
+
+// Whether a tool call shows an image of its own in the timeline. The places
+// are those that the image card of the renderer reads.
+const RESULT_KEYS: [str; 10] = ["dataUrl", "data_url", "image", "b64_json", "base64", "png", "data", "src", "content", "text"]
+const RESULT_LISTS: [str; 4] = ["images", "data", "content", "output"]
+
+priv fn key_at(path: [hostdb.images.Step], i: u64) -> str { if i < path.len() { match path[i] { .Key(k) => hostdb.own(k), .Index(_) => "" } } else { "" } }
+priv fn is_card_place(path: [hostdb.images.Step]) -> bool {
+    if path.len() < 2 { return false }
+    let second = key_at(path, 1)
+    if key_at(path, 0) == "images" { return path.len() == 2 && path[1] is .Index(_) }
+    if key_at(path, 0) != "result" { return false }
+    if path.len() == 2 { return hostdb.listed(RESULT_KEYS, second) }
+    if path.len() > 4 || !hostdb.listed(RESULT_LISTS, second) || !(path[2] is .Index(_)) { return false }
+    path.len() == 3 || hostdb.listed(RESULT_KEYS, key_at(path, 3))
+}
+
+priv fn is_image(v: hostdb.J) -> bool { if v.as_str() is .Some(s) { hostdb.images.classify(s) is .Some(_) } else { false } }
+priv fn has_image_member(v: hostdb.J) -> bool {
+    for key in RESULT_KEYS { if v.get(key) is .Some(x) { if is_image(x) { return true } } }
+    false
+}
+priv fn has_inline_card(payload: hostdb.J) -> bool {
+    for image in payload.array_at("images") ?? [] { if is_image(image) { return true } }
+    let .Some(result) = payload.get("result") else { return false }
+    if is_image(result) || has_image_member(result) { return true }
+    for key in RESULT_LISTS {
+        for entry in result.array_at(key) ?? [] { if is_image(entry) || has_image_member(entry) { return true } }
+    }
+    false
+}
+
+priv fn shows_image(conn: hostdb.Db, thread: str, item: str, payload: hostdb.J, has_stubs: bool) -> bool needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if payload.is_text("status", "error") { return false }
+    if has_stubs { for image in placed_images(conn, thread, item, payload)? { if is_card_place(image.path) { return true } } }
+    has_inline_card(payload) && !reads_attachment(payload)
+}
+
+const MAKERS: [str; 11] = ["generate", "screenshot", "capture", "render", "create", "edit", "crop", "resize", "convert", "draw", "paint"]
+const READERS: [str; 10] = ["read", "readfile", "view", "viewfile", "viewimage", "imageview", "readimage", "openimage", "notebookread", "mcpporacodereadprojectfile"]
+const PATH_KEYS: [str; 9] = ["path", "file_path", "filePath", "image_path", "imagePath", "absolute_path", "absolutePath", "filename", "file"]
+
+priv fn trimmed_at(v: hostdb.J, key: str) -> view str from { v } {
+    let .Some(s) = v.str_at(key) else { return "" }
+    hostdb.trim(s)
+}
+priv fn starts_with_reading(s: str) -> bool {
+    for verb in ["read", "view", "reading", "viewing"] {
+        if s.starts_with(verb) && s.len() > verb.len() {
+            let c = std.text.decode_char(s, verb.len()).c
+            if c == 58 || hostdb.is_space(c) { return true }
+        }
+    }
+    false
+}
+// A tool that only reads an attachment of the user stays in the tool group.
+priv fn reads_attachment(payload: hostdb.J) -> bool {
+    let name = std.text.ascii_lower_str(trimmed_at(payload, "name").to_owned())
+    let letters = ""
+    for c in hostdb.raw(name) { if std.text.is_ascii_alnum(c) { letters.push_byte(c) } }
+    for maker in MAKERS { if letters.contains(maker) { return false } }
+    let title = trimmed_at(payload, "title")
+    if !std.text.eq_ignore_ascii_case(trimmed_at(payload, "kind"), "read") && !hostdb.listed(READERS, letters) && !starts_with_reading(name)
+        && !starts_with_reading(std.text.ascii_lower_str(title.to_owned())) { return false }
+    all_attachments(read_paths(payload))
+}
+priv fn is_local(s: str) -> bool {
+    (!s.contains("://") || s.starts_with("file://") || s.starts_with("poracode-local://")) && (s.contains("/") || s.contains("\\"))
+}
+priv fn read_paths(payload: hostdb.J) -> Vec<str> {
+    let paths: Vec<str> = []
+    let args = payload.copy_at("args")
+    for key in PATH_KEYS { if args.str_at(key) is .Some(s) { paths.push(s.to_owned()) } }
+    for key in ["source", "target", "uri"] { if args.str_at(key) is .Some(s) { if is_local(s) { paths.push(s.to_owned()) } } }
+    for key in ["paths", "files"] {
+        for entry in args.array_at(key) ?? [] { if entry.as_str() is .Some(s) { paths.push(s.to_owned()) } }
+    }
+    for place in payload.array_at("locations") ?? [] { if place.str_at("path") is .Some(s) { paths.push(s.to_owned()) } }
+    if payload.str_at("path") is .Some(s) { paths.push(s.to_owned()) }
+    paths.retain { s => !hostdb.trim(s).is_empty() }
+    if !paths.is_empty() { return paths }
+    let title = trimmed_at(payload, "title")
+    if is_local(title) { paths.push(title.to_owned()) }
+    let result = trimmed_at(payload, "result")
+    let mark = "Read image file `"
+    if result.starts_with(mark) {
+        let end = std.bytes.find_byte(result, mark.len(), result.len(), 96)
+        if end < result.len() { paths.push(result[mark.len()..end].clone()) }
+    }
+    paths
+}
+// Relative paths count only when there is no absolute one.
+priv fn all_attachments(paths: [str]) -> bool {
+    let absolute = false
+    let all = true
+    for raw in paths {
+        let path = std.text.ascii_lower_str(hostdb.trim(raw).to_owned()).replace("\\", "/")
+        let scheme = if path.starts_with("file://") { "file://" } else if path.starts_with("poracode-local://local") { "poracode-local://local" } else { "" }
+        if !scheme.is_empty() {
+            let plain = ""
+            std.enc.push_percent_decode_lossy(mut plain, path[scheme.len()..path.len()])
+            path = std.text.ascii_lower_str(plain)
+        } else if path.contains("://") { return false }
+        let rooted = path.starts_with("/") || path.starts_with("~/") || (path.len() >= 3 && path.byte(1) == 58 && path.byte(2) == 47)
+        if absolute && !rooted { continue }
+        if rooted && !absolute { absolute = true; all = true }
+        if !is_attachment(path) { all = false }
+    }
+    !paths.is_empty() && all
+}
+// .poracode/attachments/<file>, also in a variant such as .poracode-dev.
+priv fn is_attachment(path: str) -> bool {
+    let parts = path.split("/")
+    parts.retain { part => !part.is_empty() }
+    let i: u64 = 0
+    while i + 2 < parts.len() {
+        if parts[i + 1] == "attachments" && is_data_folder(parts[i]) { return true }
+        i += 1
+    }
+    false
+}
+priv fn is_data_folder(name: str) -> bool {
+    if !name.starts_with(".poracode") { return false }
+    let suffix = name[9..name.len()]
+    if suffix.is_empty() { return true }
+    if suffix.len() < 2 || (suffix.byte(0) != 46 && suffix.byte(0) != 45) { return false }
+    for c in hostdb.raw(suffix) { if !std.text.is_ascii_alnum(c) && c != 46 && c != 95 && c != 45 { return false } }
+    true
+}

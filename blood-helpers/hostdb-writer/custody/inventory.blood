@@ -1,0 +1,158 @@
+namespace hostdb.custody
+
+// One inventory of an executor and everything that the journal knows about it.
+pub struct Inventory {
+    pub input: hostdb.J
+    pub claims: Vec<hostdb.J>
+    // Launches and re-adoptions in the order of their numbers.
+    pub operations: Vec<hostdb.J>
+    pub launches: Vec<hostdb.J>
+    // The launch of each claim, by position.
+    pub launch_of: Vec<u64>
+    pub previous: Vec<hostdb.J>
+    pub snapshots: Vec<hostdb.J>
+    // The leases of each generation in the order of their operations.
+    pub histories: Map<str, Vec<str>>
+    pub proven_rejected: Vec<i64>
+    pub releasable: Set<str>
+    pub historical_orphans: Set<str>
+    pub retirements: Set<str>
+    pub proven_orphans: Set<str>
+}
+pub fn generation_of(v: hostdb.J) -> str { v.text_at("executionGenerationId") }
+pub fn sequence_of(v: hostdb.J) -> i64 { v.int_at("operationSeq") ?? 0 }
+
+pub fn is_job_of(root: str, generation: str, item: hostdb.J) -> bool {
+    if item.str_at("jobName") is .Some(job) { is_expected_job(root, generation, job, item.int_at("pid")) } else { false }
+}
+pub fn is_same_process(a: hostdb.J, b: hostdb.J) -> bool {
+    !is_blank(a, "pid") && a.same_at(b, "pid") && (is_blank(a, "creationTicks") || is_blank(b, "creationTicks") || a.same_at(b, "creationTicks"))
+}
+// Whether the second row holds the same lease or a later one of the generation.
+pub fn is_lease_kept(inventory: Inventory, generation: str, old: hostdb.J, new: hostdb.J) -> bool {
+    follows(inventory.histories.get_view_str(generation), old.str_at("leaseId"), new.str_at("leaseId"))
+}
+// The executor refused this very launch, and nothing shows that it ran.
+pub fn is_no_admission(item: hostdb.J, claim: hostdb.J, launch: hostdb.J, highest: i64) -> bool {
+    item.is_text("state", "not-admitted") && is_blank(item, "pid") && is_blank(item, "creationTicks") && is_blank(item, "proof")
+        && is_blank(claim, "pid") && is_blank(claim, "creationTicks") && is_blank(claim, "jobName")
+        && hostdb.listed(["dispatching", "acknowledged", "ambiguous", "rejected"], launch.text_at("state"))
+        && !is_blank(claim, "executorInstanceId") && is_epoch_accepted(claim, highest) && all_equal(item, claim, ["executionGenerationId", "scopeKey", "leaseId"])
+        && item.same_at(launch, "operationId") && item.same_at(launch, "operationSeq")
+        && is_job_of(claim.text_at("rootId"), generation_of(claim), item)
+}
+
+priv fn stored_rows(db: hostdb.Db, sql: str) -> Vec<hostdb.J> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let found: Vec<hostdb.J> = []
+    for text in db.texts(sql, [])? {
+        let row = hostdb.read_json(text)
+        if move row is .Some(v) { found.push(v) } else { fail hostdb.failed("Invalid executor inventory evidence") }
+    }
+    found
+}
+
+priv fn load_inventory(db: hostdb.Db, move input: hostdb.J) -> Inventory needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let witness = input.int_at("highestAdmittedOperationSeq") ?? 0
+    let snapshots = stored_rows(db, "SELECT evidence FROM executor_inventory ORDER BY id")?
+    let previous: Vec<hostdb.J> = []
+    for snapshot in snapshots { for item in snapshot.array_at("items") ?? [] { previous.push(item.clone()) } }
+    for rejected in stored_rows(db, "SELECT evidence FROM executor_contradictions ORDER BY id")? {
+        if !rejected.same_at(input, "rootId") || !rejected.same_at(input, "executorStoreId") { continue }
+        for item in rejected.array_at("items") ?? [] { previous.push(item.clone()) }
+    }
+    let claims = stored_rows(db, "SELECT json_object('executionGenerationId',execution_generation_id,'scopeKey',scope_key,'rootId',root_id,'rootEpoch',root_epoch,'executorInstanceId',executor_instance_id,'leaseId',lease_id,'pid',os_pid,'creationTicks',os_creation_time,'jobName',job_name,'state',state,'desiredState',desired_state) FROM execution_claims")?
+    let operations = stored_rows(db, "SELECT json_object('executionGenerationId',execution_generation_id,'operationId',operation_id,'operationSeq',operation_seq,'leaseId',lease_id,'scopeKey',scope_key,'state',state,'kind',kind,'outcome',outcome) FROM execution_operations WHERE kind IN ('launch','re-adopt') ORDER BY operation_seq")?
+    let histories: Map<str, Vec<str>> = Map.new()
+    let launches: Vec<hostdb.J> = []
+    let places: Map<str, u64> = Map.new()
+    for operation in operations {
+        let is_launch = operation.is_text("kind", "launch")
+        if !is_launch && (sequence_of(operation) == 0 || sequence_of(operation) > witness) { continue }
+        if operation.str_at("leaseId") is .Some(lease) {
+            if is_launch || hostdb.listed(["dispatching", "acknowledged", "ambiguous", "completed"], operation.text_at("state")) {
+                histories.push_entry(generation_of(operation), lease.to_owned())
+            }
+        }
+        if !is_launch { continue }
+        places.insert(generation_of(operation), launches.len())
+        launches.push(operation.clone())
+    }
+    let launch_of: Vec<u64> = []
+    for claim in claims {
+        let .Some(at) = places.get_cloned_str(generation_of(claim)) else { fail hostdb.failed("Execution claim has no launch operation") }
+        launch_of.push(at)
+    }
+    Inventory {
+        input, claims, operations, launches, launch_of, previous, snapshots, histories, proven_rejected: [], releasable: Set.new(),
+        historical_orphans: Set.new(), retirements: Set.new(), proven_orphans: Set.new()
+    }
+}
+
+// Re-adoptions of this store that the witness covers.
+priv fn readoptions(db: hostdb.Db, inventory: Inventory) -> Vec<hostdb.J> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let instances: Set<str> = Set.new()
+    for id in db.texts("SELECT executor_instance_id FROM executor_instances WHERE root_id=?1 AND executor_store_id=?2",
+        [inventory.input.text_arg("rootId"), inventory.input.text_arg("executorStoreId")])? { let _ = instances.insert(id.clone()) }
+    let served: Set<str> = Set.new()
+    for claim in inventory.claims {
+        if instances.contains_str(claim.text_at("executorInstanceId")) { let _ = served.insert(generation_of(claim)) }
+    }
+    let found: Vec<hostdb.J> = []
+    for operation in inventory.operations {
+        let sequence = sequence_of(operation)
+        if operation.is_text("kind", "launch") || sequence == 0 || sequence > (inventory.input.int_at("highestAdmittedOperationSeq") ?? 0) { continue }
+        if served.contains_str(generation_of(operation)) { found.push(operation.clone()) }
+    }
+    found
+}
+
+// Collect the scopes that this transaction changes, on both sides of a
+// quarantine: a rejected inventory can affect another thread through its pid.
+priv fn track_changes(db: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    // A managed session keeps its connection, so an older inventory may have left these.
+    db.batch("CREATE TEMP TABLE IF NOT EXISTS inventory_changes(scope TEXT PRIMARY KEY) WITHOUT ROWID; DELETE FROM inventory_changes;")?
+    for table in ["execution_claims", "execution_operations", "executor_quarantined_scopes", "executor_rejected_constraints", "executor_contradiction_scopes"] {
+        for action in ["INSERT", "UPDATE", "DELETE"] {
+            let row = if action == "DELETE" { "OLD" } else { "NEW" }
+            db.batch("CREATE TEMP TRIGGER IF NOT EXISTS track_${table}_$action AFTER $action ON main.$table
+                BEGIN INSERT INTO inventory_changes VALUES($row.scope_key) ON CONFLICT DO NOTHING; END;")?
+        }
+    }
+}
+
+// Accept an inventory and settle the claims that it proves, or record why it
+// contradicts the journal and quarantine what it touches.
+pub fn reconcile(db: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let input = normal_inventory(params)?
+    let text = input.copy_at("items").serde()
+    for key in control_keys(db)? { if text.contains(key) { fail hostdb.failed("Invalid executor inventory evidence") } }
+    let known = db.holds("SELECT EXISTS(SELECT 1 FROM executor_instances WHERE executor_instance_id=?1 AND executor_store_id=?2)",
+        [input.text_arg("executorInstanceId"), input.text_arg("executorStoreId")])?
+    if !known { fail hostdb.failed("Executor store witness is missing or rolled back") }
+    let rolled_back = false
+    let other_store = false
+    {
+        let rows = db.query("SELECT MAX(highest_accepted_epoch),executor_store_id,MAX(highest_admitted_operation_seq) FROM executor_instances", [])?
+        defer rows.end()
+        rows.expect()?
+        rolled_back = (input.int_at("highestAcceptedEpoch") ?? 0) < rows.int(0)?
+        other_store = !input.is_text("executorStoreId", rows.text(1)?) || (input.int_at("highestAdmittedOperationSeq") ?? 0) < rows.int(2)?
+    }
+    let inventory = load_inventory(db, move input)?
+    let problems = Problems.new()
+    if rolled_back { problems.block("Executor high-water rolled back") }
+    if other_store { problems.block("Executor store witness is missing or rolled back") }
+    let index = check_identities(inventory, mut problems)
+    check_coverage(mut inventory, index, readoptions(db, inventory)?, mut problems)
+    check_launches(inventory, mut problems)
+    track_changes(db)?
+    let global = problems.blocks_all()
+    let receipt = hostdb.J.object()
+    if problems.is_empty() {
+        let _ = db.run("UPDATE execution_operations SET outcome=NULL,updated_at=?1 WHERE outcome=?2", [.Int(hostdb.now_ms()), .Text(LEGACY_UNVERIFIED)])?
+        classify(mut inventory)
+        receipt.set("result", accept(db, inventory)?)
+    } else { receipt.set_text("contradiction", problems.persist(db, inventory)?) }
+    receipt.set("changed", if global { .Null } else { hostdb.J.strings(db.texts("SELECT scope FROM inventory_changes ORDER BY scope", [])?) })
+    receipt
+}

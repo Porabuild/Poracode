@@ -1,0 +1,72 @@
+namespace hostdb
+
+// The members of a JSON object in the order of their first insertion.
+// Tools and imported files choose the names. `Map` hashes them without a seed,
+// so names that all collide would make one object take quadratic time. A few
+// names are compared one by one, and more of them get an ordered index.
+pub struct Members { priv names: Vec<str>, priv items: Vec<J>, priv places: Vec<std.BTreeMap<str, u64>> }
+
+priv const FEW: u64 = 16
+
+pub fn Members.new() -> Members { Members { names: [], items: [], places: [] } }
+pub fn Members.len(m: Members) -> u64 { m.names.len() }
+pub fn Members.names(m: Members) -> [str] from { m } { m.names.view_of() }
+pub fn Members.values(m: Members) -> [J] from { m } { m.items.view_of() }
+
+pub fn Members.place(m: Members, name: str) -> Option<u64> {
+    if !m.places.is_empty() { return m.places[0].get_cloned(name) }
+    for i in 0..m.names.len() { if m.names[i] == name { return .Some(i) } }
+    .None
+}
+pub fn Members.get(m: Members, name: str) -> Option<view J> from { m } {
+    if m.place(name) is .Some(i) { m.items.get_view(i) } else { .None }
+}
+
+pub fn Members.has(m: Members, name: str) -> bool { m.place(name) is .Some(_) }
+
+// Insert or replace a member and return its place.
+pub fn Members.insert(mut m: Members, name: str, move x: J) -> u64 {
+    if m.place(name) is .Some(i) { m.items[i] = x; return i }
+    let at = m.names.len()
+    if !m.places.is_empty() { m.places[0].insert(name.clone(), at) }
+    m.names.push(name.clone())
+    m.items.push(x)
+    if at == FEW { m.index() }
+    at
+}
+priv fn Members.index(mut m: Members) {
+    let places: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for i in 0..m.names.len() { places.insert(m.names[i].clone(), i) }
+    m.places = [places]
+}
+
+// Exchange the member at a place with another value.
+pub fn Members.swap(mut m: Members, i: u64, mut x: J) { std.mem.swap(mut m.items[i], mut x) }
+
+// The last member moves into the place of the removed one.
+pub fn Members.remove(mut m: Members, name: str) -> Option<J> {
+    let i = m.place(name)?
+    let last = m.names.len() - 1
+    if !m.places.is_empty() {
+        let _ = m.places[0].remove(name)
+        if i != last { m.places[0].insert(m.names[last].clone(), i) }
+    }
+    let gone: J = .Null
+    m.swap(i, mut gone)
+    m.names.swap(i, last)
+    m.items.swap(i, last)
+    m.names.truncate(last)
+    m.items.truncate(last)
+    .Some(gone)
+}
+// The same, but the others keep their order.
+pub fn Members.shift_remove(mut m: Members, name: str) {
+    let .Some(i) = m.place(name) else { return }
+    for k in i + 1..m.names.len() {
+        m.names.swap(k - 1, k)
+        m.items.swap(k - 1, k)
+    }
+    m.names.truncate(m.names.len() - 1)
+    m.items.truncate(m.items.len() - 1)
+    if !m.places.is_empty() { m.index() }
+}

@@ -1,0 +1,148 @@
+namespace hostdb.exports
+
+// One thread as one line of JSON on standard output. Standard error has a line
+// for the caller at each step: ready, then complete or error. Items go out one
+// by one, so that memory does not grow with the transcript.
+const FLUSH: u64 = 64 * 1024
+
+priv struct Out { held: std.bytes.Bytes, sent: u64, digest: Digest }
+pub fn Out.flush(mut o: Out) needs { std.sys.Stdio, hostdb.Os, oscrypto.Digests } fails { hostdb.Fault } {
+    if o.held.is_empty() { return }
+    std.sys.Stdio.write_out_no_sigpipe(o.held) catch { e => fail hostdb.failed(hostdb.io_text(e)) }
+    o.digest.add(o.held)?
+    o.sent += o.held.len()
+    o.held.clear()
+}
+pub fn Out.value(mut o: Out, v: hostdb.J) needs { std.sys.Stdio, hostdb.Os, oscrypto.Digests } fails { hostdb.Fault } {
+    put_value(mut o.held, v)
+    if o.held.len() >= FLUSH { o.flush()? }
+}
+
+priv fn export_failure(f: hostdb.Fault) -> hostdb.Fault { hostdb.Fault { code: "export_failed", message: f.message.clone() } }
+// Lines for the caller. A caller that stopped listening is no failure.
+priv fn note(v: hostdb.J) -> bool needs { std.sys.Stdio } { hostdb.tell(v.serde()) }
+
+priv fn summary(conn: hostdb.Db, thread: str) -> Option<hostdb.J> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    // SQLite quotes the statement when a database lacks the table.
+    let rows = conn.query("SELECT id, project_id, title, agent_kind, presentation_mode, status, archived, done, created_at, updated_at FROM threads WHERE id = ?", [.Text(thread)])?
+    defer rows.end()
+    if !rows.next()? { return .None }
+    let v = hostdb.J.object()
+    let sound = true
+    for field in ["id", "projectId", "title", "agentKind", "presentationMode", "storedStatus", "archived", "done", "createdAt", "updatedAt"] {
+        let i = v.len()
+        if field == "archived" || field == "done" { v.set(field, .Bool(rows.int(i)? == 1)); continue }
+        if field == "presentationMode" { v.set_text(field, if (rows.text_opt(i)? ?? "") == "gui" { "gui" } else { "terminal" }); continue }
+        let text = rows.text(i)?
+        let size = hostdb.js_len(text)
+        if size == 0 || (i < 2 && size > 200) { sound = false }
+        v.set(field, .Str(from_text(text)))
+    }
+    if !sound { fail hostdb.failed("Invalid persisted session summary.") }
+    .Some(v)
+}
+
+// An item, or none when a part of it cannot be read.
+priv struct Item { kind: str, state: str, payload: Option<str>, streams: Option<str>, parent: Option<str> }
+priv fn stored_item(conn: hostdb.Db, thread: str, item: str) -> Option<Item> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.cached("SELECT type, state, payload, streams, parent_item_id FROM thread_runtime_items WHERE thread_id = ? AND item_id = ?", [.Text(thread), .Text(item)])?
+    defer rows.end()
+    if !rows.next()? { return .None }
+    .Some(Item { kind: rows.text(0)?, state: rows.text(1)?, payload: rows.text_opt(2)?, streams: rows.text_opt(3)?, parent: rows.text_opt(4)? })
+}
+priv fn export_item(conn: hostdb.Db, thread: str, item: str) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let .Some(row) = (stored_item(conn, thread, item) ?? .None) else { fail hostdb.failed("Snapshot item disappeared.") }
+    let payload = if row.payload is .Some(raw) { export_payload(conn, thread, item, row, raw)? } else { Option<hostdb.J>.None }
+    let v = hostdb.J.object()
+    v.set("id", .Str(from_text(item)))
+    v.set("type", .Str(from_text(row.kind)))
+    v.set_text("state", if row.state == "completed" || row.state == "updated" { row.state } else { "started" })
+    if move payload is .Some(found) { v.set("payload", found) }
+    v.set("streams", export_streams(conn, thread, item, row.streams)?)
+    if row.parent is .Some(parent) { if !parent.is_empty() { v.set("parentItemId", .Str(from_text(parent))) } }
+    v
+}
+
+priv fn put_items(conn: hostdb.Db, thread: str, mut out: Out) needs { hostdb.Sqlite, std.sys.Stdio, hostdb.Os, oscrypto.Digests } fails { hostdb.Fault } {
+    let first = true
+    for item in conn.texts("SELECT item_id FROM thread_runtime_items WHERE thread_id = ? ORDER BY position", [.Text(thread)])? {
+        let v = export_item(conn, thread, item)?
+        if !first { out.held.push_byte(44) }
+        first = false
+        out.value(v)?
+    }
+}
+priv fn put_turns(conn: hostdb.Db, thread: str, mut out: Out) needs { hostdb.Sqlite, std.sys.Stdio, hostdb.Os, oscrypto.Digests } fails { hostdb.Fault } {
+    let turns = hostdb.history.completed_turns(conn, thread)?
+    for i in 0..turns.len() {
+        if i > 0 { out.held.push_byte(44) }
+        let .Some(turn) = turns.at(i) else { break }
+        let v = hostdb.J.object()
+        for key in turn.keys() { v.set(key, if turn.str_at(key) is .Some(text) { .Str(from_text(text)) } else { .Null }) }
+        out.value(v)?
+    }
+}
+priv fn export_usage(conn: hostdb.Db, thread: str) -> hostdb.J needs { hostdb.Sqlite } {
+    let .Some(raw) = (conn.find_text("SELECT usage FROM thread_context_usage WHERE thread_id = ?", [.Text(thread)]) ?? .None) else { return .Null }
+    let v = parse(raw) ?? hostdb.J.Null
+    if v.is_object() || v.is_array() { v } else { .Null }
+}
+
+priv fn put_document(conn: hostdb.Db, thread: str, session: hostdb.J, notice: hostdb.J, mut out: Out) needs { hostdb.Sqlite, std.sys.Stdio, std.sys.Clock, hostdb.Os, oscrypto.Digests } fails { hostdb.Fault } {
+    out.held.push_str("{\"kind\":\"poracode-session\",\"formatVersion\":1,\"scope\":\"persisted-thread\",\"exportedAt\":\"${hostdb.now_iso()}\",\"session\":")
+    put_value(mut out.held, session)
+    out.held.push_str(",\"runtimeNotice\":")
+    put_value(mut out.held, notice)
+    out.held.push_str(",\"runtimeItems\":[")
+    put_items(conn, thread, mut out)?
+    out.held.push_str("],\"completedTurns\":[")
+    put_turns(conn, thread, mut out)?
+    out.held.push_str("],\"contextUsage\":")
+    out.value(export_usage(conn, thread))?
+    let output = export_output(conn, thread)?
+    out.held.push_str(",\"terminalScrollback\":")
+    out.value(output)?
+    out.held.push_str("}\n")
+}
+
+priv fn export_snapshot(conn: hostdb.Db, thread: str, notice: hostdb.J) -> hostdb.J needs { hostdb.Sqlite, std.sys.Stdio, std.sys.Clock, hostdb.Os, oscrypto.Digests } fails { hostdb.Fault } {
+    let found = summary(conn, thread) catch { f => fail export_failure(f) }
+    let .Some(session) = found else { fail hostdb.Fault { code: "not_found", message: "Persisted session not found." } }
+    // The read above took the snapshot, so that the owner may go on writing.
+    // It waits for this line, so without a reader there is no export.
+    if !note(hostdb.tagged("kind", "ready")) { fail export_failure(hostdb.failed("Broken pipe")) }
+    let digest = Digest.new() catch { f => fail export_failure(f) }
+    let out = Out { held: std.bytes.Bytes.new(), sent: 0, digest }
+    let written = try put_document(conn, thread, session, notice, mut out)
+    // What was made before a failure still goes out.
+    let flushed = try out.flush()
+    let sum = digest.finish() catch { f => fail export_failure(f) }
+    if written is .Err(f) { fail export_failure(f) }
+    if flushed is .Err(f) { fail export_failure(f) }
+    let v = hostdb.tagged("kind", "complete")
+    v.set("bytes", .unsigned(out.sent))
+    v.set_text("sha256", sum)
+    v
+}
+
+// Returns the exit status of the program.
+pub fn export_session(database: str, thread: str, notice: Option<str>) -> u8 needs { hostdb.Sqlite, std.sys.Stdio, std.sys.Clock, hostdb.Os, oscrypto.Digests } {
+    try {
+        let .Some(parsed) = (if notice is .Some(raw) { parse(raw) } else { Option.Some(hostdb.J.Null) }) else {
+            fail hostdb.Fault { code: "bad_request", message: "Invalid --runtime-notice JSON." }
+        }
+        let conn = hostdb.Db.open(database, hostdb.READ_ONLY) catch { f => fail export_failure(f) }
+        defer conn.close()
+        conn.batch("PRAGMA busy_timeout = 250; PRAGMA query_only = ON; BEGIN") catch { f => fail export_failure(f) }
+        let _ = note(export_snapshot(conn, thread, parsed)?)
+        0
+    } catch {
+        hostdb.Fault { code, message } => {
+            let v = hostdb.tagged("kind", "error")
+            v.set_text("code", code)
+            v.set_text("message", message)
+            let _ = note(v)
+            if code == "bad_request" { 2 } else { 1 }
+        }
+    }
+}

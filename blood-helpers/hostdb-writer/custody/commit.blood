@@ -1,0 +1,65 @@
+namespace hostdb.custody
+
+// Check the authority inside the transaction that uses it, so a takeover
+// between the request and the lock fences this caller. Returns the root.
+pub fn check_authority(db: hostdb.Db, params: hostdb.J) -> str needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let .Some(authority) = params.get("authority") else { fail hostdb.failed("Execution custody authority is required") }
+    let invalid = "Execution custody authority is invalid"
+    let root = text_or(authority, "rootId", invalid)?
+    let .Some(root_epoch) = authority.int_at("rootEpoch") else { fail hostdb.failed(invalid) }
+    let instance = text_or(authority, "authorityInstanceId", invalid)?
+    let owner_generation = text_or(authority, "ownerGeneration", invalid)?
+    let writer_generation = text_or(authority, "writerGeneration", invalid)?
+    let current = db.holds(r#"SELECT EXISTS(SELECT 1 FROM execution_authority
+        WHERE id=1 AND root_id=?1 AND root_epoch=?2 AND authority_instance_id=?3
+        AND owner_generation=?4 AND writer_generation=?5)"#, [.Text(root), .Int(root_epoch), .Text(instance), .Text(owner_generation), .Text(writer_generation)])?
+    if !current { fail hostdb.failed("Execution custody authority has been superseded") }
+    hostdb.own(root)
+}
+
+// Commit a change of the journal together with its public projection.
+pub fn commit(owner: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let db = journal(owner, requested_path(params)?, true)?
+    defer db.close()
+    db.begin()?
+    defer db.finish()
+    let _ = check_authority(db, params)?
+    let result = hostdb.J.object()
+    result.set("receipt", write(db, params)?)
+    let staged = hostdb.listed(["beginInventoryV6", "stageInventoryPageV6", "prepareInventoryV6", "fenceInventoryV6", "abandonInventoryV6"], params.text_at("action"))
+    result.set("projection", if staged { .Null } else { projection(db)? })
+    db.commit()?
+    result
+}
+
+// One action inside the transaction of the caller.
+pub fn write(db: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    match params.text_at("action") {
+        "classifyWsl" | "fenceWslDistro" | "fenceWslClaim" => update_wsl(db, params)?,
+        "recordExecutorInstance" => record_executor(db, params)?,
+        "confirmExecutorEpochOpened" => confirm_epoch(db, params)?,
+        "recordExecutorBarrierIdentityContradiction" => record_barrier(db, params)?,
+        "reconcileInventory" => reconcile(db, params)?,
+        "beginInventoryV6" | "stageInventoryPageV6" | "prepareInventoryV6" | "fenceInventoryV6" | "activateInventoryV6"
+            | "abandonInventoryV6" => page_inventory(db, params)?,
+        "prepareReAdoption" => prepare_adoption(db, params)?,
+        "markReAdoptionDispatching" => dispatch_adoption(db, params)?,
+        "completeReAdoption" | "markReAdoptionAmbiguous" | "resolveAmbiguousReAdoption" => finish_adoption(db, params)?,
+        "admitLaunch" => admit_launch(db, params)?,
+        "dispatchRetirement" | "completeRetirement" | "markRetirementAmbiguous" => retire(db, params)?,
+        "recordExecutorNotAdmitted" | "recordSupervisorNotAttempted" | "completeExecutorRetirement"
+            | "recordExecutorOutcomeContradiction" => record_outcome(db, params)?,
+        "completeLaunch" | "markLaunchAmbiguous" | "observeScopeExit" | "markOwnerLost" | "recordExecutionIdentity" => {
+            follow_launch(db, params)?
+        },
+        "wslInventory" => reconcile_wsl(db, params)?,
+        "prepareWslReAdoption" => prepare_wsl(db, params)?,
+        "markWslReAdoptionDispatching" => dispatch_wsl(db, params)?,
+        "completeWslReAdoption" => complete_wsl(db, params)?,
+        "markWslReAdoptionAmbiguous" => mark_wsl_ambiguous(db, params)?,
+        "rejectWslReAdoption" => reject_wsl(db, params)?,
+        "provision" => provision(db, params)?,
+        "reserveEpoch" => reserve_epoch(db, params)?,
+        _ => fail hostdb.failed("Unsupported execution custody provision action")
+    }
+}

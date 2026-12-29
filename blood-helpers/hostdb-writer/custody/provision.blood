@@ -1,0 +1,73 @@
+namespace hostdb.custody
+
+priv fn is_endpoint(endpoint: str, pipe: str) -> bool {
+    endpoint == pipe || (endpoint.starts_with("/") && endpoint.ends_with(".sock") && endpoint.len() <= 100 && !has_nul(endpoint))
+}
+
+// The endpoint and the key of an executor never change. Every call gives the
+// caller the next controller number.
+pub fn provision(db: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let root = required_uuid(params.copy_at("authority"), "rootId")?
+    let id = required_uuid(params, "executorInstanceId")?
+    let endpoint = required(params, "pipeEndpoint")?
+    let key = required(params, "controlKey")?
+    if !is_endpoint(endpoint, "\\\\.\\pipe\\poracode-execd-$root-$id") || !is_digest(key) { fail hostdb.failed("Invalid executor provisioning") }
+    let registered = find_credentials(db, "executor_instances", id)?
+    let known = registered is .Some(_)
+    let reserved = if known { Option<Credentials>.None } else { find_credentials(db, "executor_provisions", id)? }
+    let existing = if known { peek_credentials(registered) } else { peek_credentials(reserved) }
+    if existing is .Some(old) {
+        let other_endpoint = if old.endpoint is .Some(s) { s != endpoint } else { false }
+        let other_key = if old.key is .Some(s) { s != key } else { false }
+        if old.root != root || other_endpoint || other_key { fail hostdb.failed("Executor provisioning identity conflict") }
+        if known && old.key is .None { fail hostdb.failed("Executor was not provisioned before startup") }
+    }
+    if known {
+        let _ = db.run(r#"UPDATE executor_instances SET pipe_endpoint=?1,control_key=?2,updated_at=?3
+            WHERE executor_instance_id=?4 AND root_id=?5"#,
+            [.Text(endpoint), .Text(key), .Int(hostdb.now_ms()), .Text(id), .Text(root)])?
+    } else if reserved is .None {
+        let _ = db.run(r#"INSERT INTO executor_provisions
+            (executor_instance_id,root_id,pipe_endpoint,control_key) VALUES (?1,?2,?3,?4)"#,
+            [.Text(id), .Text(root), .Text(endpoint), .Text(key)])?
+    }
+    let table = if known { "executor_instances" } else { "executor_provisions" }
+    let next = db.find_int("UPDATE $table SET highest_minted_controller_incarnation=highest_minted_controller_incarnation+1
+        WHERE executor_instance_id=?1 AND root_id=?2 AND highest_minted_controller_incarnation < ?3
+        RETURNING highest_minted_controller_incarnation", [.Text(id), .Text(root), .Int(hostdb.MAX_SAFE)])?
+    let .Some(number) = next else { fail hostdb.failed("Controller incarnation exhausted") }
+    .Int(number)
+}
+
+priv struct Credentials { root: str, endpoint: Option<str>, key: Option<str> }
+priv fn peek_credentials(v: Option<Credentials>) -> Option<view Credentials> from { v } { if v is .Some(x) { .Some(x) } else { .None } }
+priv fn find_credentials(db: hostdb.Db, table: str, id: str) -> Option<Credentials> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = db.query("SELECT root_id,pipe_endpoint,control_key FROM $table WHERE executor_instance_id=?1", [.Text(id)])?
+    defer rows.end()
+    if rows.next()? { .Some(Credentials { root: rows.text(0)?, endpoint: rows.text_opt(1)?, key: rows.text_opt(2)? }) } else { .None }
+}
+
+// Move the root past an epoch that an executor has already accepted.
+pub fn reserve_epoch(db: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let authority = params.copy_at("authority")
+    let root = required_uuid(authority, "rootId")?
+    let instance = required_uuid(authority, "authorityInstanceId")?
+    let owner_generation = required_uuid(authority, "ownerGeneration")?
+    let writer_generation = required_uuid(authority, "writerGeneration")?
+    let current = epoch(authority, "rootEpoch")?
+    let accepted = epoch(params, "highestAcceptedEpoch")?
+    if current < 1 { fail hostdb.failed("Invalid executor epoch") }
+    let next = std.num.max(current, accepted) + 1
+    if next > hostdb.MAX_SAFE { fail hostdb.failed("Execution custody epoch exhausted") }
+    let now = hostdb.now_ms()
+    let changed = db.run(r#"UPDATE execution_authority SET root_epoch=?1,updated_at=?2
+        WHERE id=1 AND root_id=?3 AND root_epoch=?4 AND authority_instance_id=?5
+        AND owner_generation=?6 AND writer_generation=?7"#,
+        [.Int(next), .Int(now), .Text(root), .Int(current), .Text(instance), .Text(owner_generation), .Text(writer_generation)])?
+    if changed != 1 { fail hostdb.failed("Execution custody authority has been superseded") }
+    let _ = db.run(r#"INSERT INTO execution_epochs
+        (root_epoch,root_id,authority_instance_id,owner_generation,writer_generation,created_at)
+        VALUES (?1,?2,?3,?4,?5,?6)"#,
+        [.Int(next), .Text(root), .Text(instance), .Text(owner_generation), .Text(writer_generation), .Int(now)])?
+    .Int(next)
+}

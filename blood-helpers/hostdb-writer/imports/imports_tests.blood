@@ -1,0 +1,56 @@
+namespace hostdb.imports
+
+test "local addresses are those of the shared helper" {
+    assert local_file_url("/data/a b/ü.png") == "poracode-local://local/data/a%20b/%C3%BC.png"
+    assert local_file_url("C:\\Users\\Bob\\my file.png") == "poracode-local://local/C:/Users/Bob/my%20file.png"
+    assert local_file_url("/C:/x") == "poracode-local://local/C:/x"
+    assert local_file_url("/a/C:/x") == "poracode-local://local/a/C%3A/x"
+    assert local_file_url("//a//") == "poracode-local://local//a//"
+    assert local_file_url("") == "poracode-local://local/"
+    assert local_file_url("/it's(1)!~*#?&") == "poracode-local://local/it's(1)!~*%23%3F%26"
+}
+
+priv fn checked(raw: str) -> str { try { checked_item(std.bytes.Bytes.from_vec(std.bytes.of_str(raw)), 1)?.script() } catch { hostdb.Fault { message, .. } => message } }
+test "an item keeps its known members in order" {
+    assert checked(r#"{"streams":{},"z":1,"payload":{"b":1,"a":2},"state":"completed","type":"x","id":"a"}"#)
+        == r#"{"id":"a","type":"x","state":"completed","payload":{"b":1,"a":2},"streams":{}}"#
+    assert checked(r#"{"id":"a","type":"x","state":"updated","streams":{},"parentItemId":null}"#) == "Invalid thread transfer package: item 1 has an invalid parentItemId"
+    assert checked(r#"{"id":"a","type":"x","state":"updated","streams":{"a":1}}"#) == "Invalid thread transfer package: item 1 has invalid streams"
+}
+
+test "the codes of a failure decide about the exit status" {
+    assert invalid("x").code == "invalid-package" && misused("x").code == "bad-request" && store_failure("x").code == "database-failed"
+}
+
+priv fn packed(text: str) -> std.bytes.Bytes needs { oscrypto.Native, hostdb.Zlib } fails { hostdb.Fault, hostdb.GzipProblem } {
+    let gzip = hostdb.Gzip.writer()?
+    defer gzip.close()
+    let room = Vec.filled<u8>(4096, 0)
+    let flow = gzip.run(std.bytes.of_str(text), mut room.slice_mut(0, 4096), true)?
+    let part = room.view_range(0, flow.made)
+    let header = "{\"formatVersion\":1,\"transcript\":{\"throughItemId\":\"b\"},\"parts\":[{\"name\":\"items\",\"length\":${flow.made},\"sha256\":\"${hostdb.sha256_hex(part)}\"}]}"
+    let out = std.bytes.Bytes.new()
+    out.push_str("PCTXFR01")
+    out.push_u32_be(header.len().to_u32())
+    out.push_str(header)
+    out.push_bytes(part)
+    out
+}
+test "each cap refuses what is one too much" {
+    provide { std.sys.Host, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, oscrypto.Native, Gunzip, oscrypto.Digests } {
+        let item = r#"{"id":"a","type":"x","state":"started","streams":{}}"#
+        let text = "[$item,${item.replace("\"a\"", "\"b\"")}]"
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("package")?
+        std.sys.Fs.write(path, packed(text)?.view_of().to_vec())?
+        let right = Limits { header: 4096, items: 2, json: text.len(), item: item.len() }
+        assert check_package(path, .None, right)?.items == 2
+        let cases = [(Limits { items: 1, ..right }, "transcript exceeds the item cap"), (Limits { json: text.len() - 1, ..right }, "part items is unreadable: decompressed transcript exceeds the byte cap"),
+                     (Limits { item: item.len() - 1, ..right }, "part items is unreadable: a transcript item exceeds the per-item byte cap"), (Limits { header: 20, ..right }, "header out of bounds")]
+        for c in cases {
+            let why = try { let _ = check_package(path, .None, c.0)?; "" } catch { hostdb.Fault { message, .. } => message }
+            assert why == "Invalid thread transfer package: ${c.1}"
+        }
+    }
+}

@@ -1,0 +1,198 @@
+namespace hostdb.memory
+
+// The words of a text in lower case with one space between them. Each scalar
+// is lowered alone, so a final sigma stays an ordinary one.
+pub fn normal_words(s: str) -> str {
+    let out = ""
+    let gap = false
+    let at: u64 = 0
+    while at < s.len() {
+        let c = s.byte(at)
+        if c < 128 {
+            at += 1
+            if !std.text.is_ascii_alnum(c) { gap = true; continue }
+            if gap && !out.is_empty() { out.push(" ") }
+            gap = false
+            out.push_byte(std.text.ascii_lower(c))
+            continue
+        }
+        let wide = std.text.decode_char(s, at)
+        for low in hostdb.lowercase(s[at..at + wide.len].clone()).chars() {
+            if !std.text.is_alphanumeric(low) { gap = true; continue }
+            if gap && !out.is_empty() { out.push(" ") }
+            gap = false
+            hostdb.push_scalar(mut out, low)
+        }
+        at += wide.len
+    }
+    out
+}
+
+// A name for a skill: a-z, 0-9 and single dashes, up to 48 bytes.
+pub fn skill_slug(raw: str) -> str {
+    let slug = ""
+    let gap = false
+    for part in raw.chars() {
+        let one = ""
+        hostdb.push_scalar(mut one, part)
+        for c in hostdb.lowercase(one).chars() {
+            if c >= 128 || !std.text.is_ascii_alnum(c.to_u8()) { gap = true; continue }
+            if gap && !slug.is_empty() {
+                if slug.len() >= 47 { return trimmed_slug(slug) }
+                slug.push("-")
+            }
+            if slug.len() >= 48 { return trimmed_slug(slug) }
+            slug.push_byte(c.to_u8())
+            gap = false
+        }
+    }
+    trimmed_slug(slug)
+}
+priv fn trimmed_slug(slug: str) -> str {
+    let end = slug.len()
+    while end > 0 && slug.byte(end - 1) == 45 { end -= 1 }
+    hostdb.own(slug[0..end])
+}
+
+priv const STOP_WORDS: [str; 80] = [
+    "a", "about", "all", "also", "an", "and", "any", "are", "as", "at", "be", "been", "being",
+    "but", "by", "can", "could", "did", "do", "does", "for", "from", "had", "has", "have", "here",
+    "how", "if", "in", "into", "is", "it", "its", "just", "like", "may", "more", "must", "now",
+    "of", "on", "or", "our", "out", "over", "should", "so", "some", "than", "that", "the", "their",
+    "them", "then", "there", "these", "they", "this", "to", "too", "up", "use", "used", "uses",
+    "using", "very", "was", "we", "were", "what", "when", "where", "which", "who", "why", "will",
+    "with", "would", "you", "your"
+]
+priv fn is_stop_word(word: str) -> bool {
+    let low: u64 = 0
+    let high = STOP_WORDS.len()
+    while low < high {
+        let mid = (low + high) / 2
+        match std.text.cmp(STOP_WORDS[mid], word) { .Equal => return true, .Less => { low = mid + 1 }, .Greater => { high = mid } }
+    }
+    false
+}
+priv fn has_digit(word: str) -> bool {
+    for c in hostdb.raw(word) { if c >= 48 && c <= 57 { return true } }
+    false
+}
+// Words that turn a rule around. Notes that differ in one are never the same.
+priv fn is_guard(word: str) -> bool {
+    has_digit(word) || (match word {
+        "always" | "avoid" | "disable" | "disabled" | "don" | "dont" | "enable" | "enabled" | "instead" | "never" | "no" | "not" | "only" | "skip" | "stop"
+            | "unless" | "without" => true,
+        _ => false
+    })
+}
+
+// A statement as its normal words and the ones that carry meaning.
+pub struct Phrase { pub key: str, pub words: Set<str> }
+pub fn Phrase.new(s: str) -> Phrase {
+    let key = normal_words(s)
+    let words: Set<str> = Set.new()
+    for word in key.split(" ") { if word.len() >= 2 && !is_stop_word(word) { let _ = words.insert(word.clone()) } }
+    Phrase { key, words }
+}
+pub fn shared(a: Set<str>, b: Set<str>) -> u64 {
+    let n: u64 = 0
+    for word in a.items_view() { if b.contains_str(word) { n += 1 } }
+    n
+}
+priv fn same_words(a: Set<str>, b: Set<str>) -> bool { a.len() == b.len() && shared(a, b) == a.len() }
+priv fn guards(words: Set<str>) -> Set<str> {
+    let found: Set<str> = Set.new()
+    for word in words.items_view() { if is_guard(word) { let _ = found.insert(word.clone()) } }
+    found
+}
+priv fn overlaps(common: u64, a: u64, b: u64) -> bool {
+    let least = std.num.min(a, b)
+    if least < 3 { return false }
+    (common >= 3 && common * 100 >= (a + b - common) * 65) || (least >= 4 && common * 100 >= least * 85)
+}
+
+// The same note in other words, with equal numbers and equal polarity words.
+pub fn is_near(a: Phrase, b: Phrase) -> bool {
+    if a.key.is_empty() || b.key.is_empty() { return false }
+    if a.key == b.key { return true }
+    if std.num.min(a.words.len(), b.words.len()) < 3 { return false }
+    let common = shared(a.words, b.words)
+    overlaps(common, a.words.len(), b.words.len()) && same_words(guards(a.words), guards(b.words))
+}
+
+// Both speak about one subject once the words of polarity are gone. Rules for
+// different numbers, such as two ports, do not contradict each other.
+pub fn is_same_topic(a: Phrase, b: Phrase) -> bool {
+    let left: Set<str> = Set.new()
+    let right: Set<str> = Set.new()
+    let left_numbers: Set<str> = Set.new()
+    let right_numbers: Set<str> = Set.new()
+    for word in a.words.items_view() {
+        if has_digit(word) { let _ = left_numbers.insert(word.clone()) }
+        if has_digit(word) || !is_guard(word) { let _ = left.insert(word.clone()) }
+    }
+    for word in b.words.items_view() {
+        if has_digit(word) { let _ = right_numbers.insert(word.clone()) }
+        if has_digit(word) || !is_guard(word) { let _ = right.insert(word.clone()) }
+    }
+    let least = std.num.min(left.len(), right.len())
+    if least < 2 || !same_words(left_numbers, right_numbers) { return false }
+    let common = shared(left, right)
+    (common >= 2 && common * 100 >= (left.len() + right.len() - common) * 60) || (least >= 3 && common * 100 >= least * 80)
+}
+
+// The words of a rule without how it is put: "never X" and "we use X".
+pub fn topic(key: str) -> str {
+    let words = key.split(" ")
+    let kept: Vec<str> = []
+    let i: u64 = 0
+    while i < words.len() {
+        let word = words[i]
+        let next = if i + 1 < words.len() { words[i + 1].clone() } else { "" }
+        let pair = "$word $next"
+        if word == "always" || word == "never" { i += 1; continue }
+        if pair == "do not" || pair == "don t" || pair == "stop using" || pair == "i prefer" || pair == "we use" || pair == "instead of" { i += 2; continue }
+        if pair == "we don" && i + 2 < words.len() && words[i + 2] == "t" { i += 3; continue }
+        kept.push(word.clone())
+        i += 1
+    }
+    std.text.join(kept, " ")
+}
+
+// Finds a near duplicate among many phrases. Each word lists the phrases that
+// have it, so a lookup does not compare every pair.
+pub struct NearIndex { priv keys: Set<str>, priv places: Map<str, Vec<u64>>, priv phrases: Vec<Phrase>, priv hits: Vec<u64> }
+pub fn NearIndex.new() -> NearIndex { NearIndex { keys: Set.new(), places: Map.new(), phrases: [], hits: [] } }
+pub fn NearIndex.contains(mut index: NearIndex, p: Phrase) -> bool {
+    if p.key.is_empty() { return false }
+    if index.keys.contains_str(p.key) { return true }
+    if p.words.len() < 3 { return false }
+    let touched: Vec<u64> = []
+    for word in p.words.items_view() {
+        let .Some(places) = index.places.get_view_str(word) else { continue }
+        for at in places {
+            if index.hits[at] == 0 { touched.push(at) }
+            index.hits[at] += 1
+        }
+    }
+    let found = false
+    for at in touched {
+        if !found && overlaps(index.hits[at], p.words.len(), index.phrases[at].words.len()) { found = same_words(guards(p.words), guards(index.phrases[at].words)) }
+        index.hits[at] = 0
+    }
+    found
+}
+pub fn NearIndex.insert(mut index: NearIndex, move p: Phrase) {
+    if p.key.is_empty() { return }
+    let _ = index.keys.insert(p.key.clone())
+    if p.words.len() < 3 { return }
+    for word in p.words.items_view() { index.places.push_entry(word.clone(), index.phrases.len()) }
+    index.phrases.push(p)
+    index.hits.push(0)
+}
+// Insert the phrase and answer true, unless something like it is there.
+pub fn NearIndex.is_new(mut index: NearIndex, s: str) -> bool {
+    let p = Phrase.new(s)
+    if index.contains(p) { return false }
+    index.insert(move p)
+    true
+}

@@ -1,0 +1,131 @@
+namespace koralist
+
+test "half open fractional boundaries and overscan" {
+    let .Some(l) = List.new([20.5, 10.25, 30.0, 0.5, 90.0], 30.75) else { assert false; return }
+    let w = l.window(1)
+    assert w.first == 0 && w.end == 2 && w.start == 0 && w.stop == 3
+    assert l.scroll(20.5)
+    let b = l.window(std.u64.MAX)
+    assert b.first == 1 && b.end == 3 && b.offset == 0.0
+    assert b.start == 0 && b.stop == 5 && b.total == 151.25
+    assert l.scroll(30.75)
+    assert l.window().first == 2
+    assert l.resize(0.0)
+    assert l.window().stop == 0
+    assert l.resize(500.0)
+    assert l.scroll_top() == 0.0 && l.window().end == 5
+}
+
+test "prepend and measurement preserve visible identity, remove recycles storage only" {
+    let .Some(l) = List.new([10.0, 20.0, 80.0, 90.0], 40.0) else { assert false; return }
+    assert l.scroll(47.25)
+    let .Some(old) = l.row(2) else { assert false; return }
+    assert l.prepend([9.5, 22.0])
+    assert l.edit(1, .Measure(80.0))
+    assert l.window().offset == 17.25
+    let .Some(now) = l.row(l.window().first) else { assert false; return }
+    assert now.key == old.key && now.index == 4 && now.top == 119.5
+    assert l.edit(4, .Measure(4.0))
+    assert l.window().first == 4 && l.window().offset < 4.0
+    assert l.edit(4, .Remove)
+    assert l.window().offset == 0.0 && l.window().first == 4
+    assert l.edit(4, .Insert(25.0))
+    let .Some(fresh) = l.row(4) else { assert false; return }
+    assert fresh.key != old.key && fresh.height == 25.0
+    assert l.window().first == 5
+}
+
+test "tail follows measurement, resize and append until the user scrolls up" {
+    let .Some(l) = List.new([], 100.0) else { assert false; return }
+    l.follow_end(true)
+    assert l.edit(0, .Insert(300.0))
+    assert l.edit(1, .Insert(100.0))
+    assert l.scroll_top() == 300.0
+    assert l.edit(1, .Measure(102.5))
+    assert l.resize(140.0)
+    assert l.scroll_top() == 262.5
+    assert l.scroll(120.0) && !l.pinned()
+    assert l.edit(1, .Measure(255.0))
+    assert l.edit(2, .Insert(44.0)) && l.scroll_top() == 120.0
+    assert l.jump(2, .End) && l.pinned()
+    assert l.edit(2, .Measure(75.0)) && l.scroll_top() == l.total() - 140.0
+}
+
+test "sticky headers push off and survive reordering" {
+    let .Some(l) = List.new([24.0, 35.0, 25.0, 10.0, 200.0], 60.0) else { assert false; return }
+    assert l.edit(0, .Heading(true))
+    assert l.edit(2, .Heading(true))
+    assert l.scroll(55.0)
+    assert l.window().sticky is .Some(s) && s.row.index == 0 && s.y == -20.0
+    assert l.edit(0, .Insert(400.0))
+    assert l.window().sticky is .Some(s) && s.row.index == 1 && s.y == -20.0
+    assert l.scroll(459.0)
+    assert l.window().sticky is .Some(s) && s.row.index == 3 && s.y == 0.0
+    assert l.edit(3, .Heading(false))
+    assert l.window().sticky is .Some(s) && s.row.index == 1 && s.y == 0.0
+}
+
+test "oversized auto alignment, navigation and refresh independent fling" {
+    let .Some(a) = List.new([20.0, 50.0, 500.0, 30.0, 60.0], 80.0) else { assert false; return }
+    assert a.scroll(200.0) && a.jump(2) && a.scroll_top() == 200.0
+    assert a.jump(2, .Center) && a.scroll_top() == 280.0
+    assert a.navigate(2, .End) == .Some(4) && a.scroll_top() == 580.0
+    assert a.navigate(4, .Home) == .Some(0) && a.scroll_top() == 0.0
+    assert a.navigate(0, .Down) == .Some(1) && a.navigate(1, .PageDown) == .Some(2)
+    assert a.fling(850.0)
+    let b = a.clone()
+    assert a.tick(0.2)
+    for _i in 0u64..12 { assert b.tick(1.0 / 60.0) }
+    assert (a.scroll_top() - b.scroll_top()).abs() < 0.0000001
+    assert b.scroll(0.0) && !b.tick(0.2)
+    assert b.fling(-30.0) && !b.tick(0.1)
+}
+
+test "invalid edits are atomic, including the last row of a batch" {
+    assert List.new([0.0], 10.0).is_none()
+    assert List.new([20.0], -10.0).is_none()
+    let .Some(l) = List.new([100.0, 10.0], 5.0) else { assert false; return }
+    assert !l.prepend([11.0, -0.5]) && !l.edit(2, .Measure(15.0))
+    assert !l.edit(1, .Measure(MAX_HEIGHT + 1.0)) && !l.jump(2)
+    assert !l.resize(-1.0) && l.len() == 2 && l.total() == 110.0
+    assert l.edit(0, .Remove) && l.edit(0, .Remove) && l.len() == 0
+    assert l.navigate(0, .Down).is_none()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn stress(mut l: List) -> u64 {
+    let sum = 0u64
+    for i in 0u64..2_000 {
+        let _ = l.scroll(((i * 12983) % 2_500_000).to_f64())
+        let _ = l.edit(i * 11, .Measure((i % 40 + 1).to_f64()))
+        let w = l.window(6)
+        sum += w.end - w.first
+    }
+    sum
+}
+
+test "a hundred thousand rows scroll and remeasure without allocating" {
+    let .Some(l) = List.new(Vec.filled(100_000, 26.0f64), 620.0) else { assert false; return }
+    let before = std.perf.heap_allocs()
+    let n = stress(mut l)
+    assert std.perf.heap_allocs() == before
+    assert n > 40_000
+    assert l.slots[root(l.slots)].level <= 18
+}
+
+test "subpixel anchor within the last sixty-fourth survives unrelated edits" {
+    let .Some(l) = List.new([20.0, 40.0], 5.0) else { assert false; return }
+    assert l.scroll(19.999)
+    assert l.edit(1, .Measure(80.0))
+    assert l.scroll_top() == 19.999
+}
+
+test "the first unpinned history page starts at the top without an existing anchor" {
+    let .Some(list) = List.new([], 20.0) else { assert false; return }
+    assert list.prepend([11.0, 27.0, 36.0])
+    assert list.scroll_top() == 0.0 && !list.pinned()
+    let .Some(tail) = List.new([], 20.0) else { assert false; return }
+    tail.follow_end(true)
+    assert tail.prepend([11.0, 27.0, 36.0])
+    assert tail.scroll_top() == 54.0 && tail.pinned()
+}

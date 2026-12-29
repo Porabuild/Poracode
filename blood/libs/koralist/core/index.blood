@@ -1,0 +1,64 @@
+namespace koralist
+
+/// Heights are in logical pixels. These bounds keep totals representable
+/// even for 1/64 px input, including a half-pixel center alignment.
+pub const MAX_ROWS: u64 = 4_194_304
+pub const MAX_HEIGHT: f64 = 1_048_576.0
+priv const MAGIC: u32 = 0x4b4c0001
+
+/// Opaque caller-owned storage. Slot 0 is the empty subtree. Slot 1
+/// contains the root, free list, high water mark and next stable row id.
+/// All other slots are implicit-order AVL nodes. No interior pointers.
+@repr(C)
+@derive(Copy)
+pub struct Slot {
+    priv left: u32 = 0
+    priv right: u32 = 0
+    priv count: u32 = 0
+    priv level: u32 = 0
+    priv headings: u32 = 0
+    priv heading: u32 = 0
+    priv key: u64 = 0
+    priv height: f64 = 0.0
+    priv sum: f64 = 0.0
+}
+
+priv fn valid_height(h: f64) -> bool {
+    h >= 0.015625 && h <= MAX_HEIGHT
+}
+
+priv fn root(t: [Slot]) -> u64 { t[1].left.to_u64() }
+
+priv fn update(mut t: [Slot], at: u64) {
+    let a = t[t[at].left.to_u64()]
+    let b = t[t[at].right.to_u64()]
+    t[at].count = a.count + b.count + 1
+    t[at].level = std.num.max(a.level, b.level) + 1
+    t[at].headings = a.headings + b.headings + t[at].heading
+    t[at].sum = a.sum + t[at].height + b.sum
+}
+
+// Bulk construction is linear and uses at most 23 recursive frames.
+priv fn build(mut t: [Slot], heights: [f64], start: u64, end: u64) -> u32 {
+    if start == end { return 0 }
+    let i = (start + end) / 2
+    let l = build(mut t, heights, start, i)
+    let r = build(mut t, heights, i + 1, end)
+    t[i + 2] = Slot { left: l, right: r, height: heights[i], key: i + 1 }
+    update(mut t, i + 2)
+    (i + 2).to_u32()
+}
+
+priv fn initialize(mut t: [Slot], heights: [f64]) {
+    t[0] = Slot {}
+    let head = build(mut t, heights, 0, heights.len())
+    t[1] = Slot { level: MAGIC, left: head, count: heights.len().to_u32() + 2, key: heights.len() + 1 }
+}
+
+priv fn valid_input(heights: [f64]) -> bool {
+    if heights.len() > MAX_ROWS { return false }
+    for h in heights {
+        if !valid_height(h) { return false }
+    }
+    true
+}

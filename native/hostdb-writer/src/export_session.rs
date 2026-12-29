@@ -512,6 +512,33 @@ fn parse_jval(text: &str) -> Option<JVal> {
     JParser::parse(text).ok()
 }
 
+fn plain_value(value: &JVal) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        JVal::Null => Value::Null,
+        JVal::Bool(flag) => Value::Bool(*flag),
+        JVal::Num(JNum::Int(n)) => Value::from(*n),
+        JVal::Num(JNum::UInt(n)) => Value::from(*n),
+        JVal::Num(JNum::Float(n)) => Value::from(*n),
+        JVal::Str(text) => Value::String(lossy(text)),
+        JVal::Arr(items) => Value::Array(items.iter().map(plain_value).collect()),
+        JVal::Obj(map) => Value::Object(
+            map.iter()
+                .map(|(key, value)| (lossy(key), plain_value(value)))
+                .collect(),
+        ),
+    }
+}
+
+/// JSON that the TypeScript host stored. It may hold half of a surrogate pair,
+/// from a text that was cut there, which `serde_json` refuses. The half reads
+/// as U+FFFD, so one such item does not hide its text or close its thread.
+pub(crate) fn parse_stored(text: &str) -> Option<serde_json::Value> {
+    serde_json::from_str(text)
+        .ok()
+        .or_else(|| parse_jval(text).as_ref().map(plain_value))
+}
+
 // ---------------------------------------------------------------------------
 // Snapshot export
 // ---------------------------------------------------------------------------
@@ -1372,7 +1399,7 @@ pub fn live_streams(
     if heads.is_empty() {
         let seed = match seed_raw {
             None => Some(serde_json::json!({})),
-            Some(raw) => serde_json::from_str::<serde_json::Value>(raw).ok(),
+            Some(raw) => parse_stored(raw),
         };
         if !include_tails {
             return Ok(seed);

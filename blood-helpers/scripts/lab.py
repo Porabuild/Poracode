@@ -23,6 +23,7 @@ STACK = ("credstore", "usage-scanner", "relay-server", "git-helper", "mcp-relay"
 # The remaining helpers are leaves. A host never starts them as one group, and
 # four of them exist on some systems only.
 TARGETS = {**dict.fromkeys((*STACK, "hook", "chrome-native-host"), ("darwin", "linux", "windows")),
+           "hostdb-writer": ("darwin", "linux", "windows"),
            "wslfs": ("linux",), "wslexec": ("linux",),
            "service-launcher": ("windows",), "pty-job-owner": ("windows",)}
 HELPERS = tuple(TARGETS)
@@ -31,6 +32,7 @@ GUI = ("usage-scanner", "git-helper", "execd", "hook", "service-launcher", "pty-
 VERSIONED = ("service-launcher", "pty-job-owner")
 NAMES = {h: "poracode-" + ("relay" if h == "relay-server" else h) for h in HELPERS}
 ENTRIES = {h: h.replace("-", "_") + ".main" for h in HELPERS}
+ENTRIES["hostdb-writer"] = "hostdb.main"
 BIN = ROOT / "bin"
 RUST = Path(os.environ.get("RUST_BIN_DIR", NATIVE / "target/release")).resolve()
 WINDOWS = os.name == "nt"
@@ -92,6 +94,8 @@ DRIVERS = {
               "executor_boundaries.py", "host_stack.py", "fixtures/execd_child.py"),
     "hook": ("loopback.py",),
     "chrome-native-host": (),
+    "hostdb-writer": ("sqlite_deps.py", "nfkc_tables.py", "fixtures/hostdb_schema.rs", "fixtures/hostdb_schema.blood",
+                      *sorted(p.name for p in (ROOT / "scripts").glob("hostdb_*.py"))),
     "wslfs": (),
     "wslexec": ("wsl_commands.py", "wsl_daemon.py", "wsl_watch.py", "wsl_bridge.py"),
     "service-launcher": (),
@@ -129,10 +133,10 @@ def source_paths(helper, rust=False):
             paths.update(p for p in (NATIVE / folder).rglob("*") if p.is_file() and
                          p.suffix in {".rs", ".toml", ".c", ".h", ".sh", ".json", ".ico", ".mjs"})
         return paths
-    paths = {ROOT / "package.lock", ROOT / "workspace.blood"}
+    paths = {ROOT / "package.lock", ROOT / "workspace.blood", ROOT / "blood-lint.json"}
     scripts = {"lab.py", "hostd.py", "differential_verify.py", "build.py", "windows_release.py", "windows_clang.c", "rust_contracts.py",
                "linux_release.py", "libraries.py", "git_deps.py", "curl_deps.py"}
-    if helper not in ("relay-server", *VERSIONED):
+    if helper not in ("relay-server", "hostdb-writer", *VERSIONED):
         scripts.add("original_cases.py")
     if helper in STACK and helper != "credstore":
         scripts.add("rpc.py")
@@ -333,8 +337,11 @@ def running(argv, cwd, env, *, pass_fds=()):
 
 
 class Pair:
-    def __init__(self, helper):
+    """The two builds of one helper. `alone` is for a run that leaves no receipt and has no host."""
+
+    def __init__(self, helper, alone=False):
         self.helper = helper
+        self.alone = alone
         self.rust = executable(RUST, helper)
         self.blood = executable(BIN, helper)
         for binary in (self.rust, self.blood):
@@ -343,7 +350,7 @@ class Pair:
         require(digest(self.rust) != digest(self.blood), "identical binary supplied as both implementations")
         self.source = sources(helper)
         self.reference = sources(helper, True)
-        self.binaries = (digest(self.rust), digest(self.blood), digest(executable(RUST, "hostd")))
+        self.binaries = (digest(self.rust), digest(self.blood), None if alone else digest(executable(RUST, "hostd")))
         self.stack = None
         self.cases = {}
         self.arch = None
@@ -399,9 +406,11 @@ class Pair:
                 return obj
         hello = self.compare("hello", probe)
         self.identity = hello
-        self.arch = hello["arch"]
+        # The storage writer does not name its system. The image does.
+        self.arch = hello.get("arch") or ("arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x64")
         if WINDOWS:
             require(self.arch == "x64", "expected Windows x64 helper")
             identical("Windows PE subsystem", windows_subsystem(self.rust), windows_subsystem(self.blood))
-            windows_subsystem(executable(RUST, "hostd"))
+            if not self.alone:
+                windows_subsystem(executable(RUST, "hostd"))
         return hello

@@ -1,0 +1,31 @@
+namespace hostdb.reads
+
+pub struct Notes { pub project: str, pub doc: Option<str>, pub todos: Option<str>, pub updated: str, pub revision: Option<str> }
+
+pub fn stored_notes(conn: hostdb.Db, project: str) -> Option<Notes> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.query("SELECT project_id,doc,todos,updated_at,revision FROM project_notes WHERE project_id=?", [.Text(project)])?
+    defer rows.end()
+    if !rows.next()? { return .None }
+    .Some(Notes { project: rows.text(0)?, doc: rows.text_opt(1)?, todos: rows.text_opt(2)?, updated: rows.text(3)?, revision: rows.text_opt(4)? })
+}
+// The revision is a hash of the stored bytes, not of the parsed document.
+pub fn notes_revision(n: Notes) -> str needs { oscrypto.Native } {
+    let stored = hostdb.J.Arr([.maybe(n.revision), .string(n.updated), .maybe(n.doc), .maybe(n.todos)])
+    hostdb.sha256_hex(stored.script())
+}
+pub fn notes_value(n: Notes) -> hostdb.J needs { oscrypto.Native } {
+    let todos = hostdb.read_json(n.todos ?? "") ?? hostdb.J.array()
+    hostdb.record([("projectId", .string(n.project)), ("doc", hostdb.read_json(n.doc ?? "") ?? .Null), ("todos", if todos.is_array() { todos } else { .array() }),
+                   ("updatedAt", .string(n.updated)), ("revision", .Str(notes_revision(n)))])
+}
+pub fn project_notes(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    let id = hostdb.need_text(params, "projectId")?
+    conn.begin_deferred()?
+    defer conn.finish()
+    if params.is_true("requireProject") {
+        if !conn.has_project(id)? { fail hostdb.Fault { code: "project_not_found", message: "Project not found." } }
+    }
+    let found = stored_notes(conn, id)?
+    conn.commit()?
+    if found is .Some(n) { notes_value(n) } else { .Null }
+}

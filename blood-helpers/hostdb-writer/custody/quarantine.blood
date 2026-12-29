@@ -1,0 +1,120 @@
+namespace hostdb.custody
+
+// The outcomes that a launch or a retirement can end with.
+pub const LEGACY_UNVERIFIED: str = "legacy-unverified-predispatch-v2"
+pub const NOT_ADMITTED: str = "executor-not-admitted-v1"
+pub const NOT_ATTEMPTED: str = "supervisor-not-attempted-v1"
+pub const INVENTORY_NOT_ADMITTED: str = "executor-inventory-not-admitted-v1"
+pub const INVENTORY_RETIRED: str = "executor-inventory-retired-v1"
+pub const WSL_INVENTORY_RETIRED: str = "wslexec-inventory-retired-v1"
+pub const RETIRED: str = "retirement-proof-v1"
+pub const EXECUTOR_RETIRED: str = "executor-retirement-proof-v1"
+
+pub const QUARANTINED: str = "Execution scope has quarantined executor evidence"
+
+// A retired claim without proof. Parameters 1 to 8 are `markers`, in order.
+pub const UNPROVEN: str = r#"c.state='retired' AND NOT (
+    (o.state='rejected' AND o.operation_seq IS NULL AND c.executor_instance_id IS NULL
+    AND COALESCE(o.outcome,'')<>?1) OR
+    (o.state='rejected' AND COALESCE(o.outcome,'') IN (?2,?3) AND c.executor_instance_id IS NOT NULL
+    AND o.operation_seq IS NOT NULL AND c.lease_id IS NOT NULL AND c.root_epoch IS NOT NULL
+    AND EXISTS(SELECT 1 FROM execution_operations r WHERE r.execution_generation_id=c.execution_generation_id
+    AND r.kind='retire' AND r.state='completed')) OR
+    (o.state='rejected' AND COALESCE(o.outcome,'')=?4 AND c.executor_instance_id IS NOT NULL
+    AND o.operation_seq IS NOT NULL AND c.lease_id IS NOT NULL AND c.root_epoch IS NOT NULL) OR
+    (o.state='completed' AND COALESCE(o.outcome,'')=?5 AND c.executor_instance_id IS NOT NULL
+    AND o.operation_seq IS NOT NULL AND c.lease_id IS NOT NULL AND c.root_epoch IS NOT NULL) OR
+    (o.state='completed' AND COALESCE(o.outcome,'')=?6 AND c.executor_kind='wslexec-v2') OR
+    (o.state<>'rejected' AND EXISTS(SELECT 1 FROM execution_operations r
+    WHERE r.execution_generation_id=c.execution_generation_id AND r.kind='retire'
+    AND r.state='completed' AND r.outcome=CASE WHEN c.executor_instance_id IS NULL THEN ?7 ELSE ?8 END)
+    AND (c.executor_instance_id IS NULL OR (o.operation_seq IS NOT NULL AND c.lease_id IS NOT NULL AND c.root_epoch IS NOT NULL)))
+    )"#
+pub fn markers() -> [str; 8] {
+    [LEGACY_UNVERIFIED, NOT_ADMITTED, NOT_ATTEMPTED, INVENTORY_NOT_ADMITTED, INVENTORY_RETIRED, WSL_INVENTORY_RETIRED, RETIRED, EXECUTOR_RETIRED]
+}
+
+// Whether evidence blocks the scope. A managed session keeps an index of the
+// unproven retirements, which this uses when it is there.
+pub fn is_quarantined(db: hostdb.Db, scope: str, excluded: Option<str>, include_global: bool) -> bool needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let managed = db.holds("SELECT EXISTS(SELECT 1 FROM sqlite_temp_schema WHERE type='table' AND name='managed_unproven_retirements')", [])?
+    let retired = if managed { "EXISTS(SELECT 1 FROM temp.managed_unproven_retirements WHERE scope_key=?9)" } else {
+        "EXISTS(SELECT 1 FROM execution_claims c JOIN execution_operations o
+            ON o.execution_generation_id=c.execution_generation_id AND o.kind='launch'
+            WHERE c.scope_key=?9 AND $UNPROVEN)"
+    }
+    let names = markers()
+    let args = hostdb.reads.text_args(names)
+    args.push(.Text(scope))
+    args.push(hostdb.text_or_null(excluded))
+    args.push(hostdb.flag(include_global))
+    let rows = db.cached("SELECT EXISTS(SELECT 1 FROM executor_quarantined_scopes WHERE scope_key=?9)
+        OR EXISTS(SELECT 1 FROM inventory_v6_quarantine WHERE scope_key=?9)
+        OR EXISTS(SELECT 1 FROM executor_rejected_constraints WHERE scope_key=?9
+        AND (?10 IS NULL OR execution_generation_id<>?10))
+        OR EXISTS(SELECT 1 FROM executor_contradictions c WHERE (?11=1 AND c.global=1)
+        OR EXISTS(SELECT 1 FROM executor_contradiction_scopes s
+        WHERE s.contradiction_id=c.id AND s.scope_key=?9))
+        OR ${retired}", args)?
+    defer rows.end()
+    rows.expect()?
+    rows.flag(0)?
+}
+pub fn refuse_quarantined(db: hostdb.Db, scope: str) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if is_quarantined(db, scope, .None, true)? { fail hostdb.failed(QUARANTINED) }
+}
+
+pub fn recovery_blocked(db: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let .Some(scopes) = params.array_at("recoveryScopes") else { fail hostdb.failed("Invalid recovery scopes") }
+    for scope in scopes { if !scope.is_str() { fail hostdb.failed("Invalid recovery scopes") } }
+    let local = params.copy_at("recoveryScopes").serde()
+    let names = markers()
+    let args = hostdb.reads.text_args(names)
+    args.push(.Text(local))
+    hostdb.J.strings(db.texts("SELECT scope_key FROM execution_claims WHERE state IN ('reconciling','unresolved')
+        OR (state<>'retired' AND scope_key IN (SELECT value FROM json_each(?9)))
+        UNION SELECT scope_key FROM executor_quarantined_scopes
+        UNION SELECT scope_key FROM inventory_v6_quarantine
+        UNION SELECT scope_key FROM executor_rejected_constraints
+        UNION SELECT scope_key FROM executor_contradiction_scopes
+        UNION SELECT c.scope_key FROM execution_claims c JOIN execution_operations o
+        ON o.execution_generation_id=c.execution_generation_id AND o.kind='launch'
+        WHERE $UNPROVEN ORDER BY 1", args)?)
+}
+
+pub fn control_keys(db: hostdb.Db) -> Vec<str> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    db.texts("SELECT control_key FROM executor_instances WHERE control_key IS NOT NULL UNION SELECT control_key FROM executor_provisions", [])?
+}
+
+pub struct Blocked { pub scope: str, pub generation: str }
+// Keep the evidence without the control keys of executors. No scopes means that
+// it blocks everything.
+pub fn record_contradiction(db: hostdb.Db, executor: str, reason: str, evidence: hostdb.J, scopes: [Blocked]) -> i64
+    needs { hostdb.Engine } fails { hostdb.Fault } {
+    let text = evidence.serde()
+    for key in control_keys(db)? { text = text.replace(key, "[redacted]") }
+    let _ = db.run(r#"INSERT INTO executor_contradictions(executor_instance_id,root_epoch,global,reason,evidence,created_at)
+        VALUES(?1,(SELECT root_epoch FROM execution_authority WHERE id=1),?2,?3,?4,?5)"#,
+        [.Text(executor), hostdb.flag(scopes.len() == 0), .Text(reason), .Text(text), .Int(hostdb.now_ms())])?
+    let id = db.last_rowid()
+    for scope in scopes {
+        let _ = db.run(r#"INSERT INTO executor_contradiction_scopes(contradiction_id,scope_key,execution_generation_id)
+            VALUES(?1,?2,?3)"#,
+            [.Int(id), .Text(scope.scope), .Text(scope.generation)])?
+    }
+    id
+}
+
+// `Local\...` on Windows, or a process group with the generation behind it.
+pub fn is_expected_job(root: str, generation: str, job: str, pid: Option<i64>) -> bool {
+    if job == "Local\\poracode-execd-$root-$generation" { return true }
+    if !job.starts_with("pgid:") { return false }
+    let group = hostdb.own(job[5..job.len()])
+    if hostdb.split_once(group, ":") is .Some(parts) {
+        if parts.1 != hostdb.lowercase(generation) { return false }
+        if parts.0 == "0" { return pid is .None }
+        group = parts.0.clone()
+    }
+    if group.is_empty() || group.starts_with("0") || !is_digits(group) { return false }
+    if pid is .Some(n) { group == "$n" } else { true }
+}

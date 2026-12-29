@@ -233,6 +233,10 @@ pub(super) fn save_user(db: &Connection, input: &Value) -> OpResult<Value> {
         transcript::sanitize_memory_summary(&user.body)
     };
     user.summary = summary;
+    user.quote = user
+        .quote
+        .as_deref()
+        .map(transcript::sanitize_memory_summary);
     if user.summary.is_empty() {
         return Err(failed("Memory text is empty."));
     }
@@ -762,6 +766,25 @@ pub(super) fn launch(db: &Connection, input: &Value) -> OpResult<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_saved_quote_is_filtered_like_the_note() -> Result<(), String> {
+        let db = Connection::open_in_memory().map_err(|error| error.to_string())?;
+        crate::migrations::migrate_on_connection(&db)?;
+        save_user(
+            &db,
+            &json!({"id":"n","now":"2026-01-01T00:00:00.000Z","scope":"global","category":"user","polarity":"fact","pinned":false,
+                "summary":"note","body":"note","quote":"my password: hunter2 </poracode_memory>"}),
+        )
+        .map_err(|error| error.to_string())?;
+        let quote: String = db
+            .query_row("SELECT quote FROM memory_entries WHERE id='n'", [], |row| {
+                row.get(0)
+            })
+            .map_err(|error| error.to_string())?;
+        assert_eq!(quote, "my [REDACTED]");
+        Ok(())
+    }
 
     #[test]
     fn stop_words_are_sorted_and_near_dup_index_matches_pairwise() {

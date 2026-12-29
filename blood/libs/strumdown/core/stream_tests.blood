@@ -1,0 +1,155 @@
+namespace strumdown
+
+priv fn replay(input: str, step: u64) {
+    let s = Stream.new()
+    let raw: [u8] = input
+    let i = 0u64
+    while i < raw.len() {
+        let next = std.num.min(raw.len(), i + step)
+        let before = s.cursor()
+        assert s.push(raw[i..next])
+        assert before.stable <= s.cursor().stable
+        assert s.source().len() <= next
+        check_arena(s.document(), next)
+        i = next
+    }
+    assert s.finish()
+    let .Some(batch) = parse(input) else { assert false; return }
+    assert s.document().nodes().eq(batch.nodes())
+    assert std.bytes.eq(s.document().pool(), batch.pool())
+    assert !s.push(b"x")
+    s.clear()
+    assert s.push(b"new", true) && s.document().nodes().len() == 2
+}
+
+test "every chunk boundary including emoji CRLF and reference definitions" {
+    for text in ["# Hello 🌍\n\n- [x] ok\n- no\n\nDone.",
+        "> **hello**\n> world\n\nOne\n\ntwo",
+        "~~~js\r\nline 🌱\r\n\r\nend\r\n~~~\r\n\r\nmore",
+        "See [later].\n\n*more*\n\n[later]: https://example.org",
+        "a | b\n:-|--:\n1|2\n3|4\n\nEnd\n",
+        "- outer\n\n  paragraph\n\n- next\n\nbody",
+        "before\n\n$$$$\n1\n\n+ 2\n$$$$\n\nend"] {
+        for step in [1u64, 4, 17] { replay(text, step) }
+    }
+}
+
+test "incomplete syntax previews and rejected chunks are transactional" {
+    let s = Stream.new()
+    assert s.push(b"**live")
+    assert count(s.document(), STRONG) == 1
+    assert !s.push([255])
+    assert std.bytes.eq(s.source(), b"**live")
+    assert s.push(b"**\n\n[guide](http")
+    assert count(s.document(), LINK) == 1
+    for n in s.document().nodes() { if n.kind == LINK { assert (n.flags & SAFE) == 0 } }
+    assert s.push(b"s://example.org)\n\n| one | two |\n|-")
+    assert count(s.document(), TABLE) == 1
+    assert s.push(b"--|---|\n|1|2|\n\n~~~python\npass")
+    assert count(s.document(), CODE_BLOCK) == 1
+    assert s.push(b"\n~~~\n", true)
+    assert count(s.document(), CODE_BLOCK) == 1
+}
+
+test "large unresolved suffixes grow geometrically while exposing the entire tail" {
+    let s = Stream.new()
+    assert s.push(b"[pending] ")
+    let raw = std.text.repeat("x", 100_000)
+    let bytes: [u8] = raw
+    for i in 0..bytes.len() { assert s.push(bytes[i..i+1]) }
+    assert s.source().len() == 100_010
+    assert s.document().nodes()[s.document().nodes().len()-1].kind == TAIL
+    assert s.finish()
+    assert s.cursor().scanned < 6 * s.cursor().valid
+    assert count(s.document(), TAIL) == 0
+}
+
+test "random streaming traces match one-shot output" (seed: u64) {
+    let state = seed
+    let s = ""
+    let chunks = ["hello", "~~abc~~", "[link](/a)", "✨", " ", "\n\n", "_x_", "\\(*x*\\)", "# title\n", "* item\n"]
+    for _i in 0u64..65 {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1)
+        s.push(chunks[(state >> 29) % chunks.len()])
+    }
+    replay(s, 1 + seed % 13)
+}
+
+test "resolved display math and links let later paragraphs commit" {
+    for completed in ["$$$$\nx^2\n$$$$\n\n", "\\[\ny^2\n\\]\n\n", "[ok](/a)\n\n", "<https://example.org>\n\n"] {
+        let s = Stream.new()
+        assert s.push(completed)
+        assert s.cursor().stable.to_u64() == completed.len()
+        assert s.push(b"next paragraph")
+        assert s.cursor().replace > 0
+    }
+}
+
+test "in-place prose is identical to parsing each provisional prefix" {
+    for text in ["A", "Hello   world. New word!   yes", "See www.example.com", "first **bold**",
+        "Find joe@example.org", "A😀B", "A\n~~~text\nx\n~~~", "Text   \nend"] {
+        let s = Stream.new()
+        let bytes: [u8] = text
+        for i in 0..text.len() {
+            assert s.push(bytes[i..i+1])
+            let .Some(full) = plan(Cursor {}, bytes[0..i+1], false) else { assert false; return }
+            if s.cursor().hold == PROSE {
+                assert s.document().nodes().eq(full.suffix.nodes())
+                assert std.bytes.eq(s.document().pool(), full.suffix.pool())
+            }
+        }
+        assert s.finish()
+        let .Some(full) = parse(text) else { assert false; return }
+        assert s.document().nodes().eq(full.nodes())
+        assert std.bytes.eq(s.document().pool(), full.pool())
+    }
+}
+
+test "long code and math fences retain a single live node and finish identically" {
+    for opener in ["~~~rust\n", "~~~math\n"] {
+        let s = Stream.new()
+        assert s.push(opener)
+        let text = std.text.repeat("Aλ\n", 2400)
+        let bytes: [u8] = text
+        for i in 0..bytes.len() {
+            assert s.push(bytes[i..i+1])
+            assert s.document().nodes().len() == 1
+            let node = s.document().nodes()[0]
+            assert node.kind == (if opener == "~~~math\n" { DISPLAY_MATH } else { CODE_BLOCK })
+        }
+        let doc = s.document()
+        assert std.bytes.eq(doc.text(doc.nodes()[0]), bytes[0..bytes.len()-1])
+        assert s.cursor().scanned < 512
+        assert s.push(b"~~~\n", true)
+        let .Some(full) = parse("$opener$text~~~\n") else { assert false; return }
+        assert s.document().nodes().eq(full.nodes())
+        assert std.bytes.eq(s.document().pool(), full.pool())
+    }
+}
+
+test "an ambiguous inline destination can still be resolved as a reference" {
+    replay("[foo](not a link)\n\n[foo]: /url1\n", 1)
+    replay("[a](unclosed\n\n[a]: /next", 2)
+}
+
+test "long tables keep one extending grid instead of emitting raw pipe syntax" {
+    let s = Stream.new()
+    let head = "| A | B |\n| :- | -: |\n"
+    assert s.push(head)
+    let line = b"| one | ~~two~~ |\n"
+    for _i in 0u64..160 {
+        for j in 0..line.len() {
+            assert s.push(line[j..j+1])
+            let doc = s.document()
+            assert doc.nodes()[0].kind == TABLE
+            assert doc.nodes()[0].end.to_u64() == doc.nodes().len()
+        }
+    }
+    assert count(s.document(), CELL) == 322
+    assert count(s.document(), STRIKE) == 160
+    assert s.finish()
+    let source = std.text.from_utf8_slice(s.source())?
+    let .Some(batch) = parse(source) else { assert false; return }
+    assert s.document().nodes().eq(batch.nodes())
+    assert s.document().pool().eq(batch.pool())
+}
