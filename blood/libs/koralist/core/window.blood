@@ -1,0 +1,140 @@
+namespace koralist
+
+@derive(Copy)
+pub struct Row {
+    pub index: u64
+    pub key: u64
+    pub top: f64
+    pub height: f64
+    pub heading: bool
+    priv before: u64
+}
+
+@derive(Copy)
+priv enum Seek {
+    Index { i: u64 }
+    Heading { ordinal: u64 }
+    Point { px: f64, upper: bool }
+}
+
+// All three order statistics share a single walk. At an exact boundary,
+// the first visible row is on its right, the last visible row on its left.
+priv fn seek(t: [Slot], by: Seek) -> Option<Row> {
+    let at = root(t)
+    let top = 0.0f64
+    let index = 0u64
+    let before = 0u64
+    let depth = 0u64
+    while at != 0 {
+        depth += 1
+        if depth > 36 || !valid_cell(t, at) { return .None }
+        let cell = t[at]
+        let l = t[cell.left.to_u64()]
+        let start = top + l.sum
+        let rank = index + l.count.to_u64()
+        let marks = before + l.headings.to_u64()
+        let earlier = match by {
+            .Index(i) => i < rank
+            .Heading(k) => k < marks
+            .Point { px, upper } => px < start || (upper && px == start)
+        }
+        if earlier {
+            at = cell.left.to_u64()
+            continue
+        }
+        let end = start + cell.height
+        let found = match by {
+            .Index(i) => i == rank
+            .Heading(k) => k == marks && cell.heading == 1
+            .Point { px, upper } => px < end || (upper && px == end)
+        }
+        if found {
+            return .Some(Row {
+                index: rank, key: cell.key, top: start, height: cell.height,
+                heading: cell.heading == 1, before: marks
+            })
+        }
+        index = rank + 1
+        before = marks + cell.heading.to_u64()
+        top = end
+        at = cell.right.to_u64()
+    }
+    .None
+}
+
+@derive(Copy)
+pub struct Sticky {
+    pub row: Row
+    pub y: f64
+}
+
+priv fn sticky(t: [Slot], first: Row, top: f64) -> Option<Sticky> {
+    let n = first.before
+    if first.heading { n += 1 }
+    if n == 0 { return .None }
+    let .Some(row) = seek(t, .Heading(n - 1)) else { return .None }
+    let y = 0.0f64
+    if n < t[root(t)].headings.to_u64() {
+        if seek(t, .Heading(n)) is .Some(next) {
+            y = std.f64.min(0.0, next.top - top - row.height)
+        }
+    }
+    .Some(Sticky { row, y })
+}
+
+/// Both ranges are half-open. offset is measured in the first visible row,
+/// independent of overscan. Total and scroll coordinates stay double precision.
+pub struct Window {
+    pub first: u64 = 0
+    pub end: u64 = 0
+    pub start: u64 = 0
+    pub stop: u64 = 0
+    pub top: f64 = 0.0
+    pub offset: f64 = 0.0
+    pub total: f64 = 0.0
+    pub sticky: Option<Sticky> = .None
+}
+
+priv fn limit(t: [Slot], viewport: f64) -> f64 {
+    std.f64.max(0.0, t[root(t)].sum - viewport)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn visible(t: [Slot], scroll: f64, viewport: f64, overscan: u64) -> Window {
+    let total = t[root(t)].sum
+    let n = t[root(t)].count.to_u64()
+    let top = std.f64.clamp(scroll, 0.0, limit(t, viewport))
+    if n == 0 || viewport <= 0.0 { return Window { total, top } }
+    let .Some(head) = seek(t, .Point { px: top, upper: false }) else { return Window { total, top } }
+    let end = n
+    if top + viewport < total {
+        if seek(t, .Point { px: top + viewport, upper: true }) is .Some(tail) {
+            end = tail.index + 1
+        }
+    }
+    Window {
+        first: head.index, end, start: head.index.saturating_sub(overscan),
+        stop: end + std.num.min(overscan, n - end), top, offset: top - head.top,
+        total, sticky: sticky(t, head, top)
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Align { Start, Center, End, Auto }
+
+priv fn target(t: [Slot], index: u64, align: Align, top: f64, viewport: f64) -> Option<f64> {
+    let .Some(r) = seek(t, .Index(index)) else { return .None }
+    let end = r.top + r.height
+    let to = match align {
+        .Start => r.top
+        .Center => r.top + (r.height - viewport) * 0.5
+        .End => end - viewport
+        .Auto => {
+            if r.height > viewport && r.top <= top && end >= top + viewport { top }
+            else if end >= top + viewport && r.height <= viewport { end - viewport }
+            else if r.top <= top || end >= top + viewport { r.top }
+            else { top }
+        }
+    }
+    .Some(std.f64.clamp(to, 0.0, limit(t, viewport)))
+}

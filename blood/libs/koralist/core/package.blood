@@ -1,0 +1,12 @@
+Package {
+    name: "koralist"
+    version: "0.1.0"
+    caps: []
+    ffi: Ffi {
+        symbols: [
+            "koralist_abi_version", "koralist_slot_bytes", "koralist_init",
+            "koralist_frame", "koralist_change", "koralist_jump",
+            "koralist_navigate", "koralist_step", "koralist_allocs"
+        ]
+    }
+}

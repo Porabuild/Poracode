@@ -1,0 +1,107 @@
+namespace koralist
+
+/// Insert before index (len appends), remove at index, replace a
+/// measurement or toggle the section marker. A failed edit is atomic.
+@derive(Copy)
+pub enum Edit {
+    Insert { height: f64 }
+    Remove
+    Measure { height: f64 }
+    Heading { enabled: bool }
+}
+
+priv fn allowed(t: [Slot], i: u64, change: Edit) -> bool {
+    let n = t[root(t)].count.to_u64()
+    match change {
+        .Insert(h) => i <= n && n < MAX_ROWS && valid_height(h) && t[1].key < std.u64.MAX
+        .Measure(h) => i < n && valid_height(h)
+        _ => i < n
+    }
+}
+
+// Capture the anchor before any rotations. An edit above it changes its
+// absolute start, never its local pixel. Deleting the anchor reveals its
+// successor. Shrinking it past the reading point clips to its last subpixel.
+priv fn apply_edit(mut t: [Slot], i: u64, change: Edit, scroll: f64, view: f64, pinned: bool) -> f64 {
+    let at = root(t)
+    let top = std.f64.clamp(scroll, 0.0, limit(t, view))
+    let anchor = seek(t, .Point { px: top, upper: false })
+    let head = at.to_u32()
+    match change {
+        .Insert(h) => {
+            let node = allocate(mut t, h)
+            head = put(mut t, at, i, node)
+        }
+        .Remove => head = erase(mut t, at, i)
+        _ => revise(mut t, at, i, change)
+    }
+    t[1].left = head
+    let bottom = limit(t, view)
+    if pinned { return bottom }
+    let .Some(a) = anchor else { return std.f64.min(top, bottom) }
+    let index = a.index
+    let local = top - a.top
+    if change is .Insert(_) && i <= index { index += 1 }
+    if change is .Remove {
+        if i < index { index -= 1 }
+        else if i == index { local = 0.0 }
+    }
+    let .Some(row) = seek(t, .Index(index)) else { return bottom }
+    if local >= row.height { local = row.height - 0.015625 }
+    std.f64.min(bottom, row.top + local)
+}
+
+/// Owns one timeline. No global selection, measurement cache or host state.
+pub struct List {
+    priv slots: Vec<Slot>
+    priv top: f64 = 0.0
+    priv viewport: f64
+    priv follow: bool = false
+    priv pinned: bool = false
+    priv velocity: f64 = 0.0
+}
+
+pub fn List.new(heights: [f64], viewport: f64) -> Option<List> {
+    if !valid_input(heights) || !valid_view(viewport) { return .None }
+    let slots = Vec.filled(heights.len() + 2, Slot {})
+    initialize(mut slots, heights)
+    .Some(List { slots: move slots, viewport })
+}
+
+pub fn List.len(l: List) -> u64 { l.slots[root(l.slots)].count.to_u64() }
+pub fn List.total(l: List) -> f64 { l.slots[root(l.slots)].sum }
+pub fn List.scroll_top(l: List) -> f64 { l.top }
+pub fn List.height(l: List) -> f64 { l.viewport }
+pub fn List.pinned(l: List) -> bool { l.pinned }
+
+pub fn List.row(l: List, index: u64) -> Option<Row> {
+    seek(l.slots, .Index(index))
+}
+
+pub fn List.window(l: List, overscan: u64 = 0) -> Window {
+    visible(l.slots, l.top, l.viewport, overscan)
+}
+
+pub fn List.edit(mut l: List, index: u64, change: Edit) -> bool {
+    if !allowed(l.slots, index, change) { return false }
+    if change is .Insert(_) && l.slots[1].right == 0 {
+        l.slots.push(Slot {})
+    }
+    l.top = apply_edit(mut l.slots, index, change, l.top, l.viewport, l.pinned)
+    true
+}
+
+pub fn List.prepend(mut l: List, heights: [f64]) -> bool {
+    if !valid_input(heights) || heights.len() > MAX_ROWS - l.len() ||
+        heights.len() > std.u64.MAX - l.slots[1].key { return false }
+    // A batch loaded into an empty list has no reading anchor. Do not
+    // adopt an intermediate row as the anchor of the entire first page.
+    let first_page = l.len() == 0 && !l.pinned
+    let n = heights.len()
+    while n > 0 {
+        n -= 1
+        let _ = l.edit(0, .Insert(heights[n]))
+    }
+    if first_page { l.top = 0.0 }
+    true
+}

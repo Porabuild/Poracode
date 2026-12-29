@@ -1,0 +1,63 @@
+namespace koralist.ui
+
+/// Bubble an unconsumed wheel at either edge to the outer scroller.
+@derive(Copy)
+pub enum Action {
+    Scroll { top: f64 }
+    Navigate { key: koralist.Key }
+}
+
+priv fn reply<Msg>(move event: ui.InputEvent, top: f64, bottom: f64, send: Action -> Msg) -> ui.Reply<Msg> {
+    if event.mods.cmd || event.mods.ctrl || event.mods.opt { return .Pass }
+    if event.kind is .Wheel { dy, .. } && dy.is_finite() {
+        let next = std.f64.clamp(top + dy.to_f64(), 0.0, bottom)
+        if top != next { return .Send(send(.Scroll(next))) }
+    }
+    if event.kind is .Key { key, .. } {
+        let nav: koralist.Key = match key {
+            .Up => .Up
+            .Down => .Down
+            .Home => .Home
+            .End => .End
+            .PageUp => .PageUp
+            .PageDown => .PageDown
+            _ => return .Pass
+        }
+        return .Send(send(.Navigate(nav)))
+    }
+    .Pass
+}
+
+/// Render the overscanned range in stable keyed slots. The last callback
+/// argument distinguishes the pinned copy from the original in-flow header.
+pub fn viewport<Msg>(mut v: ui.View<Msg>, key: str, list: koralist.List,
+    width: f32, overscan: u64, send: Action -> Msg,
+    draw: (mut ui.View<Msg>, move koralist.Row, move bool) -> ()) {
+    if !width.is_finite() || width <= 0.0 || list.height() <= 0.0 { return }
+    let w = list.window(overscan)
+    let sticky: Option<ui.Sticky> = match w.sticky {
+        .Some(s) => .Some(ui.Sticky { row: s.row.index, y: s.y.to_f32() })
+        .None => .None
+    }
+    let at = ui.ListAt {
+        first: w.start, end: w.stop, anchor: w.first, top: -w.offset.to_f32(),
+        sticky, count: list.len()
+    }
+    let style = v.style(ui.Style { clip_children: true })
+    let group = v.open_list(key, ui.Box { w: .Fixed(width), h: .Fixed(list.height().to_f32()), style }, at)
+    for i in w.start..w.stop {
+        if list.row(i) is .Some(row) {
+            let item = v.open_stack_ix(row.key, ui.Box { h: .Fixed(row.height.to_f32()) })
+            draw(mut v, move row, false)
+            v.end(move item)
+        }
+    }
+    if w.sticky is .Some(s) {
+        let pin = v.open_stack_at("sticky", s.row.key, ui.Box { h: .Fixed(s.row.height.to_f32()) })
+        draw(mut v, s.row, true)
+        v.end(move pin)
+    }
+    v.end(move group)
+    let bottom = std.f64.max(0.0, w.total - list.height())
+    v.on_input { move event => reply(move event, w.top, bottom, send) }
+}

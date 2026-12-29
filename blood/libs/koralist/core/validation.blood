@@ -1,0 +1,73 @@
+namespace koralist
+
+// An arena is opaque live state, not a deserialization format. Validate its
+// extent and each foreign path before following indices or rotating a node.
+// Bounds on depth + decreasing levels prevent a damaged cycle hanging Wasm.
+priv fn in_arena(t: [Slot], id: u32) -> bool {
+    id == 0 || (id >= 2 && id < t[1].count)
+}
+
+priv fn valid_cell(t: [Slot], at: u64) -> bool {
+    if at == 0 { return true }
+    let x = t[at]
+    if x.level == 0 || x.level > 36 || x.count.to_u64() > MAX_ROWS ||
+        !in_arena(t, x.left) || !in_arena(t, x.right) ||
+        x.heading > 1 || !valid_height(x.height) || x.key == 0 ||
+        x.key >= t[1].key || (x.left != 0 && x.left == x.right) { return false }
+    let a = t[x.left.to_u64()]
+    let b = t[x.right.to_u64()]
+    a.level < x.level && b.level < x.level &&
+        x.level == std.num.max(a.level, b.level) + 1 &&
+        std.num.min(a.level, b.level) + 2 >= x.level &&
+        x.count.to_u64() == a.count.to_u64() + b.count.to_u64() + 1 &&
+        x.headings.to_u64() == a.headings.to_u64() + b.headings.to_u64() + x.heading.to_u64() &&
+        x.headings <= x.count && x.sum.is_finite() &&
+        x.sum == a.sum + x.height + b.sum
+}
+
+priv fn valid_arena(t: [Slot]) -> bool {
+    if t.len() < 2 { return false }
+    let meta = t[1]
+    if meta.level != MAGIC || meta.count < 2 || meta.count.to_u64() > t.len() ||
+        meta.count.to_u64() > MAX_ROWS + 2 || !in_arena(t, meta.left) ||
+        !in_arena(t, meta.right) || meta.key == 0 { return false }
+    let nil = t[0]
+    if nil.level != 0 || nil.sum != 0.0 || nil.count != 0 || nil.headings != 0 { return false }
+    if meta.right != 0 {
+        let free = t[meta.right.to_u64()]
+        if free.level != 0 || free.count != 0 || !in_arena(t, free.right) ||
+            free.right == meta.right { return false }
+    }
+    valid_cell(t, root(t))
+}
+
+// A deletion can rotate toward an off-path sibling, with its inner
+// grandchild as pivot. Validate these too, without scanning the subtree.
+priv fn valid_edit(t: [Slot], index: u64, change: Edit) -> bool {
+    let at = root(t)
+    let i = index
+    while at != 0 {
+        if !valid_cell(t, at) { return false }
+        let x = t[at]
+        let l = x.left.to_u64()
+        let r = x.right.to_u64()
+        let n = t[l].count.to_u64()
+        let earlier = i < n || (i == n && change is .Insert(_))
+        let sibling = if earlier { r } else { l }
+        if sibling != 0 {
+            if !valid_cell(t, sibling) { return false }
+            let pivot = if earlier { t[sibling].left } else { t[sibling].right }
+            if !valid_cell(t, pivot.to_u64()) { return false }
+        }
+        if earlier {
+            at = l
+        } else if i > n {
+            at = r
+            i -= n + 1
+        } else if change is .Remove && l != 0 && r != 0 {
+            at = r
+            i = 0
+        } else { return true }
+    }
+    change is .Insert(_)
+}
