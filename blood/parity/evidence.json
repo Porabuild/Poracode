@@ -17073,6 +17073,35 @@
     ],
     "suites": {}
   },
+  "session-retention-after-refusal": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/connection.blood",
+      "packages/state/session_recovery.blood",
+      "packages/protocol/failures.blood",
+      "packages/app_web/session.blood",
+      "packages/app_web/browser/session-custody.js",
+      "packages/app_web/browser/transport.js"
+    ],
+    "checks": [
+      "packages/state/session_recovery_tests.blood#session recovery keeps the live grant and the original unauthorized result on temporary rotation failures",
+      "packages/state/session_recovery_tests.blood#session recovery preserves the successor when the retried operation is unauthorized again",
+      "packages/state/session_recovery_tests.blood#session recovery retires a revoked or superseded owner but never an unrelated exchange",
+      "packages/state/session_recovery_tests.blood#session recovery requires fresh public discovery and the same owner after a bootstrap denial",
+      "packages/protocol/grant_refusal_tests.blood#grant custody distinguishes a token endpoint refusal from policy and upstream errors",
+      "tests/session-resume.test.mjs#the paired client keeps a live grant after policy denials and a retried 401 but forgets explicit revocation",
+      "tests/session-resume.test.mjs#a former tab loses access before exchange when the saved pairing disappears",
+      "tests/session-custody.test.mjs#policy and transport failures preserve the exact stored grant across sibling tabs",
+      "tests/rotation-browser.test.mjs#eight Wasm clients rotate once and keep using the same bearer after the original tab closes"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/tokenRotation.test.ts": {
+        "digest": "589121ac5fda4ddee1642dfe269ff062aaabf222c22a7cc803fef2b24a20da8a",
+        "cases": [13, 14, 15, 16, 17]
+      }
+    }
+  },
   "sidebar-relative-order": {
     "complete": true,
     "features": [],

@@ -24355,9 +24355,15 @@
         "keeps the grant and shows no re-pair state when the refresh exchange is refused by policy, not the grant",
         "keeps the grant when a rotation commits but the retried request still 401s"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "13": ["session-retention-after-refusal"],
+        "14": ["session-retention-after-refusal"],
+        "15": ["session-retention-after-refusal"],
+        "16": ["session-retention-after-refusal"],
+        "17": ["session-retention-after-refusal"]
+      },
+      "verifiedCases": 5,
+      "status": "partial"
     },
     {
       "source": "src/renderer/state/remoteServers/tokenVault.realms.test.ts",
