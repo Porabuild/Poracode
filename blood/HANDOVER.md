@@ -2,9 +2,76 @@
 
 This is a work in progress. The two clients share the v3 schema, session state and HeroUI views. The desktop starts the managed Rust host by default. Only the authenticated host and its supervisor own runtimes and PTYs. The browser uses its paired host. Keep Electron at every width, the desktop PWA at 768 CSS pixels and above, and the compact PWA below 768 as three separate visual references.
 
+## Continue here
+
+This is the resumable plan for another agent, including Antigravity Neon. Keep the assigned worktree on `poracode/noble-badger-1e0fc7ac`. Start in the repository root with the following read-only commands.
+
+```sh
+python3 blood/scripts/resume.py
+git status --short --branch
+git log -10 --oneline -- blood
+python3 blood/scripts/resume.py --pending feature --match view:
+python3 blood/scripts/resume.py --pending suite --match Terminal
+```
+
+Read `AGENTS.md` and `blood/AGENTS.md`. The current checkout, its uncommitted changes and both parity ledgers are authoritative for progress. This note records the last review. The live command prints the actual HEAD, modified and untracked paths, local test locks, kit fingerprint status and exact counts by domain. It also supports `--json`. A partial or planned entry still needs proof. Never restore over newer work or stage someone else's changes.
+
+**Current stage** — Stage 3, composing the shell. The last fully qualified Stage 2 kit is `b0184c4c4d2` with 160/160 comparisons. The current source fingerprint has changed. Requalify all six kit scenes after this batch of shared component edits and before promoting pages or starting new page polish. Full feature and behavioral parity, all three native platforms, both browser backends and the performance gates remain open.
+
+### Current checkpoint
+
+Reviewed through `4c2943c9add` on 2026-12-29. Use the recent commits in the live report for newer work. The eight changes after the expanded kit are listed here in order.
+
+| Commit        | What landed                                                                                                               | Evidence in this checkout                                                                                                                |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `a87ba24b5bc` | Host error localization without putting provider prose or private diagnostics into the shared implementation              | `tmp/blood/root50-build2.log`, 217 guarded cases, 13 catalogs × 5,490 keys                                                               |
+| `dc378e03701` | Workspace and window selection, compact Back vetoes, queued follow-ups, settings write recovery                           | `tmp/blood/stage-next3.log`, 756 guards. `tmp/blood/root50-build2.log`, 62 JS checks and 3 browser and locale checks                     |
+| `e11ab910a08` | Same live news item in each visible draft carousel                                                                        | `tmp/blood/pages-A2.log`, all 12 comparisons ran and the visual gate returned 2                                                          |
+| `63ff835b978` | Keep device workspace IDs out of paired folder registration                                                               | `tmp/blood/hub55-build3.log`, 195 guards. Both folder sizes passed in `tmp/blood/hub55-build5.log`                                       |
+| `b543b99a3f9` | Real host terminal panels, tab-scoped input, no automatic retry after rejection                                           | `tmp/blood/hub55-build5.log`, 22 guards and 3 real browser tests including size, ACK, input echo and close                               |
+| `690c69b9254` | Keep effort and permission controls on an unlisted live model without allowing a new launch                               | `tmp/blood/runtime49-main.log`, 226 guards                                                                                               |
+| `b059189a78b` | Prevent notification and forge broadcasts from restarting replay, add one-use notice actions and browser push suppression | `tmp/blood/pages-A3.log`, 304 guards and 6 JS checks. `tmp/blood/hero56.log`, 22 disposable upstream patches and 41 guards               |
+| `4c2943c9add` | Settle the mock owner's initial reopen before the first native capture                                                    | `tmp/blood/pages-A3.log`, native and Wasm builds succeeded, all 12 page pairs remain red. `tmp/blood/visual-stop.log` recorded `stop:ok` |
+
+These runs overlap. Do not add their case counts or promote an entire component because its isolated controls pass.
+
+### Immediate work, in order
+
+1. **Finish the browser and shared chrome changes in the real checkout.** Check `tmp/blood/panel61-main1.log` and the live lock report before starting another run. This batch includes host-negotiated browser tabs, JPEG presentation, compact Back, sidebar/header geometry, error controls, permission label fitting and project context commands. Keep access through the project menu and shortcuts when removing the native-only terminal action from the PWA. Preserve the editor in the center while the right panel opens and closes. Test the actual WebAssembly app against both a managed owner with a browser service and a standalone host without one. A stale-tab click, dropped scope or lost owner must never publish an old frame. The merged run passed 531/531 guards, 3/3 JS image-surface cases, both builds and all 11 live editor, repository, shortcut, mobile and terminal tests. The managed browser mirror and fresh kit and page comparisons are still required.
+2. **Integrate the thread panels.** The disposable integration at `tmp/blood/header57/blood` combines earlier thread tools, Notes, Devices, vision, workspace, feedback and lifecycle proposals. The first combined run `tmp/blood/header57-guard1.log` passed 325/329. Resolve `device_hub_tests.blood:674` and `thread_docks_tests.blood:176,240,299` against the real compact device view and mounted Notes and Thread Info tabs. Test click, hover, Back, recovery, dirty notes and host rejection of Mark Done. Connect the real frame adapters and persisted preferences, then recheck provider isolation and all shared controls. A data-only test does not qualify a mounted view.
+3. **Review the parallel non-UI batches** without overwriting newer source. The `tmp/blood/portable58` proposal combines history, commands, Git, catalog and protocol behavior. The 1,492-case run in `tmp/blood/state58-guard1.log` had 1,488 passes, four history failures and 22 lint warnings. Corrections from `tmp/blood/fix-62` were folded into the proposal, including one shared project-settings loader. Rerun those guards and lint before landing. The separate `tmp/blood/pure48` snapshot passed 480/480 in `tmp/blood/state48-guard2.log`. Use the later `header57` version of shared Notes, Devices, feedback, sidebar and lifecycle files. Verify and integrate the remaining draft, voice, review and storage groups individually.
+4. **Review the ten independent assertion audits** under `tmp/blood/proof-60/*/{report.md,evidence.json,gaps.json}`. Verify cited production paths and exact assertions before adding entries to `blood/parity/evidence.json`. Prioritize native notification focus, OS delivery, click and sound behavior, browser composer focus, per-host project exclusions, workspace menu roles and failed persistence. No worker evidence is counted automatically. Regenerate both ledgers together using `python3 blood/scripts/check_parity.py --write`, then rerun without `--write`.
+5. **Requalify the kit, then the five shell groups.** Verify Home and Draft, active chat and terminal, Settings, Git and center editor, and PRs, Automations, Pairing and Quick Composer. For a repeated mismatch return to the CSS generator or shared HeroUI adapter. Preserve independent dark and light references for Electron, desktop PWA and compact PWA, including narrow Electron. Keep native `uidiff` control trees, DPR, previous summaries, strict UI, render-tolerant, tokens and states checks. Inspect every changed boxes and crops sheet. Leave tiny aligned raster rounding and Metal font smoothing alone. The most recent dark draft/thread/tools page audit was A3, including 72 newly distinct sheets in `tmp/blood/page-review/A3`. The full-resolution pairs live in `tmp/pr-shots/blood/<scene>/dark/<size>/`, with the first reference set in `tmp/pr-shots/blood-pages/before/`. The sidebar, header actions, footer, permission label and error row remain open.
+6. **Stage 4 follows the shell gates.** Finish each remaining ledger case, the approved reusable libraries and cross-client live host qualification. Require guarded workspace and property tests, 0 steady frame allocations, 120 Hz timings and idle measurements, real isolated Git and PTYs, HTTPS/WSS pin mismatch, convergence and resync, managed admission and standalone attach refusal. Use disposable SwiftVM clones and remove them after testing. Finish with `python3 blood/upstream/check.py`, `python3 blood/scripts/check_parity.py`, `bun run protocol:remote:v3:check` and `bun run check:changed`. Historical timings and binary sizes below are checkpoints only.
+
+### Local continuity and verification
+
+The ignored `tmp/blood/` directory is part of this active handoff. **Switch agents in this same worktree.** Commits travel with Git. Uncommitted files, scratch integrations, reports and screenshots stay local. Keep `tmp/blood/handover/current.zip` as a local fallback for source changes and the audit notes. Its `CONTENTS.json` records the base commit and SHA-256 per entry. Check it with `python3 -m zipfile -t tmp/blood/handover/current.zip`. If recovery is needed, extract to a new directory under `tmp/`, compare hashes first and merge only missing work. The archive excludes host profiles, credentials, binaries, compiler caches and screenshots. Recreate it in this checkout with `python3 tmp/blood/checkpoint63.py` when local work changes.
+
+For scratch proposals use `python3 tmp/blood/merge57.py plan review header57` or substitute `portable58` or `pure48`. The plan leaves tracked files untouched. It identifies overlaps and puts conflicting candidates under `tmp/blood/merge57/`. Review the three-way merge result in a disposable directory with `stage` in place of `plan`. Never indiscriminately apply all batches. Resolve shared `connection`, `events`, `app`, `workspace`, `menus` and `drafts` changes once, preserving later fixes and source assertions. The tool does not verify semantics.
+
+Run one check at a time through the local wrapper. The first block checks the active work and the second block runs only at a stage boundary. For any command the wrapper does not recognize as Blood, explicitly take the shared gate for builds and browser tests.
+
+```sh
+tmp/blood/run blood load . --all-errors
+tmp/blood/run blood check --all-errors
+tmp/blood/run blood lint
+tmp/blood/run python3 tmp/blood/run-check.py node scripts/heavy-run-gate.mjs -- bash -ec 'cd blood && blood test --guard --all-reaching packages/{state,ui_app}/browser*_tests.blood packages/ui_app/{project_context,thread_alerts,runtime_controls,editor_placement}_tests.blood'
+tmp/blood/run python3 tmp/blood/run-check.py node scripts/heavy-run-gate.mjs -- python3 blood/scripts/build.py all
+tmp/blood/run python3 tmp/blood/run-check.py node scripts/heavy-run-gate.mjs -- node --test --test-concurrency=1 blood/tests/{browser-surface,terminal-browser,repository-browser,editor-browser,mobile-workspace,shortcuts}.test.mjs
+```
+
+```sh
+tmp/blood/run python3 tmp/blood/run-check.py node scripts/heavy-run-gate.mjs -- python3 blood/scripts/visual_parity.py --kit
+python3 blood/scripts/kit_gate.py
+tmp/blood/run python3 tmp/blood/run-check.py node scripts/heavy-run-gate.mjs -- python3 blood/scripts/visual_parity.py --scene draft thread tools --theme dark light --size 1440x900 1280x800 390x844
+```
+
+Use a dedicated `PORACODE_BASE_DIR` under `tmp/` for real hosts, keep telemetry off and remove only your own disposable roots. Leave the existing Electron and React clients unchanged. Do not change global settings, edit upstream checkouts, bypass hooks, push or open a PR. Commit verified slices separately on the current branch. All earlier worker assignments are joined. Use the user-approved OpenCode Go DeepSeek V4.1 Flash at max for future Crossagents, with Command Code's latest matching DeepSeek version if OpenCode usage runs out. An agent switch never changes authority.
+
 ## Foundation gates
 
-Stage 2 passed on the recorded source. Stage 3 begins with the draft and active thread. Preserve the staged page implementations and the independent editor and right-panel regions. Use the same native CLI gates on each composed view. Return to the generated tokens or the shared component when a mismatch repeats. A later source change requires a fresh kit receipt before the next stage boundary.
+Stage 2 passed on the recorded source. Stage 3 is in progress on the draft and active thread. Preserve the staged page implementations and the independent editor and right-panel regions. Use the same native CLI gates on each composed view. Return to the generated tokens or the shared component when a mismatch repeats. A later source change requires a fresh kit receipt before the next stage boundary.
 
 The installed `uidiff` 1.0.4 was identified by SHA-256 `005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472`. The same dark 1280×800 desktop PWA Crews pair now reports zero text mismatches, previously 20. The matched-control audit found the search placeholder and fill plus the selected row tint. Its raw artifacts are in `tmp/pr-shots/blood-colors/uidiff104/crews/`. The original 218 comparisons in `tmp/pr-shots/blood-colors/before/` span several earlier commits. Version 1.0.4 sampled 4,241 control pairs and produced 2,220 control-color findings. Treat this set as a diagnostic baseline.
 
@@ -399,6 +466,6 @@ Each row below measures CPU plus submission time in 200 active 1280 × 800 frame
 - Global settings, project settings and desktop-only scanning have individual audits under `tmp/pr-shots/blood/{settings-mcp,project-mcp,settings-mcp-import}/review.md`. Discovery has a working file picker on paired clients. The native modal exposes both visible and accessibility-only checkbox targets. UI differences in the underlying dimmed page remain open.
 - Full comparison sheets and per-pair findings live in `tmp/pr-shots/blood/<scene>/<theme>/<size>/`. Preserve the 3× phone web and 2× desktop captures.
 
-## Resume
+## Local runner fallback
 
 Stay on the assigned branch. Inspect the worktree and the latest ledgers first. While the current external build directory exists, `tmp/blood/run blood check` launches the pinned toolchain with the worktree environment. Use `tmp/blood/run` followed by a command to run other client scripts from the repository root. Use an external `BLOOD_DB` and package cache. Use disposable profile roots under `tmp/`, with telemetry and tracking off. Run checks sequentially and use the repository heavy-run gate for browser, native and VM verification. Rebuild with `python3 blood/scripts/build.py` and inspect the actual clients before expanding the evidence file. The isolated renderer code block correction is commit `b1bc6c367f8`.

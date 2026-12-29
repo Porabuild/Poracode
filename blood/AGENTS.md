@@ -1,3 +1,4 @@
+- On takeover run `python3 blood/scripts/resume.py` and read `blood/HANDOVER.md`. Update the checkpoint after each verified slice or changed blocker, including uncommitted batches and exact resume commands.
 - Check Blood Desktop against Electron's resizable native layout, Blood Web at ≥768 CSS px against the desktop React PWA, and Blood Web at <768 CSS px against the mobile React PWA, including live transitions across the breakpoint.
 - Keep the desktop file editor in the center pane and preserve the selected right panel and its visibility across file opens, tab changes and close. Check both against the running reference.
 - Regenerate shared defaults, schedule zones and Unicode ranges via `node blood/scripts/<defaults|zone-data|case-ranges>.mjs --write` when their source data changes, then run the parity check.
