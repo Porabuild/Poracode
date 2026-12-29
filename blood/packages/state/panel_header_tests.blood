@@ -1,0 +1,91 @@
+namespace state
+
+priv const HEADER_EXAMPLE:[PaneFocusTab;7]=[.Docks,.Terminal,.Files,.Git,.Usage,.Notes,.Browser]
+
+priv fn check_header_items(tabs:[PaneFocusTab],slots:u64,want:[PaneFocusTab],folded:[PaneFocusTab],trigger:bool) -> bool {
+    // The pinned close action consumes the last slot in each example.
+    let width=slots.to_f32()*24.0-6.0
+    let o=panel_overflow(tabs,.Some(width))
+    assert o.shown==want.len() && o.trigger==trigger
+    let i=0u64
+    let j=0u64
+    for tab in tabs {
+        if o.folded(tab) {
+            assert j<folded.len() && folded[j]==tab
+            j+=1
+        } else {
+            assert i<want.len() && want[i]==tab
+            i+=1
+        }
+    }
+    i==want.len() && j==folded.len()
+}
+
+test "panel header keeps the full row while unmeasured and at the exact measured pitch" {
+    let o=panel_overflow(HEADER_EXAMPLE,.None)
+    assert !o.trigger && o.shown==HEADER_EXAMPLE.len()
+    for tab in HEADER_EXAMPLE {assert !o.folded(tab)}
+    assert check_header_items(HEADER_EXAMPLE,8,HEADER_EXAMPLE,[],false)
+    let short=panel_overflow(HEADER_EXAMPLE,.Some(185.99))
+    assert short.trigger && short.shown==5
+}
+
+test "panel header folds lowest priority first, reserves a More slot and preserves caller order" {
+    assert check_header_items(HEADER_EXAMPLE,7,[.Docks,.Terminal,.Files,.Git,.Usage],[.Notes,.Browser],true)
+    assert check_header_items(HEADER_EXAMPLE,5,[.Docks,.Files,.Git],[.Terminal,.Usage,.Notes,.Browser],true)
+    assert check_header_items(HEADER_EXAMPLE,1,[],HEADER_EXAMPLE,false)
+}
+
+test "panel header retains contextual tabs, Devices and pinned controls as the strip narrows" {
+    assert check_header_items([.Subagent,.Docks,.Git],3,[.Docks],[.Subagent,.Git],true)
+    assert check_header_items([.Notes,.Devices],2,[],[.Notes,.Devices],true)
+    assert check_header_items([.Devices,.SideChat,.Ports],2,[.SideChat],[.Devices,.Ports],false)
+    assert check_header_items([.Ports,.Notes,.Devices],4,[.Ports,.Notes,.Devices],[],false)
+    assert check_header_items([.Ports,.Notes,.Devices],3,[.Devices],[.Ports,.Notes],true)
+}
+
+test "panel header remeasures leading content, padding and an independent accessory on a tab swap" {
+    let m=PanelMeasure {row:464.0,right:144.0,leading:80.0,accessory:18.0}
+    assert m.available()==.Some(184.0)
+    m.leading=104.0
+    assert m.available()==.Some(160.0)
+    m.leading=0.0
+    m.accessory=0.0
+    assert m.available()==.Some(294.0)
+    m.left=8.0
+    assert m.available()==.Some(286.0)
+    m.row=0.0
+    assert m.available().is_none()
+}
+
+test "panel header reclaims one empty pill and keeps the overflow indicator on active, split and docked tabs" {
+    let m=PanelMeasure {row:58.0}
+    let tight=m.layout(HEADER_EXAMPLE)
+    assert tight.trigger && tight.shown==0
+    assert tight.active(.Subagent,.None,[])
+    let narrow=PanelMeasure {row:57.0}
+    assert !narrow.layout(HEADER_EXAMPLE).trigger
+    let folded=panel_overflow(HEADER_EXAMPLE,.Some(114.0))
+    assert !folded.active(.Subagent,.Some(.Files),[.Git])
+    assert folded.active(.Git,.Some(.Notes),[])
+    assert folded.active(.Git,.None,[.Terminal])
+    assert folded.active(.Browser,.None,[])
+}
+
+test "panel header never drops a slot or separates a folded control from its trigger while space permits" (seed:u64) {
+    let tabs:Vec<PaneFocusTab>=[]
+    for i in 0..FOLD_ORDER.len() {
+        if ((seed>>i)&1)!=0 {tabs.push(FOLD_ORDER[i])}
+    }
+    let slots=(seed>>11)%13
+    let visible=panel_overflow(tabs.view_of(),.Some(slots.to_f32()*24.0-6.0))
+    let count=0u64
+    let found_visible=false
+    for tab in tabs {
+        if !visible.folded(tab) {found_visible=true;count+=1}
+        else {assert !found_visible}
+    }
+    assert count==visible.shown
+    assert visible.trigger==(slots>1 && tabs.len()+1>slots)
+    assert count+1+(if visible.trigger {1u64} else {0u64})<=std.num.max(1u64,slots)
+}

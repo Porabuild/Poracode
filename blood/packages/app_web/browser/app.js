@@ -50,7 +50,9 @@ const disconnectViewport = observeViewport(
   optionsTarget,
 );
 try {
-  await Promise.all(["Geist", "GeistMono"].map((name) => document.fonts.load(`14px ${name}`)));
+  await Promise.all(
+    ["Geist", "GeistMono", "GeistTabular"].map((name) => document.fonts.load(`14px ${name}`)),
+  );
   const stop = await start({
     dark,
     link,

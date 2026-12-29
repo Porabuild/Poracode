@@ -235,7 +235,7 @@ pub fn workflow_view(s: Model, mut v: ui.View<Msg>, width:f32) {
                 compact_action(mut v,"git",s.catalog.text("Git"),.GitBranch,t,22.0,.Workflow(.Git))
                 compact_action(mut v,"usage",s.catalog.text("Usage"),.Activity,t,22.0,.Workflow(.Usage))
                 v.spacer("air",.Fill,.Hug)
-                compact_action(mut v,"hide",s.catalog.text("Hide panel"),.PanelRight,t,22.0,.Workflow(.Close))
+                rail_glyph(s,mut v,"hide",s.catalog.text("Hide panel"),.PanelRightClose,t,22.0,.Workflow(.Close))
             }
         }
         let fill=if small { t.background } else { t.overlay }

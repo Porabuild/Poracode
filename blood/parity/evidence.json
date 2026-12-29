@@ -17073,6 +17073,77 @@
     ],
     "suites": {}
   },
+  "panel-header-overflow": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/panel_header.blood",
+      "packages/state/panel_strip.blood",
+      "packages/ui_app/panel_navigation.blood",
+      "packages/ui_app/ports_view.blood"
+    ],
+    "checks": [
+      "packages/state/panel_header_tests.blood#panel header keeps the full row while unmeasured and at the exact measured pitch",
+      "packages/state/panel_header_tests.blood#panel header folds lowest priority first, reserves a More slot and preserves caller order",
+      "packages/state/panel_header_tests.blood#panel header retains contextual tabs, Devices and pinned controls as the strip narrows",
+      "packages/state/panel_header_tests.blood#panel header remeasures leading content, padding and an independent accessory on a tab swap",
+      "packages/state/panel_header_tests.blood#panel header reclaims one empty pill and keeps the overflow indicator on active, split and docked tabs",
+      "packages/state/panel_header_tests.blood#panel header never drops a slot or separates a folded control from its trigger while space permits",
+      "packages/state/panel_strip_tests.blood#panel header combines thread information and subagent into one slot with an explicit back action",
+      "packages/state/panel_strip_tests.blood#panel header keeps a narrow device tab active in More and pins its close action"
+    ],
+    "suites": {
+      "src/renderer/components/layout/PanelDock/panelHeaderOverflow.test.ts": {
+        "digest": "b08447995ac59cb8f431a31038033458ecd5c88d1e8680054d6e3118d861a0d5",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8]
+      }
+    }
+  },
+  "panel-path-caption": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/ui_app/panel_file.blood", "packages/ui_app/changes.blood"],
+    "checks": [
+      "packages/ui_app/panel_file_tests.blood#path caption gives the basename priority and fits a leading ellipsis on a long directory",
+      "packages/ui_app/panel_file_tests.blood#path caption retains an entire grapheme or drops the directory when only one trailing glyph fits",
+      "packages/ui_app/panel_file_tests.blood#path caption keeps basename, status and counts independently visible in a virtualized row"
+    ],
+    "suites": {
+      "src/renderer/components/common/PathDisplay.test.tsx": {
+        "digest": "be5e3bf1cf4eaf170fcc895427e0208913212350441654a3e5d01198b1eb81cc",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8]
+      },
+      "src/renderer/components/common/DiffStat.test.tsx": {
+        "digest": "33cc65ce3427c31e598f2ef0ba892c8f6c574b1c8d124d6f61adfc41d5ae8be4",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
+  "panel-split-and-toolbar": {
+    "complete": false,
+    "features": ["component:layout"],
+    "implementation": [
+      "packages/state/panel_strip.blood",
+      "packages/ui_app/panel_split.blood",
+      "packages/ui_app/panel_navigation.blood",
+      "libs/poradrag/core/split.blood",
+      "libs/poradrag/ui/splitter.blood"
+    ],
+    "checks": [
+      "packages/state/panel_strip_tests.blood#panel header combines thread information and subagent into one slot with an explicit back action",
+      "packages/state/panel_strip_tests.blood#panel header keeps a narrow device tab active in More and pins its close action",
+      "libs/poradrag/ui/splitter_tests.blood#splitter keeps its range owner, previews on drag and commits once when released outside",
+      "libs/poradrag/ui/splitter_tests.blood#splitter accepts axis keys and bounds but stays inert when disabled",
+      "tests/kit/ui_app/chrome.blood#isolated kit chrome fills the shell desktop and compact phone without host state",
+      "tests/kit/split.mjs#exerciseSplit"
+    ],
+    "suites": {
+      "src/renderer/components/layout/UnifiedRightPanel.test.tsx": {
+        "digest": "ea128252562ff914aae86a72e2c9146127fcecfa2bb8b17122769c8585c1df5a",
+        "cases": [3, 5, 6, 7]
+      }
+    }
+  },
   "session-retention-after-refusal": {
     "complete": true,
     "features": [],

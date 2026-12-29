@@ -1,0 +1,110 @@
+namespace ui_app
+
+/// The trigger belongs to one measured header. Its open contents follow
+/// the live tab order. An owner switch invalidates all queued key events.
+pub struct PanelMenu {
+    root:ui.Id=ui.Id.none()
+    anchor:ui.Rect=ui.Rect.new(0.0,0.0,0.0,0.0)
+    items:state.FoldedTabs=state.FoldedTabs.empty()
+    index:u64=0
+    epoch:u64=0
+    open:bool=false
+}
+
+@derive(Copy)
+pub enum PanelMenuEvent {
+    Open {root:ui.Id,epoch:u64,items:state.FoldedTabs}
+    Move {root:ui.Id,key:state.PanelMove}
+    Dismiss {root:ui.Id}
+}
+
+fn panel_more_trigger(root:ui.Id) -> ui.Id {
+    root.child("end").child("more").child("action")
+}
+
+priv fn PanelMenu.target(menu:PanelMenu,index:u64) -> ui.Id {
+    let .Some(tab)=menu.items.item(index) else {return ui.Id.none()}
+    menu.root.child("overflow").child("place").child("panel").child("items").child(tab.id()).child("action")
+}
+
+fn PanelMenu.track(mut menu:PanelMenu,root:ui.Id,scene:ui.Scene<Msg>) -> bool {
+    let .Some(rect)=scene.rect_of(panel_more_trigger(root)) else {return false}
+    if root!=menu.root {menu.open=false}
+    menu.root=root
+    menu.anchor=rect
+    if menu.open && scene.rect_of(root.child("overflow").child("place").child("panel")).is_none() {
+        menu.open=false
+    }
+    if menu.open {
+        for i in 0..menu.items.count {
+            if menu.target(i)==scene.focused() {menu.index=i;break}
+        }
+    }
+    true
+}
+
+fn Model.track_panel_menu(mut s:Model,scene:ui.Scene<Msg>) {
+    if !s.ports.open && s.panel_menu.root.is_none() {return}
+    if s.panel_menu.open && s.connection.epoch!=s.panel_menu.epoch {s.panel_menu=PanelMenu {}}
+    let current=s.panel_menu.root
+    if !current.is_none() && s.panel_menu.track(current,scene) {return}
+    let root=ui.Id.root().child("surface")
+    for scope in [root.child("workspace"),root.child("ports-drawer").child("place").child("panel")] {
+        if s.panel_menu.track(scope.child("ports").child("tabs"),scene) {return}
+    }
+    s.panel_menu=PanelMenu {}
+}
+
+fn Model.panel_menu_event(mut s:Model,event:PanelMenuEvent,mut cmds:ui.Cmds<Msg>) {
+    match event {
+        .Open {root,epoch,items}=>{
+            if s.connection.epoch!=epoch || items.count==0 || s.panel_menu.root!=root {return}
+            s.panel_menu.epoch=epoch
+            s.panel_menu.open=true
+            s.panel_menu.index=0
+            s.panel_menu.items=items
+            cmds.focus(s.panel_menu.target(0))
+        }
+        .Move {root,key}=>{
+            if !s.panel_menu.open || root!=s.panel_menu.root || s.connection.epoch!=s.panel_menu.epoch {return}
+            let .Some(next)=s.panel_menu.items.move_focus(s.panel_menu.index,key) else {return}
+            s.panel_menu.index=next
+            cmds.focus(s.panel_menu.target(next))
+        }
+        .Dismiss(root)=>{
+            if !s.panel_menu.open || root!=s.panel_menu.root {return}
+            s.panel_menu.open=false
+            cmds.focus(panel_more_trigger(root))
+        }
+    }
+}
+
+fn overflow_choices(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,strip:state.PanelStrip,
+    send:(state.PanelNav)->Msg) {
+    let menu=s.panel_menu
+    let m=s.appearance_ui.css.metrics
+    let metrics=menu_row_style(s,false)
+    let color=menu_choice_theme(s,t,false)
+    let popup=hero.Popover {
+        anchor:menu.anchor,placement:.BottomEnd,width:std.f32.min(v.width()-16.0,192.0),
+        height:metrics.height*menu.items.count.to_f32()+2.0*m.menu_inset,padding:m.menu_inset
+    }
+    app_popover(s,mut v,"overflow",t,popup,.PanelMore(.Dismiss(menu.root))) {mut v=>
+        v.scroll("items",ui.Box {w:.Fill,h:.Fill}) {mut v=>
+            v.key(.Down,ui.Mods {},.PanelMore(.Move {root:menu.root,key:.Next}))
+            v.key(.Up,ui.Mods {},.PanelMore(.Move {root:menu.root,key:.Previous}))
+            v.key(.Home,ui.Mods {},.PanelMore(.Move {root:menu.root,key:.First}))
+            v.key(.End,ui.Mods {},.PanelMore(.Move {root:menu.root,key:.Last}))
+            for i in 0..menu.items.count {
+                let .Some(tab)=menu.items.item(i) else {continue}
+                let (name,mark)=panel_tab_style(tab)
+                let label=s.catalog.text(name)
+                let style=match mark {
+                    .Builtin(icon)=>ActionStyle {icon:.Some(icon),..metrics}
+                    .Extra(extra)=>ActionStyle {extra:.Some(extra),..metrics}
+                }
+                action(mut v,tab.id(),label,label,color,style,send(strip.press(tab)))
+            }
+        }
+    }
+}

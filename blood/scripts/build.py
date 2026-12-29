@@ -40,6 +40,11 @@ def replace(source, old, new):
     return source.replace(old, new)
 
 
+def web_shader():
+    shader = (package("ui") / "linux/shaders.wgsl.inc").read_text()
+    return hero_runtime.web_frost_shader(shader, replace)
+
+
 # UPSTREAM(bloodheroui/gallery-runtime): runtime wires the application port and teardown into the adapted web host.
 def runtime(name):
     """Adapt only the browser host, keeping the pinned frame and editor ABI."""
@@ -107,7 +112,7 @@ def web():
               "-o", str(stage / "surface.wasm"))
         for name in ("abi.js", "editor.js", "host.js", "render.js", "trap.js", "window.js"):
             (stage / name).write_text(runtime(name))
-        shutil.copyfile(package("ui") / "linux/shaders.wgsl.inc", stage / "ui.wgsl")
+        (stage / "ui.wgsl").write_text(web_shader())
         for license in ("BLOOD-LICENSE.txt", "LUCIDE-LICENSE.txt"):
             shutil.copyfile(ROOT / license, stage / license)
         shutil.copyfile(ROOT / "contracts/v3.schema", stage / "contract.json")

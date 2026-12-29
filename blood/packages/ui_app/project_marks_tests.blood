@@ -98,3 +98,33 @@ test "pull request icons distinguish draft tone from a draft state and protect t
     let blocked=pr_mark_resolve("open",PrStateFlags {in_merge_queue:true,is_draft:true},"danger")
     assert blocked.glyph==.Draft && blocked.tone==.Muted
 }
+
+test "sidebar project mark follows the catalog index without accepting a reused slot" {
+    let model=provide {std.sys.Host} {ready_model(.Browser)?}
+    let id=model.connection.workspace.threads[0].project.clone()
+    assert model.connection.workspace.threads[0].project_slot==.Some(0u64)
+    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    let mark="surface/workspace/sidebar/threads/thread/#0/item/info/project/folder/letter"
+    h.redraw()
+    assert h.find(mark).is_some()
+    let duplicate=h.model.connection.workspace.projects[0].clone()
+    h.model.connection.workspace.projects[0].id="replacement"
+    h.redraw()
+    assert h.find(mark).is_none()
+    h.model.connection.workspace.index_threads()
+    assert h.model.connection.workspace.threads[0].project_slot.is_none()
+    assert h.model.connection.workspace.threads[0].project_name.is_empty()
+    h.model.connection.workspace.projects.push(move duplicate)
+    h.model.connection.workspace.index_threads()
+    assert h.model.connection.workspace.threads[0].project==id
+    assert h.model.connection.workspace.threads[0].project_slot==.Some(1u64)
+    h.redraw()
+    assert h.find(mark).is_some()
+}
+
+test "sidebar reserves window controls only on a native macOS surface" {
+    assert has_inset_chrome(for_platform(.Desktop,true,"darwin"))
+    assert !has_inset_chrome(for_platform(.Browser,true,"darwin"))
+    assert !has_inset_chrome(for_platform(.Desktop,false,"win32"))
+    assert !has_inset_chrome(for_platform(.Desktop,false,"linux"))
+}

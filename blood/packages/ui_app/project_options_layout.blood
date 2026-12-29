@@ -120,7 +120,7 @@ priv fn po_sidebar(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, collapsed
                 v.spacer("gap", .Hug, .Fixed(4.0))
                 let show_label = s.catalog.text("Show sidebar")
                 v.col("expand", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0) }) { mut v =>
-                    compact_action(mut v, "action", show_label, .PanelLeft, t, 32.0, .ProjectOptions(.ToggleSidebar))
+                    rail_glyph(s,mut v, "action", show_label, .PanelLeftOpen, t, 32.0, .ProjectOptions(.ToggleSidebar))
                 }
             }
         }

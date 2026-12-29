@@ -8,6 +8,7 @@ from collections import Counter
 from hashlib import sha256
 from pathlib import Path
 import struct
+import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,7 +44,7 @@ def dimensions(file):
     return struct.unpack(">II", header[16:24])
 
 
-def original_response(scene, label, failures):
+def original_response(scene, label, failures, variant="", surface="", theme=""):
     """Literal only. A source interaction finding can never stand in for a candidate result."""
     same_press = {"PRESS_DISTINCT_FROM_HOVER"}
     if scene == "kit-buttons" and label == "Commit options" and failures == same_press:
@@ -53,7 +54,23 @@ def original_response(scene, label, failures):
             return "compact-close-identical-hover", ("rest","hover")
         if label in {"Alpha","Beta","Gamma"} and failures == {"PRESS_DISTINCT_FROM_HOVER","DISABLED_SILENCE"}:
             return "compact-disabled-sheet-hover", ("hover","pressed")
-    if scene=="kit-chrome" and label in {"context-normal","context-unknown","context-expanded"} and failures=={
+    if scene=="kit-chrome" and variant=="main":
+        layout="compact" if surface=="mobile-pwa" else "desktop"
+        require(surface in CONTEXTS,"unknown chrome surface")
+        require(failures and failures <= {"HOVER_LIVENESS","PRESS_LIVENESS","PRESS_DISTINCT_FROM_HOVER",
+                                         "KEYBOARD_FOCUS_VISIBLE"}, "unexpected chrome response")
+        for rule in read(ROOT/"tests/kit/chrome-reference.json"):
+            if "theme" in rule and rule["theme"]!=theme:
+                continue
+            if layout==rule["layout"] and label in rule["owners"] and failures==set(rule["failures"]) and rule.get("surface",surface)==surface:
+                captures=rule["identical"]
+                require(len(captures)>=2 and set(captures) <= {"rest","hover","pressed","click-after","focus"},
+                        "invalid reference frame names")
+                pairs={"HOVER_LIVENESS":{"rest","hover"},"PRESS_LIVENESS":{"rest","pressed"},
+                       "PRESS_DISTINCT_FROM_HOVER":{"hover","pressed"},"KEYBOARD_FOCUS_VISIBLE":{"focus","rest"}}
+                require(all(pairs[k]<=set(captures) for k in failures),"missing identical frame")
+                return rule["issue"],captures
+    if scene=="kit-chrome" and variant=="indicators" and label in {"context-normal","context-unknown","context-expanded"} and failures=={
         "HOVER_LIVENESS","PRESS_LIVENESS","PRESS_DISTINCT_FROM_HOVER"
     }:
         return "indicator-identical-hover-and-press", ("rest","hover","pressed")
@@ -69,11 +86,39 @@ def original_response(scene, label, failures):
     raise ValueError(f"unrecognized reference finding on {label}: {sorted(failures)}")
 
 
-def verify_unchanged_response(folder, scene, label, failures, record, rest):
+def chrome_owner(folder, pairs, label, tree):
+    # Recover the exact instance independently of the browser runner.
+    # A toolbar and the open sidebar can expose the same accessible name.
+    name=dict(pairs)[label]
+    instances=[key for key,caption in pairs if caption==name]
+    matches=[c for c in tree if c["label"]==name]
+    require(len(matches)==len(instances),"ambiguous original instance")
+    node=matches[instances.index(label)]
+    point=(node["x"]+node["w"]/2,node["y"]+node["h"]/2)
+    role="separator" if label=="separator" else "button"
+    hit=read(folder/"pointer-owner.json")
+    focus=read(folder/"focus-owner.json")
+    require(hit["trusted"] and hit["hover"] and hit["enabled"],"missing original pointer target")
+    require(not focus["active"]["wrapper"],"outer tooltip owns focus")
+    for item in (hit,focus["first"],focus["active"]):
+        require(item["role"]==role and abs(item["x"]-point[0])<1 and abs(item["y"]-point[1])<1,
+                f"wrong original control received the interaction on {label}")
+    return focus["active"]
+
+
+def verify_unchanged_response(folder, scene, label, failures, record, rest, variant="", surface=""):
     require(record["source"] == "ref", "reference evidence cannot excuse the candidate")
-    name, states = original_response(scene, label, failures)
-    require(record["referenceIssue"] == name, f"wrong source diagnostic on {label}")
-    if scene=="kit-chrome":
+    theme=folder.parents[4].name if scene=="kit-chrome" and variant=="main" else ""
+    name, states = original_response(scene, label, failures, variant, surface,theme)
+    raster=record["referenceIssue"]==name+"-electron-raster"
+    require(record["referenceIssue"]==name or (scene=="kit-chrome" and surface=="electron" and
+            variant=="main" and raster), f"wrong source diagnostic on {label}")
+    if scene=="kit-chrome" and variant=="main":
+        require(surface in folder.parts and "main" in folder.parts and folder.parent.name=="ref",
+                "misplaced source chrome diagnostic")
+        if "KEYBOARD_FOCUS_VISIBLE" in failures:
+            require(read(folder/"focus-owner.json")["active"]["name"]==label,"wrong original focus name")
+    if scene=="kit-chrome" and variant=="indicators":
         require("indicators" in folder.parts and name=="indicator-identical-hover-and-press",
                 "misplaced source indicator diagnostic")
         proof=read(folder/"focus-owner.json")
@@ -99,7 +144,18 @@ def verify_unchanged_response(folder, scene, label, failures, record, rest):
     if "rest" in states:
         files[0] = rest
     require(all(dimensions(file) == dimensions(files[0]) for file in files), label)
-    require(len({file.read_bytes() for file in files}) == 1, f"source changed on {label}")
+    equal=len({file.read_bytes() for file in files})==1
+    if raster:
+        require(not equal,"unexpected redraw diagnostic on identical frames")
+        report=read(folder/"states-summary.json")
+        for code in failures:
+            original=next(item for item in report["checks"] if item["check"]==code)
+            require(original["status"]=="FAIL" and original["inside_px"]==original["ring_px"]==0 and
+                    original["outside_px"]<=16,"original control changed")
+        measured=subprocess.run(["node",ROOT/"tests/kit/original-ink.mjs",*files],cwd=ROOT.parent)
+        require(measured.returncode==0,"original frame changed")
+    else:
+        require(equal, f"source changed on {label}")
 
 
 def verify_selection(directory):
@@ -125,6 +181,24 @@ def check_ink(ink):
                     for arm in actual["arms"]), "overdraw at icon intersection")
 
 
+def check_circles(evidence):
+    axes=[]
+    for field in ("reference","candidate"):
+        rows=evidence[field]
+        require([row["name"] for row in rows]==["Filter threads","Search","More"],"missing glass control")
+        channels=[]
+        for row in rows:
+            for region in ("rim","surface"):
+                require(len(row[region])==4,"incomplete circle axes")
+                for rgb in row[region]:
+                    require(len(rgb)==3 and all(type(value)==int and 0<=value<=255 for value in rgb),
+                            "invalid circle sample")
+                    channels.extend(rgb)
+        axes.append(channels)
+    diff=max(abs(left-right) for left,right in zip(*axes))
+    require(evidence["largest"]==diff and diff<=3,"circle ink changed")
+
+
 def verified_edge(report, key, iou):
     # This never permits a red strict, state, control, token or RGB check.
     require(iou >= 0.996 and report["key"] == key and report["profile"] == "render-tolerant" and
@@ -135,11 +209,233 @@ def verified_edge(report, key, iou):
 def layout_owners(spec, surface):
     entries=spec if isinstance(spec,list) else spec["compact" if surface=="mobile-pwa" else "desktop"]
     require(isinstance(entries,list),"missing layout controls")
-    pairs=[(e,e) if isinstance(e,str) else (e["name"],e["label"]) for e in entries]
+    pairs=[(e,e) if isinstance(e,str) else (e["name"],e["label"]) for e in entries
+           if isinstance(e,str) or not e.get("nativeOnly") or surface=="electron"]
     ids=[name.lower().replace(" ","-") for name,_ in pairs]
     require(len(ids)==len(set(ids)) and all(i and i[0].isalnum() and
             all(ch.isalnum() or ch in ".-" for ch in i) for i in ids),"colliding state owners")
     return pairs
+
+
+def verify_mounts(folder, gate, targets):
+    sources = {"ref"} if gate["surface"] == "electron" else {"ref","blood"}
+    require(set(gate["mounts"]) == sources, "incomplete remount evidence")
+    for source in sources:
+        root = folder/"states"/source
+        data = read(root/"mounts.json")
+        identity = data["reference"]
+        require(sha256((root/"initial.png").read_bytes()).hexdigest() == identity, "unrelated resting document")
+        controls = read(root/"initial.json")
+        require(len(controls)>=len(targets),"missing resting controls")
+        require([row["owner"] for row in data["observations"]]==targets, "missing owner rest")
+        changed = {}
+        for record in data["observations"]:
+            target=record["owner"].lower().replace(" ","-")
+            local=root/target
+            require(read(local/"rest.json")==controls, "control moved across reload")
+            fingerprint=sha256((local/"rest.png").read_bytes()).hexdigest()
+            require(record["hash"]==fingerprint, "different local resting image")
+            if fingerprint!=identity:
+                changed.setdefault(fingerprint,record["owner"])
+        require(set(data["variants"])==set(changed), "unreviewed remount")
+        for i,(fingerprint,owner) in enumerate(changed.items(),1):
+            evidence=data["variants"][fingerprint]
+            require(evidence["owner"]==owner and evidence["sample"]==f"remount-{i}" and
+                    evidence["exit"]==0 and evidence["iou"]>=0.996,"remount parity failure")
+            sample=root/evidence["sample"]
+            strict=read(sample/"strict-ui/summary.json")
+            colors=read(sample/"tokens-summary.json")
+            require(strict["fg_iou"]==evidence["iou"] and all(strict[k]==0 for k in GEOMETRY) and
+                    not strict["tree_findings"] and strict["ignored_px"]==0 and not strict["size_mismatch"] and
+                    colors["status"]=="PASS" and not colors["color_map"] and not colors["control_findings"],
+                    "remount differs")
+        require(gate["mounts"][source]=={"count":len(targets),"unique":len(changed),"passed":True},
+                "remount summary changed")
+
+
+def reviewed_material(review):
+    """Only the two signed WebGPU dwell frames may exhibit compositor noise."""
+    replay=review.get("replay")
+    if replay is None:
+        return review
+    key=review["key"].removeprefix("kit-chrome/main/")
+    names={"desktop-pwa/dark/1280x800/webgpu/hints/new-thread":"new-thread.png",
+           "desktop-pwa/light/1280x800/webgpu/hints/rail-home":"home.png"}
+    require(key in names and 0<=replay["pixels"]<=4096 and
+            len(replay["candidate"])==64 and replay["candidate"]!=review["candidate"] and
+            sha256((ROOT/"tests/kit/reviewed"/names[key]).read_bytes()).hexdigest()==review["candidate"],
+            "unreviewed compositor variation")
+    return {k:v for k,v in review.items() if k!="replay"}
+
+
+def verified_material_input(review,owner,field):
+    actual=sha256((owner/"hint.png").read_bytes()).hexdigest()
+    replay=review.get("replay")
+    if field!="candidate" or replay is None:
+        require(review[field]==actual,"changed hint capture")
+    else:
+        # Re-evaluate the whole frame. Never trust an asserted pixel count
+        # or use the reviewed rendering as a replacement comparison image.
+        script="""import {replayFrame} from "./blood/tests/kit/reviewed-frame.mjs";
+const result=await replayFrame(...process.argv.slice(1)); console.log(JSON.stringify(result));"""
+        name=review["key"].removeprefix("kit-chrome/main/")
+        observed=json.loads(subprocess.check_output(
+            ["node","--input-type=module","-e",script,name,review["candidate"],str(owner/"hint.png")],
+            cwd=ROOT.parent))
+        require(observed=={"pixels":replay["pixels"],"candidate":actual} and actual==replay["candidate"],
+                "changed WebGPU image")
+    return actual
+
+
+def verified_swatch_rank(rank,context,slot,scale,uidiff):
+    """Match one independently reproduced palette bug on a supplementary dwell image."""
+    source=read(ROOT/"tests/kit/reviewed-swatches.json")
+    prefix="kit-chrome/main/"
+    name=context.removeprefix(prefix)+"/hints/"+slot
+    expected=source["samples"].get(name)
+    require(context.startswith(prefix) and scale==2 and uidiff==source["uidiff"] and expected and
+            source["patch"]==sha256((ROOT/"upstream/uidiff/009-swatch-search.patch").read_bytes()).hexdigest() and
+            reviewed_material(rank)=={"key":name,"originalExit":2,"patch":source["patch"],**expected},
+            "unreviewed swatch result")
+    require(rank["correctedExit"]==rank["correctedFindings"]==0 and rank["colors"] and
+            all(a>=8 and b>=8 and 4*b>=a and fa==fb==0 for _,a,b,fa,fb in rank["colors"]),
+            "missing or solid color")
+
+
+def verify_swatch_inputs(out,rank,tokens):
+    def checksum(p):
+        return sha256(p.read_bytes()).hexdigest()
+    live=rank.get("replay",rank)
+    require(out.parent.name=="hints" and out.relative_to(OUT/"kit-chrome/main").as_posix()==rank["key"] and
+            checksum(out/"tokens-summary.json")==live["tokens"] and checksum(out/"swatch-support.json")==live["support"] and
+            tokens["status"]=="DIFF" and tokens["control_count"]==rank["controlCount"] and
+            not tokens["color_map"] and not tokens["control_findings"] and
+            [(f["kind"],f["ref_hex"]) for f in tokens["findings"]]==[("TOKEN_DRIFT",row[0]) for row in rank["colors"]],
+            "different palette finding")
+    analysis=read(out/"swatch-support.json")
+    require(len(analysis)==2,"both unranked histograms required")
+    for pos,(side,field) in enumerate((("ref","reference"),("blood","candidate"))):
+        owner=out.parent.parent/"states"/side/out.name
+        require(verified_material_input(rank,owner,field)==analysis[pos]["sha256"] and
+                checksum(owner/"hint.json")==rank[field+"ControlTree"], "changed hint capture")
+    for color,a,b,_,_ in rank["colors"]:
+        pair=[image["swatches"][color] for image in analysis]
+        require([s["members"] for s in pair]==[a,b] and
+                all(s["flat"]==0 and s["sampled"]==4096000 for s in pair) and
+                len(pair[0]["mean"])==len(pair[1]["mean"])==3 and
+                max(abs(x-y) for x,y in zip(pair[0]["mean"],pair[1]["mean"]))<=3,
+                "different unranked color")
+
+
+def verified_hint_column(finding,context,slot,scale,uidiff,iou):
+    require(reviewed_material(finding)==read(ROOT/"tests/kit/reviewed-hint-column.json") and
+            finding["key"]==context+"/hints/"+slot and scale==2 and iou>=0.996 and
+            uidiff==finding["uidiff"] and finding["strictExit"]==2 and
+            finding["box"]["kind"]=="MISSING" and finding["box"]["w"]==1 and
+            finding["box"]["diff_px"]==11 and finding["box"]["max_delta"]==9,
+            "changed tooltip edge")
+
+
+def verify_visual_reports(out, scale, targets, iou, edge=None, rank=None, column=None):
+    tokens = read(out / "tokens-summary.json")
+    if rank is not None:
+        verify_swatch_inputs(out,rank,tokens)
+    else:
+        require(tokens["status"] == "PASS" and not tokens["color_map"] and not tokens["control_findings"]
+                and not tokens["findings"], "paired token drift")
+    if targets:
+        require(tokens["control_count"] >= len(targets), "control color sample missing")
+    for profile in ("", "strict-ui", "render-tolerant"):
+        directory = out / profile
+        summary = read(directory / "summary.json")
+        meta = read(directory / "uidiff.json")
+        args, align, dpr, region = json.loads(meta["scope"])
+        require(align == "viewport" and region is None and dpr == scale and
+                summary["control_scale"] == scale and not summary["size_mismatch"] and
+                not summary["cropped_to_content"] and summary["ignored_px"] == 0,
+                "masked, rescaled or incomplete frame")
+        single_column=column and profile=="strict-ui"
+        require(summary["missing_ctrl_count"]==summary["extra_ctrl_count"]==0, "missing or extra control")
+        if single_column:
+            require(out.relative_to(OUT).as_posix()==column["key"] and not summary["tree_findings"] and
+                    summary["missing_count"]==1 and
+                    [{k:box[k] for k in column["box"]} for box in summary["boxes"] if box["kind"]=="MISSING"]==[column["box"]],
+                    "changed tooltip column")
+        else:
+            require(summary["missing_count"]==0, "missing foreground")
+        if edge and profile == "render-tolerant":
+            found=[box for box in summary["boxes"] if box["kind"]=="EXTRA"]
+            require(summary["extra_count"]==len(found)==1 and not summary["tree_findings"] and
+                    not summary["shifted_count"] and all(found[0][k]==v for k,v in edge["box"].items()),"changed raster edge")
+        else:
+            require(summary["extra_count"]==0,"extra foreground")
+        require((directory / "boxes.png").is_file(), "missing bounding box sheet")
+        # uidiff emits no crop file when the complete comparison has zero regions.
+        if not any(directory.glob("crops*.png")):
+            require(summary["boxes"] == [] and all(summary[k] == 0 for k in (
+                "missing_count","extra_count","shifted_count","changed_count")), "missing inspection crops")
+        if profile == "strict-ui":
+            require(args == ["--profile","strict-ui","--oklab-thresh","2.5"], "incorrect strict flags")
+            require(all(summary[k] == 0 for k in GEOMETRY if not (single_column and k=="missing_count")), "strict geometry")
+            require(summary["fg_iou"] == iou and summary["fg_iou"] >= 0.96, "foreground IoU")
+        elif profile == "render-tolerant":
+            require(summary["profile"] == profile, "missing tolerant pass")
+        else:
+            require("--strict" in args, "missing independent RGB pass")
+
+
+def verify_hints(hints, targets, scale, folder=None, expected=None, context="", uidiff=""):
+    labels=[key for key in targets if key.startswith("rail-") or
+            key in {"New thread", "Show sidebar", "Send feedback", "Collapse footer"}]
+    require([h["label"] for h in hints]==labels, "incomplete rail hints")
+    for hint in hints:
+        require(hint["passed"] and hint["material"] and 0.96<=hint["iou"]<=1 and len(hint["ink"])==2 and
+                all(value>5*scale*scale for value in hint["ink"]), "missing delayed tooltip")
+        tints=hint["tints"]
+        require(len(tints)==2 and all(len(rgb)==3 and all(isinstance(v,int) and 0<=v<=255 for v in rgb) for rgb in tints)
+                and max(abs(a-b) for a,b in zip(*tints))<=1,"tooltip tint changed")
+        slot=hint["label"].lower().replace(" ","-")
+        rank=hint.get("rank")
+        column=hint.get("column")
+        if column is not None:
+            require(hint["strictExit"]==2 and not rank, "unreviewed tooltip finding")
+            verified_hint_column(column,context,slot,scale,uidiff,hint["iou"])
+        else:
+            require(hint["strictExit"]==0,"unreviewed tooltip geometry")
+        if rank is not None:
+            require(hint["colorExit"]==2,"absent raw swatch finding")
+            verified_swatch_rank(rank,context,slot,scale,uidiff)
+        else:
+            require(hint["colorExit"]==0,"unreviewed tooltip color")
+        if folder is None:
+            continue
+        for side in ("ref","blood"):
+            owner=folder/"states"/side/slot
+            require(dimensions(owner/"hint.png")==expected, "wrong hint scale")
+            if column:
+                field="reference" if side=="ref" else "candidate"
+                bounds=read(owner/"hint-box.json")
+                require([bounds[k] for k in ("x","y","width","height")]==column["rect"] and
+                        verified_material_input(column,owner,field) and
+                        sha256((owner/"hint.json").read_bytes()).hexdigest()==column[field+"ControlTree"],
+                        "changed tooltip input")
+            require(read(owner/"hint.json")==read(folder/("reference.json" if side=="ref" else "blood.json")),
+                    "hint changed button ownership")
+        box=read(folder/"states"/"ref"/slot/"hint-box.json")
+        require(box["pointer"]=="none" and box["text"] and box["width"]>0 and box["height"]>0,
+                "reference hint intercepts input or has no caption")
+        web=folder/"states"/"blood"/slot/"hint-box.json"
+        if folder.name!="metal":
+            panel=read(web)
+            require(panel and panel["hidden"] and panel["pointer"]=="none" and not panel["text"] and
+                    box["filter"]==panel["filter"]!="none" and
+                    abs(float(box["radius"].removesuffix("px"))-float(panel["radius"].removesuffix("px")))<1 and
+                    all(abs(box[k]-panel[k])<=1 for k in ("x","y","width","height")), "misplaced local backdrop")
+        out=folder/"hints"/slot
+        for profile in ("","strict-ui","render-tolerant"):
+            result=read(out/profile/"uidiff.json")
+            require(result["sha256"]==uidiff and result["tokenExit"]==hint["colorExit"],"hint tool changed")
+        verify_visual_reports(out,scale,targets,hint["iou"],rank=rank,column=column)
 
 
 def verify_pair(folder, expected, scale, targets):
@@ -169,43 +465,16 @@ def verify_pair(folder, expected, scale, targets):
     require(sheet[0] >= 3 * expected[0] and sheet[1] >= expected[1], "missing full-resolution before/after sheet")
     for key in COLORS:
         require(gate["colorCounts"][key] == 0, key)
-    tokens = read(folder / "uidiff/tokens-summary.json")
-    require(tokens["status"] == "PASS" and not tokens["color_map"] and not tokens["control_findings"]
-            and not tokens["findings"], "paired token drift")
-    if targets:
-        require(tokens["control_count"] >= len(targets), "control color sample missing")
-    for profile in ("", "strict-ui", "render-tolerant"):
-        directory = folder / "uidiff" / profile
-        summary = read(directory / "summary.json")
-        meta = read(directory / "uidiff.json")
-        args, align, dpr, region = json.loads(meta["scope"])
-        require(align == "viewport" and region is None and dpr == scale and
-                summary["control_scale"] == scale and not summary["size_mismatch"] and
-                not summary["cropped_to_content"] and summary["ignored_px"] == 0,
-                "masked, rescaled or incomplete frame")
-        require(summary["missing_count"] == summary["missing_ctrl_count"] ==
-                summary["extra_ctrl_count"] == 0, "missing or extra")
-        if edge and profile == "render-tolerant":
-            found=[box for box in summary["boxes"] if box["kind"]=="EXTRA"]
-            require(summary["extra_count"]==len(found)==1 and not summary["tree_findings"] and
-                    not summary["shifted_count"] and all(found[0][k]==v for k,v in edge["box"].items()),"changed raster edge")
-        else:
-            require(summary["extra_count"]==0,"extra foreground")
-        require((directory / "boxes.png").is_file(), "missing bounding box sheet")
-        # uidiff emits no crop file when the complete comparison has zero regions.
-        if not any(directory.glob("crops*.png")):
-            require(summary["boxes"] == [] and all(summary[k] == 0 for k in (
-                "missing_count","extra_count","shifted_count","changed_count")), "missing inspection crops")
-        if profile == "strict-ui":
-            require(args == ["--profile","strict-ui","--oklab-thresh","2.5"], "incorrect strict flags")
-            require(all(summary[k] == 0 for k in GEOMETRY), "strict geometry")
-            require(summary["fg_iou"] == gate["iou"] and summary["fg_iou"] >= 0.96, "foreground IoU")
-        elif profile == "render-tolerant":
-            require(summary["profile"] == profile, "missing tolerant pass")
-        else:
-            require("--strict" in args, "missing independent RGB pass")
+    verify_visual_reports(folder/"uidiff",scale,targets,gate["iou"],edge)
     if gate["scene"] == "kit-chrome" and gate["variant"] == "icons":
         check_ink(read(folder / "icon-ink.json"))
+    if gate["scene"]=="kit-chrome" and gate["variant"]=="main" and gate["surface"]=="mobile-pwa":
+        check_circles(read(folder/"circle-ink.json"))
+    if gate["scene"]=="kit-chrome" and gate["variant"]=="main":
+        verify_mounts(folder,gate,targets)
+        if gate["surface"]!="mobile-pwa":
+            verify_hints(gate["hints"],targets,scale,folder,expected,folder.relative_to(OUT).as_posix(),
+                         read(folder/"uidiff/uidiff.json")["sha256"])
     if gate["scene"] == "kit-tokens":
         swatches = read(folder / "swatch-report.json")
         require(len(swatches) == len({row["name"] for row in swatches}) == 36, "incomplete swatches")
@@ -216,6 +485,9 @@ def verify_pair(folder, expected, scale, targets):
     if gate["scene"] == "kit-inputs":
         sources = ("electron",) if gate["surface"] == "electron" else ("react","wasm")
         require(gate["inputChecks"] == {s:"PASS" for s in sources}, "form editing or resize failure")
+    if gate["scene"]=="kit-chrome" and gate["variant"]=="main" and gate["surface"]!="mobile-pwa":
+        split_sources=("electron",) if gate["surface"]=="electron" else ("react","wasm")
+        require(gate.get("splitChecks")=={s:"PASS" for s in split_sources}, "split range input failure")
     expected_states = {(source,label) for source in ("ref","blood") for label in targets}
     observed = [(record["source"],record["label"]) for record in gate["states"]]
     require(len(observed) == len(expected_states) and set(observed) == expected_states, "incomplete state coverage")
@@ -238,9 +510,15 @@ def verify_pair(folder, expected, scale, targets):
             require(dimensions(directory / "dismissed.png")==expected, "missing dismissal evidence")
         if gate["scene"] == "kit-inputs" and label == "Collapsed":
             verify_selection(directory)
+        require((record["status"] != 0)==bool(failed), "state process and checks disagree")
+        if gate["scene"]=="kit-chrome" and gate["variant"]=="main" and source=="ref":
+            chrome_owner(directory,pairs,label,read(folder/"reference.json"))
         if source == "ref" and state["status"] == "FAIL":
-            rest = folder / "states/ref" / targets[0].lower().replace(" ","-") / "rest.png"
-            verify_unchanged_response(directory,gate["scene"],label,failed,record,rest)
+            if gate["scene"]=="kit-chrome" and gate["variant"]=="main":
+                rest=directory/"rest.png"
+            else:
+                rest = folder / "states/ref" / targets[0].lower().replace(" ","-") / "rest.png"
+            verify_unchanged_response(directory,gate["scene"],label,failed,record,rest,gate["variant"],gate["surface"])
         else:
             require(state["status"] == "PASS" and state["failed"] == 0 and state["passed"] == len(STATES), label)
             require(all(v == "PASS" for v in checks.values()), label)
@@ -293,6 +571,7 @@ def receipt_inputs():
         ROOT.parent / "src/renderer/utils/projectIcons.ts",ROOT.parent / "src/renderer/utils/projectIconColors.ts",
         ROOT / "tests/ui-diff.mjs", ROOT / "tests/visual-controls.mjs", ROOT / "tests/metal-capture.mjs",
         ROOT / "upstream/bloodheroui/010-capture-fonts.patch",
+        ROOT / "upstream/uidiff/009-swatch-search.patch",
         ROOT / "packages/shell_desktop/control_tree.blood", ROOT / "packages/shell_desktop/fonts.blood",
         ROOT / "packages/protocol/theme_defaults_generated.blood",
     ]
@@ -301,11 +580,22 @@ def receipt_inputs():
         files.extend(p for p in directory.rglob("*") if p.is_file() and p.suffix in
                      {".blood",".ts",".tsx",".jsx",".js",".mjs",".cjs",".woff2",".css",".json"})
     files.extend((ROOT.parent / "src/renderer").glob("*.css"))
+    files.extend((ROOT/"tests/kit/reviewed").glob("*.png"))
     files.append(ROOT / "scripts/artwork.mjs")
     files.append(ROOT / "scripts/file-icons.mjs")
     files.append(ROOT.parent / "node_modules/material-icon-theme/dist/material-icons.json")
     files.extend((ROOT.parent / "node_modules/material-icon-theme/icons").glob("*.svg"))
-    files.extend((ROOT / "libs/poraicons").rglob("*.blood"))
+    for library in ("poraicons","poradrag"):
+        files.extend((ROOT / "libs" / library).rglob("*.blood"))
+    files.extend((ROOT / "packages/state").glob("panel_*.blood"))
+    renderer=ROOT.parent / "src/renderer"
+    files.append(renderer/"views/FileEditorOverlay/parts/FileEditorPane/parts/EditorBody.tsx")
+    for source in ("state/panelStore.ts","dnd.tsx","dndEntityCleanup.ts","components/thread/ThreadActionIconButton.tsx",
+                   "components/thread/ThreadContextIndicator.tsx","components/providers/ProviderUsageCircle.tsx",
+                   "components/workspace/WorkspaceIcon.tsx","components/mobileComposer/MobileCircleButton.tsx"):
+        files.append(renderer/source)
+    files.extend(p for p in (renderer/"components/layout").rglob("*")
+                 if p.is_file() and p.suffix in {".ts",".tsx",".css"})
     providers=ROOT.parent / "src/renderer/components/providers"
     files.extend(providers.rglob("*Icon.tsx"))
     files.extend(providers.glob("*/index.tsx"))
@@ -351,6 +641,8 @@ def kit_receipt():
             "fgIoU": gate["iou"],
             "maxSwatchDelta": gate["maxSwatchDelta"],
             **({"iconInk":read(folder / "icon-ink.json")} if path[:2] == ("kit-chrome","icons") else {}),
+            **({"circles":read(folder/"circle-ink.json")} if path[:3]==("kit-chrome","main","mobile-pwa") else {}),
+            **({"hints":gate["hints"]} if gate.get("hints") else {}),
             "stateChecks": sum(x["passed"] for x in gate["states"] if x["source"] == "blood"),
             "referenceFindings": [item for item in gate["states"] if item["source"] == "ref" and item["status"] != 0],
             "absoluteContrastFindings": gate["colorCounts"]["CONTRAST_LOW"],
@@ -401,6 +693,26 @@ def verify_receipt_data(data, registry, fingerprint):
         else:
             require(row["pairedExit"]==0,key)
         require(row["stateChecks"] == len(STATES)*len(labels), "missing state")
+        scene,variant,surface,theme,*_=key.split("/")
+        if scene=="kit-chrome" and variant=="main" and surface!="mobile-pwa":
+            verify_hints(row.get("hints",[]),labels,scale,context=key,uidiff=row["uidiff"])
+        seen=set()
+        for finding in row["referenceFindings"]:
+            owner=finding["label"]
+            failed=set(finding["failed"])
+            require(finding["source"]=="ref" and finding["status"]!=0 and owner in labels and owner not in seen,
+                    "invalid original control diagnostic")
+            seen.add(owner)
+            issue,_=original_response(scene,owner,failed,variant,surface,theme)
+            raster=scene=="kit-chrome" and variant=="main" and surface=="electron" and \
+                finding["referenceIssue"]==issue+"-electron-raster"
+            require((finding["referenceIssue"]==issue or raster) and len(failed)==len(finding["failed"]) and
+                    finding["passed"]==len(STATES)-len(failed),"wrong original state diagnosis")
+            if scene=="kit-overlays":
+                require(surface=="mobile-pwa" and variant==("main" if owner=="Close" else "menu"),
+                        "unexpected overlay reference")
+        if key.startswith("kit-chrome/main/mobile-pwa/"):
+            check_circles(row["circles"])
         if key.startswith("kit-chrome/icons/"):
             check_ink(row["iconInk"])
         if key.startswith("kit-tokens/"):

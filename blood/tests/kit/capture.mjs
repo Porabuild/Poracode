@@ -26,13 +26,14 @@ export async function native(jobs, dir) {
   await mkdir(dir, { recursive: true });
   const plan = join(dir, "shots.json");
   const shots = jobs.map(
-    ({ width, height, scene, variant, theme, disabled, after, script }, i) => ({
+    ({ width, height, scene, variant, theme, disabled, after, script, frames }, i) => ({
       width,
       height,
       spec: { scene, variant, dark: theme === "dark", disabled: !!disabled },
       file: join(dir, "raw-" + i + ".png"),
       tree: after.replace(/\.png$/u, ".json"),
       script: script ?? "",
+      frames: frames ?? 0,
     }),
   );
   await writeFile(plan, JSON.stringify(shots));
@@ -83,16 +84,22 @@ export async function windowFor(job, address, dir) {
   }
 }
 
-export function browserFor(backend) {
+// Render the React PWA in the same default Chromium regardless of the
+// candidate backend. ANGLE flags change unrelated SVG pixels on hover.
+export function browserArgs(backend) {
   const args = ["--force-color-profile=srgb"];
   if (backend === "webgpu") {
     args.push("--enable-gpu");
     if (process.platform === "darwin") args.push("--use-angle=metal");
   }
-  return chromium.launch({ args });
+  return args;
 }
 
-export async function kitPage(browser, job, finePointer = false) {
+export function browserFor(backend) {
+  return chromium.launch({ args: browserArgs(backend) });
+}
+
+export async function kitPage(browser, job, finePointer = false, source = "wasm") {
   const page = await browser.newPage({
     viewport: { width: job.width, height: job.height },
     deviceScaleFactor: job.dpr,
@@ -100,7 +107,7 @@ export async function kitPage(browser, job, finePointer = false) {
     serviceWorkers: "block",
     hasTouch: !finePointer && job.surface === "mobile-pwa",
   });
-  if (job.backend === "canvas")
+  if (source === "wasm" && job.backend === "canvas")
     await page.addInitScript(() => Object.defineProperty(navigator, "gpu", { value: undefined }));
   return page;
 }

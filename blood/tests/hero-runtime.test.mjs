@@ -86,6 +86,24 @@ await test("the HeroUI host uses the physical viewport, respects the texture bud
     await page.addInitScript(() => Object.defineProperty(navigator, "gpu", { value: undefined }));
     await page.goto(endpoint);
     await waitForSurface(page);
+    const metrics = await page.evaluate(async () => {
+      await document.fonts.load("500 100px GeistTabular");
+      const ctx = document.createElement("canvas").getContext("2d");
+      ctx.font = "500 100px Geist";
+      const ordinary = ctx.measureText("1").width;
+      ctx.font = "500 100px GeistTabular";
+      const advances = Array.from("0123456789", (digit) => ctx.measureText(digit).width);
+      const ref = document.createElement("span");
+      ref.style.cssText =
+        "position:fixed;left:0;top:0;pointer-events:none;opacity:0;font:500 100px Geist;font-variant-numeric:tabular-nums";
+      ref.textContent = "0123456789";
+      document.body.append(ref);
+      const total = ref.getBoundingClientRect().width;
+      ref.remove();
+      return { ordinary, advances, total };
+    });
+    assert.ok(metrics.advances[1] - metrics.ordinary > 15);
+    assert.ok(metrics.advances.every((value) => Math.abs(value - metrics.total / 10) < 0.1));
     const sizes = () =>
       page
         .locator("#surface canvas")
@@ -252,4 +270,30 @@ await test("browser pair adjustments follow the actual family and weight once pe
   assert.equal(calls[0][position + 1], 0);
   assert.equal(measureFaces(port, measure, "Second", "Mono"), true);
   assert.ok(Math.abs(calls[1][position] + 0.04) < 0.000001);
+});
+
+await test("tabular glyph metrics follow the selected family and retry a rejected table", () => {
+  const records = [];
+  const port = {
+    advances: () => true,
+    tabular: (values) => {
+      records.push(values);
+      return records.length > 1;
+    },
+  };
+  const ink = {
+    font: "",
+    measureText(text) {
+      return { width: this.font.includes("GeistTabular") ? 61.2 : text === "1" ? 40.6 : 64 };
+    },
+  };
+  assert.equal(measureFaces(port, ink, "Geist,system-ui", "Code"), false);
+  assert.ok(measureFaces(port, ink, "Geist,system-ui", "Code"));
+  assert.equal(measureFaces(port, ink, "Geist,system-ui", "Code"), false);
+  assert.ok(measureFaces(port, ink, '"Alternate",Geist,system-ui', "Code"));
+  assert.equal(records.length, 3);
+  assert.equal(records[1].length, 50);
+  assert.ok(records[1].every((value) => Math.abs(value - 0.612) < 1e-6));
+  assert.ok(Math.abs(records[2][1] - 0.406) < 1e-6);
+  assert.ok(Math.abs(records[2][9] - 0.64) < 1e-6);
 });

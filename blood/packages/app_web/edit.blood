@@ -349,6 +349,18 @@ pub fn project_controls(mut s: State, mut frame: ui.web.FrameHeader) {
     }
     let tree = s.surface.win.slab.v.decl
     for node in mut s.surface.controls {
+        if node.role==7u8 && node.value_len>0 && ui_app.caption_owner(tree,ui.Id {bits:node.id}) {
+            node.pad=0x43410000u32
+        }
+        if node.role==7u8 && s.model.appearance_ui.phone && ui_app.mobile_wordmark(tree,ui.Id {bits:node.id}) {
+            node.pad=0x484d0000u32
+        }
+        if node.role==7u8 && s.model.appearance_ui.phone && ui_app.floating_circle(tree,ui.Id {bits:node.id}) {
+            node.pad=0x46430000u32
+        }
+        if node.role==7u8 && node.value_len>0 && ui_app.split_handle(tree,ui.Id {bits:node.id}) {
+            node.pad=if s.model.panel_split.size.dragging {0x53500001u32} else {0x53500000u32}
+        }
         if node.role==7u8 && (node.flags&ui.SELECTABLE)!=0 && ui_app.is_list_option(tree,ui.Id {bits:node.id}) {
             node.reserved=node.reserved|2048u16
         }

@@ -1,0 +1,19 @@
+--- a/pkg/ui/mac/shaders.metal.inc
++++ b/pkg/ui/mac/shaders.metal.inc
+@@ -1069,7 +1069,15 @@
+         ? ((pt.x >= f.rect.x && pt.x < f.rect.x + f.rect.z &&
+             pt.y >= f.rect.y && pt.y < f.rect.y + f.rect.w) ? 1.0f : 0.0f)
+         : clamp(0.5f - d / (2.0f * aa), 0.0f, 1.0f);
+-    float k = cov * clip_cov * clamp(f.alpha, 0.0f, 1.0f);
++    float shape = cov * clip_cov;
++    float k = shape * clamp(f.alpha, 0.0f, 1.0f);
++    if (q.kind == 0u && float(q.border.x) <= 0.01f) {
++        // The tint draws next with the same edge coverage. Its over
++        // operation must leave shape * (1 - alpha) of the filtered
++        // background and exactly 1 - shape of the unfiltered exterior.
++        float alpha = clamp(float(q.fill.w), 0.0f, 1.0f);
++        k *= (1.0f - alpha) / max(1.0f - shape * alpha, 0.0005f);
++    }
+     if (k <= 0.0005f) discard_fragment();
+     float edge = exp(-max(-d, 0.0f) / 5.0f);
+     float2 across = p / max(half_sz, float2(1.0f));

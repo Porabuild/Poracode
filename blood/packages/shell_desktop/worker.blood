@@ -375,6 +375,8 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
             let change=model.prefs.take()
             if jobs.try_send(.Preference {revision,change:move change}).is_err() {model.device_result(revision,false,"")}
         }
+        if model.panel_split.persist is .Some(percent) && jobs.len()<16 &&
+            jobs.try_send(.SavePanelSplit(percent)).is_ok() {let _=model.panel_split.take_change()}
         if model.releases.dirty && jobs.try_send(.ReadMarker(std.json.encode(model.releases.marker))).is_ok() { model.releases.dirty=false }
         if model.releases.reload {
             if reading_notes || jobs.try_send(.Releases).is_ok() { reading_notes=true; model.releases.reload=false }

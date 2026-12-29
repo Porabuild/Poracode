@@ -67,6 +67,8 @@ async function setup(page, css) {
   await page.addScriptTag({ content: await preferencesScript() });
   await page.evaluate(async () => {
     await document.fonts.load('14px "Geist"');
+    if (!(await document.fonts.load('12px "Geist Mono"')).length)
+      throw Error("Missing renderer mono face");
     await document.fonts.ready;
     if (!document.fonts.check('14px "Geist"')) throw Error("Missing renderer typeface");
   });
@@ -216,6 +218,53 @@ function extract({ display, theme, densities: steps, assets }) {
   const right = element("section", "poracode-right-panel-sheet");
   color["right-panel"] = token("right-panel-sheet-bg", right);
   color["right-panel-border"] = paint(getComputedStyle(right).borderLeftColor);
+  const divider = element("div", "poracode-right-split-divider");
+  const activeDivider = element("div", "poracode-right-split-divider");
+  activeDivider.dataset.dragging = "true";
+  const grip = getComputedStyle(divider, "::after");
+  const activeGrip = getComputedStyle(activeDivider, "::after");
+  color["split-hover"] = paint(grip.backgroundColor);
+  color["split-press"] = paint(activeGrip.backgroundColor);
+  const px = (value) => {
+    if (!value.endsWith("px")) throw Error("Expected pixel dimension, got " + value);
+    return Number.parseFloat(value);
+  };
+  function length(name) {
+    measure.style.fontSize = cssVar(name);
+    return px(getComputedStyle(measure).fontSize);
+  }
+  // A rem inset is a used layout length. A font-size probe can retain
+  // fractions discarded by Chromium before it positions opposite edges.
+  function layoutLength(name) {
+    const probe = element("div");
+    probe.style.cssText = "position:absolute;inset:auto;height:0;width:var(--" + name + ")";
+    const width = probe.getBoundingClientRect().width;
+    probe.remove();
+    if (!(width > 0)) throw Error("No used layout width for --" + name);
+    return width;
+  }
+  const nudge = element("span", "poracode-sidebar-project-nudge");
+  const mobileShell = element("div", "poracode-shell");
+  mobileShell.dataset.mobileNavigation = "";
+  mobileShell.dataset.mobileHome = "";
+  const overlayHeader = element("div", "poracode-overlay-header", mobileShell);
+  const overlayStyle = getComputedStyle(overlayHeader, "::before");
+  const edge = compact
+    ? {
+        background: overlayStyle.backgroundImage,
+        filter: overlayStyle.backdropFilter,
+        mask: overlayStyle.maskImage,
+        extension: -px(overlayStyle.bottom),
+        header: length("m-page-header-safe-zone"),
+        shadows: [],
+      }
+    : null;
+  if (
+    edge &&
+    (edge.extension <= 0 || edge.filter === "none" || !edge.mask.startsWith("linear-gradient("))
+  ) {
+    throw Error("Review compact header edge");
+  }
   const shade = element("div", "modal__backdrop modal__backdrop--opaque");
   color["modal-backdrop"] = paint(getComputedStyle(shade).backgroundColor);
   const container = element("div", "modal__container", shade);
@@ -239,6 +288,9 @@ function extract({ display, theme, densities: steps, assets }) {
     "alert-dialog__dialog alert-dialog__dialog--md max-w-[440px]",
     container,
   );
+  const tooltip = element("div", "tooltip pointer-events-none");
+  tooltip.setAttribute("role", "tooltip");
+  tooltip.textContent = "Search";
   const popover = element("section", "poracode-popover-surface");
   const listbox = element("div", "popover__dialog overflow-hidden", popover);
   const list = element(
@@ -281,17 +333,9 @@ function extract({ display, theme, densities: steps, assets }) {
     for (const name of ["bg", "fg", "border"])
       color["inline-alert-" + tone + "-" + name] = token("inline-alert-" + name, sample);
   }
-  const px = (value) => {
-    if (!value.endsWith("px")) throw Error("Expected pixel dimension, got " + value);
-    return Number.parseFloat(value);
-  };
-  function length(name) {
-    measure.style.fontSize = cssVar(name);
-    return px(getComputedStyle(measure).fontSize);
-  }
-  // Tailwind prepends transparent shadow layers. Assert that the
-  // authored shadow fits the native one-layer, black, zero-spread API.
-  function shadow(node, role) {
+  // Skip Tailwind's transparent layers. Floating actions have a separate
+  // contact shadow and a softer ambient shadow. Capture both from CSS.
+  function shadows(node, role, floating = false) {
     const value = getComputedStyle(node).boxShadow;
     const painted = [];
     for (const layer of value.split(/, (?=rgba?\(|color\(|okl)/u)) {
@@ -300,10 +344,22 @@ function extract({ display, theme, densities: steps, assets }) {
       if (!parts) throw Error("Unsupported layer on " + role + " " + layer);
       const ink = rgb(parts[1]);
       if (ink.alpha === 0) continue;
-      if (px(parts[2]) !== 0 || px(parts[5]) !== 0 || !ink.color.startsWith("000000"))
+      if (
+        px(parts[2]) !== 0 ||
+        px(parts[5]) !== 0 ||
+        (!floating && !ink.color.startsWith("000000"))
+      )
         throw Error("Unrepresentable shadow on " + role + " " + layer);
+      if (floating) {
+        color["floating-shadow-" + (painted.length ? "ambient" : "contact")] = ink.color;
+        edge.shadows.push(layer);
+      }
       painted.push({ dy: px(parts[3]), blur: px(parts[4]), alpha: ink.alpha });
     }
+    return painted;
+  }
+  function shadow(node, role) {
+    const painted = shadows(node, role);
     if (painted.length > 1) throw Error("New shadow stack on " + role);
     const layer = painted[0] ?? { dy: 0, blur: 0, alpha: 0 };
     return layer;
@@ -327,9 +383,23 @@ function extract({ display, theme, densities: steps, assets }) {
   );
   const live = window.rendererAppearance.mountControls(element("div"));
   const { buttons: controls, switchNode, track, thumb, ghost, danger, picker } = live;
+  const emptyShadow = { dy: 0, blur: 0, alpha: 0 };
+  color["floating-shadow-contact"] = paint("transparent");
+  color["floating-shadow-ambient"] = paint("transparent");
+  const relief = compact ? shadows(live.floating, "floating action", true) : [];
+  if (compact && relief.length !== 2) throw Error("Review mobile floating shadow layers");
+  const activeCircle = live.floating.cloneNode(true);
+  activeCircle.style.transition = "none";
+  activeCircle.dataset.pressed = "true";
+  live.floating.parentNode.append(activeCircle);
+  color["m-glass-pressed"] = paint(getComputedStyle(activeCircle).backgroundColor);
+  activeCircle.remove();
+  color["thread-row-text"] = paint(getComputedStyle(live.threadRow).color);
+  color["thread-row-active-text"] = paint(getComputedStyle(live.activeThread).color);
+  color["thread-row-muted"] = token("muted", live.threadRow);
   // Chromium snaps the inline baseline before centering a flex item.
   // Read its real offset from the line box, independent of the label.
-  const baseline = (el) => {
+  const baseline = (el, trimCap = false) => {
     const marker = document.createElement("span");
     marker.style.cssText = "display:inline-block;width:0;height:0;vertical-align:baseline";
     const line = document.createElement("span");
@@ -343,6 +413,15 @@ function extract({ display, theme, densities: steps, assets }) {
     context.font = css.fontWeight + " " + css.fontSize + " " + css.fontFamily;
     const glyphs = context.measureText("Hg");
     const offset = marker.getBoundingClientRect().y - box.y - box.height / 2;
+    if (trimCap) {
+      // Native single-line text_trim .Cap centers on half of the typeface
+      // cap height. Use the actual inline baseline and CSS cap unit.
+      marker.style.height = "1cap";
+      const cap = marker.getBoundingClientRect().height;
+      line.remove();
+      if (!(cap > 0)) throw Error("Missing font cap height");
+      return offset - cap / 2;
+    }
     line.remove();
     return offset - Math.floor((glyphs.fontBoundingBoxAscent - glyphs.fontBoundingBoxDescent) / 2);
   };
@@ -390,7 +469,15 @@ function extract({ display, theme, densities: steps, assets }) {
       weight: Number(computed.fontWeight),
     };
   };
+  const mono = element("span", "text-xs leading-5");
+  const editor = element("span", "");
+  mono.style.fontFamily = editor.style.fontFamily = '"Geist Mono", monospace';
+  editor.style.fontSize = assets.editor.fontSize + "px";
+  editor.style.lineHeight = assets.editor.lineHeight + "px";
   const textSamples = {
+    tooltip_label: tooltip,
+    code_line: mono,
+    editor_line: editor,
     label,
     description: desc,
     section,
@@ -465,6 +552,36 @@ function extract({ display, theme, densities: steps, assets }) {
     textSamples.form_area = live.area;
     textSamples.form_select = live.selectValue;
     const metrics = {
+      rail_side: live.railItem.getBoundingClientRect().width,
+      rail_glyph: live.railItem.querySelector("svg").getBoundingClientRect().width,
+      rail_footer_glyph: live.railFooter.querySelector("svg").getBoundingClientRect().width,
+      tooltip_inset: px(getComputedStyle(tooltip).paddingLeft),
+      tooltip_limit: px(getComputedStyle(tooltip).maxWidth),
+      split_thickness: px(getComputedStyle(divider).height),
+      split_mark: px(grip.height),
+      split_hover_width: px(grip.width),
+      split_active_width: px(activeGrip.width),
+      sidebar_project_shift: new DOMMatrix(
+        getComputedStyle(nudge).transform === "none"
+          ? undefined
+          : getComputedStyle(nudge).transform,
+      ).f,
+      thread_caption_height: live.threadRow
+        .querySelector("[data-thread-project]")
+        .parentElement.parentElement.getBoundingClientRect().height,
+      thread_project_line: px(
+        getComputedStyle(live.threadRow.querySelector("[data-thread-project]")).lineHeight,
+      ),
+      chrome_wordmark_width: live.wordmark.getBoundingClientRect().width,
+      chrome_wordmark_height: live.wordmark.getBoundingClientRect().height,
+      floating_side: live.floating.getBoundingClientRect().height,
+      floating_border: px(getComputedStyle(live.floating).borderTopWidth),
+      header_action_side: live.headerAction.getBoundingClientRect().height,
+      page_inset: compact ? layoutLength("m-page-inline") : 0,
+      thread_row_height: live.threadRow.getBoundingClientRect().height,
+      thread_row_gap: px(getComputedStyle(live.threadRow).columnGap),
+      thread_row_pad: px(getComputedStyle(live.threadRow).paddingLeft),
+      thread_row_radius: px(getComputedStyle(live.threadRow).borderTopLeftRadius),
       context_trigger_width: live.indicator.getBoundingClientRect().width,
       context_trigger_height: live.indicator.getBoundingClientRect().height,
       context_trigger_radius: px(getComputedStyle(live.indicator).borderTopLeftRadius),
@@ -527,6 +644,8 @@ function extract({ display, theme, densities: steps, assets }) {
       menu_height: px(getComputedStyle(option).minHeight),
       menu_radius: px(getComputedStyle(option).borderTopLeftRadius),
       menu_label_baseline: baseline(optionText),
+      code_cap_baseline: baseline(mono, true),
+      editor_cap_baseline: baseline(editor, true),
       menu_px: px(getComputedStyle(option).paddingLeft),
       menu_gap: px(getComputedStyle(option).columnGap),
       modal_max_px: compact ? 0 : px(getComputedStyle(modal).maxWidth),
@@ -640,8 +759,12 @@ function extract({ display, theme, densities: steps, assets }) {
     popover: shadow(popover, "popover"),
     modal: shadow(modal, "modal"),
     sheet: shadow(sheet, "sheet"),
+    contact: relief[0] ?? emptyShadow,
+    ambient: relief[1] ?? emptyShadow,
   };
-  return { color, containers, contrast, avatars, series, effects };
+  const popoverFilter = getComputedStyle(tooltip).backdropFilter;
+  if (!popoverFilter) throw Error("Tooltip backdrop filter is unavailable");
+  return { color, containers, contrast, avatars, series, effects, edge, popoverFilter };
 }
 
 function responsiveControl(key) {
@@ -671,6 +794,10 @@ export async function collectRendererTokens() {
         assert.equal(metrics.modal_radius, display === "MobilePwa" ? 0 : metrics.modal_radius_base);
         assert.equal(metrics.group_divider, metrics.card_border);
         assert.equal(metrics.empty_border, metrics.card_border);
+        assert.equal(metrics.rail_side, 32);
+        assert.equal(metrics.rail_glyph, 14);
+        assert.equal(metrics.rail_footer_glyph, 16);
+        assert.ok(metrics.tooltip_inset > 0 && metrics.tooltip_limit > metrics.tooltip_inset * 2);
         assert.equal(metrics.switch_width, 40);
         assert.equal(metrics.switch_height, 20);
         if (display === "MobilePwa") assert.equal(metrics.composer_control_height, 32);
@@ -757,7 +884,20 @@ async function authoredPaint() {
       syntax[mode]["syntax-" + scope] = def.settings.foreground;
     }
   }
-  return { avatars, series, fills, marker, syntax };
+  const editorBody = await readFile(
+    join(renderer, "views/FileEditorOverlay/parts/FileEditorPane/parts/EditorBody.tsx"),
+    "utf8",
+  );
+  const config = /const EDITOR_OPTIONS[^=]*=\s*\{([\s\S]*?)\n\};/u.exec(editorBody)?.[1];
+  const editor = {
+    fontSize: Number(/\bfontSize:\s*(\d+)\s*,/u.exec(config)?.[1]),
+    lineHeight: Number(/\blineHeight:\s*(\d+)\s*,/u.exec(config)?.[1]),
+  };
+  assert.ok(
+    editor.fontSize > 0 && editor.lineHeight >= editor.fontSize,
+    "Review editor font metrics",
+  );
+  return { avatars, series, fills, marker, syntax, editor };
 }
 
 const ident = (name) => name.replaceAll("-", "_");
@@ -818,7 +958,7 @@ export function bloodSource(rows) {
     "pub struct ThemeShadow {pub dy:f32,pub blur:f32,pub alpha:f32}",
     "",
     "@derive(Copy)",
-    "pub struct ThemeEffects {pub modal:ThemeShadow,pub popover:ThemeShadow,pub sheet:ThemeShadow}",
+    "pub struct ThemeEffects {pub modal:ThemeShadow,pub popover:ThemeShadow,pub sheet:ThemeShadow,pub contact:ThemeShadow,pub ambient:ThemeShadow}",
     "",
     "pub struct ThemeDefaults {",
     "    pub effects:ThemeEffects",
@@ -1011,7 +1151,7 @@ export function bloodSource(rows) {
 // its small initial palette from the same capture, including browser width.
 export function bootStyles(rows) {
   const lines = ["/* Generated by extract-theme-tokens.mjs. Do not edit by hand. */"];
-  for (const { display, theme, color, contrast, containers } of rows) {
+  for (const { display, theme, color, contrast, containers, edge, popoverFilter } of rows) {
     if (display === "Electron") continue;
     const compact = display === "MobilePwa";
     const indent = compact ? "  " : "";
@@ -1021,6 +1161,7 @@ export function bootStyles(rows) {
       lines.push(indent + "  --" + key + ": #" + color[key].slice(0, 6) + ";");
     }
     lines.push(indent + "  --search-placeholder: #" + color["search-placeholder"] + ";");
+    lines.push(indent + "  --popover-filter: " + popoverFilter + ";");
     const names = ["hairline-soft", "hairline", "hairline-strong"];
     for (const [i, alpha] of contrast[20].entries()) {
       lines.push(
@@ -1030,6 +1171,22 @@ export function bootStyles(rows) {
           ": color-mix(in oklab, var(--foreground) " +
           alpha / 10 +
           "%, transparent);",
+      );
+    }
+    if (compact) {
+      const gradient = /^linear-gradient\((.*)\)$/u.exec(edge.background);
+      assert.ok(gradient, "Expected the compact header's linear gradient");
+      const stops = gradient[1].split(/, (?=[a-z]+\()/u);
+      lines.push(
+        indent + "  --floating-contact: " + edge.shadows[0] + ";",
+        indent + "  --floating-ambient: " + edge.shadows[1] + ";",
+        indent + "  --home-edge: linear-gradient(",
+        ...stops.map((stop, i) => indent + "    " + stop + (i + 1 < stops.length ? "," : "")),
+        indent + "  );",
+        indent + "  --home-edge-blur: " + edge.filter + ";",
+        indent + "  --home-edge-mask: " + edge.mask + ";",
+        indent + "  --home-bar: " + edge.header + "px;",
+        indent + "  --home-edge-extension: " + edge.extension + "px;",
       );
     }
     const type = containers.default.types;

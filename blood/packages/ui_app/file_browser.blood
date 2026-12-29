@@ -101,7 +101,7 @@ pub fn desktop_files(s: Model, mut v: ui.View<Msg>, width: f32) {
             compact_action(mut v, "refresh", s.catalog.text("Refresh"), .RefreshCw, t, 28.0, .Files(.Refresh))
             compact_action(mut v, "add", s.catalog.text("Add"), .Plus, t, 28.0, .Files(.Show(.Add)))
             compact_action(mut v,"expand",s.catalog.text("Open fullscreen"),.Maximize2,t,28.0,.Files(.Editor(.Enter)))
-            compact_action(mut v, "close", s.catalog.text("Hide panel"), .PanelRight, t, 28.0, .Git(.Hide))
+            rail_glyph(s,mut v, "close", s.catalog.text("Hide panel"), .PanelRightClose, t, 28.0, .Git(.Hide))
         }
         v.row("scope",ui.Box {align:.Center,h:.Fixed(28.0),gap:6.0,pad:ui.Insets.xy(8.0,0.0)}) {mut v=>
             draw_icon(mut v,"project",.Folder,14.0,t.muted,"")

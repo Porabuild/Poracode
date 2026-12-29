@@ -5,6 +5,7 @@ namespace ui_app
 /// and for scalars outside the local font sample.
 pub struct GlyphTable {
     priv widths:Vec<f32>=[]
+    priv digits:Vec<f32>=[]
     priv pairs:Vec<f32>=[]
 }
 
@@ -15,6 +16,16 @@ pub fn GlyphTable.install(mut t:GlyphTable,widths:[f32]) -> bool {
     }
     t.widths=widths.to_vec()
     t.pairs.clear()
+    t.digits.clear()
+    true
+}
+
+// UPSTREAM(blood/web-tracking): install_tabular receives the actual digit advances for the current host fonts.
+/// Per-weight digit advances, ordered regular, medium, semibold, bold, light.
+pub fn GlyphTable.install_tabular(mut t:GlyphTable,values:[f32]) -> bool {
+    if values.len()!=50 || t.widths.len()!=570 {return false}
+    for x in values {if !x.is_finite() || x<=0.0 || x>3.0 {return false}}
+    t.digits=values.to_vec()
     true
 }
 
@@ -31,6 +42,8 @@ pub fn GlyphTable.install_pairs(mut t:GlyphTable,values:[f32]) -> bool {
 
 @budget(max_heap_allocs:0)
 fn GlyphTable.pair(t:GlyphTable,first:u8,second:u8,font:ui.Font) -> f32 {
+    if font.tabular_digits && t.digits.len()==50 &&
+        ((first>=48 && first<=57) || (second>=48 && second<=57)) {return 0.0}
     if t.pairs.len()!=45125 || first<32 || first>126 || second<32 || second>126 ||
         font.face==ui.FACE_MONO || font.face>ui.FACE_LIGHT {return 0.0}
     let slot=if font.face==ui.FACE_LIGHT {4u64} else {font.face.to_u64()}
@@ -42,6 +55,11 @@ fn GlyphTable.pair(t:GlyphTable,first:u8,second:u8,font:ui.Font) -> f32 {
 fn GlyphTable.advance(t:GlyphTable,cp:u32,font:ui.Font) -> f32 {
     let face=if font.face==ui.FACE_TABULAR_MONO {ui.FACE_MONO} else {font.face}
     let sc=font.effective_scale()
+    if font.tabular_digits && cp>=48 && cp<=57 && face!=ui.FACE_MONO &&
+        face<=ui.FACE_LIGHT && t.digits.len()==50 {
+        let slot=if face==ui.FACE_LIGHT {4u64} else {face.to_u64()}
+        return t.digits[slot*10+cp.to_u64()-48]*13.0*sc+font.letter_spacing
+    }
     if cp>=32 && cp<=126 && face<=ui.FACE_LIGHT && t.widths.len()==570 {
         let i=face.to_u64()*95+(cp-32).to_u64()
         return t.widths[i]*13.0*sc+font.letter_spacing

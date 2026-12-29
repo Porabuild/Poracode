@@ -17,6 +17,33 @@ fn floating_theme(s:Model,t:hero.theme.Theme) -> hero.theme.Theme {
     hero.theme.Theme {overlay,overlay_hairline:overlay,..source}
 }
 
+/// The browser composites its overlay plane in display sRGB. Native
+/// quads blend in linear light. Match the authored wash over both the
+/// page and its foreground, keeping the intermediate tones translucent.
+// UPSTREAM(bloodheroui/canvas-scrim): tooltip_paint preserves a translucent overlay over text as well as over uniform panels.
+@budget(max_heap_allocs:0)
+fn tooltip_paint(s:Model,t:hero.theme.Theme) -> hero.core.RgbaColor {
+    let source=hero.core.rgba32(s.appearance_ui.css.paint.popover_surface)
+    let paint=hero.core.with_alpha(s.theme.overlay,source.a)
+    if s.surface==.Browser || paint.a<=0.0 || paint.a>=1.0 {return paint}
+    let page=t.background
+    let fg=t.foreground
+    let spread=hero.core.luminance(fg)-hero.core.luminance(page)
+    let surface=css_over(page,paint)
+    if std.f32.abs(spread)<0.0001 {return surface}
+    let over_text=css_over(fg,paint)
+    let ratio=(hero.core.luminance(over_text)-hero.core.luminance(surface))/spread
+    let through=std.f32.clamp(ratio,0.0,1.0)
+    let cover=1.0-through
+    if cover<0.0001 {return paint}
+    hero.core.RgbaColor {
+        r:std.f32.clamp((surface.r-through*page.r)/cover,0.0,1.0)
+        g:std.f32.clamp((surface.g-through*page.g)/cover,0.0,1.0)
+        b:std.f32.clamp((surface.b-through*page.b)/cover,0.0,1.0)
+        a:cover
+    }
+}
+
 /// Selector lists and command menus share the same label line box.
 /// Compact sheets use the renderer's larger touch target and regular face.
 fn menu_row_style(s:Model,phone:bool) -> ActionStyle {

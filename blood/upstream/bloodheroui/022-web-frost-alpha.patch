@@ -1,0 +1,54 @@
+--- a/scripts/build_wasm.py
++++ b/scripts/build_wasm.py
+@@ -1428,9 +1428,43 @@
+
+
++def web_frost_shader(src, replace):
++    """Adapt only the browser's copy. Linux retains the shared frame layout."""
++    src = replace(src, "    frame_ix: u32,", "    frame_ix: u32,\n    split_frost: u32,")
++    marker = "    // A constant fill has no ramp to band; dither only where the shadow ramp is visible."
++    return replace(src, marker, """    // A split canvas expects sRGB(straight) * alpha. Its sRGB target
++    // encodes after blending, so invert the transfer on that product.
++    // The black shadow contributes opacity but no tint. Include fractional
++    // rounded and clip coverage once, even at the edge of an opaque panel.
++    if (u.split_frost != 0u && (q.flags & 20u) == 20u && quad_col.a > 0.0005 &&
++        quad_col.a * clip_cov < 1.0 && max_rad > 0.0 && f16x4(q.border).w > 0.0) {
++        let c = clamp(quad_col.rgb / quad_col.a, vec3f(0.0), vec3f(1.0));
++        let p = vec3f(txb_srgb_encode(c.r), txb_srgb_encode(c.g), txb_srgb_encode(c.b))
++                * (quad_col.a * clip_cov);
++        return vec4f(txb_srgb_decode(p.r), txb_srgb_decode(p.g), txb_srgb_decode(p.b), out_col.a);
++    }
++""" + marker)
++
++
++def web_frost_plane(src, replace):
++    # FrameUniforms is local to this WebGPU pass. Extend the private uniform
++    # without changing Wasm frame bytes, compiling a second pipeline or
++    # copying a full-size intermediate texture.
++    for old in ("allocate(STRIDE.uniforms, GPUBufferUsage.UNIFORM)", "new ArrayBuffer(STRIDE.uniforms)"):
++        src = replace(src, old, old.replace("STRIDE.uniforms", "STRIDE.uniforms + 16"))
++    src = replace(src, "    device.queue.writeBuffer(uniforms, 0, uniformBuf)\n", "")
++    src = replace(src, "  return { prepare, encodeLayers, submitLayers, frost, destroy }", """  const publishFrame = splitFrost => {
++    uniformU32[4] = splitFrost ? 1 : 0
++    device.queue.writeBuffer(uniforms, 0, uniformBuf)
++  }
++  return { prepare, publishFrame, encodeLayers, submitLayers, frost, destroy }""")
++    return replace(src, "        const split = !!(wantSplit && activeOvGpu)", """        const split = !!(wantSplit && activeOvGpu)
++        passApi.publishFrame(split && showShapes && part.localFrost?.length)""")
++
++
+ def adapt_render(src):
+     if src.count("{s}px system-ui,sans-serif") != 5:
+         raise ValueError("Check upstream sans-serif face bindings")
+     src = src.replace("{s}px system-ui,sans-serif", "{s}px BloodInter,system-ui,sans-serif")
+-    src = gpu_text(src)
++    src = web_frost_plane(gpu_text(src), replace)
+     src = "import { syncLocalFrost } from './frost.js'\nimport { QUAD_FROST } from './abi.js'\n" + src
+     src = replace(src, "        if (destroyed) return\n        destroyed = true",
+@@ -1708,5 +1742,5 @@
+                 src = adapt_host(src)
+             (stage / file).write_text(src)
+-        shutil.copyfile(package("ui") / "linux/shaders.wgsl.inc", stage / "ui.wgsl")
++        (stage / "ui.wgsl").write_text(web_frost_shader((package("ui") / "linux/shaders.wgsl.inc").read_text(), replace))
+         for path in (ROOT / "gallery/browser").iterdir():
+             if path.is_file() and path.suffix in {".html", ".css", ".js"}:

@@ -247,7 +247,7 @@
       "id": "component:layout",
       "source": "src/renderer/components/layout",
       "status": "partial",
-      "proofs": ["ui-chat"]
+      "proofs": ["panel-split-and-toolbar", "ui-chat"]
     },
     {
       "id": "component:machineScope",

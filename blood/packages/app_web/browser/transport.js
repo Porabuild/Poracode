@@ -2,6 +2,7 @@ import { jsonFiles, applyTheme } from "./themes.js";
 import { selectedFiles } from "./files.js";
 import { performPortAction } from "./port-actions.js";
 import { dictation } from "./dictation.js";
+import { panelStorage } from "./panel-storage.js";
 import { deviceSettings } from "./device-settings.js";
 import { terminalMetrics } from "./terminal-measure.js";
 import { pushBridge } from "./push-bridge.js";
@@ -41,6 +42,12 @@ export function bridge(exports, handle, guard, reserve) {
     });
   }
   return {
+    restoreSplit(percent) {
+      return !!guard(() => exports.poracode_split_restore(handle, percent));
+    },
+    splitChange() {
+      return guard(() => exports.poracode_split_change(handle));
+    },
     configure(dark, seed) {
       const platform = document.documentElement.dataset.mobilePlatform;
       const os = platform === "ios" || platform === "macos" ? 4 : platform === "windows" ? 8 : 0;
@@ -67,6 +74,13 @@ export function bridge(exports, handle, guard, reserve) {
         const ptr = reserve(values.byteLength);
         new Float32Array(exports.memory.buffer, ptr, values.length).set(values);
         return exports.poracode_pairs(handle, ptr, values.length);
+      });
+    },
+    tabular(values) {
+      return guard(() => {
+        const ptr = reserve(values.byteLength);
+        new Float32Array(exports.memory.buffer, ptr, values.length).set(values);
+        return exports.poracode_tabular(handle, ptr, values.length);
       });
     },
     advances(widths) {
@@ -879,6 +893,7 @@ export async function transport(port, redraw, options) {
     }
   }
   const settings = deviceSettings(port, redraw, appearance, loadLanguage);
+  const flushSplit = panelStorage(port);
   const fonts = installedFonts(port, redraw);
   applyTheme(port, ink, measures);
   const storageKey = "poracode.browser.keybindings.v1";
@@ -1020,6 +1035,7 @@ export async function transport(port, redraw, options) {
       }
       const link = port.externalUrl(true) || port.externalUrl();
       if (link) window.open(link, "_blank", "noopener,noreferrer");
+      flushSplit();
       const patch = port.devicePatch();
       if (patch) settings.commit(patch);
       const cmd = port.voiceCommand();

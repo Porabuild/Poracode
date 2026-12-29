@@ -31,14 +31,9 @@ priv fn file_row(s: Model, mut v: ui.View<Msg>, file: protocol.FileChange, slot:
     let open = diff.path == file.path && diff.staged == file.staged
     let blocked = s.git.repo.loading
     v.row("bar", ui.Box { h: .Fixed(28.0), align: .Center, gap: 4.0 }) { mut v =>
-        action_with_leading(mut v,"file",file.path,file.path,t,ActionStyle {
-            height:28.0,active:open,disabled:blocked
-        },.Git(.Review(slot))) {mut v=>
-            file_mark(s,mut v,"icon",file.path,false,16.0,t)
-        }
-        hero.text(mut v, "counts", file.counts, t, hero.Text {
-            size: 11.0, color: .Some(if file.deletions > 0 { t.muted } else { t.success })
-        })
+        panel_file(s,mut v,"file",file.path,t,file.path,file.status,file.counts,PanelFileStyle {
+            width:std.f32.max(1.0,width-56.0),selected:open,disabled:blocked
+        },.Git(.Review(slot)))
         action(mut v,"edit",s.catalog.text("Open in editor"),"",t,ActionStyle {
             icon:.Some(.Pencil),height:24.0,width:24.0,glyph:14.0,center:true,label:false,inset:0.0,muted:true
             disabled:blocked || !s.connection.can_call("readProjectFile")
@@ -96,13 +91,13 @@ pub fn git_panel(s: Model, mut v: ui.View<Msg>, width: f32) {
             compact_action(mut v, "trees", s.catalog.text("Worktrees"), .GitMerge, t, 28.0, .Git(.Show(.Worktrees)))
             compact_action(mut v, "refresh", s.catalog.text("Refresh"), .RefreshCw, t, 28.0, .Git(.Refresh))
             v.spacer("space", .Fill, .Hug)
-            compact_action(mut v, "close", s.catalog.text("Hide panel"), .PanelRight, t, 28.0, .Git(.Hide))
+            rail_glyph(s,mut v, "close", s.catalog.text("Hide panel"), .PanelRightClose, t, 28.0, .Git(.Hide))
         }
         v.col("review", ui.Box { h: .Fill, gap:4.0,pad:ui.Insets {left:9.0,right:9.0,top:9.0,bottom:7.0},style:v.style(box) }) { mut v =>
             v.row("bar", ui.Box { h: .Fixed(24.0), align: .Center, gap: 4.0 }) { mut v =>
                 hero.text(mut v, "project", repo_title(s), t, hero.Text { size: 12.0, face: ui.FACE_SEMIBOLD, width: .Fill })
                 git_layout(s,mut v,width-34.0)
-                compact_action(mut v, "maximize", s.catalog.text(if git.maximized { "Restore" } else { "Maximize" }), .LayoutGrid, t, 24.0, .Git(.Maximize))
+                compact_action(mut v, "maximize", s.catalog.text(if git.maximized { "Restore" } else { "Maximize" }),if git.maximized {.Minimize2} else {.Maximize2},t,24.0,.Git(.Maximize))
             }
             if !repo.failure.is_empty() || git.invalid {
                 v.row("failure", ui.Box { align: .Center, gap: 6.0 }) { mut v =>

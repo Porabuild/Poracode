@@ -76,9 +76,9 @@ pub fn navigation_menu(s: Model, mut v: ui.View<Msg>) {
                 let name=s.catalog.text("Ports")
                 action(mut v,"ports",name,name,t,ActionStyle {height:44.0,extra:.Some(.Plug)},.Ports(.Show(true)))
             }
-            action(mut v, "terminal", s.catalog.text("Open terminal"), s.catalog.text("Open terminal"), t, ActionStyle { icon: .Some(.Terminal) }, .ToggleTerminal)
+            action(mut v, "terminal", s.catalog.text("Open terminal"), s.catalog.text("Open terminal"), t, ActionStyle {extra:.Some(.SquareTerminal)},.ToggleTerminal)
             release_link(s,mut v,false)
-            action(mut v, "settings", s.catalog.text("Settings"), s.catalog.text("Settings"), t, ActionStyle { icon: .Some(.Settings) }, .Settings)
+            action(mut v, "settings", s.catalog.text("Settings"), s.catalog.text("Settings"), t, ActionStyle {icon:.Some(.Settings2)},.Settings)
         }
     }
 }
@@ -89,14 +89,15 @@ pub fn circle(mut v: ui.View<Msg>, key: str, name: str, icon: hero.theme.IconNam
 
 pub fn mobile_home(s: Model, mut v: ui.View<Msg>) {
     let t = phone_theme(s)
-    v.row("heading", ui.Box { h: .Fixed(48.0), align: .Center, pad: ui.Insets.xy(11.0, 0.0) }) { mut v =>
+    let m=s.appearance_ui.css.metrics
+    v.row("heading", ui.Box { h: .Fixed(48.0), align: .Center, pad: ui.Insets.xy(m.page_inset, 0.0) }) { mut v =>
         v.spacer("balance", .Fixed(44.0), .Hug)
         v.spacer("start", .Fill, .Hug)
-        wordmark(mut v, t, 14.0)
+        brand_control(s,mut v,t,false,.Home)
         v.spacer("end", .Fill, .Hug)
         circle(mut v, "filter", s.catalog.text("Filter threads"), .ListFilter, t, .Navigate(.Filter))
     }
-    v.scroll("threads", ui.Box { h: .Fill, gap: 6.0, pad: ui.Insets.xy(11.0, 12.0) }) { mut v =>
+    v.scroll("threads", ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.xy(m.page_inset, 12.0) }) { mut v =>
         thread_rows(s, mut v, true)
         if s.connection.workspace.threads.is_empty() {
             for i in 0..s.connection.workspace.projects.len() {

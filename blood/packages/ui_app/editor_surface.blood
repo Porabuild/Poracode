@@ -142,7 +142,7 @@ priv fn editor_controls(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,
     if tabs.is_empty() && !inline {return}
     v.row("toolbar",ui.Box {h:.Fixed(32.0),gap:2.0,align:.Center,pad:ui.Insets {left:6.0,right:11.0}}) {mut v=>
         if folded {
-            compact_action(mut v,"panel",s.catalog.text("Show thread tools"),.PanelRight,t,24.0,.Files(.Editor(.Tree)))
+            rail_glyph(s,mut v,"panel",s.catalog.text("Show thread tools"),.PanelRightOpen,t,24.0,.Files(.Editor(.Tree)))
         }
         if !tabs.is_empty() {
             let room=std.f32.max(1.0,width-199.0)

@@ -97,9 +97,15 @@ let tty = "GeistMono,ui-monospace,monospace",
   mono = "GeistMono,ui-monospace,SFMono-Regular,Menlo,monospace";
 // Blood reserves FACE_USER + 7 (23) for terminal runs.
 // UPSTREAM(bloodheroui/font-generation): faceStack resolves dynamic CSS families for the pinned face ids.
-export function faceStack(code, face = 0) {
+export function faceStack(code, face = 0, tabular = false) {
   if (face === 23) return tty;
-  return code ? mono : ui;
+  return code ? mono : tabular ? tabularStack(ui) : ui;
+}
+
+// UPSTREAM(blood/web-tracking): tabularStack uses the same feature for browser measurements, atlas and Canvas.
+// A custom face keeps its own metrics and must never fall back to Geist.
+function tabularStack(stack) {
+  return stack.replace(/^\s*["']?Geist["']?(?=\s*(?:,|$))/u, "GeistTabular");
 }
 
 function background(value) {
@@ -222,6 +228,14 @@ export function measureFaces(port, ink, next, code) {
   }
   if (!port.advances(new Float32Array(widths))) return false;
   if (port.pairs && !port.pairs(pairAdjustments(ink, next, widths))) return false;
+  if (port.tabular) {
+    const table = [];
+    for (const weight of [400, 500, 600, 700, 300]) {
+      ink.font = weight + " 100px " + tabularStack(next);
+      for (let n = 0; n < 10; n++) table.push(ink.measureText(String(n)).width / 100);
+    }
+    if (!port.tabular(new Float32Array(table))) return false;
+  }
   measured.set(port, { ui: next, mono: code });
   return true;
 }

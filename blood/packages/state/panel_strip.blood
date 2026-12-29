@@ -1,0 +1,92 @@
+namespace state
+
+/// Panel chrome exposes the active view and split, while a subagent
+/// shares the thread information slot and its exit action.
+@derive(Copy,Eq)
+pub enum PanelNav { Select {tab:PaneFocusTab}, Back, More, Close }
+
+/// A bounded strip built from the caller's visible capabilities. Hidden
+/// layers do not own hit targets, keyboard focus or a second indicator.
+@derive(Copy)
+pub struct PanelStrip {
+    pub active:PaneFocusTab
+    pub split:Option<PaneFocusTab> = .None
+    pub count:u64=0
+    priv order:[PaneFocusTab;10]=[PaneFocusTab.Git;10]
+}
+
+pub fn PanelStrip.new(active:PaneFocusTab,split:Option<PaneFocusTab> = .None) -> PanelStrip {
+    PanelStrip {active,split}
+}
+
+@budget(max_heap_allocs:0)
+pub fn PanelStrip.include(mut p:PanelStrip,tab:PaneFocusTab) {
+    let slot=tab.header_slot()
+    for i in 0..p.count {if p.order[i]==slot {return}}
+    if p.count<p.order.len() {
+        p.order[p.count]=slot
+        p.count+=1
+    }
+}
+
+@budget(max_heap_allocs:0)
+pub fn PanelStrip.layout(p:PanelStrip,m:PanelMeasure) -> PanelOverflow {
+    m.layout(p.order[0..p.count])
+}
+
+@budget(max_heap_allocs:0)
+pub fn PanelStrip.item(p:PanelStrip,index:u64) -> Option<PaneFocusTab> {
+    if index>=p.count {return .None}
+    let slot=p.order[index]
+    .Some(if slot==.Docks && p.active==.Subagent {.Subagent} else {slot})
+}
+
+@budget(max_heap_allocs:0)
+pub fn PanelStrip.press(p:PanelStrip,tab:PaneFocusTab) -> PanelNav {
+    if p.active==.Subagent && tab.header_slot()==.Docks {.Back} else {.Select(tab.header_slot())}
+}
+
+/// A complete ordered projection of the hidden tabs, including the
+/// shared thread-info/subagent slot. The pinned close control stays out.
+@derive(Copy,Eq)
+pub struct FoldedTabs {
+    pub count:u64=0
+    priv order:[PaneFocusTab;10]=[PaneFocusTab.Git;10]
+}
+
+@budget(max_heap_allocs:0)
+pub fn FoldedTabs.empty() -> FoldedTabs {FoldedTabs {}}
+
+@budget(max_heap_allocs:0)
+pub fn PanelStrip.overflow(p:PanelStrip,layout:PanelOverflow) -> FoldedTabs {
+    let hidden=FoldedTabs {}
+    if layout.trigger {
+        for i in 0..p.count {
+            let .Some(tab)=p.item(i) else {continue}
+            if layout.folded(tab.header_slot()) {
+                hidden.order[hidden.count]=tab
+                hidden.count+=1
+            }
+        }
+    }
+    hidden
+}
+
+@budget(max_heap_allocs:0)
+pub fn FoldedTabs.item(group:FoldedTabs,at:u64) -> Option<PaneFocusTab> {
+    if at>=group.count {.None} else {.Some(group.order[at])}
+}
+
+@derive(Copy,Eq)
+pub enum PanelMove {Previous,Next,First,Last}
+
+@budget(max_heap_allocs:0)
+pub fn FoldedTabs.move_focus(group:FoldedTabs,index:u64,key:PanelMove) -> Option<u64> {
+    if group.count==0 || index>=group.count {return .None}
+    .Some(match key {
+        .First=>0u64
+        .Last=>group.count-1
+        .Next=>(index+1)%group.count
+        .Previous=>(index+group.count-1)%group.count
+    })
+}

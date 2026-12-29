@@ -15,7 +15,7 @@ fn ports_tab(s:Model,mut v:ui.View<Msg>,side:f32) {
     },.Ports(.Show(false)))
 }
 
-priv fn port_toolbar(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool) {
+priv fn port_toolbar(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool,width:f32) {
     let title=s.catalog.text("Ports")
     if small {
         v.row("top",ui.Box {h:.Fixed(48.0),align:.Center,pad:ui.Insets.xy(3.2,0.0)}) {mut v=>
@@ -23,24 +23,24 @@ priv fn port_toolbar(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool) {
         }
         return
     }
-    let pill=ui.Style {bg:.Some(hero.ink(hero.core.with_alpha(t.foreground,0.05))),radius:8.0}
     let height=if s.surface==.Desktop {44.0f32} else {40.0f32}
-    v.row("tabs",ui.Box {h:.Fixed(height),align:.Center,gap:4.0}) {mut v=>
-        v.row("group",ui.Box {h:.Fixed(28.0),w:.Hug,pad:ui.Insets.all(3.0),align:.Center,gap:2.0,style:v.style(pill)}) {mut v=>
-            if s.project_index().is_some() {
-                compact_action(mut v,"files",s.catalog.text("Files"),.FolderOpen,t,22.0,.ToggleFiles)
-                compact_action(mut v,"git",s.catalog.text("Git"),.GitBranch,t,22.0,.Git(.Toggle))
-            }
-            if s.usage_rail.visible && s.usage_rail.matches(s.connection,s.usage_rail.generation) {
-                action(mut v,"usage",s.catalog.text("Usage"),"",t,ActionStyle {
-                    extra:.Some(.Gauge),height:22.0,width:22.0,glyph:14.0,inset:0.0,center:true,label:false,muted:true
-                },.UsageRail(.All {generation:s.usage_rail.generation}))
-            }
-            ports_tab(s,mut v,22.0)
+    v.row("tabs",ui.Box {h:.Fixed(height),align:.Center,gap:6.0}) {mut v=>
+        let strip=state.PanelStrip.new(.Ports)
+        if s.project_index().is_some() {strip.include(.Files);strip.include(.Git)}
+        if s.usage_rail.visible && s.usage_rail.matches(s.connection,s.usage_rail.generation) {
+            strip.include(.Usage)
         }
-        v.spacer("space",.Fill,.Hug)
-        v.col("end",ui.Box {w:.Fixed(28.0),pad:ui.Insets.all(3.0),style:v.style(pill)}) {mut v=>
-            compact_action(mut v,"close",s.catalog.text("Hide panel"),.PanelRight,t,22.0,.Ports(.Close))
+        if s.ports_available() {strip.include(.Ports)}
+        panel_navigation(s,mut v,t,strip,state.PanelMeasure {row:width,left:8.0,right:8.0},false) {change=>
+            match change {
+                .Select(.Files)=>Msg.ToggleFiles
+                .Select(.Git)=>Msg.Git(.Toggle)
+                .Select(.Usage)=>Msg.UsageRail(.All {generation:s.usage_rail.generation})
+                .Select(.Ports)=>Msg.Ports(.Show(false))
+                .More=>Msg.LockedDialog
+                .Back | .Close=>Msg.Ports(.Close)
+                _=>Msg.LockedDialog
+            }
         }
     }
 }
@@ -209,8 +209,8 @@ pub fn ports_content(s:Model,mut v:ui.View<Msg>,width:f32) {
     let style=ui.Style {bg:.Some(hero.ink(t.background))}
     v.col("ports",ui.Box {w:.Fixed(width),h:.Fill,style:v.style(style),
         pad:if small {ui.Insets.zero()} else {ui.Insets {left:8.0,right:8.0,bottom:8.0}}}) {mut v=>
-        if !s.ports.modal() {v.key(.Escape,ui.Mods {},.Ports(.Close))}
-        port_toolbar(s,mut v,t,small)
+        if !s.ports.modal() && !s.panel_menu.open {v.key(.Escape,ui.Mods {},.Ports(.Close))}
+        port_toolbar(s,mut v,t,small,width)
         let panel=if small {ui.Style {}} else {ui.Style {bg:.Some(hero.ink(t.overlay)),radius:8.0,clip_children:true}}
         v.col("panel",ui.Box {h:.Fill,style:v.style(panel),pad:if small {ui.Insets.zero()} else {ui.Insets.xy(9.0,0.0)}}) {mut v=>
             if !small {port_header(s,mut v,t)}

@@ -16,9 +16,10 @@
 +    const em = (tracking <= 256 ? tracking : 256 + 3 * (tracking - 256)) / 4096
      // Matches `ui_run_scale` / `ui_run_scale_y` in pkg/ui/ui_clips.h: lane 2 is X/uniform scale
      // (0 is 1:1), lane 3 is total Y scale (0 inherits lane 2).
-@@ -1337,4 +1341,5 @@
+@@ -1337,4 +1341,6 @@
        bounds, radii, band,
        size: (sizeMilli / 16) * runScale,
++      tabularDigits: !!(styleBits & 0x20000),
 +      letterSpacing: em * (sizeMilli / 16) * runScale * (styleBits & 0x40000 ? -1 : 1),
        scaleY: runScaleY / runScale,
        face,

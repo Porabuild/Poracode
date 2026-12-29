@@ -1,0 +1,42 @@
+{
+  "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+  "patch": "49ba54d6ff0aa7100697747a4f9811de3d14b3388ca046006b63fdc90368b3f5",
+  "samples": {
+    "desktop-pwa/dark/1280x800/webgpu/hints/new-thread": {
+      "reference": "798e346d344e564eb5bf4fc24a67dea393bf69d8c215916b8f35a5d1694b6ea6",
+      "candidate": "a30de0b63ec3ad81cf9d1a288ba4c7258affc79d924449f2c815bc983ba06c22",
+      "referenceControlTree": "3356f02f0a35dde8471699e0ca62ec866e1cb1e37098dd9fbb9510381218b381",
+      "candidateControlTree": "41317ead729294c7d1f8f002662c46f37be2be1b3b290c99b55edb78304c73f8",
+      "colors": [["#7b7d83", 837, 355, 0, 0]],
+      "tokens": "910fd3d40ccb87be78cd7befd1de4e253c4cf5f19cd188dff041825652bd8a77",
+      "support": "9b05fe8d6c14bbaef9fbce7a728d5fc7687e86b547e1f6d9a8e03b8b7855c227",
+      "correctedExit": 0,
+      "correctedFindings": 0,
+      "controlCount": 41
+    },
+    "electron/dark/1280x800/metal/hints/rail-search": {
+      "reference": "35bf478895c1e79f03e59a2a390f3d8e606e24321bcc246ea2aba72998bbc4bd",
+      "candidate": "36dc98e5d954f89db96a41e8bcf8c32fe400c09e3bef73ebce390ab8b9f65e7f",
+      "referenceControlTree": "333d954fb6ef58168ce5d6209ba40598e6c676b581f28fe516ec6add28c2a8fc",
+      "candidateControlTree": "946c95693d92ea936d5c7103b1b47144f2186ffdaae0be7e3d8a1378bf7b3526",
+      "colors": [["#63656a", 947, 478, 0, 0]],
+      "tokens": "d625be5b93f5ce415d5de4078b678cfd0726ff8ae321202e7fbf6a43bd4aa689",
+      "support": "847320d16b2858c8fe11118e132f36c7fb8ee45a14db8d5285c221f2bf698725",
+      "correctedExit": 0,
+      "correctedFindings": 0,
+      "controlCount": 43
+    },
+    "electron/dark/1280x800/metal/hints/rail-terminal": {
+      "reference": "36b84ae22eaec92c4f7e2ebb5b784f609db20569993c77ef8bb272c5c7be9ec2",
+      "candidate": "4ed41422ae7dc572b4e3dcf9884651a94a83f9134299708fa57848b00aab5fc2",
+      "referenceControlTree": "333d954fb6ef58168ce5d6209ba40598e6c676b581f28fe516ec6add28c2a8fc",
+      "candidateControlTree": "946c95693d92ea936d5c7103b1b47144f2186ffdaae0be7e3d8a1378bf7b3526",
+      "colors": [["#63656a", 901, 478, 0, 0]],
+      "tokens": "56d253f6c64033eb9a31ee21d7c04c6b771775d33e5178ca283efe105e414418",
+      "support": "5d67bf37384687fd3c6a9db4ba1eb2b27b139ebd7fb787dc76d20dbf74d8e566",
+      "correctedExit": 0,
+      "correctedFindings": 0,
+      "controlCount": 43
+    }
+  }
+}

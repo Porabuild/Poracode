@@ -7,6 +7,12 @@ pub fn Model.track_controls(mut s: Model, scene: ui.Scene<Msg>) {
         if s.navigation.expanded_overlay && (scene.slab.v.vw>=890.0 || compact(s.surface,scene.slab.v.vw)) {
             s.navigation.expanded_overlay=false
         }
+        if !s.rail_caption.owner.is_none() {
+            if !scene.pressed().is_none() {s.cancel_rail_hint()}
+            else if scene.rect_of(s.rail_caption.owner) is .Some(rect) {s.rail_caption.anchor=rect}
+            else {s.cancel_rail_hint()}
+        }
+        s.track_panel_menu(scene)
         s.track_add_project(scene)
         s.track_request(scene)
     }

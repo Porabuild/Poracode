@@ -5,6 +5,8 @@ Package {
     deps: [
         Dep { name: "protocol" }
         Dep { name: "state" }
+        Dep { name: "poradrag" }
+        Dep { name: "poradrag.ui" }
         Dep { name: "poraicons" }
         Dep { name: "poraicons.ui" }
         Dep { name: "poradiff" }

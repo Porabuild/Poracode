@@ -23,19 +23,29 @@ fn utility_host(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,move event:Msg) {
 }
 
 fn utility_glass(t:hero.theme.Theme) -> ui.Style {
-    ui.Style {
+    let css=protocol.theme_paint(.MobilePwa,t.is_dark())
+    let m=protocol.theme_metrics(.MobilePwa,"comfortable")
+    let pressed=if t.foreground.packed()==css.foreground {
+        css_over(t.background,hero.core.rgba32(css.m_glass_pressed))
+    } else {control_tint(t.default,t.foreground,0.10)}
+    let normal=ui.Style {
         color:.Some(ui.Color.clear()),pad:ui.Insets.zero(),bg:.Some(hero.ink(t.default))
-        border:.Some(hero.ink(t.border)),border_w:1.0,radius:22.0,
-        hover_bg:.Some(hero.ink(t.surface)),pressed_bg:.Some(hero.ink(t.surface_secondary))
+        border:.Some(hero.ink(t.border)),border_w:m.floating_border,radius:m.floating_side*0.5,
+        hover_bg:.Some(hero.ink(css_over(t.default,hero.core.rgba32(css.row_hover)))),
+        pressed_bg:.Some(hero.ink(pressed))
     }
+    floating_shadow(normal,t,false)
 }
 
 priv fn utility_circle(mut v:ui.View<Msg>,key:str,label:str,icon:hero.theme.IconName,
-    t:hero.theme.Theme,glass:ui.Style,active:bool,move event:Msg,disabled:bool=false,glyph_size:f32=18.0) {
-    v.stack(key,ui.Box {w:.Fixed(44.0),h:.Fixed(44.0)}) {mut v=>
-        v.button_box("action",label,.Fill,.Fill,v.style(glass),move event)
+    t:hero.theme.Theme,glass:ui.Style,active:bool,move event:Msg,disabled:bool=false,glyph_size:f32=20.0) {
+    let side=protocol.theme_metrics(.MobilePwa,"comfortable").floating_side
+    let normal=ui.Style {shadow_alpha:0.0,shadow_blur:0.0,shadow_dy:0.0,..glass}
+    let style=if disabled {ui.Style {hover_bg:normal.bg,pressed_bg:normal.bg,..normal}} else {normal}
+    v.stack(key,ui.Box {w:.Fixed(side),h:.Fixed(side)}) {mut v=>
+        v.button_box("action",label,.Fill,.Fill,v.style(style),move event)
         if disabled {v.describe(ui.DISABLED,"")}
-        v.row("content",ui.Box {h:.Fill,align:.Center,justify:.Center}) {mut v=>
+        v.row("circle-ink",ui.Box {h:.Fill,align:.Center,justify:.Center}) {mut v=>
             v.decorative()
             draw_icon(mut v,"icon",icon,glyph_size,if disabled {t.muted} else if active {t.accent} else {t.foreground},"")
         }

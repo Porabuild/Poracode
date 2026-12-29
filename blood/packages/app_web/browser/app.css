@@ -3,6 +3,14 @@
   src: url("./Geist-Variable.woff2") format("woff2");
   font-weight: 100 900;
 }
+/* Canvas cannot set font-variant-numeric. Keep the same variable face
+   with the OpenType feature pinned on this alias for tabular runs. */
+@font-face {
+  font-family: GeistTabular;
+  src: url("./Geist-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-feature-settings: "tnum" 1;
+}
 @font-face {
   font-family: GeistMono;
   src: url("./GeistMono-Variable.woff2") format("woff2");
@@ -163,4 +171,42 @@ body {
 #surface input,
 #surface textarea {
   font-family: var(--blood-ui, Geist, system-ui, sans-serif);
+}
+
+/* The canvas already contains the foreground header and its controls.
+   Composite only the exposed scroll edge below it. All stops and blur
+   dimensions come from the mounted compact header in the renderer. */
+@media (width < 768px) {
+  /* UPSTREAM(blood/shadow-ink): Cast the original shadow stack behind the Blood-owned circle. */
+  #surface :is(#access, #access-overlay) button[data-floating-circle] {
+    border-radius: 50%;
+    box-shadow: var(--floating-contact), var(--floating-ambient);
+  }
+  #surface:not(:has([aria-modal="true"])) > #access:has([data-mobile-wordmark])::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto;
+    height: calc(var(--home-bar) + var(--home-edge-extension));
+    clip-path: inset(var(--home-bar) 0 0);
+    pointer-events: none;
+    background-image: var(--home-edge);
+    backdrop-filter: var(--home-edge-blur);
+    -webkit-backdrop-filter: var(--home-edge-blur);
+    mask-image: var(--home-edge-mask);
+    -webkit-mask-image: var(--home-edge-mask);
+  }
+}
+
+#surface > .local-frost {
+  position: absolute;
+  pointer-events: none;
+  user-select: none;
+  backdrop-filter: var(--popover-filter);
+  -webkit-backdrop-filter: var(--popover-filter);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  #surface > .local-frost {
+    display: none;
+  }
 }

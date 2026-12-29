@@ -1,24 +1,36 @@
 namespace ui_app
 
+/// Keep editor line numbers and fixed-pitch source on the same baseline.
+/// A row owns its complete line box, independent of wrapping and selection.
+fn editor_line(s:Model,mut v:ui.View<Msg>,key:str,text:str,ink:hero.core.RgbaColor,width:ui.Sizing,
+    face:protocol.ThemeType,cap_baseline:f32,align:ui.TextAlign) {
+    let font=ui.Font {size_pt:face.size,line_height:face.line_height,align,face:ui.FACE_MONO,explicit_face:true}
+    let offset=if s.surface==.Desktop && s.appearance.code_font.is_empty() &&
+        (s.appearance_ui.faces & (1u16<<ui.FACE_MONO))!=0 {cap_baseline} else {0.0f32}
+    let pad=ui.Insets {top:std.f32.max(0.0,offset*2.0),bottom:std.f32.max(0.0,-offset*2.0)}
+    v.text_box(key,text,width,.Fill,v.style(ui.Style {
+        font,pad,text_align:.Some(align),text_trim:.Cap,color:.Some(hero.ink(ink))
+    }))
+}
+
 pub fn editor_input(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,field_h:f32) {
     let e=s.explorer
+    let m=s.appearance_ui.css.metrics
     let busy=!s.explorer.session.current(s.connection)
     let editor = hero.theme.Theme {
         field: t.background, field_foreground: t.foreground, field_radius: 0.0
-        field_border_width: 0.0, font_sm: 13.0, ..t
+        field_border_width: 0.0, font_sm: m.editor_line.size, ..t
     }
     v.row_at("editor", e.generation, ui.Box { h: .Fill }) { mut v =>
-        let font = ui.Font { size_pt: 13.0, line_height: 20.0, align: .Right, face: ui.FACE_MONO, explicit_face: true }
         v.col("gutter", ui.Box { h: .Fill, w: .Fixed(53.0), pad: ui.Insets { top: 4.0, right: 13.0 }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
             v.decorative()
-            let style=v.style(ui.Style {font,text_align:.Some(.Right),color:.Some(hero.ink(t.muted))})
             let start=0u64
-            let visible=(field_h/20.0).to_u64()+1
+            let visible=(field_h/m.editor_line.line_height).to_u64()+1
             for i in 0..visible {
                 if start>=e.lines.len() {break}
                 let end=e.lines.find_from("\n",start)??e.lines.len()
-                v.row_ix(i,ui.Box {h:.Fixed(20.0)}) {mut v=>
-                    v.text_box("number",e.lines[start..end],.Fill,.Fill,style)
+                v.row_ix(i,ui.Box {h:.Fixed(m.editor_line.line_height)}) {mut v=>
+                    editor_line(s,mut v,"number",e.lines[start..end],t.muted,.Fill,m.editor_line,m.editor_cap_baseline,.Right)
                 }
                 start=end+1
             }

@@ -5,8 +5,11 @@ import { join } from "node:path";
 import sharp from "sharp";
 import { createHash } from "node:crypto";
 import edgeReview from "./reviewed-edge.json" with { type: "json" };
+import { publishChromeSheets } from "./details.mjs";
+import { inspectMobileChrome } from "./circle-ink.mjs";
 import { inspectIconInk } from "./icon-ink.mjs";
 import { inspectCapture } from "../ui-diff.mjs";
+import { inspectRailHints } from "./rail-hints.mjs";
 
 async function preserve(source, dest) {
   try {
@@ -155,9 +158,20 @@ export async function compare(job) {
   const summary = report.perceptual.summary;
   const maxSwatchDelta = scene === "kit-tokens" ? await swatches(job) : null;
   const ink = scene === "kit-chrome" && variant === "icons" ? await inspectIconInk(job) : null;
+  const circles =
+    scene === "kit-chrome" && job.variant === "main" && surface === "mobile-pwa"
+      ? await inspectMobileChrome(job)
+      : null;
+  if (circles)
+    await writeFile(join(dir, "circle-ink.json"), JSON.stringify(circles, null, 2) + "\n");
   const inkFailure =
     ink && (!ink.equalInk || !ink.distinct || ink.colorDelta > 1 || ink.maxWidthError > 0.5);
-  const exit = inkFailure || (maxSwatchDelta !== null && maxSwatchDelta > 1) ? 2 : report.status;
+  const exit =
+    (circles && circles.largest > 3) ||
+    inkFailure ||
+    (maxSwatchDelta !== null && maxSwatchDelta > 1)
+      ? 2
+      : report.status;
   const edge = exit === 2 ? await reviewedEdge(job, report) : null;
   const states = job.states;
   assert.ok(Array.isArray(states));
@@ -167,10 +181,35 @@ export async function compare(job) {
   const formSources = scene === "kit-inputs" ? (native ? ["electron"] : ["react", "wasm"]) : [];
   const inputChecks = job.inputChecks ?? {};
   const formFailure = formSources.some((source) => inputChecks[source] !== "PASS");
-  const stateExit = formFailure || candidates.some((row) => row.status !== 0) ? 2 : 0;
+  const splitChecks = job.splitChecks ?? {};
+  const splitSources =
+    scene === "kit-chrome" && variant === "main" && surface !== "mobile-pwa"
+      ? native
+        ? ["electron"]
+        : ["react", "wasm"]
+      : [];
+  const splitFailure = splitSources.some((source) => splitChecks[source] !== "PASS");
+  const mounts = job.mounts ?? {};
+  const mountFailure =
+    scene === "kit-chrome" &&
+    variant === "main" &&
+    (native ? ["ref"] : ["ref", "blood"]).some(
+      (side) => !mounts[side]?.passed || mounts[side].count !== candidates.length,
+    );
+  const hints = await inspectRailHints(job, states);
+  const stateExit =
+    formFailure ||
+    splitFailure ||
+    mountFailure ||
+    hints.some((hint) => !hint.passed) ||
+    candidates.some((row) => row.status !== 0)
+      ? 2
+      : 0;
   const referenceStateExit = references.some((row) => row.status !== 0) ? 2 : 0;
   const unknownReferenceFailure = references.some((row) => row.status !== 0 && !row.referenceIssue);
+  const details = await publishChromeSheets(job);
   const result = {
+    ...(details.length ? { details } : {}),
     scene,
     variant,
     theme,
@@ -184,6 +223,9 @@ export async function compare(job) {
     stateExit,
     referenceStateExit,
     inputChecks,
+    splitChecks,
+    mounts,
+    hints,
     unknownReferenceFailure,
     states,
     maxSwatchDelta,

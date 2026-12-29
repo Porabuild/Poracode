@@ -78,6 +78,41 @@ def assets(cache, stage):
         (stage / name).write_bytes(read(cache, f"gallery/browser/{name}"))
 
 
+# UPSTREAM(bloodheroui/web-frost-alpha): premultiply the panel tint in display space on a separate browser plane.
+def web_frost_shader(src, replace):
+    """Adapt only the browser's copy. Linux retains the shared frame layout."""
+    src = replace(src, "    frame_ix: u32,", "    frame_ix: u32,\n    split_frost: u32,")
+    marker = "    // A constant fill has no ramp to band; dither only where the shadow ramp is visible."
+    return replace(src, marker, """    // A split canvas expects sRGB(straight) * alpha. Its sRGB target
+    // encodes after blending, so invert the transfer on that product.
+    // The black shadow contributes opacity but no tint. Include fractional
+    // rounded and clip coverage once, even at the edge of an opaque panel.
+    if (u.split_frost != 0u && (q.flags & 20u) == 20u && quad_col.a > 0.0005 &&
+        quad_col.a * clip_cov < 1.0 && max_rad > 0.0 && f16x4(q.border).w > 0.0) {
+        let c = clamp(quad_col.rgb / quad_col.a, vec3f(0.0), vec3f(1.0));
+        let p = vec3f(txb_srgb_encode(c.r), txb_srgb_encode(c.g), txb_srgb_encode(c.b))
+                * (quad_col.a * clip_cov);
+        return vec4f(txb_srgb_decode(p.r), txb_srgb_decode(p.g), txb_srgb_decode(p.b), out_col.a);
+    }
+""" + marker)
+
+
+def web_frost_plane(src, replace):
+    # FrameUniforms is local to this WebGPU pass. Extend the private uniform
+    # without changing Wasm frame bytes, compiling a second pipeline or
+    # copying a full-size intermediate texture.
+    for old in ("allocate(STRIDE.uniforms, GPUBufferUsage.UNIFORM)", "new ArrayBuffer(STRIDE.uniforms)"):
+        src = replace(src, old, old.replace("STRIDE.uniforms", "STRIDE.uniforms + 16"))
+    src = replace(src, "    device.queue.writeBuffer(uniforms, 0, uniformBuf)\n", "")
+    src = replace(src, "  return { prepare, encodeLayers, submitLayers, frost, destroy }", """  const publishFrame = splitFrost => {
+    uniformU32[4] = splitFrost ? 1 : 0
+    device.queue.writeBuffer(uniforms, 0, uniformBuf)
+  }
+  return { prepare, publishFrame, encodeLayers, submitLayers, frost, destroy }""")
+    return replace(src, "        const split = !!(wantSplit && activeOvGpu)", """        const split = !!(wantSplit && activeOvGpu)
+        passApi.publishFrame(split && showShapes && part.localFrost?.length)""")
+
+
 # UPSTREAM(bloodheroui/canvas-scrim): render preserves the authored alpha on separate WebGPU and Canvas overlay planes.
 def render(cache, src, replace):
     # Use the release's linear compositor, text atlas and Canvas 2D fallback.
@@ -90,20 +125,43 @@ def render(cache, src, replace):
     # UPSTREAM(bloodheroui/canvas-scrim): also preserve authored display-space opacity for floating shadows without a modal.
     src = replace(src, "frame.controls.some(c => c.role === ROLE.textField && !c.overlay)",
                   "frame.modal || part.displayShadow || frame.controls.some(c => c.role === ROLE.textField && !c.overlay)")
+    # UPSTREAM(bloodheroui/local-frost): carry rounded overlay materials through the ordinary quad validation pass.
+    src = 'import { QUAD_FROST } from "./abi.js";\nimport { syncLocalFrost } from "./local-frost.js";\n' + src
     # Reuse the renderer's validated quad scan. No extra scan on idle frames,
     # no overlay allocation for pages without an elevated floating surface.
     src = replace(src, "  return scanBanded(quads, count, STRIDE.quad, (data, off) => readQuadFlags(data, off, clipCount, field, pointerFocus))",
-                  """  let displayShadow = false
+                  """  let displayShadow = false, localFrost = null
   const part = scanBanded(quads, count, STRIDE.quad, (data, off) => {
     const flags = readQuadFlags(data, off, clipCount, field, pointerFocus)
+    if (flags >= 0 && (flags & QUAD_OVERLAY) && (flags & QUAD_FROST) &&
+        data.getUint32(off + QUAD.kind, true) === QUAD_KIND.rect) {
+      const r = decodeHalf(data.getUint16(off + QUAD.radii, true))
+      const a = decodeHalf(data.getUint16(off + QUAD.border + 6, true))
+      if (r > 0 && a > 0) {
+        const point = delta => data.getFloat32(off + QUAD.rect + delta, true)
+        ;(localFrost ??= []).push({ x: point(0), y: point(4), w: point(8), h: point(12), r, a })
+      }
+    }
     if (!displayShadow && flags >= 0 && (flags & QUAD_OVERLAY) &&
         data.getUint32(off + QUAD.kind, true) === QUAD_KIND.rect &&
         decodeHalf(data.getUint16(off + QUAD.shadow, true)) > 0 &&
         decodeHalf(data.getUint16(off + QUAD.shadow + 6, true)) > 0) displayShadow = true
     return flags
   })
-  part.displayShadow = displayShadow
+  part.displayShadow = displayShadow || !!localFrost
+  part.localFrost = localFrost
   return part""")
+    src = replace(src, "        const strength = !split && ovLayer.qTotal",
+                  """        syncLocalFrost(overlay, split && showShapes ? part.localFrost : null)
+        const strength = !split && ovLayer.qTotal""")
+    src = replace(src, "      const baseRuns = baseInk ? scanRuns(frame.runs, false) : null",
+                  """      syncLocalFrost(ovCtx.canvas, !strength && showShapes ? part.localFrost : null)
+      const baseRuns = baseInk ? scanRuns(frame.runs, false) : null""")
+    src = replace(src, "        if (destroyed) return\n        destroyed = true",
+                  "        if (destroyed) return\n        syncLocalFrost(overlay, null)\n        destroyed = true")
+    src = replace(src, "  return ['Canvas 2D', draw, () => {}]",
+                  "  return ['Canvas 2D', draw, () => syncLocalFrost(ovCtx?.canvas, null)]")
+    src = web_frost_plane(src, replace)
     # UPSTREAM(bloodheroui/paragraph-layout): render replaces the atlas and fallback paragraph painters together.
     # UPSTREAM(blood/web-tracking): the indexed text run carries spacing in the feature word above its band.
     src = replace(src, "    const band = banded ? (data.getUint32(p + RUN.clip + 4, true) & 0xff) : 0",
@@ -113,6 +171,7 @@ def render(cache, src, replace):
     const em = (tracking <= 256 ? tracking : 256 + 3 * (tracking - 256)) / 4096""")
     src = replace(src, "      size: (sizeMilli / 16) * runScale,",
                   """      size: (sizeMilli / 16) * runScale,
+      tabularDigits: !!(styleBits & 0x20000),
       letterSpacing: em * (sizeMilli / 16) * runScale * (styleBits & 0x40000 ? -1 : 1),""")
     src = replace(src, "import { makeTextAtlas, paintLines }", "import { makeTextAtlas }")
     src = 'import { paintParagraph } from "./text.js";\nimport { faceStack } from "./themes.js";\n' + src
@@ -120,7 +179,7 @@ def render(cache, src, replace):
     src = replace(src, "ink.fillText(text, tx, 0, w)", "paintParagraph(ink, r, tx, 0, scale)")
     src = replace(src, """ink.font = (FACES[face] ?? FACES[0]).replace('{s}', String(size))""",
                   """ink.font = (FACES[face] ?? FACES[0]).split(' ', 1)[0] + ' ' + size + 'px ' +
-        faceStack(face === FACE.mono || face === FACE.tabularMono, face)""")
+        faceStack(face === FACE.mono || face === FACE.tabularMono, face, r.tabularDigits)""")
     # UPSTREAM(bloodheroui/paragraph-layout): render snaps centered control baselines to the CSS line box before device scaling.
     src = replace(src, """(r.trimCap && cap > 0) ? y + (h + cap) / 2 : y + (h + asc - desc) / 2""",
                   """r.trimCap ? y + h / 2 + Math.floor((asc - desc) / 2) : y + (h + asc - desc) / 2""")
@@ -142,7 +201,8 @@ def render(cache, src, replace):
         const prevRuns = text.plan.previous
         if (mixed && prevRuns && prevRuns.length === frame.runs.length) {
           for (let i=0; i<prevRuns.length; i++) {
-            if (prevRuns[i].letterSpacing !== frame.runs[i].letterSpacing) {
+            if (prevRuns[i].letterSpacing !== frame.runs[i].letterSpacing ||
+                prevRuns[i].tabularDigits !== frame.runs[i].tabularDigits) {
               text.plan.invalidate()
               break
             }

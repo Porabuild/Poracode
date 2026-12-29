@@ -12,15 +12,21 @@ The visible web controls do not carry the full role, group relationship and docu
 
 The native role set lacks alert and status roles. `ui.View.describe_live_polite` writes a marker, but the committed semantic data omits its announcement priority. The shell can post a separate native announcement with `ui.Window.a11y_announce_bytes`. Replaying a semantic update on every geometry change would repeat the notification.
 
+The same problem affects a focusable range separator and buttons with distinct visible captions. A split handle retains its range through `describe_range`, but the native `Role` enum has no separator. An ordinary button value in `host.js` is exposed as a description. The Web control then lacks its painted caption.
+
 ## Minimal repro
 
 Create a page heading, two radio choices, a tab list, an icon-only toggle and a modal with a heading. Inspect the native nodes and browser roles before opening and after replacing the modal. Verify that only the current modal owns its interactive controls.
 
 Render a danger message followed by an informational status. Move their container without changing either message. Inspect the browser live regions and native announcement requests. Only changed text or a new owner should be announced. A silent override should never announce.
 
+In `kit-chrome/main` use a button named “Switch workspace” with visible text “Work” and a “Move panel” handle titled “Files”. With ordinary button projection, both visible captions are empty in Wasm even though the canvas shows them. Tab to “Resize split” between the two sheets and compare orientation and live percentages with the underlying view.
+
 ## Proposed fix
 
 Expose typed heading levels, role/subrole, description, selected/expanded state, group ids, position, overlay and visible clipping in the revisioned frame. Retain the public ABI's value-redaction rules. Project passive labels in order and give dialogs the current heading. Send a typed live-region priority and owner id. Post a single notification per changed, visible owner on each platform without exposing input values.
+
+Add an optional public caption distinct from the accessible name, description and protected input value. Add a focusable separator subrole carrying orientation, percentage and range. Map these to the native split handle and the browser separator role. Decorative lines must remain outside the tab order.
 
 ## Poracode workarounds
 
@@ -41,3 +47,5 @@ Expose typed heading levels, role/subrole, description, selected/expanded state,
 Delete the local live-role keys, the label projection bits and the native notification reader after `blood test --guard -k 'inline alerts'` and the four live regions in `kit-surfaces` pass against upstream alone. Verify one native announcement per text change with assistive technology enabled.
 
 Remove the reserved bits and duplicate passive tree once the public projection has corresponding native and web output. Run [role contracts](../../tests/visual-controls.test.mjs), [pairing](../../tests/pairing.test.mjs) and [frame reuse](../../tests/hero-frames.test.mjs).
+
+Remove the caption and splitter discriminants from the web and capture projections when the revisioned frame carries them. Run `node --test --test-concurrency=1 blood/tests/visual-controls.test.mjs` and repeat `kit-chrome/main` in both themes. Check both raw trees, Tab traversal through the handle, live resize, Home and End and the visible caption checks. Confirm an unrelated description stays out of the comparison and typed input remains redacted.

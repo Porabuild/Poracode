@@ -1,0 +1,178 @@
+namespace ui_app
+
+/// Traffic lights belong only to the native macOS window. A browser
+/// connected to that same machine retains its entire header width.
+fn has_inset_chrome(s:Model) -> bool {s.surface==.Desktop && s.platform=="darwin"}
+
+/// Sidebar controls and toolbar tabs share one focusable owner. Composite
+/// each wash against the surface that will actually receive the button.
+fn chrome_row_theme(s:Model,t:hero.theme.Theme,sidebar:bool) -> hero.theme.Theme {
+    let p=s.appearance_ui.css.paint
+    let base=if sidebar {sidebar_color(s)} else {t.background}
+    let active=css_over(base,hero.core.rgba32(if sidebar {p.sidebar_row_active} else {p.row_active}))
+    let hover=css_over(base,hero.core.rgba32(if sidebar {p.sidebar_row_hover} else {p.row_hover}))
+    hero.theme.Theme {
+        default:active,default_hover:.Some(hover),
+        surface_secondary:css_over(active,hero.core.rgba32(p.row_hover)),..t
+    }
+}
+
+fn chrome_nav_row(s:Model,mut v:ui.View<Msg>,key:str,name:str,value:str,t:hero.theme.Theme,
+    spec:ActionStyle,sidebar:bool,move msg:Msg) {
+    let theme=chrome_row_theme(s,t,sidebar)
+    let id=v.scope_id().child(key).child(if spec.inline_trailing {"visible-caption"} else {"action"})
+    let hovered = !spec.disabled && v.is_hovered(id)
+    // Give the trigger normal pointer feedback until its preview is
+    // displayed. An open preview keeps its selected anchor highlighted.
+    if spec.active && s.rail_caption.visible && s.rail_caption.owner==id {
+        theme.default_hover=.Some(theme.default)
+    }
+    let paint=ActionStyle {muted:spec.muted && !hovered,..spec}
+    action(mut v,key,name,value,theme,paint,move msg)
+}
+
+fn sidebar_entry(s:Model,spec:ActionStyle) -> ActionStyle {
+    ActionStyle {
+        height:32.0,size:14.0,face:ui.FACE_REGULAR,glyph:16.0,gap:8.0,
+        inset:8.0,radius:s.appearance_ui.css.metrics.thread_row_radius,muted:true,..spec
+    }
+}
+
+fn rail_glyph(s:Model,mut v:ui.View<Msg>,key:str,name:str,mark:Glyph,t:hero.theme.Theme,side:f32,move msg:Msg) {
+    action(mut v,key,name,"",t,ActionStyle {
+        extra:.Some(mark),muted:true,width:side,height:side,glyph:if side<=24.0 {14.0} else {16.0},
+        inset:0.0,label:false,center:true,radius:s.appearance_ui.css.metrics.thread_row_radius
+    },move msg)
+}
+
+fn header_action(s:Model,mut v:ui.View<Msg>,key:str,name:str,mark:Lucide,t:hero.theme.Theme,
+    disabled:bool,move msg:Msg) {
+    let row=chrome_row_theme(s,t,true)
+    action_with_leading(mut v,key,name,"",row,ActionStyle {
+        width:24.0,height:24.0,center:true,label:false,inset:0.0,gap:0.0,radius:s.appearance_ui.css.metrics.button_radius,disabled
+    },move msg) {mut v=>draw_lucide(mut v,"icon",mark,14.0,t.muted)}
+}
+
+fn brand_control(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,disabled:bool,move msg:Msg) {
+    let m=s.appearance_ui.css.metrics
+    let row=chrome_row_theme(s,t,!s.appearance_ui.phone)
+    let clear=ui.Color.clear()
+    let style=v.style(ui.Style {
+        color:.Some(clear),bg:.Some(clear),pad:ui.Insets.zero(),radius:m.button_radius,
+        hover_bg:.Some(if disabled {clear} else {hero.ink(row.default_hover??row.default)}),
+        pressed_bg:.Some(if disabled {clear} else {hero.ink(row.default)})
+    })
+    v.stack("brand",ui.Box {w:.Fixed(m.chrome_wordmark_width),h:.Fixed(m.chrome_wordmark_height)}) {mut v=>
+        v.button_box("home","Poracode",.Fill,.Fill,style,move msg)
+        v.describe(if disabled {ui.DISABLED} else {0u8},"Poracode")
+        v.col("draw",ui.Box {w:.Fill,h:.Fill,align:.Center,justify:.Center}) {mut v=>
+            v.decorative()
+            wordmark(mut v,t,14.0)
+        }
+    }
+}
+
+fn panel_pill(s:Model,mut v:ui.View<Msg>,key:str,t:hero.theme.Theme,body:(mut ui.View<Msg>,hero.theme.Theme)->()) {
+    let p=s.appearance_ui.css.paint
+    let base=control_tint(t.background,t.foreground,0.04)
+    let edge=css_over(base,hero.core.rgba32(p.right_panel_border))
+    let colors=chrome_row_theme(s,hero.theme.Theme {background:base,..t},false)
+    let style=v.style(ui.Style {
+        bg:.Some(hero.ink(base)),radius:s.appearance_ui.css.metrics.popover_radius,
+        border:.Some(hero.ink(edge)),border_w:s.appearance_ui.css.metrics.card_border
+    })
+    v.row(key,ui.Box {w:.Hug,h:.Fixed(28.0),align:.Center,gap:2.0,pad:ui.Insets.all(3.0),style}) {mut v=>
+        body(mut v,colors)
+    }
+}
+
+@derive(Copy,Eq)
+enum PanelEmphasis { Rest, Selected, Split }
+
+fn panel_icon(s:Model,mut v:ui.View<Msg>,key:str,label:str,mark:Lucide,t:hero.theme.Theme,
+    selected:PanelEmphasis,disabled:bool,move msg:Msg,disclosure:Option<bool> = .None) {
+    let split=selected==.Split
+    let hover=t.default_hover??t.default
+    let ink=if selected==.Rest {t.muted} else if split {css_over(hover,hero.core.with_alpha(t.foreground,0.85))} else {t.foreground}
+    let colors=if split {hero.theme.Theme {default:hover,default_hover:.Some(t.default),..t}} else {t}
+    action_with_leading(mut v,key,label,"",colors,ActionStyle {
+        width:22.0,height:22.0,center:true,label:false,inset:0.0,gap:0.0,radius:s.appearance_ui.css.metrics.thread_row_radius,
+        active:selected!=.Rest,expanded:disclosure??false,disabled,toggle:if mark==.Extra(.PanelRightClose) {.None} else {.Some(selected!=.Rest)}
+    },move msg) {mut v=>draw_lucide(mut v,"icon",mark,14.0,ink)}
+}
+
+/// A focusable title or drag handle needs its own press feedback. The
+/// adjacent caption belongs to this single owner for accessibility.
+fn chrome_title(s:Model,mut v:ui.View<Msg>,name:str,description:str,t:hero.theme.Theme,
+    disabled:bool,move msg:Msg) {
+    let row=chrome_row_theme(s,t,false)
+    let clear=ui.Color.clear()
+    let style=v.style(ui.Style {
+        color:.Some(clear),bg:.Some(clear),pad:ui.Insets.zero(),radius:4.0,
+        hover_bg:.Some(if disabled {clear} else {hero.ink(row.default_hover??row.default)}),
+        pressed_bg:.Some(if disabled {clear} else {hero.ink(row.default)})
+    })
+    v.button_box("visible-caption",name,.Fill,.Fill,style,move msg)
+    v.describe(if disabled {ui.DISABLED} else {0u8},description)
+}
+
+fn mobile_thread_inks(s:Model,active:bool) -> (hero.core.RgbaColor,hero.core.RgbaColor) {
+    let p=s.appearance_ui.css.paint
+    (hero.core.rgba32(if active {p.thread_row_active_text} else {p.thread_row_text}),hero.core.rgba32(p.thread_row_muted))
+}
+
+/// Composite translucent child marks on the same row as the hit target.
+fn mobile_thread_base(s:Model,t:hero.theme.Theme) -> ui.Style {
+    let p=s.appearance_ui.css.paint
+    ui.Style {bg:.Some(hero.ink(css_over(t.background,hero.core.rgba32(p.m_list_row_surface)))),
+        radius:s.appearance_ui.css.metrics.thread_row_radius}
+}
+
+fn mobile_thread_style(s:Model,t:hero.theme.Theme,disabled:bool) -> ui.Style {
+    let p=s.appearance_ui.css.paint
+    let fill=css_over(t.background,hero.core.rgba32(p.m_list_row_surface))
+    let hover=if disabled {fill} else {css_over(fill,hero.core.rgba32(p.row_hover))}
+    let press=if disabled {fill} else {css_over(fill,hero.core.rgba32(p.row_active))}
+    ui.Style {
+        color:.Some(ui.Color.clear()),bg:.Some(hero.ink(fill)),pad:ui.Insets.zero(),
+        hover_bg:.Some(hero.ink(hover)),pressed_bg:.Some(hero.ink(press)),radius:s.appearance_ui.css.metrics.thread_row_radius
+    }
+}
+
+/// Match semantic owners by their actual parent, never by a translated
+/// string. A control may have different visible and accessible names.
+pub fn caption_owner(tree:ui.engine.Decl,id:ui.Id) -> bool {
+    let .Some(child)=tree.find(id) else {return false}
+    let parent=tree.parent[child.to_u64()].to_u64()
+    parent<child.to_u64() && tree.id[parent].child("visible-caption")==id
+}
+
+pub fn mobile_wordmark(tree:ui.engine.Decl,id:ui.Id) -> bool {
+    let .Some(child)=tree.find(id) else {return false}
+    let parent=tree.parent[child.to_u64()].to_u64()
+    if parent>=child.to_u64() || tree.id[parent].child("home")!=id {return false}
+    let owner=tree.parent[parent].to_u64()
+    owner<parent && tree.id[owner].child("brand")==tree.id[parent]
+}
+
+priv fn thread_project_mark(s:Model,mut v:ui.View<Msg>,slot:Option<u64>,id:str,t:hero.theme.Theme) {
+    if slot is .Some(index) && index<s.connection.workspace.projects.len() &&
+        s.connection.workspace.projects[index].id==id {
+        project_avatar(s,mut v,"folder",s.connection.workspace.projects[index],t,true)
+    } else {draw_icon(mut v,"folder",.Folder,10.0,t.muted,"")}
+}
+
+/// The project mark belongs to the whole caption row. The name keeps the
+/// smaller text leading even when its parent is taller.
+fn thread_project_caption(s:Model,mut v:ui.View<Msg>,slot:Option<u64>,id:str,name:str,
+    t:hero.theme.Theme,ink:hero.core.RgbaColor,small:bool) {
+    let m=s.appearance_ui.css.metrics
+    if small {
+        v.col("project-mark",ui.Box {w:.Hug,h:.Fill,justify:.Center}) {mut v=>
+            thread_project_mark(s,mut v,slot,id,t)
+        }
+    } else {thread_project_mark(s,mut v,slot,id,t)}
+    hero.text(mut v,"label",name,t,hero.Text {
+        size:10.0,line_height:if small {m.thread_project_line} else {14.0},color:.Some(ink)
+    })
+}

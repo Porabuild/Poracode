@@ -106,7 +106,16 @@ async function source(name) {
 // still uses the real fileIcons.ts resolver and the browser's SVG engine.
 export async function referenceFileMarks() {
   const assets = {};
-  for (const name of ["markdown", "readme", "javascript", "typescript", "folder", "file"])
+  for (const name of [
+    "markdown",
+    "readme",
+    "javascript",
+    "typescript",
+    "folder",
+    "file",
+    "react_ts",
+    "css",
+  ])
     assets[name] = await source(name);
   return "export const FILE_MARK_ASSETS=" + JSON.stringify(assets) + ";";
 }

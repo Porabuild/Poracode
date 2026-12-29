@@ -85,6 +85,8 @@ pub struct ThemePaint {
     pub focus_ring:u32
     pub right_panel:u32
     pub right_panel_border:u32
+    pub split_hover:u32
+    pub split_press:u32
     pub modal_backdrop:u32
     pub m_sheet_surface:u32
     pub sheet_backdrop:u32
@@ -116,6 +118,12 @@ pub struct ThemePaint {
     pub inline_alert_info_bg:u32
     pub inline_alert_info_fg:u32
     pub inline_alert_info_border:u32
+    pub floating_shadow_contact:u32
+    pub floating_shadow_ambient:u32
+    pub m_glass_pressed:u32
+    pub thread_row_text:u32
+    pub thread_row_active_text:u32
+    pub thread_row_muted:u32
     pub context_ring_normal:u32
     pub context_ring_warning:u32
     pub context_ring_danger:u32
@@ -185,6 +193,28 @@ pub struct ThemeType {
 }
 
 pub struct ThemeMetrics {
+    pub rail_side:f32
+    pub rail_glyph:f32
+    pub rail_footer_glyph:f32
+    pub tooltip_inset:f32
+    pub tooltip_limit:f32
+    pub split_thickness:f32
+    pub split_mark:f32
+    pub split_hover_width:f32
+    pub split_active_width:f32
+    pub sidebar_project_shift:f32
+    pub thread_caption_height:f32
+    pub thread_project_line:f32
+    pub chrome_wordmark_width:f32
+    pub chrome_wordmark_height:f32
+    pub floating_side:f32
+    pub floating_border:f32
+    pub header_action_side:f32
+    pub page_inset:f32
+    pub thread_row_height:f32
+    pub thread_row_gap:f32
+    pub thread_row_pad:f32
+    pub thread_row_radius:f32
     pub context_trigger_width:f32
     pub context_trigger_height:f32
     pub context_trigger_radius:f32
@@ -247,6 +277,8 @@ pub struct ThemeMetrics {
     pub menu_height:f32
     pub menu_radius:f32
     pub menu_label_baseline:f32
+    pub code_cap_baseline:f32
+    pub editor_cap_baseline:f32
     pub menu_px:f32
     pub menu_gap:f32
     pub modal_max_px:f32
@@ -374,6 +406,9 @@ pub struct ThemeMetrics {
     pub medium_button_lg_height:f32
     pub medium_icon_lg_width:f32
     pub medium_input_lg_height:f32
+    pub tooltip_label:ThemeType
+    pub code_line:ThemeType
+    pub editor_line:ThemeType
     pub label:ThemeType
     pub description:ThemeType
     pub section:ThemeType
@@ -418,7 +453,7 @@ pub struct ThemeMetrics {
 pub struct ThemeShadow {pub dy:f32,pub blur:f32,pub alpha:f32}
 
 @derive(Copy)
-pub struct ThemeEffects {pub modal:ThemeShadow,pub popover:ThemeShadow,pub sheet:ThemeShadow}
+pub struct ThemeEffects {pub modal:ThemeShadow,pub popover:ThemeShadow,pub sheet:ThemeShadow,pub contact:ThemeShadow,pub ambient:ThemeShadow}
 
 pub struct ThemeDefaults {
     pub effects:ThemeEffects
@@ -507,6 +542,8 @@ priv fn css_paint_0() -> ThemePaint {
         focus_ring:0xFAFAFA4Du32
         right_panel:0x121218FFu32
         right_panel_border:0x00000000u32
+        split_hover:0xFAFAFA38u32
+        split_press:0xFAFAFA75u32
         modal_backdrop:0x00000099u32
         m_sheet_surface:0x121217FFu32
         sheet_backdrop:0x0000008Au32
@@ -538,6 +575,12 @@ priv fn css_paint_0() -> ThemePaint {
         inline_alert_info_bg:0x8892EF14u32
         inline_alert_info_fg:0xB9C1F6FFu32
         inline_alert_info_border:0x8892EF47u32
+        floating_shadow_contact:0x00000000u32
+        floating_shadow_ambient:0x00000000u32
+        m_glass_pressed:0xFAFAFA21u32
+        thread_row_text:0x9A9FA5FFu32
+        thread_row_active_text:0xFAFAFAFFu32
+        thread_row_muted:0x9A9FA5FFu32
         context_ring_normal:0xFAFAFAA6u32
         context_ring_warning:0xFFC83AFFu32
         context_ring_danger:0xEE362FFFu32
@@ -679,6 +722,8 @@ priv fn css_paint_1() -> ThemePaint {
         focus_ring:0x18181B4Du32
         right_panel:0xECECEFFFu32
         right_panel_border:0x18181B14u32
+        split_hover:0x18181B38u32
+        split_press:0x18181B75u32
         modal_backdrop:0x00000080u32
         m_sheet_surface:0xECECEFFFu32
         sheet_backdrop:0x0000003Du32
@@ -710,6 +755,12 @@ priv fn css_paint_1() -> ThemePaint {
         inline_alert_info_bg:0x5F6CD914u32
         inline_alert_info_fg:0x3D457DFFu32
         inline_alert_info_border:0x5F6CD947u32
+        floating_shadow_contact:0x00000000u32
+        floating_shadow_ambient:0x00000000u32
+        m_glass_pressed:0x0000001Fu32
+        thread_row_text:0x68686FFFu32
+        thread_row_active_text:0x18181BFFu32
+        thread_row_muted:0x68686FFFu32
         context_ring_normal:0x18181BA6u32
         context_ring_warning:0xFFC83AFFu32
         context_ring_danger:0xEE362FFFu32
@@ -851,6 +902,8 @@ priv fn css_paint_2() -> ThemePaint {
         focus_ring:0xFAFAFA4Du32
         right_panel:0x121218FFu32
         right_panel_border:0x00000000u32
+        split_hover:0xFAFAFA38u32
+        split_press:0xFAFAFA75u32
         modal_backdrop:0x121216FFu32
         m_sheet_surface:0x121217FFu32
         sheet_backdrop:0x0000008Au32
@@ -882,6 +935,12 @@ priv fn css_paint_2() -> ThemePaint {
         inline_alert_info_bg:0x8892EF14u32
         inline_alert_info_fg:0xB9C1F6FFu32
         inline_alert_info_border:0x8892EF47u32
+        floating_shadow_contact:0x00000033u32
+        floating_shadow_ambient:0x00000047u32
+        m_glass_pressed:0x313133DFu32
+        thread_row_text:0x9A9FA5FFu32
+        thread_row_active_text:0xFAFAFAFFu32
+        thread_row_muted:0x9A9FA5FFu32
         context_ring_normal:0xFAFAFAA6u32
         context_ring_warning:0xFFC83AFFu32
         context_ring_danger:0xEE362FFFu32
@@ -919,7 +978,7 @@ priv fn css_paint_2() -> ThemePaint {
         button_bg_hover:0xFAFAFA2Bu32
         button_bg_pressed:0xFAFAFA33u32
         button_fg:0xFAFAFAFFu32
-        ghost_button_fg:0xFCFCFCFFu32
+        ghost_button_fg:0xFAFAFAFFu32
         icon_button_subtle:0x9A9FA599u32
         ghost_button_bg_hover:0xFAFAFA17u32
         ghost_button_bg_pressed:0xFAFAFA21u32
@@ -1023,6 +1082,8 @@ priv fn css_paint_3() -> ThemePaint {
         focus_ring:0x18181B4Du32
         right_panel:0xECECEFFFu32
         right_panel_border:0x18181B14u32
+        split_hover:0x18181B38u32
+        split_press:0x18181B75u32
         modal_backdrop:0xFBFCFDFFu32
         m_sheet_surface:0xECECEFFFu32
         sheet_backdrop:0x0000003Du32
@@ -1054,6 +1115,12 @@ priv fn css_paint_3() -> ThemePaint {
         inline_alert_info_bg:0x5F6CD914u32
         inline_alert_info_fg:0x3D457DFFu32
         inline_alert_info_border:0x5F6CD947u32
+        floating_shadow_contact:0x0F172A12u32
+        floating_shadow_ambient:0x0F172A1Cu32
+        m_glass_pressed:0xDDDDDFE3u32
+        thread_row_text:0x2B2B2EFFu32
+        thread_row_active_text:0x2B2B2EFFu32
+        thread_row_muted:0x545457FFu32
         context_ring_normal:0x18181BA6u32
         context_ring_warning:0xFFC83AFFu32
         context_ring_danger:0xEE362FFFu32
@@ -1117,6 +1184,28 @@ priv fn css_paint_3() -> ThemePaint {
 
 priv fn css_metrics_0() -> ThemeMetrics {
     ThemeMetrics {
+        rail_side:32.0
+        rail_glyph:14.0
+        rail_footer_glyph:16.0
+        tooltip_inset:8.0
+        tooltip_limit:320.0
+        split_thickness:10.0
+        split_mark:3.0
+        split_hover_width:36.0
+        split_active_width:52.0
+        sidebar_project_shift:2.0
+        thread_caption_height:18.0
+        thread_project_line:16.0
+        chrome_wordmark_width:69.59375
+        chrome_wordmark_height:20.0
+        floating_side:36.0
+        floating_border:0.0
+        header_action_side:36.0
+        page_inset:0.0
+        thread_row_height:46.0
+        thread_row_gap:8.0
+        thread_row_pad:8.0
+        thread_row_radius:6.0
         context_trigger_width:27.1875
         context_trigger_height:36.0
         context_trigger_radius:4.0
@@ -1179,6 +1268,8 @@ priv fn css_metrics_0() -> ThemeMetrics {
         menu_height:28.0
         menu_radius:4.0
         menu_label_baseline:-0.57031
+        code_cap_baseline:-0.25781
+        editor_cap_baseline:-0.60938
         menu_px:8.0
         menu_gap:8.0
         modal_max_px:560.0
@@ -1306,6 +1397,9 @@ priv fn css_metrics_0() -> ThemeMetrics {
         medium_button_lg_height:44.0
         medium_icon_lg_width:44.0
         medium_input_lg_height:44.0
+        tooltip_label:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
+        code_line:ThemeType {size:12.0,line_height:20.0,tracking:0.0,weight:400}
+        editor_line:ThemeType {size:13.0,line_height:20.0,tracking:0.0,weight:400}
         label:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:500}
         description:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
         section:ThemeType {size:10.0,line_height:15.0,tracking:0.5,weight:600}
@@ -1349,6 +1443,28 @@ priv fn css_metrics_0() -> ThemeMetrics {
 
 priv fn css_metrics_1() -> ThemeMetrics {
     ThemeMetrics {
+        rail_side:32.0
+        rail_glyph:14.0
+        rail_footer_glyph:16.0
+        tooltip_inset:8.0
+        tooltip_limit:320.0
+        split_thickness:10.0
+        split_mark:3.0
+        split_hover_width:36.0
+        split_active_width:52.0
+        sidebar_project_shift:2.0
+        thread_caption_height:18.0
+        thread_project_line:16.0
+        chrome_wordmark_width:69.59375
+        chrome_wordmark_height:20.0
+        floating_side:36.0
+        floating_border:0.0
+        header_action_side:36.0
+        page_inset:0.0
+        thread_row_height:46.0
+        thread_row_gap:8.0
+        thread_row_pad:8.0
+        thread_row_radius:6.0
         context_trigger_width:27.1875
         context_trigger_height:36.0
         context_trigger_radius:4.0
@@ -1411,6 +1527,8 @@ priv fn css_metrics_1() -> ThemeMetrics {
         menu_height:28.0
         menu_radius:4.0
         menu_label_baseline:-0.57031
+        code_cap_baseline:-0.25781
+        editor_cap_baseline:-0.60938
         menu_px:8.0
         menu_gap:8.0
         modal_max_px:560.0
@@ -1538,6 +1656,9 @@ priv fn css_metrics_1() -> ThemeMetrics {
         medium_button_lg_height:44.0
         medium_icon_lg_width:44.0
         medium_input_lg_height:44.0
+        tooltip_label:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
+        code_line:ThemeType {size:12.0,line_height:20.0,tracking:0.0,weight:400}
+        editor_line:ThemeType {size:13.0,line_height:20.0,tracking:0.0,weight:400}
         label:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:500}
         description:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
         section:ThemeType {size:10.0,line_height:15.0,tracking:0.5,weight:600}
@@ -1581,6 +1702,28 @@ priv fn css_metrics_1() -> ThemeMetrics {
 
 priv fn css_metrics_2() -> ThemeMetrics {
     ThemeMetrics {
+        rail_side:32.0
+        rail_glyph:14.0
+        rail_footer_glyph:16.0
+        tooltip_inset:8.0
+        tooltip_limit:320.0
+        split_thickness:10.0
+        split_mark:3.0
+        split_hover_width:36.0
+        split_active_width:52.0
+        sidebar_project_shift:2.0
+        thread_caption_height:18.0
+        thread_project_line:16.0
+        chrome_wordmark_width:69.59375
+        chrome_wordmark_height:20.0
+        floating_side:36.0
+        floating_border:0.0
+        header_action_side:36.0
+        page_inset:0.0
+        thread_row_height:46.0
+        thread_row_gap:8.0
+        thread_row_pad:8.0
+        thread_row_radius:6.0
         context_trigger_width:27.1875
         context_trigger_height:36.0
         context_trigger_radius:4.0
@@ -1643,6 +1786,8 @@ priv fn css_metrics_2() -> ThemeMetrics {
         menu_height:28.0
         menu_radius:4.0
         menu_label_baseline:-0.57031
+        code_cap_baseline:-0.25781
+        editor_cap_baseline:-0.60938
         menu_px:8.0
         menu_gap:8.0
         modal_max_px:560.0
@@ -1770,6 +1915,9 @@ priv fn css_metrics_2() -> ThemeMetrics {
         medium_button_lg_height:44.0
         medium_icon_lg_width:44.0
         medium_input_lg_height:44.0
+        tooltip_label:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
+        code_line:ThemeType {size:12.0,line_height:20.0,tracking:0.0,weight:400}
+        editor_line:ThemeType {size:13.0,line_height:20.0,tracking:0.0,weight:400}
         label:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:500}
         description:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
         section:ThemeType {size:10.0,line_height:15.0,tracking:0.5,weight:600}
@@ -1813,6 +1961,805 @@ priv fn css_metrics_2() -> ThemeMetrics {
 
 priv fn css_metrics_3() -> ThemeMetrics {
     ThemeMetrics {
+        rail_side:32.0
+        rail_glyph:14.0
+        rail_footer_glyph:16.0
+        tooltip_inset:8.0
+        tooltip_limit:320.0
+        split_thickness:10.0
+        split_mark:3.0
+        split_hover_width:36.0
+        split_active_width:52.0
+        sidebar_project_shift:0.0
+        thread_caption_height:18.0
+        thread_project_line:16.0
+        chrome_wordmark_width:69.59375
+        chrome_wordmark_height:20.0
+        floating_side:36.0
+        floating_border:0.0
+        header_action_side:36.0
+        page_inset:0.0
+        thread_row_height:46.0
+        thread_row_gap:8.0
+        thread_row_pad:8.0
+        thread_row_radius:6.0
+        context_trigger_width:27.1875
+        context_trigger_height:36.0
+        context_trigger_radius:4.0
+        context_ring_side:16.0
+        context_ring_stroke:1.5
+        context_ring_radius:6.0
+        mark_opacity:0.78
+        avatar_md_side:16.0
+        avatar_xs_side:10.0
+        avatar_md_radius:4.0
+        avatar_xs_radius:3.0
+        avatar_edge:0.5
+        avatar_gradient_alpha:0.16
+        disabled_opacity:0.5
+        composer_control_height:36.0
+        button_radius:6.0
+        tight_gap:4.0
+        toolbar_width:28.0
+        switch_hit_height:20.0
+        switch_thumb_width:22.0
+        switch_thumb_height:16.0
+        switch_width:40.0
+        switch_height:20.0
+        switch_thumb_inset:2.0
+        checkbox_side:16.0
+        checkbox_radius:1.5
+        checkbox_border:1.0
+        checkbox_row_height:20.0
+        checkbox_gap:12.0
+        input_border:0.0
+        search_height:36.0
+        search_overflow:0.0
+        search_leading:28.0
+        search_end:28.0
+        search_inset:8.0
+        search_icon_side:16.0
+        search_icon_start:12.0
+        search_clear_side:20.0
+        area_px:12.0
+        area_py:8.0
+        area_min_height:38.0
+        area_grip_size:16.0
+        trigger_height:36.0
+        trigger_inset:12.0
+        trigger_top:8.0
+        trigger_trailing:28.0
+        trigger_glyph_side:16.0
+        trigger_glyph_end:8.0
+        picker_glyph_side:16.0
+        settings_section_gap:14.0
+        settings_row_px:14.0
+        settings_row_py:9.0
+        settings_row_gap:16.0
+        card_radius:8.0
+        card_border:1.0
+        modal_radius:11.2
+        modal_radius_base:11.2
+        popover_radius:8.0
+        menu_inset:6.0
+        menu_height:28.0
+        menu_radius:4.0
+        menu_label_baseline:-0.57031
+        code_cap_baseline:-0.25781
+        editor_cap_baseline:-0.60938
+        menu_px:8.0
+        menu_gap:8.0
+        modal_max_px:560.0
+        confirm_max_px:440.0
+        modal_px:24.0
+        modal_py:24.0
+        modal_header_gap:12.0
+        modal_subtitle_gap:4.0
+        modal_icon_radius:6.0
+        modal_icon_side:40.0
+        modal_icon_glyph:20.0
+        modal_close_radius:6.0
+        modal_close_side:28.0
+        modal_close_glyph:16.0
+        modal_close_top:16.0
+        modal_close_right:16.0
+        modal_close_clearance:36.0
+        modal_body_gap:16.0
+        modal_body_inset:3.0
+        modal_footer_gap:20.0
+        modal_button_gap:8.0
+        sheet_radius:20.0
+        sheet_px:12.0
+        sheet_py:6.0
+        sheet_border:1.0
+        sheet_bottom:0.0
+        sheet_grabber:20.0
+        sheet_knob_w:32.0
+        sheet_knob_h:3.51562
+        sheet_caption_x:24.0
+        sheet_caption_top:2.0
+        sheet_caption_bottom:10.0
+        sheet_row_px:12.0
+        sheet_row_h:44.0
+        sheet_row_gap:2.0
+        sheet_list_after:6.0
+        sheet_icon_gap:10.0
+        unit:4.0
+        radius:2.0
+        field_radius:4.0
+        button_sm_press:0.98
+        button_sm_height:32.0
+        button_sm_inset:12.0
+        glyph_sm_side:16.0
+        glyph_sm_margin:0.0
+        icon_sm_width:32.0
+        input_sm_height:32.0
+        input_sm_inset:12.0
+        button_sm_gap:8.0
+        button_md_press:0.97
+        button_md_height:36.0
+        button_md_inset:16.0
+        glyph_md_side:16.0
+        glyph_md_margin:-2.0
+        icon_md_width:36.0
+        input_md_height:36.0
+        input_md_inset:12.0
+        button_md_gap:8.0
+        button_lg_press:0.96
+        button_lg_height:40.0
+        button_lg_inset:16.0
+        glyph_lg_side:16.0
+        glyph_lg_margin:-2.0
+        icon_lg_width:40.0
+        input_lg_height:40.0
+        input_lg_inset:12.0
+        button_lg_gap:8.0
+        icon_touch:44.0
+        tool_icon_xs:20.0
+        raw_icon_xs:20.0
+        tool_icon_sm:24.0
+        raw_icon_sm:24.0
+        tool_icon_md:28.0
+        raw_icon_md:28.0
+        alert_default_px:12.0
+        alert_default_py:10.0
+        alert_compact_px:10.0
+        alert_compact_py:8.0
+        alert_gap:8.0
+        alert_icon_margin:2.0
+        alert_action_margin:8.0
+        alert_icon_size:16.0
+        group_divider:1.0
+        empty_compact_px:12.0
+        empty_compact_py:24.0
+        empty_default_px:16.0
+        empty_default_py:32.0
+        empty_spacious_px:24.0
+        empty_spacious_py:48.0
+        empty_gap:6.0
+        empty_border:1.0
+        empty_icon_margin:4.0
+        empty_icon_size:20.0
+        empty_action_margin:8.0
+        empty_description_limit:448.0
+        narrow_search_height:36.0
+        narrow_search_overflow:2.0
+        narrow_trigger_height:40.0
+        narrow_trigger_top:8.0
+        narrow_trigger_glyph_side:16.0
+        narrow_trigger_glyph_end:8.0
+        narrow_picker_glyph_side:20.0
+        narrow_button_sm_height:36.0
+        narrow_icon_sm_width:36.0
+        narrow_input_sm_height:36.0
+        narrow_button_md_height:40.0
+        narrow_icon_md_width:40.0
+        narrow_input_md_height:40.0
+        narrow_button_lg_height:44.0
+        narrow_icon_lg_width:44.0
+        narrow_input_lg_height:44.0
+        medium_search_height:36.0
+        medium_search_overflow:0.0
+        medium_trigger_height:36.0
+        medium_trigger_top:8.0
+        medium_trigger_glyph_side:16.0
+        medium_trigger_glyph_end:8.0
+        medium_picker_glyph_side:16.0
+        medium_button_sm_height:36.0
+        medium_icon_sm_width:36.0
+        medium_input_sm_height:36.0
+        medium_button_md_height:40.0
+        medium_icon_md_width:40.0
+        medium_input_md_height:40.0
+        medium_button_lg_height:44.0
+        medium_icon_lg_width:44.0
+        medium_input_lg_height:44.0
+        tooltip_label:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
+        code_line:ThemeType {size:12.0,line_height:20.0,tracking:0.0,weight:400}
+        editor_line:ThemeType {size:13.0,line_height:20.0,tracking:0.0,weight:400}
+        label:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:500}
+        description:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
+        section:ThemeType {size:10.0,line_height:15.0,tracking:0.5,weight:600}
+        heading:ThemeType {size:12.0,line_height:16.0,tracking:1.44,weight:600}
+        dialog_title:ThemeType {size:18.0,line_height:28.0,tracking:0.0,weight:600}
+        modal_heading:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:500}
+        modal_subtitle:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
+        modal_body:ThemeType {size:14.0,line_height:20.02,tracking:0.0,weight:400}
+        sheet_title:ThemeType {size:15.0,line_height:22.5,tracking:-0.15,weight:600}
+        sheet_action:ThemeType {size:14.0,line_height:21.0,tracking:0.0,weight:400}
+        menu_label:ThemeType {size:12.0,line_height:17.1429,tracking:0.0,weight:500}
+        text_xs:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
+        text_sm:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+        text_base:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        text_lg:ThemeType {size:18.0,line_height:28.0,tracking:0.0,weight:400}
+        text_xl:ThemeType {size:20.0,line_height:28.0,tracking:0.0,weight:400}
+        text_2xl:ThemeType {size:24.0,line_height:32.0,tracking:0.0,weight:400}
+        avatar_md:ThemeType {size:10.0,line_height:10.0,tracking:0.0,weight:600}
+        avatar_xs:ThemeType {size:7.0,line_height:7.0,tracking:0.0,weight:600}
+        form_input:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+        form_search:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+        form_area:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+        form_select:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+        button_sm:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:500}
+        button_md:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:500}
+        button_lg:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:500}
+        alert_default:ThemeType {size:12.0,line_height:20.0,tracking:0.0,weight:500}
+        alert_compact:ThemeType {size:12.0,line_height:16.5,tracking:0.0,weight:500}
+        empty_title:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:500}
+        empty_description:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
+        narrow_form_input:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        narrow_form_search:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        narrow_form_area:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        narrow_form_select:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        medium_form_input:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+        medium_form_search:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+        medium_form_area:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+        medium_form_select:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+    }
+}
+
+priv fn css_metrics_4() -> ThemeMetrics {
+    ThemeMetrics {
+        rail_side:32.0
+        rail_glyph:14.0
+        rail_footer_glyph:16.0
+        tooltip_inset:8.0
+        tooltip_limit:320.0
+        split_thickness:10.0
+        split_mark:3.0
+        split_hover_width:36.0
+        split_active_width:52.0
+        sidebar_project_shift:0.0
+        thread_caption_height:18.0
+        thread_project_line:16.0
+        chrome_wordmark_width:69.59375
+        chrome_wordmark_height:20.0
+        floating_side:36.0
+        floating_border:0.0
+        header_action_side:36.0
+        page_inset:0.0
+        thread_row_height:46.0
+        thread_row_gap:8.0
+        thread_row_pad:8.0
+        thread_row_radius:6.0
+        context_trigger_width:27.1875
+        context_trigger_height:36.0
+        context_trigger_radius:4.0
+        context_ring_side:16.0
+        context_ring_stroke:1.5
+        context_ring_radius:6.0
+        mark_opacity:0.78
+        avatar_md_side:16.0
+        avatar_xs_side:10.0
+        avatar_md_radius:4.0
+        avatar_xs_radius:3.0
+        avatar_edge:0.5
+        avatar_gradient_alpha:0.16
+        disabled_opacity:0.5
+        composer_control_height:36.0
+        button_radius:6.0
+        tight_gap:4.0
+        toolbar_width:28.0
+        switch_hit_height:20.0
+        switch_thumb_width:22.0
+        switch_thumb_height:16.0
+        switch_width:40.0
+        switch_height:20.0
+        switch_thumb_inset:2.0
+        checkbox_side:16.0
+        checkbox_radius:1.5
+        checkbox_border:1.0
+        checkbox_row_height:20.0
+        checkbox_gap:12.0
+        input_border:0.0
+        search_height:36.0
+        search_overflow:0.0
+        search_leading:28.0
+        search_end:28.0
+        search_inset:8.0
+        search_icon_side:16.0
+        search_icon_start:12.0
+        search_clear_side:20.0
+        area_px:12.0
+        area_py:8.0
+        area_min_height:38.0
+        area_grip_size:16.0
+        trigger_height:36.0
+        trigger_inset:12.0
+        trigger_top:8.0
+        trigger_trailing:28.0
+        trigger_glyph_side:16.0
+        trigger_glyph_end:8.0
+        picker_glyph_side:16.0
+        settings_section_gap:20.0
+        settings_row_px:16.0
+        settings_row_py:12.0
+        settings_row_gap:16.0
+        card_radius:8.0
+        card_border:1.0
+        modal_radius:11.2
+        modal_radius_base:11.2
+        popover_radius:8.0
+        menu_inset:6.0
+        menu_height:28.0
+        menu_radius:4.0
+        menu_label_baseline:-0.57031
+        code_cap_baseline:-0.25781
+        editor_cap_baseline:-0.60938
+        menu_px:8.0
+        menu_gap:8.0
+        modal_max_px:560.0
+        confirm_max_px:440.0
+        modal_px:24.0
+        modal_py:24.0
+        modal_header_gap:12.0
+        modal_subtitle_gap:4.0
+        modal_icon_radius:6.0
+        modal_icon_side:40.0
+        modal_icon_glyph:20.0
+        modal_close_radius:6.0
+        modal_close_side:28.0
+        modal_close_glyph:16.0
+        modal_close_top:16.0
+        modal_close_right:16.0
+        modal_close_clearance:36.0
+        modal_body_gap:16.0
+        modal_body_inset:3.0
+        modal_footer_gap:20.0
+        modal_button_gap:8.0
+        sheet_radius:20.0
+        sheet_px:12.0
+        sheet_py:6.0
+        sheet_border:1.0
+        sheet_bottom:0.0
+        sheet_grabber:20.0
+        sheet_knob_w:32.0
+        sheet_knob_h:3.51562
+        sheet_caption_x:24.0
+        sheet_caption_top:2.0
+        sheet_caption_bottom:10.0
+        sheet_row_px:12.0
+        sheet_row_h:44.0
+        sheet_row_gap:2.0
+        sheet_list_after:6.0
+        sheet_icon_gap:10.0
+        unit:4.0
+        radius:2.0
+        field_radius:4.0
+        button_sm_press:0.98
+        button_sm_height:32.0
+        button_sm_inset:12.0
+        glyph_sm_side:16.0
+        glyph_sm_margin:0.0
+        icon_sm_width:32.0
+        input_sm_height:32.0
+        input_sm_inset:12.0
+        button_sm_gap:8.0
+        button_md_press:0.97
+        button_md_height:36.0
+        button_md_inset:16.0
+        glyph_md_side:16.0
+        glyph_md_margin:-2.0
+        icon_md_width:36.0
+        input_md_height:36.0
+        input_md_inset:12.0
+        button_md_gap:8.0
+        button_lg_press:0.96
+        button_lg_height:40.0
+        button_lg_inset:16.0
+        glyph_lg_side:16.0
+        glyph_lg_margin:-2.0
+        icon_lg_width:40.0
+        input_lg_height:40.0
+        input_lg_inset:12.0
+        button_lg_gap:8.0
+        icon_touch:44.0
+        tool_icon_xs:20.0
+        raw_icon_xs:20.0
+        tool_icon_sm:24.0
+        raw_icon_sm:24.0
+        tool_icon_md:28.0
+        raw_icon_md:28.0
+        alert_default_px:12.0
+        alert_default_py:10.0
+        alert_compact_px:10.0
+        alert_compact_py:8.0
+        alert_gap:8.0
+        alert_icon_margin:2.0
+        alert_action_margin:8.0
+        alert_icon_size:16.0
+        group_divider:1.0
+        empty_compact_px:12.0
+        empty_compact_py:24.0
+        empty_default_px:16.0
+        empty_default_py:32.0
+        empty_spacious_px:24.0
+        empty_spacious_py:48.0
+        empty_gap:6.0
+        empty_border:1.0
+        empty_icon_margin:4.0
+        empty_icon_size:20.0
+        empty_action_margin:8.0
+        empty_description_limit:448.0
+        narrow_search_height:36.0
+        narrow_search_overflow:2.0
+        narrow_trigger_height:40.0
+        narrow_trigger_top:8.0
+        narrow_trigger_glyph_side:16.0
+        narrow_trigger_glyph_end:8.0
+        narrow_picker_glyph_side:20.0
+        narrow_button_sm_height:36.0
+        narrow_icon_sm_width:36.0
+        narrow_input_sm_height:36.0
+        narrow_button_md_height:40.0
+        narrow_icon_md_width:40.0
+        narrow_input_md_height:40.0
+        narrow_button_lg_height:44.0
+        narrow_icon_lg_width:44.0
+        narrow_input_lg_height:44.0
+        medium_search_height:36.0
+        medium_search_overflow:0.0
+        medium_trigger_height:36.0
+        medium_trigger_top:8.0
+        medium_trigger_glyph_side:16.0
+        medium_trigger_glyph_end:8.0
+        medium_picker_glyph_side:16.0
+        medium_button_sm_height:36.0
+        medium_icon_sm_width:36.0
+        medium_input_sm_height:36.0
+        medium_button_md_height:40.0
+        medium_icon_md_width:40.0
+        medium_input_md_height:40.0
+        medium_button_lg_height:44.0
+        medium_icon_lg_width:44.0
+        medium_input_lg_height:44.0
+        tooltip_label:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
+        code_line:ThemeType {size:12.0,line_height:20.0,tracking:0.0,weight:400}
+        editor_line:ThemeType {size:13.0,line_height:20.0,tracking:0.0,weight:400}
+        label:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:500}
+        description:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
+        section:ThemeType {size:10.0,line_height:15.0,tracking:0.5,weight:600}
+        heading:ThemeType {size:12.0,line_height:16.0,tracking:1.44,weight:600}
+        dialog_title:ThemeType {size:18.0,line_height:28.0,tracking:0.0,weight:600}
+        modal_heading:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:500}
+        modal_subtitle:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
+        modal_body:ThemeType {size:14.0,line_height:20.02,tracking:0.0,weight:400}
+        sheet_title:ThemeType {size:15.0,line_height:22.5,tracking:-0.15,weight:600}
+        sheet_action:ThemeType {size:14.0,line_height:21.0,tracking:0.0,weight:400}
+        menu_label:ThemeType {size:12.0,line_height:17.1429,tracking:0.0,weight:500}
+        text_xs:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
+        text_sm:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+        text_base:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        text_lg:ThemeType {size:18.0,line_height:28.0,tracking:0.0,weight:400}
+        text_xl:ThemeType {size:20.0,line_height:28.0,tracking:0.0,weight:400}
+        text_2xl:ThemeType {size:24.0,line_height:32.0,tracking:0.0,weight:400}
+        avatar_md:ThemeType {size:10.0,line_height:10.0,tracking:0.0,weight:600}
+        avatar_xs:ThemeType {size:7.0,line_height:7.0,tracking:0.0,weight:600}
+        form_input:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+        form_search:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+        form_area:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+        form_select:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+        button_sm:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:500}
+        button_md:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:500}
+        button_lg:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:500}
+        alert_default:ThemeType {size:12.0,line_height:20.0,tracking:0.0,weight:500}
+        alert_compact:ThemeType {size:12.0,line_height:16.5,tracking:0.0,weight:500}
+        empty_title:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:500}
+        empty_description:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
+        narrow_form_input:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        narrow_form_search:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        narrow_form_area:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        narrow_form_select:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        medium_form_input:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+        medium_form_search:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+        medium_form_area:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+        medium_form_select:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+    }
+}
+
+priv fn css_metrics_5() -> ThemeMetrics {
+    ThemeMetrics {
+        rail_side:32.0
+        rail_glyph:14.0
+        rail_footer_glyph:16.0
+        tooltip_inset:8.0
+        tooltip_limit:320.0
+        split_thickness:10.0
+        split_mark:3.0
+        split_hover_width:36.0
+        split_active_width:52.0
+        sidebar_project_shift:0.0
+        thread_caption_height:18.0
+        thread_project_line:16.0
+        chrome_wordmark_width:69.59375
+        chrome_wordmark_height:20.0
+        floating_side:36.0
+        floating_border:0.0
+        header_action_side:36.0
+        page_inset:0.0
+        thread_row_height:46.0
+        thread_row_gap:8.0
+        thread_row_pad:8.0
+        thread_row_radius:6.0
+        context_trigger_width:27.1875
+        context_trigger_height:36.0
+        context_trigger_radius:4.0
+        context_ring_side:16.0
+        context_ring_stroke:1.5
+        context_ring_radius:6.0
+        mark_opacity:0.78
+        avatar_md_side:16.0
+        avatar_xs_side:10.0
+        avatar_md_radius:4.0
+        avatar_xs_radius:3.0
+        avatar_edge:0.5
+        avatar_gradient_alpha:0.16
+        disabled_opacity:0.5
+        composer_control_height:36.0
+        button_radius:6.0
+        tight_gap:4.0
+        toolbar_width:28.0
+        switch_hit_height:20.0
+        switch_thumb_width:22.0
+        switch_thumb_height:16.0
+        switch_width:40.0
+        switch_height:20.0
+        switch_thumb_inset:2.0
+        checkbox_side:16.0
+        checkbox_radius:1.5
+        checkbox_border:1.0
+        checkbox_row_height:20.0
+        checkbox_gap:12.0
+        input_border:0.0
+        search_height:36.0
+        search_overflow:0.0
+        search_leading:28.0
+        search_end:28.0
+        search_inset:8.0
+        search_icon_side:16.0
+        search_icon_start:12.0
+        search_clear_side:20.0
+        area_px:12.0
+        area_py:8.0
+        area_min_height:38.0
+        area_grip_size:16.0
+        trigger_height:36.0
+        trigger_inset:12.0
+        trigger_top:8.0
+        trigger_trailing:28.0
+        trigger_glyph_side:16.0
+        trigger_glyph_end:8.0
+        picker_glyph_side:16.0
+        settings_section_gap:28.0
+        settings_row_px:18.0
+        settings_row_py:15.0
+        settings_row_gap:16.0
+        card_radius:8.0
+        card_border:1.0
+        modal_radius:11.2
+        modal_radius_base:11.2
+        popover_radius:8.0
+        menu_inset:6.0
+        menu_height:28.0
+        menu_radius:4.0
+        menu_label_baseline:-0.57031
+        code_cap_baseline:-0.25781
+        editor_cap_baseline:-0.60938
+        menu_px:8.0
+        menu_gap:8.0
+        modal_max_px:560.0
+        confirm_max_px:440.0
+        modal_px:24.0
+        modal_py:24.0
+        modal_header_gap:12.0
+        modal_subtitle_gap:4.0
+        modal_icon_radius:6.0
+        modal_icon_side:40.0
+        modal_icon_glyph:20.0
+        modal_close_radius:6.0
+        modal_close_side:28.0
+        modal_close_glyph:16.0
+        modal_close_top:16.0
+        modal_close_right:16.0
+        modal_close_clearance:36.0
+        modal_body_gap:16.0
+        modal_body_inset:3.0
+        modal_footer_gap:20.0
+        modal_button_gap:8.0
+        sheet_radius:20.0
+        sheet_px:12.0
+        sheet_py:6.0
+        sheet_border:1.0
+        sheet_bottom:0.0
+        sheet_grabber:20.0
+        sheet_knob_w:32.0
+        sheet_knob_h:3.51562
+        sheet_caption_x:24.0
+        sheet_caption_top:2.0
+        sheet_caption_bottom:10.0
+        sheet_row_px:12.0
+        sheet_row_h:44.0
+        sheet_row_gap:2.0
+        sheet_list_after:6.0
+        sheet_icon_gap:10.0
+        unit:4.0
+        radius:2.0
+        field_radius:4.0
+        button_sm_press:0.98
+        button_sm_height:32.0
+        button_sm_inset:12.0
+        glyph_sm_side:16.0
+        glyph_sm_margin:0.0
+        icon_sm_width:32.0
+        input_sm_height:32.0
+        input_sm_inset:12.0
+        button_sm_gap:8.0
+        button_md_press:0.97
+        button_md_height:36.0
+        button_md_inset:16.0
+        glyph_md_side:16.0
+        glyph_md_margin:-2.0
+        icon_md_width:36.0
+        input_md_height:36.0
+        input_md_inset:12.0
+        button_md_gap:8.0
+        button_lg_press:0.96
+        button_lg_height:40.0
+        button_lg_inset:16.0
+        glyph_lg_side:16.0
+        glyph_lg_margin:-2.0
+        icon_lg_width:40.0
+        input_lg_height:40.0
+        input_lg_inset:12.0
+        button_lg_gap:8.0
+        icon_touch:44.0
+        tool_icon_xs:20.0
+        raw_icon_xs:20.0
+        tool_icon_sm:24.0
+        raw_icon_sm:24.0
+        tool_icon_md:28.0
+        raw_icon_md:28.0
+        alert_default_px:12.0
+        alert_default_py:10.0
+        alert_compact_px:10.0
+        alert_compact_py:8.0
+        alert_gap:8.0
+        alert_icon_margin:2.0
+        alert_action_margin:8.0
+        alert_icon_size:16.0
+        group_divider:1.0
+        empty_compact_px:12.0
+        empty_compact_py:24.0
+        empty_default_px:16.0
+        empty_default_py:32.0
+        empty_spacious_px:24.0
+        empty_spacious_py:48.0
+        empty_gap:6.0
+        empty_border:1.0
+        empty_icon_margin:4.0
+        empty_icon_size:20.0
+        empty_action_margin:8.0
+        empty_description_limit:448.0
+        narrow_search_height:36.0
+        narrow_search_overflow:2.0
+        narrow_trigger_height:40.0
+        narrow_trigger_top:8.0
+        narrow_trigger_glyph_side:16.0
+        narrow_trigger_glyph_end:8.0
+        narrow_picker_glyph_side:20.0
+        narrow_button_sm_height:36.0
+        narrow_icon_sm_width:36.0
+        narrow_input_sm_height:36.0
+        narrow_button_md_height:40.0
+        narrow_icon_md_width:40.0
+        narrow_input_md_height:40.0
+        narrow_button_lg_height:44.0
+        narrow_icon_lg_width:44.0
+        narrow_input_lg_height:44.0
+        medium_search_height:36.0
+        medium_search_overflow:0.0
+        medium_trigger_height:36.0
+        medium_trigger_top:8.0
+        medium_trigger_glyph_side:16.0
+        medium_trigger_glyph_end:8.0
+        medium_picker_glyph_side:16.0
+        medium_button_sm_height:36.0
+        medium_icon_sm_width:36.0
+        medium_input_sm_height:36.0
+        medium_button_md_height:40.0
+        medium_icon_md_width:40.0
+        medium_input_md_height:40.0
+        medium_button_lg_height:44.0
+        medium_icon_lg_width:44.0
+        medium_input_lg_height:44.0
+        tooltip_label:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
+        code_line:ThemeType {size:12.0,line_height:20.0,tracking:0.0,weight:400}
+        editor_line:ThemeType {size:13.0,line_height:20.0,tracking:0.0,weight:400}
+        label:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:500}
+        description:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
+        section:ThemeType {size:10.0,line_height:15.0,tracking:0.5,weight:600}
+        heading:ThemeType {size:12.0,line_height:16.0,tracking:1.44,weight:600}
+        dialog_title:ThemeType {size:18.0,line_height:28.0,tracking:0.0,weight:600}
+        modal_heading:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:500}
+        modal_subtitle:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
+        modal_body:ThemeType {size:14.0,line_height:20.02,tracking:0.0,weight:400}
+        sheet_title:ThemeType {size:15.0,line_height:22.5,tracking:-0.15,weight:600}
+        sheet_action:ThemeType {size:14.0,line_height:21.0,tracking:0.0,weight:400}
+        menu_label:ThemeType {size:12.0,line_height:17.1429,tracking:0.0,weight:500}
+        text_xs:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
+        text_sm:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+        text_base:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        text_lg:ThemeType {size:18.0,line_height:28.0,tracking:0.0,weight:400}
+        text_xl:ThemeType {size:20.0,line_height:28.0,tracking:0.0,weight:400}
+        text_2xl:ThemeType {size:24.0,line_height:32.0,tracking:0.0,weight:400}
+        avatar_md:ThemeType {size:10.0,line_height:10.0,tracking:0.0,weight:600}
+        avatar_xs:ThemeType {size:7.0,line_height:7.0,tracking:0.0,weight:600}
+        form_input:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+        form_search:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+        form_area:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+        form_select:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+        button_sm:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:500}
+        button_md:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:500}
+        button_lg:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:500}
+        alert_default:ThemeType {size:12.0,line_height:20.0,tracking:0.0,weight:500}
+        alert_compact:ThemeType {size:12.0,line_height:16.5,tracking:0.0,weight:500}
+        empty_title:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:500}
+        empty_description:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
+        narrow_form_input:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        narrow_form_search:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        narrow_form_area:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        narrow_form_select:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        medium_form_input:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+        medium_form_search:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+        medium_form_area:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+        medium_form_select:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+    }
+}
+
+priv fn css_metrics_6() -> ThemeMetrics {
+    ThemeMetrics {
+        rail_side:32.0
+        rail_glyph:14.0
+        rail_footer_glyph:16.0
+        tooltip_inset:8.0
+        tooltip_limit:320.0
+        split_thickness:10.0
+        split_mark:3.0
+        split_hover_width:36.0
+        split_active_width:52.0
+        sidebar_project_shift:0.0
+        thread_caption_height:18.0
+        thread_project_line:16.0
+        chrome_wordmark_width:69.59375
+        chrome_wordmark_height:20.0
+        floating_side:44.0
+        floating_border:1.0
+        header_action_side:44.0
+        page_inset:11.1875
+        thread_row_height:54.0
+        thread_row_gap:10.0
+        thread_row_pad:10.0
+        thread_row_radius:8.0
         context_trigger_width:27.1875
         context_trigger_height:36.0
         context_trigger_radius:4.0
@@ -1875,6 +2822,8 @@ priv fn css_metrics_3() -> ThemeMetrics {
         menu_height:44.0
         menu_radius:4.0
         menu_label_baseline:-0.57031
+        code_cap_baseline:-0.25781
+        editor_cap_baseline:-0.60938
         menu_px:8.0
         menu_gap:8.0
         modal_max_px:0.0
@@ -2002,6 +2951,9 @@ priv fn css_metrics_3() -> ThemeMetrics {
         medium_button_lg_height:44.0
         medium_icon_lg_width:44.0
         medium_input_lg_height:44.0
+        tooltip_label:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
+        code_line:ThemeType {size:12.0,line_height:20.0,tracking:0.0,weight:400}
+        editor_line:ThemeType {size:13.0,line_height:20.0,tracking:0.0,weight:400}
         label:ThemeType {size:13.0,line_height:16.25,tracking:0.0,weight:500}
         description:ThemeType {size:11.0,line_height:14.85,tracking:0.0,weight:400}
         section:ThemeType {size:10.0,line_height:15.0,tracking:0.5,weight:600}
@@ -2043,8 +2995,30 @@ priv fn css_metrics_3() -> ThemeMetrics {
     }
 }
 
-priv fn css_metrics_4() -> ThemeMetrics {
+priv fn css_metrics_7() -> ThemeMetrics {
     ThemeMetrics {
+        rail_side:32.0
+        rail_glyph:14.0
+        rail_footer_glyph:16.0
+        tooltip_inset:8.0
+        tooltip_limit:320.0
+        split_thickness:10.0
+        split_mark:3.0
+        split_hover_width:36.0
+        split_active_width:52.0
+        sidebar_project_shift:0.0
+        thread_caption_height:18.0
+        thread_project_line:16.0
+        chrome_wordmark_width:69.59375
+        chrome_wordmark_height:20.0
+        floating_side:44.0
+        floating_border:1.0
+        header_action_side:44.0
+        page_inset:11.1875
+        thread_row_height:54.0
+        thread_row_gap:10.0
+        thread_row_pad:10.0
+        thread_row_radius:8.0
         context_trigger_width:27.1875
         context_trigger_height:36.0
         context_trigger_radius:4.0
@@ -2107,6 +3081,8 @@ priv fn css_metrics_4() -> ThemeMetrics {
         menu_height:44.0
         menu_radius:4.0
         menu_label_baseline:-0.57031
+        code_cap_baseline:-0.25781
+        editor_cap_baseline:-0.60938
         menu_px:8.0
         menu_gap:8.0
         modal_max_px:0.0
@@ -2234,6 +3210,9 @@ priv fn css_metrics_4() -> ThemeMetrics {
         medium_button_lg_height:44.0
         medium_icon_lg_width:44.0
         medium_input_lg_height:44.0
+        tooltip_label:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
+        code_line:ThemeType {size:12.0,line_height:20.0,tracking:0.0,weight:400}
+        editor_line:ThemeType {size:13.0,line_height:20.0,tracking:0.0,weight:400}
         label:ThemeType {size:13.0,line_height:16.25,tracking:0.0,weight:500}
         description:ThemeType {size:11.0,line_height:14.85,tracking:0.0,weight:400}
         section:ThemeType {size:10.0,line_height:15.0,tracking:0.5,weight:600}
@@ -2275,8 +3254,30 @@ priv fn css_metrics_4() -> ThemeMetrics {
     }
 }
 
-priv fn css_metrics_5() -> ThemeMetrics {
+priv fn css_metrics_8() -> ThemeMetrics {
     ThemeMetrics {
+        rail_side:32.0
+        rail_glyph:14.0
+        rail_footer_glyph:16.0
+        tooltip_inset:8.0
+        tooltip_limit:320.0
+        split_thickness:10.0
+        split_mark:3.0
+        split_hover_width:36.0
+        split_active_width:52.0
+        sidebar_project_shift:0.0
+        thread_caption_height:18.0
+        thread_project_line:16.0
+        chrome_wordmark_width:69.59375
+        chrome_wordmark_height:20.0
+        floating_side:44.0
+        floating_border:1.0
+        header_action_side:44.0
+        page_inset:11.1875
+        thread_row_height:54.0
+        thread_row_gap:10.0
+        thread_row_pad:10.0
+        thread_row_radius:8.0
         context_trigger_width:27.1875
         context_trigger_height:36.0
         context_trigger_radius:4.0
@@ -2339,6 +3340,8 @@ priv fn css_metrics_5() -> ThemeMetrics {
         menu_height:44.0
         menu_radius:4.0
         menu_label_baseline:-0.57031
+        code_cap_baseline:-0.25781
+        editor_cap_baseline:-0.60938
         menu_px:8.0
         menu_gap:8.0
         modal_max_px:0.0
@@ -2466,6 +3469,9 @@ priv fn css_metrics_5() -> ThemeMetrics {
         medium_button_lg_height:44.0
         medium_icon_lg_width:44.0
         medium_input_lg_height:44.0
+        tooltip_label:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
+        code_line:ThemeType {size:12.0,line_height:20.0,tracking:0.0,weight:400}
+        editor_line:ThemeType {size:13.0,line_height:20.0,tracking:0.0,weight:400}
         label:ThemeType {size:13.0,line_height:16.25,tracking:0.0,weight:500}
         description:ThemeType {size:11.0,line_height:14.85,tracking:0.0,weight:400}
         section:ThemeType {size:10.0,line_height:15.0,tracking:0.5,weight:600}
@@ -2523,10 +3529,10 @@ pub fn theme_metrics(surface:ThemeSurface,density:str) -> ThemeMetrics {
             "compact"=>css_metrics_0(), "spacious"=>css_metrics_2(), _=>css_metrics_1()
         }
         .DesktopPwa=>match density {
-            "compact"=>css_metrics_0(), "spacious"=>css_metrics_2(), _=>css_metrics_1()
+            "compact"=>css_metrics_3(), "spacious"=>css_metrics_5(), _=>css_metrics_4()
         }
         .MobilePwa=>match density {
-            "compact"=>css_metrics_3(), "spacious"=>css_metrics_5(), _=>css_metrics_4()
+            "compact"=>css_metrics_6(), "spacious"=>css_metrics_8(), _=>css_metrics_7()
         }
     }
 }
@@ -2669,6 +3675,8 @@ priv fn css_effects_0() -> ThemeEffects {
         popover:ThemeShadow {dy:20.0,blur:60.0,alpha:0.2}
         modal:ThemeShadow {dy:20.0,blur:60.0,alpha:0.2}
         sheet:ThemeShadow {dy:0.0,blur:0.0,alpha:0.0}
+        contact:ThemeShadow {dy:0.0,blur:0.0,alpha:0.0}
+        ambient:ThemeShadow {dy:0.0,blur:0.0,alpha:0.0}
     }
 }
 
@@ -2677,6 +3685,8 @@ priv fn css_effects_1() -> ThemeEffects {
         popover:ThemeShadow {dy:20.0,blur:60.0,alpha:0.2}
         modal:ThemeShadow {dy:20.0,blur:60.0,alpha:0.2}
         sheet:ThemeShadow {dy:-10.0,blur:30.0,alpha:0.07843}
+        contact:ThemeShadow {dy:0.0,blur:0.0,alpha:0.0}
+        ambient:ThemeShadow {dy:0.0,blur:0.0,alpha:0.0}
     }
 }
 
@@ -2685,6 +3695,8 @@ priv fn css_effects_2() -> ThemeEffects {
         popover:ThemeShadow {dy:20.0,blur:60.0,alpha:0.2}
         modal:ThemeShadow {dy:0.0,blur:0.0,alpha:0.0}
         sheet:ThemeShadow {dy:0.0,blur:0.0,alpha:0.0}
+        contact:ThemeShadow {dy:1.0,blur:3.0,alpha:0.2}
+        ambient:ThemeShadow {dy:6.0,blur:18.0,alpha:0.27843}
     }
 }
 
@@ -2693,6 +3705,8 @@ priv fn css_effects_3() -> ThemeEffects {
         popover:ThemeShadow {dy:20.0,blur:60.0,alpha:0.2}
         modal:ThemeShadow {dy:0.0,blur:0.0,alpha:0.0}
         sheet:ThemeShadow {dy:-10.0,blur:30.0,alpha:0.07843}
+        contact:ThemeShadow {dy:1.0,blur:3.0,alpha:0.07059}
+        ambient:ThemeShadow {dy:6.0,blur:18.0,alpha:0.1098}
     }
 }
 

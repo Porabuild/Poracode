@@ -47,7 +47,7 @@ pub struct AppearanceUi {
     pub css:protocol.ThemeDefaults=protocol.theme_defaults(.Electron,true,"comfortable",protocol.INTERFACE_CONTRAST_DEFAULT)
     pub held:ui.Id=ui.Id.none()
     pub editor_trigger:ui.Id=ui.Id.none()
-    pub faces:u8=0
+    pub faces:u16=0
     pub sidebar_color:Option<hero.core.RgbaColor> = .None
     pub system_dark:bool = true
     pub font_ui:hero.PickerState

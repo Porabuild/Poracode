@@ -27,6 +27,7 @@ for (const [bits, em] of [
     const [run] = readRuns(data.buffer, offset, 1, text, 1);
     assert.equal(run.letterSpacing, (em / 4096) * size * scale);
     assert.equal(run.band, 19);
+    assert.equal(run.tabularDigits, Boolean(bits & 512));
     assert.equal(run.text, "A");
   }
 }
@@ -34,4 +35,5 @@ data.setUint8(offset + RUN.align, 0);
 const [plain] = readRuns(data.buffer, offset, 1, text, 1);
 assert.equal(plain.letterSpacing, 0);
 assert.equal(plain.band, 0);
+assert.equal(plain.tabularDigits, false);
 console.log("Passed signed, scaled and legacy run tracking with independent band and pitch bits");

@@ -277,6 +277,16 @@ pub fn advances(handle: u64, widths: [f32]) -> bool {
     true
 }
 
+/// Replace digit advances only for the active face generation.
+@export("poracode_tabular")
+pub fn tabular(handle:u64,values:[f32]) -> bool {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return false}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if !s.model.metrics.install_tabular(values) {return false}
+    invalidate_frame(mut s)
+    true
+}
+
 /// Pair corrections are normalized em deltas, scoped to this window and
 /// validated independently. Updating the base face table discards them.
 @export("poracode_pairs")

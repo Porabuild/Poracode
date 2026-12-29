@@ -41,6 +41,21 @@ class RuntimeTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Review BloodHeroUI"):
             hero.frame_source(b"unexpected change")
 
+    def test_only_split_frost_uses_premultiplied_display_ink(self):
+        shader = build.web_shader()
+        render = build.runtime("render.js")
+        self.assertIn("split_frost: u32", shader)
+        self.assertEqual(shader.count("u.split_frost != 0u"), 1)
+        self.assertIn("(q.flags & 20u) == 20u", shader)
+        self.assertIn("quad_col.a * clip_cov", shader)
+        self.assertIn("txb_srgb_decode(p.r)", shader)
+        self.assertEqual(render.count("device.queue.writeBuffer(uniforms, 0, uniformBuf)"), 1)
+        self.assertEqual(render.count("passApi.publishFrame("), 1)
+        self.assertIn("passApi.publishFrame(split && showShapes && part.localFrost?.length)", render)
+        self.assertEqual(render.count("STRIDE.uniforms + 16"), 2)
+        with self.assertRaisesRegex(ValueError, "ABI changed"):
+            hero.web_frost_shader("unrecognized shader", build.replace)
+
     def test_desktop_and_browser_ship_the_reviewed_runtime(self):
         root = hero.ROOT.parent / "dist"
         index = (root / "web-blood/index.html").read_text()
@@ -73,6 +88,7 @@ class RuntimeTest(unittest.TestCase):
         self.assertNotIn("captureSizeFor",host)
         self.assertNotIn("capCanvas",host)
         self.assertNotIn("create2d", host)
+        self.assertEqual((web / "ui.wgsl").read_text(), build.web_shader())
         render = (web / "render.js").read_text()
         self.assertIn("paintTriangles", render)
         self.assertIn("tri_vs", render)

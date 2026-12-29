@@ -85,7 +85,7 @@ def capture_fonts(root):
                             "needs { ui.WindowHost, Installation, std.sys.Fs } fails")
     controls.write_text(build.replace(content, "    defer platform.close()", """    defer platform.close()
     model.appearance_ui.faces=install_families(mut platform,model.appearance,install_dir()?)
-    if model.appearance_ui.faces!=127u8 {fail .Install}"""))
+    if model.appearance_ui.faces!=BUNDLED_FACES {fail .Install}"""))
     capture = shell / "capture.blood"
     capture.write_text(build.replace(capture.read_text(), "needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio }",
                                     "needs { ui.WindowHost, Installation, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio }"))
@@ -136,7 +136,7 @@ def web(stage):
     for font in ("Geist", "GeistMono"):
         name = f"{font}-Variable.woff2"
         shutil.copyfile(REPO / "src/renderer/fonts" / name, stage / name)
-    shutil.copyfile(build.package("ui") / "linux/shaders.wgsl.inc", stage / "ui.wgsl")
+    (stage / "ui.wgsl").write_text(build.web_shader())
     (stage / "app.css").write_text((BROWSER / "theme-defaults.css").read_text() + (BROWSER / "app.css").read_text())
     transport = (BROWSER / "transport.js").read_text().split("export async function transport(", 1)[0]
     # The test port keeps the production bridge and local font measurement.

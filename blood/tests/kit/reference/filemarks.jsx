@@ -13,7 +13,7 @@ const ENTRIES = [
 const SIZES = [12, 14, 16];
 const STRIPS = ["strip-12", "strip-14", "strip-16"];
 
-function resolvedAsset(name, directory) {
+export function resolvedAsset(name, directory) {
   const url = getEntryIconUrl(name, directory);
   const file = decodeURIComponent(url.split("/").pop() ?? "");
   const key = file.replace(/\.svg$/u, "");

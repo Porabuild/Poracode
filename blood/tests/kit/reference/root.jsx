@@ -1,3 +1,4 @@
+import { Chrome } from "./chrome";
 import { FileMarks } from "./filemarks";
 // Production controls run under the renderer cascade in an isolated window.
 import { createRoot } from "react-dom/client";
@@ -56,6 +57,7 @@ const scenes = {
   "kit-tokens": Tokens,
   "kit-overlays": Overlays,
   "kit-chrome": ({ variant, disabled }) => {
+    if (variant === "main") return <Chrome native={native} compact={compact} disabled={disabled} />;
     if (variant === "indicators") return <Indicators compact={compact} disabled={disabled} />;
     if (variant === "filemarks") return <FileMarks compact={compact} />;
     if (variant === "artmarks") return <Artmarks compact={compact} />;

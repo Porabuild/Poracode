@@ -18,6 +18,11 @@ def window(source, replace):
     # Low bits 0..6 and the passive label projection belong to the pinned
     # adapter. The application discriminates the remaining bits by role.
     return replace(source, "        overlay: !!(flags & CTRL_OVERLAY),", """
+        visibleCaption: !field && padWord === 0x43410000,
+        mobileWordmark: !field && padWord === 0x484d0000,
+        floatingCircle: !field && padWord === 0x46430000,
+        splitHandle: !field && (padWord >>> 16) === 0x5350,
+        splitDragging: !field && padWord === 0x53500001,
         projectGlyph: !field && (padWord >>> 16) === 0x4943,
         requestControl: !field && (padWord >>> 16) === 0x5152,
         requestTabStop: (padWord & 1) !== 0,
@@ -91,6 +96,25 @@ def host(source, replace):
           b.setAttribute('aria-autocomplete','list')
           b.maxLength=256
         }
+        if(!input && (c.visibleCaption || b.hasAttribute('data-visible-caption'))){
+          b.toggleAttribute('data-visible-caption',!!c.visibleCaption)
+          const caption=c.visibleCaption?c.value:''
+          if (b.textContent !== caption) b.textContent=caption
+        }
+        if(!input) {
+          b.toggleAttribute('data-mobile-wordmark',!!c.mobileWordmark)
+          b.toggleAttribute('data-floating-circle',!!c.floatingCircle)
+        }
+        if(c.splitDragging)b.dataset.dragging='true'
+        else if(b.hasAttribute('data-dragging'))b.removeAttribute('data-dragging')
+        if(c.splitHandle){
+          b.role='separator'
+          b.ariaOrientation='horizontal'
+          b.ariaValueMin='20'
+          b.ariaValueMax='80'
+          b.ariaValueNow=c.value
+          b.ariaValueText=c.value+'%'
+        }
         if(c.rangeKind){
           b.role='slider'
           b.ariaValueMin=c.rangeKind===1?'80':'0'
@@ -154,7 +178,7 @@ def host(source, replace):
           if(c.editor){b.spellcheck=false;b.autocapitalize='off';b.autocomplete='off';b.wrap='off'}
           if(c.multiline&&!c.composer&&!c.collapsed)b.enterKeyHint='enter'
         }
-        const desc = isPlainButton""")
+        const desc = !c.visibleCaption && !c.splitHandle && isPlainButton""")
     # UPSTREAM(blood/web-semantic-roles): host keeps the renderer's default switch cursor even when links use the pointer cursor.
     source = replace(source,
         "  if (hit.role === ROLE.textField) return 'text'",

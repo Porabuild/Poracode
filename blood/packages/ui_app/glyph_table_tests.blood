@@ -88,3 +88,26 @@ test "browser typesetting applies measured pair adjustments once per boundary wi
     assert table.install(widths.view_of())
     assert table.span(face,run.view_of())==before
 }
+
+test "browser layout separates tabular digits, ordinary glyphs and font generations" {
+    let table=GlyphTable {}
+    let widths=glyph_sample()
+    let tabular=[0.6f32;50]
+    tabular[11]=0.625
+    assert !table.install_tabular(tabular)
+    assert table.install(widths.view_of())
+    assert !table.install_tabular(tabular[0..49])
+    assert table.install_tabular(tabular)
+    let plain=ui.Font {size_pt:13.0,face:ui.FACE_MEDIUM,explicit_face:true}
+    let fixed=ui.Font {tabular_digits:true,..plain}
+    let digit:Vec<u8>=[49]
+    let name:Vec<u8>=[87]
+    assert table.span(plain,digit.view_of())==6.5
+    assert table.span(fixed,digit.view_of())==8.125
+    assert table.span(plain,name.view_of())==table.span(fixed,name.view_of())
+    tabular[10]=0.0
+    assert !table.install_tabular(tabular)
+    assert table.span(fixed,digit.view_of())==8.125
+    assert table.install(widths.view_of())
+    assert table.span(fixed,digit.view_of())==6.5
+}

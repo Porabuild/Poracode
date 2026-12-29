@@ -63,7 +63,7 @@ priv fn pr_rail(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
         }
         }
         compact_action(mut v,"back",s.catalog.text("Return to app"),.ArrowLeft,t,32.0,.PullRequests(.Close))
-        compact_action(mut v,"show",s.catalog.text("Show sidebar"),.PanelLeft,t,32.0,.PullRequests(.Sidebar {visible:true}))
+        rail_glyph(s,mut v,"show",s.catalog.text("Show sidebar"),.PanelLeftOpen,t,32.0,.PullRequests(.Sidebar {visible:true}))
     }
 }
 

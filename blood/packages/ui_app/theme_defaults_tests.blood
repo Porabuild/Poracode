@@ -104,6 +104,11 @@ test "CSS foundation density and all 61 interface contrast steps select exact ge
         for density in ["compact","comfortable","spacious"] {
             let metrics=protocol.theme_metrics(surface,density)
             assert metrics.settings_row_px>0.0 && metrics.settings_row_py>0.0
+            assert metrics.tooltip_limit>2.0*metrics.tooltip_inset && metrics.tooltip_inset>0.0
+            assert metrics.tooltip_label.size>0.0 && metrics.tooltip_label.line_height>=metrics.tooltip_label.size
+            if surface!=.MobilePwa {
+                assert metrics.rail_side==32.0 && metrics.rail_glyph==14.0 && metrics.rail_footer_glyph==16.0
+            }
             assert metrics.settings_section_gap==if density=="compact" {14.0} else if density=="spacious" {28.0} else {20.0}
             for contrast in 80..141 {
                 let css=protocol.theme_defaults(surface,false,density,contrast)
@@ -159,6 +164,28 @@ test "CSS foundation resolves select and input breakpoints independently from th
         } else {
             assert desktop.input_md_height==36.0
             assert browser.trigger_height==36.0 && browser.input_md_height==36.0 && browser.form_input.size==14.0
+        }
+    }
+}
+
+test "sidebar tooltip keeps its authored wash across background and foreground on native and browser" {
+    for dark in [true,false] {
+        let desktop=new(.Desktop,dark)
+        let browser=new(.Browser,dark)
+        let t=page_theme(desktop)
+        let authored=hero.core.rgba32(desktop.appearance_ui.css.paint.popover_surface)
+        let source=hero.core.with_alpha(t.overlay,authored.a)
+        let native=tooltip_paint(desktop,t)
+        assert native.a>0.0 && native.a<1.0
+        assert tooltip_paint(browser,page_theme(browser)).a==authored.a
+        for base in [t.background,t.foreground] {
+            let through=1.0-native.a
+            let composite=hero.core.RgbaColor {
+                r:native.r*native.a+base.r*through
+                g:native.g*native.a+base.g*through
+                b:native.b*native.a+base.b*through
+            }
+            assert css_matches(composite,css_over(base,source).packed())
         }
     }
 }

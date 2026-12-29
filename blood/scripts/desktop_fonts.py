@@ -20,6 +20,41 @@ WEIGHTS = {"Geist": (300, 400, 500, 600, 700), "GeistMono": (400,)}
 REQUIRES = ("fonttools==4.69.1", "brotli==1.2.1")
 
 
+def numbered_faces():
+    return [f"TableFigures-{w}.ttf" for w in WEIGHTS["Geist"]]
+
+
+# UPSTREAM(blood/tabular-features): Stage the font's own tnum substitutions for native hosts that ignore feature bits.
+def emit_figures(font, destination, weight):
+    from fontTools.ttLib import TTFont
+
+    # Keep styles, metrics, outlines and all non-numeric code points. A separate
+    # family and PostScript identity prevent collisions with the original face.
+    before = font.getBestCmap().copy()
+    gsub = font["GSUB"].table
+    feature = next(f.Feature for f in gsub.FeatureList.FeatureRecord if f.FeatureTag == "tnum")
+    digits = range(ord("0"), ord("9") + 1)
+    target = {cp: before[cp] for cp in digits}
+    for index in feature.LookupListIndex:
+        for sub in gsub.LookupList.Lookup[index].SubTable:
+            target = {cp: sub.mapping.get(glyph, glyph) for cp, glyph in target.items()}
+    for cmap in font["cmap"].tables:
+        if cmap.isUnicode():
+            cmap.cmap.update((cp, glyph) for cp, glyph in target.items() if cp in cmap.cmap)
+    names = font["name"]
+    for entry in names.names:
+        if entry.nameID in (1, 3, 4, 6, 16, 18, 21, 25):
+            identity = f"TableFigures-{weight}" if entry.nameID in (3, 6, 25) else f"Table Figures {weight}"
+            entry.string = identity.encode(entry.getEncoding())
+    font.save(destination)
+    with TTFont(destination) as variant:
+        assert variant.getBestCmap() == {**before, **target}
+        assert len(set(target.values())) == 10
+        assert len({variant["hmtx"][glyph][0] for glyph in target.values()}) == 1
+        assert variant["name"].getDebugName(6) == f"TableFigures-{weight}"
+        assert variant["OS/2"].usWeightClass == weight
+
+
 def emit(out):
     from fontTools.ttLib import TTFont
     from fontTools.varLib.instancer import instantiateVariableFont
@@ -39,6 +74,8 @@ def emit(out):
                     assert "fvar" not in result and result["OS/2"].usWeightClass == weight
                     assert coverage == result.getBestCmap().keys()
                     assert result["name"].getDebugName(1).replace(" ", "").startswith(family)
+                if family == "Geist":
+                    emit_figures(font, out / f"TableFigures-{weight}.ttf", weight)
     shutil.copyfile(LICENSE, out / "OFL.txt")
 
 
@@ -48,7 +85,7 @@ def stage(destination):
     digest = hashlib.sha256(Path(__file__).read_bytes())
     for path in [LICENSE, *(FONTS / f"{family}-Variable.woff2" for family in WEIGHTS)]:
         digest.update(path.read_bytes())
-    files = [f"{family}-{weight}.ttf" for family, weights in WEIGHTS.items() for weight in weights] + ["OFL.txt"]
+    files = [f"{family}-{weight}.ttf" for family, weights in WEIGHTS.items() for weight in weights] + numbered_faces() + ["OFL.txt"]
 
     def key(folder):
         current = digest.copy()

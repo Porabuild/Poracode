@@ -162,11 +162,14 @@ export async function captureControls(page, image, reference) {
         }[el.tagName] ??
         "textbox";
       if (
-        !/^(button|checkbox|textbox|combobox|link|option|menuitem|menuitemradio|menuitemcheckbox|radio|slider|spinbutton|switch|tab|treeitem)$/u.test(
+        !/^(button|checkbox|textbox|combobox|link|option|menuitem|menuitemradio|menuitemcheckbox|radio|slider|separator|spinbutton|switch|tab|treeitem)$/u.test(
           role,
         )
       )
         continue;
+      // Static separators have no action. Split handles participate in Tab
+      // traversal and need both geometry and interaction coverage.
+      if (role === "separator" && (el.tabIndex < 0 || !el.hasAttribute("aria-valuenow"))) continue;
       const unfiltered = role === "textbox" ? "" : read(el.innerText);
       const screenOnly = el.querySelector(".sr-only");
       const text =

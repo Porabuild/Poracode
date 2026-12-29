@@ -36,3 +36,25 @@ await test("toolbar and sidebar commands remain separate while keeping the real 
   );
   assert.throws(() => ownersFor(["../escape"], "desktop-pwa"), /match/);
 });
+
+await test("the global terminal appears only in native chrome while the panel terminal still has a separate owner", () => {
+  const shell = {
+    desktop: [
+      { name: "header-terminal", label: "Terminal", nativeOnly: true },
+      { name: "panel-terminal", label: "Terminal" },
+    ],
+    compact: ["More"],
+  };
+  assert.deepEqual(
+    ownersFor(shell, "electron").map((item) => item.name),
+    ["header-terminal", "panel-terminal"],
+  );
+  assert.deepEqual(
+    ownersFor(shell, "desktop-pwa").map((item) => item.name),
+    ["panel-terminal"],
+  );
+  assert.deepEqual(
+    ownersFor(shell, "mobile-pwa").map((item) => item.name),
+    ["More"],
+  );
+});

@@ -1,0 +1,90 @@
+[
+  {
+    "issue": "chrome-identical-press",
+    "layout": "desktop",
+    "owners": [
+      "rail-search",
+      "rail-browser",
+      "rail-terminal",
+      "New thread",
+      "rail-settings",
+      "Show sidebar",
+      "home-section",
+      "project-section",
+      "Polish file rows",
+      "Audit compact dock",
+      "Switch workspace",
+      "Pull requests",
+      "Automations",
+      "footer-settings",
+      "Hide sidebar",
+      "Send feedback",
+      "Collapse footer",
+      "panel-terminal",
+      "Files",
+      "Usage",
+      "Notes",
+      "panel-browser",
+      "Hide panel",
+      "shell-chrome",
+      "sidebar-file",
+      "styles",
+      "Close Split",
+      "unified-right",
+      "main-layout"
+    ],
+    "failures": ["PRESS_DISTINCT_FROM_HOVER"],
+    "identical": ["hover", "pressed"]
+  },
+  {
+    "issue": "chrome-identical-hover-and-press",
+    "layout": "desktop",
+    "owners": [
+      "rail-home",
+      "header-brand",
+      "Refine shell chrome",
+      "Git",
+      "sheet-project",
+      "move-split"
+    ],
+    "failures": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
+    "identical": ["rest", "hover", "pressed", "click-after"]
+  },
+  {
+    "issue": "compact-brand-identical-hover-and-press",
+    "layout": "compact",
+    "owners": ["Poracode"],
+    "failures": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
+    "identical": ["rest", "hover", "pressed", "click-after"]
+  },
+  {
+    "issue": "compact-active-identical-hover",
+    "layout": "compact",
+    "owners": ["refine"],
+    "failures": ["HOVER_LIVENESS"],
+    "identical": ["rest", "hover", "click-after"]
+  },
+  {
+    "issue": "compact-button-identical-hover-and-focus",
+    "layout": "compact",
+    "owners": ["Filter threads", "Search", "More"],
+    "failures": ["HOVER_LIVENESS", "KEYBOARD_FOCUS_VISIBLE"],
+    "identical": ["rest", "hover", "focus", "click-after"]
+  },
+  {
+    "issue": "native-header-identical-press",
+    "layout": "desktop",
+    "surface": "electron",
+    "owners": ["Mark done"],
+    "failures": ["PRESS_DISTINCT_FROM_HOVER"],
+    "identical": ["hover", "pressed"]
+  },
+  {
+    "issue": "compact-list-identical-hover",
+    "layout": "compact",
+    "theme": "light",
+    "owners": ["draft", "tune", "review"],
+    "failures": ["HOVER_LIVENESS"],
+    "identical": ["rest", "hover", "click-after"]
+  }
+]

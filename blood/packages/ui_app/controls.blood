@@ -13,6 +13,10 @@ pub struct ActionStyle {
     pub baseline:f32=0.0
     pub glyph: f32 = 15.0
     pub trailing_size:f32=12.0
+    /// Place the trailing mark next to the caption. Keep the whole row
+    /// clickable even when its visible label uses only part of the width.
+    pub inline_trailing:bool=false
+    pub rail_hint:Option<RailTrigger> = .None
     pub stroke_width:f32=2.0
     pub inset: f32 = 8.0
     pub gap: f32 = 6.0
@@ -461,7 +465,7 @@ pub fn action_with_leading(mut v:ui.View<Msg>,key:str,name:str,value:str,t:hero.
     }
     v.stack(key, ui.Box { w: width, h: .Fixed(spec.height) }) { mut v =>
         let caption:view str=if spec.tab {value} else {name}
-        v.button_box(if spec.option {"option"} else {"action"}, caption, .Fill, .Fill, v.style(style), move message)
+        v.button_box(if spec.option {"option"} else if spec.inline_trailing {"visible-caption"} else {"action"}, caption, .Fill, .Fill, v.style(style), move message)
         let flags=if spec.disabled { ui.DISABLED } else { 0u8 } | (if spec.expanded { ui.EXPANDED } else { 0u8 })
         if spec.toggle is .Some(on) {flags=flags|ui.SELECTABLE|(if on {ui.SELECTED} else {0u8})}
         if spec.tab && !spec.disabled && spec.toggle==.Some(true) {
@@ -469,6 +473,7 @@ pub fn action_with_leading(mut v:ui.View<Msg>,key:str,name:str,value:str,t:hero.
             v.on_key(.Right,ui.Mods {},.PresentationTab)
         }
         if spec.tab {v.describe(flags,name)} else if name==value { v.describe(flags,"") } else { v.describe(flags,value) }
+        if spec.rail_hint is .Some(target) && !spec.disabled {rail_trigger(mut v,target)}
         let inner = ui.Style { clip_children: true, opacity: if spec.disabled { t.disabled_opacity } else { 1.0 } }
         v.row("content", ui.Box {
             h: .Fill, gap: spec.gap, pad: ui.Insets.xy(spec.inset, 0.0), align: .Center
@@ -487,7 +492,7 @@ pub fn action_with_leading(mut v:ui.View<Msg>,key:str,name:str,value:str,t:hero.
                 if spec.baseline!=0.0 {
                     style.pad=ui.Insets {top:std.f32.max(0.0,spec.baseline*2.0),bottom:std.f32.max(0.0,-spec.baseline*2.0)}
                 }
-                v.text_box("value",value,if spec.center {.Hug} else {.Fill},.Fixed(line),v.style(style))
+                v.text_box("value",value,if spec.center || spec.inline_trailing {.Hug} else {.Fill},.Fixed(line),v.style(style))
             }
             if spec.trailing is .Some(mark) { draw_icon(mut v, "end", mark, spec.trailing_size, t.muted, "") }
         }

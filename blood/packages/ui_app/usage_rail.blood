@@ -44,7 +44,7 @@ pub fn Model.usage_rail_action(mut s:Model,event:UsageRailAction) {
             }
             let x=e.x-e.start_x
             let y=e.y-e.start_y
-            if x*x+y*y>25.0 {s.usage_press.dragging=true}
+            if poradrag.ui.crossed(e) {s.usage_press.dragging=true}
             if e.kind!=.End {return}
             let drag=s.usage_press.dragging
             s.usage_press=UsagePress {}
@@ -100,13 +100,8 @@ priv fn rail_circle(s:Model,mut v:ui.View<Msg>,position:u64,count:u64,column:boo
         }),.UsageRail(.Select {generation,index}))
         v.describe(if selected {ui.EXPANDED} else {0u8},"")
         if !s.prefs.pending {
-            v.on_drag {e=>
-                if e.kind==.Move {
-                    let x=e.x-e.start_x
-                    let y=e.y-e.start_y
-                    if s.usage_press.dragging || x*x+y*y<=25.0 {return .None}
-                }
-                .Some(.UsageRail(.Gesture {generation,index,count,position,column,event:e}))
+            poradrag.ui.on_sortable(mut v,s.usage_press.dragging) {e=>
+                .UsageRail(.Gesture {generation,index,count,position,column,event:e})
             }
         }
         usage_hover_target(s,mut v,index)

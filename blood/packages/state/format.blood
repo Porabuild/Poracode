@@ -43,7 +43,13 @@ pub fn Workspace.index_threads(mut w: Workspace) {
     for i in 0..w.projects.len() { by_id.insert(w.projects[i].id.clone(), i) }
     for entry in mut w.threads {
         entry.age = relative(elapsed_seconds(entry.updated, w.updated))
-        entry.project_name = if by_id.get_view(entry.project) is .Some(index) { w.projects[index].name.clone() } else { "" }
+        if by_id.get_view(entry.project) is .Some(index) {
+            entry.project_name=w.projects[index].name.clone()
+            entry.project_slot=.Some(index.to_owned())
+        } else {
+            entry.project_name=""
+            entry.project_slot=.None
+        }
         entry.search = std.text.lower("${entry.title}\n${entry.project_name}\n${entry.provider}")
     }
 }

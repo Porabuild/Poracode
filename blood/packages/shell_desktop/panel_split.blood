@@ -1,0 +1,44 @@
+namespace shell_desktop
+
+/// Only this profile owns the local right-panel preference. Never send
+/// window geometry to the paired host or let it supply a filename.
+priv fn split_file(base:str) -> str {
+    local_path(base,"right-panel-split-v1.json")
+}
+
+priv fn restore_panel_split(mut model:ui_app.Model,base:str) needs {std.sys.Fs} {
+    if base.is_empty() {return}
+    let saved=local_value(split_file(base),64)
+    let percent:Option<f64> = try std.json.decode<f64>(saved)
+    if percent is .Some(value) {let _=model.panel_split.restore(value)}
+}
+
+priv fn save_panel_split(base:str,percent:f64) -> bool needs {std.sys.Fs} {
+    if base.is_empty() || !percent.is_finite() || percent<20.0 || percent>80.0 {return false}
+    (try std.sys.Fs.write_atomic(split_file(base),std.json.encode(percent))).is_ok()
+}
+
+test "panel split persists only the committed scalar in its own local device profile" {
+    provide {std.sys.Host} {
+        std.sys.Fs.make_dir_all("../tmp/blood")?
+        let root=std.path.resolve("../tmp/blood")?
+        let area=std.test.TempDir.new_in(root,"split-")?
+        defer {std.test.TempDir.close_quiet(move area)}
+        let base=area.path()
+        let m=ui_app.new(.Desktop,true)
+        restore_panel_split(mut m,base)
+        assert m.panel_split.size.percent==50.0
+        assert save_panel_split(base,65.375)
+        assert !save_panel_split(base,902.0) && !save_panel_split(base,std.f64.NAN)
+        assert !save_panel_split("",65.375)
+        restore_panel_split(mut m,base)
+        assert m.panel_split.size.percent==65.375 && m.panel_split.persist.is_none()
+        assert m.panel_split.spoken=="65"
+        let file=area.join("right-panel-split-v1.json")?
+        std.sys.Fs.write_atomic(file,"not a size")?
+        let fresh=ui_app.new(.Desktop,true)
+        restore_panel_split(mut fresh,base)
+        assert fresh.panel_split.size.percent==50.0
+        assert std.sys.Fs.read_text(file)?=="not a size"
+    }
+}

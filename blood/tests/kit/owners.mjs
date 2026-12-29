@@ -7,9 +7,9 @@ export function ownersFor(spec, surface) {
     ? spec
     : spec[surface === "mobile-pwa" ? "compact" : "desktop"];
   assert.ok(Array.isArray(values), "Missing kit layout controls for " + surface);
-  const owners = values.map((entry) =>
-    typeof entry === "string" ? { name: entry, label: entry } : entry,
-  );
+  const owners = values
+    .filter((entry) => !entry.nativeOnly || surface === "electron")
+    .map((entry) => (typeof entry === "string" ? { name: entry, label: entry } : entry));
   const keys = new Set();
   for (const { name, label } of owners) {
     assert.ok(

@@ -3,6 +3,10 @@
 import { strict as assert } from "node:assert";
 import { readFile, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { chromeFinding, watchPress, provePress } from "./chrome-reference.mjs";
+import { inspectMounts } from "./remount.mjs";
+import { installGestureClock, captureRailHover, railTrigger } from "./rail-hints.mjs";
+import { exerciseSplit } from "./split.mjs";
 import { exerciseInputs } from "./inputs.mjs";
 import { captureControls } from "../visual-controls.mjs";
 import { native, mount, kitPage } from "./capture.mjs";
@@ -45,6 +49,7 @@ async function targetsFor(job, which) {
     const dir = controlDir(job, which, name);
     await mkdir(dir, { recursive: true });
     const files = Object.fromEntries(names.map((k) => [k, join(dir, k + ".png")]));
+    if (railTrigger(job, name)) files.hint = join(dir, "hint.png");
     const select = job.scene === "kit-inputs" && name === "Collapsed";
     const dismiss = job.scene === "kit-overlays";
     list.push({
@@ -57,6 +62,8 @@ async function targetsFor(job, which) {
       dismiss,
       compact: job.surface === "mobile-pwa",
       variant: job.variant,
+      surface: job.surface,
+      theme: job.theme,
       x: x + w / 2,
       y: y + h / 2,
       rect,
@@ -115,6 +122,7 @@ export async function referenceFinding(scene, row, failed) {
     (await identical("hover", "pressed"))
   )
     return "indicator-identical-hover-and-press";
+  if (scene === "kit-chrome") return chromeFinding(row, failed, identical);
   if (scene !== "kit-inputs") return null;
   if (
     row.name === "Enable alerts" &&
@@ -244,6 +252,7 @@ export async function nativeStates(job, temp) {
       "click-after": [move, { t: 0.02, type: "tap", x, y }, { t: 0.06, type: "move", x: 2, y: 2 }],
       "disabled-hover": [move],
     };
+    if (files.hint) gestures.hint = [move];
     files.rest = job.after;
     files["disabled-rest"] = rows[0].files["disabled-rest"];
     if (!index) batch.push({ ...job, disabled: true, after: files["disabled-rest"] });
@@ -253,6 +262,9 @@ export async function nativeStates(job, temp) {
       const opening = row.select && name === "click-after";
       batch.push({
         ...job,
+        // The native capture clock runs at 60 Hz. Five elapsed frames
+        // sample hover before the timer, 24 sample the settled tooltip.
+        frames: files.hint ? (name === "hint" ? 25 : 6) : 0,
         disabled: name === "disabled-hover",
         after: opening
           ? join(row.dir, "open.png")
@@ -354,10 +366,12 @@ export async function browserStates(page, host, job, source) {
   const rows = await targetsFor(job, source === "wasm" ? "blood" : "ref");
   if (!rows.length) return [];
   await page.mouse.move(2, 2);
-  const rest = rows[0].files.rest;
+  const remount = job.scene === "kit-chrome" && job.variant === "main";
+  const rest = remount ? join(job.dir, "states", rows[0].which, "initial.png") : rows[0].files.rest;
   await paint(page, rest);
+  if (remount) await captureControls(page, rest, source !== "wasm");
   for (const row of rows) {
-    row.files.rest = rest;
+    if (!remount) row.files.rest = rest;
     const listBox =
       job.scene === "kit-overlays" &&
       job.variant === "menu" &&
@@ -412,6 +426,45 @@ export async function browserStates(page, host, job, source) {
       );
       await writeFile(join(row.dir, "focus-owner.json"), JSON.stringify({ first, active }) + "\n");
     }
+    if (job.scene === "kit-chrome" && row.variant === "main") {
+      // Sidebar tooltips have an extra stop on the wrapper of their
+      // native button. Follow it only when the two rectangles coincide.
+      const owner = () =>
+        page.evaluate(() => {
+          const el = document.activeElement;
+          const rect = el.getBoundingClientRect();
+          const child =
+            el.tagName !== "BUTTON" && el.role === "button" && el.querySelector("button");
+          return {
+            wrapper: Boolean(child),
+            name: el.ariaLabel || el.title || el.textContent.trim(),
+            role: el.role || el.tagName.toLowerCase(),
+            x: rect.x + rect.width / 2,
+            y: rect.y + rect.height / 2,
+          };
+        });
+      const first = await owner();
+      const position = (active) =>
+        assert.ok(
+          Math.abs(active.x - row.x) < 1 && Math.abs(active.y - row.y) < 1,
+          source +
+            " expected " +
+            row.name +
+            " at " +
+            row.x +
+            "," +
+            row.y +
+            " got " +
+            JSON.stringify(active),
+        );
+      position(first);
+      if (first.wrapper && source !== "wasm") await page.keyboard.press("Tab");
+      const active = await owner();
+      position(active);
+      assert.equal(active.wrapper, false);
+      assert.equal(active.role, row.name === "separator" ? "separator" : "button");
+      await writeFile(join(row.dir, "focus-owner.json"), JSON.stringify({ first, active }) + "\n");
+    }
     await paint(page, row.files.focus);
     if (job.scene === "kit-inputs" || job.scene === "kit-overlays") {
       const active = await page.evaluate(() => {
@@ -423,11 +476,24 @@ export async function browserStates(page, host, job, source) {
   }
   // Chromium retains the text-compositing layer on a previously scaled
   // button. Start each independent mouse sequence with a fresh document.
+  if (rows.some((row) => row.files.hint)) await installGestureClock(page);
   for (const row of rows) {
     await mount(page, host, job, source);
-    await page.mouse.move(row.x, row.y);
-    await paint(page, row.files.hover);
+    if (remount) {
+      await page.mouse.move(2, 2);
+      await paint(page, row.files.rest);
+      await captureControls(page, row.files.rest, source !== "wasm");
+    }
+    if (row.files.hint) {
+      await captureRailHover(page, row);
+    } else {
+      await page.mouse.move(row.x, row.y);
+      await paint(page, row.files.hover);
+    }
+    const prove = job.scene === "kit-chrome" && job.variant === "main" && row.which === "ref";
+    if (prove) await watchPress(page);
     await page.mouse.down();
+    if (prove) await provePress(page, row);
     await paint(page, row.files.pressed);
     await page.mouse.up();
     await page.mouse.move(2, 2);
@@ -448,6 +514,13 @@ export async function browserStates(page, host, job, source) {
       await page.mouse.move(2, 2);
     }
     await paint(page, row.files["click-after"]);
+    if (row.files.hint && row.which === "blood") {
+      assert.equal(
+        await page.locator("#surface > .local-frost").count(),
+        0,
+        "Tooltip backdrop outlived its trigger",
+      );
+    }
     if (row.dismiss) {
       await captureControls(page, row.files["click-after"], source !== "wasm");
       await restoredTarget(row);
@@ -455,6 +528,18 @@ export async function browserStates(page, host, job, source) {
     if (row.select) {
       await captureControls(page, row.files["click-after"], source !== "wasm");
       await verifySelection(row);
+    }
+  }
+  if (remount) await inspectMounts(job, rest, rows);
+  if (job.scene === "kit-chrome" && job.variant === "main" && job.surface !== "mobile-pwa") {
+    await mount(page, host, job, source);
+    job.splitChecks ??= {};
+    try {
+      await exerciseSplit(page, source);
+      job.splitChecks[source] = "PASS";
+    } catch (error) {
+      job.splitChecks[source] = "FAIL";
+      console.error("Split checks", source, job.surface, job.theme, error.message);
     }
   }
   if (job.scene === "kit-inputs") {
@@ -486,18 +571,14 @@ export async function browserStates(page, host, job, source) {
   return evaluate(job, rows);
 }
 
-export async function webStates(browser, host, job) {
+export async function webStates(browser, host, job, source) {
   if (!ownersFor(registry[job.scene][job.variant], job.surface).length) return [];
   // A phone-width viewport can still have a mouse. The paired rest
   // screenshot uses touch capability; hover checks need a fine pointer.
-  const page = await kitPage(browser, job, true);
+  const page = await kitPage(browser, job, true, source);
   try {
-    const rows = [];
-    for (const source of ["react", "wasm"]) {
-      await mount(page, host, job, source);
-      rows.push(...(await browserStates(page, host, job, source)));
-    }
-    return rows;
+    await mount(page, host, job, source);
+    return await browserStates(page, host, job, source);
   } finally {
     await page.close();
   }

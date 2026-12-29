@@ -61,6 +61,7 @@ test "splitter keeps its range owner, previews on drag and commits once when rel
     h.input(.Up {x:600.0,y:500.0})
     h.redraw()
     assert !h.model.size.dragging && h.model.size.percent==80.0
+    assert !h.scene.focus_visible()
     assert h.model.size.committed==80.0 && h.model.commits==1
     for _i in 0..4 {h.redraw()}
     let before=std.perf.heap_allocs()
@@ -80,7 +81,9 @@ test "splitter accepts axis keys and bounds but stays inert when disabled" {
     assert box.w==10.0 && box.h==300.0 && box.x==250.0
     h.input(.Key {key:.Tab,mods:ui.Mods {}})
     h.redraw()
-    assert h.scene.focused()==id
+    assert h.scene.focused()==id && h.scene.focus_visible()
+    let .Some(target)=h.scene.slab.v.decl.find(id) else {assert false;return}
+    assert h.scene.slab.shown.focus_anchor==target
     h.input(.Key {key:.Right,mods:ui.Mods {}})
     h.redraw()
     assert h.model.size.percent==48.0 && h.model.commits==1

@@ -12,7 +12,9 @@ const root = document.documentElement;
 root.className = spec.dark ? "dark" : "light";
 root.style.colorScheme = root.className;
 const disconnect = observeViewport(document.getElementById("surface"));
-await Promise.all(["Geist", "GeistMono"].map((name) => document.fonts.load("14px " + name)));
+await Promise.all(
+  ["Geist", "GeistMono", "GeistTabular"].map((name) => document.fonts.load("14px " + name)),
+);
 const stop = await start({ spec, dark: spec.dark });
 addEventListener(
   "pagehide",

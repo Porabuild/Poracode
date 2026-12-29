@@ -6,6 +6,7 @@ priv enum DeviceJob {
     WriteNews {value:str,cache:bool}
     Fonts {request:u64}
     ReadMarker { value:str }
+    SavePanelSplit { percent:f64 }
     Preference { revision:u64,change:str }
     Preview {id:u32,size:u64,quick:bool}
     ToolAccess {job:state.ToolAccessJob}
@@ -123,6 +124,10 @@ priv fn device_worker(window:u64,base:str,jobs:std.sync.Channel<DeviceJob>,out:s
                 if !base.is_empty() && (try std.sys.Fs.write_atomic(local_path(base,name),value)).is_err() {
                     let _=emit(window,out,Delivery {epoch:0,serial:0,status:507,public_news:true})
                 }
+            }
+            .SavePanelSplit(percent)=>{
+                // A failed local preference cannot change the active view.
+                let _=save_panel_split(base,percent)
             }
             .ReadMarker(value)=>{
                 if !base.is_empty() && (try std.sys.Fs.write_atomic(local_path(base,"changelog-position.json"),value)).is_err() {

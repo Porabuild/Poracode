@@ -82,20 +82,24 @@ async function live(jobs, temp) {
       }
     }
     const web = jobs.filter((j) => j.surface !== "electron");
-    for (const backend of new Set(web.map((j) => j.backend))) {
+    const backends = new Set(web.map((j) => j.backend));
+    // A separate reference browser also keeps the Wasm page independent
+    // of the pointer, focus and time used by the React state checks.
+    for (const backend of web.length ? ["react", ...backends] : []) {
+      const ref = backend === "react";
+      const source = ref ? "react" : "wasm";
       const browser = await browserFor(backend);
       try {
-        for (const job of web.filter((j) => j.backend === backend)) {
-          const page = await kitPage(browser, job);
+        for (const job of web.filter((j) => ref || j.backend === backend)) {
+          const page = await kitPage(browser, job, false, source);
           try {
-            await mount(page, http.url, job, "react");
-            await screenshot(page, job.ref, true);
-            await mount(page, http.url, job, "wasm");
-            await screenshot(page, job.after, false);
+            await mount(page, http.url, job, source);
+            await screenshot(page, ref ? job.ref : job.after, ref);
           } finally {
             await page.close();
           }
-          job.states = await webStates(browser, http.url, job);
+          job.states ??= [];
+          job.states.push(...(await webStates(browser, http.url, job, source)));
         }
       } finally {
         await browser.close();

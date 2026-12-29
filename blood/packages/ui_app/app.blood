@@ -20,6 +20,8 @@ pub enum Msg {
     RetryOwner {epoch:u64}
     CancelRetry {epoch:u64}
     Manual
+    PanelMore {event:PanelMenuEvent}
+    ResizePanel {event:poradrag.SplitEvent}
     Ports {event:PortsAction}
     Git { event: GitMessage }
     ReviewNote {action:NoteAction}
@@ -62,6 +64,7 @@ pub enum Msg {
     UsageRail {event:UsageRailAction}
     UsageHint {event:UsageHint}
     ContextHint {event:UsageHint}
+    RailHint {event:RailHint}
     ContextToggle {revision:u64}
     ExpandError
     HideError
@@ -117,6 +120,8 @@ pub enum Msg {
 }
 
 pub struct Model {
+    pub panel_menu:PanelMenu=PanelMenu {}
+    pub panel_split:state.PanelSplit=state.PanelSplit.new()
     pub indicator_clock:IndicatorClock=IndicatorClock {}
     pub pixel_scale:f32=2.0
     pub artwork: Artwork = Artwork {}
@@ -188,6 +193,7 @@ pub struct Model {
     pub meter: Meter = Meter {}
     pub context_window:state.ContextWindow=state.ContextWindow.new()
     pub context_hover:UsageHover=UsageHover {}
+    rail_caption:RailCaption=RailCaption {}
     pub usage_rail:state.UsageRail=state.UsageRail.new()
     pub usage_press:UsagePress=UsagePress {}
     pub area_sizes:Vec<AreaSize>=[]
@@ -321,6 +327,12 @@ impl ui.App<Msg> for Model {
         if s.quick_drawing && (s.quick.session.pending_form.is_some() || s.quick.session.phase==.Closing)
             && !(msg is .Quick {..}) {return}
         if msg is .Thread {..} | .Home | .Settings | .NewThread {s.hovered_answer=ui.Id.none()}
+        if msg is .Thread {..} | .Home | .Settings | .NewThread | .Sidebar | .ExpandRail |
+            .Navigate {..} | .ToggleTerminal | .Git {..} | .AddProject | .Dismiss {s.cancel_rail_hint()}
+        if s.panel_menu.open && (msg is .Thread {..} | .Home | .Settings | .NewThread | .ToggleTerminal |
+            .ToggleFiles | .Git {..} | .Ports {..} | .UsageRail {..} | .ResizePanel {..} | .Dismiss) {
+            s.panel_menu.open=false
+        }
         if s.deferred_thread.is_some() && (msg is .Home | .Settings | .NewThread | .Project {..} |
             .Edit {..} | .ToggleFiles | .ToggleTerminal | .Git {..} | .Navigate {..} | .Show {..} |
             .SidebarLink {..} | .Dismiss | .OpenFolder | .AddProject | .Submit) {s.deferred_thread=.None}
@@ -511,6 +523,7 @@ impl ui.App<Msg> for Model {
             .UsageRail(event)=>s.usage_rail_action(event)
             .UsageHint(event)=>s.usage_hint_action(event,mut cmds)
             .ContextHint(event)=>s.context_hint_event(event,mut cmds)
+            .RailHint(event)=>s.rail_hint_event(event,mut cmds)
             .ContextToggle(revision)=>if s.context_visible() {
                 s.cancel_context_hint()
                 s.context_window.toggle(s.connection,revision)
@@ -643,6 +656,8 @@ impl ui.App<Msg> for Model {
                 s.invalid = false
                 s.link = value.clone()
             }
+            .PanelMore(event)=>s.panel_menu_event(event,mut cmds)
+            .ResizePanel(event)=>s.panel_split.update(event)
             .RetryOwner(epoch)=>{let _=s.connection.retry_session(epoch)}
             .CancelRetry(epoch)=>{
                 if !s.managed && epoch==s.connection.epoch && s.connection.can_resume_session() {

@@ -6,6 +6,7 @@ priv struct KitCapture {
     file:str
     tree:str
     script:str=""
+    frames:u64=0
     width:u64
     height:u64
 }
@@ -23,11 +24,12 @@ priv fn kit_batch() -> u8
         let size=hero.capture.Size {width:shot.width,height:shot.height}
         let dark=shot.spec.dark
         let model=ui_app.for_platform(.Desktop,dark,platform)
-        if shot.spec.variant=="filemarks" {
+        let chrome = shot.spec.scene=="kit-chrome" && shot.spec.variant=="main"
+        if chrome || shot.spec.variant=="filemarks" {
             let tiles=std.sys.Fs.read_regular_bounded_nofollow(local_path(root,"file-marks.pack"),8388608)?
             if !model.install_file_marks(tiles.view_of()) {fail .Install}
         }
-        if shot.spec.variant=="artmarks" || shot.spec.variant=="indicators" {
+        if chrome || shot.spec.variant=="artmarks" || shot.spec.variant=="indicators" {
             let text=std.sys.Fs.read_regular_bounded_nofollow(local_path(root,"artwork.json"),1048576)?.to_str()?
             let installed:Option<ui_app.Artwork> = try ui_app.Artwork.load(text)
             let .Some(artwork)=installed else {fail .Install}
@@ -38,12 +40,16 @@ priv fn kit_batch() -> u8
         for i in 0..7u64 {
             let face=i.to_u8()
             faces.push(hero.capture.Face {slot:ui.FACE_USER+face,spec:bundled_face(root,face)})
+            let digits=bundled_figures(root,face)
+            if !digits.is_empty() {
+                faces.push(hero.capture.Face {slot:ui.FACE_USER+face+ui_app.TABULAR_OFFSET,spec:digits})
+            }
         }
-        model.appearance_ui.faces=127u8
+        model.appearance_ui.faces=BUNDLED_FACES
         let options=hero.capture.Options {
             faces:move faces
             scene:shot.spec.scene.clone(),size:.Some(size),dark,scale:2,motion:.Instant
-            snap:shot.file.clone(),script:shot.script.clone(),frames:if shot.script.is_empty() {2} else {10}
+            snap:shot.file.clone(),script:shot.script.clone(),frames:if shot.script.is_empty() {2} else if shot.frames>0 {shot.frames} else {10}
     }
         let status=hero.capture.run<ui_app.Model,ui_app.Msg>("UI kit",size,options,mut model)
         if status!=0 {return status}

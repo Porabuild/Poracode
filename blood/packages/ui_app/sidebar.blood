@@ -37,33 +37,41 @@ pub fn thread_mark(s:Model,mut v: ui.View<Msg>, row: state.Thread, t: hero.theme
 }
 
 priv fn thread_link(s: Model, mut v: ui.View<Msg>, i: u64, small: bool) {
-    let t = page_theme(s)
+    let t=if small {phone_theme(s)} else {page_theme(s)}
     let row = s.connection.workspace.threads[i]
     let active = s.page == .Conversation && s.connection.timeline.thread == row.id
     let bg = if small { hero.ink(t.surface) } else if active { hero.ink(hero.core.rgba32(s.appearance_ui.css.paint.sidebar_row_active)) } else { ui.Color.clear() }
-    let style = ui.Style {
+    let style = if small {mobile_thread_style(s,t,false)} else {ui.Style {
         color: .Some(ui.Color.clear()), bg: .Some(bg), hover_bg: .Some(hero.ink(t.default))
-        pressed_bg: .Some(hero.ink(t.default)), pad: ui.Insets.zero(), radius: if small { 8.0 } else { 6.0 }
-    }
-    v.stack_at("thread", i, ui.Box { h: .Fixed(if small { 54.0 } else { 46.0 }) }) { mut v =>
+        pressed_bg: .Some(hero.ink(t.default)), pad: ui.Insets.zero(), radius:6.0
+    }}
+    let m=s.appearance_ui.css.metrics
+    let (mobile,project_ink)=mobile_thread_inks(s,active)
+    let box=ui.Box {h:.Fixed(if small {m.thread_row_height} else {46.0})}
+    if small {box.style=v.style(mobile_thread_base(s,t))}
+    v.stack_at("thread", i,box) { mut v =>
         v.button_box("open", row.title, .Fill, .Fill, v.style(style), .Thread(i))
         v.describe(ui.SELECTABLE | (if active { ui.SELECTED } else { 0u8 }), row.project_name)
         v.row("item", ui.Box {
-            h: .Fill, align: .Center, gap: if small { 10.0 } else { 7.0 }
-            pad: ui.Insets.xy(if small { 9.0 } else { 7.0 }, 3.0), style: v.style(ui.Style { clip_children: true })
+            h: .Fill, align: .Center, gap: if small { m.thread_row_gap } else { 7.0 }
+            pad: ui.Insets.xy(if small { m.thread_row_pad } else { 7.0 }, if small {8.0} else {3.0}), style: v.style(ui.Style { clip_children: true })
         }) { mut v =>
             v.decorative()
             thread_mark(s,mut v, row, t)
-            v.col("info", ui.Box { gap: if small { 5.0 } else { 3.0 } }) { mut v =>
-                v.row("first", ui.Box { align: .Center, h: .Fixed(17.0), gap: 8.0 }) { mut v =>
+            let height=if small {m.thread_caption_height} else {14.0}
+            v.col("info", ui.Box { gap: if small { 2.0 } else { 3.0 } }) { mut v =>
+                v.row("first", ui.Box { align: .Center, h: .Fixed(if small {height} else {17.0}), gap: 8.0 }) { mut v =>
                     let face = ui.Font { size_pt: 12.0, explicit_face: true, face: ui.FACE_MEDIUM }
-                    let color = if small || active { t.foreground } else { t.muted }
+                    let color=if small {mobile} else if active {t.foreground} else {t.muted}
                     v.text_box("name", row.title, .Fill, .Fixed(17.0), v.style(ui.Style { font: face, color: .Some(hero.ink(color)) }))
                     hero.text(mut v, "age", row.age, t, hero.Text { size: 10.0, muted: true, width: .Fixed(48.0), align: .Right })
                 }
-                v.row("project", ui.Box { gap: 4.0, h: .Fixed(14.0), align: .Center }) { mut v =>
-                    draw_icon(mut v, "folder", .Folder, 10.0, t.muted, "")
-                    hero.text(mut v, "label", row.project_name, t, hero.Text { size: 10.0, muted: true })
+                v.row("project", ui.Box {gap:4.0,h:.Fixed(height),align:.Center}) {mut v=>
+                    if small {
+                        v.row("caption",ui.Box {w:.Hug,h:.Fill,gap:4.0,align:.Start}) {mut v=>
+                            thread_project_caption(s,mut v,row.project_slot,row.project,row.project_name,t,project_ink,true)
+                        }
+                    } else {thread_project_caption(s,mut v,row.project_slot,row.project,row.project_name,t,t.muted,false)}
                     if s.surface != .Desktop {
                         draw_icon(mut v, "host", .Server, 10.0, t.muted, "")
                         hero.text(mut v, "server", s.connection.label, t, hero.Text { size: 10.0, muted: true, width: .Fixed(90.0) })
@@ -108,16 +116,14 @@ pub fn thread_rows(s: Model, mut v: ui.View<Msg>, small: bool) {
 
 priv fn slim_rail(s: Model, mut v: ui.View<Msg>) {
     let t = page_theme(s)
-    let side = 32.0
-    v.col("sidebar", ui.Box { w:.Fixed(48.0),h:.Fill,style:v.style(ui.Style {bg:.Some(hero.ink(sidebar_color(s)))}), pad: ui.Insets { top: if s.surface == .Desktop { 32.0 } else { 8.0 }, bottom: 8.0 }, gap: 2.0, align: .Center }) { mut v =>
-        compact_action(mut v, "home", s.catalog.text("Home"), .House, t, side, .Home)
-        compact_action(mut v, "search", s.catalog.text("Search"), .Search, t, side, .Navigate(.Search))
-        compact_action(mut v, "git", s.catalog.text("Git"), .GitBranch, t, side, .Git(.Toggle))
-        compact_action(mut v, "terminal", s.catalog.text("Open terminal"), .Terminal, t, side, .ToggleTerminal)
-        action(mut v, "new", s.catalog.text("New thread"), "", t, ActionStyle {
-            icon: .Some(.Plus), glyph: 16.0, width: side, height: side, label: false, center: true
-            active: s.page == .Draft || (s.surface == .Desktop && s.page == .Start)
-        }, .NewThread)
+    let side = s.appearance_ui.css.metrics.rail_side
+    v.col("sidebar", ui.Box { w:.Fixed(48.0),h:.Fill,style:v.style(ui.Style {bg:.Some(hero.ink(sidebar_color(s)))}), pad: ui.Insets { top: if has_inset_chrome(s) {32.0} else {8.0}, bottom: 8.0 }, gap: 2.0, align: .Center }) { mut v =>
+        rail_button(s,mut v,"home",.Home,t,.Home)
+        rail_button(s,mut v,"search",.Search,t,.Navigate(.Search))
+        rail_button(s,mut v,"git",.Git,t,.Git(.Toggle))
+        rail_button(s,mut v,"terminal",.OpenTerminal,t,.ToggleTerminal)
+        let draft=s.page==.Draft || (s.surface==.Desktop && s.page==.Start)
+        rail_button(s,mut v,"new",.NewThread,t,.NewThread,RailAppearance {active:draft})
         v.scroll("threads", ui.Box { h: .Fill, w:.Fixed(32.0), align: .Center, gap:2.0,pad:ui.Insets {top:6.0} }) { mut v =>
             for i in 0..std.num.min(s.connection.workspace.threads.len(), s.navigation.visible) {
                 let row = s.connection.workspace.threads[i]
@@ -148,12 +154,12 @@ priv fn slim_rail(s: Model, mut v: ui.View<Msg>) {
             release_link(s,mut v,true)
             v.spacer("news-gap",.Fixed(1.0),.Fixed(0.0))
         }
-        compact_action(mut v,"add",s.catalog.text("Add Project"),.FolderPlus,t,side,.AddProject)
+        rail_button(s,mut v,"add",.AddProject,t,.AddProject)
         v.spacer("footer-inset",.Fixed(1.0),.Fixed(21.0))
-        compact_action(mut v, "settings", s.catalog.text("Settings"), .SlidersHorizontal, t, side, .Settings)
+        rail_button(s,mut v,"settings",.Settings,t,.Settings)
         v.spacer("footer-gap",.Fixed(1.0),.Fixed(0.0))
-        compact_action(mut v, "expand", s.catalog.text("Show sidebar"), .PanelLeft, t, side,
-            if v.width() < 890.0 { .ExpandRail } else { .Sidebar })
+        let reveal=if v.width()<890.0 {Msg.ExpandRail} else {Msg.Sidebar}
+        rail_button(s,mut v,"expand",.ShowSidebar,t,move reveal)
     }
 }
 
@@ -181,22 +187,14 @@ fn expanded_sidebar(s:Model,mut v:ui.View<Msg>,width:f32,floating:bool) {
         w: .Fixed(width), h: .Fill, style: v.style(ui.Style { bg:.Some(hero.ink(fill)) }), gap: 4.0, pad: ui.Insets { top: 3.0, left: 8.0, right: 9.0, bottom: 8.0 }
     }) { mut v =>
         let web = s.surface != .Desktop
-        v.row("actions", ui.Box { h: .Fixed(25.0), align: .Center, gap: 6.0, pad: ui.Insets { left: if web { 0.0 } else { 78.0 } } }) { mut v =>
-            if web {
-                v.stack("brand", ui.Box { w: .Fixed(80.0), h: .Fixed(24.0) }) { mut v =>
-                    let clear = ui.Color.clear()
-                    v.button_box("home", "Poracode", .Fill, .Fill, v.style(ui.Style { bg: .Some(clear), color: .Some(clear), pad: ui.Insets.zero() }), Msg.Home)
-                    v.row("mark", ui.Box { align: .Center, h: .Fill }) { mut v =>
-                        v.decorative()
-                        wordmark(mut v, t, 14.0)
-                    }
-                }
-            } else { compact_action(mut v, "home", s.catalog.text("Home"), .House, t, 24.0, .Home) }
-            compact_action(mut v, "search", s.catalog.text("Search"), .Search, t, 24.0, .Navigate(.Search))
-            compact_action(mut v, "add", s.catalog.text("Add Project"), .FolderPlus, t, 24.0, .AddProject)
-            compact_action(mut v, "list", s.catalog.text("List options"), .List, t, 24.0, .Navigate(.Filter))
-            compact_action(mut v, "git", s.catalog.text("Git"), .GitBranch, t, 24.0, .Git(.Toggle))
-            compact_action(mut v, "terminal", s.catalog.text("Open terminal"), .Terminal, t, 24.0, .ToggleTerminal)
+        let pad=if has_inset_chrome(s) && !floating {ui.Insets {left:78.0,top:6.0}} else {ui.Insets.zero()}
+        v.row("actions",ui.Box {h:.Fixed(32.0),align:.Center,gap:6.0,pad}) {mut v=>
+            brand_control(s,mut v,t,false,.Home)
+            header_action(s,mut v,"search",s.catalog.text("Search"),.Builtin(.Search),t,false,.Navigate(.Search))
+            header_action(s,mut v,"add",s.catalog.text("Add Project"),.Builtin(.FolderPlus),t,false,.AddProject)
+            header_action(s,mut v,"list",s.catalog.text("List options"),.Builtin(.ArrowUpDown),t,false,.Navigate(.Filter))
+            header_action(s,mut v,"git",s.catalog.text("Git"),.Extra(.FileDiff),t,false,.Git(.Toggle))
+            header_action(s,mut v,"terminal",s.catalog.text("Open terminal"),.Extra(.SquareTerminal),t,false,.ToggleTerminal)
         }
         v.row("filter", ui.Box { h: .Fixed(32.0), gap: 4.0 }) { mut v =>
             action(mut v, "all", s.catalog.text("Filter by project"), filter_name(s), t,
@@ -208,15 +206,16 @@ fn expanded_sidebar(s:Model,mut v:ui.View<Msg>,width:f32,floating:bool) {
         v.scroll("threads", ui.Box { h: .Fill, gap: 2.0 }) { mut v => thread_rows(s, mut v, false) }
         quota_rail(s,mut v,.None)
         sidebar_footer_edge(s, mut v, t, 4.0)
-        let entry = ActionStyle { muted: true, size: 14.0, glyph: 16.0 }
-        action(mut v, "workspace", s.catalog.text("Switch workspace"), s.catalog.text("Work"), t,
-            ActionStyle { icon: .Some(.Briefcase), trailing: .Some(.ChevronsUpDown), ..entry }, .Home)
+        let entry=sidebar_entry(s,ActionStyle {})
+        let actions=chrome_row_theme(s,t,true)
+        action(mut v, "workspace", s.catalog.text("Switch workspace"), s.catalog.text("Work"), actions,
+            ActionStyle {icon:.Some(.Briefcase),trailing:.Some(.ChevronsUpDown),inline_trailing:true,trailing_size:14.0,gap:8.0,..entry}, .Home)
         let room=std.f32.max(1.0,std.f32.floor((v.height()-341.0)/36.0)).to_u64()
         release_link(s,mut v,false)
         pinned_links(s,mut v,false,room)
-        action(mut v, "settings", s.catalog.text("Settings"), s.catalog.text("Settings"), t,
-            ActionStyle { icon: .Some(.SlidersHorizontal), ..entry }, .Settings)
-        action(mut v, "hide", s.catalog.text("Hide sidebar"), s.catalog.text("Hide sidebar"), t,
-            ActionStyle { icon: .Some(.PanelLeft), ..entry }, if floating {.Dismiss} else {.Sidebar})
+        action(mut v, "settings", s.catalog.text("Settings"), s.catalog.text("Settings"), actions,
+            ActionStyle {icon:.Some(.Settings2),..entry}, .Settings)
+        action(mut v, "hide", s.catalog.text("Hide sidebar"), s.catalog.text("Hide sidebar"), actions,
+            ActionStyle {extra:.Some(.PanelLeftClose),..entry}, if floating {.Dismiss} else {.Sidebar})
     }
 }

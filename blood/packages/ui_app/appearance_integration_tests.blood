@@ -124,3 +124,50 @@ test "dismissing the theme editor with escape restores the initiating control on
         assert h.scene.focused()==trigger
     }
 }
+
+test "native tabular digits use registered figures only for their own weight and leave custom fonts intact" {
+    let medium=ui.Font {face:ui.FACE_MEDIUM,size_pt:10.0,explicit_face:true}
+    let numeric=ui.Font {tabular_digits:true,..medium}
+    let normal=1u16<<ui.FACE_MEDIUM
+    let slot=TABULAR_OFFSET+ui.FACE_MEDIUM
+    let figures=1u16<<slot
+    assert registered_typeface(numeric,0)==numeric
+    assert registered_typeface(numeric,figures)==numeric
+    assert registered_typeface(numeric,normal).face==ui.FACE_USER+ui.FACE_MEDIUM
+    assert registered_typeface(numeric,normal | figures).face==ui.FACE_USER+slot
+    assert registered_typeface(medium,normal | figures).face==ui.FACE_USER+ui.FACE_MEDIUM
+    let bound=registered_typeface(numeric,normal | figures)
+    assert registered_typeface(bound,normal | figures)==bound
+    assert registered_typeface(ui.Font {face:TERMINAL_FACE,..numeric},normal | figures).face==TERMINAL_FACE
+    assert registered_typeface(ui.Font {face:ui.FACE_MONO,..numeric},127u16 | figures).face==ui.FACE_USER+ui.FACE_MONO
+}
+
+test "sidebar color keeps browser rows on the generated panel background with native material off" {
+    for dark in [false,true] {
+        let s=for_platform(.Browser,dark,"darwin")
+        s.appearance.translucent=true
+        s.apply_theme()
+        let p=s.appearance_ui.css.paint
+        assert !glass_enabled(s)
+        assert sidebar_color(s).packed()==p.sidebar_panel_background
+        assert chrome_row_theme(s,page_theme(s),true).default.packed()==
+            css_over(hero.core.rgba32(p.sidebar_panel_background),hero.core.rgba32(p.sidebar_row_active)).packed()
+    }
+}
+
+test "panel sheet controls composite hover and pressed states on the sheet instead of the window" {
+    for surface in [Surface.Browser,Surface.Desktop] {
+        for dark in [false,true] {
+            let model=new(surface,dark)
+            let p=model.appearance_ui.css.paint
+            let sheet=panel_sheet_theme(model,page_theme(model))
+            let colors=chrome_row_theme(model,sheet,false)
+            let .Some(hover)=colors.default_hover else {assert false;return}
+            assert sheet.background.packed()==p.right_panel
+            assert hover.packed()==css_over(sheet.background,hero.core.rgba32(p.row_hover)).packed()
+            assert colors.default.packed()==css_over(sheet.background,hero.core.rgba32(p.row_active)).packed()
+            assert hover.packed()!=sheet.background.packed()
+            assert hover.packed()!=colors.default.packed()
+        }
+    }
+}

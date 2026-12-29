@@ -17,10 +17,13 @@ class KitGateTest(unittest.TestCase):
         self.registry["kit-chrome"]["icons"] = []
         sample = {"center":[85]*3,"arms":[[85]*3 for _ in range(4)],"widths":[1.5,1.75,2,2.5,3,4]}
         ink = {"equalInk":True,"distinct":True,"colorDelta":1,"maxWidthError":0.2,"reference":sample,"blood":copy.deepcopy(sample)}
+        circles=[{"name":name,"rim":[[40]*3 for _ in range(4)],"surface":[[24]*3 for _ in range(4)]}
+                 for name in ("Filter threads","Search","More")]
+        circle_proof={"largest":0,"reference":circles,"candidate":copy.deepcopy(circles)}
         self.snapshot = {"inputs":"inputs","version":1,"comparisons":[
             {"key":"/".join(key),"dpr":scale,"uidiff":"a"*64,"comparedControls":len(labels),
-             "fgIoU":0.97,"maxSwatchDelta":1,"stateChecks":len(labels)*7,
-             "pairedExit":0,"strictExit":0,"iconInk":ink,"stateExit":0,"colorExit":0}
+             "fgIoU":0.97,"maxSwatchDelta":1,"stateChecks":len(labels)*7,"referenceFindings":[],
+             "pairedExit":0,"strictExit":0,"iconInk":ink,"circles":circle_proof,"stateExit":0,"colorExit":0}
             for key,scale,labels in kit.expected_runs(self.registry)
         ]}
 
@@ -88,6 +91,18 @@ class KitGateTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"icon coverage"):
             kit.verify_receipt_data(self.snapshot,self.registry,"inputs")
 
+    def test_circle_rim_measurement_is_additive_and_checks_all_four_sides(self):
+        for field in ("rim","surface"):
+            doc=copy.deepcopy(self.snapshot)
+            row=next(x for x in doc["comparisons"] if x["key"].startswith("kit-chrome/main/mobile-pwa/"))
+            row["circles"]["candidate"][2][field][1][2]+=4
+            row["circles"]["largest"]=4
+            with self.subTest(field=field),self.assertRaisesRegex(ValueError,"circle ink"):
+                kit.verify_receipt_data(doc,self.registry,"inputs")
+        row["circles"]["candidate"][0]["rim"].pop()
+        with self.assertRaisesRegex(ValueError,"circle axes"):
+            kit.verify_receipt_data(doc,self.registry,"inputs")
+
     def test_tolerant_edge_cannot_authorize_changed_images_controls_or_other_profiles(self):
         item=kit.read(kit.ROOT/"tests/kit/reviewed-edge.json")
         key=item["key"]
@@ -132,6 +147,105 @@ class KitGateTest(unittest.TestCase):
             record["source"]="blood"
             with self.assertRaises(ValueError):
                 verify()
+
+    def test_confirmed_uidiff_rank_bugs_are_bound_to_delayed_frames_and_tools(self):
+        manifest=kit.read(kit.ROOT/"tests/kit/reviewed-swatches.json")
+        for key,row in manifest["samples"].items():
+            folder,slot=key.split("/hints/")
+            context="kit-chrome/main/"+folder
+            proof={"key":key,"originalExit":2,"patch":manifest["patch"],**row}
+            cli=manifest["uidiff"]
+            kit.verified_swatch_rank(proof,context,slot,2,cli)
+            for change in ({"originalExit":0},{"reference":"different"},{"patch":"stale"},{"correctedExit":2}):
+                with self.assertRaises(ValueError):
+                    kit.verified_swatch_rank({**proof,**change},context,slot,2,cli)
+            for args in [(context,"other",2,cli),(context,slot,3,cli),
+                         (context,slot,2,"new"),(context.replace("main","icons"),slot,2,cli)]:
+                with self.assertRaises(ValueError):
+                    kit.verified_swatch_rank(proof,*args)
+
+    def test_only_two_webgpu_frosted_frames_can_repeat_with_quantization_noise(self):
+        item=kit.read(kit.ROOT/"tests/kit/reviewed-hint-column.json")
+        replay={"candidate":"1"*64,"pixels":80}
+        self.assertEqual(kit.reviewed_material({**item,"replay":replay}),item)
+        for key in ["unrelated",item["key"].replace("webgpu","canvas")]:
+            with self.assertRaises(ValueError):
+                kit.reviewed_material({**item,"key":key,"replay":replay})
+        for pixels in (-1,4097):
+            with self.assertRaises(ValueError):
+                kit.reviewed_material({**item,"replay":{**replay,"pixels":pixels}})
+        with self.assertRaises(ValueError):
+            kit.reviewed_material({**item,"candidate":"a"*64,"replay":replay})
+
+    def test_supplemental_single_column_is_bound_to_the_actual_tool_and_edge(self):
+        item=kit.read(kit.ROOT/"tests/kit/reviewed-hint-column.json")
+        key,slot=item["key"].split("/hints/")
+        args=(key,slot,2,item["uidiff"],0.999)
+        kit.verified_hint_column(item,*args)
+        for override in ({"w":2},{"diff_px":12},{"max_delta":10},{"x":181}):
+            with self.assertRaises(ValueError):
+                kit.verified_hint_column({**item,"box":{**item["box"],**override}},*args)
+        for field,value in enumerate(("other","other",3,"unknown",0.995)):
+            copy=list(args)
+            copy[field]=value
+            with self.assertRaises(ValueError):
+                kit.verified_hint_column(item,*copy)
+
+    def test_delayed_hints_require_separate_ink_on_every_real_rail_slot(self):
+        names=["rail-home","rail-search","Search","Show sidebar","Collapse footer"]
+        hints=[{"label":name,"passed":True,"material":True,"ink":[120,97],"tints":[[251,251,253],[250,251,252]],"iou":0.997,"colorExit":0,"strictExit":0}
+               for name in names if name!="Search"]
+        kit.verify_hints(hints,names,2)
+        with self.assertRaisesRegex(ValueError,"tooltip tint changed"):
+            kit.verify_hints([{**hints[0],"tints":[[250,251,252],[255]*3]},*hints[1:]],names,2)
+        for incomplete in [hints[1:],hints[::-1],[*hints, hints[0]]]:
+            with self.assertRaisesRegex(ValueError,"incomplete rail hints"):
+                kit.verify_hints(incomplete,names,2)
+        for invalid in [{"material":False},{"ink":[0,100]},{"ink":[120,0]},{"iou":0.9599},{"passed":False}]:
+            with self.assertRaisesRegex(ValueError,"missing delayed tooltip"):
+                kit.verify_hints([{**hints[0],**invalid},*hints[1:]],names,2)
+
+    def test_reference_chrome_requires_a_named_original_and_all_observed_states(self):
+        fail={"HOVER_LIVENESS","KEYBOARD_FOCUS_VISIBLE"}
+        diag,states=kit.original_response("kit-chrome","Filter threads",fail,"main","mobile-pwa")
+        self.assertEqual(diag,"compact-button-identical-hover-and-focus")
+        self.assertEqual(set(states),{"rest","hover","focus","click-after"})
+        for name,codes,variant,surface in (
+            ("Filter threads",fail,"main","desktop-pwa"),("Filter threads",fail,"indicators","mobile-pwa"),
+            ("Search",fail|{"MOUSE_FOCUS_RING_LEAK"},"main","mobile-pwa"),
+            ("Search",fail|{"DISABLED_SILENCE"},"main","mobile-pwa"),
+            ("refine",fail,"main","mobile-pwa"),("Search",{"HOVER_LIVENESS"},"main","mobile-pwa")):
+            with self.subTest(name=name,codes=codes),self.assertRaises(ValueError):
+                kit.original_response("kit-chrome",name,codes,variant,surface)
+        row=next(r for r in self.snapshot["comparisons"] if r["key"].startswith("kit-chrome/main/mobile-pwa/"))
+        row["referenceFindings"]=[{"source":"blood","status":2,"failed":list(fail),"label":"Action",
+                                   "passed":5,"referenceIssue":diag}]
+        with self.assertRaises(ValueError):
+            kit.verify_receipt_data(self.snapshot,self.registry,"inputs")
+        row["referenceFindings"][0]["source"]="ref"
+        with self.assertRaises(ValueError):
+            kit.verify_receipt_data(self.snapshot,self.registry,"inputs")
+
+    def test_toolbar_and_sidebar_prove_real_pointer_and_tab_landing_on_the_same_instance(self):
+        import json
+        import tempfile
+        names=[("rail","Search"),("header","Search")]
+        tree=[{"label":"Search","x":x,"y":0,"w":24,"h":24} for x in (4,28)]
+        point={"x":40,"y":12,"role":"button","name":"Search","wrapper":False}
+        with tempfile.TemporaryDirectory() as work:
+            folder=Path(work)
+            def check(hit,focus):
+                (folder/"focus-owner.json").write_text(json.dumps({"first":point,"active":{**point,**focus}}))
+                proof={**point,"trusted":True,"hover":True,"enabled":True,**hit}
+                (folder/"pointer-owner.json").write_text(json.dumps(proof))
+                kit.chrome_owner(folder,names,"header",tree)
+            check({},{})
+            for k,v in (("x",16),("trusted",False),("role","link"),("enabled",False),("hover",False)):
+                with self.subTest(k=k),self.assertRaises(ValueError):
+                    check({k:v},{})
+            for k,v in (("x",16),("wrapper",True),("role","textbox")):
+                with self.subTest(k=k),self.assertRaises(ValueError):
+                    check({},{k:v})
 
     def test_variant_owners_are_distinct_and_breakpoint_specific(self):
         spec={"desktop":[{"name":"rail","label":"Search"},{"name":"nav","label":"Search"}],"compact":["Search"]}

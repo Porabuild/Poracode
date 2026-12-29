@@ -116,7 +116,7 @@ fn automation_rail(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
         }
         v.col("footer", ui.Box { gap: 4.0, align: .Center }) { mut v =>
             compact_action(mut v, "return", s.catalog.text("Return to app"), .ArrowLeft, t, 32.0, .Automations(.Close))
-            compact_action(mut v, "show_sidebar", s.catalog.text("Show sidebar"), .PanelLeft, t, 32.0, .Automations(.ShowSidebar))
+            rail_glyph(s,mut v, "show_sidebar", s.catalog.text("Show sidebar"), .PanelLeftOpen, t, 32.0, .Automations(.ShowSidebar))
         }
     }
 }

@@ -1,0 +1,101 @@
+namespace ui_app
+
+/// PathDisplay keeps the filename at its intrinsic width, then fits the
+/// longest suffix of the directory containing at least two whole graphemes.
+/// A separate ellipsis keeps the visible path borrowed on every redraw.
+fn path_suffix(mut v:ui.View<Msg>,dir:str,room:f32,ellipsis:f32,measure:(mut ui.View<Msg>,u64)->f32) -> u64 {
+    if dir.is_empty() || room<=0.0 {return dir.len()}
+    if measure(mut v,0)<=room {return 0}
+    let free=room-ellipsis
+    if free<=0.0 {return dir.len()}
+    let cursor=dir.len()
+    let count=0u64
+    while cursor>0 {
+        let start=std.text.prev_grapheme(dir,cursor)
+        if measure(mut v,start)>free {break}
+        cursor=start
+        count+=1
+    }
+    if count<2 {dir.len()} else {cursor}
+}
+
+priv fn file_caption(s:Model,mut v:ui.View<Msg>,path:str,status:str,t:hero.theme.Theme,width:f32) {
+    let pos=0u64
+    for i in 0..path.len() {if path.byte(i)==47 || path.byte(i)==92 {pos=i+1}}
+    let base:view str=path[pos..path.len()]
+    let dir:view str=path[0..pos.saturating_sub(1)]
+    let font=ui.Font {size_pt:12.0,face:ui.FACE_REGULAR,explicit_face:true}
+    let fixed=std.f32.min(width,advance(s,mut v,base,font))
+    let badge=status=="A" || status=="?" || status=="D"
+    let room=width-fixed-(if badge {16.0} else {0.0})-4.0
+    let dot=advance(s,mut v,"…",font)
+    let at=path_suffix(mut v,dir,room,dot) {mut v,start=>advance(s,mut v,dir[start..dir.len()],font)}
+    let quiet=v.style(ui.Style {font,text_trim:.Cap,color:.Some(hero.ink(t.muted))})
+    v.row("path",ui.Box {w:.Fill,h:.Fill,align:.Center,style:v.style(ui.Style {clip_children:true})}) {mut v=>
+        v.text_box("base",base,.Fixed(fixed),.Fixed(16.0),v.style(ui.Style {
+            font,text_trim:.Cap,color:.Some(hero.ink(t.foreground))
+        }))
+        if badge {
+            v.spacer("status-gap",.Fixed(4.0),.Hug)
+            let deleted=status=="D"
+            draw_icon(mut v,"status",if deleted {.CircleMinus} else {.CirclePlus},12.0,
+                if deleted {t.danger} else {t.success})
+        }
+        if at<dir.len() {
+            v.spacer("gap",.Fixed(4.0),.Hug)
+            if at>0 {v.text_box("ellipsis","…",.Hug,.Fixed(16.0),quiet)}
+            v.text_box("dir",dir[at..dir.len()],.Hug,.Fixed(16.0),quiet)
+        }
+    }
+}
+
+priv fn stat_count(mut v:ui.View<Msg>,key:str,sign:str,digits:str,color:hero.core.RgbaColor) {
+    if digits.is_empty() {return}
+    let font=ui.Font {size_pt:10.0,face:ui.FACE_MEDIUM,explicit_face:true,tabular_digits:true}
+    let style=v.style(ui.Style {font,color:.Some(hero.ink(color)),text_trim:.Cap})
+    v.row(key,ui.Box {w:.Hug,h:.Fill,align:.Center}) {mut v=>
+        v.text_box("sign",sign,.Hug,.Fixed(16.0),style)
+        v.text_box("count",digits,.Hug,.Fixed(16.0),style)
+    }
+}
+
+/// Keep zero sides absent. The projection stores one compact signed count
+/// per file, so these rows never instantiate a per-digit animation.
+fn file_stats(mut v:ui.View<Msg>,counts:str,t:hero.theme.Theme) {
+    v.row("counts",ui.Box {w:.Fixed(56.0),h:.Fill,align:.Center,justify:.End,gap:2.0}) {mut v=>
+        let start=0u64
+        if counts.starts_with("+") {
+            let end=counts.find(" ")??counts.len()
+            stat_count(mut v,"ins","+",counts[1..end],t.success)
+            start=std.num.min(end+1,counts.len())
+        }
+        if start<counts.len() {
+            let width=if counts.byte(start)==45 {1u64} else {"−".len()}
+            let first=start+width
+            if first<counts.len() {stat_count(mut v,"del","-",counts[first..counts.len()],t.danger)}
+        }
+    }
+}
+
+@derive(Copy)
+struct PanelFileStyle {
+    width:f32
+    selected:bool=false
+    disabled:bool=false
+}
+
+fn panel_file(s:Model,mut v:ui.View<Msg>,key:str,name:str,t:hero.theme.Theme,
+    path:str,status:str,counts:str,options:PanelFileStyle,move msg:Msg) {
+    let colors=chrome_row_theme(s,panel_sheet_theme(s,t),false)
+    let spec=ActionStyle {
+        height:24.0,radius:s.appearance_ui.css.metrics.thread_row_radius,inset:8.0,gap:0.0,size:12.0,muted:true,disabled:options.disabled,active:options.selected,label:false
+    }
+    action_with_leading(mut v,key,name,name,colors,spec,move msg) {mut v=>
+        v.row("body",ui.Box {w:.Fill,h:.Fill,align:.Center,gap:6.0}) {mut v=>
+            v.decorative()
+            file_mark(s,mut v,"mark",path,false,16.0,t)
+            file_caption(s,mut v,path,status,t,std.f32.max(1.0,options.width-100.0))
+            file_stats(mut v,counts,t)
+        }
+    }
+}

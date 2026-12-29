@@ -4,7 +4,7 @@ This is a work in progress. The two clients share the v3 schema, session state a
 
 ## Foundation gates
 
-The page workers are paused. Preserve the staged page implementations until CSS extraction and the shared kit pass. The order is generated tokens, isolated kit, composed shell, then remaining behavior and platform qualification. [The upstream tracker](upstream/INDEX.md) maps each interim adapter to its removal checks.
+Stage 2 passed on the recorded source. Stage 3 begins with the draft and active thread. Preserve the staged page implementations and the independent editor and right-panel regions. Use the same native CLI gates on each composed view. Return to the generated tokens or the shared component when a mismatch repeats. A later source change requires a fresh kit receipt before the next stage boundary.
 
 The installed `uidiff` 1.0.4 was identified by SHA-256 `005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472`. The same dark 1280×800 desktop PWA Crews pair now reports zero text mismatches, previously 20. The matched-control audit found the search placeholder and fill plus the selected row tint. Its raw artifacts are in `tmp/pr-shots/blood-colors/uidiff104/crews/`. The original 218 comparisons in `tmp/pr-shots/blood-colors/before/` span several earlier commits. Version 1.0.4 sampled 4,241 control pairs and produced 2,220 control-color findings. Treat this set as a diagnostic baseline.
 
@@ -30,7 +30,24 @@ The six local [HeroUI proposals](upstream/INDEX.md) for issues 002–007 applied
 
 ### Stage 2 shared kit
 
-Five of six scenes have been verified individually, including one reviewed overlay edge. Keep the composed page wave paused. Run `python3 blood/scripts/visual_parity.py --scene kit-tokens --guard-kit` under the shared gate. Fixture modules are linked only into a disposable workspace. A local copy of the exact pinned capture package gets [the face registration proposal](upstream/bloodheroui/010-capture-fonts.md). All normal packages and compiler caches remain untouched. System settings stay unchanged. Desktop packaging instantiates Geist and Geist Mono from the renderer WOFF2 sources at build time with pinned FontTools and Brotli through `uv` or compatible Python packages. Native windows register only the trusted installation files and installed user-selected families. The first generation needs the two Python dependencies available locally or through uv.
+The complete run in `tmp/blood/chrome-27.log` used `python3 blood/scripts/visual_parity.py --kit` and `python3 blood/scripts/kit_gate.py`. Both exited 0. [Recorded results](parity/kit-results.json) cover 15 fixtures in both themes against Electron on Metal, desktop React PWA on WebGPU and Canvas, and compact React PWA on WebGPU and Canvas. All 150 primary pairs cleared native `uidiff tokens --fail-on color` with 602 matched controls. Raw strict geometry and control counts were zero across every primary pair. `uidiff states` passed 4,144/4,144 Blood checks with zero mouse focus leaks. The original clients passed 3,543/4,144. The 601 original failures are kept with their observed control and gesture evidence. The separate absolute contrast audit logged 575 findings, including the deliberate low-contrast swatches. Visual matching alone does not establish accessibility compliance.
+
+| Scene          | Pairs | Minimum strict IoU | Blood state checks |
+| -------------- | ----: | -----------------: | -----------------: |
+| `kit-tokens`   | 10/10 |           0.990360 |                  0 |
+| `kit-buttons`  | 10/10 |           0.997261 |                910 |
+| `kit-surfaces` | 10/10 |           0.996536 |                  0 |
+| `kit-inputs`   | 10/10 |           0.998477 |                490 |
+| `kit-overlays` | 40/40 |           0.985747 |                560 |
+| `kit-chrome`   | 70/70 |           0.964573 |              2,184 |
+
+The compact confirm tile had a [previously reviewed tolerant-only edge](tests/kit/reviewed-edge.json). It recurred in 0 of these 150 primary comparisons. On one additional WebGPU Home tooltip, the [single 11-pixel column](tests/kit/reviewed-hint-column.json) blends into the shadow on the fractional right side. Both bounds are (43, 12, 48.3125, 32) at 2× and the maximum channel difference is 9. Both Home controls and the caption are present. No viewport, box or control was masked.
+
+The 50 supplementary dwell captures also compare the fill directly. The largest channel difference was 1. The installed 1.0.4 token command returned 2 on three dark captions, Search and Terminal on Metal and New thread on WebGPU. Each [reviewed histogram](tests/kit/reviewed-swatches.json) still contained hundreds of candidates in the reported bin. None of those pixels had four same-bin neighbors. The isolated [uidiff 009 proposal](upstream/uidiff/009-swatch-search.md) returned 0 for each identical frame and tree. The main gate still requires the installed tool to pass all 150 primary comparisons. The reference images, both control trees and the findings stay pinned. Only the two separately reviewed WebGPU hints allow repeat compositor variation. Three new Chromium runs in `tmp/blood/hint-fingerprint.log` measured a maximum difference of one step per channel over a small part of the frame. All six repeat pairs cleared the native comparisons. The additional test requires unchanged alpha on every pixel, a maximum difference of one RGB step and at most 4,096 changed pixels of 4,096,000. It checks every pixel against the reviewed image. The primary comparisons still run on the original fresh inputs with no exclusion or tolerance change.
+
+The same run passed 31 isolated Blood guards, 43 Node tests, 16 kit verifier tests, the eight parity tests and `bun run check:changed --format` with its protocol check and 12 Vitest cases. The production builds in `tmp/blood/chrome-26-app.log` passed 17 guarded panel and library tests, six adapter tests and eleven browser and persistence checks with zero lint findings. `python3 blood/scripts/build.py all` produced a 21,042,453-byte desktop client and a 16,937,915-byte Wasm module. The tracker verifies 52 upstream reports, 114 code markers and 29 patch proposals. These results cover the UI kit. All 27 component domains still require full behavior proofs before promotion.
+
+Fixture modules are linked only into a disposable workspace. A local copy of the exact pinned capture package gets [the face registration proposal](upstream/bloodheroui/010-capture-fonts.md). All normal packages and compiler caches remain untouched. System settings stay unchanged. Desktop packaging instantiates Geist and Geist Mono from the renderer WOFF2 sources at build time with pinned FontTools and Brotli through `uv` or compatible Python packages. Native windows register only the trusted installation files and installed user-selected families. The first generation needs the two Python dependencies available locally or through uv.
 
 For `kit-tokens` the real Electron renderer at 1280×800 and the React PWA at 1280×800 and 390×844 ran in both themes. The Retina Metal, WebGPU and Canvas 2D comparisons passed 10/10 with minimum foreground IoU 0.99036. Each had zero missing, extra or shifted regions and zero paired color findings. The center of every swatch matched within one RGB step, 360 samples total. This static chart has no interactive controls. The separate low-contrast audit reports neutral fills, washes and hairlines on their own canvas. These are comparison swatches, not foreground text. The 30 sets of boxes and crops showed residual glyph rasterization and corner antialiasing. See `tmp/blood/kit-tokens07.log` and `tmp/pr-shots/blood-kit/kit-tokens/main/<surface>/<theme>/<size>/<backend>/{comparison.png,swatch-report.json,gate.json,uidiff/}`. Each comparison preserves the first candidate. The original harness had a wrong font URL. All qualifying captures assert the actual loaded font, viewport and DPR.
 
@@ -140,7 +157,31 @@ A user can select a row from the initial shell snapshot before the socket is rea
 
 `python3 blood/scripts/build.py all` produced a 20,943,237-byte desktop executable and a 16,890,760-byte Wasm module. `node --test --test-concurrency=1 blood/tests/{context-window,usage-browser,hero-frames,hero-runtime,composer-tools,visual-controls,kit/owners}.test.mjs` passed 21/21, including the click while the real ticket was held, exactly one authorized history read, the live usage breakdown and a resize across the compact boundary. `python3 blood/tests/hero_runtime_test.py` passed 5/5. See `tmp/blood/indicators-04.log`. The tracker identified a stale location after separating the animation clock. `python3 blood/upstream/check.py --write` followed by `python3 blood/upstream/check.py` corrected and verified 44 issues, 96 sites and 23 patch proposals.
 
-The final `python3 blood/scripts/visual_parity.py --scene kit-chrome --variant indicators --guard-kit` run passed all 29 isolated guards and 10/10 paired comparisons. Minimum foreground IoU was 0.989280. Raw, strict-ui, tolerant and color checks were green. Blood passed 210/210 interaction checks. Electron and React passed 120/210. The original context buttons produce byte-identical rest, hover and down images, so those 90 liveness failures stay visible as source defects. The gate requires every Blood pointer and keyboard check and never accepts that exemption for the candidate. See `tmp/blood/indicators-05.log` and `tmp/pr-shots/blood-kit/details/indicators-<surface>-<theme>-<backend>.png`. The main chrome fixture is still pending.
+The final `python3 blood/scripts/visual_parity.py --scene kit-chrome --variant indicators --guard-kit` run passed all 29 isolated guards and 10/10 paired comparisons. Minimum foreground IoU was 0.989280. Raw, strict-ui, tolerant and color checks were green. Blood passed 210/210 interaction checks. Electron and React passed 120/210. The original context buttons produce byte-identical rest, hover and down images, so those 90 liveness failures stay visible as source defects. The gate requires every Blood pointer and keyboard check and never accepts that exemption for the candidate. See `tmp/blood/indicators-05.log` and `tmp/pr-shots/blood-kit/details/indicators-<surface>-<theme>-<backend>.png`. The next section records the composed chrome review.
+
+### Main chrome and split controls
+
+The chrome fixture preserves the central editor and places the detached tool sheets on the far right. The first dark comparison in `tmp/blood/chrome-03.log` exposed the desktop-only macOS title offset, missing visible labels for Work and Files, proportional diff counts and a project badge composited on the page behind a compact row. The original interaction list omitted the keyboard-focusable split handle. Its slot and a native-only terminal action now have distinct state checks. Static rules still exclude decorative separators.
+
+The palette includes the actual header nudge, mobile row, floating-action shadows, scroll fade and splitter dimensions. The two shadow layers are measured separately. See [the tinted shadow limitation](upstream/blood/019-shadow-ink.md). The first 14 application checks and 30 isolated checks passed before adding the splitter. `tmp/blood/chrome-06.log` records the later load, check and zero-lint result. The initial renderer comparison is diagnostic only.
+
+The run in `chrome-16.log` caught a hover captured from a different mount. The harness keeps each gesture in its originating document and audits every distinct remounted rest frame. The first 644 dark interaction checks passed in `chrome-17.log`. Later checks split the 80 ms trigger from the visible caption at 400 ms and capture both control trees. See [the tooltip sizing gap](upstream/bloodheroui/020-tooltip-metrics.md), [local frost](upstream/bloodheroui/021-local-frost.md) and [Metal edge coverage](upstream/blood/021-frost-coverage.md).
+
+The first complete pass in `tmp/blood/chrome-22.log` verified 145 of 150 pairs. All 150 main color checks and 4,144 Blood state assertions passed. The collapsed Show action in `CollapsedSidebarRail.tsx` actually uses `PanelLeft`, unlike the Changes toolbar's directional open icon. `PanelLeftClose` remains on Hide. The CSS generator now measures the compact page inset as a used length. This cleared the mobile Filter button without moving its icon or changing the comparison thresholds.
+
+`tmp/blood/chrome-23.log` and `tmp/blood/chrome-24.log` isolate a separate [WebGPU premultiplication error](upstream/bloodheroui/022-web-frost-alpha.md). The tooltip appeared white on light pages. A sample at (111,70) now gives `#fafbfc` on WebGPU, Canvas and React. The harness checks the center of the clear leading padding to cover these small translucent surfaces. The first fractional-width attempt caused wrapping. The shared tooltip now rounds up to the popover's 1/64 pt grid before measuring the label. The browser and native adapters share this behavior. The 19 BloodHeroUI proposals applied together and passed 38 guarded checks in `tmp/blood/chrome-25.log`.
+
+### Thread state and reference assertions
+
+The portable reorder operations, transcript windows, context rows, bounded prose, descriptor-driven picker and command discovery checks ran with `bash tmp/blood/first-groups.sh` through the shared gate. All 1,025 guards passed with no skips or refusals, including the split controls and panels under active review. `blood load . --all-errors`, `blood check --all-errors`, `blood lint`, eight parity inventory checks and `bun run check:changed --format` passed in `tmp/blood/chrome-17.log`. The browser-mounted window height and UTF-16 boundary cases remain open. The ledger table includes the worktree’s panel proofs and the portable integration work below.
+
+### Session recovery, history and media
+
+The portable integration run in `tmp/blood/chrome-21.log` combined 58 suites. It passed 843/843 guarded tests with no skips or refusals. The next 888/888 guarded checks used the actual client worktree. The checks include malformed single-thread and multi-thread events, stale command acknowledgments, permission loss, scope narrowing, cold slot recovery, shared grants, image sources and connection-owned history. The cursor examples in the renderer’s registry mocks are synthetic. At both wire boundaries, `completed_turn_cursor` validates the encoded JSON index. A lost suffix must acquire a new replay buffer before retrying a history read.
+
+The renderer, browser bridge and history reducers use the issuing owner, the session epoch and stable request identity to reject late results. The browser has separate transport and settings selections. An unavailable environment session cannot keep a previous attachment’s capabilities or agent list. Transcript images with per-record ownership never borrow another host’s URL when their resolver is waiting.
+
+`node blood/scripts/status-policies.mjs --check` compares the actual registered cache policies and migrations with the neutral guarded fixture. The December 29 reference has 18 policy declarations, 97 persisted versions including unsupported generations and 8,342 native and WSL membership decisions. Application code receives descriptors from the host. The fixture retains opaque test aliases only. Quota exceptions, cross-process durability, actual command recovery and mounted editor effects still require their adapter proofs before delivery.
 
 ### Portable sorting and split panes
 
@@ -179,12 +220,12 @@ The declaration index recognizes registered tests, modifiers, parameterized fact
 | Gate                                   |        Verified | Partial | Planned |
 | -------------------------------------- | --------------: | ------: | ------: |
 | Feature inventory                      |      227 of 813 |     148 |     438 |
-| Reference suites                       |    200 of 1,510 |     121 |   1,189 |
-| Individual test declarations           | 2,276 of 14,716 |         |         |
+| Reference suites                       |    230 of 1,510 |     144 |   1,136 |
+| Individual test declarations           | 3,052 of 14,716 |         |         |
 | JSON fixtures present in this checkout |        77 of 77 |       0 |       0 |
 | TLS certificate fixtures               |          2 of 2 |       0 |       0 |
 
-The request lists 78 JSON fixtures. This branch contains 77. All 13 renderer catalogs have 5,490 keys. `python3 blood/scripts/check_parity.py` is intentionally strict and exits 1 for the incomplete visual kit, features and suites. Do not mark a surface complete based on a screenshot or reference file count alone.
+The request lists 78 JSON fixtures. This branch contains 77. All 13 renderer catalogs have 5,490 keys. `python3 blood/scripts/check_parity.py` is intentionally strict and exits 1 for the incomplete features and suites. Do not mark a surface complete based on a screenshot or reference file count alone.
 
 ## Extractable OSS Packages
 
@@ -331,6 +372,9 @@ Each row below measures CPU plus submission time in 200 active 1280 × 800 frame
 | Linux workspace   |  7.451 |  7.506 |  7.579 |                             0 |               Not sampled |
 
 ### Comparison sheets
+
+- The six kit scenes are indexed at `tmp/pr-shots/blood-kit/index.html`. Each raw pair keeps `comparison.png`, `gate.json`, the two trees and the three uidiff profiles. Chrome adds `sidebar.png`, `navigation.png`, `center.png`, `right-panel.png` and `split.png` on desktop and `header-and-rows.png` and `floating-controls.png` on compact web.
+- Full resolution tooltip details live in `tmp/pr-shots/blood-kit/details/rail-<surface>-<theme>-<backend>.png`. The desktop source is Electron and the browser sources are the matching React PWAs.
 
 - Compact attachment menu, `tmp/pr-shots/blood-add-menu/before-after.png`.
 - Compact code block correction in both reference and port, `tmp/pr-shots/blood-code-actions/before-after.png`.

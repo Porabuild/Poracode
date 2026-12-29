@@ -250,3 +250,35 @@ await test("screen-reader summaries stay in the raw export without creating a se
     ],
   );
 });
+
+await test("resizable separators keep their accessible name, static separators stay out of the control tree", async (t) => {
+  const dir = await mkdtemp(new URL("../../tmp/blood/split-tree-", import.meta.url));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setContent(`<style>button,div[role]{display:block;width:360px;height:10px}</style>
+    <div id="access">
+     <div role="separator" aria-label="Decorative"></div>
+     <div role="separator" aria-label="Resize split" tabindex="0" aria-valuenow="50"
+          aria-orientation="horizontal" aria-valuemin="20" aria-valuemax="80"></div>
+     <button aria-label="Move panel">Files</button>
+     <button aria-label="Switch workspace">Work</button>
+     <button aria-label="Details" aria-description="Not painted"></button>
+    </div>`);
+  for (const reference of [true, false]) {
+    await captureControls(page, join(dir, "split.png"), reference);
+    const tree = JSON.parse(await readFile(join(dir, "split.json"), "utf8"));
+    assert.deepEqual(
+      tree.map((item) => [item.role, item.label, item.text]),
+      [
+        ["separator", "Resize split", ""],
+        ["button", "Move panel", "Files"],
+        ["button", "Switch workspace", "Work"],
+        ["button", "Details", ""],
+      ],
+    );
+    assert.equal(tree[0].w, 360);
+    assert.equal(tree[0].h, 10);
+  }
+});

@@ -39,6 +39,46 @@ export async function renderBundle(entry, globalName) {
             const { referenceFileMarks } = await import("./file-icons.mjs");
             return { contents: await referenceFileMarks(), loader: "js" };
           });
+          // Keep the real dock order and drop-zone store without loading
+          // unrelated windows, command actions or persisted editor sessions.
+          buildContext.onLoad(
+            { filter: /\/src\/renderer\/(?:state\/panelStore\.ts|dnd\.tsx)$/ },
+            async ({ path }) => {
+              const text = await readFile(path, "utf8");
+              const dnd = path.endsWith("dnd.tsx");
+              const required = new Set(
+                dnd
+                  ? [
+                      "EMPTY_DND_SNAPSHOT",
+                      "dndSnapshot",
+                      "dndListeners",
+                      "subscribeDndStore",
+                      "useDndSelector",
+                      "usePanelDockPlacement",
+                      "panelDockZoneElements",
+                      "setPanelDockZoneElement",
+                    ]
+                  : ["DOCKABLE_PANEL_TABS"],
+              );
+              const ast = parse(text, {
+                sourceType: "module",
+                plugins: dnd ? ["typescript", "jsx"] : ["typescript"],
+              });
+              const declarations = dnd ? ['import { useSyncExternalStore } from "react";'] : [];
+              for (const statement of ast.program.body) {
+                const node = statement.declaration ?? statement;
+                const name =
+                  node.type === "VariableDeclaration" && node.declarations.length === 1
+                    ? node.declarations[0].id.name
+                    : node.id?.name;
+                if (required.delete(name))
+                  declarations.push(text.slice(statement.start, statement.end));
+              }
+              if (required.size)
+                throw Error("Review panel dependencies " + Array.from(required).join(", "));
+              return { contents: declarations.join("\n"), loader: dnd ? "tsx" : "ts" };
+            },
+          );
           // ThreadDockUI depends on a barrel with unrelated host-owned features.
           buildContext.onResolve({ filter: /^@\/renderer\/components\/common$/ }, ({ importer }) =>
             importer.endsWith("/ThreadDockUI.tsx")
@@ -109,7 +149,7 @@ export async function renderBundle(entry, globalName) {
             loader: "js",
             contents:
               path === "bridge"
-                ? 'export const isRemoteSession=()=>document.documentElement.dataset.clientHost==="browser";export const readBridge=()=>{throw Error("Unexpected bridge call from isolated control")}'
+                ? 'export const isMac=()=>document.documentElement.dataset.platform==="darwin";export const isWindows=()=>document.documentElement.dataset.platform==="win32";export const isRemoteSession=()=>document.documentElement.dataset.clientHost==="browser";export const readBridge=()=>{throw Error("Unexpected bridge call from isolated control")}'
                 : 'export const hasElectronHostBridge=()=>document.documentElement.dataset.clientHost==="electron";export const isCompactClientRuntimeSurface=()=>!hasElectronHostBridge()&&matchMedia("(max-width:767px)").matches',
           }));
         },

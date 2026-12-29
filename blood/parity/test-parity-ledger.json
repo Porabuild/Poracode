@@ -5121,9 +5121,13 @@
         "renders both sides",
         "keeps the same text when animated"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["panel-path-caption"],
+        "2": ["panel-path-caption"],
+        "3": ["panel-path-caption"]
+      },
+      "verifiedCases": 3,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/common/DropdownLayout.chromium.test.tsx",
@@ -5377,9 +5381,18 @@
         "drops the directory when only a 1-char tail would fit (no '…_' noise)",
         "omits the directory (no lone ellipsis) when the basename fills the row"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["panel-path-caption"],
+        "2": ["panel-path-caption"],
+        "3": ["panel-path-caption"],
+        "4": ["panel-path-caption"],
+        "5": ["panel-path-caption"],
+        "6": ["panel-path-caption"],
+        "7": ["panel-path-caption"],
+        "8": ["panel-path-caption"]
+      },
+      "verifiedCases": 8,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/common/PixelLoader.test.tsx",
@@ -7937,9 +7950,18 @@
         "keeps Devices reachable through the existing overflow while close stays pinned",
         "remeasures tab-specific leading content, horizontal padding, and detached accessory"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["panel-header-overflow"],
+        "2": ["panel-header-overflow"],
+        "3": ["panel-header-overflow"],
+        "4": ["panel-header-overflow"],
+        "5": ["panel-header-overflow"],
+        "6": ["panel-header-overflow"],
+        "7": ["panel-header-overflow"],
+        "8": ["panel-header-overflow"]
+      },
+      "verifiedCases": 8,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/layout/SplitPaneContainer.test.ts",
@@ -7993,9 +8015,14 @@
         "merges the subagent page into the Thread Info slot instead of adding a tab",
         "keeps the subagent view on the same slot and routes the slot press through the back action"
       ],
-      "mapped": {},
+      "mapped": {
+        "3": ["panel-split-and-toolbar"],
+        "5": ["panel-split-and-toolbar"],
+        "6": ["panel-split-and-toolbar"],
+        "7": ["panel-split-and-toolbar"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/layout/headerWindowDrag.test.tsx",

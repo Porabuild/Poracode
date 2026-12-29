@@ -13,6 +13,9 @@ pub struct KitSpec {
 pub struct KitState {
     spec:KitSpec=KitSpec {}
     activations:u64=0
+    narrow_tabs:bool=false
+    selected_tool:Option<state.PaneFocusTab> = .None
+    placement:Option<state.PaneFocusSplitPlacement> = .Some(.Bottom)
     kinds:Vec<str> = []
     selected:bool=false
     checked:bool=false
@@ -25,6 +28,7 @@ pub struct KitState {
 
 pub enum KitAction {
     Activate
+    PanelTab {tab:state.PaneFocusTab}
     Toggle
     Check
     Dismiss
@@ -42,8 +46,16 @@ pub fn Model.kit_open(mut s:Model,move spec:KitSpec,width:f32) -> bool {
     s.appearance_ui.phone=compact(s.surface,width)
     let _=s.set_display_scale(spec.scale)
     s.kit=KitState {spec:move spec}
-    if s.kit.spec.variant=="filemarks" && s.file_marks.is_none() {return false}
-    if s.kit.spec.variant=="artmarks" {s.kit.kinds=s.artwork.kinds()}
+    let chrome=s.kit.spec.scene=="kit-chrome" && s.kit.spec.variant=="main"
+    if (chrome || s.kit.spec.variant=="filemarks") && s.file_marks.is_none() {return false}
+    if chrome || s.kit.spec.variant=="artmarks" {s.kit.kinds=s.artwork.kinds()}
+    if chrome {
+        if s.kit.kinds.is_empty() {return false}
+        s.appearance.colorful_badges=false
+        s.connection.workspace.projects.push(state.Project {
+            id:"kit-project",name:"Poracode",initial:"P",mark_slot:protocol.badge_slot("kit-project"),path:"",raw:"",location:""
+        })
+    }
     if s.kit.spec.scene=="kit-chrome" && (s.kit.spec.variant=="projects" || s.kit.spec.variant=="colorful") {
         project_examples(mut s,s.kit.spec.variant=="colorful")
     }
@@ -61,7 +73,11 @@ pub fn Model.kit_open(mut s:Model,move spec:KitSpec,width:f32) -> bool {
 
 fn Model.kit_on(mut s:Model,action:KitAction,mut cmds:ui.Cmds<Msg>) {
     match action {
-        .Activate=>s.kit.activations+=1
+        .PanelTab(tab)=>{
+            s.panel_menu.open=false
+            s.kit.selected_tool=.Some(tab)
+        }
+        .Activate=>{s.cancel_rail_hint();s.kit.activations+=1}
         .Toggle=>s.kit.selected=!s.kit.selected
         .Check=>s.kit.checked=!s.kit.checked
         .Dismiss=>s.kit.dismissed=true
@@ -82,7 +98,7 @@ fn kit_draw(s:Model,mut v:ui.View<Msg>) {
         match s.kit.spec.scene {
             "kit-tokens"=>kit_tokens(s,mut v,t)
             "kit-overlays"=>kit_overlays(s,mut v,t)
-            "kit-chrome"=>kit_chrome(s,mut v,t)
+            "kit-chrome"=>{kit_chrome(s,mut v,t);rail_tooltip(s,mut v,t)}
             "kit-inputs"=>kit_inputs(s,mut v,t)
             "kit-surfaces"=>kit_surfaces(s,mut v,t)
             "kit-buttons"=>kit_buttons(s,mut v,t)

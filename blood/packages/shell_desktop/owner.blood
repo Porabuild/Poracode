@@ -101,6 +101,7 @@ pub fn serve(mut model: ui_app.Model, p: Paths) -> u8
     let key = desktop_key(p)?
     read_shortcuts(mut model, p.base)?
     restore_releases(mut model,p.base)
+    restore_panel_split(mut model,p.base)
     if lease.try_wait()?.is_some() { fail .Admission }
     let backend = spawn_helper(p, "poracode-hostd", backend_args(p, generation))?
     defer { retire(move backend) }

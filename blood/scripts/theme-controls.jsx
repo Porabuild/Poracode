@@ -1,5 +1,8 @@
 // The same production wrappers and DOM slots are measured for each theme.
 // Leaving out a data-slot silently loses compact minimum touch sizes.
+import { MobileCircleButton } from "../../src/renderer/components/mobileComposer/MobileCircleButton";
+import { BrandWordmark } from "../../src/renderer/components/common/BrandWordmark";
+import { SidebarButton } from "../../src/renderer/components/common/SidebarButton";
 import { ProjectAvatar } from "../../src/renderer/components/common/ProjectIcon";
 import { ColorfulBadges, RemainingUsage } from "./renderer-settings";
 import { ThreadContextIndicator } from "../../src/renderer/components/thread/ThreadContextIndicator";
@@ -29,6 +32,44 @@ export function mountControls(element) {
     view.render(
       <>
         <I18nProvider i18n={i18n}>
+          <div data-rail-probe="">
+            <SidebarButton iconOnly label="Search" icon={<Plus className="size-3.5" />} />
+            <SidebarButton iconOnly label="Settings" icon={<Plus className="size-4" />} />
+          </div>
+          <div data-chrome-probe="">
+            <button type="button" className="shrink-0 leading-none">
+              <BrandWordmark className="text-sm text-foreground" />
+            </button>
+            <MobileCircleButton aria-label="Floating">
+              <Plus className="size-5" />
+            </MobileCircleButton>
+            <MobileCircleButton aria-label="Header" surface="header">
+              <Plus className="size-5" />
+            </MobileCircleButton>
+            {[false, true].map((active) => (
+              <SidebarButton
+                key={String(active)}
+                size="xs"
+                density="compact"
+                className="poracode-sidebar-thread-row"
+                isActive={active}
+                icon={<Plus className="size-3.5" />}
+                label={
+                  <span className="flex flex-col gap-0.5">
+                    <span className="h-[18px]">Title</span>
+                    <span className="flex h-[18px] items-center">
+                      <span className="flex min-w-0 flex-1 items-center gap-1 text-[10px] leading-4 text-muted">
+                        <ProjectAvatar projectId="sample" fallbackName="Project" size="xs" />
+                        <span className="truncate" data-thread-project="">
+                          Project
+                        </span>
+                      </span>
+                    </span>
+                  </span>
+                }
+              />
+            ))}
+          </div>
           <div data-context-probe="">
             {[32, 75, 95, undefined].map((percent, i) => (
               <ThreadContextIndicator
@@ -177,6 +218,13 @@ export function mountControls(element) {
     icons: ["sm", "md", "lg"].map((size) =>
       get('[data-density="' + size + '"] > .button--icon-only'),
     ),
+    railItem: get('[data-rail-probe] button[aria-label="Search"]'),
+    railFooter: get('[data-rail-probe] button[aria-label="Settings"]'),
+    wordmark: get("[data-chrome-probe] > button"),
+    floating: get('[data-chrome-probe] [aria-label="Floating"]'),
+    headerAction: get('[data-chrome-probe] [aria-label="Header"]'),
+    threadRow: get("[data-chrome-probe] .poracode-sidebar-thread-row"),
+    activeThread: get("[data-chrome-probe] .poracode-sidebar-thread-row:last-child"),
     indicator: get('[data-context-probe] [data-tone="normal"]'),
     ringProgress: ["normal", "warning", "danger"].map((tone) =>
       get(

@@ -1,0 +1,30 @@
+[
+  {
+    "name": "Mark done",
+    "reason": "The pressed frame rounds the circular edge by one channel level. A few unrelated pixels change beside the project mark.",
+    "hover": "bd6d3ebb0cc480b3c9897709f3ced5cd54048a5995743b3c3cdecc3c81feb1a8",
+    "pressed": "ead67dea06935882fc7620db33129c0249bac1c499aa39f01bad732d61c3bdcc",
+    "theme": "light"
+  },
+  {
+    "name": "Notes",
+    "reason": "The only difference is the 15-device-pixel vertical stroke on the adjacent Hide panel glyph.",
+    "hover": "f2ead35089d78cc2e9270aa7c30de73d64ecd66f75f5d053f4d0ea5d484d07c4",
+    "pressed": "10c587a1de029ad175f60d3c654f75029e1d990fb1ecb1246df52ba59d155db9",
+    "theme": "light"
+  },
+  {
+    "name": "panel-browser",
+    "reason": "The same stroke and two neighboring antialiasing pixels are composited again.",
+    "hover": "fa5adb8dd03b7208e8e3fc0e38f8d7815f86bf6ef46599a1fb14f6eca28ecf60",
+    "pressed": "abd84637fa79d23554423faaa5cda517648502a4f12336dae9fe9af354875022",
+    "theme": "light"
+  },
+  {
+    "name": "Notes",
+    "theme": "dark",
+    "reason": "The Hide panel stroke changes on 13 device pixels. Git and Notes each have a single antialiasing pixel changing by one or two RGB levels.",
+    "hover": "8b9c02bdff67915b1986222073f68763b01c5bf8363c6b504e80580e5b5596e3",
+    "pressed": "634af8a30f171ecc1b01b14242eabc5d8eb45d7ba2058c56bbaae6fa6bedeb23"
+  }
+]

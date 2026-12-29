@@ -147,6 +147,9 @@ priv fn authored_paint(mut p:protocol.ThemePaint,source:protocol.Palette,dark:bo
     p.overlay_foreground=p.foreground
     p.popover_surface=hero.core.with_alpha(overlay,hero.core.rgba32(p.popover_surface).a).packed()
     p.muted=tokens.muted.rgba()
+    p.thread_row_text=if dark {p.muted} else {hero.core.mix_oklab(fg,hero.core.rgba32(p.white),0.10).packed()}
+    p.thread_row_active_text=if dark {p.foreground} else {p.thread_row_text}
+    p.thread_row_muted=if dark {p.muted} else {hero.core.mix_oklab(fg,hero.core.rgba32(p.white),0.30).packed()}
     p.overlay_muted=protocol.mix_rgb(tokens.muted,tokens.foreground,0.75).rgba()
     p.modal_muted=p.overlay_muted
     p.scrollbar=hero.core.with_alpha(rgb_color(tokens.muted),0.60).packed()
@@ -222,6 +225,7 @@ pub fn Model.theme_viewport(mut s:Model,width:f32) -> bool {
     let small=compact(s.surface,width)
     if small==s.appearance_ui.phone {return false}
     s.appearance_ui.phone=small
+    s.cancel_rail_hint()
     if small {s.context_window.expanded=false;s.cancel_context_hint()}
     if s.project_options.open {s.sync_project_areas()}
     s.apply_theme()
@@ -270,6 +274,12 @@ fn right_panel_theme(s:Model) -> hero.theme.Theme {
     hero.theme.Theme {overlay:panel,..page_theme(s)}
 }
 
+/// Floating sheets have their own surface. All transparent row paints,
+/// including a title and its close button, resolve on this same ground.
+fn panel_sheet_theme(s:Model,t:hero.theme.Theme) -> hero.theme.Theme {
+    hero.theme.Theme {background:hero.core.rgba32(s.appearance_ui.css.paint.right_panel),..t}
+}
+
 pub fn app_composer_color(s:Model) -> hero.core.RgbaColor {
     hero.core.rgba32(s.appearance_ui.css.paint.composer_surface)
 }
@@ -284,20 +294,29 @@ pub fn code_font_stack(s:Model) -> str {
     protocol.resolve_code_font_stack(s.appearance.code_font)
 }
 
+/// Offsets zero to six are the normal faces and seven belongs to the terminal.
+pub const TABULAR_OFFSET:u8=8u8
+
+@budget(max_heap_allocs:0)
+// UPSTREAM(blood/tabular-features): Resolve identical registered slots in measurement and declaration binding.
+fn registered_typeface(font:ui.Font,faces:u16) -> ui.Font {
+    if font.face>ui.FACE_TABULAR_MONO || (faces & (1u16<<font.face))==0 {return font}
+    let figures=TABULAR_OFFSET+font.face
+    let offset=if font.tabular_digits && (faces & (1u16<<figures))!=0 {figures} else {font.face}
+    ui.Font {face:ui.FACE_USER+offset,explicit_face:true,..font}
+}
+
 fn native_typeface(s:Model,font:ui.Font) -> ui.Font {
-    if font.face>ui.FACE_TABULAR_MONO || (s.appearance_ui.faces & (1u8<<font.face))==0 {return font}
-    ui.Font {face:ui.FACE_USER+font.face,explicit_face:true,..font}
+    registered_typeface(font,s.appearance_ui.faces)
 }
 
 /// Apply registered faces to declared text before host measurement. Keep
 /// explicit nonstandard slots and all unregistered fallbacks intact.
 @budget(max_heap_allocs:0)
 // UPSTREAM(bloodheroui/font-generation): bind_families remaps default faces on declared text to the configured slots.
-fn bind_families(mut v:ui.View<Msg>,faces:u8) {
+fn bind_families(mut v:ui.View<Msg>,faces:u16) {
     for font in mut v.decl.font {
-        if font.face>ui.FACE_TABULAR_MONO || (faces & (1u8<<font.face))==0 {continue}
-        font.face=ui.FACE_USER+font.face
-        font.explicit_face=true
+        if font.face<=ui.FACE_TABULAR_MONO {font=registered_typeface(font,faces)}
     }
 }
 
@@ -312,9 +331,6 @@ fn sidebar_color(s:Model) -> hero.core.RgbaColor {
     if glass_enabled(s) {
         let amount=s.appearance.effective_tint(t.is_dark(),s.platform)
         return hero.core.with_alpha(base,amount.to_f32()/100.0)
-    }
-    if s.surface!=.Desktop && s.appearance.translucent && s.appearance_ui.sidebar_color.is_none() {
-        return hero.core.rgba32(s.appearance_ui.css.paint.sidebar_background)
     }
     base
 }

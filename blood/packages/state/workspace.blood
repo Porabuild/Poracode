@@ -28,6 +28,8 @@ pub struct Thread {
     pub age: str = ""
     pub search: str = ""
     pub project_name: str = ""
+    // Rebuilt with project_name. Consumers check the id before using it.
+    pub project_slot:Option<u64> = .None
     pub presentation: str
     pub status: str
     pub attention: str

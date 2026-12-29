@@ -1,0 +1,23 @@
+{
+  "key": "kit-chrome/main/desktop-pwa/light/1280x800/webgpu/hints/rail-home",
+  "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+  "reference": "fbe1064758ad4eca1e144dfac7aa7374bf6941984b230fd56da71b4bd342bdab",
+  "candidate": "20c02a5d49614aa5231e840644be45f70e7baccb618ebadaa13e44d171db2b5c",
+  "referenceControlTree": "3356f02f0a35dde8471699e0ca62ec866e1cb1e37098dd9fbb9510381218b381",
+  "candidateControlTree": "41317ead729294c7d1f8f002662c46f37be2be1b3b290c99b55edb78304c73f8",
+  "rect": [43, 12, 48.3125, 32],
+  "profile": "strict-ui",
+  "strictExit": 2,
+  "box": {
+    "kind": "MISSING",
+    "x": 182,
+    "y": 61,
+    "w": 1,
+    "h": 11,
+    "diff_px": 11,
+    "ref_px": 11,
+    "after_px": 0,
+    "max_delta": 9
+  },
+  "reason": "The Home tooltip has identical bounds on both clients. Its fractional right edge blends into the shadow on WebGPU. The single antialiased column differs by at most nine channel steps. The label and every control are present."
+}

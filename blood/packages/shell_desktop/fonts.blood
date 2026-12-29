@@ -24,8 +24,24 @@ priv fn bundled_face(root:str,face:u8) -> str {
     local_path(local_path(root,"fonts"),file)
 }
 
-priv fn install_families(mut window:ui.Window,settings:state.Appearance,root:str) -> u8 needs {ui.WindowHost} {
-    let mask=0u8
+// UPSTREAM(blood/tabular-features): Register bundled tnum faces only for weights that actually use bundled files.
+priv fn bundled_figures(root:str,face:u8) -> str {
+    if root.is_empty() {return ""}
+    let file=match face {
+        ui.FACE_LIGHT=>"TableFigures-300.ttf"
+        ui.FACE_REGULAR=>"TableFigures-400.ttf"
+        ui.FACE_MEDIUM=>"TableFigures-500.ttf"
+        ui.FACE_SEMIBOLD=>"TableFigures-600.ttf"
+        ui.FACE_BOLD=>"TableFigures-700.ttf"
+        _=>return ""
+    }
+    local_path(local_path(root,"fonts"),file)
+}
+
+priv const BUNDLED_FACES:u16=127u16 | (47u16<<ui_app.TABULAR_OFFSET)
+
+priv fn install_families(mut window:ui.Window,settings:state.Appearance,root:str) -> u16 needs {ui.WindowHost} {
+    let mask=0u16
     for i in 0..7u64 {
         let face=i.to_u8()
         let mono=face==ui.FACE_MONO || face==ui.FACE_TABULAR_MONO
@@ -34,11 +50,16 @@ priv fn install_families(mut window:ui.Window,settings:state.Appearance,root:str
         let weight=if face<=ui.FACE_BOLD {face} else {0u8}
         let slot=ui.FACE_USER+face
         if safe_family(name) && window.font(slot,name,weight) {
-            mask=mask | (1u8<<face)
+            mask=mask | (1u16<<face)
             continue
         }
         let path=bundled_face(root,face)
-        if !path.is_empty() && window.font(slot,path,0) {mask=mask | (1u8<<face)}
+        if path.is_empty() || !window.font(slot,path,0) {continue}
+        mask=mask | (1u16<<face)
+        let figures=bundled_figures(root,face)
+        if !figures.is_empty() && window.font(slot+ui_app.TABULAR_OFFSET,figures,0) {
+            mask=mask | (1u16<<(face+ui_app.TABULAR_OFFSET))
+        }
     }
     mask
 }
@@ -52,6 +73,12 @@ test "only packaged faces use file paths and each UI weight selects its own stat
         assert path==local_path(local_path(root,"fonts"),paths[i])
         assert !safe_family(path)
         assert !safe_family(paths[i])
+        let digits=bundled_figures(root,i.to_u8())
+        assert !digits.is_empty()==((BUNDLED_FACES & (1u16<<(i.to_u8()+ui_app.TABULAR_OFFSET)))!=0)
+        if !digits.is_empty() {
+            assert digits==path.replace("Geist","TableFigures")
+            assert !safe_family(digits)
+        }
     }
     assert bundled_face("",ui.FACE_REGULAR).is_empty()
     assert !safe_family("system") && safe_family("Geist")
@@ -64,7 +91,7 @@ priv struct WindowStyle {
     terminal:str=""
     agent_size:u64=0
     panel_size:u64=0
-    faces:u8=0
+    faces:u16=0
     dark:Option<bool> = .None
 }
 

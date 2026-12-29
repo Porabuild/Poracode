@@ -6,6 +6,7 @@
 - Finish generated CSS tokens first, then the shared kit, composed shell views and behavioral/platform qualification. Pause page workers and visual polish through the kit gate. Shard kit captures only after Stage 0 commits.
 - Generate CSS colors, washes, typography, radii and settings metrics with `node blood/scripts/extract-theme-tokens.mjs --write`. Measure real renderer wrappers with their data slots and test narrow Electron independently. Never copy default literals into page modules or shared controls. Require `--check` and the six-context `CSS foundation` guards before accepting a new palette.
 - Fix drift once in the CSS generator or shared kit, rerun kit gates, then recapture pages. Check proposed patches against a disposable copy of the exact pinned revision. Keep temporary HeroUI adaptations in `ui_app/{controls,dialog_controls,panels,appearance_theme}.blood` and propose fixes locally under `blood/upstream/`.
+- Regenerate status cache expectations with `node blood/scripts/status-policies.mjs --write`. Keep registered names out of portable sources and preserve real profile and retirement relationships in the test fixture.
 - Inventory actual test registrations, including parameterized callbacks and fixture aliases. Never promote a view or component while a suite in its renderer domain is incomplete.
 - Require the independent RGB, strict-ui, render-tolerant, token and interaction state reports for the six kit contexts. Verify geometry and reachability and never copy reference defects.
 - Build isolated kit fixtures with `visual_parity.py --scene kit-… --guard-kit`. Require the actual bundled font, scale, backend and compact layout. Keep test entry points out of shipping clients.
@@ -22,6 +23,11 @@
 - Keep early thread choices bound to the displayed host and row identity until replay completes. Recheck scopes and membership before requesting history and cancel on a new choice.
 - Animate status marks through the retained indicator clock. Stop frame requests on idle, replacement and reduced motion. Name repeated controls by fixture slot while preserving every original accessible label.
 - Retire a refresh grant only on a definitive rejection at the token endpoint. Preserve a new grant through policy errors, transient failures and a retried resource 401. Release retired streams and recheck the owner before resuming.
+- Keep visible captions separate from accessible names and report every focusable separator in both capture trees. Gate split controls with pointer, key, release and reload checks.
+- Capture chrome rest and hover in the same document. Verify full control trees and every distinct remounted frame separately with uidiff.
+- Capture trigger feedback before delayed overlays, then verify the visible hint separately. Keep the React browser independent of Wasm backend flags.
+- Sample tooltip padding on every backend. Retain raw exits and re-review changed captures, trees, tools or findings. Only the two recorded WebGPU hint fixtures can vary by one RGB step on ≤0.1% of pixels.
+- Preserve source interaction failures in kit reports. Require matching original frames and prove each chrome press and Tab landing on the exact named control. Never excuse a candidate failure.
 - Use `file_mark` for file or folder identity and keep disclosure separate. Regenerate the local pack from installed assets and verify it against the renderer lookup table. Never fetch icons from user paths.
 - Route buttons through `app_button` with the generated color and sizing roles. Verify hover, down, keyboard focus, pointer release and disabled states, including the inside perimeter on momentary buttons.
 - Render cards and groups with the shared content surface, use `inline_alert` for status or failure feedback and `empty_state` for centered copy. Borrow localized strings, preserve live roles and bound frame strokes independently of viewport width.

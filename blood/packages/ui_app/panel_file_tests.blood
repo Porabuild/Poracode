@@ -1,0 +1,81 @@
+namespace ui_app
+
+/// Match the reference test's eight pixels per JavaScript string unit,
+/// including a two-unit scalar, combining signs and regional indicators.
+priv fn fit_test(mut v:ui.View<Msg>,dir:str,total:f32,base:f32) -> str {
+    let at=path_suffix(mut v,dir,total-base-4.0,8.0) {mut _v,start=>
+        protocol.utf16_len(dir[start..dir.len()]).to_f32()*8.0
+    }
+    if at==dir.len() {return ""}
+    if at==0 {return dir.clone()}
+    "…${dir[at..dir.len()]}"
+}
+
+test "path caption gives the basename priority and fits a leading ellipsis on a long directory" {
+    let h=hero.scene.Harness.open<Model,Msg>(new(.Desktop,true),1280.0,800.0,true)
+    assert fit_test(mut h.scene.slab.v,"",500.0,80.0)==""
+    assert fit_test(mut h.scene.slab.v,"src/main",500.0,40.0)=="src/main"
+    assert fit_test(mut h.scene.slab.v,"very/long/nested/path/inside/some/repo",120.0,40.0)=="…ome/repo"
+    assert fit_test(mut h.scene.slab.v,"界",45.0,40.0)==""
+    assert fit_test(mut h.scene.slab.v,"verylongdir/nested/here",100.0,80.0)==""
+    assert fit_test(mut h.scene.slab.v,"src/components/views",200.0,200.0)==""
+}
+
+test "path caption retains an entire grapheme or drops the directory when only one trailing glyph fits" {
+    let h=hero.scene.Harness.open<Model,Msg>(new(.Browser,true),1280.0,800.0,true)
+    for mark in ["👩‍💻","é","🇲🇹"] {
+        let expected="…${mark}z"
+        let available=44.0+protocol.utf16_len(expected).to_f32()*8.0
+        let dir="long/directory/${mark}z"
+        assert fit_test(mut h.scene.slab.v,dir,available,40.0)==expected
+        assert fit_test(mut h.scene.slab.v,dir,available-8.0,40.0)==""
+    }
+}
+
+priv fn file_row_text(d:ui.engine.Decl,key:str) -> str {
+    let .Some(child)=d.find(hero.scene.id(key)) else {return ""}
+    let index=child.to_u64()
+    let a=d.text_at[index].to_u64()
+    let b=a+d.text_len[index].to_u64()
+    std.text.from_utf8_slice(d.bytes.view_of()[a..b])??""
+}
+
+test "path caption keeps basename, status and counts independently visible in a virtualized row" {
+    let m=provide {std.sys.Host} {review_fixture(.Desktop)?}
+    m.git.repo.snapshot.status.unstaged[0].path="src/main/db.ts"
+    m.git.repo.snapshot.status.unstaged[0].counts="+7 −3"
+    m.git.repo.snapshot.status.unstaged[0].status="M"
+    let h=hero.scene.Harness.open<Model,Msg>(move m,1440.0,900.0,true)
+    let row="surface/workspace/git/review/files/changes/#0/bar/file"
+    let body="$row/content/body"
+    h.redraw()
+    assert h.speak("$row/action").contains("src/main/db.ts")
+    let .Some(base)=h.find("$body/path/base") else {assert false;return}
+    let .Some(dir)=h.find("$body/path/dir") else {assert false;return}
+    assert dir.x>=base.x+base.w
+    assert file_row_text(h.scene.slab.v.decl,"$body/path/base")=="db.ts"
+    assert file_row_text(h.scene.slab.v.decl,"$body/path/dir")=="src/main"
+    assert file_row_text(h.scene.slab.v.decl,"$body/counts/ins/sign")=="+"
+    assert file_row_text(h.scene.slab.v.decl,"$body/counts/ins/count")=="7"
+    assert file_row_text(h.scene.slab.v.decl,"$body/counts/del/sign")=="-"
+    assert file_row_text(h.scene.slab.v.decl,"$body/counts/del/count")=="3"
+    assert h.find("$body/path/status").is_none() && h.find("$body/path/ellipsis").is_none()
+    assert h.find("$body/counts/ins/sign").is_some() && h.find("$body/counts/del/sign").is_some()
+    h.model.git.repo.snapshot.status.unstaged[0].path="README.md"
+    h.model.git.repo.snapshot.status.unstaged[0].counts="+42"
+    h.model.git.repo.snapshot.status.unstaged[0].status="A"
+    h.redraw()
+    assert h.speak("$row/action").contains("README.md")
+    assert file_row_text(h.scene.slab.v.decl,"$body/path/base")=="README.md"
+    assert file_row_text(h.scene.slab.v.decl,"$body/counts/ins/sign")=="+"
+    assert file_row_text(h.scene.slab.v.decl,"$body/counts/ins/count")=="42"
+    assert h.find("$body/path/dir").is_none() && h.find("$body/path/status").is_some()
+    assert h.find("$body/counts/del").is_none()
+    h.model.git.repo.snapshot.status.unstaged[0].counts="−6"
+    h.model.git.repo.snapshot.status.unstaged[0].status="D"
+    h.redraw()
+    assert h.find("$body/counts/ins").is_none() && h.find("$body/counts/del").is_some()
+    h.model.git.repo.snapshot.status.unstaged[0].counts=""
+    h.redraw()
+    assert h.find("$body/counts/ins").is_none() && h.find("$body/counts/del").is_none()
+}

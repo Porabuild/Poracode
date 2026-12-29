@@ -1,5 +1,31 @@
 namespace ui_app
 
+/// A floating action casts a contact and an ambient shadow. Fit the
+/// available neutral ink to the CSS shadow over this page in display RGB.
+// UPSTREAM(blood/shadow-ink): floating_shadow projects two measured CSS layers onto the alpha-only quad API.
+fn floating_shadow(style:ui.Style,t:hero.theme.Theme,contact:bool) -> ui.Style {
+    let layers=protocol.theme_effects(.MobilePwa,t.is_dark())
+    let p=protocol.theme_paint(.MobilePwa,t.is_dark())
+    let cast=if contact {layers.contact} else {layers.ambient}
+    let ink=if contact {p.floating_shadow_contact} else {p.floating_shadow_ambient}
+    let rgb=packed_channels(hero.core.rgba32(ink))
+    let bg=packed_channels(t.background)
+    let total=bg.r.to_f32()+bg.g.to_f32()+bg.b.to_f32()
+    let pigment=rgb.r.to_f32()+rgb.g.to_f32()+rgb.b.to_f32()
+    let scale=if total>0.0 {std.f32.clamp(1.0-pigment/total,0.0,1.0)} else {1.0}
+    ui.Style {shadow_alpha:cast.alpha*scale,shadow_dy:cast.dy,shadow_blur:cast.blur,..style}
+}
+
+/// A glass circle retains its Blood hit area, ink, border and interaction
+/// styles. Its browser host can cast the two CSS shadows behind this owner.
+// UPSTREAM(blood/shadow-ink): Expose the glass owner to the browser compositor without inventing a second button.
+pub fn floating_circle(tree:ui.engine.Decl,id:ui.Id) -> bool {
+    let .Some(child)=tree.find(id) else {return false}
+    let parent=tree.parent[child.to_u64()].to_u64()
+    if parent>=child.to_u64() || tree.id[parent].child("action")!=id {return false}
+    tree.find(tree.id[parent].child("circle-ink")).is_some()
+}
+
 /// One elevation policy for modal, menu and hover surfaces. The browser
 /// composites a separate black overlay in display space. Native blends
 /// directly into a linear color attachment, so resolve its opacity there.
@@ -64,6 +90,72 @@ fn app_hover_card(s:Model,mut v:ui.View<Msg>,key:str,t:hero.theme.Theme,spec:her
     hero.hover_card(mut v,key,floating_theme(s,t),spec,move dismiss) {mut v=>
         floating_elevation(s,mut v,false)
         body(mut v)
+    }
+}
+
+// A frosted quad and its tint share the same rounded edge. Keep the
+// native filter inside the tint's solid interior until the Metal shader
+// accounts for coverage only once. The visible bounds are unchanged.
+// UPSTREAM(blood/frost-coverage): inset_frost limits the second coverage pass to the panel interior.
+priv fn inset_frost(s:Model,mut v:ui.View<Msg>,spec:hero.Popover) {
+    let box=spec.resolve(ui.Size {w:v.width(),h:v.height()},v.rtl())
+    let pixel=1.0/std.f32.max(s.pixel_scale,1.0)
+    if box.w<=2.0*pixel || box.h<=2.0*pixel {return}
+    let clear=ui.Color.clear()
+    let inset=ui.Insets {left:box.x+pixel,top:box.y+pixel}
+    let layer=ui.Style {overlay:true,blocks_input:false}
+    v.stack_at("rail-tip",3,ui.Box {w:.Fill,h:.Fill,pad:inset,style:v.style(layer)}) {mut v=>
+        v.decorative()
+        let radius=std.f32.max(0.0,s.appearance_ui.css.metrics.popover_radius-pixel)
+        let material=ui.Style {frost:1.0,radius,bg:.Some(clear),..layer}
+        v.rect("inside",ui.Box {w:.Fixed(box.w-2.0*pixel),h:.Fixed(box.h-2.0*pixel),style:v.style(material)})
+    }
+}
+
+/// Tooltip is a nonblocking overlay. Keep it independent of the rail's
+/// hit areas even at the bottom of the window, where the trigger and the
+/// overlay can have different vertical centers.
+// UPSTREAM(bloodheroui/tooltip-metrics): sidebar_tooltip sizes a nonblocking hover card from the renderer's label metrics.
+fn sidebar_tooltip(s:Model,mut v:ui.View<Msg>,key:str,anchor:ui.Rect,t:hero.theme.Theme) {
+    let message=s.catalog.text(key)
+    if message.is_empty() {return}
+    let m=s.appearance_ui.css.metrics
+    let label=m.tooltip_label
+    let face=ui.Font {size_pt:label.size,face:ui.FACE_REGULAR,explicit_face:true,
+        letter_spacing:label.tracking,line_height:label.line_height}
+    let pad=m.tooltip_inset
+    let limit=std.f32.min(m.tooltip_limit,std.f32.max(1.0,v.width()-2.0*pad))
+    // Popover resolves at 1/64 pt. Round the intrinsic width outward
+    // before wrapping so a fractional advance cannot force a second line.
+    let natural=advance(s,mut v,message,face)+2.0*pad
+    let width=std.f32.min(limit,std.f32.ceil(natural*64.0)/64.0)
+    let lines=if natural<=limit {1u64} else {wrapped_label_lines(s,mut v,message,face,width-2.0*pad)}
+    let content:ui.Sizing=if lines==1 {.Hug} else {.Fill}
+    let height=label.line_height*lines.to_f32()+2.0*pad
+    let edge=label.size
+    let lo=edge+height*0.5
+    let hi=std.f32.max(lo,v.height()-lo)
+    let y=std.f32.clamp(anchor.y+anchor.h*0.5,lo,hi)
+    let origin=ui.Rect.new(anchor.x,y-anchor.h*0.5,anchor.w,anchor.h)
+    // Tooltip.Content without an arrow uses a three point trigger gap.
+    let spec=hero.Popover {anchor:origin,placement:.Right,offset:3.0,width,height,padding:pad,dismiss_outside:false}
+    let paint=tooltip_paint(s,t)
+    let colors=hero.theme.Theme {overlay:paint,overlay_hairline:paint,..popover_theme(s,t)}
+    let native_frost=s.surface!=.Browser && s.platform=="darwin"
+    if native_frost {inset_frost(s,mut v,spec)}
+    hero.hover_card(mut v,"rail-tip",colors,spec,Msg.RailHint(.Dismiss)) {mut v=>
+        floating_elevation(s,mut v,false)
+        // UPSTREAM(bloodheroui/local-frost): request an actual bounded material behind the translucent hint.
+        if v.decl.find(v.scope_id()) is .Some(index) {
+            let at=index.to_u64()
+            let face_style=v.decl.styles[v.decl.style[at].to_u64()]
+            v.decl.style[at]=v.decl.intern_style(index,ui.Style {
+                frost:if native_frost {0.0} else {1.0},border:.None,border_w:0.0,..face_style
+            })
+        }
+        hero.text(mut v,"text",s.catalog.text(key),t,hero.Text {
+            size:label.size,line_height:label.line_height,face:ui.FACE_REGULAR,width:content
+        })
     }
 }
 

@@ -101,6 +101,18 @@ export async function publishIndex() {
       file +
       '/comparison.png">Full resolution ↗</a></footer>' +
       "<nav>" +
+      (data.details ?? [])
+        .map(
+          (part) =>
+            '<a href="' +
+            file +
+            "/" +
+            escapeText(part.file) +
+            '">' +
+            escapeText(part.label) +
+            "</a>",
+        )
+        .join(" ") +
       (await pictures(dir)) +
       "</nav></article>";
     if (!sections.has(scene)) sections.set(scene, []);
