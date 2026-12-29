@@ -69,7 +69,7 @@ priv fn exercise(args: Vec<str>) -> u8 needs { Desktop, Pixels, std.sys.Clock, s
         let start = std.sys.Clock.now()
         let value = if image {
             let shot = encode_shot(frame,window,options)?
-            "[${shot.json},${std.json.encode(shot.note)}]"
+            "[${flatten(move shot.body)},${std.json.encode(shot.note)}]"
         } else { tree_task(task,tree) }
         let elapsed = std.sys.Clock.now() - start
         if runs == 0 { return wire.emit(value) }

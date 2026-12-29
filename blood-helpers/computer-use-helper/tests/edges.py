@@ -1,6 +1,15 @@
 """Independent mutations for remaining edges within shared test scenarios."""
 
 BLOOD = [
+    ("stream-threshold", "screenshots up to", "protocol/payload", "image.len() > STREAM_THRESHOLD", "image.len() >= STREAM_THRESHOLD"),
+    ("stream-data", "screenshots up to", "protocol/payload", "image: move body.image", "image: []"),
+    ("stream-block", "screen chunks use", "protocol/payload", "IMAGE_BLOCK: u64 = 786432", "IMAGE_BLOCK: u64 = 786431"),
+    ("stream-tail", "screen chunks use", "protocol/payload", "data[at..at+n]", "data[0..n]"),
+    ("stream-accounting", "screenshots up to", "protocol/payload", "base64_size(body.image.len())", "body.image.len()"),
+    ("stream-budget", "image output accounting", "protocol/payload", "base64_size(n) < REPLY_BYTES", "base64_size(n) <= REPLY_BYTES"),
+    ("stream-envelope", "a screenshot that", "protocol/envelope", "packet.prefix.len() + packet.suffix.len()", "packet.suffix.len()"),
+    ("stream-tree", "the host limit covers", "protocol/envelope", "packet.prefix.len() + packet.suffix.len()", "packet.prefix.len()"),
+    ("stream-newline", "screenshots up to", "host/stdio", 'body.suffix.push("\\n")', 'body.suffix.push("\\n\\n")'),
     ("admit-burst", "admission preserves", "host/admission", "state.serial += 1", "state.serial += 2"),
     ("queue-count", "admission preserves", "host/admission", ">= QUEUED_REQUESTS", "> QUEUED_REQUESTS"),
     ("queue-bytes", "queue bytes charge", "host/admission", "REQUEST_BYTES - state.bytes", "REQUEST_BYTES"),

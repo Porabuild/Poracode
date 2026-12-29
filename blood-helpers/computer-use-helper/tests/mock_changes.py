@@ -2,6 +2,8 @@
 
 P = "backend/darwin/locked/"
 CASES = [
+    ("stream-order", "mixed", "host/stdio", "encode_block(body.image,at,", "encode_block(body.image,0,"),
+    ("stream-cancel", "cancel_frame", "host/lanes", "error_line(.Some(r.id),failure)", "error_line(.Some(r.id),stale_window())"),
     ("congested", "congested_guard", "host/lanes", "if state.active.lookup(id)", "if state.active.len() > 2048 { false } else if state.active.lookup(id)"),
     ("queue-error", "congested_guard", "host/admission", 'code: "internal"', 'code: "invalid_input"'),
     ("queue-end", "end_under_pressure", "host/admission", 'r.action == "locked_use_end"', 'r.action == "locked_use_status"'),
@@ -67,7 +69,7 @@ CASES = [
     ("unknown-snapshot", "elements", "host/observe", "return refused(w,stale_snapshot())", "return refused(w,window_minimized())"),
     ("cancel", "lanes", "host/stdio", "let stopped = cancel_request(s, id)", "let stopped = !cancel_request(s, id)"),
     ("duplicate", "lanes", "host/admission", 'fail invalid("request id $id is already active")', "fail stale_window()"),
-    ("line-boundary", "lanes", "host/stdio", 'line.push("\\n")', 'line.push("\\n\\n")'),
+    ("line-boundary", "lanes", "host/stdio", 'body.prefix.push("\\n")', 'body.prefix.push("\\n\\n")'),
     (
         "capture-denied",
         "observations",

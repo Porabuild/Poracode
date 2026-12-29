@@ -39,8 +39,8 @@ priv fn timeout_ms(action: str) -> u64 {
 }
 
 priv struct Job { request: Request, token: u64, serial: u64, guard_epoch: u64 }
-priv struct Completed { serial: u64, line: str }
-priv struct Reply { line: str, recycle: bool }
+priv struct Completed { serial: u64, body: Payload }
+priv struct Reply { body: Payload, recycle: bool }
 
 priv struct Host {
     input: view std.sync.Channel<bool>,
@@ -85,14 +85,14 @@ priv fn retire(s: Host, id: u64, timeout: bool) needs { Tokens } {
     }
 }
 
-priv fn run_job(b: Backend, job: Job) -> str needs { Desktop, Tokens, std.sys.Clock } {
+priv fn run_job(b: Backend, job: Job) -> Payload needs { Desktop, Tokens, std.sys.Clock } {
     let r = job.request
     let result = try {
         check_cancel(job.token)?
         let input = decode(r)?
         dispatch(b, r.action, input, job.token, job.guard_epoch)?
-    } catch { failure => return error_line(.Some(r.id), failure) }
-    success(r.id, result)
+    } catch { failure => return Payload { prefix: error_line(.Some(r.id),failure) } }
+    response(r.id,move result)
 }
 
 // Two lanes feed one bounded pool. A timed-out worker relinquishes its
@@ -107,7 +107,7 @@ priv struct Work {
 priv fn worker(b: Backend, work: Work) needs { Desktop, Tokens, std.sys.Clock } {
     loop {
         let job = work.jobs.recv() catch { std.sync.ChannelClosed { .. } => break }
-        let result = Completed { serial: job.serial, line: run_job(b,job) }
+        let result = Completed { serial: job.serial, body: run_job(b,job) }
         Tokens.release(job.token)
         if changing(job.request.action) { let _ = work.input.send(move result) }
         else { let _ = work.passive.send(move result) }
@@ -130,17 +130,17 @@ priv fn lane(s: Host, input: bool, signal: std.sync.Channel<bool>, work: Work, d
         let serial = job.serial
         let until = wire.milliseconds() + timeout_ms(action)
         if work.jobs.send(move job).is_err() { break }
-        let reply: Option<str> = .None
+        let reply: Option<Payload> = .None
         loop {
             let wait = until.saturating_sub(wire.milliseconds())
             let .Ok(result) = done.recv_timeout(wait * 1000000) else { break }
             if result.serial != serial { continue }
-            reply = .Some(result.line)
+            reply = .Some(result.body)
             break
         }
         retire(s,id,reply.is_none())
-        if reply is .Some(line) {
-            enqueue_reply(s,move line)
+        if reply is .Some(body) {
+            enqueue_payload(s,move body)
         } else {
             let recycle = s.abandoned.fetch_add(1, .AcqRel) >= 2
             let timeout = error_line(.Some(id), Failure { code: "timeout", message: "$action timed out" })

@@ -20,10 +20,11 @@ void cu_enumerate(CuList *rows, bool catalog, int64_t target, uint64_t token) {
         cu_append(rows, NULL, "/Applications/Fixture.app", "Fixture", "");
         return;
     }
+    int width = mode("stream-4k") ? 3840 : mode("stream-hd") || mode("stream-cancel") ? 1920 : 320;
     for (int id = 17; id <= 18; id++) {
         CuWindow w = {.id = id,
                       .pid = 30,
-                      .frame = {-40, 7, 320, 180},
+                      .frame = {-40, 7, width, width * 9 / 16},
                       .flags = atomic_load(&front) == (unsigned)id ? CU_FOREGROUND : 0};
         cu_append(rows, &w, "/Applications/Fixture.app", "Fixture", id == 17 ? "Editor" : "Other");
     }
@@ -62,6 +63,26 @@ int32_t cu_grab(CuFrame *f, const CuWindow *w, int32_t method, uint64_t token) {
         return CU_CAPTURE_FAILED;
     }
     if (!cu_pixels(f, w->frame.width, w->frame.height)) return CU_CAPTURE_FAILED;
+    if (mode("stream-hd") || mode("stream-4k") || mode("stream-cancel")) {
+        // High-entropy synthetic BGRA keeps the lossless image over 4 MiB.
+        uint32_t state = 1234567;
+        for (size_t i = 0; i < (size_t)f->width * f->height; ++i) {
+            state = state * 1664525u + 1013904223u;
+            uint8_t *pixel = f->pixels + i * 4;
+            pixel[0] = (uint8_t)(state >> 8);
+            pixel[1] = (uint8_t)(state >> 16);
+            pixel[2] = (uint8_t)(state >> 24);
+            pixel[3] = 255;
+        }
+        if (mode("stream-cancel") && !attempt) {
+            fputs("mock-frame-pending\n", stderr);
+            fflush(stderr);
+            for (int j = 0; j < 200 && !pc_cu_cancelled(token); ++j)
+                tick();
+            return CU_CAPTURE_FAILED;
+        }
+        return method == CU_CG ? CU_CG : CU_SCK;
+    }
     memset(f->pixels, 0, (size_t)f->width * f->height * 4);
     if ((mode("early-missing") && attempt == 2) || (mode("early-change") && attempt == 1))
         f->pixels[4 * (40 * f->width + 30)] = 127;

@@ -17,27 +17,27 @@ priv fn can_degrade(options: Observation, error: Failure) -> bool {
     options.text && (error.code == "capture_failed" || error.code == "permission_denied")
 }
 
-priv fn add_capture(frame: Frame, window: Rect, options: Observation, mut notes: Vec<str>) -> str
+priv fn add_capture(frame: Frame, window: Rect, options: Observation, mut notes: Vec<str>) -> Payload
     needs { Desktop } fails { Failure } {
     let shot = encode_shot(frame,window,options)?
     for note in frame.notes { notes.push(note.clone()) }
     if !shot.note.is_empty() { notes.push(shot.note) }
-    shot.json
+    shot.body
 }
 
-priv fn screenshot(b: Backend, w: Window, options: Observation, token: u64, mut notes: Vec<str>) -> str
+priv fn screenshot(b: Backend, w: Window, options: Observation, token: u64, mut notes: Vec<str>) -> Payload
     needs { Desktop, Tokens } fails { Failure } {
-    if !options.screenshot { return "" }
+    if !options.screenshot { return Payload {} }
     let frame = capture_frame(b,w,token) catch { error => {
         if !can_degrade(options,error) { fail error }
         notes.push("capture_failed: ${error.message}")
-        return ""
+        return Payload {}
     } }
     defer Desktop.drop_frame(frame.handle)
     add_capture(frame,w.info.frame,options,mut notes)?
 }
 
-priv fn window_state(b: Backend, w: Window, options: Observation, token: u64) -> str
+priv fn window_state(b: Backend, w: Window, options: Observation, token: u64) -> Payload
     needs { Desktop, Tokens, std.sys.Clock } fails { Failure } {
     let notes: Vec<str> = []
     if w.source == "cg" && probe(b.persistent).locked { notes.push("screen_locked") }
@@ -51,5 +51,7 @@ priv fn window_state(b: Backend, w: Window, options: Observation, token: u64) ->
         publish(b,move s)
     }
     check_cancel(token)?
-    "{\"window\":${window_json(w)},\"mode\":\"passive\",\"notes\":${std.json.encode(notes)},\"screenshots\":[$image],\"accessibility\":$tree}"
+    let before = "{\"window\":${window_json(w)},\"mode\":\"passive\",\"notes\":${std.json.encode(notes)},\"screenshots\":["
+    let after = "],\"accessibility\":$tree}"
+    wrap_payload(before,move image,after)
 }

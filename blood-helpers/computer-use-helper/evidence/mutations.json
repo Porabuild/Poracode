@@ -1391,12 +1391,12 @@
       "testSha256": "e0ccb17ee02f95ec02479f13733bc91a4d7cee1ffe3b2016fb5fb7db73ef87fc"
     },
     "blood.bad-envelope": {
-      "mutantSha256": "6e3cf76c1b495041298b74e446f48f2ddd6ab2b9fec5a883e99fba770eaddc0d",
+      "mutantSha256": "39862b3075e0cf9a1b4dc3ac81951a0bb8f80daa7a80f93a3f4c02d9d3961767",
       "obligations": [
         "rustTests/src/host/mod.rs::host_answers_malformed_unknown_and_shutdown_requests"
       ],
       "path": "protocol/envelope.blood",
-      "sourceSha256": "c8c4446c6575fd5b6aa3f59245efb93e5ee91986d1e53a05f1811ec52e25bb6d",
+      "sourceSha256": "0b939101cbe5dbc6126b2f278a20e08fce79fdab5a78e1697c003173e0e9970a",
       "test": "request envelopes are strict, preserve Unicode and salvage only numeric ids",
       "testPath": "protocol/contract_tests.blood",
       "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
@@ -1506,15 +1506,15 @@
       "sourceSha256": "f152fdc87b544678f657279690f58f9a0b44526c7b2c602408b61cad12b2546e",
       "test": "capture policy checks permissions and locked state before the capture method",
       "testPath": "capture/frame_tests.blood",
-      "testSha256": "92102743ca9052fca0929afd482d8be6eac8fa8af19af21b1d5b336299460032"
+      "testSha256": "5d2cae02a1e528040b730879b9fcfbe4125e70502f2756694678f2522021baf5"
     },
     "blood.capture-only": {
-      "mutantSha256": "0a1df8acfc62bcf592c66e0a50a1cd1c259e422e4925a42db25c4b3627aa35f5",
+      "mutantSha256": "7ff76ac58e425fd4c12026609ad9b71b912f75fbbcceb09cd0d1f1e01918b9c2",
       "obligations": [
         "rustTests/src/host/dispatcher.rs::still_fails_when_only_a_screenshot_was_requested"
       ],
       "path": "host/observe.blood",
-      "sourceSha256": "bbccf1be110bdc5acb113a65576f0f13fc1fcb1c8e8be316491f85b682d9d2fa",
+      "sourceSha256": "98a07ff1d93c3e6b5d1d040d229b84cfd582d70b4821a4961f690fe50c35fc75",
       "test": "host degrades only permission or capture failures with text requested",
       "testPath": "elements/cache_tests.blood",
       "testSha256": "974a570d4f6152b7303f37f44a9910faf9daeaaf6541a39020b5650ec6064bda"
@@ -1529,7 +1529,7 @@
       "sourceSha256": "f152fdc87b544678f657279690f58f9a0b44526c7b2c602408b61cad12b2546e",
       "test": "capture policy checks permissions and locked state before the capture method",
       "testPath": "capture/frame_tests.blood",
-      "testSha256": "92102743ca9052fca0929afd482d8be6eac8fa8af19af21b1d5b336299460032"
+      "testSha256": "5d2cae02a1e528040b730879b9fcfbe4125e70502f2756694678f2522021baf5"
     },
     "blood.capture-reason": {
       "mutantSha256": "790ddb484833aac9a593a503e4377dc9199411cefa9c86cf59c11b45632478e3",
@@ -1540,7 +1540,7 @@
       "sourceSha256": "f152fdc87b544678f657279690f58f9a0b44526c7b2c602408b61cad12b2546e",
       "test": "capture policy checks permissions and locked state before the capture method",
       "testPath": "capture/frame_tests.blood",
-      "testSha256": "92102743ca9052fca0929afd482d8be6eac8fa8af19af21b1d5b336299460032"
+      "testSha256": "5d2cae02a1e528040b730879b9fcfbe4125e70502f2756694678f2522021baf5"
     },
     "blood.catalog": {
       "mutantSha256": "464b56654b3939f11e30ceed3ddd62b1c8ab8259b28ee12988d964aed48f34c3",
@@ -2124,7 +2124,7 @@
       "sourceSha256": "80c28ce24b38806c5e8eb6f4a65fccf557dcc0930f07a28cb6a3ebf0de02ab76",
       "test": "opaque BGRA shape, uniform, crop and every-pixel checks",
       "testPath": "capture/frame_tests.blood",
-      "testSha256": "92102743ca9052fca0929afd482d8be6eac8fa8af19af21b1d5b336299460032"
+      "testSha256": "5d2cae02a1e528040b730879b9fcfbe4125e70502f2756694678f2522021baf5"
     },
     "blood.frame-clamp": {
       "mutantSha256": "c2404bff9b08d9f5af07b86d6eba32b351153dc3088bb81fd456ea125d127c8a",
@@ -2332,7 +2332,7 @@
       "sourceSha256": "80c28ce24b38806c5e8eb6f4a65fccf557dcc0930f07a28cb6a3ebf0de02ab76",
       "test": "opaque BGRA shape, uniform, crop and every-pixel checks",
       "testPath": "capture/frame_tests.blood",
-      "testSha256": "92102743ca9052fca0929afd482d8be6eac8fa8af19af21b1d5b336299460032"
+      "testSha256": "5d2cae02a1e528040b730879b9fcfbe4125e70502f2756694678f2522021baf5"
     },
     "blood.hello-name": {
       "mutantSha256": "8ae5d47cc4cf57cc896472cf9a12accd72a31bcb082da2bb86ef9b0b3cf3103c",
@@ -2402,10 +2402,10 @@
       "testSha256": "e0ccb17ee02f95ec02479f13733bc91a4d7cee1ffe3b2016fb5fb7db73ef87fc"
     },
     "blood.id-salvage": {
-      "mutantSha256": "1550fb405ee285d9bfadd2f507c3607cd25e3fd49e77face26ba3755d0bf4cd4",
+      "mutantSha256": "21b60f659c4e7c4da4f0641ee80ed9dfa0219cadf93c8196eeb1f7c05e3e187a",
       "obligations": ["rustTests/src/protocol/mod.rs::malformed_line_salvages_id"],
       "path": "protocol/envelope.blood",
-      "sourceSha256": "c8c4446c6575fd5b6aa3f59245efb93e5ee91986d1e53a05f1811ec52e25bb6d",
+      "sourceSha256": "0b939101cbe5dbc6126b2f278a20e08fce79fdab5a78e1697c003173e0e9970a",
       "test": "request envelopes are strict, preserve Unicode and salvage only numeric ids",
       "testPath": "protocol/contract_tests.blood",
       "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
@@ -2476,12 +2476,12 @@
       "testSha256": "b9b3a259a61f71d5c7dbc787b52a6cc0e97fbe935cdbb39b0f56a4de48e20c78"
     },
     "blood.lane": {
-      "mutantSha256": "939e2b87ab7cee5e7c6efcba0f2f15060b3ca495563f58048c3be454c1c1659b",
+      "mutantSha256": "a9dc8e4c3c03b9cec5be6ee73d4ddf3b0122e1e1382a7565cfbec95f60d26389",
       "obligations": [
         "rustTests/src/host/dispatcher.rs::locked_use_begin_holds_the_input_lane_and_end_does_not"
       ],
       "path": "host/lanes.blood",
-      "sourceSha256": "01b8a84b54f16200deb2453d5a7f92b17fbfe7be820360137d013387b42bf67d",
+      "sourceSha256": "22684eb54ea97aaf23a78d9a03bb1b09ce04e63d142529aef14dc1e3f5cc7eb4",
       "test": "host degrades only permission or capture failures with text requested",
       "testPath": "elements/cache_tests.blood",
       "testSha256": "974a570d4f6152b7303f37f44a9910faf9daeaaf6541a39020b5650ec6064bda"
@@ -2620,10 +2620,10 @@
       "testSha256": "e0ccb17ee02f95ec02479f13733bc91a4d7cee1ffe3b2016fb5fb7db73ef87fc"
     },
     "blood.line": {
-      "mutantSha256": "519b5702ab869e9804818e932a9b9f4ad1ad05ae83ebd07b54abe62c3958f909",
+      "mutantSha256": "0a482afa26a8a77fcb5daf38e0a34fcf14b66da174acb69bf14c5c1dab7e8cbd",
       "obligations": ["rustTests/src/protocol/mod.rs::response_line_is_single_line_json"],
       "path": "protocol/envelope.blood",
-      "sourceSha256": "c8c4446c6575fd5b6aa3f59245efb93e5ee91986d1e53a05f1811ec52e25bb6d",
+      "sourceSha256": "0b939101cbe5dbc6126b2f278a20e08fce79fdab5a78e1697c003173e0e9970a",
       "test": "host reports unknown actions and preserves the exact recovery sentence",
       "testPath": "protocol/wire_tests.blood",
       "testSha256": "bb9eb40f11ebca322ba8bb08c174bdef2a27dc262ed6be795c93252c6470f7cf"
@@ -2652,12 +2652,12 @@
       "testSha256": "b9b3a259a61f71d5c7dbc787b52a6cc0e97fbe935cdbb39b0f56a4de48e20c78"
     },
     "blood.lock-lane": {
-      "mutantSha256": "793911c9961a8b42e3ba5dd8d4117371e9edd55e32fe256dbfb072c4c49d1761",
+      "mutantSha256": "aa4001980aa54b83418f48e27d14bc7368a1c4e1b81f453cc755b7b2122f6039",
       "obligations": [
         "rustTests/src/host/dispatcher.rs::locked_use_begin_holds_the_input_lane_and_end_does_not"
       ],
       "path": "host/lanes.blood",
-      "sourceSha256": "01b8a84b54f16200deb2453d5a7f92b17fbfe7be820360137d013387b42bf67d",
+      "sourceSha256": "22684eb54ea97aaf23a78d9a03bb1b09ce04e63d142529aef14dc1e3f5cc7eb4",
       "test": "host degrades only permission or capture failures with text requested",
       "testPath": "elements/cache_tests.blood",
       "testSha256": "974a570d4f6152b7303f37f44a9910faf9daeaaf6541a39020b5650ec6064bda"
@@ -2746,12 +2746,12 @@
       "testSha256": "5632ce5690be5cc6be0a5eb7bf5f4cb4225b5f8e3046598d34e974fb4fbad73f"
     },
     "blood.no-partial-cancel": {
-      "mutantSha256": "abcc7dbc42981a66f8f8651e43811356a9bebc76185b0f5d76715628729ff187",
+      "mutantSha256": "2ee2ad5f5eea360c6342f2d1d6e7e471e8d4948e2c812d10370a8e9da9bb1598",
       "obligations": [
         "rustTests/src/host/dispatcher.rs::never_degrades_a_cancellation_into_a_partial_observation"
       ],
       "path": "host/observe.blood",
-      "sourceSha256": "bbccf1be110bdc5acb113a65576f0f13fc1fcb1c8e8be316491f85b682d9d2fa",
+      "sourceSha256": "98a07ff1d93c3e6b5d1d040d229b84cfd582d70b4821a4961f690fe50c35fc75",
       "test": "host degrades only permission or capture failures with text requested",
       "testPath": "elements/cache_tests.blood",
       "testSha256": "974a570d4f6152b7303f37f44a9910faf9daeaaf6541a39020b5650ec6064bda"
@@ -2769,19 +2769,19 @@
       "testSha256": "6cb309a2589357679b4d7d09aab82baeaedec22cd6d7517f65241a938aa8e316"
     },
     "blood.note": {
-      "mutantSha256": "03bf781c25b7ffcdc9499557cc44c26631af8f49f3a0c68bc7e5847334393ed2",
+      "mutantSha256": "46cc5acc0d98fad270776cc0d6610254bb0bbb0dc7394d5cf035544524a6db54",
       "obligations": ["rustTests/src/capture/mod.rs::encodes_jpeg_with_downscale_and_note"],
       "path": "capture/encode.blood",
-      "sourceSha256": "6a9797cc935ad90afa7caac8d5f087e465dd025782c805a9cf6dcea1bb9af121",
+      "sourceSha256": "0e3d72877fef7b7760e4cb781f50a3bc33b683fe79b08cd79835e8d3293e707c",
       "test": "native JPEG and PNG encoders preserve window units and orientation metadata",
       "testPath": "capture/frame_tests.blood",
-      "testSha256": "92102743ca9052fca0929afd482d8be6eac8fa8af19af21b1d5b336299460032"
+      "testSha256": "5d2cae02a1e528040b730879b9fcfbe4125e70502f2756694678f2522021baf5"
     },
     "blood.null-id": {
-      "mutantSha256": "da38c57cbfdb2ca144a54a312555f0635166524765dda81ae4ddab484ee9a667",
+      "mutantSha256": "7a9ea1959f88e994c9f94c8492ba6e61ad68846353388284bc899861339c4352",
       "obligations": ["rustTests/src/protocol/mod.rs::malformed_line_yields_null_id_error"],
       "path": "protocol/envelope.blood",
-      "sourceSha256": "c8c4446c6575fd5b6aa3f59245efb93e5ee91986d1e53a05f1811ec52e25bb6d",
+      "sourceSha256": "0b939101cbe5dbc6126b2f278a20e08fce79fdab5a78e1697c003173e0e9970a",
       "test": "request envelopes are strict, preserve Unicode and salvage only numeric ids",
       "testPath": "protocol/contract_tests.blood",
       "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
@@ -2805,12 +2805,12 @@
       "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
     },
     "blood.observe": {
-      "mutantSha256": "7e696fe1f2b9672ab75ca726cbdb4c3734886f0c672915203aefcde00d3ed111",
+      "mutantSha256": "1f198cf051f62ccfa3998cdae98dbf7af7f35e57ad8b82e1c17e2c6e6a238490",
       "obligations": [
         "rustTests/src/host/dispatcher.rs::returns_the_tree_with_a_capture_failed_note_when_capture_fails"
       ],
       "path": "host/observe.blood",
-      "sourceSha256": "bbccf1be110bdc5acb113a65576f0f13fc1fcb1c8e8be316491f85b682d9d2fa",
+      "sourceSha256": "98a07ff1d93c3e6b5d1d040d229b84cfd582d70b4821a4961f690fe50c35fc75",
       "test": "host degrades only permission or capture failures with text requested",
       "testPath": "elements/cache_tests.blood",
       "testSha256": "974a570d4f6152b7303f37f44a9910faf9daeaaf6541a39020b5650ec6064bda"
@@ -2930,12 +2930,12 @@
       "testSha256": "e0ccb17ee02f95ec02479f13733bc91a4d7cee1ffe3b2016fb5fb7db73ef87fc"
     },
     "blood.permission": {
-      "mutantSha256": "94895bad99080c21e305fe9972ac6437b24b672058df827356be43779f7a8bb7",
+      "mutantSha256": "96662416bce8f4e3b66f184368d05b7a0516849f1ca119e13dac984a014e58df",
       "obligations": [
         "rustTests/src/host/dispatcher.rs::degrades_for_a_denied_screen_recording_grant_too"
       ],
       "path": "host/observe.blood",
-      "sourceSha256": "bbccf1be110bdc5acb113a65576f0f13fc1fcb1c8e8be316491f85b682d9d2fa",
+      "sourceSha256": "98a07ff1d93c3e6b5d1d040d229b84cfd582d70b4821a4961f690fe50c35fc75",
       "test": "host degrades only permission or capture failures with text requested",
       "testPath": "elements/cache_tests.blood",
       "testSha256": "974a570d4f6152b7303f37f44a9910faf9daeaaf6541a39020b5650ec6064bda"
@@ -2985,7 +2985,7 @@
       "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
     },
     "blood.png": {
-      "mutantSha256": "bd809a3426d195fe7997bef10b2a401bfe23792a5f09d430b5967550a2e69910",
+      "mutantSha256": "1bb1d3f37d44917fcce78413f200d2f9514e585950e9b5e59f2b58d0e5768f24",
       "obligations": [
         "actions/get_window_state",
         "rustTests/src/capture/mod.rs::benchmark_screenshot_encoding",
@@ -2993,22 +2993,22 @@
         "rustTests/src/capture/mod.rs::encodes_png_without_downscale"
       ],
       "path": "capture/encode.blood",
-      "sourceSha256": "6a9797cc935ad90afa7caac8d5f087e465dd025782c805a9cf6dcea1bb9af121",
+      "sourceSha256": "0e3d72877fef7b7760e4cb781f50a3bc33b683fe79b08cd79835e8d3293e707c",
       "test": "native JPEG and PNG encoders preserve window units and orientation metadata",
       "testPath": "capture/frame_tests.blood",
-      "testSha256": "92102743ca9052fca0929afd482d8be6eac8fa8af19af21b1d5b336299460032"
+      "testSha256": "5d2cae02a1e528040b730879b9fcfbe4125e70502f2756694678f2522021baf5"
     },
     "blood.png-source": {
-      "mutantSha256": "778c89de08d3ab66a0740ee2366e24ad28a57776b3d49597b03093de88e162b9",
+      "mutantSha256": "46a7e9e32cfefd92e01c220d5aa60783f9b5f8c6c79c8ecb17ad2f2ed9c752db",
       "obligations": [
         "actions/get_window_state",
         "rustTests/src/capture/mod.rs::encodes_png_without_downscale"
       ],
       "path": "capture/encode.blood",
-      "sourceSha256": "6a9797cc935ad90afa7caac8d5f087e465dd025782c805a9cf6dcea1bb9af121",
+      "sourceSha256": "0e3d72877fef7b7760e4cb781f50a3bc33b683fe79b08cd79835e8d3293e707c",
       "test": "native JPEG and PNG encoders preserve window units and orientation metadata",
       "testPath": "capture/frame_tests.blood",
-      "testSha256": "92102743ca9052fca0929afd482d8be6eac8fa8af19af21b1d5b336299460032"
+      "testSha256": "5d2cae02a1e528040b730879b9fcfbe4125e70502f2756694678f2522021baf5"
     },
     "blood.pointer-scroll": {
       "mutantSha256": "44dda05d8766fbf64707efb30c7c5277a9a4555996ff6741e07b61bfb8f7973c",
@@ -3195,17 +3195,17 @@
       "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
     },
     "blood.retina": {
-      "mutantSha256": "50e6d072483b3da0ac22f89b0fd59471d1868f543621a5d948731fecd1c2e9e4",
+      "mutantSha256": "0126af9b85a1dd03033e707dac3fe3befcb58efcc0fda423f523138fdfb17a72",
       "obligations": [
         "rustTests/src/capture/mod.rs::encodes_jpeg_with_downscale_and_note",
         "rustTests/src/capture/mod.rs::retina_scale_is_one_when_downscaled_back_to_points",
         "rustTests/src/capture/mod.rs::retina_scale_is_relative_to_window_points"
       ],
       "path": "capture/encode.blood",
-      "sourceSha256": "6a9797cc935ad90afa7caac8d5f087e465dd025782c805a9cf6dcea1bb9af121",
+      "sourceSha256": "0e3d72877fef7b7760e4cb781f50a3bc33b683fe79b08cd79835e8d3293e707c",
       "test": "native JPEG and PNG encoders preserve window units and orientation metadata",
       "testPath": "capture/frame_tests.blood",
-      "testSha256": "92102743ca9052fca0929afd482d8be6eac8fa8af19af21b1d5b336299460032"
+      "testSha256": "5d2cae02a1e528040b730879b9fcfbe4125e70502f2756694678f2522021baf5"
     },
     "blood.retry": {
       "mutantSha256": "e1a0aee11c03bb368885fce6059fa18eab3b95862eb1264fca50404a1f40df9f",
@@ -3268,7 +3268,7 @@
       "sourceSha256": "f152fdc87b544678f657279690f58f9a0b44526c7b2c602408b61cad12b2546e",
       "test": "capture policy checks permissions and locked state before the capture method",
       "testPath": "capture/frame_tests.blood",
-      "testSha256": "92102743ca9052fca0929afd482d8be6eac8fa8af19af21b1d5b336299460032"
+      "testSha256": "5d2cae02a1e528040b730879b9fcfbe4125e70502f2756694678f2522021baf5"
     },
     "blood.screen-grant": {
       "mutantSha256": "1eb69391ccaa48b77d5f38610ae7bc0d1863ba89af5fdc19adc74280535a3c6e",
@@ -3379,12 +3379,12 @@
       "testSha256": "974a570d4f6152b7303f37f44a9910faf9daeaaf6541a39020b5650ec6064bda"
     },
     "blood.stale": {
-      "mutantSha256": "53e68fe72693ace2bfc14bb94b8ed06de08276fb3938b4383c3866e430311a00",
+      "mutantSha256": "fac9aad4728241057361cd1dad3cf17e3ea880b415e2a6255cfcfeb354efff79",
       "obligations": [
         "rustTests/tests/protocol_roundtrip.rs::preserves_window_unavailable_recovery_text"
       ],
       "path": "protocol/envelope.blood",
-      "sourceSha256": "c8c4446c6575fd5b6aa3f59245efb93e5ee91986d1e53a05f1811ec52e25bb6d",
+      "sourceSha256": "0b939101cbe5dbc6126b2f278a20e08fce79fdab5a78e1697c003173e0e9970a",
       "test": "host reports unknown actions and preserves the exact recovery sentence",
       "testPath": "protocol/wire_tests.blood",
       "testSha256": "bb9eb40f11ebca322ba8bb08c174bdef2a27dc262ed6be795c93252c6470f7cf"
@@ -3397,6 +3397,87 @@
       "test": "all entry flags are parsed before choosing the operation",
       "testPath": "protocol/arguments_tests.blood",
       "testSha256": "875cd62e38f8afd530ea07bbabecc3579bf9bc440dd76dda72d2a140d37d84cc"
+    },
+    "blood.stream-accounting": {
+      "mutantSha256": "2ed981ef32c3d971b9c2a29ecb29f077d26b500629c288aa6b2044ac5964b5d8",
+      "obligations": ["actions/get_window_state"],
+      "path": "protocol/payload.blood",
+      "sourceSha256": "0085fa3ae8cd74f48bf39c9af019b035e70a4217334e1064d0ad83dd04d3314b",
+      "test": "screenshots up to four MiB are inline and the very next byte streams",
+      "testPath": "protocol/payload_tests.blood",
+      "testSha256": "eec6f33edda4f4252b23fbd6608e8e939b73ea01862fa9694cc0debace1e4b6f"
+    },
+    "blood.stream-block": {
+      "mutantSha256": "1d63ebdf927f6c84c550e61d694b9c2fd4025ceb28309ceb77b12ac6482d4dbd",
+      "obligations": ["actions/get_window_state"],
+      "path": "protocol/payload.blood",
+      "sourceSha256": "0085fa3ae8cd74f48bf39c9af019b035e70a4217334e1064d0ad83dd04d3314b",
+      "test": "screen chunks use complete base64 triples and only pad at the end",
+      "testPath": "protocol/payload_tests.blood",
+      "testSha256": "eec6f33edda4f4252b23fbd6608e8e939b73ea01862fa9694cc0debace1e4b6f"
+    },
+    "blood.stream-budget": {
+      "mutantSha256": "e374c6266f747c0cc365c5a342ff652bb79132caf11475e2f2b9dc0bc5b1039b",
+      "obligations": ["actions/get_window_state"],
+      "path": "protocol/payload.blood",
+      "sourceSha256": "0085fa3ae8cd74f48bf39c9af019b035e70a4217334e1064d0ad83dd04d3314b",
+      "test": "image output accounting includes metadata and the NDJSON terminator",
+      "testPath": "protocol/payload_tests.blood",
+      "testSha256": "eec6f33edda4f4252b23fbd6608e8e939b73ea01862fa9694cc0debace1e4b6f"
+    },
+    "blood.stream-data": {
+      "mutantSha256": "589c8f0d5ac648035569f17eab54a3331765556fc697e98fad5ff2a9bdf10dbb",
+      "obligations": ["actions/get_window_state"],
+      "path": "protocol/payload.blood",
+      "sourceSha256": "0085fa3ae8cd74f48bf39c9af019b035e70a4217334e1064d0ad83dd04d3314b",
+      "test": "screenshots up to four MiB are inline and the very next byte streams",
+      "testPath": "protocol/payload_tests.blood",
+      "testSha256": "eec6f33edda4f4252b23fbd6608e8e939b73ea01862fa9694cc0debace1e4b6f"
+    },
+    "blood.stream-envelope": {
+      "mutantSha256": "4ab3c9bb27dbf9e0c64fbc4e84ca8d86f5dd1aec7e423de6830470f8b387d211",
+      "obligations": ["actions/get_window_state"],
+      "path": "protocol/envelope.blood",
+      "sourceSha256": "0b939101cbe5dbc6126b2f278a20e08fce79fdab5a78e1697c003173e0e9970a",
+      "test": "a screenshot that cannot fit the host buffer fails before emitting its prefix",
+      "testPath": "protocol/payload_tests.blood",
+      "testSha256": "eec6f33edda4f4252b23fbd6608e8e939b73ea01862fa9694cc0debace1e4b6f"
+    },
+    "blood.stream-newline": {
+      "mutantSha256": "a85c24e1d69e52cb698927c895af590c127beb9443cbc391d77fff6b17f8504f",
+      "obligations": ["actions/get_window_state"],
+      "path": "host/stdio.blood",
+      "sourceSha256": "f1991cbfabe78a4d4ca466dea03b57796d08f30083698cec0419245f27632499",
+      "test": "screenshots up to four MiB are inline and the very next byte streams",
+      "testPath": "protocol/payload_tests.blood",
+      "testSha256": "eec6f33edda4f4252b23fbd6608e8e939b73ea01862fa9694cc0debace1e4b6f"
+    },
+    "blood.stream-tail": {
+      "mutantSha256": "b794b9c53d3fbb9411572b531302189f194c8733b6d5f6247e8fa2e1a25a2d6d",
+      "obligations": ["actions/get_window_state"],
+      "path": "protocol/payload.blood",
+      "sourceSha256": "0085fa3ae8cd74f48bf39c9af019b035e70a4217334e1064d0ad83dd04d3314b",
+      "test": "screen chunks use complete base64 triples and only pad at the end",
+      "testPath": "protocol/payload_tests.blood",
+      "testSha256": "eec6f33edda4f4252b23fbd6608e8e939b73ea01862fa9694cc0debace1e4b6f"
+    },
+    "blood.stream-threshold": {
+      "mutantSha256": "364acc92f9cc7fd85095e2d16669001590eee86014fa1478476679375d8850f9",
+      "obligations": ["actions/get_window_state"],
+      "path": "protocol/payload.blood",
+      "sourceSha256": "0085fa3ae8cd74f48bf39c9af019b035e70a4217334e1064d0ad83dd04d3314b",
+      "test": "screenshots up to four MiB are inline and the very next byte streams",
+      "testPath": "protocol/payload_tests.blood",
+      "testSha256": "eec6f33edda4f4252b23fbd6608e8e939b73ea01862fa9694cc0debace1e4b6f"
+    },
+    "blood.stream-tree": {
+      "mutantSha256": "99181db3f05eba1afe449adeb14d22db0204b0b5ec05adcdb1505ec3dd892e27",
+      "obligations": ["actions/get_window_state"],
+      "path": "protocol/envelope.blood",
+      "sourceSha256": "0b939101cbe5dbc6126b2f278a20e08fce79fdab5a78e1697c003173e0e9970a",
+      "test": "the host limit covers the envelope, image, tree and newline exactly",
+      "testPath": "protocol/payload_tests.blood",
+      "testSha256": "eec6f33edda4f4252b23fbd6608e8e939b73ea01862fa9694cc0debace1e4b6f"
     },
     "blood.thread-id": {
       "mutantSha256": "1747d906d2411b205f2b2de82913b5226f527535e11174a88ceb6550b2109952",
@@ -3514,13 +3595,13 @@
       "testSha256": "974a570d4f6152b7303f37f44a9910faf9daeaaf6541a39020b5650ec6064bda"
     },
     "blood.u64-id": {
-      "mutantSha256": "96ac2683ae74606032749a275e032fc8cc7c0c5d9fdc09e8e0d607f78ab807c3",
+      "mutantSha256": "2451312f84e786cc0e4e0078d3c267a5ec322dc5028519815c1ede9a614ea67d",
       "obligations": [
         "actions/cancel",
         "rustTests/src/protocol/mod.rs::malformed_line_salvages_id"
       ],
       "path": "protocol/envelope.blood",
-      "sourceSha256": "c8c4446c6575fd5b6aa3f59245efb93e5ee91986d1e53a05f1811ec52e25bb6d",
+      "sourceSha256": "0b939101cbe5dbc6126b2f278a20e08fce79fdab5a78e1697c003173e0e9970a",
       "test": "request envelopes are strict, preserve Unicode and salvage only numeric ids",
       "testPath": "protocol/contract_tests.blood",
       "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
@@ -3544,7 +3625,7 @@
       "sourceSha256": "80c28ce24b38806c5e8eb6f4a65fccf557dcc0930f07a28cb6a3ebf0de02ab76",
       "test": "opaque BGRA shape, uniform, crop and every-pixel checks",
       "testPath": "capture/frame_tests.blood",
-      "testSha256": "92102743ca9052fca0929afd482d8be6eac8fa8af19af21b1d5b336299460032"
+      "testSha256": "5d2cae02a1e528040b730879b9fcfbe4125e70502f2756694678f2522021baf5"
     },
     "blood.unknown": {
       "mutantSha256": "3971b0d78ef0890d899ea667c23a3667a48a46e77155f0827f76b850c07341c1",
@@ -3767,7 +3848,7 @@
     },
     "mock.abort": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a",
         "tests/mock_host.py": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
@@ -3787,7 +3868,7 @@
     },
     "mock.abort-validation": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a",
         "tests/mock_host.py": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
@@ -3805,7 +3886,7 @@
     },
     "mock.active": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a",
         "tests/mock_host.py": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
@@ -3824,7 +3905,7 @@
     },
     "mock.active-app": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a"
       },
@@ -3841,7 +3922,7 @@
     },
     "mock.app-overlay": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a"
       },
@@ -3861,7 +3942,7 @@
     },
     "mock.ax-permission": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a"
       },
@@ -3877,7 +3958,7 @@
     },
     "mock.browser-cache": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a"
       },
@@ -3893,7 +3974,7 @@
     },
     "mock.browser-retry": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a"
       },
@@ -3909,7 +3990,7 @@
     },
     "mock.browser-tree": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a"
       },
@@ -3926,7 +4007,7 @@
     },
     "mock.bus-error": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a"
       },
@@ -3940,21 +4021,21 @@
     },
     "mock.cancel": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a"
       },
-      "mutantSha256": "4cce2da93c2260ae968c70b7addd41da34282e5319d4269496ec40438274d692",
+      "mutantSha256": "ce5375ae84e9702755bf9462c2e281495c8e206cdbbd8e3e133cf227c602b97a",
       "obligations": ["actions/cancel"],
       "path": "host/stdio.blood",
-      "sourceSha256": "caefaf1dafcf6075a0e3a0712573faac13ff8c7adff13b19fd3163d79cebbbdd",
+      "sourceSha256": "f1991cbfabe78a4d4ca466dea03b57796d08f30083698cec0419245f27632499",
       "test": "lanes",
       "testPath": "tests/mock_host.py",
       "testSha256": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
     },
     "mock.capture-denied": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a"
       },
@@ -3971,7 +4052,7 @@
     },
     "mock.click-boundary": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a"
       },
@@ -3989,23 +4070,23 @@
     },
     "mock.congested": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a",
         "tests/guard_cases.py": "564b9527878520b5a4d6945b90351f51766ab45a819d315365a622993366aab2",
         "tests/mock_host.py": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
       },
-      "mutantSha256": "07d3cfb813d9b2c9b8fd85dbaf45a641fe649f8a79eec0bc8ebfde3b06152c58",
+      "mutantSha256": "5a740f93800988011309b77cb8ea4ea485a84e84740e4c84e70348f7043f95a9",
       "obligations": ["actions/cancel"],
       "path": "host/lanes.blood",
-      "sourceSha256": "01b8a84b54f16200deb2453d5a7f92b17fbfe7be820360137d013387b42bf67d",
+      "sourceSha256": "22684eb54ea97aaf23a78d9a03bb1b09ce04e63d142529aef14dc1e3f5cc7eb4",
       "test": "congested_guard",
       "testPath": "tests/retirement.py",
       "testSha256": "8c8397949437bfaf97e7cc5258f09d7cd1053309323a761b37ff854b95be679d"
     },
     "mock.consume": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a",
         "tests/mock_host.py": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
@@ -4024,7 +4105,7 @@
     },
     "mock.dim": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a",
         "tests/mock_host.py": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
@@ -4043,7 +4124,7 @@
     },
     "mock.disconnect": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a",
         "tests/mock_host.py": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
@@ -4061,7 +4142,7 @@
     },
     "mock.duplicate": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a"
       },
@@ -4075,7 +4156,7 @@
     },
     "mock.effect-baseline": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a"
       },
@@ -4091,7 +4172,7 @@
     },
     "mock.effect-denied": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a"
       },
@@ -4107,7 +4188,7 @@
     },
     "mock.effect-early": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a"
       },
@@ -4124,7 +4205,7 @@
     },
     "mock.effect-retry": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a"
       },
@@ -4140,7 +4221,7 @@
     },
     "mock.end-outcome": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a",
         "tests/mock_host.py": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
@@ -4159,7 +4240,7 @@
     },
     "mock.fallback": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a"
       },
@@ -4176,7 +4257,7 @@
     },
     "mock.first-effect": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a"
       },
@@ -4192,7 +4273,7 @@
     },
     "mock.guard-start": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a",
         "tests/mock_host.py": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
@@ -4209,7 +4290,7 @@
     },
     "mock.invoke": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a"
       },
@@ -4226,7 +4307,7 @@
     },
     "mock.last-end": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a",
         "tests/mock_host.py": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
@@ -4246,41 +4327,41 @@
     },
     "mock.line-boundary": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a"
       },
-      "mutantSha256": "03a85b0bc9e7c74652a3608844a455070aa7e920451d582dc90db947ce029e07",
+      "mutantSha256": "41b92c6447d7ae08cc1b9d30d6c20870d5b73400953ed650e711e4e188e03884",
       "obligations": [
         "actions/shutdown",
         "rustTests/src/host/writer.rs::preserves_line_boundaries_under_concurrent_producers",
         "rustTests/src/protocol/mod.rs::response_line_is_single_line_json"
       ],
       "path": "host/stdio.blood",
-      "sourceSha256": "caefaf1dafcf6075a0e3a0712573faac13ff8c7adff13b19fd3163d79cebbbdd",
+      "sourceSha256": "f1991cbfabe78a4d4ca466dea03b57796d08f30083698cec0419245f27632499",
       "test": "lanes",
       "testPath": "tests/mock_host.py",
       "testSha256": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
     },
     "mock.locked-note": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a"
       },
-      "mutantSha256": "b028aa53ea85c091137f06b4d8b9e7aa596e84a7fe2c1109ddeb981e451fd0b8",
+      "mutantSha256": "567824405893de21043165702ea3a4966069b1c079970c17d55acc008bf9dde2",
       "obligations": [
         "rustTests/src/backend/macos/session.rs::locked_sessions_annotate_passive_results"
       ],
       "path": "host/observe.blood",
-      "sourceSha256": "bbccf1be110bdc5acb113a65576f0f13fc1fcb1c8e8be316491f85b682d9d2fa",
+      "sourceSha256": "98a07ff1d93c3e6b5d1d040d229b84cfd582d70b4821a4961f690fe50c35fc75",
       "test": "observations",
       "testPath": "tests/mock_host.py",
       "testSha256": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
     },
     "mock.max-session": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a",
         "tests/mock_host.py": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
@@ -4297,7 +4378,7 @@
     },
     "mock.node-cycle": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a"
       },
@@ -4313,7 +4394,7 @@
     },
     "mock.occupied": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a",
         "tests/mock_host.py": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
@@ -4330,7 +4411,7 @@
     },
     "mock.page-remember": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a"
       },
@@ -4346,7 +4427,7 @@
     },
     "mock.page-wait": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a"
       },
@@ -4362,7 +4443,7 @@
     },
     "mock.pause-persist": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a",
         "tests/mock_host.py": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
@@ -4382,7 +4463,7 @@
     },
     "mock.pause-reopen": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a",
         "tests/mock_host.py": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
@@ -4403,7 +4484,7 @@
     },
     "mock.pause-resume": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a",
         "tests/mock_host.py": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
@@ -4422,7 +4503,7 @@
     },
     "mock.queue-end": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a",
         "tests/mock_host.py": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
@@ -4437,7 +4518,7 @@
     },
     "mock.queue-error": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a",
         "tests/guard_cases.py": "564b9527878520b5a4d6945b90351f51766ab45a819d315365a622993366aab2",
@@ -4453,7 +4534,7 @@
     },
     "mock.queue-oversized": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a",
         "tests/mock_host.py": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
@@ -4468,41 +4549,41 @@
     },
     "mock.queued-begin": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a",
         "tests/mock_host.py": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
       },
-      "mutantSha256": "8887e35acf1302955c77f851467bf7af00cb46afcce507e1e2028e381ccda721",
+      "mutantSha256": "6d6db78b5fa6390a559fbc59feab73af02c59a42612431674a381a09efcc3fbf",
       "obligations": [
         "actions/locked_use_end",
         "rustTests/src/host/dispatcher.rs::locked_use_begin_holds_the_input_lane_and_end_does_not"
       ],
       "path": "host/lanes.blood",
-      "sourceSha256": "01b8a84b54f16200deb2453d5a7f92b17fbfe7be820360137d013387b42bf67d",
+      "sourceSha256": "22684eb54ea97aaf23a78d9a03bb1b09ce04e63d142529aef14dc1e3f5cc7eb4",
       "test": "guard_lifetime",
       "testPath": "tests/guard_cases.py",
       "testSha256": "564b9527878520b5a4d6945b90351f51766ab45a819d315365a622993366aab2"
     },
     "mock.recycle": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a",
         "tests/guard_cases.py": "564b9527878520b5a4d6945b90351f51766ab45a819d315365a622993366aab2",
         "tests/mock_host.py": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
       },
-      "mutantSha256": "9a066da3cd4b383af91ad714adb25d2a16a5cf3f70f1e85f707fd405686ebd29",
+      "mutantSha256": "3a52131d968876995d520b8f538de01051964d341ac25c3d6a72c966f796ea77",
       "obligations": ["actions/shutdown"],
       "path": "host/lanes.blood",
-      "sourceSha256": "01b8a84b54f16200deb2453d5a7f92b17fbfe7be820360137d013387b42bf67d",
+      "sourceSha256": "22684eb54ea97aaf23a78d9a03bb1b09ce04e63d142529aef14dc1e3f5cc7eb4",
       "test": "abandoned_guard",
       "testPath": "tests/retirement.py",
       "testSha256": "8c8397949437bfaf97e7cc5258f09d7cd1053309323a761b37ff854b95be679d"
     },
     "mock.relocation": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a",
         "tests/mock_host.py": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
@@ -4520,7 +4601,7 @@
     },
     "mock.relock-fence": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a",
         "tests/mock_host.py": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
@@ -4538,7 +4619,7 @@
     },
     "mock.shell": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a"
       },
@@ -4554,11 +4635,11 @@
     },
     "mock.shutdown": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a"
       },
-      "mutantSha256": "31482a7e37c741a5b82a9a1b1c2473d196a0cf3f7753d32574e72e460db0e6d3",
+      "mutantSha256": "ebedf10b99849b06e435b232affae944c1c91332393fd3d06b70c9260401783f",
       "obligations": [
         "actions/shutdown",
         "rustTests/src/backend/macos/locked_use/engine.rs::shutdown_relocks_stops_serving_and_refuses_later_begins",
@@ -4566,14 +4647,14 @@
         "rustTests/tests/protocol_roundtrip.rs::replays_protocol_v1_fixture"
       ],
       "path": "host/stdio.blood",
-      "sourceSha256": "caefaf1dafcf6075a0e3a0712573faac13ff8c7adff13b19fd3163d79cebbbdd",
+      "sourceSha256": "f1991cbfabe78a4d4ca466dea03b57796d08f30083698cec0419245f27632499",
       "test": "lanes",
       "testPath": "tests/mock_host.py",
       "testSha256": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
     },
     "mock.snapshot-order": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a"
       },
@@ -4587,7 +4668,7 @@
     },
     "mock.stop-poll": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a"
       },
@@ -4601,9 +4682,41 @@
       "testPath": "tests/mock_host.py",
       "testSha256": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
     },
+    "mock.stream-cancel": {
+      "inputs": {
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
+        "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
+        "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a",
+        "tests/mock_host.py": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3",
+        "tests/retirement.py": "8c8397949437bfaf97e7cc5258f09d7cd1053309323a761b37ff854b95be679d"
+      },
+      "mutantSha256": "d31b5214f8b6cee439676a5594ef9fe5ff74d7fe1305bd3df4f095b8c387103a",
+      "obligations": ["actions/cancel"],
+      "path": "host/lanes.blood",
+      "sourceSha256": "22684eb54ea97aaf23a78d9a03bb1b09ce04e63d142529aef14dc1e3f5cc7eb4",
+      "test": "cancel_frame",
+      "testPath": "tests/streaming.py",
+      "testSha256": "ff7d033365a5d861399f10d894c42a3f72823055b217f59153091fbb13db6944"
+    },
+    "mock.stream-order": {
+      "inputs": {
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
+        "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
+        "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a",
+        "tests/mock_host.py": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3",
+        "tests/retirement.py": "8c8397949437bfaf97e7cc5258f09d7cd1053309323a761b37ff854b95be679d"
+      },
+      "mutantSha256": "539db1423c0e5a2ddf41836cb7d61cdeb5b36e7115a55a4715f685556484ed7c",
+      "obligations": ["actions/get_window_state"],
+      "path": "host/stdio.blood",
+      "sourceSha256": "f1991cbfabe78a4d4ca466dea03b57796d08f30083698cec0419245f27632499",
+      "test": "mixed",
+      "testPath": "tests/streaming.py",
+      "testSha256": "ff7d033365a5d861399f10d894c42a3f72823055b217f59153091fbb13db6944"
+    },
     "mock.takeover": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a",
         "tests/mock_host.py": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
@@ -4622,7 +4735,7 @@
     },
     "mock.timeout": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a"
       },
@@ -4639,7 +4752,7 @@
     },
     "mock.uia-denial": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a"
       },
@@ -4653,7 +4766,7 @@
     },
     "mock.unavailable": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a",
         "tests/mock_host.py": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
@@ -4671,7 +4784,7 @@
     },
     "mock.unconsumed": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a",
         "tests/mock_host.py": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
@@ -4689,40 +4802,40 @@
     },
     "mock.unknown-snapshot": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a"
       },
-      "mutantSha256": "c9e3cbd97c7a10b109fefee143d03d350b5551fb37da48bb71355a3a1d535e5d",
+      "mutantSha256": "f45cf55f9448a058a7a1424ca7fd1fbd22d5752465a42e666c7e2037dcaaa865",
       "obligations": [
         "actions/find_elements",
         "rustTests/src/protocol/actions.rs::find_elements_serializes_stale_snapshot_as_a_normal_refusal"
       ],
       "path": "host/observe.blood",
-      "sourceSha256": "bbccf1be110bdc5acb113a65576f0f13fc1fcb1c8e8be316491f85b682d9d2fa",
+      "sourceSha256": "98a07ff1d93c3e6b5d1d040d229b84cfd582d70b4821a4961f690fe50c35fc75",
       "test": "elements",
       "testPath": "tests/mock_host.py",
       "testSha256": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
     },
     "mock.unread": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a",
         "tests/guard_cases.py": "564b9527878520b5a4d6945b90351f51766ab45a819d315365a622993366aab2",
         "tests/mock_host.py": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
       },
-      "mutantSha256": "a6206b21eaf0ab60e2f905ae60911264a27a535b8b10b0f3246b0aa89fcacdf5",
+      "mutantSha256": "d3b92b1466407a51ef05e8cdabdd1496479dcdd58a3c2643479afa4336ceb404",
       "obligations": ["actions/shutdown"],
       "path": "host/stdio.blood",
-      "sourceSha256": "caefaf1dafcf6075a0e3a0712573faac13ff8c7adff13b19fd3163d79cebbbdd",
+      "sourceSha256": "f1991cbfabe78a4d4ca466dea03b57796d08f30083698cec0419245f27632499",
       "test": "unread_guard",
       "testPath": "tests/retirement.py",
       "testSha256": "8c8397949437bfaf97e7cc5258f09d7cd1053309323a761b37ff854b95be679d"
     },
     "mock.window-scope": {
       "inputs": {
-        "backend/mock/desktop.c": "6f2d0ae59aa48cf854eabc6477cb1a104029cb4a14446957f116ea4fdf605c9b",
+        "backend/mock/desktop.c": "91087ecc16d34a4847185797f3306d585ebd29b2602f381c30788f2ce66ac042",
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a"
       },

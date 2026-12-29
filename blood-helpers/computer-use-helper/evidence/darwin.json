@@ -156,8 +156,8 @@
   "system": "Darwin",
   "arch": "arm64",
   "rust": "1179691c9496e70b1b96d849d6e040f111ea61bfb3ea0ada7d6db475c37cea3b",
-  "blood": "3257bb09090a2091c35a462cf43af2c7f81dcacf4caf0a9041fddc2b16370d97",
-  "source": "1ea6380e1a5a4bcb2e57081bac180fbb235d25cc6b9f7fa2b51a8d4b25bc05bb",
+  "blood": "9c0b8f6556d0796d843db7e06c55f6456c47be92ca62cb5a9c8395ebf9b4df03",
+  "source": "718476a96000b7189f9a5bc3cdfb7d8d43ed90aacc7d2763161dcb35bd76d7a5",
   "reference": "4a770cefe0bbce88e6f35a677a5694f5f000a72d1d7aafcd51c438937a001a24",
   "hostedWindow": false,
   "cases": {
@@ -234,7 +234,6 @@
     "stdio.burst": 512,
     "stdio.large": 2,
     "darwin.list_windows": 1,
-    "darwin.get_window": 3,
     "darwin.list_apps": 4,
     "darwin.missing-window": 2,
     "darwin.pause-v1": 9,
@@ -262,11 +261,11 @@
     "mock.invoke_element": 83,
     "mock.set_element_value": 83
   },
-  "total": 2400,
+  "total": 2397,
   "drivers": {
-    "rust": "14f9914643103cdf544865e34ec58cca5e5c593a4d462d718dd7e7469ca50e3e",
-    "blood": "f43c38750f87731d66a99c428914f1ac7dbd1a174aa55cc0cc7f72da9d58b917",
-    "mock": "2b472e62732dd5fa878cc9909f733c18b30563b7bec6a185efe3ddfe09a44ebd"
+    "rust": "9a1b9fec6c9fd0e99d2d3f4089bce9e7089d5e28b7c20fd8e13fb6eb7e5641f6",
+    "blood": "2b29e3b210dbc5cb8b52ed7865f736c94975be07cdcf2fab3a01b8edf87b1b5a",
+    "mock": "dec4937c19271c90c02c3e9c16442254273ee601d16e9bff33b0ab096b601219"
   },
   "referenceTests": {
     "library": [
@@ -506,13 +505,13 @@
     "platform": []
   },
   "universal": {
-    "image": "4c1a897a35686661ff250c798d13f91e51a7430af9927a3645c17fc8e95f746c",
+    "image": "7d9c5cbc5c380ab26330d9fd00755f81d437fa229d2b4a04df67c7b2532ed463",
     "arm64": {
-      "blood": "3257bb09090a2091c35a462cf43af2c7f81dcacf4caf0a9041fddc2b16370d97",
+      "blood": "9c0b8f6556d0796d843db7e06c55f6456c47be92ca62cb5a9c8395ebf9b4df03",
       "rust": "1179691c9496e70b1b96d849d6e040f111ea61bfb3ea0ada7d6db475c37cea3b"
     },
     "x86_64": {
-      "blood": "05ea43e433bd358f25196c477df6763be297df023a930bdd5945887a281ab067",
+      "blood": "df0271fe4b2454cbbffc611e6c3d14db1e14ea1681fbc76cf2af9b6ccbb01d69",
       "rust": "04fc243c5bcf3dfcc3236b30b8bd9d2a13e00d77542866724abbd6b4fa64a30d"
     }
   }

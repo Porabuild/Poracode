@@ -15,15 +15,17 @@ priv struct Backend {
     closing: std.sync.Atomic<bool>
 }
 
-priv fn dispatch(b: Backend, action: str, i: Input, token: u64, guard_epoch: u64) -> str
+priv fn dispatch(b: Backend, action: str, i: Input, token: u64, guard_epoch: u64) -> Payload
     needs { Desktop, Tokens, std.sys.Clock } fails { Failure } {
     check_cancel(token)?
-    match action {
+    if action == "get_window_state" {
+        return window_state(b,resolve(i.window,token)?,i.observe,token)?
+    }
+    let prefix = match action {
         "hello" => hello(session(b), wire.platform(), wire.arch()),
         "list_apps" => list_apps(b,i.app,token)?,
         "launch_app" => launch(i,session(b),token)?,
         "list_windows" => windows_json(enumerate(false,0,token)?),
-        "get_window_state" => window_state(b,resolve(i.window,token)?,i.observe,token)?,
         "find_elements" => find_elements(b,resolve(i.window,token)?,i.query,token)?,
         "invoke_element" | "set_element_value" => element_action(b,resolve(i.window,token)?,i,action == "set_element_value",token)?,
         "get_window" => window_json(resolve(i.window,token)?),
@@ -32,4 +34,5 @@ priv fn dispatch(b: Backend, action: str, i: Input, token: u64, guard_epoch: u64
         "locked_use_end" => end_guard(b,i.locked.reason)?,
         _ => event(b,resolve(i.window,token)?,action,i,token)?
     }
+    Payload { prefix }
 }

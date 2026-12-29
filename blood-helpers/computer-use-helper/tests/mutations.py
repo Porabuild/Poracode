@@ -37,8 +37,10 @@ def mock_test(name):
     import guard_cases
     import mock_host
     import retirement
+    import streaming
 
-    tests = [getattr(module, name) for module in (guard_cases, mock_host, retirement) if hasattr(module, name)]
+    modules = (guard_cases, mock_host, retirement, streaming)
+    tests = [getattr(module, name) for module in modules if hasattr(module, name)]
     if len(tests) != 1 or not callable(tests[0]):
         raise ValueError(f"unknown or ambiguous mock scenario: {name}")
     return tests[0]
@@ -152,6 +154,8 @@ def receipt(helper, name, test, test_file, path, original, broken):
         )
         if test in ("abandoned_guard", "unread_guard", "congested_guard"):
             dependencies.append("tests/guard_cases.py")
+        if test_file.name == "streaming.py":
+            dependencies.append("tests/retirement.py")
     if name.startswith("adapter."):
         dependencies.append("tests/darwin/expect.h")
     if test == "portable":

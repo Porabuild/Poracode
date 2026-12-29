@@ -39,11 +39,13 @@ test "native JPEG and PNG encoders preserve window units and orientation metadat
         defer Desktop.drop_frame(f.handle)
         let window = Rect { x: -9, y: 7, width: 200, height: 100 }
         let jpg = encode_shot(f,window,Observation { dimension: 100 })?
-        assert jpg.json.contains("\"data\":\"/9j/") && jpg.json.contains("\"width\":100")
+        assert jpg.body.image.is_empty() && jpg.body.suffix.is_empty()
+        assert jpg.body.prefix.contains("\"data\":\"/9j/") && jpg.body.prefix.contains("\"width\":100")
         assert jpg.note.contains("divide screenshot x/y by 0.5")
         let png = encode_shot(f,window,Observation { format: "png", dimension: 0 })?
-        assert png.json.contains("\"data\":\"iVBOR") && png.json.contains("\"originX\":-9")
-        assert png.json.contains("\"scale\":2.0") && !png.note.is_empty()
+        assert png.body.image.is_empty() && png.body.suffix.is_empty()
+        assert png.body.prefix.contains("\"data\":\"iVBOR") && png.body.prefix.contains("\"originX\":-9")
+        assert png.body.prefix.contains("\"scale\":2.0") && !png.note.is_empty()
         assert encode_shot(f,window,Observation { dimension: 200 })?.note.is_empty()
     }
 }

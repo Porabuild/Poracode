@@ -134,19 +134,17 @@ def qualify(candidate, rust, libraries, env, work, root, benchmarks):
         if name in ("replays_protocol_v1_fixture", "hello_flag_emits_bare_handshake"):
             run_pair.record("original." + name)
     print(f"{sum(run_pair.cases.values())} paired CLI and protocol comparisons", flush=True)
+    test_dir = work / "computer-use-helper/tests"
     for script in ("mock_host", "fuzz"):
         # The private workspace includes the exact native adapter archive
         # already built for this release. The mock replaces its entire link.
-        args = [sys.executable, work / "computer-use-helper/tests" / (script + ".py")]
+        args = [sys.executable, test_dir / (script + ".py")]
         if script == "mock_host":
             args.append(root)
         sp.run(args, cwd=work, env=env, check=True)
-    sp.run(
-        [sys.executable, HERE / "tests/retirement.py", root / ("mock" + (".exe" if os.name == "nt" else ""))],
-        cwd=work,
-        env=env,
-        check=True,
-    )
+    mock = "mock" + SUFFIX
+    for script in ("retirement.py", "streaming.py"):
+        sp.run([sys.executable, test_dir / script, root / mock], cwd=work, env=env, check=True)
     hosted = False
     # A fixture includes no stdio desktop entry point. Keep drivers out of
     # the staging path even when validating the platform-native encoders.
@@ -155,7 +153,6 @@ def qualify(candidate, rust, libraries, env, work, root, benchmarks):
     # Never point Cargo's test or fixture builds at a caller's release directory.
     target = root / "rust"
     build_fixtures(target / "release", fixture_dir, env, sdk)
-    mock = "mock" + SUFFIX
     shutil.copy2(root / mock, fixture_dir / mock)
     drivers = driver_digests(fixture_dir)
     metrics = compare(fixture_dir)

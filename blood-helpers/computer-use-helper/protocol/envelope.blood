@@ -21,8 +21,18 @@ priv fn error_line(id: Option<u64>, error: Failure) -> str {
     "{\"id\":$identity,\"ok\":false,\"error\":${std.json.encode(error.message)},\"code\":${std.json.encode(error.code)}}"
 }
 
-priv fn success(id: u64, result: str) -> str {
-    "{\"id\":$id,\"ok\":true,\"result\":$result}"
+priv fn success_prefix(id: u64) -> str { "{\"id\":$id,\"ok\":true,\"result\":" }
+
+priv fn success(id: u64, result: str) -> str { "${success_prefix(id)}$result}" }
+
+priv fn response(id: u64, move result: Payload) -> Payload {
+    let packet = wrap_payload(success_prefix(id),move result,"}")
+    // The host accumulates an entire NDJSON line. Check its final size
+    // including the window, tree and envelope before committing any bytes.
+    if !packet.image.is_empty() && !image_fits(packet.image.len(),packet.prefix.len() + packet.suffix.len()) {
+        return Payload { prefix: error_line(.Some(id),oversized_image()) }
+    }
+    move packet
 }
 
 // Request is deserialized directly from bytes. Its input, however, is a

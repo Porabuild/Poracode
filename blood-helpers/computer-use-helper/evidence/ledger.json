@@ -37,7 +37,17 @@
       "blood.png",
       "blood.png-source",
       "mock.timeout",
-      "mock.fallback"
+      "mock.fallback",
+      "blood.stream-threshold",
+      "blood.stream-data",
+      "blood.stream-block",
+      "blood.stream-tail",
+      "blood.stream-accounting",
+      "blood.stream-budget",
+      "blood.stream-envelope",
+      "blood.stream-newline",
+      "blood.stream-tree",
+      "mock.stream-order"
     ],
     "activate_window": ["blood.activation", "blood.session-block", "blood.single-array"],
     "click": [
@@ -137,7 +147,8 @@
       "blood.queue-count",
       "blood.queue-bytes",
       "blood.queue-release",
-      "mock.queue-error"
+      "mock.queue-error",
+      "mock.stream-cancel"
     ],
     "shutdown": [
       "mock.shutdown",
