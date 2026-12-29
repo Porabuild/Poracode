@@ -133,7 +133,7 @@
       "sourceSha256": "93c47437de6edba35f1f14f8bdda7f7e6db4b221d712a6c5a3319af0eb2c3d2a",
       "test": "catalog",
       "testPath": "tests/darwin/catalog.m",
-      "testSha256": "18ccd69485450d733588548e3718abc37ec20f856cbc7af1532c9fca8cd6478f"
+      "testSha256": "c5c550a28bb5803f2d906c0131cbf4df008c3941e222728d1029524c70af29a8"
     },
     "adapter.bus-active": {
       "inputs": {
@@ -242,15 +242,15 @@
       "inputs": {
         "tests/darwin/expect.h": "84984076133c991e5673a5cb9b5b56509ce6cf7810a2450382e854b72cd493d5"
       },
-      "mutantSha256": "9d15f63f1908b54a6a16f66d14b47dc7031442ac02b0ec264011a9c44949be36",
+      "mutantSha256": "3d7628030d6025b4b08adf7a812ae3fce7c97f6536dc43d1ed09de7573fe0870",
       "obligations": [
         "rustTests/src/backend/macos/apps.rs::discovers_matching_app_bundles_without_descending_into_them"
       ],
       "path": "backend/darwin/windows.m",
-      "sourceSha256": "4f090379e34c088bb6c75b6897206b20eb294140d5d7c264d9b92478a6f60dc3",
+      "sourceSha256": "882ed4ee8f38809cbd368d7bdeb21e514b6b00c02983cb3a7b8b3c0c4dd84d1e",
       "test": "catalog",
       "testPath": "tests/darwin/catalog.m",
-      "testSha256": "18ccd69485450d733588548e3718abc37ec20f856cbc7af1532c9fca8cd6478f"
+      "testSha256": "c5c550a28bb5803f2d906c0131cbf4df008c3941e222728d1029524c70af29a8"
     },
     "adapter.catalog-drain": {
       "inputs": {
@@ -268,15 +268,15 @@
       "inputs": {
         "tests/darwin/expect.h": "84984076133c991e5673a5cb9b5b56509ce6cf7810a2450382e854b72cd493d5"
       },
-      "mutantSha256": "b38cf10264bb8fbb8482d536af7766e40bdbb9fa2ee59b0875a884b51db39ef7",
+      "mutantSha256": "bf5720e2d30d7a791b8953e80ec997cd3cd536462b106eddfefd02d7d534cb58",
       "obligations": [
         "rustTests/src/backend/macos/apps.rs::discovers_app_bundles_with_unicode_case"
       ],
       "path": "backend/darwin/windows.m",
-      "sourceSha256": "4f090379e34c088bb6c75b6897206b20eb294140d5d7c264d9b92478a6f60dc3",
+      "sourceSha256": "882ed4ee8f38809cbd368d7bdeb21e514b6b00c02983cb3a7b8b3c0c4dd84d1e",
       "test": "catalog",
       "testPath": "tests/darwin/catalog.m",
-      "testSha256": "18ccd69485450d733588548e3718abc37ec20f856cbc7af1532c9fca8cd6478f"
+      "testSha256": "c5c550a28bb5803f2d906c0131cbf4df008c3941e222728d1029524c70af29a8"
     },
     "adapter.catalog-tail": {
       "inputs": {
@@ -424,7 +424,7 @@
       "sourceSha256": "a9a82a4cfc49728efd39bb036e988bc4964194e3ff6eeb514893138623b93156",
       "test": "catalog",
       "testPath": "tests/darwin/catalog.m",
-      "testSha256": "18ccd69485450d733588548e3718abc37ec20f856cbc7af1532c9fca8cd6478f"
+      "testSha256": "c5c550a28bb5803f2d906c0131cbf4df008c3941e222728d1029524c70af29a8"
     },
     "adapter.failed-start": {
       "inputs": {
@@ -482,7 +482,7 @@
       "sourceSha256": "a9a82a4cfc49728efd39bb036e988bc4964194e3ff6eeb514893138623b93156",
       "test": "catalog",
       "testPath": "tests/darwin/catalog.m",
-      "testSha256": "18ccd69485450d733588548e3718abc37ec20f856cbc7af1532c9fca8cd6478f"
+      "testSha256": "c5c550a28bb5803f2d906c0131cbf4df008c3941e222728d1029524c70af29a8"
     },
     "adapter.identified": {
       "inputs": {
@@ -621,7 +621,7 @@
       "sourceSha256": "a9a82a4cfc49728efd39bb036e988bc4964194e3ff6eeb514893138623b93156",
       "test": "catalog",
       "testPath": "tests/darwin/catalog.m",
-      "testSha256": "18ccd69485450d733588548e3718abc37ec20f856cbc7af1532c9fca8cd6478f"
+      "testSha256": "c5c550a28bb5803f2d906c0131cbf4df008c3941e222728d1029524c70af29a8"
     },
     "adapter.pause-mode": {
       "inputs": {
@@ -1032,7 +1032,7 @@
       "sourceSha256": "a9a82a4cfc49728efd39bb036e988bc4964194e3ff6eeb514893138623b93156",
       "test": "catalog",
       "testPath": "tests/darwin/catalog.m",
-      "testSha256": "18ccd69485450d733588548e3718abc37ec20f856cbc7af1532c9fca8cd6478f"
+      "testSha256": "c5c550a28bb5803f2d906c0131cbf4df008c3941e222728d1029524c70af29a8"
     },
     "adapter.unsigned": {
       "inputs": {
@@ -1179,14 +1179,14 @@
       "testSha256": "1cbfd65a7b6de566164daad024548d9ba8997ed04b4eb3175ded6c002daf926f"
     },
     "blood.actions": {
-      "mutantSha256": "ebf3364f2e2aff7480127284586d2462ecc2547a9224c49900e9fe46496be779",
+      "mutantSha256": "3e30562451ca1bb28645e42c7e0e13439bb1e3303af0bae46a8d8bd8e6f242b3",
       "obligations": [
         "rustTests/src/backend/windows/uia.rs::element_actions_keep_a_stable_order_for_live_and_cached_readers",
         "rustTests/tests/protocol_roundtrip.rs::parses_the_canonical_input_fields",
         "rustTests/tests/protocol_roundtrip.rs::wire_enum_fixture_matches_rust"
       ],
       "path": "protocol/actions.blood",
-      "sourceSha256": "422e10117d84b6d304c147c6e5169fb6260ac85e0fb12f94ea9bc066e46e3d58",
+      "sourceSha256": "0623caa42cb0409e7f99a6a526c4cbc42ebb2bec9fbb7a0eb40d13604dc12aa8",
       "test": "canonical input names and action enum spellings",
       "testPath": "protocol/wire_tests.blood",
       "testSha256": "bb9eb40f11ebca322ba8bb08c174bdef2a27dc262ed6be795c93252c6470f7cf"
@@ -1213,15 +1213,15 @@
       "testSha256": "f1fc7625062ec5ee5a54a349bade8d8ec25ee5cbb5665bb938e6dc9deac02007"
     },
     "blood.advertise": {
-      "mutantSha256": "d791bfb05f41d52336931ebfa105b6201bf89f17640481bc597a956a33e22aca",
+      "mutantSha256": "9e164a6960b3667c4187398c553f29fe6719e3569adbdfacb2f3674b135b7941",
       "obligations": [
         "rustTests/src/elements/mod.rs::advertise_ancestor_scroll_adds_scroll_to_the_result_only"
       ],
       "path": "elements/find.blood",
-      "sourceSha256": "3c10dd7a5f56a6b091b6ddc3ffe7c67ad76c4fcfd04dc5031d96fbe29f9d4324",
+      "sourceSha256": "d32193122e74b491f606f0b3d4d8f28b472184fb238a4c1d5d2f74f3d3bd0cc8",
       "test": "roles, case-sensitive automation id, text and role filters",
       "testPath": "elements/render_tests.blood",
-      "testSha256": "5632ce5690be5cc6be0a5eb7bf5f4cb4225b5f8e3046598d34e974fb4fbad73f"
+      "testSha256": "e74a4d8d020db59642905dca843734b3e723edf113ef430864086c2a001b0644"
     },
     "blood.aggregate-cap": {
       "mutantSha256": "8bb849333fd6d4ef8166cac99b7d45a483c5aa0229d47c1de3e7965c96df1102",
@@ -1239,7 +1239,7 @@
       "sourceSha256": "49ebc041c80edea306de312ee7539e87f84255f84b2aa7d775124625885855f3",
       "test": "key synonyms and trailing plus stay distinct from named keys",
       "testPath": "protocol/contract_tests.blood",
-      "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
+      "testSha256": "57a00340cc68fce9ccbb339d11b595d108b77a3c5b7be19740f54718509c88d7"
     },
     "blood.already": {
       "mutantSha256": "97a30a4b98196512a1cc011c7fc864f847237f108b3b090038912043cc17b294",
@@ -1253,17 +1253,17 @@
       "testSha256": "e0ccb17ee02f95ec02479f13733bc91a4d7cee1ffe3b2016fb5fb7db73ef87fc"
     },
     "blood.ambient": {
-      "mutantSha256": "d247f9dd993c39d0aa0a8316bea9ece6bc77c031355f19f1f2e792f5c06a01b6",
+      "mutantSha256": "d2883947868277995d4b91e44841367c772d012af1de552ecc2e5c368bbf8f79",
       "obligations": [
         "rustTests/src/elements/render.rs::tree_collapses_containers_whose_only_actions_are_ambient",
         "rustTests/src/elements/render.rs::tree_collapses_groups_that_only_advertise_set_value",
         "rustTests/src/elements/render.rs::tree_omits_ambient_actions_but_keeps_the_rest"
       ],
       "path": "elements/line.blood",
-      "sourceSha256": "de28868ea98277e09aa15bce3b515280d4638884fafa2308b434f76b8eaadfd9",
+      "sourceSha256": "8aca58b8b48bf1f600ab85ce16eb6e3f14b63bb5b8eb34f8c9a530f27ba891ca",
       "test": "tree hides ambient actions, redundant ids and only anonymous single-child wrappers",
       "testPath": "elements/render_tests.blood",
-      "testSha256": "5632ce5690be5cc6be0a5eb7bf5f4cb4225b5f8e3046598d34e974fb4fbad73f"
+      "testSha256": "e74a4d8d020db59642905dca843734b3e723edf113ef430864086c2a001b0644"
     },
     "blood.ambiguous": {
       "mutantSha256": "d5f889281b58f627c0823a6f07c0a6a637cf82209e0f653587a2f0b3b34f930c",
@@ -1274,31 +1274,31 @@
       "sourceSha256": "22c4aa2fa6d6ffb5a0bba5dd3e18a1dbdd40cfd62c1b18bcc0ae286b03fa2722",
       "test": "stable window identity requires the exact app and one unambiguous recreated title",
       "testPath": "backend/windows_tests.blood",
-      "testSha256": "6cb309a2589357679b4d7d09aab82baeaedec22cd6d7517f65241a938aa8e316"
+      "testSha256": "49e75a5f79b09b0d73fc3433a8fa33e5c2282459f378731c2e76225a28126064"
     },
     "blood.anonymous": {
-      "mutantSha256": "828402800872eabc8e7f8120aa00b29d27718c0e442a18cd4f4713e209639f9b",
+      "mutantSha256": "e84e7c5853e0a6606ea5ff8e74005dbb47cf01c24ccf5269d6077d4d7214486a",
       "obligations": [
         "rustTests/src/elements/render.rs::tree_collapses_anonymous_single_child_containers",
         "rustTests/src/elements/render.rs::tree_collapses_containers_whose_only_actions_are_ambient"
       ],
       "path": "elements/line.blood",
-      "sourceSha256": "de28868ea98277e09aa15bce3b515280d4638884fafa2308b434f76b8eaadfd9",
+      "sourceSha256": "8aca58b8b48bf1f600ab85ce16eb6e3f14b63bb5b8eb34f8c9a530f27ba891ca",
       "test": "tree hides ambient actions, redundant ids and only anonymous single-child wrappers",
       "testPath": "elements/render_tests.blood",
-      "testSha256": "5632ce5690be5cc6be0a5eb7bf5f4cb4225b5f8e3046598d34e974fb4fbad73f"
+      "testSha256": "e74a4d8d020db59642905dca843734b3e723edf113ef430864086c2a001b0644"
     },
     "blood.app": {
-      "mutantSha256": "3a9cf925a1dd5573aa1a2a4eb657f41525a2a274a72ea23a74320d58a57d56d7",
+      "mutantSha256": "b1df9547f1b027d919564e5402fa9017242e05309b16cfe035a4e71aee161d48",
       "obligations": [
         "actions/list_apps",
         "rustTests/src/protocol/actions.rs::groups_windows_by_app"
       ],
       "path": "backend/apps.blood",
-      "sourceSha256": "ae1178a9b06930c37d99c6717a37c64e127258286cf552a7abcd7f01e5c9d521",
+      "sourceSha256": "37ea0a05e20bd8f8f88f5c4ea25b760ff75c8171095ea5ccf2b650e917216902",
       "test": "installed search ignores parent directories and merges only matching ids or names",
       "testPath": "backend/windows_tests.blood",
-      "testSha256": "6cb309a2589357679b4d7d09aab82baeaedec22cd6d7517f65241a938aa8e316"
+      "testSha256": "49e75a5f79b09b0d73fc3433a8fa33e5c2282459f378731c2e76225a28126064"
     },
     "blood.application-leaf": {
       "mutantSha256": "9e21263268961fe5d084d5d5aae0f4ce52567d48e4ce66dd9847554f41b19ffc",
@@ -1310,61 +1310,61 @@
       "sourceSha256": "b149e6969d5a7e8404a536e96c03ea746e1404d5d39a835eb1809de26b8591c9",
       "test": "stable window identity requires the exact app and one unambiguous recreated title",
       "testPath": "backend/windows_tests.blood",
-      "testSha256": "6cb309a2589357679b4d7d09aab82baeaedec22cd6d7517f65241a938aa8e316"
+      "testSha256": "49e75a5f79b09b0d73fc3433a8fa33e5c2282459f378731c2e76225a28126064"
     },
     "blood.apps-disambiguate": {
-      "mutantSha256": "5800dee0f495e046f5b66950370a8c872fe4b221244feb6188d229f70dc4a966",
+      "mutantSha256": "e3742230c813ff67b990595a42e1b8285d34530e5a54b02ad5f590bd719bb5bc",
       "obligations": [
         "rustTests/src/protocol/actions.rs::does_not_merge_an_unrelated_window_that_only_mentions_the_app_in_its_title"
       ],
       "path": "backend/apps.blood",
-      "sourceSha256": "ae1178a9b06930c37d99c6717a37c64e127258286cf552a7abcd7f01e5c9d521",
+      "sourceSha256": "37ea0a05e20bd8f8f88f5c4ea25b760ff75c8171095ea5ccf2b650e917216902",
       "test": "App catalog merges an installed name without mistaking a window title for an id",
       "testPath": "protocol/wire_tests.blood",
       "testSha256": "bb9eb40f11ebca322ba8bb08c174bdef2a27dc262ed6be795c93252c6470f7cf"
     },
     "blood.apps-name": {
-      "mutantSha256": "50f2a08d5b9993c01bf6b0fdbe817b420d04f9496553307f3f8bd9150bd77307",
+      "mutantSha256": "ac764fd168987cea221e7804b52d46e42e7982d812a0e7280c28d14bce42c048",
       "obligations": [
         "rustTests/src/protocol/actions.rs::app_search_matches_a_launch_id_filename_that_differs_from_the_display_name",
         "rustTests/src/protocol/actions.rs::app_search_matches_an_aumid_package_name_without_truncating_at_the_vendor"
       ],
       "path": "backend/apps.blood",
-      "sourceSha256": "ae1178a9b06930c37d99c6717a37c64e127258286cf552a7abcd7f01e5c9d521",
+      "sourceSha256": "37ea0a05e20bd8f8f88f5c4ea25b760ff75c8171095ea5ccf2b650e917216902",
       "test": "installed search ignores parent directories and merges only matching ids or names",
       "testPath": "backend/windows_tests.blood",
-      "testSha256": "6cb309a2589357679b4d7d09aab82baeaedec22cd6d7517f65241a938aa8e316"
+      "testSha256": "49e75a5f79b09b0d73fc3433a8fa33e5c2282459f378731c2e76225a28126064"
     },
     "blood.apps-path": {
-      "mutantSha256": "036855b6941ef4ea5ca39020bdd5cece6191d8b2a942be2aa82a4422da2ab077",
+      "mutantSha256": "34d2ff70bff723bdc8fd5548c902c9cd17b9e203d6f861fd6f5df35d5dbc853a",
       "obligations": [
         "rustTests/src/protocol/actions.rs::app_search_still_matches_a_running_app_by_executable_path"
       ],
       "path": "backend/apps.blood",
-      "sourceSha256": "ae1178a9b06930c37d99c6717a37c64e127258286cf552a7abcd7f01e5c9d521",
+      "sourceSha256": "37ea0a05e20bd8f8f88f5c4ea25b760ff75c8171095ea5ccf2b650e917216902",
       "test": "installed search ignores parent directories and merges only matching ids or names",
       "testPath": "backend/windows_tests.blood",
-      "testSha256": "6cb309a2589357679b4d7d09aab82baeaedec22cd6d7517f65241a938aa8e316"
+      "testSha256": "49e75a5f79b09b0d73fc3433a8fa33e5c2282459f378731c2e76225a28126064"
     },
     "blood.arguments": {
-      "mutantSha256": "9bdf0a7c61ea1a6229ae4ea338fd5714dbceebb70bb1e444f884cd974f73ca12",
+      "mutantSha256": "ed5bd99a1b90ee31525b4b8c3c5ea2e956f583c336bc2a593fb01755a8af44d6",
       "obligations": [
         "rustTests/src/protocol/actions.rs::click_input_accepts_numeric_strings_and_defaults"
       ],
       "path": "protocol/actions.blood",
-      "sourceSha256": "422e10117d84b6d304c147c6e5169fb6260ac85e0fb12f94ea9bc066e46e3d58",
+      "sourceSha256": "0623caa42cb0409e7f99a6a526c4cbc42ebb2bec9fbb7a0eb40d13604dc12aa8",
       "test": "window object and numeric fields match serde defaults and diagnostics",
       "testPath": "protocol/contract_tests.blood",
-      "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
+      "testSha256": "57a00340cc68fce9ccbb339d11b595d108b77a3c5b7be19740f54718509c88d7"
     },
     "blood.array-order": {
-      "mutantSha256": "721c914995088f35f29f4c48b8c0fc3d8a309a5e13ecb219bb5ff5f417d94104",
+      "mutantSha256": "23b687822caa6aedcf97fc2f1b09fba01d0929390aec7d19ab9c2a2ec5b19a92",
       "obligations": ["actions/click"],
       "path": "protocol/decode.blood",
-      "sourceSha256": "f53cc466f26f800dbdc32cf9b0b1bd516cc842222f7af39f2e20f610861a0478",
+      "sourceSha256": "e5ce5db08e88f7d662fd3a8e9df943e9fc8b53638c5073ed5999cab7432ca3a7",
       "test": "positional arrays preserve field order while mixed invalid keys sort",
       "testPath": "protocol/contract_tests.blood",
-      "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
+      "testSha256": "57a00340cc68fce9ccbb339d11b595d108b77a3c5b7be19740f54718509c88d7"
     },
     "blood.atspi-page": {
       "mutantSha256": "822ae816f78f5e3d2db9a7a7c1609eb9cc0ee41d35d5547d2c003c1364c46a04",
@@ -1391,47 +1391,47 @@
       "testSha256": "e0ccb17ee02f95ec02479f13733bc91a4d7cee1ffe3b2016fb5fb7db73ef87fc"
     },
     "blood.bad-envelope": {
-      "mutantSha256": "39862b3075e0cf9a1b4dc3ac81951a0bb8f80daa7a80f93a3f4c02d9d3961767",
+      "mutantSha256": "b8416c5020eb5824c8a55e1b59b050d1e9231a6a64cebe5e206b4ee0c30aa8ac",
       "obligations": [
         "rustTests/src/host/mod.rs::host_answers_malformed_unknown_and_shutdown_requests"
       ],
       "path": "protocol/envelope.blood",
-      "sourceSha256": "0b939101cbe5dbc6126b2f278a20e08fce79fdab5a78e1697c003173e0e9970a",
+      "sourceSha256": "8ab87d6ce4b7d0704f891208185b1e7e8043c9822f9127a19ec7818f5452433a",
       "test": "request envelopes are strict, preserve Unicode and salvage only numeric ids",
       "testPath": "protocol/contract_tests.blood",
-      "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
+      "testSha256": "57a00340cc68fce9ccbb339d11b595d108b77a3c5b7be19740f54718509c88d7"
     },
     "blood.browser-chrome": {
-      "mutantSha256": "502e7b7bdd5eb7032ecf42845ce334cf31329478882573d004aefff37f8fc827",
+      "mutantSha256": "e5650deeb4a1d0694a534685fc5981caf4888d0cbd07fbf7545d398766e28a50",
       "obligations": [
         "rustTests/src/elements/render.rs::tree_omits_browser_chrome_beside_a_webarea"
       ],
       "path": "elements/render.blood",
-      "sourceSha256": "3c583cd94262880b759c70fd3883c62a076886fcff3ef04e7473b49c8beafe13",
+      "sourceSha256": "6369f0258d51f2307464f8ef81ef346e0b6dc87a6154e4fe84f085c8969cb98b",
       "test": "page preference removes browser chrome while keeping native siblings by default",
       "testPath": "elements/render_tests.blood",
-      "testSha256": "5632ce5690be5cc6be0a5eb7bf5f4cb4225b5f8e3046598d34e974fb4fbad73f"
+      "testSha256": "e74a4d8d020db59642905dca843734b3e723edf113ef430864086c2a001b0644"
     },
     "blood.browser-sibling": {
-      "mutantSha256": "a4740d8b25e9a61a29bb4e36a0d496433cfd28a4ae5f2678de80175c95b4e383",
+      "mutantSha256": "341cd8e4550cc62e23f7b37b251b044bcfd1ea8f2cae68ab4d68c49d82d14032",
       "obligations": ["rustTests/src/elements/render.rs::tree_keeps_native_siblings_of_a_webarea"],
       "path": "elements/render.blood",
-      "sourceSha256": "3c583cd94262880b759c70fd3883c62a076886fcff3ef04e7473b49c8beafe13",
+      "sourceSha256": "6369f0258d51f2307464f8ef81ef346e0b6dc87a6154e4fe84f085c8969cb98b",
       "test": "page preference removes browser chrome while keeping native siblings by default",
       "testPath": "elements/render_tests.blood",
-      "testSha256": "5632ce5690be5cc6be0a5eb7bf5f4cb4225b5f8e3046598d34e974fb4fbad73f"
+      "testSha256": "e74a4d8d020db59642905dca843734b3e723edf113ef430864086c2a001b0644"
     },
     "blood.budget": {
-      "mutantSha256": "0ba36e44ab601b8b4f841b2b772a0c559de1066d91b51856280a1a47ac57100e",
+      "mutantSha256": "26e65246ac8ce732b14f169e5ae79823a857bdc9bd2c0329e68cda6db2f37bdb",
       "obligations": [
         "rustTests/src/elements/render.rs::tree_header_is_budgeted_and_states_the_action_convention",
         "rustTests/src/elements/render.rs::tree_rendering_truncates"
       ],
       "path": "elements/render.blood",
-      "sourceSha256": "3c583cd94262880b759c70fd3883c62a076886fcff3ef04e7473b49c8beafe13",
+      "sourceSha256": "6369f0258d51f2307464f8ef81ef346e0b6dc87a6154e4fe84f085c8969cb98b",
       "test": "render emits complete lines, ordinary quotes and a budgeted header",
       "testPath": "elements/render_tests.blood",
-      "testSha256": "5632ce5690be5cc6be0a5eb7bf5f4cb4225b5f8e3046598d34e974fb4fbad73f"
+      "testSha256": "e74a4d8d020db59642905dca843734b3e723edf113ef430864086c2a001b0644"
     },
     "blood.bundle-dotfile": {
       "mutantSha256": "c7d1534413bbd1de79253a141b3ca41c7a16a857f94ade6838092fbf17cdbdd7",
@@ -1443,7 +1443,7 @@
       "sourceSha256": "e5adc427784a2ef397b0cbf00e733ee5cf6d5d300b37fb11aca54c8dc0ab4203",
       "test": "bundle extensions use the final normal path component",
       "testPath": "backend/windows_tests.blood",
-      "testSha256": "6cb309a2589357679b4d7d09aab82baeaedec22cd6d7517f65241a938aa8e316"
+      "testSha256": "49e75a5f79b09b0d73fc3433a8fa33e5c2282459f378731c2e76225a28126064"
     },
     "blood.button": {
       "mutantSha256": "8fae8cf26677e39337c699bc11c3666f8978ffd2cc7d3049e3c7d6ccb1867a71",
@@ -1455,7 +1455,7 @@
       "sourceSha256": "49ebc041c80edea306de312ee7539e87f84255f84b2aa7d775124625885855f3",
       "test": "window object and numeric fields match serde defaults and diagnostics",
       "testPath": "protocol/contract_tests.blood",
-      "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
+      "testSha256": "57a00340cc68fce9ccbb339d11b595d108b77a3c5b7be19740f54718509c88d7"
     },
     "blood.button-route": {
       "mutantSha256": "9b8773eef294b73c4b9c61a8bf98c8c1f14b37bfcad7a28283746905ff45dea1",
@@ -1543,85 +1543,85 @@
       "testSha256": "5d2cae02a1e528040b730879b9fcfbe4125e70502f2756694678f2522021baf5"
     },
     "blood.catalog": {
-      "mutantSha256": "464b56654b3939f11e30ceed3ddd62b1c8ab8259b28ee12988d964aed48f34c3",
+      "mutantSha256": "7913a893a76aa9a6752cee09479f9572c85bca61294ffb7ed39553ba49eb71ed",
       "obligations": [
         "rustTests/src/protocol/actions.rs::app_search_ignores_launch_id_path_segments"
       ],
       "path": "backend/apps.blood",
-      "sourceSha256": "ae1178a9b06930c37d99c6717a37c64e127258286cf552a7abcd7f01e5c9d521",
+      "sourceSha256": "37ea0a05e20bd8f8f88f5c4ea25b760ff75c8171095ea5ccf2b650e917216902",
       "test": "installed search ignores parent directories and merges only matching ids or names",
       "testPath": "backend/windows_tests.blood",
-      "testSha256": "6cb309a2589357679b4d7d09aab82baeaedec22cd6d7517f65241a938aa8e316"
+      "testSha256": "49e75a5f79b09b0d73fc3433a8fa33e5c2282459f378731c2e76225a28126064"
     },
     "blood.catalog-cancel": {
-      "mutantSha256": "51656d5dd460e460b4e01c4faecff0933b089d8fe5d32f3aad34b43a2f96d794",
+      "mutantSha256": "50cc86a02bbcf1608096662081e48885a93e2d9419c7b215e641ed674bb281e3",
       "obligations": [
         "actions/list_apps",
         "rustTests/src/backend/mod.rs::installed_app_cache_retries_after_a_loader_failure"
       ],
       "path": "backend/apps.blood",
-      "sourceSha256": "ae1178a9b06930c37d99c6717a37c64e127258286cf552a7abcd7f01e5c9d521",
+      "sourceSha256": "37ea0a05e20bd8f8f88f5c4ea25b760ff75c8171095ea5ccf2b650e917216902",
       "test": "catalog refresh retries misses, expires and never overwrites a newer scan",
       "testPath": "backend/windows_tests.blood",
-      "testSha256": "6cb309a2589357679b4d7d09aab82baeaedec22cd6d7517f65241a938aa8e316"
+      "testSha256": "49e75a5f79b09b0d73fc3433a8fa33e5c2282459f378731c2e76225a28126064"
     },
     "blood.catalog-cap": {
-      "mutantSha256": "70e2430f097e502f015595673f9c07ac4b9c528dc60a715777df5d13a32336a9",
+      "mutantSha256": "3fe8095a149506986342cca4057c9ab8dda544fbca9a164647ea442da387a437",
       "obligations": [
         "actions/list_apps",
         "rustTests/src/backend/mod.rs::installed_app_cache_loads_once_and_filters_unicode_queries"
       ],
       "path": "backend/apps.blood",
-      "sourceSha256": "ae1178a9b06930c37d99c6717a37c64e127258286cf552a7abcd7f01e5c9d521",
+      "sourceSha256": "37ea0a05e20bd8f8f88f5c4ea25b760ff75c8171095ea5ccf2b650e917216902",
       "test": "catalog refresh retries misses, expires and never overwrites a newer scan",
       "testPath": "backend/windows_tests.blood",
-      "testSha256": "6cb309a2589357679b4d7d09aab82baeaedec22cd6d7517f65241a938aa8e316"
+      "testSha256": "49e75a5f79b09b0d73fc3433a8fa33e5c2282459f378731c2e76225a28126064"
     },
     "blood.catalog-case": {
-      "mutantSha256": "2643afa2b6f5dfa28bf1c82ebd3ca997851c8c713cfbb77aa459f1f3b192b70e",
+      "mutantSha256": "40a126a62dca71d5efffdfdbde47f6fb02b2fc128e054909b4bcec7a5dce3065",
       "obligations": [
         "rustTests/src/backend/macos/apps.rs::discovers_app_bundles_with_unicode_case",
         "rustTests/src/backend/mod.rs::installed_app_cache_loads_once_and_filters_unicode_queries",
         "rustTests/src/protocol/actions.rs::app_search_matches_non_ascii_case"
       ],
       "path": "backend/apps.blood",
-      "sourceSha256": "ae1178a9b06930c37d99c6717a37c64e127258286cf552a7abcd7f01e5c9d521",
+      "sourceSha256": "37ea0a05e20bd8f8f88f5c4ea25b760ff75c8171095ea5ccf2b650e917216902",
       "test": "installed search ignores parent directories and merges only matching ids or names",
       "testPath": "backend/windows_tests.blood",
-      "testSha256": "6cb309a2589357679b4d7d09aab82baeaedec22cd6d7517f65241a938aa8e316"
+      "testSha256": "49e75a5f79b09b0d73fc3433a8fa33e5c2282459f378731c2e76225a28126064"
     },
     "blood.catalog-expiry": {
-      "mutantSha256": "5a37fe72117ae34373996acb9d859f72b214a41709d3996fab4e7fcf2f63d53c",
+      "mutantSha256": "94a87ec726374f2d83074cc9c6e05ff92d4b31d6ab014c4b4e8d8a8d31dca1e3",
       "obligations": [
         "rustTests/src/backend/mod.rs::installed_app_cache_loads_once_and_filters_unicode_queries"
       ],
       "path": "backend/apps.blood",
-      "sourceSha256": "ae1178a9b06930c37d99c6717a37c64e127258286cf552a7abcd7f01e5c9d521",
+      "sourceSha256": "37ea0a05e20bd8f8f88f5c4ea25b760ff75c8171095ea5ccf2b650e917216902",
       "test": "catalog refresh retries misses, expires and never overwrites a newer scan",
       "testPath": "backend/windows_tests.blood",
-      "testSha256": "6cb309a2589357679b4d7d09aab82baeaedec22cd6d7517f65241a938aa8e316"
+      "testSha256": "49e75a5f79b09b0d73fc3433a8fa33e5c2282459f378731c2e76225a28126064"
     },
     "blood.catalog-merge": {
-      "mutantSha256": "1c505781c034b3b38121b5db025697d9be07399f966563020ab416b7f31f79e5",
+      "mutantSha256": "b865727900fd20b25b8a47d635f16f1466ff26cd2ccfc32e4ea98ce4424590a3",
       "obligations": [
         "rustTests/src/protocol/actions.rs::merges_installed_app_with_matching_running_id"
       ],
       "path": "backend/apps.blood",
-      "sourceSha256": "ae1178a9b06930c37d99c6717a37c64e127258286cf552a7abcd7f01e5c9d521",
+      "sourceSha256": "37ea0a05e20bd8f8f88f5c4ea25b760ff75c8171095ea5ccf2b650e917216902",
       "test": "App catalog merges an installed name without mistaking a window title for an id",
       "testPath": "protocol/wire_tests.blood",
       "testSha256": "bb9eb40f11ebca322ba8bb08c174bdef2a27dc262ed6be795c93252c6470f7cf"
     },
     "blood.catalog-retry": {
-      "mutantSha256": "18a594f0fdfb0121f41af10a42181a2854d1989add16ba142d93888788182c7c",
+      "mutantSha256": "dd4565c3a703d606449f3513b23487ac01e33b531bd9db240e8f0f9a4acc3806",
       "obligations": [
         "rustTests/src/backend/mod.rs::installed_app_cache_retries_after_a_loader_failure"
       ],
       "path": "backend/apps.blood",
-      "sourceSha256": "ae1178a9b06930c37d99c6717a37c64e127258286cf552a7abcd7f01e5c9d521",
+      "sourceSha256": "37ea0a05e20bd8f8f88f5c4ea25b760ff75c8171095ea5ccf2b650e917216902",
       "test": "catalog refresh retries misses, expires and never overwrites a newer scan",
       "testPath": "backend/windows_tests.blood",
-      "testSha256": "6cb309a2589357679b4d7d09aab82baeaedec22cd6d7517f65241a938aa8e316"
+      "testSha256": "49e75a5f79b09b0d73fc3433a8fa33e5c2282459f378731c2e76225a28126064"
     },
     "blood.chord": {
       "mutantSha256": "231803430f1e4b5ffa8c03c578df45ba64adb4d8a345971d5946e7265407c651",
@@ -1633,7 +1633,7 @@
       "sourceSha256": "49ebc041c80edea306de312ee7539e87f84255f84b2aa7d775124625885855f3",
       "test": "key synonyms and trailing plus stay distinct from named keys",
       "testPath": "protocol/contract_tests.blood",
-      "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
+      "testSha256": "57a00340cc68fce9ccbb339d11b595d108b77a3c5b7be19740f54718509c88d7"
     },
     "blood.chromium-note": {
       "mutantSha256": "1dfa97929b7c2fb4e006646ef5d538361d8b78a65dded3c2b14a75dc50b42d3d",
@@ -1710,13 +1710,13 @@
       "testSha256": "875cd62e38f8afd530ea07bbabecc3579bf9bc440dd76dda72d2a140d37d84cc"
     },
     "blood.click": {
-      "mutantSha256": "803556bc1a46197e8da55f28784bb3f0ae8c9b942dd5624fa2ef93efdbda4ab0",
+      "mutantSha256": "a4e250f13f94cb66820146c1caae33f2569eca16acafdc82578a33e330831c2f",
       "obligations": ["actions/click", "rustTests/src/protocol/actions.rs::click_count_validation"],
       "path": "protocol/decode.blood",
-      "sourceSha256": "f53cc466f26f800dbdc32cf9b0b1bd516cc842222f7af39f2e20f610861a0478",
+      "sourceSha256": "e5ce5db08e88f7d662fd3a8e9df943e9fc8b53638c5073ed5999cab7432ca3a7",
       "test": "window object and numeric fields match serde defaults and diagnostics",
       "testPath": "protocol/contract_tests.blood",
-      "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
+      "testSha256": "57a00340cc68fce9ccbb339d11b595d108b77a3c5b7be19740f54718509c88d7"
     },
     "blood.client": {
       "mutantSha256": "c90bd10a7477c537af18c630fc6bdc42a596eb7b3a36dd24529cf4a38b1df0a5",
@@ -1729,31 +1729,31 @@
       "sourceSha256": "2587128e18a1f02cdc6db85b7cd0c1ecf8564cd52a3e51ca8ce896f4546941b5",
       "test": "v1 through v4 clients negotiate the same capabilities",
       "testPath": "protocol/contract_tests.blood",
-      "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
+      "testSha256": "57a00340cc68fce9ccbb339d11b595d108b77a3c5b7be19740f54718509c88d7"
     },
     "blood.clipped": {
-      "mutantSha256": "686e145f84390a6f56cbff8b665150dfb6f09bcc2bb8bbfa121de8d8a4c406ba",
+      "mutantSha256": "ca4942f0db09fc0438dbab2e5218b9a09e6ad381ab4b7a724e77fba943a23e36",
       "obligations": [
         "rustTests/src/elements/render.rs::tree_collapses_consecutive_clipped_siblings",
         "rustTests/src/elements/render.rs::tree_keeps_short_clipped_runs",
         "rustTests/src/elements/render.rs::tree_marks_zero_area_nodes_clipped"
       ],
       "path": "elements/render.blood",
-      "sourceSha256": "3c583cd94262880b759c70fd3883c62a076886fcff3ef04e7473b49c8beafe13",
+      "sourceSha256": "6369f0258d51f2307464f8ef81ef346e0b6dc87a6154e4fe84f085c8969cb98b",
       "test": "only long runs of clipped leaf siblings collapse, without losing their ids",
       "testPath": "elements/render_tests.blood",
-      "testSha256": "5632ce5690be5cc6be0a5eb7bf5f4cb4225b5f8e3046598d34e974fb4fbad73f"
+      "testSha256": "e74a4d8d020db59642905dca843734b3e723edf113ef430864086c2a001b0644"
     },
     "blood.clipped-group": {
-      "mutantSha256": "225d52d4cc8d6b729034c7f7f7c2368cf4a66fd17dc8fe6d03b905bc34946711",
+      "mutantSha256": "c21a08403432174ca33bde0c93adf0269cce69c40e0a52a1067e3df5fd913aec",
       "obligations": [
         "rustTests/src/elements/render.rs::tree_collapses_consecutive_clipped_siblings"
       ],
       "path": "elements/render.blood",
-      "sourceSha256": "3c583cd94262880b759c70fd3883c62a076886fcff3ef04e7473b49c8beafe13",
+      "sourceSha256": "6369f0258d51f2307464f8ef81ef346e0b6dc87a6154e4fe84f085c8969cb98b",
       "test": "only long runs of clipped leaf siblings collapse, without losing their ids",
       "testPath": "elements/render_tests.blood",
-      "testSha256": "5632ce5690be5cc6be0a5eb7bf5f4cb4225b5f8e3046598d34e974fb4fbad73f"
+      "testSha256": "e74a4d8d020db59642905dca843734b3e723edf113ef430864086c2a001b0644"
     },
     "blood.clock": {
       "mutantSha256": "97b57cf58faf34586bfebf909de328e7eda461846260a596748cf6b674ef2415",
@@ -1803,15 +1803,15 @@
       "testSha256": "b9b3a259a61f71d5c7dbc787b52a6cc0e97fbe935cdbb39b0f56a4de48e20c78"
     },
     "blood.coords": {
-      "mutantSha256": "8c15ea2fd4914b027a455f5803d5b6de70d664a3b1f575b342d0210dba563568",
+      "mutantSha256": "8d2af8df4889f7a37bb9ac1d9c6c1bdc9a5b6b726e334eecb407b7b155109e79",
       "obligations": [
         "rustTests/src/protocol/actions.rs::click_input_accepts_numeric_strings_and_defaults"
       ],
       "path": "protocol/values.blood",
-      "sourceSha256": "6327e6c56040845c5f3b0bd1d0ae5360de79b9d5caede21286f7f6b1e152e2b7",
+      "sourceSha256": "4392a2fc5d3830f1d1ec57d5d4e318de5b677fcec85fe21351ea5183aa00f5a5",
       "test": "window object and numeric fields match serde defaults and diagnostics",
       "testPath": "protocol/contract_tests.blood",
-      "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
+      "testSha256": "57a00340cc68fce9ccbb339d11b595d108b77a3c5b7be19740f54718509c88d7"
     },
     "blood.crop": {
       "mutantSha256": "481cf09d56431c87d301565cf3c1d2296215fa2e47132e6e56879dda8e07a927",
@@ -1826,13 +1826,13 @@
       "testSha256": "72c2c85ae9de2264818cec0b8fa7ab5493a958cb6c9a31c99bd77f9531f526df"
     },
     "blood.decimal-reject": {
-      "mutantSha256": "6a478e5de36b6a30d24ea4db5f5cb759faf9e9bc93f9dc3991b79c9f4eecd5ad",
+      "mutantSha256": "aefae7b134d6d001fa3f0e989fa8126608e3b33c5bdffee07eb286518d5bfb01",
       "obligations": ["rustTests/src/protocol/actions.rs::click_input_rejects_blank_coordinates"],
       "path": "protocol/values.blood",
-      "sourceSha256": "6327e6c56040845c5f3b0bd1d0ae5360de79b9d5caede21286f7f6b1e152e2b7",
+      "sourceSha256": "4392a2fc5d3830f1d1ec57d5d4e318de5b677fcec85fe21351ea5183aa00f5a5",
       "test": "window object and numeric fields match serde defaults and diagnostics",
       "testPath": "protocol/contract_tests.blood",
-      "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
+      "testSha256": "57a00340cc68fce9ccbb339d11b595d108b77a3c5b7be19740f54718509c88d7"
     },
     "blood.decoration": {
       "mutantSha256": "c05dabfbe6f173f845f4ea266a2a459b7fcf9b8cf10b3a7adb84c2aead751ab7",
@@ -1853,7 +1853,7 @@
       "sourceSha256": "22c4aa2fa6d6ffb5a0bba5dd3e18a1dbdd40cfd62c1b18bcc0ae286b03fa2722",
       "test": "X11 and AT-SPI merge by process, title and close bounds only",
       "testPath": "backend/windows_tests.blood",
-      "testSha256": "6cb309a2589357679b4d7d09aab82baeaedec22cd6d7517f65241a938aa8e316"
+      "testSha256": "49e75a5f79b09b0d73fc3433a8fa33e5c2282459f378731c2e76225a28126064"
     },
     "blood.deny-paused": {
       "mutantSha256": "601ad85e66685fbef4ac9446e6e642c0c278280407b5f0f225024f3ebf95b503",
@@ -1915,7 +1915,7 @@
       "sourceSha256": "2587128e18a1f02cdc6db85b7cd0c1ecf8564cd52a3e51ca8ce896f4546941b5",
       "test": "v1 through v4 clients negotiate the same capabilities",
       "testPath": "protocol/contract_tests.blood",
-      "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
+      "testSha256": "57a00340cc68fce9ccbb339d11b595d108b77a3c5b7be19740f54718509c88d7"
     },
     "blood.display-change": {
       "mutantSha256": "637673a32bbae9e8acf8472df56fee96a5f9cf466abee25a5471454eb971bfa0",
@@ -1937,7 +1937,7 @@
       "sourceSha256": "b149e6969d5a7e8404a536e96c03ea746e1404d5d39a835eb1809de26b8591c9",
       "test": "stable window identity requires the exact app and one unambiguous recreated title",
       "testPath": "backend/windows_tests.blood",
-      "testSha256": "6cb309a2589357679b4d7d09aab82baeaedec22cd6d7517f65241a938aa8e316"
+      "testSha256": "49e75a5f79b09b0d73fc3433a8fa33e5c2282459f378731c2e76225a28126064"
     },
     "blood.drag": {
       "mutantSha256": "3a7c9f23b95feeafcd7d49b533d6186f3c8476dd2444430bf06fd222bdc003b5",
@@ -2055,25 +2055,25 @@
       "testSha256": "cc09507a3c6a0c458b2322ef7605a5dedf2c9a20b731cdfc724d3681fccbbff7"
     },
     "blood.expired-catalog": {
-      "mutantSha256": "e8ac537d37fd35039778de82aff2570c0f0301a9fe38eec07fd88347dfd3917c",
+      "mutantSha256": "1c5a2ea0dacc516138fbc0d22bb235a3e39b3760c42e9820069becc487718c7f",
       "obligations": ["actions/list_apps"],
       "path": "backend/apps.blood",
-      "sourceSha256": "ae1178a9b06930c37d99c6717a37c64e127258286cf552a7abcd7f01e5c9d521",
+      "sourceSha256": "37ea0a05e20bd8f8f88f5c4ea25b760ff75c8171095ea5ccf2b650e917216902",
       "test": "catalog refresh retries misses, expires and never overwrites a newer scan",
       "testPath": "backend/windows_tests.blood",
-      "testSha256": "6cb309a2589357679b4d7d09aab82baeaedec22cd6d7517f65241a938aa8e316"
+      "testSha256": "49e75a5f79b09b0d73fc3433a8fa33e5c2282459f378731c2e76225a28126064"
     },
     "blood.filter": {
-      "mutantSha256": "e4eacca1088d73773b2b77a7c8dd2a3ccec3118d66df8d74cdfe3da3b007048f",
+      "mutantSha256": "e2c16c509251c9de50886df7d2b7b937a13a3388d8880d8c9ebae962f96a40ab",
       "obligations": [
         "actions/find_elements",
         "rustTests/src/elements/mod.rs::find_filters_by_role_name_text"
       ],
       "path": "elements/find.blood",
-      "sourceSha256": "3c10dd7a5f56a6b091b6ddc3ffe7c67ad76c4fcfd04dc5031d96fbe29f9d4324",
+      "sourceSha256": "d32193122e74b491f606f0b3d4d8f28b472184fb238a4c1d5d2f74f3d3bd0cc8",
       "test": "roles, case-sensitive automation id, text and role filters",
       "testPath": "elements/render_tests.blood",
-      "testSha256": "5632ce5690be5cc6be0a5eb7bf5f4cb4225b5f8e3046598d34e974fb4fbad73f"
+      "testSha256": "e74a4d8d020db59642905dca843734b3e723edf113ef430864086c2a001b0644"
     },
     "blood.focus": {
       "mutantSha256": "86d777f1b36122cfabf5e5f18cd91599e93cb967c903e3ae1fd62e31295c8a31",
@@ -2096,15 +2096,15 @@
       "testSha256": "bb9eb40f11ebca322ba8bb08c174bdef2a27dc262ed6be795c93252c6470f7cf"
     },
     "blood.format": {
-      "mutantSha256": "d99684911148cf3dc5327b79b4bdd0cd7cbc39fecbdfaf21dade50dbe611890c",
+      "mutantSha256": "78053c13b3c1b837f4cff892365b0ac9853897e9300059b21c3f83fbe6fa6772",
       "obligations": [
         "rustTests/src/elements/render.rs::tree_strips_invisible_formatting_and_quotes_plainly"
       ],
       "path": "elements/line.blood",
-      "sourceSha256": "de28868ea98277e09aa15bce3b515280d4638884fafa2308b434f76b8eaadfd9",
+      "sourceSha256": "8aca58b8b48bf1f600ab85ce16eb6e3f14b63bb5b8eb34f8c9a530f27ba891ca",
       "test": "render emits complete lines, ordinary quotes and a budgeted header",
       "testPath": "elements/render_tests.blood",
-      "testSha256": "5632ce5690be5cc6be0a5eb7bf5f4cb4225b5f8e3046598d34e974fb4fbad73f"
+      "testSha256": "e74a4d8d020db59642905dca843734b3e723edf113ef430864086c2a001b0644"
     },
     "blood.frame": {
       "mutantSha256": "a4169cde4866d06deb77224bd1c43ce5d177a60dc03e712e589f001bf8f22aad",
@@ -2157,7 +2157,7 @@
       "sourceSha256": "49ebc041c80edea306de312ee7539e87f84255f84b2aa7d775124625885855f3",
       "test": "key synonyms and trailing plus stay distinct from named keys",
       "testPath": "protocol/contract_tests.blood",
-      "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
+      "testSha256": "57a00340cc68fce9ccbb339d11b595d108b77a3c5b7be19740f54718509c88d7"
     },
     "blood.future": {
       "mutantSha256": "fc81da300735424a577fd7b3915db0d1d0ed710c26a01fd678c6fa83dcf89baa",
@@ -2226,7 +2226,7 @@
       "sourceSha256": "999ca30f9215d675864d6ec944f8e827d244715cfc7f615897c57997bb2dbdf3",
       "test": "locked use defaults, clamping, opt-in and line-safe identity",
       "testPath": "protocol/contract_tests.blood",
-      "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
+      "testSha256": "57a00340cc68fce9ccbb339d11b595d108b77a3c5b7be19740f54718509c88d7"
     },
     "blood.guard-cleaning": {
       "mutantSha256": "0c5dbac60094785b81db2a18890f1a03f6371013edcdfa9a92b206f227c8dc05",
@@ -2237,7 +2237,7 @@
       "sourceSha256": "999ca30f9215d675864d6ec944f8e827d244715cfc7f615897c57997bb2dbdf3",
       "test": "locked use defaults, clamping, opt-in and line-safe identity",
       "testPath": "protocol/contract_tests.blood",
-      "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
+      "testSha256": "57a00340cc68fce9ccbb339d11b595d108b77a3c5b7be19740f54718509c88d7"
     },
     "blood.guard-default": {
       "mutantSha256": "5bed084ed7de0a6565f9cc24bdb3fc15528562d62c35d38815158206eca3b6e0",
@@ -2249,7 +2249,7 @@
       "sourceSha256": "999ca30f9215d675864d6ec944f8e827d244715cfc7f615897c57997bb2dbdf3",
       "test": "locked use defaults, clamping, opt-in and line-safe identity",
       "testPath": "protocol/contract_tests.blood",
-      "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
+      "testSha256": "57a00340cc68fce9ccbb339d11b595d108b77a3c5b7be19740f54718509c88d7"
     },
     "blood.guard-exit": {
       "mutantSha256": "2009bf466508a12f46d7d926dcfccb1540a4c20c0d41d75a18185db6bd525bee",
@@ -2272,7 +2272,7 @@
       "sourceSha256": "999ca30f9215d675864d6ec944f8e827d244715cfc7f615897c57997bb2dbdf3",
       "test": "locked use defaults, clamping, opt-in and line-safe identity",
       "testPath": "protocol/contract_tests.blood",
-      "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
+      "testSha256": "57a00340cc68fce9ccbb339d11b595d108b77a3c5b7be19740f54718509c88d7"
     },
     "blood.guard-lines": {
       "mutantSha256": "ecf060beaba1f08a58ef8c990d9fd7ce342e8934d222502d40ca331e37adab87",
@@ -2283,7 +2283,7 @@
       "sourceSha256": "999ca30f9215d675864d6ec944f8e827d244715cfc7f615897c57997bb2dbdf3",
       "test": "locked use defaults, clamping, opt-in and line-safe identity",
       "testPath": "protocol/contract_tests.blood",
-      "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
+      "testSha256": "57a00340cc68fce9ccbb339d11b595d108b77a3c5b7be19740f54718509c88d7"
     },
     "blood.guard-outcome": {
       "mutantSha256": "69039ba39adee4dfb777501472e3344844ed0267e3c8a020be194e6a02134ac0",
@@ -2309,7 +2309,7 @@
       "sourceSha256": "999ca30f9215d675864d6ec944f8e827d244715cfc7f615897c57997bb2dbdf3",
       "test": "locked use defaults, clamping, opt-in and line-safe identity",
       "testPath": "protocol/contract_tests.blood",
-      "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
+      "testSha256": "57a00340cc68fce9ccbb339d11b595d108b77a3c5b7be19740f54718509c88d7"
     },
     "blood.guard-timeout": {
       "mutantSha256": "be05945fbc2749985f95a0c11e93fd1378620bedfead5cf7ea770925693f5804",
@@ -2345,7 +2345,7 @@
       "sourceSha256": "2587128e18a1f02cdc6db85b7cd0c1ecf8564cd52a3e51ca8ce896f4546941b5",
       "test": "v1 through v4 clients negotiate the same capabilities",
       "testPath": "protocol/contract_tests.blood",
-      "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
+      "testSha256": "57a00340cc68fce9ccbb339d11b595d108b77a3c5b7be19740f54718509c88d7"
     },
     "blood.hello-stable": {
       "mutantSha256": "0b019be93f85f544ced9242bc788063d7f46f869c17b0017ec3743d24994073f",
@@ -2354,7 +2354,7 @@
       "sourceSha256": "2587128e18a1f02cdc6db85b7cd0c1ecf8564cd52a3e51ca8ce896f4546941b5",
       "test": "v1 through v4 clients negotiate the same capabilities",
       "testPath": "protocol/contract_tests.blood",
-      "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
+      "testSha256": "57a00340cc68fce9ccbb339d11b595d108b77a3c5b7be19740f54718509c88d7"
     },
     "blood.hello-state": {
       "mutantSha256": "e01a6ec5bcd608ba2f846c6076e1d88f897578f452d4209216b8e52b2dc1151e",
@@ -2363,7 +2363,7 @@
       "sourceSha256": "2587128e18a1f02cdc6db85b7cd0c1ecf8564cd52a3e51ca8ce896f4546941b5",
       "test": "v1 through v4 clients negotiate the same capabilities",
       "testPath": "protocol/contract_tests.blood",
-      "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
+      "testSha256": "57a00340cc68fce9ccbb339d11b595d108b77a3c5b7be19740f54718509c88d7"
     },
     "blood.hello-tcc": {
       "mutantSha256": "759797c834bf20b2b20147da4fb91c6c19598ddcbd641d93e965ae2cbda87132",
@@ -2375,7 +2375,7 @@
       "sourceSha256": "2587128e18a1f02cdc6db85b7cd0c1ecf8564cd52a3e51ca8ce896f4546941b5",
       "test": "v1 through v4 clients negotiate the same capabilities",
       "testPath": "protocol/contract_tests.blood",
-      "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
+      "testSha256": "57a00340cc68fce9ccbb339d11b595d108b77a3c5b7be19740f54718509c88d7"
     },
     "blood.hints": {
       "mutantSha256": "2a64221d33e93df2d0b6c074043d43822411eace979ca4cc4bb17197eca079a8",
@@ -2402,13 +2402,13 @@
       "testSha256": "e0ccb17ee02f95ec02479f13733bc91a4d7cee1ffe3b2016fb5fb7db73ef87fc"
     },
     "blood.id-salvage": {
-      "mutantSha256": "21b60f659c4e7c4da4f0641ee80ed9dfa0219cadf93c8196eeb1f7c05e3e187a",
+      "mutantSha256": "d1fea082f022418f384dff171b694dadb219de66c3f9cd9de1f2c57ad9d7433c",
       "obligations": ["rustTests/src/protocol/mod.rs::malformed_line_salvages_id"],
       "path": "protocol/envelope.blood",
-      "sourceSha256": "0b939101cbe5dbc6126b2f278a20e08fce79fdab5a78e1697c003173e0e9970a",
+      "sourceSha256": "8ab87d6ce4b7d0704f891208185b1e7e8043c9822f9127a19ec7818f5452433a",
       "test": "request envelopes are strict, preserve Unicode and salvage only numeric ids",
       "testPath": "protocol/contract_tests.blood",
-      "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
+      "testSha256": "57a00340cc68fce9ccbb339d11b595d108b77a3c5b7be19740f54718509c88d7"
     },
     "blood.identity": {
       "mutantSha256": "b7c4b7a8ffee3200284bc8c8dad2d6a26ef825b0602062330a160ae6b76b471b",
@@ -2422,7 +2422,7 @@
       "sourceSha256": "22c4aa2fa6d6ffb5a0bba5dd3e18a1dbdd40cfd62c1b18bcc0ae286b03fa2722",
       "test": "stable window identity requires the exact app and one unambiguous recreated title",
       "testPath": "backend/windows_tests.blood",
-      "testSha256": "6cb309a2589357679b4d7d09aab82baeaedec22cd6d7517f65241a938aa8e316"
+      "testSha256": "49e75a5f79b09b0d73fc3433a8fa33e5c2282459f378731c2e76225a28126064"
     },
     "blood.index": {
       "mutantSha256": "d464656f86f30f2ee428a1bf890eda81b8900199f145702138d003ad5a423bb8",
@@ -2431,40 +2431,40 @@
       "sourceSha256": "18cc91f3bb7d8d184df4a133396d232b4f9d2d7566ea635971ec700ab1c7cae9",
       "test": "roles, case-sensitive automation id, text and role filters",
       "testPath": "elements/render_tests.blood",
-      "testSha256": "5632ce5690be5cc6be0a5eb7bf5f4cb4225b5f8e3046598d34e974fb4fbad73f"
+      "testSha256": "e74a4d8d020db59642905dca843734b3e723edf113ef430864086c2a001b0644"
     },
     "blood.input-effect": {
-      "mutantSha256": "863ee4a23fc383875f1864e866d7dd34ced6da763868c17f5a7095a95e82753a",
+      "mutantSha256": "c6ce88460bedfeafc778e446c319d25a74310573a5421786cf29b7263b09af8b",
       "obligations": [
         "rustTests/src/protocol/actions.rs::click_input_accepts_numeric_strings_and_defaults"
       ],
       "path": "protocol/actions.blood",
-      "sourceSha256": "422e10117d84b6d304c147c6e5169fb6260ac85e0fb12f94ea9bc066e46e3d58",
+      "sourceSha256": "0623caa42cb0409e7f99a6a526c4cbc42ebb2bec9fbb7a0eb40d13604dc12aa8",
       "test": "window object and numeric fields match serde defaults and diagnostics",
       "testPath": "protocol/contract_tests.blood",
-      "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
+      "testSha256": "57a00340cc68fce9ccbb339d11b595d108b77a3c5b7be19740f54718509c88d7"
     },
     "blood.installed-id": {
-      "mutantSha256": "56723a185c84d31313c76114e4ddbae1b2d485c4571e12db6334d5a887307dd0",
+      "mutantSha256": "3931ecc6642668f45deb418153deaf5139dc325eab10a052e10921750fcca765",
       "obligations": [
         "rustTests/src/protocol/actions.rs::merges_installed_app_with_matching_running_id"
       ],
       "path": "backend/apps.blood",
-      "sourceSha256": "ae1178a9b06930c37d99c6717a37c64e127258286cf552a7abcd7f01e5c9d521",
+      "sourceSha256": "37ea0a05e20bd8f8f88f5c4ea25b760ff75c8171095ea5ccf2b650e917216902",
       "test": "installed search ignores parent directories and merges only matching ids or names",
       "testPath": "backend/windows_tests.blood",
-      "testSha256": "6cb309a2589357679b4d7d09aab82baeaedec22cd6d7517f65241a938aa8e316"
+      "testSha256": "49e75a5f79b09b0d73fc3433a8fa33e5c2282459f378731c2e76225a28126064"
     },
     "blood.internal-id": {
-      "mutantSha256": "1a83f87a45fb8c0c3c0f4502a8fafefd389b14c66a1daf9285c709695c651868",
+      "mutantSha256": "d49c2e89bde02f228034b27418db124ff80f4b0606910a7b44de20896e11bde0",
       "obligations": [
         "rustTests/src/elements/render.rs::tree_omits_redundant_and_internal_automation_ids"
       ],
       "path": "elements/line.blood",
-      "sourceSha256": "de28868ea98277e09aa15bce3b515280d4638884fafa2308b434f76b8eaadfd9",
+      "sourceSha256": "8aca58b8b48bf1f600ab85ce16eb6e3f14b63bb5b8eb34f8c9a530f27ba891ca",
       "test": "tree hides ambient actions, redundant ids and only anonymous single-child wrappers",
       "testPath": "elements/render_tests.blood",
-      "testSha256": "5632ce5690be5cc6be0a5eb7bf5f4cb4225b5f8e3046598d34e974fb4fbad73f"
+      "testSha256": "e74a4d8d020db59642905dca843734b3e723edf113ef430864086c2a001b0644"
     },
     "blood.keyboard-mode": {
       "mutantSha256": "ce3e038fc472a8d96d06d7f469993d0b4b5b823736d08b8e3929b3f1ba00421e",
@@ -2507,19 +2507,19 @@
       "sourceSha256": "e5adc427784a2ef397b0cbf00e733ee5cf6d5d300b37fb11aca54c8dc0ab4203",
       "test": "launch validation rejects schemes, traversal, relative paths and NUL",
       "testPath": "backend/windows_tests.blood",
-      "testSha256": "6cb309a2589357679b4d7d09aab82baeaedec22cd6d7517f65241a938aa8e316"
+      "testSha256": "49e75a5f79b09b0d73fc3433a8fa33e5c2282459f378731c2e76225a28126064"
     },
     "blood.launch-lane": {
-      "mutantSha256": "61a7c20f826b91a39450f4000a9ec4f9700990ad92639c3cc92909418953cbaa",
+      "mutantSha256": "84e85de8d4366e5cf20732feb031701c2276c747b8b30a6a1a452f18e0995199",
       "obligations": [
         "actions/launch_app",
         "rustTests/src/protocol/actions.rs::launch_app_input_defaults_to_background_mode"
       ],
       "path": "protocol/actions.blood",
-      "sourceSha256": "422e10117d84b6d304c147c6e5169fb6260ac85e0fb12f94ea9bc066e46e3d58",
+      "sourceSha256": "0623caa42cb0409e7f99a6a526c4cbc42ebb2bec9fbb7a0eb40d13604dc12aa8",
       "test": "delivery labels describe actual launch and refusals never offer takeover",
       "testPath": "backend/windows_tests.blood",
-      "testSha256": "6cb309a2589357679b4d7d09aab82baeaedec22cd6d7517f65241a938aa8e316"
+      "testSha256": "49e75a5f79b09b0d73fc3433a8fa33e5c2282459f378731c2e76225a28126064"
     },
     "blood.launch-mac": {
       "mutantSha256": "da88cb0186f1ebc191b69e87ad7f087dc791decef44b1cef3ced3ce6fe0932a5",
@@ -2530,7 +2530,7 @@
       "sourceSha256": "e5adc427784a2ef397b0cbf00e733ee5cf6d5d300b37fb11aca54c8dc0ab4203",
       "test": "launch validation rejects schemes, traversal, relative paths and NUL",
       "testPath": "backend/windows_tests.blood",
-      "testSha256": "6cb309a2589357679b4d7d09aab82baeaedec22cd6d7517f65241a938aa8e316"
+      "testSha256": "49e75a5f79b09b0d73fc3433a8fa33e5c2282459f378731c2e76225a28126064"
     },
     "blood.launch-match": {
       "mutantSha256": "f1f637d526b3648bb8ab5124ad62d70c61179d313865211682dc489e98f0239f",
@@ -2543,7 +2543,7 @@
       "sourceSha256": "e5adc427784a2ef397b0cbf00e733ee5cf6d5d300b37fb11aca54c8dc0ab4203",
       "test": "launch validation rejects schemes, traversal, relative paths and NUL",
       "testPath": "backend/windows_tests.blood",
-      "testSha256": "6cb309a2589357679b4d7d09aab82baeaedec22cd6d7517f65241a938aa8e316"
+      "testSha256": "49e75a5f79b09b0d73fc3433a8fa33e5c2282459f378731c2e76225a28126064"
     },
     "blood.launch-null": {
       "mutantSha256": "0a56e20c3bf67fa05275e10cd3af92b28d8830fecd08ad43eb11efca16326e00",
@@ -2557,7 +2557,7 @@
       "sourceSha256": "e5adc427784a2ef397b0cbf00e733ee5cf6d5d300b37fb11aca54c8dc0ab4203",
       "test": "launch validation rejects schemes, traversal, relative paths and NUL",
       "testPath": "backend/windows_tests.blood",
-      "testSha256": "6cb309a2589357679b4d7d09aab82baeaedec22cd6d7517f65241a938aa8e316"
+      "testSha256": "49e75a5f79b09b0d73fc3433a8fa33e5c2282459f378731c2e76225a28126064"
     },
     "blood.launch-scope": {
       "mutantSha256": "c204d9916ccdca68946c08daf4e66a82581490847bcd003fce3d28c755f1c84a",
@@ -2568,7 +2568,7 @@
       "sourceSha256": "e5adc427784a2ef397b0cbf00e733ee5cf6d5d300b37fb11aca54c8dc0ab4203",
       "test": "launch validation rejects schemes, traversal, relative paths and NUL",
       "testPath": "backend/windows_tests.blood",
-      "testSha256": "6cb309a2589357679b4d7d09aab82baeaedec22cd6d7517f65241a938aa8e316"
+      "testSha256": "49e75a5f79b09b0d73fc3433a8fa33e5c2282459f378731c2e76225a28126064"
     },
     "blood.launch-visible": {
       "mutantSha256": "7bacd8a4643b379f79f51cc8b2c1efa44629680964a5caac24654645955d0809",
@@ -2580,7 +2580,7 @@
       "sourceSha256": "e5adc427784a2ef397b0cbf00e733ee5cf6d5d300b37fb11aca54c8dc0ab4203",
       "test": "delivery labels describe actual launch and refusals never offer takeover",
       "testPath": "backend/windows_tests.blood",
-      "testSha256": "6cb309a2589357679b4d7d09aab82baeaedec22cd6d7517f65241a938aa8e316"
+      "testSha256": "49e75a5f79b09b0d73fc3433a8fa33e5c2282459f378731c2e76225a28126064"
     },
     "blood.leaf": {
       "mutantSha256": "26067d3b76f09ad29b13008e581b98a24d9262a1f2c39a2d6329d6aaa337d0e9",
@@ -2620,10 +2620,10 @@
       "testSha256": "e0ccb17ee02f95ec02479f13733bc91a4d7cee1ffe3b2016fb5fb7db73ef87fc"
     },
     "blood.line": {
-      "mutantSha256": "0a482afa26a8a77fcb5daf38e0a34fcf14b66da174acb69bf14c5c1dab7e8cbd",
+      "mutantSha256": "44d2f39cdc018d7dfe42d212427a66dcf48040705cc46aa1eef989e8153f4781",
       "obligations": ["rustTests/src/protocol/mod.rs::response_line_is_single_line_json"],
       "path": "protocol/envelope.blood",
-      "sourceSha256": "0b939101cbe5dbc6126b2f278a20e08fce79fdab5a78e1697c003173e0e9970a",
+      "sourceSha256": "8ab87d6ce4b7d0704f891208185b1e7e8043c9822f9127a19ec7818f5452433a",
       "test": "host reports unknown actions and preserves the exact recovery sentence",
       "testPath": "protocol/wire_tests.blood",
       "testSha256": "bb9eb40f11ebca322ba8bb08c174bdef2a27dc262ed6be795c93252c6470f7cf"
@@ -2671,7 +2671,7 @@
       "sourceSha256": "e5adc427784a2ef397b0cbf00e733ee5cf6d5d300b37fb11aca54c8dc0ab4203",
       "test": "delivery labels describe actual launch and refusals never offer takeover",
       "testPath": "backend/windows_tests.blood",
-      "testSha256": "6cb309a2589357679b4d7d09aab82baeaedec22cd6d7517f65241a938aa8e316"
+      "testSha256": "49e75a5f79b09b0d73fc3433a8fa33e5c2282459f378731c2e76225a28126064"
     },
     "blood.lone-page": {
       "mutantSha256": "aec7076dc8c963bf6823f302f6d50f96c1c5209760ee2af50643cd0cbe90ac3d",
@@ -2701,7 +2701,7 @@
       "sourceSha256": "22c4aa2fa6d6ffb5a0bba5dd3e18a1dbdd40cfd62c1b18bcc0ae286b03fa2722",
       "test": "X11 and AT-SPI merge by process, title and close bounds only",
       "testPath": "backend/windows_tests.blood",
-      "testSha256": "6cb309a2589357679b4d7d09aab82baeaedec22cd6d7517f65241a938aa8e316"
+      "testSha256": "49e75a5f79b09b0d73fc3433a8fa33e5c2282459f378731c2e76225a28126064"
     },
     "blood.merged-id": {
       "mutantSha256": "d4495117f1c66fe127bc9da122067da9bc20353c1755f7bbfd90520b2e97d1c2",
@@ -2712,7 +2712,7 @@
       "sourceSha256": "22c4aa2fa6d6ffb5a0bba5dd3e18a1dbdd40cfd62c1b18bcc0ae286b03fa2722",
       "test": "X11 and AT-SPI merge by process, title and close bounds only",
       "testPath": "backend/windows_tests.blood",
-      "testSha256": "6cb309a2589357679b4d7d09aab82baeaedec22cd6d7517f65241a938aa8e316"
+      "testSha256": "49e75a5f79b09b0d73fc3433a8fa33e5c2282459f378731c2e76225a28126064"
     },
     "blood.minimized": {
       "mutantSha256": "421484efc25d7db8c0e98b71e3fc9c709544f511a0ccb944e6ebd8025c2c0e2d",
@@ -2723,7 +2723,7 @@
       "sourceSha256": "dec394cfb0ecb9fe8ab22ddf915f9b2465a77ce7b311923a991d8bb91a651ae8",
       "test": "only minimized Win32 windows defer pointer validation until restoration",
       "testPath": "backend/windows_tests.blood",
-      "testSha256": "6cb309a2589357679b4d7d09aab82baeaedec22cd6d7517f65241a938aa8e316"
+      "testSha256": "49e75a5f79b09b0d73fc3433a8fa33e5c2282459f378731c2e76225a28126064"
     },
     "blood.negative-origin": {
       "mutantSha256": "86217faf25a1f19eb32bfefd3652365abfaeb80451ab5cefd91884c108520c80",
@@ -2735,15 +2735,15 @@
       "testSha256": "72c2c85ae9de2264818cec0b8fa7ab5493a958cb6c9a31c99bd77f9531f526df"
     },
     "blood.no-chrome": {
-      "mutantSha256": "d0e4c3ea54db13f16ac67966d07a88d561d2af03d4128ea437dee042775b0cb6",
+      "mutantSha256": "35a01639de06b0ee795b45b3d4ee1700e11b6c52d917d2d86c9609fd77a56ece",
       "obligations": [
         "rustTests/src/elements/render.rs::tree_preferring_page_starts_at_the_webarea_without_chrome"
       ],
       "path": "elements/render.blood",
-      "sourceSha256": "3c583cd94262880b759c70fd3883c62a076886fcff3ef04e7473b49c8beafe13",
+      "sourceSha256": "6369f0258d51f2307464f8ef81ef346e0b6dc87a6154e4fe84f085c8969cb98b",
       "test": "page preference removes browser chrome while keeping native siblings by default",
       "testPath": "elements/render_tests.blood",
-      "testSha256": "5632ce5690be5cc6be0a5eb7bf5f4cb4225b5f8e3046598d34e974fb4fbad73f"
+      "testSha256": "e74a4d8d020db59642905dca843734b3e723edf113ef430864086c2a001b0644"
     },
     "blood.no-partial-cancel": {
       "mutantSha256": "2ee2ad5f5eea360c6342f2d1d6e7e471e8d4948e2c812d10370a8e9da9bb1598",
@@ -2766,7 +2766,7 @@
       "sourceSha256": "e5adc427784a2ef397b0cbf00e733ee5cf6d5d300b37fb11aca54c8dc0ab4203",
       "test": "launch validation rejects schemes, traversal, relative paths and NUL",
       "testPath": "backend/windows_tests.blood",
-      "testSha256": "6cb309a2589357679b4d7d09aab82baeaedec22cd6d7517f65241a938aa8e316"
+      "testSha256": "49e75a5f79b09b0d73fc3433a8fa33e5c2282459f378731c2e76225a28126064"
     },
     "blood.note": {
       "mutantSha256": "46cc5acc0d98fad270776cc0d6610254bb0bbb0dc7394d5cf035544524a6db54",
@@ -2778,13 +2778,13 @@
       "testSha256": "5d2cae02a1e528040b730879b9fcfbe4125e70502f2756694678f2522021baf5"
     },
     "blood.null-id": {
-      "mutantSha256": "7a9ea1959f88e994c9f94c8492ba6e61ad68846353388284bc899861339c4352",
+      "mutantSha256": "533e58a419928d4fc1422ff58281a3d49f69c6e46cef692eb271067856f899c0",
       "obligations": ["rustTests/src/protocol/mod.rs::malformed_line_yields_null_id_error"],
       "path": "protocol/envelope.blood",
-      "sourceSha256": "0b939101cbe5dbc6126b2f278a20e08fce79fdab5a78e1697c003173e0e9970a",
+      "sourceSha256": "8ab87d6ce4b7d0704f891208185b1e7e8043c9822f9127a19ec7818f5452433a",
       "test": "request envelopes are strict, preserve Unicode and salvage only numeric ids",
       "testPath": "protocol/contract_tests.blood",
-      "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
+      "testSha256": "57a00340cc68fce9ccbb339d11b595d108b77a3c5b7be19740f54718509c88d7"
     },
     "blood.numkey": {
       "mutantSha256": "f42d37fbce1ad186fc17d95f03b6ef5a6a2ec9e501c7fef952418f48f65b4198",
@@ -2793,7 +2793,7 @@
       "sourceSha256": "49ebc041c80edea306de312ee7539e87f84255f84b2aa7d775124625885855f3",
       "test": "key synonyms and trailing plus stay distinct from named keys",
       "testPath": "protocol/contract_tests.blood",
-      "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
+      "testSha256": "57a00340cc68fce9ccbb339d11b595d108b77a3c5b7be19740f54718509c88d7"
     },
     "blood.numpad": {
       "mutantSha256": "60957edde1f21a5d552e92be271b392c06af95e26922307bdbf1fae42b9ac5a6",
@@ -2802,7 +2802,7 @@
       "sourceSha256": "49ebc041c80edea306de312ee7539e87f84255f84b2aa7d775124625885855f3",
       "test": "key synonyms and trailing plus stay distinct from named keys",
       "testPath": "protocol/contract_tests.blood",
-      "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
+      "testSha256": "57a00340cc68fce9ccbb339d11b595d108b77a3c5b7be19740f54718509c88d7"
     },
     "blood.observe": {
       "mutantSha256": "1f198cf051f62ccfa3998cdae98dbf7af7f35e57ad8b82e1c17e2c6e6a238490",
@@ -2835,7 +2835,7 @@
       "sourceSha256": "49ebc041c80edea306de312ee7539e87f84255f84b2aa7d775124625885855f3",
       "test": "key synonyms and trailing plus stay distinct from named keys",
       "testPath": "protocol/contract_tests.blood",
-      "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
+      "testSha256": "57a00340cc68fce9ccbb339d11b595d108b77a3c5b7be19740f54718509c88d7"
     },
     "blood.page": {
       "mutantSha256": "4da21ea04d9089dd9794f7c26e23e8fe10990459f0739013f37638e61c55cb25",
@@ -2874,15 +2874,15 @@
       "testSha256": "974a570d4f6152b7303f37f44a9910faf9daeaaf6541a39020b5650ec6064bda"
     },
     "blood.page-pref": {
-      "mutantSha256": "bfcdc465b2684561cc737c267d9a6d828765781312094506f05cee58f352841a",
+      "mutantSha256": "157fe2feee5744e3ddd3cc38629f776ef9476a91baf770225c8560d98fc3d9d3",
       "obligations": [
         "rustTests/src/elements/render.rs::tree_preferring_page_starts_at_the_webarea_without_chrome"
       ],
       "path": "elements/render.blood",
-      "sourceSha256": "3c583cd94262880b759c70fd3883c62a076886fcff3ef04e7473b49c8beafe13",
+      "sourceSha256": "6369f0258d51f2307464f8ef81ef346e0b6dc87a6154e4fe84f085c8969cb98b",
       "test": "page preference removes browser chrome while keeping native siblings by default",
       "testPath": "elements/render_tests.blood",
-      "testSha256": "5632ce5690be5cc6be0a5eb7bf5f4cb4225b5f8e3046598d34e974fb4fbad73f"
+      "testSha256": "e74a4d8d020db59642905dca843734b3e723edf113ef430864086c2a001b0644"
     },
     "blood.page-role": {
       "mutantSha256": "921855f9e186087f71f49a937405280ce54161e001f4ceded66a80d044f5429a",
@@ -2973,7 +2973,7 @@
       "sourceSha256": "2587128e18a1f02cdc6db85b7cd0c1ecf8564cd52a3e51ca8ce896f4546941b5",
       "test": "v1 through v4 clients negotiate the same capabilities",
       "testPath": "protocol/contract_tests.blood",
-      "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
+      "testSha256": "57a00340cc68fce9ccbb339d11b595d108b77a3c5b7be19740f54718509c88d7"
     },
     "blood.plus": {
       "mutantSha256": "6f8fb72d3a7d4a9e913329fd1ff4abe34a7fdc72970e352825583bc752f7ff56",
@@ -2982,7 +2982,7 @@
       "sourceSha256": "49ebc041c80edea306de312ee7539e87f84255f84b2aa7d775124625885855f3",
       "test": "key synonyms and trailing plus stay distinct from named keys",
       "testPath": "protocol/contract_tests.blood",
-      "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
+      "testSha256": "57a00340cc68fce9ccbb339d11b595d108b77a3c5b7be19740f54718509c88d7"
     },
     "blood.png": {
       "mutantSha256": "1bb1d3f37d44917fcce78413f200d2f9514e585950e9b5e59f2b58d0e5768f24",
@@ -3040,7 +3040,7 @@
       "sourceSha256": "18cc91f3bb7d8d184df4a133396d232b4f9d2d7566ea635971ec700ab1c7cae9",
       "test": "tree press requires an enabled, visible, small, nonempty target and prefers depth then area",
       "testPath": "elements/render_tests.blood",
-      "testSha256": "5632ce5690be5cc6be0a5eb7bf5f4cb4225b5f8e3046598d34e974fb4fbad73f"
+      "testSha256": "e74a4d8d020db59642905dca843734b3e723edf113ef430864086c2a001b0644"
     },
     "blood.press-clipped": {
       "mutantSha256": "7bb122127a6ca3a91919e16f632b017c10403b5c08d111a71260e942833015bf",
@@ -3051,7 +3051,7 @@
       "sourceSha256": "18cc91f3bb7d8d184df4a133396d232b4f9d2d7566ea635971ec700ab1c7cae9",
       "test": "tree press requires an enabled, visible, small, nonempty target and prefers depth then area",
       "testPath": "elements/render_tests.blood",
-      "testSha256": "5632ce5690be5cc6be0a5eb7bf5f4cb4225b5f8e3046598d34e974fb4fbad73f"
+      "testSha256": "e74a4d8d020db59642905dca843734b3e723edf113ef430864086c2a001b0644"
     },
     "blood.press-depth": {
       "mutantSha256": "b5c48361cc94ec4c3703cc909d3601f06c2128b08a1ae14a0fea213680687cc7",
@@ -3062,7 +3062,7 @@
       "sourceSha256": "18cc91f3bb7d8d184df4a133396d232b4f9d2d7566ea635971ec700ab1c7cae9",
       "test": "tree press requires an enabled, visible, small, nonempty target and prefers depth then area",
       "testPath": "elements/render_tests.blood",
-      "testSha256": "5632ce5690be5cc6be0a5eb7bf5f4cb4225b5f8e3046598d34e974fb4fbad73f"
+      "testSha256": "e74a4d8d020db59642905dca843734b3e723edf113ef430864086c2a001b0644"
     },
     "blood.press-tie": {
       "mutantSha256": "0c419809be019cb138f0d60f8d18bbfc28b2d2f0aa784dcb5a8cc2549ad4504a",
@@ -3073,7 +3073,7 @@
       "sourceSha256": "18cc91f3bb7d8d184df4a133396d232b4f9d2d7566ea635971ec700ab1c7cae9",
       "test": "tree press requires an enabled, visible, small, nonempty target and prefers depth then area",
       "testPath": "elements/render_tests.blood",
-      "testSha256": "5632ce5690be5cc6be0a5eb7bf5f4cb4225b5f8e3046598d34e974fb4fbad73f"
+      "testSha256": "e74a4d8d020db59642905dca843734b3e723edf113ef430864086c2a001b0644"
     },
     "blood.press-visible": {
       "mutantSha256": "08756f77be5b4dc69fe8b622cf1725101c97c5319b845fe5c4015d493805965a",
@@ -3084,7 +3084,7 @@
       "sourceSha256": "18cc91f3bb7d8d184df4a133396d232b4f9d2d7566ea635971ec700ab1c7cae9",
       "test": "tree press requires an enabled, visible, small, nonempty target and prefers depth then area",
       "testPath": "elements/render_tests.blood",
-      "testSha256": "5632ce5690be5cc6be0a5eb7bf5f4cb4225b5f8e3046598d34e974fb4fbad73f"
+      "testSha256": "e74a4d8d020db59642905dca843734b3e723edf113ef430864086c2a001b0644"
     },
     "blood.promote": {
       "mutantSha256": "947fa9cafb59388ecbeef611466a00d6e2c6e3e6674d80601ad1737a84886e50",
@@ -3150,16 +3150,16 @@
       "sourceSha256": "4df5b8cec3f54a88da5f7dcaf8ea27d0c1c61aee00c7474565e008110675cba2",
       "test": "delivery labels describe actual launch and refusals never offer takeover",
       "testPath": "backend/windows_tests.blood",
-      "testSha256": "6cb309a2589357679b4d7d09aab82baeaedec22cd6d7517f65241a938aa8e316"
+      "testSha256": "49e75a5f79b09b0d73fc3433a8fa33e5c2282459f378731c2e76225a28126064"
     },
     "blood.render-truncate": {
-      "mutantSha256": "8af29ef80640acb978410d2345e9994fa162aaa91f23ccb80829c8bb76597668",
+      "mutantSha256": "9f3bf6322e063992431803b90f6fff0084ef0059502cfd0a0449293ef3d92b0b",
       "obligations": ["rustTests/src/elements/render.rs::tree_rendering_truncates"],
       "path": "elements/line.blood",
-      "sourceSha256": "de28868ea98277e09aa15bce3b515280d4638884fafa2308b434f76b8eaadfd9",
+      "sourceSha256": "8aca58b8b48bf1f600ab85ce16eb6e3f14b63bb5b8eb34f8c9a530f27ba891ca",
       "test": "render emits complete lines, ordinary quotes and a budgeted header",
       "testPath": "elements/render_tests.blood",
-      "testSha256": "5632ce5690be5cc6be0a5eb7bf5f4cb4225b5f8e3046598d34e974fb4fbad73f"
+      "testSha256": "e74a4d8d020db59642905dca843734b3e723edf113ef430864086c2a001b0644"
     },
     "blood.reply": {
       "mutantSha256": "d3782be55f90973a67a0fdcda20dcb5482744d4f0a41a23d6c0b7b6d15bfe52c",
@@ -3186,13 +3186,13 @@
       "testSha256": "e0ccb17ee02f95ec02479f13733bc91a4d7cee1ffe3b2016fb5fb7db73ef87fc"
     },
     "blood.result-limit": {
-      "mutantSha256": "afc5bb6bc8ee881941bfd91e1dc09b3d603f21c14a712a1644403f9f0b41c68a",
+      "mutantSha256": "50c8a6f7de66bda74506b0510cd843513b2d7455f2bb5e74198a15a3684445a9",
       "obligations": ["actions/find_elements"],
       "path": "protocol/decode.blood",
-      "sourceSha256": "f53cc466f26f800dbdc32cf9b0b1bd516cc842222f7af39f2e20f610861a0478",
+      "sourceSha256": "e5ce5db08e88f7d662fd3a8e9df943e9fc8b53638c5073ed5999cab7432ca3a7",
       "test": "window object and numeric fields match serde defaults and diagnostics",
       "testPath": "protocol/contract_tests.blood",
-      "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
+      "testSha256": "57a00340cc68fce9ccbb339d11b595d108b77a3c5b7be19740f54718509c88d7"
     },
     "blood.retina": {
       "mutantSha256": "0126af9b85a1dd03033e707dac3fe3befcb58efcc0fda423f523138fdfb17a72",
@@ -3282,14 +3282,14 @@
       "testSha256": "b9b3a259a61f71d5c7dbc787b52a6cc0e97fbe935cdbb39b0f56a4de48e20c78"
     },
     "blood.scroll": {
-      "mutantSha256": "1ff21143e86ba5a7899e7dfe633cf0017d3a978d9e63bfc870f334837216be31",
+      "mutantSha256": "3d93cc5c875ba2ded3d9f0133b18b73fe849574ba2cdbe4df4c45e471bb7ff37",
       "obligations": [
         "actions/scroll",
         "rustTests/src/protocol/actions.rs::scroll_uses_camel_case_deltas",
         "rustTests/tests/protocol_roundtrip.rs::parses_the_canonical_input_fields"
       ],
       "path": "protocol/actions.blood",
-      "sourceSha256": "422e10117d84b6d304c147c6e5169fb6260ac85e0fb12f94ea9bc066e46e3d58",
+      "sourceSha256": "0623caa42cb0409e7f99a6a526c4cbc42ebb2bec9fbb7a0eb40d13604dc12aa8",
       "test": "canonical input names and action enum spellings",
       "testPath": "protocol/wire_tests.blood",
       "testSha256": "bb9eb40f11ebca322ba8bb08c174bdef2a27dc262ed6be795c93252c6470f7cf"
@@ -3308,24 +3308,24 @@
       "testSha256": "b9b3a259a61f71d5c7dbc787b52a6cc0e97fbe935cdbb39b0f56a4de48e20c78"
     },
     "blood.shape": {
-      "mutantSha256": "e429f285992b0c07cfc63e30552f56866c5a2198c01e980443b46a6f1f35a1d3",
+      "mutantSha256": "c9cfcf27856ae4e38501a9da932a32ee8d02cbc34dc630b75879c49f8d56d655",
       "obligations": [
         "rustTests/src/protocol/actions.rs::click_input_accepts_numeric_strings_and_defaults"
       ],
       "path": "protocol/decode.blood",
-      "sourceSha256": "f53cc466f26f800dbdc32cf9b0b1bd516cc842222f7af39f2e20f610861a0478",
+      "sourceSha256": "e5ce5db08e88f7d662fd3a8e9df943e9fc8b53638c5073ed5999cab7432ca3a7",
       "test": "positional arrays preserve field order while mixed invalid keys sort",
       "testPath": "protocol/contract_tests.blood",
-      "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
+      "testSha256": "57a00340cc68fce9ccbb339d11b595d108b77a3c5b7be19740f54718509c88d7"
     },
     "blood.single-array": {
-      "mutantSha256": "a17bba23419f6bcc713f95fb64db4f25d6ee81d6bac8e0fffb3c1a4c3a4318e9",
+      "mutantSha256": "28e0c0161a0919db9da6b1301b0f851562a3a87288d828b9e98589811182a952",
       "obligations": ["actions/activate_window", "actions/get_window"],
       "path": "protocol/values.blood",
-      "sourceSha256": "6327e6c56040845c5f3b0bd1d0ae5360de79b9d5caede21286f7f6b1e152e2b7",
+      "sourceSha256": "4392a2fc5d3830f1d1ec57d5d4e318de5b677fcec85fe21351ea5183aa00f5a5",
       "test": "positional arrays preserve field order while mixed invalid keys sort",
       "testPath": "protocol/contract_tests.blood",
-      "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
+      "testSha256": "57a00340cc68fce9ccbb339d11b595d108b77a3c5b7be19740f54718509c88d7"
     },
     "blood.size": {
       "mutantSha256": "ab45c375cb783e9aacd92904b171babcd684b75b36d0bcad870b6bee68df1dee",
@@ -3343,16 +3343,16 @@
       "sourceSha256": "18cc91f3bb7d8d184df4a133396d232b4f9d2d7566ea635971ec700ab1c7cae9",
       "test": "roles, case-sensitive automation id, text and role filters",
       "testPath": "elements/render_tests.blood",
-      "testSha256": "5632ce5690be5cc6be0a5eb7bf5f4cb4225b5f8e3046598d34e974fb4fbad73f"
+      "testSha256": "e74a4d8d020db59642905dca843734b3e723edf113ef430864086c2a001b0644"
     },
     "blood.snapshot-find": {
-      "mutantSha256": "cf20c22581f798351ca82106212b081e4a6a139d9a0cdf531dea918e4d67ea95",
+      "mutantSha256": "41513e60c4c338f608e86a783548ad5831a703593f3e2b1ae4215d5080fafa19",
       "obligations": ["rustTests/src/elements/mod.rs::find_filters_by_role_name_text"],
       "path": "elements/find.blood",
-      "sourceSha256": "3c10dd7a5f56a6b091b6ddc3ffe7c67ad76c4fcfd04dc5031d96fbe29f9d4324",
+      "sourceSha256": "d32193122e74b491f606f0b3d4d8f28b472184fb238a4c1d5d2f74f3d3bd0cc8",
       "test": "roles, case-sensitive automation id, text and role filters",
       "testPath": "elements/render_tests.blood",
-      "testSha256": "5632ce5690be5cc6be0a5eb7bf5f4cb4225b5f8e3046598d34e974fb4fbad73f"
+      "testSha256": "e74a4d8d020db59642905dca843734b3e723edf113ef430864086c2a001b0644"
     },
     "blood.snapshot-id": {
       "mutantSha256": "e5836ee8fc4cfe636ae0074c0b35322bcd99e05a704a89507b96fb54c189caca",
@@ -3364,7 +3364,7 @@
       "sourceSha256": "18cc91f3bb7d8d184df4a133396d232b4f9d2d7566ea635971ec700ab1c7cae9",
       "test": "roles, case-sensitive automation id, text and role filters",
       "testPath": "elements/render_tests.blood",
-      "testSha256": "5632ce5690be5cc6be0a5eb7bf5f4cb4225b5f8e3046598d34e974fb4fbad73f"
+      "testSha256": "e74a4d8d020db59642905dca843734b3e723edf113ef430864086c2a001b0644"
     },
     "blood.snapshot-promote": {
       "mutantSha256": "9a13417f607ec5e11b6dcb59b20729910fb86c437aa3ba0a02f0706f136f384d",
@@ -3379,12 +3379,12 @@
       "testSha256": "974a570d4f6152b7303f37f44a9910faf9daeaaf6541a39020b5650ec6064bda"
     },
     "blood.stale": {
-      "mutantSha256": "fac9aad4728241057361cd1dad3cf17e3ea880b415e2a6255cfcfeb354efff79",
+      "mutantSha256": "3127861371e3542c10d362d9f08f0d3883c683634abc27159818de535c8cfa16",
       "obligations": [
         "rustTests/tests/protocol_roundtrip.rs::preserves_window_unavailable_recovery_text"
       ],
       "path": "protocol/envelope.blood",
-      "sourceSha256": "0b939101cbe5dbc6126b2f278a20e08fce79fdab5a78e1697c003173e0e9970a",
+      "sourceSha256": "8ab87d6ce4b7d0704f891208185b1e7e8043c9822f9127a19ec7818f5452433a",
       "test": "host reports unknown actions and preserves the exact recovery sentence",
       "testPath": "protocol/wire_tests.blood",
       "testSha256": "bb9eb40f11ebca322ba8bb08c174bdef2a27dc262ed6be795c93252c6470f7cf"
@@ -3435,19 +3435,19 @@
       "testSha256": "eec6f33edda4f4252b23fbd6608e8e939b73ea01862fa9694cc0debace1e4b6f"
     },
     "blood.stream-envelope": {
-      "mutantSha256": "4ab3c9bb27dbf9e0c64fbc4e84ca8d86f5dd1aec7e423de6830470f8b387d211",
+      "mutantSha256": "b7e2f610010026d55fe2b9c5512f3c7518aabcae37856d0c66840df24f554344",
       "obligations": ["actions/get_window_state"],
       "path": "protocol/envelope.blood",
-      "sourceSha256": "0b939101cbe5dbc6126b2f278a20e08fce79fdab5a78e1697c003173e0e9970a",
+      "sourceSha256": "8ab87d6ce4b7d0704f891208185b1e7e8043c9822f9127a19ec7818f5452433a",
       "test": "a screenshot that cannot fit the host buffer fails before emitting its prefix",
       "testPath": "protocol/payload_tests.blood",
       "testSha256": "eec6f33edda4f4252b23fbd6608e8e939b73ea01862fa9694cc0debace1e4b6f"
     },
     "blood.stream-newline": {
-      "mutantSha256": "a85c24e1d69e52cb698927c895af590c127beb9443cbc391d77fff6b17f8504f",
+      "mutantSha256": "8bc6cdde3d2465c4f3041f0b4152cec541d342ffbcb716b55471d29fadf91e9e",
       "obligations": ["actions/get_window_state"],
       "path": "host/stdio.blood",
-      "sourceSha256": "f1991cbfabe78a4d4ca466dea03b57796d08f30083698cec0419245f27632499",
+      "sourceSha256": "d86dda9207476b99e8b96f8497ebad5f40dd2f057d1e4cc9b4bb591b27a75a15",
       "test": "screenshots up to four MiB are inline and the very next byte streams",
       "testPath": "protocol/payload_tests.blood",
       "testSha256": "eec6f33edda4f4252b23fbd6608e8e939b73ea01862fa9694cc0debace1e4b6f"
@@ -3471,10 +3471,10 @@
       "testSha256": "eec6f33edda4f4252b23fbd6608e8e939b73ea01862fa9694cc0debace1e4b6f"
     },
     "blood.stream-tree": {
-      "mutantSha256": "99181db3f05eba1afe449adeb14d22db0204b0b5ec05adcdb1505ec3dd892e27",
+      "mutantSha256": "60f572c394aad76a60eddf01e2ffe9ec140ef620a7178c8908afd970b7ea7f1f",
       "obligations": ["actions/get_window_state"],
       "path": "protocol/envelope.blood",
-      "sourceSha256": "0b939101cbe5dbc6126b2f278a20e08fce79fdab5a78e1697c003173e0e9970a",
+      "sourceSha256": "8ab87d6ce4b7d0704f891208185b1e7e8043c9822f9127a19ec7818f5452433a",
       "test": "the host limit covers the envelope, image, tree and newline exactly",
       "testPath": "protocol/payload_tests.blood",
       "testSha256": "eec6f33edda4f4252b23fbd6608e8e939b73ea01862fa9694cc0debace1e4b6f"
@@ -3488,7 +3488,7 @@
       "sourceSha256": "999ca30f9215d675864d6ec944f8e827d244715cfc7f615897c57997bb2dbdf3",
       "test": "thread ids accept exactly the ASCII socket alphabet",
       "testPath": "protocol/contract_tests.blood",
-      "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
+      "testSha256": "57a00340cc68fce9ccbb339d11b595d108b77a3c5b7be19740f54718509c88d7"
     },
     "blood.title": {
       "mutantSha256": "e2e1a4cfee8b592cead56dd4f0f6db6dafd8988b6174243cc77af3d8c81749cd",
@@ -3534,27 +3534,27 @@
       "sourceSha256": "49ebc041c80edea306de312ee7539e87f84255f84b2aa7d775124625885855f3",
       "test": "key synonyms and trailing plus stay distinct from named keys",
       "testPath": "protocol/contract_tests.blood",
-      "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
+      "testSha256": "57a00340cc68fce9ccbb339d11b595d108b77a3c5b7be19740f54718509c88d7"
     },
     "blood.tree-disabled": {
-      "mutantSha256": "14b81676bf55d8a5499f482a624c4158c45ebd463b9b12d9a639e6b32a26ab53",
+      "mutantSha256": "51d44ae863a05719f6b92393c8f9553111b852aedad0387f0c65a2ab1d5cfcaa",
       "obligations": [
         "rustTests/src/elements/render.rs::tree_keeps_containers_that_carry_information"
       ],
       "path": "elements/line.blood",
-      "sourceSha256": "de28868ea98277e09aa15bce3b515280d4638884fafa2308b434f76b8eaadfd9",
+      "sourceSha256": "8aca58b8b48bf1f600ab85ce16eb6e3f14b63bb5b8eb34f8c9a530f27ba891ca",
       "test": "tree hides ambient actions, redundant ids and only anonymous single-child wrappers",
       "testPath": "elements/render_tests.blood",
-      "testSha256": "5632ce5690be5cc6be0a5eb7bf5f4cb4225b5f8e3046598d34e974fb4fbad73f"
+      "testSha256": "e74a4d8d020db59642905dca843734b3e723edf113ef430864086c2a001b0644"
     },
     "blood.tree-limit": {
-      "mutantSha256": "c8e5aea641f0db8c11faf3be719d1bece46b568b2b2c6cde7ea97849af0f8cce",
+      "mutantSha256": "c9e1bf4b745c013bdcc2247e4c33a7735b4c94b511e719c2c2502db84ff16661",
       "obligations": ["actions/get_window_state"],
       "path": "protocol/decode.blood",
-      "sourceSha256": "f53cc466f26f800dbdc32cf9b0b1bd516cc842222f7af39f2e20f610861a0478",
+      "sourceSha256": "e5ce5db08e88f7d662fd3a8e9df943e9fc8b53638c5073ed5999cab7432ca3a7",
       "test": "window object and numeric fields match serde defaults and diagnostics",
       "testPath": "protocol/contract_tests.blood",
-      "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
+      "testSha256": "57a00340cc68fce9ccbb339d11b595d108b77a3c5b7be19740f54718509c88d7"
     },
     "blood.trigger": {
       "mutantSha256": "9ecf0c9b9bb4f42937f2aa693c03c4f989b731bb8f0b0681ab3be3bc0f15ef09",
@@ -3595,25 +3595,25 @@
       "testSha256": "974a570d4f6152b7303f37f44a9910faf9daeaaf6541a39020b5650ec6064bda"
     },
     "blood.u64-id": {
-      "mutantSha256": "2451312f84e786cc0e4e0078d3c267a5ec322dc5028519815c1ede9a614ea67d",
+      "mutantSha256": "1e1cb11282c763e0fc6b96198f51d7ba057d13aca50bb3b16db24ee590fbbdf3",
       "obligations": [
         "actions/cancel",
         "rustTests/src/protocol/mod.rs::malformed_line_salvages_id"
       ],
       "path": "protocol/envelope.blood",
-      "sourceSha256": "0b939101cbe5dbc6126b2f278a20e08fce79fdab5a78e1697c003173e0e9970a",
+      "sourceSha256": "8ab87d6ce4b7d0704f891208185b1e7e8043c9822f9127a19ec7818f5452433a",
       "test": "request envelopes are strict, preserve Unicode and salvage only numeric ids",
       "testPath": "protocol/contract_tests.blood",
-      "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
+      "testSha256": "57a00340cc68fce9ccbb339d11b595d108b77a3c5b7be19740f54718509c88d7"
     },
     "blood.uia-order": {
-      "mutantSha256": "04166dc9ce073011d065a18914a4cd558c4d103f5959904bb6864f4a64295ea7",
+      "mutantSha256": "b0d90ab5903641137e77646d5ef80c6ecb28a67c54217e56d74ae43af552c814",
       "obligations": [
         "rustTests/src/backend/windows/uia.rs::element_actions_keep_a_stable_order_for_live_and_cached_readers",
         "rustTests/tests/protocol_roundtrip.rs::wire_enum_fixture_matches_rust"
       ],
       "path": "protocol/actions.blood",
-      "sourceSha256": "422e10117d84b6d304c147c6e5169fb6260ac85e0fb12f94ea9bc066e46e3d58",
+      "sourceSha256": "0623caa42cb0409e7f99a6a526c4cbc42ebb2bec9fbb7a0eb40d13604dc12aa8",
       "test": "canonical input names and action enum spellings",
       "testPath": "protocol/wire_tests.blood",
       "testSha256": "bb9eb40f11ebca322ba8bb08c174bdef2a27dc262ed6be795c93252c6470f7cf"
@@ -3628,14 +3628,14 @@
       "testSha256": "5d2cae02a1e528040b730879b9fcfbe4125e70502f2756694678f2522021baf5"
     },
     "blood.unknown": {
-      "mutantSha256": "3971b0d78ef0890d899ea667c23a3667a48a46e77155f0827f76b850c07341c1",
+      "mutantSha256": "df39065d632cc2dd7540acbaaabadb8d6762628677431774a3e8ddc83e19d631",
       "obligations": [
         "rustTests/src/host/dispatcher.rs::rejects_unknown_action",
         "rustTests/src/host/mod.rs::host_answers_malformed_unknown_and_shutdown_requests",
         "rustTests/tests/protocol_roundtrip.rs::replays_protocol_v1_fixture"
       ],
       "path": "protocol/decode.blood",
-      "sourceSha256": "f53cc466f26f800dbdc32cf9b0b1bd516cc842222f7af39f2e20f610861a0478",
+      "sourceSha256": "e5ce5db08e88f7d662fd3a8e9df943e9fc8b53638c5073ed5999cab7432ca3a7",
       "test": "host reports unknown actions and preserves the exact recovery sentence",
       "testPath": "protocol/wire_tests.blood",
       "testSha256": "bb9eb40f11ebca322ba8bb08c174bdef2a27dc262ed6be795c93252c6470f7cf"
@@ -3700,16 +3700,16 @@
       "testSha256": "e0ccb17ee02f95ec02479f13733bc91a4d7cee1ffe3b2016fb5fb7db73ef87fc"
     },
     "blood.valid-unicode": {
-      "mutantSha256": "134f88b2bc7fa3f565661eed7769d2e9dd32357b56dd5eb8a3107a6376407423",
+      "mutantSha256": "270ff275d505d98736be4f5a2a9ffad22809387a68be3c26a18d6959c2584ba3",
       "obligations": [
         "actions/type_text",
         "rustTests/src/protocol/mod.rs::parses_ascii_escaped_unicode"
       ],
       "path": "protocol/decode.blood",
-      "sourceSha256": "f53cc466f26f800dbdc32cf9b0b1bd516cc842222f7af39f2e20f610861a0478",
+      "sourceSha256": "e5ce5db08e88f7d662fd3a8e9df943e9fc8b53638c5073ed5999cab7432ca3a7",
       "test": "request envelopes are strict, preserve Unicode and salvage only numeric ids",
       "testPath": "protocol/contract_tests.blood",
-      "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
+      "testSha256": "57a00340cc68fce9ccbb339d11b595d108b77a3c5b7be19740f54718509c88d7"
     },
     "blood.version": {
       "mutantSha256": "a24a80e539d0af01167f66107ca8c7d6d466ba780cf707797a08e4b90135fa9d",
@@ -3722,7 +3722,7 @@
       "sourceSha256": "2587128e18a1f02cdc6db85b7cd0c1ecf8564cd52a3e51ca8ce896f4546941b5",
       "test": "v1 through v4 clients negotiate the same capabilities",
       "testPath": "protocol/contract_tests.blood",
-      "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
+      "testSha256": "57a00340cc68fce9ccbb339d11b595d108b77a3c5b7be19740f54718509c88d7"
     },
     "blood.virtual": {
       "mutantSha256": "49c36ac29d441a51c5762d065ea6b490ab0589937d25ddc603c8fbd7b7c888a4",
@@ -3792,15 +3792,15 @@
       "testSha256": "b9b3a259a61f71d5c7dbc787b52a6cc0e97fbe935cdbb39b0f56a4de48e20c78"
     },
     "blood.window-number": {
-      "mutantSha256": "fa9157093fb01b50249cab9a18be9dc9fa60650e847f13a3f09a1b1728cdd1b0",
+      "mutantSha256": "1061ec3b5457bc8e1cc5fb72a0f69d74de9dac253f39ea51e53dc2aedb952d90",
       "obligations": [
         "rustTests/src/protocol/window.rs::window_ref_accepts_string_ids_and_extra_fields"
       ],
       "path": "protocol/values.blood",
-      "sourceSha256": "6327e6c56040845c5f3b0bd1d0ae5360de79b9d5caede21286f7f6b1e152e2b7",
+      "sourceSha256": "4392a2fc5d3830f1d1ec57d5d4e318de5b677fcec85fe21351ea5183aa00f5a5",
       "test": "window object and numeric fields match serde defaults and diagnostics",
       "testPath": "protocol/contract_tests.blood",
-      "testSha256": "27f459fd589fd5f399dd2d6eadea4cfb3434b7f42067cb313f0e1a361e885eb8"
+      "testSha256": "57a00340cc68fce9ccbb339d11b595d108b77a3c5b7be19740f54718509c88d7"
     },
     "blood.windows-app": {
       "mutantSha256": "a4c64a9c7eee0322d88ce83b5c953926aa228256680bd64b92de6b6ea4ba7156",
@@ -3833,7 +3833,7 @@
       "sourceSha256": "e5adc427784a2ef397b0cbf00e733ee5cf6d5d300b37fb11aca54c8dc0ab4203",
       "test": "Windows distinguishes slash paths from UNC and passes long names to the launcher",
       "testPath": "backend/windows_tests.blood",
-      "testSha256": "6cb309a2589357679b4d7d09aab82baeaedec22cd6d7517f65241a938aa8e316"
+      "testSha256": "49e75a5f79b09b0d73fc3433a8fa33e5c2282459f378731c2e76225a28126064"
     },
     "blood.x11-background": {
       "mutantSha256": "bcd06e560c144b700bad05afec52c875eb161805d37538bfda25001be6a3a14a",
@@ -3909,13 +3909,13 @@
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a"
       },
-      "mutantSha256": "94ad94bb11504cc14216a628dd9f9ca8467007f3d94e3e2e62aec527b629d155",
+      "mutantSha256": "a488238327993328306ec557f4b23573ad1e11d2cff9efade7dc081d1cb60f03",
       "obligations": [
         "actions/list_apps",
         "rustTests/src/protocol/actions.rs::groups_windows_by_app"
       ],
       "path": "backend/apps.blood",
-      "sourceSha256": "ae1178a9b06930c37d99c6717a37c64e127258286cf552a7abcd7f01e5c9d521",
+      "sourceSha256": "37ea0a05e20bd8f8f88f5c4ea25b760ff75c8171095ea5ccf2b650e917216902",
       "test": "elements",
       "testPath": "tests/mock_host.py",
       "testSha256": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
@@ -4025,10 +4025,10 @@
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a"
       },
-      "mutantSha256": "ce5375ae84e9702755bf9462c2e281495c8e206cdbbd8e3e133cf227c602b97a",
+      "mutantSha256": "1be1512e25d8a55a1342267ae9fc0ab2d6243c2d5d970f7de37f5ca44163bebc",
       "obligations": ["actions/cancel"],
       "path": "host/stdio.blood",
-      "sourceSha256": "f1991cbfabe78a4d4ca466dea03b57796d08f30083698cec0419245f27632499",
+      "sourceSha256": "d86dda9207476b99e8b96f8497ebad5f40dd2f057d1e4cc9b4bb591b27a75a15",
       "test": "lanes",
       "testPath": "tests/mock_host.py",
       "testSha256": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
@@ -4331,14 +4331,14 @@
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a"
       },
-      "mutantSha256": "41b92c6447d7ae08cc1b9d30d6c20870d5b73400953ed650e711e4e188e03884",
+      "mutantSha256": "f8c3f293965e845a314f6e80e6614ef9c3be80a3402331052bb7a2792ab56d71",
       "obligations": [
         "actions/shutdown",
         "rustTests/src/host/writer.rs::preserves_line_boundaries_under_concurrent_producers",
         "rustTests/src/protocol/mod.rs::response_line_is_single_line_json"
       ],
       "path": "host/stdio.blood",
-      "sourceSha256": "f1991cbfabe78a4d4ca466dea03b57796d08f30083698cec0419245f27632499",
+      "sourceSha256": "d86dda9207476b99e8b96f8497ebad5f40dd2f057d1e4cc9b4bb591b27a75a15",
       "test": "lanes",
       "testPath": "tests/mock_host.py",
       "testSha256": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
@@ -4639,7 +4639,7 @@
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a"
       },
-      "mutantSha256": "ebedf10b99849b06e435b232affae944c1c91332393fd3d06b70c9260401783f",
+      "mutantSha256": "b99a9cadf18ab6cfd5d384d4c0b1accb17398e02b409c69efc47a06b2f1752f5",
       "obligations": [
         "actions/shutdown",
         "rustTests/src/backend/macos/locked_use/engine.rs::shutdown_relocks_stops_serving_and_refuses_later_begins",
@@ -4647,7 +4647,7 @@
         "rustTests/tests/protocol_roundtrip.rs::replays_protocol_v1_fixture"
       ],
       "path": "host/stdio.blood",
-      "sourceSha256": "f1991cbfabe78a4d4ca466dea03b57796d08f30083698cec0419245f27632499",
+      "sourceSha256": "d86dda9207476b99e8b96f8497ebad5f40dd2f057d1e4cc9b4bb591b27a75a15",
       "test": "lanes",
       "testPath": "tests/mock_host.py",
       "testSha256": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
@@ -4658,10 +4658,10 @@
         "backend/mock/fixture.h": "cc60bec2a1b34ce748752258d78b2e4bf281c97df88c07515f91f2be9a2b535b",
         "backend/mock/guard.c": "845a5597d91773a4e80f9e99d8629196f5bc1ddb97860b7019f6e8bc03301e2a"
       },
-      "mutantSha256": "446b76fd0fa9e21a9793837b8fcc72e0275a36bfe884169bbc9f8984a334aaad",
+      "mutantSha256": "675979007c1ab3bcc4dc332f35a848c19f3a3e48f6f8d1ebd95b9d6215f5902b",
       "obligations": ["actions/find_elements", "actions/set_element_value"],
       "path": "protocol/actions.blood",
-      "sourceSha256": "422e10117d84b6d304c147c6e5169fb6260ac85e0fb12f94ea9bc066e46e3d58",
+      "sourceSha256": "0623caa42cb0409e7f99a6a526c4cbc42ebb2bec9fbb7a0eb40d13604dc12aa8",
       "test": "elements",
       "testPath": "tests/mock_host.py",
       "testSha256": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
@@ -4706,10 +4706,10 @@
         "tests/mock_host.py": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3",
         "tests/retirement.py": "8c8397949437bfaf97e7cc5258f09d7cd1053309323a761b37ff854b95be679d"
       },
-      "mutantSha256": "539db1423c0e5a2ddf41836cb7d61cdeb5b36e7115a55a4715f685556484ed7c",
+      "mutantSha256": "9874adb2baecaa29a04230ae38f097dbec7b4be97483f2a8fb4cbbc5bbd3f77f",
       "obligations": ["actions/get_window_state"],
       "path": "host/stdio.blood",
-      "sourceSha256": "f1991cbfabe78a4d4ca466dea03b57796d08f30083698cec0419245f27632499",
+      "sourceSha256": "d86dda9207476b99e8b96f8497ebad5f40dd2f057d1e4cc9b4bb591b27a75a15",
       "test": "mixed",
       "testPath": "tests/streaming.py",
       "testSha256": "ff7d033365a5d861399f10d894c42a3f72823055b217f59153091fbb13db6944"
@@ -4825,10 +4825,10 @@
         "tests/guard_cases.py": "564b9527878520b5a4d6945b90351f51766ab45a819d315365a622993366aab2",
         "tests/mock_host.py": "2ed100a1637d43672cf36c94954a807fa5ee8cf7de48ecc5c614fb023ec915f3"
       },
-      "mutantSha256": "d3b92b1466407a51ef05e8cdabdd1496479dcdd58a3c2643479afa4336ceb404",
+      "mutantSha256": "a14363f20213d27eb7f21c55405f36ae82ad3947f90218e860280d05158e8902",
       "obligations": ["actions/shutdown"],
       "path": "host/stdio.blood",
-      "sourceSha256": "f1991cbfabe78a4d4ca466dea03b57796d08f30083698cec0419245f27632499",
+      "sourceSha256": "d86dda9207476b99e8b96f8497ebad5f40dd2f057d1e4cc9b4bb591b27a75a15",
       "test": "unread_guard",
       "testPath": "tests/retirement.py",
       "testSha256": "8c8397949437bfaf97e7cc5258f09d7cd1053309323a761b37ff854b95be679d"

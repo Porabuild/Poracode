@@ -35,62 +35,119 @@ priv fn response(id: u64, move result: Payload) -> Payload {
     move packet
 }
 
-// Request is deserialized directly from bytes. Its input, however, is a
-// serde_json::Value. Only duplicate fields at the envelope level are errors.
-priv fn assign_request(mut r: Request, key: str, value: std.json.DocNode, bytes: [u8], end: u64) fails { wire.Invalid } {
-    match key {
-        "id" => { r.id = wire.number("u64", value, bytes, end)? },
-        "action" => {
-            let .Some(s) = value.as_str() else { fail wire.wrong_type(bytes, value, "a string", end) }
-            r.action = move s
-        },
-        "input" => { r.input = std.text.from_utf8_lossy(value.raw_bytes()) },
-        _ => {}
+// Only non-finite numbers are checked here; parse_bytes_with rejects lone
+// surrogates and enforces depth. Keeping this helper local avoids changing
+// blood-helpers/common/wire.blood (hashed by all other helpers' receipts)
+// and avoids allocating a Set<str> per JSON object for .LastWins decoding.
+priv fn valid_json_numbers(node: std.json.DocNode) -> bool {
+    if node.is_number() { return node.as_f64().is_some() }
+    if node.is_object() {
+        let it = node.fields()
+        while it.next(node) is .Some(entry) {
+            if !valid_json_numbers(entry.value) { return false }
+        }
+    } else if node.is_array() {
+        let it = node.elems()
+        while it.next(node) is .Some(child) {
+            if !valid_json_numbers(child) { return false }
+        }
     }
+    true
 }
 
-priv fn request(bytes: [u8]) -> Request fails { wire.Invalid } {
-    let doc = wire.document(bytes, .LastWins) catch {
-        bad => fail wire.Invalid { reason: wire.describe(bytes, wire.syntax(bytes, bad)) }
+priv fn parse_doc_last_wins(bytes: [u8]) -> std.json.Doc from { bytes } fails { std.json.Bad } {
+    let doc = std.json.Doc.parse_bytes_with(bytes, .{ max_depth: 127, surrogates: .Reject })?
+    if !valid_json_numbers(doc.root()) {
+        fail std.json.Bad { at: 0, expected: "finite number or valid field", found: .Number }
     }
-    let obj = doc.root()
-    let end = wire.previous_token(bytes, bytes.len())
+    doc
+}
+
+priv fn field_span_at(bytes: [u8], obj: std.json.DocNode, target: u64) -> wire.Extent fails { wire.Invalid } {
     let at = wire.token_at(bytes, 0) + 1
-    let r = Request {}
-    let fields = ["id", "action", "input"]
+    let it = obj.fields()
+    let index: u64 = 0
+    while it.next(obj) is .Some(item) {
+        let span = wire.member_extent(bytes, at, item.value.raw_bytes().len())?
+        if index == target { return span }
+        at = span.end
+        index += 1
+    }
+    let end = wire.previous_token(bytes, bytes.len())
+    wire.Extent { key_end: end, end }
+}
+
+// Request is deserialized directly from bytes. Its input, however, is a
+// serde_json::Value. Only duplicate fields at the envelope level are errors.
+priv fn read_envelope(bytes: [u8], obj: std.json.DocNode) -> (u64, str, Option<std.json.DocNode>) from { obj } fails { wire.Invalid } {
+    let end = wire.previous_token(bytes, bytes.len())
+    let id: u64 = 0
+    let action = ""
+    let input_node: Option<std.json.DocNode> = .None
     if obj.is_array() {
+        let at = wire.token_at(bytes, 0) + 1
         let it = obj.elems()
         let count: u64 = 0
-        while it.next(obj) is .Some(child) {
+        while it.next(obj) is .Some(value) {
             let start = wire.token_at(bytes, at)
             if count == 3 { fail wire.at_position(bytes, "trailing characters", start + 1) }
-            let next = start + child.raw_bytes().len()
-            assign_request(mut r, fields[count], child, bytes, next)?
+            let next = start + value.raw_bytes().len()
+            if count == 0 { id = wire.number("u64", value, bytes, next)? }
+            else if count == 1 {
+                let .Some(s) = value.as_str() else { fail wire.wrong_type(bytes, value, "a string", next) }
+                action = move s
+            } else { input_node = .Some(value) }
             at = next + 1
             count += 1
         }
         if count < 2 { fail wire.at_position(bytes, "invalid length $count, expected struct Request with 3 elements", end) }
-        return r
+        return (id, action, input_node)
     }
     if !obj.is_object() { fail wire.wrong_type(bytes, obj, "struct Request", end) }
     let it = obj.fields()
-    let seen: Set<str> = Set.new()
+    let seen: u8 = 0
+    let field_idx: u64 = 0
     while it.next(obj) is .Some(item) {
         let key = item.key_str()
-        let span = wire.member_extent(bytes, at, item.value.raw_bytes().len())?
-        at = span.end
-        if key != "id" && key != "action" && key != "input" { continue }
-        if !seen.insert(key.clone()) { fail wire.at_position(bytes, "duplicate field ${wire.quoted(key)}", span.key_end) }
-        assign_request(mut r, key, item.value, bytes, at)?
+        let bit: u8 = if key == "id" { 1 } else if key == "action" { 2 } else if key == "input" { 4 } else { 0 }
+        if bit == 0 { field_idx += 1; continue }
+        if seen & bit != 0 {
+            let span = field_span_at(bytes, obj, field_idx)?
+            fail wire.at_position(bytes, "duplicate field ${wire.quoted(key)}", span.key_end)
+        }
+        seen = seen | bit
+        if bit == 1 {
+            if item.value.as_u64() is .Some(n) { id = n }
+            else {
+                let span = field_span_at(bytes, obj, field_idx)?
+                id = wire.number("u64", item.value, bytes, span.end)?
+            }
+        } else if bit == 2 {
+            if item.value.as_str() is .Some(s) { action = move s }
+            else {
+                let span = field_span_at(bytes, obj, field_idx)?
+                fail wire.wrong_type(bytes, item.value, "a string", span.end)
+            }
+        } else { input_node = .Some(item.value) }
+        field_idx += 1
     }
-    for key in ["id", "action"] {
-        if !seen.contains(key) { fail wire.at_position(bytes, "missing field ${wire.quoted(key)}", end) }
+    if seen & 1 == 0 { fail wire.at_position(bytes, "missing field ${wire.quoted("id")}", end) }
+    if seen & 2 == 0 { fail wire.at_position(bytes, "missing field ${wire.quoted("action")}", end) }
+    (id, action, input_node)
+}
+
+priv fn request(bytes: [u8]) -> Request fails { wire.Invalid } {
+    let doc = parse_doc_last_wins(bytes) catch {
+        bad => fail wire.Invalid { reason: wire.describe(bytes, wire.syntax(bytes, bad)) }
     }
-    r
+    let (id, action, input_node) = read_envelope(bytes, doc.root())?
+    let input = "null"
+    if input_node is .Some(node) { input = std.text.from_utf8_lossy(node.raw_bytes()) }
+    Request { id, action, input }
 }
 
 priv fn salvage(bytes: [u8]) -> Option<u64> {
-    let doc = wire.document(bytes, .LastWins) ?? std.json.Doc.new()
+    let doc = parse_doc_last_wins(bytes) ?? std.json.Doc.new()
     if doc.is_empty() { return .None }
     wire.unsigned(doc.root().get("id")?)
 }

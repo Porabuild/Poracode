@@ -100,3 +100,55 @@ test "thread ids accept exactly the ASCII socket alphabet" (seed: u64) {
     assert valid_thread(id) == (seed > 0 && seed <= 128)
     assert !valid_thread("$id\n")
 }
+
+priv fn assert_sorted_indices(fields: [(str,bool,bool)], sorted: [u64]) {
+    assert fields.len() == sorted.len()
+    let seen: u32 = 0
+    for j in 0..sorted.len() {
+        let idx = sorted[j]
+        assert idx < fields.len()
+        let bit = 1u32 << idx.to_u8()
+        assert (seen & bit) == 0
+        seen = seen | bit
+        if j > 0 {
+            assert fields[sorted[j - 1]].0 < fields[idx].0
+        }
+    }
+}
+
+test "static schema sorted index tables stay strictly ordered and complete" {
+    assert_sorted_indices(HELLO_FIELDS, HELLO_SORTED)
+    assert_sorted_indices(CANCEL_FIELDS, CANCEL_SORTED)
+    assert_sorted_indices(LIST_APPS_FIELDS, LIST_APPS_SORTED)
+    assert_sorted_indices(WINDOW_ONLY_FIELDS, WINDOW_ONLY_SORTED)
+    assert_sorted_indices(GET_WINDOW_STATE_FIELDS, GET_WINDOW_STATE_SORTED)
+    assert_sorted_indices(CLICK_FIELDS, CLICK_SORTED)
+    assert_sorted_indices(PRESS_KEY_FIELDS, PRESS_KEY_SORTED)
+    assert_sorted_indices(TYPE_TEXT_FIELDS, TYPE_TEXT_SORTED)
+    assert_sorted_indices(SCROLL_FIELDS, SCROLL_SORTED)
+    assert_sorted_indices(DRAG_FIELDS, DRAG_SORTED)
+    assert_sorted_indices(LAUNCH_APP_FIELDS, LAUNCH_APP_SORTED)
+    assert_sorted_indices(FIND_ELEMENTS_FIELDS, FIND_ELEMENTS_SORTED)
+    assert_sorted_indices(INVOKE_ELEMENT_FIELDS, INVOKE_ELEMENT_SORTED)
+    assert_sorted_indices(SET_ELEMENT_VALUE_FIELDS, SET_ELEMENT_VALUE_SORTED)
+    assert_sorted_indices(LOCKED_USE_BEGIN_FIELDS, LOCKED_USE_BEGIN_SORTED)
+    assert_sorted_indices(LOCKED_USE_END_FIELDS, LOCKED_USE_END_SORTED)
+    let dup_id = try request("{\"id\":1,\"action\":\"hello\",\"id\":2}")
+    assert dup_id is .Err(e1) && e1.reason == "duplicate field \u{60}id\u{60} at line 1 column 29"
+    let dup_action = try request("{\"action\":\"hello\",\"id\":1,\"action\":\"cancel\"}")
+    assert dup_action is .Err(e2) && e2.reason == "duplicate field \u{60}action\u{60} at line 1 column 33"
+    let dup_after_unknown = try request("{\"other\":1,\"id\":1,\"action\":\"hello\",\"id\":2}")
+    assert dup_after_unknown is .Err(e3) && e3.reason == "duplicate field \u{60}id\u{60} at line 1 column 39"
+    let dup_escaped = try request("{\"\\u0069d\":1,\"action\":\"hello\",\"id\":2}")
+    assert dup_escaped is .Err(e4) && e4.reason == "duplicate field \u{60}id\u{60} at line 1 column 34"
+    assert request("{\"id\":18446744073709551615,\"action\":\"hello\"}")?.id == std.u64.MAX
+    let arr_cancel = request("[1,\"cancel\",{\"id\":9}]")?
+    assert arr_cancel.id == 1 && arr_cancel.action == "cancel" && decode(arr_cancel)?.cancel_id == 9
+    assert (try decode_node(.None, "cancel")).is_err()
+    assert reason_of("cancel", "null") == "invalid type: null, expected struct CancelInput"
+    assert reason_of("cancel", "{\"id\":-0}") == "invalid type: floating point \u{60}-0.0\u{60}, expected u64"
+    assert reason_of("cancel", "{\"id\":1.0}") == "invalid type: floating point \u{60}1.0\u{60}, expected u64"
+    assert reason_of("cancel", "{\"id\":1e2}") == "invalid type: floating point \u{60}100.0\u{60}, expected u64"
+    assert input_of("cancel", "{\"id\":18446744073709551615}")?.cancel_id == std.u64.MAX
+    assert reason_of("cancel", "{\"id\":18446744073709551616}") == "invalid type: floating point \u{60}1.8446744073709552e+19\u{60}, expected u64"
+}

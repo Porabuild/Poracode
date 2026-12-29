@@ -89,3 +89,45 @@ test "tree press requires an enabled, visible, small, nonempty target and prefer
     let tiny = Node { role: "button", bounds: Rect { width: 1, height: 1 }, actions: ["invoke"] }
     assert press_candidate([a,b,tiny],frame,0.0,0.0).is_none()
 }
+
+test "zero-alloc render and case-insensitive pair matching handle edge boundaries" {
+    let invisible_only = Node { role: "group", name: "\u{200b}\u{feff}", value: "\u{200e}\u{2066}", actions: ["set_value"] }
+    assert collapsible(invisible_only)
+    let (rendered, cut) = render(tree_fixture([invisible_only]), MAX_TREE_BYTES, false)
+    assert !cut && !rendered.contains("\"\"") && !rendered.contains("value=")
+    let ok = tree_fixture([Node { role: "button", name: "ok" }])
+    let exact_one = render(ok, MAX_TREE_BYTES, false).0
+    assert render(ok, exact_one.len(), false) == (exact_one.clone(), false)
+    assert render(ok, exact_one.len() - 1, false) == (TREE_HEADER, true)
+    assert display_text("abc\u{200b}\u{feff}", 3) == "abc"
+    assert display_text("abc\u{200b}d", 3) == "abc…"
+    assert display_text("a", 0) == "…"
+    assert display_text("\u{200b}", 0) == ""
+    assert display_text("abc", std.u64.MAX) == "abc"
+    // Exact rollback on page_path ancestor line and on clipped sibling run.
+    let page = tree_fixture([node_fixture("window", 0), node_fixture("toolbar", 1),
+        node_fixture("webarea", 1), node_fixture("button", 2)])
+    let page_full = render(page, MAX_TREE_BYTES, false).0
+    assert render(page, page_full.len() - 1, false).1 == true
+    assert render(page, TREE_HEADER.len() + 1, false) == (TREE_HEADER, true)
+    let siblings = tree_fixture([node_fixture("window", 0), Node { role: "text", depth: 1 },
+        Node { role: "text", depth: 1 }, Node { role: "text", depth: 1 }])
+    let sib_full = render(siblings, MAX_TREE_BYTES, false).0
+    assert render(siblings, sib_full.len(), false) == (sib_full.clone(), false)
+    assert render(siblings, sib_full.len() - 1, false).1 == true
+    assert !render(siblings, sib_full.len() - 1, false).0.contains("clipped")
+    let buf = std.bytes.Bytes.new()
+    push_spaces(mut buf, 40)
+    assert buf.len() == 40 && (std.bytes.Bytes.into_str(move buf) ?? "") == std.text.repeat(" ", 40)
+    assert contains_ascii_ci("abc", "a") && contains_ascii_ci("abc", "A")
+    assert contains_ascii_ci("a1 ", "1") && contains_ascii_ci("a1 ", " ")
+    let long = "01234567890123456789012345678901Z"
+    assert contains_ascii_ci(long, "z") && !contains_ascii_ci(long, "z9")
+    assert contains_ascii_ci_pair("", "", " ")
+    assert contains_ascii_ci_pair("Hello", "World", "hello ")
+    assert contains_ascii_ci_pair("Hello", "World", " world")
+    assert contains_ascii_ci_pair("a ", "b", "a  b")
+    assert contains_ascii_ci_pair("Test \"語\" 🙂", "VALUE\n0", "🙂 value")
+    assert !contains_ascii_ci_pair("Foo", "Bar", "foo  bar")
+    assert contains_ascii_ci_pair("Foo", "Bar", "FOO BAR")
+}

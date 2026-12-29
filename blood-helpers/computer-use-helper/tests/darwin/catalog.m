@@ -68,6 +68,44 @@ int main(void) {
                                                         error:NULL]);
         directory(@"changing.app/Contents/Frameworks/Editor Helper (Renderer).app");
         EXPECT(cu_browser("changing.app") == 1);
+        // Exercise per-enumeration PID caching under ASan/UBSan: negative cache
+        // entries must preserve each window's own owner fallback, and live PID
+        // entries must reuse the cached bundle/executable metadata.
+        CuList *winRows = calloc(1, sizeof(*winRows));
+        NSMutableDictionary<NSNumber *, NSArray<NSString *> *> *pidCache = [NSMutableDictionary dictionary];
+        NSDictionary *bounds = @{ @"X": @0, @"Y": @0, @"Width": @100, @"Height": @100 };
+        entry(winRows, @{
+            (__bridge id)kCGWindowLayer: @0, (__bridge id)kCGWindowAlpha: @1.0,
+            (__bridge id)kCGWindowNumber: @101, (__bridge id)kCGWindowOwnerPID: @0,
+            (__bridge id)kCGWindowBounds: bounds, (__bridge id)kCGWindowOwnerName: @"OwnerA",
+            (__bridge id)kCGWindowName: @"WinA", (__bridge id)kCGWindowIsOnscreen: @YES
+        }, pidCache);
+        entry(winRows, @{
+            (__bridge id)kCGWindowLayer: @0, (__bridge id)kCGWindowAlpha: @1.0,
+            (__bridge id)kCGWindowNumber: @102, (__bridge id)kCGWindowOwnerPID: @0,
+            (__bridge id)kCGWindowBounds: bounds, (__bridge id)kCGWindowOwnerName: @"OwnerB",
+            (__bridge id)kCGWindowName: @"WinB", (__bridge id)kCGWindowIsOnscreen: @YES
+        }, pidCache);
+        EXPECT(pidCache.count == 1 && winRows->count == 2);
+        EXPECT(!strcmp(winRows->rows[0].app, "OwnerA") && !strcmp(winRows->rows[0].name, "OwnerA"));
+        EXPECT(!strcmp(winRows->rows[1].app, "OwnerB") && !strcmp(winRows->rows[1].name, "OwnerB"));
+        NSNumber *selfPid = @(getpid());
+        entry(winRows, @{
+            (__bridge id)kCGWindowLayer: @0, (__bridge id)kCGWindowAlpha: @1.0,
+            (__bridge id)kCGWindowNumber: @103, (__bridge id)kCGWindowOwnerPID: selfPid,
+            (__bridge id)kCGWindowBounds: bounds, (__bridge id)kCGWindowOwnerName: @"SelfA",
+            (__bridge id)kCGWindowName: @"WinC", (__bridge id)kCGWindowIsOnscreen: @YES
+        }, pidCache);
+        entry(winRows, @{
+            (__bridge id)kCGWindowLayer: @0, (__bridge id)kCGWindowAlpha: @1.0,
+            (__bridge id)kCGWindowNumber: @104, (__bridge id)kCGWindowOwnerPID: selfPid,
+            (__bridge id)kCGWindowBounds: bounds, (__bridge id)kCGWindowOwnerName: @"SelfB",
+            (__bridge id)kCGWindowName: @"WinD", (__bridge id)kCGWindowIsOnscreen: @YES
+        }, pidCache);
+        EXPECT(pidCache.count == 2 && winRows->count == 4);
+        EXPECT(!strcmp(winRows->rows[2].app, winRows->rows[3].app) ||
+               (!strcmp(winRows->rows[2].app, "SelfA") && !strcmp(winRows->rows[3].app, "SelfB")));
+        pc_cu_windows_free((uintptr_t)winRows);
         puts("isolated catalog and Chromium bundle inspection passed");
     }
 }

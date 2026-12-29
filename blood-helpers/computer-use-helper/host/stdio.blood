@@ -1,18 +1,21 @@
 namespace computer_use
 
-priv fn submit(s: Host, move r: Request) needs { Tokens } fails { Failure } {
-    if r.action == "cancel" {
-        let id = decode(r)?.cancel_id
+priv fn submit(s: Host, req_id: u64, move action: str, input_node: Option<std.json.DocNode>) needs { Tokens } fails { Failure } {
+    if action == "cancel" {
+        let id = decode_node(input_node, "cancel")?.cancel_id
         let stopped = cancel_request(s, id)
-        enqueue_reply(s,success(r.id, "{\"cancelled\":$stopped,\"id\":$id}"))
+        enqueue_reply(s,success(req_id, "{\"cancelled\":$stopped,\"id\":$id}"))
         return
     }
     // Keep the reserved control slot small even if a caller pads the
     // envelope with ignored fields. Only the validated reason is needed.
-    if r.action == "locked_use_end" && r.input.len() > END_BYTES {
-        let reason = decode(r)?.locked.reason
-        r.input = "{\"reason\":${std.json.encode(reason)}}"
-    }
+    let input = if action == "locked_use_end" && input_node is .Some(node) && node.raw_bytes().len() > END_BYTES {
+        let reason = decode_node(input_node, "locked_use_end")?.locked.reason
+        "{\"reason\":${std.json.encode(reason)}}"
+    } else if input_node is .Some(node) {
+        std.text.from_utf8_lossy(node.raw_bytes())
+    } else { "null" }
+    let r = Request { id: req_id, action, input }
     // A turn end can overtake a begin that is still in the input queue.
     // UPSTREAM(blood/mutex-block-expand): sample before the fallible mutex callback.
     let epoch = if r.action == "locked_use_begin" { current_epoch(s.guard_epoch) } else { 0u64 }
@@ -21,16 +24,23 @@ priv fn submit(s: Host, move r: Request) needs { Tokens } fails { Failure } {
 
 priv fn receive(s: Host, line: str) -> bool needs { Tokens } {
     let raw = wire.trim(line)
-    let r = request(raw) catch { wire.Invalid { reason } => {
-        enqueue_reply(s,error_line(salvage(raw),invalid("invalid request: $reason")))
+    let doc = parse_doc_last_wins(raw) catch { bad => {
+        let reason = wire.describe(raw, wire.syntax(raw, bad))
+        enqueue_reply(s,error_line(.None,invalid("invalid request: $reason")))
         return true
     } }
-    let id = r.id
-    if r.action == "shutdown" {
-        enqueue_reply(s,success(id, "{\"shuttingDown\":true}"))
+    let (req_id, action, input_node) = read_envelope(raw, doc.root()) catch { wire.Invalid { reason } => {
+        let id: Option<u64> = if doc.root().get("id") is .Some(n) { wire.unsigned(n) } else { .None }
+        enqueue_reply(s,error_line(id,invalid("invalid request: $reason")))
+        return true
+    } }
+    if action == "shutdown" {
+        enqueue_reply(s,success(req_id, "{\"shuttingDown\":true}"))
         return false
     }
-    submit(s, move r) catch { failure => { enqueue_reply(s,error_line(.Some(id), failure)) } }
+    submit(s, req_id, move action, input_node) catch { failure => {
+        enqueue_reply(s,error_line(.Some(req_id), failure))
+    } }
     true
 }
 
