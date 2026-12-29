@@ -945,7 +945,9 @@ async function browserCapture(client, dir, scene, resized = false) {
       reference ? (_page, target) => target.click({ timeout: 7000 }) : press,
     );
   }
-  if (scene === "news-line" && !compact) await newsTip(page);
+  // All three real visits should compare the same carousel item. Desktop
+  // Electron retains this row even at phone width, unlike the compact PWA.
+  if ((scene === "news-line" || scene === "draft") && !compact) await newsTip(page);
   client.current = scene;
   return photograph(client, dir, scene);
 }
@@ -1318,7 +1320,7 @@ async function referenceCapture(dir, viewport, mode, scene) {
       await desktopPrompt(electron, scene);
       await promptReady(electron, scene, (_page, target) => target.click({ timeout: 7000 }));
     }
-    if (scene === "news-line") await newsTip(electron);
+    if (scene === "news-line" || scene === "draft") await newsTip(electron);
     await electron.mouse.move(viewport.width - 2, 2);
     await electron.evaluate(() => document.fonts.ready.then(() => true));
     await electron.waitForTimeout(360);
