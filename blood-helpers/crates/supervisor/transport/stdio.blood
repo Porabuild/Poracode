@@ -1,0 +1,134 @@
+namespace provider_transport
+
+// One dedicated stdin/stdout endpoint per child. A multi-child host calls
+// Running.poll directly and multiplexes its own framed I/O instead.
+priv struct Endpoint {
+    decoder: HostInput,
+    bytes: Vec<u8> = Vec.filled<u8>(65536, 0),
+    sent: u64 = 0,
+    drain_by: Option<u64> = .None,
+    ended: bool = false
+}
+
+priv fn receive(mut peer: Endpoint, delay: i32) -> Option<std.json.Value>
+    needs { childio.Input } fails { wire.Invalid } {
+    if peer.ended { return .None }
+    if peer.decoder.next()? is .Some(message) { return .Some(message) }
+    let count = childio.Input.read(delay, mut peer.bytes.slice_mut(0, peer.bytes.len()))
+    if count == -2 { return .None }
+    if count < 0 { fail bad_frame("stdin read failed") }
+    if count == 0 {
+        peer.ended = true
+        if peer.decoder.pending() > 0 { fail bad_frame("failed to fill whole buffer") }
+        return .None
+    }
+    peer.decoder.push(peer.bytes[0..count.to_u64()])
+    peer.decoder.next()?
+}
+
+priv fn read_bootstrap(mut peer: Endpoint) -> Option<std.json.Value> needs { childio.Input } fails { wire.Invalid } {
+    while !peer.ended {
+        if receive(mut peer, -1)? is .Some(message) { return .Some(message) }
+    }
+    .None
+}
+
+priv fn send(limit: framing.FrameLimit, value: std.json.Value) needs { std.sys.Stdio }
+    fails { std.sys.IoError } {
+    let packet = framing.encode_json_frame(limit, value.encode()) catch {
+        framing.FrameError.TooLarge { .. } | framing.FrameError.Invalid(_) => fail std.sys.io(.Invalid, "")
+    }
+    std.sys.Stdio.write_out_no_sigpipe(packet)?
+}
+
+// A failed bootstrap terminates the dedicated endpoint. If the peer is
+// already gone, there is no second channel to report the failed write.
+priv fn refuse(limit: framing.FrameLimit, reply: std.json.Value) -> u8 needs { std.sys.Stdio } {
+    send(limit, reply) catch { std.sys.IoError { .. } => return 1 }
+    1
+}
+
+priv fn transfer<A: Adapter>(mut peer: Endpoint, mut r: Running<A>)
+    needs { std.sys.Clock, std.sys.Process, HostOutput, childio.Input, std.sys.ProcSys, provider_child.Native }
+    fails { std.sys.IoError, wire.Invalid } {
+    let idle: u64 = 0
+    loop {
+        let now = wire.milliseconds()
+        let moved = !r.done() && r.poll(now)?
+        let wrote = flush(mut peer, mut r)?
+        if wrote { moved = true }
+        if r.done() && r.output().is_empty() { break }
+        if drain_expired(mut peer, r.session, wrote, now) { fail std.sys.io(.TimedOut, "host output") }
+        // Never delay an already available child event. The polling interval
+        // is capped by the next RPC expiry, even without outside traffic.
+        let delay = if moved { 0u64 } else { idle }
+        if earlier(r.next_deadline(), peer.drain_by) is .Some(deadline) {
+            delay = std.num.min(delay, deadline.saturating_sub(wire.milliseconds()))
+        }
+        if peer.ended {
+            if delay > 0 { std.sys.Clock.sleep(std.time.millis(delay.to_i64())) }
+        } else {
+            let item = receive(mut peer, delay.to_i32())?
+            if peer.ended {
+                if r.host_closed(wire.milliseconds()) { break }
+                idle = 0
+                continue
+            }
+            if move item is .Some(command) {
+                if r.done() { continue }
+                // While child reads are paused, limit peer-generated replies
+                // too. Kill and EOF remain available even at capacity.
+                if r.output().len() - peer.sent >= r.session.profile.limit().max_bytes {
+                    let kind = wire.string(command, "kind")
+                    if kind != "kill" && kind != "stdinEnd" {
+                        fail wire.Invalid { reason: "provider output queue is full" }
+                    }
+                }
+                r.command(move command, wire.milliseconds())?
+                idle = 0
+                continue
+            }
+        }
+        idle = if moved { 0 } else { std.num.min(16u64, 1 + idle * 2) }
+    }
+}
+
+pub fn serve<A: Adapter>(move profile: Profile, move adapter: A) -> u8
+    needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process,
+        childio.Input, std.sys.ProcSys, std.os.Libc, provider_child.Native, HostOutput } {
+    let limit = profile.limit()
+    let peer = Endpoint { decoder: HostInput.new(profile) }
+    let .Some(hello) = (read_bootstrap(mut peer) catch { wire.Invalid { .. } => return 1 }) else { return 0 }
+    if !valid_hello(hello) {
+        return refuse(limit, error_frame("invalid host hello"))
+    }
+    let greeting = streams.object([("kind", .Str("hello")), ("protocolVersion", std.json.Value.from_u64(PROTOCOL_VERSION)),
+        ("role", .Str("supervisor"))])
+    if (try send(limit, greeting)).is_err() { return 1 }
+    let .Some(start) = (read_bootstrap(mut peer) catch { wire.Invalid { .. } => return 1 }) else { return 0 }
+    if wire.string(start, "kind") != "start" {
+        return refuse(limit, error_frame("expected provider start"))
+    }
+    let options = StartOptions.parse(start, profile.mode) catch { wire.Invalid { .. } => return 1 }
+    let now = wire.milliseconds()
+    let cmd = launch_command(profile, start) catch {
+        wire.Invalid { reason } => return refuse(limit, launch_error(reason, "EIO"))
+    }
+    let running = launch(move cmd, move profile, move adapter, options, now) catch {
+        std.sys.IoError { kind, .. } => return refuse(limit, launch_io(kind))
+    }
+    defer Running.close(move running)
+    let ready = streams.object([("kind", .Str("ready")), ("pid", std.json.Value.from_u64(running.pid().to_u64()))])
+    if (try send(limit, ready)).is_err() { return 1 }
+    let guard = std.sys.ignore_sigpipe_scoped() catch { std.os.Errno { .. } => return 1 }
+    defer std.sys.SigpipeGuard.restore(move guard)
+    let flags = HostOutput.begin()
+    if flags < 0 { return 1 }
+    defer HostOutput.end(flags)
+    transfer(mut peer, mut running) catch {
+        wire.Invalid { reason } => return stop(mut peer, mut running, .Some(reason)),
+        std.sys.IoError { kind: .TimedOut, .. } => return 1,
+        std.sys.IoError { .. } => return stop(mut peer, mut running, .None)
+    }
+    0
+}

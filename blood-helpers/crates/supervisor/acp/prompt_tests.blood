@@ -1,0 +1,135 @@
+namespace acp
+
+priv fn start_prompt(mut c: Client) -> std.json.Value fails { ClientError } {
+    let request = c.session_prompt("session-1", [.Text("Ping")])?
+    let _ = c.sent()?
+    request
+}
+
+priv fn end_prompt(mut c: Client, id: u64) -> bool fails { ClientError } {
+    let action = finish(mut c, id, streams.object([("stopReason", text("end_turn"))]))?
+    action is .Prompt(p) && p.stop_reason == "end_turn"
+}
+
+priv fn update_message(move payload: std.json.Value) -> std.json.Value {
+    streams.notification("session/update", streams.object([("sessionId", text("session-1")), ("update", move payload)]))
+}
+
+test "session_prompt_dispatches_streaming_updates_until_the_turn_response" {
+    let c = Client.new()
+    let req = start_prompt(mut c)?
+    assert wire.string(req, "method") == "session/prompt"
+    assert wire.field(req, "params") == wire.parse(r#"{"sessionId":"session-1","prompt":[{"type":"text","text":"Ping"}]}"#)?
+    let payloads = [
+        r#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hello"}}"#,
+        r#"{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Thinking"}}"#,
+        r#"{"sessionUpdate":"tool_call","toolCallId":"tool-1","title":"Read file","kind":"read","status":"pending"}"#,
+        r#"{"sessionUpdate":"tool_call_update","toolCallId":"tool-1","status":"completed"}"#,
+        r#"{"sessionUpdate":"available_commands_update","availableCommands":[]}"#,
+        r#"{"sessionUpdate":"agent_message_chunk","content":{"type":"future_content","value":1}}"#
+    ]
+    let kinds: Vec<SessionUpdateKind> = [
+        .AgentMessageChunk(.Text("Hello")), .AgentThoughtChunk(.Text("Thinking")),
+        .ToolCall("tool-1"), .ToolCallUpdate("tool-1"), .Other("available_commands_update"),
+        .AgentMessageChunk(.Unknown)
+    ]
+    for i in 0..payloads.len() {
+        let v = wire.parse(payloads[i])?
+        let .Update(u) = c.receive(update_message(v.clone()))? else { assert false; return }
+        assert u.session_id == "session-1" && u.kind == kinds[i] && u.payload == v
+        assert c.awaiting_prompt()
+    }
+    let reply = wire.parse(r#"{"stopReason":"end_turn","usage":{"totalTokens":42}}"#)?
+    let .Prompt(response) = finish(mut c, 1, move reply)? else { assert false; return }
+    assert response.stop_reason == "end_turn" && wire.field(response.usage, "totalTokens").as_u64() == .Some(42)
+}
+
+test "a_broken_line_during_a_prompt_does_not_fail_it" {
+    let c = Client.new()
+    let _ = start_prompt(mut c)?
+    let .Write(error) = c.receive_line("{not json\n")? else { assert false; return }
+    assert error == wire.parse(TRANSPORT_PARSE_ERROR)?
+    assert c.take_warning() == .Some("[acp] ignored a malformed message: key must be a string at line 1 column 2")
+    assert c.take_warning().is_none()
+    assert c.awaiting_prompt() && end_prompt(mut c, 1)?
+}
+
+test "prompt_dispatch_callback_runs_before_response_read" {
+    let c = Client.new()
+    let _ = c.session_prompt("session-1", [.Text("hello")])?
+    let line = r#"{"jsonrpc":"2.0","id":1,"result":{"stopReason":"cancelled"}}"#
+    assert (try c.receive_line(line)) is .Err(.InvalidMessage(_))
+    assert !c.awaiting_prompt()
+    assert c.sent()? == .Prompt
+    assert c.awaiting_prompt()
+    let response = c.receive_line(line)?
+    assert response is .Prompt(p) && p.stop_reason == "cancelled"
+}
+
+test "a_steer_reply_is_awaited_after_the_prompt_it_joined" {
+    let c = Client.new()
+    let _ = start_prompt(mut c)?
+    assert end_prompt(mut c, 1)?
+    assert c.session_prompt_reply("poracode-steer-1")?.is_none()
+    let update = wire.parse(r#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"steered"}}"#)?
+    let action = c.receive(update_message(move update))?
+    assert action is .Update(u) && u.kind == .AgentMessageChunk(.Text("steered"))
+    let answer = c.receive_line(r#"{"jsonrpc":"2.0","id":"poracode-steer-1","result":{"stopReason":"end_turn"}}"#)?
+    assert answer is .Prompt(p) && p.stop_reason == "end_turn" && !c.waiting()
+}
+
+test "session_cancel_sends_a_json_rpc_notification" {
+    let cancel = session_cancel("session-1")?
+    assert cancel == wire.parse(r#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"session-1"}}"#)?
+    assert cancel.get_view("id").is_none()
+    assert (try session_cancel("")) is .Err(.EmptySessionId)
+}
+
+test "a held answer is suppressed once and never steals the following turn" {
+    let c = Client.new()
+    let _ = start_prompt(mut c)?
+    assert c.end_prompt_early()? is .Prompt(_)
+    let _ = start_prompt(mut c)?
+    assert finish(mut c, 1, .Null)? is .Ignored
+    assert !c.take_late_reply() && c.awaiting_prompt()
+    assert end_prompt(mut c, 2)?
+    let _ = start_prompt(mut c)?
+    assert c.end_prompt_early()? is .Prompt(_)
+    assert finish(mut c, 3, .Null)? is .Ignored
+    assert c.take_late_reply()
+    assert !c.take_late_reply()
+}
+
+test "a failed write does not leave a waiter or reuse the request id" {
+    let c = Client.new()
+    let _ = c.session_prompt("s", [])?
+    assert c.write_failed("broken pipe") == .Io("broken pipe")
+    assert !c.waiting()
+    let next = start_prompt(mut c)?
+    assert wire.field(next, "id").as_u64() == .Some(2)
+    assert end_prompt(mut c, 2)?
+}
+
+test "streamed content blocks round trip and invalid tool calls fail" {
+    let blocks: Vec<ContentBlock> = [
+        .Text("hello"), .Audio { data: "QQ==", mime_type: "audio/wav" },
+        .Image { data: "QQ==", mime_type: "image/png", uri: .Some("file:///p") },
+        .ResourceLink(ResourceLink { uri: "file:///x", name: "x", size: .Some(2), title: .Some("x") }),
+        .Resource(ResourceContents { uri: "file:///y", text: .Some("xy"), mime_type: .Some("text/plain") })
+    ]
+    for block in blocks { assert ContentBlock.parse(block.to_value())? == block }
+    let bad = wire.parse(r#"{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":""}}"#)?
+    assert (try parse_session_update(bad)).is_err()
+}
+
+test "the actor retains a steering result delivered before the prompt ends" {
+    let c = Client.new()
+    let _ = start_prompt(mut c)?
+    assert c.waiters.register("poracode-steer-3")
+    assert c.receive_line(r#"{"jsonrpc":"2.0","id":"poracode-steer-3","result":{"stopReason":"cancelled"}}"#)? is .Ignored
+    assert end_prompt(mut c, 1)?
+    let result = c.session_prompt_reply("poracode-steer-3")?
+    assert result is .Some(done) && done.stop_reason == "cancelled"
+    assert c.waiters.take("poracode-steer-3").is_none()
+    assert !c.waiting()
+}

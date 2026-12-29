@@ -1,0 +1,161 @@
+namespace supervisor
+
+@derive(Copy, Eq)
+pub enum ProviderClass { Class1Acp, Class2Native, Class3NodeSidecar }
+
+pub fn ProviderClass.as_str(kind: ProviderClass) -> str {
+    match kind {
+        .Class1Acp => "class1_acp",
+        .Class2Native => "class2_native",
+        .Class3NodeSidecar => "class3_node_sidecar"
+    }
+}
+
+@derive(Eq)
+pub enum RuntimeLane {
+    Acp,
+    // The adapter registration owns the wire name for a dedicated runtime.
+    Adapter(str),
+    NodeSidecar
+}
+
+pub fn RuntimeLane.as_str(lane: RuntimeLane) -> str {
+    match lane { .Acp => "acp", .Adapter(name) => name.clone(), .NodeSidecar => "node_sidecar" }
+}
+
+// A sidecar may opt into an alternative adapter while retaining its class.
+// Declarative ACP entries are registered only through validated manifests.
+@derive(Eq)
+pub enum RuntimeProfile {
+    Native { provider: str, adapter: str },
+    Sidecar { provider: str, override_adapter: Option<str> }
+}
+
+@derive(Eq)
+pub struct RuntimeLaunchPlan {
+    pub provider_id: str,
+    pub instance_id: Option<str>,
+    pub class: ProviderClass,
+    pub lane: RuntimeLane,
+    pub manifest: Option<AcpProviderManifest>
+}
+
+@derive(Eq)
+pub enum DispatcherError {
+    Manifest(ManifestError),
+    PaddedProviderId(str),
+    SeparatorInProviderId(str),
+    ReservedProviderId(str),
+    UnknownProvider(str)
+}
+
+pub fn DispatcherError.message(error: DispatcherError) -> str {
+    match error {
+        .Manifest(err) => err.message(),
+        .PaddedProviderId(id) => "provider id ${wire.debug_text(id)} must not have leading or trailing whitespace",
+        .SeparatorInProviderId(id) => "provider id ${wire.debug_text(id)} must not contain the ':' instance separator",
+        .ReservedProviderId(id) => "provider id ${wire.debug_text(id)} is reserved by a native or sidecar runtime",
+        .UnknownProvider(id) => "unknown provider id ${wire.debug_text(id)}"
+    }
+}
+
+priv struct Registration {
+    class: ProviderClass,
+    lane: RuntimeLane,
+    manifest: Option<AcpProviderManifest> = .None
+}
+
+pub struct ProviderRuntimeDispatcher { priv providers: Map<str, Registration> }
+
+// The owner may route a stream of events without cloning a launch manifest,
+// adapter name or instance id for each subscriber.
+@derive(Copy)
+pub struct RuntimeRoute {
+    pub provider_id: view str,
+    pub instance_id: Option<view str>,
+    pub class: ProviderClass,
+    pub lane: view RuntimeLane,
+    pub manifest: view Option<AcpProviderManifest>
+}
+
+priv fn check_id(id: str) fails { DispatcherError } {
+    if wire.trim(id).is_empty() { fail .Manifest(.EmptyField("id")) }
+    if id.contains("\0") { fail .Manifest(.NulByte("id")) }
+    if wire.trim(id) != id { fail .PaddedProviderId(id.clone()) }
+    if id.contains(":") { fail .SeparatorInProviderId(id.clone()) }
+}
+
+pub fn ProviderRuntimeDispatcher.from_manifests(move manifests: Vec<AcpProviderManifest>, profiles: Vec<RuntimeProfile>)
+    -> ProviderRuntimeDispatcher fails { DispatcherError } {
+    let providers = Map.with_capacity<str, Registration>(profiles.len() + manifests.len())
+    for profile in profiles {
+        let (id, kind, lane) = match profile {
+            .Native { provider, adapter } =>
+                (provider.clone(), ProviderClass.Class2Native, RuntimeLane.Adapter(adapter.clone())),
+            .Sidecar { provider, override_adapter } => {
+                let selected = if override_adapter is .Some(name) { RuntimeLane.Adapter(name.clone()) } else { RuntimeLane.NodeSidecar }
+                (provider.clone(), ProviderClass.Class3NodeSidecar, selected)
+            }
+        }
+        check_id(id)?
+        if providers.contains(id) { fail .ReservedProviderId(id) }
+        providers.insert(id, Registration { class: kind, lane })
+    }
+    for m in move manifests {
+        m.validate() catch { err => fail .Manifest(err) }
+        check_id(m.id)?
+        if providers.get_view(m.id) is .Some(previous) {
+            if previous.manifest.is_none() { fail .ReservedProviderId(m.id) }
+            fail .Manifest(.DuplicateProvider(m.id))
+        }
+        let name = m.id.clone()
+        providers.insert(name, Registration { class: .Class1Acp, lane: .Acp, manifest: .Some(m) })
+    }
+    ProviderRuntimeDispatcher { providers }
+}
+
+pub fn ProviderRuntimeDispatcher.from_manifests_json(json: str, profiles: Vec<RuntimeProfile>)
+    -> ProviderRuntimeDispatcher fails { DispatcherError } {
+    let entries = AcpProviderManifest.parse_all(json) catch { err => fail .Manifest(err) }
+    ProviderRuntimeDispatcher.from_manifests(move entries, profiles)?
+}
+
+// Split only the first separator. An instance may itself contain a colon,
+// including whitespace in the middle of its name.
+@budget(max_heap_allocs: 0)
+priv fn split_id(id: view str) -> Option<(view str, Option<view str>)> from { id } {
+    if id.is_empty() { return .None }
+    let at = std.bytes.find_byte(id, 0, id.len(), 58)
+    if at == id.len() { return .Some((id, .None)) }
+    let base: view str = id[0..at]
+    let instance: view str = id[at + 1..id.len()]
+    if base.is_empty() || wire.trim(base) != base || instance.is_empty() || wire.trim(instance) != instance {
+        return .None
+    }
+    .Some((base, .Some(instance)))
+}
+
+priv fn copy_instance(value: Option<view str>) -> Option<str> from {} {
+    if value is .Some(id) { return .Some(id.to_owned()) }
+    .None
+}
+
+pub fn split_provider_instance(id: view str) -> Option<(str, Option<str>)> from {} {
+    let (base, instance) = split_id(id)?
+    .Some((base.to_owned(), copy_instance(instance)))
+}
+
+@budget(max_heap_allocs: 0)
+pub fn ProviderRuntimeDispatcher.route(dispatcher: ProviderRuntimeDispatcher, id: str)
+    -> Option<RuntimeRoute> from { dispatcher, id } {
+    let (base, instance) = split_id(wire.trim(id))?
+    let entry = dispatcher.providers.get_view(base)?
+    .Some(RuntimeRoute { provider_id: base, instance_id: instance, class: entry.class, lane: entry.lane, manifest: entry.manifest })
+}
+
+pub fn ProviderRuntimeDispatcher.resolve(dispatcher: ProviderRuntimeDispatcher, id: str)
+    -> RuntimeLaunchPlan fails { DispatcherError } {
+    let .Some(route) = dispatcher.route(id) else { fail .UnknownProvider(wire.trim(id).to_owned()) }
+    RuntimeLaunchPlan { provider_id: route.provider_id.to_owned(), instance_id: copy_instance(route.instance_id),
+        class: route.class, lane: route.lane.to_owned(), manifest: route.manifest.to_owned() }
+}

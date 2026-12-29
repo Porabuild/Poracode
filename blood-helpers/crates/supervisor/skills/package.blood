@@ -1,0 +1,9 @@
+Package {
+    name: "skills"
+    deps: [
+        Dep { name: "wire", caps: [] }
+        Dep { name: "paths", caps: [], allow_ffi: true }
+    ]
+    caps: []
+    test_caps: [.Fs, .Env, .Clock, .Random, .Process, .Scheduler]
+}

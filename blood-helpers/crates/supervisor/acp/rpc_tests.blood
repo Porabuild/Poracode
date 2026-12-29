@@ -1,0 +1,58 @@
+namespace acp
+
+test "ids_preserve_wire_type_and_accept_null" {
+    assert id_key(std.json.Value.from_u64(1)) == .Some("1")
+    assert id_key(text("1")) == .Some("\"1\"")
+    assert id_key(.Null) == .Some("null")
+    assert id_key(.Bool { value: true }).is_none()
+    assert id_key(streams.object([])).is_none()
+    assert id_key(text(std.text.repeat("\n", 127))).is_some()
+    assert id_key(text(std.text.repeat("\n", 128))).is_none()
+    assert id_key(wire.parse("1.00")?) == .Some("1.0")
+}
+
+test "only_requests_are_registered_for_response_correlation" {
+    assert outbound_request_id(wire.parse(r#"{"method":"session/prompt","jsonrpc":"2.0"}"#)?)?.is_none()
+    let request = wire.parse(r#"{"jsonrpc":"2.0","method":"session/prompt","id":0}"#)?
+    let .Some((key, id)) = outbound_request_id(request)? else { assert false; return }
+    assert key == "0" && id.as_u64() == .Some(0)
+    assert outbound_request_id(wire.parse(r#"{"id":0,"result":{}}"#)?)?.is_none()
+    let invalid = wire.parse(r#"{"id":false,"method":"x"}"#)?
+    assert (try outbound_request_id(invalid)).is_err()
+}
+
+test "registry_rejects_duplicate_ids_and_suppresses_the_late_provider_response" {
+    let r = RequestRegistry {}
+    assert r.register("0") == .Registered
+    assert r.register("0") == .Duplicate
+    assert r.register("0") == .Duplicate
+    assert r.resolve("0") == .Suppressed
+    assert r.resolve("0") == .Unmatched
+    assert r.register("0") == .Registered
+    assert r.resolve("0") == .Matched
+}
+
+test "registry_caps_pending_and_suppressed_ids_in_aggregate" {
+    let r = RequestRegistry {}
+    for i in 0..1024 { assert r.register("$i") == .Registered }
+    assert r.register("0") == .Duplicate
+    assert r.register("overflow") == .AtCapacity
+    assert r.resolve("0") == .Suppressed
+    assert r.register("overflow") == .Registered
+}
+
+test "generated request ids keep exactly one correlated response" (seed: u64) {
+    let r = RequestRegistry {}
+    let key = "$seed"
+    assert r.register(key.clone()) == .Registered
+    if seed % 2 == 0 { assert r.register(key.clone()) == .Duplicate }
+    let expected = if seed % 2 == 0 { ResolveResponse.Suppressed } else { ResolveResponse.Matched }
+    assert r.resolve(key) == expected
+    assert r.resolve(key) == .Unmatched
+}
+
+test "local_error_response_keeps_the_original_id" {
+    let v = error_response(std.json.Value.from_u64(7), -32600, "invalid request")
+    assert wire.field(v, "id").as_u64() == .Some(7)
+    assert wire.field(wire.field(v, "error"), "code").as_i64() == .Some(-32600)
+}

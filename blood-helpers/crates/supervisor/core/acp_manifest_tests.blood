@@ -1,0 +1,67 @@
+namespace supervisor
+
+priv const MANIFEST: str = r#"{"id":"test","displayName":"Test Agent","binary":"agent","acpArgs":["--acp"],"supportsMcp":true,"supportsSteering":false,"supportsSessionResume":true,"hookSupported":false}"#
+
+test "a_full_manifest_parses_and_round_trips" {
+    let manifest = AcpProviderManifest.parse(MANIFEST)?
+    assert manifest.id == "test" && manifest.display_name == "Test Agent" && manifest.binary == "agent"
+    assert manifest.acp_args == ["--acp"] && manifest.supports_mcp && !manifest.supports_steering
+    assert manifest.supports_session_resume && !manifest.hook_supported
+    let json = manifest.to_json().encode()
+    assert json == MANIFEST && AcpProviderManifest.parse(json)? == manifest
+}
+
+test "the_generic_acp_driver_uses_an_empty_binary_sentinel" {
+    let generic = MANIFEST.replace("\"agent\"", "\"\"").replace("[\"--acp\"]", "[]")
+    let manifest = AcpProviderManifest.parse(generic)?
+    assert manifest.binary == "" && manifest.acp_args.is_empty()
+}
+
+test "every_mirrored_field_is_required_and_unknown_fields_are_refused" {
+    let doc = wire.document(MANIFEST, .LastWins)?
+    for field in FIELDS {
+        let it = doc.root().fields()
+        let builder = std.json.object()
+        while it.next(doc.root()) is .Some(item) {
+            if item.key_str() != field { builder.push(item.key_str(), item.value.to_value()) }
+        }
+        let partial = std.json.ObjectBuilder.finish(move builder).encode()
+        assert (try AcpProviderManifest.parse(partial)) is .Err(.InvalidJson(message)) &&
+            message.contains("missing field") && message.contains(field)
+    }
+    let unknown = MANIFEST.replace("}", ",\"model\":\"typo\"}")
+    assert (try AcpProviderManifest.parse(unknown)) is .Err(.InvalidJson(message)) && message.contains("unknown field")
+    assert (try AcpProviderManifest.parse("{not json")) is .Err(.InvalidJson(_))
+    assert (try AcpProviderManifest.parse(MANIFEST.replace("}", ",\"id\":\"again\"}"))) is .Err(.InvalidJson(_))
+    assert (try AcpProviderManifest.parse(MANIFEST.replace("true", "1"))) is .Err(.InvalidJson(_))
+    assert (try AcpProviderManifest.parse(MANIFEST.replace("\"--acp\"", "null"))) is .Err(.InvalidJson(_))
+}
+
+test "the_exported_array_parses_and_duplicate_ids_are_refused" {
+    let second = MANIFEST.replace("\"test\"", "\"second\"").replace("[\"--acp\"]", "[\"--acp\",\"--skip-trust\"]")
+    let pair = AcpProviderManifest.parse_all("[$MANIFEST,$second]")?
+    assert pair.len() == 2 && pair[0].id == "test" && pair[1].id == "second" && pair[1].acp_args.len() == 2
+    assert (try AcpProviderManifest.parse_all("[$MANIFEST,$MANIFEST]")) is .Err(.DuplicateProvider("test"))
+}
+
+test "blank_ids_and_names_and_nul_bytes_are_refused" {
+    let m = AcpProviderManifest.parse(MANIFEST)?
+    m.id = "  "
+    assert (try m.validate()) is .Err(.EmptyField("id"))
+    m.id = "test"
+    m.display_name = ""
+    assert (try m.validate()) is .Err(.EmptyField("displayName"))
+    m.display_name = "Test"
+    m.binary = "bin\0"
+    assert (try m.validate()) is .Err(.NulByte("binary"))
+    m.binary = "bin"
+    m.acp_args = ["arg\0"]
+    assert (try m.validate()) is .Err(.NulByte("acpArgs"))
+}
+
+test "struct fields may be positional, with strict arity" {
+    let positional = r#"["test","Test Agent","agent",["--acp"],true,false,true,false]"#
+    assert AcpProviderManifest.parse(positional)?.to_json().encode() == MANIFEST
+    assert (try AcpProviderManifest.parse("[]")) is .Err(.InvalidJson(_))
+    assert (try AcpProviderManifest.parse(positional.replace("false]", "false,0]"))) is .Err(.InvalidJson(_))
+}

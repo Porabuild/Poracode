@@ -1,0 +1,130 @@
+namespace provider_transport
+
+pub const MAX_TIMEOUT_MS: u64 = 24 * 60 * 60 * 1000
+
+pub fn valid_hello(value: std.json.Value) -> bool {
+    wire.string(value, "kind") == "hello" && wire.field(value, "protocolVersion").as_u64() == .Some(PROTOCOL_VERSION) &&
+        wire.string(value, "role") == "host"
+}
+
+@derive(Copy, Eq)
+pub struct StartOptions {
+    pub graceful_stdin_eof: bool = false,
+    pub timeout_ms: Option<u64> = .None
+}
+
+pub fn StartOptions.parse(start: std.json.Value, mode: Mode) -> StartOptions fails { wire.Invalid } {
+    let opts = StartOptions {}
+    if start.get_view("gracefulStdinEof") is .Some(value) {
+        let .Some(graceful) = value.as_bool() else {
+            fail wire.Invalid { reason: "gracefulStdinEof must be a boolean" }
+        }
+        if graceful && mode != .OneShot {
+            fail wire.Invalid { reason: "gracefulStdinEof is supported only by one-shot transports" }
+        }
+        opts.graceful_stdin_eof = graceful
+    }
+    if start.get_view("timeoutMs") is .Some(value) {
+        if mode != .OneShot {
+            fail wire.Invalid { reason: "timeoutMs is supported only by one-shot transports" }
+        }
+        let timeout = value.as_u64() ?? 0
+        if timeout == 0 || timeout > MAX_TIMEOUT_MS {
+            fail wire.Invalid { reason: "one-shot timeoutMs must be a positive bounded integer" }
+        }
+        opts.timeout_ms = .Some(timeout)
+    }
+    opts
+}
+
+pub fn relay_after_eof(mode: Mode, timeout: Option<u64>, explicit_end: bool) -> bool {
+    mode == .OneShot && timeout.is_some() && explicit_end
+}
+
+priv fn required(obj: std.json.Value, key: str) -> str fails { wire.Invalid } {
+    if obj.get_view(key) is .Some(v) && v.as_str() is .Some(s) { return s }
+    fail wire.Invalid { reason: "provider $key must be a string" }
+}
+
+priv fn arguments(start: std.json.Value) -> Vec<str> fails { wire.Invalid } {
+    if start.get_view("args") is .Some(array) && array.is_array() {
+        let result = Vec.with_capacity<str>(array.len())
+        for i in 0..array.len() {
+            if array.at_view(i) is .Some(v) && v.as_str() is .Some(s) && !s.contains("\0") {
+                result.push(s)
+            } else { fail wire.Invalid { reason: "provider args contains an invalid value" } }
+        }
+        return result
+    }
+    fail wire.Invalid { reason: "provider args must be an array" }
+}
+
+priv fn env_key(key: str) -> str {
+    if std.os.target() is .Windows { std.text.ascii_lower_str(key) } else { key.clone() }
+}
+
+priv fn inherited(inherit: bool) -> Map<str, str> needs { std.sys.Env } {
+    let entries: Map<str, str> = Map.new()
+    if inherit {
+        for (key, value) in std.sys.Env.vars() {
+            if !key.is_empty() && !key.contains("=") { entries.insert(env_key(key), "$key=$value") }
+        }
+    }
+    entries
+}
+
+priv fn finalize_environment(move entries: Map<str, str>, inherit: bool) -> Vec<str> {
+    if inherit { entries.insert(env_key("TERM"), "TERM=xterm-256color") }
+    let result = Vec.with_capacity<str>(entries.len())
+    for item in move entries.into_entries() {
+        let (_, value) = move item
+        result.push(value)
+    }
+    result
+}
+
+// The admitted map has already passed key and NUL validation. Preserve the
+// sorted precedence of colliding Windows names without serializing the spec.
+priv fn admitted_environment(env: Map<str, str>, inherit: bool) -> Vec<str> needs { std.sys.Env } {
+    let entries = inherited(inherit)
+    let names = env.keys()
+    names.sort()
+    for key in names {
+        if env.get_view(key) is .Some(value) { entries.insert(env_key(key), "$key=$value") }
+    }
+    finalize_environment(move entries, inherit)
+}
+
+priv fn environment(start: std.json.Value, inherit: bool) -> Vec<str> needs { std.sys.Env } fails { wire.Invalid } {
+    let entries = inherited(inherit)
+    if start.get_view("env") is .Some(obj) {
+        let .Object { keys, values } = obj else { fail wire.Invalid { reason: "provider env must be an object" } }
+        for i in 0..keys.len() {
+            let key = keys.view_of()[i]
+            if !key.is_empty() && !key.contains("=") && !key.contains("\0") &&
+                values.view_of()[i].as_str_view() is .Some(text) && !text.contains("\0") {
+                entries.insert(env_key(key), "$key=$text")
+            } else { fail wire.Invalid { reason: "provider $key contains an invalid value" } }
+        }
+    }
+    finalize_environment(move entries, inherit)
+}
+
+// Empty cwd means a fresh private directory, never the owner's cwd. The
+// process owner creates it only after the whole request has been validated.
+pub fn launch_command(p: Profile, start: std.json.Value) -> std.sys.Command needs { std.sys.Env } fails { wire.Invalid } {
+    if required(start, "provider")? != p.name {
+        fail wire.Invalid { reason: "provider mode does not match requested provider" }
+    }
+    let program = required(start, "command")?
+    if program.is_empty() || program.contains("\0") { fail wire.Invalid { reason: "provider command is invalid" } }
+    let cmd = std.sys.command(program)
+    cmd.args = arguments(start)?
+    cmd.env = .Some(environment(start, p.mode == .Structured)?)
+    if start.get_view("cwd") is .Some(value) && !value.is_null() {
+        let .Some(path) = value.as_str() else { fail wire.Invalid { reason: "provider cwd must be a path string" } }
+        if path.contains("\0") { fail wire.Invalid { reason: "nul byte found in provided data" } }
+        cmd.cwd = path
+    }
+    cmd
+}

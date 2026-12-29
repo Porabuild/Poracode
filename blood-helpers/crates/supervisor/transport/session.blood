@@ -1,0 +1,130 @@
+namespace provider_transport
+
+priv struct Write {
+    id: Option<u64> = .None,
+    token: Option<u64> = .None,
+    data: std.bytes.Bytes,
+    at: u64 = 0
+}
+
+pub struct Session {
+    priv profile: Profile,
+    priv options: StartOptions,
+    priv writes: std.VecDeque<Write>,
+    priv last_id: u64 = 0,
+    priv pending_id: Option<u64> = .None,
+    priv lines: streams.LineBuffer,
+    priv output: std.bytes.Bytes = std.bytes.Bytes.with_capacity(8192),
+    priv end_requested: bool = false,
+    priv explicit_end: bool = false,
+    priv closed: bool = false,
+    priv discard: bool = false,
+    priv deadline: Option<u64> = .None,
+    priv force_at: Option<u64> = .None,
+    priv abandon_at: Option<u64> = .None,
+    priv exit: Option<provider_child.Exit> = .None,
+    priv exit_at: Option<u64> = .None,
+    priv exit_sent: bool = false,
+    priv stdout_closed: bool = false,
+    priv stderr_closed: bool = false
+}
+
+pub fn Session.new(move profile: Profile, options: StartOptions, now: u64) -> Session {
+    let lines = streams.LineBuffer.new(profile.max_line_bytes)
+    let writes = std.VecDeque.with_capacity<Write>(std.num.min(profile.queue_capacity, 8))
+    let terminal = profile.mode == .Terminal
+    let deadline: Option<u64> = if options.timeout_ms is .Some(ms) { .Some(now.saturating_add(ms)) } else { .None }
+    Session { profile, options, writes, lines, deadline, end_requested: terminal }
+}
+
+pub fn Session.output(s: Session) -> [u8] from { s } { s.output.view_of() }
+pub fn Session.clear_output(mut s: Session) { s.output.clear() }
+pub fn Session.queued(s: Session) -> u64 { s.writes.len() }
+pub fn Session.ending(s: Session) -> bool { s.end_requested }
+pub fn Session.done(s: Session) -> bool { s.exit_sent && s.stdout_closed && s.stderr_closed }
+
+pub fn Session.acknowledge(mut s: Session, id: u64) fails { wire.Invalid } {
+    if s.pending_id != .Some(id) {
+        fail wire.Invalid { reason: "provider write acknowledgement is out of sequence" }
+    }
+    s.pending_id = .None
+    receipt(mut s.output, s.profile.limit(), id)?
+}
+
+priv fn deliver(mut s: Session, move received: streams.Inbound, raw: [u8], line: [u8]) fails { wire.Invalid } {
+    match move received {
+        .Drop => {},
+        .Original { classification, include_lf } => {
+            if include_lf { write_message(mut s.output, classification, line)? }
+            else { write_message(mut s.output, classification, raw)? }
+        },
+        .Translated { classification, message } => write_message(mut s.output, classification, message.encode())?,
+        .Reply(payload) => append_payload(mut s.output, s.profile.limit(), payload)?,
+        .Diagnostic(text) => diagnostic(mut s.output, s.profile.limit(), text)?
+    }
+}
+
+priv fn reject_line(mut s: Session, raw: [u8], err: std.json.Bad) fails { wire.Invalid } {
+    if s.profile.parse_error_reply is .Some(reply) {
+        if s.end_requested { fail wire.Invalid { reason: "provider stdin closed" } }
+        if s.writes.len() >= s.profile.queue_capacity { fail wire.Invalid { reason: "provider stdin queue is full" } }
+        let bytes = std.bytes.Bytes.with_capacity(reply.len() + 1)
+        bytes.push_str(reply)
+        bytes.push_byte(10)
+        s.writes.push_back(Write { data: bytes })
+    } else if !s.profile.ignore_malformed {
+        let detail = wire.describe(raw, wire.syntax(raw, err))
+        diagnostic(mut s.output, s.profile.limit(), "Invalid ${s.profile.name} stdout: $detail\n")?
+    }
+}
+
+pub fn Session.line<A: Adapter>(mut s: Session, mut adapter: A, line: [u8], now: u64) fails { wire.Invalid } {
+    let len = line.len()
+    if len == 0 || line[len - 1] != 10 { fail wire.Invalid { reason: "provider closed with a partial JSONL frame" } }
+    if len > s.profile.max_line_bytes { fail wire.Invalid { reason: "provider JSONL frame exceeds its size limit" } }
+    let end = if len > 1 && line[len - 2] == 13 { len - 2 } else { len - 1 }
+    if end == 0 { return }
+    let raw = line[0..end]
+    if s.profile.object_lines_only {
+        let first = std.bytes.trim_ascii_start(raw)
+        if first.is_empty() || first[0] != 123 { return }
+    }
+    let value = wire.parse(raw) catch {
+        err => { reject_line(mut s, raw, err)?; return }
+    }
+    let _ = streams.normalize_members(mut value)
+    let received = adapter.inbound(move value, raw, now)?
+    deliver(mut s, move received, raw, line)?
+}
+
+// Stop at one completed event. The caller must pass any unread suffix
+// before polling the OS, including when a partial read also carried EOF.
+pub fn Session.stdout<A: Adapter>(mut s: Session, mut adapter: A, chunk: [u8], mut at: u64, eof: bool, now: u64)
+    fails { wire.Invalid } {
+    if s.profile.mode != .Structured {
+        if at < chunk.len() { terminal_output(mut s.output, s.profile.limit(), chunk[at..chunk.len()], "stdout")? }
+        at = chunk.len()
+    } else {
+        let next = s.lines.read(chunk, mut at, eof) catch {
+            streams.LineError { .. } => fail wire.Invalid { reason: "provider JSONL frame exceeds its size limit" }
+        }
+        if next is .Some(line) { s.line(mut adapter, line, now)? }
+    }
+    if eof && at == chunk.len() { s.stdout_closed = true }
+}
+
+pub fn Session.stderr(mut s: Session, bytes: [u8], eof: bool) fails { wire.Invalid } {
+    if !bytes.is_empty() {
+        if s.profile.mode == .Structured {
+            diagnostic(mut s.output, s.profile.limit(), std.text.from_utf8_lossy(bytes))?
+        } else { terminal_output(mut s.output, s.profile.limit(), bytes, "stderr")? }
+    }
+    if eof { s.stderr_closed = true }
+}
+
+pub fn Session.release<A: Adapter>(mut s: Session, mut adapter: A) {
+    while s.writes.pop_front() is .Some(write) {
+        if write.token is .Some(token) { adapter.release(token) }
+    }
+    s.pending_id = .None
+}

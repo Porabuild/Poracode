@@ -1,0 +1,85 @@
+namespace subagents
+
+pub const MAX_ACTIVE_CHILDREN_PER_PARENT: u64 = 128
+pub const MAX_RETAINED_SETTLED_RUNS_PER_PARENT: u64 = 256
+pub const MAX_RETAINED_TRANSCRIPT_CHARS: u64 = 524288
+
+@derive(Copy, Eq)
+pub struct Limits {
+    pub max_active_per_parent: u64 = MAX_ACTIVE_CHILDREN_PER_PARENT,
+    pub max_retained_settled_per_parent: u64 = MAX_RETAINED_SETTLED_RUNS_PER_PARENT,
+    pub max_transcript_chars: u64 = MAX_RETAINED_TRANSCRIPT_CHARS
+}
+
+@derive(Copy, Eq)
+pub enum Status { Running, Completed, Failed, Cancelled }
+
+pub fn Status.is_terminal(status: Status) -> bool { status != .Running }
+
+pub fn Status.as_str(status: Status) -> str {
+    match status {
+        .Running => "running", .Completed => "completed",
+        .Failed => "failed", .Cancelled => "cancelled"
+    }
+}
+
+@derive(Eq)
+pub enum Error {
+    EmptyId(str),
+    DuplicateRun(str),
+    UnknownRun(str),
+    TooManyActive { parent_thread_id: str, active: u64, max: u64 },
+    RunNotActive(str),
+    InvalidStatus
+}
+
+pub fn Error.message(error: Error) -> str {
+    match error {
+        .EmptyId(field) => "$field must not be empty",
+        .DuplicateRun(id) => "sub-agent run $id is already registered",
+        .UnknownRun(id) => "unknown sub-agent run $id",
+        .TooManyActive { parent_thread_id, active, max } =>
+            "parent thread $parent_thread_id already has $active live children (max $max)",
+        .RunNotActive(id) => "sub-agent run $id is not running",
+        .InvalidStatus => "settle requires a terminal sub-agent status"
+    }
+}
+
+@derive(Eq)
+pub struct Run {
+    pub run_id: str,
+    pub parent_thread_id: str,
+    pub child_thread_id: str,
+    pub label: str,
+    pub status: Status,
+    pub transcript_tail: str,
+    pub transcript_truncated: bool,
+    pub sequence: u64,
+    pub collected: bool
+}
+
+@derive(Eq)
+pub struct Summary {
+    pub run_id: str,
+    pub label: str,
+    pub status: Status
+}
+
+priv struct Entry {
+    parent: str,
+    child: str,
+    label: str,
+    sequence: u64,
+    status: Status = .Running,
+    collected: bool = false,
+    tail: Tail = Tail {}
+}
+
+priv fn snapshot(move id: str, entry: Entry, limit: u64) -> Run from {} {
+    let (text, truncated) = snapshot_text(entry.tail, limit)
+    Run {
+        run_id: id, parent_thread_id: entry.parent.clone(), child_thread_id: entry.child.clone(),
+        label: entry.label.clone(), status: entry.status, transcript_tail: text, transcript_truncated: truncated,
+        sequence: entry.sequence, collected: entry.collected
+    }
+}

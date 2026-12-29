@@ -1,0 +1,92 @@
+namespace supervisor
+
+priv fn admission() -> SupervisorAdmissionGuard {
+    let identity = CustodyGuard.new(.{ bytes: [7u8; 32] }, .{ value: 3 })
+    SupervisorAdmissionGuard.new(identity)
+}
+
+priv fn request() -> SpawnRequest {
+    let env: Map<str, str> = Map.new()
+    env.insert("PORACODE_MODE", "test")
+    SpawnRequest {
+        thread_id: "thread-1", command: "node", cwd: "/tmp/project",
+        args: ["provider.js", "--acp"], env, cols: 100, rows: 40
+    }
+}
+
+test "admission_assigns_strictly_increasing_generations" {
+    let guard = admission()
+    assert guard.issued() == 0 && guard.current_generation().bytes == [0u8; 16]
+    let first = guard.admit(request())?
+    let second = guard.admit(request())?
+    assert guard.issued() == 2
+    assert first.execution_generation_hex() == "00000000000000000000000000000001"
+    assert second.execution_generation_hex() == "00000000000000000000000000000002"
+    assert !guard.is_current(first.execution_generation())
+    assert guard.is_current(second.execution_generation())
+}
+
+test "admitted_spec_carries_the_request_and_exec_wire_shape" {
+    let spec = admission().admit(request())?
+    let req = spec.request()
+    assert req.thread_id == "thread-1" && req.command == "node" && req.cwd == "/tmp/project"
+    assert req.args == ["provider.js", "--acp"] && req.env.lookup("PORACODE_MODE") == .Some("test")
+    assert req.cols == 100 && req.rows == 40
+    assert spec.execution_generation_hex().len() == 32
+    let body = spec.to_exec_json()
+    assert wire.string(body, "command") == "node" && wire.string(body, "cwd") == "/tmp/project"
+    assert wire.field(body, "args").encode() == r#"["provider.js","--acp"]"#
+    assert wire.string(wire.field(body, "env"), "PORACODE_MODE") == "test"
+    assert wire.field(body, "cols").as_u64() == .Some(100) && wire.field(body, "rows").as_u64() == .Some(40)
+    assert body.get_view("executionGeneration").is_none() && body.get_view("threadId").is_none()
+}
+
+test "admission_refuses_invalid_text_and_dimensions_without_consuming_a_generation" {
+    let guard = admission()
+    assert (try guard.admit(.{ thread_id: " ", ..request() })) is .Err(.EmptyThreadId)
+    assert (try guard.admit(.{ command: "  ", ..request() })) is .Err(.EmptyCommand)
+    assert (try guard.admit(.{ cwd: "", ..request() })) is .Err(.EmptyCwd)
+    assert (try guard.admit(.{ rows: 0, ..request() })) is .Err(.InvalidDimensions)
+    assert (try guard.admit(.{ cols: 0, ..request() })) is .Err(.InvalidDimensions)
+    assert (try guard.admit(.{ thread_id: "t\0hread", ..request() })) is .Err(.NulByte("thread id"))
+    assert (try guard.admit(.{ command: "cmd\0", ..request() })) is .Err(.NulByte("command"))
+    assert (try guard.admit(.{ cwd: "/tmp\0", ..request() })) is .Err(.NulByte("cwd"))
+    assert (try guard.admit(.{ args: ["a\0b"], ..request() })) is .Err(.NulByte("argument"))
+    for name in ["A=B", "", "N\0"] {
+        let bad = request()
+        bad.env.insert(name.clone(), "value")
+        assert (try guard.admit(move bad)) is .Err(.InvalidEnvKey(key)) && key == name
+    }
+    let bad = request()
+    bad.env.insert("A", "1\0")
+    assert (try guard.admit(move bad)) is .Err(.NulByte("environment value"))
+    assert guard.issued() == 0 && guard.current_generation().bytes == [0u8; 16]
+}
+
+test "custody_binding_is_preserved_for_the_guard_lifetime" {
+    let guard = admission()
+    assert guard.custody().host_root_id().bytes == [7u8; 32]
+    let _ = guard.admit(request())?
+    assert guard.custody().fencing_epoch().value == 3 && guard.custody().host_root_id().bytes == [7u8; 32]
+}
+
+test "exhaustion cannot wrap or admit another execution" {
+    let guard = admission()
+    guard.count.store(std.u64.MAX - 1, .Release)
+    let last = guard.admit(request())?
+    assert last.execution_generation_hex() == "0000000000000000ffffffffffffffff"
+    assert (try guard.admit(request())) is .Err(.GenerationExhausted)
+    assert guard.is_current(last.execution_generation()) && guard.issued() == std.u64.MAX
+}
+
+test "only accepted requests advance the generation" (seed: u64) {
+    let guard = admission()
+    let count = 0u64
+    for i in 0..24 {
+        let valid = ((seed >> (i % 16)) & 1) != 0
+        let result = try guard.admit(.{ cols: if valid { 80 } else { 0 }, ..request() })
+        assert result.is_ok() == valid
+        if valid { count += 1 }
+        assert guard.issued() == count
+    }
+}

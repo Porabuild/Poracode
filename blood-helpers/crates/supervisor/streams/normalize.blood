@@ -1,0 +1,76 @@
+namespace streams
+
+// Return the slot of the first matching name, or the end of the compacted
+// prefix. Tiny objects use at most 28 comparisons and no allocation.
+@budget(max_heap_allocs: 0)
+priv fn member_slot(keys: [str], n: u64, index: u64) -> u64 {
+    for j in 0..n { if keys[j] == keys[index] { return j } }
+    n
+}
+
+// Preserve the first position and the last value of every decoded key.
+// A map's insertion index gives the compacted position for wide objects.
+// The prefix 0..written is complete and no unread value is ever overwritten.
+priv fn compact_members(mut keys: buf<str>, mut values: buf<std.json.Value>) -> bool {
+    let count = keys.len()
+    if count <= 1 || count != values.len() { return false }
+    let slots = Map.new<str, bool>()
+    if count > 8 { slots.reserve(count) }
+    let written = 0u64
+    for i in 0..count {
+        let slot = if count <= 8 { member_slot(keys.view_of(), written, i) }
+            else { slots.ensure_str(keys[i], true) }
+        if slot == written {
+            if slot != i { keys.swap(slot, i) }
+            written += 1
+        }
+        if slot != i { values.swap(slot, i) }
+    }
+    if written == count { return false }
+    keys.truncate(written)
+    values.truncate(written)
+    true
+}
+
+// serde_json represents -0 and integer tokens outside i64/u64 as floats.
+// Short, ordinary integers and already floating tokens keep their spelling.
+// The transport retains the original byte view for transparent forwarding.
+priv fn normalize_integer(mut value: std.json.Value) -> bool {
+    let .Number(n) = value else { return false }
+    let raw: view str = n.text
+    if raw != "-0" {
+        if raw.len() < 20 || value.as_u64().is_some() || value.as_i64().is_some() { return false }
+        if raw.contains(".") || raw.contains("e") || raw.contains("E") { return false }
+    }
+    let text = wire.number_text(n.text)
+    value = .Number(.{ text })
+    true
+}
+
+// Normalize a parsed value in place. Drop superseded subtrees before visiting
+// their children and retain the original buffers for every surviving node.
+pub fn normalize_members(mut value: std.json.Value) -> bool {
+    if value.is_number() { return normalize_integer(mut value) }
+    if !value.is_object() && !value.is_array() { return false }
+    let old = std.mem.replace(mut value, .Null)
+    let changed = false
+    match move old {
+        .Object { keys, values } => {
+            changed = compact_members(mut keys, mut values)
+            let fields = values.view_of_mut()
+            for i in 0..fields.len() {
+                if normalize_members(mut fields[i]) { changed = true }
+            }
+            value = .Object { keys, values }
+        },
+        .List(items) => {
+            let entries = items.view_of_mut()
+            for i in 0..entries.len() {
+                if normalize_members(mut entries[i]) { changed = true }
+            }
+            value = .List(items)
+        },
+        scalar => value = scalar
+    }
+    changed
+}

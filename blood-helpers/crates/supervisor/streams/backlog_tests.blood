@@ -1,0 +1,24 @@
+namespace streams
+
+test "a decoded queue charges retained bytes as well as messages" {
+    let q = Backlog.with_limits<str>(2, 5)
+    assert q.is_empty() && q.used() == 0 && !q.can_fit(std.u64.MAX)
+    assert q.push_back("first", 4)
+    assert !q.push_back("oversized", 2) && q.front_bytes() == 4 && q.used() == 4
+    assert q.push_back("second", 1) && q.used() == 5 && q.len() == 2
+    assert !q.push_back("full", 0)
+    assert q.pop_front() == .Some("first") && q.used() == 1
+    assert q.push_back("third", 4) && q.used() == 5
+    assert q.pop_front() == .Some("second") && q.used() == 4 && q.front_bytes() == 4
+    q.clear()
+    assert q.used() == 0 && q.pop_front().is_none() && q.can_fit(5)
+}
+
+test "byte charges match compact JSON with UTF-8, nested values, escaping and numbers" {
+    for s in ["true", "null", "-0", "1.000000000000000", r#"[false,{"items":["🌲\n","\\"]}]"#] {
+        let v = std.json.Value.parse(s)?
+        assert json_size(v) == v.encode().len()
+    }
+    let long = std.json.Value.parse("1.${std.text.repeat("0", 5000)}")?
+    assert json_size(long) == long.encode().len()
+}

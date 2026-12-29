@@ -1,0 +1,41 @@
+namespace provider_transport
+
+pub const PROTOCOL_VERSION: u64 = 1
+pub const DEFAULT_MAX_FRAME_BYTES: u64 = 16 * 1024 * 1024
+
+@derive(Copy, Eq)
+pub enum Mode { Structured, Terminal, OneShot }
+
+// The caller chooses a wire policy once, before a host can send any bytes.
+// Extra headroom allows a typed envelope around a provider's maximum line.
+pub struct Profile {
+    pub name: str,
+    pub mode: Mode = .Structured,
+    pub max_line_bytes: u64 = DEFAULT_MAX_FRAME_BYTES,
+    pub queue_capacity: u64 = 8,
+    pub object_lines_only: bool = false,
+    pub ignore_malformed: bool = false,
+    pub parse_error_reply: Option<str> = .None,
+    pub write_failure: str = "provider stdin"
+}
+
+pub fn Profile.one_shot() -> Profile { Profile { name: "one-shot", mode: .OneShot } }
+pub fn Profile.terminal() -> Profile { Profile { name: "acp-terminal", mode: .Terminal } }
+
+pub fn Profile.limit(p: Profile) -> framing.FrameLimit {
+    framing.FrameLimit { max_bytes: p.max_line_bytes.saturating_add(1024) }
+}
+
+// Each transport has exactly one adapter. It owns protocol state, including
+// mappings from host ids to provider ids. It never writes to the OS directly.
+pub trait Adapter {
+    fn outbound(mut adapter: Self, move message: std.json.Value, now: u64) -> streams.Outbound fails { wire.Invalid }
+    fn inbound(mut adapter: Self, move message: std.json.Value, raw: [u8], now: u64)
+        -> streams.Inbound fails { wire.Invalid }
+    fn extension(mut adapter: Self, command: std.json.Value, now: u64, full: bool)
+        -> Option<streams.Extension> fails { wire.Invalid }
+    fn active(adapter: Self, token: u64) -> bool
+    fn release(mut adapter: Self, token: u64)
+    fn next_deadline(adapter: Self) -> Option<u64>
+    fn expire(mut adapter: Self, now: u64) -> Vec<streams.Inbound>
+}

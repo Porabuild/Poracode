@@ -1,0 +1,94 @@
+namespace acp_process
+
+pub enum Progress {
+    Idle,
+    Sent(acp.Sent),
+    Flushed,
+    Input(acp.Action),
+    Closed
+}
+
+pub fn Process.writing(p: Process) -> bool { p.sent < p.output.len() }
+
+@budget(max_heap_allocs: 0)
+pub fn Process.has_buffered_input(p: Process) -> bool {
+    // poll() must finish the queued write before dispatching any input.
+    if p.writing() { return false }
+    if p.client.has_buffered_input() { return true }
+    let end = p.input.len()
+    p.at < end && (p.eof || std.bytes.find_byte(p.input, p.at, end, 10) != end)
+}
+
+// One frame in flight. If backpressured, the caller keeps the next message
+// until Flushed/Sent, so an urgent cancellation cannot be queued behind a
+// growing backlog. A request requires client.sent() after the final byte.
+pub fn Process.enqueue(mut p: Process, message: std.json.Value, request: bool) fails { acp.ClientError } {
+    if p.writing() { fail .InvalidMessage("ACP write still in progress") }
+    let bytes = streams.encode_line(message)
+    if bytes.len() > streams.MAX_JSON_LINE_BYTES {
+        if request { fail p.client.write_failed("JSONL line exceeds size limit") }
+        fail .Io("JSONL line exceeds size limit")
+    }
+    p.output = move bytes
+    p.sent = 0
+    p.acknowledge = request
+}
+
+priv fn fill(mut p: Process, wait_ns: u64) needs { provider_child.Native } fails { std.sys.IoError } {
+    if p.eof { return }
+    // A blocked write can bring us back here with a partially read buffer.
+    // Charge each move to the consumed bytes, so the unread tail is copied
+    // at most once per equally large prefix and storage stays bounded.
+    if p.at > 0 && p.at >= p.input.len() - p.at {
+        p.input.consume(p.at)
+        p.at = 0
+    }
+    let n = p.child.read_stdout_within(mut p.input, wait_ns) catch {
+        std.sys.IoError { kind: .WouldBlock | .TimedOut, .. } => return,
+        other => fail other
+    }
+    p.eof = n == 0
+}
+
+priv fn write_step(mut p: Process) -> Progress needs { provider_child.Native } fails { std.sys.IoError, acp.ClientError } {
+    let written = p.child.write_some(p.output.view_range(p.sent, p.output.len())) catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => 0,
+        other => {
+            p.output.clear()
+            p.sent = 0
+            let _ = p.client.write_failed("ACP child stdin is closed")
+            fail other
+        }
+    }
+    p.sent += written
+    if p.writing() {
+        // If both directions block, drain at most one available read. Hold
+        // the bytes until the dispatch callback, with a finite memory cap.
+        if written == 0 {
+            if p.input.len() - p.at >= streams.MAX_JSON_LINE_BYTES { fail .Io("ACP read backlog exceeds size limit") }
+            fill(mut p, 0)?
+        }
+        return .Idle
+    }
+    p.output.clear()
+    p.sent = 0
+    if p.acknowledge { return .Sent(p.client.sent()?) }
+    .Flushed
+}
+
+// At most one ready action or one bounded OS read per poll. A zero wait is
+// the nonblocking path for a service that owns more than one agent.
+pub fn Process.poll(mut p: Process, wait_ns: u64) -> Progress needs { provider_child.Native } fails { std.sys.IoError, acp.ClientError } {
+    if p.writing() { return write_step(mut p)? }
+    if p.client.pump_buffered() is .Some(update) { return .Input(.Update(update)) }
+    if p.at == p.input.len() { fill(mut p, wait_ns)? }
+    let line = p.lines.read(p.input.view_of(), mut p.at, p.eof) catch {
+        streams.LineError { message, .. } => fail .Io(message)
+    }
+    if line is .Some(bytes) { return .Input(p.client.receive_line(bytes)?) }
+    if p.eof {
+        let _ = p.client.closed()?
+        return .Closed
+    }
+    .Idle
+}

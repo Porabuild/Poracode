@@ -1,0 +1,25 @@
+namespace supervisor
+
+test "noncanonical number measurement prepares exactly the charged bytes" {
+    let zeros = std.text.repeat("0", 32768)
+    let input = "1.$zeros"
+    let raw = std.json.decode_bytes<std.json.Value>(input)?
+    assert raw.encode().len() == input.len()
+    let charge = measure_event(raw)?
+    assert charge.bytes == 3
+    assert charge.replacement is .Some(compact) && compact.encode() == "1.0"
+    assert raw.encode().len() == input.len()
+    let exponent = std.json.decode_bytes<std.json.Value>("1e${zeros}2")?
+    let normalized = measure_event(exponent)?
+    assert normalized.bytes == 5 && normalized.replacement is .Some(entry) && entry.encode() == "100.0"
+    for (number, expected) in [("1e2", "100.0"), ("1.5E-7", "1.5e-7"), ("-0", "-0.0"), ("1e-999", "0.0")] {
+        let value = std.json.decode_bytes<std.json.Value>(number)?
+        let measured = measure_event(value)?
+        assert measured.bytes == expected.len() && measured.replacement is .Some(v) && v.encode() == expected
+    }
+    for number in ["0", "1", "-1", "1.0", "1.5e-7", "18446744073709551615"] {
+        let value = std.json.decode_bytes<std.json.Value>(number)?
+        let measured = measure_event(value)?
+        assert measured.bytes == number.len() && measured.replacement.is_none()
+    }
+}

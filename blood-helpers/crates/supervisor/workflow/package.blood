@@ -1,0 +1,5 @@
+Package {
+    name: "workflow"
+    deps: [Dep { name: "wire", caps: [] }]
+    caps: []
+}

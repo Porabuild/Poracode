@@ -1,0 +1,19 @@
+namespace acp
+
+// An adapter describes the child it needs and the protocol capabilities to
+// use with it. Admission and spawning stay in the owning supervisor.
+pub struct Launch {
+    pub binary: str,
+    pub args: Vec<str>,
+    pub cwd: Option<str> = .None,
+    pub env: Map<str, str> = Map.new(),
+    pub compatibility: Compatibility = Compatibility {}
+}
+
+pub fn Launch.client(launch: Launch) -> Client {
+    Client { compatibility: launch.compatibility.clone() }
+}
+
+pub fn Client.send_prompt(mut client: Client, session: str, move prompt: str) -> std.json.Value fails { ClientError } {
+    client.session_prompt(session, [.Text(prompt)])?
+}

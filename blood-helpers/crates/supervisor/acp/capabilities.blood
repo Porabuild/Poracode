@@ -1,0 +1,159 @@
+namespace acp
+
+pub const PROTOCOL_VERSION: u64 = 1
+pub const MIN_PROTOCOL_VERSION: u64 = 1
+
+pub struct ClientInfo {
+    pub name: str,
+    pub version: str,
+    pub title: Option<str> = .None
+}
+
+@derive(Copy, Eq)
+pub struct ClientCapabilities {
+    pub fs_read: bool = false,
+    pub fs_write: bool = false,
+    pub terminal: bool = false
+}
+
+pub fn ClientCapabilities.all() -> ClientCapabilities {
+    ClientCapabilities { fs_read: true, fs_write: true, terminal: true }
+}
+
+priv fn initialization(info: ClientInfo, caps: ClientCapabilities, meta: Option<std.json.Value>) -> std.json.Value {
+    let identity: Vec<(str, std.json.Value)> = [("name", text(info.name)), ("version", text(info.version))]
+    put_text(mut identity, "title", info.title)
+    let fs = streams.object([("readTextFile", flag(caps.fs_read)), ("writeTextFile", flag(caps.fs_write))])
+    let elicitation = streams.object([("form", streams.object([])), ("url", streams.object([]))])
+    let capabilities = streams.object([("fs", move fs), ("terminal", flag(caps.terminal)), ("elicitation", move elicitation)])
+    let params: Vec<(str, std.json.Value)> = [
+        ("protocolVersion", std.json.Value.from_u64(PROTOCOL_VERSION)),
+        ("clientCapabilities", move capabilities),
+        ("clientInfo", streams.object(move identity))
+    ]
+    if meta is .Some(value) { params.push(("_meta", value.clone())) }
+    streams.object(move params)
+}
+
+@derive(Copy, Eq)
+pub struct PromptCapabilities {
+    pub image: bool = false,
+    pub audio: bool = false,
+    pub embedded_context: bool = false
+}
+
+@derive(Copy, Eq)
+pub struct McpCapabilities { pub http: bool = false, pub sse: bool = false }
+
+pub struct SessionCapabilities {
+    pub resume: Option<std.json.Value> = .None,
+    pub close: Option<std.json.Value> = .None
+}
+
+pub fn SessionCapabilities.supports_resume(caps: SessionCapabilities) -> bool {
+    if caps.resume is .Some(v) { return !v.is_null() }
+    false
+}
+
+pub fn SessionCapabilities.supports_close(caps: SessionCapabilities) -> bool {
+    if caps.close is .Some(v) { return !v.is_null() }
+    false
+}
+
+pub struct AgentCapabilities {
+    pub load_session: bool = false,
+    pub prompt_capabilities: PromptCapabilities = PromptCapabilities {},
+    pub mcp_capabilities: McpCapabilities = McpCapabilities {},
+    pub session_capabilities: SessionCapabilities = SessionCapabilities {},
+    pub meta: std.json.Value = .Null
+}
+
+pub struct InitializeResponse {
+    pub protocol_version: u64,
+    pub agent_capabilities: AgentCapabilities,
+    pub agent_info: Option<ClientInfo>,
+    pub auth_methods: Vec<std.json.Value>,
+    pub meta: std.json.Value
+}
+
+priv const INIT_ERROR: str = "invalid ACP initialize response"
+
+priv fn capability(value: std.json.Value, key: str, index: u64) -> bool fails { ClientError } {
+    let .Some(v) = member(value, key, index) else { return false }
+    let .Some(result) = v.as_bool() else { fail mismatch(INIT_ERROR, v, "a boolean") }
+    result
+}
+
+priv fn session_capability(value: std.json.Value, key: str, index: u64) -> Option<std.json.Value> {
+    let .Some(v) = member(value, key, index) else { return .None }
+    if v.is_null() { return .None }
+    .Some(v.to_owned())
+}
+
+priv fn agent_capabilities(value: std.json.Value) -> AgentCapabilities fails { ClientError } {
+    record(value, "AgentCapabilities", 0, 5, INIT_ERROR)?
+    let caps = AgentCapabilities { load_session: capability(value, "loadSession", 0)?, meta: member_value(value, "_meta", 4) }
+    if member(value, "promptCapabilities", 1) is .Some(prompt) {
+        record(prompt, "PromptCapabilities", 0, 3, INIT_ERROR)?
+        caps.prompt_capabilities = PromptCapabilities {
+            image: capability(prompt, "image", 0)?,
+            audio: capability(prompt, "audio", 1)?,
+            embedded_context: capability(prompt, "embeddedContext", 2)?
+        }
+        end_record(prompt, 3, INIT_ERROR)?
+    }
+    if member(value, "mcpCapabilities", 2) is .Some(mcp) {
+        record(mcp, "McpCapabilities", 0, 2, INIT_ERROR)?
+        caps.mcp_capabilities = McpCapabilities {
+            http: capability(mcp, "http", 0)?,
+            sse: capability(mcp, "sse", 1)?
+        }
+        end_record(mcp, 2, INIT_ERROR)?
+    }
+    if member(value, "sessionCapabilities", 3) is .Some(sessions) {
+        record(sessions, "SessionCapabilities", 0, 2, INIT_ERROR)?
+        caps.session_capabilities = SessionCapabilities {
+            resume: session_capability(sessions, "resume", 0),
+            close: session_capability(sessions, "close", 1)
+        }
+        end_record(sessions, 2, INIT_ERROR)?
+    }
+    end_record(value, 5, INIT_ERROR)?
+    caps
+}
+
+priv fn identity(value: std.json.Value) -> ClientInfo fails { ClientError } {
+    record(value, "AgentInfo", 2, 3, INIT_ERROR)?
+    let info = ClientInfo {
+        name: member_text(value, "name", 0, INIT_ERROR)?,
+        version: member_text(value, "version", 1, INIT_ERROR)?,
+        title: optional_member_text(value, "title", 2, INIT_ERROR)?
+    }
+    end_record(value, 3, INIT_ERROR)?
+    info
+}
+
+pub fn parse_initialize_response(value: std.json.Value) -> InitializeResponse fails { ClientError } {
+    record(value, "InitializeResponse", 1, 5, INIT_ERROR)?
+    let .Some(raw) = member(value, "protocolVersion", 0) else { fail missing(INIT_ERROR, "protocolVersion") }
+    let version = unsigned_field(raw, "u32", INIT_ERROR)?
+    let caps = if member(value, "agentCapabilities", 1) is .Some(c) { agent_capabilities(c)? } else { AgentCapabilities {} }
+    let info: Option<ClientInfo> = .None
+    if member(value, "agentInfo", 2) is .Some(agent) && !agent.is_null() { info = .Some(identity(agent)?) }
+    let methods: Vec<std.json.Value> = []
+    if member(value, "authMethods", 3) is .Some(auth) {
+        let .List { items } = auth else { fail mismatch(INIT_ERROR, auth, "a sequence") }
+        for item in items.view_of() { methods.push(item.clone()) }
+    }
+    end_record(value, 5, INIT_ERROR)?
+    if version < MIN_PROTOCOL_VERSION || version > PROTOCOL_VERSION {
+        fail .UnsupportedProtocolVersion { supported: PROTOCOL_VERSION, received: version }
+    }
+    InitializeResponse {
+        protocol_version: version,
+        agent_capabilities: caps,
+        agent_info: info,
+        auth_methods: methods,
+        meta: member_value(value, "_meta", 4)
+    }
+}

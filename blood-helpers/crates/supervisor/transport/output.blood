@@ -1,0 +1,67 @@
+namespace provider_transport
+
+pub extern service HostOutput {
+    fn begin() -> i32 = "pc_output_begin"
+    fn end(flags: i32) = "pc_output_end"
+    fn write(bytes: [u8]) -> i64 = "pc_output_some"
+}
+
+// Give a stalled final relay the same grace as an EOF retirement. Live
+// sessions can be backpressured indefinitely. A terminal leader can also
+// leave descendants sending useful output after its own exit notification.
+priv const DRAIN_MS: u64 = 3000
+
+priv fn drain_expired(mut peer: Endpoint, s: Session, wrote: bool, now: u64) -> bool {
+    let retiring = s.done() || (s.profile.mode != .Terminal && s.exit.is_some()) ||
+        (s.profile.mode == .OneShot && s.force_at.is_some())
+    if !retiring || s.discard || s.output.is_empty() || wrote {
+        peer.drain_by = .None
+        return false
+    }
+    if peer.drain_by.is_none() { peer.drain_by = .Some(now.saturating_add(DRAIN_MS)) }
+    reached(peer.drain_by, now)
+}
+
+// Protect complete frames from a later error in the same dispatch turn.
+// Keep one cursor into the original buffer instead of copying each suffix.
+priv fn flush<A: Adapter>(mut peer: Endpoint, mut r: Running<A>) -> bool needs { HostOutput } fails { std.sys.IoError } {
+    if r.session.discard {
+        r.clear_output()
+        peer.sent = 0
+        return false
+    }
+    let end = r.output().len()
+    if end == 0 { return false }
+    let n = HostOutput.write(r.output()[peer.sent..end])
+    if n < 0 { fail std.sys.io(.BrokenPipe, "host output") }
+    if n == 0 { return false }
+    peer.sent += n.to_u64()
+    if peer.sent == end {
+        r.clear_output()
+        peer.sent = 0
+    } else if peer.sent >= 65536 && peer.sent >= end - peer.sent {
+        r.session.output.consume(peer.sent)
+        peer.sent = 0
+    }
+    true
+}
+
+// On terminal failure stop the owned group first. A temporarily full host
+// pipe may still accept the committed prefix and the final diagnostic.
+priv fn stop<A: Adapter>(mut peer: Endpoint, mut r: Running<A>, reason: Option<str>) -> u8
+    needs { std.sys.Clock, std.sys.ProcSys, provider_child.Native, HostOutput } {
+    signal(mut r, "SIGKILL")
+    if r.session.discard { return 1 }
+    if reason is .Some(message) {
+        append_value(mut r.session.output, r.session.profile.limit(), error_frame(message)) catch {
+            wire.Invalid { .. } => return 1
+        }
+    }
+    let deadline = wire.milliseconds().saturating_add(DRAIN_MS)
+    while !r.output().is_empty() {
+        if wire.milliseconds() >= deadline { return 1 }
+        let sent = flush(mut peer, mut r) catch { std.sys.IoError { .. } => return 1 }
+        if !sent { std.sys.Clock.sleep(std.time.millis(1)) }
+    }
+    if reason.is_some() { 0 } else { 1 }
+}

@@ -1,0 +1,118 @@
+namespace acp
+
+test "session_options_are_retained_and_selection_requests_use_wire_values" {
+    let c = Client.new()
+    let _ = c.session_new("/work", [])?
+    let _ = c.sent()?
+    let reply = wire.parse(r#"{"sessionId":"s","configOptions":[{"id":"model","type":"select","category":"model","currentValue":"a"}]}"#)?
+    let .Opened(o) = finish(mut c, 1, reply.clone())? else { assert false; return }
+    assert o.raw == reply
+    assert o.config_options() is .Some(options) && options.len() == 1
+    let req = c.session_set_config_option("s", "model", "b")?
+    assert wire.string(req, "method") == "session/set_config_option"
+    assert wire.field(req, "params") == wire.parse(r#"{"sessionId":"s","configId":"model","value":"b"}"#)?
+    let _ = c.sent()?
+    let .Result(result) = finish(mut c, 2, wire.parse(r#"{"configOptions":[]}"#)?)? else { assert false; return }
+    assert wire.field(result, "configOptions").is_array()
+    let legacy = c.session_set_model("s", "legacy")?
+    assert wire.string(legacy, "method") == "session/set_model"
+    assert wire.field(legacy, "params") == wire.parse(r#"{"sessionId":"s","modelId":"legacy"}"#)?
+    let _ = c.sent()?
+    assert finish(mut c, 3, streams.object([]))? is .Result(.Null)
+}
+
+test "session_new_returns_the_session_id_and_sends_cwd_and_mcp_servers" {
+    let c = Client.new()
+    let req = c.session_new("/work/project", [
+        McpServer.stdio("poracode", "poracode-mcp", ["--stdio"]),
+        .Http { name: "remote", url: "https://example.test/mcp", headers: [NamedValue { name: "Authorization", value: "Bearer token" }] },
+        .Sse { name: "events", url: "https://example.test/sse", headers: [] }
+    ])?
+    assert wire.string(req, "method") == "session/new"
+    let params = wire.field(req, "params")
+    assert wire.string(params, "cwd") == "/work/project"
+    assert wire.field(params, "mcpServers") == wire.parse(r#"[
+        {"name":"poracode","command":"poracode-mcp","args":["--stdio"],"env":[]},
+        {"type":"http","name":"remote","url":"https://example.test/mcp","headers":[{"name":"Authorization","value":"Bearer token"}]},
+        {"type":"sse","name":"events","url":"https://example.test/sse","headers":[]}
+    ]"#)?
+    let _ = c.sent()?
+    let reply = finish(mut c, 1, wire.parse(r#"{"sessionId":"session-1"}"#)?)?
+    assert reply is .Opened(o) && o.session_id == "session-1"
+}
+
+test "session_resume_preserves_required_empty_mcp_arrays" {
+    let c = Client.new()
+    let req = c.session_resume("existing", "/work/project", [
+        McpServer.stdio("local", "tool", []),
+        .Http { name: "remote", url: "https://example.test/mcp", headers: [] },
+        .Sse { name: "events", url: "https://example.test/sse", headers: [] }
+    ])?
+    let servers = wire.field(wire.field(req, "params"), "mcpServers")
+    assert servers == wire.parse(r#"[
+        {"name":"local","command":"tool","args":[],"env":[]},
+        {"type":"http","name":"remote","url":"https://example.test/mcp","headers":[]},
+        {"type":"sse","name":"events","url":"https://example.test/sse","headers":[]}
+    ]"#)?
+    let _ = c.sent()?
+    let reply = finish(mut c, 1, streams.object([]))?
+    assert reply is .Opened(o) && o.session_id == "existing"
+}
+
+test "session_new_rejects_an_empty_session_id" {
+    let c = Client.new()
+    let _ = c.session_new("/work", [])?
+    let _ = c.sent()?
+    let empty = wire.parse(r#"{"sessionId":""}"#)?
+    assert (try finish(mut c, 1, move empty)) is .Err(.EmptySessionId)
+    assert (try c.session_load("", "/work", [])) is .Err(.EmptySessionId)
+    assert (try c.session_new("", [])) is .Err(.InvalidMessage(_))
+    assert !c.waiting()
+}
+
+test "session_load_resume_and_close_round_trip_capabilities_and_replay" {
+    let c = Client.new()
+    let _ = start_handshake(mut c, ClientCapabilities {})?
+    let response = wire.parse(r#"{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{},"close":{}}}}"#)?
+    let .Initialized(init) = finish(mut c, 1, move response)? else { assert false; return }
+    assert init.agent_capabilities.load_session
+    let caps = init.agent_capabilities.session_capabilities
+    assert caps.supports_resume() && caps.supports_close()
+    let load = c.session_load("ses-1", "/repo", [])?
+    assert wire.string(load, "method") == "session/load" && wire.string(wire.field(load, "params"), "sessionId") == "ses-1"
+    let _ = c.sent()?
+    let replay = c.receive_line(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"replayed"}}}}"#)?
+    assert replay is .Update(u) && u.kind == .AgentMessageChunk(.Text("replayed"))
+    let opened = finish(mut c, 2, wire.parse(r#"{"modes":{"currentModeId":"default"},"configOptions":[]}"#)?)?
+    let .Opened(o) = opened else { assert false; return }
+    assert o.session_id == "ses-1" && o.modes().is_some() && o.config_options().is_some()
+    let resume = c.session_resume("ses-1", "/repo", [])?
+    assert wire.string(resume, "method") == "session/resume" && wire.string(wire.field(resume, "params"), "sessionId") == "ses-1"
+    let _ = c.sent()?
+    let resumed = finish(mut c, 3, wire.parse(r#"{"sessionId":"ses-1-resumed"}"#)?)?
+    assert resumed is .Opened(r) && r.session_id == "ses-1-resumed"
+    let close = c.session_close("ses-1-resumed")?
+    assert wire.string(close, "method") == "session/close"
+    assert wire.string(wire.field(close, "params"), "sessionId") == "ses-1-resumed"
+    let _ = c.sent()?
+    assert finish(mut c, 4, streams.object([]))? is .Result(.Null)
+}
+
+test "commands_sent_while_the_session_opens_are_kept" {
+    let c = Client.new()
+    let _ = c.session_new("/work", [])?
+    let _ = c.sent()?
+    for name in ["old", "init"] {
+        let commands = streams.object([("name", text(name))])
+        let params = streams.object([
+            ("sessionId", text("session-1")),
+            ("update", streams.object([("sessionUpdate", text("available_commands_update")), ("availableCommands", .List { items: std.buf.one(move commands) })]))
+        ])
+        assert c.receive(streams.notification("session/update", move params))? is .Ignored
+    }
+    assert finish(mut c, 1, wire.parse(r#"{"sessionId":"session-1"}"#)?)? is .Opened(_)
+    assert c.has_buffered_input()
+    let .Some(u) = c.pump_buffered() else { assert false; return }
+    assert wire.field(u.payload, "availableCommands") == wire.parse(r#"[{"name":"init"}]"#)?
+    assert !c.has_buffered_input()
+}

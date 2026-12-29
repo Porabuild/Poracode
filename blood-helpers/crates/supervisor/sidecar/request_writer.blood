@@ -1,0 +1,102 @@
+namespace sidecar
+
+priv fn write_start(mut writer: std.json.Writer, start: StartSession) {
+    writer.field_str("type", "start_session")
+    writer.field_str("sessionId", start.session_id)
+    writer.field_str("threadId", start.thread_id)
+    writer.field_str("providerId", start.provider_id)
+    writer.field_str("cwd", start.cwd)
+    if start.wsl_location is .Some(wsl) {
+        writer.field_object("wslLocation") { mut loc =>
+            loc.field_str("distro", wsl.distro)
+            loc.field_str("linuxPath", wsl.linux_path)
+            loc.field_opt("relayPath", wsl.relay_path)
+        }
+    }
+    writer.field_opt("model", start.model)
+    writer.field_opt("resumeSessionId", start.resume_session_id)
+    if !start.mcp_servers.is_empty() { writer.field("mcpServers", start.mcp_servers) }
+    if start.profile_env is .Some(env) {
+        let keys = env.keys()
+        keys.sort()
+        writer.field_object("profileEnv") { mut obj =>
+            for key in keys {
+                if env.get_view(key) is .Some(value) { obj.field_str(key, value) }
+            }
+        }
+    }
+    writer.field_opt("contextSize", start.context_size)
+    writer.field_opt("agentSettings", start.agent_settings)
+}
+
+priv fn write_prompt(mut writer: std.json.Writer, message: Prompt) {
+    writer.field_str("type", "send_prompt")
+    writer.field_str("sessionId", message.session_id)
+    writer.field_str("turnId", message.turn_id)
+    writer.field_str("prompt", message.prompt)
+    writer.field_opt("segments", message.segments)
+    writer.field_opt("mcpServers", message.mcp_servers)
+    writer.field_opt("relayPath", message.relay_path)
+    writer.field_opt("config", message.config)
+}
+
+priv fn rpc_header(mut writer: std.json.Writer, tag: str, rpc_id: str, session_id: str) {
+    writer.field_str("type", tag)
+    writer.field_str("rpcId", rpc_id)
+    writer.field_str("sessionId", session_id)
+}
+
+pub fn Request.to_line(request: Request) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    match request {
+        .Hello { protocol_version, client_version } => {
+            w.field_str("type", "hello")
+            w.field_u64("protocolVersion", protocol_version.to_u64())
+            w.field_str("clientVersion", client_version)
+        },
+        .StartSession(start) => write_start(mut w, start),
+        .SendPrompt(message) => write_prompt(mut w, message),
+        .Cancel { session_id, turn_id } => {
+            w.field_str("type", "cancel")
+            w.field_str("sessionId", session_id)
+            w.field_opt("turnId", turn_id)
+        },
+        .EndSession(session_id) => {
+            w.field_str("type", "end_session")
+            w.field_str("sessionId", session_id)
+        },
+        .ResolveServerRequest { rpc_id, session_id, request_id, response } => {
+            rpc_header(mut w, "resolve_server_request", rpc_id, session_id)
+            w.field_str("requestId", request_id)
+            w.field("response", response)
+        },
+        .SteerTurn { rpc_id, session_id, turn_id, prompt, segments, config } => {
+            rpc_header(mut w, "steer_turn", rpc_id, session_id)
+            w.field_str("turnId", turn_id)
+            w.field_str("prompt", prompt)
+            w.field_opt("segments", segments)
+            w.field_opt("config", config)
+        },
+        .Rollback { rpc_id, session_id, num_turns } => {
+            rpc_header(mut w, "rollback", rpc_id, session_id)
+            w.field_u64("numTurns", num_turns)
+        },
+        .CreateRevertAnchor { rpc_id, session_id, num_turns } => {
+            rpc_header(mut w, "create_revert_anchor", rpc_id, session_id)
+            w.field_u64("numTurns", num_turns)
+        },
+        .RestoreRevertAnchor { rpc_id, session_id, anchor } => {
+            rpc_header(mut w, "restore_revert_anchor", rpc_id, session_id)
+            w.field("anchor", anchor)
+        },
+        .InvokeSessionAction { rpc_id, session_id, action_id, payload } => {
+            rpc_header(mut w, "invoke_session_action", rpc_id, session_id)
+            w.field_str("actionId", action_id)
+            w.field("payload", payload)
+        },
+        .Shutdown => w.field_str("type", "shutdown")
+    }
+    w.end_object()
+    std.json.Writer.finish(move w)
+}

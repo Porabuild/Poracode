@@ -1,0 +1,231 @@
+namespace acp_process
+
+// Use the original fake_acp_agent from the supervisor crate. Tests never
+// launch installed providers, and a missing fixture is a verification error.
+priv fn launch(tmp: std.r#test.TempDir) -> Process needs { std.sys.Process, std.sys.Env, provider_child.Native }
+    fails { std.sys.IoError, supervisor.AdmissionError } {
+    let binary = std.sys.Env.var_non_empty("PORACODE_TEST_ACP_AGENT") ?? ""
+    let owner = supervisor.CustodyGuard.new(.{ bytes: [7u8; 32] }, .{ value: 3 })
+    let guard = supervisor.SupervisorAdmissionGuard.new(owner)
+    let request = guard.admit(.{
+        thread_id: "fixture",
+        command: binary,
+        args: ["--log", tmp.join("agent.jsonl")?],
+        cwd: tmp.path()
+    })?
+    Process.spawn(request)?
+}
+
+priv fn step(mut p: Process) -> Progress needs { std.sys.Clock, provider_child.Native } fails { std.sys.IoError, acp.ClientError } {
+    let deadline = std.sys.Clock.now() + 5000000000
+    loop {
+        let left = deadline.saturating_sub(std.sys.Clock.now())
+        if left == 0 { fail .Io("fake ACP agent deadline expired") }
+        let event = p.poll(left)?
+        if event is .Idle { continue }
+        break event
+    }
+}
+
+priv fn send(mut p: Process, msg: std.json.Value, request: bool) needs { std.sys.Clock, provider_child.Native }
+    fails { std.sys.IoError, acp.ClientError } {
+    p.enqueue(msg, request)?
+    let dispatched = step(mut p)?
+    if request && dispatched is .Sent(_) { return }
+    if !request && dispatched is .Flushed { return }
+    fail .InvalidMessage("write was not dispatched")
+}
+
+priv fn receive(mut p: Process) -> acp.Action needs { std.sys.Clock, provider_child.Native } fails { std.sys.IoError, acp.ClientError } {
+    let .Input(action) = step(mut p)? else { fail .Closed }
+    action
+}
+
+priv fn handshake(mut p: Process) -> acp.InitializeResponse needs { std.sys.Clock, provider_child.Native } fails { std.sys.IoError, acp.ClientError } {
+    let request = p.client.initialize(.{ name: "poracode-supervisor-test", version: "0.1.0" }, .{})?
+    send(mut p, request, true)?
+    let .Initialized(init) = receive(mut p)? else { fail .InvalidMessage("handshake failed") }
+    init
+}
+
+priv fn open(mut p: Process, servers: Vec<acp.McpServer>) -> str needs { std.sys.Clock, provider_child.Native }
+    fails { std.sys.IoError, acp.ClientError } {
+    let request = p.client.session_new("/work/project", servers)?
+    send(mut p, request, true)?
+    let .Opened(o) = receive(mut p)? else { fail .InvalidMessage("new session failed") }
+    o.session_id
+}
+
+priv fn prompt(mut p: Process, id: str, move body: str) needs { std.sys.Clock, provider_child.Native }
+    fails { std.sys.IoError, acp.ClientError } {
+    let request = p.client.session_prompt(id, [.Text(body)])?
+    send(mut p, request, true)?
+}
+
+priv fn chunk(mut p: Process) -> acp.SessionUpdateKind needs { std.sys.Clock, provider_child.Native }
+    fails { std.sys.IoError, acp.ClientError } {
+    let .Update(update) = receive(mut p)? else { fail .InvalidMessage("missing streamed update") }
+    if update.session_id != "fake-session" { fail .InvalidMessage("session mismatch") }
+    update.kind
+}
+
+priv fn log(tmp: std.r#test.TempDir) -> Vec<std.json.Value> needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let events: Vec<std.json.Value> = []
+    let lines = std.sys.Fs.read_text(tmp.join("agent.jsonl")?)?
+    for row in lines.split("\n") { if !row.is_empty() { events.push(wire.parse(row)?) } }
+    events
+}
+
+priv fn methods(events: Vec<std.json.Value>) -> Vec<str> {
+    let names: Vec<str> = []
+    for event in events { names.push(wire.string(event, "method")) }
+    names
+}
+
+test "acp_client_handshake_streaming_and_cancel_over_child_stdio" {
+    provide { provider_child.Native, std.sys.ProcSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let p = launch(tmp)?
+        defer Process.kill(move p)
+        assert p.id() > 0
+        let init = handshake(mut p)?
+        let caps = init.agent_capabilities
+        assert init.protocol_version == 1 && caps.load_session
+        assert caps.session_capabilities.supports_resume() && caps.session_capabilities.supports_close()
+        assert caps.prompt_capabilities.image && !caps.prompt_capabilities.audio && caps.mcp_capabilities.http
+        assert init.agent_info is .Some(agent) && agent.name == "fake-acp-agent"
+        let id = open(mut p, [acp.McpServer.stdio("poracode", "poracode-mcp", [])])?
+        assert id == "fake-session"
+        prompt(mut p, id, "hello")?
+        assert chunk(mut p)? == .AgentMessageChunk(.Text("Hello from the fake agent"))
+        assert chunk(mut p)? == .AgentThoughtChunk(.Text("Considering the prompt"))
+        assert chunk(mut p)? == .ToolCall("tool-1")
+        assert chunk(mut p)? == .ToolCallUpdate("tool-1")
+        assert receive(mut p)? is .Prompt(reply) && reply.stop_reason == "end_turn"
+        send(mut p, acp.session_cancel(id)?, false)?
+        // The next response is a barrier proving the agent consumed cancel.
+        assert open(mut p, [])? == id
+        let events = log(tmp)?
+        assert methods(events) == ["initialize", "session/new", "session/prompt", "session/cancel", "session/new"]
+        let params = wire.field(events[0], "params")
+        assert wire.field(params, "protocolVersion").as_u64() == .Some(1)
+        assert wire.string(wire.field(params, "clientInfo"), "name") == "poracode-supervisor-test"
+        let session = wire.field(events[1], "params")
+        assert wire.string(session, "cwd") == "/work/project"
+        let server = wire.field(session, "mcpServers").at(0)?
+        assert wire.field(server, "env") == wire.parse("[]")? && wire.string(server, "command") == "poracode-mcp"
+        assert wire.field(events[2], "params") == wire.parse(r#"{"sessionId":"fake-session","prompt":[{"type":"text","text":"hello"}]}"#)?
+        assert events[3].get_view("id").is_none() && wire.string(wire.field(events[3], "params"), "sessionId") == id
+    }
+}
+
+test "acp_client_dispatches_mid_turn_agent_requests_to_the_handler" {
+    provide { provider_child.Native, std.sys.ProcSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let p = launch(tmp)?
+        defer Process.kill(move p)
+        let _ = handshake(mut p)?
+        let id = open(mut p, [])?
+        prompt(mut p, id, "[client-requests] read the workspace notes")?
+        assert chunk(mut p)? == .AgentMessageChunk(.Text("Hello from the fake agent"))
+        assert chunk(mut p)? == .AgentThoughtChunk(.Text("Considering the prompt"))
+        assert chunk(mut p)? == .ToolCall("tool-1")
+        assert chunk(mut p)? == .ToolCallUpdate("tool-1")
+        let .Request(perm) = receive(mut p)? else { assert false; return }
+        assert perm.method == .Permission && wire.string(perm.params, "sessionId") == "fake-session"
+        assert wire.string(wire.field(perm.params, "toolCall"), "toolCallId") == "tool-1"
+        assert wire.string(wire.field(perm.params, "options").at(0)?, "optionId") == "allow-once"
+        let answer = wire.parse(r#"{"outcome":{"outcome":"selected","optionId":"allow-once"}}"#)?
+        let .Some(reply) = perm.answer(.Success(move answer)) else { assert false; return }
+        send(mut p, reply, false)?
+        let .Request(read) = receive(mut p)? else { assert false; return }
+        assert read.method == .ReadTextFile && wire.string(read.params, "sessionId") == "fake-session"
+        assert wire.string(read.params, "path") == "/work/project/notes.txt"
+        let body = wire.parse(r#"{"content":"handler file contents"}"#)?
+        let .Some(result) = read.answer(.Success(move body)) else { assert false; return }
+        send(mut p, result, false)?
+        assert chunk(mut p)? == .AgentMessageChunk(.Text("Read file: handler file contents"))
+        assert receive(mut p)? is .Prompt(done) && done.stop_reason == "end_turn"
+        let events = log(tmp)?
+        assert events.len() == 5 && wire.field(events[3], "id").as_u64() == .Some(1001)
+        assert wire.string(wire.field(wire.field(events[3], "result"), "outcome"), "optionId") == "allow-once"
+        assert wire.field(events[4], "id").as_u64() == .Some(1002)
+        assert wire.string(wire.field(events[4], "result"), "content") == "handler file contents"
+    }
+}
+
+priv fn replay_and_cancel(mut p: Process) -> bool needs { std.sys.Clock, provider_child.Native } fails { std.sys.IoError, acp.ClientError } {
+    let init = handshake(mut p)?
+    let caps = init.agent_capabilities
+    if !caps.load_session || !caps.session_capabilities.supports_resume() || !caps.session_capabilities.supports_close() { return false }
+    let id = "fake-session"
+    let load = p.client.session_load(id, "/work/project", [])?
+    send(mut p, load, true)?
+    if chunk(mut p)? != .AgentMessageChunk(.Text("Replayed history")) { return false }
+    let .Opened(loaded) = receive(mut p)? else { return false }
+    if loaded.session_id != id { return false }
+    let resume = p.client.session_resume(id, "/work/project", [])?
+    send(mut p, resume, true)?
+    let .Opened(resumed) = receive(mut p)? else { return false }
+    if resumed.session_id != id { return false }
+    prompt(mut p, id, "[hang-until-cancel]")?
+    if chunk(mut p)? != .AgentMessageChunk(.Text("Started cancellable turn")) { return false }
+    send(mut p, acp.session_cancel(id)?, false)?
+    let .Prompt(response) = receive(mut p)? else { return false }
+    if response.stop_reason != "cancelled" { return false }
+    let close = p.client.session_close(id)?
+    send(mut p, close, true)?
+    receive(mut p)? is .Result(.Null)
+}
+
+test "acp_client_session_load_resume_close_and_active_cancel_over_child_stdio" {
+    provide { provider_child.Native, std.sys.ProcSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let p = launch(tmp)?
+        let success = replay_and_cancel(mut p) catch {
+            std.sys.IoError { .. } => { Process.kill(move p); assert false; return },
+            error => { Process.kill(move p); fail error }
+        }
+        let exit = Process.wait(move p, 5000000000)?
+        assert success && exit is .Code(0)
+        let events = log(tmp)?
+        assert methods(events) == ["initialize", "session/load", "session/resume", "session/prompt", "session/cancel", "session/close"]
+    }
+}
+
+test "a closed writer reports broken pipe without taking down the supervisor" {
+    provide { provider_child.Native, std.sys.ProcSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let p = launch(tmp)?
+        defer Process.kill(move p)
+        p.close_stdin()
+        let req = p.client.session_new("/work", [])?
+        p.enqueue(req, true)?
+        let broken = p.poll(0) catch {
+            std.sys.IoError { kind, .. } => { assert kind == .BrokenPipe; Progress.Closed },
+            other => fail other
+        }
+        assert broken is .Closed && !p.client.waiting() && !p.writing()
+    }
+}
+
+test "an unanswered prompt can be retired without waiting for another read" {
+    provide { provider_child.Native, std.sys.ProcSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let p = launch(tmp)?
+        defer Process.kill(move p)
+        let _ = handshake(mut p)?
+        let id = open(mut p, [])?
+        prompt(mut p, id, "[hang-until-cancel]")?
+        assert chunk(mut p)? == .AgentMessageChunk(.Text("Started cancellable turn"))
+        assert p.client.awaiting_prompt() && p.try_wait()?.is_none()
+        assert p.poll(0)? is .Idle
+        assert p.client.awaiting_prompt()
+    }
+}

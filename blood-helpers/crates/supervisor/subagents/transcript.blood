@@ -1,0 +1,86 @@
+namespace subagents
+
+// The replacement coordinates are bytes from the end of the retained tail.
+// A replacement that disappeared completely must not reinsert material.
+pub fn splice_tail(mut text: str, from_end: u64, len: u64, replacement: str) {
+    let end = std.text.floor_char_boundary(text, text.len().saturating_sub(from_end))
+    if end == 0 { return }
+    let start = std.text.floor_char_boundary(text, end.saturating_sub(len))
+    let changed = text[0..start].clone()
+    changed.push(replacement)
+    changed.push(text[end..text.len()])
+    text = changed
+}
+
+// Retention counts UTF-16 code units even though storage is UTF-8. A scalar
+// that straddles the boundary drops out entirely.
+@budget(max_heap_allocs: 0)
+priv fn width(c: u32) -> u64 { if c > 65535 { 2 } else { 1 } }
+
+@budget(max_heap_allocs: 0)
+priv fn suffix(text: str, limit: u64) -> (u64, u64) {
+    let used: u64 = 0
+    let pos = text.len()
+    while pos > 0 && used < limit {
+        let start = std.text.floor_char_boundary(text, pos - 1)
+        let units = width(std.text.decode_char_bounded(text, start, pos).c)
+        if units > limit - used { break }
+        used += units
+        pos = start
+    }
+    (pos, used)
+}
+
+priv struct Tail {
+    text: str = "",
+    start: u64 = 0,
+    units: u64 = 0,
+    truncated: bool = false
+}
+
+priv fn retained(t: Tail) -> view str from { t } {
+    t.text[t.start..t.text.len()]
+}
+
+priv fn snapshot_text(t: Tail, limit: u64) -> (str, bool) {
+    let live = retained(t)
+    if t.units <= limit { return (live.to_owned(), t.truncated) }
+    let (pos, _) = suffix(live, limit)
+    (live[pos..live.len()].clone(), true)
+}
+
+// Only inspect the new delta and the prefix it displaces. Compact at most
+// once per tail's worth of discarded data, never on every streaming update.
+priv fn append(mut t: Tail, delta: str, limit: u64) {
+    if delta.is_empty() { return }
+    let (pos, added) = suffix(delta, limit)
+    if pos > 0 || added == limit {
+        let dropped = t.truncated || pos > 0 || t.units != 0
+        t = Tail { text: delta[pos..delta.len()].clone(), units: added, truncated: dropped }
+        return
+    }
+    while t.units > limit - added {
+        let first = std.text.decode_char_bounded(t.text, t.start, t.text.len())
+        t.start += first.len
+        t.units -= width(first.c)
+        t.truncated = true
+    }
+    if t.start > 0 && t.start >= t.text.len() - t.start {
+        t.text = retained(t).to_owned()
+        t.start = 0
+    }
+    t.text.push(delta)
+    t.units += added
+}
+
+priv fn replace_tail(mut t: Tail, from_end: u64, len: u64, replacement: str, limit: u64) {
+    let live = retained(t)
+    let end = std.text.floor_char_boundary(live, live.len().saturating_sub(from_end))
+    if end == 0 { return }
+    let start = std.text.floor_char_boundary(live, end.saturating_sub(len))
+    let changed = Tail { truncated: t.truncated }
+    append(mut changed, live[0..start], limit)
+    append(mut changed, replacement, limit)
+    append(mut changed, live[end..live.len()], limit)
+    t = changed
+}

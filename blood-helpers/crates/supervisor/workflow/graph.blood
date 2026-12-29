@@ -1,0 +1,134 @@
+namespace workflow
+
+pub const MAX_WORKFLOW_STAGES: u64 = 128
+
+@derive(Eq, std.Json)
+pub struct Stage {
+    pub id: str,
+    pub depends_on: Vec<str> = [],
+    pub write_scope: Vec<str> = []
+}
+
+// Exactly two words cover the 128 stage limit. Dependencies are resolved to
+// indices once, so schedules can reuse the same graph with no string search.
+@derive(Copy)
+priv struct StageSet {
+    bits: [u64; 2] = [0; 2]
+}
+
+@budget(max_heap_allocs: 0)
+priv fn include(mut set: StageSet, index: u64) {
+    let word = index / 64
+    set.bits[word] = set.bits[word] | (1u64 << (index % 64))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn contains(set: StageSet, index: u64) -> bool {
+    (set.bits[index / 64] >> (index % 64)) & 1 == 1
+}
+
+@budget(max_heap_allocs: 0)
+priv fn covers(set: StageSet, required: StageSet) -> bool {
+    (set.bits[0] & required.bits[0]) == required.bits[0] &&
+    (set.bits[1] & required.bits[1]) == required.bits[1]
+}
+
+pub struct Dag {
+    priv stages: Vec<Stage>,
+    priv indices: Map<str, u64>,
+    priv ancestors: Vec<StageSet>
+}
+
+pub fn Dag.new(move stages: Vec<Stage>) -> Dag fails { GraphError } {
+    if stages.is_empty() { fail .EmptyStages }
+    if stages.len() > MAX_WORKFLOW_STAGES { fail .TooManyStages(MAX_WORKFLOW_STAGES) }
+
+    let indices = Map.with_capacity<str, u64>(stages.len())
+    for i in 0..stages.len() {
+        let id = stages[i].id
+        if wire.trim(id).is_empty() { fail .EmptyStageId(i) }
+        if !valid_id(id) { fail .InvalidStageId(i) }
+        if indices.contains(id) { fail .DuplicateStageId(id.clone()) }
+        indices.insert(id.clone(), i)
+    }
+    let ancestors = resolve(stages, indices)?
+    check_scopes(stages, ancestors)?
+    Dag { stages, indices, ancestors }
+}
+
+pub fn Dag.stages(dag: Dag) -> [Stage] from { dag } { dag.stages.view_of() }
+pub fn Dag.stage_count(dag: Dag) -> u64 { dag.stages.len() }
+
+pub fn Dag.stage(dag: Dag, id: str) -> Option<view Stage> from { dag } {
+    let .Some(index) = dag.indices.lookup(id) else { return .None }
+    dag.stages.get_view(index)
+}
+
+// During Kahn's traversal a child's last incoming edge completes its
+// transitive dependency set. Unvisited nodes include descendants of cycles.
+priv fn resolve(stages: Vec<Stage>, indices: Map<str, u64>) -> Vec<StageSet> fails { GraphError } {
+    let size = stages.len()
+    let dependents = Vec.filled<Vec<u64>>(size, [])
+    let ancestors = Vec.filled<StageSet>(size, StageSet {})
+    let indegree = Vec.with_capacity<u64>(size)
+    let queue = Vec.with_capacity<u64>(size)
+    for i in 0..size {
+        let stage = stages[i]
+        let seen = StageSet {}
+        for dep in stage.depends_on {
+            let .Some(parent) = indices.lookup(dep) else {
+                fail .UnknownDependency { stage: stage.id.clone(), dependency: dep.clone() }
+            }
+            if contains(seen, parent) {
+                fail .DuplicateDependency { stage: stage.id.clone(), dependency: dep.clone() }
+            }
+            include(mut seen, parent)
+            dependents[parent].push(i)
+        }
+        indegree.push(stage.depends_on.len())
+        if stage.depends_on.is_empty() { queue.push(i) }
+    }
+    let head: u64 = 0
+    while head < queue.len() {
+        let parent = queue[head]
+        head += 1
+        let inherited: StageSet = ancestors[parent]
+        include(mut inherited, parent)
+        for child in dependents[parent] {
+            for word in 0..2 {
+                ancestors[child].bits[word] = ancestors[child].bits[word] | inherited.bits[word]
+            }
+            indegree[child] -= 1
+            if indegree[child] == 0 { queue.push(child) }
+        }
+    }
+    if queue.len() != size {
+        let blocked: Vec<str> = []
+        for i in 0..size { if indegree[i] > 0 { blocked.push(stages[i].id.clone()) } }
+        fail .DependencyCycle(blocked)
+    }
+    ancestors
+}
+
+priv fn check_scopes(stages: Vec<Stage>, ancestors: Vec<StageSet>) fails { GraphError } {
+    let scopes = Vec.with_capacity<Vec<str>>(stages.len())
+    for stage in stages {
+        let normalized = Vec.with_capacity<str>(stage.write_scope.len())
+        for path in stage.write_scope {
+            let .Some(scope) = normalize_scope(path) else {
+                fail .InvalidWriteScope { stage: stage.id.clone(), scope: path.clone() }
+            }
+            normalized.push(scope)
+        }
+        scopes.push(normalized)
+    }
+    for i in 0..stages.len() {
+        if scopes[i].is_empty() { continue }
+        for j in i + 1..stages.len() {
+            if contains(ancestors[i], j) || contains(ancestors[j], i) { continue }
+            if overlap(scopes[i], scopes[j]) {
+                fail .OverlappingWriteScopes { first: stages[i].id.clone(), second: stages[j].id.clone() }
+            }
+        }
+    }
+}

@@ -1,0 +1,80 @@
+namespace provider_transport
+
+priv fn header(mut out: std.bytes.Bytes, length: u64, limit: framing.FrameLimit) fails { wire.Invalid } {
+    if length > limit.max_bytes || length > 4294967295 { fail wire.Invalid { reason: "Provider envelope too large" } }
+    out.reserve(5 + length)
+    out.push_u32_be(length.to_u32())
+    out.push_byte(framing.FRAME_KIND_JSON)
+}
+
+// Accept only JSON already parsed by the line decoder. Preserve number tokens,
+// unknown fields, whitespace and Unicode escapes in hot streaming messages.
+pub fn write_message(mut out: std.bytes.Bytes, classification: str, raw: [u8]) fails { wire.Invalid } {
+    let start = out.len()
+    out.push_u32_be(0)
+    out.push_byte(framing.FRAME_KIND_JSON)
+    out.push_str(r#"{"kind":"message","classification":"#)
+    std.json.push_str(mut out, classification)
+    out.push_str(r#","raw":"#)
+    let len = out.len() - start - 5 + raw.len() + 1
+    if len > streams.MAX_JSON_LINE_BYTES + 1024 {
+        out.truncate(start)
+        fail wire.Invalid { reason: "Provider envelope too large" }
+    }
+    out.put_u32_be(start, len.to_u32())
+    out.push_bytes(raw)
+    out.push_byte(125)
+}
+
+priv fn append_payload(mut out: std.bytes.Bytes, limit: framing.FrameLimit, payload: [u8]) fails { wire.Invalid } {
+    framing.append_json(mut out, limit, payload) catch {
+        framing.FrameError.TooLarge { .. } | framing.FrameError.Invalid(_) =>
+            fail wire.Invalid { reason: "Provider envelope too large" }
+    }
+}
+
+priv fn append_value(mut out: std.bytes.Bytes, limit: framing.FrameLimit, value: std.json.Value) fails { wire.Invalid } {
+    append_payload(mut out, limit, value.encode())?
+}
+
+pub fn error_frame(message: str) -> std.json.Value {
+    streams.object([("kind", .Str("error")), ("message", .Str(message.clone()))])
+}
+
+priv fn receipt(mut out: std.bytes.Bytes, limit: framing.FrameLimit, id: u64) fails { wire.Invalid } {
+    append_payload(mut out, limit, "{\"kind\":\"written\",\"writeId\":$id}")?
+}
+
+priv fn diagnostic(mut out: std.bytes.Bytes, limit: framing.FrameLimit, text: str) fails { wire.Invalid } {
+    append_value(mut out, limit, streams.object([("kind", .Str("stderr")), ("data", .Str(text.clone()))]))?
+}
+
+priv fn terminal_output(mut out: std.bytes.Bytes, limit: framing.FrameLimit, data: [u8], stream: str)
+    fails { wire.Invalid } {
+    // Both stream names are internal literals. Write base64 directly into
+    // the frame, avoiding an intermediate string and JSON object per chunk.
+    let start = r#"{"kind":"terminalOutput","stream":""#
+    let middle = r#"","data":""#
+    let n = std.enc.base64_encoded_len(data.len(), .Standard)
+    header(mut out, start.len() + stream.len() + middle.len() + n + 2, limit)?
+    out.push_str(start)
+    out.push_str(stream)
+    out.push_str(middle)
+    let at = out.len()
+    out.resize(at + n, 0)
+    let _ = std.enc.base64_encode_into(data, .Standard, mut out.slice_mut(at, at + n))
+    out.push_str("\"}")
+}
+
+priv fn signal_name(n: u8) -> str {
+    match n {
+        1 => "SIGHUP", 2 => "SIGINT", 3 => "SIGQUIT", 9 => "SIGKILL", 15 => "SIGTERM",
+        _ => "SIGUNKNOWN"
+    }
+}
+
+priv fn exit_frame(status: provider_child.Exit) -> std.json.Value {
+    let code: std.json.Value = if status is .Code(n) { std.json.Value.from_i64(n) } else { .Null }
+    let signal: std.json.Value = if status is .Signal(n) { .Str(signal_name(n)) } else { .Null }
+    streams.object([("kind", .Str("exit")), ("code", code), ("signal", signal)])
+}

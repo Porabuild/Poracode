@@ -1,0 +1,145 @@
+namespace provider_transport
+
+test "validates_only_the_versioned_host_hello" {
+    assert valid_hello(wire.parse(r#"{"kind":"hello","protocolVersion":1,"role":"host"}"#)?)
+    assert !valid_hello(wire.parse(r#"{"kind":"hello","protocolVersion":2,"role":"host"}"#)?)
+    assert !valid_hello(wire.parse(r#"{"kind":"hello","protocolVersion":1,"role":"supervisor"}"#)?)
+    assert !valid_hello(wire.parse(r#"{"kind":"start","protocolVersion":1,"role":"host"}"#)?)
+    assert DEFAULT_MAX_FRAME_BYTES == 16 * 1024 * 1024
+}
+
+test "typed_frames_preserve_original_json_and_multibyte_lengths" {
+    let raw = "{\"event\":\"🌊\",\"unknown\":1.00}\n"
+    let bytes = std.bytes.Bytes.new()
+    write_message(mut bytes, "notification", raw)?
+    assert std.bytes.find(bytes, 0, bytes.len(), raw) < bytes.len()
+    assert std.bytes.load_u32_be(bytes, 0).to_u64() == bytes.len() - 5
+    let d = HostInput.new(Profile.one_shot())
+    d.push(bytes)
+    let .Some(value) = d.next()? else { assert false; return }
+    assert wire.string(value, "kind") == "message" && wire.string(value, "classification") == "notification"
+    assert wire.string(wire.field(value, "raw"), "event") == "🌊"
+    assert wire.field(wire.field(value, "raw"), "unknown").as_f64() == .Some(1.0)
+    assert d.pending() == 0
+}
+
+test "one_shot_timeout_is_optional_bounded_and_scoped_to_one_shot" {
+    assert StartOptions.parse(wire.parse("{}")?, .OneShot)?.timeout_ms.is_none()
+    let command = wire.parse(r#"{"timeoutMs":1000}"#)?
+    assert StartOptions.parse(command, .OneShot)?.timeout_ms == .Some(1000)
+    assert (try StartOptions.parse(command, .Structured)).is_err()
+    for value in ["0", "86400001", "-1", "null", "0.5", r#""5""#] {
+        let v = wire.parse("{\"timeoutMs\":$value}")?
+        assert (try StartOptions.parse(v, .OneShot)).is_err()
+    }
+    assert StartOptions.parse(wire.parse(r#"{"timeoutMs":86400000}"#)?, .OneShot)?.timeout_ms == .Some(86400000)
+}
+
+test "sync_one_shot_host_eof_keeps_output_relay_only_after_explicit_stdin_end" {
+    assert relay_after_eof(.OneShot, .Some(5), true)
+    assert !relay_after_eof(.OneShot, .Some(5), false)
+    assert !relay_after_eof(.OneShot, .None, true)
+    assert !relay_after_eof(.Terminal, .Some(5), true)
+}
+
+test "graceful_stdin_eof_is_opt_in_and_scoped_to_one_shot" {
+    let value = wire.parse(r#"{"gracefulStdinEof":true}"#)?
+    assert !StartOptions.parse(wire.parse("{}")?, .OneShot)?.graceful_stdin_eof
+    assert StartOptions.parse(value, .OneShot)?.graceful_stdin_eof
+    assert (try StartOptions.parse(value, .Structured)).is_err()
+    assert (try StartOptions.parse(wire.parse(r#"{"gracefulStdinEof":1}"#)?, .OneShot)).is_err()
+}
+
+test "oversized and non-JSON host declarations are rejected with no body" {
+    let p = Profile { name: "test", max_line_bytes: 10 }
+    let d = HostInput.new(p)
+    let header: Vec<u8> = [0, 0, 4, 11, 1]
+    d.push(header)
+    assert (try d.next()) is .Err(wire.Invalid { reason: "invalid provider frame: frame payload of 1035 bytes exceeds the 1034-byte limit" })
+    let other = HostInput.new(p)
+    let bad: Vec<u8> = [0, 0, 1, 0, 2]
+    other.push(bad)
+    assert (try other.next()) is .Err(wire.Invalid { reason: "invalid provider frame: unsupported provider frame kind" })
+}
+
+test "host decoder accepts arbitrarily fragmented frames" (seed: u64) {
+    let p = Profile.one_shot()
+    let d = HostInput.new(p)
+    let raw = "{\"n\":$seed,\"data\":\"🌊\"}"
+    let packet = framing.encode_json_frame(p.limit(), raw)?
+    let cut = seed % packet.len()
+    d.push(packet.view_range(0, cut))
+    assert d.next()?.is_none()
+    d.push(packet.view_range(cut, packet.len()))
+    assert d.next()? == .Some(wire.parse(raw)?)
+    assert d.pending() == 0
+}
+
+test "invalid child arguments paths and environment values fail before spawn" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("SHOULD_NOT_LEAK", "private")
+        let p = Profile.one_shot()
+        let valid = wire.parse(r#"{"command":"run","args":["a b"],"provider":"one-shot","env":{"A":"b"}}"#)?
+        let cmd = launch_command(p, valid)?
+        assert cmd.env == .Some(["A=b"])
+        for bad in [
+            r#"{"provider":"one-shot","command":"run","args":[3]}"#,
+            r#"{"provider":"one-shot","command":"run","args":["a\u0000b"]}"#,
+            r#"{"provider":"one-shot","command":"run","args":[],"env":{"bad=key":"value"}}"#,
+            r#"{"provider":"one-shot","command":"run","args":[],"cwd":"a\u0000b"}"#,
+            r#"{"provider":"one-shot","command":"run","args":[],"cwd":3}"#,
+            r#"{"provider":"other","command":"run","args":[]}"#
+        ] { assert (try launch_command(p, wire.parse(bad)?)).is_err() }
+        let malformed: Vec<u8> = [123, 34, 99, 119, 100, 34, 58, 34, 255, 34, 125]
+        let reader = HostInput.new(p)
+        reader.push(framing.encode_json_frame(p.limit(), malformed)?)
+        assert (try reader.next()).is_err()
+    }
+}
+
+test "the Windows exit frame preserves all 32 status bits" {
+    let cases: Vec<(u32, i64)> = [(0, 0), (259, 259), (3221225477, -1073741819), (4294967295, -1)]
+    for (code, expected) in cases {
+        let result = exit_frame(provider_child.Exit.from_windows(code))
+        assert wire.field(result, "code").as_i64() == .Some(expected)
+        assert wire.field(result, "signal").is_null()
+    }
+}
+
+test "both launch paths apply the same inheritance policy to a checked request" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("SHOULD_NOT_LEAK", "private")
+        let env: Map<str, str> = Map.new()
+        env.insert("TERM", "override")
+        env.insert("CUSTOM", "a=b")
+        let start = wire.parse(r#"{"env":{"CUSTOM":"a=b","TERM":"override"}}"#)?
+        for inherit in [true, false] {
+            let launch = environment(start, inherit)?
+            let checked = admitted_environment(env, inherit)
+            launch.sort()
+            checked.sort()
+            assert launch == checked
+            assert checked.contains("CUSTOM=a=b")
+            assert checked.contains("SHOULD_NOT_LEAK=private") == inherit
+            assert checked.contains("TERM=xterm-256color") == inherit
+            assert checked.contains("TERM=override") != inherit
+        }
+    }
+}
+
+test "terminal frames keep exact binary payloads, limits and byte cursors" {
+    let data = Vec.filled<u8>(48 * 1024, 255)
+    let b = std.bytes.Bytes.new()
+    let limit = Profile.one_shot().limit()
+    for channel in ["stdout", "stderr"] {
+        let old = b.len()
+        terminal_output(mut b, limit, data, channel)?
+        let bytes = b.view_range(old, b.len())
+        let expected = streams.object([("kind", .Str("terminalOutput")),
+            ("stream", .Str(channel.clone())), ("data", .Str(std.enc.base64_str(data, .Standard)))])
+        assert std.bytes.eq(bytes, framing.encode_json_frame(limit, expected.encode())?)
+        let end = b.len()
+        assert (try terminal_output(mut b, .{ max_bytes: 10 }, data, channel)).is_err()
+        assert b.len() == end
+    }
+}

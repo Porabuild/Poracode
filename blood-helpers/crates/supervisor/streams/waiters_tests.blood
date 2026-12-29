@@ -1,0 +1,28 @@
+namespace streams
+
+test "pending ids stay bounded" {
+    let w = OobResponseWaiters.new()
+    for i in 0..16384 { assert w.register("id-$i") }
+    assert !w.register("excess")
+    assert w.deliver(.Str("id-1"), .Ok(.Bool(true)))
+    assert !w.register("excess")
+    assert w.cancel("id-1") && w.register("excess")
+    assert w.cancel("id-0") && w.register("new")
+    w.clear()
+    assert w.used == 0 && w.pending.is_empty() && w.delivered.is_empty()
+}
+
+test "a waiting recipient receives an explicit overload and can register again" {
+    let w = OobResponseWaiters { max_bytes: 10 }
+    assert w.register("a") && w.register("b")
+    assert !w.register("too-large")
+    assert w.deliver(.Str("a"), .Ok(.Str("123456")))
+    assert w.used == 10 && !w.register("z")
+    assert w.deliver(.Str("b"), .Err("excess bytes"))
+    assert w.used == 10 && w.take("b") == .Some(.Err("out-of-band response buffer exceeded limit"))
+    assert w.take("b").is_none() && w.used == 9
+    assert w.take("a") == .Some(.Ok(.Str("123456"))) && w.used == 0
+    assert w.register("a") && w.deliver(.Str("a"), .Err("failed"))
+    assert w.used == 7 && w.cancel("a") && w.used == 0
+    assert w.register("a") && w.cancel("a") && w.used == 0
+}

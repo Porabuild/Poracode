@@ -1,0 +1,50 @@
+namespace supervisor
+
+pub const DEFAULT_MAX_PENDING_EVENTS_PER_THREAD: u64 = 2000
+pub const DEFAULT_MAX_PENDING_BYTES_PER_THREAD: u64 = 2097152
+pub const DEFAULT_MAX_PENDING_EVENTS_GLOBAL: u64 = 20000
+pub const DEFAULT_MAX_PENDING_BYTES_GLOBAL: u64 = 8388608
+
+@derive(Copy, Eq)
+pub enum BackpressureScope { Thread, Global }
+
+@derive(Copy, Eq)
+pub struct RuntimeEventBufferLimits {
+    pub max_pending_events_per_thread: u64 = DEFAULT_MAX_PENDING_EVENTS_PER_THREAD,
+    pub max_pending_bytes_per_thread: u64 = DEFAULT_MAX_PENDING_BYTES_PER_THREAD,
+    pub max_pending_events_global: u64 = DEFAULT_MAX_PENDING_EVENTS_GLOBAL,
+    pub max_pending_bytes_global: u64 = DEFAULT_MAX_PENDING_BYTES_GLOBAL
+}
+
+@derive(Eq)
+pub enum EventBufferError {
+    EmptyThreadId,
+    Unserializable(str),
+    Oversized { thread_id: str, bytes: u64, max_bytes: u64 },
+    Backpressure {
+        thread_id: str, scope: BackpressureScope,
+        pending_events: u64, pending_bytes: u64,
+        max_events: u64, max_bytes: u64
+    }
+}
+
+pub fn EventBufferError.message(error: EventBufferError) -> str {
+    match error {
+        .EmptyThreadId => "thread id must not be empty",
+        .Unserializable(message) => "event is not serializable: $message",
+        .Oversized { thread_id, bytes, max_bytes } =>
+            "event for thread $thread_id is $bytes bytes, above the $max_bytes-byte limit",
+        .Backpressure { thread_id, scope, pending_events, pending_bytes, max_events, max_bytes } => {
+            let name = match scope { .Thread => "thread", .Global => "global" }
+            "$name backpressure for thread $thread_id: $pending_events/$max_events events, $pending_bytes/$max_bytes bytes"
+        }
+    }
+}
+
+// Compare against remaining room to avoid overflow on custom limits.
+priv fn check_capacity(thread: str, scope: BackpressureScope, bytes: u64,
+    pending_events: u64, pending_bytes: u64, max_events: u64, max_bytes: u64) fails { EventBufferError } {
+    if pending_events >= max_events || bytes > max_bytes.saturating_sub(pending_bytes) {
+        fail .Backpressure { thread_id: thread.clone(), scope, pending_events, pending_bytes, max_events, max_bytes }
+    }
+}

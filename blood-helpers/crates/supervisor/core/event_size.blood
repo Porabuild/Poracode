@@ -1,0 +1,100 @@
+namespace supervisor
+
+// Count the compact JSON representation directly. The common path for a
+// stream of text deltas needs no temporary serialized copy of the message.
+@budget(max_heap_allocs: 0)
+priv fn text_bytes(text: str) -> u64 { std.json.str_encoded_len(text) }
+
+@derive(Copy)
+priv struct Rewrite { duplicates: bool = false, numbers: bool = false }
+
+priv fn number_bytes(text: str, mut rewrite: Rewrite) -> u64 fails { EventBufferError } {
+    if text != "-0" {
+        let unsigned: Option<u64> = try std.num.parse_u64(text)
+        if unsigned.is_some() { return text.len() }
+        let signed: Option<i64> = try std.num.parse_i64(text)
+        if signed.is_some() { return text.len() }
+    }
+    // A JSON number may retain exponent notation. Charge for the spelling
+    // serde_json writes, including the decimal point on a whole-valued float.
+    let doc = wire.document(text, .LastWins) catch { _ => fail .Unserializable("invalid JSON number") }
+    if !doc.root().is_number() { fail .Unserializable("invalid JSON number") }
+    let compact = wire.number_text(text)
+    if compact != text { rewrite.numbers = true }
+    compact.len()
+}
+
+priv fn repeated(keys: [str]) -> bool {
+    if keys.len() <= 1 { return false }
+    if keys.len() <= 8 {
+        // At most 28 comparisons for a small message, with no table allocation.
+        for i in 1..keys.len() {
+            for j in 0..i { if keys[j] == keys[i] { return true } }
+        }
+        return false
+    }
+    let names = Set.with_capacity<str>(keys.len())
+    for key in keys { if !names.insert_str_view(key) { return true } }
+    false
+}
+
+priv fn count_bytes(value: std.json.Value, mut rewrite: Rewrite, canonical: bool) -> u64 fails { EventBufferError } {
+    match value {
+        .Null => 4,
+        .Bool(flag) => if flag { 4 } else { 5 },
+        .Number(n) => if canonical { n.text.len() } else { number_bytes(n.text, mut rewrite)? },
+        .Str(text) => text_bytes(text),
+        .List(items) => {
+            let bytes = 2u64 + items.len().saturating_sub(1)
+            for i in 0..items.len() { bytes += count_bytes(items[i], mut rewrite, canonical)? }
+            bytes
+        },
+        .Object { keys, values } => {
+            if keys.len() != values.len() { fail .Unserializable("object has mismatched keys and values") }
+            if !rewrite.duplicates && repeated(keys.view_of()) { rewrite.duplicates = true }
+            let bytes = 2u64 + keys.len().saturating_sub(1)
+            for i in 0..keys.len() {
+                bytes += text_bytes(keys[i]) + 1 + count_bytes(values[i], mut rewrite, canonical)?
+            }
+            bytes
+        }
+    }
+}
+
+priv struct Measurement {
+    bytes: u64,
+    replacement: Option<std.json.Value> = .None
+}
+
+// Copy only exceptional events before admission. Build numbers from their
+// compact spelling directly, without copying a potentially enormous mantissa.
+priv fn compact_children(items: [std.json.Value]) -> buf<std.json.Value> {
+    let output = std.buf.new<std.json.Value>()
+    output.reserve(items.len())
+    for item in items { output.push(compact_value(item)) }
+    output
+}
+
+priv fn compact_value(value: std.json.Value) -> std.json.Value {
+    match value {
+        .Number(n) => .Number(.{ text: wire.number_text(n.text) }),
+        .List(items) => .List(compact_children(items.view_of())),
+        .Object { keys, values } => .Object { keys: keys.clone(), values: compact_children(values.view_of()) },
+        _ => value.clone()
+    }
+}
+
+// Blood can preserve duplicate JSON members and arbitrary number spellings.
+// Queue exactly the representation charged to the limits. A rejected event
+// must remain untouched, and canonical events move without a temporary copy.
+priv fn measure_event(value: std.json.Value) -> Measurement fails { EventBufferError } {
+    let rewrite = Rewrite {}
+    let bytes = count_bytes(value, mut rewrite, false)?
+    if !rewrite.duplicates && !rewrite.numbers { return Measurement { bytes } }
+    let compact = if rewrite.numbers { compact_value(value) } else { value.clone() }
+    if rewrite.duplicates {
+        let _ = streams.normalize_members(mut compact)
+        bytes = count_bytes(compact, mut rewrite, true)?
+    }
+    Measurement { bytes, replacement: .Some(compact) }
+}

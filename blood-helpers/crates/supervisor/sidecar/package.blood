@@ -1,0 +1,5 @@
+Package {
+    name: "sidecar"
+    deps: [Dep { name: "wire", caps: [] }]
+    caps: []
+}

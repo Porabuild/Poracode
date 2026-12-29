@@ -1,0 +1,151 @@
+namespace acp
+
+// One owner drives this state machine. Return an envelope to the shared
+// transport, call sent() after its write completes, and deliver one action at
+// a time. No operation waits for I/O, a client callback, or a terminal.
+pub struct Client {
+    pub compatibility: Compatibility = Compatibility {},
+    pub waiters: streams.OobResponseWaiters = streams.OobResponseWaiters.new(),
+    pub initialize_meta: Option<std.json.Value> = .None,
+    pub dropped_check: Option<fn(RpcError) -> bool> = .None,
+    pub shape_options: Option<fn(mut std.json.Value) -> ()> = .None,
+    priv next_id: u64 = 1,
+    priv pending: Option<Pending> = .None,
+    priv unheard: std.VecDeque<SavedCommands> = std.VecDeque.new<SavedCommands>(),
+    priv saved_bytes: u64 = 0,
+    priv commands: Option<SessionUpdate> = .None,
+    priv session_dropped: bool = false,
+    priv late_reply: bool = false,
+    priv warning: Option<str> = .None,
+    priv unanswered_bytes: u64 = 0,
+    priv extension_bytes: u64 = 0,
+    priv unanswered: Set<str> = Set.new(),
+    priv extensions: Map<str, str> = Map.new()
+}
+
+priv struct SavedCommands { update: SessionUpdate, bytes: u64 }
+
+@derive(Copy, Eq)
+priv enum Call { Initialize, New, Load, Resume, Prompt, Config, Mode, Model, Close, Extension }
+
+priv struct Pending {
+    id: std.json.Value,
+    call: Call,
+    session: str,
+    sent: bool
+}
+
+@derive(Copy, Eq)
+pub enum Sent { Request, Prompt }
+
+pub fn Client.new() -> Client { Client {} }
+
+pub fn Client.waiting(client: Client) -> bool { client.pending.is_some() }
+
+pub fn Client.awaiting_prompt(client: Client) -> bool {
+    if client.pending is .Some(p) { return p.call == .Prompt && p.sent }
+    false
+}
+
+// A recovered parse error has a diagnostic as well as a protocol reply.
+// Let the host choose its log sink and never retain the malformed line.
+pub fn Client.take_warning(mut client: Client) -> Option<str> {
+    std.mem.replace(mut client.warning, .None)
+}
+
+pub fn Client.take_late_reply(mut client: Client) -> bool {
+    std.mem.replace(mut client.late_reply, false)
+}
+
+pub fn Client.take_dropped_session(mut client: Client) -> bool {
+    std.mem.replace(mut client.session_dropped, false)
+}
+
+// Only advertise commands that pump_buffered can dispatch immediately.
+@budget(max_heap_allocs: 0)
+pub fn Client.has_buffered_input(client: Client) -> bool {
+    !client.waiting() && !client.unheard.is_empty()
+}
+
+pub fn Client.pump_buffered(mut client: Client) -> Option<SessionUpdate> {
+    if client.waiting() { return .None }
+    let .Some(saved) = client.unheard.pop_front() else { return .None }
+    client.saved_bytes -= saved.bytes
+    .Some(saved.update)
+}
+
+priv fn request_id(mut client: Client) -> std.json.Value fails { ClientError } {
+    if client.next_id == std.u64.MAX { fail .InvalidMessage("JSON-RPC request id overflow") }
+    let id = client.next_id
+    client.next_id += 1
+    std.json.Value.from_u64(id)
+}
+
+priv fn ensure_idle(client: Client) fails { ClientError } {
+    if client.waiting() { fail .InvalidMessage("JSON-RPC request already pending") }
+}
+
+priv fn begin(mut client: Client, call: Call, method: str, session: str, move params: std.json.Value)
+    -> std.json.Value fails { ClientError } {
+    ensure_idle(client)?
+    let id = request_id(mut client)?
+    let message = streams.request(id, method, move params)
+    client.pending = .Some(Pending { id, call, session: session.clone(), sent: false })
+    message
+}
+
+// Release dispatch ownership only after the actual write. Callers invoke
+// their prompt-sent hook on Sent.Prompt, before handing us another line.
+pub fn Client.sent(mut client: Client) -> Sent fails { ClientError } {
+    let .Some(p) = std.mem.replace(mut client.pending, .None) else {
+        fail .InvalidMessage("no request to acknowledge")
+    }
+    let already = p.sent
+    let prompt = p.call == .Prompt
+    p.sent = true
+    client.pending = .Some(p)
+    if already { fail .InvalidMessage("request already acknowledged") }
+    if prompt { .Prompt } else { .Request }
+}
+
+pub fn Client.write_failed(mut client: Client, move reason: str) -> ClientError {
+    client.pending = .None
+    client.commands = .None
+    .Io(reason)
+}
+
+// Preserve only the last command advertisement during a non-streaming call.
+// The caller drains this queue before reading idle transport input.
+priv fn finish_call(mut client: Client) fails { ClientError } {
+    client.pending = .None
+    if std.mem.replace(mut client.commands, .None) is .Some(update) {
+        let bytes = update.session_id.len() + update.payload.encode().len()
+        if client.unheard.len() >= MAX_PENDING_REQUESTS || bytes > streams.MAX_JSON_LINE_BYTES - client.saved_bytes {
+            fail .InvalidMessage("unread command updates exceed the ACP buffer limit")
+        }
+        client.saved_bytes += bytes
+        client.unheard.push_back(SavedCommands { update, bytes })
+    }
+}
+
+pub fn Client.closed(mut client: Client) -> bool fails { ClientError } {
+    let waiting = client.waiting()
+    client.waiters.clear()
+    client.extensions.clear()
+    client.extension_bytes = 0
+    client.unanswered.clear()
+    client.unanswered_bytes = 0
+    finish_call(mut client)?
+    if waiting { fail .Closed }
+    false
+}
+
+priv fn shape(client: Client, mut result: std.json.Value) {
+    if client.shape_options is .Some(rewrite) {
+        let _ = streams.edit_field(mut result, "configOptions") { mut opts =>
+            if !opts.is_array() { return false }
+            rewrite(mut opts)
+            true
+        }
+    }
+}

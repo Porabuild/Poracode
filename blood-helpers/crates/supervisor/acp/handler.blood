@@ -1,0 +1,56 @@
+namespace acp
+
+@derive(Copy, Eq)
+pub enum Method {
+    Permission, ReadTextFile, WriteTextFile, TerminalCreate, TerminalOutput,
+    TerminalWaitForExit, TerminalKill, TerminalRelease, Elicitation, Unknown
+}
+
+@budget(max_heap_allocs: 0)
+priv fn client_method(name: str) -> Method {
+    match name {
+        "session/request_permission" => .Permission,
+        "fs/read_text_file" => .ReadTextFile,
+        "fs/write_text_file" => .WriteTextFile,
+        "terminal/create" => .TerminalCreate,
+        "terminal/output" => .TerminalOutput,
+        "terminal/wait_for_exit" => .TerminalWaitForExit,
+        "terminal/kill" => .TerminalKill,
+        "terminal/release" => .TerminalRelease,
+        "elicitation/create" => .Elicitation,
+        _ => .Unknown
+    }
+}
+
+pub struct ClientRequest {
+    pub id: std.json.Value,
+    pub name: str,
+    pub method: Method,
+    pub params: std.json.Value
+}
+
+pub enum Decision { Default, Deferred, Success(std.json.Value), Error(RpcError) }
+
+pub fn ClientRequest.default_reply(req: ClientRequest) -> std.json.Value {
+    if req.method == .Elicitation {
+        return streams.success(req.id, streams.object([("action", text("decline"))]))
+    }
+    error_response(req.id, -32601, "method not found: ${req.name}")
+}
+
+pub fn ClientRequest.failure(req: ClientRequest, move rpc: RpcError) -> std.json.Value {
+    let fields: Vec<(str, std.json.Value)> = [("code", std.json.Value.from_i64(rpc.code)), ("message", text(rpc.message))]
+    if move rpc.data is .Some(data) { fields.push(("data", move data)) }
+    streams.object([("jsonrpc", text("2.0")), ("id", req.id.clone()), ("error", streams.object(move fields))])
+}
+
+// A deferred request belongs to the caller. It can later use this same
+// request handle to build the answer while the client keeps polling.
+pub fn ClientRequest.answer(req: ClientRequest, move decision: Decision) -> Option<std.json.Value> {
+    match move decision {
+        .Deferred => .None,
+        .Default => .Some(req.default_reply()),
+        .Success(result) => .Some(streams.success(req.id, move result)),
+        .Error(rpc) => .Some(req.failure(move rpc))
+    }
+}

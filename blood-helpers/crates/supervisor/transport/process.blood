@@ -1,0 +1,96 @@
+namespace provider_transport
+
+// A live owner is linear. Closing it always reaps the process group or job,
+// releases unconsumed writer reservations and removes any private cwd.
+pub linear struct Running<A: Discard> {
+    priv child: provider_child.Child,
+    priv adapter: A,
+    priv session: Session,
+    priv temporary: str,
+    priv stdout: std.bytes.Bytes = std.bytes.Bytes.with_capacity(65536),
+    priv stderr: std.bytes.Bytes = std.bytes.Bytes.with_capacity(8192),
+    priv cursor: u64 = 0
+}
+
+priv fn cleanup(path: str) needs { std.sys.Fs } {
+    if path.is_empty() { return }
+    std.sys.Fs.remove_tree(path) catch { std.sys.IoError { .. } => return }
+}
+
+priv fn launch<A: Adapter>(move cmd: std.sys.Command, move profile: Profile, move adapter: A,
+    options: StartOptions, now: u64) -> Running<A> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc, provider_child.Native }
+    fails { std.sys.IoError } {
+    let temporary = ""
+    if cmd.cwd.is_empty() {
+        let dir = std.sys.temp_dir()
+        temporary = std.os.temp_dir(dir, "poracode-provider") catch {
+            std.os.Errno { code } => fail std.sys.io_of(code, dir)
+        }
+        cmd.cwd = temporary.clone()
+    }
+    let child = provider_child.Child.spawn(cmd, true) catch {
+        error => { cleanup(temporary); fail error }
+    }
+    let session = Session.new(move profile, options, now)
+    if session.end_requested { child.close_stdin(); session.closed = true }
+    Running { child: move child, adapter, session, temporary }
+}
+
+// An embedding host can start only an admitted execution. The dedicated
+// framed entry point below has its own versioned, host-only start handshake.
+pub fn Running.open<A: Adapter>(spec: supervisor.ExecdSpawnSpec, move profile: Profile, move adapter: A,
+    options: StartOptions, now: u64) -> Running<A> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc, provider_child.Native }
+    fails { std.sys.IoError, wire.Invalid } {
+    let request = spec.request()
+    let cmd = std.sys.command(request.command)
+    cmd.args = request.args.clone()
+    cmd.cwd = request.cwd.clone()
+    cmd.env = .Some(admitted_environment(request.env, profile.mode == .Structured))
+    if options.timeout_ms.is_some() || options.graceful_stdin_eof {
+        if profile.mode != .OneShot { fail wire.Invalid { reason: "invalid transport start options" } }
+        if options.timeout_ms is .Some(ms) && (ms == 0 || ms > MAX_TIMEOUT_MS) {
+            fail wire.Invalid { reason: "one-shot timeoutMs must be a positive bounded integer" }
+        }
+    }
+    launch(move cmd, move profile, move adapter, options, now)?
+}
+
+pub fn Running.pid<A: Adapter>(r: Running<A>) -> u32 { r.child.pid() }
+pub fn Running.done<A: Adapter>(r: Running<A>) -> bool { r.session.done() }
+pub fn Running.output<A: Adapter>(r: Running<A>) -> [u8] from { r } { r.session.output() }
+pub fn Running.clear_output<A: Adapter>(mut r: Running<A>) { r.session.clear_output() }
+pub fn Running.next_deadline<A: Adapter>(r: Running<A>) -> Option<u64> {
+    r.session.next_deadline(r.adapter)
+}
+
+pub fn Running.close<A: Adapter>(move r: Running<A>) needs { std.sys.Process, std.sys.Fs, provider_child.Native } {
+    let Running { child, session, adapter, temporary, .. } = move r
+    session.release(mut adapter)
+    provider_child.Child.abort(move child)
+    cleanup(temporary)
+}
+
+priv fn signal<A: Adapter>(mut r: Running<A>, name: str) needs { std.sys.ProcSys, provider_child.Native } {
+    let code: i32 = match name {
+        "SIGINT" => 2, "SIGQUIT" => 3, "SIGKILL" => 9, "SIGHUP" => 1, _ => 15
+    }
+    r.child.signal(code)
+}
+
+pub fn Running.command<A: Adapter>(mut r: Running<A>, move command: std.json.Value, now: u64)
+    needs { std.sys.ProcSys, provider_child.Native } fails { wire.Invalid } {
+    if r.session.command(mut r.adapter, move command, now)? is .Some(name) { signal(mut r, name) }
+}
+
+pub fn Running.host_closed<A: Adapter>(mut r: Running<A>, now: u64) -> bool {
+    r.session.host_closed(now) == .Retire
+}
+
+priv fn observe_exit<A: Adapter>(mut r: Running<A>, now: u64) -> bool
+    needs { std.sys.ProcSys, provider_child.Native } fails { std.sys.IoError } {
+    if r.session.exit.is_some() { return false }
+    let .Some(status) = r.child.status()? else { return false }
+    r.session.exited(status, now)
+    if r.session.profile.mode != .Terminal { signal(mut r, "SIGKILL") }
+    true
+}

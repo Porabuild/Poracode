@@ -1,0 +1,14 @@
+namespace acp
+
+priv fn text(value: str) -> std.json.Value { .Str { value: value.clone() } }
+
+priv fn flag(value: bool) -> std.json.Value { .Bool { value } }
+
+priv fn put_text(mut fields: Vec<(str, std.json.Value)>, name: str, value: Option<str>) {
+    if value is .Some(s) { fields.push((name.clone(), text(s))) }
+}
+
+priv fn optional(obj: std.json.Value, key: str) -> Option<std.json.Value> {
+    if obj.get_view(key) is .Some(v) { return .Some(v.to_owned()) }
+    .None
+}

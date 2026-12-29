@@ -1,0 +1,140 @@
+namespace supervisor
+
+@derive(Copy, Eq)
+pub struct CustodyGuard {
+    priv root: custody.HostRootId,
+    priv epoch: custody.FencingEpoch
+}
+
+pub fn CustodyGuard.new(root: custody.HostRootId, epoch: custody.FencingEpoch) -> CustodyGuard {
+    CustodyGuard { root, epoch }
+}
+
+pub fn CustodyGuard.host_root_id(guard: CustodyGuard) -> custody.HostRootId { guard.root }
+
+pub fn CustodyGuard.fencing_epoch(guard: CustodyGuard) -> custody.FencingEpoch { guard.epoch }
+
+pub struct SpawnRequest {
+    pub thread_id: str,
+    pub command: str,
+    pub cwd: str,
+    pub args: Vec<str> = [],
+    pub env: Map<str, str> = Map.new(),
+    pub cols: u16 = 80,
+    pub rows: u16 = 24
+}
+
+@derive(Eq)
+pub enum AdmissionError {
+    EmptyThreadId, EmptyCommand, EmptyCwd, NulByte(str), InvalidEnvKey(str),
+    InvalidDimensions, GenerationExhausted
+}
+
+pub fn AdmissionError.message(error: AdmissionError) -> str {
+    match error {
+        .EmptyThreadId => "thread id must not be empty",
+        .EmptyCommand => "command must not be empty",
+        .EmptyCwd => "cwd must not be empty",
+        .NulByte(field) => "$field must not contain a NUL byte",
+        .InvalidEnvKey(key) => "invalid environment key ${wire.debug_text(key)}",
+        .InvalidDimensions => "terminal cols and rows must be non-zero",
+        .GenerationExhausted => "execution generation counter is exhausted"
+    }
+}
+
+priv fn checked_request(req: SpawnRequest) fails { AdmissionError } {
+    if wire.trim(req.thread_id).is_empty() { fail .EmptyThreadId }
+    if wire.trim(req.command).is_empty() { fail .EmptyCommand }
+    if wire.trim(req.cwd).is_empty() { fail .EmptyCwd }
+    if req.thread_id.contains("\0") { fail .NulByte("thread id") }
+    if req.command.contains("\0") { fail .NulByte("command") }
+    if req.cwd.contains("\0") { fail .NulByte("cwd") }
+    for arg in req.args {
+        if arg.contains("\0") { fail .NulByte("argument") }
+    }
+    // Preserve the deterministic precedence of errors from the ordered map.
+    let keys = req.env.keys()
+    keys.sort()
+    for key in keys {
+        if key.is_empty() || key.contains("=") || key.contains("\0") { fail .InvalidEnvKey(key.clone()) }
+        if req.env.get_view(key) is .Some(value) && value.contains("\0") { fail .NulByte("environment value") }
+    }
+    if req.cols == 0 || req.rows == 0 { fail .InvalidDimensions }
+}
+
+// This type has no public initializer. Only an admission can turn a mutable
+// intent into a launch specification, and callers only borrow its request.
+pub struct ExecdSpawnSpec {
+    priv generation: custody.ExecutionGeneration,
+    priv input: SpawnRequest
+}
+
+pub fn ExecdSpawnSpec.execution_generation(spec: ExecdSpawnSpec) -> custody.ExecutionGeneration { spec.generation }
+
+pub fn ExecdSpawnSpec.execution_generation_hex(spec: ExecdSpawnSpec) -> str { std.enc.hex_str(spec.generation.bytes) }
+
+pub fn ExecdSpawnSpec.request(spec: ExecdSpawnSpec) -> view SpawnRequest from { spec } { spec.input }
+
+pub fn ExecdSpawnSpec.to_exec_json(spec: ExecdSpawnSpec) -> std.json.Value {
+    let req = spec.input
+    let args = std.buf.new<std.json.Value>()
+    for arg in req.args { args.push(.Str(arg.clone())) }
+    let env = std.json.object()
+    let keys = req.env.keys()
+    keys.sort()
+    for key in keys {
+        if req.env.get_view(key) is .Some(value) { env.push(key, .Str(value.to_owned())) }
+    }
+    let body = std.json.object()
+    body.push("command", .Str(req.command.clone()))
+    body.push("args", .List(args))
+    body.push("cwd", .Str(req.cwd.clone()))
+    body.push("env", std.json.ObjectBuilder.finish(move env))
+    body.push("cols", std.json.Value.from_u64(req.cols.to_u64()))
+    body.push("rows", std.json.Value.from_u64(req.rows.to_u64()))
+    std.json.ObjectBuilder.finish(move body)
+}
+
+// One atomic value represents both the issued count and current generation.
+// No observer can see a generation that belongs to a different count.
+pub struct SupervisorAdmissionGuard {
+    priv identity: CustodyGuard,
+    priv count: std.sync.Atomic<u64>
+}
+
+pub fn SupervisorAdmissionGuard.new(identity: CustodyGuard) -> SupervisorAdmissionGuard {
+    SupervisorAdmissionGuard { identity, count: std.sync.Atomic.new<u64>(0) }
+}
+
+pub fn SupervisorAdmissionGuard.custody(guard: SupervisorAdmissionGuard) -> CustodyGuard { guard.identity }
+
+@budget(max_heap_allocs: 0)
+pub fn SupervisorAdmissionGuard.issued(guard: SupervisorAdmissionGuard) -> u64 { guard.count.load(.Acquire) }
+
+@budget(max_heap_allocs: 0)
+priv fn generation_from_counter(counter: u64) -> custody.ExecutionGeneration {
+    let bytes = [0u8; 16]
+    std.bytes.store_u64_be_slice(mut bytes, 8, counter)
+    custody.ExecutionGeneration { bytes }
+}
+
+pub fn SupervisorAdmissionGuard.current_generation(guard: SupervisorAdmissionGuard) -> custody.ExecutionGeneration {
+    generation_from_counter(guard.issued())
+}
+
+pub fn SupervisorAdmissionGuard.is_current(guard: SupervisorAdmissionGuard, generation: custody.ExecutionGeneration) -> bool {
+    guard.current_generation() == generation
+}
+
+pub fn SupervisorAdmissionGuard.admit(guard: SupervisorAdmissionGuard, move request: SpawnRequest)
+    -> ExecdSpawnSpec fails { AdmissionError } {
+    checked_request(request)?
+    let seen = guard.issued()
+    loop {
+        if seen == std.u64.MAX { fail .GenerationExhausted }
+        let next = seen + 1
+        let (current, ok) = guard.count.compare_exchange(seen, next, .AcqRel, .Acquire)
+        if ok { break ExecdSpawnSpec { generation: generation_from_counter(next), input: request } }
+        seen = current
+    }
+}
