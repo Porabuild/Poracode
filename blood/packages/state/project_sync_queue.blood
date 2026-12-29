@@ -1,0 +1,246 @@
+namespace state
+
+/// Remove a store-local patch from a project by rebuilding its parsed fields.
+fn ps_apply_local_row(source: Project, patch_json: str) -> Option<Project> {
+    let patched: Option<Project> = try project_sync_row_patched(source, patch_json)
+    patched
+}
+
+fn ps_find_edit(s: ProjectSync, project_id: str) -> Option<u64> {
+    s.edits.find_index { edit => edit.project_id == project_id }
+}
+
+fn ps_apply_edits_to_row(s: ProjectSync, source: Project) -> Project {
+    let row = source.clone()
+    for i in 0..s.edits.len() {
+        let edit = s.edits[i].clone()
+        if edit.project_id != row.id { continue }
+        for j in 0..edit.entries.len() {
+            let patched = ps_apply_local_row(row, edit.entries[j].local_patch)
+            if patched is .Some(next) { row = move next }
+        }
+    }
+    move row
+}
+
+fn ps_materialize_edit(mut s: ProjectSync, mut c: Connection, edit_index: u64) {
+    let edit = s.edits[edit_index].clone()
+    let presented = ps_apply_edits_to_row(s, edit.base)
+    s.edits[edit_index].presented_raw = presented.raw.clone()
+    let found = ps_project_index(c, edit.project_id)
+    if found is .Some(index) {
+        let same = ps_rows_match(c.workspace.projects[index], presented)
+        if !same { ps_set_row(mut c, index, presented) }
+    }
+}
+
+fn ps_adopt_authoritative_row(
+    mut s: ProjectSync, edit_index: u64, row: Project,
+) {
+    let previous = s.edits[edit_index].base.raw.clone()
+    let next_raw = row.raw.clone()
+    if previous != next_raw {
+        let entries = s.edits[edit_index].entries.len()
+        for j in 0..entries {
+            if !s.edits[edit_index].entries[j].sent { continue }
+            let patch = s.edits[edit_index].entries[j].local_patch.clone()
+            let fields = protocol.project_sync_patch_fields(patch)
+            for k in 0..fields.len() {
+                let field = fields[k].clone()
+                if protocol.project_sync_field_equals(previous, next_raw, field) {
+                    continue
+                }
+                if !s.edits[edit_index].entries[j].observed_fields.contains(field) {
+                    s.edits[edit_index].entries[j].observed_fields.push(move field)
+                }
+            }
+        }
+    }
+    s.edits[edit_index].base = row.clone()
+}
+
+fn ps_refresh_edit_base(mut s: ProjectSync, mut c: Connection, edit_index: u64) {
+    let project_id = s.edits[edit_index].project_id.clone()
+    let found = ps_project_index(c, project_id)
+    let .Some(index) = found else { return }
+    let current = c.workspace.projects[index].clone()
+    if current.raw == s.edits[edit_index].presented_raw { return }
+    // A different host row replaced the presented row: keep it as the base,
+    // remember fields a sent command must not overwrite, and reapply pending
+    // optimistic fields on top.
+    ps_adopt_authoritative_row(mut s, edit_index, current)
+    ps_materialize_edit(mut s, mut c, edit_index)
+}
+
+fn ps_accept_update_fields(
+    mut s: ProjectSync, edit_index: u64, entry: ProjectSyncEditEntry,
+) -> bool {
+    let base = s.edits[edit_index].base.clone()
+    let raw = protocol.project_sync_apply_local_patch_excluding(
+        base.raw, entry.local_patch, entry.observed_fields)
+    let parsed: Option<Project> = try project_sync_row_from_raw(raw)
+    let .Some(next) = parsed else { return false }
+    s.edits[edit_index].base = next
+    true
+}
+
+fn ps_owner_sync(mut s: ProjectSync, mut c: Connection) {
+    if s.host_id.is_empty() && s.nonce.is_empty() && s.endpoint.is_empty() {
+        s.host_id = c.host_id.clone()
+        s.nonce = c.nonce.clone()
+        s.endpoint = c.endpoint.clone()
+        s.epoch = c.epoch
+        s.generation = 1
+        return
+    }
+    if s.host_id == c.host_id && s.nonce == c.nonce && s.endpoint == c.endpoint { return }
+    // A replacement connection can reuse all project and request IDs.
+    // Forget the previous projection without writing to the replacement
+    // workspace, consuming any receipts or retracting the new owner's jobs.
+    let generation = s.generation + 1
+    s.pending.clear()
+    s.edits.clear()
+    s.removals = ProjectSyncRemovalSet {}
+    s.gh_items.clear()
+    s.gh_results.clear()
+    s.mcp_jobs.clear()
+    s.mcp_results.clear()
+    s.effects.clear()
+    s.host_id = c.host_id.clone()
+    s.nonce = c.nonce.clone()
+    s.endpoint = c.endpoint.clone()
+    s.epoch = c.epoch
+    s.generation = generation
+    s.last_error = ""
+}
+
+priv fn ps_edit_has_sent(edit: ProjectSyncEdit) -> bool {
+    for i in 0..edit.entries.len() {
+        if edit.entries[i].sent { return true }
+    }
+    false
+}
+
+fn ps_dispatch_edit(mut s: ProjectSync, mut c: Connection, project_id: str) {
+    let found = ps_find_edit(s, project_id)
+    let .Some(edit_index) = found else { return }
+    if ps_edit_has_sent(s.edits[edit_index]) { return }
+    let entry_index_opt = s.edits[edit_index].entries.find_index { entry => !entry.sent }
+    let .Some(entry_index) = entry_index_opt else { return }
+    let edit = s.edits[edit_index].clone()
+    let row = project_sync_row(edit.base)
+    if !ps_target(s, row) || s.forwarded {
+        ps_drop_entry_and_restore(mut s, mut c, edit_index, entry_index)
+        ps_toast_danger(mut s, PROJECT_SYNC_CONNECTION_FAILED)
+        ps_dispatch_edit(mut s, mut c, project_id)
+        return
+    }
+    let host_project_id = project_sync_row_host_id(row)
+    let wire_patch = edit.entries[entry_index].wire_patch.clone()
+    let body_opt: Option<str> = try protocol.project_options_update_body(host_project_id, wire_patch)
+    let .Some(body) = body_opt else {
+        ps_drop_entry_and_restore(mut s, mut c, edit_index, entry_index)
+        ps_toast_danger(mut s, PROJECT_SYNC_SAVE_ERROR)
+        ps_dispatch_edit(mut s, mut c, project_id)
+        return
+    }
+    let token_opt: Option<u64> = try c.request_json("project-command", Command { body })
+    let .Some(token) = token_opt else {
+        ps_drop_entry_and_restore(mut s, mut c, edit_index, entry_index)
+        ps_toast_danger(mut s, PROJECT_SYNC_SAVE_ERROR)
+        ps_dispatch_edit(mut s, mut c, project_id)
+        return
+    }
+    let revision = s.edits[edit_index].entries[entry_index].revision
+    s.edits[edit_index].entries[entry_index].sent = true
+    s.edits[edit_index].entries[entry_index].observed_fields = []
+    s.edits[edit_index].entries[entry_index].token = token
+    s.edits[edit_index].entries[entry_index].seq = c.project_seq
+    s.pending.push(ProjectSyncPending {
+        token, kind: .Update, host_id: c.host_id.clone(), nonce: c.nonce.clone()
+        endpoint: c.endpoint.clone(), epoch: c.epoch, generation: s.generation
+        project_id: project_id.clone(), host_project_id, seq: c.project_seq, revision
+    })
+}
+
+fn ps_restore_edit_after_remove(mut s: ProjectSync, mut c: Connection, edit_index: u64) {
+    if s.edits[edit_index].entries.is_empty() {
+        let base = s.edits[edit_index].base.clone()
+        let project_id = s.edits[edit_index].project_id.clone()
+        let found = ps_project_index(c, project_id)
+        if found is .Some(index) {
+            if !ps_rows_match(c.workspace.projects[index], base) {
+                ps_set_row(mut c, index, base)
+            }
+        }
+        let _ = s.edits.try_remove(edit_index)
+        return
+    }
+    ps_materialize_edit(mut s, mut c, edit_index)
+}
+
+priv fn ps_drop_entry_and_restore(
+    mut s: ProjectSync, mut c: Connection, edit_index: u64, entry_index: u64,
+) {
+    let _ = s.edits[edit_index].entries.try_remove(entry_index)
+    ps_restore_edit_after_remove(mut s, mut c, edit_index)
+}
+
+fn ps_apply_update(
+    mut s: ProjectSync, mut c: Connection, project_id: str, wire_patch: str,
+    is_disabled: bool, disabled_value: bool, changes_view: bool,
+    local_patch: str, coalesce: str,
+    previous_view: ProjectSyncView, painted_view: ProjectSyncView,
+) -> bool {
+    ps_owner_sync(mut s, mut c)
+    let found = ps_project_index(c, project_id)
+    let .Some(index) = found else { return false }
+    let source = c.workspace.projects[index].clone()
+    let row = project_sync_row(source)
+    if !ps_target(s, row) { return false }
+    if s.forwarded {
+        let patched = ps_apply_local_row(source, local_patch)
+        let .Some(next) = patched else { return false }
+        ps_set_row(mut c, index, next)
+        if is_disabled && disabled_value {
+            ps_disable_cleanup(mut s, c, next, [])
+        }
+        return true
+    }
+    let existing = ps_find_edit(s, project_id)
+    if existing is .None {
+        s.edits.push(ProjectSyncEdit {
+            project_id: project_id.clone(), base: source.clone(), next_revision: 1
+        })
+    }
+    let edit_index = ps_find_edit(s, project_id) ?? 0
+    ps_refresh_edit_base(mut s, mut c, edit_index)
+    // Coalesce only with the queued tail, never across a later barrier edit.
+    if !coalesce.is_empty() && !s.edits[edit_index].entries.is_empty() {
+        let idx = s.edits[edit_index].entries.len() - 1
+        if !s.edits[edit_index].entries[idx].sent &&
+            s.edits[edit_index].entries[idx].coalesce == coalesce {
+            let revision = s.edits[edit_index].next_revision
+            s.edits[edit_index].next_revision = revision + 1
+            s.edits[edit_index].entries[idx].revision = revision
+            s.edits[edit_index].entries[idx].wire_patch = wire_patch.clone()
+            s.edits[edit_index].entries[idx].local_patch = local_patch.clone()
+            s.edits[edit_index].entries[idx].is_disabled = is_disabled
+            s.edits[edit_index].entries[idx].disabled_value = disabled_value
+            s.edits[edit_index].entries[idx].observed_fields = []
+            ps_materialize_edit(mut s, mut c, edit_index)
+            ps_dispatch_edit(mut s, mut c, project_id)
+            return true
+        }
+    }
+    let revision = s.edits[edit_index].next_revision
+    s.edits[edit_index].next_revision = revision + 1
+    s.edits[edit_index].entries.push(ProjectSyncEditEntry {
+        revision, wire_patch: wire_patch.clone(), local_patch: local_patch.clone()
+        coalesce: coalesce.clone(), is_disabled, disabled_value
+        changes_view: changes_view, previous_view: previous_view.clone(), painted_view: painted_view.clone()
+    })
+    ps_materialize_edit(mut s, mut c, edit_index)
+    ps_dispatch_edit(mut s, mut c, project_id)
+    true
+}

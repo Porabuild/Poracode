@@ -1,0 +1,252 @@
+namespace state
+
+/// Rename a project and clear a legacy paired alias only on confirmation.
+pub fn ProjectSync.rename(mut s: ProjectSync, mut c: Connection, project_id: str, name: str) -> bool {
+    let patch_opt: Option<str> = try protocol.project_options_name_patch(name)
+    let .Some(patch) = patch_opt else { return false }
+    ps_apply_update(mut s, mut c, project_id, patch, false, false, false, patch, "", ProjectSyncView {}, ProjectSyncView {})
+}
+
+/// Set or clear a project's icon. Hosted rows paint immediately and send
+/// `{icon:null}` when clearing.
+pub fn ProjectSync.set_icon(mut s: ProjectSync, mut c: Connection, project_id: str, icon: Option<str>) -> bool {
+    let patch_opt: Option<str> = try protocol.project_sync_icon_patch(icon)
+    let .Some(patch) = patch_opt else { return false }
+    ps_apply_update(mut s, mut c, project_id, patch, false, false, false, patch, "", ProjectSyncView {}, ProjectSyncView {})
+}
+
+/// Replace a project's scripts document; rapid edits coalesce before send.
+pub fn ProjectSync.set_scripts(
+    mut s: ProjectSync, mut c: Connection, project_id: str, scripts: protocol.ProjectSyncScripts,
+) -> bool {
+    let patch_opt: Option<str> = try protocol.project_sync_scripts_patch(scripts)
+    let .Some(patch) = patch_opt else { return false }
+    ps_apply_update(mut s, mut c, project_id, patch, false, false, false, patch, "scripts", ProjectSyncView {}, ProjectSyncView {})
+}
+
+/// Replace or clear a project's search settings override.
+pub fn ProjectSync.set_search_settings(
+    mut s: ProjectSync, mut c: Connection, project_id: str,
+    clear: bool, settings: protocol.ProjectSyncSearchSettings,
+) -> bool {
+    let patch_opt: Option<str> = try protocol.project_sync_search_patch(clear, settings)
+    let .Some(patch) = patch_opt else { return false }
+    ps_apply_update(mut s, mut c, project_id, patch, false, false, false, patch, "", ProjectSyncView {}, ProjectSyncView {})
+}
+
+/// Set or clear a project's worktree location override.
+pub fn ProjectSync.set_worktree_location(
+    mut s: ProjectSync, mut c: Connection, project_id: str,
+    clear: bool, mode: str, base_path: str,
+) -> bool {
+    let patch_opt: Option<str> = try protocol.project_sync_worktree_location_patch(clear, mode, base_path)
+    let .Some(patch) = patch_opt else { return false }
+    ps_apply_update(mut s, mut c, project_id, patch, false, false, false, patch, "", ProjectSyncView {}, ProjectSyncView {})
+}
+
+/// Set or clear the base ref new worktrees fork from.
+pub fn ProjectSync.set_worktree_base_branch(
+    mut s: ProjectSync, mut c: Connection, project_id: str, clear: bool, branch: str,
+) -> bool {
+    let patch_opt: Option<str> = try protocol.project_sync_worktree_branch_patch(clear, branch)
+    let .Some(patch) = patch_opt else { return false }
+    ps_apply_update(mut s, mut c, project_id, patch, false, false, false, patch, "", ProjectSyncView {}, ProjectSyncView {})
+}
+
+/// Pin or unpin a branch at the top of the project's branch pickers.
+pub fn ProjectSync.toggle_pinned_branch(
+    mut s: ProjectSync, mut c: Connection, project_id: str, branch: str,
+) -> bool {
+    ps_owner_sync(mut s, mut c)
+    let found = ps_project_index(c, project_id)
+    let .Some(index) = found else { return false }
+    let current = protocol.project_sync_string_list(c.workspace.projects[index].raw.clone(), "pinnedBranches")
+    let next: Vec<str> = []
+    let removed = false
+    for i in 0..current.len() {
+        if current[i] == branch {
+            removed = true
+            continue
+        }
+        next.push(current[i].clone())
+    }
+    if !removed && !branch.is_empty() { next.push(branch.clone()) }
+    s.set_pinned_branches(mut c, project_id, next)
+}
+
+/// Replace a project's pinned branch list (empty clears it).
+pub fn ProjectSync.set_pinned_branches(
+    mut s: ProjectSync, mut c: Connection, project_id: str, branches: Vec<str>,
+) -> bool {
+    let patch_opt: Option<str> = try protocol.project_sync_pinned_branches_patch(branches)
+    let .Some(patch) = patch_opt else { return false }
+    ps_apply_update(mut s, mut c, project_id, patch, false, false, false, patch, "", ProjectSyncView {}, ProjectSyncView {})
+}
+
+priv fn ps_bool_maps_equal(a: [protocol.ProjectOptionsBoolField], b: [protocol.ProjectOptionsBoolField]) -> bool {
+    let unique: Vec<str> = []
+    for i in 0..a.len() {
+        if !unique.contains(a[i].id.clone()) { unique.push(a[i].id.clone()) }
+    }
+    for i in 0..b.len() {
+        if !unique.contains(b[i].id.clone()) { unique.push(b[i].id.clone()) }
+    }
+    for i in 0..unique.len() {
+        let id = unique[i].clone()
+        let va = a.any { field => field.id == id && field.value }
+        let fa = a.any { field => field.id == id && !field.value }
+        let vb = b.any { field => field.id == id && field.value }
+        let fb = b.any { field => field.id == id && !field.value }
+        let left_present = va || fa
+        let right_present = vb || fb
+        if left_present != right_present { return false }
+        if left_present && va != vb { return false }
+    }
+    true
+}
+
+/// Replace a project's whole plugin override map in one host write.
+pub fn ProjectSync.set_plugin_overrides(
+    mut s: ProjectSync, mut c: Connection, project_id: str,
+    overrides: Vec<protocol.ProjectOptionsBoolField>,
+) -> bool {
+    ps_owner_sync(mut s, mut c)
+    let found = ps_project_index(c, project_id)
+    let .Some(index) = found else { return false }
+    let row = project_sync_row(c.workspace.projects[index].clone())
+    if ps_bool_maps_equal(row.plugin_overrides, overrides) { return false }
+    let patch_opt: Option<str> = try protocol.project_sync_plugins_patch(overrides)
+    let .Some(patch) = patch_opt else { return false }
+    ps_apply_update(mut s, mut c, project_id, patch, false, false, false, patch, "", ProjectSyncView {}, ProjectSyncView {})
+}
+
+/// Set, clear (`None`) or toggle one plugin override for a project.
+pub fn ProjectSync.set_plugin_override(
+    mut s: ProjectSync, mut c: Connection, project_id: str, plugin_name: str, enabled: Option<bool>,
+) -> bool {
+    ps_owner_sync(mut s, mut c)
+    let found = ps_project_index(c, project_id)
+    let .Some(index) = found else { return false }
+    let current = project_sync_row(c.workspace.projects[index].clone()).plugin_overrides
+    let next: Vec<protocol.ProjectOptionsBoolField> = []
+    for i in 0..current.len() {
+        if current[i].id == plugin_name { continue }
+        next.push(current[i].clone())
+    }
+    if enabled is .Some(flag) {
+        next.push(protocol.ProjectOptionsBoolField { id: plugin_name.clone(), value: flag })
+    }
+    s.set_plugin_overrides(mut c, project_id, next)
+}
+
+/// Enable or disable one project. Hosted rows paint immediately and confirm on
+/// the owner; local rows apply and clean up immediately.
+pub fn ProjectSync.set_disabled(
+    mut s: ProjectSync, mut c: Connection, project_id: str, disabled: bool,
+    view: ProjectSyncView,
+) -> ProjectSyncView {
+    ps_owner_sync(mut s, mut c)
+    let found = ps_project_index(c, project_id)
+    let .Some(index) = found else { return view.clone() }
+    let row = project_sync_row(c.workspace.projects[index].clone())
+    if row.disabled == disabled { return view.clone() }
+    let wire = protocol.project_sync_disabled_patch(disabled)
+    let local = if disabled { wire.clone() } else { "{\"disabled\":null}" }
+    let thread_ids: Vec<str> = []
+    if disabled {
+        for thread in c.workspace.threads {
+            if thread.project == project_id { thread_ids.push(thread.id.clone()) }
+        }
+    }
+    let painted = if disabled { ps_view_remove_project(view, project_id, thread_ids) } else { view.clone() }
+    let hosted = !s.forwarded
+    let applied = ps_apply_update(
+        mut s, mut c, project_id, wire, true, disabled,
+        disabled, local, "", view, painted
+    )
+    if !applied { return view.clone() }
+    if disabled {
+        if !hosted { return painted }
+        if ps_find_edit(s, project_id).is_none() { return view.clone() }
+        return painted
+    }
+    view.clone()
+}
+
+/// Host-account override updates apply only after the owner accepts them and
+/// are serialized per project so rapid choices land in order.
+pub fn ProjectSync.set_gh_account(
+    mut s: ProjectSync, mut c: Connection, project_id: str, account: Option<protocol.AccountRef>,
+) -> u64 {
+    ps_owner_sync(mut s, mut c)
+    let found = ps_project_index(c, project_id)
+    let .Some(index) = found else { return 0 }
+    let source = c.workspace.projects[index].clone()
+    let row = project_sync_row(source)
+    let patch_opt: Option<str> = try protocol.project_sync_gh_account_patch(account)
+    let .Some(patch) = patch_opt else { return 0 }
+    if !ps_target(s, row) { return 0 }
+    let job_id = s.next_job
+    s.next_job += 1
+    if s.forwarded {
+        let patched = ps_apply_local_row(source, patch)
+        if patched is .Some(next) { let _ = ps_set_row_by_id(mut c, next) }
+        s.gh_results.push(ProjectSyncGhResult { job_id, project_id: project_id.clone(), ok: true })
+        return job_id
+    }
+    let host_project_id = project_sync_row_host_id(row)
+    s.gh_items.push(ProjectSyncGhItem {
+        job_id, project_id: project_id.clone(), host_project_id, account: account.clone()
+        host_id: c.host_id.clone(), nonce: c.nonce.clone(), endpoint: c.endpoint.clone()
+        epoch: c.epoch, generation: s.generation
+    })
+    ps_dispatch_gh_for(mut s, mut c, project_id)
+    job_id
+}
+
+fn ps_dispatch_gh_for(mut s: ProjectSync, mut c: Connection, project_id: str) {
+    // One in-flight update per project preserves choice order.
+    for i in 0..s.gh_items.len() {
+        if s.gh_items[i].project_id == project_id && s.gh_items[i].state == 1 { return }
+    }
+    let item_index = s.gh_items.find_index { item => item.project_id == project_id && item.state == 0 }
+    let .Some(index) = item_index else { return }
+    let item = s.gh_items[index].clone()
+    if item.generation != s.generation || item.host_id != c.host_id || item.epoch != c.epoch ||
+        item.nonce != c.nonce || item.endpoint != c.endpoint {
+        return
+    }
+    if c.phase != .Live {
+        let _ = s.gh_items.try_remove(index)
+        s.gh_results.push(ProjectSyncGhResult { job_id: item.job_id, project_id: item.project_id.clone(), ok: false })
+        ps_toast_danger(mut s, PROJECT_SYNC_CONNECTION_FAILED)
+        ps_dispatch_gh_for(mut s, mut c, project_id)
+        return
+    }
+    let patch_opt: Option<str> = try protocol.project_sync_gh_account_patch(item.account)
+    let .Some(patch) = patch_opt else {
+        let _ = s.gh_items.try_remove(index)
+        s.gh_results.push(ProjectSyncGhResult { job_id: item.job_id, project_id: item.project_id.clone(), ok: false })
+        ps_toast_danger(mut s, PROJECT_SYNC_SAVE_ERROR)
+        ps_dispatch_gh_for(mut s, mut c, project_id)
+        return
+    }
+    let body_opt: Option<str> = try protocol.project_options_update_body(item.host_project_id, patch)
+    let .Some(body) = body_opt else {
+        let _ = s.gh_items.try_remove(index)
+        s.gh_results.push(ProjectSyncGhResult { job_id: item.job_id, project_id: item.project_id.clone(), ok: false })
+        ps_toast_danger(mut s, PROJECT_SYNC_SAVE_ERROR)
+        ps_dispatch_gh_for(mut s, mut c, project_id)
+        return
+    }
+    let token_opt: Option<u64> = try c.request_json("project-command", Command { body })
+    let .Some(token) = token_opt else {
+        let _ = s.gh_items.try_remove(index)
+        s.gh_results.push(ProjectSyncGhResult { job_id: item.job_id, project_id: item.project_id.clone(), ok: false })
+        ps_toast_danger(mut s, PROJECT_SYNC_SAVE_ERROR)
+        ps_dispatch_gh_for(mut s, mut c, project_id)
+        return
+    }
+    s.gh_items[index].state = 1
+    s.gh_items[index].token = token
+}

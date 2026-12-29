@@ -1,0 +1,467 @@
+/// Project action wire serializers, row metadata helpers and response parsing
+/// shared by the project edit orchestration and project-group propagation.
+/// Every builder emits the exact host contract JSON; callers validate through
+/// the installed contract before sending.
+namespace protocol
+
+/// One project script action. `icon` preserves whether the source carried an
+/// icon field, so round-tripping a row never invents or drops the key.
+pub struct ProjectSyncScriptAction {
+    pub id: str = ""
+    pub name: str = ""
+    pub command: str = ""
+    pub icon: Option<str> = .None
+}
+
+/// Project scripts document. Optional fields keep their presence; actions are
+/// always serialized as an array because the host schema defaults them to [].
+pub struct ProjectSyncScripts {
+    pub present: bool = false
+    pub setup: Option<str> = .None
+    pub cleanup: Option<str> = .None
+    pub copy_patterns: Option<Vec<str>> = .None
+    pub actions: Vec<ProjectSyncScriptAction> = []
+}
+
+/// Search settings value passed to a project update patch.
+pub struct ProjectSyncSearchSettings {
+    pub has_use_ignore: bool = false
+    pub use_ignore_files: bool = false
+    pub has_exclude: bool = false
+    pub exclude: Vec<ProjectOptionsBoolField> = []
+}
+
+/// One compare-and-set project MCP server mutation. `expected` null means the
+/// row must be absent; `desired` null removes the row.
+pub struct ProjectSyncMcpChange {
+    pub server_id: str = ""
+    pub expected: Option<McpServer> = .None
+    pub desired: Option<McpServer> = .None
+}
+
+priv fn ps_opt_string(row: std.json.Cursor, key: str) -> Option<str> fails { std.json.Bad } {
+    let .Some(child) = row.get_field(key)? else { return .None }
+    if child.kind()? is .Null { return .None }
+    .Some(child.as_str()?)
+}
+
+priv fn ps_string_list(row: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
+    let result: Vec<str> = []
+    let list = row
+    while list.next_elem()? is .Some(entry) {
+        if result.len() >= 4096 { break }
+        if entry.kind()? is .Str { result.push(entry.as_str()?) }
+    }
+    move result
+}
+
+priv fn ps_script_actions(row: std.json.Cursor) -> Vec<ProjectSyncScriptAction> fails { std.json.Bad } {
+    let result: Vec<ProjectSyncScriptAction> = []
+    let list = row
+    while list.next_elem()? is .Some(entry) {
+        if result.len() >= 500 { break }
+        if !(entry.kind()? is .Object) { continue }
+        let icon: Option<str> = .None
+        if entry.get_field("icon")? is .Some(field) {
+            if field.kind()? is .Str { icon = .Some(field.as_str()?) }
+        }
+        result.push(ProjectSyncScriptAction {
+            id: entry.str_or("id", "")?
+            name: entry.str_or("name", "")?
+            command: entry.str_or("command", "")?
+            icon: move icon
+        })
+    }
+    move result
+}
+
+priv fn ps_parse_scripts(raw: str) -> ProjectSyncScripts fails { std.json.Bad } {
+    let result = ProjectSyncScripts {}
+    if raw.is_empty() || raw.len() > 4194304 { return move result }
+    let row = std.json.Cursor.new(raw)
+    if !(row.kind()? is .Object) { return move result }
+    if row.opt_field("scripts")? is .Some(scripts) {
+        if scripts.kind()? is .Object {
+            result.present = true
+            let setup = ps_opt_string(scripts, "setupScript")?
+            result.setup = move setup
+            let cleanup = ps_opt_string(scripts, "cleanupScript")?
+            result.cleanup = move cleanup
+            let copy_opt = scripts.opt_field("worktreeCopyPatterns")?
+            if copy_opt is .Some(copy) {
+                if copy.kind()? is .Array {
+                    let patterns = ps_string_list(copy)?
+                    result.copy_patterns = .Some(move patterns)
+                }
+            }
+            let actions_opt = scripts.opt_field("actions")?
+            if actions_opt is .Some(actions) {
+                if actions.kind()? is .Array {
+                    let items = ps_script_actions(actions)?
+                    result.actions = move items
+                }
+            }
+        }
+    }
+    move result
+}
+
+/// Parse the optional `scripts` document of a project row. Malformed optional
+/// metadata degrades to an empty document instead of hiding the row.
+pub fn project_sync_parse_scripts(raw: str) -> ProjectSyncScripts {
+    let parsed: Option<ProjectSyncScripts> = try ps_parse_scripts(raw)
+    parsed ?? ProjectSyncScripts {}
+}
+
+/// Exact scripts document JSON, including only present optional fields.
+pub fn project_sync_scripts_json(scripts: ProjectSyncScripts) -> str {
+    let out = "{\"actions\":["
+    for i in 0..scripts.actions.len() {
+        let action = scripts.actions[i].clone()
+        if i > 0 { out.push(",") }
+        out.push("{\"id\":${std.json.encode(action.id)},\"name\":${std.json.encode(action.name)},\"command\":${std.json.encode(action.command)}")
+        if action.icon is .Some(icon) { out.push(",\"icon\":${std.json.encode(icon)}") }
+        out.push("}")
+    }
+    out.push("]")
+    if scripts.setup is .Some(value) { out.push(",\"setupScript\":${std.json.encode(value)}") }
+    if scripts.cleanup is .Some(value) { out.push(",\"cleanupScript\":${std.json.encode(value)}") }
+    if scripts.copy_patterns is .Some(patterns) {
+        out.push(",\"worktreeCopyPatterns\":${std.json.encode(patterns)}")
+    }
+    out.push("}")
+    move out
+}
+
+/// `{"scripts":{...}}` update patch with action minimums enforced.
+pub fn project_sync_scripts_patch(scripts: ProjectSyncScripts) -> str fails { Rejection } {
+    if scripts.actions.len() > 500 { fail .Limit }
+    for i in 0..scripts.actions.len() {
+        let action = scripts.actions[i].clone()
+        if action.id.is_empty() || action.name.is_empty() || action.command.is_empty() { fail .Invalid }
+        if action.id.len() > 4096 || action.name.len() > 4096 || action.command.len() > 1048576 { fail .Limit }
+    }
+    if scripts.setup is .Some(value) { if value.len() > 1048576 { fail .Limit } }
+    if scripts.cleanup is .Some(value) { if value.len() > 1048576 { fail .Limit } }
+    if scripts.copy_patterns is .Some(patterns) {
+        if patterns.len() > 4096 { fail .Limit }
+        for i in 0..patterns.len() { if patterns[i].is_empty() { fail .Invalid } }
+    }
+    "{\"scripts\":${project_sync_scripts_json(scripts)}}"
+}
+
+/// Update patch setting or clearing (JSON null) a project's custom icon.
+pub fn project_sync_icon_patch(icon: Option<str>) -> str fails { Rejection } {
+    if icon is .Some(value) {
+        if !value.is_empty() { return project_options_icon_patch(value, false)? }
+    }
+    project_options_icon_patch("", true)?
+}
+
+/// Update patch replacing the whole plugin override map (null clears it).
+pub fn project_sync_plugins_patch(overrides: Vec<ProjectOptionsBoolField>) -> str fails { Rejection } {
+    if overrides.len() > 4096 { fail .Limit }
+    if overrides.is_empty() { return project_options_plugins_patch(true, [])? }
+    project_options_plugins_patch(false, overrides)?
+}
+
+/// Update patch replacing a project's search settings (null clears them).
+pub fn project_sync_search_patch(clear: bool, settings: ProjectSyncSearchSettings) -> str fails { Rejection } {
+    if clear { return project_options_search_patch(true, .None, [])? }
+    let preference: Option<bool> = if settings.has_use_ignore { .Some(settings.use_ignore_files) } else { .None }
+    let exclude: Vec<ProjectOptionsBoolField> = if settings.has_exclude { settings.exclude.clone() } else { [] }
+    project_options_search_patch(false, preference, exclude)?
+}
+
+/// Update patch setting or clearing a project's worktree location override.
+pub fn project_sync_worktree_location_patch(clear: bool, mode: str, base_path: str) -> str fails { Rejection } {
+    project_options_worktree_location_patch(clear, mode, base_path)?
+}
+
+/// Update patch setting or clearing a project's worktree base branch.
+pub fn project_sync_worktree_branch_patch(clear: bool, branch: str) -> str fails { Rejection } {
+    if !clear && branch.is_empty() { fail .Invalid }
+    project_options_worktree_branch_patch(if clear { "" } else { branch })?
+}
+
+/// Update patch setting or clearing pinned branches (empty clears).
+pub fn project_sync_pinned_branches_patch(branches: Vec<str>) -> str fails { Rejection } {
+    if branches.len() > 4096 { fail .Limit }
+    if branches.is_empty() { return "{\"pinnedBranches\":null}" }
+    for i in 0..branches.len() {
+        if branches[i].is_empty() || branches[i].len() > 4096 { fail .Invalid }
+    }
+    "{\"pinnedBranches\":${std.json.encode(branches)}}"
+}
+
+/// Update patch setting or clearing a project's GitHub account override.
+pub fn project_sync_gh_account_patch(account: Option<AccountRef>) -> str fails { Rejection } {
+    let .Some(value) = account else { return "{\"ghAccount\":null}" }
+    if value.host.is_empty() || value.login.is_empty() || value.host.len() > 512 || value.login.len() > 512 {
+        fail .Invalid
+    }
+    "{\"ghAccount\":{\"host\":${std.json.encode(value.host)},\"login\":${std.json.encode(value.login)}}}"
+}
+
+/// Update patch toggling the project disabled flag.
+pub fn project_sync_disabled_patch(disabled: bool) -> str {
+    "{\"disabled\":${if disabled { "true" } else { "false" }}}"
+}
+
+/// Apply an optimistic local patch to a project row. Top-level JSON null
+/// removes the field; every other value replaces or appends it in place.
+pub fn project_sync_apply_local_patch(base_json: str, patch_json: str) -> str {
+    let fields = json_fields(base_json)
+    let patch = json_fields(patch_json)
+    patch.for_each { key, value =>
+        if value == "null" {
+            let _ = fields.remove(key.clone())
+        } else {
+            fields.insert(key.clone(), value.clone())
+        }
+    }
+    encode_json_fields(fields)
+}
+
+/// Top-level fields of one local update patch, in their original order.
+pub fn project_sync_patch_fields(patch_json: str) -> Vec<str> {
+    let patch = json_fields(patch_json)
+    let out: Vec<str> = []
+    patch.for_each { key, value =>
+        let _ = value
+        out.push(key.clone())
+    }
+    move out
+}
+
+/// Apply one local patch while leaving observed-fresher fields untouched.
+pub fn project_sync_apply_local_patch_excluding(
+    base_json: str, patch_json: str, excluded: Vec<str>,
+) -> str {
+    let fields = json_fields(base_json)
+    let patch = json_fields(patch_json)
+    patch.for_each { key, value =>
+        if !excluded.contains(key.clone()) {
+            if value == "null" {
+                let _ = fields.remove(key.clone())
+            } else {
+                fields.insert(key.clone(), value.clone())
+            }
+        }
+    }
+    encode_json_fields(fields)
+}
+
+/// Semantic equality of one top-level field in two project rows.
+pub fn project_sync_field_equals(a_raw: str, b_raw: str, field: str) -> bool {
+    let parsed: Option<bool> = try ps_field_equals(a_raw, b_raw, field)
+    parsed ?? false
+}
+
+priv fn ps_field_equals(a_raw: str, b_raw: str, field: str) -> bool fails { std.json.Bad } {
+    let left = std.json.Cursor.new(a_raw)
+    let right = std.json.Cursor.new(b_raw)
+    if !(left.kind()? is .Object) || !(right.kind()? is .Object) { return false }
+    let left_value = left.get_field(field)?
+    let right_value = right.get_field(field)?
+    let .Some(lv) = left_value else { return right_value.is_none() }
+    let .Some(rv) = right_value else { return false }
+    ps_json_value_equal(lv, rv)?
+}
+
+priv fn ps_json_value_equal(a: std.json.Cursor, b: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let kind = a.kind()?
+    if b.kind()? != kind { return false }
+    match kind {
+        .Null => true
+        .Bool => a.as_bool()? == b.as_bool()?
+        .Number => a.as_f64()? == b.as_f64()?
+        .Str => a.as_str()? == b.as_str()?
+        .Array => {
+            let source = a
+            let to = b
+            while source.next_elem()? is .Some(item) {
+                let .Some(other) = to.next_elem()? else { return false }
+                if !ps_json_value_equal(item, other)? { return false }
+            }
+            to.next_elem()?.is_none()
+        }
+        .Object => {
+            let source = a
+            let to = b
+            let keys = Set.new<str>()
+            while source.next_field()? is .Some(entry) {
+                let key = entry.key_str()?
+                let .Some(other) = to.get_field(key.clone())? else { return false }
+                if !keys.insert(key.clone()) || !ps_json_value_equal(entry.value, other)? { return false }
+            }
+            while to.next_field()? is .Some(entry) {
+                if !keys.remove(entry.key_str()?) { return false }
+            }
+            keys.is_empty()
+        }
+    }
+}
+
+/// JSON array of MCP servers in canonical host field order.
+pub fn project_sync_mcp_array_json(servers: Vec<McpServer>) -> str {
+    let out = "["
+    for i in 0..servers.len() {
+        if i > 0 { out.push(",") }
+        out.push(mcp_server_json(servers[i].clone()))
+    }
+    out.push("]")
+    move out
+}
+
+/// Exact `{"mcpServers":[...]}` local patch for a project row (null clears).
+pub fn project_sync_mcp_servers_patch(servers: Vec<McpServer>) -> str {
+    if servers.is_empty() { return "{\"mcpServers\":null}" }
+    "{\"mcpServers\":${project_sync_mcp_array_json(servers)}}"
+}
+
+/// Path of the private project settings read owned by `project_id`.
+pub fn project_sync_project_settings_path(project_id: str) -> str {
+    if project_id.is_empty() { return "" }
+    "/api/projects/${encode_param(project_id)}/settings"
+}
+
+/// Compare-and-set command body for one project MCP server row.
+pub fn project_sync_mcp_conditional_body(
+    project_id: str, server_id: str,
+    expected: Option<McpServer>, desired: Option<McpServer>,
+) -> str fails { Rejection } {
+    if project_id.is_empty() || server_id.is_empty() { fail .Invalid }
+    mcp_command_conditional(McpScope { project_id: project_id.clone() }, server_id, expected, desired)
+}
+
+/// Changed rows to send for one project MCP save: upserts in desired order,
+/// then removals in previous order. Equality uses canonical serialization.
+pub fn project_sync_mcp_changes(
+    mcp_servers: Vec<McpServer>, previous: Vec<McpServer>,
+) -> Vec<ProjectSyncMcpChange> {
+    let changes: Vec<ProjectSyncMcpChange> = []
+    for i in 0..mcp_servers.len() {
+        let server = mcp_servers[i].clone()
+        let found: Option<u64> = previous.find_index { row => row.id == server.id }
+        if found is .Some(index) {
+            let before = previous[index].clone()
+            if mcp_server_json(before) != mcp_server_json(server) {
+                changes.push(ProjectSyncMcpChange {
+                    server_id: server.id.clone(), expected: .Some(before), desired: .Some(server)
+                })
+            }
+        } else {
+            changes.push(ProjectSyncMcpChange {
+                server_id: server.id.clone(), expected: .None, desired: .Some(server)
+            })
+        }
+    }
+    for i in 0..previous.len() {
+        let before = previous[i].clone()
+        let kept = mcp_servers.any { row => row.id == before.id }
+        if !kept {
+            changes.push(ProjectSyncMcpChange {
+                server_id: before.id.clone(), expected: .Some(before), desired: .None
+            })
+        }
+    }
+    move changes
+}
+
+/// Extract the raw `projects` array returned by a project command.
+pub fn project_sync_command_projects(data: str) -> str fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(data)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let projects = row.field("projects")?
+    if !(projects.kind()? is .Array) { fail .Invalid }
+    let bytes = projects.raw()?
+    let raw = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => fail .Invalid }
+    move raw
+}
+
+/// Extract the optional affected raw `project` object from a command reply.
+pub fn project_sync_command_project(data: str) -> Option<str> {
+    let parsed: Option<str> = ps_command_project(data) catch { std.json.Bad { .. } | Rejection.Invalid | Rejection.Version | Rejection.Scopes | Rejection.Grant | Rejection.Stale | Rejection.Limit | Rejection.Transport => .None }
+    parsed
+}
+
+priv fn ps_command_project(data: str) -> Option<str> fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(data)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let .Some(project) = row.opt_field("project")? else { return .None }
+    if project.kind()? is .Null { return .None }
+    if !(project.kind()? is .Object) { fail .Invalid }
+    let bytes = project.raw()?
+    let raw = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => fail .Invalid }
+    .Some(move raw)
+}
+
+/// Read a boolean-map field (`pluginOverrides`/`exclude`) from a project row.
+pub fn project_sync_bool_map(raw: str, field: str) -> Vec<ProjectOptionsBoolField> {
+    let parsed: Option<Vec<ProjectOptionsBoolField>> = ps_bool_map(raw, field) catch { std.json.Bad { .. } => .None }
+    parsed ?? []
+}
+
+priv fn ps_bool_map(raw: str, field: str) -> Option<Vec<ProjectOptionsBoolField>> fails { std.json.Bad } {
+    if raw.is_empty() || raw.len() > 4194304 { return .None }
+    let row = std.json.Cursor.new(raw)
+    if !(row.kind()? is .Object) { return .None }
+    let .Some(map) = row.opt_field(field)? else { return .None }
+    if !(map.kind()? is .Object) { return .None }
+    let result: Vec<ProjectOptionsBoolField> = []
+    while map.next_field()? is .Some(entry) {
+        if result.len() >= 4096 { break }
+        if entry.value.kind()? is .Bool {
+            result.push(ProjectOptionsBoolField { id: entry.key_str()?, value: entry.value.as_bool()? })
+        }
+    }
+    .Some(move result)
+}
+
+/// Raw JSON text of a top-level field ("null" when absent, null or malformed).
+pub fn project_sync_field_raw(raw: str, field: str) -> str {
+    let parsed: Option<str> = ps_field_raw(raw, field) catch { std.json.Bad { .. } => .None }
+    parsed ?? "null"
+}
+
+priv fn ps_field_raw(raw: str, field: str) -> Option<str> fails { std.json.Bad } {
+    if raw.is_empty() || raw.len() > 4194304 { return .None }
+    let row = std.json.Cursor.new(raw)
+    if !(row.kind()? is .Object) { return .None }
+    let .Some(value) = row.opt_field(field)? else { return .None }
+    if value.kind()? is .Null { return .Some("null") }
+    let bytes = value.raw()?
+    let text = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => return .None }
+    .Some(move text)
+}
+
+/// Whether a project row carries the named top-level non-null field.
+pub fn project_sync_row_has(raw: str, field: str) -> bool {
+    if raw.is_empty() { return false }
+    let found: Option<bool> = ps_row_has(raw, field) catch { std.json.Bad { .. } => .None }
+    found ?? false
+}
+
+priv fn ps_row_has(raw: str, field: str) -> Option<bool> fails { std.json.Bad } {
+    let row = std.json.Cursor.new(raw)
+    if !(row.kind()? is .Object) { return .Some(false) }
+    let .Some(value) = row.opt_field(field)? else { return .Some(false) }
+    if value.kind()? is .Null { return .Some(false) }
+    .Some(true)
+}
+
+/// Ids of a boolean-set serialized as a string list field (pinned branches).
+pub fn project_sync_string_list(raw: str, field: str) -> Vec<str> {
+    let parsed: Option<Vec<str>> = ps_row_string_list(raw, field) catch { std.json.Bad { .. } => .None }
+    parsed ?? []
+}
+
+priv fn ps_row_string_list(raw: str, field: str) -> Option<Vec<str>> fails { std.json.Bad } {
+    if raw.is_empty() || raw.len() > 4194304 { return .None }
+    let row = std.json.Cursor.new(raw)
+    if !(row.kind()? is .Object) { return .None }
+    let .Some(list) = row.opt_field(field)? else { return .None }
+    if !(list.kind()? is .Array) { return .None }
+    .Some(ps_string_list(list)?)
+}

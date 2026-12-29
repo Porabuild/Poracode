@@ -1,0 +1,258 @@
+namespace state
+
+/// Reconcile receipts, stale epochs, queued writes and reloads, and return the
+/// possibly restored view.
+pub fn ProjectSync.reconcile(
+    mut s: ProjectSync, mut c: Connection, servers: [WorkspacePickerServer],
+    mut view: ProjectSyncView,
+) -> ProjectSyncView {
+    ps_owner_sync(mut s, mut c)
+    // Observe host rows that changed independently while optimistic edits wait.
+    for i in 0..s.edits.len() {
+        ps_refresh_edit_base(mut s, mut c, i)
+    }
+    // Stale-epoch/owner pending commands fail without applying a late reply.
+    let i = 0u64
+    while i < s.pending.len() {
+        let op = s.pending[i].clone()
+        let current = op.generation == s.generation && op.host_id == c.host_id &&
+            op.nonce == c.nonce && op.endpoint == c.endpoint && op.epoch == c.epoch
+        if !current {
+            let _ = s.pending.try_remove(i)
+            c.retire_epoch(op.token,op.epoch)
+            s.stale_rejections += 1
+            view = ps_fail_pending(mut s, mut c, servers, view, op)
+            continue
+        }
+        let receipt = c.receipt(op.token)
+        let .Some(reply) = receipt else { i += 1; continue }
+        let _ = s.pending.try_remove(i)
+        match op.kind {
+            .Update => view = ps_finish_update(mut s, mut c, servers, view, op, reply)
+            .Relocate => ps_finish_relocate(mut s, mut c, op, reply)
+            .Remove => view = ps_finish_remove(mut s, mut c, op, reply, view)
+        }
+    }
+    // GH account queue: serialized per project and fenced by owner epoch.
+    let gi = 0u64
+    while gi < s.gh_items.len() {
+        let item = s.gh_items[gi].clone()
+        let current = item.generation == s.generation && item.host_id == c.host_id &&
+            item.nonce == c.nonce && item.endpoint == c.endpoint && item.epoch == c.epoch
+        if !current {
+            let _ = s.gh_items.try_remove(gi)
+            c.retire_epoch(item.token,item.epoch)
+            s.gh_results.push(ProjectSyncGhResult { job_id: item.job_id, project_id: item.project_id.clone(), ok: false })
+            s.stale_rejections += 1
+            ps_toast_danger(mut s, PROJECT_SYNC_CONNECTION_FAILED)
+            continue
+        }
+        if item.state != 1 { gi += 1; continue }
+        let receipt = c.receipt(item.token)
+        let .Some(reply) = receipt else { gi += 1; continue }
+        let _ = s.gh_items.try_remove(gi)
+        if reply.ok() {
+            let patch_opt: Option<str> = try protocol.project_sync_gh_account_patch(item.account)
+            let patch = patch_opt ?? ""
+            if !patch.is_empty() {
+                let lookup = ps_project_index(c, item.project_id)
+                if lookup is .Some(index) {
+                    let patched = ps_apply_local_row(c.workspace.projects[index].clone(), patch)
+                    if patched is .Some(next) { ps_set_row(mut c, index, next) }
+                }
+            }
+            s.gh_results.push(ProjectSyncGhResult { job_id: item.job_id, project_id: item.project_id.clone(), ok: true })
+            s.last_error = ""
+        } else {
+            s.gh_results.push(ProjectSyncGhResult { job_id: item.job_id, project_id: item.project_id.clone(), ok: false })
+            ps_toast_danger(mut s, ps_receipt_message(reply))
+        }
+    }
+    ps_dispatch_gh_all(mut s, mut c)
+    // MCP jobs: command steps then confirmed-list reload.
+    let mi = 0u64
+    while mi < s.mcp_jobs.len() {
+        let job = s.mcp_jobs[mi].clone()
+        let current = job.generation == s.generation && job.host_id == c.host_id &&
+            job.nonce == c.nonce && job.endpoint == c.endpoint && job.epoch == c.epoch
+        if !current {
+            c.retire_epoch(job.token,job.epoch)
+            s.stale_rejections += 1
+            if job.phase != 2 && !s.mcp_jobs[mi].failed {
+                s.mcp_jobs[mi].failed = true
+                s.mcp_jobs[mi].error = PROJECT_SYNC_CONNECTION_FAILED
+            }
+            ps_finish_mcp_job(mut s, mi)
+            continue
+        }
+        if job.phase == 1 {
+            let receipt = c.receipt(job.token)
+            let .Some(reply) = receipt else { mi += 1; continue }
+            if reply.ok() {
+                s.mcp_jobs[mi].next_change = job.next_change + 1
+                s.mcp_jobs[mi].phase = 0
+                s.mcp_jobs[mi].token = 0
+                if s.mcp_jobs[mi].next_change >= s.mcp_jobs[mi].changes.len() {
+                    s.mcp_jobs[mi].next_change = s.mcp_jobs[mi].changes.len()
+                }
+                continue
+            }
+            let conflict = reply.error == "mcp_project_edit_conflict"
+            let message = if conflict { PROJECT_SYNC_MCP_CHANGED.clone() } else { ps_receipt_message(reply) }
+            ps_mcp_fail(mut s, mi, message, reply.error, reply.code, conflict)
+            s.mcp_jobs[mi].next_change = job.changes.len()
+            s.mcp_jobs[mi].phase = 0
+            s.mcp_jobs[mi].token = 0
+            continue
+        }
+        if job.phase == 2 {
+            let receipt = c.receipt(job.token)
+            let .Some(reply) = receipt else { mi += 1; continue }
+            if reply.ok() {
+                let servers_opt: Option<Vec<protocol.McpServer>> = try protocol.mcp_project_servers(reply.data)
+                if servers_opt is .Some(loaded_servers) {
+                    let lookup = ps_project_index(c, job.project_id)
+                    if lookup is .Some(index) {
+                        let source = c.workspace.projects[index].clone()
+                        let has_field = project_sync_row_has_mcp_servers(source.raw)
+                        if !loaded_servers.is_empty() || has_field {
+                            let patch = protocol.project_sync_mcp_servers_patch(loaded_servers)
+                            let patched = ps_apply_local_row(source, patch)
+                            if patched is .Some(next) { ps_set_row(mut c, index, next) }
+                        }
+                    }
+                }
+            }
+            ps_finish_mcp_job(mut s, mi)
+            continue
+        }
+        mi += 1
+    }
+    ps_dispatch_mcp_jobs(mut s, mut c)
+    // Newly unblocked optimistic edits.
+    let ei = 0u64
+    while ei < s.edits.len() {
+        let project_id = s.edits[ei].project_id.clone()
+        ps_dispatch_edit(mut s, mut c, project_id)
+        ei += 1
+    }
+    view.clone()
+}
+
+priv fn ps_fail_pending(
+    mut s: ProjectSync, mut c: Connection, servers: [WorkspacePickerServer],
+    view: ProjectSyncView, op: ProjectSyncPending,
+) -> ProjectSyncView {
+    match op.kind {
+        .Update => {
+            let edit_index_opt = ps_find_edit(s, op.project_id)
+            let restore_view = false
+            let previous_view = ProjectSyncView {}
+            let painted_view = ProjectSyncView {}
+            if edit_index_opt is .Some(edit_index) {
+                let entry_index_opt = s.edits[edit_index].entries.find_index { entry => entry.revision == op.revision }
+                if entry_index_opt is .Some(entry_index) {
+                    let entry = s.edits[edit_index].entries[entry_index].clone()
+                    if entry.changes_view {
+                        restore_view = true
+                        previous_view = entry.previous_view.clone()
+                        painted_view = entry.painted_view.clone()
+                    }
+                    let _ = s.edits[edit_index].entries.try_remove(entry_index)
+                    ps_restore_edit_after_remove(mut s, mut c, edit_index)
+                }
+            }
+            ps_toast_danger(mut s, PROJECT_SYNC_CONNECTION_FAILED)
+            if restore_view && view == painted_view { return previous_view }
+            view.clone()
+        }
+        .Relocate => {
+            ps_toast_danger(mut s, PROJECT_SYNC_CONNECTION_FAILED)
+            view.clone()
+        }
+        .Remove => {
+            ps_toast_danger(mut s, PROJECT_SYNC_CONNECTION_FAILED)
+            if op.finalized { return view.clone() }
+            let entry_index = s.removals.entries.find_index { entry => entry.project.id == op.project_id }
+            if entry_index is .Some(i) {
+                let index = s.removals.entries[i].index
+                let restored = project_sync_cancel_removal(mut s.removals, op.project_id)
+                if restored is .Some(row) {
+                    let overlayed = ps_apply_edits_to_row(s, row)
+                    ps_insert_project(mut c, index, move overlayed)
+                    c.revision += 1
+                    if view == op.painted_view { return op.previous_view.clone() }
+                }
+            }
+            view.clone()
+        }
+    }
+}
+
+priv fn ps_dispatch_gh_all(mut s: ProjectSync, mut c: Connection) {
+    let ids: Vec<str> = []
+    for i in 0..s.gh_items.len() {
+        let id = s.gh_items[i].project_id.clone()
+        if !ids.contains(id.clone()) { ids.push(move id) }
+    }
+    for i in 0..ids.len() {
+        ps_dispatch_gh_for(mut s, mut c, ids[i].clone())
+    }
+}
+
+/// Apply shell-owned surface cleanup effects to the portable terminal scope,
+/// panel state and file editor. Returns whether anything changed.
+/// Apply one surface cleanup effect to the portable terminal, panel and editor.
+pub fn project_sync_apply_surface_effect(
+    effect: ProjectSyncEffect, mut terminal: PaneFocusTerminalScope,
+    mut panel: PaneFocusPanelState, mut editor: FileTabs,
+) -> bool {
+    match effect.kind {
+        .CloseProjectTerminal => {
+            if terminal.source == .Project {
+                if terminal.active_project_id is .Some(active) && active == effect.project_id {
+                    terminal.close_panel()
+                    return true
+                }
+            }
+            false
+        }
+        .ClearGitReview => {
+            let matched = false
+            if panel.git_review_context is .Some(ctx) {
+                if ctx.project_id == effect.project_id { matched = true }
+            }
+            if matched {
+                let _ = pane_focus_set_git_overlay_open(mut panel, false)
+                let _ = pane_focus_set_git_review_context(mut panel, .None)
+            }
+            matched
+        }
+        .ClearFilesPanel => {
+            let matched = false
+            if panel.files_panel_context is .Some(ctx) {
+                if ctx.project_id == effect.project_id { matched = true }
+            }
+            if matched {
+                let _ = pane_focus_set_files_panel_context(mut panel, .None)
+                editor.clear_session()
+            }
+            matched
+        }
+        _ => false
+    }
+}
+
+/// Apply every surface cleanup effect in order; returns whether anything changed.
+pub fn project_sync_apply_surface_effects(
+    effects: [ProjectSyncEffect], mut terminal: PaneFocusTerminalScope,
+    mut panel: PaneFocusPanelState, mut editor: FileTabs,
+) -> bool {
+    let changed = false
+    for i in 0..effects.len() {
+        if project_sync_apply_surface_effect(
+            effects[i].clone(), mut terminal, mut panel, mut editor
+        ) { changed = true }
+    }
+    changed
+}

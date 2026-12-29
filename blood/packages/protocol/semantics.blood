@@ -106,6 +106,10 @@ priv fn validate_extra(s: Schema, name: str, row: std.json.Cursor) -> bool fails
         "git.delete-branch.remote-cannot-have-owner" => !command_has(row, "remote")? || !command_has(row, "expectedOwnerToken")?
         "git.remove-worktree.owner-requires-branch" => !command_has(row, "expectedOwnerToken")? || command_has(row, "expectedBranch")?
         "mcp.reserved-name" => {
+            // The structural rule has already matched a declared variant.
+            // A null compare-and-set side has no server name. Every object
+            // still passes the reserved-name check, including both CAS sides.
+            if row.kind()? is .Null {return true}
             let text = std.text.lower(trim_js(row.str_or("name", "")?))
             text != "browser" && text != "crossagents" && text != "chrome" && text != "computer_use" && text != "poracode"
         }

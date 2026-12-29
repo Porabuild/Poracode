@@ -1,0 +1,120 @@
+namespace protocol
+
+priv fn pst_same_json(a: str, b: str) -> bool {
+    let left: Option<std.json.Value> = try std.json.Value.parse(a)
+    let right: Option<std.json.Value> = try std.json.Value.parse(b)
+    match left {
+        .Some(l) => match right {
+            .Some(r) => l.encode() == r.encode()
+            .None => false
+        }
+        .None => false
+    }
+}
+
+test "project-sync-scripts: parse, serialize and patch preserve optional fields" {
+    let raw = r#"{"id":"p1","name":"App","location":{"kind":"posix","path":"/r"},"scripts":{"setupScript":"bun install","worktreeCopyPatterns":[".env"],"actions":[{"id":"a","name":"Test","command":"bun test","icon":"play"},{"id":"b","name":"Build","command":"bun run build"}]}}"#
+    let scripts = project_sync_parse_scripts(raw)
+    assert scripts.present && scripts.setup == .Some("bun install")
+    assert scripts.cleanup.is_none() && scripts.copy_patterns == .Some([".env"])
+    assert scripts.actions.len() == 2 && scripts.actions[0].icon == .Some("play") && scripts.actions[1].icon.is_none()
+    let patch = project_sync_scripts_patch(scripts)?
+    assert pst_same_json(patch, r#"{"scripts":{"actions":[{"id":"a","name":"Test","command":"bun test","icon":"play"},{"id":"b","name":"Build","command":"bun run build"}],"setupScript":"bun install","worktreeCopyPatterns":[".env"]}}"#)
+    let malformed = project_sync_parse_scripts(r#"{"scripts":[1]}"#)
+    assert !malformed.present && malformed.actions.is_empty()
+
+    let minimal = ProjectSyncScripts { present: true, actions: [ProjectSyncScriptAction { id: "a", name: "Only", command: "true" }] }
+    assert pst_same_json(project_sync_scripts_patch(minimal)?, r#"{"scripts":{"actions":[{"id":"a","name":"Only","command":"true"}]}}"#)
+    let invalid = ProjectSyncScripts { present: true, actions: [ProjectSyncScriptAction { id: "", name: "X", command: "y" }] }
+    let rejected: Option<str> = try project_sync_scripts_patch(invalid)
+    assert rejected.is_none()
+}
+
+test "project-sync-patches: exact update fields for icon, plugins, search, worktree, branches, gh and disabled" {
+    assert project_sync_icon_patch(.Some("lucide:rocket"))? == r#"{"icon":"lucide:rocket"}"#
+    assert project_sync_icon_patch(.None)? == r#"{"icon":null}"#
+    assert project_sync_icon_patch(.Some(""))? == r#"{"icon":null}"#
+    let fields: Vec<ProjectOptionsBoolField> = [ProjectOptionsBoolField { id: "browser", value: false }, ProjectOptionsBoolField { id: "github", value: true }]
+    assert project_sync_plugins_patch(fields)? == r#"{"pluginOverrides":{"browser":false,"github":true}}"#
+    let empty_plugins: Vec<ProjectOptionsBoolField> = []
+    assert project_sync_plugins_patch(empty_plugins)? == r#"{"pluginOverrides":null}"#
+    let search = ProjectSyncSearchSettings { has_use_ignore: true, use_ignore_files: false, has_exclude: true, exclude: [ProjectOptionsBoolField { id: "dist/**", value: true }] }
+    assert pst_same_json(project_sync_search_patch(false, search)?, r#"{"searchSettings":{"useIgnoreFiles":false,"exclude":{"dist/**":true}}}"#)
+    assert project_sync_search_patch(true, ProjectSyncSearchSettings {})? == r#"{"searchSettings":null}"#
+    assert pst_same_json(project_sync_worktree_location_patch(false, "project-relative", "")?, r#"{"worktreeLocation":{"mode":"project-relative"}}"#)
+    assert project_sync_worktree_location_patch(true, "", "")? == r#"{"worktreeLocation":null}"#
+    assert project_sync_worktree_branch_patch(false, "develop")? == r#"{"worktreeBaseBranch":"develop"}"#
+    assert project_sync_worktree_branch_patch(true, "")? == r#"{"worktreeBaseBranch":null}"#
+    let branch_missing: Option<str> = try project_sync_worktree_branch_patch(false, "")
+    assert branch_missing.is_none()
+    assert project_sync_pinned_branches_patch(["main", "release"])? == r#"{"pinnedBranches":["main","release"]}"#
+    let no_branches: Vec<str> = []
+    assert project_sync_pinned_branches_patch(no_branches)? == r#"{"pinnedBranches":null}"#
+    let account = AccountRef { host: "github.com", login: "octocat" }
+    assert project_sync_gh_account_patch(.Some(account))? == r#"{"ghAccount":{"host":"github.com","login":"octocat"}}"#
+    assert project_sync_gh_account_patch(.None)? == r#"{"ghAccount":null}"#
+    assert project_sync_disabled_patch(true) == r#"{"disabled":true}"#
+    assert project_sync_disabled_patch(false) == r#"{"disabled":false}"#
+}
+
+test "project-sync-row-patch: local patches set fields and null deletes them while preserving siblings" {
+    let base = r#"{"id":"p1","name":"Old","disabled":true,"icon":"old","scripts":{"actions":[]},"location":{"kind":"posix","path":"/r"},"createdAt":"2026-08-02T00:00:00.000Z"}"#
+    let patched = project_sync_apply_local_patch(base, r#"{"name":"New","icon":null,"disabled":null}"#)
+    assert !project_sync_row_has(patched, "icon") && !project_sync_row_has(patched, "disabled")
+    assert project_sync_row_has(patched, "scripts") && project_sync_field_raw(patched, "name") == "\"New\""
+    let plugins = project_sync_bool_map(r#"{"pluginOverrides":{"browser":true,"memory":false}}"#, "pluginOverrides")
+    assert plugins.len() == 2 && plugins[0].id == "browser" && plugins[0].value && !plugins[1].value
+    assert project_sync_bool_map("{}", "pluginOverrides").is_empty()
+    let patch_text = r#"{"name":"New","icon":null,"disabled":null}"#
+    assert project_sync_patch_fields(patch_text) == ["name", "icon", "disabled"]
+    let kept_icon = project_sync_apply_local_patch_excluding(base, patch_text, ["icon"])
+    assert project_sync_field_raw(kept_icon, "icon") == "\"old\""
+    assert project_sync_field_raw(kept_icon, "name") == "\"New\""
+    assert !project_sync_row_has(kept_icon, "disabled")
+    assert project_sync_field_equals(r#"{"a":{"x":1,"y":true}}"#, r#"{"a":{"y":true,"x":1}}"#, "a")
+    assert !project_sync_field_equals(r#"{"a":{"x":1}}"#, r#"{"a":{"x":2}}"#, "a")
+    assert !project_sync_field_equals("{}", r#"{"a":null}"#, "a")
+}
+
+test "project-sync-mcp: compare-and-set bodies, minimal diffs and response parsing" {
+    let base_raw = r#"{"id":"s1","name":"docs","description":"Docs","enabled":true,"timeoutMs":30000,"transport":{"type":"stdio","command":"node","args":["a"],"env":{}}}"#
+    let base = mcp_read_servers("{\"servers\":[$base_raw]}")?[0].clone()
+    let edited = mcp_read_servers("{\"servers\":[${base_raw.replace("\"enabled\":true", "\"enabled\":false")}]}")?[0].clone()
+    let peer = mcp_read_servers(r#"{"servers":[{"id":"peer","name":"peer","description":"","enabled":true,"timeoutMs":30000,"transport":{"type":"http","url":"https://example.test/mcp","headers":{}}}]}"#)?[0].clone()
+    let changes = project_sync_mcp_changes([edited.clone(), peer.clone()], [base.clone(), peer.clone()])
+    assert changes.len() == 1 && changes[0].server_id == "s1"
+    assert changes[0].expected is .Some(before) && mcp_server_json(before) == mcp_server_json(base)
+    assert changes[0].desired is .Some(after) && mcp_server_json(after) == mcp_server_json(edited)
+    let addition = project_sync_mcp_changes([base.clone()], [])
+    assert addition.len() == 1 && addition[0].expected.is_none() && addition[0].desired is .Some(added) && added.id == "s1"
+    let removal = project_sync_mcp_changes([], [base.clone()])
+    assert removal.len() == 1 && removal[0].expected is .Some(removed) && removal[0].desired.is_none() && removed.id == "s1"
+    let same = project_sync_mcp_changes([base.clone(), peer.clone()], [base.clone(), peer.clone()])
+    assert same.is_empty()
+
+    let body = project_sync_mcp_conditional_body("remote-project", "memory-id", .None, .Some(base.clone()))?
+    assert pst_same_json(body, r#"{"kind":"compare-and-set-project","scope":{"kind":"project","projectId":"remote-project"},"serverId":"memory-id","expected":null,"desired":{"id":"s1","name":"docs","description":"Docs","enabled":true,"timeoutMs":30000,"transport":{"type":"stdio","command":"node","args":["a"],"env":{}}}}"#)
+    assert pst_same_json(project_sync_command_projects(r#"{"projects":[{"id":"a"}],"project":{"id":"a"}}"#)?, r#"[{"id":"a"}]"#)
+    assert project_sync_command_project(r#"{"projects":[],"project":{"id":"a"}}"#) == .Some(r#"{"id":"a"}"#)
+    assert project_sync_command_project(r#"{"projects":[]}"#).is_none()
+    assert project_sync_project_settings_path("remote project") == "/api/projects/remote%20project/settings"
+}
+
+priv fn pst_repo_key(url: str, owner: str, repo: str) -> Option<str> {
+    let info = RemoteInfo {
+        url: url.clone(), platform: "github", owner: owner.clone(), repo: repo.clone()
+    }
+    let key = project_repo_key("", "", .Some(info))
+    if key.is_empty() { .None } else { .Some(move key) }
+}
+
+test "project-sync-repo-key: only confirmed HTTP origins with owner and repo share identity" {
+    // The shared remote protocol repo identity is the single known-origin key
+    // used by project group sync; no duplicate parser lives in project_sync.
+    assert pst_repo_key("https://github.com/porabuild/poracode.git", "porabuild", "poracode") == .Some("https://github.com/porabuild/poracode")
+    assert pst_repo_key("https://github.com/someone/else.git", "someone", "else") == .Some("https://github.com/someone/else")
+    assert pst_repo_key("git@github.com:porabuild/poracode.git", "porabuild", "poracode").is_none()
+    assert pst_repo_key("ssh://github.com/porabuild/poracode.git", "porabuild", "poracode").is_none()
+    assert pst_repo_key("https://github.com/porabuild/poracode.git", "", "poracode").is_none()
+    assert pst_repo_key("https://github.com/porabuild/poracode", "porabuild", "poracode") == .Some("https://github.com/porabuild/poracode")
+}

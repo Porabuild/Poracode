@@ -1,0 +1,194 @@
+namespace state
+
+fn ps_disable_cleanup(
+    mut s: ProjectSync, c: Connection, source: Project, servers: [WorkspacePickerServer],
+) {
+    let row = project_sync_row(source)
+    if !project_sync_row_unreachable(row, servers) {
+        let release = ""
+        if row.location_kind == "wsl" && !row.distro.is_empty() {
+            let used_elsewhere = for i in 0..c.workspace.projects.len() {
+                let other = project_sync_row(c.workspace.projects[i].clone())
+                if other.id == row.id || other.disabled { continue }
+                if other.remote_server != row.remote_server { continue }
+                if other.location_kind == "wsl" && other.distro == row.distro { break true }
+            } else { false }
+            if !used_elsewhere { release = row.distro.clone() }
+        }
+        ps_emit(mut s, "", source.id, .GitUnwatchProject, "", release)
+    }
+    ps_emit(mut s, "", source.id, .ClearGitStatus, "", "")
+    ps_emit(mut s, "", source.id, .CloseProjectTerminal, "", "")
+    ps_emit(mut s, "", source.id, .ClearGitReview, "", "")
+    ps_emit(mut s, "", source.id, .ClearFilesPanel, "", "")
+}
+
+fn ps_view_hide_project(view: ProjectSyncView, project_id: str) -> ProjectSyncView {
+    if (view.kind == "draft" || view.kind == "experiment") && view.project_id == project_id {
+        return ProjectSyncView { kind: "home" }
+    }
+    view.clone()
+}
+
+priv fn ps_draft_pane_project(pane: str) -> str {
+    if !pane.starts_with("draft:") { return "" }
+    let rest = pane[6..pane.len()].clone()
+    let hash: Option<u64> = try rest.find("#")
+    if hash is .Some(at) { return rest[0..at].clone() }
+    rest
+}
+
+fn ps_view_remove_project(
+    view: ProjectSyncView, project_id: str, thread_ids: Vec<str>,
+) -> ProjectSyncView {
+    if (view.kind == "draft" || view.kind == "experiment") && view.project_id == project_id {
+        return ProjectSyncView { kind: "home" }
+    }
+    if view.kind != "thread" { return view.clone() }
+    let kept: Vec<str> = []
+    for i in 0..view.panes.len() {
+        let pane = view.panes[i].clone()
+        if thread_ids.contains(pane.clone()) { continue }
+        if pane.starts_with("draft:") && ps_draft_pane_project(pane) == project_id { continue }
+        kept.push(move pane)
+    }
+    if kept.is_empty() { return ProjectSyncView { kind: "home" } }
+    ProjectSyncView { kind: "thread", project_id: view.project_id.clone(), panes: move kept }
+}
+
+priv fn ps_apply_command_rows(
+    mut s: ProjectSync, mut c: Connection, seq: u64, data: str,
+) -> Option<Vec<Project>> {
+    let raw_opt: Option<str> = try protocol.project_sync_command_projects(data)
+    let .Some(raw) = raw_opt else { return .None }
+    let rows_opt: Option<Vec<Project>> = try project_list(std.json.Cursor.new(raw))
+    let .Some(rows) = rows_opt else { return .None }
+    if c.project_seq <= seq {
+        let visible = project_sync_visible_catalog(mut s.removals, rows)
+        // Merge authoritative rows into the workspace instead of replacing it:
+        // the response may be partial, and other projects may still carry
+        // pending optimistic edits that must survive this acknowledgement.
+        for i in 0..visible.len() {
+            let row = visible[i].clone()
+            let edit_index = ps_find_edit(s, row.id.clone())
+            if edit_index is .Some(edit) {
+                ps_adopt_authoritative_row(mut s, edit, row)
+            } else {
+                let existing = ps_project_index(c, row.id.clone())
+                if existing is .Some(index) {
+                    c.workspace.projects[index] = row.clone()
+                } else {
+                    c.workspace.projects.push(row.clone())
+                }
+            }
+        }
+        for i in 0..s.edits.len() {
+            ps_materialize_edit(mut s, mut c, i)
+        }
+        c.workspace.index_threads()
+        c.revision += 1
+        return .Some(visible)
+    }
+    .None
+}
+
+fn ps_finish_update(
+    mut s: ProjectSync, mut c: Connection, servers: [WorkspacePickerServer],
+    view: ProjectSyncView, op: ProjectSyncPending, reply: Receipt,
+) -> ProjectSyncView {
+    let edit_index_opt = ps_find_edit(s, op.project_id)
+    let .Some(edit_index) = edit_index_opt else { return view.clone() }
+    let entry_index_opt = s.edits[edit_index].entries.find_index { entry => entry.revision == op.revision }
+    let .Some(entry_index) = entry_index_opt else { return view.clone() }
+    let entry = s.edits[edit_index].entries[entry_index].clone()
+    if reply.ok() {
+        if !s.connection_key.is_empty() && (std.json.Cursor.new(entry.wire_patch).str_or("name","") ?? "") != "" {
+            s.effects.push(ProjectSyncEffect {
+                kind: .ClearProjectAlias, connection_key: s.connection_key.clone()
+                project_id: op.project_id.clone(), host_project_id: op.host_project_id.clone()
+            })
+        }
+        let edit_project = s.edits[edit_index].project_id.clone()
+        // Drop this accepted revision before adopting authoritative rows so its
+        // optimistic overlay cannot cover a fresher host value.
+        let _ = s.edits[edit_index].entries.try_remove(entry_index)
+        let applied = ps_apply_command_rows(mut s, mut c, op.seq, reply.data)
+        let applied_current = if applied is .Some(rows) {
+            rows.any { row => row.id==edit_project }
+        } else {false}
+        let edit_still_here = edit_index < s.edits.len() &&
+            s.edits[edit_index].project_id == edit_project
+        if edit_still_here {
+            if !applied_current {
+                // No authoritative row for this project: accept only fields a
+                // fresher observed snapshot did not change while in flight.
+                let _ = ps_accept_update_fields(mut s, edit_index, entry.clone())
+            }
+            ps_restore_edit_after_remove(mut s, mut c, edit_index)
+        }
+        if entry.is_disabled && entry.disabled_value {
+            let lookup = ps_project_index(c, edit_project)
+            if lookup is .Some(index) {
+                let source = c.workspace.projects[index].clone()
+                let row = project_sync_row(source)
+                if row.disabled {
+                    ps_disable_cleanup(mut s, c, source, servers)
+                }
+            }
+        }
+        ps_dispatch_edit(mut s, mut c, op.project_id)
+        return view.clone()
+    }
+    // Owner refusal: drop this revision and restore still-current base fields.
+    let _ = s.edits[edit_index].entries.try_remove(entry_index)
+    ps_restore_edit_after_remove(mut s, mut c, edit_index)
+    ps_toast_danger(mut s, ps_receipt_message(reply))
+    ps_dispatch_edit(mut s, mut c, op.project_id)
+    if entry.changes_view && view == entry.painted_view { return entry.previous_view.clone() }
+    view.clone()
+}
+
+fn ps_finish_relocate(mut s: ProjectSync, mut c: Connection, op: ProjectSyncPending, reply: Receipt) {
+    if reply.ok() {
+        let _ = ps_apply_command_rows(mut s, mut c, op.seq, reply.data)
+        s.last_error = ""
+        ps_emit(mut s, PROJECT_SYNC_RELOCATED_SUCCESS, op.project_id, .ToastSuccess, "", "")
+        return
+    }
+    ps_toast_danger(mut s, ps_receipt_message(reply))
+}
+
+fn ps_finish_remove(
+    mut s: ProjectSync, mut c: Connection, op: ProjectSyncPending, reply: Receipt,
+    view: ProjectSyncView,
+) -> ProjectSyncView {
+    let project_id = op.project_id.clone()
+    if reply.ok() {
+        project_sync_confirm_removal(mut s.removals, project_id)
+        let thread_ids: Vec<str> = []
+        for thread in c.workspace.threads {
+            if thread.project == project_id { thread_ids.push(thread.id.clone()) }
+        }
+        ps_detach_local_project(mut s, mut c, project_id)
+        let next = ps_view_remove_project(view, project_id, thread_ids)
+        ps_emit(mut s, "", project_id, .RemoveProjectTerminalTabs, "", "")
+        ps_emit(mut s, "", project_id, .ClearGitStatus, "", "")
+        ps_emit(mut s, "", project_id, .CloseProjectTerminal, "", "")
+        ps_emit(mut s, "", project_id, .ClearGitReview, "", "")
+        ps_emit(mut s, "", project_id, .ClearFilesPanel, "", "")
+        return move next
+    }
+    ps_toast_danger(mut s, ps_receipt_message(reply))
+    if op.finalized { return view.clone() }
+    let entry_index = s.removals.entries.find_index { entry => entry.project.id == project_id }
+    let .Some(row_index) = entry_index else { return view.clone() }
+    let index = s.removals.entries[row_index].index
+    let restored = project_sync_cancel_removal(mut s.removals, project_id)
+    if restored is .Some(row) {
+        let overlayed = ps_apply_edits_to_row(s, row)
+        ps_insert_project(mut c, index, move overlayed)
+        c.revision += 1
+        if view == op.painted_view { return op.previous_view.clone() }
+    }
+    view.clone()
+}

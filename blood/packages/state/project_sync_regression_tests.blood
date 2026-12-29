@@ -1,0 +1,612 @@
+namespace state
+
+priv fn psx_test_project_raw(id: str, patch: str) -> str {
+    let remote_id = if id == "remote-project-view" { "remote-project" } else { id.clone() }
+    let base = "{\"id\":${std.json.encode(id)},\"name\":\"Remote project\",\"remoteServerId\":\"desktop-1\",\"remoteId\":${std.json.encode(remote_id)},\"location\":{\"kind\":\"posix\",\"path\":\"/repo\",\"remoteServerId\":\"desktop-1\"},\"createdAt\":\"2026-08-02T00:00:00.000Z\"}"
+    protocol.project_sync_apply_local_patch(base, if patch.is_empty() { "{}" } else { patch })
+}
+
+priv fn psx_test_project(id: str, patch: str) -> Project fails { std.json.Bad, protocol.Rejection } {
+    let raw = psx_test_project_raw(id, patch)
+    project_sync_row_from_raw(raw)?
+}
+
+priv fn psx_test_connection(projects: Vec<Project>) -> Connection needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection } {
+    let contract = std.sys.Fs.read_text("contracts/v3.schema")?
+    let source = std.sys.Fs.read_text("../protocol/remote/v3/fixtures/shell-snapshot.json")?
+    let c = Connection.new()
+    assert c.install_contract(contract)
+    c.phase = .Live
+    c.host_id = "host-1"
+    c.epoch = 7
+    c.grant.access = "token"
+    c.scopes = protocol.ALL_SCOPES
+    c.settings = "{}"
+    c.workspace = snapshot(source)?
+    c.workspace.projects = projects.clone()
+    c.workspace.threads = []
+    c.workspace.index_threads()
+    move c
+}
+
+priv fn psx_test_servers() -> Vec<WorkspacePickerServer> {
+    [WorkspacePickerServer { desktop_id: "desktop-1", connection_id: "", label: "Poracode on MacBook", status: "online" }]
+}
+
+priv fn psx_test_thread(id: str, project_id: str) -> Thread {
+    Thread {
+        id: id.clone(), project: project_id.clone(), title: "Thread", provider: "test", presentation: "chat"
+        status: "idle", attention: "none", updated: "2026-08-02T00:00:00.000Z", raw: "{\"id\":\"thread\"}"
+    }
+}
+
+priv fn psx_test_error(code: str, message: str) -> str {
+    "{\"error\":{\"code\":${std.json.encode(code)},\"message\":${std.json.encode(message)}}}"
+}
+
+priv fn psx_test_request(mut c: Connection) -> protocol.Request {
+    let request = c.take() ?? protocol.Request { epoch: 0, serial: 0, operation: "", endpoint: "", path: "", method: "" }
+    assert request.serial != 0
+    move request
+}
+
+test "project-sync-regression: scoped failures roll back optimistic edits and never enqueue" {
+    let source = provide { std.sys.Host } { psx_test_project("remote-project-view", r#"{"scripts":{"actions":[]}}"#)? }
+    let c = provide { std.sys.Host } { psx_test_connection([source.clone()])? }
+    let s = ProjectSync.paired("desktop-1")
+    c.scopes = protocol.scope_bit("session:read")
+    let scripts = protocol.ProjectSyncScripts { present: true, cleanup: .Some("cleanup"), actions: [] }
+    let _ = s.set_scripts(mut c, "remote-project-view", scripts)
+    assert protocol.project_sync_parse_scripts(c.workspace.projects[0].raw).cleanup.is_none()
+    assert c.take().is_none() && s.pending_count() == 0 && s.edits.is_empty()
+    let effects = s.take_effects()
+    assert effects.any { effect => effect.kind == .ToastDanger && effect.message == PROJECT_SYNC_SAVE_ERROR }
+    assert !s.relocate_project(mut c, "remote-project-view", "/moved/repo")
+    assert c.take().is_none() && s.pending_count() == 0
+    assert s.take_effects().any { effect => effect.kind == .ToastDanger }
+    let memory = protocol.McpServer {
+        id: "memory-id", name: "memory-server", description: "Memory tools", enabled: true, timeout_ms: 30000
+        transport: protocol.McpTransport { kind: "stdio", command: "node", args: ["server.js"], env: [] }
+    }
+    let outcome = s.save_mcp_servers(mut c, "remote-project-view", [memory].to_vec(), [])
+    assert !outcome.pending && !outcome.ok && outcome.error == PROJECT_SYNC_SAVE_ERROR
+    assert c.take().is_none() && s.pending_count() == 0
+}
+
+test "project-sync-regression: reconnect epoch rolls back held edits and ignores late replies" {
+    let source = provide { std.sys.Host } { psx_test_project("remote-project-view", r#"{"scripts":{"actions":[]}}"#)? }
+    let c = provide { std.sys.Host } { psx_test_connection([source.clone()])? }
+    let s = ProjectSync.paired("desktop-1")
+    let scripts = protocol.ProjectSyncScripts { present: true, cleanup: .Some("cleanup"), actions: [] }
+    assert s.set_scripts(mut c, "remote-project-view", scripts)
+    assert protocol.project_sync_parse_scripts(c.workspace.projects[0].raw).cleanup == .Some("cleanup")
+    let request = psx_test_request(mut c)
+    c.epoch += 1
+    let view = ProjectSyncView { kind: "home" }
+    let next_view = s.reconcile(mut c, psx_test_servers(), mut view)
+    assert next_view.kind == "home" && c.workspace.projects.len() == 1
+    assert protocol.project_sync_parse_scripts(c.workspace.projects[0].raw).cleanup.is_none()
+    assert s.pending_count() == 0 && s.edits.is_empty() && s.stale_rejections == 1
+    assert s.take_effects().any { effect => effect.kind == .ToastDanger && effect.message == PROJECT_SYNC_CONNECTION_FAILED }
+    let late = "{\"projects\":[${psx_test_project_raw("remote-project-view", r#"{"scripts":{"actions":[],"cleanupScript":"cleanup"}}"#)}]}"
+    assert !c.receive(request.epoch, request.serial, false, 200, late, "")
+    let view2 = ProjectSyncView { kind: "home" }
+    let final_view = s.reconcile(mut c, psx_test_servers(), mut view2)
+    assert final_view.kind == "home" && protocol.project_sync_parse_scripts(c.workspace.projects[0].raw).cleanup.is_none()
+    assert c.workspace.projects[0].name == "Remote project"
+}
+
+test "project-sync-regression: pairing change drops stale pending work without touching new owner state" {
+    let source = provide { std.sys.Host } { psx_test_project("remote-project-view", r#"{"scripts":{"actions":[]}}"#)? }
+    let c = provide { std.sys.Host } { psx_test_connection([source.clone()])? }
+    let s = ProjectSync.paired("desktop-1")
+    let scripts = protocol.ProjectSyncScripts { present: true, cleanup: .Some("cleanup"), actions: [] }
+    assert s.set_scripts(mut c, "remote-project-view", scripts)
+    let request = psx_test_request(mut c)
+    // Pairing installs a fresh connection, including its workspace and
+    // serial space. Deliberately reuse the first owner's project ID.
+    let actual=psx_test_project("remote-project-view",r#"{"name":"Second owner","scripts":{"actions":[]}}"#)?
+    c=provide {std.sys.Host} {psx_test_connection([actual.clone()])?}
+    c.host_id = "host-2"
+    c.epoch += 1
+    c.nonce = "nonce-2"
+    let ticket=c.request_json("agent-statuses",Command {})?
+    assert ticket==request.serial
+    let view = ProjectSyncView { kind: "home" }
+    let next_view = s.reconcile(mut c, psx_test_servers(), mut view)
+    assert next_view.kind == "home" && s.host_id == "host-2" && s.nonce == "nonce-2"
+    assert s.pending_count() == 0 && s.edits.is_empty() && s.take_effects().is_empty()
+    assert protocol.project_sync_parse_scripts(c.workspace.projects[0].raw).cleanup.is_none()
+    let late = "{\"projects\":[${psx_test_project_raw("remote-project-view", r#"{"scripts":{"actions":[],"cleanupScript":"cleanup"}}"#)}]}"
+    assert !c.receive(request.epoch, request.serial, false, 200, late, "")
+    assert c.workspace.projects.len() == 1 && protocol.project_sync_parse_scripts(c.workspace.projects[0].raw).cleanup.is_none()
+    assert c.workspace.projects[0].name=="Second owner" && c.workspace.projects[0].raw==actual.raw
+    let probe=psx_test_request(mut c)
+    assert probe.serial==ticket && c.accept(probe,503,psx_test_error("host_busy","busy"),"")
+    let .Some(reply)=c.receipt(ticket) else {assert false;return}
+    assert reply.code==503 && reply.error=="host_busy" && c.receipts_idle()
+}
+
+test "project-sync-regression: gh queue continues after a refused account choice" {
+    let source = provide { std.sys.Host } { psx_test_project("remote-project-view", "")? }
+    let c = provide { std.sys.Host } { psx_test_connection([source.clone()])? }
+    let s = ProjectSync.paired("desktop-1")
+    let first = protocol.AccountRef { host: "github.com", login: "first" }
+    let second = protocol.AccountRef { host: "github.com", login: "second" }
+    let first_job = s.set_gh_account(mut c, "remote-project-view", .Some(first))
+    let second_job = s.set_gh_account(mut c, "remote-project-view", .Some(second))
+    let request = psx_test_request(mut c)
+    assert c.accept(request, 503, psx_test_error("offline", "refused first"), "")
+    let view = ProjectSyncView { kind: "home" }
+    let after_first = s.reconcile(mut c, psx_test_servers(), mut view)
+    assert after_first.kind == "home"
+    let results = s.take_gh_results()
+    assert results.len() == 1 && results[0].job_id == first_job && !results[0].ok
+    assert project_sync_row(c.workspace.projects[0].clone()).gh_account.is_none()
+    assert s.take_effects().any { effect => effect.kind == .ToastDanger && effect.message == "refused first" }
+    let next_request = psx_test_request(mut c)
+    assert c.accept(next_request, 200, "{\"projects\":[${source.raw}]}", "")
+    let view2 = ProjectSyncView { kind: "home" }
+    let after_second = s.reconcile(mut c, psx_test_servers(), mut view2)
+    assert after_second.kind == "home"
+    let second_results = s.take_gh_results()
+    assert second_results.len() == 1 && second_results[0].job_id == second_job && second_results[0].ok
+    assert project_sync_row(c.workspace.projects[0].clone()).gh_account is .Some(stored) && stored.login == "second"
+    assert s.take_effects().is_empty()
+}
+
+test "project-sync-regression: re-enabling while a disable is in flight skips cleanup" {
+    let source = provide { std.sys.Host } { psx_test_project("remote-project-view", "")? }
+    let c = provide { std.sys.Host } { psx_test_connection([source.clone()])? }
+    let s = ProjectSync.paired("desktop-1")
+    let view = ProjectSyncView { kind: "home" }
+    let painted = s.set_disabled(mut c, "remote-project-view", true, view)
+    assert painted.kind == "home"
+    let painted2 = s.set_disabled(mut c, "remote-project-view", false, painted)
+    assert painted2.kind == "home"
+    assert !project_sync_row(c.workspace.projects[0].clone()).disabled
+    let first = psx_test_request(mut c)
+    assert c.take().is_none()
+    let disabled_raw = protocol.project_sync_apply_local_patch(source.raw, r#"{"disabled":true}"#)
+    assert c.accept(first, 200, "{\"projects\":[${disabled_raw}]}", "")
+    let after_disable = s.reconcile(mut c, psx_test_servers(), mut painted)
+    assert after_disable.kind == "home"
+    assert !project_sync_row(c.workspace.projects[0].clone()).disabled
+    let effects = s.take_effects()
+    assert !effects.any { effect => effect.kind == .GitUnwatchProject || effect.kind == .ClearFilesPanel || effect.kind == .CloseProjectTerminal }
+    let second = psx_test_request(mut c)
+    let second_body = std.json.Cursor.new(second.body)
+    assert second_body.field("kind")?.as_str()? == "update" && second_body.field("projectId")?.as_str()? == "remote-project"
+    let disabled_field = second_body.field("patch")?.field("disabled")?
+    assert !disabled_field.as_bool()?
+    let enabled_raw = protocol.project_sync_apply_local_patch(source.raw, r#"{"disabled":false}"#)
+    assert c.accept(second, 200, "{\"projects\":[${enabled_raw}]}", "")
+    let done = s.reconcile(mut c, psx_test_servers(), mut after_disable)
+    assert done.kind == "home" && !project_sync_row(c.workspace.projects[0].clone()).disabled
+    assert c.take().is_none() && s.pending_count() == 0
+}
+
+test "project-sync-regression: remove request refusal restores hidden row and view immediately" {
+    let source = provide { std.sys.Host } { psx_test_project("remote-project-view", "")? }
+    let c = provide { std.sys.Host } { psx_test_connection([source.clone()])? }
+    let s = ProjectSync.paired("desktop-1")
+    c.scopes = protocol.scope_bit("session:read")
+    let view = ProjectSyncView { kind: "draft", project_id: "remote-project-view" }
+    let after = s.delete_project(mut c, "remote-project-view", view)
+    assert after == view
+    assert c.workspace.projects.len() == 1 && c.workspace.projects[0].id == "remote-project-view"
+    assert s.removals.entries.is_empty() && s.pending_count() == 0 && c.take().is_none()
+    let effects = s.take_effects()
+    assert effects.any { effect => effect.kind == .ToastDanger && effect.message == PROJECT_SYNC_SAVE_ERROR }
+    assert !effects.any { effect => effect.kind == .ForgetProjectDraft }
+}
+
+test "project-sync-regression: accepted disable clears review, files panel and editor only for its project" {
+    let source = provide { std.sys.Host } { psx_test_project("remote-project-view", "")? }
+    let other = provide { std.sys.Host } { psx_test_project("other-project", "")? }
+    let c = provide { std.sys.Host } { psx_test_connection([source.clone(), other])? }
+    let s = ProjectSync.paired("desktop-1")
+    let view = ProjectSyncView { kind: "home" }
+    let painted = s.set_disabled(mut c, "remote-project-view", true, view)
+    let request = psx_test_request(mut c)
+    let disabled_raw = protocol.project_sync_apply_local_patch(source.raw, r#"{"disabled":true}"#)
+    assert c.accept(request, 200, "{\"projects\":[${disabled_raw}]}", "")
+    let next_view = s.reconcile(mut c, psx_test_servers(), mut painted)
+    assert next_view.kind == "home"
+    let effects = s.take_effects()
+    let terminal = PaneFocusTerminalScope {}
+    terminal.open_project("remote-project-view")
+    let panel = PaneFocusPanelState {}
+    panel.git_review_context = .Some(PaneFocusGitReviewContext { project_id: "remote-project-view" })
+    panel.git_overlay_open = true
+    panel.files_panel_context = .Some(PaneFocusFilesPanelContext {
+        project_id: "remote-project-view", project_name: "Remote project", root_label: "Remote project"
+    })
+    let editor = FileTabs {
+        root: .Some(FileTabsRoot { host: "host-1", project: "remote-project-view" })
+        buffers: [FileTabsBuffer { path: "a.txt", text: "dirty", saved: "base", dirty: true }]
+        tabs: ["a.txt"], active: .Some("a.txt")
+    }
+    let changed = project_sync_apply_surface_effects(effects, mut terminal, mut panel, mut editor)
+    assert changed
+    assert terminal.source == .Project && terminal.active_project_id.is_none()
+    assert panel.git_review_context.is_none() && !panel.git_overlay_open
+    assert panel.files_panel_context.is_none() && editor.tabs.is_empty() && editor.root.is_none()
+    // An effect for another project never clears this project's surfaces.
+    let other_effect = ProjectSyncEffect { kind: .ClearFilesPanel, project_id: "other-project" }
+    panel.files_panel_context = .Some(PaneFocusFilesPanelContext {
+        project_id: "remote-project-view", project_name: "Remote project", root_label: "Remote project"
+    })
+    editor.tabs.push("keep.txt")
+    let untouched = project_sync_apply_surface_effect(other_effect, mut terminal, mut panel, mut editor)
+    assert !untouched && panel.files_panel_context.is_some() && editor.tabs.len() == 1
+}
+
+test "project-sync-regression: mcp save without changes resolves immediately without requests" {
+    let source = provide { std.sys.Host } { psx_test_project("remote-project-view", "")? }
+    let c = provide { std.sys.Host } { psx_test_connection([source])? }
+    let s = ProjectSync.paired("desktop-1")
+    let memory = protocol.McpServer {
+        id: "memory-id", name: "memory-server", description: "Memory tools", enabled: true, timeout_ms: 30000
+        transport: protocol.McpTransport { kind: "stdio", command: "node", args: ["server.js"], env: [] }
+    }
+    let outcome = s.save_mcp_servers(mut c, "remote-project-view", [memory.clone()].to_vec(), [memory].to_vec())
+    assert outcome.ok && !outcome.pending && outcome.error.is_empty()
+    assert c.take().is_none() && s.pending_count() == 0 && s.mcp_results.is_empty()
+}
+
+test "project-sync-regression: updates search and pinned branches through exact host patches" {
+    let source = provide { std.sys.Host } { psx_test_project("remote-project-view", r#"{"pinnedBranches":["main"]}"#)? }
+    let c = provide { std.sys.Host } { psx_test_connection([source.clone()])? }
+    let s = ProjectSync.paired("desktop-1")
+    let settings = protocol.ProjectSyncSearchSettings {
+        has_use_ignore: true, use_ignore_files: false, has_exclude: true
+        exclude: [protocol.ProjectOptionsBoolField { id: "dist/**", value: true }]
+    }
+    assert s.set_search_settings(mut c, "remote-project-view", false, settings)
+    let request = psx_test_request(mut c)
+    let body = std.json.Cursor.new(request.body)
+    assert body.field("kind")?.as_str()? == "update" && body.field("projectId")?.as_str()? == "remote-project"
+    let search = body.field("patch")?.field("searchSettings")?
+    assert !search.field("useIgnoreFiles")?.as_bool()? && search.field("exclude")?.field("dist/**")?.as_bool()?
+    let echo = protocol.project_sync_apply_local_patch(source.raw, r#"{"searchSettings":{"useIgnoreFiles":false,"exclude":{"dist/**":true}}}"#)
+    assert c.accept(request, 200, "{\"projects\":[${echo}]}", "")
+    let view = ProjectSyncView { kind: "home" }
+    let next_view = s.reconcile(mut c, psx_test_servers(), mut view)
+    assert next_view.kind == "home"
+
+    assert s.toggle_pinned_branch(mut c, "remote-project-view", "release")
+    let toggle_request = psx_test_request(mut c)
+    let toggle_body = std.json.Cursor.new(toggle_request.body)
+    assert toggle_body.field("patch")?.field("pinnedBranches")?.decode<Vec<str>>()? == ["main", "release"]
+    let pinned_echo = protocol.project_sync_apply_local_patch(source.raw, r#"{"pinnedBranches":["main","release"]}"#)
+    assert c.accept(toggle_request, 200, "{\"projects\":[${pinned_echo}]}", "")
+    let view2 = ProjectSyncView { kind: "home" }
+    let final_view = s.reconcile(mut c, psx_test_servers(), mut view2)
+    assert final_view.kind == "home"
+    assert protocol.project_sync_string_list(c.workspace.projects[0].raw, "pinnedBranches") == ["main", "release"]
+    assert c.take().is_none() && s.pending_count() == 0
+}
+
+test "project-sync-regression: coalesces only the queued tail and keeps later commands ordered" {
+    let source = provide { std.sys.Host } { psx_test_project("remote-project-view", r#"{"scripts":{"actions":[]}}"#)? }
+    let c = provide { std.sys.Host } { psx_test_connection([source.clone()])? }
+    let s = ProjectSync.paired("desktop-1")
+    let script_a = protocol.ProjectSyncScripts { present: true, setup: .Some("a"), actions: [] }
+    let script_b = protocol.ProjectSyncScripts { present: true, setup: .Some("b"), actions: [] }
+    let script_c = protocol.ProjectSyncScripts { present: true, setup: .Some("c"), actions: [] }
+    let script_d = protocol.ProjectSyncScripts { present: true, setup: .Some("d"), actions: [] }
+    assert s.set_scripts(mut c, "remote-project-view", script_a)
+    assert s.set_scripts(mut c, "remote-project-view", script_b)
+    assert s.set_scripts(mut c, "remote-project-view", script_c)
+    assert s.rename(mut c, "remote-project-view", "Renamed")
+    assert s.set_scripts(mut c, "remote-project-view", script_d)
+    let first = psx_test_request(mut c)
+    assert c.take().is_none()
+    assert std.json.Cursor.new(first.body).field("patch")?.field("scripts")?.field("setupScript")?.as_str()? == "a"
+    let ack_a = protocol.project_sync_apply_local_patch(source.raw, r#"{"scripts":{"actions":[],"setupScript":"a"}}"#)
+    assert c.accept(first, 200, "{\"projects\":[${ack_a}]}", "")
+    let v1 = s.reconcile(mut c, psx_test_servers(), mut ProjectSyncView { kind: "home" })
+    assert v1.kind == "home"
+    let second = psx_test_request(mut c)
+    assert std.json.Cursor.new(second.body).field("patch")?.field("scripts")?.field("setupScript")?.as_str()? == "c"
+    assert c.take().is_none()
+    let ack_c = protocol.project_sync_apply_local_patch(source.raw, r#"{"scripts":{"actions":[],"setupScript":"c"}}"#)
+    assert c.accept(second, 200, "{\"projects\":[${ack_c}]}", "")
+    let v2 = s.reconcile(mut c, psx_test_servers(), mut ProjectSyncView { kind: "home" })
+    assert v2.kind == "home"
+    let third = psx_test_request(mut c)
+    assert std.json.Cursor.new(third.body).field("patch")?.field("name")?.as_str()? == "Renamed"
+    let ack_r = protocol.project_sync_apply_local_patch(ack_c, r#"{"name":"Renamed"}"#)
+    assert c.accept(third, 200, "{\"projects\":[${ack_r}]}", "")
+    let v3 = s.reconcile(mut c, psx_test_servers(), mut ProjectSyncView { kind: "home" })
+    assert v3.kind == "home"
+    let fourth = psx_test_request(mut c)
+    assert std.json.Cursor.new(fourth.body).field("patch")?.field("scripts")?.field("setupScript")?.as_str()? == "d"
+    let ack_d = protocol.project_sync_apply_local_patch(ack_r, r#"{"scripts":{"actions":[],"setupScript":"d"}}"#)
+    assert c.accept(fourth, 200, "{\"projects\":[${ack_d}]}", "")
+    let v4 = s.reconcile(mut c, psx_test_servers(), mut ProjectSyncView { kind: "home" })
+    assert v4.kind == "home"
+    let final_row = project_sync_row(c.workspace.projects[0].clone())
+    assert final_row.name == "Renamed" && final_row.scripts.setup == .Some("d")
+    assert c.take().is_none() && s.pending_count() == 0
+}
+
+test "project-sync-regression: partial edit acceptance keeps the confirmed change and rolls back the refused one" {
+    let source = provide { std.sys.Host } { psx_test_project("remote-project-view", r#"{"scripts":{"actions":[]}}"#)? }
+    let c = provide { std.sys.Host } { psx_test_connection([source.clone()])? }
+    let s = ProjectSync.paired("desktop-1")
+    let scripts = protocol.ProjectSyncScripts { present: true, cleanup: .Some("cleanup"), actions: [] }
+    assert s.set_scripts(mut c, "remote-project-view", scripts)
+    assert s.rename(mut c, "remote-project-view", "Renamed")
+    let first = psx_test_request(mut c)
+    assert c.take().is_none()
+    let ack = protocol.project_sync_apply_local_patch(source.raw, r#"{"scripts":{"actions":[],"cleanupScript":"cleanup"}}"#)
+    assert c.accept(first, 200, "{\"projects\":[${ack}]}", "")
+    let v1 = s.reconcile(mut c, psx_test_servers(), mut ProjectSyncView { kind: "home" })
+    assert v1.kind == "home"
+    let mid = project_sync_row(c.workspace.projects[0].clone())
+    assert mid.name == "Renamed" && mid.scripts.cleanup == .Some("cleanup")
+    let second = psx_test_request(mut c)
+    assert std.json.Cursor.new(second.body).field("patch")?.field("name")?.as_str()? == "Renamed"
+    assert c.accept(second, 409, psx_test_error("refused", "refused"), "")
+    let v2 = s.reconcile(mut c, psx_test_servers(), mut ProjectSyncView { kind: "home" })
+    assert v2.kind == "home"
+    let final_row = project_sync_row(c.workspace.projects[0].clone())
+    assert final_row.name == "Remote project" && final_row.scripts.cleanup == .Some("cleanup")
+    assert s.take_effects().any { effect => effect.kind == .ToastDanger && effect.message == "refused" }
+    assert c.take().is_none() && s.pending_count() == 0
+}
+
+test "project-sync-regression: nullable compare-and-set still rejects reserved MCP server names" {
+    let source = provide { std.sys.Host } { psx_test_project("remote-project-view", "")? }
+    let c = provide { std.sys.Host } { psx_test_connection([source])? }
+    let s = ProjectSync.paired("desktop-1")
+    let view = ProjectSyncView { kind: "home" }
+    let _ = s.reconcile(mut c, psx_test_servers(), mut view)
+    let valid = r#"{"kind":"compare-and-set-project","scope":{"kind":"project","projectId":"remote-project"},"serverId":"s1","expected":null,"desired":{"id":"s1","name":"memory-server","description":"","enabled":true,"timeoutMs":30000,"transport":{"type":"stdio","command":"node","args":["a"],"env":{}}}}"#
+    let accepted: Option<str> = try c.project_command("mcp-settings-command", valid)
+    assert accepted.is_some()
+    let reserved = valid.replace("memory-server", "browser")
+    let rejected: Option<str> = try c.project_command("mcp-settings-command", reserved)
+    assert rejected.is_none()
+}
+
+test "project-sync-regression: disabling removes the project's thread panes and restores them on refusal" {
+    let source = provide { std.sys.Host } { psx_test_project("remote-project-view", "")? }
+    let c = provide { std.sys.Host } { psx_test_connection([source.clone()])? }
+    c.workspace.threads.push(psx_test_thread("t1", "remote-project-view"))
+    c.workspace.threads.push(psx_test_thread("t2", "other-project"))
+    c.workspace.index_threads()
+    let s = ProjectSync.paired("desktop-1")
+    let view = ProjectSyncView { kind: "thread", panes: ["t1", "draft:remote-project-view#1", "t2"] }
+    let painted = s.set_disabled(mut c, "remote-project-view", true, view)
+    assert painted.kind == "thread" && painted.panes == ["t2"]
+    let request = psx_test_request(mut c)
+    assert c.accept(request, 503, psx_test_error("refused", "refused"), "")
+    let restored = s.reconcile(mut c, psx_test_servers(), mut painted)
+    assert restored == view
+    assert !project_sync_row(c.workspace.projects[0].clone()).disabled
+    assert c.take().is_none() && s.pending_count() == 0
+}
+
+test "project-sync-regression: offline GitHub account change fails without queueing" {
+    let source = provide { std.sys.Host } { psx_test_project("remote-project-view", "")? }
+    let c = provide { std.sys.Host } { psx_test_connection([source])? }
+    let s = ProjectSync.paired("desktop-1")
+    c.phase = .Disconnected
+    let account = protocol.AccountRef { host: "github.com", login: "octocat" }
+    let job = s.set_gh_account(mut c, "remote-project-view", .Some(account))
+    assert job != 0
+    let results = s.take_gh_results()
+    assert results.len() == 1 && results[0].job_id == job && !results[0].ok
+    assert s.gh_items.is_empty() && s.pending_count() == 0 && c.take().is_none()
+    let effects = s.take_effects()
+    assert effects.any { effect => effect.kind == .ToastDanger && effect.message == PROJECT_SYNC_CONNECTION_FAILED }
+    assert project_sync_row(c.workspace.projects[0].clone()).gh_account.is_none()
+}
+
+test "project sync does not roll back a new snapshot equal to the previous owner's optimistic edit" {
+    let source=psx_test_project("remote-project-view",r#"{"scripts":{"actions":[]}}"#)?
+    let a=provide {std.sys.Host} {psx_test_connection([source.clone()])?}
+    let s=ProjectSync.paired("desktop-1")
+    let scripts=protocol.ProjectSyncScripts {present:true,cleanup:.Some("cleanup"),actions:[]}
+    assert s.set_scripts(mut a,source.id,scripts)
+    let request=psx_test_request(mut a)
+    let authoritative=a.workspace.projects[0].raw.clone()
+    let b=provide {std.sys.Host} {psx_test_connection([project_sync_row_from_raw(authoritative)?])?}
+    b.endpoint="https://replacement.example.test"
+    let token=b.request_json("agent-statuses",Command {})?
+    assert token==request.serial && a.epoch==b.epoch
+    let rev=b.revision
+    let view=ProjectSyncView {kind:"home"}
+    let _=s.reconcile(mut b,psx_test_servers(),mut view)
+    assert s.pending_count()==0 && s.edits.is_empty() && s.take_effects().is_empty()
+    assert b.workspace.projects[0].raw==authoritative && b.revision==rev
+    assert protocol.project_sync_parse_scripts(b.workspace.projects[0].raw).cleanup==.Some("cleanup")
+    let probe=psx_test_request(mut b)
+    assert b.accept(probe,400,psx_test_error("later","later"),"")
+    assert b.receipt(token) is .Some(done) && done.error=="later"
+    assert b.receipts_idle()
+}
+
+test "managed root project intents command the host and a refused rename restores its exact row" {
+    let source=project_sync_row_from_raw(r#"{"id":"local-project","name":"Root","location":{"kind":"posix","path":"/repo"},"createdAt":"2026-08-02T00:00:00.000Z"}"#)?
+    let c=provide { std.sys.Host } { psx_test_connection([source.clone()])? }
+    let s=ProjectSync.new()
+    assert s.rename(mut c,source.id,"New name")
+    let request=psx_test_request(mut c)
+    assert request.operation=="project-command"
+    let command=std.json.Cursor.new(request.body)
+    assert command.field("projectId")?.as_str()?==source.id
+    assert command.field("patch")?.field("name")?.as_str()?=="New name"
+    assert c.workspace.projects[0].name=="New name"
+    assert s.take_effects().is_empty()
+    assert c.accept(request,409,psx_test_error("conflict","Name changed"),"")
+    let _=s.reconcile(mut c,[],mut ProjectSyncView {})
+    assert c.workspace.projects[0].raw==source.raw
+    let effects=s.take_effects()
+    assert effects.len()==1 && effects[0].kind==.ToastDanger
+    assert s.pending_count()==0 && c.receipts_idle()
+}
+
+test "only a matching paired owner can rename or release a legacy project alias" {
+    let source=psx_test_project("remote-project-view","")?
+    let c=provide {std.sys.Host} {psx_test_connection([source.clone()])?}
+    let other=ProjectSync.paired("desktop-2")
+    assert !other.rename(mut c,source.id,"Other host")
+    let direct=ProjectSync.new()
+    assert !direct.rename(mut c,source.id,"Wrong scope")
+    let _=direct.delete_project(mut c,source.id,ProjectSyncView {})
+    assert c.workspace.projects.len()==1 && c.workspace.projects[0].raw==source.raw && c.take().is_none()
+    let s=ProjectSync.paired("desktop-1")
+    assert s.rename(mut c,source.id,"First try")
+    let refused=psx_test_request(mut c)
+    assert c.accept(refused,409,psx_test_error("conflict","Name changed"),"")
+    let _=s.reconcile(mut c,psx_test_servers(),mut ProjectSyncView {})
+    assert !s.take_effects().any { row => row.kind==.ClearProjectAlias }
+    assert s.rename(mut c,source.id,"New title")
+    let accepted=psx_test_request(mut c)
+    assert std.json.Cursor.new(accepted.body).field("projectId")?.as_str()?=="remote-project"
+    assert s.take_effects().is_empty()
+    let ack=protocol.project_sync_apply_local_patch(source.raw,r#"{"name":"New title"}"#)
+    let fresh=psx_test_project(source.id,r#"{"name":"Later change"}"#)?
+    c.project_seq+=1
+    c.workspace.projects[0]=fresh.clone()
+    assert c.accept(accepted,200,"{\"projects\":[${ack}]}","")
+    let _=s.reconcile(mut c,psx_test_servers(),mut ProjectSyncView {})
+    assert c.workspace.projects[0].name=="Later change"
+    let effects=s.take_effects()
+    assert effects.len()==1 && effects[0].kind==.ClearProjectAlias
+    assert effects[0].connection_key=="desktop-1" && effects[0].host_project_id=="remote-project"
+    assert effects[0].project_id==source.id
+    let _=s.reconcile(mut c,psx_test_servers(),mut ProjectSyncView {})
+    assert s.take_effects().is_empty() && c.receipts_idle()
+}
+
+test "project-sync-regression: interleaved updates keep another project's pending optimistic edit" {
+    let first = provide { std.sys.Host } { psx_test_project("remote-project-view", r#"{"scripts":{"actions":[]}}"#)? }
+    let second = provide { std.sys.Host } { psx_test_project("other-project", r#"{"scripts":{"actions":[]}}"#)? }
+    let c = provide { std.sys.Host } { psx_test_connection([first.clone(), second.clone()])? }
+    let s = ProjectSync.paired("desktop-1")
+    let one = protocol.ProjectSyncScripts { present: true, setup: .Some("one"), actions: [] }
+    let two = protocol.ProjectSyncScripts { present: true, setup: .Some("two"), actions: [] }
+    assert s.set_scripts(mut c, "remote-project-view", one)
+    assert s.set_scripts(mut c, "other-project", two)
+    let first_request = psx_test_request(mut c)
+    // A complete legacy response for the first command still carries the
+    // second project's pre-command row.
+    let ack_first = protocol.project_sync_apply_local_patch(first.raw, r#"{"scripts":{"actions":[],"setupScript":"one"}}"#)
+    assert c.accept(first_request, 200, "{\"projects\":[${ack_first},${second.raw}]}", "")
+    let view = ProjectSyncView { kind: "home" }
+    let _ = s.reconcile(mut c, psx_test_servers(), mut view)
+    assert c.workspace.projects.len() == 2
+    assert protocol.project_sync_parse_scripts(c.workspace.projects[0].raw).setup == .Some("one")
+    assert protocol.project_sync_parse_scripts(c.workspace.projects[1].raw).setup == .Some("two")
+    let second_request = psx_test_request(mut c)
+    let body = std.json.Cursor.new(second_request.body)
+    assert body.field("projectId")?.as_str()? == "other-project"
+    assert body.field("patch")?.field("scripts")?.field("setupScript")?.as_str()? == "two"
+    let ack_second = protocol.project_sync_apply_local_patch(second.raw, r#"{"scripts":{"actions":[],"setupScript":"two"}}"#)
+    assert c.accept(second_request, 200, "{\"projects\":[${ack_first},${ack_second}]}", "")
+    let view2 = ProjectSyncView { kind: "home" }
+    let _ = s.reconcile(mut c, psx_test_servers(), mut view2)
+    assert s.pending_count() == 0 && c.take().is_none()
+    assert protocol.project_sync_parse_scripts(c.workspace.projects[0].raw).setup == .Some("one")
+    assert protocol.project_sync_parse_scripts(c.workspace.projects[1].raw).setup == .Some("two")
+}
+
+test "project-sync-regression: partial command responses never drop another project" {
+    let first = provide { std.sys.Host } { psx_test_project("remote-project-view", r#"{"scripts":{"actions":[]}}"#)? }
+    let second = provide { std.sys.Host } { psx_test_project("other-project", r#"{"scripts":{"actions":[]}}"#)? }
+    let c = provide { std.sys.Host } { psx_test_connection([first.clone(), second.clone()])? }
+    let s = ProjectSync.paired("desktop-1")
+    let one = protocol.ProjectSyncScripts { present: true, setup: .Some("one"), actions: [] }
+    let two = protocol.ProjectSyncScripts { present: true, setup: .Some("two"), actions: [] }
+    assert s.set_scripts(mut c, "remote-project-view", one)
+    assert s.set_scripts(mut c, "other-project", two)
+    let first_request = psx_test_request(mut c)
+    let ack_first = protocol.project_sync_apply_local_patch(first.raw, r#"{"scripts":{"actions":[],"setupScript":"one"}}"#)
+    assert c.accept(first_request, 200, "{\"projects\":[${ack_first}]}", "")
+    let view = ProjectSyncView { kind: "home" }
+    let _ = s.reconcile(mut c, psx_test_servers(), mut view)
+    assert c.workspace.projects.len() == 2
+    assert protocol.project_sync_parse_scripts(c.workspace.projects[1].raw).setup == .Some("two")
+    let second_request = psx_test_request(mut c)
+    let ack_second = protocol.project_sync_apply_local_patch(second.raw, r#"{"scripts":{"actions":[],"setupScript":"two"}}"#)
+    assert c.accept(second_request, 200, "{\"projects\":[${ack_second}]}", "")
+    let view2 = ProjectSyncView { kind: "home" }
+    let _ = s.reconcile(mut c, psx_test_servers(), mut view2)
+    assert c.workspace.projects.len() == 2
+    assert protocol.project_sync_parse_scripts(c.workspace.projects[0].raw).setup == .Some("one")
+    assert protocol.project_sync_parse_scripts(c.workspace.projects[1].raw).setup == .Some("two")
+    assert s.pending_count() == 0 && c.take().is_none()
+}
+
+test "project-sync-regression: success preserves a fresher authoritative field" {
+    let source = provide { std.sys.Host } { psx_test_project("remote-project-view", r#"{"name":"Root","scripts":{"actions":[]}}"#)? }
+    let c = provide { std.sys.Host } { psx_test_connection([source.clone()])? }
+    let s = ProjectSync.paired("desktop-1")
+    let mine = protocol.ProjectSyncScripts { present: true, setup: .Some("mine"), actions: [] }
+    assert s.set_scripts(mut c, "remote-project-view", mine)
+    let request = psx_test_request(mut c)
+    let fresh = provide { std.sys.Host } {
+        psx_test_project("remote-project-view", r#"{"name":"Root","scripts":{"actions":[],"setupScript":"host"}}"#)?
+    }
+    c.project_seq += 1
+    c.workspace.projects[0] = fresh.clone()
+    let view = ProjectSyncView { kind: "home" }
+    let _ = s.reconcile(mut c, psx_test_servers(), mut view)
+    assert protocol.project_sync_parse_scripts(c.workspace.projects[0].raw).setup == .Some("mine")
+    assert s.pending_count() == 1
+    let stale_echo = protocol.project_sync_apply_local_patch(fresh.raw, r#"{"scripts":{"actions":[],"setupScript":"mine"}}"#)
+    assert c.accept(request, 200, "{\"projects\":[${stale_echo}]}", "")
+    let view2 = ProjectSyncView { kind: "home" }
+    let _ = s.reconcile(mut c, psx_test_servers(), mut view2)
+    assert s.pending_count() == 0 && c.take().is_none()
+    let final_row = project_sync_row(c.workspace.projects[0].clone())
+    assert final_row.scripts.setup == .Some("host") && final_row.name == "Root"
+    assert c.workspace.projects[0].raw == fresh.raw
+}
+
+test "project-sync-regression: success merges its field into a fresher authoritative snapshot" {
+    let source = provide { std.sys.Host } { psx_test_project("remote-project-view", r#"{"name":"Root","icon":"old"}"#)? }
+    let c = provide { std.sys.Host } { psx_test_connection([source.clone()])? }
+    let s = ProjectSync.paired("desktop-1")
+    assert s.rename(mut c, "remote-project-view", "Mine")
+    let request = psx_test_request(mut c)
+    let fresh = provide { std.sys.Host } { psx_test_project("remote-project-view", r#"{"name":"Root","icon":"new"}"#)? }
+    c.project_seq += 1
+    c.workspace.projects[0] = fresh.clone()
+    let view = ProjectSyncView { kind: "home" }
+    let _ = s.reconcile(mut c, psx_test_servers(), mut view)
+    assert c.workspace.projects[0].name == "Mine" && project_sync_row(c.workspace.projects[0].clone()).icon == "new"
+    assert c.accept(request, 200, "{\"projects\":[${fresh.raw}]}", "")
+    let view2 = ProjectSyncView { kind: "home" }
+    let _ = s.reconcile(mut c, psx_test_servers(), mut view2)
+    let final_row = project_sync_row(c.workspace.projects[0].clone())
+    assert final_row.name == "Mine" && final_row.icon == "new"
+    assert s.pending_count() == 0 && c.take().is_none()
+}
+
+test "project-sync-regression: late refusal restores a fresher authoritative snapshot" {
+    let source = provide { std.sys.Host } { psx_test_project("remote-project-view", r#"{"name":"Root","icon":"old"}"#)? }
+    let c = provide { std.sys.Host } { psx_test_connection([source.clone()])? }
+    let s = ProjectSync.paired("desktop-1")
+    assert s.rename(mut c, "remote-project-view", "Mine")
+    let request = psx_test_request(mut c)
+    let fresh = provide { std.sys.Host } { psx_test_project("remote-project-view", r#"{"name":"Host rename","icon":"new"}"#)? }
+    c.project_seq += 1
+    c.workspace.projects[0] = fresh.clone()
+    let view = ProjectSyncView { kind: "home" }
+    let _ = s.reconcile(mut c, psx_test_servers(), mut view)
+    assert c.workspace.projects[0].name == "Mine" && project_sync_row(c.workspace.projects[0].clone()).icon == "new"
+    assert c.accept(request, 409, psx_test_error("refused", "refused"), "")
+    let view2 = ProjectSyncView { kind: "home" }
+    let _ = s.reconcile(mut c, psx_test_servers(), mut view2)
+    let final_row = project_sync_row(c.workspace.projects[0].clone())
+    assert final_row.name == "Host rename" && final_row.icon == "new"
+    assert c.workspace.projects[0].raw == fresh.raw
+    assert s.pending_count() == 0 && c.take().is_none()
+    assert s.take_effects().any { effect => effect.kind == .ToastDanger && effect.message == "refused" }
+}

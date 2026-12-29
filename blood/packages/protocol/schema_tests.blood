@@ -21,3 +21,26 @@ test "every JSON contract links to one immutable runtime rule graph with a versi
         if !entry.tag.is_empty() { assert entry.tags.len() == entry.variants.len() }
     }
 }
+
+priv fn invalid_mcp_command(schema:Schema,source:str) -> bool {
+    let result:Option<str>=try schema.project("route.mcp-settings-command.request",source)
+    result.is_none()
+}
+
+test "nullable MCP compare-and-set sides retain the immutable object validation rules" {
+    let source=provide {std.sys.Host} {rules_data()?}
+    let schema=Schema.load(source)?
+    let root="route.mcp-settings-command.request"
+    let server=r#"{"id":"s1","name":"memory-server","description":"","enabled":true,"timeoutMs":30000,"transport":{"type":"stdio","command":"node","args":["a"],"env":{}}}"#
+    for (before,after) in [("null",server.clone()),(server.clone(),"null"),(server.clone(),server.clone())] {
+        let wire="{\"kind\":\"compare-and-set-project\",\"scope\":{\"kind\":\"project\",\"projectId\":\"p1\"},\"serverId\":\"s1\",\"expected\":$before,\"desired\":$after}"
+        let ok=schema.project(root,wire)?
+        assert same_json(std.json.Cursor.new(wire),std.json.Cursor.new(ok))?
+        for reserved in ["browser"," Chrome ","crossagents","COMPUTER_USE","poracode"] {
+            assert invalid_mcp_command(schema,wire.replace("memory-server",reserved))
+        }
+        assert invalid_mcp_command(schema,wire.replace(server,"7"))
+    }
+    assert invalid_mcp_command(schema,"null")
+    assert invalid_mcp_command(schema,r#"{"kind":"upsert","server":null}"#)
+}

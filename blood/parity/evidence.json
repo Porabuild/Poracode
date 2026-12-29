@@ -24755,5 +24755,765 @@
         "cases": [50]
       }
     }
+  },
+  "project-sync-projectActions-1-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_sync.blood",
+      "packages/state/project_sync_rows.blood",
+      "packages/protocol/project_sync.blood",
+      "packages/protocol/semantics.blood"
+    ],
+    "checks": [
+      "packages/state/project_sync_removal_tests.blood#project-sync: hides a project immediately and restores its latest metadata and draft on refusal"
+    ],
+    "suites": {
+      "src/renderer/actions/projectActions.test.ts": {
+        "digest": "3fce264a23e3f7d625a3ad6e77bfa1e7655266d94746e648ddb6f2cb64eaeac4",
+        "cases": [1]
+      }
+    }
+  },
+  "project-sync-projectActions-2-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_sync.blood",
+      "packages/state/project_sync_rows.blood",
+      "packages/protocol/project_sync.blood",
+      "packages/protocol/semantics.blood"
+    ],
+    "checks": [
+      "packages/state/project_sync_removal_tests.blood#project-sync: releases hidden project drafts only after acceptance"
+    ],
+    "suites": {
+      "src/renderer/actions/projectActions.test.ts": {
+        "digest": "3fce264a23e3f7d625a3ad6e77bfa1e7655266d94746e648ddb6f2cb64eaeac4",
+        "cases": [2]
+      }
+    }
+  },
+  "project-sync-projectActions-3-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_sync.blood",
+      "packages/state/project_sync_rows.blood",
+      "packages/protocol/project_sync.blood",
+      "packages/protocol/semantics.blood"
+    ],
+    "checks": [
+      "packages/state/project_sync_removal_tests.blood#project-sync: does not re-close project threads after the host removal"
+    ],
+    "suites": {
+      "src/renderer/actions/projectActions.test.ts": {
+        "digest": "3fce264a23e3f7d625a3ad6e77bfa1e7655266d94746e648ddb6f2cb64eaeac4",
+        "cases": [3]
+      }
+    }
+  },
+  "project-sync-projectActions-4-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_sync.blood",
+      "packages/state/project_sync_rows.blood",
+      "packages/protocol/project_sync.blood",
+      "packages/protocol/semantics.blood"
+    ],
+    "checks": [
+      "packages/state/project_sync_removal_tests.blood#project-sync: keeps authoritative absence final when a held local removal subsequently refuses"
+    ],
+    "suites": {
+      "src/renderer/actions/projectActions.test.ts": {
+        "digest": "3fce264a23e3f7d625a3ad6e77bfa1e7655266d94746e648ddb6f2cb64eaeac4",
+        "cases": [4]
+      }
+    }
+  },
+  "project-sync-projectActions-5-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_sync.blood",
+      "packages/state/project_sync_rows.blood",
+      "packages/protocol/project_sync.blood",
+      "packages/protocol/semantics.blood"
+    ],
+    "checks": [
+      "packages/state/project_sync_removal_tests.blood#project-sync: restores cleared optional metadata from the latest complete host row"
+    ],
+    "suites": {
+      "src/renderer/actions/projectActions.test.ts": {
+        "digest": "3fce264a23e3f7d625a3ad6e77bfa1e7655266d94746e648ddb6f2cb64eaeac4",
+        "cases": [5]
+      }
+    }
+  },
+  "project-sync-projectActions-6-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_sync.blood",
+      "packages/state/project_sync_rows.blood",
+      "packages/protocol/project_sync.blood",
+      "packages/protocol/semantics.blood"
+    ],
+    "checks": [
+      "packages/state/project_sync_edits_tests.blood#project-sync: paints project settings while the remote host accepts them"
+    ],
+    "suites": {
+      "src/renderer/actions/projectActions.test.ts": {
+        "digest": "3fce264a23e3f7d625a3ad6e77bfa1e7655266d94746e648ddb6f2cb64eaeac4",
+        "cases": [6]
+      }
+    }
+  },
+  "project-sync-projectActions-7-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_sync.blood",
+      "packages/state/project_sync_rows.blood",
+      "packages/protocol/project_sync.blood",
+      "packages/protocol/semantics.blood"
+    ],
+    "checks": [
+      "packages/state/project_sync_edits_tests.blood#project-sync: writes a project's whole plugin override map in one host command"
+    ],
+    "suites": {
+      "src/renderer/actions/projectActions.test.ts": {
+        "digest": "3fce264a23e3f7d625a3ad6e77bfa1e7655266d94746e648ddb6f2cb64eaeac4",
+        "cases": [7]
+      }
+    }
+  },
+  "project-sync-projectActions-8-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_sync.blood",
+      "packages/state/project_sync_rows.blood",
+      "packages/protocol/project_sync.blood",
+      "packages/protocol/semantics.blood"
+    ],
+    "checks": [
+      "packages/state/project_sync_edits_tests.blood#project-sync: relocates a project through its host and surfaces the host's refusal"
+    ],
+    "suites": {
+      "src/renderer/actions/projectActions.test.ts": {
+        "digest": "3fce264a23e3f7d625a3ad6e77bfa1e7655266d94746e648ddb6f2cb64eaeac4",
+        "cases": [8]
+      }
+    }
+  },
+  "project-sync-projectActions-9-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_sync.blood",
+      "packages/state/project_sync_rows.blood",
+      "packages/protocol/project_sync.blood",
+      "packages/protocol/semantics.blood"
+    ],
+    "checks": [
+      "packages/state/project_sync_edits_tests.blood#project-sync: refuses a folder change while one of the project's threads is running, before and after choosing"
+    ],
+    "suites": {
+      "src/renderer/actions/projectActions.test.ts": {
+        "digest": "3fce264a23e3f7d625a3ad6e77bfa1e7655266d94746e648ddb6f2cb64eaeac4",
+        "cases": [9]
+      }
+    }
+  },
+  "project-sync-projectActions-10-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_sync.blood",
+      "packages/state/project_sync_rows.blood",
+      "packages/protocol/project_sync.blood",
+      "packages/protocol/semantics.blood"
+    ],
+    "checks": [
+      "packages/state/project_sync_edits_tests.blood#project-sync: keeps project settings unchanged when the remote host is offline"
+    ],
+    "suites": {
+      "src/renderer/actions/projectActions.test.ts": {
+        "digest": "3fce264a23e3f7d625a3ad6e77bfa1e7655266d94746e648ddb6f2cb64eaeac4",
+        "cases": [10]
+      }
+    }
+  },
+  "project-sync-projectActions-11-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_sync.blood",
+      "packages/state/project_sync_rows.blood",
+      "packages/protocol/project_sync.blood",
+      "packages/protocol/semantics.blood"
+    ],
+    "checks": [
+      "packages/state/project_sync_mcp_tests.blood#project-sync: saves only the changed MCP row and reloads the owner's confirmed list"
+    ],
+    "suites": {
+      "src/renderer/actions/projectActions.test.ts": {
+        "digest": "3fce264a23e3f7d625a3ad6e77bfa1e7655266d94746e648ddb6f2cb64eaeac4",
+        "cases": [11]
+      }
+    }
+  },
+  "project-sync-projectActions-12-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_sync.blood",
+      "packages/state/project_sync_rows.blood",
+      "packages/protocol/project_sync.blood",
+      "packages/protocol/semantics.blood"
+    ],
+    "checks": [
+      "packages/state/project_sync_mcp_tests.blood#project-sync: refuses a save when the project disappeared"
+    ],
+    "suites": {
+      "src/renderer/actions/projectActions.test.ts": {
+        "digest": "3fce264a23e3f7d625a3ad6e77bfa1e7655266d94746e648ddb6f2cb64eaeac4",
+        "cases": [12]
+      }
+    }
+  },
+  "project-sync-projectActions-13-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_sync.blood",
+      "packages/state/project_sync_rows.blood",
+      "packages/protocol/project_sync.blood",
+      "packages/protocol/semantics.blood"
+    ],
+    "checks": [
+      "packages/state/project_sync_mcp_tests.blood#project-sync: does not retry or downgrade when the pre-upgrade command contract refuses a save"
+    ],
+    "suites": {
+      "src/renderer/actions/projectActions.test.ts": {
+        "digest": "3fce264a23e3f7d625a3ad6e77bfa1e7655266d94746e648ddb6f2cb64eaeac4",
+        "cases": [13]
+      }
+    }
+  },
+  "project-sync-projectActions-14-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_sync.blood",
+      "packages/state/project_sync_rows.blood",
+      "packages/protocol/project_sync.blood",
+      "packages/protocol/semantics.blood"
+    ],
+    "checks": [
+      "packages/state/project_sync_mcp_tests.blood#project-sync: requires absence for a new project MCP row and reloads the winning row on conflict"
+    ],
+    "suites": {
+      "src/renderer/actions/projectActions.test.ts": {
+        "digest": "3fce264a23e3f7d625a3ad6e77bfa1e7655266d94746e648ddb6f2cb64eaeac4",
+        "cases": [14]
+      }
+    }
+  },
+  "project-sync-projectActions-15-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_sync.blood",
+      "packages/state/project_sync_rows.blood",
+      "packages/protocol/project_sync.blood",
+      "packages/protocol/semantics.blood"
+    ],
+    "checks": [
+      "packages/state/project_sync_edits_tests.blood#project-sync: persists the GitHub account on the remote host before applying it locally"
+    ],
+    "suites": {
+      "src/renderer/actions/projectActions.test.ts": {
+        "digest": "3fce264a23e3f7d625a3ad6e77bfa1e7655266d94746e648ddb6f2cb64eaeac4",
+        "cases": [15]
+      }
+    }
+  },
+  "project-sync-projectActions-16-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_sync.blood",
+      "packages/state/project_sync_rows.blood",
+      "packages/protocol/project_sync.blood",
+      "packages/protocol/semantics.blood"
+    ],
+    "checks": [
+      "packages/state/project_sync_edits_tests.blood#project-sync: serializes rapid GitHub account changes for a remote project"
+    ],
+    "suites": {
+      "src/renderer/actions/projectActions.test.ts": {
+        "digest": "3fce264a23e3f7d625a3ad6e77bfa1e7655266d94746e648ddb6f2cb64eaeac4",
+        "cases": [16]
+      }
+    }
+  },
+  "project-sync-projectActions-17-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_sync.blood",
+      "packages/state/project_sync_rows.blood",
+      "packages/protocol/project_sync.blood",
+      "packages/protocol/semantics.blood"
+    ],
+    "checks": [
+      "packages/state/project_sync_edits_tests.blood#project-sync: does not disable a remote project until the host accepts the command"
+    ],
+    "suites": {
+      "src/renderer/actions/projectActions.test.ts": {
+        "digest": "3fce264a23e3f7d625a3ad6e77bfa1e7655266d94746e648ddb6f2cb64eaeac4",
+        "cases": [17]
+      }
+    }
+  },
+  "project-sync-projectActions-18-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_sync.blood",
+      "packages/state/project_sync_rows.blood",
+      "packages/protocol/project_sync.blood",
+      "packages/protocol/semantics.blood"
+    ],
+    "checks": [
+      "packages/state/project_sync_edits_tests.blood#project-sync: stops the owning host's git watch once it accepts disabling a paired project"
+    ],
+    "suites": {
+      "src/renderer/actions/projectActions.test.ts": {
+        "digest": "3fce264a23e3f7d625a3ad6e77bfa1e7655266d94746e648ddb6f2cb64eaeac4",
+        "cases": [18]
+      }
+    }
+  },
+  "project-sync-projectActions-19-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_sync.blood",
+      "packages/state/project_sync_rows.blood",
+      "packages/protocol/project_sync.blood",
+      "packages/protocol/semantics.blood"
+    ],
+    "checks": [
+      "packages/state/project_sync_edits_tests.blood#project-sync: does not ask an unreachable paired host to stop its git watch"
+    ],
+    "suites": {
+      "src/renderer/actions/projectActions.test.ts": {
+        "digest": "3fce264a23e3f7d625a3ad6e77bfa1e7655266d94746e648ddb6f2cb64eaeac4",
+        "cases": [19]
+      }
+    }
+  },
+  "project-sync-projectActions-20-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_sync.blood",
+      "packages/state/project_sync_rows.blood",
+      "packages/protocol/project_sync.blood",
+      "packages/protocol/semantics.blood"
+    ],
+    "checks": [
+      "packages/state/project_sync_edits_tests.blood#project-sync: releases a WSL distro only when no other project on the same host still uses it"
+    ],
+    "suites": {
+      "src/renderer/actions/projectActions.test.ts": {
+        "digest": "3fce264a23e3f7d625a3ad6e77bfa1e7655266d94746e648ddb6f2cb64eaeac4",
+        "cases": [20]
+      }
+    }
+  },
+  "project-sync-projectActions-21-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_sync.blood",
+      "packages/state/project_sync_rows.blood",
+      "packages/protocol/project_sync.blood",
+      "packages/protocol/semantics.blood"
+    ],
+    "checks": [
+      "packages/state/project_sync_edits_tests.blood#project-sync: preserves dirty editor contents and restores navigation when disabling is refused"
+    ],
+    "suites": {
+      "src/renderer/actions/projectActions.test.ts": {
+        "digest": "3fce264a23e3f7d625a3ad6e77bfa1e7655266d94746e648ddb6f2cb64eaeac4",
+        "cases": [21]
+      }
+    }
+  },
+  "project-sync-projectActions-22-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_sync.blood",
+      "packages/state/project_sync_rows.blood",
+      "packages/protocol/project_sync.blood",
+      "packages/protocol/semantics.blood"
+    ],
+    "checks": [
+      "packages/state/project_sync_edits_tests.blood#project-sync: paints a project icon while the remote host accepts it"
+    ],
+    "suites": {
+      "src/renderer/actions/projectActions.test.ts": {
+        "digest": "3fce264a23e3f7d625a3ad6e77bfa1e7655266d94746e648ddb6f2cb64eaeac4",
+        "cases": [22]
+      }
+    }
+  },
+  "project-sync-projectActions-23-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_sync.blood",
+      "packages/state/project_sync_rows.blood",
+      "packages/protocol/project_sync.blood",
+      "packages/protocol/semantics.blood"
+    ],
+    "checks": [
+      "packages/state/project_sync_edits_tests.blood#project-sync: clears a remote project icon by patching null"
+    ],
+    "suites": {
+      "src/renderer/actions/projectActions.test.ts": {
+        "digest": "3fce264a23e3f7d625a3ad6e77bfa1e7655266d94746e648ddb6f2cb64eaeac4",
+        "cases": [23]
+      }
+    }
+  },
+  "project-sync-projectActions-24-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_sync.blood",
+      "packages/state/project_sync_rows.blood",
+      "packages/protocol/project_sync.blood",
+      "packages/protocol/semantics.blood"
+    ],
+    "checks": [
+      "packages/state/project_sync_edits_tests.blood#project-sync: sets and clears the icon immediately without any remote call"
+    ],
+    "suites": {
+      "src/renderer/actions/projectActions.test.ts": {
+        "digest": "3fce264a23e3f7d625a3ad6e77bfa1e7655266d94746e648ddb6f2cb64eaeac4",
+        "cases": [24]
+      }
+    }
+  },
+  "project-sync-projectActions-25-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_sync.blood",
+      "packages/state/project_sync_rows.blood",
+      "packages/protocol/project_sync.blood",
+      "packages/protocol/semantics.blood"
+    ],
+    "checks": [
+      "packages/state/project_sync_mcp_tests.blood#project-sync: saves local MCP servers immediately and resolves without a host command"
+    ],
+    "suites": {
+      "src/renderer/actions/projectActions.test.ts": {
+        "digest": "3fce264a23e3f7d625a3ad6e77bfa1e7655266d94746e648ddb6f2cb64eaeac4",
+        "cases": [25]
+      }
+    }
+  },
+  "project-sync-projectActions-26-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_sync.blood",
+      "packages/state/project_sync_rows.blood",
+      "packages/protocol/project_sync.blood",
+      "packages/protocol/semantics.blood"
+    ],
+    "checks": [
+      "packages/state/project_sync_removal_tests.blood#project-sync: forgets a hidden terminal's scope when its project is disabled"
+    ],
+    "suites": {
+      "src/renderer/actions/projectActions.test.ts": {
+        "digest": "3fce264a23e3f7d625a3ad6e77bfa1e7655266d94746e648ddb6f2cb64eaeac4",
+        "cases": [26]
+      }
+    }
+  },
+  "project-sync-projectActions-27-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_sync.blood",
+      "packages/state/project_sync_rows.blood",
+      "packages/protocol/project_sync.blood",
+      "packages/protocol/semantics.blood"
+    ],
+    "checks": [
+      "packages/state/project_sync_removal_tests.blood#project-sync: keeps the global terminal open when its saved project scope is disabled"
+    ],
+    "suites": {
+      "src/renderer/actions/projectActions.test.ts": {
+        "digest": "3fce264a23e3f7d625a3ad6e77bfa1e7655266d94746e648ddb6f2cb64eaeac4",
+        "cases": [27]
+      }
+    }
+  },
+  "project-sync-projectActions-28-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_sync.blood",
+      "packages/state/project_sync_rows.blood",
+      "packages/protocol/project_sync.blood",
+      "packages/protocol/semantics.blood"
+    ],
+    "checks": [
+      "packages/state/project_sync_removal_tests.blood#project-sync: keeps the global terminal open when the saved project is removed"
+    ],
+    "suites": {
+      "src/renderer/actions/projectActions.test.ts": {
+        "digest": "3fce264a23e3f7d625a3ad6e77bfa1e7655266d94746e648ddb6f2cb64eaeac4",
+        "cases": [28]
+      }
+    }
+  },
+  "project-sync-projectGroupActions-29-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_sync_groups.blood",
+      "packages/state/project_sync_rows.blood",
+      "packages/protocol/project_sync.blood",
+      "packages/protocol/semantics.blood"
+    ],
+    "checks": [
+      "packages/state/project_sync_groups_tests.blood#project-sync-groups: writes shared actions to every reachable linked row and keeps each setup script"
+    ],
+    "suites": {
+      "src/renderer/actions/projectGroupActions.test.ts": {
+        "digest": "b022246338f805df7ba2d0fd483a072d06301b2d40b33bcd1619f94605a3b230",
+        "cases": [1]
+      }
+    }
+  },
+  "project-sync-projectGroupActions-30-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_sync_groups.blood",
+      "packages/state/project_sync_rows.blood",
+      "packages/protocol/project_sync.blood",
+      "packages/protocol/semantics.blood"
+    ],
+    "checks": [
+      "packages/state/project_sync_groups_tests.blood#project-sync-groups: names an offline machine once while a field is being typed"
+    ],
+    "suites": {
+      "src/renderer/actions/projectGroupActions.test.ts": {
+        "digest": "b022246338f805df7ba2d0fd483a072d06301b2d40b33bcd1619f94605a3b230",
+        "cases": [2]
+      }
+    }
+  },
+  "project-sync-projectGroupActions-31-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_sync_groups.blood",
+      "packages/state/project_sync_rows.blood",
+      "packages/protocol/project_sync.blood",
+      "packages/protocol/semantics.blood"
+    ],
+    "checks": [
+      "packages/state/project_sync_groups_tests.blood#project-sync-groups: never writes to a row grouped only by its name"
+    ],
+    "suites": {
+      "src/renderer/actions/projectGroupActions.test.ts": {
+        "digest": "b022246338f805df7ba2d0fd483a072d06301b2d40b33bcd1619f94605a3b230",
+        "cases": [3]
+      }
+    }
+  },
+  "project-sync-projectGroupActions-32-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_sync_groups.blood",
+      "packages/state/project_sync_rows.blood",
+      "packages/protocol/project_sync.blood",
+      "packages/protocol/semantics.blood"
+    ],
+    "checks": [
+      "packages/state/project_sync_groups_tests.blood#project-sync-groups: writes to rows the user linked even without known origins"
+    ],
+    "suites": {
+      "src/renderer/actions/projectGroupActions.test.ts": {
+        "digest": "b022246338f805df7ba2d0fd483a072d06301b2d40b33bcd1619f94605a3b230",
+        "cases": [4]
+      }
+    }
+  },
+  "project-sync-projectGroupActions-33-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_sync_groups.blood",
+      "packages/state/project_sync_rows.blood",
+      "packages/protocol/project_sync.blood",
+      "packages/protocol/semantics.blood"
+    ],
+    "checks": [
+      "packages/state/project_sync_groups_tests.blood#project-sync-groups: applies one action edit to each row's own list"
+    ],
+    "suites": {
+      "src/renderer/actions/projectGroupActions.test.ts": {
+        "digest": "b022246338f805df7ba2d0fd483a072d06301b2d40b33bcd1619f94605a3b230",
+        "cases": [5]
+      }
+    }
+  },
+  "project-sync-projectGroupActions-34-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_sync_groups.blood",
+      "packages/state/project_sync_rows.blood",
+      "packages/protocol/project_sync.blood",
+      "packages/protocol/semantics.blood"
+    ],
+    "checks": [
+      "packages/state/project_sync_groups_tests.blood#project-sync-groups: clears copy patterns without touching other script fields"
+    ],
+    "suites": {
+      "src/renderer/actions/projectGroupActions.test.ts": {
+        "digest": "b022246338f805df7ba2d0fd483a072d06301b2d40b33bcd1619f94605a3b230",
+        "cases": [6]
+      }
+    }
+  },
+  "project-sync-projectGroupActions-35-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_sync_groups.blood",
+      "packages/state/project_sync_rows.blood",
+      "packages/protocol/project_sync.blood",
+      "packages/protocol/semantics.blood"
+    ],
+    "checks": [
+      "packages/state/project_sync_groups_tests.blood#project-sync-groups: fans out search settings and single plugin switches to linked rows"
+    ],
+    "suites": {
+      "src/renderer/actions/projectGroupActions.test.ts": {
+        "digest": "b022246338f805df7ba2d0fd483a072d06301b2d40b33bcd1619f94605a3b230",
+        "cases": [7]
+      }
+    }
+  },
+  "project-sync-projectGroupActions-36-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_sync_groups.blood",
+      "packages/state/project_sync_rows.blood",
+      "packages/protocol/project_sync.blood",
+      "packages/protocol/semantics.blood"
+    ],
+    "checks": [
+      "packages/state/project_sync_groups_tests.blood#project-sync-groups: reconciles a whole plugin override map row by row"
+    ],
+    "suites": {
+      "src/renderer/actions/projectGroupActions.test.ts": {
+        "digest": "b022246338f805df7ba2d0fd483a072d06301b2d40b33bcd1619f94605a3b230",
+        "cases": [8]
+      }
+    }
+  },
+  "project-sync-projectGroupActions-37-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_sync_groups.blood",
+      "packages/state/project_sync_rows.blood",
+      "packages/protocol/project_sync.blood",
+      "packages/protocol/semantics.blood"
+    ],
+    "checks": [
+      "packages/state/project_sync_groups_tests.blood#project-sync-groups: still writes the edited row when its own machine is offline"
+    ],
+    "suites": {
+      "src/renderer/actions/projectGroupActions.test.ts": {
+        "digest": "b022246338f805df7ba2d0fd483a072d06301b2d40b33bcd1619f94605a3b230",
+        "cases": [9]
+      }
+    }
+  },
+  "project-sync-projectGroupActions-38-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_sync_groups.blood",
+      "packages/state/project_sync_rows.blood",
+      "packages/protocol/project_sync.blood",
+      "packages/protocol/semantics.blood"
+    ],
+    "checks": [
+      "packages/state/project_sync_groups_tests.blood#project-sync-groups: falls back to the one row for a project that is not grouped"
+    ],
+    "suites": {
+      "src/renderer/actions/projectGroupActions.test.ts": {
+        "digest": "b022246338f805df7ba2d0fd483a072d06301b2d40b33bcd1619f94605a3b230",
+        "cases": [10]
+      }
+    }
+  },
+  "project-sync-projectGroupActions-39-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_sync_groups.blood",
+      "packages/state/project_sync_rows.blood",
+      "packages/protocol/project_sync.blood",
+      "packages/protocol/semantics.blood"
+    ],
+    "checks": [
+      "packages/state/project_sync_groups_tests.blood#project-sync-groups: renames only rows whose name differs"
+    ],
+    "suites": {
+      "src/renderer/actions/projectGroupActions.test.ts": {
+        "digest": "b022246338f805df7ba2d0fd483a072d06301b2d40b33bcd1619f94605a3b230",
+        "cases": [11]
+      }
+    }
+  },
+  "project-sync-projectGroupActions-40-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_sync_groups.blood",
+      "packages/state/project_sync_rows.blood",
+      "packages/protocol/project_sync.blood",
+      "packages/protocol/semantics.blood"
+    ],
+    "checks": [
+      "packages/state/project_sync_groups_tests.blood#project-sync-groups: keeps a file icon on the environment it was picked on"
+    ],
+    "suites": {
+      "src/renderer/actions/projectGroupActions.test.ts": {
+        "digest": "b022246338f805df7ba2d0fd483a072d06301b2d40b33bcd1619f94605a3b230",
+        "cases": [12]
+      }
+    }
   }
 }

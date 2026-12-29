@@ -1,0 +1,264 @@
+/// Project action orchestration on the owning host connection. Optimistic
+/// client edits are serialized per project, fenced by host, pairing nonce,
+/// endpoint, epoch and controller generation, and restored when the owner
+/// refuses. Removal hides rows immediately while retaining drafts and view
+/// navigation until acceptance or authoritative absence. Local UI effects
+/// (toasts, git unwatch, terminal/panel/editor cleanup, draft release) are
+/// emitted as typed effects for the shell; only v3 JSON routes are called.
+namespace state
+
+pub const PROJECT_SYNC_NOT_FOUND: str = "Project not found."
+pub const PROJECT_SYNC_MCP_CHANGED: str = "Provider settings changed. Reload before saving."
+pub const PROJECT_SYNC_FOLDER_BLOCKED: str = "Stop the project's running threads before changing its folder."
+pub const PROJECT_SYNC_RELOCATED_SUCCESS: str = "Project folder updated. Reopen any terminals in this project."
+pub const PROJECT_SYNC_SAVE_ERROR: str = "Couldn't save this change on the host. Check your connection and permissions, then try again."
+pub const PROJECT_SYNC_CONNECTION_FAILED: str = "Connection failed."
+
+@derive(Copy, Eq)
+pub enum ProjectSyncEffectKind {
+    ToastDanger
+    ToastSuccess
+    ToastWarning
+    GitUnwatchProject
+    ClearGitStatus
+    CloseProjectTerminal
+    ClearGitReview
+    ClearFilesPanel
+    RemoveProjectTerminalTabs
+    RemoveProjectExperiments
+    ForgetProjectDraft
+    ForgetThreadDraft
+    ClearProjectAlias
+}
+
+/// One shell effect emitted by a project action or reconciliation step.
+pub struct ProjectSyncEffect {
+    pub kind: ProjectSyncEffectKind = .ToastDanger
+    pub message: str = ""
+    pub project_id: str = ""
+    pub thread_id: str = ""
+    pub release_wsl_distro: str = ""
+    // Alias keys live in the paired server's namespace.
+    pub connection_key: str = ""
+    pub host_project_id: str = ""
+}
+
+/// Portable view snapshot used to keep navigation consistent during project
+/// hide, refusal, finalization and removal acceptance.
+@derive(Eq)
+pub struct ProjectSyncView {
+    pub kind: str = "home"
+    pub project_id: str = ""
+    pub panes: Vec<str> = []
+}
+
+@derive(Copy, Eq)
+pub enum ProjectSyncOpKind { Update, Relocate, Remove }
+
+pub struct ProjectSyncPending {
+    pub token: u64 = 0
+    pub kind: ProjectSyncOpKind = .Update
+    pub host_id: str = ""
+    pub nonce: str = ""
+    pub endpoint: str = ""
+    pub epoch: u64 = 0
+    pub generation: u64 = 0
+    pub project_id: str = ""
+    pub host_project_id: str = ""
+    pub seq: u64 = 0
+    pub revision: u64 = 0
+    pub finalized: bool = false
+    pub previous_view: ProjectSyncView = ProjectSyncView {}
+    pub painted_view: ProjectSyncView = ProjectSyncView {}
+}
+
+pub struct ProjectSyncEditEntry {
+    pub revision: u64 = 0
+    pub wire_patch: str = ""
+    pub local_patch: str = ""
+    pub coalesce: str = ""
+    pub sent: bool = false
+    pub token: u64 = 0
+    pub seq: u64 = 0
+    pub is_disabled: bool = false
+    pub disabled_value: bool = false
+    pub changes_view: bool = false
+    pub previous_view: ProjectSyncView = ProjectSyncView {}
+    pub painted_view: ProjectSyncView = ProjectSyncView {}
+    pub observed_fields: Vec<str> = []
+}
+
+pub struct ProjectSyncEdit {
+    pub project_id: str = ""
+    pub base: Project
+    pub entries: Vec<ProjectSyncEditEntry> = []
+    pub next_revision: u64 = 1
+    pub presented_raw: str = ""
+}
+
+pub struct ProjectSyncGhItem {
+    pub job_id: u64 = 0
+    pub project_id: str = ""
+    pub host_project_id: str = ""
+    pub account: Option<protocol.AccountRef> = .None
+    pub state: u8 = 0
+    pub token: u64 = 0
+    pub host_id: str = ""
+    pub nonce: str = ""
+    pub endpoint: str = ""
+    pub epoch: u64 = 0
+    pub generation: u64 = 0
+}
+
+pub struct ProjectSyncGhResult {
+    pub job_id: u64 = 0
+    pub project_id: str = ""
+    pub ok: bool = false
+}
+
+pub struct ProjectSyncMcpJob {
+    pub job_id: u64 = 0
+    pub project_id: str = ""
+    pub host_project_id: str = ""
+    pub changes: Vec<protocol.ProjectSyncMcpChange> = []
+    pub next_change: u64 = 0
+    pub phase: u8 = 0
+    pub token: u64 = 0
+    pub failed: bool = false
+    pub error: str = ""
+    pub error_code: str = ""
+    pub error_status: u64 = 0
+    pub conflict: bool = false
+    pub host_id: str = ""
+    pub nonce: str = ""
+    pub endpoint: str = ""
+    pub epoch: u64 = 0
+    pub generation: u64 = 0
+}
+
+pub struct ProjectSyncMcpResult {
+    pub job_id: u64 = 0
+    pub project_id: str = ""
+    pub ok: bool = false
+    pub error: str = ""
+    pub error_code: str = ""
+    pub error_status: u64 = 0
+    pub conflict: bool = false
+}
+
+/// Immediate outcome of a project MCP save request. Pending saves deliver
+/// their final outcome through `mcp_results`.
+pub struct ProjectSyncMcpOutcome {
+    pub job_id: u64 = 0
+    pub pending: bool = false
+    pub ok: bool = false
+    pub error: str = ""
+    pub error_code: str = ""
+    pub error_status: u64 = 0
+    pub conflict: bool = false
+}
+
+pub struct ProjectSync {
+    priv connection_key: str = ""
+    priv forwarded: bool = false
+    pub host_id: str = ""
+    pub nonce: str = ""
+    pub endpoint: str = ""
+    pub epoch: u64 = 0
+    pub generation: u64 = 0
+    pub pending: Vec<ProjectSyncPending> = []
+    pub edits: Vec<ProjectSyncEdit> = []
+    pub removals: ProjectSyncRemovalSet = ProjectSyncRemovalSet {}
+    pub gh_items: Vec<ProjectSyncGhItem> = []
+    pub gh_results: Vec<ProjectSyncGhResult> = []
+    pub mcp_jobs: Vec<ProjectSyncMcpJob> = []
+    pub mcp_results: Vec<ProjectSyncMcpResult> = []
+    pub effects: Vec<ProjectSyncEffect> = []
+    pub next_job: u64 = 1
+    pub last_error: str = ""
+    pub stale_rejections: u64 = 0
+}
+
+/// The unprojected catalog comes from the current host, including the
+/// managed desktop root. An absent remoteServerId never grants write authority.
+pub fn ProjectSync.new() -> ProjectSync { ProjectSync {} }
+
+/// Edits on a paired projection use exactly this connection's original ids.
+pub fn ProjectSync.paired(connection_key: str) -> ProjectSync {
+    ProjectSync { connection_key: connection_key.clone() }
+}
+
+/// An inbound mirrored operation is already confirmed by its owner. Only
+/// this path may change an unprojected local row without echoing a command.
+fn ProjectSync.forwarded_command() -> ProjectSync { ProjectSync { forwarded: true } }
+
+fn ps_target(s: ProjectSync, row: ProjectSyncRow) -> bool {
+    if row.id.is_empty() { return false }
+    if s.connection_key.is_empty() {
+        return row.remote_server.is_empty() && row.remote_id.is_empty()
+    }
+    !s.forwarded && row.remote_server == s.connection_key && !row.remote_id.is_empty()
+}
+
+/// Drain queued shell effects in emission order.
+pub fn ProjectSync.take_effects(mut s: ProjectSync) -> Vec<ProjectSyncEffect> {
+    std.mem.replace(mut s.effects, [])
+}
+
+/// Drain completed GitHub account choices in completion order.
+pub fn ProjectSync.take_gh_results(mut s: ProjectSync) -> Vec<ProjectSyncGhResult> {
+    std.mem.replace(mut s.gh_results, [])
+}
+
+/// Drain completed project MCP saves (pending saves finish on reconcile).
+pub fn ProjectSync.take_mcp_results(mut s: ProjectSync) -> Vec<ProjectSyncMcpResult> {
+    std.mem.replace(mut s.mcp_results, [])
+}
+
+/// Number of in-flight or queued host commands/reloads still owned.
+pub fn ProjectSync.pending_count(s: ProjectSync) -> u64 {
+    s.pending.len() + s.gh_items.len() + s.mcp_jobs.len()
+}
+
+fn ps_emit(
+    mut s: ProjectSync, message: str, project_id: str, kind: ProjectSyncEffectKind,
+    thread_id: str, release_wsl_distro: str,
+) {
+    s.effects.push(ProjectSyncEffect {
+        kind, message: message.clone(), project_id: project_id.clone(),
+        thread_id: thread_id.clone(), release_wsl_distro: release_wsl_distro.clone()
+    })
+}
+
+fn ps_toast_danger(mut s: ProjectSync, message: str) {
+    let text = if message.is_empty() { PROJECT_SYNC_SAVE_ERROR } else { message.clone() }
+    s.last_error = text.clone()
+    s.effects.push(ProjectSyncEffect { kind: .ToastDanger, message: move text })
+}
+
+fn ps_project_index(c: Connection, project_id: str) -> Option<u64> {
+    c.workspace.projects.find_index { row => row.id == project_id }
+}
+
+fn ps_receipt_message(reply: Receipt) -> str {
+    let text = reply.explanation()
+    if !text.is_empty() { return text.to_owned() }
+    if !reply.error.is_empty() { return reply.error.clone() }
+    PROJECT_SYNC_SAVE_ERROR
+}
+
+fn ps_rows_match(a: Project, b: Project) -> bool {
+    a.raw == b.raw
+}
+
+fn ps_set_row(mut c: Connection, index: u64, row: Project) {
+    c.workspace.projects[index] = row.clone()
+    c.revision += 1
+}
+
+fn ps_set_row_by_id(mut c: Connection, row: Project) -> bool {
+    let found = ps_project_index(c, row.id)
+    let .Some(index) = found else { return false }
+    ps_set_row(mut c, index, row)
+    true
+}
