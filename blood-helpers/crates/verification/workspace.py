@@ -149,13 +149,12 @@ def compiler():
     return path
 
 
-def runtime_env(work):
+def build_environment(source, *, windows):
     # The providers are local fakes. None needs the caller's tokens, proxy
     # credentials, signing configuration, real workspace or real profile.
     allow = {
         "PATH",
         "SystemRoot",
-        "SYSTEMROOT",
         "WINDIR",
         "COMSPEC",
         "PATHEXT",
@@ -179,7 +178,16 @@ def runtime_env(work):
         "BLOOD_STD_STORE",
         "CURL_PREFIX",
     }
-    env = {k: v for k, v in os.environ.items() if k in allow}
+    if windows:
+        # Windows Python uppercases environment keys. Preserve the modern
+        # toolset root together with VCINSTALLDIR so Clang finds link.exe.
+        names = {name.upper(): name for name in allow}
+        return {names[key.upper()]: value for key, value in source.items() if key.upper() in names}
+    return {k: v for k, v in source.items() if k in allow}
+
+
+def runtime_env(work):
+    env = build_environment(os.environ, windows=os.name == "nt")
     for key in ("HOME", "USERPROFILE", "TEMP", "TMP", "TMPDIR", "PORACODE_BASE_DIR"):
         p = work / ({"TEMP": "tmp", "TMP": "tmp", "TMPDIR": "tmp", "USERPROFILE": "HOME"}.get(key, key))
         p.mkdir(exist_ok=True, parents=True)

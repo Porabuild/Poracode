@@ -20,9 +20,27 @@ from evidence import (
 from inventory import all_groups, resolve, rust_tests
 from measurements import check_benchmarks, check_sample
 from reference import CRATES, NATIVE, staged_manifest
+from workspace import build_environment
 
 
 class Contracts(TestCase):
+    def test_windows_preserves_the_modern_msvc_and_sdk_layout(self):
+        # Windows Python uppercases os.environ keys. A lone VCINSTALLDIR
+        # tells Clang to look in the legacy VC/bin directory.
+        tools = {
+            "VCINSTALLDIR": r"C:\Program Files\VS\VC",
+            "VCToolsInstallDir": r"C:\Program Files\VS\VC\Tools\MSVC\14.52.37025",
+            "WindowsSdkDir": r"C:\Program Files (x86)\Windows Kits\10",
+            "WindowsSDKVersion": "10.0.26100.0",
+            "SystemRoot": r"C:\Windows",
+            "PATH": r"C:\Program Files\VS\VC\Tools\MSVC\14.52.37025\bin\Hostx64\x64",
+        }
+        source = {**tools, "GITHUB_TOKEN": "fixture", "HOME": "private", "PORACODE_BASE_DIR": "private"}
+        uppercase = {k.upper(): v for k, v in source.items()}
+        self.assertEqual(build_environment(uppercase, windows=True), tools)
+        self.assertEqual(build_environment(source, windows=True), tools)
+        self.assertNotIn("PATH", build_environment({"Path": "/fixture"}, windows=False))
+
     def test_isolated_hello_manifest_keeps_the_rust_profile_and_lints(self):
         project = tomllib.loads((NATIVE / "Cargo.toml").read_text(encoding="utf-8"))
         slot = "crates/poracode-hello"
