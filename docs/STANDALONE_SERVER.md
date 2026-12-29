@@ -1712,9 +1712,8 @@ configuration and a reachable route.
 Refusals (loud, before anything is written): destination already exists;
 destination inside or enclosing the profile's owned paths; owned root or
 database missing; a source root containing symlinks/hard links; a pre-aborted
-signal. A restore path imports a produced backup through the existing staged
-import + `activate` flow; a backup of a root from a **newer** schema cannot be
-imported by an older build (future-format refusal).
+signal. No command restores a backup yet. `activate` only finishes an offline
+import that was staged before, and no command stages one.
 
 Manual stop-state alternative: while the owner is stopped,
 `tar -czf backup.tar.gz <namespace>.host-v1` plus the lease/record siblings is a

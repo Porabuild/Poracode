@@ -150,6 +150,13 @@
     ],
     "files": {}
   },
+  "0000 completing/completion: completion": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Usage: poracode completion bash|zsh|fish|powershell, or completion --json. Run completion --help.\n",
+    "sent": [],
+    "files": {}
+  },
   "0000 confirming/without terminal: sessions stop thread-1": {
     "code": 1,
     "out": "",
@@ -631,6 +638,13 @@
     ],
     "files": {}
   },
+  "0001 completing/completion: --base-dir @/p completion": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Usage: poracode completion bash|zsh|fish|powershell, or completion --json. Run completion --help.\n",
+    "sent": [],
+    "files": {}
+  },
   "0001 confirming/without terminal: sessions stop thread-1 --json": {
     "code": 1,
     "out": "{\"ok\":false,\"error\":\"Session stop retires its live runtime. Pass --yes with the exact thread ID to confirm. Existing history-retention settings still apply.\"}\n",
@@ -1084,6 +1098,13 @@
     ],
     "files": {}
   },
+  "0002 completing/completion: completion bash": {
+    "code": 0,
+    "out": "# poracode-completion-v1\n_poracode_complete() {\n  local cur=\"${COMP_WORDS[COMP_CWORD]-}\" line prefix trim=\"\" token index last join_next=0\n  local -a before=() reply=()\n  COMPREPLY=()\n  for (( index=1;... 1572 characters, 31139441adb38113821bf141846a09acfdaca79eb6e8538f27d48d01258196e1",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0002 confirming/question: sessions stop thread-1": {
     "code": 0,
     "out": "Session runtime retired: thread-1. Persisted history was preserved.\n",
@@ -1275,15 +1296,59 @@
     "files": {}
   },
   "0002 repositories/repo: run --project p --provider codex --model m1 hi --repo web@main --repo .": {
-    "code": 1,
+    "code": 0,
     "out": "",
-    "err": "[poracode] This project has no repository [redacted]. Known repositories: root (.), web, a@b (./libs/a), extra (added:1), same (./x), same (./y), gone, sub\n",
+    "err": "",
     "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
       [
         25,
         {
           "projectId": "p",
           "action": "run-repositories"
+        }
+      ],
+      [
+        25,
+        {
+          "action": "run-repositories-prepare",
+          "command": {
+            "action": "run-prepare",
+            "projectId": "p",
+            "agentKind": "codex",
+            "model": "m1",
+            "prompt": "hi"
+          },
+          "repositories": [
+            {
+              "repositoryId": "web",
+              "baseBranch": "main"
+            },
+            {
+              "repositoryId": ""
+            }
+          ]
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
         }
       ]
     ],
@@ -1565,6 +1630,13 @@
     ],
     "files": {}
   },
+  "0003 completing/completion: --base-dir @/p completion bash": {
+    "code": 0,
+    "out": "# poracode-completion-v1\n_poracode_complete() {\n  local cur=\"${COMP_WORDS[COMP_CWORD]-}\" line prefix trim=\"\" token index last join_next=0\n  local -a before=() reply=()\n  COMPREPLY=()\n  for (( index=1;... 1572 characters, 31139441adb38113821bf141846a09acfdaca79eb6e8538f27d48d01258196e1",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0003 confirming/question: sessions stop thread-1": {
     "code": 1,
     "out": "",
@@ -1701,15 +1773,62 @@
     "files": {}
   },
   "0003 repositories/repo: run --project p --provider codex --model m1 hi --format json --repo web@main --repo .": {
-    "code": 1,
-    "out": "",
-    "err": "[poracode] This project has no repository [redacted]. Known repositories: root (.), web, a@b (./libs/a), extra (added:1), same (./x), same (./y), gone, sub\n",
+    "code": 0,
+    "out": "{\"formatVersion\":1,\"scope\":\"controlled-run\",\"runId\":\"11111111-1111-4111-8111-111111111111\",\"threadId\":\"thread-1\",\"type\":\"run.finished\",\"state\":\"completed\",\"historyCommitted\":true,\"retirementConfirmed\":true}\n",
+    "err": "",
     "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
       [
         25,
         {
           "projectId": "p",
           "action": "run-repositories"
+        }
+      ],
+      [
+        25,
+        {
+          "action": "run-repositories-prepare",
+          "command": {
+            "action": "run-tool-events-prepare",
+            "command": {
+              "action": "run-prepare",
+              "projectId": "p",
+              "agentKind": "codex",
+              "model": "m1",
+              "prompt": "hi"
+            }
+          },
+          "repositories": [
+            {
+              "repositoryId": "web",
+              "baseBranch": "main"
+            },
+            {
+              "repositoryId": ""
+            }
+          ]
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
         }
       ]
     ],
@@ -2006,6 +2125,13 @@
     ],
     "files": {}
   },
+  "0004 completing/completion: completion zsh": {
+    "code": 0,
+    "out": "# poracode-completion-v1\n_poracode_complete() {\n  local -a before reply\n  local cur=\"${words[CURRENT]}\"\n  if (( CURRENT > 2 )); then before=(\"${words[@]:1:CURRENT-2}\"); fi\n  reply=(\"${(@f)$(command po... 782 characters, 2ace02a8c1a1c418f673f23448fb3abb42b548e644d088447c293fc4495959a4",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0004 confirming/question: sessions stop thread-1": {
     "code": 1,
     "out": "",
@@ -2198,15 +2324,56 @@
     "files": {}
   },
   "0004 repositories/repo: run --project p --provider codex --model m1 hi --repo a@b@feat/x@1": {
-    "code": 1,
+    "code": 0,
     "out": "",
-    "err": "[poracode] This project has no repository [redacted]. Known repositories: root (.), web, a@b (./libs/a), extra (added:1), same (./x), same (./y), gone, sub\n",
+    "err": "",
     "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
       [
         25,
         {
           "projectId": "p",
           "action": "run-repositories"
+        }
+      ],
+      [
+        25,
+        {
+          "action": "run-repositories-prepare",
+          "command": {
+            "action": "run-prepare",
+            "projectId": "p",
+            "agentKind": "codex",
+            "model": "m1",
+            "prompt": "hi"
+          },
+          "repositories": [
+            {
+              "repositoryId": "libs/a",
+              "baseBranch": "feat/x@1"
+            }
+          ]
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
         }
       ]
     ],
@@ -2496,6 +2663,13 @@
     ],
     "files": {}
   },
+  "0005 completing/completion: --base-dir @/p completion zsh": {
+    "code": 0,
+    "out": "# poracode-completion-v1\n_poracode_complete() {\n  local -a before reply\n  local cur=\"${words[CURRENT]}\"\n  if (( CURRENT > 2 )); then before=(\"${words[@]:1:CURRENT-2}\"); fi\n  reply=(\"${(@f)$(command po... 782 characters, 2ace02a8c1a1c418f673f23448fb3abb42b548e644d088447c293fc4495959a4",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0005 confirming/question: sessions stop thread-1": {
     "code": 0,
     "out": "Session runtime retired: thread-1. Persisted history was preserved.\n",
@@ -2651,15 +2825,59 @@
     "files": {}
   },
   "0005 repositories/repo: run --project p --provider codex --model m1 hi --format json --repo a@b@feat/x@1": {
-    "code": 1,
-    "out": "",
-    "err": "[poracode] This project has no repository [redacted]. Known repositories: root (.), web, a@b (./libs/a), extra (added:1), same (./x), same (./y), gone, sub\n",
+    "code": 0,
+    "out": "{\"formatVersion\":1,\"scope\":\"controlled-run\",\"runId\":\"11111111-1111-4111-8111-111111111111\",\"threadId\":\"thread-1\",\"type\":\"run.finished\",\"state\":\"completed\",\"historyCommitted\":true,\"retirementConfirmed\":true}\n",
+    "err": "",
     "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
       [
         25,
         {
           "projectId": "p",
           "action": "run-repositories"
+        }
+      ],
+      [
+        25,
+        {
+          "action": "run-repositories-prepare",
+          "command": {
+            "action": "run-tool-events-prepare",
+            "command": {
+              "action": "run-prepare",
+              "projectId": "p",
+              "agentKind": "codex",
+              "model": "m1",
+              "prompt": "hi"
+            }
+          },
+          "repositories": [
+            {
+              "repositoryId": "libs/a",
+              "baseBranch": "feat/x@1"
+            }
+          ]
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
         }
       ]
     ],
@@ -2954,6 +3172,13 @@
     ],
     "files": {}
   },
+  "0006 completing/completion: completion fish": {
+    "code": 0,
+    "out": "# poracode-completion-v1\nfunction __poracode_complete\n  set -l words (commandline -pxc)\n  set -l current (commandline -ct)\n  if not set -q current[1]; set current ''; end\n  set -l reply (command porac... 806 characters, 8103b06729652fe0c6eb8e858eca72ac936ee93fdfe4e95ec2e4f50807135e79",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0006 confirming/question: sessions stop thread-1": {
     "code": 1,
     "out": "",
@@ -3139,15 +3364,56 @@
     "files": {}
   },
   "0006 repositories/repo: run --project p --provider codex --model m1 hi --repo added:1@dev": {
-    "code": 1,
+    "code": 0,
     "out": "",
-    "err": "[poracode] This project has no repository added:1@dev. Known repositories: root (.), web, a@b (./libs/a), extra (added:1), same (./x), same (./y), gone, sub\n",
+    "err": "",
     "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
       [
         25,
         {
           "projectId": "p",
           "action": "run-repositories"
+        }
+      ],
+      [
+        25,
+        {
+          "action": "run-repositories-prepare",
+          "command": {
+            "action": "run-prepare",
+            "projectId": "p",
+            "agentKind": "codex",
+            "model": "m1",
+            "prompt": "hi"
+          },
+          "repositories": [
+            {
+              "repositoryId": "added:1",
+              "baseBranch": "dev"
+            }
+          ]
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
         }
       ]
     ],
@@ -3409,6 +3675,13 @@
     ],
     "files": {}
   },
+  "0007 completing/completion: --base-dir @/p completion fish": {
+    "code": 0,
+    "out": "# poracode-completion-v1\nfunction __poracode_complete\n  set -l words (commandline -pxc)\n  set -l current (commandline -ct)\n  if not set -q current[1]; set current ''; end\n  set -l reply (command porac... 806 characters, 8103b06729652fe0c6eb8e858eca72ac936ee93fdfe4e95ec2e4f50807135e79",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0007 confirming/question: sessions stop thread-1": {
     "code": 1,
     "out": "",
@@ -3543,15 +3816,59 @@
     "files": {}
   },
   "0007 repositories/repo: run --project p --provider codex --model m1 hi --format json --repo added:1@dev": {
-    "code": 1,
-    "out": "",
-    "err": "[poracode] This project has no repository added:1@dev. Known repositories: root (.), web, a@b (./libs/a), extra (added:1), same (./x), same (./y), gone, sub\n",
+    "code": 0,
+    "out": "{\"formatVersion\":1,\"scope\":\"controlled-run\",\"runId\":\"11111111-1111-4111-8111-111111111111\",\"threadId\":\"thread-1\",\"type\":\"run.finished\",\"state\":\"completed\",\"historyCommitted\":true,\"retirementConfirmed\":true}\n",
+    "err": "",
     "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
       [
         25,
         {
           "projectId": "p",
           "action": "run-repositories"
+        }
+      ],
+      [
+        25,
+        {
+          "action": "run-repositories-prepare",
+          "command": {
+            "action": "run-tool-events-prepare",
+            "command": {
+              "action": "run-prepare",
+              "projectId": "p",
+              "agentKind": "codex",
+              "model": "m1",
+              "prompt": "hi"
+            }
+          },
+          "repositories": [
+            {
+              "repositoryId": "added:1",
+              "baseBranch": "dev"
+            }
+          ]
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
         }
       ]
     ],
@@ -3791,6 +4108,13 @@
         }
       ]
     ],
+    "files": {}
+  },
+  "0008 completing/completion: completion powershell": {
+    "code": 0,
+    "out": "# poracode-completion-v1\nif ($PSVersionTable.PSVersion.Major -lt 7) { throw 'Poracode completion requires PowerShell 7.' }\nRegister-ArgumentCompleter -Native -CommandName poracode -ScriptBlock {\n  par... 1570 characters, e8f556e402a0d35bfd83b9c37fc0e99caa9d29d77ea8957568182daec89db2a7",
+    "err": "",
+    "sent": [],
     "files": {}
   },
   "0008 confirming/question: sessions stop thread-1": {
@@ -4326,6 +4650,13 @@
     ],
     "files": {}
   },
+  "0009 completing/completion: --base-dir @/p completion powershell": {
+    "code": 0,
+    "out": "# poracode-completion-v1\nif ($PSVersionTable.PSVersion.Major -lt 7) { throw 'Poracode completion requires PowerShell 7.' }\nRegister-ArgumentCompleter -Native -CommandName poracode -ScriptBlock {\n  par... 1570 characters, e8f556e402a0d35bfd83b9c37fc0e99caa9d29d77ea8957568182daec89db2a7",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0009 confirming/question: sessions stop thread-1": {
     "code": 0,
     "out": "Session runtime retired: thread-1. Persisted history was preserved.\n",
@@ -4822,6 +5153,13 @@
     ],
     "files": {}
   },
+  "0010 completing/completion: completion tcsh": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Usage: poracode completion bash|zsh|fish|powershell, or completion --json. Run completion --help.\n",
+    "sent": [],
+    "files": {}
+  },
   "0010 confirming/without terminal: sessions archive thread-1": {
     "code": 1,
     "out": "",
@@ -5049,15 +5387,56 @@
     "files": {}
   },
   "0010 repositories/repo: run --project p --provider codex --model m1 hi --repo ./libs/a@z": {
-    "code": 1,
+    "code": 0,
     "out": "",
-    "err": "[poracode] This project has no repository .[redacted]. Known repositories: root (.), web, a@b (./libs/a), extra (added:1), same (./x), same (./y), gone, sub\n",
+    "err": "",
     "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
       [
         25,
         {
           "projectId": "p",
           "action": "run-repositories"
+        }
+      ],
+      [
+        25,
+        {
+          "action": "run-repositories-prepare",
+          "command": {
+            "action": "run-prepare",
+            "projectId": "p",
+            "agentKind": "codex",
+            "model": "m1",
+            "prompt": "hi"
+          },
+          "repositories": [
+            {
+              "repositoryId": "libs/a",
+              "baseBranch": "z"
+            }
+          ]
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
         }
       ]
     ],
@@ -5292,6 +5671,13 @@
     ],
     "files": {}
   },
+  "0011 completing/completion: --base-dir @/p completion tcsh": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Usage: poracode completion bash|zsh|fish|powershell, or completion --json. Run completion --help.\n",
+    "sent": [],
+    "files": {}
+  },
   "0011 confirming/without terminal: sessions archive thread-1 --json": {
     "code": 1,
     "out": "{\"ok\":false,\"error\":\"Session archive retires its live runtime. Pass --yes with the exact thread ID to confirm. Existing history-retention settings still apply.\"}\n",
@@ -5476,15 +5862,59 @@
     "files": {}
   },
   "0011 repositories/repo: run --project p --provider codex --model m1 hi --format json --repo ./libs/a@z": {
-    "code": 1,
-    "out": "",
-    "err": "[poracode] This project has no repository .[redacted]. Known repositories: root (.), web, a@b (./libs/a), extra (added:1), same (./x), same (./y), gone, sub\n",
+    "code": 0,
+    "out": "{\"formatVersion\":1,\"scope\":\"controlled-run\",\"runId\":\"11111111-1111-4111-8111-111111111111\",\"threadId\":\"thread-1\",\"type\":\"run.finished\",\"state\":\"completed\",\"historyCommitted\":true,\"retirementConfirmed\":true}\n",
+    "err": "",
     "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
       [
         25,
         {
           "projectId": "p",
           "action": "run-repositories"
+        }
+      ],
+      [
+        25,
+        {
+          "action": "run-repositories-prepare",
+          "command": {
+            "action": "run-tool-events-prepare",
+            "command": {
+              "action": "run-prepare",
+              "projectId": "p",
+              "agentKind": "codex",
+              "model": "m1",
+              "prompt": "hi"
+            }
+          },
+          "repositories": [
+            {
+              "repositoryId": "libs/a",
+              "baseBranch": "z"
+            }
+          ]
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
         }
       ]
     ],
@@ -5616,6 +6046,13 @@
         }
       ]
     ],
+    "files": {}
+  },
+  "0012 completing/completion: completion --json": {
+    "code": 0,
+    "out": "{\"formatVersion\":1,\"command\":\"poracode\",\"shells\":[\"bash\",\"zsh\",\"fish\",\"powershell\"],\"globalOptions\":{\"--help\":{\"kind\":\"flag\"},\"-h\":{\"kind\":\"flag\"},\"--base-dir\":{\"kind\":\"file\"}},\"commands\":{\"\":{\"subcom... 12143 characters, 3ad0824f8a7be91481b9bf663f317b11e38a3b25ccf0d3965064388bcc4bc128",
+    "err": "",
+    "sent": [],
     "files": {}
   },
   "0012 confirming/question: sessions archive thread-1": {
@@ -5867,6 +6304,13 @@
     ],
     "files": {}
   },
+  "0013 completing/completion: --base-dir @/p completion --json": {
+    "code": 0,
+    "out": "{\"formatVersion\":1,\"command\":\"poracode\",\"shells\":[\"bash\",\"zsh\",\"fish\",\"powershell\"],\"globalOptions\":{\"--help\":{\"kind\":\"flag\"},\"-h\":{\"kind\":\"flag\"},\"--base-dir\":{\"kind\":\"file\"}},\"commands\":{\"\":{\"subcom... 12143 characters, 3ad0824f8a7be91481b9bf663f317b11e38a3b25ccf0d3965064388bcc4bc128",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0013 confirming/question: sessions archive thread-1": {
     "code": 1,
     "out": "",
@@ -6078,6 +6522,13 @@
     ],
     "files": {}
   },
+  "0014 completing/completion: completion --help": {
+    "code": 0,
+    "out": "  completion bash|zsh|fish|powershell\n    Print a shell completion script; save and source it explicitly. Requires Bash 4+ or PowerShell 7; Zsh needs compinit.\n    No shell profile is edited. Commands, flags and static choices complete offline; IDs stay explicit.\n  completion --json\n    Print the public completion catalog (formatVersion 1), without loading the runtime or querying an owner.\n  completion --query 1 --current=PREFIX -- COMPLETED_WORDS\n    Shell integration protocol: version header, then candidates/files/none and static candidates or an inline option prefix.\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0014 confirming/question: sessions archive thread-1": {
     "code": 1,
     "out": "",
@@ -6245,7 +6696,7 @@
   "0014 run_lines/line: run --repo @x hi": {
     "code": 1,
     "out": "",
-    "err": "[poracode] No provider is selected. Open poracode tui or start poracode serve, then run \"poracode providers list\"; or specify --provider and --model explicitly.\n",
+    "err": "[poracode] --repo requires a repository name or id: --repo NAME_OR_ID[@BASE_BRANCH].\n",
     "sent": [],
     "files": {}
   },
@@ -6352,6 +6803,13 @@
         }
       ]
     ],
+    "files": {}
+  },
+  "0015 completing/completion: --base-dir @/p completion --help": {
+    "code": 0,
+    "out": "  completion bash|zsh|fish|powershell\n    Print a shell completion script; save and source it explicitly. Requires Bash 4+ or PowerShell 7; Zsh needs compinit.\n    No shell profile is edited. Commands, flags and static choices complete offline; IDs stay explicit.\n  completion --json\n    Print the public completion catalog (formatVersion 1), without loading the runtime or querying an owner.\n  completion --query 1 --current=PREFIX -- COMPLETED_WORDS\n    Shell integration protocol: version header, then candidates/files/none and static candidates or an inline option prefix.\n",
+    "err": "",
+    "sent": [],
     "files": {}
   },
   "0015 confirming/question: sessions archive thread-1": {
@@ -6534,7 +6992,7 @@
   "0015 run_lines/line: -p --repo @x hi": {
     "code": 1,
     "out": "",
-    "err": "[poracode] No provider is selected. Open poracode tui or start poracode serve, then run \"poracode providers list\"; or specify --provider and --model explicitly.\n",
+    "err": "[poracode] --repo requires a repository name or id: --repo NAME_OR_ID[@BASE_BRANCH].\n",
     "sent": [],
     "files": {}
   },
@@ -6646,6 +7104,13 @@
     ],
     "files": {}
   },
+  "0016 completing/completion: completion -h": {
+    "code": 0,
+    "out": "  completion bash|zsh|fish|powershell\n    Print a shell completion script; save and source it explicitly. Requires Bash 4+ or PowerShell 7; Zsh needs compinit.\n    No shell profile is edited. Commands, flags and static choices complete offline; IDs stay explicit.\n  completion --json\n    Print the public completion catalog (formatVersion 1), without loading the runtime or querying an owner.\n  completion --query 1 --current=PREFIX -- COMPLETED_WORDS\n    Shell integration protocol: version header, then candidates/files/none and static candidates or an inline option prefix.\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0016 confirming/question: sessions archive thread-1": {
     "code": 1,
     "out": "",
@@ -6746,7 +7211,7 @@
   "0016 repositories/repo: run --project p --provider codex --model m1 hi --repo web@": {
     "code": 1,
     "out": "",
-    "err": "[poracode] This project has no repository web@. Known repositories: root (.), web, a@b (./libs/a), extra (added:1), same (./x), same (./y), gone, sub\n",
+    "err": "[poracode] --repo web@ has no branch after \"@\".\n",
     "sent": [
       [
         25,
@@ -6874,6 +7339,13 @@
     ],
     "files": {}
   },
+  "0017 completing/completion: --base-dir @/p completion -h": {
+    "code": 0,
+    "out": "  completion bash|zsh|fish|powershell\n    Print a shell completion script; save and source it explicitly. Requires Bash 4+ or PowerShell 7; Zsh needs compinit.\n    No shell profile is edited. Commands, flags and static choices complete offline; IDs stay explicit.\n  completion --json\n    Print the public completion catalog (formatVersion 1), without loading the runtime or querying an owner.\n  completion --query 1 --current=PREFIX -- COMPLETED_WORDS\n    Shell integration protocol: version header, then candidates/files/none and static candidates or an inline option prefix.\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0017 confirming/question: sessions archive thread-1": {
     "code": 1,
     "out": "",
@@ -6985,7 +7457,7 @@
   "0017 repositories/repo: run --project p --provider codex --model m1 hi --format json --repo web@": {
     "code": 1,
     "out": "",
-    "err": "[poracode] This project has no repository web@. Known repositories: root (.), web, a@b (./libs/a), extra (added:1), same (./x), same (./y), gone, sub\n",
+    "err": "[poracode] --repo web@ has no branch after \"@\".\n",
     "sent": [
       [
         25,
@@ -7160,6 +7632,13 @@
         }
       ]
     ],
+    "files": {}
+  },
+  "0018 completing/completion: completion bash zsh": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Usage: poracode completion bash|zsh|fish|powershell, or completion --json. Run completion --help.\n",
+    "sent": [],
     "files": {}
   },
   "0018 confirming/question: sessions archive thread-1": {
@@ -7500,6 +7979,13 @@
     ],
     "files": {}
   },
+  "0019 completing/completion: --base-dir @/p completion bash zsh": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Usage: poracode completion bash|zsh|fish|powershell, or completion --json. Run completion --help.\n",
+    "sent": [],
+    "files": {}
+  },
   "0019 confirming/question: sessions archive thread-1": {
     "code": 0,
     "out": "Session thread-1: archive.\nTitle: Über \\u0007 title\nArchived: yes; done: no.\nRuntime retirement confirmed. No history was deleted by this command; existing retention settings still apply.\n",
@@ -7776,6 +8262,13 @@
         }
       ]
     ],
+    "files": {}
+  },
+  "0020 completing/completion: completion --query": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Unsupported completion query version. Regenerate the completion script using this CLI.\n",
+    "sent": [],
     "files": {}
   },
   "0020 confirming/without terminal: sessions done thread-1": {
@@ -8095,6 +8588,13 @@
     ],
     "files": {}
   },
+  "0021 completing/completion: --base-dir @/p completion --query": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Unsupported completion query version. Regenerate the completion script using this CLI.\n",
+    "sent": [],
+    "files": {}
+  },
   "0021 confirming/without terminal: sessions done thread-1 --json": {
     "code": 1,
     "out": "{\"ok\":false,\"error\":\"Session done retires its live runtime. Pass --yes with the exact thread ID to confirm. Existing history-retention settings still apply.\"}\n",
@@ -8325,6 +8825,13 @@
         }
       ]
     ],
+    "files": {}
+  },
+  "0022 completing/completion: completion --query 2 --current= --": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Unsupported completion query version. Regenerate the completion script using this CLI.\n",
+    "sent": [],
     "files": {}
   },
   "0022 confirming/question: sessions done thread-1": {
@@ -8610,6 +9117,13 @@
     ],
     "files": {}
   },
+  "0023 completing/completion: --base-dir @/p completion --query 2 --current= --": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Unsupported completion query version. Regenerate the completion script using this CLI.\n",
+    "sent": [],
+    "files": {}
+  },
   "0023 confirming/question: sessions done thread-1": {
     "code": 1,
     "out": "",
@@ -8829,6 +9343,13 @@
         }
       ]
     ],
+    "files": {}
+  },
+  "0024 completing/completion: completion --query 1": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Completion query requires --query 1 --current=PREFIX -- COMPLETED_WORDS.\n",
+    "sent": [],
     "files": {}
   },
   "0024 confirming/question: sessions done thread-1": {
@@ -9104,6 +9625,13 @@
     ],
     "files": {}
   },
+  "0025 completing/completion: --base-dir @/p completion --query 1": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Completion query requires --query 1 --current=PREFIX -- COMPLETED_WORDS.\n",
+    "sent": [],
+    "files": {}
+  },
   "0025 confirming/question: sessions done thread-1": {
     "code": 0,
     "out": "Session thread-1: done.\nTitle: Über \\u0007 title\nArchived: no; done: yes.\nRuntime retirement confirmed. No history was deleted by this command; existing retention settings still apply.\n",
@@ -9351,6 +9879,13 @@
     ],
     "files": {}
   },
+  "0026 completing/completion: completion --query 1 --current=": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Completion query requires --query 1 --current=PREFIX -- COMPLETED_WORDS.\n",
+    "sent": [],
+    "files": {}
+  },
   "0026 confirming/question: sessions done thread-1": {
     "code": 1,
     "out": "",
@@ -9579,6 +10114,13 @@
     ],
     "files": {}
   },
+  "0027 completing/completion: --base-dir @/p completion --query 1 --current=": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Completion query requires --query 1 --current=PREFIX -- COMPLETED_WORDS.\n",
+    "sent": [],
+    "files": {}
+  },
   "0027 confirming/question: sessions done thread-1": {
     "code": 1,
     "out": "",
@@ -9793,6 +10335,13 @@
         }
       ]
     ],
+    "files": {}
+  },
+  "0028 completing/completion: completion --query 1 x --": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Completion query requires --query 1 --current=PREFIX -- COMPLETED_WORDS.\n",
+    "sent": [],
     "files": {}
   },
   "0028 confirming/question: sessions done thread-1": {
@@ -10109,6 +10658,13 @@
         }
       ]
     ],
+    "files": {}
+  },
+  "0029 completing/completion: --base-dir @/p completion --query 1 x --": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Completion query requires --query 1 --current=PREFIX -- COMPLETED_WORDS.\n",
+    "sent": [],
     "files": {}
   },
   "0029 confirming/question: sessions done thread-1": {
@@ -10430,6 +10986,13 @@
     ],
     "files": {}
   },
+  "0030 completing/query: completion --query 1 --current=--base-dir= -- -v --yes up -v": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0030 confirming/without terminal: mcp remove thread-1": {
     "code": 1,
     "out": "",
@@ -10657,6 +11220,13 @@
     ],
     "files": {}
   },
+  "0031 completing/query: completion --query 1 --current=--scope=s -- -h": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0031 confirming/without terminal: mcp remove thread-1 --json": {
     "code": 1,
     "out": "{\"ok\":false,\"error\":\"MCP removal deletes this saved user-server configuration. Pass --yes with its exact ID to confirm. OAuth credentials and running sessions are managed separately.\"}\n",
@@ -10860,6 +11430,13 @@
         }
       ]
     ],
+    "files": {}
+  },
+  "0032 completing/query: completion --query 1 --current=terminal: -- --open pairings up configure --name": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
     "files": {}
   },
   "0032 confirming/question: mcp remove thread-1": {
@@ -11149,6 +11726,13 @@
         }
       ]
     ],
+    "files": {}
+  },
+  "0033 completing/query: completion --query 1 --current=- -- --unset --bind-mode=lan --config=a --open": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
     "files": {}
   },
   "0033 confirming/question: mcp remove thread-1": {
@@ -11454,6 +12038,13 @@
     ],
     "files": {}
   },
+  "0034 completing/query: completion --query 1 --current=l -- serve --name providers pairings": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0034 confirming/question: mcp remove thread-1": {
     "code": 1,
     "out": "",
@@ -11643,6 +12234,13 @@
         }
       ]
     ],
+    "files": {}
+  },
+  "0035 completing/query: completion --query 1 --current=--scope= -- run --json up -v": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
     "files": {}
   },
   "0035 confirming/question: mcp remove thread-1": {
@@ -11899,6 +12497,13 @@
     ],
     "files": {}
   },
+  "0036 completing/query: completion --query 1 --current=v -- --config=a": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0036 confirming/question: mcp remove thread-1": {
     "code": 1,
     "out": "",
@@ -12085,6 +12690,13 @@
     ],
     "files": {}
   },
+  "0037 completing/query: completion --query 1 --current=terminal: --": {
+    "code": 0,
+    "out": "poracode-completion-v1\ncandidates\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0037 confirming/question: mcp remove thread-1": {
     "code": 1,
     "out": "",
@@ -12250,6 +12862,13 @@
         }
       ]
     ],
+    "files": {}
+  },
+  "0038 completing/query: completion --query 1 --current=-- -- --config=a service --name=x": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
     "files": {}
   },
   "0038 confirming/question: mcp remove thread-1": {
@@ -12477,6 +13096,13 @@
     ],
     "files": {}
   },
+  "0039 completing/query: completion --query 1 --current=-- -- auth --scope=session:read --base-dir=x run =": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0039 confirming/question: mcp remove thread-1": {
     "code": 0,
     "out": "Removed saved user MCP configuration: thread-1.\nProviders apply saved configuration when they next resolve it. Running sessions, native-provider copies and OAuth credentials have separate lifecycles.\n",
@@ -12643,6 +13269,13 @@
       "stdio.json": "{\"transport\": {\"command\": \"run\", \"type\": \"stdio\"}, \"name\": \"D\", \"id\": \"d\"}"
     }
   },
+  "0040 completing/query: completion --query 1 --current=--f -- list plugins custom": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0040 confirming/without terminal: providers remove thread-1": {
     "code": 1,
     "out": "",
@@ -12779,6 +13412,13 @@
       "http.json": "{\"id\": \"h\", \"name\": \"H.h\", \"enabled\": false, \"timeoutMs\": 5, \"description\": \"x\", \"disabledTools\": [\"t\"], \"transport\": {\"type\": \"http\", \"url\": \"https://h.example/mcp?x=1\", \"headers\": {\"X-A\": \"b\"}}}",
       "stdio.json": "{\"transport\": {\"command\": \"run\", \"type\": \"stdio\"}, \"name\": \"D\", \"id\": \"d\"}"
     }
+  },
+  "0041 completing/query: completion --query 1 --current= -- serve create é --json --unset": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0041 confirming/without terminal: providers remove thread-1 --json": {
     "code": 1,
@@ -12931,6 +13571,13 @@
       "stdio.json": "{\"transport\": {\"command\": \"run\", \"type\": \"stdio\"}, \"name\": \"D\", \"id\": \"d\"}"
     }
   },
+  "0042 completing/query: completion --query 1 --current=--json= -- custom --config --prompt-env": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0042 confirming/question: providers remove thread-1": {
     "code": 0,
     "out": "{\n  \"removed\": true\n}\n",
@@ -13068,6 +13715,13 @@
       "http.json": "{\"id\": \"h\", \"name\": \"H.h\", \"enabled\": false, \"timeoutMs\": 5, \"description\": \"x\", \"disabledTools\": [\"t\"], \"transport\": {\"type\": \"http\", \"url\": \"https://h.example/mcp?x=1\", \"headers\": {\"X-A\": \"b\"}}}",
       "stdio.json": "{\"transport\": {\"command\": \"run\", \"type\": \"stdio\"}, \"name\": \"D\", \"id\": \"d\"}"
     }
+  },
+  "0043 completing/query: completion --query 1 --current=--config-file= -- add catalogs": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0043 confirming/question: providers remove thread-1": {
     "code": 1,
@@ -13219,6 +13873,13 @@
       "http.json": "{\"id\": \"h\", \"name\": \"H.h\", \"enabled\": false, \"timeoutMs\": 5, \"description\": \"x\", \"disabledTools\": [\"t\"], \"transport\": {\"type\": \"http\", \"url\": \"https://h.example/mcp?x=1\", \"headers\": {\"X-A\": \"b\"}}}",
       "stdio.json": "{\"transport\": {\"command\": \"run\", \"type\": \"stdio\"}, \"name\": \"D\", \"id\": \"d\"}"
     }
+  },
+  "0044 completing/query: completion --query 1 --current=--bind-mode=l --": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0044 confirming/question: providers remove thread-1": {
     "code": 0,
@@ -13373,6 +14034,13 @@
       "stdio.json": "{\"transport\": {\"command\": \"run\", \"type\": \"stdio\"}, \"name\": \"D\", \"id\": \"d\"}"
     }
   },
+  "0045 completing/query: completion --query 1 --current=s -- --preset=viewer": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0045 confirming/question: providers remove thread-1": {
     "code": 0,
     "out": "{\n  \"removed\": true\n}\n",
@@ -13498,6 +14166,13 @@
       "stdio.json": "{\"transport\": {\"command\": \"run\", \"type\": \"stdio\"}, \"name\": \"D\", \"id\": \"d\"}"
     }
   },
+  "0046 completing/query: completion --query 1 --current= --": {
+    "code": 0,
+    "out": "poracode-completion-v1\ncandidates\nserve\nsetup\nconfigure\nproviders\nprojects\nrun\nauth\nclients\npairings\nplugins\nmcp\nsessions\npair\nconnect\nstatus\nstop\ndoctor\nlogs\nbackup\ninit-tls\nupgrade\nupdate\nuninstall\nup\nservice\ncompletion\nversion\nhelp\n--help\n-h\n--base-dir\n--config\n--host\n--port\n--trusted-proxies\n--open\n--no-open\n--version\n-v\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0046 confirming/question: providers remove thread-1": {
     "code": 1,
     "out": "",
@@ -13607,6 +14282,13 @@
       "stdio.json": "{\"transport\": {\"command\": \"run\", \"type\": \"stdio\"}, \"name\": \"D\", \"id\": \"d\"}"
     }
   },
+  "0047 completing/query: completion --query 1 --current=--base-dir= -- setup --name=x up": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0047 confirming/question: providers remove thread-1": {
     "code": 1,
     "out": "",
@@ -13702,6 +14384,13 @@
       "stdio.json": "{\"transport\": {\"command\": \"run\", \"type\": \"stdio\"}, \"name\": \"D\", \"id\": \"d\"}"
     }
   },
+  "0048 completing/query: completion --query 1 --current=--scope=s -- --prompt-env service version version --unset": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0048 confirming/question: providers remove thread-1": {
     "code": 0,
     "out": "{\n  \"removed\": true\n}\n",
@@ -13794,6 +14483,13 @@
       "http.json": "{\"id\": \"h\", \"name\": \"H.h\", \"enabled\": false, \"timeoutMs\": 5, \"description\": \"x\", \"disabledTools\": [\"t\"], \"transport\": {\"type\": \"http\", \"url\": \"https://h.example/mcp?x=1\", \"headers\": {\"X-A\": \"b\"}}}",
       "stdio.json": "{\"transport\": {\"command\": \"run\", \"type\": \"stdio\"}, \"name\": \"D\", \"id\": \"d\"}"
     }
+  },
+  "0049 completing/query: completion --query 1 --current= -- --host --bind-mode=lan": {
+    "code": 0,
+    "out": "poracode-completion-v1\ncandidates\n--help\n-h\n--base-dir\n--config\n--port\n--trusted-proxies\n--open\n--no-open\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0049 confirming/question: providers remove thread-1": {
     "code": 0,
@@ -13904,6 +14600,13 @@
       "http.json": "{\"id\": \"h\", \"name\": \"H.h\", \"enabled\": false, \"timeoutMs\": 5, \"description\": \"x\", \"disabledTools\": [\"t\"], \"transport\": {\"type\": \"http\", \"url\": \"https://h.example/mcp?x=1\", \"headers\": {\"X-A\": \"b\"}}}",
       "stdio.json": "{\"transport\": {\"command\": \"run\", \"type\": \"stdio\"}, \"name\": \"D\", \"id\": \"d\"}"
     }
+  },
+  "0050 completing/query: completion --query 1 --current=--unset=log -- --unset serve": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0050 confirming/without terminal: mcp configure thread-1 --config-file s.json": {
     "code": 1,
@@ -14016,6 +14719,13 @@
       "stdio.json": "{\"transport\": {\"command\": \"run\", \"type\": \"stdio\"}, \"name\": \"D\", \"id\": \"d\"}"
     }
   },
+  "0051 completing/query: completion --query 1 --current=l -- --unset --open =": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0051 confirming/without terminal: mcp configure thread-1 --config-file s.json --json": {
     "code": 1,
     "out": "{\"ok\":false,\"error\":\"MCP configure replaces the full saved definition. Pass --yes with its exact ID to confirm; omitted optional values take their defaults.\"}\n",
@@ -14124,6 +14834,13 @@
       "http.json": "{\"id\": \"h\", \"name\": \"H.h\", \"enabled\": false, \"timeoutMs\": 5, \"description\": \"x\", \"disabledTools\": [\"t\"], \"transport\": {\"type\": \"http\", \"url\": \"https://h.example/mcp?x=1\", \"headers\": {\"X-A\": \"b\"}}}",
       "stdio.json": "{\"transport\": {\"command\": \"run\", \"type\": \"stdio\"}, \"name\": \"D\", \"id\": \"d\"}"
     }
+  },
+  "0052 completing/query: completion --query 1 --current=- -- create": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0052 confirming/question: mcp configure thread-1 --config-file s.json": {
     "code": 0,
@@ -14271,6 +14988,13 @@
       "stdio.json": "{\"transport\": {\"command\": \"run\", \"type\": \"stdio\"}, \"name\": \"D\", \"id\": \"d\"}"
     }
   },
+  "0053 completing/query: completion --query 1 --current=--config-file= --": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0053 confirming/question: mcp configure thread-1 --config-file s.json": {
     "code": 1,
     "out": "",
@@ -14398,6 +15122,13 @@
       "http.json": "{\"id\": \"h\", \"name\": \"H.h\", \"enabled\": false, \"timeoutMs\": 5, \"description\": \"x\", \"disabledTools\": [\"t\"], \"transport\": {\"type\": \"http\", \"url\": \"https://h.example/mcp?x=1\", \"headers\": {\"X-A\": \"b\"}}}",
       "stdio.json": "{\"transport\": {\"command\": \"run\", \"type\": \"stdio\"}, \"name\": \"D\", \"id\": \"d\"}"
     }
+  },
+  "0054 completing/query: completion --query 1 --current=--preset= -- version custom": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0054 confirming/question: mcp configure thread-1 --config-file s.json": {
     "code": 1,
@@ -14534,6 +15265,13 @@
       "stdio.json": "{\"transport\": {\"command\": \"run\", \"type\": \"stdio\"}, \"name\": \"D\", \"id\": \"d\"}"
     }
   },
+  "0055 completing/query: completion --query 1 --current=--scope=s -- --config serve bash --config": {
+    "code": 0,
+    "out": "poracode-completion-v1\nfiles\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0055 confirming/question: mcp configure thread-1 --config-file s.json": {
     "code": 0,
     "out": "Replaced saved user MCP definition: thread-1.\nProviders apply saved configuration when they next resolve it. OAuth credentials, native-provider copies and running sessions have separate lifecycles.\n",
@@ -14647,7 +15385,7 @@
   "0056 catalogs/catalogs: plugins catalogs add --url https://u:p@x/ --yes": {
     "code": 1,
     "out": "",
-    "err": "[poracode] Invalid URL\n",
+    "err": "[poracode] Plugin repositories require an HTTPS URL without credentials, query, or fragment.\n",
     "sent": [],
     "files": {}
   },
@@ -14671,6 +15409,13 @@
       "http.json": "{\"id\": \"h\", \"name\": \"H.h\", \"enabled\": false, \"timeoutMs\": 5, \"description\": \"x\", \"disabledTools\": [\"t\"], \"transport\": {\"type\": \"http\", \"url\": \"https://h.example/mcp?x=1\", \"headers\": {\"X-A\": \"b\"}}}",
       "stdio.json": "{\"transport\": {\"command\": \"run\", \"type\": \"stdio\"}, \"name\": \"D\", \"id\": \"d\"}"
     }
+  },
+  "0056 completing/query: completion --query 1 --current=s -- --base-dir = --host pairings": {
+    "code": 0,
+    "out": "poracode-completion-v1\ncandidates\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0056 confirming/question: mcp configure thread-1 --config-file s.json": {
     "code": 1,
@@ -14749,7 +15494,7 @@
   },
   "0057 catalogs/catalogs: plugins catalogs add --url https://u:p@x/ --yes --json": {
     "code": 1,
-    "out": "{\"ok\":false,\"error\":\"Invalid URL\"}\n",
+    "out": "{\"ok\":false,\"error\":\"Plugin repositories require an HTTPS URL without credentials, query, or fragment.\"}\n",
     "err": "",
     "sent": [],
     "files": {}
@@ -14774,6 +15519,13 @@
       "http.json": "{\"id\": \"h\", \"name\": \"H.h\", \"enabled\": false, \"timeoutMs\": 5, \"description\": \"x\", \"disabledTools\": [\"t\"], \"transport\": {\"type\": \"http\", \"url\": \"https://h.example/mcp?x=1\", \"headers\": {\"X-A\": \"b\"}}}",
       "stdio.json": "{\"transport\": {\"command\": \"run\", \"type\": \"stdio\"}, \"name\": \"D\", \"id\": \"d\"}"
     }
+  },
+  "0057 completing/query: completion --query 1 --current=s -- é -h": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0057 confirming/question: mcp configure thread-1 --config-file s.json": {
     "code": 1,
@@ -14886,6 +15638,13 @@
       "http.json": "{\"id\": \"h\", \"name\": \"H.h\", \"enabled\": false, \"timeoutMs\": 5, \"description\": \"x\", \"disabledTools\": [\"t\"], \"transport\": {\"type\": \"http\", \"url\": \"https://h.example/mcp?x=1\", \"headers\": {\"X-A\": \"b\"}}}",
       "stdio.json": "{\"transport\": {\"command\": \"run\", \"type\": \"stdio\"}, \"name\": \"D\", \"id\": \"d\"}"
     }
+  },
+  "0058 completing/query: completion --query 1 --current=--scope= -- pairings --scope a\tb pairings a\tb": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0058 confirming/question: mcp configure thread-1 --config-file s.json": {
     "code": 0,
@@ -15028,6 +15787,13 @@
       "stdio.json": "{\"transport\": {\"command\": \"run\", \"type\": \"stdio\"}, \"name\": \"D\", \"id\": \"d\"}"
     }
   },
+  "0059 completing/query: completion --query 1 --current=terminal: -- custom providers list --base-dir=x": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0059 confirming/question: mcp configure thread-1 --config-file s.json": {
     "code": 0,
     "out": "Replaced saved user MCP definition: thread-1.\nProviders apply saved configuration when they next resolve it. OAuth credentials, native-provider copies and running sessions have separate lifecycles.\n",
@@ -15166,6 +15932,13 @@
       "stdio.json": "{\"transport\": {\"command\": \"run\", \"type\": \"stdio\"}, \"name\": \"D\", \"id\": \"d\"}"
     }
   },
+  "0060 completing/query: completion --query 1 --current=--config-file= -- --scope": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0060 confirming/choose: auth logout": {
     "code": 0,
     "out": "{\n  \"loggedOut\": true\n}\n",
@@ -15290,6 +16063,13 @@
       "stdio.json": "{\"transport\": {\"command\": \"run\", \"type\": \"stdio\"}, \"name\": \"D\", \"id\": \"d\"}"
     }
   },
+  "0061 completing/query: completion --query 1 --current=--json= -- install é": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0061 confirming/choose: auth logout": {
     "code": 1,
     "out": "",
@@ -15405,6 +16185,13 @@
       "stdio.json": "{\"transport\": {\"command\": \"run\", \"type\": \"stdio\"}, \"name\": \"D\", \"id\": \"d\"}"
     }
   },
+  "0062 completing/query: completion --query 1 --current=terminal: -- --name ": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0062 confirming/choose: auth logout": {
     "code": 1,
     "out": "",
@@ -15512,6 +16299,13 @@
       "http.json": "{\"id\": \"h\", \"name\": \"H.h\", \"enabled\": false, \"timeoutMs\": 5, \"description\": \"x\", \"disabledTools\": [\"t\"], \"transport\": {\"type\": \"http\", \"url\": \"https://h.example/mcp?x=1\", \"headers\": {\"X-A\": \"b\"}}}",
       "stdio.json": "{\"transport\": {\"command\": \"run\", \"type\": \"stdio\"}, \"name\": \"D\", \"id\": \"d\"}"
     }
+  },
+  "0063 completing/query: completion --query 1 --current=-- -- mcp": {
+    "code": 0,
+    "out": "poracode-completion-v1\ncandidates\n--help\n--base-dir\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0063 confirming/choose: auth logout": {
     "code": 1,
@@ -15640,6 +16434,13 @@
       "stdio.json": "{\"transport\": {\"command\": \"run\", \"type\": \"stdio\"}, \"name\": \"D\", \"id\": \"d\"}"
     }
   },
+  "0064 completing/query: completion --query 1 --current=x -- -v --open plugins é create": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0064 confirming/choose: auth logout": {
     "code": 1,
     "out": "",
@@ -15731,6 +16532,13 @@
       "stdio.json": "{\"transport\": {\"command\": \"run\", \"type\": \"stdio\"}, \"name\": \"D\", \"id\": \"d\"}"
     }
   },
+  "0065 completing/query: completion --query 1 --current= --": {
+    "code": 0,
+    "out": "poracode-completion-v1\ncandidates\nserve\nsetup\nconfigure\nproviders\nprojects\nrun\nauth\nclients\npairings\nplugins\nmcp\nsessions\npair\nconnect\nstatus\nstop\ndoctor\nlogs\nbackup\ninit-tls\nupgrade\nupdate\nuninstall\nup\nservice\ncompletion\nversion\nhelp\n--help\n-h\n--base-dir\n--config\n--host\n--port\n--trusted-proxies\n--open\n--no-open\n--version\n-v\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0065 confirming/choose: auth logout": {
     "code": 1,
     "out": "",
@@ -15810,6 +16618,13 @@
         }
       ]
     ],
+    "files": {}
+  },
+  "0066 completing/query: completion --query 1 --current=--config-file= -- up custom setup": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
     "files": {}
   },
   "0066 confirming/choose: auth methods": {
@@ -15911,6 +16726,13 @@
     ],
     "files": {}
   },
+  "0067 completing/query: completion --query 1 --current=--format= -- = sessions bash --bogus": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0067 confirming/choose: auth login claude": {
     "code": 0,
     "out": "{\n  \"authenticated\": true,\n  \"agentKind\": \"claude\"\n}\n",
@@ -15993,6 +16815,13 @@
     "code": 1,
     "out": "",
     "err": "[poracode] Stdin must contain one JSON object of environment names to string values; nothing was saved.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0068 completing/query: completion --query 1 --current=--preset= -- --scope --name a\tb x ": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
     "sent": [],
     "files": {}
   },
@@ -16084,6 +16913,13 @@
     "sent": [],
     "files": {}
   },
+  "0069 completing/query: completion --query 1 --current=terminal: -- --preset=viewer --bind-mode=lan": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0069 confirming/choose: auth login claude --wsl U": {
     "code": 0,
     "out": "{\n  \"authenticated\": true,\n  \"agentKind\": \"claude\"\n}\n",
@@ -16172,6 +17008,13 @@
     "sent": [],
     "files": {}
   },
+  "0070 completing/query: completion --query 1 --current= -- --config --base-dir --scope accounts": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0070 confirming/choose: auth login claude --wsl U": {
     "code": 1,
     "out": "",
@@ -16248,6 +17091,13 @@
     "code": 1,
     "out": "",
     "err": "[poracode] Invalid environment JSON on stdin. Use supported environment names and string values up to 16384 characters; nothing was saved.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0071 completing/query: completion --query 1 --current=-- --": {
+    "code": 0,
+    "out": "poracode-completion-v1\ncandidates\n--help\n--base-dir\n--config\n--host\n--port\n--trusted-proxies\n--open\n--no-open\n--version\n",
+    "err": "",
     "sent": [],
     "files": {}
   },
@@ -16332,6 +17182,13 @@
     "sent": [],
     "files": {}
   },
+  "0072 completing/query: completion --query 1 --current=--base-dir= -- bash providers  --scope": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0072 confirming/choose: auth login claude --wsl U": {
     "code": 1,
     "out": "",
@@ -16412,6 +17269,13 @@
     "code": 1,
     "out": "",
     "err": "[poracode] Invalid environment JSON on stdin. Use supported environment names and string values up to 16384 characters; nothing was saved.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0073 completing/query: completion --query 1 --current=s -- completion --preset": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
     "sent": [],
     "files": {}
   },
@@ -16513,6 +17377,13 @@
     "sent": [],
     "files": {}
   },
+  "0074 completing/query: completion --query 1 --current=-- -- a\tb run --base-dir": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0074 confirming/hidden: providers add work --driver claude --prompt-env A": {
     "code": 1,
     "out": "",
@@ -16598,6 +17469,13 @@
     "code": 1,
     "out": "",
     "err": "[poracode] Could not read environment JSON from stdin. Keep input within 65536 bytes and close the pipe; nothing was saved.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0075 completing/query: completion --query 1 --current= -- --format bash serve custom": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
     "sent": [],
     "files": {}
   },
@@ -16703,6 +17581,13 @@
     "sent": [],
     "files": {}
   },
+  "0076 completing/query: completion --query 1 --current=-- -- list auth service catalogs ": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0076 confirming/hidden: providers add work --driver claude --prompt-env A": {
     "code": 1,
     "out": "",
@@ -16786,6 +17671,13 @@
     "code": 1,
     "out": "",
     "err": "[poracode] MCP definition must be one complete supported server object with an id matching the command. Check mcp add --help; nothing was saved.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0077 completing/query: completion --query 1 --current=--unset=log -- up --help add": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
     "sent": [],
     "files": {}
   },
@@ -16875,6 +17767,13 @@
     "code": 1,
     "out": "",
     "err": "[poracode] MCP definition must be one complete supported server object with an id matching the command. Check mcp add --help; nothing was saved.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0078 completing/query: completion --query 1 --current=v --": {
+    "code": 0,
+    "out": "poracode-completion-v1\ncandidates\nversion\n",
+    "err": "",
     "sent": [],
     "files": {}
   },
@@ -16975,6 +17874,13 @@
     "sent": [],
     "files": {}
   },
+  "0079 completing/query: completion --query 1 --current=--config-file=a -- add run a\tb list": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0079 confirming/hidden: providers configure": {
     "code": 1,
     "out": "",
@@ -17056,6 +17962,13 @@
     "sent": [],
     "files": {}
   },
+  "0080 completing/query: completion --query 1 --current=terminal: -- --bogus bash": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0080 confirming/hidden: providers configure": {
     "code": 1,
     "out": "",
@@ -17109,6 +18022,13 @@
     "code": 1,
     "out": "",
     "err": "[poracode] MCP definition must be one complete supported server object with an id matching the command. Check mcp add --help; nothing was saved.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0081 completing/query: completion --query 1 --current=s -- --open --base-dir=x --scope=session:read completion ": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
     "sent": [],
     "files": {}
   },
@@ -17176,6 +18096,13 @@
     "sent": [],
     "files": {}
   },
+  "0082 completing/query: completion --query 1 --current=terminal: -- catalogs": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0082 confirming/hidden: providers configure gone --prompt-env A": {
     "code": 1,
     "out": "",
@@ -17240,6 +18167,13 @@
     "code": 1,
     "out": "",
     "err": "[poracode] MCP definition must be one complete supported server object with an id matching the command. Check mcp add --help; nothing was saved.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0083 completing/query: completion --query 1 --current=--config-file= -- --config": {
+    "code": 0,
+    "out": "poracode-completion-v1\nfiles\n",
+    "err": "",
     "sent": [],
     "files": {}
   },
@@ -17311,6 +18245,13 @@
     "code": 1,
     "out": "",
     "err": "[poracode] MCP definition must be one complete supported server object with an id matching the command. Check mcp add --help; nothing was saved.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0084 completing/query: completion --query 1 --current=--scope=s -- version": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
     "sent": [],
     "files": {}
   },
@@ -17411,6 +18352,13 @@
     "sent": [],
     "files": {}
   },
+  "0085 completing/query: completion --query 1 --current=--unset=log -- create sessions": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0085 confirming/guided: mcp add files": {
     "code": 1,
     "out": "",
@@ -17474,6 +18422,13 @@
     "code": 1,
     "out": "",
     "err": "[poracode] MCP definition must be one complete supported server object with an id matching the command. Check mcp add --help; nothing was saved.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0086 completing/query: completion --query 1 --current=--format= --": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
     "sent": [],
     "files": {}
   },
@@ -17561,6 +18516,13 @@
     "sent": [],
     "files": {}
   },
+  "0087 completing/query: completion --query 1 --current=-- -- --help list": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0087 confirming/guided: mcp add web": {
     "code": 1,
     "out": "",
@@ -17627,6 +18589,13 @@
     "sent": [],
     "files": {}
   },
+  "0088 completing/query: completion --query 1 --current=terminal: --  --help": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0088 confirming/guided: mcp add web": {
     "code": 1,
     "out": "",
@@ -17686,6 +18655,13 @@
     "sent": [],
     "files": {}
   },
+  "0089 completing/query: completion --query 1 --current=--json= -- --base-dir=x --format --preset=viewer -v --config": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0089 confirming/guided: mcp add web": {
     "code": 1,
     "out": "",
@@ -17733,6 +18709,13 @@
     "code": 1,
     "out": "",
     "err": "[poracode] MCP definition must be one complete supported server object with an id matching the command. Check mcp add --help; nothing was saved.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0090 completing/query: completion --query 1 --current=--preset= --": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
     "sent": [],
     "files": {}
   },
@@ -17805,6 +18788,13 @@
     "sent": [],
     "files": {}
   },
+  "0091 completing/query: completion --query 1 --current=- -- --host providers": {
+    "code": 0,
+    "out": "poracode-completion-v1\ncandidates\n--help\n-h\n--base-dir\n--config\n--port\n--trusted-proxies\n--open\n--no-open\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0091 helping/help: mcp disable -h": {
     "code": 0,
     "out": "Usage: poracode mcp disable SERVER_ID [--json]\n  Clear one saved user MCP server's configured enabled flag, preserving its other fields. Use its exact ID from mcp list.\n  Requires local-admin v6; JSON has formatVersion 1 and saved-user scope. Built-in/plugin servers and per-thread selection are separate.\n  Providers apply saved configuration when they next resolve it. Running sessions, native-provider copies and OAuth credentials have separate lifecycles.\n  Requires the running owner of this profile. Start it with serve or inspect doctor using the same --base-dir.\n  --base-dir PATH selects the same profile for every command.\n",
@@ -17852,6 +18842,13 @@
     "code": 1,
     "out": "",
     "err": "[poracode] MCP definition must be one complete supported server object with an id matching the command. Check mcp add --help; nothing was saved.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0092 completing/query: completion --query 1 --current=--config-file= -- completion --config=a = --config=a": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
     "sent": [],
     "files": {}
   },
@@ -17915,6 +18912,13 @@
     "sent": [],
     "files": {}
   },
+  "0093 completing/query: completion --query 1 --current=--json= -- pairings --prompt-env login": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0093 helping/help: mcp remove -h": {
     "code": 0,
     "out": "Usage: poracode mcp remove SERVER_ID [--yes] [--json]\n  Delete only this saved user-server configuration by exact ID from mcp list. Missing/duplicate IDs refuse.\n  A terminal asks you to type the exac... 759 characters, 8c38f6e71aaa00ad29e6e49bbbb647e444b21c29a9743ba54b336a6d482aa635",
@@ -17962,6 +18966,13 @@
     "code": 1,
     "out": "",
     "err": "[poracode] Full MCP definitions require explicit values, not redaction markers. No stored credentials were copied.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0094 completing/query: completion --query 1 --current=s --": {
+    "code": 0,
+    "out": "poracode-completion-v1\ncandidates\nserve\nsetup\nsessions\nstatus\nstop\nservice\n",
+    "err": "",
     "sent": [],
     "files": {}
   },
@@ -18023,6 +19034,13 @@
     "sent": [],
     "files": {}
   },
+  "0095 completing/query: completion --query 1 --current=--f -- list --name --config": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0095 helping/help: mcp add -h": {
     "code": 0,
     "out": "Usage: poracode mcp add [SERVER_ID]\n  Guided terminal setup asks for ID/name and stdio, http or sse transport. Transport fields use hidden input.\n  Requires local-admin v9 before transport input; the ... 1643 characters, 21a60c666e60f2d579928ec329dc314ed7f210b433a8d188e5f565080b047335",
@@ -18073,6 +19091,13 @@
     "sent": [],
     "files": {}
   },
+  "0096 completing/query: completion --query 1 --current=--format= --": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0096 helping/help: mcp configure --help": {
     "code": 0,
     "out": "Usage: poracode mcp configure SERVER_ID (--config-file JSON | --config-stdin) [--yes] [--json]\n  Fully replace known fields of this exact saved user definition. Omitted optional values take canonical ... 1519 characters, 8d6f03e2081eade74750cb456e30bbb047374fb8be59e8e2d0e88ceaf65a50d7",
@@ -18116,6 +19141,13 @@
     "sent": [],
     "files": {}
   },
+  "0097 completing/query: completion --query 1 --current=--scope=s -- --help": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0097 helping/help: mcp configure -h": {
     "code": 0,
     "out": "Usage: poracode mcp configure SERVER_ID (--config-file JSON | --config-stdin) [--yes] [--json]\n  Fully replace known fields of this exact saved user definition. Omitted optional values take canonical ... 1519 characters, 8d6f03e2081eade74750cb456e30bbb047374fb8be59e8e2d0e88ceaf65a50d7",
@@ -18144,6 +19176,13 @@
     "code": 1,
     "out": "",
     "err": "[poracode] MCP definition input must contain one valid UTF-8 JSON object; nothing was saved.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0098 completing/query: completion --query 1 --current=--config-file= -- --preset=viewer": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
     "sent": [],
     "files": {}
   },
@@ -18178,6 +19217,13 @@
     "sent": [],
     "files": {}
   },
+  "0099 completing/query: completion --query 1 --current=terminal: -- --preset=viewer setup login completion": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0099 helping/help: mcp auth -h": {
     "code": 0,
     "out": "Usage: poracode   mcp auth status SERVER_ID [--json]\n  mcp auth login SERVER_ID [--json]\n    Login requires local-admin v11 and the exact saved HTTP/SSE definition. Open the printed URL and keep the t... 1337 characters, 9e217f211bdc8fcdc2c99e8832c42595d7a7fca2649b4a315eb36487b6c2c236",
@@ -18206,6 +19252,13 @@
     "code": 1,
     "out": "",
     "err": "[poracode] MCP definition must be one complete supported server object with an id matching the command. Check mcp add --help; nothing was saved.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0100 completing/query: completion --query 1 --current=v -- --open --scope=session:read version --yes": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
     "sent": [],
     "files": {}
   },
@@ -18240,6 +19293,13 @@
     "sent": [],
     "files": {}
   },
+  "0101 completing/query: completion --query 1 --current=--scope= --": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0101 helping/help: mcp nothing -h": {
     "code": 1,
     "out": "",
@@ -18268,6 +19328,13 @@
     "code": 1,
     "out": "",
     "err": "[poracode] Could not read MCP definition JSON from file. Keep input within 65536 bytes and close the file; nothing was saved.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0102 completing/query: completion --query 1 --current=--bind-mode=l -- version up pairings --bogus serve": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
     "sent": [],
     "files": {}
   },
@@ -18302,6 +19369,13 @@
     "sent": [],
     "files": {}
   },
+  "0103 completing/query: completion --query 1 --current=x -- --config=a --base-dir=x -h completion": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0103 helping/help: mcp -x -h": {
     "code": 0,
     "out": "  mcp list [--json]\n  mcp inspect SERVER_ID [--json]\n    Inspect saved user MCP configuration metadata by exact ID. Requires local-admin v4.\n    Commands, arguments, paths, URLs and environment/header... 3424 characters, 536c106260e4b52c96b604ff03e56c8dc7cdd28e69cf0c25f50ce8cd9ddb3651",
@@ -18328,6 +19402,13 @@
       "e.json": "{\"A\": 1}"
     }
   },
+  "0104 completing/query: completion --query 1 --current=--preset= -- --unset add --host --yes ": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0104 helping/help: clients --help": {
     "code": 0,
     "out": "  clients list|revoke|remove [SESSION_ID] [--json]\n    revoke/remove invalidate the selected client's access; they do not delete a saved remote route.\n  --base-dir PATH selects the same profile for every command.\n",
@@ -18344,6 +19425,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0105 completing/query: completion --query 1 --current=--f -- auth": {
+    "code": 0,
+    "out": "poracode-completion-v1\ncandidates\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0105 helping/help: clients -h": {
     "code": 0,
@@ -18362,6 +19450,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0106 completing/query: completion --query 1 --current=--json= --": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0106 helping/help: clients list --help": {
     "code": 0,
     "out": "Usage: poracode clients list [--json]\n  Show current client session IDs, labels, connection state, expiry and scopes without credentials.\n  Requires the running owner of this profile. Start it with serve or inspect doctor using the same --base-dir.\n  --base-dir PATH selects the same profile for every command.\n",
@@ -18378,6 +19473,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0107 completing/query: completion --query 1 --current=--config-file=a -- --bind-mode=lan  login --preset=viewer": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0107 helping/help: clients list -h": {
     "code": 0,
@@ -18396,6 +19498,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0108 completing/query: completion --query 1 --current= -- --base-dir=x run": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0108 helping/help: clients revoke --help": {
     "code": 0,
     "out": "Usage: poracode clients revoke SESSION_ID [--json]\n  Invalidate this exact client session's access. Use clients list for IDs; saved remote routes and other sessions remain.\n  Requires the running owner of this profile. Start it with serve or inspect doctor using the same --base-dir.\n  --base-dir PATH selects the same profile for every command.\n",
@@ -18412,6 +19521,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0109 completing/query: completion --query 1 --current=--preset= -- install login é create": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0109 helping/help: clients revoke -h": {
     "code": 0,
@@ -18430,6 +19546,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0110 completing/query: completion --query 1 --current=-- -- --yes setup catalogs": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0110 helping/help: clients remove --help": {
     "code": 0,
     "out": "Usage: poracode clients remove SESSION_ID [--json]\n  Alias of clients revoke: invalidate this session's access. This does not unlink a saved remote route.\n  Requires the running owner of this profile. Start it with serve or inspect doctor using the same --base-dir.\n  --base-dir PATH selects the same profile for every command.\n",
@@ -18446,6 +19569,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0111 completing/query: completion --query 1 --current=s -- configure --base-dir=x --scope": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0111 helping/help: clients remove -h": {
     "code": 0,
@@ -18464,6 +19594,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0112 completing/query: completion --query 1 --current=--base-dir= -- = --preset --scope=session:read": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0112 helping/help: clients nothing --help": {
     "code": 1,
     "out": "",
@@ -18480,6 +19617,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0113 completing/query: completion --query 1 --current=--base-dir= -- --name=x --help = setup": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0113 helping/help: clients nothing -h": {
     "code": 1,
@@ -18498,6 +19642,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0114 completing/query: completion --query 1 --current=v -- auth --format a\tb --host": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0114 helping/help: clients -x --help": {
     "code": 0,
     "out": "  clients list|revoke|remove [SESSION_ID] [--json]\n    revoke/remove invalidate the selected client's access; they do not delete a saved remote route.\n  --base-dir PATH selects the same profile for every command.\n",
@@ -18514,6 +19665,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0115 completing/query: completion --query 1 --current=--scope=s -- -v --bind-mode=lan": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0115 helping/help: clients -x -h": {
     "code": 0,
@@ -18532,6 +19690,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0116 completing/query: completion --query 1 --current=v -- = create": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0116 helping/help: pairings --help": {
     "code": 0,
     "out": "  pairings list|revoke [PAIRING_ID] [--json]\n  pairings create [--preset viewer|operator | --scope SCOPE ...] [--label TEXT] [--ttl 10m] [--qr | --json]\n    Default: operator, 10m. TTL: 1s..24h; label: 1..120 characters. --qr writes to stderr.\n    Scopes: session:read, session:operate, terminal:read, terminal:operate, requests:resolve, projects:manage, ports:forward.\n  --base-dir PATH selects the same profile for every command.\n",
@@ -18548,6 +19713,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0117 completing/query: completion --query 1 --current=x --": {
+    "code": 0,
+    "out": "poracode-completion-v1\ncandidates\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0117 helping/help: pairings -h": {
     "code": 0,
@@ -18566,6 +19738,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0118 completing/query: completion --query 1 --current=v --": {
+    "code": 0,
+    "out": "poracode-completion-v1\ncandidates\nversion\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0118 helping/help: pairings list --help": {
     "code": 0,
     "out": "Usage: poracode pairings list [--json]\n  Show unexpired pending pairing IDs, labels, expiry and scopes without pairing credentials. Connected clients appear in clients list.\n  Requires the running owner of this profile. Start it with serve or inspect doctor using the same --base-dir.\n  --base-dir PATH selects the same profile for every command.\n",
@@ -18582,6 +19761,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0119 completing/query: completion --query 1 --current=--json= --": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0119 helping/help: pairings list -h": {
     "code": 0,
@@ -18600,6 +19786,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0120 completing/query: completion --query 1 --current=x --": {
+    "code": 0,
+    "out": "poracode-completion-v1\ncandidates\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0120 helping/help: pairings revoke --help": {
     "code": 0,
     "out": "Usage: poracode pairings revoke PAIRING_ID [--json]\n  Invalidate a pending pairing credential by its exact inventory ID. Already connected clients require clients revoke instead.\n  Requires the running owner of this profile. Start it with serve or inspect doctor using the same --base-dir.\n  --base-dir PATH selects the same profile for every command.\n",
@@ -18616,6 +19809,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0121 completing/query: completion --query 1 --current=v -- --name=x --unset sessions": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0121 helping/help: pairings revoke -h": {
     "code": 0,
@@ -18634,6 +19834,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0122 completing/query: completion --query 1 --current=-- -- setup  up  -h": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0122 helping/help: pairings create --help": {
     "code": 0,
     "out": "Usage: poracode pairings create [--preset viewer|operator | --scope SCOPE ...] [--label TEXT] [--ttl 10m] [--qr | --json]\n  Issue an independent grant without rotating the existing desktop QR. Default... 747 characters, d43a25e4f6d0c4aa114cb5e64f70ffaaaa4fc42b72b7d7480755a9b85b89668b",
@@ -18650,6 +19857,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0123 completing/query: completion --query 1 --current=--json= -- auth --base-dir": {
+    "code": 0,
+    "out": "poracode-completion-v1\nfiles\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0123 helping/help: pairings create -h": {
     "code": 0,
@@ -18668,6 +19882,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0124 completing/query: completion --query 1 --current=--preset= -- é  ": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0124 helping/help: pairings nothing --help": {
     "code": 1,
     "out": "",
@@ -18684,6 +19905,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0125 completing/query: completion --query 1 --current=v -- list service": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0125 helping/help: pairings nothing -h": {
     "code": 1,
@@ -18702,6 +19930,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0126 completing/query: completion --query 1 --current= -- sessions --prompt-env": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0126 helping/help: pairings -x --help": {
     "code": 0,
     "out": "  pairings list|revoke [PAIRING_ID] [--json]\n  pairings create [--preset viewer|operator | --scope SCOPE ...] [--label TEXT] [--ttl 10m] [--qr | --json]\n    Default: operator, 10m. TTL: 1s..24h; label: 1..120 characters. --qr writes to stderr.\n    Scopes: session:read, session:operate, terminal:read, terminal:operate, requests:resolve, projects:manage, ports:forward.\n  --base-dir PATH selects the same profile for every command.\n",
@@ -18718,6 +19953,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0127 completing/query: completion --query 1 --current= --": {
+    "code": 0,
+    "out": "poracode-completion-v1\ncandidates\nserve\nsetup\nconfigure\nproviders\nprojects\nrun\nauth\nclients\npairings\nplugins\nmcp\nsessions\npair\nconnect\nstatus\nstop\ndoctor\nlogs\nbackup\ninit-tls\nupgrade\nupdate\nuninstall\nup\nservice\ncompletion\nversion\nhelp\n--help\n-h\n--base-dir\n--config\n--host\n--port\n--trusted-proxies\n--open\n--no-open\n--version\n-v\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0127 helping/help: pairings -x -h": {
     "code": 0,
@@ -18736,6 +19978,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0128 completing/query: completion --query 1 --current=--scope=s -- mcp": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0128 helping/help: projects --help": {
     "code": 0,
     "out": "  projects list [--limit 1..100] [--cursor CURSOR] [--json]\n  projects inspect PROJECT_ID [--json]\n  projects add DIRECTORY [--name NAME] [--json]\n    Register an existing directory on this host; rela... 756 characters, 8fb163a64b735ef7bfe01852a8d684a8213535ab4c878548a29d3bcb161c17ad",
@@ -18752,6 +20001,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0129 completing/query: completion --query 1 --current=--config-file=a -- --scope auth": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0129 helping/help: projects -h": {
     "code": 0,
@@ -18770,6 +20026,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0130 completing/query: completion --query 1 --current=terminal: --": {
+    "code": 0,
+    "out": "poracode-completion-v1\ncandidates\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0130 helping/help: projects list --help": {
     "code": 0,
     "out": "Usage: poracode projects list [--limit 1..100] [--cursor CURSOR] [--json]\n  List saved project metadata, including disabled entries. Default limit: 50. Reuse nextCursor in this profile; configuration and credentials are omitted. Requires local-admin v14.\n  Requires the running owner of this profile. Start it with serve or inspect doctor using the same --base-dir.\n  --base-dir PATH selects the same profile for every command.\n",
@@ -18786,6 +20049,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0131 completing/query: completion --query 1 --current=terminal: -- x -v --config --preset=viewer --preset=viewer": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0131 helping/help: projects list -h": {
     "code": 0,
@@ -18804,6 +20074,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0132 completing/query: completion --query 1 --current=--bind-mode=l --": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0132 helping/help: projects inspect --help": {
     "code": 0,
     "out": "Usage: poracode projects inspect PROJECT_ID [--json]\n  Inspect one exact saved project's metadata without launching a provider. Requires local-admin v14.\n  Requires the running owner of this profile. Start it with serve or inspect doctor using the same --base-dir.\n  --base-dir PATH selects the same profile for every command.\n",
@@ -18820,6 +20097,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0133 completing/query: completion --query 1 --current=--json= -- service --name configure create --config": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0133 helping/help: projects inspect -h": {
     "code": 0,
@@ -18849,6 +20133,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0134 completing/query: completion --query 1 --current=--scope=s -- create --name=x x sessions": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0134 helping/help: projects add --help": {
     "code": 0,
     "out": "Usage: poracode projects add DIRECTORY [--name NAME] [--json]\n  Register an existing directory on this host. Relative paths resolve from the CLI cwd; no files or provider processes are created.\n  An existing location retains its ID/settings; explicit --name changes its display name. Requires local-admin v14.\n  Requires the running owner of this profile. Start it with serve or inspect doctor using the same --base-dir.\n  --base-dir PATH selects the same profile for every command.\n",
@@ -18865,6 +20156,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0135 completing/query: completion --query 1 --current=--format= -- accounts": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0135 helping/help: projects add -h": {
     "code": 0,
@@ -18883,6 +20181,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0136 completing/query: completion --query 1 --current=--preset= -- create": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0136 helping/help: projects nothing --help": {
     "code": 1,
     "out": "",
@@ -18899,6 +20204,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0137 completing/query: completion --query 1 --current=--scope=s --": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0137 helping/help: projects nothing -h": {
     "code": 1,
@@ -18917,6 +20229,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0138 completing/query: completion --query 1 --current=s -- sessions": {
+    "code": 0,
+    "out": "poracode-completion-v1\ncandidates\nstop\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0138 helping/help: projects -x --help": {
     "code": 0,
     "out": "  projects list [--limit 1..100] [--cursor CURSOR] [--json]\n  projects inspect PROJECT_ID [--json]\n  projects add DIRECTORY [--name NAME] [--json]\n    Register an existing directory on this host; rela... 756 characters, 8fb163a64b735ef7bfe01852a8d684a8213535ab4c878548a29d3bcb161c17ad",
@@ -18933,6 +20252,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0139 completing/query: completion --query 1 --current=-- -- version install": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0139 helping/help: projects -x -h": {
     "code": 0,
@@ -18951,6 +20277,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0140 completing/query: completion --query 1 --current=--bind-mode=l -- --yes sessions service --preset": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0140 lines/line: sessions stop --limit=101": {
     "code": 1,
     "out": "",
@@ -18960,6 +20293,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0141 completing/query: completion --query 1 --current= --": {
+    "code": 0,
+    "out": "poracode-completion-v1\ncandidates\nserve\nsetup\nconfigure\nproviders\nprojects\nrun\nauth\nclients\npairings\nplugins\nmcp\nsessions\npair\nconnect\nstatus\nstop\ndoctor\nlogs\nbackup\ninit-tls\nupgrade\nupdate\nuninstall\nup\nservice\ncompletion\nversion\nhelp\n--help\n-h\n--base-dir\n--config\n--host\n--port\n--trusted-proxies\n--open\n--no-open\n--version\n-v\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0141 lines/line: sessions unarchive é": {
     "code": 0,
@@ -18982,6 +20322,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0142 completing/query: completion --query 1 --current=--scope=s -- --preset é --bind-mode=lan list": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0142 lines/line: auth logout --ttl=25h -xyz -": {
     "code": 1,
     "out": "",
@@ -18991,6 +20338,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0143 completing/query: completion --query 1 --current=v -- --scope=session:read --base-dir=x --preset pairings custom": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0143 lines/line: sessions archive --limit=  --prompt-env=1 --ttl=5m": {
     "code": 1,
@@ -19002,6 +20356,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0144 completing/query: completion --query 1 --current=--f --": {
+    "code": 0,
+    "out": "poracode-completion-v1\ncandidates\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0144 lines/line: providers remove --limit --label= --enable": {
     "code": 1,
     "out": "",
@@ -19011,6 +20372,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0145 completing/query: completion --query 1 --current=- -- --open é --base-dir pairings": {
+    "code": 0,
+    "out": "poracode-completion-v1\ncandidates\n--help\n-h\n--config\n--host\n--port\n--trusted-proxies\n--no-open\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0145 lines/line: providers configure A --scope=session:read -x": {
     "code": 1,
@@ -19022,6 +20390,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0146 completing/query: completion --query 1 --current=--f -- setup": {
+    "code": 0,
+    "out": "poracode-completion-v1\ncandidates\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0146 lines/line: providers remove --limit --": {
     "code": 1,
     "out": "",
@@ -19031,6 +20406,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0147 completing/query: completion --query 1 --current=l --  add": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0147 lines/line: clients list --driver=d": {
     "code": 1,
@@ -19042,6 +20424,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0148 completing/query: completion --query 1 --current=- -- a\tb": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0148 lines/line: mcp remove --preset= --yes --ttl=5m": {
     "code": 1,
     "out": "",
@@ -19051,6 +20440,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0149 completing/query: completion --query 1 --current=--base-dir= --": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0149 lines/line: auth list --wsl=U --cursor=": {
     "code": 1,
@@ -19062,6 +20458,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0150 completing/query: completion --query 1 --current=--f -- version install": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0150 lines/line: sessions reopen --env-stdin --title --disable": {
     "code": 1,
     "out": "",
@@ -19071,6 +20474,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0151 completing/query: completion --query 1 --current=--format= -- create bash --config": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0151 lines/line: auth logout --driver=d --json=1 --wsl=U": {
     "code": 1,
@@ -19082,6 +20492,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0152 completing/query: completion --query 1 --current=- -- pairings": {
+    "code": 0,
+    "out": "poracode-completion-v1\ncandidates\n--help\n-h\n--base-dir\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0152 lines/line: providers list --ttl=1x": {
     "code": 1,
     "out": "",
@@ -19091,6 +20508,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0153 completing/query: completion --query 1 --current=--base-dir= -- --scope service": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0153 lines/line: sessions list --title=   --disable --scope=x --scope=x": {
     "code": 1,
@@ -19102,6 +20526,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0154 completing/query: completion --query 1 --current=--scope=s -- setup --base-dir=x serve --bogus": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0154 lines/line: clients remove --=x --method=m --title --title=T": {
     "code": 1,
     "out": "",
@@ -19111,6 +20542,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0155 completing/query: completion --query 1 --current=--json= -- x --base-dir=x --unset -h": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0155 lines/line: sessions list --name=-x --driver=d": {
     "code": 1,
@@ -19122,6 +20560,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0156 completing/query: completion --query 1 --current=--config-file= -- é --scope=session:read": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0156 lines/line: providers add --json --preset=": {
     "code": 1,
     "out": "{\"ok\":false,\"error\":\"Unknown option '--preset'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \\\"--preset\\\"\"}\n",
@@ -19131,6 +20576,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0157 completing/query: completion --query 1 --current=l -- sessions catalogs --name": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0157 lines/line: sessions archive --cursor=c --limit=101 - id": {
     "code": 1,
@@ -19142,6 +20594,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0158 completing/query: completion --query 1 --current=--format= -- --prompt-env service --scope": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0158 lines/line: sessions done --label= --yes": {
     "code": 1,
     "out": "",
@@ -19151,6 +20610,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0159 completing/query: completion --query 1 --current=-- -- accounts list": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0159 lines/line: auth logout --wsl --json": {
     "code": 1,
@@ -19162,6 +20628,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0160 completing/query: completion --query 1 --current=--format= -- é providers login --bind-mode=lan plugins": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0160 lines/line: mcp inspect --=x --config-stdin --title=  ": {
     "code": 1,
     "out": "",
@@ -19171,6 +20644,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0161 completing/query: completion --query 1 --current=--scope=s -- service pairings custom --base-dir=x --base-dir": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0161 lines/line: sessions reopen --driver --json": {
     "code": 1,
@@ -19182,6 +20662,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0162 completing/query: completion --query 1 --current=--scope=s -- list version = list list": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0162 lines/line: mcp enable --config-file=c.json": {
     "code": 1,
     "out": "",
@@ -19191,6 +20678,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0163 completing/query: completion --query 1 --current=--scope= -- up --base-dir=x": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0163 lines/line: pairings list --title=   --qr": {
     "code": 1,
@@ -19202,6 +20696,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0164 completing/query: completion --query 1 --current=--scope=s -- bash add auth é --name=x": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0164 lines/line: providers remove -xyz --limit= --preset=viewer": {
     "code": 1,
     "out": "",
@@ -19211,6 +20712,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0165 completing/query: completion --query 1 --current=v -- --bind-mode=lan = --unset": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0165 lines/line: mcp disable --runtime=r": {
     "code": 1,
@@ -19222,6 +20730,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0166 completing/query: completion --query 1 --current=--base-dir= -- custom x --scope=session:read providers ": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0166 lines/line: sessions stop --preset=viewer": {
     "code": 1,
     "out": "",
@@ -19231,6 +20746,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0167 completing/query: completion --query 1 --current=l -- --json setup --base-dir": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0167 lines/line: pairings revoke --scope=x --ttl=5m": {
     "code": 1,
@@ -19242,6 +20764,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0168 completing/query: completion --query 1 --current=- -- a\tb install --name": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0168 lines/line: mcp enable --ttl=1x --config-file= --runtime=r": {
     "code": 1,
     "out": "",
@@ -19251,6 +20780,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0169 completing/query: completion --query 1 --current=--config-file=a -- --name --base-dir": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0169 lines/line: auth methods -xyz": {
     "code": 1,
@@ -19262,6 +20798,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0170 completing/query: completion --query 1 --current=--config-file= --  --format --scope=session:read run": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0170 lines/line: pairings list --ttl=0s -x --limit= --env-stdin": {
     "code": 1,
     "out": "",
@@ -19271,6 +20814,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0171 completing/query: completion --query 1 --current=--scope= -- providers configure --scope=session:read version": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0171 lines/line: pairings list -xyz": {
     "code": 1,
@@ -19282,6 +20832,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0172 completing/query: completion --query 1 --current=--preset= -- version x --scope accounts --yes": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0172 lines/line: sessions stop --json=1": {
     "code": 1,
     "out": "",
@@ -19291,6 +20848,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0173 completing/query: completion --query 1 --current=--scope= -- --preset=viewer auth --scope=session:read": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0173 lines/line: auth accounts -1 --name=N --refresh": {
     "code": 1,
@@ -19302,6 +20866,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0174 completing/query: completion --query 1 --current=- -- add -h é configure": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0174 lines/line: providers add --preset=": {
     "code": 1,
     "out": "",
@@ -19311,6 +20882,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0175 completing/query: completion --query 1 --current=--scope= -- --preset=viewer providers service list": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0175 lines/line: sessions rename --wsl=U --refresh --limit=0 ": {
     "code": 1,
@@ -19322,6 +20900,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0176 completing/query: completion --query 1 --current=- -- --name sessions": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0176 lines/line: pairings create --scope=x": {
     "code": 1,
     "out": "",
@@ -19331,6 +20916,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0177 completing/query: completion --query 1 --current=--base-dir= -- --format": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0177 lines/line: providers configure --wsl=U --limit=0 --wsl=U --ttl=1x": {
     "code": 1,
@@ -19342,6 +20934,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0178 completing/query: completion --query 1 --current=--base-dir= -- login x service --prompt-env": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0178 lines/line: sessions inspect --ttl=0s --=x": {
     "code": 1,
     "out": "",
@@ -19351,6 +20950,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0179 completing/query: completion --query 1 --current=v -- a\tb": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0179 lines/line: clients remove --limit=0 é --runtime=r --yes": {
     "code": 1,
@@ -19362,6 +20968,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0180 completing/query: completion --query 1 --current=s -- --base-dir": {
+    "code": 0,
+    "out": "poracode-completion-v1\nfiles\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0180 lines/line: sessions list --preset=viewer": {
     "code": 1,
     "out": "",
@@ -19371,6 +20984,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0181 completing/query: completion --query 1 --current=v -- --yes --config": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0181 lines/line: plugins refresh --scope=x --label= --preset=": {
     "code": 1,
@@ -19382,6 +21002,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0182 completing/query: completion --query 1 --current=--format= -- login --preset": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0182 lines/line: auth accounts --config-file=c.json": {
     "code": 1,
     "out": "",
@@ -19391,6 +21018,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0183 completing/query: completion --query 1 --current=--unset=log -- x --config --scope=session:read pairings auth": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0183 lines/line: clients remove --=x --limit=101 --title=T": {
     "code": 1,
@@ -19402,6 +21036,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0184 completing/query: completion --query 1 --current=--scope=s -- run custom login install --config": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0184 lines/line: clients remove --ttl=5m --runtime=r --refresh": {
     "code": 1,
     "out": "",
@@ -19411,6 +21052,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0185 completing/query: completion --query 1 --current=--f -- --name=x": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0185 lines/line: auth list --method=m --limit=101": {
     "code": 1,
@@ -19422,6 +21070,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0186 completing/query: completion --query 1 --current=-- --": {
+    "code": 0,
+    "out": "poracode-completion-v1\ncandidates\n--help\n--base-dir\n--config\n--host\n--port\n--trusted-proxies\n--open\n--no-open\n--version\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0186 lines/line: clients revoke --runtime=r": {
     "code": 1,
     "out": "",
@@ -19431,6 +21086,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0187 completing/query: completion --query 1 --current=l -- mcp --unset --base-dir completion": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0187 lines/line: providers configure --a=x --name= é ": {
     "code": 1,
@@ -19442,6 +21104,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0188 completing/query: completion --query 1 --current=--preset= -- --base-dir sessions": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0188 lines/line: providers configure --limit=": {
     "code": 1,
     "out": "",
@@ -19451,6 +21120,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0189 completing/query: completion --query 1 --current=-- --": {
+    "code": 0,
+    "out": "poracode-completion-v1\ncandidates\n--help\n--base-dir\n--config\n--host\n--port\n--trusted-proxies\n--open\n--no-open\n--version\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0189 lines/line: pairings revoke -1 --limit=1e1 -xyz": {
     "code": 1,
@@ -19462,6 +21138,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0190 completing/query: completion --query 1 --current=--base-dir= -- --help --prompt-env up --scope=session:read": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0190 lines/line: pairings list a b --ttl=5m --title=T": {
     "code": 1,
     "out": "",
@@ -19471,6 +21154,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0191 completing/query: completion --query 1 --current=--json= -- bash": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0191 lines/line: clients remove --json=1 --json --config-file= --refresh": {
     "code": 1,
@@ -19482,6 +21172,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0192 completing/query: completion --query 1 --current=--preset= -- --name=x --scope=session:read": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0192 lines/line: sessions reopen --name=-x --name=N": {
     "code": 1,
     "out": "",
@@ -19491,6 +21188,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0193 completing/query: completion --query 1 --current=l -- --config=a x --json": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0193 lines/line: auth list --json --ttl=25h -": {
     "code": 1,
@@ -19502,6 +21206,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0194 completing/query: completion --query 1 --current=--preset= --": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0194 lines/line: auth list --ttl=5m é": {
     "code": 1,
     "out": "",
@@ -19511,6 +21222,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0195 completing/query: completion --query 1 --current=x --": {
+    "code": 0,
+    "out": "poracode-completion-v1\ncandidates\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0195 lines/line: sessions done --name=N --name= --a=x": {
     "code": 1,
@@ -19522,6 +21240,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0196 completing/query: completion --query 1 --current=--bind-mode=l -- = -h --json --help": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0196 lines/line: providers configure  --ttl=25h --": {
     "code": 1,
     "out": "",
@@ -19531,6 +21256,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0197 completing/query: completion --query 1 --current= --": {
+    "code": 0,
+    "out": "poracode-completion-v1\ncandidates\nserve\nsetup\nconfigure\nproviders\nprojects\nrun\nauth\nclients\npairings\nplugins\nmcp\nsessions\npair\nconnect\nstatus\nstop\ndoctor\nlogs\nbackup\ninit-tls\nupgrade\nupdate\nuninstall\nup\nservice\ncompletion\nversion\nhelp\n--help\n-h\n--base-dir\n--config\n--host\n--port\n--trusted-proxies\n--open\n--no-open\n--version\n-v\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0197 lines/line: sessions unarchive --limit": {
     "code": 1,
@@ -19542,6 +21274,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0198 completing/query: completion --query 1 --current=--config-file=a -- é": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0198 lines/line: sessions done --title=   --wsl=U": {
     "code": 1,
     "out": "",
@@ -19551,6 +21290,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0199 completing/query: completion --query 1 --current=-- -- accounts --scope --preset plugins configure": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0199 lines/line: pairings list --project=p --name=N -1": {
     "code": 1,
@@ -19562,6 +21308,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0200 completing/query: completion --query 1 --current=--format= -- --scope bash list --preset=viewer =": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0200 lines/line: providers catalog é A --config-stdin --ttl=1x": {
     "code": 1,
     "out": "",
@@ -19571,6 +21324,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0201 completing/query: completion --query 1 --current=--config-file= -- --name --unset up": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0201 lines/line: providers add --refresh --ttl=25h --scope=session:read --runtime=r": {
     "code": 1,
@@ -19582,6 +21342,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0202 completing/query: completion --query 1 --current=--scope= -- --bind-mode=lan --scope --base-dir=x": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0202 lines/line: providers add --cursor= --name=-x": {
     "code": 1,
     "out": "",
@@ -19591,6 +21358,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0203 completing/query: completion --query 1 --current=-- -- --help run": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0203 lines/line: sessions done --wsl=U --ttl=0s --scope=x": {
     "code": 1,
@@ -19602,6 +21376,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0204 completing/query: completion --query 1 --current=--json= -- version pairings = --yes": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0204 lines/line: mcp disable --method=m --prompt-env=A": {
     "code": 1,
     "out": "",
@@ -19611,6 +21392,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0205 completing/query: completion --query 1 --current=x -- --help": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0205 lines/line: mcp disable --cursor=": {
     "code": 1,
@@ -19622,6 +21410,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0206 completing/query: completion --query 1 --current=--unset=log -- setup": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0206 lines/line: auth login --title": {
     "code": 1,
     "out": "",
@@ -19631,6 +21426,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0207 completing/query: completion --query 1 --current=--base-dir= -- -h mcp": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0207 lines/line: clients remove --refresh --credential=c": {
     "code": 1,
@@ -19642,6 +21444,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0208 completing/query: completion --query 1 --current=- -- configure plugins run -v": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0208 lines/line: mcp configure --limit= --project=p --limit=101 --driver=d": {
     "code": 1,
     "out": "",
@@ -19651,6 +21460,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0209 completing/query: completion --query 1 --current=--bind-mode=l --": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0209 lines/line: providers remove --title=   --wsl=U --prompt-env=1": {
     "code": 1,
@@ -19662,6 +21478,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0210 completing/query: completion --query 1 --current=--unset=log -- accounts --name=x catalogs login": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0210 lines/line: providers catalog --name=N --ttl=0s --title --wsl": {
     "code": 1,
     "out": "",
@@ -19671,6 +21494,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0211 completing/query: completion --query 1 --current=--f -- add --config": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0211 lines/line: providers add --wsl --=x --limit=1e1 --env-file=e.json": {
     "code": 1,
@@ -19682,6 +21512,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0212 completing/query: completion --query 1 --current=s --": {
+    "code": 0,
+    "out": "poracode-completion-v1\ncandidates\nserve\nsetup\nsessions\nstatus\nstop\nservice\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0212 lines/line: sessions inspect --wsl": {
     "code": 1,
     "out": "",
@@ -19691,6 +21528,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0213 completing/query: completion --query 1 --current=--bind-mode=l -- --preset=viewer": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0213 lines/line: sessions rename --name= --disable -1 -": {
     "code": 1,
@@ -19702,6 +21546,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0214 completing/query: completion --query 1 --current=terminal: -- catalogs up completion -h": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0214 lines/line: providers catalog --json=1 --ttl=5m": {
     "code": 1,
     "out": "",
@@ -19711,6 +21562,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0215 completing/query: completion --query 1 --current=--preset= -- sessions --base-dir -h custom --open": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0215 lines/line: clients revoke --json --name=  -xyz": {
     "code": 1,
@@ -19722,6 +21580,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0216 completing/query: completion --query 1 --current=- -- --scope=session:read --unset completion": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0216 lines/line: clients list --title=   --limit=5 --cursor=c --env-stdin": {
     "code": 1,
     "out": "",
@@ -19731,6 +21596,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0217 completing/query: completion --query 1 --current= -- --help --bogus a\tb": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0217 lines/line: providers unset-env --limit=101 --qr --json --limit=1e1": {
     "code": 1,
@@ -19742,6 +21614,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0218 completing/query: completion --query 1 --current= -- bash serve list ": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0218 lines/line: providers install -1 --preset= --env-stdin": {
     "code": 1,
     "out": "",
@@ -19751,6 +21630,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0219 completing/query: completion --query 1 --current=s -- --scope=session:read": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0219 lines/line: mcp add --limit=101": {
     "code": 1,
@@ -19762,6 +21648,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0220 completing/query: completion --query 1 --current=--json= -- setup create install plugins --bind-mode=lan": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0220 lines/line: sessions reopen --name= --title=T": {
     "code": 1,
     "out": "",
@@ -19771,6 +21664,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0221 completing/query: completion --query 1 --current=- -- accounts list --config=a": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0221 lines/line: providers list --config-stdin": {
     "code": 1,
@@ -19782,6 +21682,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0222 completing/query: completion --query 1 --current=l --": {
+    "code": 0,
+    "out": "poracode-completion-v1\ncandidates\nlogs\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0222 lines/line: clients list -1 --scope=session:read a b": {
     "code": 1,
     "out": "",
@@ -19791,6 +21698,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0223 completing/query: completion --query 1 --current=--base-dir= --": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0223 lines/line: clients revoke --config-stdin --json=1": {
     "code": 1,
@@ -19802,6 +21716,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0224 completing/query: completion --query 1 --current=--unset=log -- é run list": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0224 lines/line: mcp remove --limit --project=p a b": {
     "code": 1,
     "out": "",
@@ -19811,6 +21732,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0225 completing/query: completion --query 1 --current=l -- create mcp": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0225 lines/line: mcp remove --wsl=U": {
     "code": 1,
@@ -19822,6 +21750,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0226 completing/query: completion --query 1 --current=terminal: -- --base-dir=x up --bogus service": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0226 lines/line: mcp add --title=T --yes --driver=d": {
     "code": 1,
     "out": "",
@@ -19831,6 +21766,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0227 completing/query: completion --query 1 --current=--config-file=a -- --name=x -h --json login --bogus": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0227 lines/line: mcp remove --label=L --project=p --bogus": {
     "code": 1,
@@ -19842,6 +21784,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0228 completing/query: completion --query 1 --current=--preset= -- --name=x a\tb --base-dir mcp providers": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0228 lines/line: pairings list --title": {
     "code": 1,
     "out": "",
@@ -19851,6 +21800,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0229 completing/query: completion --query 1 --current=s -- --bind-mode=lan --yes --prompt-env": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0229 lines/line: sessions list --ttl=25h --project=p --refresh": {
     "code": 1,
@@ -19862,6 +21818,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0230 completing/query: completion --query 1 --current=- --  --bogus --host é up": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0230 lines/line: sessions archive --limit=5 --preset= --preset=admin": {
     "code": 1,
     "out": "",
@@ -19871,6 +21834,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0231 completing/query: completion --query 1 --current=--scope= -- install --host service --prompt-env configure": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0231 lines/line: sessions stop --enable --scope=x A --limit=": {
     "code": 1,
@@ -19882,6 +21852,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0232 completing/query: completion --query 1 --current=v -- --config": {
+    "code": 0,
+    "out": "poracode-completion-v1\nfiles\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0232 lines/line: mcp disable --title": {
     "code": 1,
     "out": "",
@@ -19891,6 +21868,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0233 completing/query: completion --query 1 --current=--config-file= -- --name configure --prompt-env serve": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0233 lines/line: auth methods --limit --limit --name= a b": {
     "code": 1,
@@ -19902,6 +21886,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0234 completing/query: completion --query 1 --current=s -- add": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0234 lines/line: plugins list --a=x": {
     "code": 1,
     "out": "",
@@ -19911,6 +21902,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0235 completing/query: completion --query 1 --current=--config-file= -- --preset=viewer add --base-dir --json": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0235 lines/line: auth login --project=p --scope=x --env-stdin": {
     "code": 1,
@@ -19922,6 +21920,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0236 completing/query: completion --query 1 --current=--unset=log -- -v accounts --yes service": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0236 lines/line: clients list --method=m": {
     "code": 1,
     "out": "",
@@ -19931,6 +21936,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0237 completing/query: completion --query 1 --current=-- -- create --name=x --name": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0237 lines/line: mcp enable --a=x --disable --limit=5": {
     "code": 1,
@@ -19942,6 +21954,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0238 completing/query: completion --query 1 --current=l -- accounts service": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0238 lines/line: providers remove --limit=0 --enable a b": {
     "code": 1,
     "out": "",
@@ -19951,6 +21970,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0239 completing/query: completion --query 1 --current=x -- --unset --format": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0239 lines/line: sessions inspect --driver -xyz -xyz --enable": {
     "code": 1,
@@ -19962,6 +21988,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0240 completing/query: completion --query 1 --current=-- -- custom configure": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0240 lines/line: providers add --project=p --config-stdin --disable --credential=c": {
     "code": 1,
     "out": "",
@@ -19971,6 +22004,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0241 completing/query: completion --query 1 --current=--json= -- --json --bind-mode=lan --help --config=a serve": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0241 lines/line: clients revoke --preset=": {
     "code": 1,
@@ -19982,6 +22022,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0242 completing/query: completion --query 1 --current=--json= -- --preset=viewer mcp = up serve": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0242 lines/line: sessions rename --yes --yes --limit ": {
     "code": 1,
     "out": "",
@@ -19991,6 +22038,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0243 completing/query: completion --query 1 --current=--scope=s -- configure --config  --scope=session:read": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0243 lines/line: sessions archive --ttl=0s a b": {
     "code": 1,
@@ -20002,6 +22056,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0244 completing/query: completion --query 1 --current=--preset= -- --name=x add pairings": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0244 lines/line: plugins refresh --wsl -1 --preset=": {
     "code": 1,
     "out": "",
@@ -20011,6 +22072,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0245 completing/query: completion --query 1 --current=--json= -- list accounts login --json --config=a": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0245 lines/line: sessions archive  --runtime=r --ttl=1x": {
     "code": 1,
@@ -20022,6 +22090,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0246 completing/query: completion --query 1 --current=--base-dir= -- add configure add": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0246 lines/line: providers configure -xyz": {
     "code": 1,
     "out": "",
@@ -20031,6 +22106,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0247 completing/query: completion --query 1 --current=l -- pairings": {
+    "code": 0,
+    "out": "poracode-completion-v1\ncandidates\nlist\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0247 lines/line: providers unset-env --ttl=5m --refresh --qr --bogus": {
     "code": 1,
@@ -20042,6 +22124,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0248 completing/query: completion --query 1 --current=- -- x add mcp": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0248 lines/line: mcp add --limit=1e1 --config-file= --json ": {
     "code": 1,
     "out": "{\"ok\":false,\"error\":\"Unknown option '--limit'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \\\"--limit\\\"\"}\n",
@@ -20051,6 +22140,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0249 completing/query: completion --query 1 --current=l --": {
+    "code": 0,
+    "out": "poracode-completion-v1\ncandidates\nlogs\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0249 lines/line: sessions reopen --preset=admin --credential=c": {
     "code": 1,
@@ -20062,6 +22158,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0250 completing/query: completion --query 1 --current=--bind-mode=l -- --prompt-env completion --help": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0250 lines/line: plugins list --driver --qr --limit=0 --project=p": {
     "code": 1,
     "out": "",
@@ -20071,6 +22174,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0251 completing/query: completion --query 1 --current=v -- --config=a": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0251 lines/line: auth login --name=-x --scope=session:read": {
     "code": 1,
@@ -20082,6 +22192,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0252 completing/query: completion --query 1 --current=s -- version catalogs service serve service": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0252 lines/line: clients revoke --cursor=c --enable --limit=5": {
     "code": 1,
     "out": "",
@@ -20091,6 +22208,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0253 completing/query: completion --query 1 --current=--preset= -- --format": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0253 lines/line: providers configure --preset= --title --enable": {
     "code": 1,
@@ -20102,6 +22226,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0254 completing/query: completion --query 1 --current=v --": {
+    "code": 0,
+    "out": "poracode-completion-v1\ncandidates\nversion\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0254 lines/line: mcp configure --title=   --enable": {
     "code": 1,
     "out": "",
@@ -20111,6 +22242,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0255 completing/query: completion --query 1 --current=--config-file= -- pairings accounts": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0255 lines/line: sessions rename --qr": {
     "code": 1,
@@ -20122,6 +22260,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0256 completing/query: completion --query 1 --current=--base-dir= --": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0256 lines/line: sessions done --wsl --wsl --wsl=U": {
     "code": 1,
     "out": "",
@@ -20131,6 +22276,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0257 completing/query: completion --query 1 --current=x -- create catalogs plugins": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0257 lines/line: sessions archive --disable --project=p": {
     "code": 1,
@@ -20142,6 +22294,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0258 completing/query: completion --query 1 --current=--f -- --preset=viewer auth --name plugins": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0258 lines/line: sessions rename --wsl é": {
     "code": 1,
     "out": "",
@@ -20151,6 +22310,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0259 completing/query: completion --query 1 --current=--scope= -- --open --base-dir=x": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0259 lines/line: sessions list --limit --wsl=U --title=  ": {
     "code": 1,
@@ -20162,6 +22328,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0260 completing/query: completion --query 1 --current=--unset=log -- pairings  --unset --preset=viewer ": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0260 lines/line: pairings revoke --scope=session:read --limit=5": {
     "code": 1,
     "out": "",
@@ -20171,6 +22344,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0261 completing/query: completion --query 1 --current=--unset=log --": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0261 lines/line: clients list --limit=5": {
     "code": 1,
@@ -20182,6 +22362,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0262 completing/query: completion --query 1 --current=--scope=s --": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0262 lines/line: clients revoke - é": {
     "code": 1,
     "out": "",
@@ -20191,6 +22378,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0263 completing/query: completion --query 1 --current=s -- --json": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0263 lines/line: providers install --title=T --limit --preset=admin": {
     "code": 1,
@@ -20202,6 +22396,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0264 completing/query: completion --query 1 --current=--bind-mode=l -- catalogs add --host login --bogus": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0264 lines/line: sessions list --name=N": {
     "code": 1,
     "out": "",
@@ -20211,6 +22412,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0265 completing/query: completion --query 1 --current=--base-dir= -- sessions é --name=x = =": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0265 lines/line: auth logout --preset=admin --qr --scope=x --json": {
     "code": 1,
@@ -20222,6 +22430,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0266 completing/query: completion --query 1 --current=--config-file= -- é": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0266 lines/line: mcp list --yes --driver=d": {
     "code": 1,
     "out": "",
@@ -20231,6 +22446,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0267 completing/query: completion --query 1 --current=--preset= -- configure  serve --preset": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0267 lines/line: providers install --a=x --yes": {
     "code": 1,
@@ -20242,6 +22464,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0268 completing/query: completion --query 1 --current=--format= -- --scope=session:read": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0268 lines/line: sessions inspect -xyz": {
     "code": 1,
     "out": "",
@@ -20251,6 +22480,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0269 completing/query: completion --query 1 --current=--format= -- pairings": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0269 lines/line: mcp remove --project=p --method=m --title": {
     "code": 1,
@@ -20262,6 +22498,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0270 completing/query: completion --query 1 --current=x --": {
+    "code": 0,
+    "out": "poracode-completion-v1\ncandidates\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0270 lines/line: clients remove --limit --limit=5 --name= --prompt-env=A": {
     "code": 1,
     "out": "",
@@ -20271,6 +22514,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0271 completing/query: completion --query 1 --current=--base-dir= --": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0271 lines/line: pairings create --scope=x": {
     "code": 1,
@@ -20282,6 +22532,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0272 completing/query: completion --query 1 --current=--json= -- --yes": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0272 lines/line: mcp disable --name=-x --wsl --method=m": {
     "code": 1,
     "out": "",
@@ -20291,6 +22548,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0273 completing/query: completion --query 1 --current=s -- --scope=session:read -v": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0273 lines/line: providers add --ttl=0s a b --name=-x": {
     "code": 1,
@@ -20302,6 +22566,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0274 completing/query: completion --query 1 --current=--json= -- x -h serve pairings": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0274 lines/line: providers catalog --scope=session:read --name= --name=-x": {
     "code": 1,
     "out": "",
@@ -20311,6 +22582,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0275 completing/query: completion --query 1 --current=--base-dir= --": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0275 lines/line: providers list é --enable -xyz --name=-x": {
     "code": 1,
@@ -20322,6 +22600,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0276 completing/query: completion --query 1 --current=s -- version = setup --base-dir=x": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0276 lines/line: mcp inspect --qr --limit=1e1 --limit --limit=": {
     "code": 1,
     "out": "",
@@ -20331,6 +22616,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0277 completing/query: completion --query 1 --current=--config-file= -- =": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0277 lines/line: mcp disable --prompt-env=1": {
     "code": 1,
@@ -20342,6 +22634,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0278 completing/query: completion --query 1 --current=--preset= --": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0278 lines/line: mcp inspect --limit= --wsl": {
     "code": 1,
     "out": "",
@@ -20351,6 +22650,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0279 completing/query: completion --query 1 --current=- -- --format configure a\tb --open --json": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0279 lines/line: pairings revoke  --limit=5": {
     "code": 1,
@@ -20362,6 +22668,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0280 completing/query: completion --query 1 --current=--bind-mode=l -- é = service plugins": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0280 lines/line: clients remove --method=m -": {
     "code": 1,
     "out": "",
@@ -20371,6 +22684,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0281 completing/query: completion --query 1 --current=--base-dir= -- service install = é --name": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0281 lines/line: providers install --method=m --preset=admin --scope=session:read --limit=101": {
     "code": 1,
@@ -20382,6 +22702,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0282 completing/query: completion --query 1 --current=v -- install é catalogs providers": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0282 lines/line: auth login --preset= --preset=admin": {
     "code": 1,
     "out": "",
@@ -20391,6 +22718,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0283 completing/query: completion --query 1 --current=--bind-mode=l -- bash catalogs --yes --bogus --host": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0283 lines/line: sessions list --cursor= --title=T --name= --env-stdin": {
     "code": 1,
@@ -20402,6 +22736,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0284 completing/query: completion --query 1 --current=--scope= --": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0284 lines/line: mcp enable --limit=1e1 --title=   --ttl=1x": {
     "code": 1,
     "out": "",
@@ -20411,6 +22752,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0285 completing/query: completion --query 1 --current=--base-dir= -- --base-dir=x": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0285 lines/line: sessions list a b": {
     "code": 1,
@@ -20422,6 +22770,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0286 completing/query: completion --query 1 --current=--json= --": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0286 lines/line: providers install --limit=1e1 --preset=viewer --prompt-env=A": {
     "code": 1,
     "out": "",
@@ -20431,6 +22786,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0287 completing/query: completion --query 1 --current=terminal: -- list é --name=x --config=a a\tb": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0287 lines/line: sessions reopen --method=m --title=   --name= --name=N": {
     "code": 1,
@@ -20442,6 +22804,13 @@
       "e.json": "{\"A\": \"1\"}"
     }
   },
+  "0288 completing/query: completion --query 1 --current=-- -- --bind-mode=lan --format --host install -h": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0288 lines/line: pairings list --cursor= --json --a=x --refresh": {
     "code": 1,
     "out": "{\"ok\":false,\"error\":\"Unknown option '--cursor'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \\\"--cursor\\\"\"}\n",
@@ -20451,6 +22820,13 @@
       "c.json": "{\"id\": \"id\", \"name\": \"N\", \"transport\": {\"type\": \"stdio\", \"command\": \"x\"}}",
       "e.json": "{\"A\": \"1\"}"
     }
+  },
+  "0289 completing/query: completion --query 1 --current=--scope= -- --scope=session:read = é add --yes": {
+    "code": 0,
+    "out": "poracode-completion-v1\nnone\n",
+    "err": "",
+    "sent": [],
+    "files": {}
   },
   "0289 lines/line: mcp configure - -x --name=-x --limit=0": {
     "code": 1,

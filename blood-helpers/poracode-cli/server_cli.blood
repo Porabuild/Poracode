@@ -2,10 +2,11 @@ namespace poracode_cli
 
 // A release ships the server CLI beside this program, but no Node. Commands
 // that this program lacks run there, with the Node that the user installed.
-// Commands that change the installation or its service never do.
+// Commands that change the installation or its service never do. `activate`
+// finished an import that no command prepares any more, so it is gone.
 priv fn native_only(command: str) -> bool {
     match command {
-        "--hello" | "--version" | "--help" | "-h" | "help" | "serve" | "relay" | "service" | "stop" | "up" | "update" | "uninstall" | "upgrade" => true,
+        "--hello" | "--version" | "--help" | "-h" | "help" | "serve" | "relay" | "service" | "stop" | "up" | "update" | "uninstall" | "upgrade" | "activate" => true,
         _ => false
     }
 }

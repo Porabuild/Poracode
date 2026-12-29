@@ -1,6 +1,6 @@
 # Blood native helper handover
 
-**With Blood 0.0.25, all 1,087 obligations that apply to macOS passed in 6,299 paired comparisons.** The Linux and Windows results below are from Blood 0.0.23 and [must be repeated](#blood-0025-upgrade). The [ledger](parity/ledger.json) includes all 858 discovered Rust tests. The counts apply to the measured contracts and platforms. The comparison found [four Rust bugs](#rust-bugs-found-by-the-comparison-and-fixed), which are fixed. The additional hardening cases explain intentional differences.
+**With Blood 0.0.25, all 1,087 obligations that apply to macOS passed in 6,589 paired comparisons.** The Linux and Windows results below are from Blood 0.0.23 and [must be repeated](#blood-0025-upgrade). The [ledger](parity/ledger.json) includes all 858 discovered Rust tests. The counts apply to the measured contracts and platforms. The comparison found [four Rust bugs](#rust-bugs-found-by-the-comparison-and-fixed), which are fixed. The additional hardening cases explain intentional differences.
 
 The Windows images are x86-64 PE32+. The available SwiftVM image is Windows 11 Pro on ARM64, which ran these executables under x64 emulation. Native x86-64 Windows hardware and an x86-64 Windows kernel were unavailable on this Apple Silicon host. The WSL pipe tests ran under WSL 1 in an isolated copy. The macOS host and Ubuntu VM ran native arm64 executables. The Intel macOS slices were exercised under Rosetta.
 
@@ -11,7 +11,7 @@ The workspace moved from Blood 0.0.23 to 0.0.25. Remaining compiler and linker w
 **What was measured.** The macOS results, digests and [receipts](parity/evidence/darwin/) in this document are from Blood 0.0.25 on macOS 27.2 arm64:
 
 - `scripts/build.py --verify` passed: check, zero lint findings, 128 guarded tests, 19 seeded properties at 150 seeds, and 19 fuzz tests at 250 cases.
-- `scripts/differential_verify.py` passed 6,299 paired comparisons. `check_parity.py --platform darwin` verified 1,087 of 1,087 obligations.
+- `scripts/differential_verify.py` passed 6,589 paired comparisons. `check_parity.py --platform darwin` verified 1,087 of 1,087 obligations.
 - `scripts/macos_universal.py`, `scripts/hardening.py`, `scripts/host_stack.py --stage` and the packaging path of `scripts/build-blood-helpers.py` passed for both architectures.
 
 **What must be repeated.** The Linux and Windows receipts and digests are still from Blood 0.0.23, so `check_parity.py --recorded` and two tests of `test_check_parity.py` report them as stale. CI builds all four targets with 0.0.25 and compares their handshakes, linkage and image formats. Only `poracode-cli` also runs its guarded tests and paired comparisons there.
@@ -59,7 +59,7 @@ The size of a single program changed between 0% and -3.2%. "Level" means that th
 
 | System      | Contract suite, both arms | Comparisons | Where                                                                              |
 | ----------- | ------------------------: | ----------: | ---------------------------------------------------------------------------------- |
-| macOS arm64 |                        35 |       4,117 | Archived [receipt](parity/evidence/darwin/poracode-cli.json), with a release build |
+| macOS arm64 |                        35 |       4,407 | Archived [receipt](parity/evidence/darwin/poracode-cli.json), with a release build |
 | macOS arm64 |                        36 |       2,709 | CI                                                                                 |
 | Linux x64   |                        36 |       2,705 | CI, against the musl build that ships                                              |
 | Linux arm64 |                        36 |       2,705 | CI, against the musl build that ships                                              |
@@ -69,7 +69,7 @@ The size of a single program changed between 0% and -3.2%. "Level" means that th
 
 ### Commands for the running host
 
-The Rust CLI never had these commands and hands them to the server CLI in Node. The Blood CLI has them itself: `sessions`, `projects`, `providers`, `auth`, `clients`, `pairings`, `plugins`, `mcp`, `run` and `-p`. The other commands of the server CLI still go to Node: `tui`, `setup`, `configure`, `init-tls`, `activate`, `completion`, `service install|start|stop|restart` and the ones that manage an npm install.
+The Rust CLI never had these commands and hands them to the server CLI in Node. The Blood CLI has them itself: `sessions`, `projects`, `providers`, `auth`, `clients`, `pairings`, `plugins`, `mcp`, `run`, `-p` and `completion`. The other commands of the server CLI still go to Node: `tui`, `setup`, `configure`, `init-tls`, `service install|start|stop|restart` and the ones that manage an npm install.
 
 | Part                                       | Modules                                                                                                                                                                                |
 | ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -78,7 +78,7 @@ The Rust CLI never had these commands and hands them to the server CLI in Node. 
 | Administration                             | `admin`, `admin_args`, `admin_output`, `definitions`, `profile_setup`, `provider_login`, `custom_agents`, `integration_accounts`, `plugin_catalog`, `projects`, `session_export`, `qr` |
 | Tasks                                      | `run`, `run_args`, `run_choices`, `run_questions`, `provider_runtimes`, `own_host`                                                                                                     |
 
-**How it was compared.** [verify_admin_cli.py](scripts/verify_admin_cli.py) runs a scripted host that checks every signature. It compares output, exit code, written files and the exact requests with the server CLI: 1,373 comparisons on macOS, with random command lines, questions at a terminal, interrupted logins and damaged replies. The answers of Node are recorded in [admin_cli.json](scripts/fixtures/admin_cli.json), so CI needs no Node bundle and the reference outlives the Node CLI. Record them again with `--node <lib/server.cjs> --record` after a wanted change. On Windows, cases with a terminal or with POSIX paths are left out.
+**How it was compared.** [verify_admin_cli.py](scripts/verify_admin_cli.py) runs a scripted host that checks every signature. It compares output, exit code, written files and the exact requests with the server CLI: 1,663 comparisons on macOS, with random command lines, questions at a terminal, interrupted logins and damaged replies. The answers of Node are recorded in [admin_cli.json](scripts/fixtures/admin_cli.json), so CI needs no Node bundle and the reference outlives the Node CLI. Record them again with `--node <lib/server.cjs> --record` after a wanted change. On Windows, cases with a terminal or with POSIX paths are left out.
 
 Both CLIs also administered one real host. Tasks ran there against a small ACP agent: a new task, a resumed one, a stopped one, a permission question, a private host and one that `-p` started in the background. No test used a real provider account or a real OAuth login.
 
@@ -87,7 +87,8 @@ Both CLIs also administered one real host. Tasks ran there against a small ACP a
 - After a plain `poracode serve`, without `PORACODE_BASE_DIR`, the server CLI finds no host: the host calls its profile `default`. The Blood CLI goes by the data folder.
 - Where the server CLI prints the raw report of its validator, the Blood CLI prints a sentence.
 - `--env-file` with a missing file ends the server CLI with code 9, because the Node runtime takes the option for itself.
-- The original test `commands_the_binary_lacks_run_in_the_bundled_server_cli` uses `run` as its example. It runs against Rust alone, and the `server-cli` comparison covers the handover with `activate` and `tui`.
+- The original test `commands_the_binary_lacks_run_in_the_bundled_server_cli` uses `run` as its example. It runs against Rust alone, and the `server-cli` comparison covers the handover with `setup` and `tui`.
+- There is no `activate`. It finished an offline import that no command prepares any more.
 - A key press edits a question only at its end. There are no arrow keys.
 
 **What was not tested.**
@@ -118,7 +119,7 @@ Both CLIs also administered one real host. Tasks ran there against a small ACP a
 | Clean release build, s           |      8.77 |      2.08 |   -76% |
 | Repeated check, ms               |     148.1 |      48.0 |   -68% |
 
-The raw samples are in [benchmarks.json](parity/benchmarks.json). They were taken before the [commands for the running host](#commands-for-the-running-host), which the Rust CLI does not have. With them the stripped Blood program has 1,966,024 bytes, 4% more than Rust. The digests of the macOS Intel and universal files follow with the last of these commands.
+The raw samples are in [benchmarks.json](parity/benchmarks.json). They were taken before the [commands for the running host](#commands-for-the-running-host), which the Rust CLI does not have. With them the stripped Blood program has 1,982,552 bytes, 5% more than Rust. The digests of the macOS Intel and universal files follow with the last of these commands.
 
 ## Verified ledger and paired comparisons
 
@@ -136,8 +137,8 @@ The raw samples are in [benchmarks.json](parity/benchmarks.json). They were take
 | wslexec            | 1, continuity 2 | 0.1.0          |        110 |    177 |     - |  8,046 |       - |
 | service-launcher   | 2               | 1.0.0          |          0 |     12 |     - |      - |     225 |
 | pty-job-owner      |                 | 1.0.0          |          0 |     24 |     - |      - |     284 |
-| poracode-cli       | 1               | 0.1.0          |        172 |    289 | 4,117 |      - |       - |
-| **Total**          |                 |                |        858 |  1,475 | 6,299 | 13,132 |   2,739 |
+| poracode-cli       | 1               | 0.1.0          |        172 |    289 | 4,407 |      - |       - |
+| **Total**          |                 |                |        858 |  1,475 | 6,589 | 13,132 |   2,739 |
 
 The Linux and Windows comparisons of `poracode-cli` run [in CI](#wave-2b-poracode-cli) and leave no receipt. The mapped column counts individual obligations, including each discovered Rust test. The platform columns count paired workloads. A workload can exercise several envelopes or error codes. The ledger requires the original binary tests by name and reports library-only cases through matching external scenarios. The credential operations are `seal`, `unseal`, `delete`, `status` and the restricted macOS `write_generic_password`.
 
@@ -187,7 +188,7 @@ The hashes below identify the qualified release executables before application s
 | Windows x64     | chrome-native-host | `a892669b32e8ce0940430715853703c36436bbd735d08f51dcfc7f5a2706e762` |
 | macOS x64       | chrome-native-host | `362d4703efd90ba0bad0828cab89c6e826496fb60371ec15d7c8d1b92fa60ccf` |
 | macOS universal | chrome-native-host | `199b63c77711edf3e468e7071ef7609caeaca5693056d3661f1268f5c2522539` |
-| macOS arm64     | poracode-cli       | `f0ebf7e7289d0672748dcc986e6726040cd2aa9f360a7069052732c4df28acf8` |
+| macOS arm64     | poracode-cli       | `ae3a1cd269cf50fe972ac4d926d66a31e6736e0875353ed1fcaf1fdda2f20175` |
 | Linux arm64     | wslfs              | `b629262ff60679ac46490150814152b06c1e1b85b1b33799ff173c63f4ff89b8` |
 | Linux arm64     | wslexec            | `a5fbd356fdf71d5947992a1692351bb835c6dd4cc474da45bf9eab42d9557469` |
 | Windows x64     | service-launcher   | `ad7478dceaf468b4f32d37a715da9e51e0c0ec95930d85db91684d930a8778e7` |

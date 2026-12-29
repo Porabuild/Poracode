@@ -221,10 +221,18 @@ priv fn run_admin(args: Vec<str>, profile: str) needs { Sys } fails { Failure } 
     else { administer(admin_call(args)?, profile)? }
 }
 
+priv fn print_completion(args: Vec<str>, json: bool) -> i64 needs { Os } {
+    say(completion_text(args.slice(1, args.len())) catch { Failure { text } => return report(text, json) })
+    0
+}
+
 // The whole command line, so that --base-dir can stand anywhere.
 pub fn run_admin_cli(line: Vec<str>) -> Option<i64> needs { Sys } {
     let json = line.contains("--json")
+    // The words after it are data, also a --base-dir that is being completed.
+    if !line.is_empty() && line[0] == "completion" { return .Some(print_completion(line, json)) }
     let given = take_base_dir(line) catch { Failure { text } => return if !line.is_empty() && administers(line[0]) { .Some(report(text, json)) } else { .None } }
+    if !given.args.is_empty() && given.args[0] == "completion" { return .Some(print_completion(given.args, json)) }
     if given.args.is_empty() || !administers(given.args[0]) { return .None }
     let last = given.args[given.args.len() - 1].clone()
     let outcome: Result<(), Failure> = if last == "--help" || last == "-h" { try show_help(given.args) } else { try run_for_profile(given) }

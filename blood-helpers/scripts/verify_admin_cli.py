@@ -56,6 +56,7 @@ class Lab:
     def once(self, name, arm, args, replies, fault, data, keys, files, env):
         with tempfile.TemporaryDirectory(dir=self.base) as folder:
             folder = Path(folder).resolve()
+            # `@/` in a case stands for this folder. A lone `@` is an ordinary character.
             work = folder / "work"
             work.mkdir()
             for path, content in (files or {}).items():
@@ -69,8 +70,8 @@ class Lab:
                 if value is None:
                     merged.pop(key, None)
                 else:
-                    merged[key] = value.replace("@", str(folder))
-            line = self.commands()[arm] + [a.replace("@", str(folder)) for a in args]
+                    merged[key] = value.replace("@/", f"{folder}/")
+            line = self.commands()[arm] + [a.replace("@/", f"{folder}/") for a in args]
             with Host(profile, dict((replies() if callable(replies) else replies) or {}), fault) as host:
                 if keys is None:
                     done = sp.run(line, input=data, capture_output=True, cwd=work, env=merged, timeout=20)
@@ -95,6 +96,8 @@ class Lab:
                 run["sent"] = settled(run["sent"])
                 for operation in {c["operationId"] for _, c in run["sent"] if "operationId" in c}:
                     run.update(json.loads(json.dumps(run).replace(operation, "OPERATION")))
+            if self.node_cli and "completion" in args:
+                node["out"] = without_activate(node["out"])
             if self.node_cli:
                 self.answers[key] = brief(node)
             else:
@@ -130,6 +133,16 @@ def settled(sent):
         out = [item for item in out if item[1]["action"] != "auth-read"]
     # The start and the first look at a run go out side by side.
     return sorted(out, key=lambda item: item[1]["action"]) if any(command["action"] == "run-start" for _, command in out) else out
+
+
+def without_activate(text):
+    """The completion of Node without the one command that the Blood CLI does not offer."""
+    if not text.startswith("{"):
+        return text.replace("\nactivate\n", "\n")
+    catalog = json.loads(text)
+    del catalog["commands"]["activate"]
+    catalog["commands"][""]["subcommands"].remove("activate")
+    return json.dumps(catalog, separators=(",", ":"), ensure_ascii=False) + "\n"
 
 
 def brief(value):
@@ -766,7 +779,18 @@ def asking(lab, run):
     run("stop", [*TASK, "hi"], running(pages=[[delta("a")], [delta("b")], [DONE]], pause=1.0), keys=[("@run-read", b"\x03")])
 
 
-SUITES = [runs, defaults, run_lines, repositories, asking, stopping, projects, exports, agents, accounts, catalogs, codes, reading, wrong_replies, changing, confirming, logging_in, refusals, lines, helping]
+def completing(lab, run):
+    for args in ([], ["bash"], ["zsh"], ["fish"], ["powershell"], ["tcsh"], ["--json"], ["--help"], ["-h"], ["bash", "zsh"], ["--query"], ["--query", "2", "--current=", "--"], ["--query", "1"], ["--query", "1", "--current="], ["--query", "1", "x", "--"]):
+        run("completion", ["completion", *args])
+        run("completion", ["--base-dir", "@/p", "completion", *args])
+    words = ["serve", "run", "providers", "custom", "add", "list", "sessions", "configure", "setup", "pairings", "create", "mcp", "auth", "login", "plugins", "accounts", "catalogs", "completion", "bash", "version", "service", "install", "up", "--json", "--base-dir", "--base-dir=x", "--name", "--name=x", "=", "x", "--open", "--config", "--config=a", "--format", "--preset", "--preset=viewer", "--scope", "--scope=session:read", "--prompt-env", "--yes", "-h", "--help", "-v", "--host", "--bogus", "é", "", "a\tb", "--bind-mode=lan", "--unset"]
+    ends = ["", "-", "--", "--f", "s", "l", "--scope=s", "--scope=", "--config-file=", "--config-file=a", "--preset=", "--format=", "--json=", "--bind-mode=l", "--base-dir=", "terminal:", "v", "x", "--unset=log"]
+    chance = random.Random(11)
+    for _ in range(260):
+        run("query", ["completion", "--query", "1", f"--current={chance.choice(ends)}", "--", *chance.choices(words, k=chance.randint(0, 5))])
+
+
+SUITES = [completing, runs, defaults, run_lines, repositories, asking, stopping, projects, exports, agents, accounts, catalogs, codes, reading, wrong_replies, changing, confirming, logging_in, refusals, lines, helping]
 
 
 def main():
