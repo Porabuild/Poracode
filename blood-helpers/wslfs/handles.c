@@ -190,8 +190,11 @@ int64_t pc_fs_dup(int64_t fd) { return result(fcntl((int)fd, F_DUPFD_CLOEXEC, 0)
 void pc_fs_close(int64_t fd) { if (fd >= 0) close((int)fd); }
 
 int64_t pc_fs_error(int32_t code, uint8_t *out, size_t cap) {
-    if (strerror_r(code, (char *)out, cap)) return 0;
-    return (int64_t)strnlen((char *)out, cap);
+    // strerror_r differs between glibc and musl. strerror is thread-safe in both.
+    const char *text = strerror(code);
+    size_t size = strnlen(text, cap);
+    memcpy(out, text, size);
+    return (int64_t)size;
 }
 
 void pc_fs_exit(int32_t status) { _exit(status); }

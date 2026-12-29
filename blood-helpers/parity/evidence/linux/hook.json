@@ -36,11 +36,11 @@
     "upstream.forwarder.binary_hello_matches_prepare_contract": 1,
     "upstream.forwarder.binary_retries_and_survives_failures": 1
   },
-  "source": "5aaa53ea84c507f22d368c4ab6170b1021046b0d934b34dc9ca7d4f2ddf7a68a",
-  "reference": "acf78fda2d14c9f6d51a54196181e1a983484653e61a8ff7aca3a301208eab93",
-  "rust": "d00b440ed14bb3fba1339c71b84676efec4ef5767869480119b16ff7d9dbf11d",
-  "blood": "2343f5a41bb43f8564b00b720aa961b4e73656e729a19903c7d39f879e60716d",
-  "hostd": "c355fcbb26b0ce9c4ace87d45489fe3f8596024a89693101b8c4e906c3103c01",
+  "source": "80b2c9f581c9f97718212941f4a21ecddac1b705aa39169a8226b30b9a8147c1",
+  "reference": "6200cb3fc344d0da058ffd9fa863d5281567269dd0e895117b926d0c946eaa16",
+  "rust": "79da2c030af205a247d1bdc6d6ca233369e38554bba911d450a978c9ca3ffa99",
+  "blood": "dc5abdab22ad6b1ba61b1375d167a4b5d70e41d63c47c0fef60fdbf1860de1ef",
+  "hostd": "b8a25ef8fbbe9a0c238973e48bbcd75e1ad808e1ea068591a9cb9075d52c2626",
   "elf": {
     "arch": "arm64",
     "static": true
