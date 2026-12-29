@@ -9,6 +9,7 @@ priv fn attachment_editor(surface:Surface) -> Model needs {std.sys.Fs}
     model.composer.switch("thread:thread-fixture-001")
     model.media.available=true
     model.reconcile()
+    expect_queue_hydration(mut model)?
     let .Some(usage)=model.connection.take() else {fail .Invalid}
     assert usage.operation=="provider-usage"
     let fixture=std.sys.Fs.read_text("../protocol/remote/v3/fixtures/native-settings.json")?

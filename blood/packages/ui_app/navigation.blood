@@ -29,13 +29,71 @@ priv fn filter_body(s: Model, mut v: ui.View<Msg>) {
     }
 }
 
+priv fn mobile_more_row(mut v: ui.View<Msg>, t: hero.theme.Theme, key: str, label: str,
+    icon: Option<hero.theme.IconName>, extra: Option<Glyph>, enabled: bool, move message: Msg) {
+    action(mut v, key, label, label, t, ActionStyle {
+        icon: icon, extra: extra, height: 44.0, size: 14.0, glyph: 16.0,
+        disabled: !enabled, muted: !enabled,
+    }, move message)
+}
+
+priv fn mobile_more_body(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, size: f32) {
+    let more = s.mobile_more
+    v.col("more-fixed", ui.Box { gap: 2.0 }) { mut v =>
+        if more.profile {
+            mobile_more_row(mut v, t, "profile", s.catalog.text("Profile"), .Some(.CircleUser), .None,
+                more.profile_enabled, .Mobile(.Open { page: .Profile }))
+        }
+        if more.usage {
+            mobile_more_row(mut v, t, "usage", s.catalog.text("Usage"), .Some(.ChartColumn), .None,
+                more.usage_enabled, .Mobile(.Open { page: .Usage }))
+        }
+        if more.connections {
+            mobile_more_row(mut v, t, "connections", s.catalog.text("Connections"), .Some(.Server), .None,
+                more.connections_enabled, .Mobile(.OpenConnections))
+        }
+        if more.projects {
+            mobile_more_row(mut v, t, "projects", s.catalog.text("Projects"), .Some(.FolderOpen), .None,
+                more.projects_enabled, .Mobile(.Open { page: .Projects }))
+        }
+        if more.browser {
+            mobile_more_row(mut v, t, "browser", s.catalog.text("Browser"), .Some(.Globe), .None,
+                more.browser_enabled, .Mobile(.Open { page: .Browser }))
+        }
+        if more.ports {
+            mobile_more_row(mut v, t, "ports", s.catalog.text("Ports"), .None, .Some(.Waypoints),
+                more.ports_enabled, .Ports(.Show(true)))
+        }
+        if more.notes {
+            mobile_more_row(mut v, t, "notes", s.catalog.text("Notes"), .Some(.FileText), .None,
+                more.notes_enabled, .Mobile(.Open { page: .Notes }))
+        }
+        if more.terminal {
+            mobile_more_row(mut v, t, "terminal", s.catalog.text("Terminal"), .Some(.Terminal), .None,
+                more.terminal_enabled, .Mobile(.Open { page: .Terminal }))
+        }
+    }
+    v.scroll("links", ui.Box { max_h: std.f32.max(80.0, size - 310.0) }) { mut v =>
+        sidebar_actions(s, mut v, .Phone, 0, std.u64.MAX)
+    }
+    v.col("more-tail", ui.Box { gap: 2.0 }) { mut v =>
+        release_link(s, mut v, false)
+        action(mut v, "project", s.catalog.text("Add Project"), s.catalog.text("Add Project"), t,
+            ActionStyle { icon: .Some(.FolderPlus), height: 44.0, size: 14.0 }, .AddProject)
+        action(mut v, "git", s.catalog.text("Git"), s.catalog.text("Git"), t,
+            ActionStyle { icon: .Some(.GitBranch), height: 44.0, size: 14.0 }, .Git(.Toggle))
+        action(mut v, "settings", s.catalog.text("Settings"), s.catalog.text("Settings"), t,
+            ActionStyle { icon: .Some(.Settings), height: 44.0, size: 14.0 }, .Settings)
+    }
+}
+
 pub fn navigation_menu(s: Model, mut v: ui.View<Msg>) {
     let t = page_theme(s)
     if s.navigation.expanded_overlay {
         let width=std.f32.min(350.0,std.f32.max(1.0,v.width()-32.0))
         app_drawer(s,mut v,"rail",.Left,
             hero.Panel {width,close_button:false,padding:0.0,gap:0.0},Msg.Dismiss) {mut v=>
-            expanded_sidebar(s,mut v,width,true)
+            expanded_sidebar(s, mut v, width, true)
         }
         return
     }
@@ -47,6 +105,15 @@ pub fn navigation_menu(s: Model, mut v: ui.View<Msg>) {
         .Closed => return
     }
     let size = std.f32.min(v.height() * 0.54, 460.0)
+    if menu == .More && compact(s.surface, v.width()) {
+        let sheet = std.f32.min(v.height() - 12.0, 700.0)
+        compact_layer(s, mut v, "navigate", s.catalog.text("More"), t,
+            hero.Panel { header_icon: .Some(.Ellipsis), height: sheet, gap: 6.0, padding: 10.0, dismiss_outside: true },
+            true, Msg.Dismiss) { mut v =>
+            mobile_more_body(s, mut v, t, sheet)
+        }
+        return
+    }
     modal(s, mut v, "navigate", s.catalog.text(label), t, hero.Panel { header_icon: .Some(icon) }, Msg.Dismiss) { mut v =>
         if menu == .Search {
             app_input(s,mut v, "query", s.catalog.text("Search"), s.navigation.query, t,
@@ -98,13 +165,31 @@ pub fn mobile_home(s: Model, mut v: ui.View<Msg>) {
         circle(mut v, "filter", s.catalog.text("Filter threads"), .ListFilter, t, .Navigate(.Filter))
     }
     v.scroll("threads", ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.xy(m.page_inset, 12.0) }) { mut v =>
-        thread_rows(s, mut v, true)
-        if s.connection.workspace.threads.is_empty() {
+        let page=s.mobile_home
+        if page.empty {
+            mobile_empty(s,mut v,page,t)
+        } else {
+            for i in 0..page.rows.len() {
+                let row=page.rows[i]
+                if row.source_index>=s.connection.workspace.threads.len() ||
+                    s.connection.workspace.threads[row.source_index].id!=row.thread_id {continue}
+                if row.gap_before {v.spacer("gap",.Fill,.Fixed(m.unit*2.0))}
+                thread_link(s,mut v,row.source_index,true,.Some(i))
+            }
+            if page.hidden_count>0 {
+                app_button(s,mut v,"more",s.catalog.text("See more"),t,
+                    hero.Button {variant:.Ghost,full_width:true},.MoreThreads)
+            }
+        }
+        // Keep the first project directly reachable on a fresh install.
+        if s.connection.workspace.threads.is_empty() && !page.filtered {
             for i in 0..s.connection.workspace.projects.len() {
-                let item = s.connection.workspace.projects[i]
-                if item.id == "__lightcode_home__" { continue }
-                v.col_at("project", i, ui.Box {}) { mut v =>
-                    action(mut v, "open", item.name, item.name, t, ActionStyle { icon: .Some(.Folder) }, .Project(i))
+                let project=s.connection.workspace.projects[i]
+                if state.sidebar_rows_is_home_id(project.id) {continue}
+                v.col_at("project",i,ui.Box {}) {mut v=>
+                    action(mut v,"open",project.name,project.name,t,ActionStyle {
+                        icon:.Some(.Folder),height:m.floating_side
+                    },.Project(i))
                 }
             }
         }
@@ -127,8 +212,7 @@ pub fn mobile_home(s: Model, mut v: ui.View<Msg>) {
             circle(mut v, "search", s.catalog.text("Search"), .Search, t, .Navigate(.Search))
             let style = ui.Style { bg: .Some(hero.ink(t.surface)), radius: 22.0 }
             v.row("compose", ui.Box { h: .Fixed(44.0), align: .Center, style: v.style(style), pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
-                action(mut v, "new", s.catalog.text("New thread"), s.catalog.text("Plan, ask, build…"), t,
-                    ActionStyle { height: 40.0, size: 14.0, icon: .Some(.Plus), inset: 9.0 }, .NewThread)
+                new_thread_button(s,mut v,false,s.catalog.text("Plan, ask, build…"))
                 if s.voice.enabled {mic_control(s,mut v,t)}
             }
             circle(mut v, "more", s.catalog.text("More"), .Ellipsis, t, .Navigate(.More))

@@ -81,6 +81,8 @@ pub fn Model.deadline(s:Model) -> u64 {
     let speech=s.voice_job.deadline()
     let usage=usage_prefs_deadline(s)
     if usage!=0 && (run==0 || usage<run) {run=usage}
+    let pending=pending_queue_deadline(s)
+    if pending!=0 && (run==0 || pending<run) {run=pending}
     if run==0 {return speech}
     if speech==0 {return run}
     std.num.min(run,speech)
@@ -102,6 +104,7 @@ pub fn Model.tick_reads(mut s:Model, now:u64) {
     s.pullreq.update_checks(s.connection)
     s.voice_tick()
     s.transfer_tick()
+    s.tick_pending_queue(now)
 }
 
 priv fn agent_icon(status:str) -> hero.theme.IconName {

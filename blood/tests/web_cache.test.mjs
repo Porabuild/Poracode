@@ -412,6 +412,22 @@ await test("retries service-worker registration once connectivity returns after 
   );
 });
 
+await test("chat sidebar never registers the standalone PWA or schedules it on reconnect", async () => {
+  for (const online of [true, false]) {
+    const serviceWorker = makeServiceWorkerContainer(makeRegistration());
+    await withPage(
+      { url: `${ORIGIN}/app/?host=paired&surface=chat-sidebar`, onLine: online, serviceWorker },
+      async (page) => {
+        registerCanonicalServiceWorker();
+        page.navigator.onLine = true;
+        page.window.dispatchEvent(new Event("online"));
+        await setImmediate();
+        assert.equal(serviceWorker.registerCalls.length, 0);
+      },
+    );
+  }
+});
+
 await test("skips electron insecure missing-api and offline delivery", async () => {
   {
     const registration = makeRegistration();

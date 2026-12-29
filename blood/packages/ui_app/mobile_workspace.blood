@@ -85,7 +85,11 @@ priv fn workspace_tabs(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
 /// desktop column, panel toolbar and titlebar never participate in its layout.
 pub fn mobile_workspace(s: Model, mut v: ui.View<Msg>) {
     let t = phone_theme(s)
-    v.col("workspace-page", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(t.background)) }) }) { mut v =>
+    let lift = state.mobile_workspace_keyboard_lift(s.mobile_pages.workspace)
+    v.col("workspace-page", ui.Box {
+        h: .Fill, pad: ui.Insets { bottom: lift.to_f32() },
+        style: v.style(ui.Style { bg: .Some(hero.ink(t.background)) }),
+    }) { mut v =>
         workspace_header(s, mut v, t)
         if s.git.files { file_browser(s, mut v, t) }
         else { mobile_changes(s, mut v, t) }

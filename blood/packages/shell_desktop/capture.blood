@@ -30,6 +30,7 @@ fn capture_settings_section(scene:str) -> str {
         "settings-usage"=>"usage"
         "settings-notifications"=>"notifications"
         "settings-crews"=>"crews"
+        "settings-workspaces"=>"workspaces"
         "settings-terminal"=>"terminal"
         "settings-git"=>"git"
         "settings-threads"=>"threads"
@@ -90,6 +91,7 @@ pub fn capture_set(model: ui_app.Model, input: str) -> u8
                 "settings-search"=>if copy.directory.active!="search" || !copy.exclude_prefs.available {fail .Bootstrap}
                 "settings-usage"=>if copy.directory.active!="usage" || !copy.usage_prefs.active {fail .Bootstrap}
                 "settings-notifications"=>if !capture_section_active(copy,"notifications") {fail .Bootstrap}
+                "settings-workspaces"=>if !capture_section_active(copy,"workspaces") {fail .Bootstrap}
                 "settings-crews"=>if !capture_section_active(copy,"crews") || !copy.crew_page.state.active {fail .Bootstrap}
                 "settings-terminal"=>if copy.directory.active!="terminal" {fail .Bootstrap}
                 "settings-git"=>if copy.directory.active!="git" {fail .Bootstrap}

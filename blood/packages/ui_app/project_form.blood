@@ -115,7 +115,7 @@ pub fn Model.create_action(mut s:Model,event:ProjectFormAction) {
             if s.project_form.page==.Existing && s.project_form.local && !s.project_form.controller.error.is_empty() {
                 let choice=s.project_form.runtime.clone()
                 let _=s.project_form.change_runtime(mut s.connection,choice,s.prefs)
-            } else {let _=s.project_form.submit(mut s.connection,"")}
+            } else {let _=s.project_form.submit(mut s.connection,s.workspaces.filter.current(false).to_owned())}
         }
         _=>()
     }
@@ -134,7 +134,7 @@ fn Model.create_folder_action(mut s:Model,event:TreePrefsAction) {
                 s.project_form.parent=move path
                 s.project_form.changed()
             }
-            let _=s.project_form.submit(mut s.connection,"")
+            let _=s.project_form.submit(mut s.connection,s.workspaces.filter.current(false).to_owned())
         }
         .Retry=>{let _=s.project_form.browser.retry(mut s.connection)}
         .Browse {path}=>{

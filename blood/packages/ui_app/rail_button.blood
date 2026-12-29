@@ -5,7 +5,7 @@ namespace ui_app
 @derive(Copy,Eq)
 pub enum RailItem {
     Home, Search, Browser, Git, Terminal, OpenTerminal, NewThread, AddProject,
-    Settings, ShowSidebar, Feedback, CollapseFooter
+    Settings, ShowSidebar, Feedback, CollapseFooter, ExpandFooter
 }
 
 priv fn rail_caption(item:RailItem) -> str {
@@ -14,7 +14,7 @@ priv fn rail_caption(item:RailItem) -> str {
         .Terminal=>"Terminal", .OpenTerminal=>"Open terminal"
         .NewThread=>"New thread", .AddProject=>"Add Project"
         .Settings=>"Settings", .ShowSidebar=>"Show sidebar"
-        .Feedback=>"Send feedback", .CollapseFooter=>"Collapse footer"
+        .Feedback=>"Send feedback", .CollapseFooter=>"Collapse footer", .ExpandFooter=>"Expand footer"
     }
 }
 
@@ -33,6 +33,7 @@ priv fn rail_mark(item:RailItem) -> ActionStyle {
         .ShowSidebar=>ActionStyle {icon:.Some(.PanelLeft)}
         .Feedback=>ActionStyle {icon:.Some(.Bug)}
         .CollapseFooter=>ActionStyle {icon:.Some(.ChevronsDown)}
+        .ExpandFooter=>ActionStyle {icon:.Some(.ChevronsUp)}
     }
 }
 
@@ -102,7 +103,7 @@ fn rail_button(s:Model,mut v:ui.View<Msg>,key:str,item:RailItem,t:hero.theme.The
     let active=visual.active
     let disabled=visual.disabled
     let owner=v.scope_id().child(key).child("action")
-    let footer=item is .Settings | .ShowSidebar | .Feedback | .CollapseFooter | .AddProject
+    let footer=item is .Settings | .ShowSidebar | .Feedback | .CollapseFooter | .ExpandFooter | .AddProject
     let name=rail_caption(item)
     let mark=rail_mark(item)
     let hint:Option<RailTrigger> = if disabled || s.appearance_ui.phone {.None} else {

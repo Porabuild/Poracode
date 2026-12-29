@@ -4,6 +4,7 @@ namespace state
 /// retried only when that host reconnects or its catalog gains the row.
 pub struct NotificationTarget {
     priv id:str=""
+    priv selected:str=""
     priv endpoint:str=""
     priv nonce:str=""
     priv host:str=""
@@ -18,13 +19,15 @@ pub struct NotificationTarget {
 pub fn NotificationTarget.new() -> NotificationTarget {NotificationTarget {}}
 
 pub fn NotificationTarget.begin(mut target:NotificationTarget,c:Connection,id:str) -> bool {
-    if !target.id.is_empty() || target.done || c.phase!=.Discovering || c.endpoint.is_empty() ||
+    let first=c.phase==.Disconnected && c.epoch==0 && c.endpoint.is_empty()
+    if !target.id.is_empty() || target.done || (!first && (c.phase!=.Discovering || c.endpoint.is_empty())) ||
         c.nonce.is_empty() || !protocol.bounded_length(id,1,512) || id=="." || id==".." {return false}
     for i in 0..id.len() {
         let b=id.byte(i)
         if b<32 || b==127 || b==47 || b==92 || b==63 || b==35 {return false}
     }
-    target=NotificationTarget {id:id.clone(),endpoint:c.endpoint.clone(),nonce:c.nonce.clone(),epoch:c.epoch}
+    let owner=if c.resuming is .Some(saved) {saved.owner.clone()} else {c.host_id.clone()}
+    target=NotificationTarget {id:id.clone(),selected:id.clone(),host:owner,endpoint:c.endpoint.clone(),nonce:c.nonce.clone(),epoch:c.epoch}
     true
 }
 
@@ -49,7 +52,7 @@ pub fn NotificationTarget.cancel(mut target:NotificationTarget,mut c:Connection)
 
 pub fn NotificationTarget.confirm(mut target:NotificationTarget,c:Connection) {
     if target.pending() && target.owns(c) && target.epoch==c.epoch &&
-        c.phase==.Live && c.timeline.thread==target.id {
+        c.phase==.Live && c.timeline.thread==target.selected {
         target=NotificationTarget {done:true,opened:true}
     }
 }
@@ -68,6 +71,28 @@ priv fn notification_row(data:str,id:str) -> Option<Thread> {
 
 pub fn NotificationTarget.resolve(mut target:NotificationTarget,mut c:Connection) -> Option<u64> {
     if !target.pending() {return .None}
+    // A cold document has no authority until its first pairing attempt.
+    // Once the first endpoint is known, never retry on a replacement host.
+    if target.nonce!=c.nonce {target.cancel(mut c);return .None}
+    if target.endpoint.is_empty() {
+        if c.phase==.Disconnected && c.epoch==0 {return .None}
+        if c.endpoint.is_empty() || c.epoch!=1 {target.cancel(mut c);return .None}
+        target.endpoint=c.endpoint.clone()
+        target.epoch=c.epoch
+    }
+    // A recoverable bootstrap denial clears endpoint and host while keeping
+    // the same approved owner in resuming. No credentials or rows are used
+    // until public discovery revalidates that exact owner.
+    if c.resuming is .Some(saved) && (c.phase==.Refused || c.phase==.Discovering) {
+        if saved.endpoint!=target.endpoint || (!target.host.is_empty() && saved.owner!=target.host) {
+            target.cancel(mut c)
+        } else {
+            target.host=saved.owner.clone()
+            target.token=0
+            target.attempted=false
+        }
+        return .None
+    }
     if !target.owns(c) || c.phase==.Disconnected || c.phase==.Refused {
         target.cancel(mut c)
         return .None
@@ -81,7 +106,14 @@ pub fn NotificationTarget.resolve(mut target:NotificationTarget,mut c:Connection
     }
     if !target.attempted || target.revision!=c.revision {
         target.revision=c.revision
-        if c.workspace.threads.find_index({row=>row.id==target.id}) is .Some(i) {
+        let direct=c.workspace.threads.find_index {row=>row.id==target.id}
+        let projected=if direct.is_some() {direct} else {
+            c.workspace.threads.find_index {row=>
+                handoff_outcome_thread_remote_id(row)==target.id && handoff_outcome_thread_remote_server_id(row)==c.host_id
+            }
+        }
+        if projected is .Some(i) {
+            target.selected=c.workspace.threads[i].id.clone()
             target.release(mut c)
             return .Some(i)
         }

@@ -119,6 +119,7 @@ pub fn Connection.apply(mut s: Connection, event: std.json.Cursor, seq: u64) -> 
         "remote-projects-changed" => {
             if event.str_or("mode", "")? == "signal" { return s.refresh_projects(seq)? }
             s.workspace.projects = project_list(event.field("projects")?)?
+            s.project_generation += 1
             s.workspace.index_threads()
             s.demand.dirty = true
             s.project_seq = seq
@@ -192,6 +193,7 @@ pub fn Connection.apply(mut s: Connection, event: std.json.Cursor, seq: u64) -> 
                 s.timeline.open_turn = ""
                 s.timeline.requests.clear()
                 s.timeline.pending_steer = .None
+                s.timeline.pending_steer_seq = seq
                 if kind == "thread-reset" {
                     s.timeline = Timeline.new(id, s.nonce)
                     s.read_thread(id)?

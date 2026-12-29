@@ -1,0 +1,118 @@
+namespace state
+
+/// Keyboard navigation uses expanded sidebar order. It must not depend on
+/// which rows the viewport happened to render or on the pagination limit.
+@derive(Copy, Eq)
+pub enum ThreadOrderScope { Project, Flat, Grouped }
+
+priv fn ordered_thread_ids(mut ids:Vec<str>,project:str,move threads:Vec<SidebarRowsThread>,sort:SidebarRowsSortMode) {
+    if threads.is_empty() {return}
+    let rows=sidebar_rows_build(SidebarRowsInput {
+        project_id:project.clone(),project_threads:move threads,sort_mode:sort
+        expand_all_groups:true,visible_limit:std.u64.MAX,done_visible_limit:.Some(std.u64.MAX)
+    })
+    for row in rows {
+        if row is .Thread {thread,..} {ids.push(thread.id.clone())}
+    }
+}
+
+/// Return navigable thread ids across visible projects. Home sections precede
+/// other groups. Flat filters use the same normalized multi-machine membership
+/// as the selector and are ignored for grouped desktop sections.
+pub fn workspace_thread_order(input:SidebarRowsFlatInput,ui:SidebarRowsUiState,grouped:bool) -> Vec<str> {
+    let sections=grouped && !input.compact
+    let model=sidebar_rows_project_model(input,ui)
+    let active=sidebar_rows_active_workspace(input.workspaces,ui.active_workspace)
+    let known=sidebar_rows_known_workspaces(input.workspaces)
+    let hidden=Set.new<str>()
+    for id in input.hidden_thread_ids {let _=hidden.insert(id.clone())}
+    let filter=Set.new<str>()
+    if !sections && model.active_project_filter is .Some(items) {
+        for id in items {let _=filter.insert(id.clone())}
+    }
+    let indices=std.OrderedMap.new<str,u64>()
+    let groups:Vec<Vec<SidebarRowsThread>>=[]
+    let projects:Vec<str>=[]
+    if !sections {
+        projects.push(SIDEBAR_ROWS_FLAT_ID.clone())
+        groups.push([])
+    }
+    for home in [true,false] {
+        for row in model.visible_projects {
+            if sidebar_rows_is_home_project(row)!=home || (!filter.is_empty() && !filter.contains(row.id)) {continue}
+            if sections {
+                indices.insert(row.id.clone(),projects.len())
+                projects.push(row.id.clone())
+                groups.push([])
+            } else {indices.insert(row.id.clone(),0u64)}
+        }
+    }
+    for row in input.threads {
+        if row.archived || hidden.contains(row.id) {continue}
+        let .Some(index)=indices.get_view(row.project_id) else {continue}
+        if sidebar_rows_thread_in_workspace(row.project_id,row.workspace_id,input.workspaces,
+            input.compact,input.compact_workspace_filter,active,known) {
+            groups[index].push(row.clone())
+        }
+    }
+    let ids:Vec<str>=[]
+    for i in 0..groups.len() {
+        let group=std.mem.replace(mut groups[i],[])
+        ordered_thread_ids(mut ids,projects[i],move group,input.sort_mode)
+    }
+    move ids
+}
+
+priv fn project_thread_order(input:SidebarRowsFlatInput,ui:SidebarRowsUiState,current:str) -> Vec<str> {
+    let .Some(index)=input.threads.find_index {row=>row.id==current} else {return []}
+    let project=input.threads[index].project_id
+    let active=sidebar_rows_active_workspace(input.workspaces,ui.active_workspace)
+    let known=sidebar_rows_known_workspaces(input.workspaces)
+    let threads:Vec<SidebarRowsThread>=[]
+    for row in input.threads {
+        if row.project_id!=project || row.archived || input.hidden_thread_ids.contains(row.id) {continue}
+        if sidebar_rows_thread_in_workspace(row.project_id,row.workspace_id,input.workspaces,false,.None,active,known) {
+            threads.push(row.clone())
+        }
+    }
+    let ids:Vec<str>=[]
+    ordered_thread_ids(mut ids,project,move threads,input.sort_mode)
+    move ids
+}
+
+/// A missing or no-longer-eligible current row cannot select a different
+/// thread. Project-local commands never cross into the next section.
+pub fn adjacent_thread(input:SidebarRowsFlatInput,ui:SidebarRowsUiState,scope:ThreadOrderScope,current:str,forward:bool) -> Option<str> {
+    if current.is_empty() {return .None}
+    let ids=if scope==.Project {project_thread_order(input,ui,current)}
+        else {workspace_thread_order(input,ui,scope==.Grouped)}
+    if ids.len()<2 {return .None}
+    let .Some(index)=ids.find_index {id=>id==current} else {return .None}
+    let at=if forward {(index+1)%ids.len()} else {if index==0 {ids.len()-1} else {index-1}}
+    if ids[at]==current {return .None}
+    .Some(ids[at].clone())
+}
+
+@derive(Copy)
+pub struct WorkspaceNavigation {
+    pub compact:bool=false
+    pub home_enabled:bool=true
+}
+
+/// Project on demand for a command, keeping the large row models out of
+/// steady-state draw. Local filings can override only mirrored projects.
+pub fn Workspaces.navigation_input(w:Workspaces,c:Connection,options:WorkspaceNavigation) -> SidebarRowsFlatInput {
+    let input=SidebarRowsFlatInput {compact:options.compact,home_scope_enabled:options.home_enabled}
+    let selected=w.filter.current(true)
+    if !selected.is_empty() {input.compact_workspace_filter=.Some(selected.to_owned())}
+    for group in w.filter.names {input.workspaces.push(SidebarRowsWorkspace {id:group.id.clone(),name:group.name.clone()})}
+    for p in c.workspace.projects {
+        let row=sidebar_rows_project_from_state(p)
+        if w.row_by_id.get_view(row.id) is .Some(index) && index<w.rows.len() {
+            row.workspace_id=w.rows[index].workspace_id.clone()
+        }
+        input.projects.push(move row)
+    }
+    for t in c.workspace.threads {input.threads.push(sidebar_rows_thread_from_state(t))}
+    move input
+}

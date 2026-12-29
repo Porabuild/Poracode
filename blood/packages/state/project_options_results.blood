@@ -120,6 +120,7 @@ priv fn ProjectOptions.handle_reply(mut s: ProjectOptions, mut c: Connection, mo
                 let projects:Option<Vec<Project>> = try project_list(std.json.Cursor.new(reply.data).field("projects")??std.json.Cursor.new("null"))
                 if move projects is .Some(rows) {
                     c.workspace.projects=move rows
+                    c.project_generation += 1
                     c.workspace.index_threads()
                     c.revision+=1
                 } else {ok=false}

@@ -195,6 +195,7 @@ pub fn WorkspacePickerActions.reconcile(mut a: WorkspacePickerActions, mut c: Co
         let .Some(rows) = parsed_opt else { return true }
         if c.project_seq <= pending.seq {
             c.workspace.projects = move rows
+            c.project_generation += 1
             c.workspace.index_threads()
             c.revision += 1
             a.applied_count += 1

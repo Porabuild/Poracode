@@ -1,13 +1,15 @@
 namespace app_web
 
-/// A received document route is tied to the connection being discovered.
-/// It cannot retarget the user after a later manual pairing.
+/// Accept a document route before first pairing as well as during restore.
+/// Once bound it can resume only against the original owner.
 @export("poracode_notification_thread")
 pub fn notification_thread(handle:u64,bytes:[u8]) -> bool {
     let .Some(s)=std.hot.try_box_take<State>(handle) else {return false}
     defer {std.hot.box_put<State>(handle,move s)}
     if bytes.len()>2048 || s.model.surface!=.Browser {return false}
-    s.model.notification_link.begin(s.model.connection,std.text.from_utf8_slice(bytes)??"")
+    let accepted=s.model.notification_link.begin(s.model.connection,std.text.from_utf8_slice(bytes)??"")
+    if accepted && !s.model.mobile_history.initialized {s.model.history_link=true}
+    accepted
 }
 
 @export("poracode_notification_opened")

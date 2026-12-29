@@ -194,11 +194,12 @@ function attachBuildHandshake(serviceWorker) {
 /** Registers the build's service worker once the page is loaded and online.
  * Electron and insecure contexts own their lifecycle/security separately. */
 export function registerCanonicalServiceWorker() {
-  if (typeof window !== "undefined" && window.poracodeHost) return;
+  if (typeof window === "undefined" || window.poracodeHost) return;
+  if (new URLSearchParams(window.location?.search).get("surface") === "chat-sidebar") return;
   if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
   const serviceWorker = navigator.serviceWorker;
   if (!serviceWorker || typeof serviceWorker.register !== "function") return;
-  if (typeof window === "undefined" || window.isSecureContext === false) return;
+  if (window.isSecureContext === false) return;
   if (typeof document === "undefined") return;
 
   attachBuildHandshake(serviceWorker);

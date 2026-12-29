@@ -1,0 +1,159 @@
+namespace protocol
+
+test "follow-up queue preview strips generated canvas headers and trims" {
+    let prompt = "\n\nCanvas area 1 of 1 (the last attached image, from https://shop.test/cart):\nMake this bigger\n"
+    assert followup_queue_preview(prompt) == "Make this bigger"
+    let multi = "\n\nCanvas area 1 of 2 (image 1 of the last 2 attached):\nFirst\n\nCanvas area 2 of 2 (image 2 of the last 2 attached, from https://shop.test/cart):\nSecond\n"
+    assert followup_queue_preview(multi) == "First\n\nSecond"
+    assert followup_queue_preview("  Canvas area 1 of 1 (the last attached image):\nMake this bigger  ") == "Make this bigger"
+    assert followup_queue_preview("Keep Canvas area 1 of 2 (the last attached image) intact  ") ==
+        "Keep Canvas area 1 of 2 (the last attached image) intact"
+    assert followup_queue_preview("Canvas area 1 of 1 (the last attached image):text") ==
+        "Canvas area 1 of 1 (the last attached image):text"
+    assert followup_queue_preview("before\nCanvas area 1 of 1 (the last attached image):\nafter") == "before\nafter"
+    assert followup_queue_preview("  plain prompt  ") == "plain prompt"
+}
+
+test "follow-up queue attachment names preserve paths and decode only draft assets" {
+    assert followup_queue_attachment_name("/tmp/screenshot.png") == "screenshot.png"
+    assert followup_queue_attachment_name("C:\\shots\\screen.png") == "screen.png"
+    assert followup_queue_attachment_name("name.png") == "name.png"
+    assert followup_queue_attachment_name("poracode-draft-asset:11111111-1111-4111-8111-111111111111/Image%201.png") ==
+        "Image 1.png"
+    assert followup_queue_attachment_name("poracode-draft-asset:id/a+b%20c.png") == "a+b c.png"
+    assert followup_queue_attachment_name("poracode-draft-asset:id/bad%zz.png") == "bad%zz.png"
+    assert followup_queue_attachment_name("/tmp/100%.png") == "100%.png"
+}
+
+test "follow-up queue segments preserve rich parts and flatten only inline text" {
+    let rich = r#"{"items":[{"id":"rich","prompt":"fallback","stagedAt":7,"segments":[{"kind":"attachment","path":"/tmp/screenshot.png","mimeType":"image/png"},{"kind":"text","content":"First "},{"kind":"file","path":"src/a.ts"},{"kind":"skill","name":"review","invocation":"/review","provider":"neutral","scope":"project"},{"kind":"mcp","id":"docs","name":"docs"},{"kind":"thread","threadId":"thread-2","title":"Related investigation"},{"kind":"diff_comment","path":"src/a.ts","lineNumber":2,"side":"new","staged":false,"body":"  fix this  "},{"kind":"text","content":" done"}]}],"paused":true}"#
+    let queue = queue_state(std.json.Cursor.new(rich))?
+    assert queue.paused && queue.items.len() == 1
+    let item = queue.items[0]
+    let parts = followup_queue_editor_segments(item)
+    assert parts.len() == 8
+    assert parts[0].kind == "attachment" && parts[0].text == "/tmp/screenshot.png"
+    assert parts[0].raw == r#"{"kind":"attachment","path":"/tmp/screenshot.png","mimeType":"image/png"}"#
+    assert followup_queue_flatten_parts(parts) ==
+        "First @src/a.ts/review@docs@Related investigationReview comment on src/a.ts:+2 (unstaged):\nfix this done"
+    let expected = r#"[{"kind":"attachment","path":"/tmp/screenshot.png","mimeType":"image/png"},{"kind":"text","content":"First "},{"kind":"file","path":"src/a.ts"},{"kind":"skill","name":"review","invocation":"/review","provider":"neutral","scope":"project"},{"kind":"mcp","id":"docs","name":"docs"},{"kind":"thread","threadId":"thread-2","title":"Related investigation"},{"kind":"diff_comment","path":"src/a.ts","lineNumber":2,"side":"new","staged":false,"body":"  fix this  "},{"kind":"text","content":" done"}]"#
+    assert followup_queue_segments_json(parts) == expected
+    assert followup_queue_part_inline_text(parts[0]) == "@/tmp/screenshot.png"
+
+    let bare = queue_state(std.json.Cursor.new(
+        r#"{"items":[{"id":"one","prompt":"Only text","stagedAt":1}],"paused":false}"#))?
+    let bare_parts = followup_queue_editor_segments(bare.items[0])
+    assert bare_parts.len() == 1 && bare_parts[0].kind == "text" && bare_parts[0].text == "Only text"
+    assert bare_parts[0].raw == "{\"kind\":\"text\",\"content\":\"Only text\"}"
+
+    let file_only = queue_state(std.json.Cursor.new(
+        r#"{"items":[{"id":"file","prompt":"","stagedAt":1,"segments":[{"kind":"file","path":"src/a.ts"}]}],"paused":false}"#))?
+    let file_parts = followup_queue_editor_segments(file_only.items[0])
+    assert file_parts.len() == 2 && file_parts[1].kind == "text" && file_parts[1].text.is_empty()
+    assert followup_queue_flatten_parts(file_parts) == "@src/a.ts"
+
+    let thread_only = queue_state(std.json.Cursor.new(
+        r#"{"items":[{"id":"t","prompt":"","stagedAt":1,"segments":[{"kind":"thread","threadId":"thread-9","title":""}]}],"paused":false}"#))?
+    assert followup_queue_flatten_parts(followup_queue_editor_segments(thread_only.items[0])) == "@thread-9"
+}
+
+test "follow-up queue payload builders validate v3 requests and secrets stay out of payloads" {
+    assert followup_queue_get_payload("thread") is .Some
+    let get = followup_queue_get_payload("thread") ?? ""
+    assert get == "{\"threadId\":\"thread\"}"
+    assert (followup_queue_resume_payload("thread") ?? "") == "{\"threadId\":\"thread\"}"
+    assert (followup_queue_remove_payload("thread", "second") ?? "") ==
+        "{\"threadId\":\"thread\",\"id\":\"second\"}"
+    assert (followup_queue_steer_payload("thread", "second") ?? "") ==
+        "{\"threadId\":\"thread\",\"id\":\"second\"}"
+    assert (followup_queue_pause_payload("thread", "second") ?? "") ==
+        "{\"threadId\":\"thread\",\"id\":\"second\"}"
+    assert followup_queue_get_payload("").is_none()
+    assert followup_queue_remove_payload("thread", "").is_none()
+    assert followup_queue_pause_payload("", "first").is_none()
+    assert followup_queue_steer_payload("thread", "").is_none()
+    assert followup_queue_resume_payload("").is_none()
+
+    let reorder = followup_queue_reorder_payload("thread", "third", .Some("first")) ?? ""
+    let reorder_row = std.json.Cursor.new(reorder)
+    assert reorder_row.field("threadId")?.as_str()? == "thread"
+    assert reorder_row.field("id")?.as_str()? == "third"
+    assert reorder_row.field("beforeId")?.as_str()? == "first"
+    let tail = followup_queue_reorder_payload("thread", "first", .None) ?? ""
+    assert std.json.Cursor.new(tail).field("beforeId")?.kind()? is .Null
+    assert followup_queue_reorder_payload("thread", "first", .Some("")).is_none()
+    assert followup_queue_reorder_payload("", "first", .None).is_none()
+
+    let segments = r#"[{"kind":"attachment","path":"/tmp/screenshot.png","mimeType":"image/png"},{"kind":"text","content":"Updated task"}]"#
+    let edit = followup_queue_edit_payload("thread", "first", .Some(1.0), "Updated task", .Some(segments.clone())) ?? ""
+    let edit_row = std.json.Cursor.new(edit)
+    assert edit_row.field("threadId")?.as_str()? == "thread"
+    assert edit_row.field("id")?.as_str()? == "first"
+    assert edit_row.field("expectedStagedAt")?.as_f64()? == 1.0
+    assert edit_row.field("prompt")?.as_str()? == "Updated task"
+    assert field_json(edit_row, "segments")? == segments
+    assert edit.contains("bearer") == false && edit.contains("token") == false
+    let bare_edit = followup_queue_edit_payload("thread", "first", .None, "Next", .None) ?? ""
+    assert !bare_edit.contains("expectedStagedAt") && !bare_edit.contains("segments")
+    let half = followup_queue_edit_payload("thread", "first", .Some(1.5), "Half", .None) ?? ""
+    assert std.json.Cursor.new(half).field("expectedStagedAt")?.as_f64()? == 1.5
+    assert followup_queue_edit_payload("thread", "first", .Some(1.0), "x", .Some("{}")).is_none()
+    assert followup_queue_edit_payload("thread", "first", .Some(1.0), "x", .Some("[] trailing")).is_none()
+    assert followup_queue_edit_payload("", "first", .Some(1.0), "x", .None).is_none()
+    assert followup_queue_edit_payload("thread", "", .Some(1.0), "x", .None).is_none()
+}
+
+test "follow-up queue submission payloads preserve inline segments and reject incomplete configs" {
+    let segments = r#"[{"kind":"attachment","path":"/tmp/shot.png","mimeType":"image/png"},{"kind":"text","content":"Run this next"}]"#
+    let queued = followup_queue_queue_payload("thread", "{\"model\":\"shared-pro\"}", "Run this next", .Some(segments.clone())) ?? ""
+    let row = std.json.Cursor.new(queued)
+    assert row.field("threadId")?.as_str()? == "thread"
+    assert row.field("prompt")?.as_str()? == "Run this next"
+    assert row.field("config")?.field("model")?.as_str()? == "shared-pro"
+    assert field_json(row, "segments")? == segments
+    assert !queued.contains("bearer") && !queued.contains("token")
+    let bare = followup_queue_queue_payload("thread", "{\"model\":\"shared-pro\"}", "Next", .None) ?? ""
+    assert !bare.contains("segments")
+    assert followup_queue_queue_payload("thread", "{}", "Next", .None).is_none()
+    assert followup_queue_queue_payload("thread", "{\"model\":\"m\"}", "Next", .Some("{}")).is_none()
+    assert followup_queue_queue_payload("", "{\"model\":\"m\"}", "Next", .None).is_none()
+
+    let steer = followup_queue_steer_set_payload("{\"model\":\"shared-pro\",\"mode\":\"plan\"}", "Please include", .Some(segments.clone())) ?? ""
+    let steer_row = std.json.Cursor.new(steer)
+    assert steer_row.field("prompt")?.as_str()? == "Please include"
+    assert steer_row.field("config")?.field("mode")?.as_str()? == "plan"
+    assert field_json(steer_row, "segments")? == segments
+    let steer_bare = followup_queue_steer_set_payload("{\"model\":\"m\"}", "Steer", .None) ?? ""
+    assert !steer_bare.contains("segments")
+    assert followup_queue_steer_set_payload("{}", "Steer", .None).is_none()
+    assert followup_queue_steer_set_payload("{\"model\":\"m\"}", "Steer", .Some("[] trailing")).is_none()
+}
+
+test "follow-up queue pending steer preview keeps inline attachments and strips canvas headers" {
+    let parts = [
+        Block { kind: "text", text: "Before ", raw: "" },
+        Block { kind: "attachment", text: "/tmp/shot.png", raw: "" },
+        Block { kind: "thread", text: "Related", raw: "" }
+    ]
+    assert followup_queue_segment_preview(parts, "fallback") == "Before @/tmp/shot.png@Related"
+    let canvas = "\n\nCanvas area 1 of 1 (the last attached image):\nMake this bigger\n"
+    assert followup_queue_segment_preview([Block { kind: "text", text: canvas.clone(), raw: "" }], canvas) == "Make this bigger"
+    assert followup_queue_segment_preview([], "  plain prompt  ") == "plain prompt"
+}
+
+test "follow-up queue snapshot parser accepts null and rich queues and rejects bad shapes" {
+    let cleared: Option<Option<QueueState>> = try followup_queue_snapshot("null")
+    let .Some(inner) = cleared else { assert false; return }
+    assert inner.is_none()
+    let rich = r#"{"items":[{"id":"rich","prompt":"Task","stagedAt":5,"segments":[{"kind":"attachment","path":"/tmp/a.png","mimeType":"image/png"},{"kind":"text","content":"Task"}]}],"paused":true}"#
+    let parsed: Option<Option<QueueState>> = try followup_queue_snapshot(rich)
+    let .Some(inner_queue) = parsed else { assert false; return }
+    let .Some(queue) = inner_queue else { assert false; return }
+    assert queue.paused && queue.items.len() == 1 && queue.items[0].at == 5.0
+    assert queue.items[0].parts.len() == 2 && queue.items[0].parts[0].raw ==
+        r#"{"kind":"attachment","path":"/tmp/a.png","mimeType":"image/png"}"#
+    for bad in ["[]", "null trailing", "123", "{\"items\":[]}", "{\"items\":[],\"paused\":\"no\"}", "{\"items\":[{\"id\":\"x\",\"prompt\":\"p\",\"stagedAt\":1.5}],\"paused\":false}"] {
+        let rejected: Option<Option<QueueState>> = try followup_queue_snapshot(bad)
+        assert rejected.is_none()
+    }
+}

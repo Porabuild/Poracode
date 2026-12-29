@@ -164,6 +164,7 @@ pub fn phone_chat(s: Model, mut v: ui.View<Msg>, width: f32) {
     let dock = std.f32.max(1.0, width - 6.4)
     runtime_panel(s,mut v,dock)
     change_dock(s, mut v, dock, true)
+    pending_queue_view(s, mut v, dock)
     if s.composer.expanded {
         composer(s, mut v, dock, false)
         return

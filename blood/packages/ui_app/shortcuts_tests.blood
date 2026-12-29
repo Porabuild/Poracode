@@ -46,3 +46,29 @@ test "Search owns both Control Tab directions during capture and releases the ac
     m.keys.capturing = true
     assert m.key_action("ctrl+tab", query, true).is_none()
 }
+
+test "bound workspace shortcuts cross projects but local shortcuts stay within the project" {
+    let m=provide {std.sys.Host} {ready_model(.Desktop)?}
+    m.connection.workspace.projects=[
+        state.project(std.json.Cursor.new(r#"{"id":"a","name":"First"}"#))?,
+        state.project(std.json.Cursor.new(r#"{"id":"b","name":"Second"}"#))?
+    ]
+    m.connection.workspace.threads=[
+        state.thread(std.json.Cursor.new(r#"{"id":"a1","projectId":"a","updatedAt":"2026-03-03"}"#))?,
+        state.thread(std.json.Cursor.new(r#"{"id":"b1","projectId":"b","updatedAt":"2026-03-02"}"#))?,
+        state.thread(std.json.Cursor.new(r#"{"id":"a2","projectId":"a","updatedAt":"2026-03-01"}"#))?
+    ]
+    m.connection.workspace.index_threads()
+    m.page=.Conversation
+    m.connection.timeline.thread="a1"
+    m.update_workspaces()
+    let keys=protocol.shortcuts(r#"{"keybindings":[{"command":"thread.nextInWorkspace","key":"Ctrl+J","when":"hasThread && !editorFocus && !terminalFocus && !browserFocus"},{"command":"thread.previousInWorkspace","key":"Ctrl+K","when":"hasThread"},{"command":"thread.next","key":"Ctrl+L","when":"hasThread"}]}"#)?
+    m.keys=ShortcutMap.compile("linux",move keys)
+    assert m.key_action("ctrl+j",ui.Id.none(),false) is .Some(.Thread(1))
+    assert m.key_action("ctrl+k",ui.Id.none(),false) is .Some(.Thread(2))
+    assert m.key_action("ctrl+l",ui.Id.none(),false) is .Some(.Thread(2))
+    m.navigation.filter="a"
+    assert m.key_action("ctrl+j",ui.Id.none(),false) is .Some(.Thread(2))
+    m.keys.capturing=true
+    assert m.key_action("ctrl+j",ui.Id.none(),false).is_none()
+}

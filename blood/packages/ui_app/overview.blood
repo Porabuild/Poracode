@@ -1,0 +1,102 @@
+namespace ui_app
+
+priv fn overview_heading(s:Model,mut v:ui.View<Msg>,value:str) {
+    let font=ui.Font {size_pt:12.0,face:ui.FACE_SEMIBOLD,explicit_face:true,letter_spacing:1.44,line_height:16.0}
+    v.text_box("heading",value,.Fill,.Fixed(16.0),v.style(ui.Style {font,color:.Some(hero.ink(s.theme.muted))}))
+    v.describe_heading()
+}
+
+priv fn overview_project(s:Model,mut v:ui.View<Msg>,entry:state.OverviewEntry,group:u64,at:u64,width:f32) {
+    let t=s.theme
+    let generation=s.overview.generation
+    v.row_at("entry",at,ui.Box {align:.Center,h:.Fixed(34.0),gap:4.0}) {mut v=>
+        let target=v.scope_id()
+        let hover=v.hover_within(target)
+        let show_new=hover || s.coarse_pointer || s.keys.focus==target.child("new").child("action")
+        action(mut v,"project",entry.name,entry.name,t,ActionStyle {
+            height:32.0,glyph:15.0,size:13.0,gap:8.0,muted_icon:true
+            icon:.Some(if entry.home {.House} else {.Folder}),active:entry.active,toggle:.Some(entry.active)
+        },.Overview {generation,group,row:at,draft:false})
+        if !entry.machines.is_empty() {
+            draw_icon(mut v,"machines",.Monitor,13.0,t.muted,entry.machines)
+        } else if width>=285.0 {host_badge(s,mut v)}
+        let ink=if show_new {t} else {hero.theme.Theme {muted:hero.core.with_alpha(t.muted,0.0),..t}}
+        compact_action(mut v,"new",entry.draft_label,.Plus,ink,24.0,.Overview {generation,group,row:at,draft:true})
+    }
+}
+
+priv fn overview_projects(s:Model,mut v:ui.View<Msg>,width:f32) {
+    let t=s.theme
+    v.col("projects",ui.Box {w:.Fixed(width),h:.Fill,gap:12.0}) {mut v=>
+        overview_heading(s,mut v,s.overview.projects_title)
+        v.scroll("items",ui.Box {h:.Fill,gap:12.0}) {mut v=>
+            for g in 0..s.overview.sections.len() {
+                let group=s.overview.sections[g]
+                v.col_at("section",g,ui.Box {}) {mut v=>
+                    if !group.label.is_empty() {
+                        v.row("title",ui.Box {h:.Fixed(20.0),pad:ui.Insets.xy(8.0,0.0),align:.Center,gap:6.0}) {mut v=>
+                            if !group.icon.is_empty() {workspace_icon(mut v,"icon",group.icon,12.0,t.muted)}
+                            hero.text(mut v,"name",group.label,t,hero.Text {size:11.0,face:ui.FACE_MEDIUM,muted:true,width:.Fill})
+                            v.describe_heading()
+                        }
+                    }
+                    for i in 0..group.entries.len() {overview_project(s,mut v,group.entries[i],g,i,width)}
+                }
+            }
+        }
+    }
+}
+
+priv fn overview_recents(s:Model,mut v:ui.View<Msg>,width:f32) {
+    let t=s.theme
+    v.col("recent",ui.Box {h:.Fill,gap:12.0}) {mut v=>
+        overview_heading(s,mut v,s.overview.threads_title)
+        v.scroll("items",ui.Box {h:.Fill}) {mut v=>
+            if s.overview.recent.is_empty() {
+                hero.text(mut v,"empty",s.catalog.text("No threads yet."),t,hero.Text {size:13.0,muted:true})
+            }
+            for i in s.overview.recent {
+                if i>=s.connection.workspace.threads.len() {continue}
+                let item=s.connection.workspace.threads[i]
+                v.row_ix(i,ui.Box {h:.Fixed(34.0),align:.Center,gap:8.0}) {mut v=>
+                    action_with_leading(mut v,"thread",item.title,item.title,t,ActionStyle {
+                        size:13.0,gap:8.0
+                    },.Thread(i)) {mut v=>agent_mark(s,mut v,"icon",item.provider,16.0,t.muted)}
+                    if s.overview.filter.is_empty() && width>340.0 && !item.project_name.is_empty() {
+                        hero.text(mut v,"project",item.project_name,t,hero.Text {
+                            size:12.0,muted:true,width:.Fixed(std.f32.min(140.0,width*0.19)),align:.Right
+                        })
+                        if width>=485.0 {host_badge(s,mut v)}
+                    }
+                    hero.text(mut v,"age",item.age,t,hero.Text {width:.Fixed(45.0),size:11.0,muted:true,align:.Right})
+                }
+            }
+        }
+    }
+}
+
+/// Hub for the desktop browser and the desktop Home destination. The phone
+/// has its own dock and workspace scope.
+pub fn web_overview(s:Model,mut v:ui.View<Msg>,width:f32) {
+    let cap=std.f32.clamp(width-64.0,100.0,1080.0)
+    let projects=std.f32.min(352.0,std.f32.max(170.0,cap*0.44))
+    let sections=s.overview.sections.len()
+    let count=std.num.max(s.overview.row_count,s.overview.recent.len())
+    let ideal=28.0+34.0*count.to_f32()+12.0*sections.saturating_sub(1).to_f32()
+    let height=std.f32.clamp(ideal,100.0,std.f32.max(100.0,v.height()-112.0))
+    let gap=if cap>=640.0 {48.0f32} else {20.0f32}
+    let stack=cap<480.0
+    v.col("overview",ui.Box {h:.Fill,align:.Center,justify:.Center}) {mut v=>
+        if stack {
+            v.col("columns",ui.Box {w:.Fixed(cap),h:.Fill,pad:ui.Insets.xy(0.0,16.0),gap:16.0}) {mut v=>
+                if sections>0 {overview_projects(s,mut v,cap)}
+                overview_recents(s,mut v,cap)
+            }
+        } else {
+            v.row("columns",ui.Box {w:.Fixed(cap),h:.Fixed(height),gap}) {mut v=>
+                if sections>0 {overview_projects(s,mut v,projects)}
+                overview_recents(s,mut v,if sections>0 {cap-projects-gap} else {cap})
+            }
+        }
+    }
+}

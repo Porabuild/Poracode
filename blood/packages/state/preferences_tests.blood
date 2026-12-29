@@ -31,6 +31,25 @@ test "device edits retain the last committed projection and reject stale acknowl
     assert prefs.local=="{\"locale\":\"de\"}"
 }
 
+test "an unreadable browser document cannot replace the last acknowledged device values" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let prefs=Preferences {}
+    let source=r#"{"lastUsedProjectDirs":{"native":"/old"},"themeMode":"light","notificationsEnabled":true}"#
+    assert prefs.accept_local(source)
+    for malformed in ["","{"] {
+        assert prefs.start(mut c,"lastUsedProjectDirs",r#"{"native":"/new"}"#)
+        let patch=prefs.take()
+        assert std.json.Cursor.new(patch).field("base")?.as_str()?==r#"{"native":"/old"}"#
+        assert !prefs.commit_local(prefs.revision,false,malformed)
+        assert !prefs.pending && prefs.failed && prefs.local==source
+    }
+    let other=r#"{"lastUsedProjectDirs":{"native":"/other"},"themeMode":"dark"}"#
+    assert prefs.start(mut c,"lastUsedProjectDirs",r#"{"native":"/new"}"#)
+    let _=prefs.take()
+    assert prefs.commit_local(prefs.revision,false,other)
+    assert prefs.failed && prefs.local==other
+}
+
 test "managed preferences emit one authority-scoped revision and reject conflicting base values" {
     let snap="{\"settings\":{\"codeWordWrap\":true,\"privacy\":false},\"authorityId\":\"host\",\"revisions\":{\"[\\\"field\\\",\\\"codeWordWrap\\\"]\":\"rev\"}}"
     let change="{\"key\":\"codeWordWrap\",\"base\":\"true\",\"patch\":{\"codeWordWrap\":false,\"privacy\":true}}"

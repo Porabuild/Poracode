@@ -20,7 +20,8 @@ priv fn folder_io(mut model:ui_app.Model)->bool needs {Installation} {
         let bytes=Vec.filled<u8>(131072,0)
         let count=Installation.folder(mut bytes,job.initial).to_u64()
         let path=single_selection(bytes.view_of(),count)
-        model.project_form.folder_result(mut model.connection,job,path)
+        let workspace=model.workspaces.filter.current(false).to_owned()
+        model.project_form.folder_result(mut model.connection,job,path,workspace)
         model.update_create_menu()
         return true
     }

@@ -4,12 +4,14 @@ import { performPortAction } from "./port-actions.js";
 import { dictation } from "./dictation.js";
 import { panelStorage } from "./panel-storage.js";
 import { deviceSettings } from "./device-settings.js";
+import { workspaceWindow } from "./workspace-window.js";
 import { terminalMetrics } from "./terminal-measure.js";
 import { pushBridge } from "./push-bridge.js";
 import { installedFonts } from "./font-access.js";
 import { releases } from "./releases.js";
 import { newsLine } from "./news.js";
 import { finishThreadTarget } from "./thread-path.js";
+import { compactHistory } from "./compact-history.js";
 import { sessionCustody, SessionSuperseded } from "./session-custody.js";
 const limit = 64 * 1024 * 1024;
 const encoder = new TextEncoder();
@@ -230,6 +232,15 @@ export function bridge(exports, handle, guard, reserve) {
     },
     copied(serial, ok) {
       guard(() => exports.poracode_copied(handle, serial, ok));
+    },
+    restoreWorkspace(source) {
+      return transfer(encoder.encode(source), (ptr, n) =>
+        exports.poracode_workspace_restore(handle, ptr, n),
+      );
+    },
+    workspaceSnapshot() {
+      if (!guard(() => exports.poracode_workspace_save(handle, 0, 0))) return "";
+      return readText(exports.poracode_workspace_save, 4194304);
     },
     preferences(text) {
       return transfer(encoder.encode(text), (ptr, n) =>
@@ -496,6 +507,24 @@ export function bridge(exports, handle, guard, reserve) {
           buffer.fill(0);
         }
       });
+    },
+    historyNext() {
+      const row = readText(exports.poracode_history_next, 256);
+      return row ? JSON.parse(row) : null;
+    },
+    historyPop(generation, marker) {
+      return !!guard(() =>
+        exports.poracode_history_pop(
+          handle,
+          BigInt(generation),
+          !!marker,
+          BigInt(marker?.depth ?? 0),
+          BigInt(marker?.seq ?? 0),
+        ),
+      );
+    },
+    historyExpired(generation) {
+      guard(() => exports.poracode_history_expired(handle, BigInt(generation)));
     },
     deadline() {
       return guard(() => Number(exports.poracode_deadline(handle)));
@@ -892,6 +921,7 @@ export async function transport(port, redraw, options) {
       /* Keep the previous complete dictionary offline. */
     }
   }
+  const workspaces = workspaceWindow(port);
   const settings = deviceSettings(port, redraw, appearance, loadLanguage);
   const flushSplit = panelStorage(port);
   const fonts = installedFonts(port, redraw);
@@ -965,6 +995,7 @@ export async function transport(port, redraw, options) {
   }
   const target = options.target;
   let checkingThread = !!target && !!port.notificationTarget(target.threadId);
+  const navigation = compactHistory(port, redraw);
   const push = pushBridge(port, redraw);
   let pendingRead = 0;
   let wake;
@@ -1029,10 +1060,12 @@ export async function transport(port, redraw, options) {
       scheduleRead();
       updates.frame();
       news.frame();
+      workspaces.frame();
       if (checkingThread && port.notificationOpened()) {
         checkingThread = false;
         finishThreadTarget(target, window);
       }
+      navigation.frame();
       const link = port.externalUrl(true) || port.externalUrl();
       if (link) window.open(link, "_blank", "noopener,noreferrer");
       flushSplit();
@@ -1076,6 +1109,7 @@ export async function transport(port, redraw, options) {
     },
     close() {
       closed = true;
+      navigation.close();
       push.close();
       voice.close();
       localFiles.close();

@@ -1,0 +1,87 @@
+namespace ui_app
+
+priv fn add_mobile_layer(mut stack:state.MobileBackStack,id:str) {
+    let _=state.mobile_back_push(mut stack,state.MobileBackHandlerSpec {id:id.clone()})
+}
+
+/// Keep the same paint order as workspace(). The top registered action
+/// always gets first refusal, including on an edge-swipe over a dirty file.
+fn Model.mobile_dismissals(s:Model,mut stack:state.MobileBackStack) {
+    if s.page==.Settings {
+        if s.workspaces_ui.create_open || !s.workspaces_ui.rename_id.is_empty() || !s.workspaces_ui.delete_id.is_empty() {
+            add_mobile_layer(mut stack,"workspace-dialog")
+        }
+        if !s.workspaces_ui.project_picker.is_empty() {add_mobile_layer(mut stack,"workspace-project")}
+        return
+    }
+    if s.pullreq.open && s.pullreq.selected {add_mobile_layer(mut stack,"pull-request")}
+    if s.workflow.open {add_mobile_layer(mut stack,"workflow")}
+    if s.composer.menu!=.Closed {add_mobile_layer(mut stack,"picker")}
+    if s.navigation.menu!=.Closed || s.navigation.expanded_overlay {add_mobile_layer(mut stack,"navigation")}
+    if s.mobile_notes_picker {add_mobile_layer(mut stack,"notes-picker")}
+    if s.mobile_new_thread_menu {add_mobile_layer(mut stack,"new-thread")}
+    if s.git.dialog!=.Closed {add_mobile_layer(mut stack,"git-dialog")}
+    if s.explorer.dialog!=.Closed {add_mobile_layer(mut stack,"files-dialog")}
+    if s.add_project {add_mobile_layer(mut stack,"add-project")}
+    if s.fork.stage!=.Closed {add_mobile_layer(mut stack,"fork")}
+    if s.meter.detail {add_mobile_layer(mut stack,"usage")}
+    if s.releases.open {add_mobile_layer(mut stack,"changelog")}
+    if s.media.menu || s.media.preview!=0 {add_mobile_layer(mut stack,"attachments")}
+    let ed=s.explorer.session
+    if !ed.active() {return}
+    // An inline desktop editor also fills the viewport after a narrow resize.
+    add_mobile_layer(mut stack,"editor-exit")
+    if ed.started_in_tree && !ed.showing_tree && ed.tabs.show_project_tree() {
+        add_mobile_layer(mut stack,"editor-tree")
+    }
+    if editor_prompt_open(s) {add_mobile_layer(mut stack,"editor-prompt")}
+}
+
+fn Model.dismiss_mobile_layer(mut s:Model,id:str) {
+    match id {
+        "settings-section"=>s.options_action(.Back)
+        "workspace-dialog"=>s.workspaces_action(.CloseDialog)
+        "workspace-project"=>s.workspaces_action(.CloseProjectPicker)
+        "pull-request"=>s.pullreq_action(.Back)
+        "workflow"=>s.workflow_action(.Close)
+        "picker"=>s.composer.menu=.Closed
+        "navigation"=>s.close_navigation()
+        "new-thread"=>s.mobile_new_thread_menu=false
+        "notes-picker"=>s.mobile_notes_picker=false
+        "git-dialog"=>{s.git.dialog=.Closed;s.git.removal=.None}
+        "files-dialog"=>s.file_action(.Dismiss)
+        "add-project"=>s.close_create_menu()
+        "fork"=>s.fork_action(.Dismiss)
+        "usage"=>s.meter_action(.Close)
+        "changelog"=>s.release_action(.Dismiss)
+        "attachments"=>s.media_action(.Close)
+        "editor-prompt"=>s.editor_action(.Cancel)
+        "editor-tree" | "editor-exit"=>s.editor_action(.Back {small:true})
+        _=>()
+    }
+}
+
+/// A browser traversal can cross several entries in a single event. Dispatch
+/// each real action before resolving the next one. Recheck depth so an overlay
+/// that opens a confirmation cannot also navigate the underlying page.
+fn Model.traverse_mobile_history(mut s:Model,marker:Option<state.MobileHistoryMarker>) {
+    if s.history_applying || !s.mobile_compact {return}
+    s.history_applying=true
+    defer {s.history_applying=false}
+    let effects=state.MobileHistoryEffects {}
+    let steps=state.mobile_history_begin_pop(mut s.mobile_history,marker,mut effects)
+    if steps>0 {
+        let nav=s.mobile_route_snapshot()
+        for _step in 0..steps {
+            let prior=state.mobile_route(nav).logical_depth
+            let action=state.mobile_navigate_back(mut nav)
+            if !action.stepped {break}
+            if action.handler_called {s.dismiss_mobile_layer(action.handler_id)}
+            else {s.mobile_apply_nav(nav)}
+            nav=s.mobile_route_snapshot()
+            if action.handler_veto || state.mobile_route(nav).logical_depth>=prior {break}
+        }
+        state.mobile_history_finish_pop(mut s.mobile_history,nav,mut effects)
+    }
+    s.history_effect(effects)
+}

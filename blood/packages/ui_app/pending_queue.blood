@@ -1,0 +1,688 @@
+namespace ui_app
+
+// Follow-up queue and pending-steer docks above the composer. Host state and
+// optimistic layers live in state.FollowUpQueueController and
+// state.PendingSteerController; this module only projects them into HeroUI
+// controls and maps user gestures back to host-bound actions.
+
+pub enum PendingQueueAction {
+    EditStart { id: str }
+    Edit { slot: u64, change: ui.FieldChange }
+    Save
+    CancelEdit
+    CancelSteer
+    Remove { id: str }
+    Steer { id: str }
+    Move { id: str, up: bool }
+    ResumeQueued
+    Retry
+    DismissError
+    FocusCheck { token: u64 }
+}
+
+pub struct PendingFollowUpSubmit {
+    pub active: bool = false
+    pub token: u64 = 0
+    pub authority: state.FollowUpQueueAuthority = state.FollowUpQueueAuthority {}
+    pub owner: str = ""
+    pub generation: u64 = 0
+    pub backup: Editor = Editor {}
+}
+
+pub struct PendingQueueUi {
+    pub queue: state.FollowUpQueueController = state.followup_queue_controller_new()
+    pub steer: state.PendingSteerController = state.pending_steer_controller_new()
+    pub dock: state.PendingSteerDock = state.PendingSteerDock {}
+    pub host_id: str = ""
+    pub host_epoch: u64 = 0
+    pub host_thread: str = ""
+    pub host_seq: u64 = 0
+    pub text_docs: Vec<hero.TextAreaState> = []
+    pub edit_key: str = ""
+    pub focus_kind: str = ""
+    pub focus_arg: str = ""
+    pub focus_index: u64 = 0
+    pub focus_token: u64 = 0
+    pub focus_tries: u64 = 0
+    pub submit: PendingFollowUpSubmit = PendingFollowUpSubmit {}
+    pub follow_error: str = ""
+    pub follow_error_serial: u64 = 0
+    pub error_source: str = ""
+    pub last_queue_error_serial: u64 = 0
+    pub last_steer_error_serial: u64 = 0
+    pub last_follow_error_serial: u64 = 0
+}
+
+priv fn pending_root_id() -> ui.Id {
+    ui.Id.root().child("surface").child("workspace").child("body").child("stage").child("pending")
+}
+
+priv fn pending_row_id(index: u64) -> ui.Id {
+    pending_root_id().child("queue").child("list").child("row").index(index)
+}
+
+priv fn pending_row_action_id(index: u64, action: str) -> ui.Id {
+    pending_row_id(index).child(action).child("action")
+}
+
+priv fn pending_editor_path(index: u64, part: u64) -> ui.Id {
+    pending_row_id(index).child("editor").child("part").index(part).child("field").child("edit")
+}
+
+fn pending_thread(s: Model) -> str {
+    if s.page != .Conversation || s.quick_drawing { return "" }
+    let id=s.connection.timeline.thread
+    if id.is_empty() {return ""}
+    for row in s.connection.workspace.threads {
+        if row.id==id && row.presentation=="gui" {return id.clone()}
+    }
+    ""
+}
+
+priv fn pending_queue_editing_key(s: Model) -> str {
+    let .Some(editing) = s.pending_ui.queue.editing.clone() else { return "" }
+    "${editing.thread}|${editing.item.id}"
+}
+
+priv fn pending_queue_reset_docs(mut s: Model) {
+    s.pending_ui.text_docs = []
+    s.pending_ui.edit_key = pending_queue_editing_key(s)
+    if s.pending_ui.queue.editing is .None { return }
+    let rows = state.followup_queue_controller_edit_rows(s.pending_ui.queue)
+    for row in rows {
+        if row.kind == .Text { s.pending_ui.text_docs.push(hero.TextAreaState.new(row.content.clone())) }
+    }
+}
+
+fn pending_queue_editor_focus_id(s: Model, thread: str) -> ui.Id {
+    let .Some(editing) = s.pending_ui.queue.editing.clone() else { return ui.Id.none() }
+    let items = state.followup_queue_controller_visible_items(s.pending_ui.queue, thread)
+    let .Some(index) = items.find_index { item => item.id == editing.item.id } else { return ui.Id.none() }
+    let rows = state.followup_queue_controller_edit_rows(s.pending_ui.queue)
+    for row in rows {
+        if row.kind == .Text { return pending_editor_path(index, row.index) }
+    }
+    ui.Id.none()
+}
+
+priv fn pending_focus_composer(mut cmds: ui.Cmds<Msg>, s: Model) {
+    cmds.focus(s.prompt_id())
+}
+
+priv fn pending_focus_row_or_composer(mut cmds: ui.Cmds<Msg>, s: Model, thread: str, index: u64) {
+    let items = state.followup_queue_controller_visible_items(s.pending_ui.queue, thread)
+    if items.is_empty() {
+        pending_focus_composer(mut cmds, s)
+        return
+    }
+    let target = std.num.min(index, items.len() - 1u64)
+    cmds.focus(pending_row_action_id(target, "edit"))
+}
+
+priv fn pending_queue_schedule_focus(mut s: Model, mut cmds: ui.Cmds<Msg>, kind: str, arg: str,
+    index: u64, delay_ns: u64) {
+    s.pending_ui.focus_token += 1
+    let token = s.pending_ui.focus_token
+    s.pending_ui.focus_kind = kind.clone()
+    s.pending_ui.focus_arg = arg.clone()
+    s.pending_ui.focus_index = index
+    s.pending_ui.focus_tries = 0
+    cmds.after(std.time.Duration { ns: delay_ns.to_i64() }, .PendingQueue { action: .FocusCheck { token } })
+}
+
+priv fn pending_queue_clear_focus(mut s: Model) {
+    s.pending_ui.focus_kind = ""
+    s.pending_ui.focus_arg = ""
+    s.pending_ui.focus_tries = 0
+}
+
+pub fn pending_queue_has_error(s: Model) -> bool {
+    !s.pending_ui.queue.error.is_empty() || !s.pending_ui.steer.error.is_empty() ||
+        !s.pending_ui.follow_error.is_empty()
+}
+
+pub fn pending_queue_error(s: Model) -> str {
+    if !s.pending_ui.queue.error.is_empty() { return s.pending_ui.queue.error.clone() }
+    if !s.pending_ui.steer.error.is_empty() { return s.pending_ui.steer.error.clone() }
+    s.pending_ui.follow_error.clone()
+}
+
+pub fn pending_queue_retry_available(s: Model, thread_id: str) -> bool {
+    match s.pending_ui.error_source {
+        "queue" => state.followup_queue_controller_retry_available(s.pending_ui.queue, thread_id)
+        "steer" => state.pending_steer_controller_retry_available(s.pending_ui.steer, thread_id)
+        _ => false
+    }
+}
+
+/// One model reconcile keeps the queue store, pending steer, delayed strip and
+/// in-flight follow-up submission aligned with the active host generation.
+pub fn Model.reconcile_pending_queue(mut s: Model) {
+    let host = s.connection.host_id.clone()
+    let epoch = s.connection.epoch
+    if s.pending_ui.host_id != host || s.pending_ui.host_epoch != epoch {
+        state.followup_queue_controller_reset(mut s.pending_ui.queue, mut s.connection)
+        state.pending_steer_controller_reset(mut s.pending_ui.steer, mut s.connection)
+        s.pending_ui.dock = state.PendingSteerDock {}
+        s.pending_ui.host_id = host
+        s.pending_ui.host_epoch = epoch
+        s.pending_ui.host_thread = ""
+        s.pending_ui.host_seq = 0
+        s.pending_ui.text_docs = []
+        s.pending_ui.edit_key = ""
+        s.pending_ui.submit = PendingFollowUpSubmit {}
+        s.pending_ui.focus_kind = ""
+        s.pending_ui.focus_arg = ""
+    }
+    let thread = pending_thread(s)
+    let enabled = !thread.is_empty()
+    if s.pending_ui.host_thread != thread {
+        s.pending_ui.host_thread = thread.clone()
+        s.pending_ui.host_seq = s.connection.timeline.followup_seq
+        s.pending_ui.text_docs = []
+        s.pending_ui.edit_key = ""
+        if enabled {
+            state.followup_queue_controller_set_host_queue(mut s.pending_ui.queue, thread, s.connection.timeline.followups.clone())
+            state.followup_queue_controller_select_thread(mut s.pending_ui.queue, mut s.connection, thread, true)
+        } else {
+            state.followup_queue_controller_select_thread(mut s.pending_ui.queue, mut s.connection, "", false)
+        }
+    } else if enabled && s.pending_ui.host_seq != s.connection.timeline.followup_seq {
+        s.pending_ui.host_seq = s.connection.timeline.followup_seq
+        state.followup_queue_controller_set_host_queue(mut s.pending_ui.queue, thread, s.connection.timeline.followups.clone())
+    }
+    state.followup_queue_controller_advance(mut s.pending_ui.queue, s.connection.clock())
+    state.followup_queue_controller_update(mut s.pending_ui.queue, mut s.connection)
+    state.pending_steer_controller_sync(mut s.pending_ui.steer, s.connection)
+    state.pending_steer_controller_update(mut s.pending_ui.steer, mut s.connection)
+    let effective = state.pending_steer_controller_effective(s.pending_ui.steer, s.connection, thread)
+    let _ = state.pending_steer_dock_sync(mut s.pending_ui.dock, thread, effective,
+        s.connection.wall_ms, s.connection.clock())
+    let editing_key = pending_queue_editing_key(s)
+    if s.pending_ui.edit_key != editing_key {
+        pending_queue_reset_docs(mut s)
+    }
+    if s.pending_ui.submit.active {
+        let sub = s.pending_ui.submit.clone()
+        if !state.followup_queue_authority_matches(sub.authority, s.connection) {
+            s.pending_ui.submit.active = false
+        } else if s.connection.receipt(sub.token) is .Some(reply) {
+            s.pending_ui.submit.active = false
+            if reply.ok() {
+                let backup = sub.backup.clone()
+                s.media.forget(mut backup.files)
+            } else {
+                let text = reply.explanation()
+                let message: str = if !text.is_empty() { text.to_owned() } else if !reply.error.is_empty() { reply.error.clone() } else { "unavailable" }
+                let same = s.composer.current.key == sub.owner && s.composer.generation == sub.generation &&
+                    s.composer.current.doc.value().is_empty() && s.composer.current.files.empty()
+                if same {
+                    s.composer.current.doc = sub.backup.doc.clone()
+                    s.composer.current.files = sub.backup.files.clone()
+                    s.composer.generation += 1
+                }
+                s.pending_ui.follow_error = message
+                s.pending_ui.follow_error_serial += 1
+                s.pending_ui.error_source = "follow"
+            }
+        }
+    }
+    if s.pending_ui.queue.error_serial != s.pending_ui.last_queue_error_serial {
+        s.pending_ui.last_queue_error_serial = s.pending_ui.queue.error_serial
+        s.pending_ui.error_source = "queue"
+    }
+    if s.pending_ui.steer.error_serial != s.pending_ui.last_steer_error_serial {
+        s.pending_ui.last_steer_error_serial = s.pending_ui.steer.error_serial
+        s.pending_ui.error_source = "steer"
+    }
+    if s.pending_ui.follow_error_serial != s.pending_ui.last_follow_error_serial {
+        s.pending_ui.last_follow_error_serial = s.pending_ui.follow_error_serial
+        s.pending_ui.error_source = "follow"
+    }
+}
+
+pub fn pending_queue_deadline(s: Model) -> u64 {
+    let dock = state.pending_steer_dock_deadline(s.pending_ui.dock)
+    let fallback = state.followup_queue_controller_deadline(s.pending_ui.queue)
+    if dock == 0 { return fallback }
+    if fallback == 0 { return dock }
+    std.num.min(dock, fallback)
+}
+
+pub fn Model.tick_pending_queue(mut s: Model, now: u64) {
+    s.connection.advance(now)
+    s.reconcile_pending_queue()
+}
+
+/// While a GUI thread is working, the composer submits through the pending
+/// steer or follow-up queue procedures instead of starting a new turn.
+pub fn Model.follow_up_pending_path(s: Model) -> bool {
+    if s.quick_drawing || s.page != .Conversation || !s.working() { return false }
+    let id = s.connection.timeline.thread
+    if id.is_empty() { return false }
+    for row in s.connection.workspace.threads {
+        if row.id == id { return row.presentation == "gui" }
+    }
+    false
+}
+
+priv fn pending_queue_follow_failure(mut s: Model, message: str) {
+    s.pending_ui.follow_error = if message.is_empty() { "unavailable" } else { message.clone() }
+    s.pending_ui.follow_error_serial += 1
+    s.pending_ui.error_source = "follow"
+}
+
+/// Preserve the submitted inline segments and queue/steer the prompt while the
+/// composer clears immediately. A refused request restores the draft.
+pub fn Model.submit_follow_up(mut s: Model, files: Vec<protocol.AttachedFile>,
+    notes: Vec<protocol.PromptSegment>, text: str) -> bool {
+    if s.pending_ui.submit.active {
+        // Coalesce duplicate submits while the host has not answered the first.
+        return true
+    }
+    let thread = s.connection.timeline.thread.clone()
+    if thread.is_empty() { return false }
+    let behavior = state.thread_prefs_follow_up(s.prefs.local)
+    let config = ""
+    let found = false
+    for i in 0..s.connection.workspace.threads.len() {
+        let row = s.connection.workspace.threads[i].clone()
+        if row.id != thread { continue }
+        found = true
+        let checked: Option<str> = try state.edited_config(row, s.composer.current.selection)
+        let .Some(data) = checked else {
+            pending_queue_follow_failure(mut s, "unavailable")
+            return true
+        }
+        config = move data
+        break
+    }
+    if !found {
+        pending_queue_follow_failure(mut s, "unavailable")
+        return true
+    }
+    let checked_segments: Option<str> = try protocol.prompt_segments(text, files, notes)
+    let .Some(segments) = checked_segments else {
+        pending_queue_follow_failure(mut s, "invalid")
+        return true
+    }
+    let plain = protocol.review_prompt(text, notes)
+    let token: Option<u64> = state.pending_follow_up_issue(mut s.connection, thread, config,
+        plain, .Some(segments), behavior)
+    let .Some(token) = token else {
+        let message = if s.connection.phase != .Live { "offline" }
+            else if behavior == "queue" {
+                if s.connection.can_call("queueThreadFollowUp") { "unavailable" } else { "permission_denied" }
+            } else if !s.connection.permits("thread-steer-set") { "permission_denied" } else { "unavailable" }
+        pending_queue_follow_failure(mut s, message)
+        return true
+    }
+    let backup = s.composer.current.clone()
+    let owner = s.composer.current.key.clone()
+    s.composer.current.doc = hero.TextAreaState.new("")
+    s.composer.current.files = state.Attachments {}
+    s.composer.current.invalid = false
+    s.composer.generation += 1
+    s.pending_ui.submit = PendingFollowUpSubmit {
+        active: true, token, authority: state.followup_queue_authority(s.connection),
+        owner, generation: s.composer.generation, backup
+    }
+    s.pending_ui.follow_error = ""
+    true
+}
+
+priv fn pending_apply_edit(mut s: Model, slot: u64, change: ui.FieldChange) -> bool {
+    if slot >= s.pending_ui.text_docs.len() { return false }
+    if !s.pending_ui.text_docs[slot].apply(change) { return false }
+    let content = s.pending_ui.text_docs[slot].value().to_owned()
+    let rows = state.followup_queue_controller_edit_rows(s.pending_ui.queue)
+    let text_slot = 0u64
+    for row in rows {
+        if row.kind != .Text { continue }
+        if text_slot == slot {
+            return state.followup_queue_controller_edit_text(mut s.pending_ui.queue, row.index, content)
+        }
+        text_slot += 1
+    }
+    false
+}
+
+pub fn Model.pending_queue_action(mut s: Model, action: PendingQueueAction, mut cmds: ui.Cmds<Msg>) {
+    s.reconcile_pending_queue()
+    let thread = pending_thread(s)
+    if thread.is_empty() { return }
+    match action {
+        .EditStart { id } => {
+            if state.followup_queue_controller_begin_edit(mut s.pending_ui.queue, mut s.connection, thread, id) {
+                pending_queue_reset_docs(mut s)
+                pending_queue_schedule_focus(mut s, mut cmds, "editor", "", 0u64, 0u64)
+            }
+        }
+        .Edit { slot, change } => {
+            let _ = pending_apply_edit(mut s, slot, change)
+        }
+        .Save => {
+            let index = if s.pending_ui.queue.editing is .Some(editing) {
+                let items = state.followup_queue_controller_visible_items(s.pending_ui.queue, thread)
+                items.find_index { item => item.id == editing.item.id } ?? 0u64
+            } else { 0u64 }
+            let id = if s.pending_ui.queue.editing is .Some(editing) { editing.item.id.clone() } else { "" }
+            if state.followup_queue_controller_save_edit(mut s.pending_ui.queue, mut s.connection, thread) {
+                pending_queue_schedule_focus(mut s, mut cmds, "row", id, index, 0u64)
+            }
+        }
+        .CancelEdit => {
+            let id = if s.pending_ui.queue.editing is .Some(editing) { editing.item.id.clone() } else { "" }
+            if state.followup_queue_controller_cancel_edit(mut s.pending_ui.queue) {
+                let items = state.followup_queue_controller_visible_items(s.pending_ui.queue, thread)
+                let index = items.find_index { item => item.id == id } ?? 0u64
+                pending_queue_reset_docs(mut s)
+                pending_focus_row_or_composer(mut cmds, s, thread, index)
+            }
+        }
+        .CancelSteer => {
+            if state.pending_steer_controller_clear(mut s.pending_ui.steer, mut s.connection, thread) {
+                pending_focus_composer(mut cmds, s)
+            }
+        }
+        .Remove { id } => {
+            let items = state.followup_queue_controller_visible_items(s.pending_ui.queue, thread)
+            let index = items.find_index { item => item.id == id } ?? 0u64
+            if state.followup_queue_controller_remove(mut s.pending_ui.queue, mut s.connection, thread, id) {
+                pending_focus_row_or_composer(mut cmds, s, thread, index)
+            }
+        }
+        .Steer { id } => {
+            let items = state.followup_queue_controller_visible_items(s.pending_ui.queue, thread)
+            let index = items.find_index { item => item.id == id } ?? 0u64
+            if state.followup_queue_controller_steer(mut s.pending_ui.queue, mut s.connection, thread, id) {
+                pending_queue_schedule_focus(mut s, mut cmds, "follow", id, index, 0u64)
+            }
+        }
+        .Move { id, up } => {
+            if state.followup_queue_controller_reorder_disabled(s.pending_ui.queue, thread) { return }
+            let items = state.followup_queue_controller_visible_items(s.pending_ui.queue, thread)
+            let .Some(index) = items.find_index { item => item.id == id } else { return }
+            let target = if up {
+                if index == 0 { return }
+                index - 1u64
+            } else {
+                if index + 1u64 >= items.len() { return }
+                index + 1u64
+            }
+            if state.followup_queue_controller_drag_end(mut s.pending_ui.queue, mut s.connection,
+                thread, id, target, false) {
+                cmds.focus(pending_row_action_id(target, "reorder"))
+                pending_queue_schedule_focus(mut s, mut cmds, "row-reorder", id, target, 16000000u64)
+            }
+        }
+        .ResumeQueued => {
+            let _ = state.followup_queue_controller_resume(mut s.pending_ui.queue, mut s.connection, thread)
+        }
+        .Retry => {
+            let source = s.pending_ui.error_source.clone()
+            if source == "steer" {
+                let _ = state.pending_steer_controller_retry(mut s.pending_ui.steer, mut s.connection, thread)
+            } else {
+                let _ = state.followup_queue_controller_retry(mut s.pending_ui.queue, mut s.connection, thread)
+            }
+        }
+        .DismissError => {
+            state.followup_queue_controller_dismiss_error(mut s.pending_ui.queue)
+            state.pending_steer_controller_dismiss_error(mut s.pending_ui.steer)
+            s.pending_ui.follow_error = ""
+            s.pending_ui.last_queue_error_serial = s.pending_ui.queue.error_serial
+            s.pending_ui.last_steer_error_serial = s.pending_ui.steer.error_serial
+            s.pending_ui.last_follow_error_serial = s.pending_ui.follow_error_serial
+            s.pending_ui.error_source = ""
+        }
+        .FocusCheck { token } => {
+            if token != s.pending_ui.focus_token { return }
+            s.reconcile_pending_queue()
+            let kind = s.pending_ui.focus_kind.clone()
+            if kind.is_empty() { return }
+            let editing = s.pending_ui.queue.editing.is_some()
+            let pending = s.pending_ui.queue.pending
+            let wait = false
+            if kind == "editor" {
+                if !editing { pending_queue_clear_focus(mut s); return }
+                if pending { wait = true } else {
+                    let id = pending_queue_editor_focus_id(s, thread)
+                    if !id.is_none() { cmds.focus(id) }
+                    pending_queue_clear_focus(mut s)
+                    return
+                }
+            } else if kind == "row" {
+                let id = s.pending_ui.focus_arg.clone()
+                let index = s.pending_ui.focus_index
+                if pending { wait = true }
+                else if editing {
+                    let field = pending_queue_editor_focus_id(s, thread)
+                    if !field.is_none() { cmds.focus(field) }
+                    pending_queue_clear_focus(mut s)
+                    return
+                } else {
+                    let items = state.followup_queue_controller_visible_items(s.pending_ui.queue, thread)
+                    if (items.find_index { item => item.id == id }) is .Some(found) {
+                        cmds.focus(pending_row_action_id(found, "edit"))
+                    } else {
+                        pending_focus_row_or_composer(mut cmds, s, thread, index)
+                    }
+                    pending_queue_clear_focus(mut s)
+                    return
+                }
+            } else if kind == "follow" {
+                let id = s.pending_ui.focus_arg.clone()
+                let index = s.pending_ui.focus_index
+                let items = state.followup_queue_controller_visible_items(s.pending_ui.queue, thread)
+                if (items.any { item => item.id == id }) {
+                    if s.pending_ui.focus_tries < 125u64 { wait = true } else { pending_queue_clear_focus(mut s); return }
+                } else {
+                    pending_focus_row_or_composer(mut cmds, s, thread, index)
+                    pending_queue_clear_focus(mut s)
+                    return
+                }
+            } else if kind == "row-reorder" {
+                let id = s.pending_ui.focus_arg.clone()
+                if pending { wait = true } else {
+                    let items = state.followup_queue_controller_visible_items(s.pending_ui.queue, thread)
+                    if (items.find_index { item => item.id == id }) is .Some(found) {
+                        cmds.focus(pending_row_action_id(found, "reorder"))
+                    } else {
+                        pending_focus_row_or_composer(mut cmds, s, thread, s.pending_ui.focus_index)
+                    }
+                    pending_queue_clear_focus(mut s)
+                    return
+                }
+            }
+            if wait {
+                s.pending_ui.focus_tries += 1
+                if s.pending_ui.focus_tries <= 125u64 {
+                    cmds.after(std.time.Duration { ns: 16000000 }, .PendingQueue { action: .FocusCheck { token } })
+                } else {
+                    pending_queue_clear_focus(mut s)
+                }
+            }
+        }
+    }
+    s.reconcile_pending_queue()
+}
+
+priv fn pending_row_editor(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, index: u64) {
+    let thread = s.connection.timeline.thread.clone()
+    let notice = state.followup_queue_controller_edit_notice(s.pending_ui.queue, thread)
+    let can_save = state.followup_queue_controller_can_save(s.pending_ui.queue, thread)
+    let pending = s.pending_ui.queue.pending
+    v.col("editor", ui.Box {
+        gap: 6.0, pad: ui.Insets.all(8.0), style: v.style(ui.Style { bg: .Some(hero.ink(t.surface)), radius: 8.0 })
+    }) { mut v =>
+        if notice is .Some(value) {
+            hero.text(mut v, "notice", state.followup_queue_edit_notice_message(value), t,
+                hero.Text { size: 12.0, muted: true, width: .Fill })
+            v.describe_live_polite()
+        }
+        let rows = state.followup_queue_controller_edit_rows(s.pending_ui.queue)
+        let text_slot = 0u64
+        for j in 0..rows.len() {
+            let row = rows[j].clone()
+            let slot = text_slot
+            if row.kind == .Text { text_slot += 1 }
+            v.col_at("part", j, ui.Box { gap: 2.0 }) { mut v =>
+                if row.kind == .Attachment {
+                    v.row("file", ui.Box { h: .Fixed(20.0), align: .Center, gap: 6.0 }) { mut v =>
+                        draw_icon(mut v, "icon", .Paperclip, 12.0, t.muted, "")
+                        hero.text(mut v, "name", row.content, t, hero.Text { size: 12.0, muted: true, width: .Fill })
+                    }
+                } else if row.kind == .Token {
+                    hero.text(mut v, "token", row.content, t, hero.Text { size: 12.0, muted: true, width: .Fill })
+                } else {
+                    let doc = if slot < s.pending_ui.text_docs.len() {
+                        s.pending_ui.text_docs[slot].clone()
+                    } else { hero.TextAreaState.new(row.content.clone()) }
+                    let field = hero.theme.Theme {
+                        field: t.surface, fill: t.surface, fill_hover: t.surface, surface: t.surface,
+                        field_foreground: t.foreground, field_border_width: 0.0, field_radius: 7.0, ..t
+                    }
+                    v.col("field", ui.Box { h: .Fixed(64.0) }) { mut v =>
+                        hero.text_area(mut v, "edit", s.catalog.text("Edit queued follow-up"), doc,
+                            64.0, field, hero.Input { size: .Sm, disabled: pending }) { move change =>
+                            .PendingQueue { action: .Edit { slot, change: move change } }
+                        }
+                        let owner = v.scope_id().child("edit")
+                        let at = v.decl.keys.len()
+                        v.on_key(.Escape, ui.Mods {}, .PendingQueue { action: .CancelEdit })
+                        if at < v.decl.keys.len() { v.decl.keys[at].owner = owner; v.decl.keys[at].scope = owner }
+                    }
+                }
+            }
+        }
+        v.row("footer", ui.Box { gap: 6.0, align: .Center, justify: .End }) { mut v =>
+            app_button(s,mut v, "cancel", s.catalog.text("Cancel"), t,
+                hero.Button { size: .Sm, variant: .Ghost, disabled: pending }, .PendingQueue { action: .CancelEdit })
+            app_button(s,mut v, "save", s.catalog.text("Save"), t,
+                hero.Button { size: .Sm, variant: .Secondary, disabled: !can_save, pending }, .PendingQueue { action: .Save })
+        }
+    }
+}
+
+priv fn pending_steer_section(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, thread: str) {
+    let pending = state.pending_steer_controller_effective(s.pending_ui.steer, s.connection, thread)
+    if !state.pending_steer_dock_visible(s.pending_ui.dock, thread, pending) { return }
+    let .Some(item) = pending else { return }
+    let preview = protocol.followup_queue_segment_preview(item.parts, item.prompt)
+    v.col("steer", ui.Box {}) { mut v =>
+        v.row("header", ui.Box { h: .Fixed(32.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            draw_icon(mut v, "icon", .Send, 14.0, t.muted, "")
+            hero.text(mut v, "title", s.catalog.text("Pending steer"), t, hero.Text { size: 12.0, face: ui.FACE_SEMIBOLD })
+            hero.text(mut v, "waiting", s.catalog.text("waiting for agent to stop"), t,
+                hero.Text { size: 11.0, muted: true, width: .Fill })
+            app_button(s,mut v, "cancel", s.catalog.text("Cancel pending steer"), t,
+                hero.Button { size: .Sm, variant: .Ghost, icon: .Some(.X), icon_only: true },
+                .PendingQueue { action: .CancelSteer })
+        }
+        v.row("row", ui.Box { h: .Fixed(28.0), align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            v.text_box("preview", preview, .Fill, .Fixed(18.0), v.style(ui.Style {
+                font: ui.Font { size_pt: 12.0 }, color: .Some(hero.ink(t.foreground)), text_trim: .Cap
+            }))
+        }
+    }
+}
+
+priv fn pending_queue_section(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, thread: str) {
+    let items = state.followup_queue_controller_visible_items(s.pending_ui.queue, thread)
+    if items.is_empty() { return }
+    let paused = if state.followup_queue_controller_visible(s.pending_ui.queue, thread) is .Some(queue) { queue.paused } else { false }
+    let count_items = if state.followup_queue_controller_visible(s.pending_ui.queue, thread) is .Some(queue) { queue.items.len() } else { 0u64 }
+    let editing_id = if s.pending_ui.queue.editing is .Some(editing) { editing.item.id.clone() } else { "" }
+    let resume_visible = state.followup_queue_controller_resume_visible(s.pending_ui.queue, thread)
+    let resume_disabled = state.followup_queue_controller_resume_disabled(s.pending_ui.queue, thread)
+    let reorder_disabled = state.followup_queue_controller_reorder_disabled(s.pending_ui.queue, thread)
+    let row_disabled = state.followup_queue_controller_row_actions_disabled(s.pending_ui.queue, thread)
+    v.col("queue", ui.Box {}) { mut v =>
+        v.row("header", ui.Box { h: .Fixed(32.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            draw_icon(mut v, "icon", .ListOrdered, 14.0, t.muted, "")
+            hero.text(mut v, "title", s.catalog.text("Queued follow-ups"), t, hero.Text { size: 12.0, face: ui.FACE_SEMIBOLD, width: .Fill })
+            let count = if paused { s.catalog.text("Paused").to_owned() } else { "${count_items}" }
+            hero.text(mut v, "count", count, t, hero.Text { size: 11.0, muted: true })
+            if resume_visible {
+                app_button(s,mut v, "resume", s.catalog.text("Resume queued follow-ups"), t,
+                    hero.Button { size: .Sm, variant: .Ghost, icon: .Some(.Play), icon_only: true, disabled: resume_disabled },
+                    .PendingQueue { action: .ResumeQueued })
+            }
+        }
+        v.col("list", ui.Box { gap: 0.0, pad: ui.Insets { left: 4.0, right: 4.0, bottom: 4.0 } }) { mut v =>
+            for i in 0..items.len() {
+                let item = items[i].clone()
+                let editing = editing_id == item.id
+                v.row_at("row", i, ui.Box {
+                    h: if editing { .Hug } else { .Fixed(32.0) }, gap: if editing { 0.0 } else { 8.0 }, align: .Center
+                    pad: if editing { ui.Insets.zero() } else { ui.Insets.xy(8.0, 0.0) }
+                }) { mut v =>
+                    if editing {
+                        pending_row_editor(s, mut v, t, i)
+                    } else {
+                        app_button(s,mut v, "reorder", s.catalog.text("Reorder queued follow-up"), t,
+                            hero.Button { size: .Sm, variant: .Ghost, icon: .Some(.GripVertical), icon_only: true, disabled: reorder_disabled },
+                            .PendingQueue { action: .Move { id: item.id.clone(), up: false } })
+                        let owner = v.scope_id().child("reorder").child("action")
+                        let at = v.decl.keys.len()
+                        v.on_key(.Up, ui.Mods {}, .PendingQueue { action: .Move { id: item.id.clone(), up: true } })
+                        if at < v.decl.keys.len() { v.decl.keys[at].owner = owner; v.decl.keys[at].scope = owner }
+                        let at2 = v.decl.keys.len()
+                        v.on_key(.Down, ui.Mods {}, .PendingQueue { action: .Move { id: item.id.clone(), up: false } })
+                        if at2 < v.decl.keys.len() { v.decl.keys[at2].owner = owner; v.decl.keys[at2].scope = owner }
+                        let preview = protocol.followup_queue_preview(item.prompt)
+                        v.text_box("preview", preview, .Fill, .Fixed(18.0), v.style(ui.Style {
+                            font: ui.Font { size_pt: 12.0 }, color: .Some(hero.ink(t.foreground)), text_trim: .Cap
+                        }))
+                        app_button(s,mut v, "steer", s.catalog.text("Steer"), t,
+                            hero.Button { size: .Sm, variant: .Ghost, disabled: row_disabled },
+                            .PendingQueue { action: .Steer { id: item.id.clone() } })
+                        app_button(s,mut v, "edit", s.catalog.text("Edit queued follow-up"), t,
+                            hero.Button { size: .Sm, variant: .Ghost, icon: .Some(.Pencil), icon_only: true, disabled: row_disabled },
+                            .PendingQueue { action: .EditStart { id: item.id.clone() } })
+                        app_button(s,mut v, "remove", s.catalog.text("Remove queued follow-up"), t,
+                            hero.Button { size: .Sm, variant: .Ghost, icon: .Some(.Trash2), icon_only: true, disabled: row_disabled },
+                            .PendingQueue { action: .Remove { id: item.id.clone() } })
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Live follow-up queue and delayed pending-steer docks placed above the
+/// composer on desktop and compact layouts.
+pub fn pending_queue_view(s: Model, mut v: ui.View<Msg>, width: f32) {
+    if s.page != .Conversation || s.quick_drawing { return }
+    let thread = s.connection.timeline.thread
+    if thread.is_empty() { return }
+    let has_error = pending_queue_has_error(s)
+    let steer_visible = s.pending_ui.dock.visible && s.pending_ui.dock.thread == thread &&
+        (state.pending_steer_controller_effective(s.pending_ui.steer, s.connection, thread) is .Some)
+    let queue_visible = state.followup_queue_controller_has_visible(s.pending_ui.queue, thread)
+    if !steer_visible && !queue_visible && !has_error { return }
+    let t = s.theme
+    let error = pending_queue_error(s)
+    let thread = s.connection.timeline.thread.clone()
+    let retry_available = pending_queue_retry_available(s, thread)
+    v.col("pending", ui.Box { w: .Fixed(width), gap: 0.0 }) { mut v =>
+        pending_steer_section(s, mut v, t, thread)
+        pending_queue_section(s, mut v, t, thread)
+        if !error.is_empty() {
+            v.row("error", ui.Box { h: .Fixed(32.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                draw_icon(mut v, "warning", .TriangleAlert, 13.0, t.danger, "")
+                hero.text(mut v, "message", s.catalog.text(error), t,
+                    hero.Text { size: 12.0, color: .Some(t.danger), width: .Fill })
+                v.describe_live_polite()
+                if retry_available {
+                    app_button(s,mut v, "retry", s.catalog.text("Retry"), t,
+                        hero.Button { size: .Sm, variant: .Tertiary }, .PendingQueue { action: .Retry })
+                }
+                app_button(s,mut v, "dismiss", s.catalog.text("Dismiss error"), t,
+                    hero.Button { size: .Sm, variant: .Ghost, icon: .Some(.X), icon_only: true },
+                    .PendingQueue { action: .DismissError })
+            }
+        }
+    }
+}

@@ -8,6 +8,7 @@ priv fn pc_merge_project(mut c: Connection, project: Project) {
         }
     } else { false }
     if !found { c.workspace.projects.push(project.clone()) }
+    c.project_generation += 1
     c.workspace.index_threads()
     c.revision += 1
 }
@@ -59,6 +60,7 @@ priv fn pc_apply_command_projects(mut c: Connection, result: protocol.ProjectCre
     let .Some(rows) = parsed_opt else { return false }
     if c.project_seq <= seq {
         c.workspace.projects = rows
+        c.project_generation += 1
         c.workspace.index_threads()
         c.revision += 1
     }

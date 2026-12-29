@@ -129,6 +129,7 @@ pub fn Model.conversation(mut s: Model, index: u64) {
     s.cancel_alert_hint()
     s.terminal_open = false
     s.page = .Conversation
+    s.follow_workspace_for_project(project)
     s.selected_project = move project
     s.title = move title
     s.composer.switch("thread:$id")
@@ -163,7 +164,7 @@ pub fn Model.can_edit(s: Model) -> bool {
     }
     s.composer.denial.is_none() && (s.page == .Draft || s.page == .Conversation || s.page == .Start) &&
         !s.explorer.session.active() && !s.ports.overlay() && !s.requests.panel.plan.open && !s.media.transfer.busy() && !s.media.menu && s.media.preview==0 && !s.releases.open && !s.automations.open && !s.pullreq.open && !s.project_options.open && !s.gh_actions.open && !s.workflow.open && !s.meter.detail && s.fork.stage == .Closed && s.git.dialog == .Closed && !s.git.maximized && s.navigation.menu == .Closed && !s.navigation.expanded_overlay && !s.add_project && !s.terminal_open && s.composer.menu == .Closed &&
-        !(s.connection.sending && s.composer.pending is .Some(pending) && pending.owner == s.composer.current.key)
+        !(s.page!=.Draft && s.connection.sending && s.composer.pending is .Some(pending) && pending.owner == s.composer.current.key)
 }
 
 pub fn Model.can_submit(s: Model) -> bool {
@@ -209,6 +210,10 @@ fn Model.deliver_ready(mut s:Model,files:Vec<protocol.AttachedFile>,thread:str) 
     let start = s.page != .Conversation
     let notes=s.composer.current.files.review_notes()
     let text = s.composer.current.doc.value().to_owned()
+    if !start && s.follow_up_pending_path() {
+        let _ = s.submit_follow_up(files, notes, text);
+        return
+    }
     let names:Vec<state.ComposerTool> = []
     let agent=""
     let sent = if start {
@@ -274,6 +279,7 @@ pub fn Model.reconcile(mut s: Model) {
     s.voice_tick()
     s.reconcile_ports()
     s.update_create_menu()
+    s.reconcile_pending_queue()
     if s.composer.host != s.connection.host_id {
         s.media.clear(mut s.connection)
         s.additions=state.ToolMenu {learning:state.ThreadLearning {serial:s.additions.learning.serial+1}}
@@ -287,6 +293,7 @@ pub fn Model.reconcile(mut s: Model) {
         s.terminal_prefs_leave()
         s.tree_prefs_leave()
         s.archive_prefs_leave()
+        s.workspaces_leave()
         s.directory=state.Directory {}
         s.pin_selector.open=false
         s.workflow = state.Workflow.new()
@@ -311,6 +318,7 @@ pub fn Model.reconcile(mut s: Model) {
         if s.page==.Settings {s.form.populate(s.connection,s.prefs,s.directory.active)}
         s.terminal_prefs_update()
     }
+    s.update_workspaces()
     if s.workflow.open {
         if s.page != .Conversation { s.workflow.close(mut s.connection) }
         else { s.workflow.update(mut s.connection) }
@@ -358,6 +366,13 @@ pub fn Model.reconcile(mut s: Model) {
         }
     }
     if s.connection.phase != .Live {
+        // A retained projection can outlive the socket. Expanded diagnostics
+        // and hover text must not outlive the owner that supplied them.
+        if s.connection.phase!=.Pairing || s.connection.socket==0 {
+            s.alerts.clear()
+            s.cancel_alert_hint()
+            s.error_expanded=false
+        }
         s.update_usage_rail()
         return
     }
@@ -373,8 +388,8 @@ pub fn Model.reconcile(mut s: Model) {
     if s.page == .Start && s.selected_project.is_empty() {
         let rows = s.connection.workspace.projects
         if rows.is_empty() { return }
-        let i = rows.find_index { row => row.id != "__lightcode_home__" } ?? 0u64
-        s.selected_project = rows[i].id.clone()
+        s.selected_project=s.workspaces.draft_project(s.connection,"",s.workspace_phone)
+        if s.selected_project.is_empty() {return}
         s.composer.switch("draft:${s.selected_project}")
     }
     s.drain_review_notes()
@@ -416,4 +431,6 @@ pub fn Model.reconcile(mut s: Model) {
             break
         }
     }
+    s.sync_mobile()
+    s.mobile_history_after_route()
 }

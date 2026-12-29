@@ -1,0 +1,167 @@
+namespace state
+
+/// The home overview deliberately spans workspaces. Only Home threads with
+/// a known filing follow the switcher. Sidebar visibility is more restrictive.
+pub struct OverviewEntry {
+    pub id:str
+    pub name:str
+    pub draft_label:str
+    pub target:str
+    pub machines:str=""
+    pub members:Vec<str>=[]
+    pub home:bool=false
+    pub active:bool=false
+}
+
+pub struct OverviewSection {
+    pub label:str=""
+    pub icon:str=""
+    pub entries:Vec<OverviewEntry>=[]
+}
+
+pub struct HomeOverview {
+    pub owner:TreeAuthority=TreeAuthority {}
+    pub ready:bool=false
+    pub generation:u64=0
+    pub project_revision:u64=0
+    pub workspace_revision:u64=0
+    pub assignment_revision:u64=0
+    pub connection_revision:u64=0
+    pub prefs_revision:u64=0
+    pub sections:Vec<OverviewSection>=[]
+    pub row_count:u64=0
+    pub recent:Vec<u64>=[]
+    pub filter:str=""
+    pub projects_title:str=""
+    pub threads_title:str=""
+    pub last_used:std.OrderedMap<str,u64> =std.OrderedMap.new<str,u64>()
+    pub clock:u64=0
+}
+
+priv fn overview_entry(row:SidebarRowsProjectGroupRow,input:SidebarRowsFlatInput,recent:std.OrderedMap<str,u64>,
+    filter:str,catalog:Catalog) -> OverviewEntry {
+    let first=row.members[0]
+    let home=sidebar_rows_is_home_project(first)
+    let name=if home {catalog.text("Home").to_owned()} else {first.name.clone()}
+    let draft=catalog.text("New thread in {0}").to_owned().replace("{0}",first.name)
+    let entry=OverviewEntry {id:row.id.clone(),name:move name,draft_label:move draft,target:first.id.clone(),home}
+    let reachable:Vec<SidebarRowsProject>=[]
+    for member in row.members {
+        entry.members.push(member.id.clone())
+        if member.id==filter {entry.active=true}
+        if sidebar_rows_project_actionable(member,input.runtime) {reachable.push(member.clone())}
+        let label=if member.remote_server.is_empty() {catalog.text("Local").to_owned()}
+            else {input.server_labels.get_cloned(member.remote_server) ?? catalog.text("Remote").to_owned()}
+        if !label.is_empty() && row.members.len()>1 {
+            if !entry.machines.is_empty() {entry.machines.push(", ")}
+            entry.machines.push(sidebar_rows_machine_label(label))
+        }
+    }
+    if sidebar_rows_pick_group_member(reachable,recent) is .Some(target) {entry.target=target.id.clone()}
+    move entry
+}
+
+/// Keep the selected member across regrouping. Project sections use known
+/// names in configured order. Unknown ids remain under Unassigned.
+pub fn HomeOverview.build(mut o:HomeOverview,input:SidebarRowsFlatInput,workspace:WorkspaceFilter,catalog:Catalog) {
+    o.sections.clear()
+    o.row_count=0
+    o.recent.clear()
+    o.generation+=1
+    o.projects_title=std.text.upper(catalog.text("Projects").to_owned())
+    o.threads_title=std.text.upper(catalog.text("Recent threads").to_owned())
+    let index=sidebar_rows_project_groups(input.projects,input.manual_groups,input.repo_keys)
+    let bucket=std.OrderedMap.new<str,u64>()
+    let rows:Vec<Vec<SidebarRowsProject>>=[[]]
+    for group in workspace.names {
+        bucket.insert(group.id.clone(),rows.len())
+        rows.push([])
+    }
+    let unfiled=rows.len()
+    rows.push([])
+    let listed=Set.new<str>()
+    for p in input.projects {
+        if sidebar_rows_is_home_project(p) {
+            if !input.home_scope_enabled {continue}
+            rows[0].push(p.clone())
+        } else {
+            if p.disabled {continue}
+            let i=bucket.get_cloned(p.workspace_id) ?? unfiled
+            rows[i].push(p.clone())
+        }
+        let _=listed.insert(p.id.clone())
+    }
+    let members=Set.new<str>()
+    if !o.filter.is_empty() && listed.contains(o.filter) {
+        if index.memberships.get_view(o.filter) is .Some(group) {
+            for p in index.groups[group].members {
+                if listed.contains(p.id) {let _=members.insert(p.id.clone())}
+            }
+        }
+        if members.is_empty() {let _=members.insert(o.filter.clone())}
+    } else {o.filter=""}
+    for i in 0..rows.len() {
+        if rows[i].is_empty() {continue}
+        let section=OverviewSection {}
+        if i==unfiled && !workspace.names.is_empty() {section.label=catalog.text("Unassigned").to_owned()}
+        else if i!=0 && i<unfiled {
+            section.label=workspace.names[i-1].name.clone()
+            section.icon=workspace.names[i-1].icon.clone()
+        }
+        if !section.label.is_empty() {o.row_count+=1}
+        for row in sidebar_rows_group_rows(rows[i],index) {
+            section.entries.push(overview_entry(row,input,o.last_used,o.filter,catalog))
+            o.row_count+=1
+        }
+        o.sections.push(move section)
+    }
+    for i in 0..input.threads.len() {
+        let t=input.threads[i]
+        if t.archived || t.done || (!members.is_empty() && !members.contains(t.project_id)) {continue}
+        if sidebar_rows_is_home_id(t.project_id) &&
+            (!input.home_scope_enabled || !workspace.contains_thread(SIDEBAR_ROWS_HOME_ID,t.workspace_id,false)) {continue}
+        o.recent.push(i)
+    }
+    o.recent.sort_by {a,b=>
+        let order=std.text.cmp(input.threads[b].updated_at,input.threads[a].updated_at)
+        if order!=.Equal {order} else if a<b {.Less} else if a>b {.Greater} else {.Equal}
+    }
+    if members.is_empty() && o.recent.len()>8 {o.recent.truncate(8)}
+    o.ready=true
+}
+
+pub fn HomeOverview.sync(mut o:HomeOverview,c:Connection,w:Workspaces,p:Preferences,catalog:Catalog) {
+    if !tree_authority_matches(o.owner,c) {
+        let generation=o.generation+1
+        o=HomeOverview {owner:tree_authority_capture(c),generation}
+    }
+    if c.phase!=.Live {return}
+    if o.ready && o.connection_revision==c.revision && o.project_revision==c.project_generation &&
+        o.prefs_revision==p.revision && o.workspace_revision==w.filter.revision &&
+        o.assignment_revision==w.assignments.revision {return}
+    let home=std.json.Cursor.new(p.local).bool_or("homeScopeEnabled",true) ?? true
+    let input=w.navigation_input(c,WorkspaceNavigation {home_enabled:home})
+    o.build(input,w.filter,catalog)
+    o.connection_revision=c.revision
+    o.project_revision=c.project_generation
+    o.workspace_revision=w.filter.revision
+    o.prefs_revision=p.revision
+    o.assignment_revision=w.assignments.revision
+}
+
+/// Reject clicks routed from a stale project list or a previous host.
+pub fn HomeOverview.choose(mut o:HomeOverview,c:Connection,generation:u64,group:u64,row:u64,draft:bool) -> Option<str> {
+    if !o.ready || c.phase!=.Live || !tree_authority_matches(o.owner,c) || generation!=o.generation ||
+        group>=o.sections.len() || row>=o.sections[group].entries.len() {return .None}
+    let entry=o.sections[group].entries[row]
+    if draft {
+        if !(c.workspace.projects.any {p=>p.id==entry.target}) {return .None}
+        o.clock+=1
+        o.last_used.insert(entry.target.clone(),o.clock)
+        o.ready=false
+        return .Some(entry.target.clone())
+    }
+    o.filter=if entry.active {""} else {entry.id.clone()}
+    o.ready=false
+    .None
+}

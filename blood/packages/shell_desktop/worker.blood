@@ -407,6 +407,10 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
         let changed_news=painted_news!=model.news.revision
         if changed_news {scene.invalidate()}
         if model.news.device.refresh && jobs.try_send(.ReadNews).is_ok() {model.news.device.refresh=false}
+        if model.workspaces.window_changed() && jobs.len()<16 {
+            let value=model.workspaces.window_snapshot()
+            if !value.is_empty() {let _=jobs.try_send(.WorkspaceWindow(move value))}
+        }
         if model.news.device.dirty && jobs.len()<16 {
             let value=model.news.device.encode(model.news.state.memory)
             if jobs.try_send(.WriteNews {value:move value,cache:false}).is_ok() {model.news.device.dirty=false}

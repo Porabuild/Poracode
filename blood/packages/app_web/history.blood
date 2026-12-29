@@ -1,0 +1,38 @@
+namespace app_web
+
+/// No navigation data crosses this boundary except bounded depths, a
+/// generation and operation counts. The browser has its own document id.
+@export("poracode_history_next")
+pub fn history_next(handle:u64,mut out:[u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else {return 0}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if s.model.surface!=.Browser || s.model.history_writes.is_empty() {return 0}
+    let data=std.json.encode(s.model.history_writes[0])
+    if data.len()<=out.len() {
+        for i in 0..data.len() {out[i]=data.byte(i)}
+        let _=s.model.history_writes.try_remove(0)
+    }
+    data.len().to_u32()
+}
+
+@export("poracode_history_pop")
+pub fn history_pop(handle:u64,generation:u64,local:bool,depth:u64,seq:u64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else {return false}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if generation!=s.model.history_generation || s.model.surface!=.Browser ||
+        !s.model.mobile_compact || !s.model.mobile_history.initialized || depth>2147483647 {return false}
+    s.model.mobile_action(.HistoryPop {has_marker:local,depth,seq})
+    s.model.mobile_history_after_route()
+    invalidate_frame(mut s)
+    true
+}
+
+@export("poracode_history_expired")
+pub fn history_expired(handle:u64,generation:u64) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else {return}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if s.model.history_generation==generation {
+        s.model.mobile_history.programmatic_pending=false
+        s.model.mobile_history.programmatic_displaced=false
+    }
+}

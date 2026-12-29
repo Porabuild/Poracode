@@ -1,0 +1,63 @@
+namespace state
+
+/// Only the window writes active/compact selection and deliberate project
+/// picks. The shared workspace list and host assignments have other owners.
+pub struct WorkspaceWindow {
+    pub loaded:bool=false
+    pub writable:bool=false
+    pub revision:u64=0
+    pub previous:str=""
+}
+
+pub fn Workspaces.restore_window(mut w:Workspaces,raw:str) -> bool {
+    if w.window.loaded {return false}
+    w.window.loaded=true
+    if !raw.is_empty() {
+        let ok:Option<()> =try w.filter.restore(raw)
+        if ok.is_none() {return false}
+        let _=w.repair_active()
+    }
+    w.window.writable=true
+    w.window.previous=w.filter.saved()
+    w.window.revision=w.filter.revision
+    true
+}
+
+pub fn Workspaces.window_changed(w:Workspaces) -> bool {
+    w.window.writable && w.initialized && w.window.revision!=w.filter.revision
+}
+
+/// Storage is best effort. A malformed or newer persisted version is left
+/// untouched. No repeated serialization or redraw is requested at rest.
+pub fn Workspaces.window_snapshot(mut w:Workspaces) -> str {
+    if !w.window_changed() {return ""}
+    w.window.revision=w.filter.revision
+    let value=w.filter.saved()
+    if value==w.window.previous || value.len()>4194304 {return ""}
+    w.window.previous=value.clone()
+    move value
+}
+
+pub fn Workspaces.thread_visible(w:Workspaces,row:Thread,phone:bool) -> bool {
+    if row.project=="__lightcode_home__" {return w.filter.contains_thread(row.project,row.workspace_id,phone)}
+    w.visible_project(row.project,phone)
+}
+
+/// Validate remembered choices against the current owner's project list.
+/// A project removed by another client cannot become a draft target.
+pub fn Workspaces.draft_project(w:Workspaces,c:Connection,current:str,phone:bool) -> str {
+    let pick=w.filter.last()
+    let fallback=""
+    let previous=false
+    let home=false
+    for p in c.workspace.projects {
+        if p.id=="__lightcode_home__" {home=true;continue}
+        if !w.visible_project(p.id,phone) {continue}
+        if pick is .Some(id) && id==p.id {return p.id.clone()}
+        if current==p.id {previous=true}
+        if fallback.is_empty() {fallback=p.id.clone()}
+    }
+    if previous {return current.clone()}
+    if !fallback.is_empty() {return move fallback}
+    if home {"__lightcode_home__"} else {""}
+}

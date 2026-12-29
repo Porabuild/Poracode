@@ -1,0 +1,422 @@
+namespace state
+
+// Pending-steer visibility, optimistic clear/restore and host-bound queue/steer
+// submission helpers. The supervisor owns the staged steer; these transforms
+// only delay transient previews and roll back failed clear/set requests.
+
+pub const PENDING_STEER_VISIBILITY_DELAY_MS: u64 = 5000
+
+/// Time to wait before revealing a newly staged steer. A steer already older
+/// than five seconds is visible immediately; forward clock skew clamps to the
+/// full five-second delay instead of hiding the strip indefinitely.
+pub fn pending_steer_visibility_delay(staged_at_ms: f64, now_ms: i64) -> u64 {
+    if !std.f64.is_finite(staged_at_ms) { return PENDING_STEER_VISIBILITY_DELAY_MS }
+    let now = now_ms.to_f64()
+    let remaining = staged_at_ms + PENDING_STEER_VISIBILITY_DELAY_MS.to_f64() - now
+    if remaining <= 0.0 { return 0u64 }
+    if remaining >= PENDING_STEER_VISIBILITY_DELAY_MS.to_f64() { return PENDING_STEER_VISIBILITY_DELAY_MS }
+    let delay = std.f64.ceil(remaining).to_u64()
+    std.num.min(delay, PENDING_STEER_VISIBILITY_DELAY_MS)
+}
+
+/// Delayed visibility for the single staged steer preview. `now_wall_ms` is
+/// the host wall clock used by `stagedAt`; `clock_ms` is the monotonic model
+/// clock used for deadlines.
+pub struct PendingSteerDock {
+    pub thread: str = ""
+    pub pending_id: str = ""
+    pub visible: bool = false
+    pub deadline: u64 = 0
+    pub revision: u64 = 0
+}
+
+pub fn pending_steer_dock_sync(mut dock: PendingSteerDock, thread_id: str,
+    pending: Option<protocol.Staged>, now_wall_ms: i64, clock_ms: u64) -> bool {
+    let .Some(item) = pending else {
+        if dock.thread == thread_id && dock.pending_id.is_empty() && !dock.visible && dock.deadline == 0 {
+            return false
+        }
+        dock.thread = thread_id.clone()
+        if !dock.pending_id.is_empty() || dock.visible || dock.deadline != 0 {
+            dock.pending_id = ""
+            dock.visible = false
+            dock.deadline = 0
+            dock.revision += 1
+            return true
+        }
+        return false
+    }
+    if dock.thread != thread_id || dock.pending_id != item.id {
+        dock.thread = thread_id.clone()
+        dock.pending_id = item.id.clone()
+        let now = if now_wall_ms > 0 { now_wall_ms } else { clock_ms.to_i64() }
+        let delay = pending_steer_visibility_delay(item.at, now)
+        dock.visible = delay == 0
+        dock.deadline = if delay == 0 { 0 } else { clock_ms.saturating_add(delay) }
+        dock.revision += 1
+        return true
+    }
+    if !dock.visible && dock.deadline != 0 && clock_ms >= dock.deadline {
+        dock.visible = true
+        dock.deadline = 0
+        dock.revision += 1
+        return true
+    }
+    false
+}
+
+pub fn pending_steer_dock_visible(dock: PendingSteerDock, thread_id: str,
+    pending: Option<protocol.Staged>) -> bool {
+    if !dock.visible || dock.thread != thread_id { return false }
+    let .Some(item) = pending else { return false }
+    dock.pending_id == item.id
+}
+
+pub fn pending_steer_dock_deadline(dock: PendingSteerDock) -> u64 {
+    if dock.pending_id.is_empty() || dock.visible { 0 } else { dock.deadline }
+}
+
+struct PendingSteerOverlay {
+    pub thread: str = ""
+    pub previous: Option<protocol.Staged> = .None
+    pub masked: bool = false
+    pub restored: bool = false
+    pub host_seq: u64 = 0
+}
+
+struct PendingSteerFlight {
+    pub token: u64 = 0
+    pub clear: bool = false
+    pub thread: str = ""
+    pub authority: FollowUpQueueAuthority = FollowUpQueueAuthority {}
+    pub config: str = ""
+    pub prompt: str = ""
+    pub segments: Option<str> = .None
+}
+
+struct PendingSteerRetry {
+    pub clear: bool = true
+    pub thread: str = ""
+    pub config: str = ""
+    pub prompt: str = ""
+    pub segments: Option<str> = .None
+}
+
+/// Host-fenced pending-steer requests. A clear hides the strip before the host
+/// answers and restores the previous message only when the request fails and
+/// no newer host message replaced it. A set never paints a provisional strip;
+/// the host broadcast remains the sole source of truth.
+pub struct PendingSteerController {
+    pub error: str = ""
+    pub error_serial: u64 = 0
+    pub revision: u64 = 0
+    priv overlays: Vec<PendingSteerOverlay> = []
+    priv flights: Vec<PendingSteerFlight> = []
+    priv retry: Option<PendingSteerRetry> = .None
+}
+
+pub fn pending_steer_controller_new() -> PendingSteerController {
+    PendingSteerController {}
+}
+
+priv fn pending_steer_overlay_index(ps: PendingSteerController, thread_id: str) -> Option<u64> {
+    for i in 0..ps.overlays.len() {
+        if ps.overlays[i].thread == thread_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn pending_steer_flight_active(ps: PendingSteerController, thread_id: str, clear: bool) -> bool {
+    for flight in ps.flights {
+        if flight.thread == thread_id && flight.clear == clear { return true }
+    }
+    false
+}
+
+priv fn pending_steer_host(c: Connection, thread_id: str) -> Option<protocol.Staged> {
+    if c.timeline.thread != thread_id { return .None }
+    c.timeline.pending_steer.clone()
+}
+
+priv fn pending_steer_reply_error(reply: Receipt) -> str {
+    let message = reply.explanation()
+    if !message.is_empty() { return message.to_owned() }
+    if reply.error.is_empty() { return "unavailable" }
+    reply.error.clone()
+}
+
+priv fn pending_steer_fail(mut ps: PendingSteerController, message: str,
+    retry: PendingSteerRetry) {
+    ps.error = if message.is_empty() { "unavailable" } else { message.clone() }
+    ps.error_serial += 1
+    ps.retry = .Some(retry.clone())
+    ps.revision += 1
+}
+
+priv fn pending_steer_action_error(c: Connection, operation: str) -> str {
+    if c.phase != .Live { return "offline" }
+    if !c.permits(operation) { return "permission_denied" }
+    "unavailable"
+}
+
+/// The visible pending steer for a thread after optimistic clear/restore.
+pub fn pending_steer_controller_effective(ps: PendingSteerController, c: Connection,
+    thread_id: str) -> Option<protocol.Staged> {
+    let host = pending_steer_host(c, thread_id)
+    let .Some(index) = pending_steer_overlay_index(ps, thread_id) else { return host }
+    let overlay = ps.overlays[index].clone()
+    if overlay.masked {
+        match host {
+            .Some(current) => {
+                if overlay.previous is .Some(previous) {
+                    if current.id != previous.id { return .Some(move current) }
+                }
+                return .None
+            }
+            .None => return .None
+        }
+    }
+    if overlay.restored {
+        match host {
+            .Some(current) => {
+                if overlay.previous is .Some(previous) {
+                    if current.id == previous.id { return .Some(move previous) }
+                }
+                return .Some(move current)
+            }
+            .None => return overlay.previous
+        }
+    }
+    host
+}
+
+pub fn pending_steer_controller_retry_available(ps: PendingSteerController, thread_id: str) -> bool {
+    if ps.retry is .Some(retry) { return retry.thread == thread_id }
+    false
+}
+
+pub fn pending_steer_controller_dismiss_error(mut ps: PendingSteerController) {
+    if ps.error.is_empty() && ps.retry is .None { return }
+    ps.error = ""
+    ps.retry = .None
+    ps.revision += 1
+}
+
+/// Prune optimistic overlays after the host publishes a newer pending steer,
+/// a null clear, or an event that supersedes a restored failure state.
+pub fn pending_steer_controller_sync(mut ps: PendingSteerController, c: Connection) {
+    let i = 0u64
+    while i < ps.overlays.len() {
+        let overlay = ps.overlays[i].clone()
+        let host = pending_steer_host(c, overlay.thread)
+        let seq = c.timeline.pending_steer_seq
+        let drop = false
+        if overlay.masked {
+            match host {
+                .Some(current) => {
+                    if overlay.previous is .Some(previous) {
+                        if current.id != previous.id { drop = true }
+                    }
+                }
+                .None => {
+                    if seq != overlay.host_seq && !pending_steer_flight_active(ps, overlay.thread, true) {
+                        drop = true
+                    }
+                }
+            }
+        } else if overlay.restored && seq != overlay.host_seq {
+            drop = true
+        }
+        if drop {
+            let _ = ps.overlays.try_remove(i)
+            ps.revision += 1
+        } else {
+            i += 1
+        }
+    }
+}
+
+/// Drop the strip immediately and send the host clear request. A failure
+/// restores the previous message unless a newer host message arrived.
+pub fn pending_steer_controller_clear(mut ps: PendingSteerController, mut c: Connection,
+    thread_id: str) -> bool {
+    if thread_id.is_empty() { return false }
+    let .Some(previous) = pending_steer_controller_effective(ps, c, thread_id) else { return false }
+    let message = pending_steer_action_error(c, "thread-steer-clear")
+    if c.phase != .Live || !c.permits("thread-steer-clear") {
+        pending_steer_fail(mut ps, message, PendingSteerRetry { clear: true, thread: thread_id.clone() })
+        return false
+    }
+    ps.error = ""
+    ps.retry = .None
+    let overlay = PendingSteerOverlay {
+        thread: thread_id.clone(), previous: .Some(previous), masked: true, restored: false,
+        host_seq: c.timeline.pending_steer_seq
+    }
+    if pending_steer_overlay_index(ps, thread_id) is .Some(index) {
+        ps.overlays[index] = move overlay
+    } else {
+        ps.overlays.push(move overlay)
+    }
+    ps.revision += 1
+    let path = "/api/threads/${protocol.encode_param(thread_id)}/steer/clear"
+    let token: Option<u64> = try c.request_json("thread-steer-clear", Command { path: move path, body: "{}" })
+    let .Some(token) = token else {
+        pending_steer_controller_drop_overlay(mut ps, thread_id)
+        pending_steer_fail(mut ps, "unavailable", PendingSteerRetry { clear: true, thread: thread_id.clone() })
+        return false
+    }
+    ps.flights.push(PendingSteerFlight {
+        token, clear: true, thread: thread_id.clone(), authority: followup_queue_authority(c)
+    })
+    ps.revision += 1
+    true
+}
+
+priv fn pending_steer_controller_drop_overlay(mut ps: PendingSteerController, thread_id: str) {
+    if pending_steer_overlay_index(ps, thread_id) is .Some(index) {
+        let _ = ps.overlays.try_remove(index)
+        ps.revision += 1
+    }
+}
+
+/// Forward a steer to the host without staging a provisional strip. The host
+/// pending-steer event remains authoritative for what the client shows.
+pub fn pending_steer_controller_set(mut ps: PendingSteerController, mut c: Connection,
+    thread_id: str, config: str, prompt: str, segments: Option<str>) -> bool {
+    if thread_id.is_empty() { return false }
+    let .Some(payload) = protocol.followup_queue_steer_set_payload(config, prompt, segments) else {
+        pending_steer_fail(mut ps, "invalid", PendingSteerRetry {
+            clear: false, thread: thread_id.clone(), config: config.clone(), prompt: prompt.clone(),
+            segments: segments.clone()
+        })
+        return false
+    }
+    let message = pending_steer_action_error(c, "thread-steer-set")
+    if c.phase != .Live || !c.permits("thread-steer-set") {
+        pending_steer_fail(mut ps, message, PendingSteerRetry {
+            clear: false, thread: thread_id.clone(), config: config.clone(), prompt: prompt.clone(),
+            segments: segments.clone()
+        })
+        return false
+    }
+    ps.error = ""
+    ps.retry = .None
+    let path = "/api/threads/${protocol.encode_param(thread_id)}/steer/set"
+    let token: Option<u64> = try c.request_json("thread-steer-set", Command { path: move path, body: payload })
+    let .Some(token) = token else {
+        pending_steer_fail(mut ps, "unavailable", PendingSteerRetry {
+            clear: false, thread: thread_id.clone(), config: config.clone(), prompt: prompt.clone(),
+            segments: segments.clone()
+        })
+        return false
+    }
+    ps.flights.push(PendingSteerFlight {
+        token, clear: false, thread: thread_id.clone(), authority: followup_queue_authority(c),
+        config: config.clone(), prompt: prompt.clone(), segments: segments.clone()
+    })
+    ps.revision += 1
+    true
+}
+
+/// Poll outstanding clear/set receipts against the current connection epoch.
+pub fn pending_steer_controller_update(mut ps: PendingSteerController, mut c: Connection) {
+    let i = 0u64
+    while i < ps.flights.len() {
+        let flight = ps.flights[i].clone()
+        if !followup_queue_authority_matches(flight.authority, c) {
+            let _ = ps.flights.try_remove(i)
+            ps.revision += 1
+            continue
+        }
+        let .Some(reply) = c.receipt(flight.token) else { i += 1; continue }
+        let _ = ps.flights.try_remove(i)
+        if reply.ok() {
+            ps.revision += 1
+            continue
+        }
+        let message = pending_steer_reply_error(reply)
+        if flight.clear {
+            let can_retry = false
+            if pending_steer_overlay_index(ps, flight.thread) is .Some(index) {
+                let previous = ps.overlays[index].previous.clone()
+                let host = pending_steer_host(c, flight.thread)
+                let newer = false
+                match host {
+                    .Some(current) => {
+                        if previous is .Some(prev) {
+                            if current.id != prev.id { newer = true }
+                        }
+                    }
+                    .None => ()
+                }
+                if newer {
+                    let _ = ps.overlays.try_remove(index)
+                } else {
+                    let has_previous = previous is .Some(_)
+                    ps.overlays[index].masked = false
+                    ps.overlays[index].restored = has_previous
+                    ps.overlays[index].host_seq = c.timeline.pending_steer_seq
+                    can_retry = has_previous
+                }
+            }
+            if can_retry {
+                pending_steer_fail(mut ps, message, PendingSteerRetry { clear: true, thread: flight.thread.clone() })
+            } else {
+                ps.error = if message.is_empty() { "unavailable" } else { message.clone() }
+                ps.error_serial += 1
+                ps.retry = .None
+                ps.revision += 1
+            }
+        } else {
+            let retry = PendingSteerRetry {
+                clear: false, thread: flight.thread.clone(), config: flight.config.clone(),
+                prompt: flight.prompt.clone(), segments: flight.segments.clone()
+            }
+            pending_steer_fail(mut ps, message, retry)
+        }
+    }
+}
+
+pub fn pending_steer_controller_retry(mut ps: PendingSteerController, mut c: Connection,
+    thread_id: str) -> bool {
+    let .Some(retry) = ps.retry.clone() else { return false }
+    if retry.thread != thread_id { return false }
+    if retry.clear { return pending_steer_controller_clear(mut ps, mut c, thread_id) }
+    pending_steer_controller_set(mut ps, mut c, thread_id, retry.config, retry.prompt, retry.segments)
+}
+
+/// Release outstanding receipts and overlays on a host generation reset.
+pub fn pending_steer_controller_reset(mut ps: PendingSteerController, mut c: Connection) {
+    for i in 0..ps.flights.len() {
+        let flight = ps.flights[i].clone()
+        if flight.token != 0 && followup_queue_authority_matches(flight.authority, c) {
+            c.release_read(flight.token)
+        }
+    }
+    ps.flights.clear()
+    ps.overlays.clear()
+    ps.retry = .None
+    ps.error = ""
+    ps.revision += 1
+}
+
+/// Issue a queued follow-up or a pending steer for the working thread. Both
+/// preserve the composer's rich segments and carry no credentials.
+pub fn pending_follow_up_issue(mut c: Connection, thread_id: str, config: str, prompt: str,
+    segments: Option<str>, behavior: str) -> Option<u64> {
+    if behavior == "queue" {
+        let .Some(payload) = protocol.followup_queue_queue_payload(thread_id, config, prompt, segments) else {
+            return .None
+        }
+        let token: Option<u64> = try c.call("queueThreadFollowUp", payload)
+        return token
+    }
+    if behavior != "steer" { return .None }
+    let .Some(payload) = protocol.followup_queue_steer_set_payload(config, prompt, segments) else {
+        return .None
+    }
+    let path = "/api/threads/${protocol.encode_param(thread_id)}/steer/set"
+    let token: Option<u64> = try c.request_json("thread-steer-set", Command { path: move path, body: payload })
+    token
+}

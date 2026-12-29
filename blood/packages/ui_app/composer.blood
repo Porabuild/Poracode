@@ -130,7 +130,9 @@ pub fn composer(s: Model, mut v: ui.View<Msg>, width: f32, draft: bool) {
     let after=if expanded {m.composer_draft_after} else {m.composer_reply_after}
     let first=if expanded {m.composer_draft_height} else {m.composer_reply_height}
     let line=if expanded {m.composer_draft_line} else {m.composer_reply_line}
-    let sending = s.media.transfer.busy() || (s.quick_drawing && s.quick.session.pending_form.is_some()) || (!s.quick_drawing && s.connection.sending && s.connection.sending_to == s.connection.timeline.thread)
+    let launch_active = !s.quick_drawing && s.connection.sending && s.connection.sending_to == s.connection.timeline.thread
+    let pending = s.media.transfer.busy() || (s.quick_drawing && s.quick.session.pending_form.is_some()) || launch_active
+    let sending = s.media.transfer.busy() || (s.quick_drawing && s.quick.session.pending_form.is_some()) || (launch_active && s.page != .Draft)
     v.col("compose", ui.Box { w: .Fixed(width), gap: if small && draft {4.0} else if small {14.0} else {6.0} }) { mut v =>
         let show_context=!draft && !small && s.context_visible()
         if show_context && s.context_window.expanded {context_dock(s,mut v,t,width)}
@@ -174,7 +176,7 @@ pub fn composer(s: Model, mut v: ui.View<Msg>, width: f32, draft: bool) {
                 } else {
                     let allowed = s.can_submit()
                     app_button(s,mut v, "send", s.catalog.text(if draft { "Launch thread" } else { "Send message" }), t,
-                        hero.Button { icon: .Some(.ArrowUp), disabled: !allowed, pending: sending, radius: if small { .Full } else { .Lg }, size:.Sm, icon_only: true }, .Submit,.Composer)
+                        hero.Button { icon: .Some(.ArrowUp), disabled: !allowed, pending: pending, radius: if small { .Full } else { .Lg }, size:.Sm, icon_only: true }, .Submit,.Composer)
                 }
             }
         }

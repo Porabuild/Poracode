@@ -1,0 +1,144 @@
+namespace ui_app
+
+/// No frame owns a second copy of the workspace. Rebuild only when a
+/// source has published or the user changes one of the compact filters.
+struct MobileListInputs {
+    bound:bool=false
+    owner:state.TreeAuthority=state.TreeAuthority {}
+    phase:state.Phase=.Disconnected
+    scopes:u64=0
+    revision:u64=0
+    links:u64=0
+    workspaces:u64=0
+    active:str=""
+    label:str=""
+    sort:state.SidebarRowsSortMode=.Updated
+    filter:Option<Vec<str>> = .None
+    done:bool=false
+    limit:u64=0
+    inline:bool=false
+}
+
+priv fn mobile_limit(s:Model) -> u64 {
+    let scope=if s.mobile_ui.flat_list_show_done {state.MOBILE_HOME_DONE_SCOPE} else {state.SIDEBAR_ROWS_FLAT_ID}
+    state.sidebar_rows_ui_limit(s.mobile_ui,scope,state.SIDEBAR_ROWS_FLAT_PAGE_SIZE)
+}
+
+fn Model.sync_mobile(mut s:Model) {
+    if s.surface!=.Browser && !s.mobile_new_thread_menu {return}
+    let current=s.mobile_inputs
+    if current.bound && state.tree_authority_matches(current.owner,s.connection) &&
+        current.revision==s.connection.revision && current.label==s.connection.label &&
+        current.phase==s.connection.phase && current.scopes==s.connection.scopes &&
+        current.active==s.selected_project && current.links==s.links.generation &&
+        current.workspaces==s.workspaces.filter.revision && current.sort==s.mobile_sort &&
+        current.filter==s.mobile_ui.flat_filter && current.limit==mobile_limit(s) &&
+        current.done==s.mobile_ui.flat_list_show_done && current.inline==s.mobile_new_thread_inline {return}
+    s.refresh_mobile()
+}
+
+/// Rebuild the compact home list, More sheet and New-thread models from the
+/// active connection and client UI state. Called outside draw so steady
+/// frames never allocate.
+pub fn Model.refresh_mobile(mut s: Model) {
+    if s.mobile_inputs.bound && !state.tree_authority_matches(s.mobile_inputs.owner,s.connection) {
+        s.mobile_ui=state.sidebar_rows_ui_state()
+        s.mobile_pages=state.mobile_pages_new()
+        s.mobile_notes_picker=false
+        s.mobile_new_thread_menu=false
+    }
+    s.mobile_inputs=MobileListInputs {
+        bound:true,owner:state.tree_authority_capture(s.connection),phase:s.connection.phase,
+        scopes:s.connection.scopes,revision:s.connection.revision,links:s.links.generation,
+        workspaces:s.workspaces.filter.revision,sort:s.mobile_sort,label:s.connection.label.clone(),
+        active:s.selected_project.clone(),filter:s.mobile_ui.flat_filter.clone(),
+        done:s.mobile_ui.flat_list_show_done,limit:mobile_limit(s),inline:s.mobile_new_thread_inline
+    }
+    let spaces:Vec<state.SidebarRowsWorkspace>=[]
+    for group in s.workspaces.filter.names {
+        spaces.push(state.SidebarRowsWorkspace {id:group.id.clone(),name:group.name.clone()})
+    }
+    let space=s.workspaces.filter.current(true)
+    let projects: Vec<state.SidebarRowsProject> = []
+    let threads: Vec<state.SidebarRowsThread> = []
+    for project in s.connection.workspace.projects {
+        projects.push(state.sidebar_rows_project_from_state(project))
+    }
+    for thread in s.connection.workspace.threads {
+        threads.push(state.sidebar_rows_thread_from_state(thread))
+    }
+    let runtime: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    for project in projects {
+        if !project.remote_server.is_empty() {
+            let status = if s.connection.phase == .Live { "online" } else { "error" }
+            runtime.insert(project.remote_server.clone(), status)
+        }
+    }
+    let server_labels: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    if !s.connection.label.is_empty() {
+        for project in projects {
+            if !project.remote_server.is_empty() {
+                server_labels.insert(project.remote_server.clone(), s.connection.label.clone())
+            }
+        }
+    }
+    let input = state.MobileHomeInput {
+        projects: projects.clone(),
+        threads,
+        workspaces:move spaces,
+        home_scope_enabled:true,
+        compact_workspace_filter:if space.is_empty() {.None} else {.Some(space.to_owned())},
+        runtime,
+        server_labels,
+        sort_mode: s.mobile_sort,
+        live_background_thread_ids: [],
+        now_ms: s.connection.wall_ms,
+    }
+    s.mobile_home = state.mobile_home_model(input, s.mobile_ui)
+
+    let browser_runtime = s.surface == .Browser
+    let has_server = !s.connection.host_id.is_empty() || !s.connection.label.is_empty()
+    let advertised=if s.connection.descriptor is .Some(host) {host.browser_forward!=.Some(false)} else {false}
+    let browser_available = advertised && s.connection.permits("browser-state")
+    let profile_pinned = state.mobile_link_pinned(s.links, "settings:profile")
+    let connections_pinned = state.mobile_link_pinned(s.links, "settings:remoteServers")
+    let current_project = if s.selected_project.is_empty() { "" } else { s.selected_project.clone() }
+    let terminal_project = state.mobile_terminal_project(s.connection.workspace.projects, current_project)
+    s.mobile_more = state.mobile_more_model(state.MobileMoreInput {
+        browser_runtime,
+        has_server,
+        has_project: terminal_project is .Some(_),
+        browser_available,
+        profile_pinned,
+        connections_pinned,
+    })
+
+    let active: Vec<state.SidebarRowsProject> = []
+    for project in projects {
+        if state.sidebar_rows_is_home_project(project) || project.disabled { continue }
+        if !project.remote_server.is_empty() && s.connection.phase != .Live { continue }
+        active.push(project.clone())
+    }
+    s.mobile_new_thread = state.mobile_new_thread_model(state.MobileNewThreadInput {
+        inline: s.mobile_new_thread_inline,
+        can_open_as_panel: s.connection.phase == .Live,
+        active_projects: active,
+    })
+}
+
+fn mobile_empty(s: Model, mut v: ui.View<Msg>, model: state.MobileHomeModel, t: hero.theme.Theme) {
+    v.col("empty", ui.Box {
+        h: .Fixed(280.0), align: .Center, justify: .Center, gap: 8.0, pad: ui.Insets.xy(16.0, 0.0),
+    }) { mut v =>
+        v.describe_live_polite()
+        draw_icon(mut v, "icon", .Inbox, 16.0, t.muted, "")
+        hero.text(mut v, "title", s.catalog.text(model.empty_title), t, hero.Text {
+            size: 14.0, face: ui.FACE_SEMIBOLD, width: .Fill, align: .Center,
+        })
+        if model.empty_show_detail && !model.empty_detail.is_empty() {
+            hero.text(mut v, "detail", s.catalog.text(model.empty_detail), t, hero.Text {
+                size: 12.0, muted: true, width: .Fill, align: .Center, line_height: 18.0,
+            })
+        }
+    }
+}

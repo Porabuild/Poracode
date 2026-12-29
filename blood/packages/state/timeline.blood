@@ -52,7 +52,11 @@ pub struct Timeline {
     pub warning: str = ""
     pub warning_presentation: str = ""
     pub pending_steer: Option<protocol.Staged> = .None
+    /// Sequence of the newest host pending-steer event applied to this view.
+    pub pending_steer_seq: u64 = 0
     pub followups: Option<protocol.QueueState> = .None
+    /// Sequence of the newest host queue event applied to this view.
+    pub followup_seq: u64 = 0
     pub last_top: Option<u64> = .None
     pub latest: Option<u64> = .None
     pub pending_time: bool = false

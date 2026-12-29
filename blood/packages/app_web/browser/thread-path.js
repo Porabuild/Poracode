@@ -53,5 +53,5 @@ export function documentTarget(address, base) {
 
 export function finishThreadTarget(target, win) {
   if (target && win.location.pathname === target.path)
-    win.history.replaceState(null, "", target.homePath);
+    win.history.replaceState(win.history.state ?? null, "", target.homePath);
 }

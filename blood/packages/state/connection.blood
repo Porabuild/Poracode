@@ -77,6 +77,9 @@ pub struct Connection {
     priv windows_agents_seq:u64=0
     priv wsl_agents_seq:u64=0
     priv project_seq: u64 = 0
+    // A snapshot, its final catalog page and a bounded acknowledgement can
+    // all update projects at the same stream cursor.
+    priv project_generation: u64 = 0
     priv schedules_seq:u64=0
     priv schedule_notice:Option<str> = .None
     priv thread_seq: u64 = 0
@@ -457,6 +460,7 @@ fn Connection.finish_response(mut s:Connection,op:str,path:str,move started:str,
             s.cursor = next.seq
             s.origin = next.origin.clone()
             s.workspace = move next
+            s.project_generation += 1
             s.demand.tree_revision = 0
             s.first_pages(std.json.Cursor.new(data))?
             s.project_seq = s.cursor
@@ -529,6 +533,7 @@ fn Connection.finish_response(mut s:Connection,op:str,path:str,move started:str,
                 let row = std.json.Cursor.new(data)
                 if row.opt_field("projects")? is .Some(rows) {
                     s.workspace.projects = project_list(rows)?
+                    s.project_generation += 1
                     s.workspace.index_threads()
                     s.revision += 1
                 } else { s.reconnect(true)? }

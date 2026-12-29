@@ -3,6 +3,7 @@ namespace ui_app
 pub fn Model.track_controls(mut s: Model, scene: ui.Scene<Msg>) {
     if !s.quick_drawing {
         if !s.area_sizes.is_empty() {s.area_sizes.retain {size=>scene.slab.v.decl.find(size.owner).is_some()}}
+        s.workspace_phone=compact(s.surface,scene.slab.v.vw)
         if s.ports.open {s.ports.set_size(compact(s.surface,scene.slab.v.vw),s.catalog)}
         if s.navigation.expanded_overlay && (scene.slab.v.vw>=890.0 || compact(s.surface,scene.slab.v.vw)) {
             s.navigation.expanded_overlay=false
@@ -62,6 +63,29 @@ pub fn Model.track_controls(mut s: Model, scene: ui.Scene<Msg>) {
                 if scene.rect_of(header) is .Some(rect) {s.usage_prefs_ui.about_anchor=rect}
             }
         }
+    }
+    if s.page==.Settings && s.directory.active=="workspaces" && !s.directory.suspended {
+        let root=ui.Id.root().child("surface").child("settings").child("detail").child("page")
+            .child("workspaces").child("projects").child("group")
+        let anchors: Vec<WorkspaceProjectAnchor> = []
+        for i in 0..s.workspaces.rows.len() {
+            let id=s.workspaces.rows[i].id.clone()
+            let control=root.index(i).child("workspace-option").child("action")
+            if scene.rect_of(control) is .Some(rect) {
+                anchors.push(WorkspaceProjectAnchor { id, rect })
+            }
+        }
+        s.workspaces_ui.project_anchors = move anchors
+    } else {
+        s.workspaces_ui.project_anchors.clear()
+    }
+    if s.page != .Settings {
+        let sidebar=ui.Id.root().child("surface").child("workspace").child("sidebar")
+        let wide=sidebar.child("workspace").child("visible-caption")
+        let short=sidebar.child("footer").child("workspace").child("action")
+        if scene.rect_of(wide) is .Some(rect) {s.workspaces_ui.switcher_anchor=rect}
+        else if scene.rect_of(short) is .Some(rect) {s.workspaces_ui.switcher_anchor=rect}
+        else {s.workspaces_ui.switcher_open=false}
     }
     if !s.quick_drawing {s.news_focus(scene)}
     s.keys.focus = scene.focused()

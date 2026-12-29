@@ -16,6 +16,7 @@ pub struct Project {
 pub struct Thread {
     pub id: str
     pub project: str
+    pub workspace_id:str=""
     pub title: str
     pub provider: str
     pub directories: protocol.WorkspaceRead = protocol.WorkspaceRead {}
@@ -82,7 +83,7 @@ pub fn project(row: std.json.Cursor) -> Project fails { std.json.Bad, protocol.R
 
 pub fn thread(row: std.json.Cursor) -> Thread fails { std.json.Bad, protocol.Rejection } {
     Thread {
-        id: protocol.required(row, "id")?, project: row.str_or("projectId", "")?
+        id: protocol.required(row, "id")?, project: row.str_or("projectId", "")?,workspace_id:row.opt_str("workspaceId")? ?? ""
         title: row.str_or("title", "")?, provider: row.str_or("agentKind", "")?
         directories: protocol.workspace_read(row)?
         done: row.bool_or("done", false)?, archived: row.bool_or("archived", false)?, starred: row.bool_or("starred", false)?

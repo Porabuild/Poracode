@@ -1,0 +1,463 @@
+namespace state
+
+priv fn mhs_project(id: str, name: str) -> SidebarRowsProject {
+    SidebarRowsProject { id: id.clone(), name: name.clone(), workspace_id: "w1", location_kind: "windows" }
+}
+
+priv fn mhs_remote(id: str, name: str, server: str) -> SidebarRowsProject {
+    let project = mhs_project(id, name)
+    project.remote_server = server.clone()
+    project.remote_id = "rp-1"
+    project.location_kind = "posix"
+    move project
+}
+
+priv fn mhs_thread(id: str, project: str, updated: str) -> SidebarRowsThread {
+    SidebarRowsThread {
+        id: id.clone(), project_id: project.clone(), title: "Thread $id", status: "inactive",
+        created_at: updated.clone(), updated_at: updated.clone(),
+    }
+}
+
+priv fn mhs_input(projects: Vec<SidebarRowsProject>, threads: Vec<SidebarRowsThread>) -> MobileHomeInput {
+    let list: Vec<SidebarRowsWorkspace> = [SidebarRowsWorkspace { id: "w1", name: "Main" }]
+    MobileHomeInput {
+        projects: projects.clone(), threads: threads.clone(), workspaces: list, home_scope_enabled: false,
+        sort_mode: .Updated, now_ms: 1786356000000i64,
+    }
+}
+
+priv fn mhs_ui() -> SidebarRowsUiState {
+    let ui = sidebar_rows_ui_state()
+    ui.active_workspace = "w1"
+    move ui
+}
+
+priv fn mhs_ids(model: MobileHomeModel) -> Vec<str> {
+    let out: Vec<str> = []
+    for row in model.rows { out.push(row.thread_id.clone()) }
+    move out
+}
+
+priv fn mhs_runtime(server: str, status: str) -> std.OrderedMap<str, str> {
+    let map: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    map.insert(server.clone(), status.clone())
+    move map
+}
+
+test "compact home lists active threads flat without done grouping or section labels" {
+    let project = mhs_project("local-1", "Poracode")
+    let a = mhs_thread("a", "local-1", "2026-08-01T10:00:00.000Z")
+    let b = mhs_thread("b", "local-1", "2026-08-02T10:00:00.000Z")
+    b.done = true
+    let w1 = mhs_thread("w1", "local-1", "2026-08-03T10:00:00.000Z")
+    w1.worktree_path = "/wt"
+    let w2 = mhs_thread("w2", "local-1", "2026-08-04T10:00:00.000Z")
+    w2.worktree_path = "/wt"
+    let g1 = mhs_thread("g1", "local-1", "2026-08-05T10:00:00.000Z")
+    g1.group_id = "g"
+    let g2 = mhs_thread("g2", "local-1", "2026-08-06T10:00:00.000Z")
+    g2.group_id = "g"
+    let threads: Vec<SidebarRowsThread> = [a, b, w1, w2, g1, g2]
+    let model = mobile_home_model(mhs_input([project], threads), mhs_ui())
+    assert mhs_ids(model) == ["g2", "g1", "w2", "w1", "a"]
+    assert model.rows.len() == 5
+    for row in model.rows {
+        assert row.key.starts_with("thread:")
+        assert row.thread_id != "b"
+    }
+    assert model.done_thread_count == 1
+}
+
+test "compact home puts starred first and honors created and manual sort modes" {
+    let project = mhs_project("local-1", "Poracode")
+    let old = mhs_thread("old", "local-1", "2026-08-01T10:00:00.000Z")
+    old.created_at = "2026-08-09T10:00:00.000Z"
+    let fresh = mhs_thread("new", "local-1", "2026-08-08T10:00:00.000Z")
+    fresh.created_at = "2026-08-02T10:00:00.000Z"
+    let pin = mhs_thread("pin", "local-1", "2026-07-01T10:00:00.000Z")
+    pin.starred = true
+    let input = mhs_input([project.clone()], [old.clone(), fresh.clone(), pin.clone()])
+    let model = mobile_home_model(input, mhs_ui())
+    assert mhs_ids(model) == ["pin", "new", "old"]
+    assert model.gap_thread_id == "new"
+    assert model.rows[0].gap_before == false && model.rows[1].gap_before == true && model.rows[2].gap_before == false
+
+    let created_input = mhs_input([project.clone()], [old.clone(), fresh.clone(), pin.clone()])
+    created_input.sort_mode = .Created
+    let created = mobile_home_model(created_input, mhs_ui())
+    assert mhs_ids(created) == ["pin", "old", "new"]
+
+    let manual_input = mhs_input([project], [old, fresh, pin])
+    manual_input.sort_mode = .Manual
+    let manual = mobile_home_model(manual_input, mhs_ui())
+    assert mhs_ids(manual) == ["pin", "old", "new"]
+}
+
+test "compact home shows only done threads newest first and keeps the compose target" {
+    let project = mhs_project("local-1", "Poracode")
+    let live = mhs_thread("live", "local-1", "2026-08-09T10:00:00.000Z")
+    let d1 = mhs_thread("d1", "local-1", "2026-08-01T10:00:00.000Z")
+    d1.done = true
+    let d2 = mhs_thread("d2", "local-1", "2026-08-02T10:00:00.000Z")
+    d2.done = true
+    let ui = mhs_ui()
+    ui.flat_list_show_done = true
+    let model = mobile_home_model(mhs_input([project], [live, d1, d2]), ui)
+    assert mhs_ids(model) == ["d2", "d1"]
+    assert model.compose_project == "local-1"
+}
+
+test "compact home applies the project filter to active and done views" {
+    let first = mhs_project("local-1", "Poracode")
+    let second = mhs_project("local-2", "Side Project")
+    let a = mhs_thread("a", "local-1", "2026-08-01T10:00:00.000Z")
+    let b = mhs_thread("b", "local-2", "2026-08-02T10:00:00.000Z")
+    let d = mhs_thread("d", "local-2", "2026-08-03T10:00:00.000Z")
+    d.done = true
+    let threads: Vec<SidebarRowsThread> = [a, b, d]
+    let ui = mhs_ui()
+    let _ = mobile_home_set_project(mut ui, "local-2")
+    let active = mobile_home_model(mhs_input([first.clone(), second.clone()], threads), ui)
+    assert mhs_ids(active) == ["b"]
+    let done_ui = mhs_ui()
+    let _ = mobile_home_set_project(mut done_ui, "local-2")
+    let _ = mobile_home_set_done(mut done_ui, true)
+    let done = mobile_home_model(mhs_input([first, second], threads), done_ui)
+    assert mhs_ids(done) == ["d"]
+}
+
+test "compact home explains an empty list for each view" {
+    let first = mhs_project("local-1", "Poracode")
+    let second = mhs_project("local-2", "Side Project")
+    let done = mhs_thread("d", "local-1", "2026-08-03T10:00:00.000Z")
+    done.done = true
+    let input = mhs_input([first.clone(), second.clone()], [done])
+    let model = mobile_home_model(input, mhs_ui())
+    assert model.empty && model.empty_title == MOBILE_HOME_EMPTY_ACTIVE
+    assert model.empty_detail == MOBILE_HOME_DETAIL_DONE && model.empty_show_detail
+
+    let ui = mhs_ui()
+    let _ = mobile_home_set_project(mut ui, "local-2")
+    let filtered = mobile_home_model(mhs_input([first.clone(), second.clone()], [mhs_thread("d", "local-1", "2026-08-03T10:00:00.000Z")]), ui)
+    assert filtered.empty_title == MOBILE_HOME_EMPTY_FILTERED
+    assert filtered.empty_detail == MOBILE_HOME_DETAIL_FILTER
+
+    let done_ui = mhs_ui()
+    let _ = mobile_home_set_project(mut done_ui, "local-2")
+    let _ = mobile_home_set_done(mut done_ui, true)
+    let done_filtered = mobile_home_model(mhs_input([first.clone(), second.clone()], [mhs_thread("d", "local-1", "2026-08-03T10:00:00.000Z")]), done_ui)
+    assert done_filtered.empty_title == MOBILE_HOME_EMPTY_DONE
+    assert done_filtered.empty_detail == MOBILE_HOME_DETAIL_FILTER && done_filtered.empty_show_detail
+
+    let empty_ui = mhs_ui()
+    let _ = mobile_home_set_done(mut empty_ui, true)
+    let none = mobile_home_model(mhs_input([first, second], []), empty_ui)
+    assert none.empty_title == MOBILE_HOME_EMPTY_DONE
+    assert !none.empty_show_detail && none.empty_detail.is_empty()
+}
+
+test "compact home pages long active lists behind See more" {
+    let project = mhs_project("local-1", "Poracode")
+    let threads: Vec<SidebarRowsThread> = []
+    for i in 0..25u64 {
+        let minute = if i < 10 { "0$i" } else { "$i" }
+        threads.push(mhs_thread("t$i", "local-1", "2026-08-01T10:$minute:00.000Z"))
+    }
+    let ui = mhs_ui()
+    let first = mobile_home_model(mhs_input([project.clone()], threads), ui)
+    assert first.rows.len() == 20 && first.hidden_count == 5
+    let _ = mobile_home_reveal_more(mut ui, false)
+    let second = mobile_home_model(mhs_input([project], threads), ui)
+    assert second.rows.len() == 25 && second.hidden_count == 0
+    assert ui.thread_list_limits.contains(SIDEBAR_ROWS_FLAT_ID)
+}
+
+test "compact home pages the Done view on its own and keeps starred rows past the limit" {
+    let project = mhs_project("local-1", "Poracode")
+    let threads: Vec<SidebarRowsThread> = []
+    for i in 0..25u64 {
+        let minute = if i < 10 { "0$i" } else { "$i" }
+        let row = mhs_thread("d$i", "local-1", "2026-08-01T10:$minute:00.000Z")
+        row.done = true
+        threads.push(move row)
+    }
+    let starred = mhs_thread("old-star", "local-1", "2026-01-01T10:00:00.000Z")
+    starred.done = true
+    starred.starred = true
+    threads.push(starred)
+    let ui = mhs_ui()
+    ui.flat_list_show_done = true
+    let first = mobile_home_model(mhs_input([project.clone()], threads), ui)
+    assert first.rows.len() == 20
+    let present = false
+    for row in first.rows { if row.thread_id == "old-star" { present = true } }
+    assert present
+    let _ = mobile_home_reveal_more(mut ui, true)
+    let second = mobile_home_model(mhs_input([project], threads), ui)
+    assert second.rows.len() == 26
+    assert !ui.thread_list_limits.contains(SIDEBAR_ROWS_FLAT_ID)
+}
+
+test "compact home points at Done when every thread is done" {
+    let project = mhs_project("local-1", "Poracode")
+    let done = mhs_thread("d", "local-1", "2026-08-03T10:00:00.000Z")
+    done.done = true
+    let model = mobile_home_model(mhs_input([project], [done]), mhs_ui())
+    assert model.empty_title == MOBILE_HOME_EMPTY_ACTIVE
+    assert model.empty_detail == MOBILE_HOME_DETAIL_DONE
+    assert model.empty_title != MOBILE_HOME_EMPTY_NONE
+}
+
+test "compact home keeps cached threads from unavailable machines and targets a reachable project" {
+    let local = mhs_project("local-1", "Poracode")
+    let remote = mhs_remote("remote-1", "Mac Poracode", "desktop-1")
+    let p1 = mhs_thread("p1", "local-1", "2026-08-01T10:00:00.000Z")
+    let r1 = mhs_thread("r1", "remote-1", "2026-08-03T10:00:00.000Z")
+    r1.remote_server = "desktop-1"
+    r1.remote_id = "r1"
+    let input = mhs_input([local, remote], [p1, r1])
+    input.runtime = mhs_runtime("desktop-1", "error")
+    let model = mobile_home_model(input, mhs_ui())
+    assert mhs_ids(model) == ["r1", "p1"]
+    assert model.rows[0].project_name == "Mac Poracode" && model.rows[0].remote
+    assert model.compose_project == "local-1"
+}
+
+test "mobile More sheet keeps the nightly order and enables paired offline destinations" {
+    let full = mobile_more_model(MobileMoreInput {
+        browser_runtime: true, has_server: true, has_project: true,
+        browser_available: true, profile_pinned: false, connections_pinned: false,
+    })
+    assert full.profile && full.usage && full.connections && full.projects && full.browser
+    assert full.ports && full.notes && full.terminal && full.settings
+    assert !full.remote_tools_disabled
+    assert full.profile_enabled && full.usage_enabled && full.connections_enabled
+    assert full.projects_enabled && full.browser_enabled && full.ports_enabled
+    assert full.notes_enabled && full.terminal_enabled && full.settings_enabled
+
+    let pinned = mobile_more_model(MobileMoreInput {
+        browser_runtime: true, has_server: true, has_project: true,
+        browser_available: false, profile_pinned: true, connections_pinned: true,
+    })
+    assert !pinned.profile && !pinned.connections && !pinned.browser && pinned.ports
+
+    let unpaired = mobile_more_model(MobileMoreInput { browser_runtime: true })
+    assert unpaired.remote_tools_disabled
+    assert !unpaired.projects && !unpaired.browser && !unpaired.ports
+    assert unpaired.connections_enabled && unpaired.settings_enabled
+    assert !unpaired.ports_enabled && !unpaired.notes_enabled
+}
+
+test "mobile New thread model keeps inline label pairs flat projects and drag payloads" {
+    let alpha = mhs_project("p1", "Alpha")
+    let beta = mhs_remote("p2", "Beta", "desktop-1")
+    let default_model = mobile_new_thread_model(MobileNewThreadInput { active_projects: [alpha.clone(), beta.clone()] })
+    assert default_model.label_count == 1 && !default_model.inline
+    assert default_model.open_as_panel && default_model.open_as_panel_enabled
+    assert !default_model.show_select_project_heading
+    assert default_model.projects.len() == 2
+    assert default_model.projects[0].name == "Alpha" && default_model.projects[1].name == "Beta"
+    assert mobile_new_thread_selected_project(default_model, 1) is .Some(id) && id == "p2"
+
+    let inline = mobile_new_thread_model(MobileNewThreadInput {
+        inline: true, can_open_as_panel: false, active_projects: [alpha, beta],
+    })
+    assert inline.label_count == 2 && inline.inline
+    assert inline.open_as_panel && !inline.open_as_panel_enabled
+
+    let menu_drag = mobile_new_thread_drag(true, "p2")
+    assert menu_drag.id == "new-thread-menu:p2"
+    assert menu_drag.kind == "new-thread" && menu_drag.project_id == "p2"
+    let button_drag = mobile_new_thread_drag(false, "p1")
+    assert button_drag.id == "new-thread:p1" && button_drag.project_id == "p1"
+}
+
+priv fn mhs_state_project(id: str, name: str, remote: str) -> Project {
+    let raw = if remote.is_empty() {
+        "{\"id\":\"$id\",\"name\":\"$name\"}"
+    } else {
+        "{\"id\":\"$id\",\"name\":\"$name\",\"remoteServerId\":\"$remote\"}"
+    }
+    let location = if remote.is_empty() {
+        "{\"kind\":\"posix\",\"path\":\"/repo\"}"
+    } else {
+        "{\"kind\":\"posix\",\"path\":\"/repo\",\"remoteServerId\":\"$remote\"}"
+    }
+    Project { id: id.clone(), name: name.clone(), path: "/repo", location: move location, raw: move raw }
+}
+
+test "mobile workspace tabs derive effective git context and keyboard lift" {
+    let mut_state = mobile_workspace_state()
+    let _ = mobile_workspace_show_git(mut mut_state, "project-1", "/one/worktree")
+    let _ = mobile_workspace_show_files(mut mut_state, MobileFilesContext { project_id: "project-2", project_name: "Two", worktree_path: "/two/worktree", root_label: "main" })
+    assert mut_state.tab == .Files
+    let active = mobile_workspace_active_context(mut_state) ?? MobileFilesContext {}
+    assert active.project_id == "project-2" && active.root_label == "main"
+    let _ = mobile_workspace_select_tab(mut mut_state, false)
+    assert mut_state.tab == .Git
+    let git = mobile_workspace_effective_git(mut_state) ?? MobileGitContext {}
+    assert git.project_id == "project-2" && git.worktree_path == "/two/worktree"
+    assert mut_state.git is .Some(stored) && stored.project_id == "project-2"
+    let _ = mobile_workspace_select_tab(mut mut_state, true)
+    assert mut_state.tab == .Files
+
+    let keyboard = mobile_workspace_state()
+    keyboard.keyboard_remembered = 340
+    assert mobile_workspace_keyboard_lift(keyboard) == 0
+    assert mobile_workspace_keyboard_focus(mut keyboard, true) == 340
+    assert mobile_workspace_keyboard_focus(mut keyboard, false) == 0
+    assert mobile_workspace_keyboard_measured(mut keyboard, 340) == 340
+    assert mobile_workspace_keyboard_focus(mut keyboard, true) == 340
+    assert mobile_workspace_keyboard_measured(mut keyboard, 0) == 0
+    assert !keyboard.input_focused
+
+    let closing = mobile_workspace_state()
+    let _ = mobile_workspace_show_git(mut closing, "project-1", "/one/worktree")
+    closing.git_overlay_open = true
+    assert mobile_workspace_close(mut closing)
+    assert closing.git.is_none() && closing.files.is_none() && !closing.git_overlay_open
+}
+
+test "mobile Notes target selects projects offline and switches scope" {
+    let first = mhs_state_project("remote:desktop-1:project:project-1", "Poracode", "desktop-1")
+    let second = mhs_state_project("remote:desktop-1:project:project-2", "Website", "desktop-1")
+    let home = mhs_state_project("__lightcode_home__", "Home", "")
+    let page = mobile_pages_new()
+    page.page = .Notes
+    let target = mobile_notes_target([first.clone(), second.clone(), home.clone()], first.id, "", true)
+    assert target.available && target.project_id == first.id
+    assert target.project_name == "Poracode" && target.remote && target.offline_cached
+    let selected = mobile_notes_target([first.clone(), second.clone(), home.clone()], first.id, second.id, true)
+    assert selected.project_id == second.id && selected.project_name == "Website"
+    assert mobile_notes_select(mut page, [first.clone(), second.clone(), home.clone()], second.id)
+    assert page.notes_project == second.id
+    assert !mobile_notes_select(mut page, [first, second, home.clone()], home.id)
+    let missing = mobile_notes_target([], "", "", true)
+    assert !missing.available && missing.project_id.is_empty()
+    assert mobile_page_covered(MobilePageCover { review_open: true }) && mobile_page_covered(MobilePageCover { pull_requests_overlay: true })
+    assert !mobile_page_covered(MobilePageCover {})
+
+    let pages = mobile_pages_new()
+    assert mobile_pages_open_project_settings(mut pages, "proj-1", "worktrees")
+    assert pages.page == .ProjectSettings && pages.project_settings_id == "proj-1"
+    assert mobile_pages_close_project_settings(mut pages)
+    assert pages.page == .None && pages.project_settings_id.is_empty()
+    assert mobile_pages_open_workspace(mut pages)
+    let _ = mobile_workspace_show_git(mut pages.workspace, "proj-1", "/repo")
+    assert pages.page == .Workspace
+    assert mobile_pages_close_workspace(mut pages)
+    assert pages.page == .None && pages.workspace.git.is_none()
+}
+
+test "compact subagent mounts once and owns the parent reader" {
+    let state = mobile_subagent_state()
+    let context = mobile_subagent_context("thread-1", "parent-1")
+    let effects = mobile_subagent_enter(mut state, MobileSubagentOpen { context: .Some(context.clone()), item_present: true })
+    assert effects.retained_reader && effects.retain_thread == "thread-1"
+    assert state.retain_count == 1 && state.load_count == 0 && state.status == .Ready
+    let again = mobile_subagent_enter(mut state, MobileSubagentOpen { context: .Some(context.clone()), item_present: true })
+    assert !again.retained_reader && again.load_item.is_none()
+    assert state.retain_count == 1 && state.load_count == 0
+    let _ = mobile_subagent_dismiss(mut state)
+    assert state.release_count == 1 && !state.active && state.reader_thread.is_empty()
+}
+
+test "compact subagent keeps a missing context as a Back-dismissable unavailable page" {
+    let state = mobile_subagent_state()
+    let effects = mobile_subagent_enter(mut state, MobileSubagentOpen { context: .None, thread_known: false })
+    assert state.active && state.status == .MissingContext && !state.retryable
+    assert state.context.is_none() && effects.retained_reader == false
+    assert !mobile_subagent_pop(mut state)
+    let _ = mobile_subagent_dismiss(mut state)
+    assert !state.active && state.status == .Idle
+}
+
+test "compact subagent keeps a temporarily missing owner recoverable instead of auto-popping" {
+    let state = mobile_subagent_state()
+    let context = mobile_subagent_context("remote:desktop-1:thread:thread-1", "parent-1")
+    let effects = mobile_subagent_enter(mut state, MobileSubagentOpen { context: .Some(context), thread_known: false })
+    assert state.active && state.status == .Unavailable && state.retryable
+    assert effects.load_item.is_none() && state.release_count == 0
+    let retried = mobile_subagent_retry(mut state, MobileSubagentRetryInput {})
+    assert state.retain_count == 1 && retried.load_item is .Some(_)
+    assert state.status == .Loading
+}
+
+test "compact subagent pages older targets through bounded history before showing them" {
+    let state = mobile_subagent_state()
+    let context = mobile_subagent_context("thread-1", "parent-1")
+    let effects = mobile_subagent_enter(mut state, MobileSubagentOpen { context: .Some(context) })
+    let .Some(read) = effects.load_item.clone() else { assert false; return }
+    assert read.thread_id == "thread-1" && read.parent_item_id == "parent-1"
+    assert state.status == .Loading && state.load_count == 1
+    assert mobile_subagent_load_result(mut state, read.generation, read.token, true)
+    assert state.status == .Ready && state.item_present && state.pending.is_none()
+}
+
+test "compact subagent shows an exhausted target without starting an unrelated read" {
+    let state = mobile_subagent_state()
+    let context = mobile_subagent_context("thread-1", "parent-1")
+    let effects = mobile_subagent_enter(mut state, MobileSubagentOpen { context: .Some(context) })
+    let .Some(read) = effects.load_item.clone() else { assert false; return }
+    assert mobile_subagent_load_result(mut state, read.generation, read.token, false)
+    assert state.status == .Exhausted && !state.retryable
+    assert state.load_count == 1 && state.pending.is_none()
+}
+
+test "compact subagent waits for authoritative hydration after void reader resolution" {
+    let state = mobile_subagent_state()
+    let context = mobile_subagent_context("thread-1", "parent-1")
+    let effects = mobile_subagent_enter(mut state, MobileSubagentOpen { context: .Some(context), hydration_pending: true })
+    assert state.status == .WaitingHydration && effects.wait_hydration
+    assert state.load_count == 0 && effects.load_item.is_none()
+    let ready = mobile_subagent_reader_ready(mut state, .Void, false)
+    assert state.status == .WaitingHydration && ready.load_item.is_none()
+    assert state.load_count == 0
+    let hydrated = mobile_subagent_hydration(mut state, MobileSubagentHydration {})
+    let .Some(read) = hydrated.load_item.clone() else { assert false; return }
+    assert state.load_count == 1
+    assert mobile_subagent_load_result(mut state, read.generation, read.token, true)
+    assert state.status == .Ready
+}
+
+test "compact subagent cancels a past-window read on target switch and reuses the owning reader" {
+    let state = mobile_subagent_state()
+    let first = mobile_subagent_context("thread-1", "parent-1")
+    let second = mobile_subagent_context("thread-1", "parent-2")
+    let initial = mobile_subagent_enter(mut state, MobileSubagentOpen { context: .Some(first) })
+    let .Some(read_one) = initial.load_item.clone() else { assert false; return }
+    let switched = mobile_subagent_enter(mut state, MobileSubagentOpen { context: .Some(second) })
+    let .Some(read_two) = switched.load_item.clone() else { assert false; return }
+    assert switched.cancelled_generation == .Some(read_one.generation)
+    assert !switched.retained_reader && switched.retain_thread.is_empty()
+    assert state.retain_count == 1 && state.release_count == 0
+    assert !mobile_subagent_is_current(state, read_one.generation)
+    assert mobile_subagent_is_current(state, read_two.generation)
+    assert !mobile_subagent_load_result(mut state, read_one.generation, read_one.token, true)
+    assert mobile_subagent_load_result(mut state, read_two.generation, read_two.token, true)
+    assert state.status == .Ready && state.pending.is_none()
+    let _ = mobile_subagent_dismiss(mut state)
+    assert state.release_count == 1
+}
+
+test "compact subagent routes nested rows and pops them step by step" {
+    let state = mobile_subagent_state()
+    let context = mobile_subagent_context("thread-1", "parent-1")
+    let _ = mobile_subagent_enter(mut state, MobileSubagentOpen { context: .Some(context), item_present: true })
+    assert mobile_subagent_open_nested(mut state, "nested-parent", true)
+    assert state.stack.len() == 1 && state.context is .Some(inner) && inner.parent_item_id == "nested-parent"
+    assert mobile_subagent_pop(mut state)
+    assert state.stack.is_empty() && state.context is .Some(parent) && parent.parent_item_id == "parent-1"
+    assert !mobile_subagent_pop(mut state)
+}
+
+test "compact subagent clears a queued nested action when the page is dismissed" {
+    let state = mobile_subagent_state()
+    let context = mobile_subagent_context("thread-1", "parent-1")
+    let _ = mobile_subagent_enter(mut state, MobileSubagentOpen { context: .Some(context), item_present: true })
+    mobile_subagent_queue_nested(mut state, mobile_subagent_context("thread-1", "stale-nested"))
+    assert state.queued_nested is .Some(_)
+    let _ = mobile_subagent_dismiss(mut state)
+    assert state.queued_nested.is_none() && !state.active
+}

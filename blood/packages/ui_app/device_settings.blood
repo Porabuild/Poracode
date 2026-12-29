@@ -13,6 +13,8 @@ pub fn Model.device_values(mut s:Model) {
     s.usage_prefs_sync_ui()
     if s.page==.Settings {s.form.populate(s.connection,s.prefs,s.directory.active)}
     if s.page==.Settings && s.directory.active=="notifications" {s.notification_prefs_sync()}
+    s.update_workspaces()
+    s.refresh_mobile()
 }
 
 pub fn Model.device_result(mut s:Model,revision:u64,ok:bool,raw:str) {

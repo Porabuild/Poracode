@@ -245,6 +245,10 @@ pub fn Model.repository_action(mut s: Model, event: GitMessage) {
             s.git.end_note()
             if s.git.files && s.explorer.session.active() { s.file_action(.Close); return }
             if s.git.files && !s.explorer.data.directory.is_empty() { s.file_action(.Up); return }
+            if s.mobile_pages.page == .Workspace {
+                let _ = state.mobile_workspace_close(mut s.mobile_pages.workspace)
+                s.mobile_pages.page = .None
+            }
             s.git.visible = false
             s.git.maximized = false
             s.git.dialog = .Closed

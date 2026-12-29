@@ -56,9 +56,13 @@ pub fn Connection.observe(mut s: Connection, e: protocol.RuntimeEvent, seq: u64)
 pub fn Connection.refresh_control(mut s: Connection) {
     for control in s.controls {
         if control.thread != s.timeline.thread { continue }
-        if control.steer_seq > 0 { s.timeline.pending_steer = control.steer.clone() }
+        if control.steer_seq > 0 {
+            s.timeline.pending_steer = control.steer.clone()
+            s.timeline.pending_steer_seq = control.steer_seq
+        }
         if control.queue.newer(s.timeline.thread, s.timeline.cut) && control.queue.value is .Some(queue) {
             s.timeline.followups = queue.clone()
+            s.timeline.followup_seq += 1
         }
         if control.turn_seq > 0 {
             s.timeline.open_turn = control.turn.clone()

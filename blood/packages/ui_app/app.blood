@@ -118,6 +118,10 @@ pub enum Msg {
     ProfileBreakdown {event:hero.PickerEvent}
     GitPrefs { event:GitPrefsAction }
     UsagePrefs { action:UsagePrefsAction }
+    Workspaces { action:WorkspacesAction }
+    Overview { generation:u64,group:u64,row:u64,draft:bool }
+    PendingQueue { action: PendingQueueAction }
+    Mobile { event: MobileEvent }
 }
 
 pub struct Model {
@@ -134,6 +138,7 @@ pub struct Model {
     pub coarse_pointer: bool = false
     pub hover_capable:bool=false
     pub hovered_answer:ui.Id=ui.Id.none()
+    pub workspace_phone:bool=false
     pub chat_width:str = "standard"
     pub usage_remaining:bool = false
     pub chat_size: f32 = 13.0
@@ -228,6 +233,7 @@ pub struct Model {
     pub quick_hotkeys:u32=0
     pub quick_drawing:bool=false
     pub composer: Composer = Composer {}
+    pub pending_ui: PendingQueueUi = PendingQueueUi {}
     pub selected_project: str = ""
     pub preferences: str = ""
     pub terminal_open: bool = false
@@ -238,7 +244,27 @@ pub struct Model {
     pub link: str = ""
     pub manual: bool = false
     pub invalid: bool = false
+    pub overview:state.HomeOverview=state.HomeOverview {}
+    pub workspaces: state.Workspaces = state.Workspaces.new()
+    pub workspaces_ui: WorkspacesUi = WorkspacesUi {}
     pub connection: state.Connection = state.Connection.new()
+    pub mobile_inputs:MobileListInputs=MobileListInputs {}
+    pub mobile_ui: state.SidebarRowsUiState = state.sidebar_rows_ui_state()
+    pub mobile_sort: state.SidebarRowsSortMode = .Updated
+    pub mobile_home: state.MobileHomeModel = state.MobileHomeModel {}
+    pub mobile_more: state.MobileMoreModel = state.MobileMoreModel {}
+    pub mobile_pages: state.MobilePages = state.mobile_pages_new()
+    pub mobile_history: state.MobileHistoryState = state.mobile_history_state()
+    pub history_generation:u64=0
+    pub history_writes:Vec<HistoryWrite> = []
+    pub history_link:bool=false
+    pub history_applying:bool=false
+    pub mobile_compact: bool = false
+    pub mobile_new_thread: state.MobileNewThreadModel = state.MobileNewThreadModel {}
+    pub mobile_new_thread_inline: bool = false
+    pub mobile_new_thread_menu: bool = false
+    pub mobile_new_thread_drag: state.MobileNewThreadDrag = state.MobileNewThreadDrag {}
+    pub mobile_notes_picker: bool = false
 }
 
 pub fn new(surface: Surface, dark: bool) -> Model {
@@ -387,7 +413,10 @@ impl ui.App<Msg> for Model {
                     s.repository_action(.ChangeTab(true))
                 }
             }
-            .Git(event) => s.repository_action(event)
+            .Git(event) => {
+                s.repository_action(event)
+                let _ = state.mobile_workspace_select_tab(mut s.mobile_pages.workspace, s.git.files)
+            }
             .ReviewNote(action)=>s.review_action(action)
             .Files(action) => s.file_action(action)
             .Fork(action) => s.fork_action(action)
@@ -489,11 +518,20 @@ impl ui.App<Msg> for Model {
                 if !target.is_none() {cmds.focus(target)}
             }
             .UsagePrefs {action}=>s.usage_prefs_action(action,mut cmds)
+            .Workspaces {action}=>s.workspaces_action(action)
+            .Overview {generation,group,row,draft}=>{
+                if s.page!=.Start && s.page!=.Home {return}
+                let selected=s.overview.choose(s.connection,generation,group,row,draft)
+                if selected is .Some(id) {s.pick_workspace_draft(id)}
+                else {s.overview.sync(s.connection,s.workspaces,s.prefs,s.catalog)}
+            }
+            .PendingQueue { action } => s.pending_queue_action(action, mut cmds)
             .ProfileTab {group,nav}=>s.pick_profile_tab(group,nav,mut cmds)
             .Profile(event)=>if s.profile.open && s.page==.Settings && s.directory.active=="profile" {
                 s.profile_action(event)
                 s.update_profile()
             }
+            .Mobile(event)=>s.mobile_action(event)
             .Pins(e)=>s.edit_sidebar(e,mut cmds)
             .SidebarLink {index,generation}=>s.visit_link(index,generation)
             .Overflow(skip)=>{s.navigation.skip=skip;s.navigation.menu=.Overflow}
@@ -554,7 +592,7 @@ impl ui.App<Msg> for Model {
                 s.composer.filter=""
             }
             .ProjectChoice {index,revision}=>if s.composer.menu==.Project {
-                if s.composer.projects.resolve(s.connection,index,revision) is .Some(id) {s.draft(id)}
+                if s.composer.projects.resolve(s.connection,index,revision) is .Some(id) {s.pick_workspace_draft(id)}
             }
             .Search(filter) => s.composer.filter = std.text.lower(filter)
             .Choose(slot) => {
@@ -620,19 +658,33 @@ impl ui.App<Msg> for Model {
                 s.navigation.project_settings=key.is_empty() || title.contains(key)
                 s.navigation.query=move key
             }
-            .MoreThreads => s.navigation.visible += 80
-            .DoneFilter(done) => { s.navigation.done = done; s.navigation.visible = 80 }
+            .MoreThreads => {
+                s.navigation.visible += 80
+                let done=s.mobile_ui.flat_list_show_done
+                let _=state.mobile_home_reveal_more(mut s.mobile_ui,done)
+            }
+            .DoneFilter(done) => {
+                s.navigation.done = done
+                s.navigation.visible = 80
+                let _ = state.mobile_home_set_done(mut s.mobile_ui, done)
+            }
             .FilterProject(i) => {
                 if i < s.connection.workspace.projects.len() {
                     s.navigation.filter = s.connection.workspace.projects[i].id.clone()
+                    let _ = state.mobile_home_set_project(mut s.mobile_ui, s.navigation.filter.clone())
                     s.close_navigation()
                 }
             }
-            .AllProjects => { s.navigation.filter = ""; s.close_navigation() }
+            .AllProjects => {
+                s.navigation.filter = ""
+                let _ = state.mobile_home_set_project(mut s.mobile_ui, "")
+                s.close_navigation()
+            }
             .NewThread => {
                 if !s.quick_drawing {s.news.fresh_visit()}
                 s.close_navigation()
-                let id = s.selected_project.clone()
+                let _ = state.mobile_pages_close(mut s.mobile_pages)
+                let id=s.workspaces.draft_project(s.connection,s.selected_project,s.workspace_phone)
                 s.draft(id)
             }
             .Sidebar => s.sidebar = !s.sidebar
@@ -652,15 +704,28 @@ impl ui.App<Msg> for Model {
                 s.close_navigation()
                 s.composer.menu = .Closed
             }
-            .Home => { s.git.visible = false; s.connection.focus_git(""); s.close_navigation(); s.terminal_open = false; s.page = .Home; s.title = "Home" }
+            .Home => {
+                s.overview.filter=""
+                s.overview.ready=false
+                s.overview.sync(s.connection,s.workspaces,s.prefs,s.catalog)
+                s.git.visible = false
+                s.connection.focus_git("")
+                s.close_navigation()
+                s.terminal_open = false
+                let _ = state.mobile_pages_close(mut s.mobile_pages)
+                s.mobile_new_thread_menu = false
+                s.page = .Home
+                s.title = "Home"
+            }
             .Settings => s.open_options("general",false)
             .Project(i) => {
                 if i < s.connection.workspace.projects.len() {
                     let id = s.connection.workspace.projects[i].id.clone()
-                    s.draft(id)
+                    let _ = state.mobile_pages_close(mut s.mobile_pages)
+                    s.pick_workspace_draft(id)
                 }
             }
-            .Thread(i) => { s.close_navigation(); s.conversation(i) }
+            .Thread(i) => { s.close_navigation(); let _ = state.mobile_pages_close(mut s.mobile_pages); s.conversation(i) }
             .EditLink(value) => {
                 s.invalid = false
                 s.link = value.clone()
@@ -692,5 +757,7 @@ impl ui.App<Msg> for Model {
                 s.link = ""
             }
         }
+        s.sync_mobile()
+        s.mobile_history_after_route()
     }
 }

@@ -23,6 +23,7 @@ pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
     hero.scene.reserve_motion(mut surface.win)
     let model=ui_app.new(.Browser,true)
     let _=model.theme_viewport(width)
+    model.mobile_history_activate(ui_app.compact(model.surface,width))
     std.hot.box_new<State>(State { model: move model, surface: move surface, last_header: web_quit_header() })
 }
 
@@ -36,8 +37,14 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
     defer { std.hot.box_put<State>(handle, move s) }
     s.model.news.advance(now_ns/1000000)
-    if kind==ui.engine.EV_RESIZE && a>0 && s.model.theme_viewport(a.to_f32()/16.0) {
-        invalidate_frame(mut s)
+    if kind==ui.engine.EV_RESIZE && a>0 {
+        let width=a.to_f32()/16.0
+        if s.model.theme_viewport(width) {invalidate_frame(mut s)}
+        let compact=ui_app.compact(s.model.surface,width)
+        if compact!=s.model.mobile_compact {
+            s.model.mobile_history_activate(compact)
+            invalidate_frame(mut s)
+        }
     }
     let dark = s.model.theme.is_dark()
     s.surface.shell.core.theme = hero.kit(s.model.theme)

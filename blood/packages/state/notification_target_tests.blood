@@ -89,3 +89,62 @@ test "an epoch change reattempts a cold lookup on the original host only" {
     assert c.accept(next,404,"{}","") && c.receipts_idle()
     assert !target.pending() && !target.take_opened()
 }
+
+test "an unpaired notification waits for the first owner and never follows a later manual replacement" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let origin=Connection.new()
+    origin.nonce=c.nonce.clone()
+    let target=NotificationTarget.new()
+    let id=c.workspace.threads[0].id.clone()
+    assert target.begin(origin,id)
+    for _i in 0..3 {
+        assert target.resolve(mut origin).is_none() && target.pending()
+        assert origin.take().is_none()
+    }
+    c.epoch=1
+    assert target.resolve(mut c)==.Some(0u64)
+    c.disconnect()
+    assert target.resolve(mut c).is_none() && !target.pending()
+    assert !target.take_opened()
+}
+
+test "a denied notification can rediscover only the same saved owner" {
+    let c=provide {std.sys.Host} {fresh_browser_connection()?}
+    let environment=provide {std.sys.Host} {read_case("environment")?}
+    assert c.resume_session(saved_browser_session())
+    let target=NotificationTarget.new()
+    assert target.begin(c,"thread-fixture-001")
+    let .Some(info)=c.take() else {assert false;return}
+    assert c.accept(info,200,environment,"")
+    let .Some(shell)=c.take() else {assert false;return}
+    assert c.accept(shell,401,"{}","")
+    let .Some(renewal)=c.take() else {assert false;return}
+    assert !c.accept(renewal,429,"{}","") && c.can_resume_session()
+    assert target.resolve(mut c).is_none() && target.pending() && c.take().is_none()
+    let generation=c.epoch
+    assert c.retry_session(generation)
+    assert target.resolve(mut c).is_none() && target.pending()
+    let .Some(read)=c.take() else {assert false;return}
+    assert read.operation=="environment" && read.bearer.is_empty()
+    assert c.accept(read,200,environment,"")
+    assert target.pending() && !target.take_opened()
+    c.disconnect()
+    assert target.resolve(mut c).is_none() && !target.pending()
+}
+
+test "a projected notification chooses the live owner before an offline id collision" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let source=c.workspace.threads[0].clone()
+    c.workspace.threads[0].id="remote:offline:thread:destination"
+    c.workspace.threads[0].raw=r#"{"remoteServerId":"offline","remoteId":"destination"}"#
+    let host=c.host_id.clone()
+    source.id="remote:$host:thread:destination"
+    source.raw="{\"remoteServerId\":${std.json.encode(host)},\"remoteId\":\"destination\"}"
+    let id=source.id.clone()
+    c.workspace.threads.push(move source)
+    let target=pending_target(c,"destination")
+    assert target.resolve(mut c)==.Some(1u64) && c.take().is_none()
+    c.select_thread(id)?
+    target.confirm(c)
+    assert target.take_opened() && !target.take_opened()
+}

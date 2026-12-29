@@ -1,0 +1,482 @@
+namespace state
+
+/// One registered in-app mobile back handler. Higher priority wins, and for
+/// equal priority the most recently registered handler is on top. Hidden
+/// pane handlers are skipped unless they explicitly opt out of pane
+/// visibility (`respect_visible = false`, used by portal overlays).
+pub struct MobileBackHandlerEntry {
+    pub id: str = ""
+    pub priority: i64 = 0
+    pub sequence: u64 = 0
+    pub respect_visible: bool = true
+    pub visible: bool = true
+    pub veto: bool = false
+}
+
+pub struct MobileBackStack {
+    pub entries: Vec<MobileBackHandlerEntry> = []
+    pub next_sequence: u64 = 0
+}
+
+pub struct MobileBackStep {
+    pub stepped: bool = false
+    pub handler_id: str = ""
+    pub handler_called: bool = false
+    pub handler_veto: bool = false
+}
+
+pub fn mobile_back_stack_new() -> MobileBackStack { MobileBackStack {} }
+
+pub struct MobileBackHandlerSpec {
+    pub id: str = ""
+    pub priority: i64 = 0
+    pub respect_visible: bool = true
+    pub visible: bool = true
+    pub veto: bool = false
+}
+
+pub fn mobile_back_push(mut stack: MobileBackStack, spec: MobileBackHandlerSpec) -> u64 {
+    stack.next_sequence += 1
+    stack.entries.push(MobileBackHandlerEntry {
+        id: spec.id.clone(), priority: spec.priority, sequence: stack.next_sequence,
+        respect_visible: spec.respect_visible, visible: spec.visible, veto: spec.veto,
+    })
+    stack.next_sequence
+}
+
+pub fn mobile_back_set_visible(mut stack: MobileBackStack, id: str, visible: bool) {
+    for i in 0..stack.entries.len() {
+        if stack.entries[i].id == id { stack.entries[i].visible = visible }
+    }
+}
+
+pub fn mobile_back_remove(mut stack: MobileBackStack, id: str) {
+    let kept: Vec<MobileBackHandlerEntry> = []
+    for i in 0..stack.entries.len() {
+        if stack.entries[i].id != id { kept.push(stack.entries[i].clone()) }
+    }
+    stack.entries = move kept
+}
+
+pub fn mobile_back_depth(stack: MobileBackStack) -> u64 { stack.entries.len() }
+
+/// Consume the top eligible handler. A vetoed handler stays registered and
+/// reports that it was called without handling dismissal.
+pub fn mobile_back_consume(mut stack: MobileBackStack) -> MobileBackStep {
+    let step = MobileBackStep {}
+    let best: Option<u64> = .None
+    for i in 0..stack.entries.len() {
+        let entry = stack.entries[i]
+        if entry.respect_visible && !entry.visible { continue }
+        let replace = if best is .Some(current) {
+            let top = stack.entries[current]
+            entry.priority > top.priority || (entry.priority == top.priority && entry.sequence > top.sequence)
+        } else { true }
+        if replace { best = .Some(i) }
+    }
+    let .Some(index) = best else { return step }
+    let entry = stack.entries[index].clone()
+    step.handler_id = entry.id.clone()
+    step.handler_called = true
+    if entry.veto {
+        step.handler_veto = true
+        step.stepped = true
+        return step
+    }
+    let kept: Vec<MobileBackHandlerEntry> = []
+    for i in 0..stack.entries.len() {
+        if i != index { kept.push(stack.entries[i].clone()) }
+    }
+    stack.entries = move kept
+    step.stepped = true
+    move step
+}
+
+@derive(Copy, Eq)
+pub enum MobileViewKind { Home, Thread, Draft, Experiment, PullRequests, Schedules }
+
+pub struct MobileViewSnapshot {
+    pub kind: MobileViewKind = .Home
+    pub thread_id: str = ""
+    pub project_id: str = ""
+    pub experiment_id: str = ""
+}
+
+/// Application navigation snapshot consumed by the pure history controller.
+/// The UI shell maps this to its own page/store fields and routes browser
+/// popstate events through the same transitions.
+pub struct MobileNavState {
+    pub view: MobileViewSnapshot = MobileViewSnapshot {}
+    pub page: MobileUtilityPage = .None
+    pub subagent_stack: Vec<MobileSubagentContext> = []
+    pub subagent_context: Option<MobileSubagentContext> = .None
+    pub terminal_open: bool = false
+    pub git_overlay_open: bool = false
+    pub github_actions: bool = false
+    pub settings_open: bool = false
+    pub settings_section: str = ""
+    pub settings_detail: bool = false
+    pub project_settings_id: str = ""
+    pub project_settings_section: str = ""
+    pub review_open: bool = false
+    pub pull_requests_overlay: bool = false
+    pub back_stack: MobileBackStack = MobileBackStack {}
+}
+
+pub fn mobile_nav_state() -> MobileNavState { MobileNavState {} }
+
+pub struct MobileRoute {
+    pub logical_depth: u64 = 0
+    pub route_key: str = ""
+}
+
+pub fn mobile_route(nav: MobileNavState) -> MobileRoute {
+    let view_key = match nav.view.kind {
+        .Home => "home",
+        .Thread => "thread:${nav.view.thread_id}",
+        .Draft => "draft:${nav.view.project_id}",
+        .Experiment => "experiment:${nav.view.experiment_id}",
+        .PullRequests => "view:pullRequests",
+        .Schedules => "view:schedules",
+    }
+    let back_depth = mobile_back_depth(nav.back_stack)
+    let base_depth = if nav.view.kind == .Home { 0u64 } else { 1u64 }
+    let page_depth = if nav.page != .None { 1u64 } else { 0u64 }
+    let subagent_depth = if nav.page == .Subagent { nav.subagent_stack.len() } else { 0u64 }
+    let logical = base_depth + page_depth + subagent_depth + back_depth
+    let page_key = if nav.page == .Subagent && nav.subagent_context is .Some(context) {
+        "page:subagent:${context.thread_id}:${context.parent_item_id}:$subagent_depth"
+    } else if nav.page != .None {
+        "page:${nav.page.id()}"
+    } else { "" }
+    MobileRoute {
+        logical_depth: logical,
+        route_key: "${view_key}|$page_key|s:$back_depth|d:$logical",
+    }
+}
+
+pub struct MobileHistoryMarker {
+    pub session_id: str = ""
+    pub depth: u64 = 0
+    pub seq: u64 = 0
+}
+
+pub struct MobileHistoryEffects {
+    pub replaces: u64 = 0
+    pub pushes: u64 = 0
+    pub backs: u64 = 0
+    pub go_calls: u64 = 0
+    pub gos: i64 = 0
+    pub reset_home: bool = false
+    pub cleared_transient: bool = false
+    pub navigated: bool = false
+    pub handler_called: bool = false
+    pub handler_id: str = ""
+    pub vetoed: bool = false
+}
+
+pub struct MobileHistoryState {
+    pub initialized: bool = false
+    pub compact: bool = false
+    pub session_id: str = "mobile-session"
+    pub marker_seq: u64 = 0
+    pub browser_depth: u64 = 0
+    pub canonical_depth: u64 = 0
+    pub last_route_key: str = ""
+    pub stale_pre_reset_route_key: str = ""
+    pub has_stale_pre_reset: bool = false
+    pub programmatic_pending: bool = false
+    pub programmatic_target: u64 = 0
+    pub programmatic_displaced: bool = false
+    pub push_count: u64 = 0
+    pub replace_count: u64 = 0
+    pub back_count: u64 = 0
+    pub go_count: u64 = 0
+    pub saw_non_compact: bool = false
+}
+
+pub fn mobile_history_state() -> MobileHistoryState { MobileHistoryState {} }
+
+pub fn mobile_history_marker(h: MobileHistoryState) -> MobileHistoryMarker {
+    MobileHistoryMarker { session_id: h.session_id.clone(), depth: h.browser_depth, seq: h.marker_seq }
+}
+
+pub fn mobile_history_marker_at(h: MobileHistoryState, depth: u64) -> MobileHistoryMarker {
+    MobileHistoryMarker { session_id: h.session_id.clone(), depth, seq: 0 }
+}
+
+priv fn mobile_history_write(mut h: MobileHistoryState, push: bool, depth: u64,
+    mut effects: MobileHistoryEffects) {
+    h.marker_seq += 1
+    h.browser_depth = depth
+    if push { effects.pushes += 1; h.push_count += 1 }
+    else { effects.replaces += 1; h.replace_count += 1 }
+}
+
+pub fn mobile_nav_clear_transient(mut nav: MobileNavState) {
+    nav.page = .None
+    nav.settings_open = false
+    nav.settings_section = ""
+    nav.settings_detail = false
+    nav.git_overlay_open = false
+    nav.github_actions = false
+    nav.project_settings_id = ""
+    nav.project_settings_section = ""
+    nav.subagent_context = .None
+    nav.subagent_stack.clear()
+    nav.terminal_open = false
+    nav.back_stack.entries.clear()
+    nav.git_overlay_open = false
+    nav.review_open = false
+    nav.pull_requests_overlay = false
+}
+
+/// One deterministic app-level Back step: in-app handlers first, then nested
+/// subagent levels, then the active utility page, then a non-Home view.
+pub fn mobile_navigate_back(mut nav: MobileNavState) -> MobileBackStep {
+    let handler = mobile_back_consume(mut nav.back_stack)
+    if handler.handler_called {
+        return MobileBackStep {
+            stepped: true,
+            handler_id: handler.handler_id.clone(),
+            handler_called: true,
+            handler_veto: handler.handler_veto,
+        }
+    }
+    if nav.page == .Subagent && !nav.subagent_stack.is_empty() {
+        let previous = nav.subagent_stack[nav.subagent_stack.len() - 1].clone()
+        let kept: Vec<MobileSubagentContext> = []
+        for i in 0..nav.subagent_stack.len() - 1 { kept.push(nav.subagent_stack[i].clone()) }
+        nav.subagent_stack = move kept
+        nav.subagent_context = .Some(previous)
+        return MobileBackStep { stepped: true }
+    }
+    if nav.page != .None {
+        let leaving = nav.page
+        if leaving == .Terminal { nav.terminal_open = false }
+        if leaving == .Settings {
+            nav.settings_open = false
+            nav.settings_section = ""
+            nav.settings_detail = false
+        }
+        if leaving == .Workspace { nav.git_overlay_open = false }
+        if leaving == .GithubActions { nav.github_actions = false }
+        if leaving == .Subagent {
+            nav.subagent_context = .None
+            nav.subagent_stack.clear()
+        }
+        if leaving == .ProjectSettings {
+            nav.project_settings_id = ""
+            nav.project_settings_section = ""
+        }
+        nav.page = .None
+        return MobileBackStep { stepped: true }
+    }
+    if nav.view.kind != .Home {
+        nav.view = MobileViewSnapshot {}
+        return MobileBackStep { stepped: true }
+    }
+    MobileBackStep {}
+}
+
+/// Cold start / reload / non-compact mount lifecycle. Stale history markers
+/// are replaced by a clean root slot; compact browser mode returns to Home
+/// unless the launch URL is an explicit push deep link. Then canonical entries
+/// are built up to the current logical depth.
+@derive(Copy)
+pub struct MobileHistoryStart {
+    pub compact: bool = true
+    pub browser: bool = false
+    pub push_deep_link: bool = false
+}
+
+pub fn mobile_history_start(mut h: MobileHistoryState, mut nav: MobileNavState,
+    input: MobileHistoryStart) -> MobileHistoryEffects {
+    let effects = MobileHistoryEffects {}
+    let compact = input.compact
+    let browser = input.browser
+    let push_deep_link = input.push_deep_link
+    h.compact = compact
+    if !compact {
+        h.saw_non_compact = true
+        h.initialized = false
+        return effects
+    }
+    let before_route = mobile_route(nav)
+    let before = before_route.route_key.clone()
+    if !h.saw_non_compact && !push_deep_link {
+        mobile_nav_clear_transient(mut nav)
+        effects.cleared_transient = true
+        if browser && nav.view.kind != .Home {
+            nav.view = MobileViewSnapshot {}
+            effects.reset_home = true
+        }
+    }
+    h.session_id = "mobile-session"
+    h.marker_seq = 0
+    let route = mobile_route(nav)
+    h.canonical_depth = route.logical_depth
+    h.last_route_key = route.route_key.clone()
+    if route.route_key != before {
+        h.stale_pre_reset_route_key = before.clone()
+        h.has_stale_pre_reset = true
+    } else {
+        h.has_stale_pre_reset = false
+        h.stale_pre_reset_route_key = ""
+    }
+    h.initialized = true
+    h.programmatic_pending = false
+    h.programmatic_displaced = false
+    mobile_history_write(mut h, false, 0, mut effects)
+    if route.logical_depth > 0 {
+        for depth in 1..=route.logical_depth {
+            mobile_history_write(mut h, true, depth, mut effects)
+        }
+    }
+    move effects
+}
+
+/// Synchronize the browser history stack with the canonical app route after
+/// route changes: push new depths, call back/go when depth shrinks, replace
+/// lateral switches at the same depth, and ignore pre-reset stale routes.
+pub fn mobile_history_sync(mut h: MobileHistoryState, nav: MobileNavState,
+    compact: bool) -> MobileHistoryEffects {
+    let effects = MobileHistoryEffects {}
+    if !compact {
+        h.saw_non_compact = true
+        h.initialized = false
+        return effects
+    }
+    if !h.initialized { return effects }
+    let route = mobile_route(nav)
+    if h.has_stale_pre_reset {
+        if route.route_key == h.stale_pre_reset_route_key { return effects }
+        h.has_stale_pre_reset = false
+    }
+    h.canonical_depth = route.logical_depth
+    if route.logical_depth > h.browser_depth {
+        if h.programmatic_pending { h.programmatic_displaced = true }
+        h.last_route_key = route.route_key.clone()
+        for depth in (h.browser_depth + 1)..=route.logical_depth {
+            mobile_history_write(mut h, true, depth, mut effects)
+        }
+        return effects
+    }
+    if route.logical_depth < h.browser_depth {
+        h.last_route_key = route.route_key.clone()
+        let delta = route.logical_depth.to_i64() - h.browser_depth.to_i64()
+        h.browser_depth = route.logical_depth
+        h.programmatic_pending = true
+        h.programmatic_target = route.logical_depth
+        h.programmatic_displaced = false
+        if delta == -1 {
+            effects.backs = 1
+            h.back_count += 1
+        } else {
+            effects.go_calls = 1
+            effects.gos = delta
+            h.go_count += 1
+        }
+        return effects
+    }
+    if route.route_key != h.last_route_key {
+        h.last_route_key = route.route_key.clone()
+        mobile_history_write(mut h, false, route.logical_depth, mut effects)
+    }
+    move effects
+}
+
+/// Resolve a real traversal before dispatching it. A new overlay can
+/// displace the target of an outstanding programmatic Back.
+pub fn mobile_history_begin_pop(mut h:MobileHistoryState,marker:Option<MobileHistoryMarker>,
+    mut effects:MobileHistoryEffects) -> u64 {
+    if !h.initialized {return 0}
+    let incoming = match marker {
+        .Some(value) => if value.session_id == h.session_id { value.depth } else { 0 },
+        .None => 0,
+    }
+    let current = h.canonical_depth
+    h.browser_depth = incoming
+    if h.programmatic_pending {
+        let target = h.programmatic_target
+        let displaced = h.programmatic_displaced
+        h.programmatic_pending = false
+        h.programmatic_displaced = false
+        if displaced && incoming == target {
+            for depth in (incoming + 1)..=current {
+                mobile_history_write(mut h, true, depth, mut effects)
+            }
+            return 0
+        }
+    }
+    if incoming == current { return 0 }
+    if incoming > current {
+        let delta = current.to_i64() - incoming.to_i64()
+        h.browser_depth = current
+        effects.gos = delta
+        effects.go_calls = 1
+        h.go_count += 1
+        return 0
+    }
+    current-incoming
+}
+
+/// Re-read the live stack after each route change. A dirty editor, a busy
+/// dialog or an unhandled dismissal can require restoring protective slots.
+pub fn mobile_history_finish_pop(mut h:MobileHistoryState,nav:MobileNavState,
+    mut effects:MobileHistoryEffects) {
+    let incoming=h.browser_depth
+    let next = mobile_route(nav)
+    h.canonical_depth = next.logical_depth
+    h.last_route_key = next.route_key.clone()
+    if next.logical_depth > incoming {
+        for depth in (incoming + 1)..=next.logical_depth {
+            mobile_history_write(mut h, true, depth, mut effects)
+        }
+    }
+}
+
+/// Model-only form of browser Back, also used by embedders without a router.
+pub fn mobile_history_pop(mut h: MobileHistoryState, mut nav: MobileNavState,
+    marker: Option<MobileHistoryMarker>) -> MobileHistoryEffects {
+    let effects=MobileHistoryEffects {}
+    let steps=mobile_history_begin_pop(mut h,marker,mut effects)
+    if steps==0 {return effects}
+    for _step in 0..steps {
+        let outcome = mobile_navigate_back(mut nav)
+        effects.navigated = true
+        if outcome.handler_called {
+            effects.handler_called = true
+            effects.handler_id = outcome.handler_id.clone()
+        }
+        if outcome.handler_veto {
+            effects.vetoed = true
+            break
+        }
+        if !outcome.stepped { break }
+    }
+    mobile_history_finish_pop(mut h,nav,mut effects)
+    move effects
+}
+
+/// In-app Back command: step the application state once and synchronize
+/// programmatic history depth (a single back/go call, never a push).
+pub fn mobile_history_navigate_back(mut h: MobileHistoryState, mut nav: MobileNavState) -> MobileHistoryEffects {
+    let effects = MobileHistoryEffects {}
+    let step = mobile_navigate_back(mut nav)
+    effects.navigated = step.stepped
+    effects.handler_called = step.handler_called
+    effects.handler_id = step.handler_id.clone()
+    if step.handler_veto {
+        effects.vetoed = true
+        return effects
+    }
+    if !step.stepped { return effects }
+    let sync = mobile_history_sync(mut h, nav, true)
+    effects.replaces = sync.replaces
+    effects.pushes = sync.pushes
+    effects.backs = sync.backs
+    effects.go_calls = sync.go_calls
+    effects.gos = sync.gos
+    move effects
+}

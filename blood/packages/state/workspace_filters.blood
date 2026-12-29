@@ -129,3 +129,78 @@ pub fn WorkspaceFilter.saved(w:WorkspaceFilter) -> str {
     value.push("}},\"version\":1}")
     move value
 }
+
+/// Append one user-named workspace with the next unused palette icon. The
+/// caller supplies the identity so this remains deterministic and pure.
+pub fn WorkspaceFilter.add(mut w: WorkspaceFilter, id: str, name: str, created_at: str) -> bool {
+    let clean = protocol.trim_js(name)
+    if id.is_empty() || created_at.is_empty() || clean.is_empty() || w.ids.contains(id) || w.names.len() >= 4096 {
+        return false
+    }
+    let taken = Set.new<str>()
+    for workspace in w.names { let _ = taken.insert(workspace.icon.clone()) }
+    let icon = free_icon(taken)
+    let _ = w.ids.insert(id.clone())
+    w.names.push(WorkspaceName { id: id.clone(), name: clean, icon, createdAt: created_at.clone() })
+    w.revision += 1
+    true
+}
+
+pub fn WorkspaceFilter.rename(mut w: WorkspaceFilter, id: str, name: str) -> bool {
+    let clean = protocol.trim_js(name)
+    if clean.is_empty() { return false }
+    for i in 0..w.names.len() {
+        if w.names[i].id == id {
+            if w.names[i].name == clean { return false }
+            w.names[i].name = clean.clone()
+            w.revision += 1
+            return true
+        }
+    }
+    false
+}
+
+/// Remove one workspace, refusing the last one. Returns the surviving
+/// workspace that deleted projects and the active id fall back to.
+pub fn WorkspaceFilter.remove(mut w: WorkspaceFilter, id: str) -> Option<str> {
+    if w.names.len() <= 1 { return .None }
+    let .Some(index) = w.names.find_index { item => item.id == id } else { return .None }
+    let fallback = if index == 0 { w.names[1].id.clone() } else { w.names[0].id.clone() }
+    let _ = w.names.try_remove(index)
+    let _ = w.ids.remove(id)
+    if w.active == id { w.active = fallback.clone() }
+    w.revision += 1
+    .Some(fallback)
+}
+
+/// Seed the two first-run workspaces once, adopting the first as active and
+/// keeping the next unused icons for later creations.
+pub fn WorkspaceFilter.bootstrap(mut w: WorkspaceFilter, prefix: str, created_at: str) -> bool {
+    if !w.names.is_empty() || prefix.is_empty() || created_at.is_empty() { return false }
+    let work = "ws-${prefix}-work"
+    let side = "ws-${prefix}-side"
+    if !w.add(work, "Work", created_at) { return false }
+    if !w.add(side, "Side Hustle", created_at) { return false }
+    let _ = w.select(work, false)
+    true
+}
+
+/// Canonical JSON array stored in the shared `workspaces` preference field.
+pub fn WorkspaceFilter.export_names(w: WorkspaceFilter) -> str {
+    let value = "["
+    for i in 0..w.names.len() {
+        if i > 0 { value.push(",") }
+        let item = w.names[i]
+        value.push("{\"id\":")
+        value.push(std.json.encode(item.id))
+        value.push(",\"name\":")
+        value.push(std.json.encode(item.name))
+        value.push(",\"createdAt\":")
+        value.push(std.json.encode(item.createdAt))
+        value.push(",\"icon\":")
+        value.push(std.json.encode(item.icon))
+        value.push("}")
+    }
+    value.push("]")
+    move value
+}

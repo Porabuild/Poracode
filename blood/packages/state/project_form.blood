@@ -241,13 +241,13 @@ pub fn ProjectForm.browse(mut s:ProjectForm,mut c:Connection,purpose:FolderPurpo
     })
 }
 
-pub fn ProjectForm.folder_result(mut s:ProjectForm,mut c:Connection,request:ProjectFolderRequest,path:Option<str>) {
+pub fn ProjectForm.folder_result(mut s:ProjectForm,mut c:Connection,request:ProjectFolderRequest,path:Option<str>,workspace:str="") {
     if !s.available(c) || !s.local || s.generation!=request.generation ||
         !tree_authority_matches(request.owner,c) {return}
     s.generation+=1
     if request.purpose==.Existing {
         let selected=path is .Some(item) && !item.is_empty()
-        let sent=s.controller.pick_folder_result(mut c,path,"")
+        let sent=s.controller.pick_folder_result(mut c,path,workspace)
         s.submitted=sent && selected
         if !selected {s.close(mut c)}
         return

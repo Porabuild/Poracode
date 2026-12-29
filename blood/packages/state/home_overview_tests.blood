@@ -1,0 +1,94 @@
+namespace state
+
+priv fn overview_project_fixture(id:str,title:str,workspace:str) -> SidebarRowsProject {
+    SidebarRowsProject {id:id.clone(),name:title.clone(),workspace_id:workspace.clone()}
+}
+priv fn overview_row(id:str,p:str,date:str) -> SidebarRowsThread {
+    SidebarRowsThread {id:id.clone(),project_id:p.clone(),updated_at:date.clone()}
+}
+
+test "Home groups by workspace and keeps obsolete filings, hides disabled projects and never displays an empty group" {
+    let source=SidebarRowsFlatInput {projects:[
+        overview_project_fixture("alpha","Blue","work"),overview_project_fixture("beta","Green","side"),
+        overview_project_fixture("third","Extra","gone"),SidebarRowsProject {id:"hidden",name:"Hidden",disabled:true}
+    ]}
+    let w=WorkspaceFilter {}
+    w.install(r#"[{"id":"work","name":"Work","createdAt":"now"},{"id":"empty","name":"Empty","createdAt":"now"},{"id":"side","name":"Side","createdAt":"now"}]"#)?
+    let o=HomeOverview {}
+    o.build(source,w,Catalog.source())
+    assert o.sections.len()==3 && o.sections[0].label=="Work" && o.sections[1].label=="Side"
+    assert o.sections[2].label=="Unassigned" && o.sections[2].entries.len()==1
+    assert o.sections[2].entries[0].name=="Extra" && o.sections[2].entries[0].target=="third"
+    assert o.sections[0].entries[0].draft_label=="New thread in Blue"
+}
+
+test "Home omits done and archived chats, sorts by update, caps global recents at eight and lifts the cap on filter" {
+    let source=SidebarRowsFlatInput {projects:[
+        overview_project_fixture("alpha","Blue",""),overview_project_fixture("beta","Green","")
+    ]}
+    let w=WorkspaceFilter {}
+    for i in 0..10u64 {
+        source.threads.push(overview_row("a-$i","alpha","2026-02-0$i"))
+    }
+    source.threads.push(overview_row("b","beta","2026-04-04"))
+    let retired=overview_row("archived","alpha","2026-04-08")
+    retired.archived=true
+    source.threads.push(move retired)
+    let done=overview_row("done","beta","2026-04-10")
+    done.done=true
+    source.threads.push(move done)
+    let o=HomeOverview {}
+    o.build(source,w,Catalog.source())
+    assert o.recent.len()==8 && o.recent[0]==10 && o.recent[1]==9 && o.recent[7]==3
+    o.filter="alpha"
+    o.build(source,w,Catalog.source())
+    assert o.recent.len()==10 && o.recent[0]==9 && o.recent[9]==0
+    assert o.sections[0].entries[0].active && !o.sections[0].entries[1].active
+    source.projects.clear()
+    o.build(source,w,Catalog.source())
+    assert o.filter.is_empty() && o.recent.len()==8
+}
+
+test "Home recents keep unfiled Home threads and normal projects across workspaces without exposing another Home filing" {
+    let source=SidebarRowsFlatInput {projects:[
+        overview_project_fixture(SIDEBAR_ROWS_HOME_ID,"Home",""),overview_project_fixture("alpha","Blue","side")
+    ]}
+    let w=WorkspaceFilter {}
+    w.install(r#"[{"id":"work","name":"Work","createdAt":"now"},{"id":"side","name":"Side","createdAt":"now"}]"#)?
+    assert w.select("work",false)
+    let a=overview_row("home",SIDEBAR_ROWS_HOME_ID,"2026-02-02")
+    a.workspace_id="work"
+    let b=overview_row("other",SIDEBAR_ROWS_HOME_ID,"2026-02-03")
+    b.workspace_id="side"
+    source.threads=[move a,move b,overview_row("free",SIDEBAR_ROWS_HOME_ID,"2026-02-04"),overview_row("normal","alpha","2026-02-05")]
+    let o=HomeOverview {}
+    o.build(source,w,Catalog.source())
+    assert o.recent==[3u64,2u64,0u64] && o.sections[0].entries[0].home
+    source.home_scope_enabled=false
+    o.build(source,w,Catalog.source())
+    assert o.recent==[3u64] && o.sections.len()==1 && o.sections[0].label=="Side"
+}
+
+test "Home merges environments, filters both machines and starts a draft on the last reachable one" {
+    let a=overview_project_fixture("a","demo","")
+    a.remote_server="one"
+    let b=overview_project_fixture("b","demo","")
+    b.remote_server="two"
+    let source=SidebarRowsFlatInput {
+        projects:[move a,move b,overview_project_fixture("third","Extra","")]
+        threads:[overview_row("ta","a","3"),overview_row("tb","b","2"),overview_row("tc","third","1")]
+    }
+    source.runtime.insert("one","online")
+    source.runtime.insert("two","online")
+    source.server_labels.insert("one","Poracode on MacBook")
+    source.server_labels.insert("two","Poracode on Mac mini")
+    let o=HomeOverview {filter:"a"}
+    o.last_used.insert("b",5u64)
+    o.build(source,WorkspaceFilter {},Catalog.source())
+    assert o.sections.len()==1 && o.sections[0].entries.len()==2
+    assert o.sections[0].entries[0].machines=="MacBook, Mac mini"
+    assert o.sections[0].entries[0].target=="b" && o.recent==[0u64,1u64]
+    source.runtime.insert("two","offline")
+    o.build(source,WorkspaceFilter {},Catalog.source())
+    assert o.sections[0].entries[0].target=="a"
+}

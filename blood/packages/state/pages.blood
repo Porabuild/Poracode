@@ -133,6 +133,7 @@ pub fn Connection.accept_projects(mut s: Connection, data: str) fails { protocol
     s.project_pages.projects.append_move(move rows)
     if s.project_pages.next.is_empty() {
         s.workspace.projects = std.mem.replace(mut s.project_pages.projects, [])
+        s.project_generation += 1
         s.workspace.index_threads()
         s.demand.dirty = true
         s.project_pages = Pages {}

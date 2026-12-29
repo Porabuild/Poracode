@@ -5,6 +5,7 @@ const localFields = [
   "newsLineEnabled",
   "newsLineActivity",
   "dismissedPromotions",
+  "lastUsedProjectDirs",
   "audio",
   "themeMode",
   "themePreset",
@@ -34,6 +35,7 @@ const localFields = [
   "newThreadMode",
   "notificationsEnabled",
   "notificationSound",
+  "workspaces",
   "notificationFilter",
   "notificationStatuses",
   "notifyL2Cli",
@@ -62,11 +64,13 @@ function latest() {
 export function deviceSettings(port, redraw, appearance, loadLanguage) {
   function read(event) {
     if (event?.key && event.key !== key) return;
-    let current = { notificationsEnabled: false };
+    let current;
     try {
       current = latest();
     } catch {
-      /* use only memory */
+      // A broken storage event is not a request to reset the active document.
+      if (event) return;
+      current = { notificationsEnabled: false };
     }
     port.preferences(JSON.stringify({ ...values(current), ...composerValues(current) }));
     if (event) {
@@ -86,8 +90,8 @@ export function deviceSettings(port, redraw, appearance, loadLanguage) {
         redraw();
         return;
       }
-      let current = { notificationsEnabled: false },
-        ok = false;
+      let current;
+      let ok = false;
       try {
         const { key: field, patch, base } = change;
         if (
@@ -123,9 +127,13 @@ export function deviceSettings(port, redraw, appearance, loadLanguage) {
       } catch {
         /* Return failure without overwriting an unreadable document. */
       }
-      port.deviceReply(change.revision, ok, JSON.stringify(values(current)));
-      appearance();
-      if (change.key === "locale") void loadLanguage(current.locale);
+      // An absent document tells Blood to retain the last committed projection.
+      // A compare-and-swap conflict instead returns the actual winning values.
+      port.deviceReply(change.revision, ok, current ? JSON.stringify(values(current)) : "");
+      if (current) {
+        appearance();
+        if (change.key === "locale") void loadLanguage(current.locale);
+      }
       redraw();
     },
     close() {

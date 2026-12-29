@@ -98,17 +98,6 @@ pub fn timeline(s: Model, mut v: ui.View<Msg>, width: f32, inset: f32) {
                 hero.field_error(mut v, "error", failure_label(s), t)
                 app_button(s,mut v, "retry", s.catalog.text("Retry"), t, hero.Button { variant: .Tertiary }, .Retry)
             }
-            if data.pending_steer is .Some(entry) {
-                hero.text(mut v, "steer", entry.prompt, t, hero.Text { width: .Fill, muted: true })
-            }
-            if data.followups is .Some(queue) {
-                for i in 0..queue.items.len() {
-                    v.row_at("queued", i, ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                        draw_icon(mut v, "icon", .Clock, 14.0, t.muted, "")
-                        hero.text(mut v, "prompt", queue.items[i].prompt, t, hero.Text { width: .Fill, muted: true })
-                    }
-                }
-            }
         }
     }
 }
@@ -130,6 +119,7 @@ pub fn chat_stage(s: Model, mut v: ui.View<Msg>, sidebar: f32, draft: bool) {
         }
         let full=draft && !small && !s.quick_drawing
         if full {v.spacer("upper",.Fixed(width),.Fill)}
+        if !draft { pending_queue_view(s, mut v, width) }
         composer(s, mut v, width, draft)
         // The asynchronous Git snapshot must not move either the launch
         // controls or the news line while a pointer is already in flight.

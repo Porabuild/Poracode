@@ -1,0 +1,10 @@
+namespace protocol
+
+test "workspace project command body encodes assign and unfile exactly" {
+    let assign = workspace_project_body("project-1", "ws-work")?
+    assert assign == r#"{"kind":"set-workspace","projectId":"project-1","workspaceId":"ws-work"}"#
+    let unfile = workspace_project_body("project-1", "")?
+    assert unfile == r#"{"kind":"set-workspace","projectId":"project-1","workspaceId":null}"#
+    let bad: Option<str> = try workspace_project_body("", "ws-work")
+    assert bad.is_none()
+}

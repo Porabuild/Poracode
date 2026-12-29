@@ -54,6 +54,7 @@ pub fn history(text: str, seed: str) -> Timeline fails { std.json.Bad, protocol.
     t.context = protocol.field_json(root, "contextUsage")?
     if root.opt_field("pendingSteer")? is .Some(entry) { t.pending_steer = .Some(protocol.staged(entry, false)?) }
     if root.opt_field("followUpQueue")? is .Some(queue) { t.followups = .Some(protocol.queue_state(queue)?) }
+    t.followup_seq += 1
     t.restore(root)?
     move t
 }

@@ -134,7 +134,19 @@ priv fn input_context(s: Model, id: ui.Id, input: bool) -> str {
     move fields
 }
 
-priv fn next_thread(s: Model, forward: bool) -> Option<Msg> {
+priv fn ordered_thread(s:Model,across:bool,forward:bool) -> Option<Msg> {
+    if s.page!=.Conversation {return .None}
+    let home=std.json.Cursor.new(s.prefs.local).bool_or("homeScopeEnabled",true) ?? true
+    let input=s.workspaces.navigation_input(s.connection,state.WorkspaceNavigation {compact:s.workspace_phone,home_enabled:home})
+    let rows=state.SidebarRowsUiState {active_workspace:s.workspaces.filter.current(false).to_owned()}
+    if !s.navigation.filter.is_empty() {rows.flat_filter=.Some([s.navigation.filter.clone()])}
+    let scope=if across {state.ThreadOrderScope.Flat} else {state.ThreadOrderScope.Project}
+    let id=state.adjacent_thread(input,rows,scope,s.connection.timeline.thread,forward)?
+    let at=s.connection.workspace.threads.find_index {row=>row.id==id}?
+    .Some(.Thread(at))
+}
+
+priv fn recent_thread(s: Model, forward: bool) -> Option<Msg> {
     let threads = s.connection.workspace.threads
     let .Some(index) = threads.find_index { row => row.id == s.connection.timeline.thread } else { return .None }
     let n = threads.len()
@@ -172,8 +184,12 @@ priv fn command(s: Model, name: str) -> Option<Msg> {
         "project.add" => .Some(.OpenFolder)
         "project.settings.open" => if repo && s.selected_project!="__lightcode_home__" {.Some(.ProjectOptions(.Open))} else {.None}
         "thread.new" => if repo { .Some(.NewThread) } else { .None }
-        "thread.next" | "thread.recent.next" => next_thread(s, true)
-        "thread.previous" | "thread.recent.previous" => next_thread(s, false)
+        "thread.next" => ordered_thread(s, false, true)
+        "thread.previous" => ordered_thread(s, false, false)
+        "thread.nextInWorkspace" => ordered_thread(s, true, true)
+        "thread.previousInWorkspace" => ordered_thread(s, true, false)
+        "thread.recent.next" => recent_thread(s, true)
+        "thread.recent.previous" => recent_thread(s, false)
         "terminal.toggle" => if repo || s.terminal_open { .Some(.ToggleTerminal) } else { .None }
         "files.open" | "files.toggle" => if repo { .Some(.ToggleFiles) } else { .None }
         "git.open" => if repo { .Some(.Git(.OpenReview)) } else { .None }

@@ -1,0 +1,69 @@
+namespace ui_app
+
+priv fn new_thread_context_input(mut v: ui.View<Msg>) {
+    v.on_input { move event =>
+        if event.kind is .Down { button, .. } && button == .Right {
+            return .Send(.Mobile(.NewThreadMenu { open: true }))
+        }
+        .Pass
+    }
+}
+
+/// Shared New-thread button. `inline` renders both the labelled and the
+/// icon-only control next to the project-filter head row; the default is one
+/// labelled row. Either control creates a thread, and a context menu offers
+/// flat active projects followed by Open as Panel.
+pub fn new_thread_button(s: Model, mut v: ui.View<Msg>, inline: bool, value: str) {
+    let t = s.theme
+    let active = s.page == .Draft || (s.surface == .Desktop && s.page == .Start)
+    if inline {
+        v.row("new", ui.Box { h: .Fixed(44.0), align: .Center, gap: 4.0 }) { mut v =>
+            action(mut v, "full", s.catalog.text("New thread"), s.catalog.text("New thread"), t, ActionStyle {
+                icon: .Some(.Plus), height: 40.0, size: 12.0, inset: 8.0, active: active,
+            }, .NewThread)
+            action(mut v, "icon", s.catalog.text("New thread"), "", t, ActionStyle {
+                icon: .Some(.Plus), height: 40.0, width: 40.0, inset: 0.0, center: true, label: false, active: active,
+            }, .NewThread)
+            new_thread_context_input(mut v)
+        }
+    } else {
+        action(mut v, "new", s.catalog.text("New thread"), value, t, ActionStyle {
+            height: 40.0, size: 14.0, icon: .Some(.Plus), inset: 9.0, active: active,
+        }, .NewThread)
+        new_thread_context_input(mut v)
+    }
+}
+
+/// Context menu for the shared New-thread button: active projects are flat
+/// items (no "Select project" submenu heading) followed by Open as Panel.
+pub fn new_thread_menu(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let height = std.f32.min(v.height() * 0.6, 420.0)
+    let count = s.mobile_new_thread.projects.len()
+    modal(s, mut v, "new-thread-menu", s.catalog.text("New thread"), t,
+        hero.Panel { header_icon: .Some(.Plus), height: height }, .Mobile(.NewThreadMenu { open: false })) { mut v =>
+        v.scroll("list", ui.Box { h: .Fixed(std.f32.max(80.0, height - 92.0)), gap: 2.0 }) { mut v =>
+            for i in 0..count {
+                let project = s.mobile_new_thread.projects[i]
+                let project_id = project.id.clone()
+                v.row_ix(i, ui.Box {}) { mut v =>
+                    action(mut v, "pick", project.name, project.name, t, ActionStyle {
+                        icon: .Some(.Folder), height: 44.0, size: 14.0,
+                        trailing: if project.trailing.is_empty() { .None } else { .Some(.Server) },
+                    }, .Mobile(.NewThreadChoose { project_id: project.id.clone() }))
+                    v.on_drag { event =>
+                        if event.kind == .Start {
+                            return .Some(.Mobile(.NewThreadDrag { menu: true, project_id: project_id.clone() }))
+                        }
+                        .None
+                    }
+                }
+            }
+            action(mut v, "open-panel", s.catalog.text("Open as Panel"), s.catalog.text("Open as Panel"), t,
+                ActionStyle {
+                    icon: .Some(.Columns2), height: 44.0, size: 14.0,
+                    disabled: !s.mobile_new_thread.open_as_panel_enabled,
+                }, .Mobile(.NewThreadOpenPanel { project_id: s.selected_project.clone() }))
+        }
+    }
+}

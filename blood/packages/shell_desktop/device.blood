@@ -4,6 +4,7 @@ priv enum DeviceJob {
     Releases
     ReadNews
     WriteNews {value:str,cache:bool}
+    WorkspaceWindow {value:str}
     Fonts {request:u64}
     ReadMarker { value:str }
     SavePanelSplit { percent:f64 }
@@ -31,6 +32,8 @@ priv fn local_value(path:str,limit:u64) -> str needs { std.sys.Fs } {
 
 pub fn restore_releases(mut model:ui_app.Model,base:str) needs { std.sys.Fs,std.sys.Clock } {
     let now=std.num.max(0i64,std.sys.Clock.wall().ns/1000000).to_u64()
+    let saved=local_value(local_path(base,"active-workspace.json"),4194304)
+    let _=model.workspaces.restore_window(saved)
     let data=local_value(local_path(base,"news-line.json"),1048576)
     let feed=local_value(local_path(base,"news-cache.json"),1048576)
     model.news.load(data,feed,now,(now&4294967295).to_u32())
@@ -118,6 +121,14 @@ priv fn device_worker(window:u64,base:str,jobs:std.sync.Channel<DeviceJob>,out:s
             .ReadNews=>{
                 let raw=public_news()
                 if !emit(window,out,Delivery {epoch:0,serial:0,status:200,public_news:true,data:move raw}) {return}
+            }
+            .WorkspaceWindow(value)=>{
+                if !base.is_empty() && !value.is_empty() && value.len()<=4194304 {
+                    // Window navigation is best effort. A read-only disk
+                    // leaves this window's choice in memory until a new
+                    // selection, without retrying on every idle frame.
+                    if (try std.sys.Fs.write_atomic(local_path(base,"active-workspace.json"),value)).is_err() {continue}
+                }
             }
             .WriteNews {value,cache}=>{
                 let name=if cache {"news-cache.json"} else {"news-line.json"}

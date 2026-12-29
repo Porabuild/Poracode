@@ -91,6 +91,7 @@ priv fn DraftHistory.receive(mut h:DraftHistory,mut c:Connection) {
         if parsed is .Some(revision) && revision.id==sent.project {
             if (c.workspace.projects.find_index {item=>item.id==sent.project}) is .Some(index) {
                 c.workspace.projects[index]=move revision
+                c.project_generation += 1
                 c.revision+=1
             }
             return

@@ -1,0 +1,589 @@
+namespace ui_app
+
+pub enum MobileEvent {
+    Open { page: state.MobileUtilityPage }
+    OpenConnections
+    Back
+    WorkspaceTab { files: bool }
+    NotesProject { id: str }
+    NotesPicker { open: bool }
+    NewThreadMenu { open: bool }
+    NewThreadChoose { project_id: str }
+    NewThreadOpenPanel { project_id: str }
+    NewThreadDrag { menu: bool, project_id: str }
+    WorkspaceFocus { focused: bool }
+    WorkspaceKeyboard { measured: u64 }
+    SubagentRetry
+    HistoryPop { has_marker: bool, depth: u64, seq: u64 }
+}
+
+pub fn Model.mobile_route_snapshot(s: Model) -> state.MobileNavState {
+    let nav = state.mobile_nav_state()
+    if s.page == .Conversation {
+        nav.view = state.MobileViewSnapshot { kind: .Thread, thread_id: s.connection.timeline.thread.clone() }
+    } else if s.page == .Draft {
+        nav.view = state.MobileViewSnapshot { kind: .Draft, project_id: s.selected_project.clone() }
+    }
+    if s.page == .Settings {
+        nav.page = .Settings
+        nav.settings_open = true
+        nav.settings_section = s.directory.active.clone()
+        nav.settings_detail = s.directory.detail
+        if (s.directory.detail || s.directory.paired) && !s.directory.direct {
+            let _ = state.mobile_back_push(mut nav.back_stack, state.MobileBackHandlerSpec { id: "settings-section" })
+        }
+    } else if s.ports.open && s.surface == .Browser {
+        nav.page = .Ports
+    } else if s.gh_actions.open {
+        nav.page = .GithubActions
+        nav.github_actions = true
+    } else if s.pullreq.open {
+        nav.page = .PullRequests
+        nav.pull_requests_overlay = true
+        nav.review_open = s.pullreq.selected
+    } else if s.automations.open {
+        nav.page = .Schedules
+    } else if s.mobile_pages.page != .None {
+        nav.page = s.mobile_pages.page
+        nav.project_settings_id = s.mobile_pages.project_settings_id.clone()
+        nav.project_settings_section = s.mobile_pages.project_settings_section.clone()
+        nav.git_overlay_open = s.mobile_pages.workspace.git_overlay_open
+        if s.mobile_pages.page == .Subagent {
+            nav.subagent_stack = s.mobile_pages.subagent.stack.clone()
+            nav.subagent_context = s.mobile_pages.subagent.context.clone()
+        }
+        if s.mobile_pages.page == .Terminal { nav.terminal_open = s.terminal_open }
+    } else if s.git.visible {
+        nav.page = .Workspace
+        nav.git_overlay_open = s.mobile_pages.workspace.git_overlay_open
+    }
+    nav.review_open = s.pullreq.selected
+    nav.pull_requests_overlay = s.pullreq.open
+    s.mobile_dismissals(mut nav.back_stack)
+    move nav
+}
+
+pub fn Model.mobile_history_after_route(mut s: Model) {
+    if s.history_applying || !s.mobile_history.initialized || s.surface!=.Browser {return}
+    let nav=s.mobile_route_snapshot()
+    let events=state.mobile_history_sync(mut s.mobile_history,nav,s.mobile_compact)
+    s.history_effect(events)
+}
+
+pub fn Model.mobile_history_activate(mut s: Model, compact_layout: bool) {
+    if s.surface!=.Browser {return}
+    s.mobile_compact=compact_layout
+    s.workspace_phone=compact_layout
+    if !compact_layout {
+        s.mobile_history.saw_non_compact=true
+        s.mobile_history.programmatic_pending=false
+        s.mobile_history.programmatic_displaced=false
+        if s.mobile_pages.page!=.None {
+            let _=state.mobile_pages_close(mut s.mobile_pages)
+        }
+        s.mobile_notes_picker=false
+        s.mobile_new_thread_menu=false
+        if s.mobile_history.initialized {
+            s.mobile_history.initialized=false
+            s.mobile_history.compact=false
+            s.reset_history_writes(false)
+        }
+        return
+    }
+    if !s.mobile_history.initialized {
+        let nav=s.mobile_route_snapshot()
+        let deep=s.history_link || s.notification_link.pending()
+        let result=state.mobile_history_start(mut s.mobile_history,mut nav,
+            state.MobileHistoryStart {compact:true,browser:true,push_deep_link:deep})
+        s.history_link=false
+        if result.reset_home || result.cleared_transient {s.mobile_apply_nav(nav)}
+        s.reset_history_writes(true)
+        s.refresh_mobile()
+    } else {s.mobile_history_after_route()}
+}
+
+fn Model.mobile_apply_nav(mut s: Model, nav: state.MobileNavState) {
+    if nav.page == .None {
+        if s.pullreq.open {s.close_pullreq()}
+        if s.ports.open {s.port_action(.Close)}
+        if s.automations.open {s.close_automations()}
+        if s.gh_actions.open {s.close_gh_actions()}
+        if s.git.visible {s.git.visible=false;s.git.maximized=false;s.git.dialog=.Closed}
+        if s.mobile_pages.page != .None {
+            let leaving = s.mobile_pages.page
+            let _ = state.mobile_pages_close(mut s.mobile_pages)
+            if leaving == .Workspace {
+                s.git.visible = false
+                s.git.maximized = false
+                s.git.dialog = .Closed
+                s.connection.watch_editor("", "")
+            }
+            if leaving == .Terminal { s.terminal_open = false }
+        }
+    } else if nav.page!=.Settings && nav.page!=.Ports && nav.page!=.PullRequests &&
+        nav.page!=.Schedules && nav.page!=.GithubActions {
+        s.mobile_pages.page = nav.page
+        s.mobile_pages.project_settings_id = nav.project_settings_id.clone()
+        s.mobile_pages.project_settings_section = nav.project_settings_section.clone()
+        if nav.page == .Subagent {
+            s.mobile_pages.subagent.stack = nav.subagent_stack.clone()
+            s.mobile_pages.subagent.context = nav.subagent_context.clone()
+        }
+        if nav.page == .Workspace { s.mobile_pages.workspace.git_overlay_open = nav.git_overlay_open }
+        if nav.page == .Terminal { s.terminal_open = nav.terminal_open }
+    }
+    if !nav.settings_open && s.page == .Settings {
+        s.options_action(.Close)
+    } else if nav.settings_open && s.page == .Settings {
+        s.directory.active = nav.settings_section.clone()
+        s.directory.detail = nav.settings_detail
+    }
+    if nav.github_actions && !s.gh_actions.open { s.open_gh_actions() }
+    if !nav.github_actions && s.gh_actions.open && s.mobile_pages.page == .GithubActions { s.close_gh_actions() }
+    if nav.view.kind == .Home && (s.page == .Conversation || s.page == .Draft) {
+        s.git.visible = false
+        s.connection.focus_git("")
+        s.close_navigation()
+        s.terminal_open = false
+        s.page = .Home
+        s.title = "Home"
+    } else if nav.view.kind == .Thread && s.page != .Conversation {
+        let id = nav.view.thread_id.clone()
+        for i in 0..s.connection.workspace.threads.len() {
+            if s.connection.workspace.threads[i].id == id {
+                s.conversation(i)
+                break
+            }
+        }
+    }
+}
+
+fn Model.mobile_open_page(mut s: Model, page: state.MobileUtilityPage) {
+    match page {
+        .Projects => {
+            s.close_navigation()
+            s.mobile_pages.page = .Projects
+        }
+        .Notes => {
+            s.close_navigation()
+            s.mobile_pages.page = .Notes
+            s.mobile_notes_picker = false
+        }
+        .Browser => {
+            s.close_navigation()
+            s.mobile_pages.page = .Browser
+        }
+        .Terminal => {
+            s.close_navigation()
+            s.mobile_pages.page = .Terminal
+            if !s.terminal_open { s.open_terminal() }
+        }
+        .Workspace => {
+            s.close_navigation()
+            s.mobile_pages.page = .Workspace
+            s.git.visible = true
+            s.git.maximized = false
+            s.refresh_repository()
+        }
+        .ProjectSettings => {
+            let project = s.selected_project.clone()
+            let _ = state.mobile_pages_open_project_settings(mut s.mobile_pages, project, "");
+        }
+        .Profile => {
+            s.close_navigation()
+            s.open_options("profile", true)
+        }
+        .Usage => {
+            s.close_navigation()
+            s.open_options("usage", true)
+        }
+        .Ports => {
+            s.close_navigation()
+            s.port_action(.Show(true))
+        }
+        .PullRequests => s.open_pullreq()
+        .Schedules => s.open_automations()
+        .GithubActions => s.open_gh_actions()
+        .Subagent => {
+            s.mobile_pages.page = .Subagent
+            let context = s.mobile_pages.subagent.context.clone()
+            let thread_known = if context is .Some(entry) {
+                s.connection.workspace.threads.any { row => row.id == entry.thread_id }
+            } else { false }
+            let _ = state.mobile_subagent_enter(mut s.mobile_pages.subagent, state.MobileSubagentOpen { context: context, item_present: false, thread_known: thread_known, hydration_pending: false, runtime_online: s.connection.phase == .Live });
+        }
+        .Settings => {
+            s.close_navigation()
+            s.open_options("general", false)
+        }
+        .None => {}
+    }
+}
+
+pub fn Model.mobile_back(mut s: Model) {
+    let nav=s.mobile_route_snapshot()
+    let top=state.mobile_back_consume(mut nav.back_stack)
+    if top.handler_called {
+        s.dismiss_mobile_layer(top.handler_id)
+        return
+    }
+    if s.page == .Settings {
+        s.options_action(.Back)
+        return
+    }
+    if s.ports.open {
+        s.port_action(.Close)
+        return
+    }
+    let page = s.mobile_pages.page
+    if page == .Subagent {
+        if state.mobile_subagent_pop(mut s.mobile_pages.subagent) { return }
+        let _ = state.mobile_subagent_dismiss(mut s.mobile_pages.subagent)
+        s.mobile_pages.page = .None
+        return
+    }
+    if page == .Workspace {
+        let _ = state.mobile_pages_close_workspace(mut s.mobile_pages)
+        s.git.visible = false
+        s.git.maximized = false
+        s.git.dialog = .Closed
+        s.connection.watch_editor("", "")
+        return
+    }
+    if page == .ProjectSettings {
+        let _ = state.mobile_pages_close_project_settings(mut s.mobile_pages)
+        return
+    }
+    if page == .Terminal {
+        s.terminal_open = false
+        s.mobile_pages.page = .None
+        return
+    }
+    if page != .None {
+        let _ = state.mobile_pages_close(mut s.mobile_pages)
+        return
+    }
+    if s.page == .Draft {
+        s.composer.expanded = false
+        s.page = .Home
+        s.title = "Home"
+        return
+    }
+    if s.page == .Conversation {
+        s.git.visible = false
+        s.connection.focus_git("")
+        s.close_navigation()
+        s.terminal_open = false
+        s.page = .Home
+        s.title = "Home"
+    }
+}
+
+pub fn Model.mobile_action(mut s: Model, event: MobileEvent) {
+    match event {
+        .Open { page } => s.mobile_open_page(page)
+        .OpenConnections => {
+            s.close_navigation()
+            s.mobile_notes_picker = false
+            s.open_options("remoteServers", true)
+        }
+        .Back => s.mobile_back()
+        .WorkspaceTab { files } => {
+            let _ = state.mobile_workspace_select_tab(mut s.mobile_pages.workspace, files)
+            s.repository_action(.ChangeTab(files))
+        }
+        .NotesProject { id } => {
+            if state.mobile_notes_select(mut s.mobile_pages, s.connection.workspace.projects.clone(), id) {
+                s.mobile_notes_picker = false
+            }
+        }
+        .NotesPicker { open } => s.mobile_notes_picker = open
+        .NewThreadMenu { open } => s.mobile_new_thread_menu = open
+        .NewThreadChoose { project_id } => {
+            s.mobile_new_thread_menu = false
+            if s.mobile_pages.page != .None { let _ = state.mobile_pages_close(mut s.mobile_pages) }
+            s.draft(project_id)
+        }
+        .NewThreadOpenPanel { project_id } => {
+            s.mobile_new_thread_menu = false
+            if s.mobile_pages.page != .None { let _ = state.mobile_pages_close(mut s.mobile_pages) }
+            s.draft(project_id)
+            s.composer.expanded = true
+        }
+        .NewThreadDrag { menu, project_id } => {
+            s.mobile_new_thread_drag = state.mobile_new_thread_drag(menu, project_id)
+            s.mobile_new_thread_menu = false
+        }
+        .WorkspaceFocus { focused } => {
+            let _ = state.mobile_workspace_keyboard_focus(mut s.mobile_pages.workspace, focused)
+        }
+        .WorkspaceKeyboard { measured } => {
+            let _ = state.mobile_workspace_keyboard_measured(mut s.mobile_pages.workspace, measured)
+        }
+        .SubagentRetry => {
+            let context = s.mobile_pages.subagent.context.clone()
+            let thread_known = if context is .Some(entry) {
+                s.connection.workspace.threads.any { row => row.id == entry.thread_id }
+            } else { false }
+            let _ = state.mobile_subagent_retry(mut s.mobile_pages.subagent, state.MobileSubagentRetryInput { thread_known: thread_known, hydration_pending: false })
+        }
+        .HistoryPop { has_marker, depth, seq } => {
+            let marker: Option<state.MobileHistoryMarker> = if has_marker {
+                .Some(state.MobileHistoryMarker { session_id: s.mobile_history.session_id.clone(), depth, seq })
+            } else { .None }
+            s.traverse_mobile_history(marker)
+            s.sync_mobile()
+        }
+    }
+}
+
+pub fn Model.mobile_page_covered(s: Model) -> bool {
+    state.mobile_page_covered(state.MobilePageCover { pull_requests_overlay: s.pullreq.open, review_open: s.pullreq.selected })
+}
+
+priv fn mobile_page_shell(s: Model, mut v: ui.View<Msg>, title: str, t: hero.theme.Theme, body: (mut ui.View<Msg>) -> ()) {
+    v.col("mobile-page", ui.Box {
+        h: .Fill, gap: 0.0, style: v.style(ui.Style { bg: .Some(hero.ink(t.background)) }),
+    }) { mut v =>
+        v.row("header", ui.Box {
+            h: .Fixed(48.0), align: .Center, pad: ui.Insets { left: 3.2, right: 11.2 },
+            style: v.style(ui.Style { bg: .Some(hero.ink(t.background)) }),
+        }) { mut v =>
+            action(mut v, "back", s.catalog.text("Return to app"), "", t, ActionStyle {
+                icon: .Some(.ChevronLeft), width: 44.0, height: 44.0, inset: 0.0, center: true,
+                label: false, glyph: 20.0,
+            }, .Mobile(.Back))
+            hero.text(mut v, "title", title, t, hero.Text {
+                size: 14.0, face: ui.FACE_SEMIBOLD, width: .Fill, align: .Left,
+            })
+        }
+        body(mut v)
+    }
+}
+
+priv fn mobile_connection_button(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, key: str, width: f32) {
+    let label: view str = if s.connection.label.is_empty() { s.catalog.text("Connections") } else { s.connection.label }
+    let glass = utility_glass(t)
+    v.stack(key, ui.Box { h: .Fixed(44.0), w: .Fixed(width) }) { mut v =>
+        v.button_box("action", s.catalog.text("Connections"), .Fill, .Fill, v.style(glass), .Mobile(.OpenConnections))
+        v.describe(0u8, label)
+        v.row("content", ui.Box {
+            h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(12.0, 0.0),
+        }) { mut v =>
+            draw_icon(mut v, "host", .Server, 14.0, t.foreground, "")
+            hero.text(mut v, "label", label, t, hero.Text {
+                size: 12.0, face: ui.FACE_MEDIUM, width: .Fill, line_height: 20.0,
+            })
+            draw_icon(mut v, "end", .ChevronUp, 12.0, t.muted, "")
+        }
+    }
+}
+
+priv fn mobile_projects_page(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    mobile_page_shell(s, mut v, s.catalog.text("Projects"), t) { mut v =>
+        v.scroll("projects", ui.Box {
+            h: .Fill, gap: 6.0, pad: ui.Insets { left: 11.2, right: 11.2, top: 6.0, bottom: 12.0 },
+        }) { mut v =>
+            let count = 0u64
+            for i in 0..s.connection.workspace.projects.len() {
+                let project = s.connection.workspace.projects[i]
+                if state.sidebar_rows_is_home_id(project.id) { continue }
+                count += 1
+                v.row_ix(i, ui.Box {}) { mut v =>
+                    let active = s.selected_project == project.id
+                    action(mut v, "open", project.name, project.name, t, ActionStyle {
+                        icon: .Some(.Folder), height: 44.0, size: 14.0, active,
+                    }, .Project(i))
+                }
+            }
+            if count == 0 {
+                hero.text(mut v, "empty", s.catalog.text("No projects yet."), t, hero.Text {
+                    size: 13.0, muted: true, width: .Fill, align: .Center,
+                })
+            }
+        }
+        v.row("bottom", ui.Box {
+            h: .Fixed(68.0), align: .Center, justify: .Center, pad: ui.Insets.xy(16.0, 12.0),
+        }) { mut v =>
+            mobile_connection_button(s, mut v, t, "center", 184.0)
+        }
+    }
+}
+
+priv fn mobile_browser_page(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    v.col("mobile-page", ui.Box {
+        h: .Fill, gap: 0.0, style: v.style(ui.Style { bg: .Some(hero.ink(t.background)) }),
+    }) { mut v =>
+        v.row("header", ui.Box {
+            h: .Fixed(48.0), align: .Center, gap: 8.0, pad: ui.Insets { left: 3.2, right: 11.2 },
+            style: v.style(ui.Style { bg: .Some(hero.ink(t.background)) }),
+        }) { mut v =>
+            action(mut v, "back", s.catalog.text("Return to app"), "", t, ActionStyle {
+                icon: .Some(.ChevronLeft), width: 44.0, height: 44.0, inset: 0.0, center: true,
+                label: false, glyph: 20.0,
+            }, .Mobile(.Back))
+            hero.text(mut v, "title", s.catalog.text("Browser"), t, hero.Text {
+                size: 14.0, face: ui.FACE_SEMIBOLD, width: .Fill, align: .Left,
+            })
+            v.row("actions", ui.Box { h: .Fixed(44.0) }) { mut v =>
+                mobile_connection_button(s, mut v, t, "connections", 150.0)
+            }
+        }
+        v.col("surface", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+            draw_icon(mut v, "icon", .Globe, 20.0, t.muted, "")
+            hero.text(mut v, "message", s.catalog.text("Browser"), t, hero.Text {
+                size: 13.0, muted: true, width: .Fill, align: .Center,
+            })
+        }
+    }
+}
+
+priv fn mobile_notes_page(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let current = if s.selected_project.is_empty() { "" } else { s.selected_project.clone() }
+    let target = state.mobile_notes_target(
+        s.connection.workspace.projects,
+        current,
+        s.mobile_pages.notes_project,
+        s.connection.phase != .Live,
+    )
+    mobile_page_shell(s, mut v, s.catalog.text("Notes"), t) { mut v =>
+        if !target.available {
+            v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+                hero.text(mut v, "message", s.catalog.text("No remote environments connected yet."), t, hero.Text {
+                    size: 13.0, muted: true, width: .Fill, align: .Center,
+                })
+            }
+        } else {
+            v.col("project-notes", ui.Box {
+                h: .Fill, gap: 8.0, pad: ui.Insets { left: 16.0, right: 16.0, top: 8.0, bottom: 12.0 },
+            }) { mut v =>
+                v.describe(0u8, target.project_id.clone())
+                hero.text(mut v, "project", target.project_name, t, hero.Text {
+                    size: 15.0, face: ui.FACE_SEMIBOLD, width: .Fill,
+                })
+                hero.text(mut v, "description", s.catalog.text("Project notes"), t, hero.Text {
+                    size: 12.0, muted: true, width: .Fill, line_height: 18.0,
+                })
+            }
+        }
+        v.row("bottom", ui.Box {
+            h: .Fixed(68.0), align: .Center, justify: .Center, pad: ui.Insets.xy(16.0, 12.0),
+        }) { mut v =>
+            if target.available {
+                action(mut v, "project", s.catalog.text("Project"), target.project_name, t, ActionStyle {
+                    icon: .Some(.FolderOpen), trailing: .Some(.ChevronsUpDown), height: 44.0, size: 14.0,
+                    inset: 16.0, gap: 8.0, radius: 22.0, active: true,
+                }, .Mobile(.NotesPicker { open: true }))
+            }
+            mobile_connection_button(s, mut v, t, "connections", 150.0)
+        }
+    }
+}
+
+priv fn mobile_notes_picker_menu(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let projects = state.mobile_notes_project_list(s.connection.workspace.projects)
+    let height = std.f32.min(v.height() * 0.55, 420.0)
+    modal(s, mut v, "project-picker", s.catalog.text("Project"), t,
+        hero.Panel { header_icon: .Some(.Folder), height }, .Mobile(.NotesPicker { open: false })) { mut v =>
+        v.scroll("projects", ui.Box { h: .Fixed(std.f32.max(80.0, height - 92.0)), gap: 2.0 }) { mut v =>
+            for i in 0..projects.len() {
+                let project = projects[i]
+                v.row_ix(i, ui.Box {}) { mut v =>
+                    action(mut v, "pick", project.name, project.name, t, ActionStyle {
+                        icon: .Some(.Folder), height: 44.0, size: 14.0,
+                        active: s.mobile_pages.notes_project == project.id || s.selected_project == project.id,
+                    }, .Mobile(.NotesProject { id: project.id.clone() }))
+                }
+            }
+        }
+    }
+}
+
+priv fn mobile_terminal_page(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    mobile_page_shell(s, mut v, s.catalog.text("Terminal"), t) { mut v =>
+        let shown = false
+        for pane in s.connection.terminals {
+            if !shown && pane.id == s.connection.active_terminal {
+                terminal(s, mut v, pane.tape)
+                shown = true
+            }
+        }
+        if !shown {
+            v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.describe_live_polite()
+                hero.spinner(mut v, "spinner", s.catalog.text("Loading"), t, .Default, 16.0)
+            }
+        }
+    }
+}
+
+priv fn mobile_project_name(s: Model, id: str) -> str {
+    for project in s.connection.workspace.projects {
+        if project.id == id { return project.name.clone() }
+    }
+    s.catalog.text("Project Settings").to_owned()
+}
+
+priv fn mobile_project_settings_page(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let title = s.catalog.text("Project Settings")
+    mobile_page_shell(s, mut v, title, t) { mut v =>
+        v.col("project-settings", ui.Box {
+            h: .Fill, gap: 8.0, pad: ui.Insets { left: 16.0, right: 16.0, top: 12.0 },
+        }) { mut v =>
+            v.describe(0u8, s.mobile_pages.project_settings_id.clone())
+            let project_name = mobile_project_name(s, s.mobile_pages.project_settings_id)
+            hero.text(mut v, "project", project_name, t, hero.Text {
+                size: 15.0, face: ui.FACE_SEMIBOLD, width: .Fill,
+            })
+        }
+    }
+}
+
+priv fn mobile_subagent_page(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    mobile_page_shell(s, mut v, s.catalog.text("Subagent"), t) { mut v =>
+        v.col("subagent", ui.Box {
+            h: .Fill, align: .Center, justify: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 0.0),
+        }) { mut v =>
+            let status = s.mobile_pages.subagent.status
+            if status == .MissingContext || status == .Unavailable || status == .Exhausted || !s.mobile_pages.subagent.active {
+                hero.text(mut v, "message", s.catalog.text("Subagent not found."), t, hero.Text {
+                    size: 13.0, muted: true, width: .Fill, align: .Center,
+                })
+                if s.mobile_pages.subagent.retryable {
+                    app_button(s,mut v, "retry", s.catalog.text("Retry"), t, hero.Button {
+                        size: .Sm, variant: .Tertiary,
+                    }, .Mobile(.SubagentRetry))
+                }
+            } else if status == .WaitingHydration || status == .Loading {
+                v.describe_live_polite()
+                hero.spinner(mut v, "spinner", s.catalog.text("Loading"), t, .Default, 16.0)
+            } else {
+                if s.mobile_pages.subagent.context is .Some(context) {
+                    v.describe(0u8, context.parent_item_id.clone())
+                    hero.text(mut v, "parent", context.parent_item_id, t, hero.Text {
+                        size: 13.0, width: .Fill, align: .Center,
+                    })
+                }
+            }
+        }
+    }
+}
+
+pub fn mobile_utility_page_view(s: Model, mut v: ui.View<Msg>) {
+    let page = s.mobile_pages.page
+    if page == .None { return }
+    if s.mobile_page_covered() { return }
+    let t = phone_theme(s)
+    v.row("workspace", ui.Box { h: .Fill }) { mut v =>
+        v.col("body", ui.Box { h: .Fill }) { mut v =>
+            if page == .Projects { mobile_projects_page(s, mut v, t) }
+            else if page == .Browser { mobile_browser_page(s, mut v, t) }
+            else if page == .Notes { mobile_notes_page(s, mut v, t) }
+            else if page == .Terminal { mobile_terminal_page(s, mut v, t) }
+            else if page == .ProjectSettings { mobile_project_settings_page(s, mut v, t) }
+            else if page == .Subagent { mobile_subagent_page(s, mut v, t) }
+            else if page == .Workspace { mobile_workspace(s, mut v) }
+        }
+    }
+}

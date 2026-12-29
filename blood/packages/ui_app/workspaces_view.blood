@@ -1,0 +1,362 @@
+namespace ui_app
+
+// Workspaces settings page, workspace switcher and its dialogs/popovers.
+
+/// WorkspaceIcon.tsx maps these public icon ids to the Lucide catalog.
+fn workspace_mark(id:str) -> Lucide {
+    match id {
+        "rocket"=>.Builtin(.Rocket)
+        "palette"=>.Builtin(.Palette)
+        "code"=>.Builtin(.CodeXml)
+        "building"=>.Extra(.Building2)
+        "graduation"=>.Builtin(.GraduationCap)
+        "heart"=>.Builtin(.Heart)
+        "sprout"=>.Extra(.Sprout)
+        "globe"=>.Extra(.Globe2)
+        "lightbulb"=>.Builtin(.Lightbulb)
+        "music"=>.Extra(.Music2)
+        "gamepad"=>.Extra(.Gamepad2)
+        _=>.Builtin(.Briefcase)
+    }
+}
+
+fn workspace_icon(mut v:ui.View<Msg>,key:str,id:str,size:f32,tint:hero.core.RgbaColor) {
+    draw_lucide(mut v,key,workspace_mark(id),size,tint)
+}
+
+pub fn workspace_name_view(s: Model, id: str) -> view str from { s } {
+    if !id.is_empty() {
+        for i in 0..s.workspaces.filter.names.len() {
+            if s.workspaces.filter.names[i].id == id { return s.workspaces.filter.names[i].name }
+        }
+    }
+    s.catalog.text("All workspaces")
+}
+
+priv fn workspace_switcher_msg(s: Model) -> Msg {
+    if s.workspaces.filter.names.len() == 2 { .Workspaces(.SwitchNext) }
+    else { .Workspaces(.ToggleSwitcher) }
+}
+
+pub fn workspace_switcher(s: Model, mut v: ui.View<Msg>, icon_only: bool) {
+    let names = s.workspaces.filter.names
+    if names.len() < 2 { return }
+    let t = s.theme
+    let active_index = state.Workspaces.active_index(s.workspaces) ?? 0u64
+    if active_index >= names.len() { return }
+    let active = names[active_index]
+    let label=s.catalog.text("Switch workspace")
+    let entry=if icon_only {
+        ActionStyle {width:32.0,height:32.0,inset:0.0,center:true,label:false,muted:true,
+            radius:s.appearance_ui.css.metrics.thread_row_radius,glyph:16.0}
+    } else {
+        sidebar_entry(s,ActionStyle {inline_trailing:true,trailing:.Some(.ChevronsUpDown),trailing_size:14.0})
+    }
+    entry.expanded=s.workspaces_ui.switcher_open
+    match workspace_mark(active.icon) {
+        .Builtin(icon)=>entry.icon=.Some(icon)
+        .Extra(icon)=>entry.extra=.Some(icon)
+    }
+    let value:view str=if icon_only {""} else {active.name}
+    chrome_nav_row(s,mut v,"workspace",label,value,t,entry,true,workspace_switcher_msg(s))
+}
+
+pub fn workspace_switcher_overlay(s: Model, mut v: ui.View<Msg>) {
+    if !s.workspaces_ui.switcher_open { return }
+    let names = s.workspaces.filter.names
+    if names.len() < 3 { return }
+    let t = s.theme
+    let active_index = state.Workspaces.active_index(s.workspaces) ?? 0u64
+    let count = names.len().to_f32()
+    let height = 10.0 + 34.0 * count
+    app_popover(s,mut v, "workspace-switcher", popover_theme(s, t), hero.Popover {
+        anchor: s.workspaces_ui.switcher_anchor, width: 224.0, height, padding: 6.0
+        placement: .TopStart, offset: 6.0
+    }, .Workspaces(.CloseSwitcher)) { mut v =>
+        v.col("list", ui.Box { gap: 2.0 }) { mut v =>
+            for i in 0..names.len() {
+                let item = names[i]
+                let selected = i == active_index
+                v.row_ix(i, ui.Box {}) { mut v =>
+                    action_with_leading(mut v, "option", item.name, item.name, t, ActionStyle {
+                        active: selected, toggle: .Some(selected), height: 32.0, size: 13.0
+                        radius: 8.0, gap: 8.0, inset: 8.0, glyph: 16.0
+                        trailing: if selected { .Some(.Check) } else { .None }
+                    }, .Workspaces(.PickSwitcher { id: item.id.clone() })) { mut v =>
+                        v.decorative()
+                        workspace_icon(mut v, "icon", item.icon, 16.0, t.muted)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn workspace_dashed_border(mut ctx: ui.canvas.Ctx, w: f32, h: f32, tint: hero.core.RgbaColor) {
+    let pen = ui.canvas.StrokeStyle {
+        width: 1.0, ink: hero.ink(tint), dash_period: 5.0, dash_duty: 0.66, caps: ui.CAP_DASH
+    }
+    let x0 = 0.5
+    let y0 = 0.5
+    let x1 = std.f32.max(x0 + 16.0, w - 0.5)
+    let y1 = std.f32.max(y0 + 16.0, h - 0.5)
+    let r = 8.0
+    let k = r * 0.4477
+    ctx.line(ui.canvas.Pt.new(x0 + r, y0), ui.canvas.Pt.new(x1 - r, y0), pen)
+    ctx.cubic_bezier(ui.canvas.Pt.new(x1 - r, y0), ui.canvas.Pt.new(x1 - k, y0),
+        ui.canvas.Pt.new(x1, y0 + k), ui.canvas.Pt.new(x1, y0 + r), pen)
+    ctx.line(ui.canvas.Pt.new(x1, y0 + r), ui.canvas.Pt.new(x1, y1 - r), pen)
+    ctx.cubic_bezier(ui.canvas.Pt.new(x1, y1 - r), ui.canvas.Pt.new(x1, y1 - k),
+        ui.canvas.Pt.new(x1 - k, y1), ui.canvas.Pt.new(x1 - r, y1), pen)
+    ctx.line(ui.canvas.Pt.new(x1 - r, y1), ui.canvas.Pt.new(x0 + r, y1), pen)
+    ctx.cubic_bezier(ui.canvas.Pt.new(x0 + r, y1), ui.canvas.Pt.new(x0 + k, y1),
+        ui.canvas.Pt.new(x0, y1 - k), ui.canvas.Pt.new(x0, y1 - r), pen)
+    ctx.line(ui.canvas.Pt.new(x0, y1 - r), ui.canvas.Pt.new(x0, y0 + r), pen)
+    ctx.cubic_bezier(ui.canvas.Pt.new(x0, y0 + r), ui.canvas.Pt.new(x0, y0 + k),
+        ui.canvas.Pt.new(x0 + k, y0), ui.canvas.Pt.new(x0 + r, y0), pen)
+}
+
+priv fn workspace_empty_projects(s: Model, mut v: ui.View<Msg>, width: f32) {
+    let t = s.theme
+    let height = 64.0f32
+    let border = hero.core.mix_oklab(t.background, t.foreground, 0.10)
+    v.stack("empty", ui.Box { w: .Fill, h: .Fixed(height) }) { mut v =>
+        v.canvas_static("frame", ui.Size { w: width, h: height }) { mut ctx =>
+            workspace_dashed_border(mut ctx, width, height, border)
+        }
+        v.col("content", ui.Box {
+            h: .Fill, pad: ui.Insets.xy(12.0, 24.0), align: .Center, justify: .Center
+        }) { mut v =>
+            hero.text(mut v, "text", s.catalog.text("No projects yet."), t,
+                hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill, align: .Center })
+        }
+    }
+}
+
+priv fn workspace_row_action(s: Model, mut v: ui.View<Msg>, key: str, label: str,
+    icon: hero.theme.IconName, tint: hero.core.RgbaColor, disabled: bool, move event: Msg) {
+    action_with_leading(mut v, key, label, "", s.theme, ActionStyle {
+        width: 32.0, height: 32.0, inset: 0.0, center: true, label: false, radius: 16.0, disabled
+    }, event) { mut v =>
+        v.decorative()
+        draw_icon(mut v, "icon", icon, 16.0, if disabled { s.theme.muted } else { tint }, "")
+    }
+}
+
+priv fn workspace_error_banner(s: Model, mut v: ui.View<Msg>) {
+    let failed = state.Workspaces.assignments_error(s.workspaces) || s.workspaces.save_error
+    if !failed { return }
+    let t = s.theme
+    v.col("action-error", ui.Box { gap: 6.0, pad: ui.Insets { bottom: 12.0 } }) { mut v =>
+        hero.field_error(mut v, "message",
+            s.catalog.text("Couldn't save this change on the host. Check your connection and permissions, then try again."), t)
+        v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            if s.workspaces.assignments.retry is .Some(_) {
+                app_button(s,mut v, "retry", s.catalog.text("Retry"), t,
+                    hero.Button { variant: .Tertiary, size: .Sm }, .Workspaces(.RetryAssignments))
+            }
+            if s.workspaces.save_error {
+                app_button(s,mut v, "retry-save", s.catalog.text("Retry"), t,
+                    hero.Button { variant: .Tertiary, size: .Sm }, .Workspaces(.RetrySave))
+            }
+            app_button(s,mut v, "dismiss", s.catalog.text("Dismiss"), t,
+                hero.Button { variant: .Ghost, size: .Sm }, .Workspaces(.DismissError))
+        }
+    }
+}
+
+pub fn workspaces_content(s: Model, mut v: ui.View<Msg>, width: f32) {
+    let t = s.theme
+    let names = s.workspaces.filter.names
+    v.col("workspaces", ui.Box { gap: 0.0 }) { mut v =>
+        v.row("header", ui.Box { w: .Fill, align: .Center, gap: 16.0 }) { mut v =>
+            hero.text(mut v, "title", s.catalog.text("Workspaces"), t, hero.Text {
+                size: 18.0, line_height: 28.0, face: ui.FACE_SEMIBOLD, width: .Fill
+            })
+            app_button(s,mut v, "add-workspace", s.catalog.text("Add workspace"), t,
+                hero.Button { size: .Sm, variant: .Secondary, icon: .Some(.Plus) }, .Workspaces(.OpenCreate))
+        }
+        v.spacer("header-gap", .Hug, .Fixed(6.0))
+        hero.text(mut v, "description", s.catalog.text("Group projects to filter the sidebar, automations, and pull requests."), t,
+            hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+        v.spacer("description-gap", .Hug, .Fixed(20.0))
+        workspace_error_banner(s, mut v)
+        content_group(s,mut v,"list",ui.Box {}) { mut v =>
+            let active_id = s.workspaces.filter.current(false)
+            for i in 0..names.len() {
+                let item = names[i]
+                v.row_ix(i, ui.Box {
+                    gap: 12.0, align: .Center, pad: ui.Insets { left: 16.0, right: 16.0, top: 12.0, bottom: 12.0 }
+                }) { mut v =>
+                    workspace_icon(mut v, "icon", item.icon, 16.0, t.muted)
+                    v.col("text", ui.Box { gap: 0.0, w: .Fill }) { mut v =>
+                        v.row("name-line", ui.Box { align: .Center, gap: 8.0, h: .Fixed(20.0) }) { mut v =>
+                            hero.text(mut v, "name", item.name.clone(), t, hero.Text {
+                                size: 14.0, line_height: 20.0, face: ui.FACE_MEDIUM, width: .Hug
+                            })
+                            if item.id == active_id {
+                                hero.text(mut v, "active", s.catalog.text("Active"), t, hero.Text {
+                                    size: 12.0, line_height: 16.0, muted: true, width: .Hug
+                                })
+                            }
+                        }
+                        let count = s.workspaces.project_count(item.id.clone())
+                        let count_text = state.profile_render(s.catalog,
+                            "{0, plural, one {# project} other {# projects}}", [("0", "$count")])
+                        hero.text(mut v, "count", count_text, t, hero.Text {
+                            size: 12.0, line_height: 16.0, muted: true, width: .Fill
+                        })
+                    }
+                    v.row("actions", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                        workspace_row_action(s, mut v, "rename", s.catalog.text("Rename workspace"), .Pencil,
+                            t.muted, false, .Workspaces(.OpenRename { id: item.id.clone() }))
+                        let last = names.len() <= 1
+                        workspace_row_action(s, mut v, "delete", s.catalog.text("Delete workspace"), .Trash2,
+                            t.danger, last, .Workspaces(.OpenDelete { id: item.id.clone() }))
+                    }
+                }
+                if i + 1 < names.len() {
+                    content_divider(s,mut v,"divider")
+                }
+            }
+        }
+        v.spacer("section-gap", .Hug, .Fixed(20.0))
+        let rows = s.workspaces.rows
+        v.col("projects", ui.Box { gap: 8.0 }) { mut v =>
+            hero.text(mut v, "title", std.text.upper(s.catalog.text("Projects").to_owned()), t, hero.Text {
+                size: 11.0, line_height: 16.5, face: ui.FACE_SEMIBOLD, muted: true, width: .Fill
+            })
+            if rows.is_empty() {
+                workspace_empty_projects(s, mut v, width)
+            } else {
+                content_group(s,mut v,"group",ui.Box {}) { mut v =>
+                    for i in 0..rows.len() {
+                        let row = rows[i]
+                        v.row_ix(i, ui.Box {
+                            gap: 12.0, align: .Center, pad: ui.Insets { left: 16.0, right: 16.0, top: 12.0, bottom: 12.0 }
+                        }) { mut v =>
+                            hero.text(mut v, "name", row.name, t, hero.Text {
+                                size: 14.0, line_height: 20.0, face: ui.FACE_MEDIUM, width: .Fill
+                            })
+                            let label = workspace_name_view(s, row.workspace_id.clone()).to_owned()
+                            let measured = v.measure_text(label, ui.Font {
+                                size_pt: 13.0, face: ui.FACE_MEDIUM, explicit_face: true
+                            })
+                            let option_width = std.f32.clamp(measured + 46.0, 96.0, 220.0)
+                            let disabled = s.workspaces.assignments.pending_project(row.id.clone())
+                            action(mut v, "workspace-option", s.catalog.text("Workspace"), label, t, ActionStyle {
+                                width: option_width, height: 32.0, size: 13.0, radius: 16.0, active: true
+                                inset: 12.0, face: ui.FACE_MEDIUM, trailing: .Some(.ChevronDown), trailing_size: 14.0
+                                disabled
+                            }, .Workspaces(.OpenProjectPicker { id: row.id.clone() }))
+                        }
+                        if i + 1 < rows.len() {
+                            content_divider(s,mut v,"divider")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn workspaces_modals(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    if s.workspaces_ui.create_open || !s.workspaces_ui.rename_id.is_empty() {
+        let creating = s.workspaces_ui.create_open
+        let title = s.catalog.text(if creating { "New workspace" } else { "Rename workspace" })
+        let trimmed = protocol.trim_js(s.workspaces_ui.name_draft)
+        let can_submit = !trimmed.is_empty()
+        modal(s, mut v, "workspace-name", title, t,
+            hero.Panel {width:420.0,header_icon:.Some(if creating {.Plus} else {.Pencil})}, .Workspaces(.CloseDialog)) { mut v =>
+            v.col("body", ui.Box { gap: 14.0 }) { mut v =>
+                hero.field(mut v, "field", s.catalog.text("Name"), false, t) { mut v =>
+                    app_input(s,mut v, "name", s.catalog.text("Work"), s.workspaces_ui.name_draft, t,
+                        hero.Input { size: .Md }) { move value => .Workspaces(.NameInput { value: move value }) }
+                    input_enter(mut v,"name",.Workspaces(.NameSubmit))
+                }
+                v.row("actions", ui.Box { justify: .End, gap: 8.0, align: .Center }) { mut v =>
+                    dialog_button(s,mut v, "cancel", s.catalog.text("Cancel"), t,
+                        hero.Button { variant: .Ghost, size: .Sm }, .Workspaces(.CloseDialog))
+                    dialog_button(s,mut v, "submit", s.catalog.text(if creating { "Create" } else { "Save" }), t,
+                        hero.Button { size: .Sm, disabled: !can_submit }, .Workspaces(.NameSubmit))
+                }
+            }
+        }
+    }
+    if !s.workspaces_ui.delete_id.is_empty() && s.workspaces.filter.names.len() > 1 {
+        let delete_id = s.workspaces_ui.delete_id.clone()
+        let deleting_index = s.workspaces.filter.names.find_index { item => item.id == delete_id }
+        if deleting_index is .Some(index) {
+            let deleting_name = s.workspaces.filter.names[index].name.clone()
+            let fallback_index = if index == 0 { 1 } else { 0 }
+            let fallback_name = s.workspaces.filter.names[fallback_index].name.clone()
+            let message = s.catalog.text("Projects in {0} move to {1}. No project is deleted.")
+                .to_owned().replace("{0}", deleting_name).replace("{1}", fallback_name)
+            modal(s, mut v, "workspace-delete", s.catalog.text("Delete workspace?"), t,
+                hero.Panel {width:420.0,header_icon:.Some(.Trash2)},
+                .Workspaces(.CloseDialog)) { mut v =>
+                v.col("body", ui.Box { gap: 12.0 }) { mut v =>
+                    hero.text(mut v, "message", message, t,
+                        hero.Text { size: 14.0, line_height: 22.0, muted: true, width: .Fill })
+                    v.row("actions", ui.Box { justify: .End, gap: 8.0, align: .Center }) { mut v =>
+                        dialog_button(s,mut v, "cancel", s.catalog.text("Cancel"), t,
+                            hero.Button { variant: .Ghost, size: .Sm }, .Workspaces(.CloseDialog))
+                        dialog_button(s,mut v, "delete", s.catalog.text("Delete"), t,
+                            hero.Button { variant: .Danger, size: .Sm }, .Workspaces(.ConfirmDelete))
+                    }
+                }
+            }
+        }
+    }
+    if !s.workspaces_ui.project_picker.is_empty() {
+        let pick = s.workspaces_ui.project_picker.clone()
+        let row_index = s.workspaces.rows.find_index { row => row.id == pick }
+        if row_index is .Some(index) {
+            let row = s.workspaces.rows[index]
+            let anchor = s.workspaces_ui.project_anchor(pick) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+            let option_count = s.workspaces.filter.names.len() + 1
+            let height = 10.0 + 34.0 * option_count.to_f32()
+            app_popover(s,mut v, "workspace-project-picker", popover_theme(s, t), hero.Popover {
+                anchor, width: 220.0, height, padding: 6.0, placement: .BottomStart, offset: 6.0
+            }, .Workspaces(.CloseProjectPicker)) { mut v =>
+                v.col("options", ui.Box { gap: 2.0 }) { mut v =>
+                    for i in 0..s.workspaces.filter.names.len() {
+                        let item = s.workspaces.filter.names[i]
+                        let selected = row.workspace_id == item.id
+                        v.row_ix(i, ui.Box {}) { mut v =>
+                            action_with_leading(mut v, "option", item.name, item.name, t, ActionStyle {
+                                active: selected, toggle: .Some(selected), height: 32.0, size: 13.0
+                                radius: 8.0, gap: 8.0, inset: 8.0, glyph: 16.0
+                                trailing: if selected { .Some(.Check) } else { .None }
+                            }, .Workspaces(.PickProjectWorkspace { project_id: row.id.clone(), workspace_id: item.id.clone() })) { mut v =>
+                                v.decorative()
+                                workspace_icon(mut v, "icon", item.icon, 16.0, t.muted)
+                            }
+                        }
+                    }
+                    let all_label = s.catalog.text("All workspaces").to_owned()
+                    let all_selected = row.workspace_id.is_empty()
+                    v.row_ix(s.workspaces.filter.names.len(), ui.Box {}) { mut v =>
+                        action_with_leading(mut v, "option", all_label.clone(), all_label, t, ActionStyle {
+                            active: all_selected, toggle: .Some(all_selected), height: 32.0, size: 13.0
+                            radius: 8.0, gap: 8.0, inset: 8.0, glyph: 16.0
+                            trailing: if all_selected { .Some(.Check) } else { .None }
+                        }, .Workspaces(.PickProjectWorkspace { project_id: row.id.clone(), workspace_id: "" })) { mut v =>
+                            v.decorative()
+                            draw_icon(mut v, "icon", .Layers, 16.0, t.muted, "")
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if !s.workspaces.toast.is_empty() {
+        let color: hero.core.Color = if s.workspaces.toast_tone == "warning" { .Warning }
+            else if s.workspaces.toast_tone == "danger" { .Danger } else { .Accent }
+        let notice = hero.Toast {
+            key: "workspace-${s.workspaces.toast_serial}", title: s.workspaces.toast.clone(), color
+        }
+        hero.toast_region(mut v, "workspace-toast", [notice], t) { _key => .Workspaces(.DismissToast) }
+    }
+}

@@ -9,6 +9,7 @@ priv fn recording_model() -> Model needs { std.sys.Fs } fails {
     model.composer.switch("thread:thread-fixture-001")
     model.voice.enabled = true
     model.reconcile()
+    expect_queue_hydration(mut model)?
     move model
 }
 

@@ -114,6 +114,8 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
         return
     }
     if small && s.workflow.open { workflow_view(s,mut v,width) }
+    else if small && s.mobile_pages.page == .Workspace { mobile_workspace(s, mut v) }
+    else if small && s.mobile_pages.page != .None { mobile_utility_page_view(s, mut v) }
     else if small && s.git.visible { mobile_workspace(s, mut v) }
     else if !editing && s.page == .Start && s.managed && s.connection.workspace.threads.is_empty() &&
         (s.connection.workspace.projects.is_empty() ||
@@ -144,7 +146,7 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
                         return
                     }
                     if mobile { mobile_home(s, mut v); return }
-                    if browser_home { web_overview(s, mut v, content); return }
+                    if browser_home || (!small && s.page==.Home && !s.terminal_open) { web_overview(s, mut v, content); return }
                     if !draft { chat_header(s, mut v, content) }
                     let visible = if s.terminal_open {
                         for pane in s.connection.terminals {
@@ -173,7 +175,8 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
         if !small && s.usage_hint.visible {usage_hover(s,mut v)}
         if !small && s.context_hover.visible {context_hover_card(s,mut v)}
     }
-    if small && !s.workflow.open && !s.git.visible && !s.terminal_open && (s.page == .Draft || (s.page == .Conversation && s.composer.expanded)) {
+    if s.workspaces_ui.switcher_open {workspace_switcher_overlay(s,mut v)}
+    if small && !s.workflow.open && !s.git.visible && !s.terminal_open && s.mobile_pages.page==.None && (s.page == .Draft || (s.page == .Conversation && s.composer.expanded)) {
         v.key(.Escape, ui.Mods {}, .CloseComposer)
         if !s.error_expanded && !s.requests.panel.visible() {
             let outer: f32 = if s.page == .Draft { 184.0 } else { 92.0 }
@@ -203,6 +206,8 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
     }
     else if s.explorer.dialog != .Closed { file_dialog(s, mut v) }
     else if s.git.dialog != .Closed { git_dialog(s, mut v) }
+    else if s.mobile_new_thread_menu { new_thread_menu(s, mut v) }
+    else if s.mobile_notes_picker { mobile_notes_picker_menu(s, mut v) }
     else if s.navigation.menu != .Closed || s.navigation.expanded_overlay { navigation_menu(s, mut v) }
     else if s.composer.menu!=.Closed {choose_menu(s,mut v)}
     else if s.ports.open && (s.ports.modal() || !s.ports.toast.is_empty()) {ports_layers(s,mut v)}
