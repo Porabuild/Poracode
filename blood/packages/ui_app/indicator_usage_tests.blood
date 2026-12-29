@@ -130,11 +130,11 @@ test "usage ring track matches CSS sRGB source-over on translucent glass and opa
         let track_ink = hero.core.with_alpha(t.foreground, track_a)
         let exhausted_ink = hero.core.with_alpha(t.danger, exhausted_a)
         // Opaque surface falls straight through to css_over.
-        assert usage_track_ink(t.background, track_ink).packed() == css_over(t.background, track_ink).packed()
-        assert usage_track_ink(t.background, exhausted_ink).packed() == css_over(t.background, exhausted_ink).packed()
+        assert srgb_over_ink(t.background, track_ink).packed() == css_over(t.background, track_ink).packed()
+        assert srgb_over_ink(t.background, exhausted_ink).packed() == css_over(t.background, exhausted_ink).packed()
         // Translucent glass matches sRGB source-over RGB after linear GPU blending.
         for ink in [track_ink, exhausted_ink] {
-            let solved = usage_track_ink(glass, ink)
+            let solved = srgb_over_ink(glass, ink)
             let composed = usage_linear_over(glass, solved)
             let expected = usage_srgb_over_u32(glass, ink)
             assert (composed.packed() >> 8) == (expected >> 8)

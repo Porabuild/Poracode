@@ -21,6 +21,9 @@ pub fn synchronize(mut model: ui_app.Model, thread: str, panel: str) -> transpor
             let open_git = panel == "git" || panel == "diff" || open_editor
             let open_diff = panel == "diff"
             let open_workflow = panel == "workflow"
+            let open_terminal_panel = panel == "terminal-panel"
+            let open_thread_docks = panel == "thread-docks"
+            let open_prompt_rail = panel == "prompt-rail"
             let review=panel=="pr-summary" || panel=="pr-timeline" || panel=="pr-changes"
             let open_pullreq=panel=="pull-requests" || review
             let open_automations=panel=="automations"
@@ -155,7 +158,38 @@ pub fn synchronize(mut model: ui_app.Model, thread: str, panel: str) -> transpor
                         open_diff = false
                         continue
                     }
+                    if selected && open_terminal_panel {
+                        open_terminal_panel = false
+                        model.terminal_hub_toggle()
+                        if !model.terminal_hub_open() { fail .Bootstrap }
+                        continue
+                    }
+                    if selected && open_thread_docks {
+                        open_thread_docks = false
+                        model.open_thread_info_panel()
+                        model.update_thread_docks()
+                        if model.thread_docks.panel != "thread-info" { fail .Bootstrap }
+                        continue
+                    }
+                    if selected && open_prompt_rail {
+                        open_prompt_rail = false
+                        model.prompt_rail.pane_w = 1440.0
+                        model.reconcile_prompt_rail()
+                        continue
+                    }
                     if selected {
+                        if panel == "terminal-panel" && !model.terminal_hub_open() {
+                            std.sys.Stdio.eprintln("Terminal panel did not open for capture.")
+                            fail .Bootstrap
+                        }
+                        if panel == "thread-docks" && model.thread_docks.panel != "thread-info" {
+                            std.sys.Stdio.eprintln("Thread info panel did not open for capture.")
+                            fail .Bootstrap
+                        }
+                        if panel == "prompt-rail" && model.prompt_rail.index_view.kind == .Loading {
+                            std.sys.Stdio.eprintln("Prompt rail index did not settle for capture.")
+                            fail .Bootstrap
+                        }
                         if (panel=="settings-mcp" || panel=="project-mcp") && !model.server_page.loaded {fail .Bootstrap}
                         if panel=="settings-profile" && model.profile.data.core.is_none() {
                             std.sys.Stdio.eprintln("No profile core response from the capture host.")

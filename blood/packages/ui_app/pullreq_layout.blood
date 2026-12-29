@@ -68,9 +68,8 @@ priv fn pr_rail(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
 }
 
 priv fn full_sidebar(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32) {
-    let bg=sidebar_color(s)
     v.col("sidebar",ui.Box {w:.Fixed(width),h:.Fill,pad:ui.Insets {bottom:8.0},
-        style:v.style(ui.Style {bg:.Some(hero.ink(bg))})}) {mut v=>
+        style:v.style(sidebar_style(s))}) {mut v=>
         list_panel(s,mut v,t,false,false)
         v.col("footer",ui.Box {gap:4.0,pad:ui.Insets {left:8.0,right:9.0}}) {mut v=>
             sidebar_footer_edge(s, mut v, t, 4.0)

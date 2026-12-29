@@ -44,7 +44,7 @@ priv fn gh_ui_sidebar(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
     v.col("sidebar", ui.Box {
         w: .Fixed(side), h: .Fill, gap: if collapsed {4.0} else {0.0}
         pad: ui.Insets {top,left:8.0,right:if collapsed {8.0} else {9.0},bottom:8.0}
-        style:v.style(ui.Style {bg:.Some(hero.ink(sidebar_color(s)))})
+        style:v.style(sidebar_style(s))
     }) { mut v =>
         if collapsed { gh_ui_sidebar_rail(s, mut v, t) }
         else {

@@ -63,8 +63,7 @@ fn automation_list_header(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, sm
 
 fn automation_sidebar(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
     let data = s.automations.data.view()
-    let bg=sidebar_color(s)
-    v.col("sidebar",ui.Box {h:.Fill,gap:0.0,pad:ui.Insets {left:8.0,right:9.0,bottom:8.0},style:v.style(ui.Style {bg:.Some(hero.ink(bg))})}) {mut v=>
+    v.col("sidebar",ui.Box {h:.Fill,gap:0.0,pad:ui.Insets {left:8.0,right:9.0,bottom:8.0},style:v.style(sidebar_style(s))}) {mut v=>
         v.row("head",ui.Box {h:.Fixed(28.0),align:.Center,pad:ui.Insets {
             left:if s.surface==.Desktop {78.0} else {0.0},top:if s.surface==.Desktop {9.0} else {4.0}
         }}) {mut v=>

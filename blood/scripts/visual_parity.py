@@ -19,7 +19,8 @@ REPO = Path(__file__).resolve().parents[2]
 CDP = REPO / ".agents/skills/interactive-testing/scripts/poracode-cdp.mjs"
 OUT = REPO / "tmp/pr-shots/blood"
 TMP = REPO / "tmp/blood"
-SCENES = ("request-approval", "request-questions", "request-form", "request-plan", "request-review", "ports", "ports-actions", "quick-composer", "notification-prompt", "project-add", "project-new", "project-clone", "draft", "news-line", "settings-general", "model-picker", "effort", "permissions", "project-picker", "thread", "thread-open", "tools", "workflow", "git", "diff", "diff-comment", "editor", "editor-inline", "editor-git", "settings", "settings-appearance", "settings-profile", "settings-profile-costs", "settings-profile-share", "settings-memory", "project-memory", "settings-skills", "project-skills", "settings-ai", "settings-worktrees", "settings-archived", "settings-search", "settings-usage", "settings-notifications", "settings-crews", "settings-terminal", "settings-git", "settings-threads", "settings-mcp", "settings-mcp-import", "tools-add", "tools-servers", "draft-servers", "gh-actions", "project-settings", "project-search", "project-mcp", "automations", "pull-requests", "pr-summary", "pr-timeline", "pr-changes")
+BROWSER_PAIR = ("pair-browser", "pair-manual", "pair-camera-blocked")
+SCENES = (*BROWSER_PAIR, "request-approval", "request-questions", "request-form", "request-plan", "request-review", "ports", "ports-actions", "quick-composer", "notification-prompt", "project-add", "project-new", "project-clone", "draft", "news-line", "settings-general", "model-picker", "effort", "permissions", "project-picker", "thread", "thread-open", "tools", "workflow", "git", "diff", "diff-comment", "editor", "editor-inline", "editor-git", "settings", "settings-appearance", "settings-profile", "settings-profile-costs", "settings-profile-share", "settings-memory", "project-memory", "settings-skills", "project-skills", "settings-ai", "settings-worktrees", "settings-archived", "settings-search", "settings-usage", "settings-notifications", "settings-crews", "settings-terminal", "settings-git", "settings-threads", "settings-mcp", "settings-mcp-import", "tools-add", "tools-servers", "draft-servers", "gh-actions", "project-settings", "project-search", "project-mcp", "automations", "pull-requests", "pr-summary", "pr-timeline", "pr-changes", "terminal-panel", "prompt-rail", "thread-docks")
 KIT_REGISTRY = json.loads((REPO / "blood/tests/kit/registry.json").read_text())
 KIT_SCENES = tuple(KIT_REGISTRY)
 KIT_SURFACES = ("electron", "desktop-pwa", "mobile-pwa")
@@ -36,6 +37,26 @@ def run(args, *, env, label):
         raise SystemExit(2)
     if proc.returncode:
         raise RuntimeError(f"{label} exited {proc.returncode}. See {path.relative_to(REPO)}")
+
+
+def prepare_reference(env):
+    # A previous build can outlive a renderer fix in the same worktree.
+    # Never use the stale client as the visual reference after a style change.
+    index = TMP / "pwa/index.html"
+    sources = (REPO / "src/renderer", REPO / "src/shared")
+    if not index.is_file() or any(
+        item.stat().st_mtime_ns > index.stat().st_mtime_ns
+        for tree in sources for item in tree.rglob("*")
+        if item.is_file() and item.suffix in {".ts", ".tsx", ".css", ".js", ".svg", ".woff2", ".po"}
+    ):
+        run(["node", "node_modules/vite/bin/vite.js", "build", "--outDir", str(TMP / "pwa")],
+            env={**env, "PORACODE_BUILD_TARGET": "web"}, label="reference-web")
+
+
+def capture_pairing(args, env, scenes):
+    run(["node", "blood/tests/pair-screen-capture.mjs", ",".join(args.size),
+         ",".join(args.theme), ",".join(scenes)], env=env, label="capture")
+    print((TMP / "visual-capture.log").read_text().strip())
 
 
 def compare(args, env, session):
@@ -73,21 +94,27 @@ def compare(args, env, session):
         print((TMP/"visual-mirror.log").read_text().strip())
         return
     regular=[scene for scene in args.scene if scene!="quick-composer"]
-    # A previous build can outlive a renderer fix in the same worktree.
-    # Never use the stale client as the visual reference after a style change.
-    index = TMP / "pwa/index.html"
-    sources = (REPO / "src/renderer", REPO / "src/shared")
-    if not index.is_file() or any(
-        item.stat().st_mtime_ns > index.stat().st_mtime_ns
-        for tree in sources for item in tree.rglob("*")
-        if item.is_file() and item.suffix in {".ts", ".tsx", ".css", ".js", ".svg", ".woff2", ".po"}
-    ):
-        run(["node", "node_modules/vite/bin/vite.js", "build", "--outDir", str(TMP / "pwa")],
-            env={**env, "PORACODE_BUILD_TARGET": "web"}, label="reference-web")
-    run(["node", "blood/tests/visual.mjs", str(session), ",".join(regular),
+    landing = [scene for scene in regular if scene in BROWSER_PAIR]
+    paired = [scene for scene in regular if scene not in BROWSER_PAIR]
+    client_error = quick_failed
+    if landing or paired:
+        prepare_reference(env)
+    if landing:
+        try:
+            capture_pairing(args, env, landing)
+        except SystemExit as error:
+            if error.code != 2:
+                raise
+            client_error = True
+        (TMP / "visual-pair.log").write_text((TMP / "visual-capture.log").read_text())
+    if not paired:
+        if client_error:
+            raise SystemExit(2)
+        return
+    run(["node", "blood/tests/visual.mjs", str(session), ",".join(paired),
          ",".join(args.size), ",".join(args.theme)], env=env, label="capture")
     print((TMP / "visual-capture.log").read_text().strip())
-    if quick_failed:
+    if client_error:
         raise SystemExit(2)
 
 
@@ -147,6 +174,9 @@ def main():
                PORACODE_DISABLE_USAGE_COLLECTION="1", PORACODE_DEV_AGENT_STATUS_SEED="")
     env["PORACODE_BLOOD_VERIFY_BROWSER"] = "1" if args.verify_browser else "0"
     env["PORACODE_BLOOD_VERIFY_FORK"] = "1" if args.verify_fork else "0"
+    if all(scene in BROWSER_PAIR for scene in args.scene):
+        prepare_reference(env)
+        return capture_pairing(args, env, args.scene)
     if args.session:
         session = args.session.resolve(strict=True)
         return compare(args, {**env, "PORACODE_SMOKE_ROOT": str(session.parent.parent)}, session)
@@ -166,7 +196,7 @@ def main():
                PORACODE_BASE_DIR=str(base / "tmp/data"))
     owner = None
     try:
-        visual_fixture.seed(profile,env,any(scene in args.scene for scene in ("tools","tools-add","tools-servers")),"workflow" in args.scene,any(scene in args.scene for scene in ("draft-servers","settings-mcp","settings-mcp-import","project-mcp")),archived="settings-archived" in args.scene)
+        visual_fixture.seed(profile,env,any(scene in args.scene for scene in ("tools","tools-add","tools-servers")),"workflow" in args.scene,any(scene in args.scene for scene in ("draft-servers","settings-mcp","settings-mcp-import","project-mcp")),archived="settings-archived" in args.scene,prompts="prompt-rail" in args.scene)
         if "settings-usage" in args.scene:
             visual_fixture.seed_usage_cache(profile / "data")
             env["PORACODE_DISABLE_USAGE_COLLECTION"] = "0"

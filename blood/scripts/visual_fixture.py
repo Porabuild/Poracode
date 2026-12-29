@@ -44,7 +44,7 @@ def discovery_environment(env: dict[str, str]):
     return {k: v for k, v in env.items() if k not in keys}
 
 
-def seed(root: Path, env: dict[str, str], rich: bool, workflow=False, servers=False, archived=False):
+def seed(root: Path, env: dict[str, str], rich: bool, workflow=False, servers=False, archived=False, prompts=False):
     # This function only operates on a fresh directory made by this run.
     root.mkdir(exist_ok=False)
     for name in ("project", "home", "local-app-data", "roaming-app-data", "artifacts"):
@@ -94,6 +94,8 @@ def seed(root: Path, env: dict[str, str], rich: bool, workflow=False, servers=Fa
                 seed_archive(db)
             if rich:
                 seed_tools(db, date)
+            if prompts:
+                seed_prompts(db, date)
             if payload is not None:
                 seed_workflow(db, payload, date)
     finally:
@@ -179,6 +181,30 @@ def seed_tools(db: sqlite3.Connection, date: str):
                    (key, pos, kind, None if payload is None else json.dumps(payload), json.dumps(streams)))
     db.execute("""INSERT INTO thread_completed_turns VALUES ('sample-tools',0,'2026-10-20T10:02:00.000Z',?,'reply')""",
                (date,))
+
+
+def seed_prompts(db: sqlite3.Connection, date: str):
+    db.execute("""INSERT INTO threads (id, project_id, title, agent_kind, config, status, attention,
+                can_resume_with_config, presentation_mode, created_at, updated_at, sort_order)
+                SELECT 'sample-prompts', project_id, 'Prompt rail', agent_kind, config,
+                'inactive', 'none', 1, 'gui', ?, ?, 3 FROM threads WHERE id='smoke-fork-source'""",
+               (date, date))
+    turns = [
+        ("p1", "a1", "Check the draft state.", "The draft keeps its selected worktree."),
+        ("p2", "a2", "Review the sidebar order.", "Pinned threads remain at the top of the list."),
+        ("p3", "a3", "Summarize the test plan.", "All layout breakpoints are covered in the capture."),
+    ]
+    for turn, (user_id, reply_id, prompt, reply) in enumerate(turns):
+        pos = turn * 2
+        db.execute("""INSERT INTO thread_runtime_items (thread_id, item_id, position, type, state, payload, streams)
+                     VALUES ('sample-prompts', ?, ?, 'user_message', 'completed', ?, '{}')""",
+                   (user_id, pos, json.dumps({"content": [{"kind": "text", "text": prompt}]})))
+        db.execute("""INSERT INTO thread_runtime_items (thread_id, item_id, position, type, state, payload, streams)
+                     VALUES ('sample-prompts', ?, ?, 'assistant_message', 'completed', NULL, ?)""",
+                   (reply_id, pos + 1, json.dumps({"assistant_text": reply})))
+        ended = date if turn == len(turns) - 1 else f"2026-10-20T10:0{turn}:30.000Z"
+        db.execute("""INSERT INTO thread_completed_turns VALUES ('sample-prompts', ?, ?, ?, ?)""",
+                   (turn, f"2026-10-20T10:0{turn}:00.000Z", ended, reply_id))
 
 
 def launch(root: Path, env: dict[str,str], log: Path):

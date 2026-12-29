@@ -8,12 +8,14 @@ fn has_inset_chrome(s:Model) -> bool {s.surface==.Desktop && s.platform=="darwin
 /// each wash against the surface that will actually receive the button.
 fn chrome_row_theme(s:Model,t:hero.theme.Theme,sidebar:bool) -> hero.theme.Theme {
     let p=s.appearance_ui.css.view().paint
-    let base=if sidebar {sidebar_color(s)} else {t.background}
-    let active=css_over(base,hero.core.rgba32(if sidebar {p.sidebar_row_active} else {p.row_active}))
+    let base=if sidebar {sidebar_row_base(s)} else {t.background}
+    let active_ink=hero.core.rgba32(if sidebar {sidebar_row_active_token(s)} else {p.row_active})
+    let active=if sidebar {srgb_over_ink(base,active_ink)} else {css_over(base,active_ink)}
+    let active_srgb=if sidebar {srgb_over_target(base,active_ink)} else {active}
     let hover=css_over(base,hero.core.rgba32(if sidebar {p.sidebar_row_hover} else {p.row_hover}))
     hero.theme.Theme {
         default:active,default_hover:.Some(hover),
-        surface_secondary:css_over(active,hero.core.rgba32(p.row_hover)),..t
+        surface_secondary:css_over(active_srgb,hero.core.rgba32(p.row_hover)),..t
     }
 }
 

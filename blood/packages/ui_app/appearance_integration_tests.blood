@@ -142,17 +142,96 @@ test "native tabular digits use registered figures only for their own weight and
     assert registered_typeface(ui.Font {face:ui.FACE_MONO,..numeric},127u16 | figures).face==ui.FACE_USER+ui.FACE_MONO
 }
 
+priv fn packed_ui_color(c:ui.Color) -> u32 {
+    hero.core.RgbaColor {r:c.r,g:c.g,b:c.b,a:c.a}.packed()
+}
+
+priv fn sidebar_linear_over(base:hero.core.RgbaColor,src:hero.core.RgbaColor) -> hero.core.RgbaColor {
+    let keep=base.a*(1.0-src.a)
+    let oa=src.a+keep
+    hero.core.RgbaColor {
+        r:(src.r*src.a+base.r*keep)/oa
+        g:(src.g*src.a+base.g*keep)/oa
+        b:(src.b*src.a+base.b*keep)/oa
+        a:oa
+    }
+}
+
 test "sidebar color keeps browser rows on the generated panel background with native material off" {
     for dark in [false,true] {
         let s=for_platform(.Browser,dark,"darwin")
+        s.appearance.translucent=false
+        s.apply_theme()
+        let panel_bg=s.appearance_ui.css.view().paint.sidebar_panel_background
+        let row_active=s.appearance_ui.css.view().paint.sidebar_row_active
+        let expected_opaque=css_over(hero.core.rgba32(panel_bg),hero.core.rgba32(row_active)).packed()
+        assert !glass_enabled(s) && !sidebar_fallback_enabled(s)
+        assert sidebar_color(s).packed()==panel_bg
+        let opaque_style=sidebar_style(s)
+        let .Some(opaque_bg)=opaque_style.bg else {assert false;return}
+        assert packed_ui_color(opaque_bg)==panel_bg && opaque_style.gradient.is_none()
+        assert sidebar_row_active_color(s).packed()==expected_opaque
+        assert chrome_row_theme(s,page_theme(s),true).default.packed()==expected_opaque
+        s.appearance.translucent=true
+        s.apply_theme()
+        assert !glass_enabled(s) && sidebar_fallback_enabled(s)
+        let fallback_style=sidebar_style(s)
+        let .Some(grad)=fallback_style.gradient else {assert false;return}
+        assert fallback_style.bg.is_none() && grad.vertical
+        assert packed_ui_color(grad.from)==(if dark {0x0E0E14FFu32} else {0xEDEDF0FFu32})
+        assert packed_ui_color(grad.to)==(if dark {0x0D0D13FFu32} else {0xEFEFF2FFu32})
+        let expected_active=if dark {0x202025FFu32} else {0xD6D6D9FFu32}
+        assert sidebar_row_active_color(s).packed()==expected_active
+        assert chrome_row_theme(s,page_theme(s),true).default.packed()==expected_active
+        let overlay_style=sidebar_style(s,true)
+        let .Some(overlay_bg)=overlay_style.bg else {assert false;return}
+        assert packed_ui_color(overlay_bg)==panel_bg && overlay_style.gradient.is_none()
+        assert sidebar_row_active_color(s,true).packed()==expected_opaque
+    }
+}
+
+test "sidebar active row matches CSS sRGB target on native glass and preserves custom overrides" {
+    for dark in [false,true] {
+        let s=for_platform(.Desktop,dark,"darwin")
+        s.native_material=true
         s.appearance.translucent=true
         s.apply_theme()
         let css=s.appearance_ui.css.view()
-        assert !glass_enabled(s)
-        assert sidebar_color(s).packed()==css.paint.sidebar_panel_background
-        assert chrome_row_theme(s,page_theme(s),true).default.packed()==
-            css_over(hero.core.rgba32(css.paint.sidebar_panel_background),hero.core.rgba32(css.paint.sidebar_row_active)).packed()
+        assert glass_enabled(s) && !sidebar_fallback_enabled(s)
+        let style=sidebar_style(s)
+        let .Some(bg)=style.bg else {assert false;return}
+        let base=sidebar_color(s)
+        assert packed_ui_color(bg)==base.packed() && style.gradient.is_none()
+        let active=sidebar_row_active_color(s)
+        let target_rgba=if dark {0x25252BACu32} else {0xBCBCBF6Bu32}
+        let target=srgb_over_target(base,hero.core.rgba32(css.paint.sidebar_row_active_glass))
+        assert target.packed()==target_rgba
+        let composed=sidebar_linear_over(base,active)
+        assert (composed.packed()>>8)==(target_rgba>>8)
+        if dark {assert (composed.packed()&255u32)==(target_rgba&255u32)}
+        else {assert (composed.packed()&255u32)>=(target_rgba&255u32) && (composed.packed()&255u32)<255u32}
+        let row_theme=chrome_row_theme(s,page_theme(s),true)
+        assert row_theme.default.packed()==active.packed()
+        assert row_theme.surface_secondary.packed()==css_over(target,hero.core.rgba32(css.paint.row_hover)).packed()
+        assert sidebar_row_active_color(s,true).packed()==
+            srgb_over_ink(base,hero.core.rgba32(css.paint.sidebar_row_active)).packed()
     }
+    let source=protocol.generated_anchors(true)
+    let p_default=protocol.theme_paint(.Electron,true)
+    let expected_alpha=p_default.sidebar_row_active_glass&255u32
+    let top_alpha=p_default.sidebar_fallback_top&255u32
+    let bot_alpha=p_default.sidebar_fallback_bottom&255u32
+    let fg_rgb=protocol.rgb(source.fg).rgba()>>8
+    authored_paint(mut p_default,source,true,.Electron)
+    assert (p_default.sidebar_row_active_glass>>8)==fg_rgb
+    assert (p_default.sidebar_row_active_glass&255u32)==expected_alpha
+    let sidebar_rgb=protocol.theme_tokens(source,true).sidebar.rgba()>>8
+    assert p_default.sidebar_fallback_top==((sidebar_rgb<<8)|top_alpha)
+    assert p_default.sidebar_fallback_bottom==((sidebar_rgb<<8)|bot_alpha)
+    source.active="#112233"
+    let p_custom=protocol.theme_paint(.Electron,true)
+    authored_paint(mut p_custom,source,true,.Electron)
+    assert p_custom.sidebar_row_active_glass==0x112233FFu32
 }
 
 test "panel sheet controls composite hover and pressed states on the sheet instead of the window" {

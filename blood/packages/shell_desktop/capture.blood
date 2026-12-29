@@ -53,6 +53,26 @@ pub fn prime_layout(mut model: ui_app.Model, size: hero.capture.Size) fails { St
     model.track_controls(scene)
 }
 
+fn prime_prompt_rail(mut model: ui_app.Model, size: hero.capture.Size) fails { Startup } {
+    if size.width == 0 || size.height == 0 || size.width > 8192 || size.height > 8192 { fail .Install }
+    let scene = ui.Scene.open<ui_app.Msg>(1024, size.width.to_f32(), size.height.to_f32())
+    defer scene.close()
+    let window = ui.Window.headless(if model.theme.is_dark() { .Dark } else { .Light })
+    for _pass in 0..4u64 {
+        ui_app.prepare_frame(mut model, mut scene)
+        let _ = scene.step_outline_with(model, mut window, ui.OutlineText { advance: 7.0 }) { app, mut v =>
+            ui.App.draw(app, mut v)
+        }
+        let again = model.track_transcript(scene)
+        model.reconcile_prompt_rail()
+        if !again && model.prompt_rail.settled { break }
+    }
+    if size.width >= 768 && !model.coarse_pointer && model.prompt_rail.gutter >= ui_app.PROMPT_RAIL_MIN_GUTTER_PX &&
+        !model.prompt_rail_shown() {
+        fail .Bootstrap
+    }
+}
+
 pub fn capture_set(model: ui_app.Model, input: str) -> u8
     needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio }
     fails { Startup } {
@@ -174,6 +194,9 @@ pub fn capture_set(model: ui_app.Model, input: str) -> u8
                     }
                 }
                 "automations"=>if !copy.automations.open {fail .Bootstrap}
+                "terminal-panel"=>if !copy.terminal_hub_open() {fail .Bootstrap}
+                "thread-docks"=>if copy.thread_docks.panel!="thread-info" {fail .Bootstrap}
+                "prompt-rail"=>prime_prompt_rail(mut copy,size)?
                 "thread" | "thread-open" | "tools" | "tools-add" | "tools-servers" | "workflow"=>()
                 _=>{
                     let id = copy.selected_project.clone()

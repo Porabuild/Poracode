@@ -49,8 +49,8 @@ pub fn po_border(t: hero.theme.Theme) -> hero.core.RgbaColor {
     t.border
 }
 
-priv fn po_sidebar_row_bg(t: hero.theme.Theme) -> hero.core.RgbaColor {
-    hero.core.rgba32(css_swatch(t).sidebar_row_active)
+priv fn po_sidebar_row_bg(s: Model) -> hero.core.RgbaColor {
+    sidebar_row_active_color(s)
 }
 
 priv fn po_sidebar_hover(t: hero.theme.Theme) -> hero.core.RgbaColor {
@@ -59,7 +59,7 @@ priv fn po_sidebar_hover(t: hero.theme.Theme) -> hero.core.RgbaColor {
 
 priv fn po_sidebar_nav(s: Model, mut v: ui.View<Msg>, index: u64, section: state.ProjectOptionsSection, active: bool, t: hero.theme.Theme, height: f32, icon_side: f32) {
     let label = project_options_section_label(s, section)
-    let bg = if active { po_sidebar_row_bg(t) } else { hero.core.with_alpha(t.foreground,0.0) }
+    let bg = if active { po_sidebar_row_bg(s) } else { hero.core.with_alpha(t.foreground,0.0) }
     let ink = if active { t.foreground } else { t.muted }
     v.stack_at("row", index, ui.Box { w: .Fill, h: .Fixed(height) }) { mut v =>
         let style = ui.Style {
@@ -96,7 +96,7 @@ priv fn po_sidebar(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, collapsed
                     let active = p.section == section
                     let label = project_options_section_label(s, section)
                     v.stack_at("item", idx, ui.Box { w: .Fixed(32.0), h: .Fixed(32.0) }) { mut v =>
-                        let bg = if active { po_sidebar_row_bg(t) } else { hero.core.with_alpha(t.foreground,0.0) }
+                        let bg = if active { po_sidebar_row_bg(s) } else { hero.core.with_alpha(t.foreground,0.0) }
                         let style = ui.Style {
                             bg: .Some(hero.ink(bg)), hover_bg: .Some(hero.ink(po_sidebar_hover(t)))
                             pressed_bg: .Some(hero.ink(po_sidebar_hover(t))), color: .Some(ui.Color.clear())
@@ -292,7 +292,7 @@ pub fn project_options_view(s: Model, mut v: ui.View<Msg>) {
     let sidebar_w: f32 = if collapsed { 48.0 } else { 350.0 }
     v.col("project-options", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(po_page_bg(t))) }) }) { mut v =>
         v.row("shell", ui.Box { h: .Fill }) { mut v =>
-            v.col("sidebar", ui.Box { w: .Fixed(sidebar_w), h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(sidebar_color(s))) }) }) { mut v =>
+            v.col("sidebar", ui.Box { w: .Fixed(sidebar_w), h: .Fill, style: v.style(sidebar_style(s)) }) { mut v =>
                 po_sidebar(s, mut v, t, collapsed)
             }
             v.col("content", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(po_page_bg(t))) }) }) { mut v =>

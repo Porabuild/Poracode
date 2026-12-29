@@ -119,6 +119,9 @@ pub struct ThemePaint {
     pub inline_alert_info_bg:u32
     pub inline_alert_info_fg:u32
     pub inline_alert_info_border:u32
+    pub sidebar_row_active_glass:u32
+    pub sidebar_fallback_top:u32
+    pub sidebar_fallback_bottom:u32
     pub floating_shadow_contact:u32
     pub floating_shadow_ambient:u32
     pub composer_submit_bg:u32
@@ -637,6 +640,9 @@ priv fn css_paint_0() -> ThemePaint {
         inline_alert_info_bg:0x8892EF14u32
         inline_alert_info_fg:0xB9C1F6FFu32
         inline_alert_info_border:0x8892EF47u32
+        sidebar_row_active_glass:0xFAFAFA13u32
+        sidebar_fallback_top:0x0E0E14E6u32
+        sidebar_fallback_bottom:0x0E0E14BDu32
         floating_shadow_contact:0x00000000u32
         floating_shadow_ambient:0x00000000u32
         composer_submit_bg:0x8892EFFFu32
@@ -848,6 +854,9 @@ priv fn css_paint_1() -> ThemePaint {
         inline_alert_info_bg:0x5F6CD914u32
         inline_alert_info_fg:0x3D457DFFu32
         inline_alert_info_border:0x5F6CD947u32
+        sidebar_row_active_glass:0x18181B1Cu32
+        sidebar_fallback_top:0xECECEFE6u32
+        sidebar_fallback_bottom:0xECECEFBDu32
         floating_shadow_contact:0x00000000u32
         floating_shadow_ambient:0x00000000u32
         composer_submit_bg:0x5F6CD9FFu32
@@ -1059,6 +1068,9 @@ priv fn css_paint_2() -> ThemePaint {
         inline_alert_info_bg:0x8892EF14u32
         inline_alert_info_fg:0xB9C1F6FFu32
         inline_alert_info_border:0x8892EF47u32
+        sidebar_row_active_glass:0xFAFAFA13u32
+        sidebar_fallback_top:0x0E0E14E6u32
+        sidebar_fallback_bottom:0x0E0E14BDu32
         floating_shadow_contact:0x00000033u32
         floating_shadow_ambient:0x00000047u32
         composer_submit_bg:0x8892EFFFu32
@@ -1270,6 +1282,9 @@ priv fn css_paint_3() -> ThemePaint {
         inline_alert_info_bg:0x5F6CD914u32
         inline_alert_info_fg:0x3D457DFFu32
         inline_alert_info_border:0x5F6CD947u32
+        sidebar_row_active_glass:0x18181B1Cu32
+        sidebar_fallback_top:0xECECEFE6u32
+        sidebar_fallback_bottom:0xECECEFBDu32
         floating_shadow_contact:0x0F172A12u32
         floating_shadow_ambient:0x0F172A1Cu32
         composer_submit_bg:0x5F6CD9FFu32

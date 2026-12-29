@@ -163,8 +163,16 @@ const desktopIndex = (scene) => hostSection(scene) && !hostSections[scene]?.devi
 const serverMenu = (scene) => scene === "tools-servers" || scene === "draft-servers";
 const addMenu = (scene) => scene === "tools-add" || serverMenu(scene);
 const rich = (scene) => scene === "tools" || scene === "tools-add" || scene === "tools-servers";
+const threadPanes = ["terminal-panel", "prompt-rail", "thread-docks"];
+const threadPane = (scene) => threadPanes.includes(scene);
 const threadName = (scene) =>
-  scene === "workflow" ? "Draft workflow" : rich(scene) ? "Workspace review" : "Fork smoke source";
+  scene === "workflow"
+    ? "Draft workflow"
+    : scene === "prompt-rail"
+      ? "Prompt rail"
+      : rich(scene)
+        ? "Workspace review"
+        : "Fork smoke source";
 const editorScene = (scene) =>
   scene === "editor" || scene === "editor-inline" || scene === "editor-git";
 const onThread = (scene) =>
@@ -172,6 +180,7 @@ const onThread = (scene) =>
   portScene(scene) ||
   rich(scene) ||
   editorScene(scene) ||
+  threadPane(scene) ||
   ["thread", "thread-open", "workflow", "git", "diff", "diff-comment"].includes(scene);
 const projectScene = (scene) =>
   scene === "project-settings" ||
@@ -229,7 +238,9 @@ async function nativeCapture(thread, selected) {
   const listeners = selected.some(portScene) ? await desktopListeners(electron) : "";
   if (selected.some(onThread) || selected.some(projectScene))
     env.PORACODE_CAPTURE_THREAD_ID = thread;
-  const pane = selected.find((name) => projectCreation(name) || utilityScenes.includes(name));
+  const pane = selected.find(
+    (name) => projectCreation(name) || utilityScenes.includes(name) || threadPane(name),
+  );
   if (pane) env.PORACODE_CAPTURE_PANE = pane;
   if (selected.some(profileScene)) env.PORACODE_CAPTURE_PANE = "settings-profile";
   const section = selected.find((scene) => hostSections[scene]);
@@ -901,6 +912,17 @@ async function browserCapture(client, dir, scene, resized = false) {
     }
   }
   if (scene === "workflow") await openWorkflow(page, reference);
+  if (scene === "terminal-panel") {
+    await openThreadTool(page, reference, compact, "Terminal", "Open terminal");
+    await waitTerminalPanel(page, compact);
+  }
+  if (scene === "thread-docks") {
+    await openThreadTool(page, reference, compact, "Thread info");
+    await waitThreadInfo(page, reference);
+  }
+  if (scene === "prompt-rail") {
+    await waitPromptRail(page, reference, !compact);
+  }
   if (rich(scene)) {
     if (reference)
       await page
@@ -1051,6 +1073,70 @@ async function openWorkflow(page, reference) {
       .first()
       .waitFor({ timeout: 7500 });
   else await button(page, "Builder").waitFor({ timeout: 7500 });
+}
+
+async function openThreadTool(page, reference, compact, label, compactLabel = null) {
+  if (compact) {
+    assert.ok(compactLabel, `${label} has no compact header action`);
+    const actions = button(page, "Thread actions");
+    if (reference) await actions.click({ timeout: 7000 });
+    else await press(page, actions);
+    const entry = button(page, compactLabel);
+    if (reference) await entry.click({ timeout: 7000 });
+    else await press(page, entry);
+    return;
+  }
+  const rail = button(page, label);
+  const launcher = button(page, "Show thread tools");
+  await rail.or(launcher).first().waitFor({ timeout: 7000 });
+  if (await rail.isVisible()) {
+    if (reference) await rail.click({ timeout: 7000 });
+    else await press(page, rail);
+    return;
+  }
+  if (reference) await launcher.click({ timeout: 7000 });
+  else await press(page, launcher);
+  const item = page
+    .getByRole("menuitem", { name: label, exact: true })
+    .or(button(page, label))
+    .filter({ visible: true })
+    .first();
+  if (reference) await item.click({ timeout: 7000 });
+  else await press(page, item);
+}
+
+async function waitTerminalPanel(page, compact) {
+  await button(page, compact ? "Close" : "Close tab").waitFor({ timeout: 7000 });
+}
+
+async function waitThreadInfo(page, reference) {
+  const toggle = page.getByRole("button", { name: /^(?:Collapse|Expand) thread info$/u });
+  const marker = reference
+    ? page.getByRole("region", { name: "Thread info", exact: true }).or(toggle)
+    : toggle;
+  await marker.filter({ visible: true }).first().waitFor({ timeout: 7000 });
+}
+
+async function waitPromptRail(page, reference, expectRail) {
+  if (reference)
+    await page
+      .getByText("Check the draft state.", { exact: true })
+      .filter({ visible: true })
+      .first()
+      .waitFor({ timeout: 7500 });
+  else
+    await page.waitForFunction(
+      () =>
+        document.querySelector(".semantic-text")?.textContent?.includes("Check the draft state."),
+      null,
+      { timeout: 7500 },
+    );
+  if (expectRail)
+    await page
+      .getByLabel("Prompt navigation", { exact: true })
+      .or(page.getByRole("navigation", { name: "Prompt navigation", exact: true }))
+      .first()
+      .waitFor({ state: "attached", timeout: 7500 });
 }
 
 async function readyPullRequests(page, compact, width, reference, scene) {
@@ -1276,6 +1362,17 @@ async function referenceCapture(dir, viewport, mode, scene) {
       await launch.waitFor({ state: "detached", timeout: 7000 });
       if (editorScene(scene) && !gitPane(scene)) await openEditor(electron, true, false, scene);
       if (scene === "workflow") await openWorkflow(electron, true);
+      if (scene === "terminal-panel") {
+        await openThreadTool(electron, true, false, "Terminal", "Open terminal");
+        await waitTerminalPanel(electron, false);
+      }
+      if (scene === "thread-docks") {
+        await openThreadTool(electron, true, false, "Thread info");
+        await waitThreadInfo(electron, true);
+      }
+      if (scene === "prompt-rail") {
+        await waitPromptRail(electron, true, viewport.width >= 768);
+      }
       if (portScene(scene)) await showDesktopPorts(electron, scene);
       if (addMenu(scene)) {
         await button(electron, "Add attachment or capability").click({ timeout: 7000 });
@@ -1370,6 +1467,19 @@ async function referenceCapture(dir, viewport, mode, scene) {
       await electron.evaluate(() =>
         window.__poracodeDev.stores.panel.getState().setPortsPanelOpen(false),
       );
+    if (scene === "terminal-panel") {
+      for (const name of ["Collapse terminal", "Close terminal"]) {
+        const close = button(electron, name);
+        if (await close.isVisible()) {
+          await close.click({ timeout: 7000 });
+          await close.waitFor({ state: "hidden", timeout: 7000 });
+        }
+      }
+    }
+    if (scene === "thread-docks")
+      await electron.evaluate(() =>
+        window.__poracodeDev.stores.panel.getState().setThreadDocksPanelOpen(false),
+      );
     if (scene === "diff-comment") await closeReviewNote(electron, true);
     if (scene === "settings-mcp-import") {
       const picker = button(electron, "Refresh MCP server sources");
@@ -1420,7 +1530,7 @@ async function settleSeededConversations(selected) {
       if (
         !row ||
         row.projectId !== "smoke-project" ||
-        !["smoke-fork-source", "sample-tools"].includes(row.id)
+        !["smoke-fork-source", "sample-tools", "sample-prompts"].includes(row.id)
       )
         return "";
       const navigation = await dev.loadThreadNavigation();
@@ -1508,11 +1618,18 @@ async function main() {
     for (const scene of selected.filter((item) => hostSections[item]))
       await nativeCapture("", [scene]);
     const regular = selected.filter(
-      (x) => !rich(x) && x !== "workflow" && !hostSection(x) && !utilityScenes.includes(x),
+      (x) =>
+        !rich(x) &&
+        x !== "workflow" &&
+        !threadPane(x) &&
+        !hostSection(x) &&
+        !utilityScenes.includes(x),
     );
     for (const scene of selected.filter((item) => utilityScenes.includes(item)))
       await nativeCapture(projectScene(scene) || editorScene(scene) ? thread : "", [scene]);
     if (selected.includes("workflow")) await nativeCapture("sample-workflow", ["workflow"]);
+    for (const scene of selected.filter(threadPane))
+      await nativeCapture(scene === "prompt-rail" ? "sample-prompts" : thread, [scene]);
     if (regular.length) await nativeCapture(thread, regular);
     if (selected.some(rich)) {
       const sample = await electron.evaluate(
@@ -1530,6 +1647,7 @@ async function main() {
           (scene) =>
             !requestScene(scene) &&
             !portScene(scene) &&
+            !threadPane(scene) &&
             !utilityScenes.includes(scene) &&
             !desktopOnly.has(scene),
         ),
@@ -1537,6 +1655,7 @@ async function main() {
       },
       { items: selected.filter(portScene), settings: {} },
       { items: selected.filter(requestScene), settings: {} },
+      ...selected.filter(threadPane).map((scene) => ({ items: [scene], settings: {} })),
       ...selected
         .filter((scene) => utilityScenes.includes(scene))
         .map((scene) => ({
@@ -1641,6 +1760,24 @@ async function main() {
         for (const size of dimensions.split(",")) {
           const [width, height] = size.split("x").map(Number);
           const viewport = { width, height };
+          if (items.length === 1 && items[0] === "thread-docks" && width < 768) {
+            // Compact headers do not yet expose a Thread info launcher in React PWA or Blood Wasm.
+            const scene = items[0];
+            const dir = join(root, scene, mode, size);
+            await mkdir(dir, { recursive: true });
+            const captures = [
+              await referenceCapture(dir, viewport, mode, scene),
+              { label: "Blood Desktop", file: join(dir, "desktop.png") },
+            ];
+            const title = [scene, mode, size].join(" · ");
+            console.log(
+              title,
+              JSON.stringify(
+                await sheet(dir, title, captures, mode, { ...viewport, rightDrawer: true }),
+              ),
+            );
+            continue;
+          }
           const key = resizable ? webScale(width) : size;
           const previous = views.get(key);
           const wasm =
@@ -1678,7 +1815,11 @@ async function main() {
             const metrics = await sheet(dir, title, captures, mode, {
               ...viewport,
               centeredDialog: scene === "request-review",
-              rightDrawer: scene === "editor-inline" || gitPane(scene) || portScene(scene),
+              rightDrawer:
+                scene === "editor-inline" ||
+                gitPane(scene) ||
+                portScene(scene) ||
+                scene === "thread-docks",
             });
             console.log(title, JSON.stringify(metrics));
           }

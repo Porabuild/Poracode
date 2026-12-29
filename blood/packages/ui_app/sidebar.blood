@@ -29,7 +29,7 @@ fn thread_link(s:Model,mut v:ui.View<Msg>,i:u64,small:bool,position:Option<u64> 
     let t=if small {phone_theme(s)} else {page_theme(s)}
     let row = s.connection.workspace.threads[i]
     let active = s.page == .Conversation && s.connection.timeline.thread == row.id
-    let bg = if small { hero.ink(t.surface) } else if active { hero.ink(hero.core.rgba32(s.appearance_ui.css.view().paint.sidebar_row_active)) } else { ui.Color.clear() }
+    let bg = if small { hero.ink(t.surface) } else if active { hero.ink(sidebar_row_active_color(s)) } else { ui.Color.clear() }
     let style = if small {mobile_thread_style(s,t,false)} else {ui.Style {
         color: .Some(ui.Color.clear()), bg: .Some(bg), hover_bg: .Some(hero.ink(t.default))
         pressed_bg: .Some(hero.ink(t.default)), pad: ui.Insets.zero(), radius:6.0
@@ -110,7 +110,7 @@ pub fn thread_rows(s: Model, mut v: ui.View<Msg>, small: bool) {
 priv fn slim_rail(s: Model, mut v: ui.View<Msg>) {
     let t = page_theme(s)
     let side = s.appearance_ui.css.view().metrics.rail_side
-    v.col("sidebar", ui.Box { w:.Fixed(48.0),h:.Fill,style:v.style(ui.Style {bg:.Some(hero.ink(sidebar_color(s)))}), pad: ui.Insets { top: if has_inset_chrome(s) {32.0} else {8.0}, bottom: 8.0 }, gap: 2.0, align: .Center }) { mut v =>
+    v.col("sidebar", ui.Box { w:.Fixed(48.0),h:.Fill,style:v.style(sidebar_style(s)), pad: ui.Insets { top: if has_inset_chrome(s) {32.0} else {8.0}, bottom: 8.0 }, gap: 2.0, align: .Center }) { mut v =>
         rail_button(s,mut v,"home",.Home,t,.Home)
         rail_button(s,mut v,"search",.Search,t,.Navigate(.Search))
         if s.browser.available(s.connection) {
@@ -197,9 +197,8 @@ pub fn rail(s: Model, mut v: ui.View<Msg>) {
 /// sidebar is expanded. The overlay has a separate dismiss action.
 fn expanded_sidebar(s:Model,mut v:ui.View<Msg>,width:f32,floating:bool) {
     let t = page_theme(s)
-    let fill=sidebar_color(s)
     v.col("sidebar", ui.Box {
-        w: .Fixed(width), h: .Fill, style: v.style(ui.Style { bg:.Some(hero.ink(fill)) }),
+        w: .Fixed(width), h: .Fill, style: v.style(sidebar_style(s, floating)),
         pad: ui.Insets { left: 8.0, right: 9.0, bottom: 8.0 }
     }) { mut v =>
         let web = s.surface != .Desktop

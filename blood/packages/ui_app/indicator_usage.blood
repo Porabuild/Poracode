@@ -76,58 +76,14 @@ priv fn usage_ground(mut v: ui.View<Msg>, fallback: hero.core.RgbaColor) -> hero
 }
 
 @budget(max_heap_allocs: 0)
-priv fn min_alpha_for_channel(need: f32, base_c: f32, target_c: f32, da: f32) -> f32 {
-    let diff = base_c - target_c
-    if diff <= 0.0 { return need }
-    let denom = target_c + diff * da
-    if denom <= 0.0 { return need }
-    std.f32.max(need, (diff * da) / denom)
-}
-
-/// Match CSS sRGB Porter-Duff source-over when composited over `base` by a
-/// linear-light GPU/Canvas target. Keeps `ink.a` when in gamut (dark glass);
-/// on light glass raises alpha just enough to keep linear RGB non-negative.
-@budget(max_heap_allocs: 0)
-priv fn usage_track_ink(base: hero.core.RgbaColor, ink: hero.core.RgbaColor) -> hero.core.RgbaColor {
-    if ink.a <= 0.0 { return base }
-    if base.a >= 1.0 || ink.a >= 1.0 { return css_over(base, ink) }
-    let sa = ink.a
-    let da = base.a
-    let keep = da * (1.0 - sa)
-    let oa = sa + keep
-    if oa <= 0.0 { return ink }
-    let bp = packed_channels(base)
-    let ip = packed_channels(ink)
-    let tr = std.f32.clamp((ip.r.to_f32() * sa + bp.r.to_f32() * keep) / oa, 0.0, 255.0)
-    let tg = std.f32.clamp((ip.g.to_f32() * sa + bp.g.to_f32() * keep) / oa, 0.0, 255.0)
-    let tb = std.f32.clamp((ip.b.to_f32() * sa + bp.b.to_f32() * keep) / oa, 0.0, 255.0)
-    let packed = ((tr + 0.5).to_u32() << 24) |
-        ((tg + 0.5).to_u32() << 16) |
-        ((tb + 0.5).to_u32() << 8) | 255u32
-    let target = hero.core.rgba32(packed)
-    let need = min_alpha_for_channel(sa, base.r, target.r, da)
-    need = min_alpha_for_channel(need, base.g, target.g, da)
-    need = min_alpha_for_channel(need, base.b, target.b, da)
-    let alpha = std.f32.clamp(need, sa, 1.0)
-    let keep2 = da * (1.0 - alpha)
-    let oa2 = alpha + keep2
-    hero.core.RgbaColor {
-        r: std.f32.clamp((target.r * oa2 - base.r * keep2) / alpha, 0.0, 1.0)
-        g: std.f32.clamp((target.g * oa2 - base.g * keep2) / alpha, 0.0, 1.0)
-        b: std.f32.clamp((target.b * oa2 - base.b * keep2) / alpha, 0.0, 1.0)
-        a: alpha
-    }
-}
-
-@budget(max_heap_allocs: 0)
 priv fn paint_usage_ring(mut ctx: ui.canvas.Ctx, window: UsageRingWindow, mode: UsageMode,
     center: ui.canvas.Pt, radius: f32, stroke_width: f32,
     t: hero.theme.Theme, base: hero.core.RgbaColor) {
     let exhausted = usage_exhausted_remaining(window, mode)
     let track = if exhausted {
-        usage_track_ink(base, hero.core.with_alpha(t.danger, hero.core.rgba32(css_swatch(t).quota_exhausted).a))
+        srgb_over_ink(base, hero.core.with_alpha(t.danger, hero.core.rgba32(css_swatch(t).quota_exhausted).a))
     } else {
-        usage_track_ink(base, hero.core.with_alpha(t.foreground, hero.core.rgba32(css_swatch(t).quota_track).a))
+        srgb_over_ink(base, hero.core.with_alpha(t.foreground, hero.core.rgba32(css_swatch(t).quota_track).a))
     }
     ctx.arc(center, radius, 0.0, std.f32.TAU,
         ui.canvas.StrokeStyle { width: stroke_width, ink: hero.ink(track) })
@@ -154,7 +110,7 @@ priv fn paint_usage_circle(mut ctx: ui.canvas.Ctx, data: UsageCircleData, size: 
     if data.outer is .Some(window) {
         paint_usage_ring(mut ctx, window, data.mode, center, outer_radius, stroke_width, t, base)
     } else {
-        let track = usage_track_ink(base, hero.core.with_alpha(t.foreground, hero.core.rgba32(css_swatch(t).quota_track).a))
+        let track = srgb_over_ink(base, hero.core.with_alpha(t.foreground, hero.core.rgba32(css_swatch(t).quota_track).a))
         ctx.arc(center, outer_radius, 0.0, std.f32.TAU,
             ui.canvas.StrokeStyle { width: stroke_width, ink: hero.ink(track) })
     }

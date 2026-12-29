@@ -374,6 +374,26 @@ function extract({ display, theme, densities: steps, assets }) {
   const label = element("p", "settings-row__title text-sm font-medium", text);
   const desc = element("p", "settings-row__description mt-0.5 text-xs text-muted", text);
   const sidebar = element("div", "poracode-sidebar-aside");
+  const hadNativeMaterial = root.hasAttribute("data-native-material");
+  const prevSidebarGlass = root.dataset.sidebarGlass;
+  root.removeAttribute("data-native-material");
+  root.dataset.sidebarGlass = "on";
+  const sidebarGlassStyle = getComputedStyle(sidebar);
+  color["sidebar-row-active-glass"] = token("row-active", sidebar);
+  const sidebarBgImage = sidebarGlassStyle.backgroundImage;
+  const sidebarGrad = /^linear-gradient\((.*)\)$/u.exec(sidebarBgImage);
+  if (!sidebarGrad) throw Error("Expected sidebar fallback linear-gradient, got " + sidebarBgImage);
+  const sidebarParts = sidebarGrad[1].split(/, (?=[a-z]+\()/u);
+  const sidebarStops = sidebarParts[0].includes("(") ? sidebarParts : sidebarParts.slice(1);
+  if (sidebarStops.length !== 2) {
+    throw Error("Expected 2-stop sidebar fallback gradient, got " + sidebarBgImage);
+  }
+  const stopColor = (stop) => stop.replace(/\s+[\d.]+%$/u, "").trim();
+  color["sidebar-fallback-top"] = paint(stopColor(sidebarStops[0]));
+  color["sidebar-fallback-bottom"] = paint(stopColor(sidebarStops[1]));
+  if (prevSidebarGlass === undefined) delete root.dataset.sidebarGlass;
+  else root.dataset.sidebarGlass = prevSidebarGlass;
+  if (hadNativeMaterial) root.dataset.nativeMaterial = "on";
   const section = element(
     "p",
     "px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted/70",

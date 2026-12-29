@@ -249,7 +249,7 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
         if !s.pin_selector.open && s.form.pick.is_none() && !profile_overlay(s) && !server_overlay(s) && !thread_prefs_dialog_open(s) && !terminal_picker_open && !helper_models_overlay(s) && !archive_prefs_dialog_open(s) && !usage_prefs_overlay_open(s) && !notification_prefs_overlay_open(s) && !crew_overlay(s) && !s.tree_prefs.browser.open && !s.tree_ui.mode_picker.overlay.open && !workspaces_page_overlay_open(s) && !recording_shortcut && !s.speech_setup_overlay_open() {v.key(.Escape,ui.Mods {},if small {Msg.Options(.Back)} else {Msg.Options(.Close)})}
         if !small || root {
             v.col("sidebar",ui.Box { h:.Fill,w:if small {.Fill} else {.Fixed(sidebar)},gap:0.0,
-                style:if small {ui.StyleId.none()} else {v.style(ui.Style {bg:.Some(hero.ink(sidebar_color(s)))})},
+                style:if small {ui.StyleId.none()} else {v.style(sidebar_style(s))},
                 pad:ui.Insets {left:if small {0.0} else {8.0},right:if small {0.0} else if sidebar==48.0 {8.0} else {9.0}} }) { mut v =>
                 options_header(s,mut v,small,root)
                 if small {phone_settings(s,mut v,t)} else {

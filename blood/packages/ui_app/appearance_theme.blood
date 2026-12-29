@@ -24,6 +24,63 @@ fn css_over(base:hero.core.RgbaColor,ink:hero.core.RgbaColor) -> hero.core.RgbaC
     rgb_color(protocol.mix_rgb(packed_channels(ink),packed_channels(base),ink.a.to_f64()))
 }
 
+@budget(max_heap_allocs: 0)
+priv fn min_alpha_for_channel(need: f32, base_c: f32, target_c: f32, da: f32) -> f32 {
+    let diff = base_c - target_c
+    if diff <= 0.0 { return need }
+    let denom = target_c + diff * da
+    if denom <= 0.0 { return need }
+    std.f32.max(need, (diff * da) / denom)
+}
+
+/// Uncompensated display-sRGB Porter-Duff source-over target for `ink` over `base`.
+/// Use this (rather than `srgb_over_ink`) when chaining further sRGB blends.
+@budget(max_heap_allocs: 0)
+fn srgb_over_target(base: hero.core.RgbaColor, ink: hero.core.RgbaColor) -> hero.core.RgbaColor {
+    if ink.a <= 0.0 { return base }
+    if base.a >= 1.0 || ink.a >= 1.0 { return css_over(base, ink) }
+    let sa = ink.a
+    let da = base.a
+    let keep = da * (1.0 - sa)
+    let oa = sa + keep
+    if oa <= 0.0 { return ink }
+    let bp = packed_channels(base)
+    let ip = packed_channels(ink)
+    let tr = std.f32.clamp((ip.r.to_f32() * sa + bp.r.to_f32() * keep) / oa, 0.0, 255.0)
+    let tg = std.f32.clamp((ip.g.to_f32() * sa + bp.g.to_f32() * keep) / oa, 0.0, 255.0)
+    let tb = std.f32.clamp((ip.b.to_f32() * sa + bp.b.to_f32() * keep) / oa, 0.0, 255.0)
+    let packed = ((tr + 0.5).to_u32() << 24) |
+        ((tg + 0.5).to_u32() << 16) |
+        ((tb + 0.5).to_u32() << 8) | 255u32
+    hero.core.with_alpha(hero.core.rgba32(packed), oa)
+}
+
+/// Match CSS sRGB Porter-Duff source-over when composited over `base` by a
+/// linear-light GPU/Canvas target. Keeps `ink.a` when in gamut (dark glass);
+/// on light glass raises alpha just enough to keep linear RGB non-negative.
+@budget(max_heap_allocs: 0)
+pub fn srgb_over_ink(base: hero.core.RgbaColor, ink: hero.core.RgbaColor) -> hero.core.RgbaColor {
+    if ink.a <= 0.0 { return base }
+    if base.a >= 1.0 || ink.a >= 1.0 { return css_over(base, ink) }
+    let sa = ink.a
+    let da = base.a
+    let oa = sa + da * (1.0 - sa)
+    if oa <= 0.0 { return ink }
+    let target = srgb_over_target(base, ink)
+    let need = min_alpha_for_channel(sa, base.r, target.r, da)
+    need = min_alpha_for_channel(need, base.g, target.g, da)
+    need = min_alpha_for_channel(need, base.b, target.b, da)
+    let alpha = std.f32.clamp(need, sa, 1.0)
+    let keep2 = da * (1.0 - alpha)
+    let oa2 = alpha + keep2
+    hero.core.RgbaColor {
+        r: std.f32.clamp((target.r * oa2 - base.r * keep2) / alpha, 0.0, 1.0)
+        g: std.f32.clamp((target.g * oa2 - base.g * keep2) / alpha, 0.0, 1.0)
+        b: std.f32.clamp((target.b * oa2 - base.b * keep2) / alpha, 0.0, 1.0)
+        a: alpha
+    }
+}
+
 fn css_swatch(t:hero.theme.Theme) -> protocol.ThemePaint {
     default_paint(t.is_dark())
 }
@@ -201,6 +258,11 @@ priv fn authored_paint(mut p:protocol.ThemePaint,source:protocol.Palette,dark:bo
     p.window_header_background=p.sidebar_bg
     p.sidebar_panel_background=tokens.sidebar_base.rgba()
     p.sidebar_row_active=tokens.active.rgba()
+    p.sidebar_row_active_glass=if !source.active.is_empty() {tokens.active.rgba()}
+        else {hero.core.with_alpha(fg,hero.core.rgba32(p.sidebar_row_active_glass).a).packed()}
+    let sidebar_bg=rgb_color(tokens.sidebar)
+    p.sidebar_fallback_top=hero.core.with_alpha(sidebar_bg,hero.core.rgba32(p.sidebar_fallback_top).a).packed()
+    p.sidebar_fallback_bottom=hero.core.with_alpha(sidebar_bg,hero.core.rgba32(p.sidebar_fallback_bottom).a).packed()
     p.right_panel=if dark {hero.core.mix_oklab(rgb_color(tokens.sidebar),rgb_color(tokens.panel),0.32).packed()} else {p.sidebar_bg}
     p.focus_ring=hero.core.with_alpha(fg,hero.core.rgba32(p.focus_ring).a).packed()
     p.row_hover=hero.core.with_alpha(fg,hero.core.rgba32(p.row_hover).a).packed()
@@ -359,6 +421,43 @@ fn sidebar_color(s:Model) -> hero.core.RgbaColor {
         return hero.core.with_alpha(base,amount.to_f32()/100.0)
     }
     base
+}
+
+pub fn sidebar_fallback_enabled(s:Model) -> bool {
+    s.appearance.translucent && !glass_enabled(s)
+}
+
+priv fn sidebar_fallback_stops(s:Model) -> (hero.core.RgbaColor,hero.core.RgbaColor) {
+    let p=s.appearance_ui.css.view().paint
+    let base=hero.core.rgba32(p.content_background)
+    (css_over(base,hero.core.rgba32(p.sidebar_fallback_top)),
+     css_over(base,hero.core.rgba32(p.sidebar_fallback_bottom)))
+}
+
+priv fn sidebar_row_base(s:Model,floating:bool=false) -> hero.core.RgbaColor {
+    if sidebar_fallback_enabled(s) && !floating {
+        let (top,_)=sidebar_fallback_stops(s)
+        return top
+    }
+    sidebar_color(s)
+}
+
+priv fn sidebar_row_active_token(s:Model,floating:bool=false) -> u32 {
+    let p=s.appearance_ui.css.view().paint
+    if s.appearance.translucent && !floating {p.sidebar_row_active_glass}
+    else {p.sidebar_row_active}
+}
+
+fn sidebar_style(s:Model,floating:bool=false) -> ui.Style {
+    if sidebar_fallback_enabled(s) && !floating {
+        let (top,bottom)=sidebar_fallback_stops(s)
+        return ui.Style {gradient:.Some(ui.Gradient {from:hero.ink(top),to:hero.ink(bottom),vertical:true})}
+    }
+    ui.Style {bg:.Some(hero.ink(sidebar_color(s)))}
+}
+
+fn sidebar_row_active_color(s:Model,floating:bool=false) -> hero.core.RgbaColor {
+    srgb_over_ink(sidebar_row_base(s,floating),hero.core.rgba32(sidebar_row_active_token(s,floating)))
 }
 
 fn sidebar_backdrop(mut v:ui.View<Msg>,width:f32,t:hero.theme.Theme) {
