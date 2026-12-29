@@ -1,0 +1,297 @@
+namespace protocol
+
+test "parses the pairing credential from a pairing URL fragment" {
+    assert intake_flow_pairing_credential("http://127.0.0.1:9000/#token=abc_123") == .Some("abc_123")
+    assert intake_flow_pairing_credential("http://127.0.0.1:9000/").is_none()
+    assert intake_flow_pairing_credential("not a url").is_none()
+}
+
+test "accepts loopback endpoints only" {
+    assert intake_flow_loopback_endpoint("http://127.0.0.1:9000/")
+    assert intake_flow_loopback_endpoint("http://localhost:9000/")
+    assert intake_flow_loopback_endpoint("https://vite.localhost:9000/")
+    assert intake_flow_loopback_endpoint("http://127.0.0.2:9000/")
+    assert intake_flow_loopback_endpoint("http://127.255.0.9:9000/")
+    assert intake_flow_loopback_endpoint("http://app.vite.localhost:9000/")
+    assert intake_flow_loopback_endpoint("http://[::1]:9000/")
+    assert !intake_flow_loopback_endpoint("http://192.168.1.4:9000/")
+    assert !intake_flow_loopback_endpoint("http://machine.tailnet.ts.net/")
+    assert !intake_flow_loopback_endpoint("not a url")
+    assert !intake_flow_loopback_endpoint("ftp://127.0.0.1:9000/")
+    // Generic invalid hosts: numeric prefixes/suffixes are never hostname proof.
+    assert !intake_flow_loopback_endpoint("http://127.example.com:9000/")
+    assert !intake_flow_loopback_endpoint("http://127.0.0.1.evil.test:9000/")
+    assert !intake_flow_loopback_endpoint("http://127.1:9000/")
+    assert !intake_flow_loopback_endpoint("http://127.0.0.256:9000/")
+    assert !intake_flow_loopback_endpoint("http://127.0.0.01:9000/")
+    assert !intake_flow_loopback_endpoint("http://localhost.evil:9000/")
+    assert !intake_flow_loopback_endpoint("http://evil.localhost.evil:9000/")
+    assert !intake_flow_loopback_endpoint("http://bad_host.localhost:9000/")
+    assert !intake_flow_loopback_endpoint("http://-bad.localhost:9000/")
+    assert !intake_flow_loopback_endpoint("http://localhost.:9000/")
+    assert !intake_flow_loopback_endpoint(" http://127.0.0.1:9000/")
+    // Userinfo, host overrides, fragments and invalid ports are rejected.
+    assert !intake_flow_loopback_endpoint("http://user@127.0.0.1:9000/")
+    assert !intake_flow_loopback_endpoint("http://127.0.0.1:9000/?host=http://127.0.0.1:9000")
+    assert !intake_flow_loopback_endpoint("http://127.0.0.1:9000/#fragment")
+    assert !intake_flow_loopback_endpoint("http://127.0.0.1:0/")
+    assert !intake_flow_loopback_endpoint("http://127.0.0.1:65536/")
+    assert !intake_flow_loopback_endpoint("http://127.0.0.1:abc/")
+}
+
+test "resolves the attachment target only for a ready loopback pairing" {
+    let disabled = IntakeFlowPairingInfo { status: "disabled" }
+    assert intake_flow_resolve_target(disabled).is_none()
+    let starting = IntakeFlowPairingInfo { status: "starting" }
+    assert intake_flow_resolve_target(starting).is_none()
+    let remote = IntakeFlowPairingInfo {
+        status: "ready", local_http_base_url: "http://192.168.1.4:9000",
+        pairing_url: "http://192.168.1.4:9000/#token=t1"
+    }
+    assert intake_flow_resolve_target(remote).is_none()
+    let local = IntakeFlowPairingInfo {
+        status: "ready", local_http_base_url: "http://127.0.0.1:9000",
+        pairing_url: "http://127.0.0.1:9000/#token=t1"
+    }
+    let .Some(target) = intake_flow_resolve_target(local) else { assert false; return }
+    assert target.endpoint == "http://127.0.0.1:9000" && target.pairing_token == "t1"
+    assert target.pin.is_none()
+
+    // Exact normalized endpoint binding: stale ownership, scheme/host/port
+    // changes, redirect paths, host overrides and userinfo are refused.
+    let canonical = IntakeFlowPairingInfo {
+        status: "ready", local_http_base_url: "http://127.0.0.1:9000/",
+        pairing_url: "http://127.0.0.1:9000/#token=t1"
+    }
+    let .Some(normalized) = intake_flow_resolve_target(canonical) else { assert false; return }
+    assert normalized.endpoint == "http://127.0.0.1:9000" && normalized.pairing_token == "t1"
+    for info in [
+        IntakeFlowPairingInfo { status: "ready", local_http_base_url: "http://127.0.0.1:9000", pairing_url: "http://127.0.0.1:9001/#token=t1" },
+        IntakeFlowPairingInfo { status: "ready", local_http_base_url: "http://127.0.0.1:9000", pairing_url: "http://localhost:9000/#token=t1" },
+        IntakeFlowPairingInfo { status: "ready", local_http_base_url: "http://127.0.0.1:9000", pairing_url: "https://127.0.0.1:9000/#token=t1" },
+        IntakeFlowPairingInfo { status: "ready", local_http_base_url: "http://127.0.0.1:9000", pairing_url: "http://127.0.0.1:9000/redirect#token=t1" },
+        IntakeFlowPairingInfo { status: "ready", local_http_base_url: "http://127.0.0.1:9000", pairing_url: "http://127.0.0.1:9000/?host=http://127.0.0.1:9000#token=t1" },
+        IntakeFlowPairingInfo { status: "ready", local_http_base_url: "http://127.0.0.1:9000", pairing_url: "http://127.0.0.1:9000/?host=http://evil.test#token=t1" },
+        IntakeFlowPairingInfo { status: "ready", local_http_base_url: "http://127.0.0.1:9000", pairing_url: "http://owner@127.0.0.1:9000/#token=t1" },
+        IntakeFlowPairingInfo { status: "ready", local_http_base_url: "http://127.0.0.1:9000", pairing_url: "http://127.0.0.1:9000/#token=t1#redirect" },
+        IntakeFlowPairingInfo { status: "ready", local_http_base_url: "http://vite.localhost:9000", pairing_url: "http://vite.localhost:9000/#token=t1" },
+        IntakeFlowPairingInfo { status: "ready", local_http_base_url: "http://127.0.0.2:9000", pairing_url: "http://127.0.0.2:9000/#token=t1" },
+        IntakeFlowPairingInfo { status: "ready", local_http_base_url: "http://127.0.0.1:0", pairing_url: "http://127.0.0.1:0/#token=t1" }
+    ] {
+        assert intake_flow_resolve_target(info).is_none()
+    }
+}
+
+test "target resolution rejects mismatched, unverified and lost certificate pins" {
+    let digest_a = std.text.repeat("a", 64)
+    let digest_b = std.text.repeat("b", 64)
+    let digest_upper = std.text.repeat("A", 64)
+    let pairing_url = "https://localhost:9443/#token=t1&fp=sha256%3A$digest_a"
+    let secure = IntakeFlowPairingInfo {
+        status: "ready", local_http_base_url: "https://localhost:9443",
+        pairing_url: pairing_url.clone(), observed_pin: .Some(digest_a.clone())
+    }
+    let .Some(target) = intake_flow_resolve_target(secure) else { assert false; return }
+    assert target.endpoint == "https://localhost:9443" && target.pairing_token == "t1"
+    assert target.pin == .Some(digest_a.clone())
+
+    let ipv6_url = "https://[::1]:9443/#token=t1&fp=sha256%3A$digest_a"
+    let ipv6 = IntakeFlowPairingInfo {
+        status: "ready", local_http_base_url: "https://[::1]:9443",
+        pairing_url: ipv6_url, observed_pin: .Some(digest_a.clone())
+    }
+    let .Some(ipv6_target) = intake_flow_resolve_target(ipv6) else { assert false; return }
+    assert ipv6_target.endpoint == "https://[::1]:9443" && ipv6_target.pin == .Some(digest_a.clone())
+
+    // Mismatched observed leaf pin.
+    let mismatch = IntakeFlowPairingInfo {
+        status: "ready", local_http_base_url: "https://localhost:9443",
+        pairing_url: pairing_url.clone(), observed_pin: .Some(digest_b)
+    }
+    assert intake_flow_resolve_target(mismatch).is_none()
+    // Unverified TLS: expected pin present but no verified leaf pin observed.
+    let unverified = IntakeFlowPairingInfo {
+        status: "ready", local_http_base_url: "https://localhost:9443",
+        pairing_url: pairing_url.clone()
+    }
+    assert intake_flow_resolve_target(unverified).is_none()
+    // Lost expected pin: HTTPS pairing without fp cannot be trusted even if a
+    // transport pin was observed.
+    let lost_expected = IntakeFlowPairingInfo {
+        status: "ready", local_http_base_url: "https://localhost:9443",
+        pairing_url: "https://localhost:9443/#token=t1", observed_pin: .Some(digest_a.clone())
+    }
+    assert intake_flow_resolve_target(lost_expected).is_none()
+    let unverified_https = IntakeFlowPairingInfo {
+        status: "ready", local_http_base_url: "https://localhost:9443",
+        pairing_url: "https://localhost:9443/#token=t1"
+    }
+    assert intake_flow_resolve_target(unverified_https).is_none()
+    // Non-canonical uppercase observed pin is rejected even when its lowercase
+    // expected form matches.
+    let upper_pairing = "https://localhost:9443/#token=t1&fp=sha256%3A$digest_upper"
+    let noncanonical = IntakeFlowPairingInfo {
+        status: "ready", local_http_base_url: "https://localhost:9443",
+        pairing_url: upper_pairing, observed_pin: .Some(digest_upper)
+    }
+    assert intake_flow_resolve_target(noncanonical).is_none()
+    // Plain HTTP loopback must not carry a stale/lost certificate pin.
+    let plain_with_pin = IntakeFlowPairingInfo {
+        status: "ready", local_http_base_url: "http://127.0.0.1:9000",
+        pairing_url: "http://127.0.0.1:9000/#token=t1", observed_pin: .Some(digest_a)
+    }
+    assert intake_flow_resolve_target(plain_with_pin).is_none()
+}
+
+test "interests with duplicates and invalid ids" {
+    let normalized = intake_flow_normalize_item_interests(["b", "", "a", "b", "c"])
+    assert normalized == ["b", "a", "c"]
+}
+
+test "bounds to the wire cap and reports the overflow" {
+    let ids: Vec<str> = []
+    for i in 0..(INTAKE_FLOW_ITEM_INTERESTS_MAX + 6) { ids.push("runtime-$i") }
+    let bounded = intake_flow_bound_item_interests(ids)
+    assert bounded.thread_ids.len() == INTAKE_FLOW_ITEM_INTERESTS_MAX
+    assert bounded.thread_ids[0] == "runtime-0" && bounded.thread_ids[199] == "runtime-199"
+    assert bounded.dropped_count == 6 && bounded.restored_thread_ids.is_empty()
+}
+
+test "same item interests compares applied and next selections order-sensitively" {
+    let equal: Vec<str> = ["a", "b"]
+    assert intake_flow_same_item_interests(["a", "b"], .Some(move equal))
+    let reversed: Vec<str> = ["b", "a"]
+    assert !intake_flow_same_item_interests(["a", "b"], .Some(move reversed))
+    assert !intake_flow_same_item_interests(["a"], .None)
+}
+
+test "declares an explicit empty item-interest array when nothing is retained" {
+    let url = intake_flow_upgrade_url("http://127.0.0.1:9000", "ticket-1", [], false)?
+    assert url.starts_with("ws://127.0.0.1:9000/ws?ticket=ticket-1&threadItemInterests=%5B%5D&notices=v1&desktopInternal=1")
+    assert !url.contains("catalogChanges")
+    assert !url.contains("lastSeenSeq") && !url.contains("eventEpoch")
+}
+
+test "carries the priority set on the upgrade and declares catalog changes only when asked" {
+    let url = intake_flow_upgrade_url("http://127.0.0.1:9000/", "ticket-1",
+        ["runtime-new", "runtime-old"], true)?
+    assert url == "ws://127.0.0.1:9000/ws?ticket=ticket-1&threadItemInterests=%5B%22runtime-new%22%2C%22runtime-old%22%5D&notices=v1&catalogChanges=bounded-v1&desktopInternal=1"
+    let plain = intake_flow_upgrade_url("http://127.0.0.1:9000/", "ticket-1", ["runtime-new"], false)?
+    assert !plain.contains("catalogChanges")
+    let prefixed = intake_flow_upgrade_url("http://127.0.0.1:9000/tunnels/a", "ticket 2", [], false)?
+    assert prefixed.starts_with("ws://127.0.0.1:9000/tunnels/a/ws?ticket=ticket%202&threadItemInterests=%5B%5D")
+    assert (try intake_flow_upgrade_url("https://remote.test", "ticket", [], false)).is_ok()
+    assert (try intake_flow_upgrade_url("not a url", "ticket", [], false)).is_err()
+}
+
+test "dedupes valid ids, preserves priority order, and reports the overflow" {
+    let ids: Vec<str> = []
+    for i in 0..(INTAKE_FLOW_ITEM_INTERESTS_MAX + 6) { ids.push("runtime-$i") }
+    ids.push("runtime-0")
+    ids.push("")
+    let bounded = intake_flow_bound_item_interests(ids)
+    assert bounded.thread_ids.len() == INTAKE_FLOW_ITEM_INTERESTS_MAX
+    assert bounded.thread_ids[0] == "runtime-0" && bounded.thread_ids[199] == "runtime-199"
+    assert bounded.dropped_count == 6
+}
+
+test "drops malformed entries instead of ever sending a null-widening array" {
+    let bounded = intake_flow_bound_item_interests(["", "runtime-a", "runtime-a"])
+    assert bounded.thread_ids == ["runtime-a"] && bounded.dropped_count == 0
+    let empty = intake_flow_bound_item_interests([""])
+    assert empty.thread_ids.is_empty() && empty.dropped_count == 0
+}
+
+test "bounds the wire array and reports dropped interests instead of sending malformed JSON" {
+    let ids: Vec<str> = []
+    for i in 0..(INTAKE_FLOW_ITEM_INTERESTS_MAX + 12) { ids.push("runtime-$i") }
+    let selection = intake_flow_bound_item_interests(ids)
+    assert selection.thread_ids.len() == INTAKE_FLOW_ITEM_INTERESTS_MAX
+    assert selection.dropped_count == 12
+    let frame = intake_flow_item_interests_frame(ids)
+    let row = std.json.Cursor.new(frame)
+    assert row.field("type")?.as_str()? == "thread-item-interests"
+    let wire = row.field("threadIds")?.decode<Vec<str>>()?
+    assert wire.len() == INTAKE_FLOW_ITEM_INTERESTS_MAX && wire[199] == "runtime-199"
+    let url = intake_flow_upgrade_url("http://127.0.0.1:9000", "ticket", selection.thread_ids, false)?
+    assert url.contains("threadItemInterests=%5B%22runtime-0%22") && !url.contains("runtime-200")
+}
+
+test "reports a private resync-required frame to the bounded catalog recovery port" {
+    let frame = intake_flow_parse_frame("{\"type\":\"resync-required\"}")
+    assert frame.kind == .ResyncRequired
+    let route = intake_flow_route_frame(frame)
+    assert route.rebuild && route.resync && !route.dispatch && !route.ready
+}
+
+test "private loopback frames default per stream and reject malformed envelopes" {
+    let event = intake_flow_parse_frame("{\"type\":\"event\",\"seq\":2,\"event\":{\"type\":\"git-changed\",\"projectId\":\"p\"}}")
+    assert event.kind == .Event && event.space == .Loopback && event.has_seq && event.seq == 2
+    assert event.event_type == "git-changed"
+    let desktop = intake_flow_parse_frame("{\"type\":\"desktop-event\",\"seq\":1,\"space\":\"ipc\",\"event\":{\"type\":\"provider-usage-all\",\"snapshots\":[]}}")
+    assert desktop.kind == .Event && desktop.space == .Ipc && desktop.seq == 1
+    let route = intake_flow_route_frame(desktop)
+    assert route.dispatch && route.space == .Ipc && route.seq == 1 && route.event_type == "provider-usage-all"
+    let omitted = intake_flow_parse_frame("{\"type\":\"event\",\"seq\":3,\"event\":{\"type\":\"thread-runtime-events\",\"threadId\":\"t\",\"events\":[]},\"omittedRuntimeThreadIds\":[\"t\"]}")
+    assert omitted.kind == .Event && omitted.omitted_present && omitted.omitted_runtime_thread_ids == ["t"]
+    let pong = intake_flow_parse_frame("{\"type\":\"pong\",\"id\":\"9\"}")
+    assert pong.kind == .Pong && pong.pong_id == .Some("9")
+    let unnamed = intake_flow_parse_frame("{\"type\":\"pong\",\"id\":7}")
+    assert unnamed.kind == .Pong && unnamed.pong_id.is_none()
+    let terminal = intake_flow_parse_frame("{\"type\":\"terminal-output\",\"id\":\"t1\",\"data\":\"x\"}")
+    assert terminal.kind == .Terminal
+    let terminal_route = intake_flow_route_frame(terminal)
+    assert terminal_route.server_frame && terminal_route.frame == "{\"type\":\"terminal-output\",\"id\":\"t1\",\"data\":\"x\"}"
+    let ready = intake_flow_parse_frame("{\"type\":\"ready\"}")
+    let ready_route = intake_flow_route_frame(ready)
+    assert ready_route.ready
+    for bad in [
+        "", "{", "null", "[]", "{\"type\":\"event\",\"event\":null}",
+        "{\"type\":\"event\",\"event\":[]}", "{\"type\":\"event\",\"event\":{}}",
+        "{\"type\":\"event\",\"seq\":0,\"event\":{\"type\":\"noop\"}}",
+        "{\"type\":\"event\",\"seq\":\"2\",\"event\":{\"type\":\"noop\"}}",
+        "{\"type\":\"event\",\"seq\":1,\"space\":\"carrier-pigeon\",\"event\":{\"type\":\"noop\"}}",
+        "{\"type\":\"event\",\"seq\":1,\"event\":{\"type\":\"noop\"},\"omittedRuntimeThreadIds\":[12]}",
+        "{\"type\":\"unknown\"}"
+    ] {
+        let parsed = intake_flow_parse_frame(bad)
+        assert parsed.kind == .Invalid
+    }
+}
+
+test "agent-vision frames validate as server frames while desktop-event remains an ipc dispatcher event" {
+    let minimal = "{\"type\":\"agent-vision-frame\",\"watchId\":\"watch\",\"vision\":null}"
+    let vision = intake_flow_parse_frame(minimal)
+    assert vision.kind == .AgentVision && vision.frame == minimal
+    let vision_route = intake_flow_route_frame(vision)
+    assert vision_route.server_frame && !vision_route.dispatch && !vision_route.rebuild
+    let full = "{\"type\":\"agent-vision-frame\",\"watchId\":\"watch-1\",\"vision\":{\"version\":1,\"streamVersion\":1,\"source\":\"browser\",\"toolName\":\"capture\",\"status\":\"running\",\"updatedAt\":1.5,\"target\":\"tab\",\"image\":\"data:image/png;base64,AAAA\"}}"
+    let parsed_full = intake_flow_parse_frame(full)
+    assert parsed_full.kind == .AgentVision && parsed_full.frame == full
+    let full_route = intake_flow_route_frame(parsed_full)
+    assert full_route.server_frame && !full_route.dispatch
+    let desktop_frame = "{\"type\":\"desktop-event\",\"seq\":4,\"event\":{\"type\":\"desktop-noop\"}}"
+    let desktop = intake_flow_parse_frame(desktop_frame)
+    assert desktop.kind == .Event && desktop.space == .Ipc && desktop.seq == 4
+    let desktop_route = intake_flow_route_frame(desktop)
+    assert desktop_route.dispatch && !desktop_route.server_frame && desktop_route.space == .Ipc
+    let long_watch = std.text.repeat("w", 129)
+    for bad in [
+        "{\"type\":\"agent-vision-frame\",\"watchId\":\"watch\"}",
+        "{\"type\":\"agent-vision-frame\",\"watchId\":\"\",\"vision\":null}",
+        "{\"type\":\"agent-vision-frame\",\"watchId\":\"$long_watch\",\"vision\":null}",
+        "{\"type\":\"agent-vision-frame\",\"watchId\":\"watch\",\"vision\":[]}",
+        "{\"type\":\"agent-vision-frame\",\"watchId\":\"watch\",\"vision\":{\"version\":2,\"source\":\"browser\",\"toolName\":\"t\",\"status\":\"running\",\"updatedAt\":1}}",
+        "{\"type\":\"agent-vision-frame\",\"watchId\":\"watch\",\"vision\":{\"version\":1,\"streamVersion\":2,\"source\":\"browser\",\"toolName\":\"t\",\"status\":\"running\",\"updatedAt\":1}}",
+        "{\"type\":\"agent-vision-frame\",\"watchId\":\"watch\",\"vision\":{\"version\":1,\"source\":\"unknown\",\"toolName\":\"t\",\"status\":\"running\",\"updatedAt\":1}}",
+        "{\"type\":\"agent-vision-frame\",\"watchId\":\"watch\",\"vision\":{\"version\":1,\"source\":\"browser\",\"toolName\":\"t\",\"status\":\"unknown\",\"updatedAt\":1}}",
+        "{\"type\":\"agent-vision-frame\",\"watchId\":\"watch\",\"vision\":{\"version\":1,\"source\":\"browser\",\"toolName\":\"t\",\"status\":\"running\",\"updatedAt\":\"now\"}}",
+        "{\"type\":\"agent-vision-frame\",\"watchId\":\"watch\",\"vision\":{\"version\":1,\"source\":\"browser\",\"toolName\":\"t\",\"status\":\"running\",\"updatedAt\":1,\"target\":null}}",
+        "{\"type\":\"agent-vision-frame\",\"watchId\":\"watch\",\"vision\":{\"version\":1,\"source\":\"browser\",\"toolName\":\"t\",\"status\":\"running\",\"updatedAt\":1,\"image\":\"https://invalid\"}}",
+        "{\"type\":\"agent-vision-frame\",\"watchId\":\"watch\",\"vision\":{\"version\":1,\"source\":\"browser\",\"toolName\":\"t\",\"status\":\"running\",\"updatedAt\":1,\"image\":\"data:image/gif;base64,AAAA\"}}",
+        "{\"type\":\"agent-vision-frame\",\"watchId\":\"watch\",\"vision\":{\"version\":1,\"source\":\"browser\",\"toolName\":\"t\",\"status\":\"running\",\"updatedAt\":1,\"image\":\"data:image/png;base64,\"}}"
+    ] {
+        let rejected = intake_flow_parse_frame(bad)
+        assert rejected.kind == .Invalid
+    }
+}

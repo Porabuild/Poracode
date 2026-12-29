@@ -1,0 +1,191 @@
+/// Managed loopback item-interest state: bounded wire selection, restoration
+/// detection across the cap, capacity/coverage reporting and the explicit
+/// frame send through the existing Connection socket queue. One instance owns
+/// one window's interests; tracker state never crosses a dead leg or window.
+namespace state
+
+pub struct IntakeFlowInterestTracker {
+    priv previous_retained: Set<str> = Set.new<str>()
+    priv previous_selected: Set<str> = Set.new<str>()
+}
+
+pub fn intake_flow_interest_tracker_new() -> IntakeFlowInterestTracker {
+    IntakeFlowInterestTracker {}
+}
+
+pub fn intake_flow_interest_tracker_reset(mut t: IntakeFlowInterestTracker) {
+    t.previous_retained = Set.new<str>()
+    t.previous_selected = Set.new<str>()
+}
+
+/// Tracks the previous declared/admitted sets across selections. A thread that
+/// stayed retained while the wire cap excluded it and re-enters the bounded
+/// selection is reported as restored; a freshly retained or released thread is
+/// not, and reset forgets coverage across a dead leg.
+pub fn intake_flow_interest_tracker_select(mut t: IntakeFlowInterestTracker,
+    thread_ids: Vec<str>) -> protocol.IntakeFlowInterestSelection {
+    let valid = protocol.intake_flow_normalize_item_interests(thread_ids)
+    let dropped = if valid.len() > protocol.INTAKE_FLOW_ITEM_INTERESTS_MAX {
+        valid.len() - protocol.INTAKE_FLOW_ITEM_INTERESTS_MAX
+    } else { 0u64 }
+    let selected: Vec<str> = if valid.len() > protocol.INTAKE_FLOW_ITEM_INTERESTS_MAX {
+        valid.slice(0, protocol.INTAKE_FLOW_ITEM_INTERESTS_MAX)
+    } else {
+        valid.clone()
+    }
+    let restored: Vec<str> = []
+    for i in 0..selected.len() {
+        let id = selected[i]
+        if t.previous_retained.contains(id) && !t.previous_selected.contains(id) {
+            restored.push(id.clone())
+        }
+    }
+    t.previous_retained = Set.new<str>()
+    for i in 0..valid.len() { let _ = t.previous_retained.insert(valid[i].clone()) }
+    t.previous_selected = Set.new<str>()
+    for i in 0..selected.len() { let _ = t.previous_selected.insert(selected[i].clone()) }
+    protocol.IntakeFlowInterestSelection {
+        thread_ids: move selected, dropped_count: dropped,
+        restored_thread_ids: move restored
+    }
+}
+
+pub struct IntakeFlowInterestUpdate {
+    pub thread_ids: Vec<str> = []
+    pub dropped_count: u64 = 0
+    pub restored_thread_ids: Vec<str> = []
+    pub changed: bool = false
+    pub overflow_changed: bool = false
+    pub rebuild_requested: bool = false
+}
+
+/// One window's interest lifecycle. `sent` records the set the current socket
+/// carries (upgrade parameter or last accepted frame); `applied` is the wire
+/// coverage reported to the owner and is cleared while the leg is down.
+pub struct IntakeFlowInterests {
+    pub open: bool = false
+    pub disposed: bool = false
+    pub listening: bool = false
+    pub last_reported_dropped: u64 = 0
+    pub applied: Option<Vec<str>> = .None
+    priv sent: Option<Vec<str>> = .None
+    priv tracker: IntakeFlowInterestTracker = IntakeFlowInterestTracker {}
+}
+
+pub fn IntakeFlowInterests.new() -> IntakeFlowInterests { IntakeFlowInterests {} }
+
+/// Register the interest listener once. Returns false when already subscribed
+/// or after disposal.
+pub fn IntakeFlowInterests.subscribe(mut f: IntakeFlowInterests) -> bool {
+    if f.disposed || f.listening { return false }
+    f.listening = true
+    true
+}
+
+priv fn intake_flow_interests_snapshot(mut f: IntakeFlowInterests,
+    requested: Vec<str>) -> IntakeFlowInterestUpdate {
+    let selection = intake_flow_interest_tracker_select(mut f.tracker, requested)
+    let update = IntakeFlowInterestUpdate {
+        thread_ids: selection.thread_ids.clone(), dropped_count: selection.dropped_count
+        restored_thread_ids: selection.restored_thread_ids.clone()
+        rebuild_requested: f.open && !selection.restored_thread_ids.is_empty()
+    }
+    if selection.dropped_count != f.last_reported_dropped {
+        f.last_reported_dropped = selection.dropped_count
+        update.overflow_changed = true
+    }
+    update
+}
+
+/// Pre-open snapshot: selects and reports the bounded set carried by the
+/// first upgrade; no per-thread restoration is inferred before open.
+pub fn IntakeFlowInterests.begin_leg(mut f: IntakeFlowInterests, requested: Vec<str>)
+    -> IntakeFlowInterestUpdate {
+    if f.disposed { return IntakeFlowInterestUpdate {} }
+    f.open = false
+    let update = intake_flow_interests_snapshot(mut f, requested)
+    update.rebuild_requested = false
+    f.sent = .Some(update.thread_ids.clone())
+    update
+}
+
+/// Socket opened: recompute against the upgrade set, report wire coverage and
+/// flag a diff frame only when interests changed while the socket opened.
+pub fn IntakeFlowInterests.socket_opened(mut f: IntakeFlowInterests,
+    requested: Vec<str>) -> IntakeFlowInterestUpdate {
+    if f.disposed { return IntakeFlowInterestUpdate {} }
+    f.open = true
+    let update = intake_flow_interests_snapshot(mut f, requested)
+    if protocol.intake_flow_same_item_interests(update.thread_ids, f.sent) {
+        f.sent = .Some(update.thread_ids.clone())
+        f.applied = .Some(update.thread_ids.clone())
+    } else {
+        update.changed = true
+    }
+    update
+}
+
+/// Commit the accepted wire set after the adapter sent the frame (or after a
+/// no-op replay). A failed send leaves `sent`/`applied` untouched so the next
+/// open resends the current selection.
+pub fn IntakeFlowInterests.commit(mut f: IntakeFlowInterests,
+    update: IntakeFlowInterestUpdate) {
+    if f.disposed { return }
+    let ids = update.thread_ids.clone()
+    f.sent = .Some(ids.clone())
+    f.applied = .Some(move ids)
+}
+
+/// Live subscription update: ignored while the leg is down or disposed.
+pub fn IntakeFlowInterests.update(mut f: IntakeFlowInterests,
+    requested: Vec<str>) -> IntakeFlowInterestUpdate {
+    if f.disposed || !f.open { return IntakeFlowInterestUpdate {} }
+    let update = intake_flow_interests_snapshot(mut f, requested)
+    if protocol.intake_flow_same_item_interests(update.thread_ids, f.sent) {
+        f.sent = .Some(update.thread_ids.clone())
+        f.applied = .Some(update.thread_ids.clone())
+    } else {
+        update.changed = true
+    }
+    update
+}
+
+/// Leg teardown: drop wire coverage, reset restoration history and clear the
+/// capacity report. Returns true when the overflow report changed to zero.
+pub fn IntakeFlowInterests.teardown(mut f: IntakeFlowInterests) -> bool {
+    if f.disposed { return false }
+    f.open = false
+    intake_flow_interest_tracker_reset(mut f.tracker)
+    f.applied = .None
+    f.sent = .None
+    let changed = f.last_reported_dropped != 0
+    f.last_reported_dropped = 0
+    changed
+}
+
+/// Dispose the window interest state. Returns true when the listener was
+/// still registered and must be unsubscribed by the adapter.
+pub fn IntakeFlowInterests.dispose(mut f: IntakeFlowInterests) -> bool {
+    if f.disposed { return false }
+    f.disposed = true
+    f.open = false
+    intake_flow_interest_tracker_reset(mut f.tracker)
+    f.applied = .None
+    f.sent = .None
+    f.last_reported_dropped = 0
+    let unsubscribe = f.listening
+    f.listening = false
+    unsubscribe
+}
+
+/// Send one bounded item-interest frame through the existing authenticated
+/// Connection socket queue. Authority is fail-closed: live phase, loaded local
+/// contract, retained bearer, socket generation and session:read scope are all
+/// required before anything is queued.
+pub fn Connection.send_item_interests(mut s: Connection, thread_ids: Vec<str>) -> bool {
+    if s.phase != .Live || s.socket == 0 || s.contract.is_none() ||
+        s.grant.access.is_empty() ||
+        (s.scopes & protocol.scope_bit("session:read")) == 0 { return false }
+    let frame = protocol.intake_flow_item_interests_frame(thread_ids)
+    (try s.send_frame(move frame)).is_ok()
+}

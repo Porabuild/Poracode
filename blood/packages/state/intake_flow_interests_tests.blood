@@ -1,0 +1,280 @@
+namespace state
+
+priv fn intake_overflow_list() -> Vec<str> {
+    let ids: Vec<str> = []
+    for i in 1..=protocol.INTAKE_FLOW_ITEM_INTERESTS_MAX { ids.push("t-$i") }
+    ids.push("t-0")
+    move ids
+}
+
+priv fn intake_reprioritized_list() -> Vec<str> {
+    let ids: Vec<str> = []
+    ids.push("t-0")
+    for i in 1..=protocol.INTAKE_FLOW_ITEM_INTERESTS_MAX { ids.push("t-$i") }
+    move ids
+}
+
+priv fn intake_released_list() -> Vec<str> {
+    let cap_id = "t-${protocol.INTAKE_FLOW_ITEM_INTERESTS_MAX}"
+    let out: Vec<str> = []
+    for id in intake_overflow_list() {
+        if id != cap_id { out.push(id.clone()) }
+    }
+    move out
+}
+
+priv fn intake_window_overflow(prefix: str) -> Vec<str> {
+    let ids: Vec<str> = []
+    for i in 1..=protocol.INTAKE_FLOW_ITEM_INTERESTS_MAX { ids.push("$prefix-$i") }
+    ids.push("$prefix-0")
+    move ids
+}
+
+test "reports a previously cap-excluded retained thread when it re-enters the selection" {
+    let tracker = intake_flow_interest_tracker_new()
+    let first = intake_flow_interest_tracker_select(mut tracker, intake_overflow_list())
+    assert first.thread_ids.len() == protocol.INTAKE_FLOW_ITEM_INTERESTS_MAX
+    assert first.dropped_count == 1
+    assert !first.thread_ids.contains("t-0")
+    assert first.restored_thread_ids.is_empty()
+
+    // Re-retain moves t-0 to the front of the priority list.
+    let reprioritized = intake_flow_interest_tracker_select(mut tracker, intake_reprioritized_list())
+    assert reprioritized.thread_ids[0] == "t-0"
+    assert !reprioritized.thread_ids.contains("t-${protocol.INTAKE_FLOW_ITEM_INTERESTS_MAX}")
+    assert reprioritized.restored_thread_ids == ["t-0"]
+}
+
+test "reports a dropped thread re-admitted because another pane released capacity" {
+    let tracker = intake_flow_interest_tracker_new()
+    let _ = intake_flow_interest_tracker_select(mut tracker, intake_overflow_list())
+
+    // The cap thread leaves the retained set; t-0 is admitted without being re-retained.
+    let after_release = intake_flow_interest_tracker_select(mut tracker, intake_released_list())
+    assert after_release.thread_ids.contains("t-0")
+    assert after_release.dropped_count == 0
+    assert after_release.restored_thread_ids == ["t-0"]
+}
+
+test "never treats a freshly retained thread or a released thread as restored" {
+    let tracker = intake_flow_interest_tracker_new()
+    let _ = intake_flow_interest_tracker_select(mut tracker, intake_overflow_list())
+
+    // A fresh overflow pushes t-0 out again; the released cap thread and a new
+    // id are never reported as restorations.
+    let overflowed = intake_flow_interest_tracker_select(mut tracker, intake_overflow_list())
+    assert !overflowed.thread_ids.contains("t-0")
+    assert overflowed.restored_thread_ids.is_empty()
+
+    let fresh: Vec<str> = ["t-new"]
+    for i in 1..=protocol.INTAKE_FLOW_ITEM_INTERESTS_MAX { fresh.push("t-$i") }
+    let next = intake_flow_interest_tracker_select(mut tracker, fresh)
+    assert next.thread_ids.contains("t-new")
+    assert next.restored_thread_ids.is_empty()
+}
+
+test "forgets prior coverage on reset so a re-open rebuilds instead of inferring restoration" {
+    let tracker = intake_flow_interest_tracker_new()
+    let _ = intake_flow_interest_tracker_select(mut tracker, intake_overflow_list())
+    intake_flow_interest_tracker_reset(mut tracker)
+    let reopened = intake_flow_interest_tracker_select(mut tracker, intake_overflow_list())
+    assert reopened.restored_thread_ids.is_empty()
+}
+
+test "carries the priority set on the upgrade and updates it over the same socket" {
+    let rules = provide { std.sys.Host } { std.sys.Fs.read_text("contracts/v3.schema")? }
+    let s = Connection.new()
+    assert s.install_contract(rules)
+    s.phase = .Live
+    s.socket = 11
+    s.grant.access = "local-test"
+    s.scopes = protocol.scope_bit("session:read")
+    let f = IntakeFlowInterests.new()
+    assert f.subscribe()
+
+    let initial: Vec<str> = ["runtime-new", "runtime-old"]
+    let upgrade = f.begin_leg(initial)
+    assert upgrade.thread_ids == initial && !upgrade.changed
+    let url = protocol.intake_flow_upgrade_url("http://127.0.0.1:9000", "ticket", upgrade.thread_ids, false)?
+    assert url.contains("threadItemInterests=%5B%22runtime-new%22%2C%22runtime-old%22%5D")
+    let opened = f.socket_opened(initial)
+    assert !opened.changed
+    assert f.applied.is_some()
+    // The upgrade already carried the set: no redundant frame on open.
+    assert s.take().is_none()
+
+    let next: Vec<str> = ["runtime-new", "runtime-old", "runtime-latest"]
+    let update = f.update(next)
+    assert update.changed && update.thread_ids == next
+    assert s.send_item_interests(update.thread_ids)
+    f.commit(update)
+    let .Some(frame) = s.take() else { assert false; return }
+    assert frame.operation == "send" && frame.method == "SEND" && frame.serial == 11
+    assert frame.body == "{\"type\":\"thread-item-interests\",\"threadIds\":[\"runtime-new\",\"runtime-old\",\"runtime-latest\"]}"
+    // No duplicate frame when the set did not change.
+    let duplicate = f.update(next)
+    assert !duplicate.changed
+    assert s.take().is_none()
+    assert f.dispose()
+    assert !f.dispose()
+}
+
+test "bounds the wire array and reports dropped interests instead of sending malformed JSON" {
+    let ids: Vec<str> = []
+    for i in 0..(protocol.INTAKE_FLOW_ITEM_INTERESTS_MAX + 12) { ids.push("runtime-$i") }
+    let f = IntakeFlowInterests.new()
+    let reports = 0u64
+    let upgrade = f.begin_leg(ids)
+    if upgrade.overflow_changed { reports += 1; assert upgrade.dropped_count == 12 }
+    assert upgrade.thread_ids.len() == protocol.INTAKE_FLOW_ITEM_INTERESTS_MAX
+    assert upgrade.thread_ids[0] == "runtime-0" && upgrade.thread_ids[199] == "runtime-199"
+    let opened = f.socket_opened(ids)
+    if opened.overflow_changed { reports += 1 }
+    assert reports == 1
+    assert f.last_reported_dropped == 12
+    assert f.applied.is_some()
+}
+
+test "rebuilds a still-mounted thread only when it re-enters the wire selection after a cap gap" {
+    let f = IntakeFlowInterests.new()
+    assert f.subscribe()
+    let rebuilds: Vec<Vec<str>> = []
+    // Activation rebuilds every subscription (no per-thread set).
+    rebuilds.push([])
+    let initial = intake_overflow_list()
+    let upgrade = f.begin_leg(initial)
+    assert upgrade.thread_ids.len() == protocol.INTAKE_FLOW_ITEM_INTERESTS_MAX
+    assert !upgrade.rebuild_requested && upgrade.restored_thread_ids.is_empty()
+    let opened = f.socket_opened(initial)
+    assert !opened.rebuild_requested && opened.restored_thread_ids.is_empty()
+    assert f.applied.is_some()
+
+    // Another pane releases: capacity frees up and t-0 is admitted again even
+    // though nothing re-retained it. Its mounted view missed frames, so the
+    // transport must rebuild exactly it.
+    let released = f.update(intake_released_list())
+    assert released.changed && released.restored_thread_ids == ["t-0"]
+    assert released.rebuild_requested
+    rebuilds.push(released.restored_thread_ids.clone())
+    f.commit(released)
+    assert rebuilds.len() == 2
+
+    // A fresh overflow excludes t-0 again; a re-retain rebuilds it once more.
+    let overflowed = f.update(initial)
+    assert !overflowed.rebuild_requested && overflowed.restored_thread_ids.is_empty()
+    f.commit(overflowed)
+    let retained = f.update(intake_reprioritized_list())
+    assert retained.thread_ids[0] == "t-0" && retained.rebuild_requested
+    assert retained.restored_thread_ids == ["t-0"]
+    rebuilds.push(retained.restored_thread_ids.clone())
+    assert rebuilds.len() == 3 && rebuilds[2] == ["t-0"]
+    assert f.dispose()
+}
+
+test "reports the cap overflow as clearable capacity state and reports wire coverage" {
+    let f = IntakeFlowInterests.new()
+    assert f.subscribe()
+    let initial = intake_overflow_list()
+    let reports = 0u64
+    let upgrade = f.begin_leg(initial)
+    if upgrade.overflow_changed { reports += 1; assert upgrade.dropped_count == 1 }
+    let opened = f.socket_opened(initial)
+    if opened.overflow_changed { reports += 1 }
+    assert reports == 1
+    assert f.last_reported_dropped == 1
+    let applied = f.applied.clone()
+    let .Some(applied_ids) = applied else { assert false; return }
+    assert applied_ids.len() == protocol.INTAKE_FLOW_ITEM_INTERESTS_MAX && !applied_ids.contains("t-0")
+
+    // Capacity frees up: the visible state clears, not stays stale.
+    let release = f.update(intake_released_list())
+    if release.overflow_changed { reports += 1 }
+    assert reports == 2 && release.dropped_count == 0
+    f.commit(release)
+    assert f.last_reported_dropped == 0
+    let updated = f.applied.clone()
+    let .Some(updated_ids) = updated else { assert false; return }
+    assert updated_ids.contains("t-0")
+
+    // Leg down: coverage is reported gone, never claimed while dead.
+    assert f.dispose()
+    assert f.applied.is_none()
+    assert f.last_reported_dropped == 0
+}
+
+test "keeps an unrelated window's rebuilds out of another window's overflow" {
+    let window_a = IntakeFlowInterests.new()
+    let window_b = IntakeFlowInterests.new()
+    let upgrade_a = window_a.begin_leg(intake_window_overflow("w"))
+    assert upgrade_a.dropped_count == 1
+    let opened_a = window_a.socket_opened(intake_window_overflow("w"))
+    assert !opened_a.rebuild_requested && window_a.applied.is_some()
+    let single: Vec<str> = ["other-window-thread"]
+    let opened_b = window_b.begin_leg(single)
+    assert opened_b.dropped_count == 0 && !opened_b.rebuild_requested
+    let opened_b2 = window_b.socket_opened(single)
+    assert !opened_b2.rebuild_requested && window_b.applied.is_some()
+
+    // Window A frees capacity; only A rebuilds its re-admitted thread.
+    let freed: Vec<str> = []
+    for i in 1..protocol.INTAKE_FLOW_ITEM_INTERESTS_MAX { freed.push("w-$i") }
+    freed.push("w-0")
+    let update_a = window_a.update(freed)
+    assert update_a.rebuild_requested && update_a.restored_thread_ids == ["w-0"]
+    assert update_a.dropped_count == 0
+    let update_b = window_b.update(single)
+    assert !update_b.changed && !update_b.rebuild_requested && update_b.restored_thread_ids.is_empty()
+}
+
+test "does not infer restoration across a reconnect and unsubscribes on dispose" {
+    let f = IntakeFlowInterests.new()
+    assert f.subscribe()
+    let initial = intake_overflow_list()
+    let _ = f.begin_leg(initial)
+    let opened = f.socket_opened(initial)
+    assert !opened.changed && opened.restored_thread_ids.is_empty()
+    assert f.applied.is_some()
+
+    // The leg drops; capacity frees while it is down. Re-open re-establishes
+    // coverage wholesale; t-0 is never reported as per-thread restoration.
+    assert f.teardown()
+    assert f.applied.is_none() && f.last_reported_dropped == 0
+    let reopened = f.begin_leg(intake_released_list())
+    assert reopened.restored_thread_ids.is_empty() && !reopened.rebuild_requested
+    let opened_again = f.socket_opened(intake_released_list())
+    assert opened_again.restored_thread_ids.is_empty() && !opened_again.rebuild_requested
+
+    assert f.dispose()
+    assert f.disposed && !f.listening
+    assert f.applied.is_none()
+    let after: Vec<str> = ["t-0"]
+    let ignored = f.update(after)
+    assert !ignored.changed && ignored.thread_ids.is_empty()
+    assert !f.dispose()
+}
+
+test "item interest sends fail closed without the live authenticated connection authority" {
+    let rules = provide { std.sys.Host } { std.sys.Fs.read_text("contracts/v3.schema")? }
+    let missing_contract = Connection.new()
+    assert !missing_contract.send_item_interests(["t-1"])
+
+    let s = Connection.new()
+    assert s.install_contract(rules)
+    s.grant.access = "local-test"
+    s.scopes = protocol.scope_bit("session:read")
+    assert !s.send_item_interests(["t-1"])
+    s.phase = .Live
+    s.socket = 9
+    s.scopes = 0
+    assert !s.send_item_interests(["t-1"])
+    s.scopes = protocol.scope_bit("session:read")
+    s.grant.access = ""
+    assert !s.send_item_interests(["t-1"])
+    s.grant.access = "local-test"
+    assert s.send_item_interests(["t-1", "", "t-1"])
+    let .Some(frame) = s.take() else { assert false; return }
+    assert frame.serial == 9 && frame.method == "SEND"
+    assert frame.body == "{\"type\":\"thread-item-interests\",\"threadIds\":[\"t-1\"]}"
+    s.phase = .Refused
+    assert !s.send_item_interests(["t-1"]) && s.take().is_none()
+}

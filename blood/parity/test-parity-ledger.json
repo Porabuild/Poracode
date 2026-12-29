@@ -23856,9 +23856,20 @@
         "discards and acknowledges pending batches on %s and fences their continuation",
         "defers discard acknowledgement until a handler-triggered teardown returns"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["intake-flow-desktopLoopbackFrameDrain-1-covered"],
+        "2": ["intake-flow-desktopLoopbackFrameDrain-1-covered"],
+        "3": ["intake-flow-desktopLoopbackFrameDrain-1-covered"],
+        "4": ["intake-flow-desktopLoopbackFrameDrain-1-covered"],
+        "5": ["intake-flow-desktopLoopbackFrameDrain-1-covered"],
+        "6": ["intake-flow-desktopLoopbackFrameDrain-1-covered"],
+        "7": ["intake-flow-desktopLoopbackFrameDrain-1-covered"],
+        "8": ["intake-flow-desktopLoopbackFrameDrain-1-covered"],
+        "9": ["intake-flow-desktopLoopbackFrameDrain-1-covered"],
+        "10": ["intake-flow-desktopLoopbackFrameDrain-1-covered"]
+      },
+      "verifiedCases": 10,
+      "status": "partial"
     },
     {
       "source": "src/renderer/state/remoteServers/desktopLoopbackFrames.test.ts",
@@ -23928,9 +23939,15 @@
         "fences late socket callbacks after dispose and joins the pending activation",
         "resolves repeated foreground/activation signals during setup to one owner decision"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["intake-flow-desktopLoopbackIntake-2-covered"],
+        "2": ["intake-flow-desktopLoopbackIntake-2-covered"],
+        "3": ["intake-flow-desktopLoopbackIntake-2-covered"],
+        "15": ["intake-flow-desktopLoopbackIntake-2-covered"],
+        "16": ["intake-flow-desktopLoopbackIntake-2-covered"]
+      },
+      "verifiedCases": 5,
+      "status": "partial"
     },
     {
       "source": "src/renderer/state/remoteServers/desktopLoopbackInterests.test.ts",
@@ -23947,9 +23964,19 @@
         "never treats a freshly retained thread or a released thread as restored",
         "forgets prior coverage on reset so a re-open rebuilds instead of inferring restoration"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["intake-flow-desktopLoopbackInterests-3-covered"],
+        "2": ["intake-flow-desktopLoopbackInterests-3-covered"],
+        "3": ["intake-flow-desktopLoopbackInterests-3-covered"],
+        "4": ["intake-flow-desktopLoopbackInterests-3-covered"],
+        "5": ["intake-flow-desktopLoopbackInterests-3-covered"],
+        "6": ["intake-flow-desktopLoopbackInterests-4-covered"],
+        "7": ["intake-flow-desktopLoopbackInterests-4-covered"],
+        "8": ["intake-flow-desktopLoopbackInterests-4-covered"],
+        "9": ["intake-flow-desktopLoopbackInterests-4-covered"]
+      },
+      "verifiedCases": 9,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/remoteServers/desktopLoopbackSocketWorker.test.ts",

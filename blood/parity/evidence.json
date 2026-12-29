@@ -23181,5 +23181,85 @@
         "cases": [8, 9, 10, 11]
       }
     }
+  },
+  "intake-flow-desktopLoopbackFrameDrain-1-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/intake_flow_drain.blood",
+      "packages/protocol/intake_flow.blood"
+    ],
+    "checks": [
+      "packages/state/intake_flow_drain_tests.blood#routes terminal and event frames in push order even when decode completes out of order",
+      "packages/state/intake_flow_drain_tests.blood#bounds completed-but-unrouted results by the total retained count",
+      "packages/state/intake_flow_drain_tests.blood#charges posted frames to the drain byte budget",
+      "packages/state/intake_flow_drain_tests.blood#fences posted work on overflow without claiming the clones are reclaimed",
+      "packages/state/intake_flow_drain_tests.blood#releases retained bytes as parked results route",
+      "packages/state/intake_flow_drain_tests.blood#reports a byte-budget overflow once and stops accepting frames",
+      "packages/state/intake_flow_drain_tests.blood#reports a count-budget overflow once",
+      "packages/state/intake_flow_drain_tests.blood#reports an age-budget overflow with a timer, not with new traffic",
+      "packages/state/intake_flow_drain_tests.blood#reports a worker failure once and fences late results; reset clears it",
+      "packages/state/intake_flow_drain_tests.blood#invalidates pending callbacks on dispose"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/desktopLoopbackFrameDrain.test.ts": {
+        "digest": "b90583b7c3917d7854fa51635c80ec106daf5ae22d96010c29575f8bd1da644c",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+      }
+    }
+  },
+  "intake-flow-desktopLoopbackIntake-2-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/protocol/intake_flow.blood"],
+    "checks": [
+      "packages/protocol/intake_flow_tests.blood#parses the pairing credential from a pairing URL fragment",
+      "packages/protocol/intake_flow_tests.blood#accepts loopback endpoints only",
+      "packages/protocol/intake_flow_tests.blood#resolves the attachment target only for a ready loopback pairing",
+      "packages/protocol/intake_flow_tests.blood#dedupes valid ids, preserves priority order, and reports the overflow",
+      "packages/protocol/intake_flow_tests.blood#drops malformed entries instead of ever sending a null-widening array"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/desktopLoopbackIntake.test.ts": {
+        "digest": "844900e8cd770a643c04056397749c9be82a6d40917c2baf6cdd3670dc932a37",
+        "cases": [1, 2, 3, 15, 16]
+      }
+    }
+  },
+  "intake-flow-desktopLoopbackInterests-3-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/protocol/intake_flow.blood"],
+    "checks": [
+      "packages/protocol/intake_flow_tests.blood#interests with duplicates and invalid ids",
+      "packages/protocol/intake_flow_tests.blood#bounds to the wire cap and reports the overflow",
+      "packages/protocol/intake_flow_tests.blood#same item interests compares applied and next selections order-sensitively"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/desktopLoopbackInterests.test.ts": {
+        "digest": "1e5a55a23e4401ca5e5ab17d76e7768644313489e9493b91ac73ff31a91fcbe2",
+        "cases": [1, 2, 3, 4, 5]
+      }
+    }
+  },
+  "intake-flow-desktopLoopbackInterests-4-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/intake_flow_interests.blood",
+      "packages/protocol/intake_flow.blood"
+    ],
+    "checks": [
+      "packages/state/intake_flow_interests_tests.blood#reports a previously cap-excluded retained thread when it re-enters the selection",
+      "packages/state/intake_flow_interests_tests.blood#reports a dropped thread re-admitted because another pane released capacity",
+      "packages/state/intake_flow_interests_tests.blood#never treats a freshly retained thread or a released thread as restored",
+      "packages/state/intake_flow_interests_tests.blood#forgets prior coverage on reset so a re-open rebuilds instead of inferring restoration"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/desktopLoopbackInterests.test.ts": {
+        "digest": "1e5a55a23e4401ca5e5ab17d76e7768644313489e9493b91ac73ff31a91fcbe2",
+        "cases": [6, 7, 8, 9]
+      }
+    }
   }
 }

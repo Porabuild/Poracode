@@ -1,0 +1,436 @@
+namespace state
+
+priv fn drain_event(seq: u64) -> str {
+    "{\"type\":\"event\",\"seq\":$seq,\"event\":{\"type\":\"noop\",\"seq\":$seq}}"
+}
+
+priv fn drain_terminal(id: str) -> str {
+    "{\"type\":\"terminal-output\",\"id\":\"$id\",\"data\":\"$id\"}"
+}
+
+priv fn drain_take_n(mut d: IntakeFlowDrain, count: u64) -> Vec<IntakeFlowDecodeRequest> {
+    let out: Vec<IntakeFlowDecodeRequest> = []
+    for _ in 0..count {
+        let .Some(req) = intake_flow_drain_take_request(mut d) else { break }
+        out.push(req)
+    }
+    move out
+}
+
+priv fn drain_complete_at(mut d: IntakeFlowDrain, generation: u64, sequence: u64,
+    raw: str, has_frame: bool) {
+    let frame = if has_frame {
+        protocol.intake_flow_parse_frame(raw)
+    } else {
+        protocol.IntakeFlowFrame {}
+    }
+    intake_flow_drain_complete(mut d, generation, sequence, has_frame, frame)
+}
+
+test "routes terminal and event frames in push order even when decode completes out of order" {
+    let d = IntakeFlowDrain.new()
+    let raws = [drain_terminal("t1"), drain_event(1), drain_terminal("t2"), drain_event(2)]
+    for i in 0..raws.len() { d.push(raws[i].clone(), 0) }
+    let requests = drain_take_n(mut d, 4)
+    assert requests.len() == 4
+    for i in 0..4 { assert requests[i].raw == raws[i] }
+    assert d.requests.is_empty()
+    // Complete the last frame first: nothing may route out of order.
+    drain_complete_at(mut d, requests[3].generation, requests[3].sequence, requests[3].raw.clone(), true)
+    drain_complete_at(mut d, requests[1].generation, requests[1].sequence, requests[1].raw.clone(), true)
+    assert d.routed.is_empty()
+    drain_complete_at(mut d, requests[0].generation, requests[0].sequence, requests[0].raw.clone(), true)
+    assert d.routed.len() == 2
+    assert d.routed[0].kind == .Terminal && d.routed[1].kind == .Event
+    drain_complete_at(mut d, requests[2].generation, requests[2].sequence, requests[2].raw.clone(), true)
+    assert d.routed.len() == 4
+    assert d.routed[2].kind == .Terminal && d.routed[3].kind == .Event
+    let consumed = intake_flow_drain_take_routed(mut d)
+    assert consumed.len() == 4 && d.routed.is_empty()
+    assert intake_flow_drain_pending_count(d) == 0
+    assert intake_flow_drain_retained_bytes(d) == 0
+}
+
+test "bounds completed-but-unrouted results by the total retained count" {
+    let d = IntakeFlowDrain {
+        options: IntakeFlowDrainOptions { max_pending: 4, in_flight: 3 }
+    }
+    let raws = [drain_event(1), drain_event(2), drain_event(3), drain_event(4), drain_event(5)]
+    d.push(raws[0].clone(), 0)
+    d.push(raws[1].clone(), 0)
+    d.push(raws[2].clone(), 0)
+    let first = drain_take_n(mut d, 3)
+    assert first.len() == 3
+    for i in 0..3 { assert first[i].raw == raws[i] }
+
+    drain_complete_at(mut d, first[1].generation, first[1].sequence, first[1].raw.clone(), true)
+    drain_complete_at(mut d, first[2].generation, first[2].sequence, first[2].raw.clone(), true)
+    d.push(raws[3].clone(), 0)
+    let fourth = drain_take_n(mut d, 1)
+    assert fourth.len() == 1 && fourth[0].raw == raws[3]
+    assert d.routed.is_empty()
+    assert intake_flow_drain_pending_count(d) == 4
+    let expected = 0u64
+    for i in 0..4 { expected += protocol.utf16_len(raws[i]) * 2 }
+    assert intake_flow_drain_retained_bytes(d) == expected
+
+    // A fifth retained frame cannot be admitted; every retained payload is
+    // released from the drain and the decode port is fenced once.
+    d.push(raws[4].clone(), 0)
+    assert d.unavailable_reason == .Some(.Overflow)
+    assert d.requests.is_empty()
+    assert intake_flow_drain_pending_count(d) == 0
+    assert intake_flow_drain_retained_bytes(d) == 0
+    assert d.renew_count == 1
+    assert d.unavailable_count == 1
+
+    // Late completions from the failed generation are inert.
+    drain_complete_at(mut d, first[0].generation, first[0].sequence, first[0].raw.clone(), true)
+    assert d.routed.is_empty()
+    assert intake_flow_drain_retained_bytes(d) == 0
+}
+
+test "charges posted frames to the drain byte budget" {
+    let d = IntakeFlowDrain { options: IntakeFlowDrainOptions { max_bytes: 64, in_flight: 2 } }
+    let raw = std.text.repeat("x", 16)
+    d.push(raw, 0)
+    d.push(raw, 0)
+    assert intake_flow_drain_retained_bytes(d) == 64
+    let issued = drain_take_n(mut d, 2)
+    assert issued.len() == 2
+    assert issued[0].raw == raw && issued[1].raw == raw
+    d.push(raw, 0)
+    assert d.unavailable_reason == .Some(.Bytes)
+    assert d.requests.is_empty()
+    assert intake_flow_drain_pending_count(d) == 0
+    assert intake_flow_drain_retained_bytes(d) == 0
+    // Drain-side accounting is gone, but the port still holds its two posted
+    // frames: renew() only fences callbacks.
+    assert d.renew_count == 1
+    assert d.unavailable_count == 1
+    let posted = 0u64
+    for i in 0..issued.len() { posted += issued[i].bytes }
+    assert issued.len() == 2 && posted > 0
+}
+
+test "fences posted work on overflow without claiming the clones are reclaimed" {
+    let d = IntakeFlowDrain { options: IntakeFlowDrainOptions { max_bytes: 64, in_flight: 2 } }
+    let raws = [std.text.repeat("x", 16), std.text.repeat("y", 16), std.text.repeat("z", 16)]
+    d.push(raws[0].clone(), 0)
+    d.push(raws[1].clone(), 0)
+    let issued = drain_take_n(mut d, 2)
+    let posted_before = issued[0].bytes + issued[1].bytes
+    assert posted_before == 64
+    d.push(raws[2].clone(), 0)
+    assert d.unavailable_reason == .Some(.Bytes)
+    assert intake_flow_drain_retained_bytes(d) == 0
+    assert d.requests.is_empty()
+    let posted_after = issued[0].bytes + issued[1].bytes
+    assert posted_after == 64
+    assert d.renew_count == 1
+
+    // Late results from the fenced generation settle nothing in the drain.
+    drain_complete_at(mut d, issued[0].generation, issued[0].sequence, "", false)
+    drain_complete_at(mut d, issued[1].generation, issued[1].sequence, "", false)
+    assert intake_flow_drain_retained_bytes(d) == 0
+    assert d.routed.is_empty()
+}
+
+test "releases retained bytes as parked results route" {
+    let d = IntakeFlowDrain { options: IntakeFlowDrainOptions { in_flight: 3 } }
+    let raws = [drain_event(1), drain_event(2), drain_event(3)]
+    for i in 0..raws.len() { d.push(raws[i].clone(), 0) }
+    let issued = drain_take_n(mut d, 3)
+    let bytes = 0u64
+    for i in 0..raws.len() { bytes += protocol.utf16_len(raws[i]) * 2 }
+    assert intake_flow_drain_retained_bytes(d) == bytes
+
+    drain_complete_at(mut d, issued[1].generation, issued[1].sequence, issued[1].raw.clone(), true)
+    drain_complete_at(mut d, issued[2].generation, issued[2].sequence, issued[2].raw.clone(), true)
+    assert d.routed.is_empty()
+    assert intake_flow_drain_pending_count(d) == 3
+    assert intake_flow_drain_retained_bytes(d) == bytes
+
+    drain_complete_at(mut d, issued[0].generation, issued[0].sequence, issued[0].raw.clone(), true)
+    assert d.routed.len() == 3
+    assert d.routed[0].kind == .Event && d.routed[1].kind == .Event && d.routed[2].kind == .Event
+    let consumed = intake_flow_drain_take_routed(mut d)
+    assert consumed.len() == 3 && d.routed.is_empty()
+    assert intake_flow_drain_pending_count(d) == 0
+    assert intake_flow_drain_retained_bytes(d) == 0
+}
+
+test "reports a byte-budget overflow once and stops accepting frames" {
+    let d = IntakeFlowDrain { options: IntakeFlowDrainOptions { max_bytes: 32, in_flight: 1 } }
+    let long = std.text.repeat("x", 64)
+    d.push("{\"type\":\"event\",\"seq\":1,\"event\":{\"type\":\"$long\"}}", 0)
+    assert d.unavailable_reason == .Some(.Bytes)
+    assert d.unavailable_count == 1
+    assert d.requests.is_empty()
+    d.push(drain_event(2), 0)
+    assert d.routed.is_empty()
+    assert intake_flow_drain_take_request(mut d).is_none()
+    assert intake_flow_drain_is_unavailable(d)
+    d.push(drain_event(3), 0)
+    assert d.unavailable_count == 1 && intake_flow_drain_pending_request_count(d) == 0
+}
+
+test "reports a count-budget overflow once" {
+    let d = IntakeFlowDrain { options: IntakeFlowDrainOptions { max_pending: 2, in_flight: 2 } }
+    d.push(drain_event(1), 0)
+    d.push(drain_event(2), 0)
+    let issued = drain_take_n(mut d, 2)
+    assert issued.len() == 2 && issued[0].raw == drain_event(1) && issued[1].raw == drain_event(2)
+    d.push(drain_event(3), 0)
+    assert d.unavailable_reason == .Some(.Overflow)
+    assert d.unavailable_count == 1
+    assert d.requests.is_empty()
+    assert issued.len() == 2
+    d.push(drain_event(4), 0)
+    assert d.unavailable_count == 1 && intake_flow_drain_pending_request_count(d) == 0
+}
+
+test "reports an age-budget overflow with a timer, not with new traffic" {
+    let d = IntakeFlowDrain { options: IntakeFlowDrainOptions { max_age_ms: 500, in_flight: 1 } }
+    d.push(drain_event(1), 0)
+    let issued = drain_take_n(mut d, 1)
+    assert issued.len() == 1
+    d.push(drain_event(2), 0)
+    assert d.unavailable_reason.is_none()
+    assert intake_flow_drain_age_deadline(d) == .Some(500)
+    d.tick(499)
+    assert d.unavailable_reason.is_none()
+    d.tick(500)
+    assert d.unavailable_reason == .Some(.Age)
+    assert intake_flow_drain_is_unavailable(d)
+    assert d.unavailable_count == 1
+    assert d.requests.is_empty() && intake_flow_drain_age_deadline(d).is_none()
+}
+
+test "reports a worker failure once and fences late results; reset clears it" {
+    let d = IntakeFlowDrain.new()
+    d.push(drain_event(1), 0)
+    let first = drain_take_n(mut d, 1)
+    let old_generation = first[0].generation
+    let old_seq = first[0].sequence
+    intake_flow_drain_fail(mut d, old_generation, old_seq, .Worker)
+    assert d.unavailable_reason == .Some(.Worker)
+    assert d.renew_count == 1
+    assert d.unavailable_count == 1
+    assert d.requests.is_empty()
+    d.push(drain_event(2), 0)
+    assert intake_flow_drain_pending_request_count(d) == 0
+
+    d.reset()
+    assert d.renew_count == 2
+    assert !intake_flow_drain_is_unavailable(d)
+    assert intake_flow_drain_pending_count(d) == 0
+    assert d.routed.is_empty() && d.requests.is_empty()
+    d.push(drain_event(3), 0)
+    let next = drain_take_n(mut d, 1)
+    assert next.len() == 1 && next[0].raw == drain_event(3)
+    assert next[0].generation != old_generation
+    drain_complete_at(mut d, old_generation, old_seq, drain_event(1), true)
+    assert d.routed.is_empty()
+    drain_complete_at(mut d, next[0].generation, next[0].sequence, next[0].raw.clone(), true)
+    assert d.routed.len() == 1
+    assert d.routed[0].kind == .Event && d.routed[0].seq == 3
+    let routed = intake_flow_drain_take_routed(mut d)
+    assert routed.len() == 1 && routed[0].seq == 3
+    assert intake_flow_drain_pending_request_count(d) == 0
+}
+
+test "invalidates pending callbacks on dispose" {
+    let d = IntakeFlowDrain.new()
+    d.push(drain_event(1), 0)
+    let issued = drain_take_n(mut d, 1)
+    let seq = issued[0].sequence
+    let generation = issued[0].generation
+    d.dispose()
+    assert d.dispose_count == 1
+    assert d.routed.is_empty() && d.requests.is_empty()
+    assert intake_flow_drain_pending_count(d) == 0
+    assert intake_flow_drain_retained_bytes(d) == 0
+    assert intake_flow_drain_age_deadline(d).is_none()
+    assert intake_flow_drain_take_request(mut d).is_none()
+    drain_complete_at(mut d, generation, seq, drain_event(1), true)
+    assert d.routed.is_empty()
+    assert d.unavailable_count == 0
+    assert d.unavailable_reason.is_none()
+}
+
+test "reset and dispose clear old-generation routed output and pending requests" {
+    let d = IntakeFlowDrain.new()
+    d.push(drain_event(1), 0)
+    let first = drain_take_n(mut d, 1)
+    drain_complete_at(mut d, first[0].generation, first[0].sequence, first[0].raw.clone(), true)
+    assert d.routed.len() == 1
+    d.push(drain_event(2), 1)
+    assert intake_flow_drain_pending_request_count(d) == 1
+    let old_gen = d.requests[0].generation
+    let old_seq = d.requests[0].sequence
+
+    // Reset fences old routed output and old pending request handoff.
+    d.reset()
+    assert d.routed.is_empty() && d.requests.is_empty()
+    assert intake_flow_drain_pending_count(d) == 0
+    assert intake_flow_drain_retained_bytes(d) == 0
+    assert intake_flow_drain_age_deadline(d).is_none()
+    drain_complete_at(mut d, old_gen, old_seq, drain_event(2), true)
+    assert d.routed.is_empty()
+    assert intake_flow_drain_take_request(mut d).is_none()
+
+    // Reattach continues in the new generation.
+    d.push(drain_event(3), 2)
+    let next = drain_take_n(mut d, 1)
+    assert next.len() == 1 && next[0].generation != old_gen
+    drain_complete_at(mut d, next[0].generation, next[0].sequence, next[0].raw.clone(), true)
+    assert d.routed.len() == 1 && d.routed[0].seq == 3
+    let routed = intake_flow_drain_take_routed(mut d)
+    assert routed.len() == 1 && routed[0].seq == 3
+
+    // Dispose clears both routed output and pending request bytes.
+    d.push(drain_event(4), 3)
+    let fourth = drain_take_n(mut d, 1)
+    drain_complete_at(mut d, fourth[0].generation, fourth[0].sequence, fourth[0].raw.clone(), true)
+    d.push(drain_event(5), 4)
+    let pending_gen = d.requests[0].generation
+    let pending_seq = d.requests[0].sequence
+    d.dispose()
+    assert d.routed.is_empty() && d.requests.is_empty()
+    assert intake_flow_drain_pending_count(d) == 0
+    assert intake_flow_drain_retained_bytes(d) == 0
+    assert intake_flow_drain_age_deadline(d).is_none()
+    d.push(drain_event(6), 5)
+    drain_complete_at(mut d, pending_gen, pending_seq, drain_event(5), true)
+    assert d.routed.is_empty() && intake_flow_drain_take_request(mut d).is_none()
+}
+
+test "duplicate and stale drain effects are inert after completion and reattach" {
+    let d = IntakeFlowDrain.new()
+    d.push(drain_event(1), 0)
+    let issued = drain_take_n(mut d, 1)
+    drain_complete_at(mut d, issued[0].generation, issued[0].sequence, issued[0].raw.clone(), true)
+    assert d.routed.len() == 1 && intake_flow_drain_pending_request_count(d) == 0
+    // Duplicate completion/failure for the same generation and sequence is inert.
+    drain_complete_at(mut d, issued[0].generation, issued[0].sequence, issued[0].raw.clone(), true)
+    intake_flow_drain_fail(mut d, issued[0].generation, issued[0].sequence, .Worker)
+    assert d.routed.len() == 1 && d.unavailable_reason.is_none() && d.unavailable_count == 0
+    assert intake_flow_drain_take_request(mut d).is_none()
+    let routed = intake_flow_drain_take_routed(mut d)
+    assert routed.len() == 1 && routed[0].seq == 1 && d.routed.is_empty()
+
+    // A stale completion/failure after reset is inert; the new generation works.
+    d.push(drain_event(2), 1)
+    let old = drain_take_n(mut d, 1)
+    d.reset()
+    drain_complete_at(mut d, old[0].generation, old[0].sequence, old[0].raw.clone(), true)
+    intake_flow_drain_fail(mut d, old[0].generation, old[0].sequence, .Worker)
+    assert d.routed.is_empty() && d.unavailable_reason.is_none()
+    d.push(drain_event(3), 2)
+    let fresh = drain_take_n(mut d, 1)
+    assert fresh[0].generation != old[0].generation
+    drain_complete_at(mut d, fresh[0].generation, fresh[0].sequence, fresh[0].raw.clone(), true)
+    let latest = intake_flow_drain_take_routed(mut d)
+    assert latest.len() == 1 && latest[0].seq == 3
+}
+
+test "bounded retention over long sustained drain" {
+    let d = IntakeFlowDrain {
+        options: IntakeFlowDrainOptions {
+            max_pending: 4, max_bytes: 512, max_age_ms: 100000, in_flight: 2
+        }
+    }
+    let routed: Vec<u64> = []
+    for i in 0..300u64 {
+        d.push(drain_event(i + 1), i)
+        assert intake_flow_drain_pending_request_count(d) <= d.options.in_flight
+        let .Some(req) = intake_flow_drain_take_request(mut d) else { assert false; return }
+        drain_complete_at(mut d, req.generation, req.sequence, req.raw, true)
+        let frames = intake_flow_drain_take_routed(mut d)
+        assert frames.len() == 1 && frames[0].seq == i + 1
+        routed.push(frames[0].seq)
+        assert intake_flow_drain_pending_count(d) <= d.options.max_pending
+        assert intake_flow_drain_retained_bytes(d) <= d.options.max_bytes
+        assert intake_flow_drain_pending_request_count(d) == 0
+        assert d.routed.is_empty()
+    }
+    assert routed.len() == 300 && routed[0] == 1 && routed[299] == 300
+    assert intake_flow_drain_pending_count(d) == 0
+    assert intake_flow_drain_retained_bytes(d) == 0
+}
+
+test "simple and batch consumption preserve order across a reattach" {
+    let d = IntakeFlowDrain.new()
+    let b = IntakeFlowBatches.new()
+    let order: Vec<u64> = []
+    d.push(drain_event(1), 0)
+    d.push(drain_event(2), 0)
+    let simple = drain_take_n(mut d, 2)
+    drain_complete_at(mut d, simple[1].generation, simple[1].sequence, simple[1].raw.clone(), true)
+    drain_complete_at(mut d, simple[0].generation, simple[0].sequence, simple[0].raw.clone(), true)
+    let first = intake_flow_drain_take_routed(mut d)
+    assert first.len() == 2 && first[0].seq == 1 && first[1].seq == 2
+    order.push(first[0].seq)
+    order.push(first[1].seq)
+
+    // Old-generation routed output is cleared on reset, never mixed into the new order.
+    d.push(drain_event(3), 2)
+    let stale = drain_take_n(mut d, 1)
+    drain_complete_at(mut d, stale[0].generation, stale[0].sequence, stale[0].raw.clone(), true)
+    assert d.routed.len() == 1
+    d.reset()
+    assert d.routed.is_empty()
+    d.push(drain_event(4), 3)
+    let after = drain_take_n(mut d, 1)
+    drain_complete_at(mut d, after[0].generation, after[0].sequence, after[0].raw.clone(), true)
+    let after_frames = intake_flow_drain_take_routed(mut d)
+    assert after_frames.len() == 1 && after_frames[0].seq == 4
+    order.push(after_frames[0].seq)
+
+    // Worker batches preserve their own FIFO across enqueued batch boundaries.
+    b.begin(7, 1)
+    let batch1: Vec<protocol.IntakeFlowFrame> = [
+        protocol.intake_flow_parse_frame(drain_event(5)),
+        protocol.intake_flow_parse_frame(drain_event(6))
+    ]
+    let batch2: Vec<protocol.IntakeFlowFrame> = [
+        protocol.intake_flow_parse_frame(drain_event(7))
+    ]
+    b.enqueue(batch1, 101, 7, 1)
+    b.enqueue(batch2, 102, 7, 1)
+    for _ in 0..5 {
+        let step = b.next(0)
+        match step {
+            .Frame(frame) => order.push(frame.seq)
+            .Ack(ack) => { assert ack == 101 || ack == 102 }
+            .Empty => { assert false; return }
+            .Yield => ()
+        }
+    }
+    assert order == [1, 2, 4, 5, 6, 7]
+    let end = b.next(0)
+    match end {
+        .Empty => ()
+        _ => { assert false; return }
+    }
+}
+
+test "overflow reports bounded recovery and preserves already-routed frames until reset" {
+    let d = IntakeFlowDrain { options: IntakeFlowDrainOptions { max_pending: 2, in_flight: 1 } }
+    d.push(drain_event(1), 0)
+    let first = drain_take_n(mut d, 1)
+    drain_complete_at(mut d, first[0].generation, first[0].sequence, first[0].raw.clone(), true)
+    d.push(drain_event(2), 1)
+    d.push(drain_event(3), 1)
+    assert d.routed.len() == 1
+    d.push(drain_event(4), 1)
+    assert d.unavailable_reason == .Some(.Overflow)
+    assert d.unavailable_count == 1
+    assert d.requests.is_empty() && d.routed.len() == 1 && d.routed[0].seq == 1
+    let consumed = intake_flow_drain_take_routed(mut d)
+    assert consumed.len() == 1 && consumed[0].seq == 1
+    d.reset()
+    assert d.routed.is_empty() && d.requests.is_empty()
+    assert !intake_flow_drain_is_unavailable(d)
+}

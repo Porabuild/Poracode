@@ -1,0 +1,155 @@
+/// UI-thread drain for pre-decoded worker batches. Routes frames in receipt
+/// order with an 8 ms cooperative budget, acknowledges only after the batch's
+/// UI work drains, and defers discarded acknowledgements until a teardown
+/// handler returns. Stale batches are acknowledged immediately and never
+/// dispatched.
+namespace state
+
+pub enum IntakeFlowBatchStep {
+    Empty
+    Yield
+    Frame(protocol.IntakeFlowFrame)
+    Ack(u64)
+}
+
+priv struct IntakeFlowBatchEntry {
+    is_ack: bool = false
+    ack: u64 = 0
+    frame: protocol.IntakeFlowFrame = protocol.IntakeFlowFrame {}
+}
+
+pub struct IntakeFlowBatches {
+    pub socket: u64 = 0
+    pub generation: u64 = 0
+    pub disposed: bool = false
+    pub closed: bool = false
+    pub budget_ms: u64 = 8
+    pub started_at: Option<u64> = .None
+    pub continuation_due: Option<u64> = .None
+    pub deferred_acks: Vec<u64> = []
+    pub ready_acks: Vec<u64> = []
+    pub immediate_pongs: Vec<protocol.IntakeFlowFrame> = []
+    priv entries: Vec<IntakeFlowBatchEntry> = []
+    priv read_index: u64 = 0
+}
+
+pub fn IntakeFlowBatches.new() -> IntakeFlowBatches { IntakeFlowBatches {} }
+
+pub fn IntakeFlowBatches.begin(mut b: IntakeFlowBatches, socket: u64, generation: u64) {
+    if b.disposed { return }
+    // Reattach fences the old socket's pending frames but never drops queued
+    // acknowledgement callbacks or already-produced outputs.
+    intake_flow_batches_discard(mut b)
+    b.socket = socket
+    b.generation = generation
+    b.closed = false
+}
+
+/// Accept one decoded batch. A stale batch's acknowledgement is queued
+/// immediately and no frame enters the UI queue. Correlated pongs bypass the
+/// yield queue; all other frames precede the batch acknowledgement.
+pub fn IntakeFlowBatches.enqueue(mut b: IntakeFlowBatches, frames: Vec<protocol.IntakeFlowFrame>,
+    ack: u64, socket: u64, generation: u64) {
+    if b.disposed || b.closed || socket != b.socket || generation != b.generation ||
+        b.socket == 0 {
+        b.ready_acks.push(ack)
+        return
+    }
+    for i in 0..frames.len() {
+        let frame = frames[i].clone()
+        if frame.kind == .Pong {
+            b.immediate_pongs.push(frame)
+        } else {
+            b.entries.push(IntakeFlowBatchEntry { frame })
+        }
+    }
+    b.entries.push(IntakeFlowBatchEntry { is_ack: true, ack })
+}
+
+/// Next FIFO step. When the cooperative slice has consumed its budget with
+/// more entries pending, schedules a continuation at `now_ms` and yields.
+/// The caller fires the continuation by calling `next` once `now_ms` reaches
+/// `continuation_due`.
+pub fn IntakeFlowBatches.next(mut b: IntakeFlowBatches, now_ms: u64) -> IntakeFlowBatchStep {
+    if b.continuation_due is .Some(due) {
+        if now_ms < due { return .Yield }
+        b.continuation_due = .None
+        b.started_at = .Some(now_ms)
+    }
+    if b.read_index >= b.entries.len() {
+        b.entries.clear()
+        b.read_index = 0
+        b.started_at = .None
+        return .Empty
+    }
+    if b.started_at is .Some(started) {
+        if now_ms >= started && now_ms - started >= b.budget_ms {
+            b.continuation_due = .Some(now_ms)
+            b.started_at = .None
+            return .Yield
+        }
+    } else {
+        b.started_at = .Some(now_ms)
+    }
+    let index = b.read_index
+    b.read_index += 1
+    if b.entries[index].is_ack {
+        let ack = b.entries[index].ack
+        if b.read_index >= 512 {
+            let rest = b.entries.slice(b.read_index, b.entries.len())
+            b.entries = move rest
+            b.read_index = 0
+        }
+        return .Ack(ack)
+    }
+    let frame = b.entries[index].frame.clone()
+    if b.read_index >= 512 {
+        let rest = b.entries.slice(b.read_index, b.entries.len())
+        b.entries = move rest
+        b.read_index = 0
+    }
+    return .Frame(move frame)
+}
+
+priv fn intake_flow_batches_discard(mut b: IntakeFlowBatches) {
+    for i in b.read_index..b.entries.len() {
+        if b.entries[i].is_ack { b.deferred_acks.push(b.entries[i].ack) }
+    }
+    b.entries.clear()
+    b.read_index = 0
+    b.started_at = .None
+    b.continuation_due = .None
+}
+
+/// Socket close or worker overflow: drop pending frames and defer their
+/// acknowledgements past the current handler.
+pub fn IntakeFlowBatches.teardown(mut b: IntakeFlowBatches) {
+    intake_flow_batches_discard(mut b)
+    b.closed = true
+    b.socket = 0
+}
+
+pub fn IntakeFlowBatches.dispose(mut b: IntakeFlowBatches) {
+    if b.disposed { return }
+    intake_flow_batches_discard(mut b)
+    b.disposed = true
+    b.closed = true
+    b.socket = 0
+}
+
+/// Release acknowledgements deferred by a teardown once the handler returns.
+pub fn IntakeFlowBatches.release_deferred(mut b: IntakeFlowBatches) -> Vec<u64> {
+    let acks: Vec<u64> = std.mem.replace(mut b.deferred_acks, [])
+    move acks
+}
+
+pub fn IntakeFlowBatches.take_ready_acks(mut b: IntakeFlowBatches) -> Vec<u64> {
+    let acks: Vec<u64> = std.mem.replace(mut b.ready_acks, [])
+    move acks
+}
+
+pub fn IntakeFlowBatches.take_immediate_pongs(mut b: IntakeFlowBatches)
+    -> Vec<protocol.IntakeFlowFrame> {
+    let frames: Vec<protocol.IntakeFlowFrame> = std.mem.replace(mut b.immediate_pongs, [])
+    move frames
+}
