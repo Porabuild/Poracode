@@ -1,0 +1,488 @@
+namespace state
+
+// Test-only, deterministic peer for overlapping confirmations, refusals and
+// retries. Production has no facility to mint a project or settle a thread.
+// The SQLite publication contract also requires a live host test.
+
+priv struct SessionImportPublicationProject {
+    pub id: str = ""
+    pub name: str = ""
+    pub icon: str = ""
+    pub location: str = ""
+    pub created_at: str = ""
+}
+
+priv struct SessionImportPublicationThread {
+    pub id: str = ""
+    pub project_id: str = ""
+    pub title: str = ""
+    pub agent_kind: str = ""
+    pub model: str = ""
+    pub path: str = ""
+    pub provider_session_id: str = ""
+    pub created_at: str = ""
+    pub updated_at: str = ""
+    pub pending: bool = false
+    pub owner: str = ""
+    pub presentation_mode: str = "gui"
+    pub status: str = "inactive"
+    pub attention: str = "none"
+    pub can_resume_with_config: bool = true
+    pub archived: bool = false
+    pub done: bool = false
+    pub starred: bool = false
+}
+
+priv struct SessionImportPublicationInspectInput {
+    pub project_id: str = ""
+    pub thread_id: str = ""
+    pub path: str = ""
+    pub agent_kind: str = ""
+    pub provider_session_id: str = ""
+}
+
+priv struct SessionImportPublicationInspect {
+    pub project_exists: bool = false
+    pub thread_exists: bool = false
+    pub existing_id: str = ""
+    pub existing_project_id: str = ""
+    pub existing_pending: bool = false
+}
+
+priv struct SessionImportPublicationImportInput {
+    pub thread_id: str = ""
+    pub project_id: str = ""
+    pub title: str = ""
+    pub agent_kind: str = ""
+    pub model: str = ""
+    pub path: str = ""
+    pub provider_session_id: str = ""
+    pub created_at: str = ""
+}
+
+priv struct SessionImportPublicationImport {
+    pub ok: bool = false
+    pub code: str = ""
+    pub thread_id: str = ""
+    pub owner: str = ""
+}
+
+priv struct SessionImportPublication {
+    pub projects: Vec<SessionImportPublicationProject> = []
+    pub threads: Vec<SessionImportPublicationThread> = []
+    pub next_project: u64 = 0
+    pub next_owner: u64 = 0
+}
+
+priv fn SessionImportPublication.new() -> SessionImportPublication { SessionImportPublication {} }
+
+priv fn session_import_publication_project_index(p: SessionImportPublication, id: str) -> Option<u64> {
+    for i in 0..p.projects.len() {
+        if p.projects[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn session_import_publication_thread_index(p: SessionImportPublication, id: str) -> Option<u64> {
+    for i in 0..p.threads.len() {
+        if p.threads[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn session_import_publication_project_json(project: SessionImportPublicationProject) -> str {
+    let out = "{\"id\":${std.json.encode(project.id)},\"name\":${std.json.encode(project.name)},\"location\":${project.location},\"createdAt\":${std.json.encode(project.created_at)}"
+    if !project.icon.is_empty() { out.push(",\"icon\":${std.json.encode(project.icon)}") }
+    out.push("}")
+    move out
+}
+
+/// Register an existing folder idempotently. A concurrent client's metadata
+/// and threads survive; the host catalog owns the returned row.
+priv fn SessionImportPublication.register_project(
+    mut p: SessionImportPublication,
+    path: str,
+    case_insensitive_posix: bool,
+    created_at: str,
+) -> SessionImportPublicationProject {
+    if p.projects.len() >= 4096 { return SessionImportPublicationProject {} }
+    let location_kind = if protocol.session_import_cwd_is_windows(path) { "windows" } else { "posix" }
+    let location = "{\"kind\":\"$location_kind\",\"path\":${std.json.encode(path)}}"
+    let key = protocol.session_import_cwd_location_key(path, case_insensitive_posix)
+    for i in 0..p.projects.len() {
+        let existing = p.projects[i]
+        let parsed: Option<str> = try protocol.session_import_project_location_key(existing.location, case_insensitive_posix)
+        if parsed is .Some(existing_key) && existing_key == key { return existing.clone() }
+    }
+    if path.trim().is_empty() { return SessionImportPublicationProject {} }
+    p.next_project += 1
+    let name = protocol.session_import_folder_basename(path)
+    let project = SessionImportPublicationProject {
+        id: "project-${p.next_project}"
+        name: if name.is_empty() { path.clone() } else { move name }
+        location: move location
+        created_at: created_at.clone()
+    }
+    let result = project.clone()
+    p.projects.push(move project)
+    move result
+}
+
+priv fn SessionImportPublication.inspect(
+    p: SessionImportPublication,
+    input: SessionImportPublicationInspectInput,
+) -> SessionImportPublicationInspect {
+    let result = SessionImportPublicationInspect {
+        project_exists: session_import_publication_project_index(p, input.project_id).is_some()
+        thread_exists: session_import_publication_thread_index(p, input.thread_id).is_some()
+    }
+    if !result.project_exists || result.thread_exists { return move result }
+    for i in 0..p.threads.len() {
+        let row = p.threads[i]
+        let same_path = !input.path.is_empty() && row.path == input.path
+        let same_session = !input.agent_kind.is_empty() && row.agent_kind == input.agent_kind &&
+            !input.provider_session_id.is_empty() && row.provider_session_id == input.provider_session_id
+        if !same_path && !same_session { continue }
+        result.existing_id = row.id.clone()
+        result.existing_project_id = row.project_id.clone()
+        result.existing_pending = row.pending
+        break
+    }
+    move result
+}
+
+priv fn SessionImportPublication.import_thread(
+    mut p: SessionImportPublication,
+    input: SessionImportPublicationImportInput,
+) -> SessionImportPublicationImport {
+    if input.thread_id.is_empty() || input.project_id.is_empty() || input.title.is_empty() ||
+        input.agent_kind.is_empty() || input.model.is_empty() || input.path.is_empty() ||
+        input.provider_session_id.is_empty() {
+        return SessionImportPublicationImport { code: "invalid_request" }
+    }
+    let check = p.inspect(SessionImportPublicationInspectInput {
+        project_id: input.project_id.clone(), thread_id: input.thread_id.clone(),
+        path: input.path.clone(), agent_kind: input.agent_kind.clone(),
+        provider_session_id: input.provider_session_id.clone()
+    })
+    if !check.project_exists { return SessionImportPublicationImport { code: "project_not_found" } }
+    if check.thread_exists { return SessionImportPublicationImport { code: "thread_already_exists" } }
+    if check.existing_pending { return SessionImportPublicationImport { code: "session_import_in_progress" } }
+    if !check.existing_id.is_empty() { return SessionImportPublicationImport { code: "session_already_imported" } }
+    p.next_owner += 1
+    let owner = "session-import-owner-${p.next_owner}"
+    let row = SessionImportPublicationThread {
+        id: input.thread_id.clone()
+        project_id: input.project_id.clone()
+        title: input.title.clone()
+        agent_kind: input.agent_kind.clone()
+        model: input.model.clone()
+        path: input.path.clone()
+        provider_session_id: input.provider_session_id.clone()
+        created_at: input.created_at.clone()
+        updated_at: input.created_at.clone()
+        pending: true
+        owner: owner.clone()
+    }
+    p.threads.push(move row)
+    SessionImportPublicationImport { ok: true, thread_id: input.thread_id.clone(), owner }
+}
+
+priv fn SessionImportPublication.add_external_thread(mut p: SessionImportPublication, thread: SessionImportPublicationThread) {
+    p.threads.push(thread.clone())
+}
+
+/// Complete or abort the provisional import. The original marker must still
+/// name the pending row; a concurrent client's row is never touched.
+priv fn SessionImportPublication.settle(
+    mut p: SessionImportPublication,
+    thread_id: str,
+    owner: str,
+    action: str,
+) -> str {
+    if action != "abort" && action != "complete" { return "unknown_import_action" }
+    let .Some(index) = session_import_publication_thread_index(p, thread_id) else { return "session_import_marker_changed" }
+    if !p.threads[index].pending || p.threads[index].owner != owner { return "session_import_marker_changed" }
+    if action == "abort" {
+        let _ = p.threads.try_remove(index)
+        return ""
+    }
+    p.threads[index].pending = false
+    p.threads[index].owner = ""
+    ""
+}
+
+priv const SI_PUB_TIME: str = "2026-10-29T00:00:00.000Z"
+
+priv fn si_pub_conn() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed } {
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    let c = Connection.new()
+    assert c.install_contract(source)
+    c.phase = .Live
+    c.host_id = "host-1"
+    c.nonce = "client-1"
+    c.endpoint = "https://fixture.test"
+    c.epoch = 7
+    c.grant.access = "token"
+    c.scopes = protocol.ALL_SCOPES
+    c.settings = "{}"
+    move c
+}
+
+priv fn si_pub_host() -> SessionImportHostConfig {
+    SessionImportHostConfig {
+        host_key: .None, connected: true, label: "", session_import: true,
+        project_command_results: true, case_insensitive_posix: false
+    }
+}
+
+priv fn si_pub_session(id: str, path: str, preview: str) -> protocol.ImportableSession {
+    protocol.ImportableSession {
+        id: id.clone(), agent_kind: "agent", provider_session_id: id.clone(),
+        path: path.clone(), cwd: "/fresh", cwd_exists: true,
+        updated_at: SI_PUB_TIME, preview: preview.clone(), model: "model"
+    }
+}
+
+priv fn si_pub_input(
+    thread_id: str, project_id: str, title: str, path: str, provider_session_id: str,
+) -> SessionImportPublicationImportInput {
+    SessionImportPublicationImportInput {
+        thread_id: thread_id.clone(), project_id: project_id.clone(), title: title.clone(),
+        agent_kind: "agent", model: "model", path: path.clone(),
+        provider_session_id: provider_session_id.clone(), created_at: SI_PUB_TIME
+    }
+}
+
+priv fn si_pub_req_str(req: protocol.Request, key: str) -> str fails { std.json.Bad } {
+    std.json.Cursor.new(req.body).field(key)?.as_str()?
+}
+
+priv fn si_pub_thread_id(req: protocol.Request) -> str {
+    let path = req.path
+    if !path.starts_with("/api/threads/") || !path.ends_with("/command") { return "" }
+    path[13..path.len() - 8].clone()
+}
+
+priv fn si_pub_handle_project(
+    mut c: Connection,
+    req: protocol.Request,
+    mut store: SessionImportPublication,
+) -> str fails { std.json.Bad } {
+    let path = si_pub_req_str(req, "path")?
+    let project = store.register_project(path, false, SI_PUB_TIME)
+    let row = session_import_publication_project_json(project)
+    assert c.accept(req, 200, "{\"ok\":true,\"project\":$row}", "")
+    project.id.clone()
+}
+
+priv fn si_pub_handle_thread_success(
+    mut c: Connection,
+    req: protocol.Request,
+    mut store: SessionImportPublication,
+) -> str fails { std.json.Bad } {
+    let thread_id = si_pub_thread_id(req)
+    let outcome = store.import_thread(si_pub_input(
+        thread_id, si_pub_req_str(req, "projectId")?, si_pub_req_str(req, "title")?,
+        si_pub_req_str(req, "path")?, si_pub_req_str(req, "providerSessionId")?))
+    assert outcome.ok
+    let settled = store.settle(thread_id, outcome.owner, "complete")
+    assert settled.is_empty()
+    assert c.accept(req, 200, "{\"ok\":true}", "")
+    thread_id
+}
+
+test "session import publication retries a refused project registration for the next session in the same folder" {
+    let c = provide { std.sys.Host } { si_pub_conn()? }
+    let store = SessionImportPublication.new()
+    let actions = SessionImportActions.new()
+    let first = si_pub_session("first", "/store/first.jsonl", "first")
+    let second = si_pub_session("second", "/store/second.jsonl", "second")
+    let batch = actions.start(mut c, si_pub_host(), SessionImportBatchInput {
+        sessions: [first.clone(), second.clone()]
+    })
+    let .Some(project_req) = c.take() else { assert false; return }
+    assert project_req.operation == "project-command"
+    assert si_pub_req_str(project_req, "path")? == "/fresh"
+    assert store.projects.is_empty()
+    assert c.accept(project_req, 409, "{\"error\":{\"code\":\"pre_commit_refusal\",\"message\":\"pre-commit refusal\"}}", "")
+    actions.update(mut c)
+    let .Some(retry_project) = c.take() else { assert false; return }
+    assert retry_project.operation == "project-command"
+    let project_id = si_pub_handle_project(mut c, retry_project, mut store)?
+    assert !project_id.is_empty() && store.projects.len() == 1
+    actions.update(mut c)
+    let .Some(thread_req) = c.take() else { assert false; return }
+    let thread_id = si_pub_handle_thread_success(mut c, thread_req, mut store)?
+    actions.update(mut c)
+    let .Some(result) = actions.batch_result(batch) else { assert false; return }
+    assert result.imported == 1 && result.failed == 1
+    assert store.projects.len() == 1 && store.threads.len() == 1
+    assert store.threads[0].id == thread_id && result.thread_id("second") is .Some(two) && two == thread_id
+}
+
+test "session import publication keeps one thread when overlapping imports await registration for the same session" {
+    let c = provide { std.sys.Host } { si_pub_conn()? }
+    let store = SessionImportPublication.new()
+    let actions = SessionImportActions.new()
+    let first = si_pub_session("first", "/store/first.jsonl", "first")
+    let batch_a = actions.start(mut c, si_pub_host(), SessionImportBatchInput { sessions: [first.clone()] })
+    let .Some(project_req) = c.take() else { assert false; return }
+    let batch_b = actions.start(mut c, si_pub_host(), SessionImportBatchInput { sessions: [first.clone()] })
+    assert c.take().is_none()
+    let project_id = si_pub_handle_project(mut c, project_req, mut store)?
+    assert !project_id.is_empty()
+    actions.update(mut c)
+    let .Some(thread_req) = c.take() else { assert false; return }
+    let thread_id = si_pub_handle_thread_success(mut c, thread_req, mut store)?
+    actions.update(mut c)
+    let .Some(result_a) = actions.batch_result(batch_a) else { assert false; return }
+    let .Some(result_b) = actions.batch_result(batch_b) else { assert false; return }
+    assert result_a.imported + result_b.imported == 1
+    assert store.threads.len() == 1
+    assert result_a.thread_id(first.id) is .Some(one) && one == thread_id
+    assert result_b.thread_id(first.id) is .Some(two) && two == thread_id
+    assert c.take().is_none()
+}
+
+test "session import publication reconciles a committed project without overwriting a concurrent client's metadata or thread" {
+    let c = provide { std.sys.Host } { si_pub_conn()? }
+    let store = SessionImportPublication.new()
+    let actions = SessionImportActions.new()
+    let first = si_pub_session("first", "/store/first.jsonl", "first")
+    let second = si_pub_session("second", "/store/second.jsonl", "second")
+    let first_batch = actions.start(mut c, si_pub_host(), SessionImportBatchInput { sessions: [first.clone()] })
+    let .Some(first_project) = c.take() else { assert false; return }
+    let committed = store.register_project("/fresh", false, SI_PUB_TIME)
+    assert !committed.id.is_empty()
+    store.projects[0].name = "Other client name"
+    store.projects[0].icon = "star"
+    store.add_external_thread(SessionImportPublicationThread {
+        id: "other-client", project_id: committed.id.clone(), title: "Other client work",
+        agent_kind: "agent", model: "model", path: "/other.jsonl", provider_session_id: "other",
+        created_at: SI_PUB_TIME, updated_at: SI_PUB_TIME
+    })
+    assert c.accept(first_project, 502, "{\"error\":{\"code\":\"bad_gateway\",\"message\":\"project reply lost\"}}", "")
+    actions.update(mut c)
+    let .Some(first_result) = actions.batch_result(first_batch) else { assert false; return }
+    assert first_result.failed == 1 && first_result.imported == 0
+    let snapshot_name = store.projects[0].name.clone()
+    let second_batch = actions.start(mut c, si_pub_host(), SessionImportBatchInput { sessions: [second.clone()] })
+    let .Some(second_project) = c.take() else { assert false; return }
+    let project_id = si_pub_handle_project(mut c, second_project, mut store)?
+    assert project_id == committed.id
+    actions.update(mut c)
+    let .Some(thread_req) = c.take() else { assert false; return }
+    assert si_pub_req_str(thread_req, "projectId")? == committed.id
+    let thread_id = si_pub_handle_thread_success(mut c, thread_req, mut store)?
+    actions.update(mut c)
+    let .Some(second_result) = actions.batch_result(second_batch) else { assert false; return }
+    assert second_result.imported == 1 && second_result.failed == 0
+    assert store.projects.len() == 1
+    assert store.projects[0].name == snapshot_name && store.projects[0].name == "Other client name"
+    assert store.projects[0].icon == "star"
+    assert store.threads.len() == 2
+    assert store.threads[0].id == "other-client" && store.threads[0].title == "Other client work"
+    assert store.threads[1].id == thread_id && second_result.thread_id(second.id) is .Some(saved) && saved == thread_id
+}
+
+test "session import publication keeps a real concurrent client's row when replay rejects after publication" {
+    let c = provide { std.sys.Host } { si_pub_conn()? }
+    let store = SessionImportPublication.new()
+    let actions = SessionImportActions.new()
+    let first = si_pub_session("first", "/store/first.jsonl", "first")
+    let batch = actions.start(mut c, si_pub_host(), SessionImportBatchInput { sessions: [first.clone()] })
+    let .Some(project_req) = c.take() else { assert false; return }
+    let project_id = si_pub_handle_project(mut c, project_req, mut store)?
+    actions.update(mut c)
+    let .Some(thread_req) = c.take() else { assert false; return }
+    let thread_id = si_pub_thread_id(thread_req)
+    let outcome = store.import_thread(si_pub_input(
+        thread_id, si_pub_req_str(thread_req, "projectId")?,
+        si_pub_req_str(thread_req, "title")?, si_pub_req_str(thread_req, "path")?,
+        si_pub_req_str(thread_req, "providerSessionId")?))
+    assert outcome.ok && store.threads[0].pending
+    store.add_external_thread(SessionImportPublicationThread {
+        id: "other-client", project_id: project_id.clone(), title: "Other client work",
+        agent_kind: "agent", model: "model", path: "/other.jsonl", provider_session_id: "other",
+        created_at: SI_PUB_TIME, updated_at: SI_PUB_TIME, presentation_mode: "gui",
+        status: "inactive", attention: "none", can_resume_with_config: true,
+        archived: false, done: false, starred: false
+    })
+    store.projects[0].name = "Concurrent rename"
+    let settled = store.settle(thread_id, outcome.owner, "abort")
+    assert settled.is_empty()
+    assert c.accept(thread_req, 500, "{\"error\":{\"code\":\"session_import_failed\",\"message\":\"replay failed\"}}", "")
+    actions.update(mut c)
+    let .Some(result) = actions.batch_result(batch) else { assert false; return }
+    assert result.imported == 0 && result.failed == 1
+    assert store.projects.len() == 1 && store.projects[0].name == "Concurrent rename"
+    assert store.threads.len() == 1
+    let external = store.threads[0]
+    assert external.id == "other-client" && external.project_id == project_id
+    assert external.title == "Other client work" && external.agent_kind == "agent"
+    assert external.model == "model" && external.status == "inactive" && external.attention == "none"
+    assert external.can_resume_with_config && external.presentation_mode == "gui" && !external.pending
+}
+
+test "session import publication lets the host remove a half import so a retry cannot duplicate it" {
+    let c = provide { std.sys.Host } { si_pub_conn()? }
+    let store = SessionImportPublication.new()
+    let actions = SessionImportActions.new()
+    let first = si_pub_session("first", "/store/first.jsonl", "first")
+    let first_batch = actions.start(mut c, si_pub_host(), SessionImportBatchInput { sessions: [first.clone()] })
+    let .Some(project_req) = c.take() else { assert false; return }
+    let project_id = si_pub_handle_project(mut c, project_req, mut store)?
+    actions.update(mut c)
+    let .Some(thread_req) = c.take() else { assert false; return }
+    let attempted = si_pub_thread_id(thread_req)
+    let outcome = store.import_thread(si_pub_input(
+        attempted, si_pub_req_str(thread_req, "projectId")?,
+        si_pub_req_str(thread_req, "title")?, si_pub_req_str(thread_req, "path")?,
+        si_pub_req_str(thread_req, "providerSessionId")?))
+    assert outcome.ok
+    assert store.settle(attempted, outcome.owner, "abort").is_empty()
+    assert store.threads.is_empty()
+    assert c.accept(thread_req, 500, "{\"error\":{\"code\":\"session_import_failed\",\"message\":\"replay failed\"}}", "")
+    actions.update(mut c)
+    let .Some(first_result) = actions.batch_result(first_batch) else { assert false; return }
+    assert first_result.imported == 0 && first_result.failed == 1
+    assert store.threads.is_empty()
+    let retry_batch = actions.start(mut c, si_pub_host(), SessionImportBatchInput { sessions: [first.clone()] })
+    let .Some(retry_project) = c.take() else { assert false; return }
+    assert si_pub_handle_project(mut c, retry_project, mut store)? == project_id
+    actions.update(mut c)
+    let .Some(retry_thread) = c.take() else { assert false; return }
+    assert si_pub_thread_id(retry_thread) == attempted
+    let thread_id = si_pub_handle_thread_success(mut c, retry_thread, mut store)?
+    actions.update(mut c)
+    let .Some(retry_result) = actions.batch_result(retry_batch) else { assert false; return }
+    assert retry_result.imported == 1 && retry_result.failed == 0
+    assert store.threads.len() == 1
+    let row = store.threads[0]
+    assert row.id == thread_id && row.project_id == project_id
+    assert row.presentation_mode == "gui" && row.status == "inactive" && row.can_resume_with_config
+    assert row.archived == false && row.done == false && row.starred == false
+    assert row.provider_session_id == "first" && row.model == "model"
+    assert row.path == first.path && !row.pending
+}
+
+test "session import publication settle rejects stale owners and completed markers" {
+    let store = SessionImportPublication.new()
+    let project = store.register_project("/fresh", false, SI_PUB_TIME)
+    let outcome = store.import_thread(si_pub_input(
+        "thread-1", project.id, "first", "/store/first.jsonl", "first"))
+    assert outcome.ok && !outcome.owner.is_empty()
+    assert store.settle("thread-1", "wrong-owner", "abort") == "session_import_marker_changed"
+    assert store.threads.len() == 1
+    assert store.settle("thread-1", outcome.owner, "complete").is_empty()
+    assert store.settle("thread-1", outcome.owner, "abort") == "session_import_marker_changed"
+    assert store.settle("thread-1", outcome.owner, "unknown") == "unknown_import_action"
+    let duplicate = store.import_thread(si_pub_input(
+        "thread-2", project.id, "second", "/store/first.jsonl", "first"))
+    assert !duplicate.ok && duplicate.code == "session_already_imported"
+    let missing = store.import_thread(si_pub_input(
+        "thread-3", "missing", "third", "/store/third.jsonl", "third"))
+    assert !missing.ok && missing.code == "project_not_found"
+}

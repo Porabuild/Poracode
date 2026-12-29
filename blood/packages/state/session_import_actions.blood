@@ -1,0 +1,315 @@
+/// Host import action engine. One batch imports its selected sessions
+/// sequentially through the real `project-command` and `thread-command`
+/// endpoints; overlapping batches join the host+path claim for one thread,
+/// ambiguous failures retain the candidate thread id, and every request receipt
+/// is authority-fenced and released on host/epoch change.
+namespace state
+
+@derive(Copy, Eq)
+pub enum SessionImportNoticeKind { Info, Success, Danger }
+
+pub struct SessionImportNotice {
+    pub kind: SessionImportNoticeKind = .Danger
+    pub message: str = ""
+    pub msgid: str = ""
+    pub arg: str = ""
+    pub count: u64 = 0
+    pub code: str = ""
+}
+
+pub struct SessionImportHostConfig {
+    pub host_key: Option<str> = .None
+    pub connected: bool = false
+    pub label: str = ""
+    pub session_import: bool = false
+    pub project_command_results: bool = false
+    pub case_insensitive_posix: bool = false
+}
+
+pub struct SessionImportBatchInput {
+    pub sessions: Vec<protocol.ImportableSession> = []
+    pub fallback_project_id: str = ""
+}
+
+pub struct SessionImportThreadResult {
+    pub session_id: str = ""
+    pub thread_id: str = ""
+}
+
+pub struct SessionImportBatchResult {
+    pub id: u64 = 0
+    pub imported: u64 = 0
+    pub failed: u64 = 0
+    pub done: bool = false
+    pub thread_ids: Vec<SessionImportThreadResult> = []
+    pub refresh_catalog: bool = false
+}
+
+pub fn SessionImportBatchResult.thread_id(r: SessionImportBatchResult, session_id: str) -> Option<str> {
+    for i in 0..r.thread_ids.len() {
+        if r.thread_ids[i].session_id == session_id { return .Some(r.thread_ids[i].thread_id.clone()) }
+    }
+    .None
+}
+
+pub struct SessionImportAuthority {
+    pub client: str = ""
+    pub endpoint: str = ""
+    pub host_id: str = ""
+    pub epoch: u64 = 0
+}
+
+pub fn SessionImportAuthority.matches(a: SessionImportAuthority, c: Connection) -> bool {
+    !a.host_id.is_empty() && !a.client.is_empty() && !a.endpoint.is_empty() &&
+        a.host_id == c.host_id && a.epoch == c.epoch && a.client == c.nonce && a.endpoint == c.endpoint
+}
+
+@derive(Copy, Eq)
+pub enum SessionImportItemStage { Queued, WaitingClaim, ProjectPending, ThreadPending }
+
+pub struct SessionImportActionItem {
+    pub session: protocol.ImportableSession = protocol.ImportableSession { id: "", agent_kind: "", provider_session_id: "", path: "" }
+    pub stage: SessionImportItemStage = .Queued
+    pub claim_key: str = ""
+    pub thread_id: str = ""
+    pub host_project_id: str = ""
+    pub model: str = ""
+    pub title: str = ""
+    pub project_token: u64 = 0
+    pub thread_token: u64 = 0
+    pub project_body: str = ""
+    pub project_command_id: str = ""
+    pub bounded: bool = false
+    pub thread_body: str = ""
+    pub thread_path: str = ""
+    pub authority: SessionImportAuthority = SessionImportAuthority {}
+}
+
+pub struct SessionImportClaim {
+    pub key: str = ""
+    pub thread_id: str = ""
+    pub active: bool = true
+    pub owner_batch: u64 = 0
+}
+
+pub struct SessionImportUncertain {
+    pub key: str = ""
+    pub thread_id: str = ""
+}
+
+pub struct SessionImportBatch {
+    pub id: u64 = 0
+    pub input: SessionImportBatchInput = SessionImportBatchInput {}
+    pub host: SessionImportHostConfig = SessionImportHostConfig {}
+    pub cursor: u64 = 0
+    pub imported: u64 = 0
+    pub failed: u64 = 0
+    pub done: bool = false
+    pub thread_ids: Vec<SessionImportThreadResult> = []
+    pub refresh_catalog: bool = false
+    pub current: Option<SessionImportActionItem> = .None
+}
+
+pub struct SessionImportActions {
+    pub batches: Vec<SessionImportBatch> = []
+    pub claims: Vec<SessionImportClaim> = []
+    pub uncertain: Vec<SessionImportUncertain> = []
+    pub notices: Vec<SessionImportNotice> = []
+    pub next_batch: u64 = 0
+    pub next_thread: u64 = 0
+    pub next_command: u64 = 0
+}
+
+pub fn SessionImportActions.new() -> SessionImportActions { SessionImportActions {} }
+
+pub fn SessionImportActions.take_notice(mut a: SessionImportActions) -> Option<SessionImportNotice> {
+    if a.notices.is_empty() { return .None }
+    let .Some(notice) = a.notices.try_remove(0) else { return .None }
+    .Some(move notice)
+}
+
+pub fn SessionImportActions.batch_result(a: SessionImportActions, id: u64) -> Option<SessionImportBatchResult> {
+    for i in 0..a.batches.len() {
+        if a.batches[i].id != id { continue }
+        return .Some(SessionImportBatchResult {
+            id: a.batches[i].id, imported: a.batches[i].imported, failed: a.batches[i].failed,
+            done: a.batches[i].done, thread_ids: a.batches[i].thread_ids.clone(),
+            refresh_catalog: a.batches[i].refresh_catalog
+        })
+    }
+    .None
+}
+
+pub fn SessionImportActions.batch_done(a: SessionImportActions, id: u64) -> bool {
+    let .Some(result) = a.batch_result(id) else { return false }
+    result.done
+}
+
+pub struct SessionImportProjectDeclaration {
+    pub command_id: str = ""
+    pub header: str = ""
+    pub value: str = ""
+}
+
+/// The pending bounded project-command declaration that the parent transport
+/// must attach as headers for this exact command id. Absent for legacy hosts or
+/// non-project steps, and always gated on the advertised descriptor capability.
+pub fn SessionImportActions.pending_project_declaration(a: SessionImportActions) -> Option<SessionImportProjectDeclaration> {
+    for i in 0..a.batches.len() {
+        let .Some(item) = a.batches[i].current else { continue }
+        if item.stage == .ProjectPending && item.bounded && !item.project_command_id.is_empty() {
+            return .Some(SessionImportProjectDeclaration {
+                command_id: item.project_command_id.clone(),
+                header: protocol.SESSION_IMPORT_PROJECT_RESULT_HEADER.clone(),
+                value: protocol.SESSION_IMPORT_PROJECT_RESULT_BOUNDED.clone()
+            })
+        }
+    }
+    .None
+}
+
+fn session_import_actions_notice(
+    mut a: SessionImportActions,
+    kind: SessionImportNoticeKind,
+    message: str,
+    msgid: str,
+    arg: str,
+    count: u64,
+    code: str,
+) {
+    a.notices.push(SessionImportNotice {
+        kind, message: message.clone(), msgid: msgid.clone(), arg: arg.clone(), count, code: code.clone()
+    })
+}
+
+fn session_import_actions_claim_key(host_key: Option<str>, path: str) -> str {
+    let prefix = ""
+    if host_key is .Some(value) { prefix = value.clone() }
+    "${prefix}\x00$path"
+}
+
+priv fn session_import_actions_claim_index(a: SessionImportActions, key: str) -> Option<u64> {
+    for i in 0..a.claims.len() {
+        if a.claims[i].key == key { return .Some(i) }
+    }
+    .None
+}
+
+fn session_import_actions_claim_active(a: SessionImportActions, key: str) -> bool {
+    for i in 0..a.claims.len() {
+        if a.claims[i].key == key && a.claims[i].active { return true }
+    }
+    false
+}
+
+priv fn session_import_actions_remove_claim(mut a: SessionImportActions, key: str) {
+    let .Some(index) = session_import_actions_claim_index(a, key) else { return }
+    let _ = a.claims.try_remove(index)
+}
+
+fn session_import_actions_uncertain_thread(a: SessionImportActions, key: str) -> str {
+    for i in 0..a.uncertain.len() {
+        if a.uncertain[i].key == key { return a.uncertain[i].thread_id.clone() }
+    }
+    ""
+}
+
+fn session_import_actions_set_uncertain(mut a: SessionImportActions, key: str, thread_id: str) {
+    for i in 0..a.uncertain.len() {
+        if a.uncertain[i].key == key {
+            a.uncertain[i].thread_id = thread_id.clone()
+            return
+        }
+    }
+    a.uncertain.push(SessionImportUncertain { key: key.clone(), thread_id: thread_id.clone() })
+}
+
+priv fn session_import_actions_remove_uncertain(mut a: SessionImportActions, key: str) {
+    for i in 0..a.uncertain.len() {
+        if a.uncertain[i].key == key {
+            let _ = a.uncertain.try_remove(i)
+            return
+        }
+    }
+}
+
+fn session_import_actions_next_thread(mut a: SessionImportActions, c: Connection) -> str {
+    a.next_thread += 1
+    "session-import-${c.nonce}-${c.epoch}-${a.next_thread}"
+}
+
+fn session_import_actions_next_command(mut a: SessionImportActions, c: Connection) -> str {
+    a.next_command += 1
+    "session-import-project:${c.epoch}:${a.next_command}"
+}
+
+fn session_import_actions_record_thread(
+    mut a: SessionImportActions, bi: u64, session_id: str, view_thread_id: str,
+) {
+    a.batches[bi].thread_ids.push(SessionImportThreadResult {
+        session_id: session_id.clone(), thread_id: view_thread_id.clone()
+    })
+}
+
+priv fn session_import_actions_view_thread_id(host_key: Option<str>, host_thread_id: str) -> str {
+    if host_key is .Some(key) { return "remote:${key}:thread:${host_thread_id}" }
+    host_thread_id.clone()
+}
+
+fn session_import_actions_reply_message(reply: Receipt) -> str {
+    let base = if !reply.message.is_empty() { reply.message.clone() } else { reply.error.clone() }
+    protocol.session_import_error_message(reply.error, base)
+}
+
+fn session_import_actions_complete_failure(
+    mut a: SessionImportActions,
+    bi: u64,
+    item: SessionImportActionItem,
+    message: str,
+    msgid: str,
+    arg: str,
+    ambiguous: bool,
+    code: str,
+) {
+    a.batches[bi].failed += 1
+    a.batches[bi].current = .None
+    a.batches[bi].cursor += 1
+    if ambiguous {
+        session_import_actions_set_uncertain(mut a, item.claim_key, item.thread_id)
+    } else {
+        session_import_actions_remove_uncertain(mut a, item.claim_key)
+    }
+    session_import_actions_remove_claim(mut a, item.claim_key)
+    session_import_actions_notice(mut a, .Danger, message, msgid, arg, 0, code)
+}
+
+fn session_import_actions_complete_success(
+    mut a: SessionImportActions,
+    bi: u64,
+    host_thread_id: str,
+    count_imported: bool,
+    resolve_waiters: bool,
+) {
+    let .Some(item) = a.batches[bi].current.clone() else { return }
+    let owner_key = a.batches[bi].host.host_key.clone()
+    let view_id = session_import_actions_view_thread_id(owner_key, host_thread_id)
+    session_import_actions_record_thread(mut a, bi, item.session.id, view_id)
+    if count_imported { a.batches[bi].imported += 1 }
+    a.batches[bi].current = .None
+    a.batches[bi].cursor += 1
+    let claim_key = item.claim_key.clone()
+    session_import_actions_remove_claim(mut a, claim_key)
+    session_import_actions_remove_uncertain(mut a, claim_key)
+    if resolve_waiters {
+        let count = a.batches.len()
+        for j in 0..count {
+            let .Some(waiter) = a.batches[j].current.clone() else { continue }
+            if waiter.stage != .WaitingClaim || waiter.claim_key != claim_key { continue }
+            let waiter_host = a.batches[j].host.host_key
+            let waiter_view = session_import_actions_view_thread_id(waiter_host, host_thread_id)
+            session_import_actions_record_thread(mut a, j, waiter.session.id, waiter_view)
+            a.batches[j].current = .None
+            a.batches[j].cursor += 1
+        }
+    }
+}

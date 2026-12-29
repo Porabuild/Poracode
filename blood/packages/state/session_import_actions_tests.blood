@@ -1,0 +1,559 @@
+namespace state
+
+priv fn si_act_conn() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed } {
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    let c = Connection.new()
+    assert c.install_contract(source)
+    c.phase = .Live
+    c.host_id = "host-1"
+    c.nonce = "client-1"
+    c.endpoint = "https://fixture.test"
+    c.epoch = 7
+    c.grant.access = "token"
+    c.scopes = protocol.ALL_SCOPES
+    c.settings = "{}"
+    move c
+}
+
+priv fn si_act_models_json(models: Vec<str>) -> str {
+    let out = "["
+    for i in 0..models.len() {
+        if i > 0 { out.push(",") }
+        out.push("{\"id\":${std.json.encode(models[i])},\"label\":${std.json.encode(models[i])}}")
+    }
+    out.push("]")
+    move out
+}
+
+priv fn si_act_provider(kind: str, models: Vec<str>) -> Agent {
+    let caps = "{\"models\":${si_act_models_json(models)}}"
+    Agent {
+        kind: kind.clone(), name: "Fixture Agent", installed: true, auth: "ready", environment: "local",
+        presentation: "gui", capabilities: caps, raw: "{}"
+    }
+}
+
+priv fn si_act_project(id: str, name: str, path: str, remote: str, remote_id: str) -> Project {
+    let location = "{\"kind\":\"posix\",\"path\":${std.json.encode(path)}}"
+    let raw = "{\"id\":${std.json.encode(id)},\"name\":${std.json.encode(name)},\"location\":$location,\"createdAt\":\"2026-09-01T00:00:00.000Z\""
+    if !remote.is_empty() { raw.push(",\"remoteServerId\":${std.json.encode(remote)}") }
+    if !remote_id.is_empty() { raw.push(",\"remoteId\":${std.json.encode(remote_id)}") }
+    raw.push("}")
+    Project { id: id.clone(), name: name.clone(), path: path.clone(), location, raw }
+}
+
+priv fn si_act_thread(
+    id: str, provider: str, config: str, provider_session_id: str, remote: str,
+) -> Thread {
+    let raw = "{\"id\":${std.json.encode(id)},\"sessionRef\":{\"providerSessionId\":${std.json.encode(provider_session_id)},\"discoveredAt\":\"2026-09-29T02:00:00.000Z\"}"
+    if !remote.is_empty() { raw.push(",\"remoteServerId\":${std.json.encode(remote)}") }
+    raw.push("}")
+    Thread {
+        id: id.clone(), project: "proj-1", title: "Held thread", provider: provider.clone(),
+        config: config.clone(), presentation: "gui", status: "inactive", attention: "none",
+        updated: "2026-09-29T02:00:00.000Z", raw
+    }
+}
+
+priv fn si_act_default_session() -> protocol.ImportableSession {
+    protocol.ImportableSession {
+        id: "agent:ses-1", agent_kind: "agent", provider_session_id: "ses-1",
+        path: "/home/u/.agent/sessions/ses-1.jsonl", cwd: "/gone", cwd_exists: false,
+        updated_at: "2026-09-29T00:00:00.000Z", preview: "fix the bug", model: "agent-model"
+    }
+}
+
+priv fn si_act_host() -> SessionImportHostConfig {
+    SessionImportHostConfig {
+        host_key: .None, connected: true, label: "", session_import: true,
+        project_command_results: false, case_insensitive_posix: false
+    }
+}
+
+priv fn si_act_project_row(id: str, name: str, path: str) -> str {
+    "{\"id\":${std.json.encode(id)},\"name\":${std.json.encode(name)},\"location\":{\"kind\":\"posix\",\"path\":${std.json.encode(path)}},\"createdAt\":\"2026-09-29T00:00:00.000Z\"}"
+}
+
+priv fn si_act_project_response(id: str, name: str, path: str, bounded: bool) -> str {
+    let row = si_act_project_row(id, name, path)
+    if bounded { return "{\"ok\":true,\"project\":$row}" }
+    "{\"projects\":[$row],\"project\":$row,\"created\":true}"
+}
+
+priv fn si_act_body_str(req: protocol.Request, key: str) -> str fails { std.json.Bad } {
+    let row = std.json.Cursor.new(req.body)
+    row.field(key)?.as_str()?
+}
+
+priv fn si_act_thread_id(req: protocol.Request) -> str {
+    let path = req.path
+    if !path.starts_with("/api/threads/") || !path.ends_with("/command") { return "" }
+    path[13..path.len() - 8].clone()
+}
+
+test "session import fails closed when the catalog is empty and the session has no model" {
+    let project = si_act_project("fallback", "fallback", "/fallback", "", "")
+    let providers: Vec<Agent> = [si_act_provider("agent", [])]
+    let projects: Vec<Project> = [project]
+    let session = protocol.ImportableSession {
+        id: "agent:ses-1", agent_kind: "agent", provider_session_id: "ses-1",
+        path: "/store/ses-1.jsonl", cwd: "/gone", cwd_exists: false,
+        updated_at: "2026-09-29T00:00:00.000Z", preview: "fix the bug", model: ""
+    }
+    let settings = "{\"providerConfigs\":{\"agent\":{\"model\":\"saved-model\",\"mode\":\"agent\"}}}"
+    assert session_import_resolve_model(session, "fallback", providers, projects, settings) == ""
+}
+
+test "session import keeps the session model when the catalog is empty" {
+    let project = si_act_project("fallback", "fallback", "/fallback", "", "")
+    let providers: Vec<Agent> = [si_act_provider("agent", [])]
+    let projects: Vec<Project> = [project]
+    let session = protocol.ImportableSession {
+        id: "agent:ses-1", agent_kind: "agent", provider_session_id: "ses-1",
+        path: "/store/ses-1.jsonl", cwd: "/gone", cwd_exists: false,
+        updated_at: "2026-09-29T00:00:00.000Z", preview: "fix the bug", model: "saved-model"
+    }
+    assert session_import_resolve_model(session, "fallback", providers, projects, "{}") == "saved-model"
+}
+
+test "session import uses a saved model only when the catalog offers it" {
+    let project = si_act_project("fallback", "fallback", "/fallback", "", "")
+    let providers: Vec<Agent> = [si_act_provider("agent", ["saved-model", "other-model"])]
+    let projects: Vec<Project> = [project]
+    let session = protocol.ImportableSession {
+        id: "agent:ses-1", agent_kind: "agent", provider_session_id: "ses-1",
+        path: "/store/ses-1.jsonl", cwd: "/gone", cwd_exists: false,
+        updated_at: "2026-09-29T00:00:00.000Z", preview: "fix the bug", model: ""
+    }
+    let settings = "{\"providerConfigs\":{\"agent\":{\"model\":\"saved-model\",\"mode\":\"agent\"}}}"
+    assert session_import_resolve_model(session, "fallback", providers, projects, settings) == "saved-model"
+    let unoffered = "{\"providerConfigs\":{\"agent\":{\"model\":\"missing-model\"}}}"
+    assert session_import_resolve_model(session, "fallback", providers, projects, unoffered) == "saved-model"
+}
+
+test "session import fails every session when the managed host is not connected" {
+    let c = provide { std.sys.Host } { si_act_conn()? }
+    let actions = SessionImportActions.new()
+    let host = SessionImportHostConfig { connected: false }
+    let session = si_act_default_session()
+    let batch = actions.start(mut c, host, SessionImportBatchInput { sessions: [session] })
+    let .Some(result) = actions.batch_result(batch) else { assert false; return }
+    assert result.done && result.imported == 0 && result.failed == 1
+    assert actions.notices.len() == 1 && actions.notices[0].kind == .Danger
+    assert actions.notices[0].message == protocol.SESSION_IMPORT_MSG_OFFLINE
+    assert c.take().is_none()
+    let c2 = provide { std.sys.Host } { si_act_conn()? }
+    c2.phase = .Disconnected
+    let actions2 = SessionImportActions.new()
+    let connected_host = si_act_host()
+    let batch2 = actions2.start(mut c2, connected_host, SessionImportBatchInput {
+        sessions: [si_act_default_session()]
+    })
+    let .Some(result2) = actions2.batch_result(batch2) else { assert false; return }
+    assert result2.done && result2.failed == 1 && result2.imported == 0
+    assert actions2.notices.len() == 1 && c2.take().is_none()
+}
+
+test "session import asks a host that lacks the import capability for nothing" {
+    let c = provide { std.sys.Host } { si_act_conn()? }
+    let actions = SessionImportActions.new()
+    let host = SessionImportHostConfig { connected: true, session_import: false }
+    let batch = actions.start(mut c, host, SessionImportBatchInput {
+        sessions: [si_act_default_session()], fallback_project_id: "fallback"
+    })
+    let .Some(result) = actions.batch_result(batch) else { assert false; return }
+    assert result.done && result.imported == 0 && result.failed == 1
+    assert actions.notices.len() == 1
+    assert actions.notices[0].message == "Update Local to import its sessions."
+    assert c.take().is_none()
+}
+
+test "session import registers the folder on the host and imports the session there, writing no local rows" {
+    let c = provide { std.sys.Host } { si_act_conn()? }
+    let actions = SessionImportActions.new()
+    let host = si_act_host()
+    let session = protocol.ImportableSession {
+        id: "agent:ses-1", agent_kind: "agent", provider_session_id: "ses-1",
+        path: "/home/u/.agent/sessions/ses-1.jsonl", cwd: "/new-project", cwd_exists: true,
+        updated_at: "2026-09-29T00:00:00.000Z", preview: "fix the bug", model: "agent-model"
+    }
+    let batch = actions.start(mut c, host, SessionImportBatchInput { sessions: [session.clone()] })
+    let .Some(project_req) = c.take() else { assert false; return }
+    assert project_req.operation == "project-command" && project_req.path == "/api/projects/command"
+    assert project_req.method == "POST" && project_req.command.is_empty()
+    assert si_act_body_str(project_req, "kind")? == "add-existing"
+    assert si_act_body_str(project_req, "path")? == "/new-project"
+    let .Some(item) = actions.batches[0].current else { assert false; return }
+    assert !item.bounded && item.project_command_id.is_empty()
+    assert c.accept(project_req, 200, si_act_project_response("host-project", "registered", "/new-project", false), "")
+    actions.update(mut c)
+    let .Some(thread_req) = c.take() else { assert false; return }
+    assert thread_req.operation == "thread-command" && thread_req.method == "POST"
+    let thread_id = si_act_thread_id(thread_req)
+    assert !thread_id.is_empty() && thread_req.path == "/api/threads/$thread_id/command"
+    assert si_act_body_str(thread_req, "kind")? == "import-session"
+    assert si_act_body_str(thread_req, "projectId")? == "host-project"
+    assert si_act_body_str(thread_req, "agentKind")? == "agent"
+    assert si_act_body_str(thread_req, "model")? == "agent-model"
+    assert si_act_body_str(thread_req, "title")? == "fix the bug"
+    assert si_act_body_str(thread_req, "path")? == session.path
+    assert si_act_body_str(thread_req, "providerSessionId")? == "ses-1"
+    assert c.accept(thread_req, 200, "{\"ok\":true}", "")
+    actions.update(mut c)
+    let .Some(result) = actions.batch_result(batch) else { assert false; return }
+    assert result.done && result.imported == 1 && result.failed == 0 && result.refresh_catalog
+    assert result.thread_id(session.id) is .Some(saved) && saved == thread_id
+    assert c.workspace.threads.is_empty() && c.workspace.projects.is_empty()
+}
+
+test "session import declares the bounded project result only when the host advertised it" {
+    let descriptor = r#"{"protocolVersion":17,"capabilities":{"sessionImport":{"versions":[1]},"projectCommandResults":{"versions":[1]}}}"#
+    let caps = protocol.session_import_capabilities_from_environment(descriptor)
+    assert caps.session_import && caps.project_command_results
+    let c = provide { std.sys.Host } { si_act_conn()? }
+    let actions = SessionImportActions.new()
+    let host = SessionImportHostConfig {
+        connected: true, session_import: caps.session_import,
+        project_command_results: caps.project_command_results
+    }
+    let session = protocol.ImportableSession {
+        id: "agent:ses-1", agent_kind: "agent", provider_session_id: "ses-1",
+        path: "/store/ses-1.jsonl", cwd: "/new-project", cwd_exists: true,
+        updated_at: "2026-09-29T00:00:00.000Z", preview: "fix the bug", model: "agent-model"
+    }
+    let batch = actions.start(mut c, host, SessionImportBatchInput { sessions: [session] })
+    let .Some(req) = c.take() else { assert false; return }
+    assert !req.command.is_empty()
+    let .Some(item) = actions.batches[0].current else { assert false; return }
+    assert item.bounded && item.project_command_id == req.command
+    let .Some(declaration) = actions.pending_project_declaration() else { assert false; return }
+    assert declaration.command_id == req.command
+    assert declaration.header == protocol.SESSION_IMPORT_PROJECT_RESULT_HEADER
+    assert declaration.value == protocol.SESSION_IMPORT_PROJECT_RESULT_BOUNDED
+    assert c.accept(req, 200, si_act_project_response("host-project", "registered", "/new-project", true), "")
+    actions.update(mut c)
+    let .Some(thread_req) = c.take() else { assert false; return }
+    assert c.accept(thread_req, 200, "{\"ok\":true}", "")
+    actions.update(mut c)
+    let .Some(result) = actions.batch_result(batch) else { assert false; return }
+    assert result.imported == 1
+
+    let c2 = provide { std.sys.Host } { si_act_conn()? }
+    let legacy = SessionImportActions.new()
+    let host2 = SessionImportHostConfig { connected: true, session_import: true, project_command_results: false }
+    legacy.start(mut c2, host2, SessionImportBatchInput {
+        sessions: [protocol.ImportableSession {
+            id: "agent:ses-2", agent_kind: "agent", provider_session_id: "ses-2",
+            path: "/store/ses-2.jsonl", cwd: "/new-project", cwd_exists: true,
+            updated_at: "2026-09-29T00:00:00.000Z", preview: "second", model: "agent-model"
+        }]
+    })
+    let .Some(legacy_req) = c2.take() else { assert false; return }
+    assert legacy_req.command.is_empty()
+    let .Some(legacy_item) = legacy.batches[0].current else { assert false; return }
+    assert !legacy_item.bounded && legacy.pending_project_declaration().is_none()
+}
+
+test "session import imports into the chosen project when the session's folder no longer exists" {
+    let c = provide { std.sys.Host } { si_act_conn()? }
+    c.workspace.projects.push(si_act_project("fallback", "fallback", "/fallback", "", ""))
+    let actions = SessionImportActions.new()
+    let session = si_act_default_session()
+    let batch = actions.start(mut c, si_act_host(), SessionImportBatchInput {
+        sessions: [session.clone()], fallback_project_id: "fallback"
+    })
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "thread-command"
+    assert si_act_body_str(req, "projectId")? == "fallback"
+    assert c.accept(req, 200, "{\"ok\":true}", "")
+    actions.update(mut c)
+    let .Some(result) = actions.batch_result(batch) else { assert false; return }
+    assert result.imported == 1 && result.failed == 0 && result.thread_id(session.id).is_some()
+}
+
+test "session import reports a missing project without asking the host for anything" {
+    let c = provide { std.sys.Host } { si_act_conn()? }
+    let actions = SessionImportActions.new()
+    let session = si_act_default_session()
+    let batch = actions.start(mut c, si_act_host(), SessionImportBatchInput { sessions: [session] })
+    let .Some(result) = actions.batch_result(batch) else { assert false; return }
+    assert result.done && result.imported == 0 && result.failed == 1
+    assert actions.notices.len() == 1
+    assert actions.notices[0].message == "Choose a project for sessions whose folder no longer exists."
+    assert c.take().is_none()
+}
+
+test "session import registers no project when no model is available" {
+    let c = provide { std.sys.Host } { si_act_conn()? }
+    let actions = SessionImportActions.new()
+    let session = protocol.ImportableSession {
+        id: "agent:ses-1", agent_kind: "agent", provider_session_id: "ses-1",
+        path: "/store/ses-1.jsonl", cwd: "/new-project", cwd_exists: true,
+        updated_at: "2026-09-29T00:00:00.000Z", preview: "fix the bug", model: ""
+    }
+    let batch = actions.start(mut c, si_act_host(), SessionImportBatchInput { sessions: [session] })
+    let .Some(result) = actions.batch_result(batch) else { assert false; return }
+    assert result.done && result.imported == 0 && result.failed == 1
+    assert actions.notices.len() == 1
+    assert actions.notices[0].message == "No model is available for agent. Check the agent in Settings."
+    assert c.take().is_none()
+}
+
+test "session import does not import a session one of the host's own threads already holds" {
+    let c = provide { std.sys.Host } { si_act_conn()? }
+    c.workspace.projects.push(si_act_project("fallback", "fallback", "/fallback", "", ""))
+    c.workspace.threads.push(si_act_thread("held", "agent", "{}", "ses-1", ""))
+    let actions = SessionImportActions.new()
+    let session = si_act_default_session()
+    let batch = actions.start(mut c, si_act_host(), SessionImportBatchInput {
+        sessions: [session.clone()], fallback_project_id: "fallback"
+    })
+    let .Some(result) = actions.batch_result(batch) else { assert false; return }
+    assert result.done && result.imported == 0 && result.failed == 0
+    assert result.thread_id(session.id) is .Some(held) && held == "held"
+    assert c.take().is_none()
+}
+
+test "session import does not take another host's thread for the managed host's session" {
+    let c = provide { std.sys.Host } { si_act_conn()? }
+    c.workspace.projects.push(si_act_project("fallback", "fallback", "/fallback", "", ""))
+    c.workspace.threads.push(si_act_thread("remote:pc:thread:t1", "agent", "{}", "ses-1", "pc"))
+    let actions = SessionImportActions.new()
+    let session = si_act_default_session()
+    let batch = actions.start(mut c, si_act_host(), SessionImportBatchInput {
+        sessions: [session.clone()], fallback_project_id: "fallback"
+    })
+    let .Some(req) = c.take() else { assert false; return }
+    let thread_id = si_act_thread_id(req)
+    assert c.accept(req, 200, "{\"ok\":true}", "")
+    actions.update(mut c)
+    let .Some(result) = actions.batch_result(batch) else { assert false; return }
+    assert result.imported == 1
+    let .Some(saved) = result.thread_id(session.id) else { assert false; return }
+    assert saved == thread_id && saved != "remote:pc:thread:t1"
+}
+
+test "session import keeps one thread when overlapping imports request the same session" {
+    let c = provide { std.sys.Host } { si_act_conn()? }
+    c.workspace.projects.push(si_act_project("fallback", "fallback", "/fallback", "", ""))
+    let actions = SessionImportActions.new()
+    let session = si_act_default_session()
+    let first = actions.start(mut c, si_act_host(), SessionImportBatchInput {
+        sessions: [session.clone()], fallback_project_id: "fallback"
+    })
+    let .Some(req) = c.take() else { assert false; return }
+    let thread_id = si_act_thread_id(req)
+    let second = actions.start(mut c, si_act_host(), SessionImportBatchInput {
+        sessions: [session.clone()], fallback_project_id: "fallback"
+    })
+    assert c.take().is_none()
+    assert c.accept(req, 200, "{\"ok\":true}", "")
+    actions.update(mut c)
+    let .Some(first_result) = actions.batch_result(first) else { assert false; return }
+    let .Some(second_result) = actions.batch_result(second) else { assert false; return }
+    assert first_result.imported == 1 && second_result.imported == 0
+    assert first_result.imported + second_result.imported == 1
+    assert first_result.thread_id(session.id) is .Some(one) && one == thread_id
+    assert second_result.thread_id(session.id) is .Some(two) && two == thread_id
+    assert c.take().is_none()
+}
+
+test "session import reports a failed import and continues with the rest of the batch" {
+    let c = provide { std.sys.Host } { si_act_conn()? }
+    c.workspace.projects.push(si_act_project("fallback", "fallback", "/fallback", "", ""))
+    let actions = SessionImportActions.new()
+    let first = si_act_default_session()
+    let second = protocol.ImportableSession {
+        id: "second", agent_kind: "agent", provider_session_id: "second",
+        path: "/second.jsonl", cwd: "/gone", cwd_exists: false,
+        updated_at: "2026-09-29T00:00:00.000Z", preview: "second", model: "agent-model"
+    }
+    let batch = actions.start(mut c, si_act_host(), SessionImportBatchInput {
+        sessions: [first.clone(), second.clone()], fallback_project_id: "fallback"
+    })
+    let .Some(first_req) = c.take() else { assert false; return }
+    assert c.accept(first_req, 409, "{\"error\":{\"code\":\"replay_failed\",\"message\":\"replay failed\"}}", "")
+    actions.update(mut c)
+    assert actions.notices.len() == 1 && actions.notices[0].message == "replay failed"
+    let .Some(second_req) = c.take() else { assert false; return }
+    assert c.accept(second_req, 200, "{\"ok\":true}", "")
+    actions.update(mut c)
+    let .Some(result) = actions.batch_result(batch) else { assert false; return }
+    assert result.imported == 1 && result.failed == 1
+    assert result.thread_id(first.id).is_none()
+    assert result.thread_id(second.id).is_some()
+}
+
+test "session import retries a refused project registration for the next session in the same folder" {
+    let c = provide { std.sys.Host } { si_act_conn()? }
+    let actions = SessionImportActions.new()
+    let in_folder = protocol.ImportableSession {
+        id: "agent:ses-1", agent_kind: "agent", provider_session_id: "ses-1",
+        path: "/home/u/.agent/sessions/ses-1.jsonl", cwd: "/fresh", cwd_exists: true,
+        updated_at: "2026-09-29T00:00:00.000Z", preview: "first", model: "agent-model"
+    }
+    let second = protocol.ImportableSession {
+        id: "second", agent_kind: "agent", provider_session_id: "second",
+        path: "/second.jsonl", cwd: "/fresh", cwd_exists: true,
+        updated_at: "2026-09-29T00:00:00.000Z", preview: "second", model: "agent-model"
+    }
+    let batch = actions.start(mut c, si_act_host(), SessionImportBatchInput {
+        sessions: [in_folder.clone(), second.clone()]
+    })
+    let .Some(first_project) = c.take() else { assert false; return }
+    assert first_project.operation == "project-command"
+    assert si_act_body_str(first_project, "path")? == "/fresh"
+    assert c.accept(first_project, 409, "{\"error\":{\"code\":\"pre_commit_refusal\",\"message\":\"pre-commit refusal\"}}", "")
+    actions.update(mut c)
+    let .Some(second_project) = c.take() else { assert false; return }
+    assert second_project.operation == "project-command"
+    assert si_act_body_str(second_project, "path")? == "/fresh"
+    assert c.accept(second_project, 200, si_act_project_response("host-project", "fresh", "/fresh", false), "")
+    actions.update(mut c)
+    let .Some(thread_req) = c.take() else { assert false; return }
+    assert thread_req.operation == "thread-command"
+    assert si_act_body_str(thread_req, "projectId")? == "host-project"
+    assert c.accept(thread_req, 200, "{\"ok\":true}", "")
+    actions.update(mut c)
+    let .Some(result) = actions.batch_result(batch) else { assert false; return }
+    assert result.imported == 1 && result.failed == 1
+    assert result.thread_id(in_folder.id).is_none() && result.thread_id(second.id).is_some()
+}
+
+test "session import reuses the thread id after an unconfirmed outcome, so a retry cannot import twice" {
+    let c = provide { std.sys.Host } { si_act_conn()? }
+    c.workspace.projects.push(si_act_project("fallback", "fallback", "/fallback", "", ""))
+    let actions = SessionImportActions.new()
+    let session = si_act_default_session()
+    let first = actions.start(mut c, si_act_host(), SessionImportBatchInput {
+        sessions: [session.clone()], fallback_project_id: "fallback"
+    })
+    let .Some(first_req) = c.take() else { assert false; return }
+    let attempted = si_act_thread_id(first_req)
+    assert c.accept(first_req, 502, "{\"error\":{\"code\":\"bad_gateway\",\"message\":\"lost reply\"}}", "")
+    actions.update(mut c)
+    let .Some(first_result) = actions.batch_result(first) else { assert false; return }
+    assert first_result.imported == 0 && first_result.failed == 1
+    let retry = actions.start(mut c, si_act_host(), SessionImportBatchInput {
+        sessions: [session.clone()], fallback_project_id: "fallback"
+    })
+    let .Some(retry_req) = c.take() else { assert false; return }
+    assert si_act_thread_id(retry_req) == attempted
+    assert c.accept(retry_req, 409, "{\"error\":{\"code\":\"thread_already_exists\",\"message\":\"exists\"}}", "")
+    actions.update(mut c)
+    let .Some(retry_result) = actions.batch_result(retry) else { assert false; return }
+    assert retry_result.imported == 1 && retry_result.failed == 0
+    assert retry_result.thread_id(session.id) is .Some(saved) && saved == attempted
+}
+
+test "session import imports into a paired host through the same commands, in that host's ids" {
+    let c = provide { std.sys.Host } { si_act_conn()? }
+    c.workspace.projects.push(si_act_project(
+        "remote:pc:project:host-fallback", "fallback", "/fallback", "pc", "host-fallback"))
+    let actions = SessionImportActions.new()
+    let host = SessionImportHostConfig {
+        host_key: .Some("pc"), connected: true, label: "Poracode on PC",
+        session_import: true, project_command_results: false
+    }
+    let session = si_act_default_session()
+    let batch = actions.start(mut c, host, SessionImportBatchInput {
+        sessions: [session.clone()], fallback_project_id: "remote:pc:project:host-fallback"
+    })
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "thread-command"
+    assert si_act_body_str(req, "projectId")? == "host-fallback"
+    let host_thread_id = si_act_thread_id(req)
+    assert c.accept(req, 200, "{\"ok\":true}", "")
+    actions.update(mut c)
+    let .Some(result) = actions.batch_result(batch) else { assert false; return }
+    assert result.imported == 1 && result.failed == 0
+    assert result.thread_id(session.id) is .Some(saved) && saved == "remote:pc:thread:$host_thread_id"
+}
+
+test "session import names a paired host that needs an update" {
+    let c = provide { std.sys.Host } { si_act_conn()? }
+    let actions = SessionImportActions.new()
+    let host = SessionImportHostConfig {
+        host_key: .Some("pc"), connected: true, label: "Poracode on PC",
+        session_import: false, project_command_results: false
+    }
+    let batch = actions.start(mut c, host, SessionImportBatchInput {
+        sessions: [si_act_default_session()], fallback_project_id: "fallback"
+    })
+    let .Some(result) = actions.batch_result(batch) else { assert false; return }
+    assert result.failed == 1 && result.imported == 0
+    assert actions.notices.len() == 1
+    assert actions.notices[0].message == "Update PC to import its sessions."
+    assert c.take().is_none()
+}
+
+test "session import keeps only the rows one host owns" {
+    let threads: Vec<Thread> = [
+        si_act_thread("a", "agent", "{}", "one", "")
+        si_act_thread("b", "agent", "{}", "two", "pc")
+    ]
+    assert session_import_host_thread_ids(threads, .None) == ["a"]
+    assert session_import_host_thread_ids(threads, .Some("pc")) == ["b"]
+    assert session_import_host_thread_ids(threads, .Some("other")).is_empty()
+}
+
+test "session import resolves project draft model before provider config and rejects unoffered choices" {
+    let project = si_act_project("fallback", "fallback", "/fallback", "", "")
+    project.last_draft = "{\"agentKind\":\"agent\",\"model\":\"draft-model\"}"
+    let providers: Vec<Agent> = [si_act_provider("agent", ["draft-model", "first-model"])]
+    let projects: Vec<Project> = [project.clone()]
+    let session = protocol.ImportableSession {
+        id: "agent:ses-1", agent_kind: "agent", provider_session_id: "ses-1",
+        path: "/store/ses-1.jsonl", cwd: "/gone", cwd_exists: false,
+        updated_at: "2026-09-29T00:00:00.000Z", preview: "fix the bug", model: ""
+    }
+    let settings = "{\"providerConfigs\":{\"agent\":{\"model\":\"saved-model\"}}}"
+    assert session_import_resolve_model(session, "fallback", providers, projects, settings) == "draft-model"
+    let draft_offered_providers: Vec<Agent> = [si_act_provider("agent", ["saved-model", "first-model"])]
+    assert session_import_resolve_model(session, "fallback", draft_offered_providers, [project], settings) == "saved-model"
+    let empty_providers: Vec<Agent> = []
+    let no_project: Vec<Project> = []
+    assert session_import_resolve_model(session, "fallback", empty_providers, no_project, "{}") == ""
+}
+
+test "session import enforces live scope before dispatch" {
+    let c = provide { std.sys.Host } { si_act_conn()? }
+    c.workspace.projects.push(si_act_project("fallback", "fallback", "/fallback", "", ""))
+    c.scopes = protocol.scope_bit("session:read")
+    let actions = SessionImportActions.new()
+    let session = si_act_default_session()
+    let batch = actions.start(mut c, si_act_host(), SessionImportBatchInput {
+        sessions: [session], fallback_project_id: "fallback"
+    })
+    let .Some(result) = actions.batch_result(batch) else { assert false; return }
+    assert result.done && result.failed == 1 && result.imported == 0
+    assert actions.notices.len() == 1 && actions.notices[0].message == "Permission denied."
+    assert c.take().is_none()
+}
+
+test "session import dispose retains uncertain thread ids for a safe retry" {
+    let c = provide { std.sys.Host } { si_act_conn()? }
+    c.workspace.projects.push(si_act_project("fallback", "fallback", "/fallback", "", ""))
+    let actions = SessionImportActions.new()
+    let session = si_act_default_session()
+    actions.start(mut c, si_act_host(), SessionImportBatchInput {
+        sessions: [session.clone()], fallback_project_id: "fallback"
+    })
+    let .Some(req) = c.take() else { assert false; return }
+    let attempted = si_act_thread_id(req)
+    actions.dispose(mut c)
+    // The abandoned request may have committed before its late reply landed.
+    assert c.accept(req, 200, "{\"ok\":true}", "")
+    assert c.receipts_idle()
+    let retry = actions.start(mut c, si_act_host(), SessionImportBatchInput {
+        sessions: [session.clone()], fallback_project_id: "fallback"
+    })
+    let .Some(retry_req) = c.take() else { assert false; return }
+    assert si_act_thread_id(retry_req) == attempted
+    assert c.accept(retry_req, 409, "{\"error\":{\"code\":\"thread_already_exists\",\"message\":\"exists\"}}", "")
+    actions.update(mut c)
+    let .Some(result) = actions.batch_result(retry) else { assert false; return }
+    assert result.imported == 1 && result.failed == 0
+    assert result.thread_id(session.id) is .Some(saved) && saved == attempted
+}

@@ -1,0 +1,481 @@
+namespace state
+
+priv fn si_panel_conn() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed } {
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    let c = Connection.new()
+    assert c.install_contract(source)
+    c.phase = .Live
+    c.host_id = "host-1"
+    c.nonce = "client-1"
+    c.endpoint = "https://fixture.test"
+    c.epoch = 7
+    c.grant.access = "token"
+    c.scopes = protocol.ALL_SCOPES
+    c.settings = "{}"
+    move c
+}
+
+priv fn si_panel_session(
+    id: str, agent_kind: str, provider_id: str, path: str, cwd: str, cwd_exists: bool,
+    preview: str, title: str, model: str,
+) -> protocol.ImportableSession {
+    protocol.ImportableSession {
+        id: id.clone(), agent_kind: agent_kind.clone(), provider_session_id: provider_id.clone(),
+        path: path.clone(), cwd: cwd.clone(), cwd_exists, preview: preview.clone(),
+        title: title.clone(), model: model.clone(),
+        updated_at: "2026-09-29T01:00:00.000Z"
+    }
+}
+
+priv fn si_panel_session_json(s: protocol.ImportableSession) -> str {
+    let out = "{\"id\":${std.json.encode(s.id)},\"agentKind\":${std.json.encode(s.agent_kind)},\"providerSessionId\":${std.json.encode(s.provider_session_id)},\"path\":${std.json.encode(s.path)},\"updatedAt\":${std.json.encode(s.updated_at)},\"preview\":${std.json.encode(s.preview)},\"cwdExists\":${s.cwd_exists}"
+    if !s.cwd.is_empty() { out.push(",\"cwd\":${std.json.encode(s.cwd)}") }
+    if !s.title.is_empty() { out.push(",\"title\":${std.json.encode(s.title)}") }
+    if !s.model.is_empty() { out.push(",\"model\":${std.json.encode(s.model)}") }
+    out.push("}")
+    move out
+}
+
+priv fn si_panel_strings(values: Vec<str>) -> str {
+    let out = "["
+    for i in 0..values.len() {
+        if i > 0 { out.push(",") }
+        out.push(std.json.encode(values[i]))
+    }
+    out.push("]")
+    move out
+}
+
+priv fn si_panel_listing(
+    sessions: Vec<protocol.ImportableSession>, agent_kinds: Vec<str>, folders: Vec<str>, truncated: bool,
+) -> str {
+    let out = "{\"sessions\":["
+    for i in 0..sessions.len() {
+        if i > 0 { out.push(",") }
+        out.push(si_panel_session_json(sessions[i]))
+    }
+    out.push("],\"facets\":{\"agentKinds\":${si_panel_strings(agent_kinds)},\"folders\":${si_panel_strings(folders)}},\"truncated\":$truncated}")
+    move out
+}
+
+priv fn si_panel_accept_list(mut c: Connection, req: protocol.Request, listing: str) -> bool {
+    c.accept(req, 200, "{\"result\":$listing}", "")
+}
+
+priv fn si_panel_two() -> Vec<protocol.ImportableSession> {
+    [
+        si_panel_session("agent:one", "agent", "one", "/fixture/sessions/one.jsonl", "/repo/alpha", true, "Find the violet lantern", "", "")
+        si_panel_session("agent:two", "agent", "two", "/fixture/sessions/two.jsonl", "/repo/beta", true, "Rename the button", "", "")
+    ]
+}
+
+priv fn si_panel_project(id: str, name: str, path: str, remote: str) -> Project {
+    let location = "{\"kind\":\"posix\",\"path\":${std.json.encode(path)}}"
+    let raw = "{\"id\":${std.json.encode(id)},\"name\":${std.json.encode(name)},\"location\":$location,\"createdAt\":\"2026-09-01T00:00:00.000Z\""
+    if !remote.is_empty() { raw.push(",\"remoteServerId\":${std.json.encode(remote)}") }
+    raw.push("}")
+    Project { id: id.clone(), name: name.clone(), path: path.clone(), location, raw }
+}
+
+priv fn si_panel_thread(
+    id: str, provider: str, config: str, provider_session_id: str, remote: str,
+) -> Thread {
+    let raw = "{\"id\":${std.json.encode(id)},\"sessionRef\":{\"providerSessionId\":${std.json.encode(provider_session_id)},\"discoveredAt\":\"2026-09-29T02:00:00.000Z\"}"
+    if !remote.is_empty() { raw.push(",\"remoteServerId\":${std.json.encode(remote)}") }
+    raw.push("}")
+    Thread {
+        id: id.clone(), project: "proj-1", title: "Imported", provider: provider.clone(),
+        config: config.clone(), presentation: "gui", status: "inactive", attention: "none",
+        updated: "2026-09-29T02:00:00.000Z", raw
+    }
+}
+
+
+priv fn si_act_panel_body_str(req: protocol.Request, key: str) -> str fails { std.json.Bad } {
+    std.json.Cursor.new(req.body).field(key)?.as_str()?
+}
+
+test "session import panel filters locally without extra host RPCs when the unfiltered listing is complete" {
+    let c = provide { std.sys.Host } { si_panel_conn()? }
+    let cache = SessionImportCache.new()
+    let p = SessionImportPanel {}
+    assert p.open(mut cache, mut c, SessionImportPanelOptions { cache_key: .Some("") })
+    assert p.update(mut cache, mut c, 0)
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "procedure-call" && protocol.call_name(req.body)? == "listImportableSessions"
+    assert protocol.field_json(std.json.Cursor.new(req.body), "payload")? == "{}"
+    let sessions = si_panel_two()
+    assert si_panel_accept_list(mut c, req, si_panel_listing(sessions, ["agent"], ["/repo/alpha", "/repo/beta"], false))
+    assert p.update(mut cache, mut c, 1)
+    let initial = p.view(c)
+    assert initial.has_loaded && initial.visible_count == 2 && !initial.rescanning
+    assert p.set_query("violet")
+    let filtered = p.view(c)
+    assert filtered.visible_count == 1 && filtered.visible[0].heading == "Find the violet lantern"
+    assert !filtered.import_enabled && filtered.import_label == "Import"
+    assert p.toggle_selected("agent:one", true)
+    let selected = p.view(c)
+    assert selected.selected_count == 1 && selected.import_label == "Import 1 session" && selected.import_enabled
+    assert c.take().is_none()
+}
+
+test "session import panel keeps a preview-text match after the debounced rescan on a truncated host" {
+    let c = provide { std.sys.Host } { si_panel_conn()? }
+    let cache = SessionImportCache.new()
+    let p = SessionImportPanel {}
+    p.open(mut cache, mut c, SessionImportPanelOptions { cache_key: .Some("") })
+    p.update(mut cache, mut c, 0)
+    let .Some(first) = c.take() else { assert false; return }
+    let sessions = si_panel_two()
+    assert si_panel_accept_list(mut c, first, si_panel_listing(sessions, ["agent"], ["/repo/alpha", "/repo/beta"], true))
+    p.update(mut cache, mut c, 1)
+    p.set_query("violet")
+    let partial = p.view(c)
+    assert partial.visible_count == 1 && partial.rescanning
+    assert c.take().is_none()
+    p.update(mut cache, mut c, 2)
+    assert c.take().is_none()
+    p.update(mut cache, mut c, 252)
+    let .Some(rescan) = c.take() else { assert false; return }
+    assert protocol.field_json(std.json.Cursor.new(rescan.body), "payload")? == "{\"query\":\"violet\"}"
+    let matched: Vec<protocol.ImportableSession> = [
+        si_panel_session("agent:one", "agent", "one", "/fixture/sessions/one.jsonl", "/repo/alpha", true, "Find the violet lantern", "", "")
+    ]
+    assert si_panel_accept_list(mut c, rescan, si_panel_listing(matched, ["agent"], ["/repo/alpha"], false))
+    p.update(mut cache, mut c, 253)
+    let settled = p.view(c)
+    assert !settled.rescanning && settled.visible_count == 1
+    assert settled.visible[0].heading == "Find the violet lantern"
+    assert p.toggle_selected("agent:one", true)
+    assert p.view(c).import_enabled && p.view(c).import_label == "Import 1 session"
+}
+
+test "session import panel renders cached sessions immediately on remount while refreshing in the background" {
+    let c = provide { std.sys.Host } { si_panel_conn()? }
+    let cache = SessionImportCache.new()
+    let first = SessionImportPanel {}
+    first.open(mut cache, mut c, SessionImportPanelOptions { cache_key: .Some("") })
+    first.update(mut cache, mut c, 0)
+    let .Some(req) = c.take() else { assert false; return }
+    let sessions = si_panel_two()
+    assert si_panel_accept_list(mut c, req, si_panel_listing(sessions, ["agent"], ["/repo/alpha", "/repo/beta"], false))
+    first.update(mut cache, mut c, 1)
+    assert cache.get("") is .Some(_)
+    let second = SessionImportPanel {}
+    assert second.open(mut cache, mut c, SessionImportPanelOptions { cache_key: .Some("") })
+    let immediate = second.view(c)
+    assert immediate.has_loaded && immediate.visible_count == 2 && immediate.scanning
+    second.update(mut cache, mut c, 2)
+    let .Some(refresh) = c.take() else { assert false; return }
+    assert protocol.field_json(std.json.Cursor.new(refresh.body), "payload")? == "{}"
+    assert second.view(c).visible_count == 2
+    assert si_panel_accept_list(mut c, refresh, si_panel_listing(sessions, ["agent"], ["/repo/alpha", "/repo/beta"], false))
+    second.update(mut cache, mut c, 3)
+    let done = second.view(c)
+    assert !done.scanning && done.visible_count == 2
+}
+
+test "session import panel shows the fallback project selector only when a visible session has a missing folder" {
+    let c = provide { std.sys.Host } { si_panel_conn()? }
+    c.workspace.projects.push(si_panel_project("proj-1", "Workspace", "/repo/alpha", ""))
+    let cache = SessionImportCache.new()
+    let first = SessionImportPanel {}
+    first.open(mut cache, mut c, SessionImportPanelOptions { cache_key: .Some("") })
+    first.update(mut cache, mut c, 0)
+    let .Some(req) = c.take() else { assert false; return }
+    let live = si_panel_two()
+    assert si_panel_accept_list(mut c, req, si_panel_listing(live, ["agent"], ["/repo/alpha", "/repo/beta"], false))
+    first.update(mut cache, mut c, 1)
+    let before = first.view(c)
+    assert !before.has_missing_folder && before.projects_available && before.projects.len() == 1
+    assert before.effective_project_id == "proj-1"
+    cache.clear()
+    let missing = si_panel_session("agent:one", "agent", "one", "/fixture/sessions/one.jsonl", "/repo/alpha", false, "Find the violet lantern", "", "")
+    let second = SessionImportPanel {}
+    second.open(mut cache, mut c, SessionImportPanelOptions { cache_key: .Some("") })
+    second.update(mut cache, mut c, 2)
+    let .Some(next) = c.take() else { assert false; return }
+    assert si_panel_accept_list(mut c, next, si_panel_listing([missing], ["agent"], ["/repo/alpha"], false))
+    second.update(mut cache, mut c, 3)
+    let after = second.view(c)
+    assert after.has_missing_folder && after.visible_count == 1
+    assert after.visible[0].missing_folder && after.visible[0].folder_title == "/repo/alpha"
+    assert after.visible[0].folder_display == "/repo/alpha"
+    assert after.effective_project_id == "proj-1"
+}
+
+test "session import panel supports hiding already-imported sessions and opening an imported thread" {
+    let c = provide { std.sys.Host } { si_panel_conn()? }
+    c.workspace.threads.push(si_panel_thread(
+        "thread-imported-1", "agent",
+        "{\"model\":\"m\",\"importedFrom\":{\"path\":\"/fixture/sessions/one.jsonl\",\"importedAt\":\"2026-09-29T02:00:00.000Z\"}}",
+        "one", ""))
+    let cache = SessionImportCache.new()
+    let p = SessionImportPanel {}
+    p.open(mut cache, mut c, SessionImportPanelOptions { cache_key: .Some("") })
+    p.update(mut cache, mut c, 0)
+    let .Some(req) = c.take() else { assert false; return }
+    let sessions = si_panel_two()
+    assert si_panel_accept_list(mut c, req, si_panel_listing(sessions, ["agent"], ["/repo/alpha", "/repo/beta"], false))
+    p.update(mut cache, mut c, 1)
+    let loaded = p.view(c)
+    assert loaded.visible[0].imported_thread_id is .Some(id0) && id0 == "thread-imported-1"
+    assert loaded.hide_imported_visible
+    let effect = session_import_open_thread("thread-imported-1")
+    assert effect.thread_id == "thread-imported-1" && effect.switch_workspace && effect.close_settings
+    p.toggle_hide_imported()
+    let hidden = p.view(c)
+    assert hidden.visible_count == 1 && hidden.visible[0].heading == "Rename the button"
+    assert hidden.hide_imported && hidden.hide_imported_visible
+}
+
+test "session import panel shows an error alert with retry when the initial scan fails" {
+    let c = provide { std.sys.Host } { si_panel_conn()? }
+    let cache = SessionImportCache.new()
+    let p = SessionImportPanel {}
+    p.open(mut cache, mut c, SessionImportPanelOptions { cache_key: .Some("") })
+    p.update(mut cache, mut c, 0)
+    let .Some(first) = c.take() else { assert false; return }
+    assert c.accept(first, 400, "{\"error\":{\"code\":\"scan_failed\",\"message\":\"disk unavailable\"}}", "")
+    p.update(mut cache, mut c, 1)
+    let failed = p.view(c)
+    assert failed.has_error_alert && failed.load_error == "disk unavailable" && failed.has_loaded
+    assert !failed.show_empty_no_sessions && !failed.show_empty_no_match
+    assert p.notices.len() == 0
+    assert p.retry()
+    p.update(mut cache, mut c, 2)
+    let .Some(second) = c.take() else { assert false; return }
+    let sessions = si_panel_two()
+    assert si_panel_accept_list(mut c, second, si_panel_listing(sessions, ["agent"], ["/repo/alpha", "/repo/beta"], false))
+    p.update(mut cache, mut c, 3)
+    let recovered = p.view(c)
+    assert !recovered.has_error_alert && recovered.load_error == ""
+    assert recovered.visible_count == 2
+}
+
+test "session import panel lists sessions through the selected paired host" {
+    let c = provide { std.sys.Host } { si_panel_conn()? }
+    let cache = SessionImportCache.new()
+    let p = SessionImportPanel {}
+    assert p.open(mut cache, mut c, SessionImportPanelOptions { host_key: .Some("remote-mac"), cache_key: .Some("remote-mac") })
+    p.update(mut cache, mut c, 0)
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "procedure-call" && req.path == "/api/git/call"
+    assert protocol.call_name(req.body)? == "listImportableSessions"
+    assert protocol.field_json(std.json.Cursor.new(req.body), "payload")? == "{}"
+    assert si_panel_accept_list(mut c, req, si_panel_listing([], [], [], false))
+    p.update(mut cache, mut c, 1)
+    let empty = p.view(c)
+    assert empty.show_empty_no_sessions && empty.visible_count == 0
+}
+
+test "session import panel scopes selection counts and import availability strictly to visible rows" {
+    let c = provide { std.sys.Host } { si_panel_conn()? }
+    let cache = SessionImportCache.new()
+    let p = SessionImportPanel {}
+    p.open(mut cache, mut c, SessionImportPanelOptions { cache_key: .Some("") })
+    p.update(mut cache, mut c, 0)
+    let .Some(req) = c.take() else { assert false; return }
+    let sessions = si_panel_two()
+    assert si_panel_accept_list(mut c, req, si_panel_listing(sessions, ["agent"], ["/repo/alpha", "/repo/beta"], false))
+    p.update(mut cache, mut c, 1)
+    assert p.toggle_selected("agent:two", true)
+    let selected = p.view(c)
+    assert selected.selected_count == 1 && selected.import_enabled && selected.import_label == "Import 1 session"
+    p.set_query("violet")
+    let filtered = p.view(c)
+    assert filtered.selected_count == 0
+    assert filtered.import_label == "Import" && !filtered.import_enabled
+    assert filtered.visible_count == 1 && !filtered.visible[0].selected
+}
+
+test "session import panel isolates SWR cache per connectionKey when switching hosts in place" {
+    let c = provide { std.sys.Host } { si_panel_conn()? }
+    let cache = SessionImportCache.new()
+    let one: Vec<protocol.ImportableSession> = [
+        si_panel_session("agent:one", "agent", "one", "/fixture/sessions/one.jsonl", "/repo/alpha", true, "Find the violet lantern", "", "")
+    ]
+    let two: Vec<protocol.ImportableSession> = [
+        si_panel_session("agent:two", "agent", "two", "/fixture/sessions/two.jsonl", "/repo/beta", true, "Rename the button", "", "")
+    ]
+    let view_a = SessionImportPanel {}
+    view_a.open(mut cache, mut c, SessionImportPanelOptions { host_key: .Some("host-a"), cache_key: .Some("host-a") })
+    view_a.update(mut cache, mut c, 0)
+    let .Some(req_a) = c.take() else { assert false; return }
+    assert si_panel_accept_list(mut c, req_a, si_panel_listing(one, ["agent"], ["/repo/alpha"], false))
+    view_a.update(mut cache, mut c, 1)
+    assert view_a.view(c).visible[0].heading == "Find the violet lantern"
+    view_a.open(mut cache, mut c, SessionImportPanelOptions { host_key: .Some("host-b"), cache_key: .Some("host-b") })
+    let isolated = view_a.view(c)
+    assert !isolated.has_loaded && isolated.visible_count == 0
+    view_a.update(mut cache, mut c, 2)
+    let .Some(req_b) = c.take() else { assert false; return }
+    assert si_panel_accept_list(mut c, req_b, si_panel_listing(two, ["agent"], ["/repo/beta"], false))
+    view_a.update(mut cache, mut c, 3)
+    let host_b = view_a.view(c)
+    assert host_b.visible_count == 1 && host_b.visible[0].heading == "Rename the button"
+    view_a.open(mut cache, mut c, SessionImportPanelOptions { host_key: .Some("host-a"), cache_key: .Some("host-a") })
+    let back = view_a.view(c)
+    assert back.visible_count == 1 && back.visible[0].heading == "Find the violet lantern"
+}
+
+test "session import panel keeps Hide imported visible while toggled on even when a filter matches zero imported rows" {
+    let c = provide { std.sys.Host } { si_panel_conn()? }
+    c.workspace.threads.push(si_panel_thread(
+        "thread-imported-1", "agent",
+        "{\"model\":\"m\",\"importedFrom\":{\"path\":\"/fixture/sessions/one.jsonl\",\"importedAt\":\"2026-09-29T02:00:00.000Z\"}}",
+        "one", ""))
+    let cache = SessionImportCache.new()
+    let p = SessionImportPanel {}
+    p.open(mut cache, mut c, SessionImportPanelOptions { cache_key: .Some("") })
+    p.update(mut cache, mut c, 0)
+    let .Some(req) = c.take() else { assert false; return }
+    let sessions = si_panel_two()
+    assert si_panel_accept_list(mut c, req, si_panel_listing(sessions, ["agent"], ["/repo/alpha", "/repo/beta"], false))
+    p.update(mut cache, mut c, 1)
+    p.toggle_hide_imported()
+    p.set_query("button")
+    let filtered = p.view(c)
+    assert filtered.hide_imported && filtered.hide_imported_visible
+    assert filtered.visible_count == 1 && filtered.visible[0].heading == "Rename the button"
+}
+
+test "session import panel keeps a complete host unfiltered on Refresh so local filtering remains active" {
+    let c = provide { std.sys.Host } { si_panel_conn()? }
+    let cache = SessionImportCache.new()
+    let p = SessionImportPanel {}
+    p.open(mut cache, mut c, SessionImportPanelOptions { cache_key: .Some("") })
+    p.update(mut cache, mut c, 0)
+    let .Some(initial) = c.take() else { assert false; return }
+    let sessions = si_panel_two()
+    assert si_panel_accept_list(mut c, initial, si_panel_listing(sessions, ["agent"], ["/repo/alpha", "/repo/beta"], false))
+    p.update(mut cache, mut c, 1)
+    p.set_query("violet")
+    assert p.view(c).visible_count == 1
+    assert p.refresh()
+    p.update(mut cache, mut c, 2)
+    let .Some(refresh) = c.take() else { assert false; return }
+    assert protocol.field_json(std.json.Cursor.new(refresh.body), "payload")? == "{}"
+    let during = p.view(c)
+    assert during.visible_count == 1 && during.refresh_disabled
+    assert si_panel_accept_list(mut c, refresh, si_panel_listing(sessions, ["agent"], ["/repo/alpha", "/repo/beta"], false))
+    p.update(mut cache, mut c, 3)
+    let settled = p.view(c)
+    assert settled.visible_count == 1 && settled.visible[0].heading == "Find the violet lantern"
+    assert !settled.refresh_disabled && c.take().is_none()
+}
+
+test "session import panel delays the initial loader and fails closed on an unsupported host" {
+    let c = provide { std.sys.Host } { si_panel_conn()? }
+    let cache = SessionImportCache.new()
+    let p = SessionImportPanel {}
+    p.open(mut cache, mut c, SessionImportPanelOptions { cache_key: .Some("") })
+    p.update(mut cache, mut c, 100)
+    assert !p.view(c).show_initial_loader
+    p.update(mut cache, mut c, 250)
+    assert p.view(c).show_initial_loader
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 403, "{\"error\":{\"code\":\"git_procedure_not_allowed\",\"message\":\"Not allowed\"}}", "")
+    p.update(mut cache, mut c, 260)
+    let unsupported = p.view(c)
+    assert unsupported.show_host_update && unsupported.host_unsupported && unsupported.load_error == ""
+    assert !unsupported.show_empty_no_sessions && !unsupported.show_empty_no_match
+}
+
+test "session import panel releases stale scans and ignores late replies" {
+    let c = provide { std.sys.Host } { si_panel_conn()? }
+    let cache = SessionImportCache.new()
+    let p = SessionImportPanel {}
+    p.open(mut cache, mut c, SessionImportPanelOptions { cache_key: .Some("") })
+    p.update(mut cache, mut c, 0)
+    let .Some(initial) = c.take() else { assert false; return }
+    let sessions = si_panel_two()
+    assert si_panel_accept_list(mut c, initial, si_panel_listing(sessions, ["agent"], ["/repo/alpha", "/repo/beta"], true))
+    p.update(mut cache, mut c, 1)
+    p.set_query("violet")
+    p.update(mut cache, mut c, 2)
+    p.update(mut cache, mut c, 252)
+    let .Some(old_req) = c.take() else { assert false; return }
+    assert protocol.field_json(std.json.Cursor.new(old_req.body), "payload")? == "{\"query\":\"violet\"}"
+    p.set_query("button")
+    p.update(mut cache, mut c, 253)
+    p.update(mut cache, mut c, 503)
+    // The released in-flight request still owns the transport slot until its
+    // late reply lands; its result must then be ignored.
+    assert c.take().is_none()
+    let stale_session: Vec<protocol.ImportableSession> = [
+        si_panel_session("agent:one", "agent", "one", "/fixture/sessions/one.jsonl", "/repo/alpha", true, "Find the violet lantern", "", "")
+    ]
+    let stale_listing = si_panel_listing(stale_session, ["agent"], ["/repo/alpha"], false)
+    assert c.accept(old_req, 200, "{\"result\":$stale_listing}", "")
+    p.update(mut cache, mut c, 504)
+    assert p.view(c).scanning
+    let .Some(new_req) = c.take() else { assert false; return }
+    assert protocol.field_json(std.json.Cursor.new(new_req.body), "payload")? == "{\"query\":\"button\"}"
+    let matched: Vec<protocol.ImportableSession> = [
+        si_panel_session("agent:two", "agent", "two", "/fixture/sessions/two.jsonl", "/repo/beta", true, "Rename the button", "", "")
+    ]
+    assert si_panel_accept_list(mut c, new_req, si_panel_listing(matched, ["agent"], ["/repo/beta"], true))
+    p.update(mut cache, mut c, 505)
+    let settled = p.view(c)
+    assert !settled.scanning && settled.visible_count == 1
+    assert settled.visible[0].heading == "Rename the button"
+    assert c.receipts_idle()
+}
+
+test "session import panel treats a missing cwd as a missing folder destination" {
+    let c = provide { std.sys.Host } { si_panel_conn()? }
+    c.workspace.projects.push(si_panel_project("proj-1", "Workspace", "/repo/alpha", ""))
+    let cache = SessionImportCache.new()
+    let p = SessionImportPanel {}
+    p.open(mut cache, mut c, SessionImportPanelOptions { cache_key: .Some("") })
+    p.update(mut cache, mut c, 0)
+    let .Some(req) = c.take() else { assert false; return }
+    let session = si_panel_session("agent:one", "agent", "one", "/fixture/sessions/one.jsonl", "", true, "No folder", "", "")
+    assert si_panel_accept_list(mut c, req, si_panel_listing([session], ["agent"], [], false))
+    p.update(mut cache, mut c, 1)
+    let view = p.view(c)
+    assert view.has_missing_folder && view.projects_available && view.effective_project_id == "proj-1"
+    assert view.visible[0].folder_display == "Unknown folder" && !view.visible[0].missing_folder
+}
+
+test "session import panel starts selected imports and clears selection when settled" {
+    let c = provide { std.sys.Host } { si_panel_conn()? }
+    c.workspace.projects.push(si_panel_project("proj-1", "Workspace", "/repo/alpha", ""))
+    let cache = SessionImportCache.new()
+    let p = SessionImportPanel {}
+    p.open(mut cache, mut c, SessionImportPanelOptions { cache_key: .Some("") })
+    p.update(mut cache, mut c, 0)
+    let .Some(initial) = c.take() else { assert false; return }
+    let sessions: Vec<protocol.ImportableSession> = [
+        si_panel_session("agent:one", "agent", "one", "/fixture/sessions/one.jsonl", "/repo/alpha", true, "Find the violet lantern", "", "agent-model")
+        si_panel_session("agent:two", "agent", "two", "/fixture/sessions/two.jsonl", "/repo/beta", true, "Rename the button", "", "agent-model")
+    ]
+    assert si_panel_accept_list(mut c, initial, si_panel_listing(sessions, ["agent"], ["/repo/alpha", "/repo/beta"], false))
+    p.update(mut cache, mut c, 1)
+    p.set_query("violet")
+    assert p.toggle_selected("agent:one", true)
+    let actions = SessionImportActions.new()
+    let host = SessionImportHostConfig { connected: true, session_import: true }
+    let batch = p.begin_import(mut cache, mut c, mut actions, host, 2)
+    assert batch != 0 && p.view(c).busy && !p.view(c).import_enabled
+    let .Some(project_req) = c.take() else { assert false; return }
+    assert project_req.operation == "project-command"
+    let project_row = "{\"id\":\"host-project\",\"name\":\"Workspace\",\"location\":{\"kind\":\"posix\",\"path\":\"/repo/alpha\"},\"createdAt\":\"2026-09-01T00:00:00.000Z\"}"
+    let project_response = "{\"projects\":[$project_row],\"project\":$project_row,\"created\":false}"
+    assert c.accept(project_req, 200, project_response, "")
+    actions.update(mut c)
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "thread-command"
+    assert si_act_panel_body_str(req, "projectId")? == "host-project"
+    assert c.accept(req, 200, "{\"ok\":true}", "")
+    actions.update(mut c)
+    assert p.poll_import(mut actions)
+    let settled = p.view(c)
+    assert !settled.busy && settled.selected_count == 0 && settled.visible_count == 1
+    assert actions.notices.len() == 1
+    assert actions.notices[0].kind == .Success && actions.notices[0].count == 1
+    assert actions.notices[0].message == "Imported 1 session."
+    assert actions.notices[0].msgid == protocol.SESSION_IMPORT_MSG_IMPORTED_ONE
+}

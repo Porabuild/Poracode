@@ -1,0 +1,241 @@
+namespace state
+
+priv fn session_import_panel_clear_error(mut p: SessionImportPanel) {
+    p.load_error_scan_key = ""
+    p.load_error_message = ""
+}
+
+priv fn session_import_panel_apply_failure(
+    mut p: SessionImportPanel,
+    mut c: Connection,
+    pending: SessionImportScanPending,
+    code: str,
+    message: str,
+) {
+    p.superseded_scan_key = ""
+    if code == "git_procedure_not_allowed" {
+        p.host_unsupported = true
+        session_import_panel_clear_error(mut p)
+    } else {
+        let text = protocol.session_import_error_message(code, message)
+        p.load_error_scan_key = pending.scan_key.clone()
+        p.load_error_message = move text
+        let was_loaded = p.has_loaded
+        if was_loaded {
+            let notice_message = p.load_error_message.clone()
+            p.notices.push(SessionImportNotice {
+                kind: .Danger, message: notice_message
+                msgid: "", arg: "", count: 0
+            })
+        }
+    }
+    p.has_loaded = true
+    p.completed_refresh_token = pending.refresh_token
+    p.settled_scan_key = pending.scan_key.clone()
+    p.revision += 1
+}
+
+priv fn session_import_panel_apply_listing(
+    mut p: SessionImportPanel,
+    mut cache: SessionImportCache,
+    pending: SessionImportScanPending,
+    listing: protocol.ImportableSessionListing,
+) {
+    p.sessions = listing.sessions.clone()
+    p.facets = listing.facets.clone()
+    p.truncated = listing.truncated
+    p.is_complete = pending.unfiltered && !listing.truncated
+    p.has_loaded = true
+    p.host_unsupported = false
+    session_import_panel_clear_error(mut p)
+    p.superseded_scan_key = ""
+    if pending.unfiltered && pending.cache_key is .Some(key) {
+        cache.set(key, protocol.ImportableSessionListing {
+            sessions: listing.sessions.clone(), facets: listing.facets.clone(), truncated: listing.truncated
+        })
+    }
+    if p.is_complete {
+        let agent = if listing.facets.agent_kinds.contains(p.filters.agent_kind.clone()) {
+            p.filters.agent_kind.clone()
+        } else { protocol.SESSION_IMPORT_ALL.clone() }
+        let folder_facets = session_import_compute_facets(
+            listing.sessions, agent, protocol.SESSION_IMPORT_ALL, p.windows)
+        let current = SessionImportFilters {
+            agent_kind: agent, folder: p.filters.folder.clone(), query: p.filters.query.clone()
+        }
+        p.filters = session_import_reconcile_filters(current, folder_facets, p.windows)
+    } else {
+        p.filters = session_import_reconcile_filters(p.filters, listing.facets, p.windows)
+    }
+    let ids = Set.new<str>()
+    for i in 0..listing.sessions.len() { let _ = ids.insert(listing.sessions[i].id.clone()) }
+    let next_selected = Set.new<str>()
+    for id in p.selected.items_view() {
+        if ids.contains(id.clone()) { let _ = next_selected.insert(id.clone()) }
+    }
+    p.selected = move next_selected
+    p.completed_refresh_token = pending.refresh_token
+    p.settled_scan_key = pending.scan_key.clone()
+    p.revision += 1
+}
+
+priv fn session_import_panel_poll_receipt(
+    mut p: SessionImportPanel,
+    mut cache: SessionImportCache,
+    mut c: Connection,
+) -> bool {
+    let .Some(pending) = p.scan_pending.clone() else { return false }
+    if pending.client != c.nonce || pending.endpoint != c.endpoint ||
+        pending.host_id != c.host_id || pending.epoch != c.epoch {
+        p.scan_pending = .None
+        let _ = session_import_panel_release_pending(mut p, mut c)
+        return false
+    }
+    let .Some(reply) = c.receipt(pending.token) else { return false }
+    p.scan_pending = .None
+    if reply.ok() {
+        let decoded: Option<protocol.ImportableSessionListing> = try protocol.session_import_decode_listing(reply.data)
+        let .Some(listing) = decoded else {
+            session_import_panel_apply_failure(mut p, mut c, pending, "invalid_response", "")
+            return true
+        }
+        if listing.superseded {
+            p.superseded_scan_key = pending.scan_key.clone()
+            p.revision += 1
+            return true
+        }
+        session_import_panel_apply_listing(mut p, mut cache, pending, listing)
+        return true
+    }
+    let message = if !reply.message.is_empty() { reply.message.clone() } else { reply.explanation().to_owned() }
+    session_import_panel_apply_failure(mut p, mut c, pending, reply.error, message)
+    true
+}
+
+priv fn session_import_panel_start_scan(
+    mut p: SessionImportPanel,
+    mut c: Connection,
+) -> bool {
+    let key = session_import_panel_scan_key(p)
+    let pending = SessionImportScanPending {
+        scan_key: key
+        refresh_token: p.refresh_token
+        unfiltered: session_import_panel_unfiltered_request(p)
+        cache_key: p.cache_key.clone()
+        client: c.nonce.clone(), endpoint: c.endpoint.clone(), host_id: c.host_id.clone(), epoch: c.epoch
+    }
+    let payload = session_import_panel_list_payload(p)
+    let token_opt: Option<u64> = try c.call("listImportableSessions", payload)
+    let .Some(token) = token_opt else {
+        let failure = if c.phase != .Live {
+            (protocol.SESSION_IMPORT_MSG_OFFLINE.clone(), "offline")
+        } else if !c.can_call("listImportableSessions") {
+            (protocol.SESSION_IMPORT_MSG_PERMISSION_DENIED.clone(), "permission_denied")
+        } else { ("", "unavailable") }
+        let failed = pending
+        failed.token = 0
+        session_import_panel_apply_failure(mut p, mut c, failed, failure.1, failure.0)
+        return true
+    };
+    let started = pending
+    started.token = token
+    p.scan_pending = .Some(move started)
+    p.generation += 1
+    p.revision += 1
+    true
+}
+
+priv fn session_import_panel_sync_debounce(mut p: SessionImportPanel, now_ms: u64) {
+    if session_import_panel_can_filter_locally(p) || p.filters.query == p.debounced_query {
+        p.debounce_due_ms = .None
+        p.debounce_for = ""
+        return
+    }
+    if p.debounce_due_ms is .Some(_) && p.debounce_for == p.filters.query { return }
+    p.debounce_for = p.filters.query.clone()
+    p.debounce_due_ms = .Some(now_ms + 250u64)
+}
+
+priv fn session_import_panel_advance_debounce(mut p: SessionImportPanel, now_ms: u64) -> bool {
+    let .Some(due) = p.debounce_due_ms else { return false }
+    if now_ms < due { return false }
+    let next = p.debounce_for.clone()
+    p.debounce_due_ms = .None
+    if next != p.debounced_query {
+        p.debounced_query = move next
+        p.revision += 1
+        return true
+    }
+    false
+}
+
+priv fn session_import_panel_sync_timers(mut p: SessionImportPanel, now_ms: u64) {
+    let initial_active = !p.has_loaded && session_import_panel_scanning(p)
+    if !initial_active {
+        if p.initial_loader_shown || p.initial_loader_due_ms is .Some(_) {
+            p.initial_loader_shown = false
+            p.initial_loader_due_ms = .None
+            p.revision += 1
+        }
+    } else if !p.initial_loader_shown {
+        let due = p.initial_loader_due_ms ?? (now_ms + 150u64)
+        p.initial_loader_due_ms = .Some(due)
+        if now_ms >= due {
+            p.initial_loader_shown = true
+            p.initial_loader_due_ms = .None
+            p.revision += 1
+        }
+    }
+    let refresh_active = p.has_loaded && session_import_panel_rescanning(p)
+    if !refresh_active {
+        if p.refresh_indicator_shown || p.refresh_indicator_due_ms is .Some(_) {
+            p.refresh_indicator_shown = false
+            p.refresh_indicator_due_ms = .None
+            p.revision += 1
+        }
+    } else if !p.refresh_indicator_shown {
+        let due = p.refresh_indicator_due_ms ?? (now_ms + 150u64)
+        p.refresh_indicator_due_ms = .Some(due)
+        if now_ms >= due {
+            p.refresh_indicator_shown = true
+            p.refresh_indicator_due_ms = .None
+            p.revision += 1
+        }
+    }
+}
+
+/// Drive debounce, the single host read, stale-token release, error recovery
+/// and delayed indicator timers. Returns whether any render-visible state moved.
+pub fn SessionImportPanel.update(
+    mut p: SessionImportPanel,
+    mut cache: SessionImportCache,
+    mut c: Connection,
+    now_ms: u64,
+) -> bool {
+    let before = p.revision
+    session_import_panel_sync_authority(mut p, mut c)
+    session_import_panel_sync_debounce(mut p, now_ms)
+    if session_import_panel_advance_debounce(mut p, now_ms) {
+        p.revision += 1
+    }
+    if session_import_panel_poll_receipt(mut p, mut cache, mut c) {
+        session_import_panel_sync_debounce(mut p, now_ms)
+    }
+    let key = session_import_panel_scan_key(p)
+    let .Some(pending) = p.scan_pending.clone() else {
+        if session_import_panel_should_scan(p) && p.settled_scan_key != key && p.superseded_scan_key != key {
+            let _ = session_import_panel_start_scan(mut p, mut c);
+        }
+        session_import_panel_sync_timers(mut p, now_ms)
+        return p.revision != before
+    };
+    if pending.scan_key != key {
+        session_import_panel_release_pending(mut p, mut c)
+        p.revision += 1
+        if session_import_panel_should_scan(p) && p.settled_scan_key != key && p.superseded_scan_key != key {
+            let _ = session_import_panel_start_scan(mut p, mut c);
+        }
+    }
+    session_import_panel_sync_timers(mut p, now_ms)
+    p.revision != before
+}

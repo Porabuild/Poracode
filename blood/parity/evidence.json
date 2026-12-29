@@ -24756,6 +24756,112 @@
       }
     }
   },
+  "session-import-ImportSessionsPanel-1-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/state/session_import_panel.blood",
+      "packages/state/session_import_filters.blood",
+      "packages/state/session_import_cache.blood",
+      "packages/protocol/session_import.blood",
+      "packages/protocol/auth.blood"
+    ],
+    "checks": [
+      "packages/state/session_import_panel_tests.blood#session import panel filters locally without extra host RPCs when the unfiltered listing is complete",
+      "packages/state/session_import_panel_tests.blood#session import panel keeps a preview-text match after the debounced rescan on a truncated host",
+      "packages/state/session_import_panel_tests.blood#session import panel renders cached sessions immediately on remount while refreshing in the background",
+      "packages/state/session_import_panel_tests.blood#session import panel shows the fallback project selector only when a visible session has a missing folder",
+      "packages/state/session_import_panel_tests.blood#session import panel supports hiding already-imported sessions and opening an imported thread",
+      "packages/state/session_import_panel_tests.blood#session import panel shows an error alert with retry when the initial scan fails",
+      "packages/state/session_import_panel_tests.blood#session import panel lists sessions through the selected paired host",
+      "packages/state/session_import_panel_tests.blood#session import panel scopes selection counts and import availability strictly to visible rows",
+      "packages/state/session_import_panel_tests.blood#session import panel isolates SWR cache per connectionKey when switching hosts in place",
+      "packages/state/session_import_panel_tests.blood#session import panel keeps Hide imported visible while toggled on even when a filter matches zero imported rows",
+      "packages/state/session_import_panel_tests.blood#session import panel keeps a complete host unfiltered on Refresh so local filtering remains active",
+      "packages/state/session_import_panel_tests.blood#session import panel delays the initial loader and fails closed on an unsupported host",
+      "packages/state/session_import_panel_tests.blood#session import panel releases stale scans and ignores late replies",
+      "packages/state/session_import_panel_tests.blood#session import panel treats a missing cwd as a missing folder destination",
+      "packages/state/session_import_panel_tests.blood#session import panel starts selected imports and clears selection when settled",
+      "packages/state/session_import_filters_tests.blood#session import filters match folder paths and search text locally",
+      "packages/state/session_import_filters_tests.blood#session import facets cross filter, reconcile stale values and keep sorted spellings",
+      "packages/state/session_import_filters_tests.blood#session import cache keeps sixteen hosts in LRU order and isolates keys",
+      "packages/protocol/session_import_tests.blood#session import listing decodes required fields and rejects malformed rows",
+      "packages/protocol/session_import_tests.blood#session import list payload omits empty filters and keeps the typed query",
+      "packages/protocol/session_import_tests.blood#session import titles trim, truncate and keep row preview rules",
+      "packages/protocol/session_import_tests.blood#session import capabilities fail closed on absent, malformed and wrong versions",
+      "packages/protocol/session_import_tests.blood#session import folder display and location keys match platform identity rules",
+      "packages/protocol/session_import_tests.blood#session import thread matching, messages and command payloads stay exact",
+      "packages/protocol/session_import_tests.blood#session import label rules stay byte-exact"
+    ],
+    "suites": {
+      "src/renderer/components/sessionImport/ImportSessionsPanel.test.tsx": {
+        "digest": "9b729f7dafdd2c5e98b1843641b18cd65a33e58075d3f2a4da6048f3e40f04d5",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+      }
+    }
+  },
+  "session-import-importSessionsActions-2-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/session_import_actions.blood",
+      "packages/state/session_import_panel.blood",
+      "packages/protocol/session_import.blood",
+      "packages/protocol/auth.blood"
+    ],
+    "checks": [
+      "packages/state/session_import_actions_tests.blood#session import fails closed when the catalog is empty and the session has no model",
+      "packages/state/session_import_actions_tests.blood#session import keeps the session model when the catalog is empty",
+      "packages/state/session_import_actions_tests.blood#session import uses a saved model only when the catalog offers it",
+      "packages/state/session_import_actions_tests.blood#session import fails every session when the managed host is not connected",
+      "packages/state/session_import_actions_tests.blood#session import asks a host that lacks the import capability for nothing",
+      "packages/state/session_import_actions_tests.blood#session import registers the folder on the host and imports the session there, writing no local rows",
+      "packages/state/session_import_actions_tests.blood#session import declares the bounded project result only when the host advertised it",
+      "packages/state/session_import_actions_tests.blood#session import imports into the chosen project when the session's folder no longer exists",
+      "packages/state/session_import_actions_tests.blood#session import reports a missing project without asking the host for anything",
+      "packages/state/session_import_actions_tests.blood#session import registers no project when no model is available",
+      "packages/state/session_import_actions_tests.blood#session import does not import a session one of the host's own threads already holds",
+      "packages/state/session_import_actions_tests.blood#session import does not take another host's thread for the managed host's session",
+      "packages/state/session_import_actions_tests.blood#session import keeps one thread when overlapping imports request the same session",
+      "packages/state/session_import_actions_tests.blood#session import reports a failed import and continues with the rest of the batch",
+      "packages/state/session_import_actions_tests.blood#session import retries a refused project registration for the next session in the same folder",
+      "packages/state/session_import_actions_tests.blood#session import reuses the thread id after an unconfirmed outcome, so a retry cannot import twice",
+      "packages/state/session_import_actions_tests.blood#session import imports into a paired host through the same commands, in that host's ids",
+      "packages/state/session_import_actions_tests.blood#session import names a paired host that needs an update",
+      "packages/state/session_import_actions_tests.blood#session import keeps only the rows one host owns",
+      "packages/state/session_import_actions_tests.blood#session import resolves project draft model before provider config and rejects unoffered choices",
+      "packages/state/session_import_actions_tests.blood#session import enforces live scope before dispatch",
+      "packages/state/session_import_actions_tests.blood#session import dispose retains uncertain thread ids for a safe retry"
+    ],
+    "suites": {
+      "src/renderer/components/sessionImport/importSessionsActions.test.ts": {
+        "digest": "2792bf44485a18a6c4f77e59a40e1232e2d8b90d18c3dc9e3056f9d8e2033a45",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+      }
+    }
+  },
+  "session-import-importSessionsPublication-3-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/state/session_import_actions.blood",
+      "packages/protocol/auth.blood"
+    ],
+    "checks": [
+      "packages/state/session_import_publication_tests.blood#session import publication retries a refused project registration for the next session in the same folder",
+      "packages/state/session_import_publication_tests.blood#session import publication keeps one thread when overlapping imports await registration for the same session",
+      "packages/state/session_import_publication_tests.blood#session import publication reconciles a committed project without overwriting a concurrent client's metadata or thread",
+      "packages/state/session_import_publication_tests.blood#session import publication keeps a real concurrent client's row when replay rejects after publication",
+      "packages/state/session_import_publication_tests.blood#session import publication lets the host remove a half import so a retry cannot duplicate it",
+      "packages/state/session_import_publication_tests.blood#session import publication settle rejects stale owners and completed markers"
+    ],
+    "suites": {
+      "src/renderer/components/sessionImport/importSessionsPublication.test.ts": {
+        "digest": "b01819d58d97da9d58acf13d92bf4113a8985c07133acda9a16826580a51d131",
+        "cases": [1, 2, 3, 4, 5]
+      }
+    }
+  },
   "project-sync-projectActions-1-covered": {
     "complete": true,
     "features": [],

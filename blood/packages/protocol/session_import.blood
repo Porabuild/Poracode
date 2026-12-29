@@ -1,0 +1,569 @@
+/// Wire contract and pure rules for listing and importing CLI conversations.
+/// The host owns the transcript scan and writes the resumable thread; this
+/// module only builds validated `listImportableSessions`, `project-command`
+/// and `thread-command` payloads and interprets their documented responses.
+namespace protocol
+
+/// Exact labels shown by the session import surface. Renderers localize these
+/// English msgids through their catalog before display.
+pub const SESSION_IMPORT_ALL: str = "all"
+pub const SESSION_IMPORT_LABEL_PAGE_TITLE: str = "Import sessions"
+pub const SESSION_IMPORT_LABEL_PAGE_DESCRIPTION: str = "Import existing CLI conversations as Poracode threads."
+pub const SESSION_IMPORT_LABEL_OPEN_THREAD: str = "Open {heading}"
+pub const SESSION_IMPORT_LABEL_SCANNING: str = "Scanning sessions…"
+pub const SESSION_IMPORT_LABEL_HOST_UPDATE_TITLE: str = "Host update required"
+pub const SESSION_IMPORT_LABEL_HOST_UPDATE_DESC: str = "Update this host to import its sessions."
+pub const SESSION_IMPORT_LABEL_SEARCH: str = "Search sessions"
+pub const SESSION_IMPORT_LABEL_SEARCH_PLACEHOLDER: str = "Search titles, messages, and folders…"
+pub const SESSION_IMPORT_LABEL_CLEAR_SEARCH: str = "Clear search"
+pub const SESSION_IMPORT_LABEL_REFRESH: str = "Refresh sessions"
+pub const SESSION_IMPORT_LABEL_AGENT: str = "Agent"
+pub const SESSION_IMPORT_LABEL_ALL_AGENTS: str = "All agents"
+pub const SESSION_IMPORT_LABEL_FOLDER: str = "Folder"
+pub const SESSION_IMPORT_LABEL_ALL_FOLDERS: str = "All folders"
+pub const SESSION_IMPORT_LABEL_HIDE_IMPORTED: str = "Hide imported"
+pub const SESSION_IMPORT_LABEL_RETRY: str = "Retry"
+pub const SESSION_IMPORT_LABEL_MISSING_FOLDER_TITLE: str = "Missing folder destination"
+pub const SESSION_IMPORT_LABEL_MISSING_FOLDER_DESC: str = "Sessions whose original folder no longer exists will import here."
+pub const SESSION_IMPORT_LABEL_FALLBACK_PROJECT: str = "Fallback project"
+pub const SESSION_IMPORT_LABEL_ADD_PROJECT_FIRST: str = "Add a project first to import sessions whose original folder no longer exists."
+pub const SESSION_IMPORT_LABEL_SELECT_ALL: str = "Select all"
+pub const SESSION_IMPORT_LABEL_SELECT_ALL_SESSIONS: str = "Select all sessions"
+pub const SESSION_IMPORT_LABEL_CLEAR: str = "Clear"
+pub const SESSION_IMPORT_LABEL_IMPORT: str = "Import"
+pub const SESSION_IMPORT_LABEL_IMPORT_ONE: str = "Import # session"
+pub const SESSION_IMPORT_LABEL_IMPORT_MANY: str = "Import # sessions"
+pub const SESSION_IMPORT_LABEL_SELECTED_ONE: str = "# selected"
+pub const SESSION_IMPORT_LABEL_SELECTED_MANY: str = "# selected"
+pub const SESSION_IMPORT_LABEL_SESSION_ONE: str = "# session"
+pub const SESSION_IMPORT_LABEL_SESSION_MANY: str = "# sessions"
+pub const SESSION_IMPORT_LABEL_NO_SESSIONS_TITLE: str = "No importable sessions found on this computer."
+pub const SESSION_IMPORT_LABEL_NO_SESSIONS_DESC: str = "Conversations you start in supported agent CLIs will appear here automatically."
+pub const SESSION_IMPORT_LABEL_NO_MATCH_TITLE: str = "No sessions match the current filters."
+pub const SESSION_IMPORT_LABEL_CLEAR_FILTERS: str = "Clear filters"
+pub const SESSION_IMPORT_LABEL_TRUNCATED: str = "Showing the most recent sessions. Narrow the search or filters to find older ones."
+pub const SESSION_IMPORT_LABEL_UNKNOWN_FOLDER: str = "Unknown folder"
+pub const SESSION_IMPORT_LABEL_FOLDER_MISSING: str = "Folder missing"
+pub const SESSION_IMPORT_LABEL_IMPORTED_BADGE: str = "Imported"
+pub const SESSION_IMPORT_LABEL_OPEN: str = "Open"
+
+/// Exact message templates returned by the import lifecycle.
+pub const SESSION_IMPORT_MSG_IMPORTED_SESSION: str = "Imported session"
+pub const SESSION_IMPORT_MSG_UPDATE_HOST: str = "Update {host} to import its sessions."
+pub const SESSION_IMPORT_MSG_NO_MODEL: str = "No model is available for {agent}. Check the agent in Settings."
+pub const SESSION_IMPORT_MSG_CHOOSE_PROJECT: str = "Choose a project for sessions whose folder no longer exists."
+pub const SESSION_IMPORT_MSG_NO_IMPORTED: str = "No sessions could be imported."
+pub const SESSION_IMPORT_MSG_IMPORTED_ONE: str = "Imported # session."
+pub const SESSION_IMPORT_MSG_IMPORTED_MANY: str = "Imported # sessions."
+pub const SESSION_IMPORT_MSG_OFFLINE: str = "The desktop's own server is not connected. Your change was not saved."
+pub const SESSION_IMPORT_MSG_PROJECT_NOT_FOUND: str = "Project not found."
+pub const SESSION_IMPORT_MSG_THREAD_EXISTS: str = "Thread already exists."
+pub const SESSION_IMPORT_MSG_PERMISSION_DENIED: str = "Permission denied."
+pub const SESSION_IMPORT_MSG_CONNECTION_CHANGED: str = "The connection changed before the import finished."
+
+/// Negotiated descriptor capabilities used by import actions.
+@derive(Copy)
+pub struct SessionImportCapabilities {
+    pub session_import: bool = false
+    pub project_command_results: bool = false
+}
+
+/// One transcript candidate returned by `listImportableSessions`.
+/// Absent optional fields are represented by empty strings; all required ids
+/// and paths remain non-empty.
+pub struct ImportableSession {
+    pub id: str
+    pub agent_kind: str
+    pub provider_session_id: str
+    pub path: str
+    pub cwd: str = ""
+    pub started_at: str = ""
+    pub updated_at: str = ""
+    pub preview: str = ""
+    pub title: str = ""
+    pub model: str = ""
+    pub cwd_exists: bool = true
+}
+
+pub struct ImportSessionFacets {
+    pub agent_kinds: Vec<str> = []
+    pub folders: Vec<str> = []
+}
+
+pub struct ImportableSessionListing {
+    pub sessions: Vec<ImportableSession> = []
+    pub facets: ImportSessionFacets = ImportSessionFacets {}
+    pub truncated: bool = false
+    pub superseded: bool = false
+}
+
+pub const SESSION_IMPORT_PROJECT_RESULT_HEADER: str = "x-poracode-project-command-result"
+pub const SESSION_IMPORT_PROJECT_RESULT_BOUNDED: str = "bounded-v1"
+pub const SESSION_IMPORT_PROJECT_COMMAND_PATH: str = "/api/projects/command"
+
+priv fn session_import_sees_version_one(row: std.json.Cursor, key: str) -> bool fails { std.json.Bad } {
+    let .Some(section) = row.get_field(key)? else { return false }
+    if !(section.kind()? is .Object) { return false }
+    let .Some(versions) = section.get_field("versions")? else { return false }
+    if !(versions.kind()? is .Array) { return false }
+    let list = versions
+    while list.next_elem()? is .Some(item) {
+        if item.kind()? is .Number {
+            let value: u64 = item.as_u64()?
+            if value == 1 { return true }
+        }
+    }
+    false
+}
+
+/// Read the import capability gates from an environment `capabilities`
+/// object. Non-object or missing sections fail closed.
+pub fn session_import_capabilities_from_caps(caps: std.json.Cursor) -> SessionImportCapabilities
+    fails { std.json.Bad } {
+    if !(caps.kind()? is .Object) { return SessionImportCapabilities {} }
+    SessionImportCapabilities {
+        session_import: session_import_sees_version_one(caps, "sessionImport")?
+        project_command_results: session_import_sees_version_one(caps, "projectCommandResults")?
+    }
+}
+
+priv fn session_import_environment_capabilities(raw: str) -> SessionImportCapabilities fails { std.json.Bad } {
+    let row = std.json.Cursor.new(raw)
+    if !(row.kind()? is .Object) { return SessionImportCapabilities {} }
+    let .Some(caps) = row.get_field("capabilities")? else { return SessionImportCapabilities {} }
+    session_import_capabilities_from_caps(caps)?
+}
+
+/// Read the import gates from the host's raw environment descriptor. Malformed
+/// or absent descriptors fail closed and never enable an import capability.
+pub fn session_import_capabilities_from_environment(raw: str) -> SessionImportCapabilities {
+    let parsed: Option<SessionImportCapabilities> = try session_import_environment_capabilities(raw)
+    parsed ?? SessionImportCapabilities {}
+}
+
+priv fn session_import_optional_string(row: std.json.Cursor, key: str) -> str fails { std.json.Bad, Rejection } {
+    let .Some(field) = row.get_field(key)? else { return "" }
+    if field.kind()? is .Null { fail .Invalid }
+    let value = field.as_str()?
+    move value
+}
+
+priv fn session_import_optional_label(row: std.json.Cursor, key: str) -> str fails { std.json.Bad, Rejection } {
+    let .Some(field) = row.get_field(key)? else { return "" }
+    if field.kind()? is .Null { fail .Invalid }
+    let value = field.as_str()?
+    if value.is_empty() { fail .Invalid }
+    move value
+}
+
+priv fn session_import_wire_session(row: std.json.Cursor) -> ImportableSession fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let preview = row.field("preview")?.as_str()?
+    let updated_at = row.field("updatedAt")?.as_str()?
+    let cwd_exists = row.field("cwdExists")?.as_bool()?
+    ImportableSession {
+        id: required(row, "id")?
+        agent_kind: required(row, "agentKind")?
+        provider_session_id: required(row, "providerSessionId")?
+        path: required(row, "path")?
+        cwd: session_import_optional_string(row, "cwd")?
+        started_at: session_import_optional_string(row, "startedAt")?
+        updated_at: move updated_at
+        preview: move preview
+        title: session_import_optional_label(row, "title")?
+        model: session_import_optional_label(row, "model")?
+        cwd_exists
+    }
+}
+
+priv fn session_import_wire_string_list(row: std.json.Cursor) -> Vec<str> fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Array) { fail .Invalid }
+    let out: Vec<str> = []
+    let list = row
+    while list.next_elem()? is .Some(item) {
+        if !(item.kind()? is .Str) { fail .Invalid }
+        out.push(item.as_str()?)
+    }
+    move out
+}
+
+/// Decode the authoritative `listImportableSessions` result. Truncation and
+/// supersession are explicit host facts, never inferred from an empty page.
+pub fn session_import_decode_listing(data: str) -> ImportableSessionListing
+    fails { std.json.Bad, Rejection } {
+    if data.len() > 67108864 { fail .Limit }
+    let row = std.json.Cursor.new(data)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let sessions: Vec<ImportableSession> = []
+    let list = row.field("sessions")?
+    if !(list.kind()? is .Array) { fail .Invalid }
+    while list.next_elem()? is .Some(item) {
+        if sessions.len() >= 100000 { fail .Limit }
+        sessions.push(session_import_wire_session(item)?)
+    }
+    let facets_row = row.field("facets")?
+    if !(facets_row.kind()? is .Object) { fail .Invalid }
+    let facets = ImportSessionFacets {
+        agent_kinds: session_import_wire_string_list(facets_row.field("agentKinds")?)?
+        folders: session_import_wire_string_list(facets_row.field("folders")?)?
+    }
+    let truncated = row.field("truncated")?.as_bool()?
+    let superseded = false
+    if row.get_field("superseded")? is .Some(flag) {
+        if flag.kind()? is .Null { fail .Invalid }
+        if !flag.as_bool()? { fail .Invalid }
+        superseded = true
+    }
+    ImportableSessionListing { sessions: move sessions, facets: move facets, truncated, superseded }
+}
+
+/// Build the optimistic filter payload; empty arguments omit host filters.
+pub fn session_import_list_payload(agent_kind: str, folder: str, query: str) -> str {
+    let out = "{"
+    if !agent_kind.is_empty() {
+        out.push("\"agentKind\":${std.json.encode(agent_kind)}")
+    }
+    if !folder.is_empty() {
+        if out.len() > 1 { out.push(",") }
+        out.push("\"cwd\":${std.json.encode(folder)}")
+    }
+    if !trim_js(query).is_empty() {
+        if out.len() > 1 { out.push(",") }
+        out.push("\"query\":${std.json.encode(query)}")
+    }
+    out.push("}")
+    move out
+}
+
+/// The single search predicate shared by the host scanner and the panel.
+pub fn session_import_matches_query(session: ImportableSession, query: str) -> bool {
+    let needle = std.text.lower(trim_js(query))
+    if needle.is_empty() { return true }
+    if !session.title.is_empty() && std.text.lower(session.title).contains(needle) { return true }
+    if std.text.lower(session.preview).contains(needle) { return true }
+    !session.cwd.is_empty() && std.text.lower(session.cwd).contains(needle)
+}
+
+priv fn session_import_thread_imported_path(config_json: str) -> str fails { std.json.Bad } {
+    let config = std.json.Cursor.new(config_json)
+    if !(config.kind()? is .Object) { return "" }
+    let .Some(imported) = config.get_field("importedFrom")? else { return "" }
+    if !(imported.kind()? is .Object) { return "" }
+    let .Some(path) = imported.get_field("path")? else { return "" }
+    if !(path.kind()? is .Str) { return "" }
+    path.as_str()?
+}
+
+priv fn session_import_thread_provider_session(session_ref_json: str) -> str fails { std.json.Bad } {
+    let reference = std.json.Cursor.new(session_ref_json)
+    if !(reference.kind()? is .Object) { return "" }
+    let .Some(id) = reference.get_field("providerSessionId")? else { return "" }
+    if !(id.kind()? is .Str) { return "" }
+    id.as_str()?
+}
+
+/// Match an existing thread by transcript path or by the session identity the
+/// thread resumes. Empty strings never match as an identity.
+pub fn session_import_thread_matches(
+    session: ImportableSession,
+    thread_agent_kind: str,
+    config_json: str,
+    session_ref_json: str,
+) -> bool {
+    let imported: Option<str> = try session_import_thread_imported_path(config_json)
+    if imported is .Some(value) && !value.is_empty() && value == session.path { return true }
+    if thread_agent_kind != session.agent_kind || session.provider_session_id.is_empty() { return false }
+    let provider: Option<str> = try session_import_thread_provider_session(session_ref_json)
+    provider is .Some(value) && value == session.provider_session_id
+}
+
+/// Trim a transcript title to 60 UTF-16 code units, matching JS truncation
+/// without splitting a UTF-8 scalar, with `"Imported session"` fallback.
+pub fn session_import_title(session: ImportableSession) -> str {
+    let source = if !session.title.is_empty() { session.title.clone() } else { session.preview.clone() }
+    let title = trim_js(source)
+    if title.is_empty() { return SESSION_IMPORT_MSG_IMPORTED_SESSION.clone() }
+    let units = 0u64
+    let end = 0u64
+    let at = 0u64
+    let truncated = false
+    while at < title.len() {
+        let decoded = std.text.decode_char(title, at)
+        let width = if decoded.c > 65535u32 { 2u64 } else { 1u64 }
+        if units + width > 60u64 {
+            truncated = true
+            break
+        }
+        units += width
+        at += decoded.len
+        end = at
+    }
+    if !truncated { return title.clone() }
+    let prefix = title[0..end].clone()
+    "${prefix}…"
+}
+
+pub fn session_import_row_heading(session: ImportableSession) -> str {
+    if !session.title.is_empty() { return session.title.clone() }
+    if !session.preview.is_empty() { return session.preview.clone() }
+    session.provider_session_id.clone()
+}
+
+pub fn session_import_row_show_preview(session: ImportableSession) -> bool {
+    !session.title.is_empty() && !session.preview.is_empty() && session.preview != session.title
+}
+
+pub fn session_import_cwd_is_windows(cwd: str) -> bool {
+    if cwd.len() >= 3 {
+        let first = cwd.byte(0)
+        let letter = (first >= 65 && first <= 90) || (first >= 97 && first <= 122)
+        let slash = cwd.byte(2) == 47 || cwd.byte(2) == 92
+        if letter && cwd.byte(1) == 58 && slash { return true }
+    }
+    cwd.len() >= 2 && cwd.byte(0) == 92 && cwd.byte(1) == 92
+}
+
+/// Match `projectIdentity.normalizePath`: Windows separators and trailing
+/// slashes collapse, UNC roots keep their double slash, and drives keep `C:/`.
+priv fn session_import_normalize_path(path: str, case_insensitive: bool, windows: bool) -> str {
+    let source = if windows { path.replace("\\", "/") } else { path.clone() }
+    let unc = windows && source.starts_with("//") && !source.starts_with("///")
+    let out = ""
+    let i = 0u64
+    while i < source.len() {
+        if source.byte(i) == 47 {
+            out.push("/")
+            i += 1
+            while i < source.len() && source.byte(i) == 47 { i += 1 }
+        } else {
+            let start = i
+            while i < source.len() && source.byte(i) != 47 { i += 1 }
+            out.push(source[start..i])
+        }
+    }
+    let normalized = out.clone()
+    if unc { normalized = "/${out}" }
+    let drive_root = windows && normalized.len() == 3 && normalized.byte(2) == 47 &&
+        normalized.byte(1) == 58 &&
+        ((normalized.byte(0) >= 65 && normalized.byte(0) <= 90) ||
+         (normalized.byte(0) >= 97 && normalized.byte(0) <= 122))
+    if normalized.len() > 1 && !drive_root {
+        let end = normalized.len()
+        while end > 1 && normalized.byte(end - 1) == 47 { end -= 1 }
+        if end < normalized.len() { normalized = normalized[0..end].clone() }
+    }
+    if case_insensitive { normalized = std.text.lower(normalized) }
+    move normalized
+}
+
+pub fn session_import_cwd_location_key(cwd: str, case_insensitive_posix: bool) -> str {
+    if session_import_cwd_is_windows(cwd) {
+        return "windows:${session_import_normalize_path(cwd, true, true)}"
+    }
+    "posix:${session_import_normalize_path(cwd, case_insensitive_posix, false)}"
+}
+
+/// Location identity for a project row, excluding owning-host prefix because
+/// import always scopes projects to the selected host.
+pub fn session_import_project_location_key(location: str, case_insensitive_posix: bool)
+    -> str fails { std.json.Bad, Rejection } {
+    let place = tree_ops_location(location)?
+    if place.kind == "wsl" {
+        let distro = std.text.lower(trim_js(place.distro))
+        let path = session_import_normalize_path(place.linux_path, false, false)
+        return "wsl:${distro}:${path}"
+    }
+    let windows = place.kind == "windows"
+    let case_insensitive = windows || case_insensitive_posix
+    "${place.kind}:${session_import_normalize_path(place.path, case_insensitive, windows)}"
+}
+
+pub fn session_import_project_matches_cwd(location: str, cwd: str, case_insensitive_posix: bool) -> bool {
+    let parsed: Option<str> = try session_import_project_location_key(location, case_insensitive_posix)
+    let .Some(key) = parsed else { return false }
+    key == session_import_cwd_location_key(cwd, case_insensitive_posix)
+}
+
+priv fn session_import_is_space(c: u32) -> bool {
+    c == 32u32 || (c >= 9u32 && c <= 13u32) || c == 160u32 || c == 5760u32 ||
+        (c >= 8192u32 && c <= 8202u32) || c == 8232u32 || c == 8233u32 ||
+        c == 8239u32 || c == 8287u32 || c == 12288u32 || c == 65279u32
+}
+
+/// Strip `Poracode`/`Lightcode` + whitespace runs + `on` + whitespace runs,
+/// matching the renderer's case-insensitive `desktopTitle` rule.
+pub fn session_import_desktop_title(label: str) -> str {
+    let lower = std.text.lower(label)
+    let brand = if lower.starts_with("poracode") { 8u64 }
+        else if lower.starts_with("lightcode") { 9u64 } else { 0u64 }
+    if brand > 0 && brand < lower.len() {
+        let at = brand
+        let before = at
+        while at < lower.len() {
+            let decoded = std.text.decode_char(lower, at)
+            if !session_import_is_space(decoded.c) { break }
+            at += decoded.len
+        }
+        if at > before && at + 2 < lower.len() && lower[at..at + 2] == "on" {
+            let after = at + 2
+            let stop = after
+            while stop < lower.len() {
+                let decoded = std.text.decode_char(lower, stop)
+                if !session_import_is_space(decoded.c) { break }
+                stop += decoded.len
+            }
+            if stop > after && stop < label.len() {
+                return label[stop..label.len()].clone()
+            }
+        }
+    }
+    label.clone()
+}
+
+/// Host label used by update notices; paired hosts strip the brand prefix.
+/// A recorded host label also names a direct paired connection whose rows do
+/// not carry a local projection key.
+pub fn session_import_host_name(host_key: Option<str>, paired_label: str) -> str {
+    if !paired_label.is_empty() { return session_import_desktop_title(paired_label) }
+    if host_key is .None { return "Local" }
+    let .Some(key) = host_key else { return "Local" }
+    key.clone()
+}
+
+pub fn session_import_update_host_message(host: str) -> str {
+    "Update $host to import its sessions."
+}
+
+pub fn session_import_no_model_message(agent: str) -> str {
+    "No model is available for $agent. Check the agent in Settings."
+}
+
+pub fn session_import_imported_message(count: u64) -> str {
+    if count == 1u64 { "Imported 1 session." } else { "Imported $count sessions." }
+}
+
+pub fn session_import_import_button_label(count: u64) -> str {
+    if count == 1u64 { "Import 1 session" } else { "Import $count sessions" }
+}
+
+pub fn session_import_count_label(count: u64, selected: bool) -> str {
+    if selected { return "$count selected" }
+    if count == 1u64 { "1 session" } else { "$count sessions" }
+}
+
+/// Map host failure codes like the shared renderer error catalog, preferring
+/// host-provided display text only when the code has no explicit translation.
+pub fn session_import_error_message(code: str, message: str) -> str {
+    match code {
+        "project_not_found" => SESSION_IMPORT_MSG_PROJECT_NOT_FOUND.clone()
+        "thread_already_exists" => SESSION_IMPORT_MSG_THREAD_EXISTS.clone()
+        "permission_denied" | "permission-denied" | "forbidden" => SESSION_IMPORT_MSG_PERMISSION_DENIED.clone()
+        _ => {
+            if !message.is_empty() { return message.clone() }
+            match code {
+                "session_import_unsupported" => "This agent does not support importing sessions."
+                "session_import_unknown_transcript" => "This transcript is not in the agent's session store."
+                "session_import_in_progress" => "This session is already being imported."
+                "session_import_changed_on_disk" => "This session changed on disk. Refresh the list and try again."
+                "session_already_imported" => "Session already imported."
+                "session_import_failed" | "invalid_session" | "supervisor_unavailable" => "The session could not be imported."
+                _ => if !code.is_empty() { code.clone() } else { "Request failed." }
+            }
+        }
+    }
+}
+
+pub fn session_import_add_existing_body(path: str) -> str {
+    "{\"kind\":\"add-existing\",\"path\":${std.json.encode(path)}}"
+}
+
+pub fn session_import_project_command_id(prefix: str, number: u64) -> str {
+    "$prefix-$number"
+}
+
+pub fn session_import_import_thread_path(thread_id: str) -> str {
+    "/api/threads/${encode_param(thread_id)}/command"
+}
+
+pub fn session_import_import_thread_body(
+    session: ImportableSession,
+    project_id: str,
+    model: str,
+    title: str,
+) -> str {
+    let out = "{\"kind\":\"import-session\""
+    out.push(",\"projectId\":${std.json.encode(project_id)}")
+    out.push(",\"agentKind\":${std.json.encode(session.agent_kind)}")
+    out.push(",\"model\":${std.json.encode(model)}")
+    out.push(",\"title\":${std.json.encode(title)}")
+    out.push(",\"path\":${std.json.encode(session.path)}")
+    out.push(",\"providerSessionId\":${std.json.encode(session.provider_session_id)}")
+    out.push("}")
+    move out
+}
+
+priv fn session_import_project_response_id_inner(data: str) -> str fails { std.json.Bad } {
+    let row = std.json.Cursor.new(data)
+    if !(row.kind()? is .Object) { return "" }
+    let .Some(project) = row.get_field("project")? else { return "" }
+    if project.kind()? is .Null { return "" }
+    if !(project.kind()? is .Object) { return "" }
+    let .Some(id) = project.get_field("id")? else { return "" }
+    if !(id.kind()? is .Str) { return "" }
+    id.as_str()?
+}
+
+/// Extract the affected project id from either the legacy or bounded
+/// project-command response. Absence is a failure, never a guessed id.
+pub fn session_import_project_response_id(data: str) -> Option<str> {
+    let parsed: Option<str> = try session_import_project_response_id_inner(data)
+    let .Some(id) = parsed else { return .None }
+    if id.is_empty() { return .None }
+    .Some(move id)
+}
+
+priv fn session_import_thread_response_ok_inner(data: str) -> bool fails { std.json.Bad } {
+    let row = std.json.Cursor.new(data)
+    if !(row.kind()? is .Object) { return false }
+    let .Some(ok) = row.get_field("ok")? else { return false }
+    if !(ok.kind()? is .Bool) { return false }
+    ok.as_bool()?
+}
+
+/// `thread-command` for import acknowledges `{ok:true}` only.
+pub fn session_import_thread_response_ok(data: str) -> bool {
+    let parsed: Option<bool> = try session_import_thread_response_ok_inner(data)
+    parsed is .Some(true)
+}
+
+/// Windows/UNC and POSIX folder display helpers matching the import row.
+pub fn session_import_folder_basename(path: str) -> str {
+    if path.is_empty() { return "" }
+    let end = path.len()
+    while end > 0 && (path.byte(end - 1) == 47 || path.byte(end - 1) == 92) { end -= 1 }
+    if end == 0 { return path.clone() }
+    let mut_at = end
+    while mut_at > 0 {
+        let byte = path.byte(mut_at - 1)
+        if byte == 47 || byte == 92 { break }
+        mut_at -= 1
+    }
+    path[mut_at..end].clone()
+}
+
+pub fn session_import_compact_folder(path: str) -> str {
+    if path.is_empty() { return "" }
+    let parts: Vec<str> = []
+    let mut_i = 0u64
+    while mut_i < path.len() {
+        while mut_i < path.len() && (path.byte(mut_i) == 47 || path.byte(mut_i) == 92) { mut_i += 1 }
+        if mut_i >= path.len() { break }
+        let start = mut_i
+        while mut_i < path.len() && path.byte(mut_i) != 47 && path.byte(mut_i) != 92 { mut_i += 1 }
+        parts.push(path[start..mut_i].clone())
+    }
+    if parts.len() <= 2 { return path.clone() }
+    let first = parts[parts.len() - 2].clone()
+    let second = parts[parts.len() - 1].clone()
+    "…/${first}/${second}"
+}

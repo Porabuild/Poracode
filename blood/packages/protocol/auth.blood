@@ -21,7 +21,11 @@ pub struct Environment {
     pub runtime_notices: bool = false
     pub terminal_input: bool
     pub terminal_sync: u64
+    pub bounded_catalog_changes: bool = false
+    pub cross_host_read_relay: bool = false
     pub tool_presentation: str
+    pub session_import: bool = false
+    pub project_command_results: bool = false
 }
 
 pub struct Tokens {
@@ -76,9 +80,22 @@ pub fn environment(text: str) -> Environment fails { Rejection, std.json.Bad } {
     let automation_options=false
     let selection = false
     let input = false
+    let bounded_catalog_changes=false
+    let cross_host_read_relay=false
+    let session_import=false
+    let project_command_results=false
     let uploads=UploadSupport {}
     if row.opt_field("capabilities")? is .Some(caps) {
         uploads=upload_support(caps)?
+        let import_caps=session_import_capabilities_from_caps(caps)?
+        session_import=import_caps.session_import
+        project_command_results=import_caps.project_command_results
+        if caps.opt_field("boundedCatalogChanges")? is .Some(entry) {
+            bounded_catalog_changes=entry.field("versions")?.decode<Vec<u64>>()?.contains(1)
+        }
+        if caps.opt_field("crossHostReadRelay")? is .Some(entry) {
+            cross_host_read_relay=entry.field("versions")?.decode<Vec<u64>>()?.contains(1)
+        }
         if caps.opt_field("automationOptions")? is .Some(options) {
             automation_options=options.field("versions")?.decode<Vec<u64>>()?.contains(1)
         }
@@ -113,7 +130,8 @@ pub fn environment(text: str) -> Environment fails { Rejection, std.json.Bad } {
     Environment {
         id: required(row, "desktopId")?, label: required(row, "label")?
         version: required(row, "appVersion")?, platform: row.str_or("platform", "")?
-        uploads,bounded,browser_forward,catalog_mutations,flat_thread_reorder,automation_options, thread_forks: forks, runtime_selection: selection, runtime_notices: notices, mode: row.str_or("hostMode", "")?, scopes: move scopes, terminal_sync: sync, terminal_input: input
+        uploads,bounded,browser_forward,catalog_mutations,flat_thread_reorder,automation_options, thread_forks: forks, runtime_selection: selection, runtime_notices: notices, mode: row.str_or("hostMode", "")?, scopes: move scopes, terminal_sync: sync, terminal_input: input, session_import, project_command_results
+        bounded_catalog_changes, cross_host_read_relay
         tool_presentation: field_json(row, "toolPresentation")?
     }
 }

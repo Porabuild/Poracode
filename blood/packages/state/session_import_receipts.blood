@@ -1,0 +1,141 @@
+namespace state
+
+priv fn session_import_actions_poll_thread(
+    mut a: SessionImportActions,
+    mut c: Connection,
+    bi: u64,
+    item: SessionImportActionItem,
+) -> bool {
+    if !item.authority.matches(c) {
+        let message = protocol.SESSION_IMPORT_MSG_CONNECTION_CHANGED.clone()
+        session_import_actions_complete_failure(mut a, bi, item, message, "", "", true, "connection_changed")
+        return true
+    }
+    let .Some(reply) = c.receipt(item.thread_token) else { return false }
+    if reply.ok() {
+        if !protocol.session_import_thread_response_ok(reply.data) {
+            let message = "The session could not be imported."
+            session_import_actions_complete_failure(mut a, bi, item, message, "", "", true, "invalid_response")
+            return true
+        }
+        session_import_actions_complete_success(mut a, bi, item.thread_id, true, true)
+        return true
+    }
+    let code = reply.error.clone()
+    let message = session_import_actions_reply_message(reply)
+    if code == "thread_already_exists" &&
+        !session_import_actions_uncertain_thread(a, item.claim_key).is_empty() {
+        session_import_actions_complete_success(mut a, bi, item.thread_id, true, true)
+        return true
+    }
+    let ambiguous = reply.possibly_applied()
+    let msgid = if code == "thread_already_exists" {
+        protocol.SESSION_IMPORT_MSG_THREAD_EXISTS.clone()
+    } else if code == "project_not_found" {
+        protocol.SESSION_IMPORT_MSG_PROJECT_NOT_FOUND.clone()
+    } else { "" }
+    session_import_actions_complete_failure(mut a, bi, item, message, msgid, "", ambiguous, code)
+    true
+}
+
+priv fn session_import_actions_pump(mut a: SessionImportActions, mut c: Connection) {
+    let progressed = true
+    while progressed {
+        progressed = false
+        let count = a.batches.len()
+        for bi in 0..count {
+            if a.batches[bi].done { continue }
+            let .Some(item) = a.batches[bi].current.clone() else {
+                if a.batches[bi].cursor >= a.batches[bi].input.sessions.len() {
+                    a.batches[bi].done = true
+                    a.batches[bi].refresh_catalog = a.batches[bi].imported > 0
+                    progressed = true
+                    continue
+                }
+                if session_import_actions_begin_session(mut a, mut c, bi) { progressed = true }
+                continue
+            }
+            match item.stage {
+                .Queued => {
+                    a.batches[bi].current = .None
+                    progressed = true
+                }
+                .WaitingClaim => {
+                    if !session_import_actions_claim_active(a, item.claim_key) {
+                        a.batches[bi].current = .None
+                        progressed = true
+                    }
+                }
+                .ProjectPending => {
+                    if session_import_actions_poll_project(mut a, mut c, bi, item) { progressed = true }
+                }
+                .ThreadPending => {
+                    if session_import_actions_poll_thread(mut a, mut c, bi, item) { progressed = true }
+                }
+            }
+        }
+    }
+}
+
+/// Advance every active import batch until it awaits a receipt or completes.
+pub fn SessionImportActions.update(mut a: SessionImportActions, mut c: Connection) {
+    session_import_actions_pump(mut a, mut c)
+}
+
+/// Begin one `importSessions` call. Host presence and descriptor capability
+/// are checked before any RPC; the batch id remains queryable once complete.
+pub fn SessionImportActions.start(
+    mut a: SessionImportActions,
+    mut c: Connection,
+    host: SessionImportHostConfig,
+    input: SessionImportBatchInput,
+) -> u64 {
+    a.next_batch += 1
+    let id = a.next_batch
+    let count = input.sessions.len()
+    a.batches.push(SessionImportBatch { id, input: input.clone(), host: host.clone() })
+    let index = a.batches.len() - 1
+    if !host.connected || c.phase != .Live {
+        let message = protocol.SESSION_IMPORT_MSG_OFFLINE.clone()
+        session_import_actions_notice(mut a, .Danger, message,
+            protocol.SESSION_IMPORT_MSG_OFFLINE.clone(), "", 0, "host_offline")
+        a.batches[index].failed = count
+        a.batches[index].done = true
+        return id
+    }
+    if !host.session_import {
+        let host_name = protocol.session_import_host_name(host.host_key, host.label)
+        let message = protocol.session_import_update_host_message(host_name)
+        session_import_actions_notice(mut a, .Danger, message,
+            protocol.SESSION_IMPORT_MSG_UPDATE_HOST.clone(), host_name, 0, "session_import_unsupported")
+        a.batches[index].failed = count
+        a.batches[index].done = true
+        return id
+    }
+    session_import_actions_pump(mut a, mut c)
+    id
+}
+
+/// Release any in-flight receipts for the current authority and clear local
+/// batches while retaining uncertain thread ids for a safe retry.
+pub fn SessionImportActions.dispose(mut a: SessionImportActions, mut c: Connection) {
+    let count = a.batches.len()
+    for i in 0..count {
+        let .Some(item) = a.batches[i].current.clone() else { continue }
+        if item.authority.matches(c) {
+            if item.project_token != 0 || item.thread_token != 0 {
+                // A released request may still reach the host, so retain its
+                // candidate id for the next retry's exists reconciliation.
+                session_import_actions_set_uncertain(mut a, item.claim_key, item.thread_id)
+            }
+            if item.project_token != 0 { c.release_read(item.project_token) }
+            if item.thread_token != 0 { c.release_read(item.thread_token) }
+        }
+    }
+    a.batches.clear()
+    a.claims.clear()
+}
+
+pub fn SessionImportActions.clear_uncertain(mut a: SessionImportActions) {
+    a.uncertain.clear()
+}

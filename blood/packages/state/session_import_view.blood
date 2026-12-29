@@ -1,0 +1,207 @@
+namespace state
+
+/// Complete derived render model and exact label rules for the parent UI.
+pub fn SessionImportPanel.view(p: SessionImportPanel, c: Connection) -> SessionImportPanelView {
+    let view = SessionImportPanelView { revision: p.revision, filters: p.filters.clone() }
+    let scanning = session_import_panel_scanning(p)
+    let rescanning = session_import_panel_rescanning(p)
+    view.scanning = scanning
+    view.rescanning = rescanning
+    view.has_loaded = p.has_loaded
+    view.host_unsupported = p.host_unsupported
+    view.show_host_update = p.has_loaded && p.host_unsupported
+    view.show_initial_loader = !p.has_loaded && p.initial_loader_shown
+    view.show_refresh_indicator = p.has_loaded && rescanning && p.refresh_indicator_shown
+    let current_key = session_import_panel_scan_key(p)
+    if !p.load_error_message.is_empty() && p.load_error_scan_key == current_key {
+        view.load_error = p.load_error_message.clone()
+        view.has_error_alert = true
+    }
+    if p.host_unsupported && p.has_loaded {
+        // The host-update empty state owns the whole surface.
+        return move view
+    }
+    let resolved = session_import_panel_resolved(p, c)
+    let visible_resolved: Vec<SessionImportResolved> = []
+    if !p.hide_imported {
+        for i in 0..resolved.len() { visible_resolved.push(SessionImportResolved {
+            session: resolved[i].session.clone(), imported_thread_id: resolved[i].imported_thread_id.clone()
+        }) }
+    } else {
+        for i in 0..resolved.len() {
+            if resolved[i].imported_thread_id is .None {
+                visible_resolved.push(SessionImportResolved {
+                    session: resolved[i].session.clone(), imported_thread_id: .None
+                })
+            }
+        }
+    }
+    let imported_count = 0u64
+    for i in 0..resolved.len() {
+        if resolved[i].imported_thread_id is .Some(_) { imported_count += 1 }
+    }
+    let visible: Vec<SessionImportResolved> = []
+    let importable: Vec<SessionImportResolved> = []
+    for i in 0..visible_resolved.len() {
+        visible.push(SessionImportResolved {
+            session: visible_resolved[i].session.clone(), imported_thread_id: visible_resolved[i].imported_thread_id.clone()
+        })
+        if visible_resolved[i].imported_thread_id is .None {
+            importable.push(SessionImportResolved {
+                session: visible_resolved[i].session.clone(), imported_thread_id: .None
+            })
+        }
+    }
+    view.base_count = p.sessions.len()
+    view.visible_count = visible.len()
+    view.importable_count = importable.len()
+    let selected_count = 0u64
+    for i in 0..importable.len() {
+        if p.selected.contains(importable[i].session.id.clone()) { selected_count += 1 }
+    }
+    view.selected_count = selected_count
+    view.all_selected = importable.len() > 0 && selected_count == importable.len()
+    view.some_selected = selected_count > 0 && !view.all_selected
+    view.hide_imported = p.hide_imported
+    view.hide_imported_visible = imported_count > 0 || p.hide_imported
+    view.active_filters = session_import_has_active_filters(p.filters, p.hide_imported)
+    view.busy = p.busy
+    view.count_label = if selected_count > 0u64 {
+        protocol.session_import_count_label(selected_count, true)
+    } else {
+        protocol.session_import_count_label(visible.len(), false)
+    }
+    view.import_label = if selected_count > 0u64 {
+        protocol.session_import_import_button_label(selected_count)
+    } else { protocol.SESSION_IMPORT_LABEL_IMPORT.clone() }
+    view.import_enabled = selected_count > 0u64 && !p.busy && !rescanning
+    view.refresh_disabled = rescanning || p.busy
+    view.select_all_disabled = importable.len() == 0 || p.busy
+    view.clear_selection_disabled = p.busy
+    view.list_visible = p.sessions.len() > 0 || view.active_filters
+
+    // Cross-filtered facets and agent/folder options.
+    let active_facets = if p.is_complete {
+        session_import_compute_facets(
+            p.sessions, p.filters.agent_kind, p.filters.folder, p.windows)
+    } else { p.facets.clone() }
+    view.active_facets = active_facets.clone()
+    view.agent_options.push(SessionImportOption { id: protocol.SESSION_IMPORT_ALL.clone(), label: protocol.SESSION_IMPORT_LABEL_ALL_AGENTS.clone() })
+    for i in 0..active_facets.agent_kinds.len() {
+        let kind = active_facets.agent_kinds[i].clone()
+        view.agent_options.push(SessionImportOption {
+            id: kind.clone(), label: session_import_panel_agent_label(c, kind), icon_kind: kind
+        })
+    }
+    view.folder_options.push(SessionImportOption { id: protocol.SESSION_IMPORT_ALL.clone(), label: protocol.SESSION_IMPORT_LABEL_ALL_FOLDERS.clone() })
+    for i in 0..active_facets.folders.len() {
+        let folder = active_facets.folders[i].clone()
+        view.folder_options.push(SessionImportOption {
+            id: folder.clone(), label: session_import_folder_basename(folder), detail: folder
+        })
+    }
+
+    let projects = session_import_panel_host_projects(p, c)
+    view.projects_available = !projects.is_empty()
+    view.effective_project_id = session_import_panel_effective_project_id(p, c)
+    for i in 0..projects.len() {
+        let project = projects[i]
+        view.projects.push(SessionImportProjectOption {
+            id: project.id.clone(), name: project.name.clone(), detail: session_import_panel_project_detail(project)
+        })
+    }
+
+    let has_missing_folder = false
+    for i in 0..visible.len() {
+        let item = visible[i]
+        let session = item.session.clone()
+        let missing = !session.cwd.is_empty() && !session.cwd_exists
+        if item.imported_thread_id is .None && (session.cwd.is_empty() || !session.cwd_exists) {
+            has_missing_folder = true
+        }
+        let folder_display = if session.cwd.is_empty() {
+            protocol.SESSION_IMPORT_LABEL_UNKNOWN_FOLDER.clone()
+        } else {
+            protocol.session_import_compact_folder(session.cwd)
+        }
+        view.visible.push(SessionImportRowView {
+            heading: protocol.session_import_row_heading(session)
+            show_preview: protocol.session_import_row_show_preview(session)
+            agent_label: session_import_panel_agent_label(c, session.agent_kind)
+            folder_display
+            folder_title: session.cwd.clone()
+            missing_folder: missing
+            imported_thread_id: item.imported_thread_id.clone()
+            selected: p.selected.contains(session.id.clone())
+            busy: p.busy
+            updated_at: session.updated_at.clone()
+            session
+        })
+    }
+    view.has_missing_folder = has_missing_folder
+    let visible_empty = view.visible.len() == 0
+    if visible_empty {
+        if view.has_error_alert {
+            // The alert owns the surface; no empty state is rendered.
+        } else if session_import_is_unfiltered(p.filters) && !p.hide_imported && p.sessions.len() == 0 {
+            view.show_empty_no_sessions = true
+        } else {
+            view.show_empty_no_match = true
+            view.empty_clear_filters = view.active_filters
+        }
+    }
+    view.show_truncated_note = p.truncated && view.visible.len() > 0
+    move view
+}
+
+/// Start an import of the currently selected visible rows through the action
+/// engine. Returns 0 when nothing is selected or an import/scan is active.
+pub fn SessionImportPanel.begin_import(
+    mut p: SessionImportPanel,
+    mut cache: SessionImportCache,
+    mut c: Connection,
+    mut a: SessionImportActions,
+    host: SessionImportHostConfig,
+    now_ms: u64,
+) -> u64 {
+    let _ = p.update(mut cache, mut c, now_ms)
+    if p.busy || session_import_panel_rescanning(p) { return 0 }
+    let selected = session_import_panel_selected_sessions(p, c)
+    if selected.is_empty() { return 0 }
+    let fallback = session_import_panel_effective_project_id(p, c)
+    p.busy = true
+    p.revision += 1
+    let batch = a.start(mut c, host, SessionImportBatchInput {
+        sessions: selected, fallback_project_id: fallback
+    })
+    p.import_batch = batch
+    let _ = p.poll_import(mut a)
+    batch
+}
+
+/// Finish the panel's active import when the engine batch settles, emitting
+/// aggregate success/failure notices and clearing selection exactly once.
+pub fn SessionImportPanel.poll_import(mut p: SessionImportPanel, mut a: SessionImportActions) -> bool {
+    if !p.busy || p.import_batch == 0 { return false }
+    let .Some(result) = a.batch_result(p.import_batch) else { return false }
+    if !result.done { return false }
+    if result.imported > 0 {
+        let message = protocol.session_import_imported_message(result.imported)
+        a.notices.push(SessionImportNotice {
+            kind: .Success, message
+            msgid: if result.imported == 1u64 { protocol.SESSION_IMPORT_MSG_IMPORTED_ONE.clone() }
+                else { protocol.SESSION_IMPORT_MSG_IMPORTED_MANY.clone() }
+            arg: "", count: result.imported
+        })
+    } else if result.failed > 0 {
+        a.notices.push(SessionImportNotice {
+            kind: .Danger, message: protocol.SESSION_IMPORT_MSG_NO_IMPORTED.clone()
+            msgid: protocol.SESSION_IMPORT_MSG_NO_IMPORTED.clone(), arg: "", count: 0
+        })
+    }
+    p.selected.clear()
+    p.busy = false
+    p.import_batch = 0
+    p.revision += 1
+    true
+}

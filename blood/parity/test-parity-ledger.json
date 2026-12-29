@@ -10823,9 +10823,21 @@
         "keeps Hide imported visible while toggled on even when a filter matches zero imported rows",
         "keeps a complete host unfiltered on Refresh so local filtering remains active"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["session-import-ImportSessionsPanel-1-integration"],
+        "2": ["session-import-ImportSessionsPanel-1-integration"],
+        "3": ["session-import-ImportSessionsPanel-1-integration"],
+        "4": ["session-import-ImportSessionsPanel-1-integration"],
+        "5": ["session-import-ImportSessionsPanel-1-integration"],
+        "6": ["session-import-ImportSessionsPanel-1-integration"],
+        "7": ["session-import-ImportSessionsPanel-1-integration"],
+        "8": ["session-import-ImportSessionsPanel-1-integration"],
+        "9": ["session-import-ImportSessionsPanel-1-integration"],
+        "10": ["session-import-ImportSessionsPanel-1-integration"],
+        "11": ["session-import-ImportSessionsPanel-1-integration"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/sessionImport/importSessionsActions.test.ts",
@@ -10852,9 +10864,29 @@
         "names a paired host that needs an update",
         "keeps only the rows one host owns"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["session-import-importSessionsActions-2-covered"],
+        "2": ["session-import-importSessionsActions-2-covered"],
+        "3": ["session-import-importSessionsActions-2-covered"],
+        "4": ["session-import-importSessionsActions-2-covered"],
+        "5": ["session-import-importSessionsActions-2-covered"],
+        "6": ["session-import-importSessionsActions-2-covered"],
+        "7": ["session-import-importSessionsActions-2-covered"],
+        "8": ["session-import-importSessionsActions-2-covered"],
+        "9": ["session-import-importSessionsActions-2-covered"],
+        "10": ["session-import-importSessionsActions-2-covered"],
+        "11": ["session-import-importSessionsActions-2-covered"],
+        "12": ["session-import-importSessionsActions-2-covered"],
+        "13": ["session-import-importSessionsActions-2-covered"],
+        "14": ["session-import-importSessionsActions-2-covered"],
+        "15": ["session-import-importSessionsActions-2-covered"],
+        "16": ["session-import-importSessionsActions-2-covered"],
+        "17": ["session-import-importSessionsActions-2-covered"],
+        "18": ["session-import-importSessionsActions-2-covered"],
+        "19": ["session-import-importSessionsActions-2-covered"]
+      },
+      "verifiedCases": 19,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/sessionImport/importSessionsPublication.test.ts",
@@ -10867,9 +10899,15 @@
         "keeps a real concurrent client's row when replay rejects after publication",
         "lets the host remove a half import, so a retry cannot duplicate it"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["session-import-importSessionsPublication-3-integration"],
+        "2": ["session-import-importSessionsPublication-3-integration"],
+        "3": ["session-import-importSessionsPublication-3-integration"],
+        "4": ["session-import-importSessionsPublication-3-integration"],
+        "5": ["session-import-importSessionsPublication-3-integration"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/skills/MemorySkillSuggestions.test.tsx",

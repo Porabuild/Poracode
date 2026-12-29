@@ -1,0 +1,55 @@
+/// Bounded per-host cache for the latest unfiltered import listing. It lets a
+/// returning panel paint cached rows immediately while the fresh scan runs,
+/// and keeps paired hosts from sharing entries.
+namespace state
+
+pub const SESSION_IMPORT_CACHE_MAX_HOSTS: u64 = 16
+
+pub struct SessionImportCacheEntry {
+    pub key: str
+    pub listing: protocol.ImportableSessionListing = protocol.ImportableSessionListing {}
+}
+
+pub struct SessionImportCache {
+    priv entries: Vec<SessionImportCacheEntry> = []
+}
+
+pub fn SessionImportCache.new() -> SessionImportCache { SessionImportCache {} }
+
+priv fn session_import_cache_index(cache: SessionImportCache, key: str) -> Option<u64> {
+    for i in 0..cache.entries.len() {
+        if cache.entries[i].key == key { return .Some(i) }
+    }
+    .None
+}
+
+/// Return a cached listing and refresh its LRU recency.
+pub fn SessionImportCache.get(mut cache: SessionImportCache, key: str) -> Option<protocol.ImportableSessionListing> {
+    let .Some(index) = session_import_cache_index(cache, key) else { return .None }
+    let .Some(entry) = cache.entries.try_remove(index) else { return .None }
+    let result = entry.listing.clone()
+    cache.entries.push(move entry)
+    .Some(move result)
+}
+
+pub fn SessionImportCache.set(
+    mut cache: SessionImportCache,
+    key: str,
+    listing: protocol.ImportableSessionListing,
+) {
+    if session_import_cache_index(cache, key) is .Some(index) {
+        let _ = cache.entries.try_remove(index)
+    }
+    cache.entries.push(SessionImportCacheEntry { key: key.clone(), listing: listing.clone() })
+    while cache.entries.len() > SESSION_IMPORT_CACHE_MAX_HOSTS {
+        let _ = cache.entries.try_remove(0)
+    }
+}
+
+pub fn SessionImportCache.clear(mut cache: SessionImportCache) {
+    cache.entries.clear()
+}
+
+pub fn SessionImportCache.len(cache: SessionImportCache) -> u64 {
+    cache.entries.len()
+}

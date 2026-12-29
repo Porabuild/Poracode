@@ -1,0 +1,167 @@
+namespace state
+
+pub fn SessionImportPanel.set_query(mut p: SessionImportPanel, query: str) -> bool {
+    if p.filters.query == query { return false }
+    p.filters.query = query.clone()
+    p.revision += 1
+    true
+}
+
+pub fn SessionImportPanel.set_agent_kind(mut p: SessionImportPanel, value: str) -> bool {
+    let next = if value.is_empty() { protocol.SESSION_IMPORT_ALL.clone() } else { value.clone() }
+    if p.filters.agent_kind == next { return false }
+    p.filters.agent_kind = move next
+    p.revision += 1
+    true
+}
+
+pub fn SessionImportPanel.set_folder(mut p: SessionImportPanel, value: str) -> bool {
+    let next = if value.is_empty() { protocol.SESSION_IMPORT_ALL.clone() } else { value.clone() }
+    if p.filters.folder == next { return false }
+    p.filters.folder = move next
+    p.revision += 1
+    true
+}
+
+pub fn SessionImportPanel.toggle_hide_imported(mut p: SessionImportPanel) -> bool {
+    p.hide_imported = !p.hide_imported
+    p.revision += 1
+    true
+}
+
+pub fn SessionImportPanel.clear_filters(mut p: SessionImportPanel) -> bool {
+    p.filters = SessionImportFilters {}
+    p.hide_imported = false
+    p.revision += 1
+    true
+}
+
+pub fn SessionImportPanel.refresh(mut p: SessionImportPanel) -> bool {
+    if p.busy || session_import_panel_rescanning(p) { return false }
+    p.refresh_token += 1
+    p.superseded_scan_key = ""
+    p.revision += 1
+    true
+}
+
+pub fn SessionImportPanel.retry(mut p: SessionImportPanel) -> bool {
+    if p.busy { return false }
+    p.refresh_token += 1
+    p.superseded_scan_key = ""
+    p.revision += 1
+    true
+}
+
+pub fn SessionImportPanel.toggle_selected(mut p: SessionImportPanel, id: str, selected: bool) -> bool {
+    let changed = if selected {
+        p.selected.insert(id.clone())
+    } else {
+        p.selected.remove(id.clone())
+    }
+    if changed { p.revision += 1 }
+    changed
+}
+
+pub fn SessionImportPanel.clear_selected(mut p: SessionImportPanel) -> bool {
+    if p.selected.len() == 0 { return false }
+    p.selected.clear()
+    p.revision += 1
+    true
+}
+
+pub fn SessionImportPanel.set_project(mut p: SessionImportPanel, project_id: str) -> bool {
+    if p.selected_project_id == project_id { return false }
+    p.selected_project_id = project_id.clone()
+    p.revision += 1
+    true
+}
+
+fn session_import_panel_host_projects(p: SessionImportPanel, c: Connection) -> Vec<Project> {
+    let out: Vec<Project> = []
+    for i in 0..c.workspace.projects.len() {
+        let project = c.workspace.projects[i]
+        if session_import_project_belongs_to_host(project, p.host_key) &&
+            !session_import_project_is_home(project) {
+            out.push(project.clone())
+        }
+    }
+    move out
+}
+
+pub fn session_import_panel_effective_project_id(p: SessionImportPanel, c: Connection) -> str {
+    let projects = session_import_panel_host_projects(p, c)
+    for i in 0..projects.len() {
+        if projects[i].id == p.selected_project_id { return projects[i].id.clone() }
+    }
+    if projects.is_empty() { return "" }
+    projects[0].id.clone()
+}
+
+struct SessionImportResolved {
+    session: protocol.ImportableSession
+    imported_thread_id: Option<str> = .None
+}
+
+fn session_import_panel_resolved(p: SessionImportPanel, c: Connection) -> Vec<SessionImportResolved> {
+    let filtered: Vec<SessionImportResolved> = []
+    for i in 0..p.sessions.len() {
+        let session = p.sessions[i]
+        if p.filters.agent_kind != protocol.SESSION_IMPORT_ALL && session.agent_kind != p.filters.agent_kind { continue }
+        if p.filters.folder != protocol.SESSION_IMPORT_ALL &&
+            !session_import_same_folder(session.cwd, p.filters.folder, p.windows) { continue }
+        if !protocol.session_import_matches_query(session, p.filters.query) { continue }
+        let imported = session_import_find_thread_id(session, c.workspace.threads, p.host_key)
+        filtered.push(SessionImportResolved { session: session.clone(), imported_thread_id: move imported })
+    }
+    move filtered
+}
+
+priv fn session_import_panel_visible_resolved(p: SessionImportPanel, c: Connection) -> Vec<SessionImportResolved> {
+    let resolved = session_import_panel_resolved(p, c)
+    if !p.hide_imported { return move resolved }
+    let out: Vec<SessionImportResolved> = []
+    for i in 0..resolved.len() {
+        if resolved[i].imported_thread_id is .None {
+            out.push(SessionImportResolved {
+                session: resolved[i].session.clone(), imported_thread_id: .None
+            })
+        }
+    }
+    move out
+}
+
+/// Selected sessions currently visible and importable, matching "Select all"
+/// and import execution scope exactly.
+pub fn session_import_panel_selected_sessions(
+    p: SessionImportPanel,
+    c: Connection,
+) -> Vec<protocol.ImportableSession> {
+    let visible = session_import_panel_visible_resolved(p, c)
+    let out: Vec<protocol.ImportableSession> = []
+    for i in 0..visible.len() {
+        if visible[i].imported_thread_id is .Some(_) { continue }
+        if p.selected.contains(visible[i].session.id.clone()) {
+            out.push(visible[i].session.clone())
+        }
+    }
+    move out
+}
+
+pub fn session_import_panel_select_all(mut p: SessionImportPanel, c: Connection, selected: bool) -> bool {
+    if !selected {
+        return p.clear_selected()
+    }
+    let visible = session_import_panel_visible_resolved(p, c)
+    let next = Set.new<str>()
+    for i in 0..visible.len() {
+        if visible[i].imported_thread_id is .Some(_) { continue }
+        let _ = next.insert(visible[i].session.id.clone())
+    }
+    if next.len() == p.selected.len() {
+        let same = for id in next.items_view() { if !p.selected.contains(id.clone()) { break false } } else { true }
+        if same { return false }
+    }
+    p.selected = move next
+    p.revision += 1
+    true
+}
