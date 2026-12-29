@@ -1958,8 +1958,8 @@ pub fn reference_inline_images(thread_id: &str, item_id: &str, payload: &mut Val
     );
 }
 
-/// Whether an item of the thread has a tail of the older stream storage. Few
-/// threads do, and without one no item needs its own lookups.
+/// Whether an item of the thread has output after its stored head. Only streams of
+/// more than 256,000 characters do, and without one no item needs its own lookups.
 fn has_stream_tails(conn: &Connection, thread_id: &str) -> OpResult<bool> {
     conn.query_row_cached(
         "SELECT EXISTS(SELECT 1 FROM thread_runtime_item_stream_chunks WHERE thread_id = ?1) \
@@ -1981,6 +1981,7 @@ fn materialize_runtime_items(
 ) -> OpResult<Value> {
     let mut budget = INLINE_IMAGE_RESPONSE_BUDGET;
     let mut items = Vec::with_capacity(rows.len());
+    // For one or two items their own lookups cost no more than this check.
     let include_tails = include_tails && (rows.len() < 3 || has_stream_tails(conn, thread_id)?);
     for row in rows {
         let mut item = runtime_item_value(conn, thread_id, row, include_streams, include_tails)?;
@@ -8005,6 +8006,25 @@ mod tests {
             .map_err(|e| e.to_string())?;
         }
 
+        // A list reads one snapshot and gives it back, also when a row is damaged. An
+        // open transaction of the caller stays open.
+        for (op, params) in [
+            ("read_threads", json!({})),
+            ("read_threads_page", json!({"query": {"limit": 9}})),
+        ] {
+            read_op(&conn, op, params.clone())?;
+            assert!(conn.is_autocommit(), "{op}");
+            conn.execute_batch("BEGIN; UPDATE threads SET session_ref = '{' WHERE id = 't3';")
+                .map_err(|e| e.to_string())?;
+            assert!(read_op(&conn, op, params.clone()).is_err());
+            assert!(!conn.is_autocommit(), "{op}");
+            conn.execute_batch("COMMIT").map_err(|e| e.to_string())?;
+            assert!(read_op(&conn, op, params).is_err());
+            assert!(conn.is_autocommit(), "{op}");
+            conn.execute_batch("UPDATE threads SET session_ref = NULL WHERE id = 't3'")
+                .map_err(|e| e.to_string())?;
+        }
+
         let first = read_op(&conn, "read_threads_page", json!({"query": {"limit": 2}}))?;
         let ids: Vec<&str> = first["threads"]
             .as_array()
@@ -8256,6 +8276,51 @@ mod tests {
             items[1]["streams"]["assistant_text"],
             "[... poracode elided 4 characters of earlier output ...]\ntail"
         );
+
+        // A longer list asks once whether any item has a tail. It must show the same
+        // as each item alone, also when only one of the two tables has rows.
+        for (position, id) in [(2, "plain"), (3, "last")] {
+            insert_item(
+                &conn,
+                id,
+                position,
+                "assistant_message",
+                Some("{}"),
+                r#"{"assistant_text":"text"}"#,
+            )?;
+        }
+        let list_is_complete = || -> Result<(), String> {
+            let params = json!({"threadId": "t1"});
+            let list = read_op(&conn, "read_thread_runtime_items", params)?;
+            for (item, id) in list
+                .as_array()
+                .ok_or("items must be an array")?
+                .iter()
+                .zip(["s1", "legacy", "plain", "last"])
+            {
+                let params = json!({"threadId": "t1", "itemId": id});
+                assert_eq!(
+                    *item,
+                    read_op(&conn, "read_thread_runtime_item", params)?,
+                    "{id}"
+                );
+            }
+            Ok(())
+        };
+        list_is_complete()?;
+        for table in ["state", "chunks"] {
+            conn.execute_batch(&format!(
+                "CREATE TEMP TABLE saved AS SELECT * FROM thread_runtime_item_stream_{table}; \
+                 DELETE FROM thread_runtime_item_stream_{table};"
+            ))
+            .map_err(|e| e.to_string())?;
+            list_is_complete()?;
+            conn.execute_batch(&format!(
+                "INSERT INTO thread_runtime_item_stream_{table} SELECT * FROM saved; \
+                 DROP TABLE saved;"
+            ))
+            .map_err(|e| e.to_string())?;
+        }
         Ok(())
     }
 
@@ -9359,6 +9424,9 @@ mod tests {
                     && !steps.iter().any(|step| step.contains("ORDER BY")),
                 "a common word must not sort every match: {steps:?}"
             );
+            // The filters are columns of the thread, so it comes before the item.
+            let step = |name: &str| steps.iter().position(|step| step.contains(name));
+            assert!(step("SEARCH thread ") < step("SEARCH item "), "{steps:?}");
         }
         seed_thread(&conn)?;
         conn.execute(
