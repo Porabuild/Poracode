@@ -14,7 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { CACHED = 32 };
+enum { CACHED = 64 };
 typedef struct {
     sqlite3 *db;
     uint64_t clock;

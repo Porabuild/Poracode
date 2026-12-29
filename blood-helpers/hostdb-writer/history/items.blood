@@ -37,13 +37,24 @@ priv fn name_attachments(mut payload: hostdb.J) {
     }
 }
 
+// Whether an item of the thread has a tail of the older stream storage. Few
+// threads do, and without one no item needs its own lookups.
+priv fn has_tails(conn: hostdb.Db, thread: str) -> bool needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.cached(r#"SELECT EXISTS(SELECT 1 FROM thread_runtime_item_stream_chunks WHERE thread_id = ?1)
+         OR EXISTS(SELECT 1 FROM thread_runtime_item_stream_state WHERE thread_id = ?1)"#, [.Text(thread)])?
+    defer rows.end()
+    rows.expect()?
+    rows.flag(0)?
+}
+
 // Items with their images put back, all from one snapshot. Each row is freed
 // once its item is made, so that a transcript is not in memory twice.
 pub fn materialize(conn: hostdb.Db, thread: str, move rows: Vec<Row>, parts: Parts) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
     let budget = IMAGE_BUDGET
     let found = hostdb.J.array()
+    let wanted = Parts { tails: parts.tails && (rows.len() < 3 || has_tails(conn, thread)?), ..parts }
     for row in move rows {
-        let item = item_value(conn, thread, row, parts)?
+        let item = item_value(conn, thread, row, wanted)?
         if item.has("payload") {
             let raw = row.payload ?? ""
             let payload = item.lift("payload")

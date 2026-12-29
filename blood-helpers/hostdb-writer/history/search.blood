@@ -27,6 +27,17 @@ priv fn search_after(cursor: str, fingerprint: str) -> Option<i64> {
     if v.is_text("q", fingerprint) && id >= 1 { .Some(id) } else { .None }
 }
 
+// The order is by the row of the search index and not by `doc.id`, which is the
+// same number. The index delivers in this order, so the query ends at its limit.
+// By `doc.id` it reads and sorts every match first.
+// Each combination of filters is a statement of its own that stays cached.
+// SQLite plans with the values of a limit and of a flag, so a cached statement
+// with these as parameters is compiled again each time. The unary plus keeps
+// the search driving the query, whatever index a filter has.
+priv fn hits_sql(project: bool, archived: bool, limit: i64) -> str {
+    let filter = "${if project { " AND +thread.project_id = ?3" } else { "" }}${if archived { "" } else { " AND +thread.archived = 0" }}"
+    "$HITS$filter$HITS_ORDER $limit"
+}
 const HITS: str = r#"SELECT doc.id, doc.thread_id, doc.item_id, thread.project_id, substr(thread.title, 1, 300),
            substr(project.name, 1, 200), thread.archived, item.type,
            snippet(conversation_search_fts, 0, '', '', '…', 42)
@@ -36,8 +47,8 @@ const HITS: str = r#"SELECT doc.id, doc.thread_id, doc.item_id, thread.project_i
            ON item.thread_id = doc.thread_id AND item.item_id = doc.item_id
          JOIN threads AS thread ON thread.id = doc.thread_id
          JOIN projects AS project ON project.id = thread.project_id
-         WHERE conversation_search_fts MATCH ?1 AND doc.id < ?2
-           AND (?3 IS NULL OR thread.project_id = ?3) AND (?4 OR thread.archived = 0)
+         WHERE conversation_search_fts MATCH ?1 AND conversation_search_fts.rowid < ?2"#
+const HITS_ORDER: str = r#"
            AND thread.parent_thread_id IS NULL AND item.parent_item_id IS NULL
            AND item.state = 'completed'
            AND (item.type = 'user_message' OR (item.type = 'assistant_message' AND
@@ -48,7 +59,7 @@ const HITS: str = r#"SELECT doc.id, doc.thread_id, doc.item_id, thread.project_i
                ORDER BY next.position LIMIT 1),
                CASE WHEN thread.active_turn_started_at IS NULL THEN 'user_message' ELSE '' END)
                = 'user_message'))
-         ORDER BY doc.id DESC LIMIT ?5"#
+         ORDER BY conversation_search_fts.rowid DESC LIMIT"#
 
 // A new index or a new way to read a query makes old cursors invalid.
 priv fn asked_for(text: str, project: Option<str>, archived: str) -> str {
@@ -83,7 +94,10 @@ priv fn search_conversations(conn: hostdb.Db, params: hostdb.J) -> hostdb.J need
     let last: Option<i64> = .None
     let more = false
     if !expression.is_empty() {
-        let rows = conn.cached(HITS, [.Text(expression), .Int(after), hostdb.text_or_null(project), hostdb.flag(archived != .Some("false")), .Int(limit + 1)])?
+        let sql = hits_sql(project is .Some(_), archived != .Some("false"), limit + 1)
+        let args: Vec<hostdb.Arg> = [.Text(expression), .Int(after)]
+        if project is .Some(_) { args.push(hostdb.text_or_null(project)) }
+        let rows = conn.cached(sql, args)?
         defer rows.end()
         while rows.next()? {
             let hit = read_hit(rows)?

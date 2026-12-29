@@ -432,21 +432,27 @@ The comparison found 17 defects in the Rust writer, which are fixed there in #19
 
 ### Speed and memory
 
-Medians of nine interleaved runs of `scripts/hostdb_benchmark.py` on an Apple M5 Pro while other work was running. The program has 5,952,099 bytes, and the Rust one 9,061,072.
+Medians of nine interleaved runs of `scripts/hostdb_benchmark.py` on an Apple M5 Pro while other work was running. The Rust writer already has the same faster queries as this one. The program has 5,952,115 bytes, and the Rust one 9,061,072.
 
 | Work                            | Rust ms | Blood ms | Blood / Rust | Rust MiB | Blood MiB |
 | ------------------------------- | ------: | -------: | -----------: | -------: | --------: |
-| handshake                       |     4.5 |      4.5 |         1.00 |        3 |         3 |
-| new database, 83 migrations     |    24.0 |     23.6 |         0.98 |        7 |         7 |
-| open a current database         |     7.6 |      7.2 |         0.95 |        6 |         6 |
-| index 4,000 messages for search |   154.4 |    117.0 |         0.76 |       10 |         9 |
-| 4,000 runtime events            |   103.8 |     76.8 |         0.74 |        8 |         8 |
-| 3,000 settings                  |    64.5 |     65.4 |         1.01 |        7 |         7 |
-| thread list, 2,000 threads      |   177.4 |     45.3 |         0.26 |       20 |        11 |
-| transcript, 6,000 items         |    74.2 |     52.4 |         0.71 |       43 |        33 |
-| transcript pages                |    33.1 |     22.2 |         0.67 |       10 |         9 |
-| conversation search             |    41.3 |     39.8 |         0.96 |       10 |         9 |
-| export a session                |    48.7 |     26.6 |         0.55 |        8 |         8 |
+| handshake                       |    10.2 |      7.2 |         0.71 |        3 |         3 |
+| new database, 83 migrations     |    35.3 |     33.9 |         0.96 |        8 |         7 |
+| open a current database         |    10.6 |     10.3 |         0.97 |        6 |         6 |
+| index 4,000 messages for search |   234.2 |    180.3 |         0.77 |       10 |        10 |
+| 4,000 runtime events            |   144.9 |    115.0 |         0.79 |        9 |         8 |
+| 3,000 settings                  |    87.5 |     90.7 |         1.04 |        7 |         7 |
+| thread list, 2,000 threads      |    46.9 |     30.5 |         0.65 |       23 |        11 |
+| transcript, 6,000 items         |    80.7 |     55.6 |         0.69 |       44 |        33 |
+| transcript pages                |    39.1 |     24.7 |         0.63 |       10 |         9 |
+| conversation search             |    54.2 |     53.9 |         1.00 |       10 |        10 |
+| export a session                |    70.3 |     34.4 |         0.49 |        8 |         8 |
+
+Search reads the index in the order of the results and ends at its limit. In a history of 60,000 messages a common word takes 1 ms, and before it took 200 ms, because SQLite sorted every match. Keep these rules for a repeated query:
+
+- Write a limit and a flag into the SQL text. SQLite plans with their values, so it compiles a cached statement again whenever one of them is bound.
+- Order search results by the row of `conversation_search_fts`, not by the id of the document.
+- Ask once for all threads or items which ones have extra rows, and then read only these.
 
 A JSON object compares up to 16 names one by one and has an ordered index above that. Its names come from tools and imported files. `Map` hashes without a seed, so 40,000 chosen names that collide took seconds.
 

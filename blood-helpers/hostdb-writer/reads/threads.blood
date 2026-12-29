@@ -63,7 +63,16 @@ priv fn thread_value(row: ThreadRow) -> hostdb.J fails { hostdb.Fault } {
 }
 
 priv fn attach_all(conn: hostdb.Db, move threads: Vec<hostdb.J>) -> Vec<hostdb.J> needs { hostdb.Sqlite } fails { hostdb.Fault } {
-    for thread in mut threads { attach_pull_requests(conn, mut thread)? }
+    if threads.is_empty() { return threads }
+    // Most threads have no link, so ask once which ones do.
+    let linked: Set<str> = Set.new()
+    {
+        let rows = conn.cached("SELECT DISTINCT thread_id FROM thread_pull_requests WHERE dismissed = 0 AND typeof(thread_id) = 'text'", [])?
+        defer rows.end()
+        while rows.next()? { let _ = linked.insert(rows.text(0)?) }
+    }
+    if linked.is_empty() { return threads }
+    for thread in mut threads { if linked.contains(thread.text_at("id")) { attach_pull_requests(conn, mut thread)? } }
     threads
 }
 
@@ -94,6 +103,10 @@ priv fn listed_threads(conn: hostdb.Db) -> Vec<hostdb.J> needs { hostdb.Sqlite }
     found
 }
 pub fn threads(conn: hostdb.Db) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    // One snapshot. Otherwise each lookup locks the file again.
+    let own = conn.is_autocommit()
+    if own { conn.begin_deferred()? }
+    defer if own { conn.finish() }
     .Arr(attach_all(conn, listed_threads(conn)?)?)
 }
 
