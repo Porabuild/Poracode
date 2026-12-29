@@ -1,0 +1,304 @@
+/// Connection-bound authoritative status reconciliation for one paired host.
+/// Uses the shared receipt lifecycle (`request_json` / `receipt` /
+/// `release_read`), session scopes and host/endpoint/nonce/epoch authority.
+/// A small lease book keeps two owners from consuming, releasing or retracting
+/// each other's receipts even when token and epoch integers collide.
+namespace state
+
+pub struct InputStatusReceiptLease {
+    pub owner: str = ""
+    pub lease: u64 = 0
+    pub token: u64 = 0
+    pub epoch: u64 = 0
+    pub active: bool = false
+}
+
+pub struct InputStatusAuthorityBook {
+    pub next_lease: u64 = 1
+    pub leases: Vec<InputStatusReceiptLease> = []
+}
+
+pub fn InputStatusAuthorityBook.new() -> InputStatusAuthorityBook { InputStatusAuthorityBook {} }
+
+pub struct InputStatusAuthorityRead {
+    pub owner: str = ""
+    pub lease: u64 = 0
+    pub host_id: str = ""
+    pub endpoint: str = ""
+    pub nonce: str = ""
+    pub epoch: u64 = 0
+    pub generation: u64 = 0
+    pub request_seq: u64 = 0
+    pub thread_id: str = ""
+    pub token: u64 = 0
+    pub pending: bool = false
+    pub failed: bool = false
+    pub error: str = ""
+    pub latest_snapshot_seq: u64 = 0
+    pub snapshot_revision: u64 = 0
+}
+
+pub fn InputStatusAuthorityRead.new() -> InputStatusAuthorityRead { InputStatusAuthorityRead {} }
+
+priv fn input_status_authority_book_issue(
+    mut book: InputStatusAuthorityBook, owner: str, token: u64, epoch: u64,
+) -> u64 {
+    let lease = book.next_lease
+    book.next_lease += 1
+    book.leases.push(InputStatusReceiptLease {
+        owner: owner.clone(), lease: lease, token: token, epoch: epoch, active: true
+    })
+    lease
+}
+
+priv fn input_status_authority_book_verify(
+    book: InputStatusAuthorityBook, owner: str, lease: u64, token: u64, epoch: u64,
+) -> bool {
+    if owner.is_empty() || lease == 0u64 || token == 0u64 { return false }
+    for entry in book.leases {
+        if entry.active && entry.owner == owner && entry.lease == lease &&
+            entry.token == token && entry.epoch == epoch {
+            return true
+        }
+    }
+    false
+}
+
+priv fn input_status_authority_book_retire(
+    mut book: InputStatusAuthorityBook, owner: str, lease: u64, token: u64, epoch: u64,
+) {
+    if owner.is_empty() || lease == 0u64 || token == 0u64 { return }
+    for i in 0..book.leases.len() {
+        if book.leases[i].active && book.leases[i].owner == owner &&
+            book.leases[i].lease == lease && book.leases[i].token == token &&
+            book.leases[i].epoch == epoch {
+            let _ = book.leases.try_remove(i)
+            return
+        }
+    }
+}
+
+priv fn input_status_authority_matches(r: InputStatusAuthorityRead, s: Connection) -> bool {
+    !r.host_id.is_empty() && !r.endpoint.is_empty() && !r.nonce.is_empty() &&
+        r.host_id == s.host_id && r.endpoint == s.endpoint &&
+        r.nonce == s.nonce && r.epoch == s.epoch
+}
+
+/// Issue a fresh scoped `thread-history` read. A superseded read of the same
+/// owner and authority is retracted first; a different owner or connection
+/// generation drops only the local fence and never touches that receipt.
+pub fn input_status_authority_refresh(
+    mut r: InputStatusAuthorityRead, mut s: Connection, mut book: InputStatusAuthorityBook,
+    owner: str, thread_id: str,
+) -> bool {
+    if owner.is_empty() || thread_id.is_empty() {
+        r.failed = true
+        r.error = "invalid"
+        return false
+    }
+    if r.owner != owner || !input_status_authority_matches(r, s) {
+        if r.token != 0 || r.lease != 0 {
+            input_status_authority_book_retire(mut book, r.owner.clone(), r.lease, r.token, r.epoch)
+        }
+        r.owner = owner.clone()
+        r.token = 0
+        r.lease = 0
+        r.pending = false
+        r.generation += 1
+        r.latest_snapshot_seq = 0
+        r.failed = false
+        r.error = ""
+    } else if r.pending && r.token != 0 {
+        if input_status_authority_book_verify(book, r.owner.clone(), r.lease, r.token, r.epoch) {
+            let _ = s.retract(r.token)
+            input_status_authority_book_retire(mut book, r.owner.clone(), r.lease, r.token, r.epoch)
+        }
+        r.token = 0
+        r.lease = 0
+        r.pending = false
+        r.generation += 1
+    }
+    r.owner = owner.clone()
+    r.host_id = s.host_id.clone()
+    r.endpoint = s.endpoint.clone()
+    r.nonce = s.nonce.clone()
+    r.epoch = s.epoch
+    r.thread_id = thread_id.clone()
+    if s.phase != .Live {
+        r.failed = true
+        r.error = "offline"
+        return false
+    }
+    if !s.permits("thread-history") {
+        r.failed = true
+        r.error = "scopes"
+        return false
+    }
+    let path = "/api/threads/${protocol.encode_param(thread_id)}/history?runtimePage=1"
+    let issued: Option<u64> = try s.request_json("thread-history", Command { path: move path })
+    let .Some(token) = issued else {
+        r.failed = true
+        r.error = "request_failed"
+        return false
+    }
+    r.token = token
+    r.lease = input_status_authority_book_issue(mut book, owner, token, s.epoch)
+    r.pending = true
+    r.generation += 1
+    r.request_seq += 1
+    r.failed = false
+    r.error = ""
+    true
+}
+
+/// Consume the completed receipt only when owner, lease, authority and token
+/// still match. A failed receipt records the error for retry.
+pub fn input_status_authority_poll(
+    mut r: InputStatusAuthorityRead, mut s: Connection, mut book: InputStatusAuthorityBook,
+    owner: str,
+) -> Option<str> {
+    if !r.pending || r.token == 0u64 { return .None }
+    if r.owner != owner {
+        return .None
+    }
+    if !input_status_authority_matches(r, s) {
+        input_status_authority_book_retire(mut book, r.owner, r.lease, r.token, r.epoch)
+        r.pending = false
+        r.token = 0
+        r.lease = 0
+        r.generation += 1
+        r.failed = true
+        r.error = "authority-changed"
+        return .None
+    }
+    if !input_status_authority_book_verify(book, owner, r.lease, r.token, r.epoch) {
+        r.pending = false
+        r.token = 0
+        r.lease = 0
+        r.generation += 1
+        r.failed = true
+        r.error = "superseded"
+        return .None
+    }
+    let .Some(reply) = s.receipt(r.token) else { return .None }
+    input_status_authority_book_retire(mut book, owner, r.lease, r.token, r.epoch)
+    r.token = 0
+    r.lease = 0
+    r.pending = false
+    if !reply.ok() {
+        r.failed = true
+        r.error = if reply.error.is_empty() { "request_failed" } else { reply.error.clone() }
+        return .None
+    }
+    r.failed = false
+    r.error = ""
+    .Some(reply.data)
+}
+
+/// Poll once, parse and apply the host snapshot. Replies for another thread
+/// or an older snapshot sequence are ignored rather than overwriting state.
+pub fn input_status_authority_poll_apply(
+    mut r: InputStatusAuthorityRead, mut s: Connection, mut book: InputStatusAuthorityBook,
+    mut state: InputStatusState, owner: str, now_iso: str,
+) -> bool {
+    let data_opt = input_status_authority_poll(mut r, mut s, mut book, owner)
+    let .Some(data) = data_opt else { return false }
+    let parsed: Option<InputStatusSnapshot> = try input_status_snapshot_parse(data)
+    let .Some(snapshot) = parsed else {
+        r.failed = true
+        r.error = "invalid-response"
+        r.snapshot_revision += 1
+        return false
+    }
+    if snapshot.thread.id != r.thread_id {
+        r.failed = true
+        r.error = "wrong-thread"
+        r.snapshot_revision += 1
+        return false
+    }
+    if snapshot.snapshot_seq < r.latest_snapshot_seq {
+        return false
+    }
+    if snapshot.snapshot_seq > r.latest_snapshot_seq {
+        r.latest_snapshot_seq = snapshot.snapshot_seq
+    }
+    let _ = input_status_apply_snapshot(mut state, snapshot, now_iso)
+    r.failed = false
+    r.error = ""
+    r.snapshot_revision += 1
+    true
+}
+
+/// Cancel the pending consumer on the same owner and authority. A different
+/// owner's coincident token is never released.
+pub fn input_status_authority_cancel(
+    mut r: InputStatusAuthorityRead, mut s: Connection, mut book: InputStatusAuthorityBook,
+    owner: str,
+) -> bool {
+    if r.owner != owner { return false }
+    let released = false
+    if r.pending && r.token != 0u64 && input_status_authority_matches(r, s) &&
+        input_status_authority_book_verify(book, owner, r.lease, r.token, r.epoch) {
+        let _ = s.retract(r.token)
+        released = true
+    }
+    if r.token != 0u64 || r.lease != 0u64 {
+        input_status_authority_book_retire(mut book, r.owner, r.lease, r.token, r.epoch)
+    }
+    r.token = 0
+    r.lease = 0
+    r.pending = false
+    r.generation += 1
+    r.request_seq += 1
+    r.failed = false
+    r.error = ""
+    released
+}
+
+/// Retract an un-dispatched read on the same owner and authority.
+pub fn input_status_authority_retract(
+    mut r: InputStatusAuthorityRead, mut s: Connection, mut book: InputStatusAuthorityBook,
+    owner: str,
+) -> bool {
+    if r.owner != owner || r.token == 0u64 || !r.pending { return false }
+    if !input_status_authority_matches(r, s) ||
+        !input_status_authority_book_verify(book, owner, r.lease, r.token, r.epoch) {
+        return false
+    }
+    let retracted = s.retract(r.token)
+    input_status_authority_book_retire(mut book, r.owner, r.lease, r.token, r.epoch)
+    r.token = 0
+    r.lease = 0
+    r.pending = false
+    r.generation += 1
+    retracted
+}
+
+/// Release any pending read of this owner/authority and clear the row.
+pub fn input_status_authority_dispose(
+    mut r: InputStatusAuthorityRead, mut s: Connection, mut book: InputStatusAuthorityBook,
+    owner: str,
+) {
+    if r.owner != owner { return }
+    if r.pending && r.token != 0u64 && input_status_authority_matches(r, s) &&
+        input_status_authority_book_verify(book, owner, r.lease, r.token, r.epoch) {
+        let _ = s.retract(r.token)
+    }
+    if r.token != 0u64 || r.lease != 0u64 {
+        input_status_authority_book_retire(mut book, r.owner, r.lease, r.token, r.epoch)
+    }
+    r.owner = ""
+    r.lease = 0
+    r.token = 0
+    r.pending = false
+    r.generation += 1
+    r.request_seq += 1
+    r.failed = false
+    r.error = ""
+    r.thread_id = ""
+    r.host_id = ""
+    r.endpoint = ""
+    r.nonce = ""
+    r.epoch = 0
+    r.latest_snapshot_seq = 0
+}

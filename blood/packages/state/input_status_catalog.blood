@@ -1,0 +1,103 @@
+namespace state
+
+/// Merge one host catalog row over its resident row using the same carry
+/// rules as snapshots, keeping an unchanged resident row stable for consumers.
+pub fn input_status_merge_host_thread_row(
+    mut s: InputStatusState, resident: Option<InputStatusThread>, incoming: InputStatusThread,
+) -> InputStatusCarryResult {
+    let .Some(resident_row) = resident.clone() else {
+        return InputStatusCarryResult { row: incoming.clone(), changed: true }
+    }
+    if resident_row.presentation == "gui" && resident_row.provider != incoming.provider {
+        let queued = input_status_queued_switch_from(s, resident_row.id)
+        if input_status_is_pending_provider_switch_stale_row(
+            s, .Some(resident_row.clone()), incoming, queued,
+        ) {
+            return InputStatusCarryResult {
+                row: resident_row.clone(), row_reused: true, rejected_stale_provider: true
+            }
+        }
+    }
+    let carry = if resident_row.presentation == "gui" {
+        input_status_carry_thread_input(mut s, .Some(resident_row.clone()), incoming, .None)
+    } else {
+        input_status_carry_launch_runtime(mut s, resident_row, incoming)
+    }
+    let with_timing = input_status_carry_active_turn_timing(resident_row, carry.row)
+    let reused = input_status_thread_equal(resident_row, with_timing)
+    InputStatusCarryResult {
+        row: if reused { resident_row.clone() } else { with_timing.clone() },
+        changed: !reused,
+        row_reused: reused,
+        confirmed_pending: carry.confirmed_pending,
+        rejected_stale_provider: carry.rejected_stale_provider,
+        passed_incoming: input_status_thread_equal(with_timing, incoming)
+    }
+}
+
+pub fn input_status_apply_catalog_rows(
+    mut s: InputStatusState, rows: Vec<InputStatusThread>, preserve_ids: Vec<str>,
+) -> InputStatusApplyResult {
+    let result = InputStatusApplyResult {}
+    for incoming in rows {
+        if input_status_contains(preserve_ids, incoming.id) { continue }
+        let .Some(index) = input_status_thread_index(s, incoming.id) else {
+            s.threads.push(incoming.clone())
+            s.revision += 1
+            input_status_bump_row_version(mut s, incoming.id)
+            input_status_push_effect(mut s, .UpdateThread, incoming.id, "", "")
+            result.row_changed = true
+            let _ = input_status_record_runtime_config(mut s, incoming.id, incoming.config)
+            continue
+        }
+        let resident = s.threads[index].clone()
+        let merged = input_status_merge_host_thread_row(mut s, .Some(resident.clone()), incoming)
+        if merged.rejected_stale_provider {
+            result.rejected_stale_provider = true
+            result.row_reused = true
+            continue
+        }
+        if merged.confirmed_pending { result.confirmed_pending = true }
+        let _ = input_status_record_runtime_config(mut s, incoming.id, incoming.config)
+        if merged.changed {
+            let _ = input_status_store_thread(mut s, merged.row, true)
+            result.row_changed = true
+        } else {
+            result.row_reused = true
+            let _ = input_status_store_thread(mut s, merged.row, false)
+        }
+        if !resident.archived && merged.row.archived && s.view_thread_id == resident.id {
+            s.view_thread_id = ""
+        }
+    }
+    result
+}
+
+pub fn input_status_sync_remote_rows(
+    mut s: InputStatusState, rows: Vec<InputStatusThread>,
+) -> InputStatusApplyResult {
+    let result = InputStatusApplyResult {}
+    for incoming in rows {
+        let .Some(index) = input_status_thread_index(s, incoming.id) else {
+            s.threads.push(incoming.clone())
+            result.row_changed = true
+            continue
+        }
+        let resident = s.threads[index].clone()
+        let merged = input_status_merge_host_thread_row(mut s, .Some(resident), incoming)
+        if merged.rejected_stale_provider {
+            result.rejected_stale_provider = true
+            result.row_reused = true
+            continue
+        }
+        if merged.confirmed_pending { result.confirmed_pending = true }
+        if merged.changed {
+            let _ = input_status_store_thread(mut s, merged.row, true)
+            result.row_changed = true
+        } else {
+            result.row_reused = true
+            let _ = input_status_store_thread(mut s, merged.row, false)
+        }
+    }
+    result
+}

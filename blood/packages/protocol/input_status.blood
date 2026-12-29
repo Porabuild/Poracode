@@ -1,0 +1,70 @@
+/// Pure status classification shared by the input working-state reducer and
+/// transport adapters. No host, UI or provider-specific rules live here.
+namespace protocol
+
+/// Turn-active statuses match the shared runtime contract: mid-turn pauses
+/// stay inside the open turn window.
+pub fn input_status_turn_active(status: str) -> bool {
+    match status {
+        "launching" | "working" | "needs_approval" | "needs_reply" => true
+        _ => false
+    }
+}
+
+/// A host row that already proves live admission or terminal ownership.
+pub fn input_status_host_confirmed(status: str, archived: bool) -> bool {
+    if archived { return true }
+    match status {
+        "working" | "needs_approval" | "needs_reply" | "error" => true
+        _ => false
+    }
+}
+
+/// Incoming row statuses an optimistic working prompt may replace until the
+/// host confirms admission.
+pub fn input_status_carryable_status(status: str) -> bool {
+    match status {
+        "idle" | "finished" | "inactive" | "launching" => true
+        _ => false
+    }
+}
+
+/// A live thread-state event settles pending input on any non-idle state (or
+/// when it explicitly closes the active turn).
+pub fn input_status_event_confirms_input(status: str, force_close_active_turn: bool) -> bool {
+    force_close_active_turn || (status != "idle" && status != "launching")
+}
+
+/// Shared display/alert status derivation used when deciding whether a
+/// snapshot is blocked on a user request.
+pub fn input_status_attention_status(status: str, attention: str) -> str {
+    if status == "error" || status == "inactive" || status == "launching" { return status.clone() }
+    if status == "needs_approval" || attention == "needs_approval" { return "needs_approval" }
+    if status == "needs_reply" || attention == "needs_reply" { return "needs_reply" }
+    status.clone()
+}
+
+pub fn input_status_attention_blocks_waiting(attention: str) -> bool {
+    attention == "needs_approval" || attention == "needs_reply" || attention == "error"
+}
+
+/// Host frames, including replay, prove receipt of this exact optimistic
+/// prompt when the canonical user message starts with the same item id.
+pub fn input_status_event_marks_canonical(kind: str, item_type: str) -> bool {
+    kind == "item.started" && item_type == "user_message"
+}
+
+/// One frozen completed turn record from a host history snapshot.
+pub struct InputStatusCompletedTurn {
+    pub started_at: str = ""
+    pub ended_at: str = ""
+    pub anchor_item_id: Option<str> = .None
+}
+
+/// Host history metadata used when proving prompt admission. Proofs compare
+/// item order and completed anchors, never renderer versus host clocks.
+pub struct InputStatusHistoryMeta {
+    pub runtime_state_current: bool = false
+    pub item_ids: Vec<str> = []
+    pub completed_turns: Vec<InputStatusCompletedTurn> = []
+}

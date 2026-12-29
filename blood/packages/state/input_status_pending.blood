@@ -1,0 +1,299 @@
+/// Pending input, launch and provider-switch registries plus the projection
+/// rules that reconcile local, hosted and paired thread rows. All transitions
+/// are pure over `InputStatusState`; shell/host work is emitted as typed
+/// effects and never performed here.
+namespace state
+
+pub struct InputStatusCarryResult {
+    pub row: InputStatusThread = InputStatusThread {}
+    pub changed: bool = false
+    pub row_reused: bool = false
+    pub confirmed_pending: bool = false
+    pub rejected_stale_provider: bool = false
+    pub passed_incoming: bool = false
+}
+
+fn input_status_contains(values: Vec<str>, value: str) -> bool {
+    for item in values {
+        if item == value { return true }
+    }
+    false
+}
+
+fn input_status_thread_index(s: InputStatusState, id: str) -> Option<u64> {
+    for i in 0..s.threads.len() {
+        if s.threads[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn input_status_get_thread(s: InputStatusState, id: str) -> Option<InputStatusThread> {
+    let .Some(index) = input_status_thread_index(s, id) else { return .None }
+    .Some(s.threads[index].clone())
+}
+
+pub fn input_status_add_thread(mut s: InputStatusState, row: InputStatusThread) {
+    let .Some(index) = input_status_thread_index(s, row.id) else {
+        s.threads.push(row.clone())
+        return
+    }
+    s.threads[index] = row.clone()
+}
+
+pub fn input_status_open_thread(mut s: InputStatusState, thread_id: str) {
+    s.view_thread_id = thread_id.clone()
+}
+
+pub fn input_status_set_view_thread(mut s: InputStatusState, thread_id: str) {
+    s.view_thread_id = thread_id.clone()
+}
+
+fn input_status_bump_row_version(mut s: InputStatusState, thread_id: str) {
+    for i in 0..s.row_versions.len() {
+        if s.row_versions[i].thread_id == thread_id {
+            s.row_versions[i].version += 1
+            return
+        }
+    }
+    s.row_versions.push(InputStatusRowVersion { thread_id: thread_id.clone(), version: 1u64 })
+}
+
+pub fn input_status_thread_version(s: InputStatusState, thread_id: str) -> u64 {
+    for row in s.row_versions {
+        if row.thread_id == thread_id { return row.version }
+    }
+    0u64
+}
+
+fn input_status_store_thread(mut s: InputStatusState, next: InputStatusThread, emit: bool) -> bool {
+    let .Some(index) = input_status_thread_index(s, next.id) else {
+        s.threads.push(next.clone())
+        s.revision += 1
+        input_status_bump_row_version(mut s, next.id)
+        if emit { input_status_push_effect(mut s, .UpdateThread, next.id, "", "") }
+        return true
+    }
+    let current = s.threads[index].clone()
+    if input_status_thread_equal(current, next) { return false }
+    let id = next.id.clone()
+    s.threads[index] = next.clone()
+    s.revision += 1
+    input_status_bump_row_version(mut s, id)
+    if emit { input_status_push_effect(mut s, .UpdateThread, id, "", "") }
+    true
+}
+
+fn input_status_runtime_index(s: InputStatusState, thread_id: str) -> Option<u64> {
+    for i in 0..s.runtime.len() {
+        if s.runtime[i].thread_id == thread_id { return .Some(i) }
+    }
+    .None
+}
+
+fn input_status_ensure_runtime(mut s: InputStatusState, thread_id: str) -> u64 {
+    let .Some(index) = input_status_runtime_index(s, thread_id) else {
+        s.runtime.push(InputStatusThreadRuntime { thread_id: thread_id.clone() })
+        return s.runtime.len() - 1
+    }
+    index
+}
+
+pub fn input_status_runtime_item_ids(s: InputStatusState, thread_id: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(index) = input_status_runtime_index(s, thread_id) else { return move out }
+    for item in s.runtime[index].items { out.push(item.id.clone()) }
+    move out
+}
+
+pub fn input_status_runtime_items(s: InputStatusState, thread_id: str) -> Vec<InputStatusRuntimeItem> {
+    let .Some(index) = input_status_runtime_index(s, thread_id) else { return [] }
+    s.runtime[index].items.clone()
+}
+
+pub fn input_status_runtime_completed_turns(
+    s: InputStatusState, thread_id: str,
+) -> Vec<protocol.InputStatusCompletedTurn> {
+    let .Some(index) = input_status_runtime_index(s, thread_id) else { return [] }
+    s.runtime[index].completed_turns.clone()
+}
+
+pub fn input_status_runtime_open_turn(s: InputStatusState, thread_id: str) -> Option<bool> {
+    let .Some(index) = input_status_runtime_index(s, thread_id) else { return .None }
+    s.runtime[index].open_turn
+}
+
+pub fn input_status_runtime_context(s: InputStatusState, thread_id: str) -> Option<str> {
+    let .Some(index) = input_status_runtime_index(s, thread_id) else { return .None }
+    s.runtime[index].context_usage.clone()
+}
+
+pub fn input_status_runtime_background_tasks(
+    s: InputStatusState, thread_id: str,
+) -> Option<Vec<str>> {
+    let .Some(index) = input_status_runtime_index(s, thread_id) else { return .None }
+    s.runtime[index].background_tasks.clone()
+}
+
+pub fn input_status_runtime_requests(s: InputStatusState, thread_id: str) -> Vec<str> {
+    let .Some(index) = input_status_runtime_index(s, thread_id) else { return [] }
+    s.runtime[index].requests.clone()
+}
+
+pub fn input_status_set_runtime_open_turn(mut s: InputStatusState, thread_id: str, value: bool) {
+    let index = input_status_ensure_runtime(mut s, thread_id)
+    s.runtime[index].open_turn = .Some(value)
+}
+
+pub fn input_status_set_background_tasks(mut s: InputStatusState, thread_id: str, tasks: Vec<str>) {
+    let index = input_status_ensure_runtime(mut s, thread_id)
+    if tasks.is_empty() {
+        s.runtime[index].background_tasks = .None
+    } else {
+        s.runtime[index].background_tasks = .Some(tasks.clone())
+    }
+}
+
+pub fn input_status_last_runtime_config(s: InputStatusState, thread_id: str) -> Option<str> {
+    for row in s.last_runtime_config {
+        if row.thread_id == thread_id { return .Some(row.config.clone()) }
+    }
+    .None
+}
+
+fn input_status_record_runtime_config(mut s: InputStatusState, thread_id: str, config: str) -> bool {
+    for i in 0..s.last_runtime_config.len() {
+        if s.last_runtime_config[i].thread_id == thread_id {
+            if input_status_config_equal(s.last_runtime_config[i].config.clone(), config) {
+                return false
+            }
+            s.last_runtime_config[i].config = config.clone()
+            return true
+        }
+    }
+    s.last_runtime_config.push(InputStatusConfigRecord { thread_id: thread_id.clone(), config: config.clone() })
+    true
+}
+
+fn input_status_pending_group_index(s: InputStatusState, thread_id: str) -> Option<u64> {
+    for i in 0..s.pending_inputs.len() {
+        if s.pending_inputs[i].thread_id == thread_id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn input_status_retain_pending_thread_input(
+    mut s: InputStatusState, thread: InputStatusThread,
+) -> InputStatusPendingToken {
+    let .Some(index) = input_status_pending_group_index(s, thread.id) else {
+        let group_id = s.next_id
+        s.next_id += 1
+        let token_id = s.next_id
+        s.next_id += 1
+        s.pending_inputs.push(InputStatusPendingInputGroup {
+            thread_id: thread.id.clone(), group_id: group_id,
+            thread_before_submit: thread.clone(), inputs: [InputStatusPendingInput { token_id: token_id }]
+        })
+        return InputStatusPendingToken { thread_id: thread.id.clone(), group_id: group_id, token_id: token_id }
+    }
+    let group_id = s.pending_inputs[index].group_id
+    let token_id = s.next_id
+    s.next_id += 1
+    s.pending_inputs[index].inputs.push(InputStatusPendingInput { token_id: token_id })
+    InputStatusPendingToken { thread_id: thread.id.clone(), group_id: group_id, token_id: token_id }
+}
+
+pub fn input_status_release_pending_thread_input(
+    mut s: InputStatusState, token: InputStatusPendingToken,
+) -> Option<InputStatusThread> {
+    let .Some(index) = input_status_pending_group_index(s, token.thread_id) else { return .None }
+    if s.pending_inputs[index].group_id != token.group_id { return .None }
+    let position: Option<u64> = .None
+    for i in 0..s.pending_inputs[index].inputs.len() {
+        if s.pending_inputs[index].inputs[i].token_id == token.token_id {
+            position = .Some(i)
+            break
+        }
+    }
+    let .Some(position) = position else { return .None }
+    let _ = s.pending_inputs[index].inputs.try_remove(position)
+    if s.pending_inputs[index].inputs.is_empty() {
+        let saved = s.pending_inputs[index].thread_before_submit.clone()
+        let _ = s.pending_inputs.try_remove(index)
+        return .Some(saved)
+    }
+    .None
+}
+
+pub fn input_status_confirm_pending_thread_input(mut s: InputStatusState, thread_id: str) {
+    let .Some(index) = input_status_pending_group_index(s, thread_id) else { return }
+    let _ = s.pending_inputs.try_remove(index)
+}
+
+pub fn input_status_has_pending_thread_input(s: InputStatusState, thread_id: str) -> bool {
+    input_status_pending_group_index(s, thread_id) is .Some
+}
+
+pub fn input_status_pending_input_count(s: InputStatusState, thread_id: str) -> u64 {
+    let .Some(index) = input_status_pending_group_index(s, thread_id) else { return 0u64 }
+    s.pending_inputs[index].inputs.len()
+}
+
+pub fn input_status_note_pending_thread_input_message(
+    mut s: InputStatusState, thread_id: str, item_id: str,
+) {
+    let .Some(index) = input_status_pending_group_index(s, thread_id) else { return }
+    for i in 0..s.pending_inputs[index].inputs.len() {
+        if s.pending_inputs[index].inputs[i].user_message_item_id.is_empty() {
+            s.pending_inputs[index].inputs[i].user_message_item_id = item_id.clone()
+        }
+    }
+}
+
+pub fn input_status_note_pending_canonical_event(
+    mut s: InputStatusState, thread_id: str, event: protocol.RuntimeEvent,
+) {
+    if !protocol.input_status_event_marks_canonical(event.kind, event.category) { return }
+    let .Some(index) = input_status_pending_group_index(s, thread_id) else { return }
+    for i in 0..s.pending_inputs[index].inputs.len() {
+        if s.pending_inputs[index].inputs[i].user_message_item_id == event.item {
+            s.pending_inputs[index].inputs[i].canonical_message_seen = true
+        }
+    }
+}
+
+pub fn input_status_pending_items(mut s: InputStatusState, thread_id: str) -> Vec<InputStatusRuntimeItem> {
+    let out: Vec<InputStatusRuntimeItem> = []
+    let .Some(group_index) = input_status_pending_group_index(s, thread_id) else { return move out }
+    let current = input_status_runtime_items(s, thread_id)
+    for i in 0..s.pending_inputs[group_index].inputs.len() {
+        let id = s.pending_inputs[group_index].inputs[i].user_message_item_id.clone()
+        if id.is_empty() { continue }
+        let selected: Option<InputStatusRuntimeItem> = .None
+        for j in 0..current.len() {
+            if current[j].id == id { selected = .Some(current[j].clone()); break }
+        }
+        if selected is .None {
+            selected = s.pending_inputs[group_index].inputs[i].retained_item.clone()
+        }
+        if selected is .Some(item) {
+            s.pending_inputs[group_index].inputs[i].retained_item = .Some(item.clone())
+            out.push(item)
+        }
+    }
+    move out
+}
+
+fn input_status_retain_pending_items(mut s: InputStatusState, thread_id: str) {
+    let .Some(group_index) = input_status_pending_group_index(s, thread_id) else { return }
+    let current = input_status_runtime_items(s, thread_id)
+    for i in 0..s.pending_inputs[group_index].inputs.len() {
+        let id = s.pending_inputs[group_index].inputs[i].user_message_item_id.clone()
+        if id.is_empty() { continue }
+        for j in 0..current.len() {
+            if current[j].id == id {
+                s.pending_inputs[group_index].inputs[i].retained_item = .Some(current[j].clone())
+                break
+            }
+        }
+    }
+}

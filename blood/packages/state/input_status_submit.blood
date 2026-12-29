@@ -1,0 +1,441 @@
+/// Optimistic send and launch lifecycles over `InputStatusState`. The state
+/// machine owns status flips, rollback, admission fences and typed shell
+/// effects; the transport performs the actual submit/launch outside this
+/// module and reports success, definite failure or uncertain outcome back.
+namespace state
+
+priv fn input_status_allocate_item_id(mut s: InputStatusState) -> str {
+    let id = "user-${s.next_id}"
+    s.next_id += 1
+    move id
+}
+
+priv fn input_status_paint_optimistic_item(
+    mut s: InputStatusState, thread_id: str, item_id: str, prompt: str,
+) {
+    let runtime_index = input_status_ensure_runtime(mut s, thread_id)
+    let exists = for item in s.runtime[runtime_index].items { if item.id == item_id { break true } } else { false }
+    if !exists {
+        s.runtime[runtime_index].items.push(InputStatusRuntimeItem {
+            id: item_id.clone(), kind: "user_message", state: "completed",
+            payload: "", delivery: "pending", observed_live: true
+        })
+    }
+    let started = "{\"type\":\"item.started\",\"threadId\":${std.json.encode(thread_id)},\"itemId\":${std.json.encode(item_id)},\"itemType\":\"user_message\",\"payload\":{\"content\":[{\"kind\":\"text\",\"text\":${std.json.encode(prompt)}}],\"clientInputDelivery\":\"pending\"}}"
+    let completed = "{\"type\":\"item.completed\",\"threadId\":${std.json.encode(thread_id)},\"itemId\":${std.json.encode(item_id)}}"
+    input_status_push_effect(mut s, .PaintRuntimeItem, thread_id, item_id, started)
+    input_status_push_effect(mut s, .PaintRuntimeItem, thread_id, item_id, completed)
+    s.revision += 1
+}
+
+priv fn input_status_mark_delivery(
+    mut s: InputStatusState, thread_id: str, item_id: str, delivery: str,
+) {
+    if item_id.is_empty() { return }
+    let .Some(runtime_index) = input_status_runtime_index(s, thread_id) else {
+        return
+    }
+    for i in 0..s.runtime[runtime_index].items.len() {
+        if s.runtime[runtime_index].items[i].id == item_id {
+            s.runtime[runtime_index].items[i].delivery = delivery.clone()
+            let event = "{\"type\":\"item.updated\",\"threadId\":${std.json.encode(thread_id)},\"itemId\":${std.json.encode(item_id)},\"payload\":{\"clientInputDelivery\":${std.json.encode(delivery)}}}"
+            input_status_push_effect(mut s, .UpdateRuntimeItem, thread_id, item_id, event)
+            s.revision += 1
+            return
+        }
+    }
+}
+
+priv fn input_status_remove_item(mut s: InputStatusState, thread_id: str, item_id: str) {
+    let .Some(runtime_index) = input_status_runtime_index(s, thread_id) else { return }
+    let position: Option<u64> = .None
+    for i in 0..s.runtime[runtime_index].items.len() {
+        if s.runtime[runtime_index].items[i].id == item_id { position = .Some(i); break }
+    }
+    let .Some(position) = position else { return }
+    let _ = s.runtime[runtime_index].items.try_remove(position)
+    input_status_push_effect(mut s, .RemoveRuntimeItem, thread_id, item_id, "")
+    s.revision += 1
+}
+
+/// Start a GUI prompt optimistically before its submit action resolves. The
+/// prepared entry is consumed by the next submit or rolled back explicitly.
+pub fn input_status_begin_optimistic(
+    mut s: InputStatusState, thread_id: str, prompt: str, sendable: bool, now_iso: str,
+) -> InputStatusPreparedOptimistic {
+    let .Some(thread) = input_status_get_thread(s, thread_id) else { return InputStatusPreparedOptimistic {} }
+    if thread.presentation != "gui" || !sendable { return InputStatusPreparedOptimistic {} }
+    let token = input_status_retain_pending_thread_input(mut s, thread)
+    let statements = input_status_interrupted_turn_statements(s, thread_id)
+    let item_id = input_status_allocate_item_id(mut s)
+    input_status_note_pending_thread_input_message(mut s, thread_id, item_id)
+    input_status_paint_optimistic_item(mut s, thread_id, item_id, prompt)
+    let update = InputStatusRuntimeUpdate {
+        status: "working", attention: "working",
+        can_resume_with_config: thread.can_resume_with_config
+    }
+    let _ = input_status_apply_runtime_update(mut s, thread_id, update, now_iso)
+    let handle = InputStatusPreparedOptimistic {
+        valid: true, thread_id: thread_id.clone(), token: token,
+        thread_before_submit: thread, user_message_item_id: item_id,
+        statements_at_send: statements
+    }
+    s.prepared_optimistic.push(handle.clone())
+    handle
+}
+
+priv fn input_status_take_prepared(
+    mut s: InputStatusState, thread_id: str,
+) -> Option<InputStatusPreparedOptimistic> {
+    for i in 0..s.prepared_optimistic.len() {
+        if s.prepared_optimistic[i].thread_id == thread_id {
+            let entry = s.prepared_optimistic[i].clone()
+            let _ = s.prepared_optimistic.try_remove(i)
+            return .Some(entry)
+        }
+    }
+    .None
+}
+
+pub fn input_status_abort_prepared_optimistic(
+    mut s: InputStatusState, handle: InputStatusPreparedOptimistic, now_iso: str,
+) {
+    if !handle.valid { return }
+    let queued: Option<u64> = .None
+    for i in 0..s.prepared_optimistic.len() {
+        if s.prepared_optimistic[i].thread_id == handle.thread_id &&
+            s.prepared_optimistic[i].user_message_item_id == handle.user_message_item_id &&
+            s.prepared_optimistic[i].token.token_id == handle.token.token_id {
+            queued = .Some(i)
+            break
+        }
+    }
+    // Aborting a handle that was already consumed by a submit must not touch
+    // that in-flight submission; only an undispatched queued entry rolls back.
+    let .Some(index) = queued else { return }
+    let _ = s.prepared_optimistic.try_remove(index)
+    let rollback = input_status_release_pending_thread_input(mut s, handle.token)
+    if !handle.user_message_item_id.is_empty() {
+        input_status_remove_item(mut s, handle.thread_id, handle.user_message_item_id)
+    }
+    if !handle.model_switch_item_id.is_empty() {
+        input_status_remove_item(mut s, handle.thread_id, handle.model_switch_item_id)
+    }
+    let .Some(previous) = rollback else { return }
+    let host_stated = input_status_interrupted_turn_statements(s, handle.thread_id) !=
+        handle.statements_at_send
+    let interrupted = if host_stated {
+        InputStatusFieldText.Keep
+    } else {
+        match previous.interrupted_turn {
+            .Some(value) => InputStatusFieldText.Set { value: value }
+            .None => InputStatusFieldText.Clear
+        }
+    }
+    let update = InputStatusRuntimeUpdate {
+        status: previous.status.clone(), attention: previous.attention.clone(),
+        can_resume_with_config: handle.thread_before_submit.can_resume_with_config,
+        interrupted_turn: interrupted, force_close_active_turn: true
+    }
+    let _ = input_status_apply_runtime_update(mut s, handle.thread_id, update, now_iso)
+}
+
+/// Begin one submit. With `use_prepared`, the optimistic entry queued by
+/// `input_status_begin_optimistic` supplies the submit token and message id.
+pub fn input_status_submit_begin(
+    mut s: InputStatusState, thread_id: str, prompt: str,
+    options: InputStatusSubmitOptions, now_iso: str,
+) -> InputStatusSubmission {
+    if options.use_prepared {
+        if input_status_take_prepared(mut s, thread_id) is .Some(prepared) {
+            if prepared.valid {
+                let current_updated = match input_status_get_thread(s, thread_id) {
+                    .Some(row) => row.updated_at.clone()
+                    .None => prepared.thread_before_submit.updated_at.clone()
+                }
+                let requires_checkpoint = options.capture_checkpoint && !prepared.user_message_item_id.is_empty()
+                let submission = InputStatusSubmission {
+                    valid: true, thread_id: thread_id.clone(),
+                    thread_before_submit: prepared.thread_before_submit.clone(),
+                    token: .Some(prepared.token), optimistic_item_id: prepared.user_message_item_id.clone(),
+                    marked_working: true, statements_at_send: prepared.statements_at_send,
+                    updated_at_before_send: current_updated, prepared: true,
+                    checkpoint_required: requires_checkpoint
+                }
+                if requires_checkpoint {
+                    input_status_push_effect(mut s, .CaptureCheckpoint, thread_id, prepared.user_message_item_id, "")
+                } else {
+                    input_status_push_effect(mut s, .RequestSubmit, thread_id, prepared.user_message_item_id, prompt)
+                }
+                return submission
+            }
+        }
+    }
+    let .Some(thread) = input_status_get_thread(s, thread_id) else {
+        return InputStatusSubmission {}
+    }
+    let statements = input_status_interrupted_turn_statements(s, thread_id)
+    let token: Option<InputStatusPendingToken> = .None
+    let item_id = ""
+    let marked_working = false
+    if thread.presentation == "gui" && options.sendable {
+        token = .Some(input_status_retain_pending_thread_input(mut s, thread))
+        item_id = input_status_allocate_item_id(mut s)
+        input_status_note_pending_thread_input_message(mut s, thread_id, item_id)
+        input_status_paint_optimistic_item(mut s, thread_id, item_id, prompt)
+        let update = InputStatusRuntimeUpdate {
+            status: "working", attention: "working",
+            can_resume_with_config: thread.can_resume_with_config
+        }
+        let _ = input_status_apply_runtime_update(mut s, thread_id, update, now_iso)
+        marked_working = true
+    }
+    let updated_before = match input_status_get_thread(s, thread_id) {
+        .Some(row) => row.updated_at.clone()
+        .None => thread.updated_at.clone()
+    }
+    let requires_checkpoint = options.capture_checkpoint && !item_id.is_empty()
+    let submission = InputStatusSubmission {
+        valid: true, thread_id: thread_id.clone(), thread_before_submit: thread,
+        token: token, optimistic_item_id: item_id.clone(), marked_working: marked_working,
+        statements_at_send: statements, updated_at_before_send: updated_before,
+        checkpoint_required: requires_checkpoint
+    }
+    if requires_checkpoint {
+        input_status_push_effect(mut s, .CaptureCheckpoint, thread_id, item_id, "")
+    } else {
+        input_status_push_effect(mut s, .RequestSubmit, thread_id, item_id, prompt)
+    }
+    submission
+}
+
+/// Emit the submit transport handoff once a required checkpoint has passed.
+/// A checkpoint failure goes straight to `input_status_send_failed_definite`
+/// and never emits a submit effect.
+pub fn input_status_submit_transport_ready(
+    mut s: InputStatusState, submission: InputStatusSubmission, prompt: str,
+) -> bool {
+    if !submission.valid || !submission.checkpoint_required { return false }
+    input_status_push_effect(mut s, .RequestSubmit, submission.thread_id,
+        submission.optimistic_item_id, prompt)
+    true
+}
+
+/// Accepted submit: mark delivery accepted. An in-place prompt on a thread
+/// that was already working releases its pending fence and requests exactly
+/// one authoritative status reconciliation.
+pub fn input_status_send_succeeded(
+    mut s: InputStatusState, submission: InputStatusSubmission, now_iso: str,
+) -> InputStatusApplyResult {
+    let result = InputStatusApplyResult {}
+    if !submission.valid { return result }
+    input_status_mark_delivery(mut s, submission.thread_id, submission.optimistic_item_id, "accepted")
+    if submission.thread_before_submit.status == "working" {
+        if submission.token is .Some(token) {
+            let _ = input_status_release_pending_thread_input(mut s, token)
+        }
+        result.reconcile_requested = true
+        input_status_push_effect(mut s, .ReconcileAuthoritative, submission.thread_id,
+            submission.optimistic_item_id, submission.thread_before_submit.provider)
+    }
+    if input_status_get_thread(s, submission.thread_id) is .Some(current) {
+        if current.updated_at == submission.updated_at_before_send &&
+            std.text.cmp(now_iso, current.updated_at) == .Greater {
+            let touched = InputStatusThread { updated_at: now_iso.clone(), ..current.clone() }
+            let _ = input_status_store_thread(mut s, touched, true)
+            result.row_changed = true
+        }
+    }
+    result
+}
+
+priv fn input_status_submit_rollback(
+    mut s: InputStatusState, submission: InputStatusSubmission,
+    now_iso: str, resume_failed: bool,
+) -> InputStatusApplyResult {
+    let result = InputStatusApplyResult {}
+    if !submission.valid { return result }
+    let rollback: Option<InputStatusThread> = if submission.token is .Some(token) {
+        input_status_release_pending_thread_input(mut s, token)
+    } else {
+        .None
+    }
+    if rollback is .Some(previous) {
+        input_status_mark_delivery(mut s, submission.thread_id, submission.optimistic_item_id, "failed")
+        let host_stated = input_status_interrupted_turn_statements(s, submission.thread_id) !=
+            submission.statements_at_send
+        let interrupted = if host_stated {
+            InputStatusFieldText.Keep
+        } else if resume_failed {
+            InputStatusFieldText.Set { value: "error" }
+        } else {
+            match previous.interrupted_turn {
+                .Some(value) => InputStatusFieldText.Set { value: value }
+                .None => InputStatusFieldText.Clear
+            }
+        }
+        let update = InputStatusRuntimeUpdate {
+            status: if resume_failed { "error" } else { previous.status.clone() },
+            attention: if resume_failed { "error" } else { previous.attention.clone() },
+            can_resume_with_config: submission.thread_before_submit.can_resume_with_config,
+            interrupted_turn: interrupted, force_close_active_turn: true
+        }
+        let _ = input_status_apply_runtime_update(mut s, submission.thread_id, update, now_iso)
+        result.rolled_back = true
+        result.row_changed = true
+        return result
+    }
+    input_status_mark_delivery(mut s, submission.thread_id, submission.optimistic_item_id, "failed")
+    result
+}
+
+pub fn input_status_send_failed_definite(
+    mut s: InputStatusState, submission: InputStatusSubmission, now_iso: str,
+) -> InputStatusApplyResult {
+    input_status_submit_rollback(mut s, submission, now_iso, false)
+}
+
+pub fn input_status_send_failed_resume(
+    mut s: InputStatusState, submission: InputStatusSubmission, now_iso: str,
+) -> InputStatusApplyResult {
+    input_status_submit_rollback(mut s, submission, now_iso, true)
+}
+
+/// Uncertain submit: keep the optimistic paint, release the pending fence,
+/// warn once and request one bounded authoritative read without resending.
+pub fn input_status_send_failed_uncertain(
+    mut s: InputStatusState, submission: InputStatusSubmission,
+) -> InputStatusApplyResult {
+    let result = InputStatusApplyResult {}
+    if !submission.valid { return result }
+    input_status_mark_delivery(mut s, submission.thread_id, submission.optimistic_item_id, "uncertain")
+    if submission.token is .Some(token) {
+        let _ = input_status_release_pending_thread_input(mut s, token)
+    }
+    input_status_push_effect(mut s, .NotifyCommandOutcomeUncertain, submission.thread_id,
+        submission.optimistic_item_id, "")
+    input_status_push_effect(mut s, .ReconcileAuthoritative, submission.thread_id,
+        submission.optimistic_item_id, submission.thread_before_submit.provider)
+    result.reconcile_requested = true
+    result
+}
+
+/// Begin the optimistic phase of a thread launch (draft, resume or provider
+/// switch). The transport/launch serializer is parent-owned and consumes the
+/// returned descriptor; this state only projects working/launching status.
+pub fn input_status_begin_launch(
+    mut s: InputStatusState, thread_id: str, prompt: str, options: InputStatusLaunchOptions,
+    provider_switch: Option<InputStatusProviderSwitch>, user_message_item_id: Option<str>,
+    now_iso: str,
+) -> InputStatusLaunch {
+    let .Some(thread) = input_status_get_thread(s, thread_id) else { return InputStatusLaunch {} }
+    let switch_present = provider_switch.is_some()
+    let input_token: Option<InputStatusPendingToken> = .None
+    let switch_token: Option<InputStatusPendingSwitchToken> = .None
+    if thread.presentation == "gui" && options.sendable {
+        input_token = .Some(input_status_retain_pending_thread_input(mut s, thread))
+    }
+    if thread.presentation == "gui" && provider_switch is .Some(provider) {
+        switch_token = .Some(input_status_retain_pending_provider_switch(
+            mut s, thread_id, provider.from_agent_kind,
+        ))
+    }
+    let statements = input_status_interrupted_turn_statements(s, thread_id)
+    let optimistic_id = ""
+    let allocated = false
+    match user_message_item_id {
+        .Some(value) => { if !value.is_empty() { optimistic_id = value.clone() } }
+        .None => {}
+    }
+    if optimistic_id.is_empty() && thread.presentation == "gui" && options.sendable && thread.session_ref.is_none() {
+        optimistic_id = input_status_allocate_item_id(mut s)
+        allocated = true
+    }
+    if !optimistic_id.is_empty() {
+        input_status_note_pending_thread_input_message(mut s, thread_id, optimistic_id)
+    }
+    if allocated && !switch_present && !optimistic_id.is_empty() {
+        input_status_paint_optimistic_item(mut s, thread_id, optimistic_id, prompt)
+    }
+    if !optimistic_id.is_empty() && !switch_present {
+        let update = InputStatusRuntimeUpdate {
+            status: "working", attention: "working",
+            can_resume_with_config: thread.can_resume_with_config
+        }
+        let _ = input_status_apply_runtime_update(mut s, thread_id, update, now_iso)
+    }
+    let requires_checkpoint = options.capture_checkpoint && !optimistic_id.is_empty()
+    let launch = InputStatusLaunch {
+        valid: true, thread_id: thread_id.clone(), thread_before_submit: thread,
+        input_token: input_token, switch_token: switch_token,
+        optimistic_item_id: optimistic_id.clone(), statements_at_send: statements,
+        provider_switch: switch_present, automatic: options.automatic,
+        checkpoint_required: requires_checkpoint
+    }
+    if requires_checkpoint {
+        input_status_push_effect(mut s, .CaptureCheckpoint, thread_id, optimistic_id, "")
+    } else {
+        input_status_push_effect(mut s, .RequestLaunch, thread_id, optimistic_id, prompt)
+    }
+    launch
+}
+
+/// Emit the launch transport handoff once a required checkpoint has passed.
+pub fn input_status_launch_transport_ready(
+    mut s: InputStatusState, launch: InputStatusLaunch, prompt: str,
+) -> bool {
+    if !launch.valid || !launch.checkpoint_required { return false }
+    input_status_push_effect(mut s, .RequestLaunch, launch.thread_id,
+        launch.optimistic_item_id, prompt)
+    true
+}
+
+/// Launch accepted: release only the provider-switch guard. The pending
+/// prompt fence stays until a live event or host history proves admission.
+pub fn input_status_launch_succeeded(mut s: InputStatusState, launch: InputStatusLaunch) -> InputStatusApplyResult {
+    let result = InputStatusApplyResult {}
+    if !launch.valid { return result }
+    if launch.switch_token is .Some(token) {
+        input_status_release_pending_provider_switch(mut s, token)
+    }
+    result
+}
+
+/// Definite launch failure: release both local fences so the host's
+/// authoritative catalog/snapshot can restore the row.
+pub fn input_status_launch_failed_definite(
+    mut s: InputStatusState, launch: InputStatusLaunch,
+) -> InputStatusApplyResult {
+    let result = InputStatusApplyResult {}
+    if !launch.valid { return result }
+    if launch.input_token is .Some(token) {
+        let _ = input_status_release_pending_thread_input(mut s, token)
+    }
+    if launch.switch_token is .Some(token) {
+        input_status_release_pending_provider_switch(mut s, token)
+    }
+    result
+}
+
+/// Uncertain launch: release both fences BEFORE the single authoritative
+/// reconciliation so its catalog/snapshot result can install.
+pub fn input_status_launch_failed_uncertain(
+    mut s: InputStatusState, launch: InputStatusLaunch,
+) -> InputStatusApplyResult {
+    let result = InputStatusApplyResult {}
+    if !launch.valid { return result }
+    if launch.input_token is .Some(token) {
+        let _ = input_status_release_pending_thread_input(mut s, token)
+    }
+    if launch.switch_token is .Some(token) {
+        input_status_release_pending_provider_switch(mut s, token)
+    }
+    input_status_push_effect(mut s, .ReconcileAuthoritative, launch.thread_id,
+        launch.optimistic_item_id, launch.thread_before_submit.provider)
+    if !launch.automatic {
+        input_status_push_effect(mut s, .NotifyCommandOutcomeUncertain, launch.thread_id,
+            launch.optimistic_item_id, "")
+    }
+    result.reconcile_requested = true
+    result
+}

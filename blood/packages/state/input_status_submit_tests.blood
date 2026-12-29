@@ -1,0 +1,430 @@
+namespace state
+
+priv fn input_status_sub_test_idle() -> InputStatusThread {
+    InputStatusThread {
+        id: "working-thread", project: "working-project", title: "Chat",
+        provider: "test-agent", config: "{\"model\":\"test-model\"}", presentation: "gui",
+        status: "idle", attention: "none", updated_at: "2026-01-01T00:00:00.000Z",
+        can_resume_with_config: true
+    }
+}
+
+priv fn input_status_sub_test_other() -> InputStatusThread {
+    InputStatusThread { id: "other-thread", ..input_status_sub_test_idle() }
+}
+
+priv fn input_status_sub_test_state() -> InputStatusState {
+    let store = InputStatusState.new()
+    input_status_add_thread(mut store, input_status_sub_test_idle())
+    input_status_add_thread(mut store, input_status_sub_test_other())
+    input_status_open_thread(mut store, "working-thread")
+    store
+}
+
+priv fn input_status_sub_test_project_remote(row: InputStatusThread) -> InputStatusThread {
+    InputStatusThread {
+        id: "remote:desktop:thread:${row.id}",
+        project: "remote:desktop:project:${row.project}",
+        remote_server_id: "desktop", remote_id: row.id.clone(),
+        ..row.clone()
+    }
+}
+
+priv fn input_status_sub_test_row(store: InputStatusState, id: str) -> InputStatusThread {
+    let .Some(row) = input_status_get_thread(store, id) else {
+        assert false
+        return InputStatusThread {}
+    }
+    row
+}
+
+test "reconciles accepted in-place input to live idle state" {
+    for variant in 0..2u64 {
+        let store = InputStatusState.new()
+        let working = InputStatusThread {
+            status: "working", attention: "working", ..input_status_sub_test_idle()
+        }
+        input_status_add_thread(mut store, working.clone())
+        input_status_open_thread(mut store, working.id)
+        let sub = input_status_submit_begin(mut store, working.id, "Answer: A",
+            InputStatusSubmitOptions { sendable: true }, "2026-01-01T00:00:01.000Z")
+        assert sub.valid && sub.marked_working
+        let update = InputStatusRuntimeUpdate {
+            status: "idle", attention: "none", can_resume_with_config: true
+        }
+        let _ = input_status_apply_runtime_update(mut store, working.id, update,
+            "2026-01-01T00:00:02.000Z")
+        assert input_status_sub_test_row(store, working.id).status == "working"
+        let result = input_status_send_succeeded(mut store, sub, "2026-01-01T00:00:03.000Z")
+        assert result.reconcile_requested
+        assert input_status_effect_count(store, .ReconcileAuthoritative) == 1
+        let reconcile_effects: Vec<InputStatusEffect> = []
+        for effect in store.effects.clone() {
+            if effect.kind == .ReconcileAuthoritative { reconcile_effects.push(effect.clone()) }
+        }
+        assert reconcile_effects.len() == 1 && reconcile_effects[0].thread_id == working.id &&
+            reconcile_effects[0].payload == working.provider
+        let status = if variant == 0u64 { "idle" } else { "working" }
+        let attention = if status == "working" { "working" } else { "none" }
+        let snapshot = InputStatusRuntimeSnapshot {
+            thread_id: working.id.clone(), agent_kind: .Some(working.provider.clone()),
+            status: status.clone(), attention: attention.clone(), can_resume_with_config: true
+        }
+        let _ = input_status_reconcile_runtime_snapshots(mut store, [snapshot], .None, false,
+            "2026-01-01T00:00:04.000Z")
+        assert input_status_sub_test_row(store, working.id).status == status
+    }
+}
+
+test "keeps a paired follow-up working between the send receipt and the live turn" {
+    let store = InputStatusState.new()
+    let projected = input_status_sub_test_project_remote(input_status_sub_test_idle())
+    input_status_add_thread(mut store, projected)
+    input_status_open_thread(mut store, projected.id)
+    let prepared = input_status_begin_optimistic(mut store, projected.id, "Follow up", true,
+        "2026-01-01T00:00:01.000Z")
+    assert prepared.valid
+    let sub = input_status_submit_begin(mut store, projected.id, "Follow up",
+        InputStatusSubmitOptions { sendable: true, use_prepared: true },
+        "2026-01-01T00:00:02.000Z")
+    assert sub.valid && input_status_effect_count(store, .RequestSubmit) == 1
+    let result = input_status_send_succeeded(mut store, sub, "2026-01-01T00:00:03.000Z")
+    assert !result.reconcile_requested
+    assert input_status_effect_count(store, .ReconcileAuthoritative) == 0
+    let projected_idle = input_status_sub_test_project_remote(input_status_sub_test_idle())
+    let _ = input_status_sync_remote_rows(mut store, [projected_idle.clone()])
+    assert input_status_sub_test_row(store, projected.id).status == "working"
+    assert input_status_has_pending_thread_input(store, projected.id)
+    let sync = input_status_sync_remote_rows(mut store, [projected_idle])
+    assert sync.row_reused && !sync.row_changed
+    assert input_status_effect_count(store, .RequestSubmit) == 1
+    let event = "{\"type\":\"thread-state\",\"threadId\":${std.json.encode(projected.id)},\"status\":\"working\",\"attention\":\"working\",\"canResumeWithConfig\":true}"
+    let _ = input_status_apply_supervisor_event_json(mut store, event, "2026-01-01T00:00:04.000Z")?
+    assert !input_status_has_pending_thread_input(store, projected.id)
+    assert input_status_sub_test_row(store, projected.id).status == "working"
+}
+
+test "restores the pre-send state when a prepared follow-up is refused" {
+    let store = input_status_sub_test_state()
+    let prepared = input_status_begin_optimistic(mut store, "working-thread", "Follow up", true,
+        "2026-01-01T00:00:01.000Z")
+    assert prepared.valid
+    let sub = input_status_submit_begin(mut store, "working-thread", "Follow up",
+        InputStatusSubmitOptions { sendable: true, use_prepared: true },
+        "2026-01-01T00:00:02.000Z")
+    let result = input_status_send_failed_definite(mut store, sub, "2026-01-01T00:00:03.000Z")
+    assert result.rolled_back
+    let row = input_status_sub_test_row(store, "working-thread")
+    assert row.status == "idle" && row.attention == "none"
+    assert !input_status_has_pending_thread_input(store, "working-thread")
+}
+
+test "keeps a live turn started by another client when the prepared input is refused" {
+    let store = input_status_sub_test_state()
+    let prepared = input_status_begin_optimistic(mut store, "working-thread", "Follow up", true,
+        "2026-01-01T00:00:01.000Z")
+    assert prepared.valid
+    let sub = input_status_submit_begin(mut store, "working-thread", "Follow up",
+        InputStatusSubmitOptions { sendable: true, use_prepared: true },
+        "2026-01-01T00:00:02.000Z")
+    let event = "{\"type\":\"thread-state\",\"threadId\":\"working-thread\",\"agentKind\":\"test-agent\",\"status\":\"working\",\"attention\":\"working\",\"canResumeWithConfig\":true}"
+    let _ = input_status_apply_supervisor_event_json(mut store, event, "2026-01-01T00:00:02.500Z")?
+    let result = input_status_send_failed_definite(mut store, sub, "2026-01-01T00:00:03.000Z")
+    assert !result.rolled_back
+    let row = input_status_sub_test_row(store, "working-thread")
+    assert row.status == "working" && row.attention == "working"
+    assert !input_status_has_pending_thread_input(store, "working-thread")
+}
+
+test "restores idle only after both overlapping follow-ups are refused" {
+    let store = input_status_sub_test_state()
+    let first = input_status_submit_begin(mut store, "working-thread", "Follow up",
+        InputStatusSubmitOptions { sendable: true }, "2026-01-01T00:00:01.000Z")
+    let second = input_status_submit_begin(mut store, "working-thread", "Follow up",
+        InputStatusSubmitOptions { sendable: true }, "2026-01-01T00:00:01.500Z")
+    assert input_status_pending_input_count(store, "working-thread") == 2
+    let first_result = input_status_send_failed_definite(mut store, first, "2026-01-01T00:00:02.000Z")
+    assert !first_result.rolled_back
+    assert input_status_sub_test_row(store, "working-thread").status == "working"
+    let second_result = input_status_send_failed_definite(mut store, second, "2026-01-01T00:00:03.000Z")
+    assert second_result.rolled_back
+    assert input_status_sub_test_row(store, "working-thread").status == "idle"
+}
+
+test "keeps a new thread working while checkpoint capture and launch are pending" {
+    let store = InputStatusState.new()
+    let draft = InputStatusThread {
+        status: "launching", can_resume_with_config: false, ..input_status_sub_test_idle()
+    }
+    input_status_add_thread(mut store, draft.clone())
+    input_status_add_thread(mut store, input_status_sub_test_other())
+    input_status_open_thread(mut store, draft.id)
+    let launch = input_status_begin_launch(mut store, draft.id, "hello",
+        InputStatusLaunchOptions { sendable: true, capture_checkpoint: true },
+        .None, .None, "2026-01-01T00:00:01.000Z")
+    assert launch.valid && input_status_effect_count(store, .CaptureCheckpoint) == 1
+    assert input_status_effect_count(store, .RequestLaunch) == 0
+    assert input_status_sub_test_row(store, draft.id).status == "working"
+    input_status_open_thread(mut store, "other-thread")
+    let inactive = InputStatusThread {
+        status: "inactive", attention: "none", can_resume_with_config: false, ..draft.clone()
+    }
+    let _ = input_status_apply_catalog_rows(mut store, [inactive], [])
+    assert input_status_sub_test_row(store, draft.id).status == "working"
+    assert input_status_launch_transport_ready(mut store, launch, "hello")
+    assert input_status_effect_count(store, .RequestLaunch) == 1
+    let snapshot = InputStatusSnapshot { snapshot_seq: 1u64, thread: input_status_sub_test_idle() }
+    let _ = input_status_apply_snapshot(mut store, snapshot, "2026-01-01T00:00:02.000Z")
+    assert input_status_sub_test_row(store, draft.id).status == "working"
+    let _ = input_status_launch_succeeded(mut store, launch)
+    let snapshot2 = InputStatusSnapshot { snapshot_seq: 2u64, thread: input_status_sub_test_idle() }
+    let _ = input_status_apply_snapshot(mut store, snapshot2, "2026-01-01T00:00:03.000Z")
+    assert input_status_sub_test_row(store, draft.id).status == "working"
+}
+
+test "does not confirm input from a synthetic root launch working state" {
+    let store = input_status_sub_test_state()
+    let idle = input_status_sub_test_idle()
+    let launch = input_status_begin_launch(mut store, idle.id, "First prompt",
+        InputStatusLaunchOptions { sendable: true, capture_checkpoint: true },
+        .None, .None, "2026-01-01T00:00:01.000Z")
+    assert launch.valid && input_status_effect_count(store, .RequestLaunch) == 0
+    assert input_status_launch_transport_ready(mut store, launch, "First prompt")
+    assert input_status_effect_count(store, .RequestLaunch) == 1
+    input_status_note_pending_thread_launch(mut store, idle.id, false)
+    input_status_open_thread(mut store, "other-thread")
+    let inactive = InputStatusThread {
+        status: "inactive", attention: "none", can_resume_with_config: false, ..idle.clone()
+    }
+    let _ = input_status_apply_catalog_rows(mut store, [inactive], [])
+    assert input_status_sub_test_row(store, idle.id).status == "working"
+    input_status_drop_pending_thread_launch(mut store, idle.id)
+    let _ = input_status_launch_succeeded(mut store, launch)
+    let snapshot = InputStatusSnapshot { snapshot_seq: 1u64, thread: idle.clone() }
+    let _ = input_status_apply_snapshot(mut store, snapshot, "2026-01-01T00:00:02.000Z")
+    assert input_status_sub_test_row(store, idle.id).status == "working"
+    assert input_status_has_pending_thread_input(store, idle.id)
+    let event = "{\"type\":\"thread-state\",\"threadId\":\"working-thread\",\"agentKind\":\"test-agent\",\"status\":\"working\",\"attention\":\"working\",\"canResumeWithConfig\":true}"
+    let _ = input_status_apply_supervisor_event_json(mut store, event, "2026-01-01T00:00:03.000Z")?
+    assert !input_status_has_pending_thread_input(store, idle.id)
+    let snapshot2 = InputStatusSnapshot { snapshot_seq: 2u64, thread: idle.clone() }
+    let _ = input_status_apply_snapshot(mut store, snapshot2, "2026-01-01T00:00:04.000Z")
+    assert input_status_sub_test_row(store, idle.id).status == "idle"
+}
+
+test "offers the resume again when a resume send fails" {
+    let store = InputStatusState.new()
+    let cut_off = InputStatusThread {
+        interrupted_turn: .Some("restart"), ..input_status_sub_test_idle()
+    }
+    input_status_add_thread(mut store, cut_off.clone())
+    input_status_open_thread(mut store, cut_off.id)
+    let sub = input_status_submit_begin(mut store, cut_off.id, "Continue from where you left off.",
+        InputStatusSubmitOptions { sendable: true }, "2026-01-01T00:00:01.000Z")
+    assert input_status_sub_test_row(store, cut_off.id).interrupted_turn is .None
+    let _ = input_status_send_failed_definite(mut store, sub, "2026-01-01T00:00:02.000Z")
+    let row = input_status_sub_test_row(store, cut_off.id)
+    assert row.status == "idle"
+    let .Some(marker) = row.interrupted_turn else { assert false; return }
+    assert marker == "restart"
+}
+
+test "keeps a resume retired when Stop settled the thread before the send failed" {
+    let store = InputStatusState.new()
+    let cut_off = InputStatusThread {
+        interrupted_turn: .Some("restart"), ..input_status_sub_test_idle()
+    }
+    input_status_add_thread(mut store, cut_off.clone())
+    input_status_open_thread(mut store, cut_off.id)
+    let sub = input_status_submit_begin(mut store, cut_off.id, "Continue from where you left off.",
+        InputStatusSubmitOptions { sendable: true }, "2026-01-01T00:00:01.000Z")
+    let stop = InputStatusRuntimeUpdate {
+        status: "idle", attention: "none", can_resume_with_config: true,
+        force_close_active_turn: true, interrupted_turn: InputStatusFieldText.Clear
+    }
+    let _ = input_status_apply_runtime_update(mut store, cut_off.id, stop,
+        "2026-01-01T00:00:01.500Z")
+    let stopped = input_status_sub_test_row(store, cut_off.id)
+    assert stopped.status == "idle" && stopped.interrupted_turn is .None
+    let _ = input_status_send_failed_definite(mut store, sub, "2026-01-01T00:00:02.000Z")
+    assert input_status_sub_test_row(store, cut_off.id).interrupted_turn is .None
+}
+
+test "keeps a resume retired when Stop cleared it while the send held the thread working" {
+    let store = InputStatusState.new()
+    let cut_off = InputStatusThread {
+        interrupted_turn: .Some("restart"), ..input_status_sub_test_idle()
+    }
+    input_status_add_thread(mut store, cut_off.clone())
+    input_status_open_thread(mut store, cut_off.id)
+    let sub = input_status_submit_begin(mut store, cut_off.id, "Continue from where you left off.",
+        InputStatusSubmitOptions { sendable: true }, "2026-01-01T00:00:01.000Z")
+    let event = "{\"type\":\"thread-state\",\"threadId\":\"working-thread\",\"agentKind\":\"test-agent\",\"status\":\"idle\",\"attention\":\"none\",\"canResumeWithConfig\":true,\"interruptedTurn\":null}"
+    let _ = input_status_apply_supervisor_event_json(mut store, event, "2026-01-01T00:00:01.500Z")?
+    let during = input_status_sub_test_row(store, cut_off.id)
+    assert during.status == "working" && during.attention == "working"
+    assert during.interrupted_turn is .None
+    let _ = input_status_send_failed_definite(mut store, sub, "2026-01-01T00:00:02.000Z")
+    assert input_status_sub_test_row(store, cut_off.id).interrupted_turn is .None
+}
+
+test "lets real completion settle the thread even before the submit response arrives" {
+    let store = input_status_sub_test_state()
+    let idle = input_status_sub_test_idle()
+    let sub = input_status_submit_begin(mut store, idle.id, "hello",
+        InputStatusSubmitOptions { sendable: true }, "2026-01-01T00:00:01.000Z")
+    input_status_open_thread(mut store, "other-thread")
+    let event = "{\"type\":\"thread-state\",\"threadId\":\"working-thread\",\"agentKind\":\"test-agent\",\"status\":\"working\",\"attention\":\"working\",\"canResumeWithConfig\":true}"
+    let _ = input_status_apply_supervisor_event_json(mut store, event, "2026-01-01T00:00:02.000Z")?
+    let finished = InputStatusThread { status: "finished", ..idle.clone() }
+    let snapshot = InputStatusSnapshot { snapshot_seq: 1u64, thread: finished }
+    let _ = input_status_apply_snapshot(mut store, snapshot, "2026-01-01T00:00:03.000Z")
+    assert input_status_sub_test_row(store, idle.id).status == "finished"
+    let _ = input_status_send_succeeded(mut store, sub, "2026-01-01T00:00:04.000Z")
+    assert input_status_sub_test_row(store, idle.id).status == "finished"
+}
+
+test "rolls back a definite checkpoint failure" {
+    let store = input_status_sub_test_state()
+    let idle = input_status_sub_test_idle()
+    let sub = input_status_submit_begin(mut store, idle.id, "hello",
+        InputStatusSubmitOptions { sendable: true, capture_checkpoint: true },
+        "2026-01-01T00:00:01.000Z")
+    assert input_status_effect_count(store, .CaptureCheckpoint) == 1
+    assert input_status_effect_count(store, .RequestSubmit) == 0
+    let snapshot = InputStatusSnapshot { snapshot_seq: 1u64, thread: idle.clone() }
+    let _ = input_status_apply_snapshot(mut store, snapshot, "2026-01-01T00:00:02.000Z")
+    assert input_status_sub_test_row(store, idle.id).status == "working"
+    let result = input_status_send_failed_definite(mut store, sub, "2026-01-01T00:00:03.000Z")
+    assert result.rolled_back
+    assert input_status_effect_count(store, .RequestSubmit) == 0
+    let row = input_status_sub_test_row(store, idle.id)
+    assert row.status == "idle" && row.attention == "none" && row.active_turn_started_at is .None
+}
+
+test "rolls back a definite transport failure" {
+    let store = input_status_sub_test_state()
+    let idle = input_status_sub_test_idle()
+    let sub = input_status_submit_begin(mut store, idle.id, "hello",
+        InputStatusSubmitOptions { sendable: true }, "2026-01-01T00:00:01.000Z")
+    assert input_status_effect_count(store, .RequestSubmit) == 1
+    let snapshot = InputStatusSnapshot { snapshot_seq: 1u64, thread: idle.clone() }
+    let _ = input_status_apply_snapshot(mut store, snapshot, "2026-01-01T00:00:02.000Z")
+    assert input_status_sub_test_row(store, idle.id).status == "working"
+    let result = input_status_send_failed_definite(mut store, sub, "2026-01-01T00:00:03.000Z")
+    assert result.rolled_back
+    let row = input_status_sub_test_row(store, idle.id)
+    assert row.status == "idle" && row.attention == "none" && row.active_turn_started_at is .None
+}
+
+test "allows uncertain send reconciliation to install the authoritative result" {
+    let store = input_status_sub_test_state()
+    let idle = input_status_sub_test_idle()
+    let sub = input_status_submit_begin(mut store, idle.id, "hello",
+        InputStatusSubmitOptions { sendable: true }, "2026-01-01T00:00:01.000Z")
+    let result = input_status_send_failed_uncertain(mut store, sub)
+    assert result.reconcile_requested
+    assert input_status_effect_count(store, .ReconcileAuthoritative) == 1
+    assert input_status_effect_count(store, .NotifyCommandOutcomeUncertain) == 1
+    assert !input_status_has_pending_thread_input(store, idle.id)
+    let snapshot = InputStatusSnapshot { snapshot_seq: 1u64, thread: idle.clone() }
+    let _ = input_status_apply_snapshot(mut store, snapshot, "2026-01-01T00:00:02.000Z")
+    assert input_status_sub_test_row(store, idle.id).status == "idle"
+}
+
+test "allows uncertain launch reconciliation to install the authoritative result" {
+    let store = input_status_sub_test_state()
+    let idle = input_status_sub_test_idle()
+    let launch = input_status_begin_launch(mut store, idle.id, "hello",
+        InputStatusLaunchOptions { sendable: true }, .None, .None, "2026-01-01T00:00:01.000Z")
+    assert launch.valid && input_status_sub_test_row(store, idle.id).status == "working"
+    let result = input_status_launch_failed_uncertain(mut store, launch)
+    assert result.reconcile_requested
+    assert input_status_effect_count(store, .ReconcileAuthoritative) == 1
+    assert input_status_effect_count(store, .NotifyCommandOutcomeUncertain) == 1
+    assert !input_status_has_pending_thread_input(store, idle.id)
+    let snapshot = InputStatusSnapshot { snapshot_seq: 1u64, thread: idle.clone() }
+    let _ = input_status_apply_snapshot(mut store, snapshot, "2026-01-01T00:00:02.000Z")
+    assert input_status_sub_test_row(store, idle.id).status == "idle"
+}
+
+test "retains the optimistic updatedAt jump across a pre-admission catalog refresh" {
+    let store = input_status_sub_test_state()
+    let idle = input_status_sub_test_idle()
+    let now = "2026-05-10T14:00:00.000Z"
+    let sub = input_status_submit_begin(mut store, idle.id, "jump to top",
+        InputStatusSubmitOptions { sendable: true }, now)
+    assert sub.valid
+    assert input_status_sub_test_row(store, idle.id).updated_at == now
+    let _ = input_status_apply_catalog_rows(mut store, [idle.clone()], [])
+    assert input_status_sub_test_row(store, idle.id).updated_at == now
+    let _ = input_status_send_succeeded(mut store, sub, now)
+}
+
+test "prepared optimistic abort removes only its queued input and leaves a consumed submission in flight" {
+    let store = input_status_sub_test_state()
+    let handle = input_status_begin_optimistic(mut store, "working-thread", "Follow up", true,
+        "2026-01-01T00:00:01.000Z")
+    assert handle.valid && input_status_has_pending_thread_input(store, "working-thread")
+    input_status_abort_prepared_optimistic(mut store, handle, "2026-01-01T00:00:02.000Z")
+    let aborted_row = input_status_sub_test_row(store, "working-thread")
+    assert aborted_row.status == "idle" && aborted_row.attention == "none"
+    assert !input_status_has_pending_thread_input(store, "working-thread")
+    assert input_status_runtime_item_ids(store, "working-thread").is_empty()
+    let fresh = input_status_submit_begin(mut store, "working-thread", "Fresh",
+        InputStatusSubmitOptions { sendable: true, use_prepared: true },
+        "2026-01-01T00:00:03.000Z")
+    assert fresh.valid && !fresh.prepared && fresh.marked_working
+    let consumed = input_status_begin_optimistic(mut store, "other-thread", "Follow up", true,
+        "2026-01-01T00:00:04.000Z")
+    assert consumed.valid
+    let sending = input_status_submit_begin(mut store, "other-thread", "Follow up",
+        InputStatusSubmitOptions { sendable: true, use_prepared: true },
+        "2026-01-01T00:00:05.000Z")
+    assert sending.valid && sending.prepared
+    input_status_abort_prepared_optimistic(mut store, consumed, "2026-01-01T00:00:06.000Z")
+    assert input_status_has_pending_thread_input(store, "other-thread")
+    assert input_status_runtime_item_ids(store, "other-thread").len() == 1
+    assert input_status_sub_test_row(store, "other-thread").status == "working"
+}
+
+test "records an error cut-off when a resume send fails before the host states it" {
+    let store = InputStatusState.new()
+    let cut_off = InputStatusThread {
+        interrupted_turn: .Some("restart"), ..input_status_sub_test_idle()
+    }
+    input_status_add_thread(mut store, cut_off.clone())
+    input_status_open_thread(mut store, cut_off.id)
+    let sub = input_status_submit_begin(mut store, cut_off.id, "Continue from where you left off.",
+        InputStatusSubmitOptions { sendable: true }, "2026-01-01T00:00:01.000Z")
+    let result = input_status_send_failed_resume(mut store, sub, "2026-01-01T00:00:02.000Z")
+    assert result.rolled_back
+    let row = input_status_sub_test_row(store, cut_off.id)
+    assert row.status == "error" && row.attention == "error"
+    let .Some(marker) = row.interrupted_turn else { assert false; return }
+    assert marker == "error"
+    assert !input_status_has_pending_thread_input(store, cut_off.id)
+}
+
+test "keeps the host-stated resume cut-off retired when a resume send fails after Stop" {
+    let store = InputStatusState.new()
+    let cut_off = InputStatusThread {
+        interrupted_turn: .Some("restart"), ..input_status_sub_test_idle()
+    }
+    input_status_add_thread(mut store, cut_off.clone())
+    input_status_open_thread(mut store, cut_off.id)
+    let sub = input_status_submit_begin(mut store, cut_off.id, "Continue from where you left off.",
+        InputStatusSubmitOptions { sendable: true }, "2026-01-01T00:00:01.000Z")
+    let stop = InputStatusRuntimeUpdate {
+        status: "idle", attention: "none", can_resume_with_config: true,
+        force_close_active_turn: true, interrupted_turn: InputStatusFieldText.Clear
+    }
+    let _ = input_status_apply_runtime_update(mut store, cut_off.id, stop,
+        "2026-01-01T00:00:01.500Z")
+    let result = input_status_send_failed_resume(mut store, sub, "2026-01-01T00:00:02.000Z")
+    assert result.rolled_back
+    let row = input_status_sub_test_row(store, cut_off.id)
+    assert row.status == "error" && row.attention == "error"
+    assert row.interrupted_turn is .None
+    assert !input_status_has_pending_thread_input(store, cut_off.id)
+}

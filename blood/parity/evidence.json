@@ -25621,5 +25621,653 @@
         "cases": [12]
       }
     }
+  },
+  "input-status-threadInputWorkingState-1-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/input_status.blood",
+      "packages/state/input_status_types.blood",
+      "packages/state/input_status_pending.blood",
+      "packages/state/input_status_submit.blood"
+    ],
+    "checks": [
+      "packages/state/input_status_submit_tests.blood#reconciles accepted in-place input to live idle state"
+    ],
+    "suites": {
+      "src/renderer/actions/threadInputWorkingState.test.ts": {
+        "digest": "3b982144a43874acc343fe64206e43a4193914a8a20c82fc505000d5be01446a",
+        "cases": [1]
+      }
+    }
+  },
+  "input-status-threadInputWorkingState-2-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/input_status.blood",
+      "packages/state/input_status_types.blood",
+      "packages/state/input_status_pending.blood",
+      "packages/state/input_status_submit.blood"
+    ],
+    "checks": [
+      "packages/state/input_status_submit_tests.blood#keeps a paired follow-up working between the send receipt and the live turn"
+    ],
+    "suites": {
+      "src/renderer/actions/threadInputWorkingState.test.ts": {
+        "digest": "3b982144a43874acc343fe64206e43a4193914a8a20c82fc505000d5be01446a",
+        "cases": [2]
+      }
+    }
+  },
+  "input-status-threadInputWorkingState-3-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/input_status.blood",
+      "packages/state/input_status_types.blood",
+      "packages/state/input_status_pending.blood",
+      "packages/state/input_status_submit.blood"
+    ],
+    "checks": [
+      "packages/state/input_status_submit_tests.blood#restores the pre-send state when a prepared follow-up is refused"
+    ],
+    "suites": {
+      "src/renderer/actions/threadInputWorkingState.test.ts": {
+        "digest": "3b982144a43874acc343fe64206e43a4193914a8a20c82fc505000d5be01446a",
+        "cases": [3]
+      }
+    }
+  },
+  "input-status-threadInputWorkingState-4-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/input_status.blood",
+      "packages/state/input_status_types.blood",
+      "packages/state/input_status_pending.blood",
+      "packages/state/input_status_submit.blood"
+    ],
+    "checks": [
+      "packages/state/input_status_submit_tests.blood#keeps a live turn started by another client when the prepared input is refused"
+    ],
+    "suites": {
+      "src/renderer/actions/threadInputWorkingState.test.ts": {
+        "digest": "3b982144a43874acc343fe64206e43a4193914a8a20c82fc505000d5be01446a",
+        "cases": [4]
+      }
+    }
+  },
+  "input-status-threadInputWorkingState-5-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/input_status.blood",
+      "packages/state/input_status_types.blood",
+      "packages/state/input_status_pending.blood",
+      "packages/state/input_status_submit.blood"
+    ],
+    "checks": [
+      "packages/state/input_status_submit_tests.blood#restores idle only after both overlapping follow-ups are refused"
+    ],
+    "suites": {
+      "src/renderer/actions/threadInputWorkingState.test.ts": {
+        "digest": "3b982144a43874acc343fe64206e43a4193914a8a20c82fc505000d5be01446a",
+        "cases": [5]
+      }
+    }
+  },
+  "input-status-threadInputWorkingState-6-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/input_status.blood",
+      "packages/state/input_status_types.blood",
+      "packages/state/input_status_pending.blood",
+      "packages/state/input_status_submit.blood"
+    ],
+    "checks": [
+      "packages/state/input_status_projection_tests.blood#preserves a draft launch through stale catalog, history and reconcile reads"
+    ],
+    "suites": {
+      "src/renderer/actions/threadInputWorkingState.test.ts": {
+        "digest": "3b982144a43874acc343fe64206e43a4193914a8a20c82fc505000d5be01446a",
+        "cases": [6]
+      }
+    }
+  },
+  "input-status-threadInputWorkingState-7-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/input_status.blood",
+      "packages/state/input_status_types.blood",
+      "packages/state/input_status_pending.blood",
+      "packages/state/input_status_submit.blood"
+    ],
+    "checks": [
+      "packages/state/input_status_projection_tests.blood#accepts current host runtime while draft creation is still retained"
+    ],
+    "suites": {
+      "src/renderer/actions/threadInputWorkingState.test.ts": {
+        "digest": "3b982144a43874acc343fe64206e43a4193914a8a20c82fc505000d5be01446a",
+        "cases": [7]
+      }
+    }
+  },
+  "input-status-threadInputWorkingState-8-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/input_status.blood",
+      "packages/state/input_status_types.blood",
+      "packages/state/input_status_pending.blood",
+      "packages/state/input_status_submit.blood"
+    ],
+    "checks": [
+      "packages/state/input_status_projection_tests.blood#accepts an inactive runtime with a new resumable capability or reference during draft launch"
+    ],
+    "suites": {
+      "src/renderer/actions/threadInputWorkingState.test.ts": {
+        "digest": "3b982144a43874acc343fe64206e43a4193914a8a20c82fc505000d5be01446a",
+        "cases": [8]
+      }
+    }
+  },
+  "input-status-threadInputWorkingState-9-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/input_status.blood",
+      "packages/state/input_status_types.blood",
+      "packages/state/input_status_pending.blood",
+      "packages/state/input_status_submit.blood"
+    ],
+    "checks": [
+      "packages/state/input_status_projection_tests.blood#keeps a sent prompt working through stale catalog, history, runtime, reconcile and missing-runtime refreshes after switching threads"
+    ],
+    "suites": {
+      "src/renderer/actions/threadInputWorkingState.test.ts": {
+        "digest": "3b982144a43874acc343fe64206e43a4193914a8a20c82fc505000d5be01446a",
+        "cases": [9]
+      }
+    }
+  },
+  "input-status-threadInputWorkingState-10-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/input_status.blood",
+      "packages/state/input_status_types.blood",
+      "packages/state/input_status_pending.blood",
+      "packages/state/input_status_submit.blood"
+    ],
+    "checks": [
+      "packages/state/input_status_projection_tests.blood#retains a pending optimistic prompt across a recovery clear and pre-admission snapshot install"
+    ],
+    "suites": {
+      "src/renderer/actions/threadInputWorkingState.test.ts": {
+        "digest": "3b982144a43874acc343fe64206e43a4193914a8a20c82fc505000d5be01446a",
+        "cases": [10]
+      }
+    }
+  },
+  "input-status-threadInputWorkingState-11-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/input_status.blood",
+      "packages/state/input_status_types.blood",
+      "packages/state/input_status_pending.blood",
+      "packages/state/input_status_submit.blood"
+    ],
+    "checks": [
+      "packages/state/input_status_submit_tests.blood#keeps a new thread working while checkpoint capture and launch are pending"
+    ],
+    "suites": {
+      "src/renderer/actions/threadInputWorkingState.test.ts": {
+        "digest": "3b982144a43874acc343fe64206e43a4193914a8a20c82fc505000d5be01446a",
+        "cases": [11]
+      }
+    }
+  },
+  "input-status-threadInputWorkingState-12-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/input_status.blood",
+      "packages/state/input_status_types.blood",
+      "packages/state/input_status_pending.blood",
+      "packages/state/input_status_submit.blood"
+    ],
+    "checks": [
+      "packages/state/input_status_submit_tests.blood#does not confirm input from a synthetic root launch working state"
+    ],
+    "suites": {
+      "src/renderer/actions/threadInputWorkingState.test.ts": {
+        "digest": "3b982144a43874acc343fe64206e43a4193914a8a20c82fc505000d5be01446a",
+        "cases": [12]
+      }
+    }
+  },
+  "input-status-threadInputWorkingState-13-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/input_status.blood",
+      "packages/state/input_status_types.blood",
+      "packages/state/input_status_pending.blood",
+      "packages/state/input_status_submit.blood"
+    ],
+    "checks": [
+      "packages/state/input_status_projection_tests.blood#does not label a new prompt as background waiting before admission"
+    ],
+    "suites": {
+      "src/renderer/actions/threadInputWorkingState.test.ts": {
+        "digest": "3b982144a43874acc343fe64206e43a4193914a8a20c82fc505000d5be01446a",
+        "cases": [13]
+      }
+    }
+  },
+  "input-status-threadInputWorkingState-14-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/input_status.blood",
+      "packages/state/input_status_types.blood",
+      "packages/state/input_status_pending.blood",
+      "packages/state/input_status_submit.blood"
+    ],
+    "checks": [
+      "packages/state/input_status_projection_tests.blood#restores background waiting after a definite submit failure"
+    ],
+    "suites": {
+      "src/renderer/actions/threadInputWorkingState.test.ts": {
+        "digest": "3b982144a43874acc343fe64206e43a4193914a8a20c82fc505000d5be01446a",
+        "cases": [14]
+      }
+    }
+  },
+  "input-status-threadInputWorkingState-15-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/input_status.blood",
+      "packages/state/input_status_types.blood",
+      "packages/state/input_status_pending.blood",
+      "packages/state/input_status_submit.blood"
+    ],
+    "checks": [
+      "packages/state/input_status_submit_tests.blood#offers the resume again when a resume send fails"
+    ],
+    "suites": {
+      "src/renderer/actions/threadInputWorkingState.test.ts": {
+        "digest": "3b982144a43874acc343fe64206e43a4193914a8a20c82fc505000d5be01446a",
+        "cases": [15]
+      }
+    }
+  },
+  "input-status-threadInputWorkingState-16-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/input_status.blood",
+      "packages/state/input_status_types.blood",
+      "packages/state/input_status_pending.blood",
+      "packages/state/input_status_submit.blood"
+    ],
+    "checks": [
+      "packages/state/input_status_submit_tests.blood#keeps a resume retired when Stop settled the thread before the send failed"
+    ],
+    "suites": {
+      "src/renderer/actions/threadInputWorkingState.test.ts": {
+        "digest": "3b982144a43874acc343fe64206e43a4193914a8a20c82fc505000d5be01446a",
+        "cases": [16]
+      }
+    }
+  },
+  "input-status-threadInputWorkingState-17-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/input_status.blood",
+      "packages/state/input_status_types.blood",
+      "packages/state/input_status_pending.blood",
+      "packages/state/input_status_submit.blood"
+    ],
+    "checks": [
+      "packages/state/input_status_submit_tests.blood#keeps a resume retired when Stop cleared it while the send held the thread working"
+    ],
+    "suites": {
+      "src/renderer/actions/threadInputWorkingState.test.ts": {
+        "digest": "3b982144a43874acc343fe64206e43a4193914a8a20c82fc505000d5be01446a",
+        "cases": [17]
+      }
+    }
+  },
+  "input-status-threadInputWorkingState-18-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/input_status.blood",
+      "packages/state/input_status_types.blood",
+      "packages/state/input_status_pending.blood",
+      "packages/state/input_status_submit.blood"
+    ],
+    "checks": [
+      "packages/state/input_status_submit_tests.blood#lets real completion settle the thread even before the submit response arrives"
+    ],
+    "suites": {
+      "src/renderer/actions/threadInputWorkingState.test.ts": {
+        "digest": "3b982144a43874acc343fe64206e43a4193914a8a20c82fc505000d5be01446a",
+        "cases": [18]
+      }
+    }
+  },
+  "input-status-threadInputWorkingState-19-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/input_status.blood",
+      "packages/state/input_status_types.blood",
+      "packages/state/input_status_pending.blood",
+      "packages/state/input_status_submit.blood"
+    ],
+    "checks": [
+      "packages/state/input_status_submit_tests.blood#rolls back a definite checkpoint failure",
+      "packages/state/input_status_submit_tests.blood#rolls back a definite transport failure"
+    ],
+    "suites": {
+      "src/renderer/actions/threadInputWorkingState.test.ts": {
+        "digest": "3b982144a43874acc343fe64206e43a4193914a8a20c82fc505000d5be01446a",
+        "cases": [19]
+      }
+    }
+  },
+  "input-status-threadInputWorkingState-20-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/input_status.blood",
+      "packages/state/input_status_types.blood",
+      "packages/state/input_status_pending.blood",
+      "packages/state/input_status_submit.blood"
+    ],
+    "checks": [
+      "packages/state/input_status_projection_tests.blood#keeps remote projections stable after a response until working is confirmed"
+    ],
+    "suites": {
+      "src/renderer/actions/threadInputWorkingState.test.ts": {
+        "digest": "3b982144a43874acc343fe64206e43a4193914a8a20c82fc505000d5be01446a",
+        "cases": [20]
+      }
+    }
+  },
+  "input-status-threadInputWorkingState-21-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/input_status.blood",
+      "packages/state/input_status_types.blood",
+      "packages/state/input_status_pending.blood",
+      "packages/state/input_status_submit.blood"
+    ],
+    "checks": [
+      "packages/state/input_status_projection_tests.blood#accepts a working snapshot when the live admission event was missed"
+    ],
+    "suites": {
+      "src/renderer/actions/threadInputWorkingState.test.ts": {
+        "digest": "3b982144a43874acc343fe64206e43a4193914a8a20c82fc505000d5be01446a",
+        "cases": [21]
+      }
+    }
+  },
+  "input-status-threadInputWorkingState-22-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/input_status.blood",
+      "packages/state/input_status_types.blood",
+      "packages/state/input_status_pending.blood",
+      "packages/state/input_status_submit.blood"
+    ],
+    "checks": [
+      "packages/state/input_status_projection_tests.blood#accepts a completed prompt snapshot with a past or future host time when live events were missed"
+    ],
+    "suites": {
+      "src/renderer/actions/threadInputWorkingState.test.ts": {
+        "digest": "3b982144a43874acc343fe64206e43a4193914a8a20c82fc505000d5be01446a",
+        "cases": [22]
+      }
+    }
+  },
+  "input-status-threadInputWorkingState-23-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/input_status.blood",
+      "packages/state/input_status_types.blood",
+      "packages/state/input_status_pending.blood",
+      "packages/state/input_status_submit.blood"
+    ],
+    "checks": [
+      "packages/state/input_status_projection_tests.blood#keeps a new prompt working across an older completed turn replay"
+    ],
+    "suites": {
+      "src/renderer/actions/threadInputWorkingState.test.ts": {
+        "digest": "3b982144a43874acc343fe64206e43a4193914a8a20c82fc505000d5be01446a",
+        "cases": [23]
+      }
+    }
+  },
+  "input-status-threadInputWorkingState-24-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/input_status.blood",
+      "packages/state/input_status_types.blood",
+      "packages/state/input_status_pending.blood",
+      "packages/state/input_status_submit.blood"
+    ],
+    "checks": [
+      "packages/state/input_status_projection_tests.blood#recovers a short completed prompt from a current runtime snapshot"
+    ],
+    "suites": {
+      "src/renderer/actions/threadInputWorkingState.test.ts": {
+        "digest": "3b982144a43874acc343fe64206e43a4193914a8a20c82fc505000d5be01446a",
+        "cases": [24]
+      }
+    }
+  },
+  "input-status-threadInputWorkingState-25-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/input_status.blood",
+      "packages/state/input_status_types.blood",
+      "packages/state/input_status_pending.blood",
+      "packages/state/input_status_submit.blood"
+    ],
+    "checks": [
+      "packages/state/input_status_projection_tests.blood#ignores a previous provider forced close while current input is pending"
+    ],
+    "suites": {
+      "src/renderer/actions/threadInputWorkingState.test.ts": {
+        "digest": "3b982144a43874acc343fe64206e43a4193914a8a20c82fc505000d5be01446a",
+        "cases": [25]
+      }
+    }
+  },
+  "input-status-threadInputWorkingState-26-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/input_status.blood",
+      "packages/state/input_status_types.blood",
+      "packages/state/input_status_pending.blood",
+      "packages/state/input_status_submit.blood"
+    ],
+    "checks": [
+      "packages/state/input_status_submit_tests.blood#allows uncertain send reconciliation to install the authoritative result",
+      "packages/state/input_status_submit_tests.blood#allows uncertain launch reconciliation to install the authoritative result"
+    ],
+    "suites": {
+      "src/renderer/actions/threadInputWorkingState.test.ts": {
+        "digest": "3b982144a43874acc343fe64206e43a4193914a8a20c82fc505000d5be01446a",
+        "cases": [26]
+      }
+    }
+  },
+  "input-status-threadInputWorkingState-27-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/input_status.blood",
+      "packages/state/input_status_types.blood",
+      "packages/state/input_status_pending.blood",
+      "packages/state/input_status_submit.blood"
+    ],
+    "checks": [
+      "packages/state/input_status_projection_tests.blood#fences cleanup from an older submission after live admission and a newer submit"
+    ],
+    "suites": {
+      "src/renderer/actions/threadInputWorkingState.test.ts": {
+        "digest": "3b982144a43874acc343fe64206e43a4193914a8a20c82fc505000d5be01446a",
+        "cases": [27]
+      }
+    }
+  },
+  "input-status-threadInputWorkingState-28-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/input_status.blood",
+      "packages/state/input_status_types.blood",
+      "packages/state/input_status_pending.blood",
+      "packages/state/input_status_submit.blood"
+    ],
+    "checks": [
+      "packages/state/input_status_projection_tests.blood#releases pending input when a thread is deleted"
+    ],
+    "suites": {
+      "src/renderer/actions/threadInputWorkingState.test.ts": {
+        "digest": "3b982144a43874acc343fe64206e43a4193914a8a20c82fc505000d5be01446a",
+        "cases": [28]
+      }
+    }
+  },
+  "input-status-threadInputWorkingState-29-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/input_status.blood",
+      "packages/state/input_status_types.blood",
+      "packages/state/input_status_pending.blood",
+      "packages/state/input_status_submit.blood"
+    ],
+    "checks": [
+      "packages/state/input_status_projection_tests.blood#retires previous-provider admission before a replacement input"
+    ],
+    "suites": {
+      "src/renderer/actions/threadInputWorkingState.test.ts": {
+        "digest": "3b982144a43874acc343fe64206e43a4193914a8a20c82fc505000d5be01446a",
+        "cases": [29]
+      }
+    }
+  },
+  "input-status-threadInputWorkingState-30-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/input_status.blood",
+      "packages/state/input_status_types.blood",
+      "packages/state/input_status_pending.blood",
+      "packages/state/input_status_submit.blood"
+    ],
+    "checks": [
+      "packages/state/input_status_submit_tests.blood#retains the optimistic updatedAt jump across a pre-admission catalog refresh"
+    ],
+    "suites": {
+      "src/renderer/actions/threadInputWorkingState.test.ts": {
+        "digest": "3b982144a43874acc343fe64206e43a4193914a8a20c82fc505000d5be01446a",
+        "cases": [30]
+      }
+    }
+  },
+  "input-status-threadInputWorkingState-31-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/input_status.blood",
+      "packages/state/input_status_types.blood",
+      "packages/state/input_status_pending.blood",
+      "packages/state/input_status_submit.blood"
+    ],
+    "checks": [
+      "packages/state/input_status_projection_tests.blood#keeps an optimistic provider switch across pre-switch catalog, snapshot, desktop echo and untagged events"
+    ],
+    "suites": {
+      "src/renderer/actions/threadInputWorkingState.test.ts": {
+        "digest": "3b982144a43874acc343fe64206e43a4193914a8a20c82fc505000d5be01446a",
+        "cases": [31]
+      }
+    }
+  },
+  "input-status-threadInputWorkingState-32-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/input_status.blood",
+      "packages/state/input_status_types.blood",
+      "packages/state/input_status_pending.blood",
+      "packages/state/input_status_submit.blood"
+    ],
+    "checks": [
+      "packages/state/input_status_projection_tests.blood#allows another provider, archive, prompt-less settle and later switch-back to take over"
+    ],
+    "suites": {
+      "src/renderer/actions/threadInputWorkingState.test.ts": {
+        "digest": "3b982144a43874acc343fe64206e43a4193914a8a20c82fc505000d5be01446a",
+        "cases": [32]
+      }
+    }
+  },
+  "input-status-threadInputWorkingState-33-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/input_status.blood",
+      "packages/state/input_status_types.blood",
+      "packages/state/input_status_pending.blood",
+      "packages/state/input_status_submit.blood"
+    ],
+    "checks": [
+      "packages/state/input_status_projection_tests.blood#releases the pre-switch catalog guard when a provider switch launch fails"
+    ],
+    "suites": {
+      "src/renderer/actions/threadInputWorkingState.test.ts": {
+        "digest": "3b982144a43874acc343fe64206e43a4193914a8a20c82fc505000d5be01446a",
+        "cases": [33]
+      }
+    }
+  },
+  "input-status-threadInputWorkingState-34-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/input_status.blood",
+      "packages/state/input_status_types.blood",
+      "packages/state/input_status_pending.blood",
+      "packages/state/input_status_submit.blood"
+    ],
+    "checks": [
+      "packages/state/input_status_projection_tests.blood#releases the pre-switch guard before uncertain-outcome reconciliation"
+    ],
+    "suites": {
+      "src/renderer/actions/threadInputWorkingState.test.ts": {
+        "digest": "3b982144a43874acc343fe64206e43a4193914a8a20c82fc505000d5be01446a",
+        "cases": [34]
+      }
+    }
   }
 }
