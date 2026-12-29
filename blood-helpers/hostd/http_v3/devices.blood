@@ -163,27 +163,33 @@ pub fn match_thread_device_route(req: hostd_transport.HttpRequest, tid: str, tai
 
 pub fn handle_preview_ws_upgrade(
     ctx: ServerContext,
+    conn: hostd_transport.Conn,
     req: hostd_transport.HttpRequest,
     tid: str,
     sid: str,
     channel: str,
     now_ms: u64
-) -> hostd_transport.HttpResponse needs { oscrypto.Native } {
+) needs { oscrypto.Native, hostd_transport.NetNative } {
     if !hostd_ws.is_upgrade_request(req) {
-        return hostd_transport.error_response(400, "bad_request", "Expected WebSocket upgrade.", false)
+        let _ = hostd_transport.write_response(conn, hostd_transport.error_response(400, "bad_request", "Expected WebSocket upgrade.", false))
+        return
     }
     let device_opt = req.query_param("device")
     let .Some(device) = device_opt else {
-        return hostd_transport.error_response(401, "invalid_device_preview_ticket", "Device-preview WebSocket requires a valid ticket.", false)
+        let _ = hostd_transport.write_response(conn, hostd_transport.error_response(401, "invalid_device_preview_ticket", "Device-preview WebSocket requires a valid ticket.", false))
+        return
     }
     if device.is_empty() || count_query_params(req.query) != 2 {
-        return hostd_transport.error_response(401, "invalid_device_preview_ticket", "Device-preview WebSocket requires a valid ticket.", false)
+        let _ = hostd_transport.write_response(conn, hostd_transport.error_response(401, "invalid_device_preview_ticket", "Device-preview WebSocket requires a valid ticket.", false))
+        return
     }
     let .Some(ticket) = req.query_param("ticket") else {
-        return hostd_transport.error_response(401, "invalid_device_preview_ticket", "Device-preview WebSocket requires a valid ticket.", false)
+        let _ = hostd_transport.write_response(conn, hostd_transport.error_response(401, "invalid_device_preview_ticket", "Device-preview WebSocket requires a valid ticket.", false))
+        return
     }
     if ticket.is_empty() {
-        return hostd_transport.error_response(401, "invalid_device_preview_ticket", "Device-preview WebSocket requires a valid ticket.", false)
+        let _ = hostd_transport.write_response(conn, hostd_transport.error_response(401, "invalid_device_preview_ticket", "Device-preview WebSocket requires a valid ticket.", false))
+        return
     }
     let check = hostd_device_workspace.PreviewWsCheck { ticket, thread_id: tid.clone(), session_id: sid.clone(), channel: channel.clone(), device }
     let consumed = ctx.devices.with_mutex { mut st =>
@@ -191,12 +197,36 @@ pub fn handle_preview_ws_upgrade(
     }
     let binding = match consumed {
         .Ok(b) => b,
-        .Err((code, msg)) => return hostd_transport.error_response(401, code, msg, false)
+        .Err((code, msg)) => {
+            let _ = hostd_transport.write_response(conn, hostd_transport.error_response(401, code, msg, false))
+            return
+        }
     }
     let alive = ctx.auth.with_mutex { mut a => a.session_exists(binding.principal, now_ms) }
     if !alive {
-        return hostd_transport.error_response(401, "invalid_device_preview_ticket", "Device access has expired.", false)
+        let _ = hostd_transport.write_response(conn, hostd_transport.error_response(401, "invalid_device_preview_ticket", "Device access has expired.", false))
+        return
     }
-    // Phase 2C wires environment_proxy.proxy_ws_tunnel for live preview WS forwarding.
-    hostd_transport.error_response(501, "device_preview_unavailable", "Preview WebSocket tunnel is pending Phase 2C proxy_ws_tunnel.", false)
+    let .Some(ws_url) = binding.upstream_ws_url else {
+        let _ = hostd_transport.write_response(conn, hostd_transport.error_response(501, "device_preview_unavailable", "This device has no preview socket.", false))
+        return
+    }
+    let .Some(parsed) = hostd_device_workspace.parse_url_parts(ws_url) else {
+        let _ = hostd_transport.write_response(conn, hostd_transport.error_response(502, "upstream_ws_unreachable", "Invalid preview upstream URL.", false))
+        return
+    }
+    let ws_key = req.header("sec-websocket-key") ?? ""
+    ctx.ws_active.with_mutex { mut c => { c = c + 1 } }
+    defer ctx.ws_active.with_mutex { mut c => { c = c.saturating_sub(1) } }
+    hostd_environment_proxy.proxy_ws_tunnel(
+        hostd_environment_proxy.WsTunnelReq {
+            upstream_host: parsed.host,
+            upstream_port: parsed.port,
+            path_query: parsed.path,
+            client_headers: [],
+            upstream_bearer: binding.upstream_token,
+            client_ws_key: ws_key,
+        },
+        conn, [], ctx.shutdown
+    )
 }

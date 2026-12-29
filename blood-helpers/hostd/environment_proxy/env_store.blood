@@ -1,0 +1,286 @@
+namespace hostd_environment_proxy
+
+pub const NODE_ENV_FILE: str = "environments.json"
+pub const NATIVE_ENV_FILE: str = "remote-environments.json"
+pub const MEDIA_TICKET_TTL_MS: u64 = 120000
+pub const MAX_MEDIA_GRANTS: u64 = 256
+pub const MAX_MEDIA_GRANTS_PER_SESSION: u64 = 32
+
+priv fn read_regular_nofollow(path: str) -> Result<Option<str>, str> needs { hostd_core.FsNative } {
+    let lstat = match hostd_core.lstat_info(path) {
+        .Ok(v) => v,
+        .Err(_) => return .Err("Environment store is unavailable."),
+    }
+    let .Some(cur) = lstat else { return .Ok(.None) }
+    if cur.is_symlink() || !cur.is_file() || cur.nlink != 1 || cur.size > MAX_STORE_BYTES {
+        return .Err("Environment store is invalid or exceeds the size limit.")
+    }
+    let fd = hostd_core.FsNative.open_nofollow(std.bytes.of_str(path), hostd_core.OPEN_READ)
+    if fd < 0 { return .Err("Environment store is unavailable.") }
+    defer { let _ = hostd_core.FsNative.close(fd) }
+    let .Some(fst) = hostd_core.fstat_info(fd) else { return .Err("Environment store is unavailable.") }
+    if !fst.is_file() || fst.nlink != 1 || fst.dev != cur.dev || fst.ino != cur.ino || fst.size > MAX_STORE_BYTES {
+        return .Err("Environment store changed while opening.")
+    }
+    if fst.size == 0 { return .Err("Environment store is invalid.") }
+    let .Some(bytes) = hostd_core.read_exact_at(fd, 0, fst.size) else {
+        return .Err("Environment store is unavailable.")
+    }
+    let text = std.text.from_utf8(bytes) catch {
+        std.Malformed { .. } => return .Err("Environment store is invalid.")
+    }
+    .Ok(.Some(text))
+}
+
+priv fn validate_node_records(records: Vec<(str, hostdb.J)>) -> Result<(), str> {
+    if records.len() > MAX_ENVIRONMENTS { return .Err("Environment store exceeds the record limit.") }
+    let seen_ids: Vec<str> = []
+    let seen_leg: Vec<str> = []
+    for (id, rec) in records {
+        let .Some(proj) = node_environment_projection(rec) else {
+            return .Err("Environment store is invalid or unsupported.")
+        }
+        if proj.str_at("environmentId") != .Some(id) {
+            return .Err("Environment store is invalid or unsupported.")
+        }
+        let low = std.text.ascii_lower_str(id)
+        if seen_ids.contains(low) { return .Err("Environment store is invalid or unsupported.") }
+        seen_ids.push(low)
+        if proj.array_at("legacyConnectionIds") is .Some(items) {
+            for item in items {
+                let .Some(s) = item.as_str() else { return .Err("Environment store is invalid or unsupported.") }
+                let leg_low = std.text.ascii_lower_str(s.to_owned())
+                if seen_leg.contains(leg_low) { return .Err("Environment store is invalid or unsupported.") }
+                seen_leg.push(leg_low)
+            }
+        }
+    }
+    .Ok(())
+}
+
+pub fn read_node_store(base_dir: str) -> Result<Vec<(str, hostdb.J)>, str> needs { hostd_core.FsNative } {
+    let path = std.path.join(base_dir, NODE_ENV_FILE)
+    let raw_opt = match read_regular_nofollow(path) {
+        .Ok(v) => v,
+        .Err(e) => return .Err(e),
+    }
+    let .Some(raw) = raw_opt else { return .Ok([]) }
+    let doc = hostdb.parse_json(raw) catch {
+        hostdb.Unreadable { .. } => return .Err("Environment store is invalid.")
+    }
+    if !doc.is_object() || doc.len() != 2 || doc.unsigned_at("formatVersion") != .Some(ENVIRONMENTS_FORMAT_VERSION) {
+        return .Err("Environment store is invalid or unsupported.")
+    }
+    let .Some(entries) = doc.array_at("environments") else { return .Err("Environment store is invalid.") }
+    if entries.len() > MAX_ENVIRONMENTS { return .Err("Environment store exceeds the record limit.") }
+    let records: Vec<(str, hostdb.J)> = []
+    for item in entries {
+        let .Some(id) = item.owned_at("environmentId") else { return .Err("Environment store is invalid.") }
+        records.push((id, item.clone()))
+    }
+    if validate_node_records(records) is .Err(e) { return .Err(e) }
+    .Ok(records)
+}
+
+priv fn sort_records_by_id(mut records: Vec<(str, hostdb.J)>) {
+    let i: u64 = 1
+    while i < records.len() {
+        let key = records[i].clone()
+        let j = i
+        while j > 0 && records[j - 1].0 > key.0 {
+            records[j] = records[j - 1].clone()
+            j -= 1
+        }
+        records[j] = key
+        i += 1
+    }
+}
+
+pub fn write_node_store(base_dir: str, records: Vec<(str, hostdb.J)>) -> Result<(), str>
+    needs { hostd_core.FsNative, std.sys.Fs, oscrypto.Native, hostd_core.SignalNative } {
+    if validate_node_records(records) is .Err(e) { return .Err(e) }
+    if read_node_store(base_dir) is .Err(e) { return .Err(e) }
+    let sorted = records.clone()
+    sort_records_by_id(mut sorted)
+    let arr = hostdb.J.array()
+    for (_, rec) in sorted { arr.push(rec.clone()) }
+    let doc = hostdb.J.object()
+    doc.set("formatVersion", .Int(ENVIRONMENTS_FORMAT_VERSION.to_i64()))
+    doc.set("environments", move arr)
+    let text = "${doc.serde()}\n"
+    if text.len() > MAX_STORE_BYTES { return .Err("Environment store exceeds the size limit.") }
+    let path = std.path.join(base_dir, NODE_ENV_FILE)
+    let ok = try { hostd_core.replace_private_file(path, std.bytes.of_str(text))?; true } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !ok { return .Err("Environment store could not be saved.") }
+    .Ok(())
+}
+
+pub fn read_native_store(base_dir: str) -> Result<Vec<(str, hostdb.J)>, str> needs { hostd_core.FsNative } {
+    let path = std.path.join(base_dir, NATIVE_ENV_FILE)
+    let raw_opt = match read_regular_nofollow(path) {
+        .Ok(v) => v,
+        .Err(e) => return .Err(e),
+    }
+    let .Some(raw) = raw_opt else { return .Ok([]) }
+    let doc = hostdb.parse_json(raw) catch {
+        hostdb.Unreadable { .. } => return .Err("Environment store is invalid.")
+    }
+    if !doc.is_object() || doc.len() != 2 || doc.unsigned_at("formatVersion") != .Some(ENVIRONMENTS_FORMAT_VERSION) {
+        return .Err("Environment store format is unsupported.")
+    }
+    let envs = doc.copy_at("environments")
+    if !envs.is_object() || envs.len() > MAX_ENVIRONMENTS {
+        return .Err("Environment store is invalid or exceeds the record limit.")
+    }
+    let out: Vec<(str, hostdb.J)> = []
+    for k in envs.keys() {
+        if !valid_environment_id(k) { return .Err("Environment store is invalid.") }
+        out.push((k.clone(), envs.copy_at(k)))
+    }
+    .Ok(out)
+}
+
+pub fn check_id_collisions(native: Vec<(str, hostdb.J)>, node: Vec<(str, hostdb.J)>) -> Result<(), str> {
+    let seen: Vec<str> = []
+    for (id, _) in native {
+        let low = std.text.ascii_lower_str(id)
+        if seen.contains(low) { return .Err("Environment stores contain conflicting identifiers.") }
+        seen.push(low)
+    }
+    for (id, _) in node {
+        let low = std.text.ascii_lower_str(id)
+        if seen.contains(low) { return .Err("Environment stores contain conflicting identifiers.") }
+        seen.push(low)
+    }
+    for (_, rec) in native {
+        if rec.owned_at("legacyConnectionId") is .Some(lid) {
+            let low = std.text.ascii_lower_str(lid)
+            if !valid_uuid_str(lid) || seen.contains(low) { return .Err("Environment stores contain conflicting identifiers.") }
+            seen.push(low)
+        }
+    }
+    for (_, rec) in node {
+        if rec.array_at("legacyConnectionIds") is .Some(items) {
+            for item in items {
+                let .Some(s) = item.as_str() else { return .Err("Environment stores contain conflicting identifiers.") }
+                let lid = s.to_owned()
+                let low = std.text.ascii_lower_str(lid)
+                if !valid_uuid_str(lid) || seen.contains(low) { return .Err("Environment stores contain conflicting identifiers.") }
+                seen.push(low)
+            }
+        }
+    }
+    .Ok(())
+}
+
+pub fn valid_media_ticket(ticket: str) -> bool {
+    if !ticket.starts_with("pc_media_") || ticket.len() != 52 { return false }
+    for i in 9..52 {
+        let b = ticket.byte(i)
+        if !is_ascii_alnum(b) && b != 45 && b != 95 { return false }
+    }
+    true
+}
+
+pub struct EnvMediaGrant {
+    pub token_hash: str
+    pub environment_id: str
+    pub session_id: str
+    pub child_ticket: str
+    pub expires_ms: u64
+    pub hard_expires_ms: u64
+}
+
+pub struct EnvMediaGrants {
+    pub entries: Vec<EnvMediaGrant> = []
+}
+
+pub fn EnvMediaGrants.new() -> EnvMediaGrants { EnvMediaGrants {} }
+
+pub fn EnvMediaGrants.issue(
+    mut g: EnvMediaGrants,
+    environment_id: str,
+    session_id: str,
+    child_ticket: str,
+    now_ms: u64,
+    authority_expiry: u64,
+    child_expiry: u64
+) -> Option<(str, u64)> needs { oscrypto.Native } {
+    let exp = std.num.min(now_ms + MEDIA_TICKET_TTL_MS, std.num.min(authority_expiry, child_expiry))
+    if exp <= now_ms || !valid_media_ticket(child_ticket) { return .None }
+    let kept: Vec<EnvMediaGrant> = []
+    let sess_count: u64 = 0
+    for e in g.entries {
+        if e.expires_ms > now_ms {
+            if e.session_id == session_id { sess_count += 1 }
+            kept.push(e.clone())
+        }
+    }
+    g.entries = kept
+    if g.entries.len() >= MAX_MEDIA_GRANTS || sess_count >= MAX_MEDIA_GRANTS_PER_SESSION { return .None }
+    let raw = oscrypto.random(32)?
+    let ticket = "pc_media_${std.enc.base64_str(raw, .UrlNoPad)}"
+    g.entries.push(EnvMediaGrant {
+        token_hash: hostd_transport.sha256_hex(ticket),
+        environment_id: environment_id.clone(),
+        session_id: session_id.clone(),
+        child_ticket: child_ticket.clone(),
+        expires_ms: exp,
+        hard_expires_ms: authority_expiry,
+    })
+    .Some((ticket, exp))
+}
+
+pub fn EnvMediaGrants.read(mut g: EnvMediaGrants, ticket: str, now_ms: u64) -> Option<EnvMediaGrant>
+    needs { oscrypto.Native } {
+    if !valid_media_ticket(ticket) { return .None }
+    let h = hostd_transport.sha256_hex(ticket)
+    for e in g.entries {
+        if hostd_transport.constant_eq(e.token_hash, h) {
+            return if e.expires_ms > now_ms { .Some(e.clone()) } else { .None }
+        }
+    }
+    .None
+}
+
+pub fn EnvMediaGrants.renew(
+    mut g: EnvMediaGrants,
+    ticket: str,
+    session_id: str,
+    environment_id: str,
+    now_ms: u64,
+    authority_expiry: u64,
+    child_expiry: u64
+) -> Option<u64> needs { oscrypto.Native } {
+    if !valid_media_ticket(ticket) { return .None }
+    let exp = std.num.min(now_ms + MEDIA_TICKET_TTL_MS, std.num.min(authority_expiry, child_expiry))
+    if exp <= now_ms { return .None }
+    let h = hostd_transport.sha256_hex(ticket)
+    for i in 0..g.entries.len() {
+        if hostd_transport.constant_eq(g.entries[i].token_hash, h) &&
+           g.entries[i].session_id == session_id &&
+           g.entries[i].environment_id == environment_id &&
+           g.entries[i].expires_ms > now_ms {
+            g.entries[i].expires_ms = exp
+            g.entries[i].hard_expires_ms = authority_expiry
+            return .Some(exp)
+        }
+    }
+    .None
+}
+
+pub fn EnvMediaGrants.release(mut g: EnvMediaGrants, ticket: str, session_id: str, environment_id: str)
+    needs { oscrypto.Native } {
+    if !valid_media_ticket(ticket) { return }
+    let h = hostd_transport.sha256_hex(ticket)
+    let kept: Vec<EnvMediaGrant> = []
+    for e in g.entries {
+        let drop_it = hostd_transport.constant_eq(e.token_hash, h) &&
+            e.session_id == session_id &&
+            e.environment_id == environment_id
+        if !drop_it { kept.push(e.clone()) }
+    }
+    g.entries = kept
+}

@@ -730,9 +730,10 @@
     {
       "id": "hello_capability:remote-env-v1",
       "name": "remote-env-v1",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "diff_phase2c1.py passed; pending dedicated mutant kill"
     },
     {
       "id": "hello_capability:managed-stdio-v2",
@@ -909,9 +910,10 @@
     {
       "id": "hello_capability:loopback-proxy-v1",
       "name": "loopback-proxy-v1",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "diff_phase2c1.py passed; pending dedicated mutant kill"
     },
     {
       "id": "hello_capability:wsl-staging-v1",
@@ -2195,54 +2197,60 @@
       "routeId": "environment-adopt-legacy",
       "method": "POST",
       "path": "/api/environments/{environmentId}/adopt-legacy",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "diff_phase2c1.py passed; pending dedicated mutant kill"
     },
     {
       "id": "http_v3_route:environment-connect",
       "routeId": "environment-connect",
       "method": "POST",
       "path": "/api/environments/{environmentId}/connect",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "diff_phase2c1.py passed; pending dedicated mutant kill"
     },
     {
       "id": "http_v3_route:environment-create",
       "routeId": "environment-create",
       "method": "POST",
       "path": "/api/environments",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "diff_phase2c1.py passed; pending dedicated mutant kill"
     },
     {
       "id": "http_v3_route:environment-delete",
       "routeId": "environment-delete",
       "method": "POST",
       "path": "/api/environments/{environmentId}/delete",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "diff_phase2c1.py passed; pending dedicated mutant kill"
     },
     {
       "id": "http_v3_route:environment-disconnect",
       "routeId": "environment-disconnect",
       "method": "POST",
       "path": "/api/environments/{environmentId}/disconnect",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "diff_phase2c1.py passed; pending dedicated mutant kill"
     },
     {
       "id": "http_v3_route:environment-get",
       "routeId": "environment-get",
       "method": "GET",
       "path": "/api/environments/{environmentId}",
-      "status": "pending",
+      "status": "differential_verified",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": true,
+      "evidence": "diff_phase2c1.py + Phase 2C-1 10/10 mutants killed"
     },
     {
       "id": "http_v3_route:environment-legacy",
@@ -2258,90 +2266,100 @@
       "routeId": "environment-list",
       "method": "GET",
       "path": "/api/environments",
-      "status": "pending",
+      "status": "differential_verified",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": true,
+      "evidence": "diff_phase2c1.py + Phase 2C-1 10/10 mutants killed"
     },
     {
       "id": "http_v3_route:environment-media-release",
       "routeId": "environment-media-release",
       "method": "POST",
       "path": "/api/environments/{environmentId}/media-release",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "diff_phase2c1.py passed; pending dedicated mutant kill"
     },
     {
       "id": "http_v3_route:environment-media-renew",
       "routeId": "environment-media-renew",
       "method": "POST",
       "path": "/api/environments/{environmentId}/media-renew",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "diff_phase2c1.py passed; pending dedicated mutant kill"
     },
     {
       "id": "http_v3_route:environment-media-ticket",
       "routeId": "environment-media-ticket",
       "method": "POST",
       "path": "/api/environments/{environmentId}/media-ticket",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "diff_phase2c1.py passed; pending dedicated mutant kill"
     },
     {
       "id": "http_v3_route:environment-pairing",
       "routeId": "environment-pairing",
       "method": "POST",
       "path": "/api/environments/{environmentId}/pairing",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "diff_phase2c1.py passed; pending dedicated mutant kill"
     },
     {
       "id": "http_v3_route:environment-trust-accept",
       "routeId": "environment-trust-accept",
       "method": "POST",
       "path": "/api/environments/{environmentId}/trust-accept",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "diff_phase2c1.py passed; pending dedicated mutant kill"
     },
     {
       "id": "http_v3_route:environment-trust-probe",
       "routeId": "environment-trust-probe",
       "method": "POST",
       "path": "/api/environments/{environmentId}/trust-probe",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "diff_phase2c1.py passed; pending dedicated mutant kill"
     },
     {
       "id": "http_v3_route:environment-update",
       "routeId": "environment-update",
       "method": "POST",
       "path": "/api/environments/{environmentId}",
-      "status": "pending",
+      "status": "differential_verified",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": true,
+      "evidence": "diff_phase2c1.py + Phase 2C-1 10/10 mutants killed"
     },
     {
       "id": "http_v3_route:environment-upgrade",
       "routeId": "environment-upgrade",
       "method": "POST",
       "path": "/api/environments/{environmentId}/upgrade",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "diff_phase2c1.py passed; pending dedicated mutant kill"
     },
     {
       "id": "http_v3_route:environment-websocket-ticket",
       "routeId": "environment-websocket-ticket",
       "method": "POST",
       "path": "/api/environments/{environmentId}/websocket-ticket",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "diff_phase2c1.py passed; pending dedicated mutant kill"
     },
     {
       "id": "http_v3_route:experiment-command",
@@ -2406,9 +2424,10 @@
       "routeId": "forward-enter",
       "method": "GET",
       "path": "/forward/{forwardId}/enter",
-      "status": "pending",
+      "status": "differential_verified",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": true,
+      "evidence": "diff_phase2c1.py + Phase 2C-1 10/10 mutants killed"
     },
     {
       "id": "http_v3_route:healthz",
@@ -2534,36 +2553,40 @@
       "routeId": "port-enter",
       "method": "POST",
       "path": "/api/ports/enter",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "diff_phase2c1.py passed; pending dedicated mutant kill"
     },
     {
       "id": "http_v3_route:port-forward",
       "routeId": "port-forward",
       "method": "POST",
       "path": "/api/ports/forward",
-      "status": "pending",
+      "status": "differential_verified",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": true,
+      "evidence": "diff_phase2c1.py + Phase 2C-1 10/10 mutants killed"
     },
     {
       "id": "http_v3_route:port-unforward",
       "routeId": "port-unforward",
       "method": "POST",
       "path": "/api/ports/unforward",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "diff_phase2c1.py passed; pending dedicated mutant kill"
     },
     {
       "id": "http_v3_route:ports-read",
       "routeId": "ports-read",
       "method": "GET",
       "path": "/api/ports",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "diff_phase2c1.py passed; pending dedicated mutant kill"
     },
     {
       "id": "http_v3_route:pr-watch-agent-sync",

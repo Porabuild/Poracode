@@ -206,6 +206,8 @@ priv fn run_serve(opts: hostd_core.ServeOptions) -> u8
         local_images: std.sync.Shared.new_mutex(hostd_media.LocalImageStore.new()),
         listeners: std.sync.Shared.new_mutex(hostd_media.ListenerManager.new()),
         devices: std.sync.Shared.new_mutex(hostd_device_workspace.WorkspaceState.with_env(hostd_device_workspace.DeviceToolEnv.capture())),
+        forwards: std.sync.Shared.new_mutex(hostd_environment_proxy.ForwardRegistryState.new(bound_port.to_u16())),
+        env_media: std.sync.Shared.new_mutex(hostd_environment_proxy.EnvMediaGrants.new()),
     }
 
     let _ = println_safe(build_ready_line(opts.host, bound_port, owner_gen, host_root_id, fencing_epoch, schema_ver, ipc_port, ipc_token, pairing_token, pairing_expires_at, hook_enabled, tls_ctx))
@@ -299,6 +301,7 @@ priv fn run_serve(opts: hostd_core.ServeOptions) -> u8
     hostd_transport.NetNative.tcp_close(listen_fd)
     if ipc_fd >= 0 { hostd_transport.NetNative.tcp_close(ipc_fd) }
     if tls_ctx != 0 { hostd_transport.NetNative.tls_ctx_free(tls_ctx) }
+    ctx.forwards.with_mutex { mut f => f.shutdown() }
     ctx.listeners.with_mutex { mut l => l.close_all() }
     ctx.db.with_mutex { mut d => d.clean_shutdown() }
     hostd_http_v3.ServerContext.release(move ctx)

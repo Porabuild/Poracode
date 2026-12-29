@@ -1,0 +1,62 @@
+namespace hostd_transport
+
+pub fn AuthStoreData.mint_env_ws_ticket(
+    mut s: AuthStoreData,
+    session_id: str,
+    environment_id: str,
+    scopes: Vec<str>,
+    now_ms: u64
+) -> (str, str) needs { oscrypto.Native } {
+    let kept: Vec<EnvWsTicket> = []
+    for t in s.env_ws_tickets {
+        if now_ms < t.expires_at_ms { kept.push(t.clone()) }
+    }
+    s.env_ws_tickets = kept
+    let raw = oscrypto.random(32) ?? Vec.filled<u8>(32, 0)
+    let ticket = "lc_envws_${std.enc.hex_str(raw)}"
+    let exp_ms = now_ms + WS_TICKET_TTL_MS
+    s.env_ws_tickets.push(EnvWsTicket {
+        token_hash: sha256_hex(ticket),
+        session_id: session_id.clone(),
+        environment_id: environment_id.clone(),
+        scopes: scopes.clone(),
+        expires_at_ms: exp_ms,
+    })
+    (ticket, hostd_core.now_iso(exp_ms))
+}
+
+pub fn AuthStoreData.consume_env_ws_ticket(
+    mut s: AuthStoreData,
+    raw_ticket: str,
+    environment_id: str,
+    now_ms: u64
+) -> Option<(str, Vec<str>)> needs { oscrypto.Native } {
+    let presented_hash = sha256_hex(raw_ticket)
+    let matched: Option<EnvWsTicket> = .None
+    let kept: Vec<EnvWsTicket> = []
+    for t in s.env_ws_tickets {
+        if matched.is_none() && constant_eq(t.token_hash, presented_hash) {
+            matched = .Some(t.clone())
+        } else if now_ms < t.expires_at_ms {
+            kept.push(t.clone())
+        }
+    }
+    s.env_ws_tickets = kept
+    let .Some(entry) = matched else { return .None }
+    if now_ms >= entry.expires_at_ms || entry.environment_id != environment_id { return .None }
+    if !s.session_exists(entry.session_id, now_ms) { return .None }
+    .Some((entry.session_id, entry.scopes))
+}
+
+pub fn AuthStoreData.verify_session_scopes(s: AuthStoreData, session_id: str, required: Vec<str>, now_ms: u64) -> bool {
+    if !s.session_exists(session_id, now_ms) { return false }
+    for sess in s.sessions {
+        if sess.id == session_id {
+            for r in required {
+                if !has_scope(sess.scopes, r) { return false }
+            }
+            return true
+        }
+    }
+    false
+}

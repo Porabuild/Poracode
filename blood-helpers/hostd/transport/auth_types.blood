@@ -65,6 +65,14 @@ pub struct WsTicket {
     pub expires_at_ms: u64
 }
 
+pub struct EnvWsTicket {
+    pub token_hash: str
+    pub session_id: str
+    pub environment_id: str
+    pub scopes: Vec<str>
+    pub expires_at_ms: u64
+}
+
 pub struct TokenExchange {
     pub session_id: str
     pub access_token: str
@@ -81,6 +89,7 @@ pub struct AuthStoreData {
     pub rotated: Vec<RotatedRefresh> = []
     pub replay_grace: Vec<ReplayGrace> = []
     pub tickets: Vec<WsTicket> = []
+    pub env_ws_tickets: Vec<EnvWsTicket> = []
     pub revoked_session_ids: Vec<str> = []
 }
 

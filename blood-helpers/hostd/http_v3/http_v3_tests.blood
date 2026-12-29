@@ -32,6 +32,8 @@ test "environment descriptor reports protocol version 17 and desktopId" {
         local_images: std.sync.Shared.new_mutex(hostd_media.LocalImageStore.new()),
         listeners: std.sync.Shared.new_mutex(hostd_media.ListenerManager.new()),
         devices: std.sync.Shared.new_mutex(hostd_device_workspace.WorkspaceState.new()),
+        forwards: std.sync.Shared.new_mutex(hostd_environment_proxy.ForwardRegistryState.new(0)),
+        env_media: std.sync.Shared.new_mutex(hostd_environment_proxy.EnvMediaGrants.new()),
     }
     defer {
         ctx.db.with_mutex { mut d => d.clean_shutdown() }
@@ -210,12 +212,48 @@ test "environment descriptor reports protocol version 17 and desktopId" {
     ws_hdrs.insert("connection", "Upgrade")
     ws_hdrs.insert("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
     ws_hdrs.insert("sec-websocket-version", "13")
-    let ws_bad = handle_preview_ws_upgrade(ctx, hostd_transport.HttpRequest {
+    let ws_bad = route_request(ctx, hostd_transport.HttpRequest {
         method: "GET", target: "/api/threads/t1/devices/s1/preview/v1/vendor/serve-emu/ws?device=android:x&ticket=bad",
         path: "/api/threads/t1/devices/s1/preview/v1/vendor/serve-emu/ws", query: "device=android:x&ticket=bad",
+        version: "HTTP/1.1", headers: ws_hdrs.clone(), body: [], keep_alive: false,
+    }, true, 1012)
+    let _ = ws_bad
+    let bad_env_ws = handle_env_ws_upgrade(ctx, hostd_transport.HttpRequest {
+        method: "GET", target: "/api/environments/env-1/proxy/ws?parentTicket=bad",
+        path: "/api/environments/env-1/proxy/ws", query: "parentTicket=bad",
         version: "HTTP/1.1", headers: ws_hdrs, body: [], keep_alive: false,
-    }, "t1", "s1", "android", 1012)
-    assert ws_bad.status == 401
-    assert std.text.from_utf8_lossy(ws_bad.body).contains("invalid_device_preview_ticket")
+    }, hostd_environment_proxy.ProxyTarget { environment_id: "env-1", raw_child_path: "/ws", raw_query: "parentTicket=bad" }, 1012)
+    assert bad_env_ws.status == 401
+    assert std.text.from_utf8_lossy(bad_env_ws.body).contains("invalid_websocket_ticket")
+
+    // Phase 2C-1 HTTP checks: env proxy traversal, env ws ticket, port-forward allowlist, forward-enter.
+    let env_trav = route_request(ctx, hostd_transport.HttpRequest {
+        method: "GET", target: "/api/environments/env-1/proxy/%2e%2e/etc/passwd",
+        path: "/api/environments/env-1/proxy/%2e%2e/etc/passwd", query: "",
+        version: "HTTP/1.1", headers: hdrs.clone(), body: [], keep_alive: true,
+    }, true, 1013)
+    assert env_trav.status == 400
+    assert std.text.from_utf8_lossy(env_trav.body).contains("invalid_environment_proxy_path")
+    let env_tk = route_request(ctx, hostd_transport.HttpRequest {
+        method: "POST", target: "/api/environments/env-1/websocket-ticket",
+        path: "/api/environments/env-1/websocket-ticket", query: "",
+        version: "HTTP/1.1", headers: hdrs.clone(), body: std.bytes.of_str("{}"), keep_alive: true,
+    }, true, 1013)
+    assert env_tk.status == 200
+    assert std.text.from_utf8_lossy(env_tk.body).contains("lc_envws_")
+    let fwd_hdrs = hdrs.clone()
+    fwd_hdrs.insert("x-poracode-protocol-version", "17")
+    let fwd_22 = route_request(ctx, hostd_transport.HttpRequest {
+        method: "POST", target: "/api/ports/forward", path: "/api/ports/forward", query: "",
+        version: "HTTP/1.1", headers: fwd_hdrs, body: std.bytes.of_str("{\"targetPort\":22}"), keep_alive: true,
+    }, true, 1013)
+    assert fwd_22.status == 403
+    assert std.text.from_utf8_lossy(fwd_22.body).contains("port_not_forwardable")
+    let enter_503 = route_request(ctx, hostd_transport.HttpRequest {
+        method: "GET", target: "/forward/f1/enter?fwt=abc", path: "/forward/f1/enter", query: "fwt=abc",
+        version: "HTTP/1.1", headers: Map.new(), body: [], keep_alive: true,
+    }, true, 1013)
+    assert enter_503.status == 503
+    assert std.text.from_utf8_lossy(enter_503.body).contains("forward_browser_unavailable")
     }
 }

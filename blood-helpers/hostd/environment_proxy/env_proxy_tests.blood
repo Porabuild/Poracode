@@ -1,0 +1,273 @@
+namespace hostd_environment_proxy
+
+priv fn sample_env_record(id: str) -> hostdb.J {
+    let r = hostdb.J.object()
+    r.set_text("environmentId", id)
+    r.set("revision", .Int(1))
+    r.set_text("label", "Remote")
+    r.set_text("target", "user@host")
+    r.set("port", .Int(22))
+    r.set_text("credentialRef", "host-slot")
+    let trust = hostdb.J.object()
+    trust.set_text("state", "pinned")
+    trust.set_text("hostKeyFingerprint", "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+    r.set("trust", move trust)
+    let rt = hostdb.J.object()
+    rt.set_text("hash", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    r.set("runtime", move rt)
+    r.set("legacyConnectionIds", hostdb.J.array())
+    r.set_text("desired", "enabled")
+    r.set("createdAt", .Int(1))
+    r.set("updatedAt", .Int(2))
+    r
+}
+
+test "proxy path C2 traversal guards and parent query stripping" {
+    assert parse_proxy_target("/api/environments/env-1/proxy/api/snapshot?a=1") is .Ok(.Some(_))
+    assert parse_proxy_target("/api/environments/env-1/proxy/../etc/passwd") is .Err(_)
+    assert parse_proxy_target("/api/environments/env-1/proxy/%2e%2e/etc/passwd") is .Err(_)
+    assert parse_proxy_target("/api/environments/env-1/proxy/a%2fb") is .Err(_)
+    assert parse_proxy_target("/api/environments/env-1/proxy/a%5cb") is .Err(_)
+    assert parse_proxy_target("/api/environments/env-1/proxy/a%00b") is .Err(_)
+    assert parse_proxy_target("/api/environments/env-1/proxy/a%2500b") is .Err(_)
+    assert parse_proxy_target("/api/environments/env-1/proxy//evil") is .Err(_)
+    assert parse_proxy_target("/api/environments/bad..id/proxy/x") is .Ok(.Some(_))
+    assert parse_proxy_target("/api/environments/env-1/settings") is .Ok(.None)
+    assert parse_proxy_target("/api/environments/env-1/%2e%2e") is .Err(_)
+    let stripped = strip_parent_query("a=1&parent%54icket=secret&parentMediaTicket=m&b=2%203", true)
+    assert stripped == "a=1&b=2%203"
+    let keep_media = strip_parent_query("parentTicket=x&parentMediaTicket=m&k=v", false)
+    assert keep_media == "parentMediaTicket=m&k=v"
+}
+
+test "env store round trip, hardlink refusal, and future format refusal" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-envstore-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let first = "12345678-1234-4234-8234-123456789abc"
+        let second = "abcdefab-1234-4234-8234-123456789abc"
+        let recs: Vec<(str, hostdb.J)> = [(second.clone(), sample_env_record(second)), (first.clone(), sample_env_record(first))]
+        assert write_node_store(tmp.path(), recs) is .Ok(_)
+        let loaded = read_node_store(tmp.path())
+        assert loaded is .Ok(_)
+        if loaded is .Ok(rows) {
+            assert rows.len() == 2
+            assert rows[0].0 == first
+            assert rows[1].0 == second
+        }
+        let store_path = std.path.join(tmp.path(), NODE_ENV_FILE)
+        std.sys.Fs.write(store_path, std.bytes.of_str("{\"formatVersion\":2,\"environments\":[]}"))?
+        assert read_node_store(tmp.path()) is .Err(_)
+        assert write_node_store(tmp.path(), recs) is .Err(_)
+        assert std.sys.Fs.read(store_path)? == std.bytes.of_str("{\"formatVersion\":2,\"environments\":[]}")
+
+        let target = std.path.join(tmp.path(), "target.json")
+        let link_dir = std.path.join(tmp.path(), "linked")
+        std.sys.Fs.create_dir(link_dir)?
+        let link_path = std.path.join(link_dir, NODE_ENV_FILE)
+        std.sys.Fs.write(target, std.bytes.of_str("{\"formatVersion\":1,\"environments\":[]}"))?
+        assert hostd_core.FsNative.hardlink(std.bytes.of_str(target), std.bytes.of_str(link_path)) == 1
+        assert read_node_store(link_dir) is .Err(_)
+    }
+}
+
+test "env records CAS, trust reset, child identity pin, and projection redaction" {
+    provide { oscrypto.Native } {
+        let recs: Vec<(str, hostdb.J)> = []
+        let create_body = hostdb.J.object()
+        create_body.set_text("label", " Dev Box ")
+        create_body.set_text("target", " alice@box ")
+        create_body.set("port", .Int(22))
+        create_body.set_text("credentialRef", "secret-slot")
+        let rt = hostdb.J.object()
+        rt.set_text("hash", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        let created_res = mutate_environment("environment-create", .None, create_body, mut recs, .Some(rt), 100)
+        assert created_res is .Ok(_)
+        if created_res is .Ok(rec) {
+            let env_id = rec.text_at("environmentId")
+            let proj = node_environment_projection(rec)
+            assert proj is .Some(_)
+            if proj is .Some(p) {
+                let raw = p.serde()
+                assert !raw.contains("credentialRef")
+                assert !raw.contains("secret-slot")
+                assert p.str_at("credential") == .Some("configured")
+            }
+            let pinned = pin_trust_fingerprint(rec, "SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", 101)
+            assert pinned is .Ok(_)
+            if pinned is .Ok(pr) {
+                recs[0] = (env_id.clone(), pr.clone())
+                let stale = hostdb.J.object(); stale.set("expectedRevision", .Int(1)); stale.set("patch", hostdb.J.object())
+                let stale_res = mutate_environment("environment-update", .Some(env_id.clone()), stale, mut recs, .None, 102)
+                assert stale_res is .Err((409, "environment_revision_conflict", _))
+                let patch = hostdb.J.object(); patch.set_text("target", "bob@box2")
+                let upd = hostdb.J.object(); upd.set("expectedRevision", .Int(2)); upd.set("patch", move patch)
+                let upd_res = mutate_environment("environment-update", .Some(env_id), upd, mut recs, .None, 103)
+                assert upd_res is .Ok(_)
+                if upd_res is .Ok(ur) {
+                    assert ur.copy_at("trust").str_at("state") == .Some("unknown")
+                }
+                let c1 = pin_child_identity(pr, "desk-1", 104)
+                assert c1 is .Ok(_)
+                if c1 is .Ok(cr) {
+                    assert pin_child_identity(cr, "desk-2", 105) is .Err((409, "environment_child_identity_changed", _))
+                }
+            }
+        }
+    }
+}
+
+test "env media grants, forward auth HMAC, strict cookie, and forward allowlist" {
+    provide { oscrypto.Native, hostd_transport.NetNative } {
+        let grants = EnvMediaGrants.new()
+        let child_tk = "pc_media_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        let issued = grants.issue("env-1", "s1", child_tk, 1000, 50000, 50000)
+        assert issued is .Some(_)
+        if issued is .Some((tk, _)) {
+            assert valid_media_ticket(tk)
+            assert grants.read(tk, 1001) is .Some(_)
+            assert grants.renew(tk, "s1", "env-1", 1002, 60000, 60000) is .Some(_)
+            grants.release(tk, "s1", "env-1")
+            assert grants.read(tk, 1003) is .None
+        }
+        let secret = std.enc.base64_str(Vec.filled<u8>(32, 7), .UrlNoPad)
+        let o1 = derive_forward_owner(secret, "desk-a")
+        let o2 = derive_forward_owner(secret, "desk-a")
+        assert o1 is .Ok(_) && o1 == o2
+        if o1 is .Ok(owner) {
+            assert owner.len() == 24
+            let orig = RelayForwardOrigin { base_url: "https://fwd.example.com", owner_id: owner }
+            let fid = "12345678-1234-4234-8234-123456789abc"
+            let origin_opt = origin_for(orig, fid)
+            assert origin_opt is .Some(_)
+            if origin_opt is .Some(full_origin) {
+                let auth = ForwardAuthStore.new()
+                let enter_opt = auth.issue_enter(fid, full_origin, 1000)
+                assert enter_opt is .Some(_)
+                if enter_opt is .Some(enter_path) {
+                    let fwt = enter_path[enter_path.len() - 43..enter_path.len()].clone()
+                    let ex_opt = auth.begin_exchange_for_origin(fid, fwt, full_origin, 1001)
+                    assert ex_opt is .Some(_)
+                    assert auth.begin_exchange_for_origin(fid, fwt, full_origin, 1002) is .None
+                    if ex_opt is .Some(ex_url) {
+                        let code = ex_url[ex_url.len() - 43..ex_url.len()].clone()
+                        let sid_opt = auth.complete_exchange(fid, code, full_origin, 1003)
+                        assert sid_opt is .Some(_)
+                        if sid_opt is .Some(sid) {
+                            assert strict_forward_cookie("$FORWARD_COOKIE_NAME=$sid") is .Some(_)
+                            assert strict_forward_cookie("$FORWARD_COOKIE_NAME=$sid; $FORWARD_COOKIE_NAME=$sid") is .None
+                            assert auth.authenticate_cookie(fid, "$FORWARD_COOKIE_NAME=$sid", full_origin, 1004)
+                            auth.revoke(fid)
+                            assert !auth.authenticate_cookie(fid, "$FORWARD_COOKIE_NAME=$sid", full_origin, 1005)
+                        }
+                    }
+                }
+            }
+        }
+        let reg = ForwardRegistryState.new(5174)
+        let bad = hostdb.J.object(); bad.set("targetPort", .Int(22))
+        assert reg.handle_port_op("forwardPort", bad, "s1", 1000).0 == 403
+        let same = hostdb.J.object(); same.set("targetPort", .Int(5174))
+        assert reg.handle_port_op("forwardPort", same, "s1", 1000).0 == 403
+        let ok_b = hostdb.J.object(); ok_b.set("targetPort", .Int(5173))
+        let (st_ok, raw_ok) = reg.handle_port_op("forwardPort", ok_b, "s1", 1000)
+        assert st_ok == 200
+        let fid_live = hostdb.parse_json(raw_ok)?.copy_at("forward").text_at("id")
+        let unf = hostdb.J.object(); unf.set_text("id", fid_live)
+        assert reg.handle_port_op("unforwardPort", unf, "s1", 1001).0 == 200
+        reg.shutdown()
+    }
+}
+
+test "live loopback proxy_ws_tunnel relays bidirectional frames" {
+    provide { std.tasks.PoolTasks, hostd_transport.NetNative, oscrypto.Native } {
+        let up_lfd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
+        let cli_lfd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
+        assert up_lfd >= 0 && cli_lfd >= 0
+        let up_port = hostd_transport.NetNative.tcp_port(up_lfd).to_u16()
+        let cli_port = hostd_transport.NetNative.tcp_port(cli_lfd).to_u16()
+        defer hostd_transport.NetNative.tcp_close(up_lfd)
+        defer hostd_transport.NetNative.tcp_close(cli_lfd)
+        let shutdown = std.sync.Shared.new_mutex<bool>(false)
+        let echo_ok = std.sync.Shared.new_mutex<bool>(false)
+        scope {
+            let up_task = fork {
+                let cfd = hostd_transport.NetNative.tcp_accept(up_lfd, 3000)
+                if cfd >= 0 {
+                    let conn = hostd_transport.Conn { fd: cfd }
+                    defer conn.close()
+                    let buf = std.bytes.Bytes.new()
+                    let sc = Vec.filled<u8>(4096, 0)
+                    let he: u64 = 0
+                    let got_head = true
+                    while got_head && hostd_transport.find_header_end(buf).is_none() {
+                        let n = conn.read(mut sc.items.slice_mut(0, 4096))
+                        if n <= 0 { got_head = false; break }
+                        buf.push_bytes(sc.view_of()[0..n.to_u64()])
+                    }
+                    if got_head {
+                        he = hostd_transport.find_header_end(buf) ?? 0
+                        let head = std.text.from_utf8_lossy(buf.view_range(0, he))
+                        let key = ""
+                        for line in head.split("\r\n") {
+                            if std.text.ascii_lower_str(line).starts_with("sec-websocket-key:") {
+                                key = line[18..line.len()].trim()
+                            }
+                        }
+                        let acc = oscrypto.ws_accept(key) ?? ""
+                        let _ = conn.write_all(std.bytes.of_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $acc\r\n\r\n"))
+                        let n = conn.read(mut sc.items.slice_mut(0, 64))
+                        if n > 0 { let _ = conn.write_all(sc.view_of()[0..n.to_u64()]) }
+                    }
+                }
+            }
+            let proxy_task = fork {
+                let stop = shutdown.share()
+                defer std.sync.Shared.release_mutex(move stop)
+                let cfd = hostd_transport.NetNative.tcp_accept(cli_lfd, 3000)
+                if cfd >= 0 {
+                    let conn = hostd_transport.Conn { fd: cfd }
+                    defer conn.close()
+                    proxy_ws_tunnel(WsTunnelReq {
+                        upstream_host: "127.0.0.1", upstream_port: up_port,
+                        path_query: "/ws", client_headers: [], client_ws_key: "dGhlIHNhbXBsZSBub25jZQ==",
+                    }, conn, [], stop)
+                }
+            }
+            let cli_task = fork {
+                let got_ref = echo_ok.share()
+                defer std.sync.Shared.release_mutex(move got_ref)
+                let fd = hostd_transport.NetNative.tcp_connect(std.bytes.of_str("127.0.0.1"), cli_port)
+                if fd >= 0 {
+                    let _ = hostd_transport.NetNative.tcp_set_timeout(fd, 3000)
+                    let conn = hostd_transport.Conn { fd }
+                    defer conn.close()
+                    let buf = std.bytes.Bytes.new()
+                    let sc = Vec.filled<u8>(4096, 0)
+                    let got_head = true
+                    while got_head && hostd_transport.find_header_end(buf).is_none() {
+                        let n = conn.read(mut sc.items.slice_mut(0, 4096))
+                        if n <= 0 { got_head = false; break }
+                        buf.push_bytes(sc.view_of()[0..n.to_u64()])
+                    }
+                    if got_head {
+                        let head = std.text.from_utf8_lossy(buf)
+                        if head.contains("101 Switching Protocols") && conn.write_all(std.bytes.of_str("ping")) {
+                            let n = conn.read(mut sc.items.slice_mut(0, 64))
+                            if n == 4 && std.text.from_utf8_lossy(sc.view_of()[0..4]) == "ping" {
+                                got_ref.with_mutex { mut v => { v = true } }
+                            }
+                        }
+                    }
+                }
+            }
+            std.tasks.Task.join_ok(move cli_task)
+            shutdown.with_mutex { mut s => { s = true } }
+            std.tasks.Task.join_ok(move proxy_task)
+            std.tasks.Task.join_ok(move up_task)
+        }
+        assert echo_ok.with_mutex { mut v => v }
+        std.sync.Shared.release_mutex(move shutdown)
+        std.sync.Shared.release_mutex(move echo_ok)
+    }
+}

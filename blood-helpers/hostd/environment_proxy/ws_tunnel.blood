@@ -1,0 +1,244 @@
+namespace hostd_environment_proxy
+
+pub const MAX_WS_HANDSHAKE_BYTES: u64 = 32768
+pub const MAX_DESCRIPTOR_BYTES: u64 = 262144
+
+pub fn is_descriptor_path(path: str) -> bool {
+    let trimmed = if path.len() > 1 && path.ends_with("/") {
+        path[0..path.len() - 1].clone()
+    } else {
+        path.clone()
+    }
+    trimmed == "/.well-known/poracode/environment" || trimmed == "/.well-known/lightcode/environment"
+}
+
+priv fn join_origin_prefix(base: str, prefix: str) -> str {
+    let trimmed = base.clone()
+    while trimmed.len() > 0 && trimmed.byte(trimmed.len() - 1) == 47 {
+        trimmed = trimmed[0..trimmed.len() - 1].clone()
+    }
+    let sep = if prefix.starts_with("/") { "" } else { "/" }
+    "$trimmed$sep$prefix"
+}
+
+pub struct RelayDescriptorTarget {
+    pub child_desktop_id: str
+    pub proxy_prefix: str
+    pub http_base: str
+    pub ws_base: str
+}
+
+pub fn relayed_descriptor(body: [u8], target: RelayDescriptorTarget) -> Result<Vec<u8>, str> {
+    if body.len() > MAX_DESCRIPTOR_BYTES { return .Err("invalid") }
+    let text = std.text.from_utf8_slice(body) catch { std.Malformed { .. } => return .Err("invalid") }
+    let doc = hostdb.parse_json(text) catch { hostdb.Unreadable { .. } => return .Err("invalid") }
+    let .Some(did) = doc.str_at("desktopId") else { return .Err("invalid") }
+    let endpoints = doc.copy_at("endpoints")
+    if endpoints.str_at("httpBaseUrl").is_none() || endpoints.str_at("wsBaseUrl").is_none() {
+        return .Err("invalid")
+    }
+    if did.to_owned() != target.child_desktop_id { return .Err("changed") }
+    endpoints.set_text("httpBaseUrl", join_origin_prefix(target.http_base, target.proxy_prefix))
+    endpoints.set_text("wsBaseUrl", join_origin_prefix(target.ws_base, target.proxy_prefix))
+    doc.set("endpoints", move endpoints)
+    .Ok(std.bytes.of_str(doc.serde()))
+}
+
+pub struct WsTunnelReq {
+    pub upstream_host: str
+    pub upstream_port: u16
+    pub path_query: str
+    pub client_headers: Vec<(str, str)>
+    pub upstream_bearer: Option<str> = .None
+    pub client_ws_key: str
+}
+
+priv fn has_crlf(s: str) -> bool {
+    s.contains("\r") || s.contains("\n")
+}
+
+priv fn header_values(headers: Vec<(str, str)>, name: str) -> Vec<str> {
+    let low = std.text.ascii_lower_str(name)
+    let out: Vec<str> = []
+    for (k, v) in headers {
+        if std.text.ascii_lower_str(k) == low { out.push(v.clone()) }
+    }
+    out
+}
+
+priv fn parse_resp_head(raw: [u8]) -> Option<(str, Vec<(str, str)>)> {
+    let text = std.text.from_utf8_slice(raw) catch { std.Malformed { .. } => return .None }
+    let lines = text.split("\r\n")
+    if lines.is_empty() { return .None }
+    let headers: Vec<(str, str)> = []
+    for i in 1..lines.len() {
+        let line = lines[i]
+        if (try line.find(":")) is .Ok(ci) {
+            headers.push((line[0..ci].trim(), line[ci + 1..line.len()].trim()))
+        }
+    }
+    .Some((lines[0].clone(), headers))
+}
+
+priv fn format_host_hdr(host: str, port: u16) -> str {
+    let bare = host.clone()
+    if bare.starts_with("[") && bare.ends_with("]") { bare = bare[1..bare.len() - 1].clone() }
+    if std.text.eq_ignore_ascii_case(bare, "localhost") || bare == "127.0.0.1" || bare == "::1" {
+        return "localhost:$port"
+    }
+    let formatted = if bare.contains(":") { "[$bare]" } else { bare }
+    if port == 80 { formatted } else { "$formatted:$port" }
+}
+
+priv fn pump_bidirectional(
+    client: hostd_transport.Conn,
+    upstream: hostd_transport.Conn,
+    shutdown: std.sync.Shared<std.sync.Mutex<bool>>
+) needs { hostd_transport.NetNative } {
+    let buf = Vec.filled<u8>(16384, 0)
+    loop {
+        if (shutdown.with_mutex { mut s => s }) { return }
+        let mask = hostd_transport.NetNative.tcp_poll2(client.fd, upstream.fd, 100)
+        if mask < 0 { return }
+        if mask == 0 { continue }
+        if (mask & 1) != 0 || (mask & 4) != 0 {
+            let n = client.read(mut buf.items.slice_mut(0, 16384))
+            if n == 0 {
+                hostd_transport.NetNative.tcp_shutdown(upstream.fd)
+                return
+            }
+            if n > 0 {
+                if !upstream.write_all(buf.view_of()[0..n.to_u64()]) { return }
+            } else if n == -1 {
+                return
+            }
+        }
+        if (mask & 2) != 0 || (mask & 8) != 0 {
+            let n = upstream.read(mut buf.items.slice_mut(0, 16384))
+            if n == 0 {
+                hostd_transport.NetNative.tcp_shutdown(client.fd)
+                return
+            }
+            if n > 0 {
+                if !client.write_all(buf.view_of()[0..n.to_u64()]) { return }
+            } else if n == -1 {
+                return
+            }
+        }
+    }
+}
+
+pub fn proxy_ws_tunnel(
+    req: WsTunnelReq,
+    client: hostd_transport.Conn,
+    client_leftover: [u8],
+    shutdown: std.sync.Shared<std.sync.Mutex<bool>>
+) needs { hostd_transport.NetNative, oscrypto.Native } {
+    if has_crlf(req.path_query) {
+        let _ = hostd_transport.write_response(client, hostd_transport.error_response(400, "invalid_websocket_request", "Invalid control characters in WebSocket proxy target.", false))
+        return
+    }
+    if req.upstream_bearer is .Some(tok) {
+        if has_crlf(tok) {
+            let _ = hostd_transport.write_response(client, hostd_transport.error_response(400, "invalid_websocket_request", "Invalid control characters in WebSocket proxy target.", false))
+            return
+        }
+    }
+    let connect_host = req.upstream_host.clone()
+    if connect_host.starts_with("[") && connect_host.ends_with("]") {
+        connect_host = connect_host[1..connect_host.len() - 1].clone()
+    }
+    let ufd = hostd_transport.NetNative.tcp_connect(std.bytes.of_str(connect_host), req.upstream_port)
+    if ufd < 0 {
+        let _ = hostd_transport.write_response(client, hostd_transport.error_response(502, "upstream_ws_unreachable", "Failed connecting to upstream WebSocket.", false))
+        return
+    }
+    let _ = hostd_transport.NetNative.tcp_set_timeout(ufd, 15000)
+    let upstream = hostd_transport.Conn { fd: ufd }
+    defer upstream.close()
+
+    let .Some(nonce) = oscrypto.random(16) else {
+        let _ = hostd_transport.write_response(client, hostd_transport.error_response(500, "ws_handshake_error", "Random error.", false))
+        return
+    }
+    let up_key = hostdb.images.encode64(nonce)
+    let up_req = std.bytes.Bytes.with_capacity(512)
+    up_req.push_str("GET ${req.path_query} HTTP/1.1\r\nHost: ${format_host_hdr(req.upstream_host, req.upstream_port)}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: $up_key\r\nSec-WebSocket-Version: 13\r\n")
+    if req.upstream_bearer is .Some(tok) {
+        up_req.push_str("Authorization: Bearer $tok\r\n")
+    }
+    let offered_protos: Vec<str> = []
+    for raw_p in header_values(req.client_headers, "sec-websocket-protocol") {
+        if has_crlf(raw_p) { continue }
+        for part in raw_p.split(",") {
+            let trimmed = part.trim()
+            if !trimmed.is_empty() { offered_protos.push(trimmed) }
+        }
+        up_req.push_str("Sec-WebSocket-Protocol: $raw_p\r\n")
+    }
+    up_req.push_str("\r\n")
+    if !upstream.write_all(up_req) {
+        let _ = hostd_transport.write_response(client, hostd_transport.error_response(502, "upstream_ws_handshake_failed", "Upstream write failed.", false))
+        return
+    }
+
+    let raw = std.bytes.Bytes.new()
+    let scratch = Vec.filled<u8>(4096, 0)
+    let head_end: u64 = 0
+    loop {
+        if hostd_transport.find_header_end(raw) is .Some(pos) { head_end = pos; break }
+        if raw.len() > MAX_WS_HANDSHAKE_BYTES {
+            let _ = hostd_transport.write_response(client, hostd_transport.error_response(502, "upstream_ws_handshake_failed", "Upstream handshake too large.", false))
+            return
+        }
+        let n = upstream.read(mut scratch.items.slice_mut(0, 4096))
+        if n <= 0 {
+            let _ = hostd_transport.write_response(client, hostd_transport.error_response(502, "upstream_ws_handshake_failed", "Upstream closed during handshake.", false))
+            return
+        }
+        raw.push_bytes(scratch.view_of()[0..n.to_u64()])
+    }
+    let .Some((status_line, resp_hdrs)) = parse_resp_head(raw.view_range(0, head_end)) else {
+        let _ = hostd_transport.write_response(client, hostd_transport.error_response(502, "upstream_ws_rejected", "Upstream refused WebSocket upgrade.", false))
+        return
+    }
+    let status_parts = status_line.split(" ")
+    let status_ok = status_parts.len() >= 2 && status_parts[0] == "HTTP/1.1" && status_parts[1] == "101"
+    let up_ok = for v in header_values(resp_hdrs, "upgrade") {
+        if std.text.eq_ignore_ascii_case(v, "websocket") { break true }
+    } else { false }
+    let conn_ok = false
+    for v in header_values(resp_hdrs, "connection") {
+        for tok in v.split(",") {
+            if std.text.eq_ignore_ascii_case(tok.trim(), "upgrade") { conn_ok = true }
+        }
+    }
+    let accepts = header_values(resp_hdrs, "sec-websocket-accept")
+    let expected_accept = oscrypto.ws_accept(up_key) ?? ""
+    let protos = header_values(resp_hdrs, "sec-websocket-protocol")
+    let exts = header_values(resp_hdrs, "sec-websocket-extensions")
+    let proto_ok = protos.is_empty() || (protos.len() == 1 && offered_protos.contains(protos[0]))
+    if !status_ok || !up_ok || !conn_ok || accepts.len() != 1 || accepts[0] != expected_accept || !proto_ok || !exts.is_empty() {
+        let _ = hostd_transport.write_response(client, hostd_transport.error_response(502, "upstream_ws_rejected", "Upstream refused WebSocket upgrade.", false))
+        return
+    }
+    let .Some(client_accept) = oscrypto.ws_accept(req.client_ws_key) else {
+        let _ = hostd_transport.write_response(client, hostd_transport.error_response(400, "bad_request", "Missing Sec-WebSocket-Key", false))
+        return
+    }
+    let cresp = std.bytes.Bytes.with_capacity(256)
+    cresp.push_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $client_accept\r\n")
+    if !protos.is_empty() && !has_crlf(protos[0]) {
+        cresp.push_str("Sec-WebSocket-Protocol: ${protos[0]}\r\n")
+    }
+    cresp.push_str("\r\n")
+    if !client.write_all(cresp) { return }
+    if raw.len() > head_end + 4 {
+        if !client.write_all(raw.view_range(head_end + 4, raw.len())) { return }
+    }
+    if !client_leftover.is_empty() {
+        if !upstream.write_all(client_leftover) { return }
+    }
+    let _ = hostd_transport.NetNative.tcp_set_timeout(client.fd, 15000)
+    pump_bidirectional(client, upstream, shutdown)
+}

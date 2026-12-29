@@ -1,0 +1,249 @@
+namespace hostd_environment_proxy
+
+pub const MAX_FORWARDS: u64 = 10
+pub const MAX_TICKETS: u64 = 4096
+pub const TICKET_TTL_MS: u64 = 600000
+
+pub fn is_forwardable_port(port: u16) -> bool {
+    match port {
+        5173 | 5174 | 3000 | 3001 | 8081 | 4200 | 8000 | 8080 |
+        4321 | 1420 | 6006 | 5000 | 5001 | 9000 | 8888 => true,
+        _ => false
+    }
+}
+
+priv fn forwardable_port_list() -> Vec<u16> {
+    [5173, 5174, 3000, 3001, 8081, 4200, 8000, 8080, 4321, 1420, 6006, 5000, 5001, 9000, 8888]
+}
+
+priv fn port_label(port: u16) -> Option<str> {
+    match port {
+        5173 | 5174 => .Some("Vite"),
+        3000 | 3001 => .Some("Next.js / Node"),
+        8081 => .Some("Expo / Metro"),
+        4200 => .Some("Angular"),
+        8000 => .Some("Python"),
+        8080 => .Some("HTTP"),
+        4321 => .Some("Astro"),
+        1420 => .Some("Tauri"),
+        6006 => .Some("Storybook"),
+        _ => .None
+    }
+}
+
+pub struct ForwardEntry {
+    pub id: str
+    pub target_port: u16
+    pub listen_port: u16
+    pub listen_fd: i64
+    pub created_at_ms: u64
+}
+
+pub fn ForwardEntry.public_json(f: ForwardEntry) -> hostdb.J {
+    let o = hostdb.J.object()
+    o.set_text("id", f.id)
+    o.set("targetPort", .Int(f.target_port.to_i64()))
+    o.set("listenPort", .Int(f.listen_port.to_i64()))
+    o.set("createdAt", .Int(f.created_at_ms.to_i64()))
+    o
+}
+
+pub struct ForwardTicket {
+    pub token_hash: str
+    pub forward_id: str
+    pub session_id: str
+    pub expires_at_ms: u64
+}
+
+pub struct ForwardRegistryState {
+    pub server_port: u16
+    pub closed: bool = false
+    pub auth: ForwardAuthStore = ForwardAuthStore {}
+    pub forwards: Vec<ForwardEntry> = []
+    pub tickets: Vec<ForwardTicket> = []
+    pub origin: Option<RelayForwardOrigin> = .None
+    pub direct_origin: Option<RelayForwardOrigin> = .None
+}
+
+pub fn ForwardRegistryState.new(server_port: u16) -> ForwardRegistryState {
+    ForwardRegistryState { server_port }
+}
+
+pub fn ForwardRegistryState.has_origin(s: ForwardRegistryState, relay: bool) -> bool {
+    if relay { s.origin.is_some() } else { s.direct_origin.is_some() }
+}
+
+pub fn ForwardRegistryState.is_live(s: ForwardRegistryState, id: str) -> bool {
+    for f in s.forwards {
+        if f.id == id { return true }
+    }
+    false
+}
+
+pub fn ForwardRegistryState.forward_origin(s: ForwardRegistryState, relay: bool, id: str) -> Option<str> {
+    if !s.is_live(id) { return .None }
+    let base = if relay { s.origin.clone() } else { s.direct_origin.clone() }
+    let .Some(orig) = base else { return .None }
+    origin_for(orig, id)
+}
+
+pub fn ForwardRegistryState.list_public(s: ForwardRegistryState) -> hostdb.J {
+    let arr = hostdb.J.array()
+    for f in s.forwards { arr.push(f.public_json()) }
+    arr
+}
+
+pub fn probe_ports(server_port: u16) -> hostdb.J needs { hostd_transport.NetNative } {
+    let detected = hostdb.J.array()
+    let scratch = Vec.filled<u8>(64, 0)
+    for port in forwardable_port_list() {
+        if port == server_port { continue }
+        let fd = hostd_transport.NetNative.tcp_connect(std.bytes.of_str("127.0.0.1"), port)
+        if fd < 0 { continue }
+        let _ = hostd_transport.NetNative.tcp_set_timeout(fd, 200)
+        let conn = hostd_transport.Conn { fd }
+        let is_http = false
+        let head = "HEAD / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+        if conn.write_all(std.bytes.of_str(head)) {
+            let n = conn.read(mut scratch.items.slice_mut(0, 5))
+            if n >= 5 && scratch[0] == 72 && scratch[1] == 84 && scratch[2] == 84 && scratch[3] == 80 && scratch[4] == 47 {
+                is_http = true
+            }
+        }
+        conn.close()
+        let obj = hostdb.J.object()
+        obj.set("port", .Int(port.to_i64()))
+        obj.set_text("protocol", if is_http { "http" } else { "unknown" })
+        if port_label(port) is .Some(lbl) { obj.set_text("label", lbl) }
+        detected.push(move obj)
+    }
+    detected
+}
+
+pub fn ForwardRegistryState.handle_port_op(
+    mut s: ForwardRegistryState,
+    method: str,
+    body: hostdb.J,
+    session_id: str,
+    now_ms: u64
+) -> (u64, str) needs { oscrypto.Native, hostd_transport.NetNative } {
+    if method == "forwardPort" {
+        let .Some(raw_port) = body.unsigned_at("targetPort") else {
+            return (400, "{\"error\":{\"code\":\"invalid_port\",\"message\":\"A valid target port is required.\"}}")
+        }
+        if raw_port == 0 || raw_port > 65535 {
+            return (400, "{\"error\":{\"code\":\"invalid_port\",\"message\":\"A valid target port is required.\"}}")
+        }
+        let target_port = raw_port.to_u16()
+        if target_port == s.server_port || !is_forwardable_port(target_port) {
+            return (403, "{\"error\":{\"code\":\"port_not_forwardable\",\"message\":\"This port cannot be forwarded.\"}}")
+        }
+        if s.closed {
+            return (503, "{\"error\":{\"code\":\"forward_unavailable\",\"message\":\"Port forwarding has stopped.\"}}")
+        }
+        let existing_idx: Option<u64> = .None
+        for i in 0..s.forwards.len() {
+            if s.forwards[i].target_port == target_port { existing_idx = .Some(i); break }
+        }
+        let fwd_id = ""
+        if existing_idx is .Some(i) {
+            fwd_id = s.forwards[i].id.clone()
+        } else {
+            if s.forwards.len() >= MAX_FORWARDS {
+                return (429, "{\"error\":{\"code\":\"forward_limit_reached\",\"message\":\"Too many open forwards.\"}}")
+            }
+            let lfd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), target_port)
+            if lfd < 0 {
+                lfd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
+            }
+            if lfd < 0 {
+                return (503, "{\"error\":{\"code\":\"forward_unavailable\",\"message\":\"Unable to open port forward.\"}}")
+            }
+            let listen_port = hostd_transport.NetNative.tcp_port(lfd).to_u16()
+            let .Some(new_id) = oscrypto.uuid() else {
+                hostd_transport.NetNative.tcp_close(lfd)
+                return (503, "{\"error\":{\"code\":\"forward_unavailable\",\"message\":\"Unable to open port forward.\"}}")
+            }
+            fwd_id = new_id.clone()
+            s.forwards.push(ForwardEntry {
+                id: new_id,
+                target_port,
+                listen_port,
+                listen_fd: lfd,
+                created_at_ms: now_ms,
+            })
+        }
+        let kept_t: Vec<ForwardTicket> = []
+        for t in s.tickets {
+            if t.expires_at_ms > now_ms { kept_t.push(t.clone()) }
+        }
+        s.tickets = kept_t
+        if s.tickets.len() >= MAX_TICKETS {
+            return (429, "{\"error\":{\"code\":\"forward_ticket_limit\",\"message\":\"Too many forward tickets.\"}}")
+        }
+        let .Some(raw_tok) = oscrypto.random(32) else {
+            return (503, "{\"error\":{\"code\":\"forward_unavailable\",\"message\":\"Unable to issue forward ticket.\"}}")
+        }
+        let token = std.enc.base64_str(raw_tok, .UrlNoPad)
+        s.tickets.push(ForwardTicket {
+            token_hash: hostd_transport.sha256_hex(token),
+            forward_id: fwd_id.clone(),
+            session_id: session_id.clone(),
+            expires_at_ms: now_ms + TICKET_TTL_MS,
+        })
+        let pub_fwd: Option<hostdb.J> = .None
+        for f in s.forwards {
+            if f.id == fwd_id { pub_fwd = .Some(f.public_json()); break }
+        }
+        let .Some(fwd_json) = pub_fwd else {
+            return (404, "{\"error\":{\"code\":\"forward_not_found\",\"message\":\"Port forward not found.\"}}")
+        }
+        let out = hostdb.J.object()
+        out.set("forward", move fwd_json)
+        out.set_text("connectTicket", token)
+        return (200, out.serde())
+    }
+    if method == "unforwardPort" || method == "enterPortForward" {
+        let .Some(id) = body.owned_at("id") else {
+            return (400, "{\"error\":{\"code\":\"invalid_request\",\"message\":\"A forward id is required.\"}}")
+        }
+        if id.is_empty() {
+            return (400, "{\"error\":{\"code\":\"invalid_request\",\"message\":\"A forward id is required.\"}}")
+        }
+        if method == "unforwardPort" {
+            let kept_f: Vec<ForwardEntry> = []
+            for f in s.forwards {
+                if f.id == id {
+                    hostd_transport.NetNative.tcp_close(f.listen_fd)
+                } else {
+                    kept_f.push(f.clone())
+                }
+            }
+            s.forwards = kept_f
+            let kept_t: Vec<ForwardTicket> = []
+            for t in s.tickets {
+                if t.forward_id != id { kept_t.push(t.clone()) }
+            }
+            s.tickets = kept_t
+            s.auth.revoke(id)
+            return (200, "{\"ok\":true}")
+        }
+        if !s.is_live(id) {
+            return (404, "{\"error\":{\"code\":\"forward_not_found\",\"message\":\"Port forward not found.\"}}")
+        }
+        return (200, "{\"ok\":true}")
+    }
+    (400, "{\"error\":{\"code\":\"invalid_request\",\"message\":\"Unsupported port operation.\"}}")
+}
+
+pub fn ForwardRegistryState.shutdown(mut s: ForwardRegistryState) needs { hostd_transport.NetNative } {
+    s.closed = true
+    for f in s.forwards {
+        hostd_transport.NetNative.tcp_close(f.listen_fd)
+        s.auth.revoke(f.id)
+    }
+    s.forwards = []
+    s.tickets = []
+    s.origin = .None
+    s.direct_origin = .None
+}

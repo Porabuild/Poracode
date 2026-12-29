@@ -145,7 +145,11 @@ int64_t pc_hd_tcp_connect(const uint8_t *host, size_t host_len, uint16_t port) {
         fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
         if (fd == PC_INVALID_SOCK) continue;
         set_cloexec(fd);
-        if (connect(fd, ai->ai_addr, (socklen_t)ai->ai_addrlen) == 0) break;
+        if (connect(fd, ai->ai_addr, (socklen_t)ai->ai_addrlen) == 0) {
+            int yes = 1;
+            setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (const char *)&yes, sizeof(yes));
+            break;
+        }
         close_sock(fd);
         fd = PC_INVALID_SOCK;
     }
@@ -314,4 +318,42 @@ int32_t pc_hd_tcp_probe_port(const uint8_t *host, size_t host_len, uint16_t port
     }
     freeaddrinfo(res);
     return result;
+}
+
+int32_t pc_hd_tcp_poll2(int64_t fd_a, int64_t fd_b, int32_t timeout_ms) {
+#ifdef _WIN32
+    WSAPOLLFD fds[2];
+    fds[0].fd = (SOCKET)fd_a;
+    fds[0].events = POLLRDNORM;
+    fds[0].revents = 0;
+    fds[1].fd = (SOCKET)fd_b;
+    fds[1].events = POLLRDNORM;
+    fds[1].revents = 0;
+    int r = WSAPoll(fds, 2, timeout_ms);
+    if (r == 0) return 0;
+    if (r < 0) return -1;
+    int32_t mask = 0;
+    if (fds[0].revents & POLLRDNORM) mask |= 1;
+    if (fds[1].revents & POLLRDNORM) mask |= 2;
+    if (fds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) mask |= 4;
+    if (fds[1].revents & (POLLERR | POLLHUP | POLLNVAL)) mask |= 8;
+    return mask;
+#else
+    struct pollfd fds[2];
+    fds[0].fd = (int)fd_a;
+    fds[0].events = POLLIN;
+    fds[0].revents = 0;
+    fds[1].fd = (int)fd_b;
+    fds[1].events = POLLIN;
+    fds[1].revents = 0;
+    int r = poll(fds, 2, timeout_ms);
+    if (r == 0) return 0;
+    if (r < 0) return errno == EINTR ? 0 : -1;
+    int32_t mask = 0;
+    if (fds[0].revents & POLLIN) mask |= 1;
+    if (fds[1].revents & POLLIN) mask |= 2;
+    if (fds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) mask |= 4;
+    if (fds[1].revents & (POLLERR | POLLHUP | POLLNVAL)) mask |= 8;
+    return mask;
+#endif
 }

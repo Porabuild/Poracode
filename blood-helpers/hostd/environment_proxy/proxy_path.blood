@@ -1,0 +1,135 @@
+namespace hostd_environment_proxy
+
+pub struct ProxyTarget {
+    pub environment_id: str
+    pub raw_child_path: str
+    pub raw_query: str
+}
+
+priv fn is_ascii_alnum(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+priv fn is_ascii_hex(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
+}
+
+pub fn valid_environment_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 128 { return false }
+    if !is_ascii_alnum(id.byte(0)) { return false }
+    for i in 1..id.len() {
+        let b = id.byte(i)
+        if !is_ascii_alnum(b) && b != 46 && b != 95 && b != 126 && b != 45 {
+            return false
+        }
+    }
+    true
+}
+
+pub fn contains_encoded_separator_or_dot(seg: str) -> bool {
+    let lower = std.text.ascii_lower_str(seg)
+    lower.contains("%2f") || lower.contains("%5c") || lower.contains("%2e")
+}
+
+priv fn is_encoded_ctrl_at(lower: str, pos: u64) -> bool {
+    if pos + 1 >= lower.len() { return false }
+    let b0 = lower.byte(pos)
+    let b1 = lower.byte(pos + 1)
+    ((b0 == 48 || b0 == 49) && is_ascii_hex(b1)) || (b0 == 55 && b1 == 102)
+}
+
+priv fn replace_encoded_dot(seg: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(seg.len())
+    let i: u64 = 0
+    while i < seg.len() {
+        if i + 2 < seg.len() && seg.byte(i) == 37 && seg.byte(i + 1) == 50 && seg.byte(i + 2) == 101 {
+            out.push_byte(46)
+            i += 3
+        } else {
+            out.push_byte(seg.byte(i))
+            i += 1
+        }
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+// Zero-decode C2 traversal guard matching native/hostd/src/environment_proxy.rs.
+pub fn unsafe_child_path(path: str) -> bool {
+    if path.is_empty() { return false }
+    if !path.starts_with("/") || path.starts_with("//") { return true }
+    let lower = std.text.ascii_lower_str(path)
+    if lower.contains("\\") || lower.contains("%2f") || lower.contains("%5c") {
+        return true
+    }
+    for i in 0..lower.len() {
+        let b = lower.byte(i)
+        if b < 32 || b == 127 { return true }
+        if b == 37 {
+            if is_encoded_ctrl_at(lower, i + 1) { return true }
+            if i + 2 < lower.len() && lower.byte(i + 1) == 50 && lower.byte(i + 2) == 53 {
+                if is_encoded_ctrl_at(lower, i + 3) { return true }
+            }
+        }
+    }
+    for raw_seg in lower.split("/") {
+        let seg = replace_encoded_dot(raw_seg)
+        if seg == "." || seg == ".." { return true }
+    }
+    false
+}
+
+pub fn parse_proxy_target(target: str) -> Result<Option<ProxyTarget>, (str, str)> {
+    let path = target.clone()
+    let query = ""
+    if (try target.find("?")) is .Ok(qi) {
+        path = target[0..qi].clone()
+        query = target[qi + 1..target.len()].clone()
+    }
+    let prefix = "/api/environments/"
+    if !path.starts_with(prefix) { return .Ok(.None) }
+    let after = path[prefix.len()..path.len()].clone()
+    let slash = (try after.find("/")).ok()
+    let .Some(si) = slash else { return .Ok(.None) }
+    let env_id = after[0..si].clone()
+    if env_id.is_empty() { return .Ok(.None) }
+    let rest = after[si + 1..after.len()].clone()
+    let first = rest.clone()
+    let child = ""
+    if (try rest.find("/")) is .Ok(ri) {
+        first = rest[0..ri].clone()
+        child = rest[ri + 1..rest.len()].clone()
+    }
+    if first != "proxy" {
+        if first == "." || first == ".." || contains_encoded_separator_or_dot(first) {
+            return .Err(("invalid_environment_proxy_path", "Invalid environment proxy path."))
+        }
+        return .Ok(.None)
+    }
+    if !valid_environment_id(env_id) {
+        return .Err(("invalid_environment_proxy_path", "Invalid environment identifier."))
+    }
+    let raw_child = if child.is_empty() { "/" } else { "/$child" }
+    if unsafe_child_path(raw_child) {
+        return .Err(("invalid_environment_proxy_path", "Environment proxy path traversal is forbidden."))
+    }
+    .Ok(.Some(ProxyTarget { environment_id: env_id, raw_child_path: raw_child, raw_query: query }))
+}
+
+// Preserve child query byte-for-byte while stripping parentTicket / parentMediaTicket
+// (including percent-encoded spellings of those parameter names).
+pub fn strip_parent_query(query: str, strip_media: bool) -> str {
+    if query.is_empty() { return "" }
+    let out = std.bytes.Bytes.with_capacity(query.len())
+    let wrote = false
+    for part in query.split("&") {
+        let key_raw = if (try part.find("=")) is .Ok(ei) { part[0..ei].clone() } else { part.clone() }
+        let decoded = hostd_transport.percent_decode(key_raw) ?? key_raw
+        if decoded == "parentTicket" || (strip_media && decoded == "parentMediaTicket") {
+            continue
+        }
+        if wrote { out.push_byte(38) }
+        wrote = true
+        out.push_str(part)
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}

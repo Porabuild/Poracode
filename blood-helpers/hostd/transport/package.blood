@@ -12,6 +12,7 @@ Package {
             "pc_hd_tcp_listen", "pc_hd_tcp_port", "pc_hd_tcp_accept", "pc_hd_tcp_connect",
             "pc_hd_tcp_close", "pc_hd_tcp_shutdown", "pc_hd_tcp_set_timeout",
             "pc_hd_tcp_read", "pc_hd_tcp_write", "pc_hd_tcp_peer_is_loopback", "pc_hd_tcp_probe_port",
+            "pc_hd_tcp_poll2",
             "pc_hd_fd_read", "pc_hd_fd_write",
             "pc_hd_tls_ctx_new", "pc_hd_tls_ctx_free", "pc_hd_tls_ctx_fingerprint",
             "pc_hd_tls_accept", "pc_hd_tls_read", "pc_hd_tls_write", "pc_hd_tls_free",

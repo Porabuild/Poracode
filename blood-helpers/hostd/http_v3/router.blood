@@ -159,10 +159,23 @@ pub fn dispatch_http(
         return false
     }
     if hostd_device_workspace.parse_preview_ws_route(req.path) is .Some((tid, sid, channel)) {
-        let ws_err = handle_preview_ws_upgrade(ctx, req, tid, sid, channel, now_ms)
-        let _ = hostd_transport.write_response(conn, ws_err)
+        handle_preview_ws_upgrade(ctx, conn, req, tid, sid, channel, now_ms)
         conn.close()
         return false
+    }
+    if hostd_ws.is_upgrade_request(req) {
+        let pchk = hostd_environment_proxy.parse_proxy_target(req.target)
+        if pchk is .Err((code, msg)) {
+            let _ = hostd_transport.write_response(conn, hostd_transport.error_response(400, code, msg, false))
+            conn.close()
+            return false
+        }
+        if pchk is .Ok(.Some(target)) {
+            let resp = handle_env_ws_upgrade(ctx, req, target, now_ms)
+            let _ = hostd_transport.write_response(conn, resp)
+            conn.close()
+            return false
+        }
     }
     let resp = route_request(ctx, req, conn.is_loopback(), now_ms)
     let ok = hostd_transport.write_response(conn, resp)
@@ -212,6 +225,16 @@ priv fn route_request(ctx: ServerContext, req: hostd_transport.HttpRequest, is_l
     if req.path == "/api/files/media" && req.method == "GET" { return handle_file_media_get(ctx, req, now_ms) }
     if req.path == "/api/files/image-ticket" && req.method == "POST" { return handle_local_image_ticket(ctx, req, now_ms) }
     if req.path == "/api/files/image" && req.method == "GET" { return handle_local_image_get(ctx, req, now_ms) }
+    if req.path == "/api/environments" || req.path.starts_with("/api/environments/") {
+        return handle_env_http(ctx, req, now_ms)
+    }
+    if req.path == "/api/ports" || req.path.starts_with("/api/ports/") {
+        return handle_ports_http(ctx, req, now_ms)
+    }
+    if req.path.starts_with("/forward/") && req.path.ends_with("/enter") && req.method == "GET" {
+        let fid = req.path[9..req.path.len() - 6].clone()
+        return handle_forward_enter(ctx, req, fid, now_ms)
+    }
     if req.path == "/api/devices" && req.method == "GET" {
         return handle_device_http(ctx, req, DeviceRouteTarget { route_id: "device-inventory" }, now_ms)
     }
