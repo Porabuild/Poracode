@@ -1,0 +1,134 @@
+namespace state
+
+priv fn prose_policy_test_join(chunks: [str]) -> str {
+    let out = ""
+    for chunk in chunks { out.push(chunk) }
+    move out
+}
+
+test "keeps an unbroken plain stream on the inexpensive renderer" {
+    let long_line = "[stream-marker] ${std.text.repeat("x", 9000)}"
+    assert prose_policy_should_use_chunked_plain_text(long_line)
+}
+
+test "retains live Markdown for links, paths, math, and multiline content" {
+    let long_line = "[stream-marker] ${std.text.repeat("x", 9000)}"
+    for suffix in [
+        " [file](file.md)",
+        " /tmp/file.md",
+        r" $x^2$",
+        "\nNext paragraph"
+    ] {
+        assert !prose_policy_should_use_chunked_plain_text("${long_line}${suffix}")
+    }
+}
+
+test "preserves text and completed chunk boundaries across appends" {
+    let prefix = "[marker] ${std.text.repeat("x ", 5000)}"
+    let before = prose_policy_split_streaming_plain_text(prefix)
+    let after = prose_policy_split_streaming_plain_text("${prefix}more text")
+    assert prose_policy_test_join(before) == prefix
+    assert prose_policy_test_join(after) == "${prefix}more text"
+    assert after.len() == before.len()
+    for i in 0..before.len() - 1 { assert after[i] == before[i] }
+}
+
+test "keeps a surrogate pair in one chunk" {
+    let text = "${std.text.repeat("x", 4095)}🙂tail"
+    let chunks = prose_policy_split_streaming_plain_text(text)
+    assert prose_policy_test_join(chunks) == text
+    assert chunks.len() == 2
+    assert chunks[0].len() == 4095
+    assert chunks[1] == "🙂tail"
+}
+
+test "preserves marker-free prefixes and repairs a closer once it arrives" {
+    let prefix = "## Heading\r\nFormatted **prose** and \x60inline code\x60.\r\n"
+    assert prose_policy_normalize_short_code_fence_closers(prefix) == prefix
+    let opened = prefix.clone()
+    opened.push("\x60\x60\x60js\r\ncode\r\n\x60\x60\r\n")
+    let expected = prefix.clone()
+    expected.push("\x60\x60\x60js\r\ncode\r\n\x60\x60\x60\r\n")
+    assert prose_policy_normalize_short_code_fence_closers(opened) == expected
+}
+
+test "treats a two-backtick line as a closer inside a triple-backtick fence" {
+    let input = "before\n\n\x60\x60\x60text\nwriting is blocked\n\x60\x60\n\nafter\n"
+    assert prose_policy_normalize_short_code_fence_closers(input) ==
+        "before\n\n\x60\x60\x60text\nwriting is blocked\n\x60\x60\x60\n\nafter\n"
+    let parsed = prose_policy_parse_markdown(input)
+    let code_found = false
+    for block in parsed.blocks {
+        if block.kind == .Code {
+            assert block.language == "text" && block.source == "writing is blocked"
+            code_found = true
+        }
+    }
+    assert code_found && parsed.blocks.len() == 3 && parsed.blocks[2].kind == .Paragraph
+}
+
+test "leaves two backticks alone outside code fences" {
+    assert prose_policy_normalize_short_code_fence_closers("before\n\x60\x60\nafter\n") ==
+        "before\n\x60\x60\nafter\n"
+}
+
+test "preserves prose prefixes and normalizes a table appended during streaming" {
+    let prefix = "## Heading\n\nProse with **formatting**.\n\n"
+    assert prose_policy_normalize_gfm_table_separators(prefix) == prefix
+    let input = prefix.clone()
+    input.push("| a | b |\n| --- |\n")
+    let expected = prefix.clone()
+    expected.push("| a | b |\n| --- | --- |\n")
+    assert prose_policy_normalize_gfm_table_separators(input) == expected
+    let parsed = prose_policy_parse_markdown(input)
+    let table_found = false
+    for block in parsed.blocks {
+        if block.kind == .Table {
+            assert block.columns == 2
+            table_found = true
+        }
+    }
+    assert table_found
+}
+
+test "expands a short separator to match a wider header" {
+    let input = "| a | b | c | d |\n|---|---|---|\n| 1 | 2 | 3 | 4 |\n"
+    let out = prose_policy_normalize_gfm_table_separators(input)
+    assert out.contains("| --- | --- | --- | --- |")
+    let lines = out.split("\n")
+    assert lines[2] == "| 1 | 2 | 3 | 4 |"
+}
+
+test "truncates a long separator to match a narrower header" {
+    let input = "| a | b |\n|---|---|---|---|\n| 1 | 2 |\n"
+    let out = prose_policy_normalize_gfm_table_separators(input)
+    assert out.contains("| --- | --- |")
+    assert !out.contains("---|---|---|---")
+}
+
+test "preserves alignment markers when expanding" {
+    let input = "| a | b | c | d |\n|:---|---:|:---:|\n| 1 | 2 | 3 | 4 |\n"
+    let out = prose_policy_normalize_gfm_table_separators(input)
+    assert out.contains("| :--- | ---: | :---: | --- |")
+}
+
+test "leaves a well-formed table untouched" {
+    let input = "| a | b |\n|---|---|\n| 1 | 2 |\n"
+    assert prose_policy_normalize_gfm_table_separators(input) == input
+}
+
+test "does not touch separator-like lines inside a code fence" {
+    let input = "\x60\x60\x60\n| a | b | c |\n|---|---|\n\x60\x60\x60\n"
+    assert prose_policy_normalize_gfm_table_separators(input) == input
+}
+
+test "preserves CRLF line endings" {
+    let input = "| a | b | c |\r\n|---|---|\r\n| 1 | 2 | 3 |\r\n"
+    let out = prose_policy_normalize_gfm_table_separators(input)
+    assert out.contains("| --- | --- | --- |\r\n")
+}
+
+test "returns text unchanged when a properly closed fence precedes a bare two-backtick line" {
+    let text = "\x60\x60\x60js\nconsole.log(1)\n\x60\x60\x60\n\nProse.\n\x60\x60\n"
+    assert prose_policy_normalize_short_code_fence_closers(text) == text
+}

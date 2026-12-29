@@ -1,0 +1,450 @@
+namespace state
+
+/// A completed turn after its raw anchor has been resolved onto a rendered row
+/// (or none when no row can host it).
+pub struct ChatWindowResolvedTurn {
+    pub started_at: u64 = 0
+    pub ended_at: u64 = 0
+    pub anchor_item_id: Option<str> = .None
+}
+
+/// Start time keyed by the user message that opened a completed turn.
+pub struct ChatWindowUserTurnStart {
+    pub item_id: str = ""
+    pub started_at: u64 = 0
+}
+
+/// Output of completed-turn anchor resolution for one thread.
+pub struct ChatWindowResolvedTurns {
+    pub by_anchor: Vec<ChatWindowResolvedTurn> = []
+    pub started_at_by_user_message: Vec<ChatWindowUserTurnStart> = []
+    pub most_recent_displayable: Option<ChatWindowResolvedTurn> = .None
+}
+
+/// Frozen row-state values consumed by one assistant message row.
+pub struct ChatWindowAssistantRowState {
+    pub completed_turn_started_at: Option<u64> = .None
+    pub completed_turn_ended_at: Option<u64> = .None
+    pub latest_completed_answer_id: Option<str> = .None
+    pub final_answer_status: str = "none"
+}
+
+priv struct ChatWindowAnchorResolution {
+    anchor: str = ""
+    resolved: Option<str> = .None
+}
+
+priv fn chat_window_anchor_truthy(anchor: Option<str>) -> Option<str> {
+    match anchor {
+        .Some(value) => if value.is_empty() { .None } else { .Some(value.clone()) },
+        .None => .None
+    }
+}
+
+priv fn chat_window_sort_completed_turns(turns: Vec<ChatWindowCompletedTurn>) -> Vec<ChatWindowCompletedTurn> {
+    let sorted: Vec<ChatWindowCompletedTurn> = []
+    for turn in turns { sorted.push(turn.clone()) }
+    sorted.sort_by { left, right =>
+        if left.started_at != right.started_at {
+            if left.started_at < right.started_at { .Less } else { .Greater }
+        } else if left.ended_at != right.ended_at {
+            if left.ended_at < right.ended_at { .Less } else { .Greater }
+        } else {
+            .Equal
+        }
+    }
+    move sorted
+}
+
+priv fn chat_window_merge_completed_turns(
+    source: [ChatWindowCompletedTurn],
+) -> Vec<ChatWindowCompletedTurn> {
+    let merged: Vec<ChatWindowCompletedTurn> = []
+    for record in source {
+        let found: Option<u64> = .None
+        for i in 0..merged.len() {
+            if merged[i].started_at == record.started_at && merged[i].ended_at == record.ended_at {
+                found = .Some(i)
+                break
+            }
+        }
+        match found {
+            .None => {
+                merged.push(ChatWindowCompletedTurn {
+                    started_at: record.started_at,
+                    ended_at: record.ended_at,
+                    anchor_item_id: record.anchor_item_id.clone()
+                })
+            }
+            .Some(index) => {
+                let current = chat_window_anchor_truthy(merged[index].anchor_item_id)
+                let incoming = chat_window_anchor_truthy(record.anchor_item_id)
+                if current.is_none() && incoming.is_some() {
+                    merged[index] = record.clone()
+                }
+            }
+        }
+    }
+    chat_window_sort_completed_turns(merged)
+}
+
+priv fn chat_window_contains_visible(visible: [str], item_id: str) -> bool {
+    for id in visible { if id == item_id { return true } }
+    false
+}
+
+priv fn chat_window_resolve_anchor(
+    resolutions: [ChatWindowAnchorResolution],
+    anchor: str,
+) -> Option<Option<str>> {
+    for entry in resolutions {
+        if entry.anchor == anchor { return .Some(entry.resolved.clone()) }
+    }
+    .None
+}
+
+/// Resolve completed turn anchors onto rendered rows, collapse equal timing
+/// windows, preserve sub-second fork anchors and compute displayable tail turn.
+pub fn chat_window_resolve_completed_turns(
+    store: ChatWindowStore,
+    thread_id: str,
+) -> ChatWindowResolvedTurns {
+    let .Some(thread) = store.threads.get_view(thread_id) else {
+        return ChatWindowResolvedTurns {}
+    }
+    if thread.completed_turns.is_empty() { return ChatWindowResolvedTurns {} }
+    let merged = chat_window_merge_completed_turns(thread.completed_turns.view_of())
+    let raw_anchors: Vec<str> = []
+    for record in merged {
+        if record.anchor_item_id is .Some(anchor) && !anchor.is_empty() {
+            if !raw_anchors.contains(anchor) { raw_anchors.push(anchor.clone()) }
+        }
+    }
+    let visible: Vec<str> = []
+    for id in thread.item_ids {
+        let item = thread.items.get_cloned(id)
+        match item {
+            .None => visible.push(id.clone()),
+            .Some(value) => {
+                if value.parent_item_id.is_empty() && chat_window_item_visible(value) {
+                    visible.push(id.clone())
+                }
+            }
+        }
+    }
+    let resolutions: Vec<ChatWindowAnchorResolution> = []
+    let last_anchorable: Option<str> = .None
+    for id in thread.item_ids {
+        let item = thread.items.get_cloned(id)
+        let anchor_type = match item {
+            .Some(value) => value.item_type.clone(),
+            .None => ""
+        }
+        if chat_window_contains_visible(visible.view_of(), id) &&
+            anchor_type != "user_message" && anchor_type != "provider_handoff" &&
+            anchor_type != "model_switch" {
+            last_anchorable = .Some(id.clone())
+        }
+        if raw_anchors.contains(id) {
+            resolutions.push(ChatWindowAnchorResolution {
+                anchor: id.clone(),
+                resolved: last_anchorable.clone()
+            })
+        }
+    }
+    let claimed: Vec<str> = []
+    let resolved_records: Vec<ChatWindowResolvedTurn> = []
+    for record in merged {
+        let truthy = chat_window_anchor_truthy(record.anchor_item_id)
+        if truthy.is_none() {
+            resolved_records.push(ChatWindowResolvedTurn {
+                started_at: record.started_at,
+                ended_at: record.ended_at,
+                anchor_item_id: record.anchor_item_id.clone()
+            })
+            continue
+        }
+        let raw = truthy ?? ""
+        match chat_window_resolve_anchor(resolutions.view_of(), raw) {
+            .None => {
+                claimed.push(raw.clone())
+                resolved_records.push(ChatWindowResolvedTurn {
+                    started_at: record.started_at,
+                    ended_at: record.ended_at,
+                    anchor_item_id: .Some(raw)
+                })
+            }
+            .Some(resolved_opt) => {
+                let chosen: Option<str> = .None
+                match resolved_opt {
+                    .Some(resolved_anchor) => {
+                        if !claimed.contains(resolved_anchor) {
+                            claimed.push(resolved_anchor.clone())
+                            chosen = .Some(resolved_anchor)
+                        }
+                    }
+                    .None => {}
+                }
+                resolved_records.push(ChatWindowResolvedTurn {
+                    started_at: record.started_at,
+                    ended_at: record.ended_at,
+                    anchor_item_id: chosen
+                })
+            }
+        }
+    }
+    let by_anchor: Vec<ChatWindowResolvedTurn> = []
+    for record in resolved_records {
+        let anchor = chat_window_anchor_truthy(record.anchor_item_id)
+        let .Some(anchor_id) = anchor else { continue }
+        let found: Option<u64> = .None
+        for i in 0..by_anchor.len() {
+            if by_anchor[i].anchor_item_id is .Some(existing) && existing == anchor_id {
+                found = .Some(i)
+                break
+            }
+        }
+        match found {
+            .None => by_anchor.push(record.clone()),
+            .Some(index) => by_anchor[index] = record.clone()
+        }
+    }
+    let starts: Vec<ChatWindowUserTurnStart> = []
+    let pending: Vec<str> = []
+    for id in thread.item_ids {
+        let item = thread.items.get_cloned(id)
+        let is_user = match item {
+            .Some(value) => value.item_type == "user_message" && value.parent_item_id.is_empty(),
+            .None => false
+        }
+        if is_user {
+            pending.push(id.clone())
+            continue
+        }
+        let record = chat_window_find_resolved_turn(by_anchor.view_of(), id)
+        let .Some(found) = record else { continue }
+        if pending.is_empty() { continue }
+        if pending.len() == 1 {
+            starts.push(ChatWindowUserTurnStart { item_id: pending[0].clone(), started_at: found.started_at })
+        }
+        pending.clear()
+    }
+    let most_recent: Option<ChatWindowResolvedTurn> = .None
+    let index = resolved_records.len()
+    while index > 0 {
+        index -= 1
+        let record = resolved_records[index]
+        if record.ended_at >= record.started_at && record.ended_at - record.started_at >= 1000 {
+            most_recent = .Some(record.clone())
+            break
+        }
+    }
+    ChatWindowResolvedTurns {
+        by_anchor: by_anchor,
+        started_at_by_user_message: starts,
+        most_recent_displayable: most_recent
+    }
+}
+
+/// Look up one resolved turn by its rendered anchor item id.
+pub fn chat_window_find_resolved_turn(
+    turns: [ChatWindowResolvedTurn],
+    anchor_item_id: str,
+) -> Option<ChatWindowResolvedTurn> {
+    for entry in turns {
+        if entry.anchor_item_id is .Some(anchor) && anchor == anchor_item_id {
+            return .Some(entry.clone())
+        }
+    }
+    .None
+}
+
+priv struct ChatWindowStatusEntry {
+    item_id: str = ""
+    status: str = ""
+}
+
+priv struct ChatWindowAssistantProjection {
+    statuses: Vec<ChatWindowStatusEntry> = []
+    latest_completed_answer_id: Option<str> = .None
+    resolved: ChatWindowResolvedTurns = ChatWindowResolvedTurns {}
+}
+
+priv struct ChatWindowAssistantCacheEntry {
+    item_ids_identity: u64 = 0
+    structural_version: u64 = 0
+    completed_turns_identity: u64 = 0
+    index_generation: u64 = 0
+    projection: ChatWindowAssistantProjection = ChatWindowAssistantProjection {}
+}
+
+/// Per-thread assistant turn projection cache with a cumulative item lookup
+/// count so streaming/content commits prove they never rescan the transcript.
+pub struct ChatWindowAssistantTurnCache {
+    priv entries: Map<str, ChatWindowAssistantCacheEntry> = Map.new<str, ChatWindowAssistantCacheEntry>()
+    pub item_lookups: u64 = 0
+}
+
+pub fn ChatWindowAssistantTurnCache.new() -> ChatWindowAssistantTurnCache {
+    ChatWindowAssistantTurnCache {}
+}
+
+priv fn chat_window_lookup_item(
+    mut cache: ChatWindowAssistantTurnCache,
+    thread: ChatWindowThreadRuntime,
+    item_id: str,
+) -> Option<ChatWindowItem> {
+    cache.item_lookups += 1
+    thread.items.get_cloned(item_id)
+}
+
+priv fn chat_window_build_assistant_projection(
+    mut cache: ChatWindowAssistantTurnCache,
+    store: ChatWindowStore,
+    thread_id: str,
+    thread: ChatWindowThreadRuntime,
+) -> ChatWindowAssistantProjection {
+    let statuses: Vec<ChatWindowStatusEntry> = []
+    let next_type: Option<str> = .None
+    let index = thread.item_ids.len()
+    while index > 0 {
+        index -= 1
+        let item_id = thread.item_ids[index]
+        let item = chat_window_lookup_item(mut cache, thread, item_id)
+        let .Some(value) = item else { continue }
+        if !value.parent_item_id.is_empty() { continue }
+        if value.item_type == "assistant_message" {
+            let status = match next_type {
+                .None => "candidate",
+                .Some(kind) => if kind == "user_message" { "confirmed" } else { "none" }
+            }
+            statuses.push(ChatWindowStatusEntry { item_id: value.id.clone(), status: status })
+        }
+        next_type = .Some(value.item_type.clone())
+    }
+    let resolved = chat_window_resolve_completed_turns(store, thread_id)
+    let latest: Option<str> = .None
+    for entry in resolved.by_anchor {
+        let anchor_id = match entry.anchor_item_id {
+            .Some(id) => id.clone(),
+            .None => continue
+        }
+        let anchor = chat_window_lookup_item(mut cache, thread, anchor_id)
+        match anchor {
+            .Some(value) => {
+                if value.item_type == "assistant_message" && value.state == "completed" {
+                    latest = .Some(anchor_id)
+                }
+            }
+            .None => {}
+        }
+    }
+    ChatWindowAssistantProjection {
+        statuses: statuses,
+        latest_completed_answer_id: latest,
+        resolved: resolved
+    }
+}
+
+pub fn ChatWindowAssistantTurnCache.clear_thread(
+    mut cache: ChatWindowAssistantTurnCache,
+    thread_id: str,
+) {
+    let _ = cache.entries.remove(thread_id)
+}
+
+/// Frozen copy/timestamp inputs for one assistant row. Projection rebuilds
+/// happen once per structural/turn/unknown-index change; content deltas and
+/// unrelated thread commits keep using the cached projection.
+pub fn ChatWindowAssistantTurnCache.row_state(
+    mut cache: ChatWindowAssistantTurnCache,
+    store: ChatWindowStore,
+    thread_id: str,
+    item: ChatWindowItem,
+    is_turn_active: bool,
+) -> ChatWindowAssistantRowState {
+    let .Some(thread) = store.threads.get_view(thread_id) else {
+        return ChatWindowAssistantRowState {}
+    }
+    let item_ids_identity = thread.item_ids_identity
+    let structural_version = thread.structural_version
+    let completed_turns_identity = thread.completed_turns_identity
+    let valid_cached = false
+    let cached_projection = ChatWindowAssistantProjection {}
+    if cache.entries.get_view(thread_id) is .Some(entry) {
+        if entry.item_ids_identity == item_ids_identity &&
+            entry.structural_version == structural_version &&
+            entry.completed_turns_identity == completed_turns_identity {
+            if entry.index_generation == store.index_generation {
+                valid_cached = true
+            } else if store.change_before_generation is .Some(before) &&
+                before == entry.index_generation {
+                valid_cached = true
+            }
+        }
+    }
+    if valid_cached {
+        let .Some(entry) = cache.entries.get_cloned(thread_id) else {
+            return ChatWindowAssistantRowState {}
+        }
+        if entry.index_generation != store.index_generation {
+            if cache.entries.len() > 500 { cache.entries.clear() }
+            cache.entries.insert(thread_id.clone(), ChatWindowAssistantCacheEntry {
+                item_ids_identity: entry.item_ids_identity,
+                structural_version: entry.structural_version,
+                completed_turns_identity: entry.completed_turns_identity,
+                index_generation: store.index_generation,
+                projection: entry.projection.clone()
+            })
+        }
+        cached_projection = entry.projection
+    } else {
+        let .Some(thread_value) = store.threads.get_cloned(thread_id) else {
+            return ChatWindowAssistantRowState {}
+        }
+        let projection = chat_window_build_assistant_projection(mut cache, store, thread_id, thread_value)
+        if cache.entries.len() > 500 { cache.entries.clear() }
+        cache.entries.insert(thread_id.clone(), ChatWindowAssistantCacheEntry {
+            item_ids_identity: item_ids_identity,
+            structural_version: structural_version,
+            completed_turns_identity: completed_turns_identity,
+            index_generation: store.index_generation,
+            projection: projection.clone()
+        })
+        cached_projection = projection
+    }
+    let raw_status = if !item.parent_item_id.is_empty() {
+        "none"
+    } else {
+        let status = "none"
+        for entry in cached_projection.statuses {
+            if entry.item_id == item.id {
+                status = entry.status.clone()
+                break
+            }
+        }
+        status
+    }
+    let final_status = if raw_status == "candidate" {
+        if is_turn_active { "candidate" } else { "confirmed" }
+    } else {
+        raw_status
+    }
+    let completed: Option<ChatWindowResolvedTurn> = if item.parent_item_id.is_empty() {
+        chat_window_find_resolved_turn(cached_projection.resolved.by_anchor.view_of(), item.id)
+    } else {
+        .None
+    }
+    let started: Option<u64> = .None
+    let ended: Option<u64> = .None
+    if completed is .Some(turn) {
+        started = .Some(turn.started_at)
+        ended = .Some(turn.ended_at)
+    }
+    ChatWindowAssistantRowState {
+        completed_turn_started_at: started,
+        completed_turn_ended_at: ended,
+        latest_completed_answer_id: cached_projection.latest_completed_answer_id.clone(),
+        final_answer_status: final_status
+    }
+}

@@ -1,0 +1,531 @@
+namespace state
+
+priv const CW_IMG_TEST_PNG: str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+
+priv fn cw_img_test_store(
+    thread_id: str,
+    ids: [str],
+    items: [ChatWindowItem],
+    version: u64,
+) -> ChatWindowStore {
+    let item_ids: Vec<str> = []
+    for id in ids { item_ids.push(id.clone()) }
+    let map = Map.new<str, ChatWindowItem>()
+    for item in items { map.insert(item.id.clone(), item.clone()) }
+    chat_window_store_with_thread(ChatWindowThreadRuntime {
+        thread_id: thread_id.clone(),
+        item_ids: item_ids,
+        items: map,
+        structural_version: version
+    })
+}
+
+priv fn cw_img_test_image_tool(id: str, path: str) -> ChatWindowItem {
+    ChatWindowItem {
+        id: id.clone(),
+        item_type: "tool_call",
+        state: "completed",
+        name: "read_file",
+        status: "success",
+        payload_kind: "read",
+        args_path: path.clone(),
+        images: [CW_IMG_TEST_PNG]
+    }
+}
+
+priv fn cw_img_test_assert_entry(
+    entry: ChatWindowTimelineEntry,
+    kind: str,
+    id: str,
+    item_ids: [str],
+) {
+    assert entry.kind == kind
+    assert entry.id == id
+    assert entry.item_ids.len() == item_ids.len()
+    for i in 0..item_ids.len() { assert entry.item_ids[i] == item_ids[i] }
+}
+
+test "chat window timeline: keeps tool calls reading user-attached images inside the tool group" {
+    let thread_id = "user-attachment-read-group"
+    let attached_path = "/Users/me/Desktop/bug.png"
+    let managed_path = "/Users/me/.poracode-nightly.host-v1/attachments/draft-6c9670/Image 1.png"
+    let store = cw_img_test_store(
+        thread_id,
+        ["u1", "t1", "read-managed", "read-desktop", "t2"],
+        [
+            ChatWindowItem {
+                id: "u1",
+                item_type: "user_message",
+                state: "completed",
+                content: [
+                    ChatWindowContentBlock { kind: "image", source: "attachment", path: attached_path.clone() },
+                    ChatWindowContentBlock { kind: "text", text: "investigate" }
+                ]
+            },
+            ChatWindowItem { id: "t1", item_type: "tool_call", state: "completed", name: "search", payload_kind: "search", status: "success" },
+            ChatWindowItem {
+                id: "read-managed",
+                item_type: "tool_call",
+                state: "completed",
+                name: "read_file",
+                payload_kind: "read",
+                args_path: managed_path,
+                status: "success",
+                images: [CW_IMG_TEST_PNG]
+            },
+            ChatWindowItem {
+                id: "read-desktop",
+                item_type: "tool_call",
+                state: "completed",
+                name: "Read",
+                args_file_path: attached_path.clone(),
+                status: "success",
+                images: [CW_IMG_TEST_PNG]
+            },
+            ChatWindowItem { id: "t2", item_type: "command_execution", state: "completed", status: "success" }
+        ],
+        1
+    )
+    let cache = ChatWindowTimelineCache.new()
+    let entries = cache.timeline_entries(store, thread_id, .None)
+    assert entries.entries.len() == 2
+    cw_img_test_assert_entry(entries.entries[0], "item", "u1", [])
+    cw_img_test_assert_entry(entries.entries[1], "tool_call_group", "tool-call-group:t1", ["t1", "read-managed", "read-desktop", "t2"])
+}
+
+test "chat window timeline: groups consecutive standalone image tool calls into an image_group mosaic" {
+    let thread_id = "sequential-image-mosaic"
+    let store = cw_img_test_store(
+        thread_id,
+        ["t1", "img1", "img2", "img3", "a1", "img4"],
+        [
+            ChatWindowItem { id: "t1", item_type: "command_execution", state: "completed", status: "success" },
+            cw_img_test_image_tool("img1", "/tmp/step-1.png"),
+            cw_img_test_image_tool("img2", "/tmp/step-2.png"),
+            cw_img_test_image_tool("img3", "/tmp/step-3.png"),
+            ChatWindowItem {
+                id: "a1",
+                item_type: "assistant_message",
+                state: "completed",
+                content: [ChatWindowContentBlock { kind: "text", text: "Looks good" }]
+            },
+            cw_img_test_image_tool("img4", "/tmp/final.png")
+        ],
+        1
+    )
+    let cache = ChatWindowTimelineCache.new()
+    let entries = cache.timeline_entries(store, thread_id, .None)
+    assert entries.entries.len() == 4
+    cw_img_test_assert_entry(entries.entries[0], "item", "t1", [])
+    cw_img_test_assert_entry(entries.entries[1], "image_group", "image-group:img1", ["img1", "img2", "img3"])
+    cw_img_test_assert_entry(entries.entries[2], "item", "a1", [])
+    cw_img_test_assert_entry(entries.entries[3], "image_group", "image-group:img4", ["img4"])
+}
+
+test "chat window timeline: regroups into image_group on incremental tail updates and drops removed user attachments" {
+    let thread_id = "incremental-image-group-and-attachment-removal"
+    let attached_path = "/Users/me/Desktop/bug.png"
+    let store = cw_img_test_store(
+        thread_id,
+        ["u1", "img1"],
+        [
+            ChatWindowItem {
+                id: "u1",
+                item_type: "user_message",
+                state: "completed",
+                content: [ChatWindowContentBlock { kind: "image", source: "attachment", path: attached_path }]
+            },
+            cw_img_test_image_tool("img1", "/tmp/shot-1.png")
+        ],
+        1
+    )
+    let cache = ChatWindowTimelineCache.new()
+    let first = cache.timeline_entries(store, thread_id, .None)
+    assert first.entries.len() == 2
+    cw_img_test_assert_entry(first.entries[0], "item", "u1", [])
+    cw_img_test_assert_entry(first.entries[1], "image_group", "image-group:img1", ["img1"])
+
+    let thread_opt_one = store.threads.get_cloned(thread_id)
+    let .Some(thread_one) = thread_opt_one else { assert false; return }
+    chat_window_thread_append(mut thread_one, cw_img_test_image_tool("img2", "/tmp/shot-2.png"))
+    let hint_one: Vec<str> = ["img2"]
+    chat_window_record_structural_hint(mut thread_one, 2, .Some(hint_one))
+    store.threads.insert(thread_id.clone(), thread_one)
+    let second = cache.timeline_entries(store, thread_id, .None)
+    assert second.entries.len() == 2
+    cw_img_test_assert_entry(second.entries[0], "item", "u1", [])
+    cw_img_test_assert_entry(second.entries[1], "image_group", "image-group:img1", ["img1", "img2"])
+
+    let thread_opt_two = store.threads.get_cloned(thread_id)
+    let .Some(thread_two) = thread_opt_two else { assert false; return }
+    let updated = ChatWindowItem {
+        id: "u1",
+        item_type: "user_message",
+        state: "completed",
+        content: [ChatWindowContentBlock { kind: "text", text: "text only" }]
+    }
+    chat_window_thread_put(mut thread_two, updated)
+    let hint_two: Vec<str> = ["u1"]
+    chat_window_record_structural_hint(mut thread_two, 3, .Some(hint_two))
+    store.threads.insert(thread_id.clone(), thread_two)
+    assert cache.user_attachment_paths(store, thread_id).paths.len() == 0
+}
+
+test "chat window timeline: folds adjacent in-progress image_view calls into the preceding image_group without folding lone pending calls" {
+    let thread_id = "pending-image-group-follower"
+    let store = cw_img_test_store(
+        thread_id,
+        ["pending-lone", "a1", "img1", "img2-pending"],
+        [
+            ChatWindowItem {
+                id: "pending-lone",
+                item_type: "image_view",
+                state: "started",
+                name: "imageGeneration",
+                status: "running"
+            },
+            ChatWindowItem {
+                id: "a1",
+                item_type: "assistant_message",
+                state: "completed",
+                content: [ChatWindowContentBlock { kind: "text", text: "Generating..." }]
+            },
+            ChatWindowItem {
+                id: "img1",
+                item_type: "image_view",
+                state: "completed",
+                name: "imageGeneration",
+                status: "success",
+                images: [CW_IMG_TEST_PNG]
+            },
+            ChatWindowItem {
+                id: "img2-pending",
+                item_type: "image_view",
+                state: "started",
+                name: "imageGeneration",
+                status: "running"
+            }
+        ],
+        1
+    )
+    let cache = ChatWindowTimelineCache.new()
+    let entries = cache.timeline_entries(store, thread_id, .None)
+    assert entries.entries.len() == 3
+    cw_img_test_assert_entry(entries.entries[0], "item", "pending-lone", [])
+    cw_img_test_assert_entry(entries.entries[1], "item", "a1", [])
+    cw_img_test_assert_entry(entries.entries[2], "image_group", "image-group:img1", ["img1", "img2-pending"])
+}
+
+
+priv fn cw_img_test_overlong_text() -> str {
+    let chunk = ""
+    for _i in 0..1024 { chunk.push("x") }
+    let out = ""
+    for _i in 0..256 { out.push(chunk) }
+    out.push("x")
+    move out
+}
+
+test "chat window timeline: reuses gallery attachment normalization and managed suffix rules" {
+    assert chat_window_normalize_attachment_path(
+        "file:///Users/me/.poracode-nightly.host-v1/attachments/draft-1/Image%201.png"
+    ) == .Some("/Users/me/.poracode-nightly.host-v1/attachments/draft-1/Image 1.png")
+    assert chat_window_normalize_attachment_path(
+        "poracode-local://local/Users/me/.poracode/attachments/draft-1/Image%201.png"
+    ) == .Some("/Users/me/.poracode/attachments/draft-1/Image 1.png")
+    assert chat_window_normalize_attachment_path("poracode-local://local/w/a%3Fb.png?rev=item-1") ==
+        .Some("/w/a?b.png")
+    assert chat_window_normalize_attachment_path("poracode-local://locality/a.zip").is_none()
+    assert chat_window_is_managed_attachment_path("/Users/me/.poracode-nightly.host-v1/attachments/draft-6c9670/Image 1.png")
+    assert chat_window_is_managed_attachment_path("/repo/worktree/.poracode/attachments/shot.png")
+    assert !chat_window_is_managed_attachment_path("/repo/.poracode-/attachments/shot.png")
+    assert !chat_window_is_managed_attachment_path("/repo/.poracode./attachments/shot.png")
+}
+
+test "chat window timeline: delegates image-read target aliases, title verbs and result fallback to gallery parser" {
+    let project_read = ChatWindowItem {
+        id: "project-read",
+        item_type: "tool_call",
+        state: "completed",
+        payload_json: "{\"name\":\"mcpporacodereadprojectfile\",\"args\":{\"filePath\":\"/Users/me/Desktop/a.png\"}}"
+    }
+    assert chat_window_is_read_or_view_image_tool(project_read)
+    assert chat_window_item_target_paths(project_read) == ["/Users/me/Desktop/a.png"]
+    assert chat_window_read_image_target_paths(project_read) == ["/Users/me/Desktop/a.png"]
+
+    let title_not_creation = ChatWindowItem {
+        id: "title-read",
+        item_type: "tool_call",
+        state: "completed",
+        name: "Read",
+        title: "imageGeneration"
+    }
+    assert chat_window_is_read_or_view_image_tool(title_not_creation)
+
+    let creation_name = ChatWindowItem {
+        id: "creation-read",
+        item_type: "tool_call",
+        state: "completed",
+        payload_json: "{\"name\":\"ScreenshotRead\",\"kind\":\"read\"}"
+    }
+    assert !chat_window_is_read_or_view_image_tool(creation_name)
+
+    let title_fallback = ChatWindowItem {
+        id: "title-fallback",
+        item_type: "tool_call",
+        state: "completed",
+        payload_json: "{\"name\":\"Viewing image\",\"title\":\"Viewing image: /tmp/shot.png\"}"
+    }
+    assert chat_window_item_target_paths(title_fallback) == ["/tmp/shot.png"]
+    assert chat_window_read_image_target_paths(title_fallback) == ["/tmp/shot.png"]
+
+    let result_fallback = ChatWindowItem {
+        id: "result-fallback",
+        item_type: "tool_call",
+        state: "completed",
+        payload_json: "{\"name\":\"Read\",\"result\":\"Read image file `/tmp/result.png`\"}"
+    }
+    assert chat_window_read_image_target_paths(result_fallback) == ["/tmp/result.png"]
+
+    let alias_read = ChatWindowItem {
+        id: "alias-read",
+        item_type: "tool_call",
+        state: "completed",
+        payload_json: "{\"name\":\"Read\",\"args\":{\"imagePath\":\"/tmp/alias.png\"}}"
+    }
+    assert chat_window_read_image_target_paths(alias_read) == ["/tmp/alias.png"]
+}
+
+test "chat window timeline: reuses gallery inline candidate boundaries for whitespace data urls and svg" {
+    assert chat_window_image_candidate_renders("  data:image/png;base64,eA==")
+    assert !chat_window_image_candidate_renders("<svgfoo")
+    assert chat_window_image_candidate_renders("<svg xmlns='http://www.w3.org/2000/svg'/>")
+    assert chat_window_image_candidate_renders("<?xml version='1.0'?>")
+
+    let whitespace_image = ChatWindowItem {
+        id: "whitespace-image",
+        item_type: "tool_call",
+        state: "completed",
+        name: "read_file",
+        status: "success",
+        payload_kind: "read",
+        args_path: "/tmp/white.png",
+        images: ["  data:image/png;base64,eA=="]
+    }
+    assert chat_window_image_view_renders_inline(whitespace_image, [])
+    let broken_svg = ChatWindowItem {
+        id: "broken-svg",
+        item_type: "tool_call",
+        state: "completed",
+        name: "read_file",
+        status: "success",
+        payload_kind: "read",
+        args_path: "/tmp/broken.svg",
+        images: ["<svgfoo"]
+    }
+    assert !chat_window_image_view_renders_inline(broken_svg, [])
+}
+
+test "chat window timeline: enforces MCP App caps, binary validation and error gating" {
+    let valid = ChatWindowItem {
+        id: "mcp-valid",
+        item_type: "mcp_tool_call",
+        state: "completed",
+        name: "chart",
+        status: "success",
+        result_resource_uri: "ui://fixture/chart",
+        result_resource_mime: "text/html; profile=mcp-app",
+        result_resource_text: "<h1>Chart</h1>"
+    }
+    assert chat_window_has_mcp_app_resource(valid)
+
+    let whitespace = ChatWindowItem {
+        id: "mcp-whitespace",
+        item_type: "mcp_tool_call",
+        state: "completed",
+        name: "chart",
+        status: "success",
+        result_resource_uri: "ui://fixture/chart",
+        result_resource_mime: "text/html;profile=mcp-app",
+        result_resource_text: "   "
+    }
+    assert !chat_window_has_mcp_app_resource(whitespace)
+
+    let errored = ChatWindowItem {
+        id: "mcp-error",
+        item_type: "mcp_tool_call",
+        state: "completed",
+        name: "chart",
+        status: "success",
+        result_is_error: true,
+        result_resource_uri: "ui://fixture/chart",
+        result_resource_mime: "text/html;profile=mcp-app",
+        result_resource_text: "<h1>Chart</h1>"
+    }
+    assert !chat_window_has_mcp_app_resource(errored)
+
+    let invalid_blob = ChatWindowItem {
+        id: "mcp-bad-blob",
+        item_type: "mcp_tool_call",
+        state: "completed",
+        name: "chart",
+        status: "success",
+        payload_json: "{\"name\":\"chart\",\"result\":{\"content\":[{\"type\":\"resource\",\"resource\":{\"uri\":\"ui://x\",\"mimeType\":\"text/html;profile=mcp-app\",\"blob\":\"invalid!base64\"}}]}}"
+    }
+    assert !chat_window_has_mcp_app_resource(invalid_blob)
+
+    let valid_blob = ChatWindowItem {
+        id: "mcp-blob",
+        item_type: "mcp_tool_call",
+        state: "completed",
+        name: "chart",
+        status: "success",
+        payload_json: "{\"name\":\"chart\",\"result\":{\"content\":[{\"type\":\"resource\",\"resource\":{\"uri\":\"ui://x\",\"mimeType\":\"text/html;profile=mcp-app\",\"blob\":\"PGgxPkNoYXJ0PC9oMT4=\"}}]}}"
+    }
+    assert chat_window_has_mcp_app_resource(valid_blob)
+
+    let overlong = ChatWindowItem {
+        id: "mcp-long",
+        item_type: "mcp_tool_call",
+        state: "completed",
+        name: "chart",
+        status: "success",
+        result_resource_uri: "ui://fixture/chart",
+        result_resource_mime: "text/html;profile=mcp-app",
+        result_resource_text: cw_img_test_overlong_text()
+    }
+    assert !chat_window_has_mcp_app_resource(overlong)
+
+    let text_block = ChatWindowItem {
+        id: "mcp-text",
+        item_type: "mcp_tool_call",
+        state: "completed",
+        name: "chart",
+        status: "success",
+        payload_json: "{\"name\":\"chart\",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"<h1>Chart</h1>\"}]}}"
+    }
+    assert !chat_window_has_mcp_app_resource(text_block)
+}
+
+test "chat window timeline: validates video schemes, control characters and item types" {
+    let location_ok = ChatWindowItem {
+        id: "video-location",
+        item_type: "tool_call",
+        state: "completed",
+        name: "Read",
+        status: "success",
+        payload_kind: "read",
+        location_paths: ["/tmp/demo.mp4"]
+    }
+    assert chat_window_has_completed_video_source(location_ok)
+    let location_https = ChatWindowItem {
+        id: "video-https",
+        item_type: "tool_call",
+        state: "completed",
+        name: "Read",
+        status: "success",
+        payload_kind: "read",
+        location_paths: ["https://host/demo.mp4?signature=1#t=2"]
+    }
+    assert chat_window_has_completed_video_source(location_https)
+    let location_local = ChatWindowItem {
+        id: "video-local",
+        item_type: "tool_call",
+        state: "completed",
+        name: "Read",
+        status: "success",
+        payload_kind: "read",
+        location_paths: ["poracode-local://local/tmp/demo.ogv"]
+    }
+    assert chat_window_has_completed_video_source(location_local)
+    let location_js = ChatWindowItem {
+        id: "video-js",
+        item_type: "tool_call",
+        state: "completed",
+        name: "Read",
+        status: "success",
+        payload_kind: "read",
+        location_paths: ["javascript:demo.mp4"]
+    }
+    assert !chat_window_has_completed_video_source(location_js)
+    let location_other_local = ChatWindowItem {
+        id: "video-other",
+        item_type: "tool_call",
+        state: "completed",
+        name: "Read",
+        status: "success",
+        payload_kind: "read",
+        location_paths: ["poracode-local://other/tmp/demo.mp4"]
+    }
+    assert !chat_window_has_completed_video_source(location_other_local)
+
+    let result_ok = ChatWindowItem {
+        id: "video-result",
+        item_type: "tool_call",
+        state: "completed",
+        name: "Read",
+        status: "success",
+        result_resource_uri: "/tmp/demo.mp4",
+        result_resource_mime: "video/mp4"
+    }
+    assert chat_window_has_completed_video_source(result_ok)
+    let result_js = ChatWindowItem {
+        id: "video-result-js",
+        item_type: "tool_call",
+        state: "completed",
+        name: "Read",
+        status: "success",
+        result_resource_uri: "javascript:demo.mp4",
+        result_resource_mime: "video/mp4"
+    }
+    assert !chat_window_has_completed_video_source(result_js)
+    let result_control = ChatWindowItem {
+        id: "video-result-control",
+        item_type: "tool_call",
+        state: "completed",
+        name: "Read",
+        status: "success",
+        result_resource_uri: "/tmp/demo.mp4\n",
+        result_resource_mime: "video/mp4"
+    }
+    assert !chat_window_has_completed_video_source(result_control)
+    let wrong_type = ChatWindowItem {
+        id: "video-wrong-type",
+        item_type: "assistant_message",
+        state: "completed",
+        name: "Read",
+        status: "success",
+        result_resource_uri: "/tmp/demo.mp4",
+        result_resource_mime: "video/mp4"
+    }
+    assert !chat_window_has_completed_video_source(wrong_type)
+    let search_kind = ChatWindowItem {
+        id: "video-search",
+        item_type: "tool_call",
+        state: "completed",
+        name: "Read",
+        status: "success",
+        payload_kind: "search",
+        location_paths: ["/tmp/demo.mp4"]
+    }
+    assert !chat_window_has_completed_video_source(search_kind)
+
+    let resource_link = ChatWindowItem {
+        id: "video-link",
+        item_type: "tool_call",
+        state: "completed",
+        name: "Read",
+        status: "success",
+        payload_json: "{\"name\":\"Read\",\"result\":{\"content\":[{\"type\":\"resource_link\",\"uri\":\"https://host/recording\",\"mimeType\":\"video/webm\"}]}}"
+    }
+    assert chat_window_has_completed_video_source(resource_link)
+    let result_error = ChatWindowItem {
+        id: "video-error",
+        item_type: "tool_call",
+        state: "completed",
+        name: "Read",
+        status: "success",
+        payload_json: "{\"name\":\"Read\",\"result\":{\"isError\":true,\"content\":[{\"type\":\"resource\",\"resource\":{\"uri\":\"file:///tmp/demo.mp4\",\"mimeType\":\"video/mp4\"}}]}}"
+    }
+    assert !chat_window_has_completed_video_source(result_error)
+}

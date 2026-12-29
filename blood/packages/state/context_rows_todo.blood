@@ -1,0 +1,539 @@
+/// Portable thread plan/todo dock selection: structured plan steps or
+/// streamed plan_text parsing, carry-forward across compatible plans, current
+/// provider-era retention, dock-state equality and a thread-keyed selector cache.
+namespace state
+
+@derive(Copy, Eq)
+pub enum ContextRowsTodoStatus {
+    Pending,
+    InProgress,
+    Completed,
+}
+
+@derive(Eq)
+pub struct ContextRowsTodoStep {
+    pub text: str = ""
+    pub status: ContextRowsTodoStatus = .Pending,
+}
+
+@derive(Eq)
+pub struct ContextRowsTodoDockState {
+    pub source_item_id: str = ""
+    pub item_state: str = ""
+    pub steps: Vec<ContextRowsTodoStep> = []
+    pub active_index: u64 = 0,
+    pub source_kind: str = "",
+}
+
+pub struct ContextRowsTodoSelection {
+    pub state: Option<ContextRowsTodoDockState> = .None
+    pub item: Option<ContextRowsItem> = .None,
+    pub cache_hit: bool = false,
+    pub reused_latest_plan: bool = false,
+}
+
+priv struct CtxrPlanCandidate {
+    item_id: str = ""
+    dock: ContextRowsTodoDockState = ContextRowsTodoDockState {},
+}
+
+priv struct CtxrTodoCacheEntry {
+    thread_id: str = ""
+    ids_token: u64 = 0
+    index_token: u64 = 0
+    latest_plan: Option<ContextRowsItem> = .None
+    state: Option<ContextRowsTodoDockState> = .None,
+}
+
+/// Per-thread cache keyed by item-id list identity and outer item-index
+/// identity. A later call with the same id token reuses the cached dock state
+/// when only unrelated streaming changed; `thread_changed: false` additionally
+/// fast-hits an index-only replacement from the reducer change hint. The
+/// latest-plan quick path requires both the latest plan value and the derived
+/// candidate state to match, so an equal-valued plan replacement beside a
+/// changed earlier candidate cannot reuse stale carry-forward state.
+pub struct ContextRowsTodoCache {
+    entries: Vec<CtxrTodoCacheEntry> = []
+}
+
+pub fn ContextRowsTodoCache.new() -> ContextRowsTodoCache {
+    ContextRowsTodoCache {}
+}
+
+pub fn ContextRowsTodoCache.clear(mut cache: ContextRowsTodoCache, thread_id: str) {
+    let .Some(index) = cache.entries.find_index { entry => entry.thread_id == thread_id } else { return }
+    let _ = cache.entries.try_remove(index)
+}
+
+pub fn ContextRowsTodoCache.select(
+    mut cache: ContextRowsTodoCache,
+    thread_id: str,
+    ids_token: u64,
+    index_token: u64,
+    thread_changed: bool,
+    snapshot: ContextRowsThreadSnapshot,
+) -> ContextRowsTodoSelection {
+    let found = cache.entries.find_index { entry => entry.thread_id == thread_id }
+    if found is .Some(index) {
+        if cache.entries[index].ids_token == ids_token && cache.entries[index].index_token == index_token {
+            let state = cache.entries[index].state.clone()
+            let item = ctxr_lookup_dock_item(snapshot, state)
+            return ContextRowsTodoSelection { state, item, cache_hit: true, reused_latest_plan: false }
+        }
+        if cache.entries[index].ids_token == ids_token && !thread_changed {
+            cache.entries[index].index_token = index_token
+            let state = cache.entries[index].state.clone()
+            let item = ctxr_lookup_dock_item(snapshot, state)
+            return ContextRowsTodoSelection { state, item, cache_hit: true, reused_latest_plan: false }
+        }
+    }
+    let latest_plan = ctxr_latest_plan_item(snapshot)
+    let state = context_rows_todo_dock_state(snapshot)
+    if found is .Some(index) {
+        if cache.entries[index].ids_token == ids_token &&
+            cache.entries[index].latest_plan == latest_plan &&
+            cache.entries[index].state == state {
+            cache.entries[index].index_token = index_token
+            let cached_state = cache.entries[index].state.clone()
+            let item = ctxr_lookup_dock_item(snapshot, cached_state)
+            return ContextRowsTodoSelection { state: cached_state, item, cache_hit: true, reused_latest_plan: true }
+        }
+    }
+    let item = ctxr_lookup_dock_item(snapshot, state)
+    if cache.entries.len() > 200u64 { cache.entries.clear() }
+    let existing = cache.entries.find_index { entry => entry.thread_id == thread_id }
+    let entry = CtxrTodoCacheEntry {
+        thread_id: thread_id.clone(),
+        ids_token,
+        index_token,
+        latest_plan,
+        state: state.clone(),
+    }
+    if existing is .Some(index) {
+        cache.entries[index] = entry
+    } else {
+        cache.entries.push(entry)
+    }
+    ContextRowsTodoSelection { state, item, cache_hit: false, reused_latest_plan: false }
+}
+
+/// Null when the latest current-era plan is absent or every step completed.
+pub fn context_rows_todo_dock_state(snapshot: ContextRowsThreadSnapshot) -> Option<ContextRowsTodoDockState> {
+    let candidates = ctxr_collect_plan_candidates(snapshot)
+    if candidates.is_empty() { return .None }
+    let derived = ctxr_derive_candidates(candidates)
+    let all_completed = for i in 0..derived.steps.len() {
+        if derived.steps[i].status != .Completed { break false }
+    } else { true }
+    if all_completed { return .None }
+    .Some(move derived)
+}
+
+/// Dock item row for the current dock state, when present.
+pub fn context_rows_todo_dock_item(snapshot: ContextRowsThreadSnapshot) -> Option<ContextRowsItem> {
+    let state = context_rows_todo_dock_state(snapshot)
+    ctxr_lookup_dock_item(snapshot, state)
+}
+
+priv fn ctxr_lookup_dock_item(snapshot: ContextRowsThreadSnapshot, state: Option<ContextRowsTodoDockState>) -> Option<ContextRowsItem> {
+    let .Some(dock) = state else { return .None }
+    snapshot.items_by_id.get_cloned(dock.source_item_id.clone())
+}
+
+/// Current provider era begins after the last provider_handoff divider.
+priv fn ctxr_current_provider_start(snapshot: ContextRowsThreadSnapshot) -> u64 {
+    if snapshot.item_ids.is_empty() { return 0 }
+    let index = snapshot.item_ids.len()
+    while index > 0 {
+        index -= 1
+        let id = snapshot.item_ids[index].clone()
+        if snapshot.items_by_id.get_view(id) is .Some(item) && item.kind == "provider_handoff" {
+            return index + 1u64
+        }
+    }
+    0
+}
+
+priv fn ctxr_latest_plan_item(snapshot: ContextRowsThreadSnapshot) -> Option<ContextRowsItem> {
+    if snapshot.item_ids.is_empty() { return .None }
+    let start = ctxr_current_provider_start(snapshot)
+    let index = snapshot.item_ids.len()
+    while index > start {
+        index -= 1
+        let .Some(item) = snapshot.items_by_id.get_cloned(snapshot.item_ids[index].clone()) else { continue }
+        if item.kind == "plan" { return .Some(item) }
+    }
+    .None
+}
+
+priv fn ctxr_collect_plan_candidates(snapshot: ContextRowsThreadSnapshot) -> Vec<CtxrPlanCandidate> {
+    let out: Vec<CtxrPlanCandidate> = []
+    if snapshot.item_ids.is_empty() { return move out }
+    let start = ctxr_current_provider_start(snapshot)
+    if start >= snapshot.item_ids.len() { return move out }
+    for index in start..snapshot.item_ids.len() {
+        let .Some(item) = snapshot.items_by_id.get_cloned(snapshot.item_ids[index].clone()) else { continue }
+        if item.kind != "plan" { continue }
+        if context_rows_todo_dock_state_for_item(item) is .Some(dock) {
+            out.push(CtxrPlanCandidate { item_id: dock.source_item_id.clone(), dock })
+        }
+    }
+    move out
+}
+
+pub fn context_rows_todo_dock_state_for_item(item: ContextRowsItem) -> Option<ContextRowsTodoDockState> {
+    if item.kind != "plan" { return .None }
+    let payload_steps = ctxr_parse_plan_payload_steps(item.payload) catch {
+        std.json.Bad { .. } => .None
+    }
+    let steps: Vec<ContextRowsTodoStep> = payload_steps ?? []
+    if steps.len() > 0u64 {
+        let active = ctxr_resolve_active_index(steps.view_of())
+        return .Some(ContextRowsTodoDockState {
+            source_item_id: item.id.clone(),
+            item_state: item.status.clone(),
+            steps: move steps,
+            active_index: active,
+            source_kind: "steps",
+        })
+    }
+    let text_steps = context_rows_parse_plan_text_steps(context_rows_item_stream_text(item, "plan_text"))
+    if text_steps.is_empty() { return .None }
+    let active = ctxr_resolve_active_index(text_steps.view_of())
+    .Some(ContextRowsTodoDockState {
+        source_item_id: item.id.clone(),
+        item_state: item.status.clone(),
+        steps: move text_steps,
+        active_index: active,
+        source_kind: "plan_text",
+    })
+}
+
+priv fn ctxr_parse_plan_payload_steps(payload: str) -> Option<Vec<ContextRowsTodoStep>> fails { std.json.Bad } {
+    if protocol.trim_js(payload).is_empty() { return .None }
+    let root = std.json.Cursor.new(payload)
+    if !(root.kind()? is .Object) { return .None }
+    let .Some(list) = root.opt_field("steps")? else { return .None }
+    if !(list.kind()? is .Array) { return .None }
+    let out: Vec<ContextRowsTodoStep> = []
+    let items = list
+    while items.next_elem()? is .Some(entry) {
+        if !(entry.kind()? is .Object) { continue }
+        let raw_text = entry.str_or("step", "")?
+        let text = protocol.crew_policy_collapse_whitespace(raw_text)
+        if text.is_empty() { continue }
+        let status_text = entry.str_or("status", "")?
+        let status: ContextRowsTodoStatus = if status_text == "completed" {
+            .Completed
+        } else if status_text == "in_progress" {
+            .InProgress
+        } else {
+            .Pending
+        }
+        out.push(ContextRowsTodoStep { text, status })
+    }
+    .Some(move out)
+}
+
+/// Parse bullet or checkbox task lines from a streamed plan_text value.
+pub fn context_rows_parse_plan_text_steps(text: str) -> Vec<ContextRowsTodoStep> {
+    let out: Vec<ContextRowsTodoStep> = []
+    if protocol.trim_js(text).is_empty() { return move out }
+    for raw_line in ctxr_plan_lines(text) {
+        let line = protocol.trim_js(raw_line)
+        if line.is_empty() { continue }
+        let .Some(parsed) = ctxr_parse_task_line(line) else { continue }
+        let task_text = protocol.crew_policy_collapse_whitespace(parsed.text)
+        if task_text.is_empty() { continue }
+        let status: ContextRowsTodoStatus = if !parsed.has_marker || parsed.marker == 32u8 {
+            .Pending
+        } else if parsed.marker == 120u8 || parsed.marker == 88u8 {
+            .Completed
+        } else {
+            .InProgress
+        }
+        out.push(ContextRowsTodoStep { text: task_text, status })
+    }
+    move out
+}
+
+priv struct CtxrParsedTaskLine {
+    has_marker: bool = false
+    marker: u8 = 32u8
+    text: str = ""
+}
+
+@derive(Copy)
+priv struct CtxrBracketPrefix {
+    marker: u8 = 32u8
+    after: u64 = 0
+}
+
+priv fn ctxr_plan_lines(text: str) -> Vec<str> {
+    let lines: Vec<str> = []
+    let start = 0u64
+    let at = 0u64
+    while at < text.len() {
+        let b = text.byte(at)
+        if b == 13u8 && at + 1u64 < text.len() && text.byte(at + 1u64) == 10u8 {
+            lines.push(text[start..at].clone())
+            at += 2u64
+            start = at
+        } else if b == 10u8 {
+            lines.push(text[start..at].clone())
+            at += 1u64
+            start = at
+        } else {
+            at += 1u64
+        }
+    }
+    lines.push(text[start..text.len()].clone())
+    move lines
+}
+
+priv fn ctxr_is_js_space_at(text: str, at: u64) -> bool {
+    if at >= text.len() { return false }
+    protocol.js_space(std.text.decode_char(text, at).c)
+}
+
+priv fn ctxr_skip_js_spaces(text: str, start: u64) -> u64 {
+    let at = start
+    while at < text.len() {
+        let step = std.text.decode_char(text, at)
+        if !protocol.js_space(step.c) { break }
+        at += step.len
+    }
+    at
+}
+
+priv fn ctxr_marker_byte(b: u8) -> bool {
+    b == 32u8 || b == 120u8 || b == 88u8 || b == 126u8 || b == 62u8
+}
+
+priv fn ctxr_parse_bracket(rest: str) -> Option<CtxrBracketPrefix> {
+    if rest.len() < 4u64 { return .None }
+    if rest.byte(0u64) != 91u8 || rest.byte(2u64) != 93u8 { return .None }
+    if !ctxr_marker_byte(rest.byte(1u64)) { return .None }
+    if !ctxr_is_js_space_at(rest, 3u64) { return .None }
+    let after = ctxr_skip_js_spaces(rest, 3u64)
+    .Some(CtxrBracketPrefix { marker: rest.byte(1u64), after })
+}
+
+priv fn ctxr_task_from_rest(rest: str) -> Option<CtxrParsedTaskLine> {
+    if rest.is_empty() { return .None }
+    if ctxr_parse_bracket(rest) is .Some(prefix) && prefix.after < rest.len() {
+        return .Some(CtxrParsedTaskLine {
+            has_marker: true,
+            marker: prefix.marker,
+            text: rest[prefix.after..rest.len()].clone(),
+        })
+    }
+    .Some(CtxrParsedTaskLine { text: rest.clone() })
+}
+
+priv fn ctxr_parse_task_line(line: str) -> Option<CtxrParsedTaskLine> {
+    if line.is_empty() { return .None }
+    let first = line.byte(0u64)
+    if first == 45u8 || first == 42u8 || first == 43u8 {
+        if line.len() > 1u64 && ctxr_is_js_space_at(line, 1u64) {
+            let rest_at = ctxr_skip_js_spaces(line, 1u64)
+            if rest_at < line.len() {
+                return ctxr_task_from_rest(line[rest_at..line.len()].clone())
+            }
+        }
+        return .None
+    }
+    if ctxr_is_ascii_digit_byte(first) {
+        let digits = 0u64
+        while digits < line.len() && ctxr_is_ascii_digit_byte(line.byte(digits)) { digits += 1u64 }
+        if digits < line.len() && (line.byte(digits) == 46u8 || line.byte(digits) == 41u8) {
+            let after = digits + 1u64
+            if after < line.len() && ctxr_is_js_space_at(line, after) {
+                let rest_at = ctxr_skip_js_spaces(line, after)
+                if rest_at < line.len() {
+                    return ctxr_task_from_rest(line[rest_at..line.len()].clone())
+                }
+            }
+        }
+        return .None
+    }
+    if ctxr_parse_bracket(line) is .Some(prefix) && prefix.after < line.len() {
+        return .Some(CtxrParsedTaskLine {
+            has_marker: true,
+            marker: prefix.marker,
+            text: line[prefix.after..line.len()].clone(),
+        })
+    }
+    .None
+}
+
+priv fn ctxr_is_ascii_digit_byte(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+priv fn ctxr_resolve_active_index(steps: [ContextRowsTodoStep]) -> u64 {
+    for i in 0..steps.len() {
+        if steps[i].status == .InProgress { return i }
+    }
+    for i in 0..steps.len() {
+        if steps[i].status == .Pending { return i }
+    }
+    if steps.is_empty() { return 0 }
+    steps.len() - 1u64
+}
+
+priv fn ctxr_completed_counts(steps: [ContextRowsTodoStep]) -> Map<str, u64> {
+    let counts = Map.new<str, u64>()
+    for step in steps {
+        if step.status != .Completed { continue }
+        let previous = counts.get_cloned(step.text.clone()) ?? 0u64
+        counts.insert(step.text.clone(), previous + 1u64)
+    }
+    counts
+}
+
+priv fn ctxr_lcs_length(previous: Vec<str>, next_texts: Vec<str>) -> u64 {
+    if previous.is_empty() || next_texts.is_empty() { return 0 }
+    let width = next_texts.len() + 1u64
+    let table = Vec.filled<u64>((previous.len() + 1u64) * width, 0u64)
+    for i in 1..=previous.len() {
+        for j in 1..=next_texts.len() {
+            let cell = i * width + j
+            if previous[i - 1u64] == next_texts[j - 1u64] {
+                table[cell] = table[(i - 1u64) * width + (j - 1u64)] + 1u64
+            } else {
+                let left = table[i * width + (j - 1u64)]
+                let up = table[(i - 1u64) * width + j]
+                table[cell] = std.num.max(left, up)
+            }
+        }
+    }
+    table[previous.len() * width + next_texts.len()]
+}
+
+priv fn ctxr_are_plans_compatible(previous: [ContextRowsTodoStep], next_steps: [ContextRowsTodoStep]) -> bool {
+    if previous.is_empty() || next_steps.is_empty() { return false }
+    let previous_texts: Vec<str> = []
+    let next_texts: Vec<str> = []
+    for step in previous { previous_texts.push(step.text.clone()) }
+    for step in next_steps { next_texts.push(step.text.clone()) }
+    let shared = ctxr_lcs_length(previous_texts, next_texts)
+    if shared == 0u64 { return false }
+    if previous.len() == 1u64 || next_steps.len() == 1u64 {
+        return previous_texts[0] == next_texts[0] && shared == 1u64
+    }
+    shared >= 2u64
+}
+
+priv fn ctxr_carry_forward_completed(previous: [ContextRowsTodoStep], current: [ContextRowsTodoStep]) -> Vec<ContextRowsTodoStep> {
+    let completed = ctxr_completed_counts(previous)
+    if completed.len() == 0u64 {
+        let copy: Vec<ContextRowsTodoStep> = []
+        for step in current { copy.push(step.clone()) }
+        return move copy
+    }
+    let seen = Map.new<str, u64>()
+    let out: Vec<ContextRowsTodoStep> = []
+    for step in current {
+        let occurrence = (seen.get_cloned(step.text.clone()) ?? 0u64) + 1u64
+        seen.insert(step.text.clone(), occurrence)
+        if step.status == .Completed {
+            out.push(step.clone())
+            continue
+        }
+        let inherited = completed.get_cloned(step.text.clone()) ?? 0u64
+        if inherited >= occurrence {
+            out.push(ContextRowsTodoStep { text: step.text.clone(), status: .Completed })
+        } else {
+            out.push(step.clone())
+        }
+    }
+    move out
+}
+
+priv fn ctxr_derive_candidates(candidates: Vec<CtxrPlanCandidate>) -> ContextRowsTodoDockState {
+    let current = candidates[0].dock.clone()
+    let index = 1u64
+    while index < candidates.len() {
+        let previous_steps = current.steps.clone()
+        let next_dock = candidates[index].dock.clone()
+        if ctxr_are_plans_compatible(previous_steps.view_of(), next_dock.steps.view_of()) {
+            let merged = ctxr_carry_forward_completed(previous_steps.view_of(), next_dock.steps.view_of())
+            let active = ctxr_resolve_active_index(merged.view_of())
+            current = ContextRowsTodoDockState {
+                source_item_id: next_dock.source_item_id.clone(),
+                item_state: next_dock.item_state.clone(),
+                steps: merged,
+                active_index: active,
+                source_kind: next_dock.source_kind.clone(),
+            }
+        } else {
+            current = next_dock
+        }
+        index += 1u64
+    }
+    move current
+}
+
+/// Current-era plan control IDs needed to keep live updates identical when
+/// older ordinary timeline rows are trimmed out of the window. Returned in
+/// insertion order without duplicates.
+pub fn context_rows_retained_plan_control_ids(snapshot: ContextRowsThreadSnapshot) -> Vec<str> {
+    let retained: Vec<str> = []
+    if snapshot.item_ids.is_empty() { return move retained }
+    if ctxr_latest_plan_item(snapshot) is .Some(item) {
+        ctxr_retained_push(mut retained, item.id)
+    }
+    let candidates = ctxr_collect_plan_candidates(snapshot)
+    if candidates.is_empty() { return move retained }
+    let last_index = candidates.len() - 1u64
+    ctxr_retained_push(mut retained, candidates[last_index].item_id.clone())
+    let completed_counts = ctxr_completed_counts(candidates[last_index].dock.steps.view_of())
+    let earliest = last_index
+    let index = last_index
+    while index > 0u64 {
+        index -= 1u64
+        if !ctxr_are_plans_compatible(candidates[index].dock.steps.view_of(), candidates[index + 1u64].dock.steps.view_of()) {
+            break
+        }
+        let candidate_counts = ctxr_completed_counts(candidates[index].dock.steps.view_of())
+        let contributes = false
+        for key in candidate_counts.keys_view() {
+            let count = candidate_counts.get_cloned(key.clone()) ?? 0u64
+            let prior = completed_counts.get_cloned(key.clone()) ?? 0u64
+            if count > prior {
+                completed_counts.insert(key.clone(), count)
+                contributes = true
+            }
+        }
+        if contributes { earliest = index }
+    }
+    for i in earliest..=last_index {
+        ctxr_retained_push(mut retained, candidates[i].item_id.clone())
+    }
+    move retained
+}
+
+priv fn ctxr_retained_push(mut retained: Vec<str>, id: str) {
+    if retained.contains(id) { return }
+    retained.push(id.clone())
+}
+
+/// Equality ignores itemState and sourceKind by design; it compares source id,
+/// active index, step count and every step's text and status.
+pub fn context_rows_are_todo_steps_equal(
+    a: Option<ContextRowsTodoDockState>,
+    b: Option<ContextRowsTodoDockState>,
+) -> bool {
+    if a.is_none() && b.is_none() { return true }
+    let .Some(left) = a else { return false }
+    let .Some(right) = b else { return false }
+    if left.source_item_id != right.source_item_id { return false }
+    if left.active_index != right.active_index { return false }
+    if left.steps.len() != right.steps.len() { return false }
+    for i in 0..left.steps.len() {
+        if left.steps[i].text != right.steps[i].text { return false }
+        if left.steps[i].status != right.steps[i].status { return false }
+    }
+    true
+}

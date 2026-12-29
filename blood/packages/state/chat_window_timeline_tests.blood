@@ -1,0 +1,506 @@
+namespace state
+
+priv fn cw_vis_test_store(
+    thread_id: str,
+    ids: [str],
+    items: [ChatWindowItem],
+    version: u64,
+) -> ChatWindowStore {
+    let item_ids: Vec<str> = []
+    for id in ids { item_ids.push(id.clone()) }
+    let map = Map.new<str, ChatWindowItem>()
+    for item in items { map.insert(item.id.clone(), item.clone()) }
+    let thread = ChatWindowThreadRuntime {
+        thread_id: thread_id.clone(),
+        item_ids: item_ids,
+        items: map,
+        structural_version: version
+    }
+    chat_window_store_with_thread(thread)
+}
+
+priv fn cw_vis_test_item(id: str, kind: str) -> ChatWindowItem {
+    ChatWindowItem { id: id.clone(), item_type: kind.clone(), state: "completed" }
+}
+
+priv fn cw_vis_test_assistant(id: str, text: str, state: str) -> ChatWindowItem {
+    let item = ChatWindowItem { id: id.clone(), item_type: "assistant_message", state: state.clone() }
+    item.streams.assistant_text = text.clone()
+    item
+}
+
+priv fn cw_vis_test_tool(
+    id: str,
+    kind: str,
+    name: str,
+    state: str,
+    status: str,
+) -> ChatWindowItem {
+    ChatWindowItem {
+        id: id.clone(),
+        item_type: kind.clone(),
+        state: state.clone(),
+        name: name.clone(),
+        status: status.clone()
+    }
+}
+
+priv fn cw_vis_test_assert_ids(actual: [str], expected: [str]) -> bool {
+    if actual.len()!=expected.len() {return false}
+    for i in 0..expected.len() {if actual[i]!=expected[i] {return false}}
+    true
+}
+
+priv fn cw_vis_test_assert_item_entry(entry: ChatWindowTimelineEntry, id: str) {
+    assert entry.kind == "item"
+    assert entry.id == id
+    assert entry.item_ids.is_empty()
+}
+
+priv fn cw_vis_test_assert_group_entry(
+    entry: ChatWindowTimelineEntry,
+    kind: str,
+    id: str,
+    item_ids: [str],
+) {
+    assert entry.kind == kind
+    assert entry.id == id
+    assert entry.item_ids.len() == item_ids.len()
+    for i in 0..item_ids.len() { assert entry.item_ids[i] == item_ids[i] }
+}
+
+test "chat window timeline: keeps a child timeline stable for sibling arrivals, but updates child membership and grouping" {
+    let store = cw_vis_test_store(
+        "child-isolation",
+        ["child"],
+        [ChatWindowItem {
+            id: "child",
+            item_type: "command_execution",
+            state: "completed",
+            parent_item_id: "parent"
+        }],
+        1
+    )
+    let cache = ChatWindowTimelineCache.new()
+    let first = cache.child_timeline_entries(store, "child-isolation", "parent")
+    assert cache.child_timeline_entries(store, "child-isolation", "parent").identity == first.identity
+    let started = chat_window_apply_event(mut store, "child-isolation", ChatWindowRuntimeEvent {
+        kind: "item.started",
+        item_id: "sibling",
+        item_type: "command_execution"
+    })
+    assert started
+    let sibling = cache.child_timeline_entries(store, "child-isolation", "parent")
+    assert sibling.identity == first.identity
+    assert sibling.reused_previous
+    let appended_started = chat_window_apply_event(mut store, "child-isolation", ChatWindowRuntimeEvent {
+        kind: "item.started",
+        item_id: "child-2",
+        parent_item_id: "parent",
+        item_type: "command_execution"
+    })
+    assert appended_started
+    let appended = cache.child_timeline_entries(store, "child-isolation", "parent")
+    assert appended.identity != first.identity
+    assert appended.entries.len() == 1
+    cw_vis_test_assert_group_entry(appended.entries[0], "tool_call_group", "tool-call-group:child", ["child", "child-2"])
+}
+
+test "chat window timeline: promotes a completed MCP App out of a tool group without changing its item ID" {
+    let store = cw_vis_test_store(
+        "visual-group",
+        ["read", "chart"],
+        [
+            cw_vis_test_tool("read", "tool_call", "read", "completed", "success"),
+            cw_vis_test_tool("chart", "mcp_tool_call", "chart", "started", "running")
+        ],
+        0
+    )
+    let cache = ChatWindowTimelineCache.new()
+    let before = cache.timeline_entries(store, "visual-group", .None)
+    assert before.entries.len() == 1
+    cw_vis_test_assert_group_entry(before.entries[0], "tool_call_group", "tool-call-group:read", ["read", "chart"])
+    let changed = chat_window_apply_event(mut store, "visual-group", ChatWindowRuntimeEvent {
+        kind: "item.completed",
+        item_id: "chart",
+        payload: ChatWindowItemPatch {
+            status: .Some("success"),
+            result_resource_uri: .Some("ui://fixture/chart"),
+            result_resource_mime: .Some("text/html;profile=mcp-app"),
+            result_resource_text: .Some("<h1>Chart</h1>")
+        }
+    })
+    assert changed
+    let after = cache.timeline_entries(store, "visual-group", .None)
+    assert after.entries.len() == 2
+    cw_vis_test_assert_item_entry(after.entries[0], "read")
+    cw_vis_test_assert_item_entry(after.entries[1], "chart")
+}
+
+test "chat window timeline: parses subagent children with the same visibility and grouping rules as the main thread" {
+    let store = cw_vis_test_store(
+        "t1",
+        ["parent", "command-1", "plan", "command-2", "error", "assistant", "other"],
+        [
+            ChatWindowItem {
+                id: "parent",
+                item_type: "tool_call",
+                state: "started",
+                name: "Task",
+                status: "running",
+                is_subagent: true
+            },
+            ChatWindowItem {
+                id: "command-1",
+                item_type: "command_execution",
+                state: "completed",
+                parent_item_id: "parent"
+            },
+            ChatWindowItem {
+                id: "plan",
+                item_type: "plan",
+                state: "completed",
+                parent_item_id: "parent"
+            },
+            ChatWindowItem {
+                id: "command-2",
+                item_type: "command_execution",
+                state: "completed",
+                parent_item_id: "parent"
+            },
+            ChatWindowItem {
+                id: "error",
+                item_type: "error",
+                state: "completed",
+                parent_item_id: "parent"
+            },
+            ChatWindowItem {
+                id: "assistant",
+                item_type: "assistant_message",
+                state: "completed",
+                parent_item_id: "parent",
+                streams: ChatWindowStreams { assistant_text: "Child result" }
+            },
+            ChatWindowItem {
+                id: "other",
+                item_type: "assistant_message",
+                state: "completed",
+                parent_item_id: "different-parent",
+                streams: ChatWindowStreams { assistant_text: "Unrelated" }
+            }
+        ],
+        1
+    )
+    let cache = ChatWindowTimelineCache.new()
+    let children = cache.child_timeline_entries(store, "t1", "parent")
+    assert children.entries.len() == 2
+    cw_vis_test_assert_group_entry(children.entries[0], "tool_call_group", "tool-call-group:command-1", ["command-1", "command-2"])
+    cw_vis_test_assert_item_entry(children.entries[1], "assistant")
+}
+
+test "chat window timeline: anchors the main chat to its visible tail instead of a hidden subagent child" {
+    let store = cw_vis_test_store(
+        "t1",
+        ["parent", "assistant", "child"],
+        [
+            ChatWindowItem {
+                id: "parent",
+                item_type: "tool_call",
+                state: "completed",
+                name: "spawnAgent",
+                status: "success",
+                is_subagent: true
+            },
+            cw_vis_test_assistant("assistant", "Parent result", "completed"),
+            ChatWindowItem {
+                id: "child",
+                item_type: "assistant_message",
+                state: "updated",
+                parent_item_id: "parent",
+                streams: ChatWindowStreams { assistant_text: "Hidden child output" }
+            }
+        ],
+        0
+    )
+    assert chat_window_scroll_anchor(store, "t1") == "assistant:13:completed"
+}
+
+test "chat window timeline: keeps completed reasoning items in the transcript so the user can expand them later" {
+    let store = cw_vis_test_store(
+        "t1",
+        ["user-1", "reasoning-1", "assistant-1"],
+        [
+            cw_vis_test_item("user-1", "user_message"),
+            ChatWindowItem {
+                id: "reasoning-1",
+                item_type: "reasoning",
+                state: "completed",
+                streams: ChatWindowStreams { reasoning_text: "thinking" }
+            },
+            cw_vis_test_assistant("assistant-1", "done", "completed")
+        ],
+        0
+    )
+    let cache = ChatWindowTimelineCache.new()
+    assert cw_vis_test_assert_ids(cache.visible_item_ids(store, "t1", .None).ids, ["user-1", "reasoning-1", "assistant-1"])
+}
+
+test "chat window timeline: hides completed assistant messages with no renderable content" {
+    let store = cw_vis_test_store(
+        "t1",
+        [
+            "empty", "whitespace", "payload-whitespace", "payload-empty-with-stream", "streaming",
+            "stream-text", "payload-text", "payload-image", "unflagged-whitespace-payload-with-stream"
+        ],
+        [
+            ChatWindowItem {
+                id: "empty",
+                item_type: "assistant_message",
+                state: "completed",
+                streams: ChatWindowStreams { assistant_text: "" }
+            },
+            ChatWindowItem {
+                id: "whitespace",
+                item_type: "assistant_message",
+                state: "completed",
+                streams: ChatWindowStreams { assistant_text: "\n\n" }
+            },
+            ChatWindowItem {
+                id: "payload-whitespace",
+                item_type: "assistant_message",
+                state: "completed",
+                content: [ChatWindowContentBlock { kind: "text", text: "\n" }]
+            },
+            ChatWindowItem {
+                id: "payload-empty-with-stream",
+                item_type: "assistant_message",
+                state: "completed",
+                content: [ChatWindowContentBlock { kind: "text", text: "" }],
+                display_authoritative: true,
+                streams: ChatWindowStreams { assistant_text: "suppressed original" }
+            },
+            ChatWindowItem { id: "streaming", item_type: "assistant_message", state: "started" },
+            ChatWindowItem {
+                id: "stream-text",
+                item_type: "assistant_message",
+                state: "completed",
+                streams: ChatWindowStreams { assistant_text: "answer" }
+            },
+            ChatWindowItem {
+                id: "payload-text",
+                item_type: "assistant_message",
+                state: "completed",
+                content: [ChatWindowContentBlock { kind: "text", text: "payload answer" }]
+            },
+            ChatWindowItem {
+                id: "payload-image",
+                item_type: "assistant_message",
+                state: "completed",
+                content: [ChatWindowContentBlock { kind: "image", mime_type: "image/png", data_url: "data:image/png;base64,eA==" }]
+            },
+            ChatWindowItem {
+                id: "unflagged-whitespace-payload-with-stream",
+                item_type: "assistant_message",
+                state: "completed",
+                content: [ChatWindowContentBlock { kind: "text", text: "\n\n" }],
+                streams: ChatWindowStreams { assistant_text: "real streamed answer" }
+            }
+        ],
+        0
+    )
+    let cache = ChatWindowTimelineCache.new()
+    assert cw_vis_test_assert_ids(
+        cache.visible_item_ids(store, "t1", .None).ids,
+        ["streaming", "stream-text", "payload-text", "payload-image", "unflagged-whitespace-payload-with-stream"]
+    )
+}
+
+test "chat window timeline: keeps plan and goal runtime items out of the inline transcript" {
+    let store = cw_vis_test_store(
+        "t1",
+        ["assistant-1", "plan-1", "goal-1", "plan-2", "assistant-2"],
+        [
+            cw_vis_test_assistant("assistant-1", "before", "completed"),
+            ChatWindowItem {
+                id: "plan-1",
+                item_type: "plan",
+                state: "updated",
+                streams: ChatWindowStreams { plan_text: "- [ ] Build dock" }
+            },
+            ChatWindowItem { id: "goal-1", item_type: "goal", state: "completed" },
+            ChatWindowItem {
+                id: "plan-2",
+                item_type: "plan",
+                state: "updated",
+                streams: ChatWindowStreams { plan_text: "- [ ] Keep dock only" }
+            },
+            cw_vis_test_assistant("assistant-2", "after", "completed")
+        ],
+        0
+    )
+    let cache = ChatWindowTimelineCache.new()
+    assert cw_vis_test_assert_ids(cache.visible_item_ids(store, "t1", .None).ids, ["assistant-1", "assistant-2"])
+}
+
+test "chat window timeline: defers unnamed tool calls until an update provides a display name" {
+    let store = cw_vis_test_store(
+        "deferred",
+        ["assistant-1", "tool-1"],
+        [
+            cw_vis_test_assistant("assistant-1", "before", "completed"),
+            ChatWindowItem {
+                id: "tool-1",
+                item_type: "tool_call",
+                state: "started",
+                status: "running"
+            }
+        ],
+        1
+    )
+    let cache = ChatWindowTimelineCache.new()
+    assert cw_vis_test_assert_ids(cache.visible_item_ids(store, "deferred", .None).ids, ["assistant-1"])
+    let unnamed = cache.timeline_entries(store, "deferred", .None)
+    assert unnamed.entries.len() == 1
+    cw_vis_test_assert_item_entry(unnamed.entries[0], "assistant-1")
+    assert chat_window_apply_event(mut store, "deferred", ChatWindowRuntimeEvent {
+        kind: "item.updated",
+        item_id: "tool-1",
+        payload: ChatWindowItemPatch { name: .Some("Read"), status: .Some("running") }
+    })
+    assert cw_vis_test_assert_ids(cache.visible_item_ids(store, "deferred", .None).ids, ["assistant-1", "tool-1"])
+    let named = cache.timeline_entries(store, "deferred", .None)
+    assert named.entries.len() == 2
+    cw_vis_test_assert_item_entry(named.entries[0], "assistant-1")
+    cw_vis_test_assert_item_entry(named.entries[1], "tool-1")
+}
+
+test "chat window timeline: hides question tool rows after a late ACP name update" {
+    for tool_name in ["AskUserQuestion", "AskUser"] {
+        let store = cw_vis_test_store(
+            "question",
+            ["assistant-1", "tool-question", "answer-1"],
+            [
+                cw_vis_test_assistant("assistant-1", "Choose one", "completed"),
+                ChatWindowItem {
+                    id: "tool-question",
+                    item_type: "tool_call",
+                    state: "completed",
+                    name: tool_name.clone(),
+                    title: tool_name.clone(),
+                    status: "success"
+                },
+                cw_vis_test_item("answer-1", "question_answer")
+            ],
+            1
+        )
+        let cache = ChatWindowTimelineCache.new()
+        assert cw_vis_test_assert_ids(cache.visible_item_ids(store, "question", .None).ids, ["assistant-1", "answer-1"])
+        let entries = cache.timeline_entries(store, "question", .None)
+        assert entries.entries.len() == 2
+        cw_vis_test_assert_item_entry(entries.entries[0], "assistant-1")
+        cw_vis_test_assert_item_entry(entries.entries[1], "answer-1")
+    }
+}
+
+test "chat window timeline: groups adjacent tool calls into one timeline entry" {
+    let store = cw_vis_test_store(
+        "t1",
+        ["assistant-1", "tool-1", "mcp-1", "image-1", "command-1", "assistant-2", "tool-3"],
+        [
+            cw_vis_test_assistant("assistant-1", "before", "completed"),
+            cw_vis_test_tool("tool-1", "tool_call", "Viewing src/a.ts", "completed", "success"),
+            cw_vis_test_tool("mcp-1", "mcp_tool_call", "mcp__github__search", "completed", "success"),
+            ChatWindowItem {
+                id: "image-1",
+                item_type: "image_view",
+                state: "completed",
+                name: "ViewImage",
+                status: "success",
+                args_path: "screen.png"
+            },
+            cw_vis_test_item("command-1", "command_execution"),
+            cw_vis_test_assistant("assistant-2", "after", "completed"),
+            cw_vis_test_tool("tool-3", "tool_call", "Viewing src/b.ts", "completed", "success")
+        ],
+        0
+    )
+    let cache = ChatWindowTimelineCache.new()
+    let entries = cache.timeline_entries(store, "t1", .None)
+    assert entries.entries.len() == 4
+    cw_vis_test_assert_item_entry(entries.entries[0], "assistant-1")
+    cw_vis_test_assert_group_entry(entries.entries[1], "tool_call_group", "tool-call-group:tool-1", ["tool-1", "mcp-1", "image-1", "command-1"])
+    cw_vis_test_assert_item_entry(entries.entries[2], "assistant-2")
+    cw_vis_test_assert_item_entry(entries.entries[3], "tool-3")
+}
+
+test "chat window timeline: keeps active Workflow tool calls as standalone background items" {
+    let store = cw_vis_test_store(
+        "t1",
+        ["tool-1", "workflow-1", "tool-2"],
+        [
+            cw_vis_test_tool("tool-1", "tool_call", "Read", "completed", "success"),
+            ChatWindowItem {
+                id: "workflow-1",
+                item_type: "tool_call",
+                state: "started",
+                name: "Workflow",
+                status: "running",
+                observed_live: true
+            },
+            cw_vis_test_tool("tool-2", "tool_call", "Glob", "completed", "success")
+        ],
+        0
+    )
+    let cache = ChatWindowTimelineCache.new()
+    let active = chat_window_active_agent_selection(store, "t1")
+    assert cw_vis_test_assert_ids(active.item_ids, ["workflow-1"])
+    assert !active.has_active_native
+    let entries = cache.timeline_entries(store, "t1", .None)
+    assert entries.entries.len() == 3
+    cw_vis_test_assert_item_entry(entries.entries[0], "tool-1")
+    cw_vis_test_assert_item_entry(entries.entries[1], "workflow-1")
+    cw_vis_test_assert_item_entry(entries.entries[2], "tool-2")
+}
+
+test "chat window timeline: groups adjacent edits with the rest of the tool-call run" {
+    let store = cw_vis_test_store(
+        "t1",
+        ["assistant-1", "edit-1", "edit-2", "command-1", "command-2", "assistant-2", "edit-3", "edit-4"],
+        [
+            cw_vis_test_assistant("assistant-1", "before", "completed"),
+            ChatWindowItem { id: "edit-1", item_type: "file_change", state: "completed", payload_path: "src/renderer/components/thread/ThreadComposer.tsx", payload_kind: "edit" },
+            ChatWindowItem { id: "edit-2", item_type: "file_change", state: "completed", payload_path: "src/renderer/components/thread/ThreadComposer.tsx", payload_kind: "edit" },
+            cw_vis_test_item("command-1", "command_execution"),
+            cw_vis_test_item("command-2", "command_execution"),
+            cw_vis_test_assistant("assistant-2", "after", "completed"),
+            ChatWindowItem { id: "edit-3", item_type: "file_change", state: "completed", payload_path: "src/renderer/components/thread/ThreadSlashCommands.tsx", payload_kind: "edit" },
+            ChatWindowItem { id: "edit-4", item_type: "file_change", state: "completed", payload_path: "src/renderer/components/thread/ThreadComposer.tsx", payload_kind: "edit" }
+        ],
+        0
+    )
+    let cache = ChatWindowTimelineCache.new()
+    let entries = cache.timeline_entries(store, "t1", .None)
+    assert entries.entries.len() == 4
+    cw_vis_test_assert_item_entry(entries.entries[0], "assistant-1")
+    cw_vis_test_assert_group_entry(entries.entries[1], "tool_call_group", "tool-call-group:edit-1", ["edit-1", "edit-2", "command-1", "command-2"])
+    cw_vis_test_assert_item_entry(entries.entries[2], "assistant-2")
+    cw_vis_test_assert_group_entry(entries.entries[3], "tool_call_group", "tool-call-group:edit-3", ["edit-3", "edit-4"])
+}
+
+test "chat window timeline: groups generic edit tool calls with adjacent tools" {
+    let store = cw_vis_test_store(
+        "t1",
+        ["tool-edit-1", "tool-edit-2", "tool-read-1", "tool-edit-3"],
+        [
+            ChatWindowItem { id: "tool-edit-1", item_type: "tool_call", state: "completed", name: "Edit", status: "success", payload_kind: "edit", location_paths: ["src/foo.ts"] },
+            ChatWindowItem { id: "tool-edit-2", item_type: "tool_call", state: "completed", name: "Edit", status: "success", payload_kind: "edit", location_paths: ["src/foo.ts"] },
+            ChatWindowItem { id: "tool-read-1", item_type: "tool_call", state: "completed", name: "Read", status: "success", payload_kind: "read" },
+            ChatWindowItem { id: "tool-edit-3", item_type: "tool_call", state: "completed", name: "Edit", status: "success", payload_kind: "edit", location_paths: ["src/bar.ts"] }
+        ],
+        0
+    )
+    let cache = ChatWindowTimelineCache.new()
+    let entries = cache.timeline_entries(store, "t1", .None)
+    assert entries.entries.len() == 1
+    cw_vis_test_assert_group_entry(entries.entries[0], "tool_call_group", "tool-call-group:tool-edit-1", ["tool-edit-1", "tool-edit-2", "tool-read-1", "tool-edit-3"])
+}

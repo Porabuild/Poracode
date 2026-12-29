@@ -1,0 +1,198 @@
+namespace state
+
+priv fn cw_path_test_windows(path: str) -> protocol.ProjectOptionsLocation {
+    protocol.ProjectOptionsLocation {
+        kind: "windows",
+        path: path.clone(),
+        linux_path: "",
+        unc_path: "",
+        distro: "",
+        remote_server_id: "",
+        raw: ""
+    }
+}
+
+priv fn cw_path_test_posix(path: str) -> protocol.ProjectOptionsLocation {
+    protocol.ProjectOptionsLocation {
+        kind: "posix",
+        path: path.clone(),
+        linux_path: "",
+        unc_path: "",
+        distro: "",
+        remote_server_id: "",
+        raw: ""
+    }
+}
+
+priv fn cw_path_test_wsl(linux_path: str, unc_path: str) -> protocol.ProjectOptionsLocation {
+    protocol.ProjectOptionsLocation {
+        kind: "wsl",
+        path: "",
+        linux_path: linux_path.clone(),
+        unc_path: unc_path.clone(),
+        distro: "Ubuntu",
+        remote_server_id: "",
+        raw: ""
+    }
+}
+
+test "chat window path: Windows path inside the project" {
+    let location = cw_path_test_windows("E:/work/repo")
+    assert chat_window_normalize_project_path("/E:/work/repo/src/app.ts", location) == "src/app.ts"
+}
+
+test "chat window path: Windows path outside the project" {
+    let location = cw_path_test_windows("E:/work/repo")
+    assert chat_window_normalize_project_path("/D:/other/report.md", location) == "D:/other/report.md"
+}
+
+test "chat window path: preserves an out-of-project network root" {
+    let location = cw_path_test_windows("C:/repo")
+    assert chat_window_normalize_project_path("\\\\server\\share\\report.pdf", location) == "//server/share/report.pdf"
+    assert chat_window_normalize_project_path("//server/share/report.pdf", location) == "//server/share/report.pdf"
+}
+
+test "chat window path: relativizes a file within a network project root" {
+    let location = cw_path_test_windows("//server/share/repo")
+    assert chat_window_normalize_project_path("\\\\server\\share\\repo\\report.pdf", location) == "report.pdf"
+}
+
+test "chat window path: normalizes Windows project-absolute paths to project-relative paths" {
+    let location = cw_path_test_windows("C:\\repo")
+    assert chat_window_normalize_project_path("C:/repo/src/supervisor/agents/acp/session.ts:945", location) ==
+        "src/supervisor/agents/acp/session.ts:945"
+}
+
+test "chat window path: normalizes POSIX project-absolute paths to project-relative paths" {
+    let location = cw_path_test_posix("/home/me/repo")
+    assert chat_window_normalize_project_path("/home/me/repo/src/supervisor/agents/acp/session.ts:945", location) ==
+        "src/supervisor/agents/acp/session.ts:945"
+}
+
+test "chat window path: normalizes POSIX file URIs to project-relative paths" {
+    let location = cw_path_test_posix("/home/me/repo")
+    assert chat_window_normalize_project_path("file:///home/me/repo/src/supervisor/agents/acp/session.ts:945", location) ==
+        "src/supervisor/agents/acp/session.ts:945"
+}
+
+test "chat window path: preserves out-of-project absolute POSIX paths for external-file editor routing" {
+    let location = cw_path_test_posix("/home/me/repo")
+    assert chat_window_normalize_project_path("/etc/hosts", location) == "/etc/hosts"
+}
+
+test "chat window path: preserves out-of-project file URIs as absolute paths" {
+    let location = cw_path_test_posix("/home/me/repo")
+    assert chat_window_normalize_project_path("file:///etc/hosts", location) == "/etc/hosts"
+}
+
+test "chat window path: normalizes WSL Linux paths to project-relative paths" {
+    let location = cw_path_test_wsl("/home/me/repo", "\\\\wsl$\\Ubuntu\\home\\me\\repo")
+    assert chat_window_normalize_project_path("/home/me/repo/src/supervisor/agents/acp/session.ts:945", location) ==
+        "src/supervisor/agents/acp/session.ts:945"
+}
+
+test "chat window path: normalizes WSL UNC paths to project-relative paths" {
+    let location = cw_path_test_wsl("/home/me/repo", "\\\\wsl$\\Ubuntu\\home\\me\\repo")
+    assert chat_window_normalize_project_path(
+        "\\\\wsl$\\Ubuntu\\home\\me\\repo\\src\\supervisor\\agents\\acp\\session.ts:945",
+        location
+    ) == "src/supervisor/agents/acp/session.ts:945"
+}
+
+test "chat window path: removes the URL-style slash from Windows display paths" {
+    let location = cw_path_test_windows("E:/work/repo")
+    assert chat_window_to_project_relative_display_path("/E:/work/repo/src/app.ts", location) == "src/app.ts"
+    assert chat_window_to_project_relative_display_path("/D:\\other\\report.md", location) == "D:\\other\\report.md"
+}
+
+test "chat window path: relativizes a Windows worktree-absolute path to a project-relative path" {
+    let location = cw_path_test_windows("C:\\Users\\me\\worktrees\\repo-abc")
+    assert chat_window_to_project_relative_display_path(
+        "C:\\Users\\me\\worktrees\\repo-abc\\src\\renderer\\App.tsx",
+        location
+    ) == "src/renderer/App.tsx"
+}
+
+test "chat window path: relativizes a POSIX project-absolute path" {
+    let location = cw_path_test_posix("/home/me/repo")
+    assert chat_window_to_project_relative_display_path(
+        "/home/me/repo/packages/agents-usage/src/types.ts",
+        location
+    ) == "packages/agents-usage/src/types.ts"
+}
+
+test "chat window path: WSL Linux path" {
+    let location = cw_path_test_wsl("/home/me/repo", "\\\\wsl$\\Ubuntu\\home\\me\\repo")
+    assert chat_window_to_project_relative_display_path("/home/me/repo/src/main.ts", location) == "src/main.ts"
+}
+
+test "chat window path: WSL UNC path" {
+    let location = cw_path_test_wsl("/home/me/repo", "\\\\wsl$\\Ubuntu\\home\\me\\repo")
+    assert chat_window_to_project_relative_display_path("\\\\wsl$\\Ubuntu\\home\\me\\repo\\src\\main.ts", location) ==
+        "src/main.ts"
+}
+
+test "chat window path: keeps out-of-root Windows paths absolute with their original separators" {
+    let location = cw_path_test_windows("C:\\Users\\me\\worktrees\\repo-abc")
+    let outside = "C:\\Users\\me\\other-project\\notes.md"
+    assert chat_window_to_project_relative_display_path(outside, location) == outside
+}
+
+test "chat window path: keeps out-of-root POSIX paths absolute" {
+    let location = cw_path_test_posix("/home/me/repo")
+    assert chat_window_to_project_relative_display_path("/etc/hosts", location) == "/etc/hosts"
+}
+
+test "chat window path: passes already-relative paths through unchanged" {
+    let location = cw_path_test_windows("C:\\Users\\me\\repo")
+    assert chat_window_to_project_relative_display_path("src/renderer/App.tsx", location) == "src/renderer/App.tsx"
+}
+
+test "chat window path: renders the working dir itself as a dot" {
+    let location = cw_path_test_windows("C:\\Users\\me\\repo")
+    assert chat_window_to_project_relative_display_path("C:\\Users\\me\\repo", location) == "."
+}
+
+test "chat window path boundary: rejects sibling-prefix roots and folds Windows case" {
+    let posix = cw_path_test_posix("/home/me/repo")
+    assert chat_window_normalize_project_path("/home/me/repo2/a.ts", posix) == "/home/me/repo2/a.ts"
+    let windows = cw_path_test_windows("C:/repo")
+    assert chat_window_normalize_project_path("c:/REPO/src/a.ts", windows) == "src/a.ts"
+}
+
+test "chat window path boundary: strips trailing root slashes, repeated separators and ./" {
+    let trailing = cw_path_test_posix("/home/me/repo/")
+    assert chat_window_normalize_project_path("/home/me/repo/src/a.ts", trailing) == "src/a.ts"
+    let posix = cw_path_test_posix("/home/me/repo")
+    assert chat_window_normalize_project_path("/home//me///repo//src/a.ts", posix) == "src/a.ts"
+    assert chat_window_normalize_project_path("./src/a.ts", posix) == "src/a.ts"
+}
+
+test "chat window path boundary: non-project WSL roots and network display stay absolute" {
+    let wsl = cw_path_test_wsl("/home/me/repo", "\\\\wsl$\\Ubuntu\\home\\me\\repo")
+    assert chat_window_normalize_project_path("/home/me/other/a.ts", wsl) == "/home/me/other/a.ts"
+    assert chat_window_to_project_relative_display_path("//server/share/report.pdf", cw_path_test_windows("C:/repo")) ==
+        "//server/share/report.pdf"
+}
+
+test "chat window path malformed: empty, whitespace and broken file URIs stay bounded" {
+    let posix = cw_path_test_posix("/repo")
+    assert chat_window_normalize_project_path("", posix) == ""
+    assert chat_window_normalize_project_path("   ", posix) == ""
+    assert chat_window_normalize_project_path("file://[bad", posix) == "file:/[bad"
+    assert chat_window_normalize_project_path("file://", posix) == "/"
+}
+
+test "chat window path file uri: normalizes encoded spaces, dot segments and localhost" {
+    let posix = cw_path_test_posix("/home/me/repo")
+    assert chat_window_normalize_project_path("file:///home/me/repo/My%20Shot.jpg", posix) == "My%20Shot.jpg"
+    assert chat_window_normalize_project_path("file:///home/me/repo/My Shot.jpg", posix) == "My%20Shot.jpg"
+    assert chat_window_normalize_project_path("file:///home/me/repo/a/../src/./app.ts", posix) == "src/app.ts"
+    assert chat_window_normalize_project_path("file:///home/me/repo/a/%2e%2e/src/app.ts", posix) == "src/app.ts"
+    assert chat_window_normalize_project_path("file:///home/me/repo/a%2fb.ts", posix) == "a%2fb.ts"
+    assert chat_window_normalize_project_path("file://localhost/home/me/repo/src/a.ts", posix) == "src/a.ts"
+    assert chat_window_normalize_project_path("file://server/share/x", posix) == "/share/x"
+    let windows = cw_path_test_windows("C:/repo")
+    assert chat_window_normalize_project_path("file:///C:/repo/a/../src/app.ts", windows) == "src/app.ts"
+    assert chat_window_normalize_project_path("file://C:/repo/src/app.ts", windows) == "src/app.ts"
+}

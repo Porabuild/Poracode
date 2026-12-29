@@ -1,0 +1,110 @@
+namespace state
+
+/// Collect normalized image attachment paths from all non-parent user messages
+/// in a thread, preserving first-seen order.
+pub fn chat_window_collect_user_attachment_paths(
+    store: ChatWindowStore,
+    thread_id: str,
+) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(thread) = store.threads.get_view(thread_id) else { return out }
+    for id in thread.item_ids {
+        let .Some(item) = thread.items.get_cloned(id) else { continue }
+        for path in chat_window_item_attachment_paths(item) {
+            if !out.contains(path) { out.push(path.clone()) }
+        }
+    }
+    move out
+}
+
+/// Normalized user-attached image paths for a thread, incrementally dropping
+/// or adding paths when the structural hint identifies the changed item.
+pub fn ChatWindowTimelineCache.user_attachment_paths(
+    mut cache: ChatWindowTimelineCache,
+    store: ChatWindowStore,
+    thread_id: str,
+) -> ChatWindowAttachmentSelection {
+    let .Some(thread) = store.threads.get_view(thread_id) else {
+        return ChatWindowAttachmentSelection {}
+    }
+    if thread.item_ids.is_empty() { return ChatWindowAttachmentSelection {} }
+    let version = thread.structural_version
+    let source_token = thread.item_ids_identity
+    let hit = match cache.attachments.get_view(thread_id) {
+        .Some(entry) => entry.source_token == source_token && entry.structural_version == version,
+        .None => false
+    }
+    if hit {
+        let .Some(entry) = cache.attachments.get_cloned(thread_id) else {
+            return ChatWindowAttachmentSelection {}
+        }
+        return ChatWindowAttachmentSelection {
+            paths: entry.paths.clone(),
+            identity: entry.identity,
+            reused_previous: true
+        }
+    }
+
+    let hint_ids = chat_window_hint_ids(store, thread_id, version)
+    let incremental = false
+    let previous_paths: Vec<str> = []
+    let previous_identity = 0u64
+    if cache.attachments.get_view(thread_id) is .Some(entry) {
+        incremental = entry.structural_version + 1 == version
+        previous_identity = entry.identity
+        for path in entry.paths { previous_paths.push(path.clone()) }
+    }
+    let reused = false
+    let identity = 0u64
+    let paths: Vec<str> = []
+    if incremental && hint_ids is .Some(changed) {
+        let touches = for item_id in changed {
+            let item = thread.items.get_cloned(item_id)
+            match item {
+                .None => { break true }
+                .Some(value) => {
+                    if value.parent_item_id.is_empty() && value.item_type == "user_message" {
+                        break true
+                    }
+                }
+            }
+        } else { false }
+        if !touches {
+            for path in previous_paths { paths.push(path.clone()) }
+            identity = previous_identity
+            reused = true
+        } else {
+            let rebuilt = chat_window_collect_user_attachment_paths(store, thread_id)
+            let same = rebuilt.len() == previous_paths.len()
+            if same {
+                for path in rebuilt {
+                    if !previous_paths.contains(path) { same = false; break }
+                }
+            }
+            if same {
+                for path in previous_paths { paths.push(path.clone()) }
+                identity = previous_identity
+                reused = true
+            } else {
+                for path in rebuilt { paths.push(path.clone()) }
+                identity = if paths.is_empty() { 0 } else { chat_window_next_identity(mut cache) }
+            }
+        }
+    } else {
+        let rebuilt = chat_window_collect_user_attachment_paths(store, thread_id)
+        for path in rebuilt { paths.push(path.clone()) }
+        identity = if paths.is_empty() { 0 } else { chat_window_next_identity(mut cache) }
+    }
+    if cache.attachments.len() > 500 { cache.attachments.clear() }
+    cache.attachments.insert(thread_id.clone(), ChatWindowAttachmentCacheEntry {
+        source_token: source_token,
+        structural_version: version,
+        paths: paths.clone(),
+        identity: identity
+    })
+    ChatWindowAttachmentSelection {
+        paths: paths,
+        identity: identity,
+        reused_previous: reused
+    }
+}

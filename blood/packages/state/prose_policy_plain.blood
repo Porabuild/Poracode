@@ -1,0 +1,75 @@
+namespace state
+
+/// Bound the full scan of each display snapshot; longer text stays on the rich renderer.
+pub const PROSE_POLICY_MAX_ORDINARY_PLAIN_PROSE_LENGTH: u64 = 8192
+
+/// A sufficient (deliberately not necessary) test for one plain Markdown
+/// paragraph after transcript formatting. Periods must end the text or be
+/// followed by a space, excluding filenames, domains and their completions.
+/// Single inline equals signs are literal on one line; leading/repeated equals
+/// stay conservative. Setext headings need a newline, which is never eligible.
+/// Trailing ASCII spaces are eligible but must be trimmed for display, as in
+/// Markdown. Leading whitespace and line breaks stay on the rich path.
+/// Never infer append-only updates: inspect the entire current bounded string.
+pub fn prose_policy_is_ordinary_plain_prose(text: str) -> bool {
+    let units = std.utf16.utf8_to_utf16(text)
+    prose_policy_is_ordinary_plain_prose_units(units.view_of())
+}
+
+/// UTF-16 entry point matching the renderer string snapshot unit for unit,
+/// including lone surrogates and prefixes that split an astral pair.
+pub fn prose_policy_is_ordinary_plain_prose_units(units: [u16]) -> bool {
+    let n = units.len()
+    if n == 0 || n > PROSE_POLICY_MAX_ORDINARY_PLAIN_PROSE_LENGTH { return false }
+    if units[0] == 32u16 { return false }
+    if units[0] == 45u16 || units[0] == 61u16 { return false }
+    let digit_end = 0u64
+    while digit_end < n && units[digit_end] >= 48u16 && units[digit_end] <= 57u16 {
+        digit_end += 1
+    }
+    if digit_end > 0 && digit_end < n &&
+        (units[digit_end] == 46u16 || units[digit_end] == 41u16) { return false }
+    let i = 0u64
+    while i < n {
+        let unit = units[i]
+        if unit < 128u16 {
+            if unit < 32u16 || unit == 127u16 { return false }
+            if prose_policy_plain_syntax_unit(unit) { return false }
+            if unit == 46u16 && i + 1 < n && units[i + 1] != 32u16 { return false }
+            if unit == 61u16 && i + 1 < n && units[i + 1] == 61u16 { return false }
+            if (unit == 119u16 || unit == 87u16) && i + 3 < n &&
+                prose_policy_ascii_lower_unit(units[i + 1]) == 119u16 &&
+                prose_policy_ascii_lower_unit(units[i + 2]) == 119u16 &&
+                units[i + 3] == 46u16 { return false }
+            i += 1
+            continue
+        }
+        if unit >= 0xd800u16 && unit <= 0xdbffu16 && i + 1 < n &&
+            units[i + 1] >= 0xdc00u16 && units[i + 1] <= 0xdfffu16 {
+            let cp = 0x10000u32 + ((unit.to_u32() - 0xd800u32) << 10) +
+                (units[i + 1].to_u32() - 0xdc00u32)
+            if !prose_policy_scalar_printable(cp) { return false }
+            i += 2
+            continue
+        }
+        // Lone UTF-16 surrogates are category Cs and remain literal paragraph text.
+        if unit >= 0xd800u16 && unit <= 0xdfffu16 {
+            i += 1
+            continue
+        }
+        if !prose_policy_scalar_printable(unit.to_u32()) { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn prose_policy_ascii_lower_unit(unit: u16) -> u16 {
+    if unit >= 65u16 && unit <= 90u16 { unit + 32u16 } else { unit }
+}
+
+priv fn prose_policy_plain_syntax_unit(unit: u16) -> bool {
+    unit == 35u16 || unit == 36u16 || unit == 38u16 || unit == 42u16 || unit == 43u16 ||
+        unit == 47u16 || unit == 60u16 || unit == 62u16 || unit == 64u16 || unit == 91u16 ||
+        unit == 92u16 || unit == 93u16 || unit == 94u16 || unit == 95u16 || unit == 96u16 ||
+        unit == 123u16 || unit == 124u16 || unit == 125u16 || unit == 126u16
+}

@@ -1,0 +1,343 @@
+namespace state
+
+priv fn prose_policy_test_push_text(mut units: Vec<u16>, text: str) {
+    let extra = std.utf16.utf8_to_utf16(text)
+    let i = 0u64
+    while i < extra.len() {
+        units.push(extra[i])
+        i += 1
+    }
+}
+
+priv fn prose_policy_test_all_prefixes(units: Vec<u16>) -> bool {
+    let end = 1u64
+    while end <= units.len() {
+        if !prose_policy_is_ordinary_plain_prose_units(units.view_of()[0..end]) {return false}
+        end += 1
+    }
+    end==units.len()+1
+}
+
+priv fn prose_policy_test_check_middle(edge: str, middle: Vec<u16>) -> bool {
+    let snapshot = std.utf16.utf8_to_utf16(edge)
+    let i = 0u64
+    while i < middle.len() {
+        snapshot.push(middle[i])
+        i += 1
+    }
+    prose_policy_test_push_text(mut snapshot, " middle ")
+    prose_policy_test_push_text(mut snapshot, edge)
+    prose_policy_test_push_text(mut snapshot, "done  ")
+    assert prose_policy_is_ordinary_plain_prose_units(snapshot.view_of())
+    let replaced = std.utf16.utf8_to_utf16(edge)
+    i = 0
+    while i < middle.len() {
+        replaced.push(middle[i])
+        i += 1
+    }
+    prose_policy_test_push_text(mut replaced, " **changed middle** ")
+    prose_policy_test_push_text(mut replaced, edge)
+    prose_policy_test_push_text(mut replaced, "done  ")
+    !prose_policy_is_ordinary_plain_prose_units(replaced.view_of())
+}
+
+test "accepts the verbatim paragraph fixtures" {
+    for text in [
+        "A",
+        "An ordinary paragraph with 42 words to check.",
+        "First sentence. Second sentence! Still ordinary? Yes: it is.",
+        "We can use \"quotes\", apostrophes and (parentheses); it's fine.",
+        "A well-known result — 25% faster… perhaps",
+        "Two  internal   spaces",
+        "Café and cafe\u{0301}",
+        "Привет світе! Zażółć gęślą jaźń.",
+        "普通话。日本語、한국어！",
+        "مرحبا بالعالم، שלום עולם",
+        "Astral letters 𐐀 and emoji 🌍 ☕\u{fe0f} 👍\u{1f3fd}",
+        "http:",
+        "x=1",
+        "a = b",
+        "x=",
+        "⟦x=1 y=2⟧ ordinary prose",
+        "⟦a=2 s=30 t=179000⟧ prose",
+        "trailing ",
+        "trailing  ",
+        "Sentence.   ",
+        "Two  internal   spaces  ",
+        "Emoji 🌍 👍\u{1f3fd}  ",
+        "x=1  "
+    ] {
+        assert prose_policy_is_ordinary_plain_prose(text)
+    }
+    let high = std.utf16.utf8_to_utf16("lone high ")
+    high.push(0xd83cu16)
+    assert prose_policy_is_ordinary_plain_prose_units(high.view_of())
+    let low = std.utf16.utf8_to_utf16("lone low ")
+    low.push(0xdf0du16)
+    assert prose_policy_is_ordinary_plain_prose_units(low.view_of())
+}
+
+test "falls back for syntax, structural whitespace or ambiguity fixtures" {
+    for text in [
+        "",
+        " ",
+        " indented",
+        "    code",
+        "line\nbreak",
+        "paragraph\n\nbreak",
+        "line\rbreak",
+        "line\r\nbreak",
+        "tab\there",
+        "nonbreaking\u{00a0}space",
+        "narrow\u{202f}space",
+        "line\u{2028}separator",
+        "paragraph\u{2029}separator",
+        "\u{feff}BOM",
+        "zero\u{200b}width",
+        "soft\u{00ad}hyphen",
+        "bidi\u{202e}override",
+        "control\u{0000}character",
+        "👩\u{200d}💻",
+        "astral format \u{e0001}",
+        "astral private use \u{f0000}",
+        "astral unassigned \u{1000c}",
+        "-",
+        "- item",
+        "+ item",
+        "* item",
+        "1.",
+        "1. item",
+        "1)",
+        "1) item",
+        "1234567890) ambiguous",
+        "---",
+        "===",
+        "=leading",
+        "x==1",
+        "Title\n===",
+        "# heading",
+        "> quote",
+        "| table |",
+        "**bold**",
+        "word_emphasis",
+        "~strike",
+        "\x60code",
+        "\x60\x60\x60fence",
+        "[link",
+        "![image",
+        "[reference]: target",
+        "[label](https://example.test)",
+        "<em>html</em>",
+        "<!-- comment",
+        "&amp; entity",
+        "&#65; entity",
+        "incomplete &cop",
+        "email@example.test",
+        "https://example.test",
+        "www.",
+        "WWW. next",
+        "www.example.test",
+        "example.com",
+        "README.md",
+        "src/file.ts:12",
+        "src/folder",
+        "/absolute",
+        "C:\\project\\file",
+        "file:relative.txt",
+        "backslash \\escape",
+        r"$x$",
+        r"\(x\)",
+        "x + y",
+        "x^2",
+        "{ambiguous}",
+        "ellipsis...",
+        "decimal 3.14"
+    ] {
+        assert !prose_policy_is_ordinary_plain_prose(text)
+    }
+}
+
+test "bounds scans by the current UTF-16 length" {
+    let max = PROSE_POLICY_MAX_ORDINARY_PLAIN_PROSE_LENGTH
+    assert prose_policy_is_ordinary_plain_prose(std.text.repeat("x", max))
+    assert !prose_policy_is_ordinary_plain_prose(std.text.repeat("x", max + 1))
+    assert prose_policy_is_ordinary_plain_prose(std.text.repeat("🌍", max / 2))
+    assert !prose_policy_is_ordinary_plain_prose(std.text.repeat("🌍", max / 2 + 1))
+    let with_trailing = std.text.repeat("x", max - 1)
+    with_trailing.push(" ")
+    assert prose_policy_is_ordinary_plain_prose(with_trailing)
+    with_trailing.push(" ")
+    assert !prose_policy_is_ordinary_plain_prose(with_trailing)
+    let high = Vec.filled<u16>(max, 0xd800u16)
+    assert prose_policy_is_ordinary_plain_prose_units(high.view_of())
+    high.push(0xd800u16)
+    assert !prose_policy_is_ordinary_plain_prose_units(high.view_of())
+    let low = Vec.filled<u16>(max, 0xdfffu16)
+    assert prose_policy_is_ordinary_plain_prose_units(low.view_of())
+    low.push(32u16)
+    assert !prose_policy_is_ordinary_plain_prose_units(low.view_of())
+}
+
+test "accepts every lone surrogate verbatim, including interior positions and trailing spaces" {
+    let failures = 0u64
+    let code = 0xd800u32
+    while code <= 0xdfffu32 {
+        let unit = code.to_u16()
+        let standalone: Vec<u16> = []
+        standalone.push(unit)
+        if !prose_policy_is_ordinary_plain_prose_units(standalone.view_of()) {
+            failures += 1
+        }
+        let interior = std.utf16.utf8_to_utf16("Text ")
+        interior.push(unit)
+        prose_policy_test_push_text(mut interior, " middle ")
+        interior.push(unit)
+        prose_policy_test_push_text(mut interior, "  ")
+        if !prose_policy_is_ordinary_plain_prose_units(interior.view_of()) {
+            failures += 1
+        }
+        code += 1
+    }
+    assert failures == 0
+}
+
+test "accepts every UTF-16 prefix including malformed snapshots" {
+    assert prose_policy_test_all_prefixes(std.utf16.utf8_to_utf16("Hello 🌍 ☕\u{fe0f} 👍\u{1f3fd} 🚀 done!  "))
+    assert prose_policy_test_all_prefixes(std.utf16.utf8_to_utf16("🌍👍\u{1f3fd}🚀"))
+    assert prose_policy_test_all_prefixes(std.utf16.utf8_to_utf16("𐐀𐐨 𝔄 𠀀 𞤀 done.  "))
+    assert prose_policy_test_all_prefixes(std.utf16.utf8_to_utf16("𐐀🌍𐐨👍\u{1f3fd}𠀀🚀"))
+    let high = std.utf16.utf8_to_utf16("High ")
+    high.push(0xd83cu16)
+    prose_policy_test_push_text(mut high, " remains ")
+    high.push(0xdbffu16)
+    prose_policy_test_push_text(mut high, "  ")
+    assert prose_policy_test_all_prefixes(high)
+    let low = std.utf16.utf8_to_utf16("Low ")
+    low.push(0xdf0du16)
+    prose_policy_test_push_text(mut low, " remains ")
+    low.push(0xdfffu16)
+    prose_policy_test_push_text(mut low, "  ")
+    assert prose_policy_test_all_prefixes(low)
+    let broken = std.utf16.utf8_to_utf16("Broken ")
+    broken.push(0xd83cu16)
+    prose_policy_test_push_text(mut broken, "X")
+    broken.push(0xdf0du16)
+    prose_policy_test_push_text(mut broken, " ")
+    broken.push(0xd83du16)
+    broken.push(0xd83du16)
+    prose_policy_test_push_text(mut broken, " ")
+    broken.push(0xdfffu16)
+    broken.push(0xdfffu16)
+    prose_policy_test_push_text(mut broken, " end  ")
+    assert prose_policy_test_all_prefixes(broken)
+    let reversed = std.utf16.utf8_to_utf16("")
+    reversed.push(0xdf0du16)
+    reversed.push(0xd83cu16)
+    prose_policy_test_push_text(mut reversed, "X")
+    reversed.push(0xd83cu16)
+    prose_policy_test_push_text(mut reversed, "🌍 end  ")
+    assert prose_policy_test_all_prefixes(reversed)
+}
+
+test "rejects space + leading lone surrogate and trailing lone surrogate + two spaces" {
+    for text in [
+        "- item",
+        "1) item",
+        "**bold**",
+        "src/file.ts",
+        r"$x$",
+        "&amp;",
+        "control\u{0000}",
+        "format\u{200b}",
+        "space\u{00a0}",
+        "space\u{202f}",
+        "line\u{2028}",
+        "👩\u{200d}💻",
+        "\u{e0001}",
+        "\u{f0000}",
+        "\u{1000c}"
+    ] {
+        let left = std.utf16.utf8_to_utf16(text)
+        left.push(32u16)
+        left.push(0xd800u16)
+        assert !prose_policy_is_ordinary_plain_prose_units(left.view_of())
+        let right = std.utf16.utf8_to_utf16(text)
+        right.push(32u16)
+        right.push(0xdfffu16)
+        right.push(32u16)
+        right.push(32u16)
+        assert !prose_policy_is_ordinary_plain_prose_units(right.view_of())
+    }
+}
+
+test "rejects one appended ASCII space and three appended ASCII spaces" {
+    for text in ["", " ", " leading", "-", "1.", "www.", "**bold**", "line\n", "tab\t", "\u{00a0}"] {
+        let one = text.clone()
+        one.push(" ")
+        assert !prose_policy_is_ordinary_plain_prose(one)
+        let three = text.clone()
+        three.push(" ")
+        three.push(" ")
+        three.push(" ")
+        assert !prose_policy_is_ordinary_plain_prose(three)
+    }
+}
+
+test "rechecks a streamed prefix and its completion" {
+    for (prefix, syntax, completion) in [
+        ("1", ")", " item"),
+        ("1", ".", " item"),
+        ("Read www", ".", "example.test"),
+        ("Read README.", "m", "d"),
+        ("See src", "/", "file.ts"),
+        ("Hello", "[", "link](https://example.test)"),
+        ("Hello", "&", "amp;"),
+        ("Hello", r"$", r"x$"),
+        ("Hello", "\n", "\nnext paragraph")
+    ] {
+        assert prose_policy_is_ordinary_plain_prose(prefix)
+        let next = prefix.clone()
+        next.push(syntax)
+        assert !prose_policy_is_ordinary_plain_prose(next)
+        let complete = next.clone()
+        complete.push(completion)
+        assert !prose_policy_is_ordinary_plain_prose(complete)
+        assert prose_policy_is_ordinary_plain_prose(prefix)
+    }
+}
+
+test "checks replacements even when a longer snapshot keeps the old prefix and suffix" {
+    let edge = std.text.repeat("ordinary words ", 20)
+    let previous = "${edge}middle ${edge}done"
+    let replacement = "${edge}**changed middle** ${edge}done"
+    assert prose_policy_is_ordinary_plain_prose(previous)
+    assert !prose_policy_is_ordinary_plain_prose(replacement)
+    assert prose_policy_is_ordinary_plain_prose("Short replacement")
+}
+
+test "rechecks interior surrogate replacements and repairs without weakening guards" {
+    let edge = std.text.repeat("ordinary words ", 20)
+    assert prose_policy_test_check_middle(edge, std.utf16.utf8_to_utf16("🌍"))
+    let high_x = std.utf16.utf8_to_utf16("")
+    high_x.push(0xd83cu16)
+    prose_policy_test_push_text(mut high_x, "X")
+    assert prose_policy_test_check_middle(edge, high_x)
+    let low_x = std.utf16.utf8_to_utf16("")
+    low_x.push(0xdf0du16)
+    prose_policy_test_push_text(mut low_x, "X")
+    assert prose_policy_test_check_middle(edge, low_x)
+    let repeated = std.utf16.utf8_to_utf16("")
+    repeated.push(0xd83du16)
+    repeated.push(0xd83du16)
+    prose_policy_test_push_text(mut repeated, " broken ")
+    repeated.push(0xdfffu16)
+    repeated.push(0xdfffu16)
+    assert prose_policy_test_check_middle(edge, repeated)
+    assert prose_policy_test_check_middle(edge, std.utf16.utf8_to_utf16("𐐀"))
+}
+
+test "rejects unfinished and completed strikethrough" {
+    for text in ["Hello ~~w", "Hello ~~world~~"] {
+        assert !prose_policy_is_ordinary_plain_prose(text)
+    }
+}

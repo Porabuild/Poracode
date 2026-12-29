@@ -1,0 +1,31 @@
+namespace state
+
+test "normalizeHighlightLanguage maps markdown class names and aliases onto supported languages" {
+    assert prose_policy_normalize_highlight_language(.Some("language-css")) == .Some("css")
+    assert prose_policy_normalize_highlight_language(.Some("language-js")) == .Some("javascript")
+    assert prose_policy_normalize_highlight_language(.Some("lang-yml")) == .Some("yaml")
+    assert prose_policy_normalize_highlight_language(.Some("foo language-tsx")) == .Some("tsx")
+    assert prose_policy_normalize_highlight_language(.Some("language-1:30:AGENTS.md")) == .Some("markdown")
+    assert prose_policy_normalize_highlight_language(.Some("language-src/App.tsx")) == .Some("tsx")
+    assert prose_policy_normalize_highlight_language(.Some("json5")) == .Some("jsonc")
+    assert prose_policy_normalize_highlight_language(.Some("patch")) == .Some("diff")
+    assert prose_policy_normalize_highlight_language(.Some("  zsh  ")) == .Some("shell")
+}
+
+test "normalizeHighlightLanguage returns null for empty and unsupported language tokens" {
+    assert prose_policy_normalize_highlight_language(.Some("language-")).is_none()
+    assert prose_policy_normalize_highlight_language(.Some("language-text")).is_none()
+    assert prose_policy_normalize_highlight_language(.None).is_none()
+    assert prose_policy_normalize_highlight_language(.Some("   ")).is_none()
+    assert prose_policy_normalize_highlight_language(.Some("language-1:30")).is_none()
+}
+
+test "detectLanguageFromPath reuses the same normalization for file extensions" {
+    assert prose_policy_detect_language_from_path(.Some("styles/site.css")) == "css"
+    assert prose_policy_detect_language_from_path(.Some("notes/plan.mdx")) == "markdown"
+    assert prose_policy_detect_language_from_path(.Some("README.unknown")) == "plain"
+    assert prose_policy_detect_language_from_path(.None) == "plain"
+    assert prose_policy_detect_language_from_path(.Some("")) == "plain"
+    assert prose_policy_detect_language_from_path(.Some("README.")) == "plain"
+    assert prose_policy_detect_language_from_path(.Some("src\\App.TSX")) == "tsx"
+}

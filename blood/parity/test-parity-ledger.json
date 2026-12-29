@@ -11723,10 +11723,42 @@
         "31": ["child-runs-chatpaneselectors"],
         "32": ["child-runs-chatpaneselectors"],
         "33": ["child-runs-chatpaneselectors"],
-        "4": ["request-history-visibility"]
+        "4": ["request-history-visibility"],
+        "1": ["chat-window-chatPaneSelectors-1-covered"],
+        "2": ["chat-window-chatPaneSelectors-1-covered"],
+        "3": ["chat-window-chatPaneSelectors-1-covered"],
+        "5": ["chat-window-chatPaneSelectors-1-covered"],
+        "6": ["chat-window-chatPaneSelectors-1-covered"],
+        "7": ["chat-window-chatPaneSelectors-1-covered"],
+        "8": ["chat-window-chatPaneSelectors-1-covered"],
+        "9": ["chat-window-chatPaneSelectors-1-covered"],
+        "10": ["chat-window-chatPaneSelectors-1-covered"],
+        "11": ["chat-window-chatPaneSelectors-1-covered"],
+        "12": ["chat-window-chatPaneSelectors-1-covered"],
+        "13": ["chat-window-chatPaneSelectors-1-covered"],
+        "14": ["chat-window-chatPaneSelectors-1-covered"],
+        "15": ["chat-window-chatPaneSelectors-1-covered"],
+        "16": ["chat-window-chatPaneSelectors-1-covered"],
+        "17": ["chat-window-chatPaneSelectors-1-covered"],
+        "18": ["chat-window-chatPaneSelectors-1-covered"],
+        "19": ["chat-window-chatPaneSelectors-1-covered"],
+        "20": ["chat-window-chatPaneSelectors-1-covered"],
+        "34": ["chat-window-chatPaneSelectors-1-covered"],
+        "35": ["chat-window-chatPaneSelectors-1-covered"],
+        "36": ["chat-window-chatPaneSelectors-1-covered"],
+        "37": ["chat-window-chatPaneSelectors-1-covered"],
+        "38": ["chat-window-chatPaneSelectors-1-covered"],
+        "39": ["chat-window-chatPaneSelectors-1-covered"],
+        "40": ["chat-window-chatPaneSelectors-1-covered"],
+        "43": ["chat-window-chatPaneSelectors-1-covered"],
+        "44": ["chat-window-chatPaneSelectors-1-covered"],
+        "45": ["chat-window-chatPaneSelectors-1-covered"],
+        "46": ["chat-window-chatPaneSelectors-1-covered"],
+        "47": ["chat-window-chatPaneSelectors-1-covered"],
+        "48": ["chat-window-chatPaneSelectors-1-covered"]
       },
-      "verifiedCases": 16,
-      "status": "partial"
+      "verifiedCases": 48,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/chatPathUtils.test.ts",
@@ -11754,9 +11786,30 @@
         "passes already-relative paths through unchanged",
         "renders the working dir itself as \".\""
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["chat-window-chatPathUtils-2-covered"],
+        "2": ["chat-window-chatPathUtils-2-covered"],
+        "3": ["chat-window-chatPathUtils-2-covered"],
+        "4": ["chat-window-chatPathUtils-2-covered"],
+        "5": ["chat-window-chatPathUtils-2-covered"],
+        "6": ["chat-window-chatPathUtils-2-covered"],
+        "7": ["chat-window-chatPathUtils-2-covered"],
+        "8": ["chat-window-chatPathUtils-2-covered"],
+        "9": ["chat-window-chatPathUtils-2-covered"],
+        "10": ["chat-window-chatPathUtils-2-covered"],
+        "11": ["chat-window-chatPathUtils-2-covered"],
+        "12": ["chat-window-chatPathUtils-2-covered"],
+        "13": ["chat-window-chatPathUtils-2-covered"],
+        "14": ["chat-window-chatPathUtils-2-covered"],
+        "15": ["chat-window-chatPathUtils-2-covered"],
+        "16": ["chat-window-chatPathUtils-2-covered"],
+        "17": ["chat-window-chatPathUtils-2-covered"],
+        "18": ["chat-window-chatPathUtils-2-covered"],
+        "19": ["chat-window-chatPathUtils-2-covered"],
+        "20": ["chat-window-chatPathUtils-2-covered"]
+      },
+      "verifiedCases": 20,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/chatScrollGeometry.test.ts",
@@ -12402,9 +12455,25 @@
         "preserves CRLF line endings",
         "returns text unchanged when a properly closed fence precedes a bare two-backtick line"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["prose-policy-ItemMarkdown-20-covered"],
+        "2": ["prose-policy-ItemMarkdown-20-covered"],
+        "3": ["prose-policy-ItemMarkdown-21-covered"],
+        "4": ["prose-policy-ItemMarkdown-21-covered"],
+        "5": ["prose-policy-ItemMarkdown-22-covered"],
+        "6": ["prose-policy-ItemMarkdown-22-covered"],
+        "7": ["prose-policy-ItemMarkdown-22-covered"],
+        "15": ["prose-policy-ItemMarkdown-22-covered"],
+        "8": ["prose-policy-ItemMarkdown-23-covered"],
+        "9": ["prose-policy-ItemMarkdown-23-covered"],
+        "10": ["prose-policy-ItemMarkdown-23-covered"],
+        "11": ["prose-policy-ItemMarkdown-23-covered"],
+        "12": ["prose-policy-ItemMarkdown-23-covered"],
+        "13": ["prose-policy-ItemMarkdown-23-covered"],
+        "14": ["prose-policy-ItemMarkdown-23-covered"]
+      },
+      "verifiedCases": 15,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.chromium.test.tsx",
@@ -13194,9 +13263,23 @@
         "resolves the title for the bare reference %j",
         "keeps the author's label %j"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["prose-policy-chatLinkLabel-1-covered"],
+        "2": ["prose-policy-chatLinkLabel-2-covered"],
+        "3": ["prose-policy-chatLinkLabel-2-covered"],
+        "4": ["prose-policy-chatLinkLabel-2-covered"],
+        "5": ["prose-policy-chatLinkLabel-3-covered"],
+        "6": ["prose-policy-chatLinkLabel-3-covered"],
+        "7": ["prose-policy-chatLinkLabel-3-covered"],
+        "8": ["prose-policy-chatLinkLabel-4-covered"],
+        "9": ["prose-policy-chatLinkLabel-5-covered"],
+        "10": ["prose-policy-chatLinkLabel-6-covered"],
+        "11": ["prose-policy-chatLinkLabel-6-covered"],
+        "12": ["prose-policy-chatLinkLabel-7-covered"],
+        "13": ["prose-policy-chatLinkLabel-8-covered"]
+      },
+      "verifiedCases": 13,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/items/chatMathRendering.test.tsx",
@@ -13547,9 +13630,22 @@
         "path-like string (14 chars)",
         "string (14 chars)"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["prose-policy-languageDetect-24-covered"],
+        "2": ["prose-policy-languageDetect-24-covered"],
+        "3": ["prose-policy-languageDetect-24-covered"],
+        "4": ["prose-policy-languageDetect-24-covered"],
+        "5": ["prose-policy-languageDetect-24-covered"],
+        "6": ["prose-policy-languageDetect-24-covered"],
+        "7": ["prose-policy-languageDetect-25-covered"],
+        "8": ["prose-policy-languageDetect-25-covered"],
+        "9": ["prose-policy-languageDetect-25-covered"],
+        "10": ["prose-policy-languageDetect-26-covered"],
+        "11": ["prose-policy-languageDetect-26-covered"],
+        "12": ["prose-policy-languageDetect-26-covered"]
+      },
+      "verifiedCases": 12,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/items/longPlainText.test.ts",
@@ -13595,9 +13691,48 @@
         "a surrogate pair just inside the window start",
         "an end inside a surrogate pair (today: lone trailing surrogate)"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["text-window-longPlainText-1-covered"],
+        "2": ["text-window-longPlainText-2-covered"],
+        "3": ["text-window-longPlainText-3-covered"],
+        "4": ["text-window-longPlainText-4-covered"],
+        "5": ["text-window-longPlainText-5-covered"],
+        "6": ["text-window-longPlainText-6-covered"],
+        "7": ["text-window-longPlainText-7-covered"],
+        "8": ["text-window-longPlainText-8-covered"],
+        "9": ["text-window-longPlainText-9-covered"],
+        "10": ["text-window-longPlainText-10-covered"],
+        "11": ["text-window-longPlainText-11-covered"],
+        "12": ["text-window-longPlainText-12-covered"],
+        "13": ["text-window-longPlainText-13-covered"],
+        "14": ["text-window-longPlainText-14-covered"],
+        "15": ["text-window-longPlainText-15-covered"],
+        "16": ["text-window-longPlainText-16-covered"],
+        "17": ["text-window-longPlainText-17-covered"],
+        "18": ["text-window-longPlainText-18-covered"],
+        "19": ["text-window-longPlainText-19-covered"],
+        "20": ["text-window-longPlainText-20-covered"],
+        "21": ["text-window-longPlainText-21-covered"],
+        "22": ["text-window-longPlainText-22-covered"],
+        "23": ["text-window-longPlainText-23-covered"],
+        "24": ["text-window-longPlainText-24-covered"],
+        "25": ["text-window-longPlainText-25-covered"],
+        "26": ["text-window-longPlainText-26-covered"],
+        "27": ["text-window-longPlainText-27-covered"],
+        "28": ["text-window-longPlainText-28-covered"],
+        "29": ["text-window-longPlainText-29-covered"],
+        "30": ["text-window-longPlainText-30-covered"],
+        "31": ["text-window-longPlainText-31-covered"],
+        "32": ["text-window-longPlainText-32-covered"],
+        "33": ["text-window-longPlainText-33-covered"],
+        "34": ["text-window-longPlainText-34-covered"],
+        "35": ["text-window-longPlainText-35-covered"],
+        "36": ["text-window-longPlainText-36-covered"],
+        "37": ["text-window-longPlainText-37-covered"],
+        "38": ["text-window-longPlainText-38-integration"]
+      },
+      "verifiedCases": 37,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/items/markdownPathRefRendering.test.tsx",
@@ -13675,9 +13810,23 @@
         "rechecks interior surrogate replacements and repairs without weakening guards",
         "rejects $description"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["prose-policy-ordinaryPlainProse-9-covered"],
+        "2": ["prose-policy-ordinaryPlainProse-10-covered"],
+        "3": ["prose-policy-ordinaryPlainProse-11-covered"],
+        "4": ["prose-policy-ordinaryPlainProse-12-covered"],
+        "5": ["prose-policy-ordinaryPlainProse-13-covered"],
+        "6": ["prose-policy-ordinaryPlainProse-14-covered"],
+        "7": ["prose-policy-ordinaryPlainProse-14-covered"],
+        "8": ["prose-policy-ordinaryPlainProse-15-covered"],
+        "9": ["prose-policy-ordinaryPlainProse-15-covered"],
+        "10": ["prose-policy-ordinaryPlainProse-16-covered"],
+        "11": ["prose-policy-ordinaryPlainProse-17-covered"],
+        "12": ["prose-policy-ordinaryPlainProse-18-covered"],
+        "13": ["prose-policy-ordinaryPlainProse-19-covered"]
+      },
+      "verifiedCases": 13,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/items/parseProjectPathRef.test.ts",
@@ -14194,9 +14343,30 @@
         "drops the ghost and cancels animations on dispose",
         "tears the rig down once the group goes idle"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["chat-window-toolCallWindowShift-3-covered"],
+        "2": ["chat-window-toolCallWindowShift-3-covered"],
+        "3": ["chat-window-toolCallWindowShift-3-covered"],
+        "4": ["chat-window-toolCallWindowShift-3-covered"],
+        "5": ["chat-window-toolCallWindowShift-3-covered"],
+        "6": ["chat-window-toolCallWindowShift-3-covered"],
+        "7": ["chat-window-toolCallWindowShift-3-covered"],
+        "8": ["chat-window-toolCallWindowShift-3-covered"],
+        "11": ["chat-window-toolCallWindowShift-3-covered"],
+        "12": ["chat-window-toolCallWindowShift-3-covered"],
+        "13": ["chat-window-toolCallWindowShift-3-covered"],
+        "14": ["chat-window-toolCallWindowShift-3-covered"],
+        "15": ["chat-window-toolCallWindowShift-3-covered"],
+        "16": ["chat-window-toolCallWindowShift-3-covered"],
+        "17": ["chat-window-toolCallWindowShift-3-covered"],
+        "18": ["chat-window-toolCallWindowShift-3-covered"],
+        "19": ["chat-window-toolCallWindowShift-3-covered"],
+        "20": ["chat-window-toolCallWindowShift-3-covered"],
+        "9": ["chat-window-toolCallWindowShift-3-integration"],
+        "10": ["chat-window-toolCallWindowShift-3-integration"]
+      },
+      "verifiedCases": 18,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/items/toolDisplay.test.ts",
@@ -17686,9 +17856,26 @@
         "recognizes $name as an auth error",
         "does not flag $name as an auth error"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["context-rows-threadErrorState-7-covered"],
+        "2": ["context-rows-threadErrorState-8-covered"],
+        "3": ["context-rows-threadErrorState-9-covered"],
+        "4": ["context-rows-threadErrorState-10-covered"],
+        "5": ["context-rows-threadErrorState-11-covered"],
+        "6": ["context-rows-threadErrorState-12-covered"],
+        "7": ["context-rows-threadErrorState-13-covered"],
+        "8": ["context-rows-threadErrorState-14-covered"],
+        "9": ["context-rows-threadErrorState-15-covered"],
+        "10": ["context-rows-threadErrorState-16-covered"],
+        "11": ["context-rows-threadErrorState-17-covered"],
+        "12": ["context-rows-threadErrorState-18-covered"],
+        "13": ["context-rows-threadErrorState-19-covered"],
+        "14": ["context-rows-threadErrorState-20-covered"],
+        "15": ["context-rows-threadErrorState-21-covered"],
+        "16": ["context-rows-threadErrorState-22-covered"]
+      },
+      "verifiedCases": 16,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/threadGoalState.test.ts",
@@ -17792,9 +17979,24 @@
         "returns the same plan while the history is unchanged",
         "memoizes by history identity across thread keys and reloads after eviction"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["context-rows-threadResumeState-23-covered"],
+        "2": ["context-rows-threadResumeState-24-covered"],
+        "3": ["context-rows-threadResumeState-25-covered"],
+        "4": ["context-rows-threadResumeState-26-covered"],
+        "5": ["context-rows-threadResumeState-27-covered"],
+        "6": ["context-rows-threadResumeState-28-covered"],
+        "7": ["context-rows-threadResumeState-29-covered"],
+        "8": ["context-rows-threadResumeState-30-covered"],
+        "9": ["context-rows-threadResumeState-31-covered"],
+        "10": ["context-rows-threadResumeState-32-covered"],
+        "11": ["context-rows-threadResumeState-33-covered"],
+        "12": ["context-rows-threadResumeState-34-covered"],
+        "13": ["context-rows-threadResumeState-35-covered"],
+        "14": ["context-rows-threadResumeState-36-covered"]
+      },
+      "verifiedCases": 14,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/threadSlashCommands.sideChat.test.ts",
@@ -17835,9 +18037,26 @@
         "keeps a plan written by the provider after a handoff",
         "retains only current-era plan controls needed for carry-forward and empty streaming plans"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["context-rows-threadTodoState-37-covered"],
+        "2": ["context-rows-threadTodoState-38-covered"],
+        "3": ["context-rows-threadTodoState-39-covered"],
+        "4": ["context-rows-threadTodoState-40-covered"],
+        "5": ["context-rows-threadTodoState-41-covered"],
+        "6": ["context-rows-threadTodoState-42-covered"],
+        "7": ["context-rows-threadTodoState-43-covered"],
+        "8": ["context-rows-threadTodoState-44-covered"],
+        "9": ["context-rows-threadTodoState-45-covered"],
+        "10": ["context-rows-threadTodoState-46-covered"],
+        "11": ["context-rows-threadTodoState-47-covered"],
+        "12": ["context-rows-threadTodoState-48-covered"],
+        "13": ["context-rows-threadTodoState-49-covered"],
+        "14": ["context-rows-threadTodoState-50-covered"],
+        "15": ["context-rows-threadTodoState-51-covered"],
+        "16": ["context-rows-threadTodoState-52-covered"]
+      },
+      "verifiedCases": 16,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/threadTranscriptMarkdown.test.ts",

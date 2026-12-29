@@ -1,0 +1,184 @@
+namespace state
+
+priv fn text_window_test_expect_slice(
+    actual: TextWindowPlainSlice,
+    start: u64,
+    end: u64,
+    text: str,
+) -> bool {
+    assert actual.start == start
+    assert actual.end == end
+    actual.text == text
+}
+
+test "empty text" {
+    assert text_window_test_expect_slice(text_window_plain_text_window("", 0), 0, 0, "")
+}
+
+test "a negative end" {
+    assert text_window_test_expect_slice(text_window_plain_text_window("abc", -5), 0, 0, "")
+}
+
+test "an end of zero" {
+    assert text_window_test_expect_slice(text_window_plain_text_window("abc", 0), 0, 0, "")
+}
+
+test "text shorter than the window" {
+    assert text_window_test_expect_slice(
+        text_window_plain_text_window(std.text.repeat("a", 100), 100),
+        0,
+        100,
+        std.text.repeat("a", 100),
+    )
+}
+
+test "text exactly window-sized" {
+    let a = std.text.repeat("a", 8_192)
+    assert text_window_test_expect_slice(text_window_plain_text_window(a, 8_192), 0, 8_192, a)
+}
+
+test "text longer than the window" {
+    assert text_window_test_expect_slice(
+        text_window_plain_text_window(std.text.repeat("a", 9_000), 9_000),
+        808,
+        9_000,
+        std.text.repeat("a", 8_192),
+    )
+}
+
+test "an end inside a long text" {
+    assert text_window_test_expect_slice(
+        text_window_plain_text_window(std.text.repeat("a", 9_000), 5_000),
+        0,
+        5_000,
+        std.text.repeat("a", 5_000),
+    )
+}
+
+test "an end beyond the text" {
+    assert text_window_test_expect_slice(
+        text_window_plain_text_window(std.text.repeat("a", 100), 500),
+        0,
+        100,
+        std.text.repeat("a", 100),
+    )
+}
+
+test "a surrogate pair at the window start" {
+    let source = "🙂${std.text.repeat("a", 8_191)}"
+    assert protocol.utf16_len(source) == 8_193
+    assert text_window_test_expect_slice(
+        text_window_plain_text_window(source, 8_193),
+        0,
+        8_193,
+        source,
+    )
+}
+
+test "a surrogate pair just inside the window start" {
+    let text = "${std.text.repeat("a", 10)}🙂${std.text.repeat("a", 8_190)}"
+    assert text_window_test_expect_slice(
+        text_window_plain_text_window(text, 8_202),
+        10,
+        8_202,
+        "🙂${std.text.repeat("a", 8_190)}",
+    )
+}
+
+test "an end inside a surrogate pair (today: lone trailing surrogate)" {
+    let text = "${std.text.repeat("a", 10)}🙂${std.text.repeat("a", 10)}"
+    let expected = "${std.text.repeat("a", 10)}\u{FFFD}"
+    assert text_window_test_expect_slice(text_window_plain_text_window(text, 11), 0, 11, expected)
+}
+
+test "text window slice: multilingual pages preserve exact UTF-16 bounds and scalar starts" {
+    let text = "${std.text.repeat("a", 8_190)}é漢🙂${std.text.repeat("z", 20)}"
+    let total = protocol.utf16_len(text)
+    let actual = text_window_plain_text_window(text, total.to_i64())
+    assert actual.start == total - 8_192
+    assert actual.end == total
+    let .Some(start_byte) = protocol.byte_offset(text, actual.start) else { assert false; return }
+    assert actual.text == text[start_byte..text.len()].clone()
+    assert protocol.utf16_len(actual.text) == actual.end - actual.start
+    let boundary_end = text_window_plain_text_window(text, 8_191)
+    assert boundary_end.start == 0 && boundary_end.end == 8_191
+    assert boundary_end.text == "${std.text.repeat("a", 8_190)}é"
+}
+
+test "text window slice: negative and huge requested ends clamp without touching the full message" (seed: u64) {
+    let alphabet = ["a", "é", "漢", "🙂", "Ж", "b"]
+    let value = seed
+    let text = std.text.repeat("a", 8_192)
+    for _i in 0..120 {
+        value = value.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        text.push(alphabet[value % 6])
+    }
+    let snapshot = text.clone()
+    let total = protocol.utf16_len(text)
+    assert total > 8_192
+    let requests = [-9i64, 0, 1, 8_191, 8_192, 8_193, 9_000, (total - 1).to_i64(), total.to_i64(), (total + 5).to_i64()]
+    for requested in requests {
+        let actual = text_window_plain_text_window(text, requested)
+        if requested <= 0 {
+            assert actual.start == 0 && actual.end == 0 && actual.text.is_empty()
+            continue
+        }
+        let end = std.num.min(total, requested.to_u64())
+        assert actual.end == end
+        assert actual.start <= actual.end
+        assert actual.end - actual.start <= 8_193
+        assert protocol.utf16_len(actual.text) == actual.end - actual.start
+        assert protocol.byte_offset(text, actual.start).is_some()
+        let .Some(start_byte) = protocol.byte_offset(text, actual.start) else { assert false; return }
+        if protocol.byte_offset(text, actual.end) is .Some(end_byte) {
+            assert actual.text == text[start_byte..end_byte].clone()
+        } else {
+            let .Some(pair_byte) = protocol.byte_offset(text, actual.end - 1) else { assert false; return }
+            assert actual.text == "${text[start_byte..pair_byte]}\u{FFFD}"
+            assert actual.text.ends_with("\u{FFFD}")
+        }
+        if actual.end > 8_192 && actual.start > 0 {
+            let window_start = actual.end - 8_192
+            assert actual.start == window_start || actual.start + 1 == window_start
+        }
+    }
+    assert text == snapshot
+    let full = text_window_plain_text_window(text, total.to_i64())
+    assert full.end == total && full.start == total - 8_192
+}
+
+test "text window slice property: random multilingual tails slice valid UTF-8 at every surrogate boundary" (seed: u64) {
+    let alphabet = ["a", "é", "漢", "🙂", "Ж", "b", "𝄞"]
+    let value = seed
+    for _round in 0..2 {
+        let text = std.text.repeat("a", 8_192)
+        for _i in 0..80 {
+            value = value.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            text.push(alphabet[value % 7])
+        }
+        let total = protocol.utf16_len(text)
+        let checks = [-1i64, 0, 8_190, 8_191, 8_192, 8_193, 8_194, 8_195, (total - 1).to_i64(), total.to_i64(), (total + 9).to_i64()]
+        for requested in checks {
+            let actual = text_window_plain_text_window(text, requested)
+            if requested <= 0 {
+                assert actual.start == 0 && actual.end == 0 && actual.text.is_empty()
+                continue
+            }
+            let end = std.num.min(total, requested.to_u64())
+            assert actual.end == end
+            assert protocol.byte_offset(text, actual.start).is_some()
+            assert actual.end - actual.start <= 8_193
+            assert protocol.utf16_len(actual.text) == actual.end - actual.start
+            if protocol.byte_offset(text, actual.end) is .None {
+                assert actual.text.ends_with("\u{FFFD}")
+            }
+            if actual.end > 8_192 && actual.start > 0 {
+                let raw_start = actual.end - 8_192
+                let low_split = false
+                if protocol.byte_offset(text, raw_start) is .None { low_split = true }
+                let expected_start = if low_split { raw_start - 1 } else { raw_start }
+                assert actual.start == expected_start
+            }
+        }
+    }
+}

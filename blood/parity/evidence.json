@@ -17094,5 +17094,1741 @@
         "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
       }
     }
+  },
+  "context-rows-threadErrorState-7-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/context_rows_error.blood",
+      "packages/state/context_rows_items.blood"
+    ],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows error: adds a status error after no items or warning-only items"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadErrorState.test.ts": {
+        "digest": "e4a9a10aea5e5cdaa45868a7e9e422dcab327fb645361a879b493c49a11d38f7",
+        "cases": [1]
+      }
+    }
+  },
+  "context-rows-threadErrorState-8-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_error.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows error: preserves item states when an error item exists or status error is absent"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadErrorState.test.ts": {
+        "digest": "e4a9a10aea5e5cdaa45868a7e9e422dcab327fb645361a879b493c49a11d38f7",
+        "cases": [2]
+      }
+    }
+  },
+  "context-rows-threadErrorState-9-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_error.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows error: suppresses abort-only item errors"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadErrorState.test.ts": {
+        "digest": "e4a9a10aea5e5cdaa45868a7e9e422dcab327fb645361a879b493c49a11d38f7",
+        "cases": [3]
+      }
+    }
+  },
+  "context-rows-threadErrorState-10-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_error.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows error: keeps non-abort item errors"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadErrorState.test.ts": {
+        "digest": "e4a9a10aea5e5cdaa45868a7e9e422dcab327fb645361a879b493c49a11d38f7",
+        "cases": [4]
+      }
+    }
+  },
+  "context-rows-threadErrorState-11-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_error.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows error: returns a stable empty selection when there are no errors"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadErrorState.test.ts": {
+        "digest": "e4a9a10aea5e5cdaa45868a7e9e422dcab327fb645361a879b493c49a11d38f7",
+        "cases": [5]
+      }
+    }
+  },
+  "context-rows-threadErrorState-12-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_error.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows error: returns all errors since the latest user message in order"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadErrorState.test.ts": {
+        "digest": "e4a9a10aea5e5cdaa45868a7e9e422dcab327fb645361a879b493c49a11d38f7",
+        "cases": [6]
+      }
+    }
+  },
+  "context-rows-threadErrorState-13-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_error.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows error: collapses consecutive identical errors since the latest user message into one dock"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadErrorState.test.ts": {
+        "digest": "e4a9a10aea5e5cdaa45868a7e9e422dcab327fb645361a879b493c49a11d38f7",
+        "cases": [7]
+      }
+    }
+  },
+  "context-rows-threadErrorState-14-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_error.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows error: offers sign-in after a runtime auth failure despite detection state"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadErrorState.test.ts": {
+        "digest": "e4a9a10aea5e5cdaa45868a7e9e422dcab327fb645361a879b493c49a11d38f7",
+        "cases": [8]
+      }
+    }
+  },
+  "context-rows-threadErrorState-15-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_error.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows error: allows input after the recovered auth error is dismissed"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadErrorState.test.ts": {
+        "digest": "e4a9a10aea5e5cdaa45868a7e9e422dcab327fb645361a879b493c49a11d38f7",
+        "cases": [9]
+      }
+    }
+  },
+  "context-rows-threadErrorState-16-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_error.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows error: carries the structured reason onto the dock state"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadErrorState.test.ts": {
+        "digest": "e4a9a10aea5e5cdaa45868a7e9e422dcab327fb645361a879b493c49a11d38f7",
+        "cases": [10]
+      }
+    }
+  },
+  "context-rows-threadErrorState-17-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_error.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows error: offers sign-in for a structured auth failure whose text is unknown"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadErrorState.test.ts": {
+        "digest": "e4a9a10aea5e5cdaa45868a7e9e422dcab327fb645361a879b493c49a11d38f7",
+        "cases": [11]
+      }
+    }
+  },
+  "context-rows-threadErrorState-18-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_error.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows error: keeps an item written before the reason existed as a plain error"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadErrorState.test.ts": {
+        "digest": "e4a9a10aea5e5cdaa45868a7e9e422dcab327fb645361a879b493c49a11d38f7",
+        "cases": [12]
+      }
+    }
+  },
+  "context-rows-threadErrorState-19-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_error.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows error: ignores unknown reasons when the message is not an auth failure"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadErrorState.test.ts": {
+        "digest": "e4a9a10aea5e5cdaa45868a7e9e422dcab327fb645361a879b493c49a11d38f7",
+        "cases": [13]
+      }
+    }
+  },
+  "context-rows-threadErrorState-20-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_error.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows error: ignores warnings even with an auth reason"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadErrorState.test.ts": {
+        "digest": "e4a9a10aea5e5cdaa45868a7e9e422dcab327fb645361a879b493c49a11d38f7",
+        "cases": [14]
+      }
+    }
+  },
+  "context-rows-threadErrorState-21-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_error.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows error: recognizes runtime auth failure messages"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadErrorState.test.ts": {
+        "digest": "e4a9a10aea5e5cdaa45868a7e9e422dcab327fb645361a879b493c49a11d38f7",
+        "cases": [15]
+      }
+    }
+  },
+  "context-rows-threadErrorState-22-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_error.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows error: does not flag ordinary failures as auth errors"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadErrorState.test.ts": {
+        "digest": "e4a9a10aea5e5cdaa45868a7e9e422dcab327fb645361a879b493c49a11d38f7",
+        "cases": [16]
+      }
+    }
+  },
+  "context-rows-threadResumeState-23-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_resume.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows resume: resends the latest message when the agent never answered it"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadResumeState.test.ts": {
+        "digest": "3eeaebb8d24357addc47ec5fe5045a1dde4efe64331d873949c49f00fe4ae017",
+        "cases": [1]
+      }
+    }
+  },
+  "context-rows-threadResumeState-24-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_resume.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows resume: continues a prompt-only history row without resending its text"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadResumeState.test.ts": {
+        "digest": "3eeaebb8d24357addc47ec5fe5045a1dde4efe64331d873949c49f00fe4ae017",
+        "cases": [2]
+      }
+    }
+  },
+  "context-rows-threadResumeState-25-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_resume.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows resume: distinguishes bare goal clears from goal activity"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadResumeState.test.ts": {
+        "digest": "3eeaebb8d24357addc47ec5fe5045a1dde4efe64331d873949c49f00fe4ae017",
+        "cases": [3]
+      }
+    }
+  },
+  "context-rows-threadResumeState-26-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_resume.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows resume: keeps uncertain or streamed goal details conservative"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadResumeState.test.ts": {
+        "digest": "3eeaebb8d24357addc47ec5fe5045a1dde4efe64331d873949c49f00fe4ae017",
+        "cases": [4]
+      }
+    }
+  },
+  "context-rows-threadResumeState-27-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_resume.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows resume: preserves turn work before a bare goal clear"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadResumeState.test.ts": {
+        "digest": "3eeaebb8d24357addc47ec5fe5045a1dde4efe64331d873949c49f00fe4ae017",
+        "cases": [5]
+      }
+    }
+  },
+  "context-rows-threadResumeState-28-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_resume.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows resume: asks the agent to continue once it started answering"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadResumeState.test.ts": {
+        "digest": "3eeaebb8d24357addc47ec5fe5045a1dde4efe64331d873949c49f00fe4ae017",
+        "cases": [6]
+      }
+    }
+  },
+  "context-rows-threadResumeState-29-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_resume.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows resume: continues instead of rebuilding a message that was more than typed text"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadResumeState.test.ts": {
+        "digest": "3eeaebb8d24357addc47ec5fe5045a1dde4efe64331d873949c49f00fe4ae017",
+        "cases": [7]
+      }
+    }
+  },
+  "context-rows-threadResumeState-30-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_resume.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows resume: skips a live voice transcript to find the turn's own message"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadResumeState.test.ts": {
+        "digest": "3eeaebb8d24357addc47ec5fe5045a1dde4efe64331d873949c49f00fe4ae017",
+        "cases": [8]
+      }
+    }
+  },
+  "context-rows-threadResumeState-31-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_resume.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows resume: continues the user's task instead of resending a sub-agent's prompt"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadResumeState.test.ts": {
+        "digest": "3eeaebb8d24357addc47ec5fe5045a1dde4efe64331d873949c49f00fe4ae017",
+        "cases": [9]
+      }
+    }
+  },
+  "context-rows-threadResumeState-32-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_resume.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows resume: resends when the agent only opened an empty reply"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadResumeState.test.ts": {
+        "digest": "3eeaebb8d24357addc47ec5fe5045a1dde4efe64331d873949c49f00fe4ae017",
+        "cases": [10]
+      }
+    }
+  },
+  "context-rows-threadResumeState-33-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_resume.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows resume: continues once streamed text fills the reply"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadResumeState.test.ts": {
+        "digest": "3eeaebb8d24357addc47ec5fe5045a1dde4efe64331d873949c49f00fe4ae017",
+        "cases": [11]
+      }
+    }
+  },
+  "context-rows-threadResumeState-34-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_resume.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows resume: offers nothing for an empty history"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadResumeState.test.ts": {
+        "digest": "3eeaebb8d24357addc47ec5fe5045a1dde4efe64331d873949c49f00fe4ae017",
+        "cases": [12]
+      }
+    }
+  },
+  "context-rows-threadResumeState-35-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_resume.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows resume: returns the same cached plan while the history is unchanged"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadResumeState.test.ts": {
+        "digest": "3eeaebb8d24357addc47ec5fe5045a1dde4efe64331d873949c49f00fe4ae017",
+        "cases": [13]
+      }
+    }
+  },
+  "context-rows-threadResumeState-36-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_resume.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows resume: memoizes by history identity across thread aliases and reloads after eviction"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadResumeState.test.ts": {
+        "digest": "3eeaebb8d24357addc47ec5fe5045a1dde4efe64331d873949c49f00fe4ae017",
+        "cases": [14]
+      }
+    }
+  },
+  "context-rows-threadTodoState-37-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/context_rows_todo.blood",
+      "packages/state/context_rows_items.blood"
+    ],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows todo: returns a stable dock across streaming deltas that do not change plans"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadTodoState.test.ts": {
+        "digest": "566cabb9e8fef58a464cd9e926101b0d6b342d19d95832037eb2ce4952b29ffe",
+        "cases": [1]
+      }
+    }
+  },
+  "context-rows-threadTodoState-38-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_todo.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows todo: selects the latest structured plan item and tracks the active step"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadTodoState.test.ts": {
+        "digest": "566cabb9e8fef58a464cd9e926101b0d6b342d19d95832037eb2ce4952b29ffe",
+        "cases": [2]
+      }
+    }
+  },
+  "context-rows-threadTodoState-39-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_todo.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows todo: carries forward completion status from previous compatible plans"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadTodoState.test.ts": {
+        "digest": "566cabb9e8fef58a464cd9e926101b0d6b342d19d95832037eb2ce4952b29ffe",
+        "cases": [3]
+      }
+    }
+  },
+  "context-rows-threadTodoState-40-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_todo.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows todo: does not carry forward completion status across incompatible plans"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadTodoState.test.ts": {
+        "digest": "566cabb9e8fef58a464cd9e926101b0d6b342d19d95832037eb2ce4952b29ffe",
+        "cases": [4]
+      }
+    }
+  },
+  "context-rows-threadTodoState-41-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_todo.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows todo: keeps the plan across follow-up user messages"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadTodoState.test.ts": {
+        "digest": "566cabb9e8fef58a464cd9e926101b0d6b342d19d95832037eb2ce4952b29ffe",
+        "cases": [5]
+      }
+    }
+  },
+  "context-rows-threadTodoState-42-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_todo.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows todo: retires the dock once every step in the latest plan completes"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadTodoState.test.ts": {
+        "digest": "566cabb9e8fef58a464cd9e926101b0d6b342d19d95832037eb2ce4952b29ffe",
+        "cases": [6]
+      }
+    }
+  },
+  "context-rows-threadTodoState-43-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_todo.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows todo: compares equal states while ignoring itemState and sourceKind"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadTodoState.test.ts": {
+        "digest": "566cabb9e8fef58a464cd9e926101b0d6b342d19d95832037eb2ce4952b29ffe",
+        "cases": [7]
+      }
+    }
+  },
+  "context-rows-threadTodoState-44-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_todo.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows todo: reports unequal source item ids"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadTodoState.test.ts": {
+        "digest": "566cabb9e8fef58a464cd9e926101b0d6b342d19d95832037eb2ce4952b29ffe",
+        "cases": [8]
+      }
+    }
+  },
+  "context-rows-threadTodoState-45-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_todo.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows todo: reports unequal active indexes"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadTodoState.test.ts": {
+        "digest": "566cabb9e8fef58a464cd9e926101b0d6b342d19d95832037eb2ce4952b29ffe",
+        "cases": [9]
+      }
+    }
+  },
+  "context-rows-threadTodoState-46-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_todo.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows todo: reports unequal step statuses"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadTodoState.test.ts": {
+        "digest": "566cabb9e8fef58a464cd9e926101b0d6b342d19d95832037eb2ce4952b29ffe",
+        "cases": [10]
+      }
+    }
+  },
+  "context-rows-threadTodoState-47-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_todo.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows todo: reports unequal step text"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadTodoState.test.ts": {
+        "digest": "566cabb9e8fef58a464cd9e926101b0d6b342d19d95832037eb2ce4952b29ffe",
+        "cases": [11]
+      }
+    }
+  },
+  "context-rows-threadTodoState-48-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_todo.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows todo: reports unequal step counts"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadTodoState.test.ts": {
+        "digest": "566cabb9e8fef58a464cd9e926101b0d6b342d19d95832037eb2ce4952b29ffe",
+        "cases": [12]
+      }
+    }
+  },
+  "context-rows-threadTodoState-49-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_todo.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows todo: parses plan_text lists into todo steps when no structured steps exist"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadTodoState.test.ts": {
+        "digest": "566cabb9e8fef58a464cd9e926101b0d6b342d19d95832037eb2ce4952b29ffe",
+        "cases": [13]
+      }
+    }
+  },
+  "context-rows-threadTodoState-50-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_todo.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows todo: drops a plan left by the provider before a handoff"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadTodoState.test.ts": {
+        "digest": "566cabb9e8fef58a464cd9e926101b0d6b342d19d95832037eb2ce4952b29ffe",
+        "cases": [14]
+      }
+    }
+  },
+  "context-rows-threadTodoState-51-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_todo.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows todo: keeps a plan written by the provider after a handoff"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadTodoState.test.ts": {
+        "digest": "566cabb9e8fef58a464cd9e926101b0d6b342d19d95832037eb2ce4952b29ffe",
+        "cases": [15]
+      }
+    }
+  },
+  "context-rows-threadTodoState-52-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/context_rows_todo.blood"],
+    "checks": [
+      "packages/state/context_rows_tests.blood#context rows todo: retains only current-era plan controls needed for carry-forward and empty streaming plans"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadTodoState.test.ts": {
+        "digest": "566cabb9e8fef58a464cd9e926101b0d6b342d19d95832037eb2ce4952b29ffe",
+        "cases": [16]
+      }
+    }
+  },
+  "chat-window-chatPaneSelectors-1-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/chat_window_item.blood",
+      "packages/state/chat_window_image.blood",
+      "packages/state/chat_window_event.blood",
+      "packages/state/chat_window_timeline.blood",
+      "packages/state/chat_window_timeline_entries.blood",
+      "packages/state/chat_window_attachments.blood",
+      "packages/state/chat_window_child.blood",
+      "packages/state/chat_window_turns.blood"
+    ],
+    "checks": [
+      "packages/state/chat_window_timeline_tests.blood#chat window timeline: keeps a child timeline stable for sibling arrivals, but updates child membership and grouping",
+      "packages/state/chat_window_timeline_tests.blood#chat window timeline: promotes a completed MCP App out of a tool group without changing its item ID",
+      "packages/state/chat_window_timeline_tests.blood#chat window timeline: parses subagent children with the same visibility and grouping rules as the main thread",
+      "packages/state/chat_window_timeline_tests.blood#chat window timeline: anchors the main chat to its visible tail instead of a hidden subagent child",
+      "packages/state/chat_window_timeline_tests.blood#chat window timeline: keeps completed reasoning items in the transcript so the user can expand them later",
+      "packages/state/chat_window_timeline_tests.blood#chat window timeline: hides completed assistant messages with no renderable content",
+      "packages/state/chat_window_timeline_tests.blood#chat window timeline: keeps plan and goal runtime items out of the inline transcript",
+      "packages/state/chat_window_timeline_tests.blood#chat window timeline: defers unnamed tool calls until an update provides a display name",
+      "packages/state/chat_window_timeline_tests.blood#chat window timeline: hides question tool rows after a late ACP name update",
+      "packages/state/chat_window_timeline_tests.blood#chat window timeline: groups adjacent tool calls into one timeline entry",
+      "packages/state/chat_window_incremental_tests.blood#chat window timeline: rebuilds only the live timeline tail across an item lifecycle",
+      "packages/state/chat_window_incremental_tests.blood#chat window timeline: rebuilds a live parent row when an appended subagent child nests under it",
+      "packages/state/chat_window_incremental_tests.blood#chat window timeline: falls back to a full projection after skipping structural versions",
+      "packages/state/chat_window_incremental_tests.blood#chat window timeline: recomputes child parents when an empty child is removed",
+      "packages/state/chat_window_grouping_tests.blood#chat window timeline: folds reasoning into adjacent tool-call groups as glue",
+      "packages/state/chat_window_grouping_tests.blood#chat window timeline: groups a lone tool call together with its surrounding thoughts",
+      "packages/state/chat_window_grouping_tests.blood#chat window timeline: groups same-file edits even when thoughts sit between them",
+      "packages/state/chat_window_grouping_tests.blood#chat window timeline: still groups consecutive same-file edits with no intervening items",
+      "packages/state/chat_window_timeline_tests.blood#chat window timeline: keeps active Workflow tool calls as standalone background items",
+      "packages/state/chat_window_timeline_tests.blood#chat window timeline: groups adjacent edits with the rest of the tool-call run",
+      "packages/state/chat_window_timeline_tests.blood#chat window timeline: groups generic edit tool calls with adjacent tools",
+      "packages/state/chat_window_turns_tests.blood#chat window turns: resolves an anchor on an unrendered goal item back to the last rendered row",
+      "packages/state/chat_window_turns_tests.blood#chat window turns: does not let a later turn steal the row an earlier turn ends on",
+      "packages/state/chat_window_turns_tests.blood#chat window turns: collapses the same timing window stored under two anchors into one record",
+      "packages/state/chat_window_turns_tests.blood#chat window turns: preserves a sub-second turn's fork anchor without showing an elapsed label",
+      "packages/state/chat_window_turns_tests.blood#chat window turns: never anchors a turn onto a user message row",
+      "packages/state/chat_window_turns_tests.blood#chat window turns: derives once for many rows and skips content and unrelated canonical commits",
+      "packages/state/chat_window_turns_tests.blood#chat window turns: rebuilds on own structural/turn-only changes, unhinted recovery and missed predecessors",
+      "packages/state/chat_window_image_tests.blood#chat window timeline: keeps tool calls reading user-attached images inside the tool group",
+      "packages/state/chat_window_image_tests.blood#chat window timeline: groups consecutive standalone image tool calls into an image_group mosaic",
+      "packages/state/chat_window_image_tests.blood#chat window timeline: regroups into image_group on incremental tail updates and drops removed user attachments",
+      "packages/state/chat_window_image_tests.blood#chat window timeline: folds adjacent in-progress image_view calls into the preceding image_group without folding lone pending calls",
+      "packages/state/chat_window_image_tests.blood#chat window timeline: reuses gallery attachment normalization and managed suffix rules",
+      "packages/state/chat_window_image_tests.blood#chat window timeline: delegates image-read target aliases, title verbs and result fallback to gallery parser",
+      "packages/state/chat_window_image_tests.blood#chat window timeline: reuses gallery inline candidate boundaries for whitespace data urls and svg",
+      "packages/state/chat_window_image_tests.blood#chat window timeline: enforces MCP App caps, binary validation and error gating",
+      "packages/state/chat_window_image_tests.blood#chat window timeline: validates video schemes, control characters and item types"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/chatPaneSelectors.test.ts": {
+        "digest": "207c4fb9264d62656d42137919eebbf905e7b92c03745a863e66f86dc8542a4b",
+        "cases": [
+          1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 34, 35, 36, 37, 38,
+          39, 40, 43, 44, 45, 46, 47, 48
+        ]
+      }
+    }
+  },
+  "chat-window-chatPathUtils-2-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/chat_window_path.blood"],
+    "checks": [
+      "packages/state/chat_window_path_tests.blood#chat window path: Windows path inside the project",
+      "packages/state/chat_window_path_tests.blood#chat window path: Windows path outside the project",
+      "packages/state/chat_window_path_tests.blood#chat window path: preserves an out-of-project network root",
+      "packages/state/chat_window_path_tests.blood#chat window path: relativizes a file within a network project root",
+      "packages/state/chat_window_path_tests.blood#chat window path: normalizes Windows project-absolute paths to project-relative paths",
+      "packages/state/chat_window_path_tests.blood#chat window path: normalizes POSIX project-absolute paths to project-relative paths",
+      "packages/state/chat_window_path_tests.blood#chat window path: normalizes POSIX file URIs to project-relative paths",
+      "packages/state/chat_window_path_tests.blood#chat window path: preserves out-of-project absolute POSIX paths for external-file editor routing",
+      "packages/state/chat_window_path_tests.blood#chat window path: preserves out-of-project file URIs as absolute paths",
+      "packages/state/chat_window_path_tests.blood#chat window path: normalizes WSL Linux paths to project-relative paths",
+      "packages/state/chat_window_path_tests.blood#chat window path: normalizes WSL UNC paths to project-relative paths",
+      "packages/state/chat_window_path_tests.blood#chat window path: removes the URL-style slash from Windows display paths",
+      "packages/state/chat_window_path_tests.blood#chat window path: relativizes a Windows worktree-absolute path to a project-relative path",
+      "packages/state/chat_window_path_tests.blood#chat window path: relativizes a POSIX project-absolute path",
+      "packages/state/chat_window_path_tests.blood#chat window path: WSL Linux path",
+      "packages/state/chat_window_path_tests.blood#chat window path: WSL UNC path",
+      "packages/state/chat_window_path_tests.blood#chat window path: keeps out-of-root Windows paths absolute with their original separators",
+      "packages/state/chat_window_path_tests.blood#chat window path: keeps out-of-root POSIX paths absolute",
+      "packages/state/chat_window_path_tests.blood#chat window path: passes already-relative paths through unchanged",
+      "packages/state/chat_window_path_tests.blood#chat window path: renders the working dir itself as a dot",
+      "packages/state/chat_window_path_tests.blood#chat window path boundary: rejects sibling-prefix roots and folds Windows case",
+      "packages/state/chat_window_path_tests.blood#chat window path boundary: strips trailing root slashes, repeated separators and ./",
+      "packages/state/chat_window_path_tests.blood#chat window path boundary: non-project WSL roots and network display stay absolute",
+      "packages/state/chat_window_path_tests.blood#chat window path malformed: empty, whitespace and broken file URIs stay bounded",
+      "packages/state/chat_window_path_tests.blood#chat window path file uri: normalizes encoded spaces, dot segments and localhost"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/chatPathUtils.test.ts": {
+        "digest": "72ad6a322feeaa615ed73ecd74f0e4afa60ac2a95785f49ad75f15c51eb39078",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+      }
+    }
+  },
+  "chat-window-toolCallWindowShift-3-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/chat_window_shift.blood"],
+    "checks": [
+      "packages/state/chat_window_shift_tests.blood#chat window shift: 13, 1",
+      "packages/state/chat_window_shift_tests.blood#chat window shift: 8, 1",
+      "packages/state/chat_window_shift_tests.blood#chat window shift: 10, 1",
+      "packages/state/chat_window_shift_tests.blood#chat window shift: 20, 1",
+      "packages/state/chat_window_shift_tests.blood#chat window shift: clamps out-of-range font sizes the same way the CSS vars do",
+      "packages/state/chat_window_shift_tests.blood#chat window shift: snaps to whole device pixels so composited text is not resampled",
+      "packages/state/chat_window_shift_tests.blood#chat window shift: caps the slide at 40fps-equivalent held samples instead of one per refresh",
+      "packages/state/chat_window_shift_tests.blood#chat window shift: bakes eased, device-pixel-aligned samples that settle at zero",
+      "packages/state/chat_window_shift_tests.blood#chat window shift: slides the viewport by one baked pitch and fades the dropped row",
+      "packages/state/chat_window_shift_tests.blood#chat window shift: keeps the in-flow row count constant so the group height cannot change",
+      "packages/state/chat_window_shift_tests.blood#chat window shift: rewinds one preallocated animation pair across a burst instead of allocating",
+      "packages/state/chat_window_shift_tests.blood#chat window shift: releases the ghost and the clip when the slide finishes",
+      "packages/state/chat_window_shift_tests.blood#chat window shift: snaps when disabled, and tears the rig down so no layer is held",
+      "packages/state/chat_window_shift_tests.blood#chat window shift: resumes cleanly after a disabled stretch",
+      "packages/state/chat_window_shift_tests.blood#chat window shift: does not animate a growing window",
+      "packages/state/chat_window_shift_tests.blood#chat window shift: does not animate a multi-row jump collapsed into one commit",
+      "packages/state/chat_window_shift_tests.blood#chat window shift: does not animate when the window content is replaced wholesale",
+      "packages/state/chat_window_shift_tests.blood#chat window shift: rebuilds the rig when the baked pitch changes with the font size",
+      "packages/state/chat_window_shift_tests.blood#chat window shift: drops the ghost and cancels animations on dispose",
+      "packages/state/chat_window_shift_tests.blood#chat window shift: tears the rig down once the group goes idle",
+      "packages/state/chat_window_shift_tests.blood#chat window shift: emits ghost mount and reparent effects while leaving viewport rows untouched",
+      "packages/state/chat_window_shift_tests.blood#chat window shift: finish releases ghost children and clip through effects"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/toolCallWindowShift.test.ts": {
+        "digest": "b0c95cd284e88682aaee3655df5a79e77b77ffefac838a7e8d3c38288edec318",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+      }
+    }
+  },
+  "chat-window-toolCallWindowShift-3-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": ["packages/state/chat_window_shift.blood"],
+    "checks": [
+      "packages/state/chat_window_shift_tests.blood#chat window shift: 13, 1",
+      "packages/state/chat_window_shift_tests.blood#chat window shift: 8, 1",
+      "packages/state/chat_window_shift_tests.blood#chat window shift: 10, 1",
+      "packages/state/chat_window_shift_tests.blood#chat window shift: 20, 1",
+      "packages/state/chat_window_shift_tests.blood#chat window shift: clamps out-of-range font sizes the same way the CSS vars do",
+      "packages/state/chat_window_shift_tests.blood#chat window shift: snaps to whole device pixels so composited text is not resampled",
+      "packages/state/chat_window_shift_tests.blood#chat window shift: caps the slide at 40fps-equivalent held samples instead of one per refresh",
+      "packages/state/chat_window_shift_tests.blood#chat window shift: bakes eased, device-pixel-aligned samples that settle at zero",
+      "packages/state/chat_window_shift_tests.blood#chat window shift: slides the viewport by one baked pitch and fades the dropped row",
+      "packages/state/chat_window_shift_tests.blood#chat window shift: keeps the in-flow row count constant so the group height cannot change",
+      "packages/state/chat_window_shift_tests.blood#chat window shift: rewinds one preallocated animation pair across a burst instead of allocating",
+      "packages/state/chat_window_shift_tests.blood#chat window shift: releases the ghost and the clip when the slide finishes",
+      "packages/state/chat_window_shift_tests.blood#chat window shift: snaps when disabled, and tears the rig down so no layer is held",
+      "packages/state/chat_window_shift_tests.blood#chat window shift: resumes cleanly after a disabled stretch",
+      "packages/state/chat_window_shift_tests.blood#chat window shift: does not animate a growing window",
+      "packages/state/chat_window_shift_tests.blood#chat window shift: does not animate a multi-row jump collapsed into one commit",
+      "packages/state/chat_window_shift_tests.blood#chat window shift: does not animate when the window content is replaced wholesale",
+      "packages/state/chat_window_shift_tests.blood#chat window shift: rebuilds the rig when the baked pitch changes with the font size",
+      "packages/state/chat_window_shift_tests.blood#chat window shift: drops the ghost and cancels animations on dispose",
+      "packages/state/chat_window_shift_tests.blood#chat window shift: tears the rig down once the group goes idle",
+      "packages/state/chat_window_shift_tests.blood#chat window shift: emits ghost mount and reparent effects while leaving viewport rows untouched",
+      "packages/state/chat_window_shift_tests.blood#chat window shift: finish releases ghost children and clip through effects"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/toolCallWindowShift.test.ts": {
+        "digest": "b0c95cd284e88682aaee3655df5a79e77b77ffefac838a7e8d3c38288edec318",
+        "cases": [9, 10]
+      }
+    }
+  },
+  "text-window-longPlainText-1-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/text_window_policy.blood"],
+    "checks": [
+      "packages/state/text_window_policy_tests.blood#only pairs appends to a windowed reply, including split Markdown openers"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/longPlainText.test.ts": {
+        "digest": "dec1dd77bc34f4542b548c79b33dfa5210a1e3810992663490df910aa7c35510",
+        "cases": [1]
+      }
+    }
+  },
+  "text-window-longPlainText-2-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/text_window_policy.blood"],
+    "checks": ["packages/state/text_window_policy_tests.blood#an empty string"],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/longPlainText.test.ts": {
+        "digest": "dec1dd77bc34f4542b548c79b33dfa5210a1e3810992663490df910aa7c35510",
+        "cases": [2]
+      }
+    }
+  },
+  "text-window-longPlainText-3-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/text_window_policy.blood"],
+    "checks": [
+      "packages/state/text_window_policy_tests.blood#plain text just below the window threshold"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/longPlainText.test.ts": {
+        "digest": "dec1dd77bc34f4542b548c79b33dfa5210a1e3810992663490df910aa7c35510",
+        "cases": [3]
+      }
+    }
+  },
+  "text-window-longPlainText-4-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/text_window_policy.blood"],
+    "checks": [
+      "packages/state/text_window_policy_tests.blood#plain text exactly at the window threshold"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/longPlainText.test.ts": {
+        "digest": "dec1dd77bc34f4542b548c79b33dfa5210a1e3810992663490df910aa7c35510",
+        "cases": [4]
+      }
+    }
+  },
+  "text-window-longPlainText-5-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/text_window_policy.blood"],
+    "checks": [
+      "packages/state/text_window_policy_tests.blood#plain text just above the window threshold"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/longPlainText.test.ts": {
+        "digest": "dec1dd77bc34f4542b548c79b33dfa5210a1e3810992663490df910aa7c35510",
+        "cases": [5]
+      }
+    }
+  },
+  "text-window-longPlainText-6-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/text_window_policy.blood"],
+    "checks": [
+      "packages/state/text_window_policy_tests.blood#text at the threshold with a formatting character"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/longPlainText.test.ts": {
+        "digest": "dec1dd77bc34f4542b548c79b33dfa5210a1e3810992663490df910aa7c35510",
+        "cases": [6]
+      }
+    }
+  },
+  "text-window-longPlainText-7-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/text_window_policy.blood"],
+    "checks": [
+      "packages/state/text_window_policy_tests.blood#text at the threshold ending in a link opener"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/longPlainText.test.ts": {
+        "digest": "dec1dd77bc34f4542b548c79b33dfa5210a1e3810992663490df910aa7c35510",
+        "cases": [7]
+      }
+    }
+  },
+  "text-window-longPlainText-8-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/text_window_policy.blood"],
+    "checks": [
+      "packages/state/text_window_policy_tests.blood#text at the threshold ending in an image opener"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/longPlainText.test.ts": {
+        "digest": "dec1dd77bc34f4542b548c79b33dfa5210a1e3810992663490df910aa7c35510",
+        "cases": [8]
+      }
+    }
+  },
+  "text-window-longPlainText-9-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/text_window_policy.blood"],
+    "checks": [
+      "packages/state/text_window_policy_tests.blood#astral characters without formatting"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/longPlainText.test.ts": {
+        "digest": "dec1dd77bc34f4542b548c79b33dfa5210a1e3810992663490df910aa7c35510",
+        "cases": [9]
+      }
+    }
+  },
+  "text-window-longPlainText-10-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/text_window_policy.blood"],
+    "checks": [
+      "packages/state/text_window_policy_tests.blood#short text without a previous inspection"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/longPlainText.test.ts": {
+        "digest": "dec1dd77bc34f4542b548c79b33dfa5210a1e3810992663490df910aa7c35510",
+        "cases": [10]
+      }
+    }
+  },
+  "text-window-longPlainText-11-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/text_window_policy.blood"],
+    "checks": [
+      "packages/state/text_window_policy_tests.blood#plain text below the window threshold without a previous inspection"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/longPlainText.test.ts": {
+        "digest": "dec1dd77bc34f4542b548c79b33dfa5210a1e3810992663490df910aa7c35510",
+        "cases": [11]
+      }
+    }
+  },
+  "text-window-longPlainText-12-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/text_window_policy.blood"],
+    "checks": [
+      "packages/state/text_window_policy_tests.blood#long plain text without a previous inspection"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/longPlainText.test.ts": {
+        "digest": "dec1dd77bc34f4542b548c79b33dfa5210a1e3810992663490df910aa7c35510",
+        "cases": [12]
+      }
+    }
+  },
+  "text-window-longPlainText-13-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/text_window_policy.blood"],
+    "checks": [
+      "packages/state/text_window_policy_tests.blood#long formatted text without a previous inspection"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/longPlainText.test.ts": {
+        "digest": "dec1dd77bc34f4542b548c79b33dfa5210a1e3810992663490df910aa7c35510",
+        "cases": [13]
+      }
+    }
+  },
+  "text-window-longPlainText-14-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/text_window_policy.blood"],
+    "checks": [
+      "packages/state/text_window_policy_tests.blood#a completed stream rechecks appended formatting"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/longPlainText.test.ts": {
+        "digest": "dec1dd77bc34f4542b548c79b33dfa5210a1e3810992663490df910aa7c35510",
+        "cases": [14]
+      }
+    }
+  },
+  "text-window-longPlainText-15-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/text_window_policy.blood"],
+    "checks": [
+      "packages/state/text_window_policy_tests.blood#a completed stream rechecks a mid-content formatting mark"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/longPlainText.test.ts": {
+        "digest": "dec1dd77bc34f4542b548c79b33dfa5210a1e3810992663490df910aa7c35510",
+        "cases": [15]
+      }
+    }
+  },
+  "text-window-longPlainText-16-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/text_window_policy.blood"],
+    "checks": [
+      "packages/state/text_window_policy_tests.blood#a shorter replacement gets a full check"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/longPlainText.test.ts": {
+        "digest": "dec1dd77bc34f4542b548c79b33dfa5210a1e3810992663490df910aa7c35510",
+        "cases": [16]
+      }
+    }
+  },
+  "text-window-longPlainText-17-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/text_window_policy.blood"],
+    "checks": [
+      "packages/state/text_window_policy_tests.blood#a same-length replacement gets a full check"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/longPlainText.test.ts": {
+        "digest": "dec1dd77bc34f4542b548c79b33dfa5210a1e3810992663490df910aa7c35510",
+        "cases": [17]
+      }
+    }
+  },
+  "text-window-longPlainText-18-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/text_window_policy.blood"],
+    "checks": ["packages/state/text_window_policy_tests.blood#a replaced prefix gets a full check"],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/longPlainText.test.ts": {
+        "digest": "dec1dd77bc34f4542b548c79b33dfa5210a1e3810992663490df910aa7c35510",
+        "cases": [18]
+      }
+    }
+  },
+  "text-window-longPlainText-19-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/text_window_policy.blood"],
+    "checks": [
+      "packages/state/text_window_policy_tests.blood#a replaced boundary window gets a full check"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/longPlainText.test.ts": {
+        "digest": "dec1dd77bc34f4542b548c79b33dfa5210a1e3810992663490df910aa7c35510",
+        "cases": [19]
+      }
+    }
+  },
+  "text-window-longPlainText-20-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/text_window_policy.blood"],
+    "checks": [
+      "packages/state/text_window_policy_tests.blood#growth past the window threshold gets a full check"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/longPlainText.test.ts": {
+        "digest": "dec1dd77bc34f4542b548c79b33dfa5210a1e3810992663490df910aa7c35510",
+        "cases": [20]
+      }
+    }
+  },
+  "text-window-longPlainText-21-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/text_window_policy.blood"],
+    "checks": [
+      "packages/state/text_window_policy_tests.blood#growth across the periodic recheck boundary"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/longPlainText.test.ts": {
+        "digest": "dec1dd77bc34f4542b548c79b33dfa5210a1e3810992663490df910aa7c35510",
+        "cases": [21]
+      }
+    }
+  },
+  "text-window-longPlainText-22-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/text_window_policy.blood"],
+    "checks": [
+      "packages/state/text_window_policy_tests.blood#growth across the periodic boundary rechecks a changed middle"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/longPlainText.test.ts": {
+        "digest": "dec1dd77bc34f4542b548c79b33dfa5210a1e3810992663490df910aa7c35510",
+        "cases": [22]
+      }
+    }
+  },
+  "text-window-longPlainText-23-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/text_window_policy.blood"],
+    "checks": [
+      "packages/state/text_window_policy_tests.blood#growth inside the same recheck window skips the full check"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/longPlainText.test.ts": {
+        "digest": "dec1dd77bc34f4542b548c79b33dfa5210a1e3810992663490df910aa7c35510",
+        "cases": [23]
+      }
+    }
+  },
+  "text-window-longPlainText-24-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/text_window_policy.blood"],
+    "checks": ["packages/state/text_window_policy_tests.blood#a clean append to a plain stream"],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/longPlainText.test.ts": {
+        "digest": "dec1dd77bc34f4542b548c79b33dfa5210a1e3810992663490df910aa7c35510",
+        "cases": [24]
+      }
+    }
+  },
+  "text-window-longPlainText-25-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/text_window_policy.blood"],
+    "checks": [
+      "packages/state/text_window_policy_tests.blood#an append with formatting in the new suffix"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/longPlainText.test.ts": {
+        "digest": "dec1dd77bc34f4542b548c79b33dfa5210a1e3810992663490df910aa7c35510",
+        "cases": [25]
+      }
+    }
+  },
+  "text-window-longPlainText-26-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/text_window_policy.blood"],
+    "checks": [
+      "packages/state/text_window_policy_tests.blood#a non-plain stream stays non-plain on append"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/longPlainText.test.ts": {
+        "digest": "dec1dd77bc34f4542b548c79b33dfa5210a1e3810992663490df910aa7c35510",
+        "cases": [26]
+      }
+    }
+  },
+  "text-window-longPlainText-27-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/text_window_policy.blood"],
+    "checks": [
+      "packages/state/text_window_policy_tests.blood#a formatting mark in the unchecked middle of an append (today: plain)"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/longPlainText.test.ts": {
+        "digest": "dec1dd77bc34f4542b548c79b33dfa5210a1e3810992663490df910aa7c35510",
+        "cases": [27]
+      }
+    }
+  },
+  "text-window-longPlainText-28-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/text_window_slice.blood"],
+    "checks": ["packages/state/text_window_slice_tests.blood#empty text"],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/longPlainText.test.ts": {
+        "digest": "dec1dd77bc34f4542b548c79b33dfa5210a1e3810992663490df910aa7c35510",
+        "cases": [28]
+      }
+    }
+  },
+  "text-window-longPlainText-29-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/text_window_slice.blood"],
+    "checks": ["packages/state/text_window_slice_tests.blood#a negative end"],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/longPlainText.test.ts": {
+        "digest": "dec1dd77bc34f4542b548c79b33dfa5210a1e3810992663490df910aa7c35510",
+        "cases": [29]
+      }
+    }
+  },
+  "text-window-longPlainText-30-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/text_window_slice.blood"],
+    "checks": ["packages/state/text_window_slice_tests.blood#an end of zero"],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/longPlainText.test.ts": {
+        "digest": "dec1dd77bc34f4542b548c79b33dfa5210a1e3810992663490df910aa7c35510",
+        "cases": [30]
+      }
+    }
+  },
+  "text-window-longPlainText-31-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/text_window_slice.blood"],
+    "checks": ["packages/state/text_window_slice_tests.blood#text shorter than the window"],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/longPlainText.test.ts": {
+        "digest": "dec1dd77bc34f4542b548c79b33dfa5210a1e3810992663490df910aa7c35510",
+        "cases": [31]
+      }
+    }
+  },
+  "text-window-longPlainText-32-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/text_window_slice.blood"],
+    "checks": ["packages/state/text_window_slice_tests.blood#text exactly window-sized"],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/longPlainText.test.ts": {
+        "digest": "dec1dd77bc34f4542b548c79b33dfa5210a1e3810992663490df910aa7c35510",
+        "cases": [32]
+      }
+    }
+  },
+  "text-window-longPlainText-33-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/text_window_slice.blood"],
+    "checks": ["packages/state/text_window_slice_tests.blood#text longer than the window"],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/longPlainText.test.ts": {
+        "digest": "dec1dd77bc34f4542b548c79b33dfa5210a1e3810992663490df910aa7c35510",
+        "cases": [33]
+      }
+    }
+  },
+  "text-window-longPlainText-34-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/text_window_slice.blood"],
+    "checks": ["packages/state/text_window_slice_tests.blood#an end inside a long text"],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/longPlainText.test.ts": {
+        "digest": "dec1dd77bc34f4542b548c79b33dfa5210a1e3810992663490df910aa7c35510",
+        "cases": [34]
+      }
+    }
+  },
+  "text-window-longPlainText-35-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/text_window_slice.blood"],
+    "checks": ["packages/state/text_window_slice_tests.blood#an end beyond the text"],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/longPlainText.test.ts": {
+        "digest": "dec1dd77bc34f4542b548c79b33dfa5210a1e3810992663490df910aa7c35510",
+        "cases": [35]
+      }
+    }
+  },
+  "text-window-longPlainText-36-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/text_window_slice.blood"],
+    "checks": ["packages/state/text_window_slice_tests.blood#a surrogate pair at the window start"],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/longPlainText.test.ts": {
+        "digest": "dec1dd77bc34f4542b548c79b33dfa5210a1e3810992663490df910aa7c35510",
+        "cases": [36]
+      }
+    }
+  },
+  "text-window-longPlainText-37-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/text_window_slice.blood"],
+    "checks": [
+      "packages/state/text_window_slice_tests.blood#a surrogate pair just inside the window start"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/longPlainText.test.ts": {
+        "digest": "dec1dd77bc34f4542b548c79b33dfa5210a1e3810992663490df910aa7c35510",
+        "cases": [37]
+      }
+    }
+  },
+  "text-window-longPlainText-38-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": ["packages/state/text_window_slice.blood"],
+    "checks": [
+      "packages/state/text_window_slice_tests.blood#an end inside a surrogate pair (today: lone trailing surrogate)"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/longPlainText.test.ts": {
+        "digest": "dec1dd77bc34f4542b548c79b33dfa5210a1e3810992663490df910aa7c35510",
+        "cases": [38]
+      }
+    }
+  },
+  "prose-policy-chatLinkLabel-1-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/prose_policy_links.blood"],
+    "checks": [
+      "packages/state/prose_policy_links_tests.blood#fallback link labels format known URLs and path segments"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/chatLinkLabel.test.ts": {
+        "digest": "ddc974ad3c10b37c07a48c8206e475b944d4b87d7b28afd9dc37aa5d8dd1f3ec",
+        "cases": [1]
+      }
+    }
+  },
+  "prose-policy-chatLinkLabel-2-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/prose_policy_links.blood"],
+    "checks": [
+      "packages/state/prose_policy_links_tests.blood#fallback link labels ignore malformed GitHub and GitLab identifiers"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/chatLinkLabel.test.ts": {
+        "digest": "ddc974ad3c10b37c07a48c8206e475b944d4b87d7b28afd9dc37aa5d8dd1f3ec",
+        "cases": [2, 3, 4]
+      }
+    }
+  },
+  "prose-policy-chatLinkLabel-3-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/prose_policy_links.blood"],
+    "checks": [
+      "packages/state/prose_policy_links_tests.blood#resolved link labels put GitHub item numbers before cleaned page titles"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/chatLinkLabel.test.ts": {
+        "digest": "ddc974ad3c10b37c07a48c8206e475b944d4b87d7b28afd9dc37aa5d8dd1f3ec",
+        "cases": [5, 6, 7]
+      }
+    }
+  },
+  "prose-policy-chatLinkLabel-4-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/prose_policy_links.blood"],
+    "checks": [
+      "packages/state/prose_policy_links_tests.blood#a short title on a GitHub repository link falls back to the repository"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/chatLinkLabel.test.ts": {
+        "digest": "ddc974ad3c10b37c07a48c8206e475b944d4b87d7b28afd9dc37aa5d8dd1f3ec",
+        "cases": [8]
+      }
+    }
+  },
+  "prose-policy-chatLinkLabel-5-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/prose_policy_links.blood"],
+    "checks": [
+      "packages/state/prose_policy_links_tests.blood#other informative page titles stay unchanged"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/chatLinkLabel.test.ts": {
+        "digest": "ddc974ad3c10b37c07a48c8206e475b944d4b87d7b28afd9dc37aa5d8dd1f3ec",
+        "cases": [9]
+      }
+    }
+  },
+  "prose-policy-chatLinkLabel-6-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/prose_policy_links.blood"],
+    "checks": [
+      "packages/state/prose_policy_links_tests.blood#missing and too generic page titles fall back to the link label"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/chatLinkLabel.test.ts": {
+        "digest": "ddc974ad3c10b37c07a48c8206e475b944d4b87d7b28afd9dc37aa5d8dd1f3ec",
+        "cases": [10, 11]
+      }
+    }
+  },
+  "prose-policy-chatLinkLabel-7-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/prose_policy_links.blood"],
+    "checks": [
+      "packages/state/prose_policy_links_tests.blood#shouldResolveChatLinkTitle resolves bare GitHub references"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/chatLinkLabel.test.ts": {
+        "digest": "ddc974ad3c10b37c07a48c8206e475b944d4b87d7b28afd9dc37aa5d8dd1f3ec",
+        "cases": [12]
+      }
+    }
+  },
+  "prose-policy-chatLinkLabel-8-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/prose_policy_links.blood"],
+    "checks": [
+      "packages/state/prose_policy_links_tests.blood#shouldResolveChatLinkTitle keeps the author's label"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/chatLinkLabel.test.ts": {
+        "digest": "ddc974ad3c10b37c07a48c8206e475b944d4b87d7b28afd9dc37aa5d8dd1f3ec",
+        "cases": [13]
+      }
+    }
+  },
+  "prose-policy-ordinaryPlainProse-9-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/prose_policy_plain.blood",
+      "packages/state/prose_policy_unicode.blood"
+    ],
+    "checks": [
+      "packages/state/prose_policy_plain_tests.blood#accepts the verbatim paragraph fixtures"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/ordinaryPlainProse.test.ts": {
+        "digest": "9659fa229f2b11284479af9e770cd0468b72491ad52e18ac866810e8af0cc6de",
+        "cases": [1]
+      }
+    }
+  },
+  "prose-policy-ordinaryPlainProse-10-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/prose_policy_plain.blood",
+      "packages/state/prose_policy_unicode.blood"
+    ],
+    "checks": [
+      "packages/state/prose_policy_plain_tests.blood#falls back for syntax, structural whitespace or ambiguity fixtures"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/ordinaryPlainProse.test.ts": {
+        "digest": "9659fa229f2b11284479af9e770cd0468b72491ad52e18ac866810e8af0cc6de",
+        "cases": [2]
+      }
+    }
+  },
+  "prose-policy-ordinaryPlainProse-11-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/prose_policy_plain.blood",
+      "packages/state/prose_policy_unicode.blood"
+    ],
+    "checks": [
+      "packages/state/prose_policy_plain_tests.blood#bounds scans by the current UTF-16 length"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/ordinaryPlainProse.test.ts": {
+        "digest": "9659fa229f2b11284479af9e770cd0468b72491ad52e18ac866810e8af0cc6de",
+        "cases": [3]
+      }
+    }
+  },
+  "prose-policy-ordinaryPlainProse-12-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/prose_policy_plain.blood",
+      "packages/state/prose_policy_unicode.blood"
+    ],
+    "checks": [
+      "packages/state/prose_policy_plain_tests.blood#accepts every lone surrogate verbatim, including interior positions and trailing spaces"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/ordinaryPlainProse.test.ts": {
+        "digest": "9659fa229f2b11284479af9e770cd0468b72491ad52e18ac866810e8af0cc6de",
+        "cases": [4]
+      }
+    }
+  },
+  "prose-policy-ordinaryPlainProse-13-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/prose_policy_plain.blood",
+      "packages/state/prose_policy_unicode.blood"
+    ],
+    "checks": [
+      "packages/state/prose_policy_plain_tests.blood#accepts every UTF-16 prefix including malformed snapshots"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/ordinaryPlainProse.test.ts": {
+        "digest": "9659fa229f2b11284479af9e770cd0468b72491ad52e18ac866810e8af0cc6de",
+        "cases": [5]
+      }
+    }
+  },
+  "prose-policy-ordinaryPlainProse-14-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/prose_policy_plain.blood",
+      "packages/state/prose_policy_unicode.blood"
+    ],
+    "checks": [
+      "packages/state/prose_policy_plain_tests.blood#rejects space + leading lone surrogate and trailing lone surrogate + two spaces"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/ordinaryPlainProse.test.ts": {
+        "digest": "9659fa229f2b11284479af9e770cd0468b72491ad52e18ac866810e8af0cc6de",
+        "cases": [6, 7]
+      }
+    }
+  },
+  "prose-policy-ordinaryPlainProse-15-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/prose_policy_plain.blood",
+      "packages/state/prose_policy_unicode.blood"
+    ],
+    "checks": [
+      "packages/state/prose_policy_plain_tests.blood#rejects one appended ASCII space and three appended ASCII spaces"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/ordinaryPlainProse.test.ts": {
+        "digest": "9659fa229f2b11284479af9e770cd0468b72491ad52e18ac866810e8af0cc6de",
+        "cases": [8, 9]
+      }
+    }
+  },
+  "prose-policy-ordinaryPlainProse-16-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/prose_policy_plain.blood",
+      "packages/state/prose_policy_unicode.blood"
+    ],
+    "checks": [
+      "packages/state/prose_policy_plain_tests.blood#rechecks a streamed prefix and its completion"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/ordinaryPlainProse.test.ts": {
+        "digest": "9659fa229f2b11284479af9e770cd0468b72491ad52e18ac866810e8af0cc6de",
+        "cases": [10]
+      }
+    }
+  },
+  "prose-policy-ordinaryPlainProse-17-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/prose_policy_plain.blood",
+      "packages/state/prose_policy_unicode.blood"
+    ],
+    "checks": [
+      "packages/state/prose_policy_plain_tests.blood#checks replacements even when a longer snapshot keeps the old prefix and suffix"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/ordinaryPlainProse.test.ts": {
+        "digest": "9659fa229f2b11284479af9e770cd0468b72491ad52e18ac866810e8af0cc6de",
+        "cases": [11]
+      }
+    }
+  },
+  "prose-policy-ordinaryPlainProse-18-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/prose_policy_plain.blood",
+      "packages/state/prose_policy_unicode.blood"
+    ],
+    "checks": [
+      "packages/state/prose_policy_plain_tests.blood#rechecks interior surrogate replacements and repairs without weakening guards"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/ordinaryPlainProse.test.ts": {
+        "digest": "9659fa229f2b11284479af9e770cd0468b72491ad52e18ac866810e8af0cc6de",
+        "cases": [12]
+      }
+    }
+  },
+  "prose-policy-ordinaryPlainProse-19-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/prose_policy_plain.blood",
+      "packages/state/prose_policy_unicode.blood"
+    ],
+    "checks": [
+      "packages/state/prose_policy_plain_tests.blood#rejects unfinished and completed strikethrough"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/ordinaryPlainProse.test.ts": {
+        "digest": "9659fa229f2b11284479af9e770cd0468b72491ad52e18ac866810e8af0cc6de",
+        "cases": [13]
+      }
+    }
+  },
+  "prose-policy-ItemMarkdown-20-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/prose_policy_markdown.blood"],
+    "checks": [
+      "packages/state/prose_policy_markdown_tests.blood#keeps an unbroken plain stream on the inexpensive renderer",
+      "packages/state/prose_policy_markdown_tests.blood#retains live Markdown for links, paths, math, and multiline content"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/ItemMarkdown.test.ts": {
+        "digest": "cd177ec7c6a8b719c8ea716fb8481bae3a671f755984578bc206bd003d47b225",
+        "cases": [1, 2]
+      }
+    }
+  },
+  "prose-policy-ItemMarkdown-21-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/prose_policy_markdown.blood"],
+    "checks": [
+      "packages/state/prose_policy_markdown_tests.blood#preserves text and completed chunk boundaries across appends",
+      "packages/state/prose_policy_markdown_tests.blood#keeps a surrogate pair in one chunk"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/ItemMarkdown.test.ts": {
+        "digest": "cd177ec7c6a8b719c8ea716fb8481bae3a671f755984578bc206bd003d47b225",
+        "cases": [3, 4]
+      }
+    }
+  },
+  "prose-policy-ItemMarkdown-22-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/prose_policy_markdown.blood"],
+    "checks": [
+      "packages/state/prose_policy_markdown_tests.blood#preserves marker-free prefixes and repairs a closer once it arrives",
+      "packages/state/prose_policy_markdown_tests.blood#treats a two-backtick line as a closer inside a triple-backtick fence",
+      "packages/state/prose_policy_markdown_tests.blood#leaves two backticks alone outside code fences",
+      "packages/state/prose_policy_markdown_tests.blood#returns text unchanged when a properly closed fence precedes a bare two-backtick line"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/ItemMarkdown.test.ts": {
+        "digest": "cd177ec7c6a8b719c8ea716fb8481bae3a671f755984578bc206bd003d47b225",
+        "cases": [5, 6, 7, 15]
+      }
+    }
+  },
+  "prose-policy-ItemMarkdown-23-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/prose_policy_markdown.blood"],
+    "checks": [
+      "packages/state/prose_policy_markdown_tests.blood#preserves prose prefixes and normalizes a table appended during streaming",
+      "packages/state/prose_policy_markdown_tests.blood#expands a short separator to match a wider header",
+      "packages/state/prose_policy_markdown_tests.blood#truncates a long separator to match a narrower header",
+      "packages/state/prose_policy_markdown_tests.blood#preserves alignment markers when expanding",
+      "packages/state/prose_policy_markdown_tests.blood#leaves a well-formed table untouched",
+      "packages/state/prose_policy_markdown_tests.blood#does not touch separator-like lines inside a code fence",
+      "packages/state/prose_policy_markdown_tests.blood#preserves CRLF line endings"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/ItemMarkdown.test.ts": {
+        "digest": "cd177ec7c6a8b719c8ea716fb8481bae3a671f755984578bc206bd003d47b225",
+        "cases": [8, 9, 10, 11, 12, 13, 14]
+      }
+    }
+  },
+  "prose-policy-languageDetect-24-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/prose_policy_language.blood"],
+    "checks": [
+      "packages/state/prose_policy_language_tests.blood#normalizeHighlightLanguage maps markdown class names and aliases onto supported languages"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/languageDetect.test.ts": {
+        "digest": "586ed59563a24acab8a5263469103ec5e5d2df01444b979f63f5b192e61e60db",
+        "cases": [1, 2, 3, 4, 5, 6]
+      }
+    }
+  },
+  "prose-policy-languageDetect-25-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/prose_policy_language.blood"],
+    "checks": [
+      "packages/state/prose_policy_language_tests.blood#normalizeHighlightLanguage returns null for empty and unsupported language tokens"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/languageDetect.test.ts": {
+        "digest": "586ed59563a24acab8a5263469103ec5e5d2df01444b979f63f5b192e61e60db",
+        "cases": [7, 8, 9]
+      }
+    }
+  },
+  "prose-policy-languageDetect-26-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/prose_policy_language.blood"],
+    "checks": [
+      "packages/state/prose_policy_language_tests.blood#detectLanguageFromPath reuses the same normalization for file extensions"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/languageDetect.test.ts": {
+        "digest": "586ed59563a24acab8a5263469103ec5e5d2df01444b979f63f5b192e61e60db",
+        "cases": [10, 11, 12]
+      }
+    }
   }
 }

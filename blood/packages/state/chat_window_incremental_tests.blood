@@ -1,0 +1,166 @@
+namespace state
+
+priv fn cw_inc_test_large_store(thread_id: str, count: u64, hide_first: bool) -> ChatWindowStore {
+    let item_ids: Vec<str> = []
+    let map = Map.new<str, ChatWindowItem>()
+    for i in 0..count {
+        let id = "assistant-${i}"
+        item_ids.push(id.clone())
+        let item = ChatWindowItem { id: id.clone(), item_type: "assistant_message", state: "completed" }
+        item.streams.assistant_text = if hide_first && i == 0 { "" } else { id.clone() }
+        map.insert(id, item)
+    }
+    chat_window_store_with_thread(ChatWindowThreadRuntime {
+        thread_id: thread_id.clone(),
+        item_ids: item_ids,
+        items: map,
+        structural_version: 1
+    })
+}
+
+priv fn cw_inc_test_tool(id: str, name: str, state: str, status: str) -> ChatWindowItem {
+    ChatWindowItem {
+        id: id.clone(),
+        item_type: "tool_call",
+        state: state.clone(),
+        name: name.clone(),
+        status: status.clone()
+    }
+}
+
+test "chat window timeline: rebuilds only the live timeline tail across an item lifecycle" {
+    let store = cw_inc_test_large_store("incremental-tail", 256, false)
+    let cache = ChatWindowTimelineCache.new()
+    let initial = cache.timeline_entries(store, "incremental-tail", .None)
+    assert initial.entries.len() == 256
+    let first_identity = initial.entry_identities[0]
+    assert chat_window_apply_event(mut store, "incremental-tail", ChatWindowRuntimeEvent {
+        kind: "item.started",
+        item_id: "tool-live",
+        item_type: "tool_call",
+        payload: ChatWindowItemPatch { name: .Some("Read"), status: .Some("running") }
+    })
+    let started = cache.timeline_entries(store, "incremental-tail", .None)
+    assert started.incremental
+    assert started.entry_identities[0] == first_identity
+    assert started.reused_prefix_entries == 255
+    assert started.entries.len() == 257
+    assert started.entries[256].kind == "item" && started.entries[256].id == "tool-live"
+    assert chat_window_apply_event(mut store, "incremental-tail", ChatWindowRuntimeEvent {
+        kind: "item.updated",
+        item_id: "tool-live",
+        payload: ChatWindowItemPatch { name: .Some("Read src/app.ts"), status: .Some("running") }
+    })
+    let updated = cache.timeline_entries(store, "incremental-tail", .None)
+    assert updated.incremental
+    assert updated.entry_identities[0] == first_identity
+    assert updated.reused_prefix_entries == 255
+    assert updated.entries.len() == 257
+    assert updated.entries[256].kind == "item" && updated.entries[256].id == "tool-live"
+    assert chat_window_apply_event(mut store, "incremental-tail", ChatWindowRuntimeEvent {
+        kind: "item.completed",
+        item_id: "tool-live",
+        payload: ChatWindowItemPatch { status: .Some("success") }
+    })
+    let completed = cache.timeline_entries(store, "incremental-tail", .None)
+    assert completed.incremental
+    assert completed.entry_identities[0] == first_identity
+    assert completed.reused_prefix_entries == 255
+    assert completed.entries.len() == 257
+    assert completed.entries[256].kind == "item" && completed.entries[256].id == "tool-live"
+}
+
+test "chat window timeline: rebuilds a live parent row when an appended subagent child nests under it" {
+    let map = Map.new<str, ChatWindowItem>()
+    map.insert("tool-1", cw_inc_test_tool("tool-1", "Read", "completed", "success"))
+    map.insert("parent", cw_inc_test_tool("parent", "Custom tool", "started", "running"))
+    let item_ids: Vec<str> = ["tool-1", "parent"]
+    let store = chat_window_store_with_thread(ChatWindowThreadRuntime {
+        thread_id: "incremental-child",
+        item_ids: item_ids,
+        items: map,
+        structural_version: 1
+    })
+    let cache = ChatWindowTimelineCache.new()
+    let before = cache.timeline_entries(store, "incremental-child", .None)
+    assert before.entries.len() == 1
+    assert before.entries[0].kind == "tool_call_group"
+    assert before.entries[0].id == "tool-call-group:tool-1"
+    assert before.entries[0].item_ids.len() == 2
+    assert before.entries[0].item_ids[0] == "tool-1" && before.entries[0].item_ids[1] == "parent"
+    assert chat_window_apply_event(mut store, "incremental-child", ChatWindowRuntimeEvent {
+        kind: "item.started",
+        item_id: "child",
+        parent_item_id: "parent",
+        item_type: "assistant_message"
+    })
+    let after = cache.timeline_entries(store, "incremental-child", .None)
+    assert after.entries.len() == 2
+    assert after.entries[0].kind == "item" && after.entries[0].id == "tool-1"
+    assert after.entries[1].kind == "item" && after.entries[1].id == "parent"
+}
+
+test "chat window timeline: falls back to a full projection after skipping structural versions" {
+    let store = cw_inc_test_large_store("skipped-versions", 256, true)
+    let cache = ChatWindowTimelineCache.new()
+    let initial = cache.visible_item_ids(store, "skipped-versions", .None)
+    assert !initial.ids.contains("assistant-0")
+    assert chat_window_apply_event(mut store, "skipped-versions", ChatWindowRuntimeEvent {
+        kind: "item.updated",
+        item_id: "assistant-0",
+        payload: ChatWindowItemPatch { content: .Some([ChatWindowContentBlock { kind: "text", text: "now visible" }]) }
+    })
+    assert chat_window_apply_event(mut store, "skipped-versions", ChatWindowRuntimeEvent {
+        kind: "item.updated",
+        item_id: "assistant-255",
+        payload: ChatWindowItemPatch { content: .Some([ChatWindowContentBlock { kind: "text", text: "tail changed" }]) }
+    })
+    let after = cache.visible_item_ids(store, "skipped-versions", .None)
+    assert after.full_rebuild
+    assert after.ids.contains("assistant-0")
+}
+
+test "chat window timeline: recomputes child parents when an empty child is removed" {
+    let map = Map.new<str, ChatWindowItem>()
+    map.insert("tool-1", cw_inc_test_tool("tool-1", "Read", "completed", "success"))
+    map.insert("parent", cw_inc_test_tool("parent", "Custom tool", "completed", "success"))
+    let item_ids: Vec<str> = ["tool-1", "parent"]
+    let store = chat_window_store_with_thread(ChatWindowThreadRuntime {
+        thread_id: "removed-child",
+        item_ids: item_ids,
+        items: map,
+        structural_version: 1
+    })
+    let cache = ChatWindowTimelineCache.new()
+    let before = cache.timeline_entries(store, "removed-child", .None)
+    assert before.entries.len() == 1 && before.entries[0].kind == "tool_call_group"
+    assert chat_window_apply_event(mut store, "removed-child", ChatWindowRuntimeEvent {
+        kind: "item.started",
+        item_id: "child",
+        parent_item_id: "parent",
+        item_type: "reasoning"
+    })
+    let nested = cache.timeline_entries(store, "removed-child", .None)
+    assert nested.entries.len() == 2
+    assert nested.entries[0].kind == "item" && nested.entries[0].id == "tool-1"
+    assert nested.entries[1].kind == "item" && nested.entries[1].id == "parent"
+    assert chat_window_apply_event(mut store, "removed-child", ChatWindowRuntimeEvent {
+        kind: "item.completed",
+        item_id: "child"
+    })
+    let thread_opt = store.threads.get_cloned("removed-child")
+    let .Some(thread) = thread_opt else { assert false; return }
+    assert !thread.item_ids.contains("child")
+    assert !thread.items.contains("child")
+    assert thread.structural_version == 3
+    let hint_opt = thread.structural_hint.clone()
+    let .Some(hint) = hint_opt else { assert false; return }
+    assert hint.version == 3 && hint.item_ids.is_none()
+    let after = cache.timeline_entries(store, "removed-child", .None)
+    assert after.full_rebuild
+    assert after.entries.len() == 1
+    assert after.entries[0].kind == "tool_call_group"
+    assert after.entries[0].id == "tool-call-group:tool-1"
+    assert after.entries[0].item_ids.len() == 2
+    assert after.entries[0].item_ids[0] == "tool-1" && after.entries[0].item_ids[1] == "parent"
+}

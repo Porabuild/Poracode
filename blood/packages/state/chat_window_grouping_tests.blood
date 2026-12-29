@@ -1,0 +1,130 @@
+namespace state
+
+priv fn cw_grp_test_store(ids: [str], items: [ChatWindowItem]) -> ChatWindowStore {
+    let item_ids: Vec<str> = []
+    for id in ids { item_ids.push(id.clone()) }
+    let map = Map.new<str, ChatWindowItem>()
+    for item in items { map.insert(item.id.clone(), item.clone()) }
+    chat_window_store_with_thread(ChatWindowThreadRuntime {
+        thread_id: "t1",
+        item_ids: item_ids,
+        items: map,
+        structural_version: 0
+    })
+}
+
+priv fn cw_grp_test_reasoning(id: str, state: str, text: str) -> ChatWindowItem {
+    let item = ChatWindowItem { id: id.clone(), item_type: "reasoning", state: state.clone() }
+    item.streams.reasoning_text = text.clone()
+    item
+}
+
+priv fn cw_grp_test_assistant(id: str, text: str) -> ChatWindowItem {
+    let item = ChatWindowItem { id: id.clone(), item_type: "assistant_message", state: "completed" }
+    item.streams.assistant_text = text.clone()
+    item
+}
+
+priv fn cw_grp_test_tool(id: str, name: str) -> ChatWindowItem {
+    ChatWindowItem {
+        id: id.clone(),
+        item_type: "tool_call",
+        state: "completed",
+        name: name.clone(),
+        status: "success"
+    }
+}
+
+priv fn cw_grp_test_edit(id: str, path: str) -> ChatWindowItem {
+    ChatWindowItem {
+        id: id.clone(),
+        item_type: "file_change",
+        state: "completed",
+        payload_path: path.clone(),
+        payload_kind: "edit"
+    }
+}
+
+priv fn cw_grp_test_assert_entry(
+    entry: ChatWindowTimelineEntry,
+    kind: str,
+    id: str,
+    item_ids: [str],
+) {
+    assert entry.kind == kind
+    assert entry.id == id
+    assert entry.item_ids.len() == item_ids.len()
+    for i in 0..item_ids.len() { assert entry.item_ids[i] == item_ids[i] }
+}
+
+test "chat window timeline: folds reasoning into adjacent tool-call groups as glue" {
+    let store = cw_grp_test_store(
+        ["reasoning-1", "tool-1", "command-1", "assistant-1", "reasoning-2"],
+        [
+            cw_grp_test_reasoning("reasoning-1", "completed", "planning the change"),
+            cw_grp_test_tool("tool-1", "Viewing src/a.ts"),
+            ChatWindowItem { id: "command-1", item_type: "command_execution", state: "completed" },
+            cw_grp_test_assistant("assistant-1", "done"),
+            cw_grp_test_reasoning("reasoning-2", "updated", "wrapping up")
+        ]
+    )
+    let cache = ChatWindowTimelineCache.new()
+    let entries = cache.timeline_entries(store, "t1", .None)
+    assert entries.entries.len() == 3
+    cw_grp_test_assert_entry(entries.entries[0], "tool_call_group", "tool-call-group:reasoning-1", ["reasoning-1", "tool-1", "command-1"])
+    cw_grp_test_assert_entry(entries.entries[1], "item", "assistant-1", [])
+    cw_grp_test_assert_entry(entries.entries[2], "item", "reasoning-2", [])
+}
+
+test "chat window timeline: groups a lone tool call together with its surrounding thoughts" {
+    let store = cw_grp_test_store(
+        ["reasoning-1", "tool-1", "reasoning-2", "assistant-1"],
+        [
+            cw_grp_test_reasoning("reasoning-1", "completed", "planning"),
+            cw_grp_test_tool("tool-1", "Viewing src/a.ts"),
+            cw_grp_test_reasoning("reasoning-2", "completed", "reviewing"),
+            cw_grp_test_assistant("assistant-1", "done")
+        ]
+    )
+    let cache = ChatWindowTimelineCache.new()
+    let entries = cache.timeline_entries(store, "t1", .None)
+    assert entries.entries.len() == 2
+    cw_grp_test_assert_entry(entries.entries[0], "tool_call_group", "tool-call-group:reasoning-1", ["reasoning-1", "tool-1", "reasoning-2"])
+    cw_grp_test_assert_entry(entries.entries[1], "item", "assistant-1", [])
+}
+
+test "chat window timeline: groups same-file edits even when thoughts sit between them" {
+    let store = cw_grp_test_store(
+        ["edit-1", "reasoning-1", "edit-2", "reasoning-2", "edit-3", "assistant-1"],
+        [
+            cw_grp_test_edit("edit-1", "src/ComposerAddMenu.tsx"),
+            cw_grp_test_reasoning("reasoning-1", "completed", "Now update the mobile section."),
+            cw_grp_test_edit("edit-2", "src/ComposerAddMenu.tsx"),
+            cw_grp_test_reasoning("reasoning-2", "completed", "Now update the desktop submenu."),
+            cw_grp_test_edit("edit-3", "src/ComposerAddMenu.tsx"),
+            cw_grp_test_assistant("assistant-1", "done")
+        ]
+    )
+    let cache = ChatWindowTimelineCache.new()
+    let entries = cache.timeline_entries(store, "t1", .None)
+    assert entries.entries.len() == 2
+    cw_grp_test_assert_entry(entries.entries[0], "tool_call_group", "tool-call-group:edit-1", ["edit-1", "reasoning-1", "edit-2", "reasoning-2", "edit-3"])
+    cw_grp_test_assert_entry(entries.entries[1], "item", "assistant-1", [])
+}
+
+test "chat window timeline: still groups consecutive same-file edits with no intervening items" {
+    let store = cw_grp_test_store(
+        ["edit-1", "edit-2", "edit-3", "assistant-1"],
+        [
+            cw_grp_test_edit("edit-1", "src/ComposerAddMenu.tsx"),
+            cw_grp_test_edit("edit-2", "src/ComposerAddMenu.tsx"),
+            cw_grp_test_edit("edit-3", "src/ComposerAddMenu.tsx"),
+            cw_grp_test_assistant("assistant-1", "done")
+        ]
+    )
+    let cache = ChatWindowTimelineCache.new()
+    let entries = cache.timeline_entries(store, "t1", .None)
+    assert entries.entries.len() == 2
+    cw_grp_test_assert_entry(entries.entries[0], "tool_call_group", "tool-call-group:edit-1", ["edit-1", "edit-2", "edit-3"])
+    cw_grp_test_assert_entry(entries.entries[1], "item", "assistant-1", [])
+}

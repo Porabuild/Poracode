@@ -1,0 +1,52 @@
+/// Bounded raw-text page selection for long chat items. Offsets count UTF-16
+/// code units, while the returned text is a valid UTF-8 slice of the source.
+namespace state
+
+/// One bounded presentation page; `[start, end)` are UTF-16 code-unit offsets
+/// into the canonical source, which remains untouched for copy and search.
+pub struct TextWindowPlainSlice {
+    pub start: u64 = 0
+    pub end: u64 = 0
+    pub text: str = ""
+}
+
+/// Return at most one 8192-unit window ending at `requested_end`. A low
+/// surrogate at the start is included by stepping back one unit. If the
+/// requested end splits a surrogate pair, the exact offset is preserved and
+/// the unpaired high surrogate is rendered as U+FFFD because Blood strings are
+/// valid UTF-8; the canonical full message is never modified.
+pub fn text_window_plain_text_window(text: str, requested_end: i64) -> TextWindowPlainSlice {
+    if requested_end <= 0 {
+        return TextWindowPlainSlice { start: 0, end: 0, text: "" }
+    }
+    let total = protocol.utf16_len(text)
+    let end = std.num.min(total, requested_end.to_u64())
+    let raw_start = if end > TEXT_WINDOW_PLAIN_TEXT_WINDOW_CHARS {
+        end - TEXT_WINDOW_PLAIN_TEXT_WINDOW_CHARS
+    } else {
+        0u64
+    }
+    let start = raw_start
+    let start_byte = 0u64
+    if raw_start > 0 {
+        match protocol.byte_offset(text, raw_start) {
+            .Some(offset) => { start_byte = offset }
+            .None => {
+                start = raw_start - 1
+                start_byte = protocol.byte_offset(text, start) ?? 0
+            }
+        }
+    }
+    let end_byte = 0u64
+    let split_end = false
+    match protocol.byte_offset(text, end) {
+        .Some(offset) => { end_byte = offset }
+        .None => {
+            split_end = true
+            end_byte = protocol.byte_offset(text, end - 1) ?? 0
+        }
+    }
+    let out = text[start_byte..end_byte].clone()
+    if split_end { out.push_scalar(65533) }
+    TextWindowPlainSlice { start, end, text: out }
+}

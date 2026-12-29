@@ -1,0 +1,326 @@
+namespace state
+
+const PROSE_POLICY_PLAIN_TEXT_CHUNK_SIZE: u64 = 4096
+const PROSE_POLICY_MIN_WINDOWED_LENGTH: u64 = 8192
+
+priv struct ProsePolicyLine {
+    line: str = ""
+    body: str = ""
+    newline: str = ""
+}
+
+priv fn prose_policy_split_lines(text: str) -> Vec<ProsePolicyLine> {
+    let lines: Vec<ProsePolicyLine> = []
+    let n = text.len()
+    let start = 0u64
+    while start < n {
+        let i = start
+        while i < n && text.byte(i) != 10 && text.byte(i) != 13 { i += 1 }
+        let next = i
+        if i < n {
+            if text.byte(i) == 13 && i + 1 < n && text.byte(i + 1) == 10 {
+                next = i + 2
+            } else if text.byte(i) == 13 {
+                next = i + 1
+            } else {
+                next = i + 1
+            }
+        }
+        lines.push(ProsePolicyLine {
+            line: text[start..next].clone(),
+            body: text[start..i].clone(),
+            newline: text[i..next].clone()
+        })
+        start = next
+    }
+    move lines
+}
+
+/// Preserve the exact text while freezing each complete span on append.
+pub fn prose_policy_split_streaming_plain_text(text: str) -> Vec<str> {
+    let chunks: Vec<str> = []
+    let total = protocol.utf16_len(text)
+    let n = text.len()
+    let start_unit = 0u64
+    let start_byte = 0u64
+    while start_unit + PROSE_POLICY_PLAIN_TEXT_CHUNK_SIZE < total {
+        let hard_end = start_unit + PROSE_POLICY_PLAIN_TEXT_CHUNK_SIZE
+        let scan_unit = start_unit
+        let scan_byte = start_byte
+        let last_unit = start_unit
+        let last_byte = start_byte
+        let found_space = false
+        let space_unit = 0u64
+        let space_byte = 0u64
+        while scan_byte < n && scan_unit <= hard_end {
+            let step = std.text.decode_char(text, scan_byte)
+            let width = if step.c > 65535 { 2u64 } else { 1u64 }
+            last_unit = scan_unit
+            last_byte = scan_byte
+            if step.c == 32 {
+                found_space = true
+                space_unit = scan_unit
+                space_byte = scan_byte
+            }
+            if scan_unit == hard_end { break }
+            let next_unit = scan_unit + width
+            let next_byte = scan_byte + step.len
+            if next_unit <= hard_end {
+                last_unit = next_unit
+                last_byte = next_byte
+            }
+            scan_unit = next_unit
+            scan_byte = next_byte
+        }
+        let end_unit = start_unit
+        let end_byte = start_byte
+        if found_space && space_unit >= start_unit + PROSE_POLICY_PLAIN_TEXT_CHUNK_SIZE / 2 {
+            end_unit = space_unit + 1
+            end_byte = space_byte + 1
+        } else {
+            end_unit = last_unit
+            end_byte = last_byte
+        }
+        chunks.push(text[start_byte..end_byte].clone())
+        start_unit = end_unit
+        start_byte = end_byte
+    }
+    chunks.push(text[start_byte..n].clone())
+    move chunks
+}
+
+priv fn prose_policy_fence_start(body: str) -> bool {
+    let i = 0u64
+    while i < 3 && i < body.len() && body.byte(i) == 32 { i += 1 }
+    i + 3 <= body.len() && body.byte(i) == 96 && body.byte(i + 1) == 96 && body.byte(i + 2) == 96
+}
+
+priv fn prose_policy_js_space_tail(body: str, at: u64) -> bool {
+    let i = at
+    while i < body.len() {
+        let step = std.text.decode_char(body, i)
+        if !protocol.js_space(step.c) { return false }
+        i += step.len
+    }
+    true
+}
+
+priv fn prose_policy_fence_open(body: str) -> bool {
+    let i = 0u64
+    while i < 3 && i < body.len() && body.byte(i) == 32 { i += 1 }
+    if i + 3 > body.len() || body.byte(i) != 96 || body.byte(i + 1) != 96 ||
+        body.byte(i + 2) != 96 { return false }
+    let j = i + 3
+    while j < body.len() {
+        if body.byte(j) == 96 { return false }
+        j += 1
+    }
+    true
+}
+
+priv fn prose_policy_fence_close(body: str) -> bool {
+    let i = 0u64
+    while i < 3 && i < body.len() && body.byte(i) == 32 { i += 1 }
+    let start = i
+    while i < body.len() && body.byte(i) == 96 { i += 1 }
+    if i - start < 3 { return false }
+    prose_policy_js_space_tail(body, i)
+}
+
+priv fn prose_policy_short_closer(body: str) -> Option<u64> {
+    let i = 0u64
+    while i < 3 && i < body.len() && body.byte(i) == 32 { i += 1 }
+    if i + 2 > body.len() || body.byte(i) != 96 || body.byte(i + 1) != 96 { return .None }
+    if !prose_policy_js_space_tail(body, i + 2) { return .None }
+    .Some(i)
+}
+
+/// remark-gfm only recognizes a markdown table when the separator row's cell
+/// count exactly matches the header row's cell count. Rewrite the separator to
+/// match the header before handing the text to the shared Markdown parser.
+pub fn prose_policy_normalize_gfm_table_separators(text: str) -> str {
+    if !text.contains("|") { return text.clone() }
+    let lines = prose_policy_split_lines(text)
+    let in_fence = false
+    let changed = false
+    for i in 0..lines.len() {
+        let body = lines[i].body.clone()
+        if prose_policy_fence_start(body) {
+            in_fence = !in_fence
+            continue
+        }
+        if in_fence || i + 1 >= lines.len() { continue }
+        let next_body = lines[i + 1].body.clone()
+        if !prose_policy_is_potential_table_row(body) { continue }
+        if !prose_policy_is_table_separator_row(next_body) { continue }
+        let header_cells = prose_policy_split_table_cells(body)
+        let sep_cells = prose_policy_split_table_cells(next_body)
+        if header_cells.is_empty() || header_cells.len() == sep_cells.len() { continue }
+        let rebuilt = prose_policy_build_separator_row(header_cells.len(), sep_cells)
+        let new_line = rebuilt.clone()
+        new_line.push(lines[i + 1].newline.clone())
+        lines[i + 1].body = rebuilt
+        lines[i + 1].line = move new_line
+        changed = true
+    }
+    if !changed { return text.clone() }
+    let out = ""
+    for line in lines { out.push(line.line) }
+    move out
+}
+
+priv fn prose_policy_is_potential_table_row(line: str) -> bool {
+    let trimmed = protocol.trim_js(line)
+    if !trimmed.contains("|") { return false }
+    for cp in trimmed.chars() {
+        if cp == '|' || cp == ':' || cp == '-' || protocol.js_space(cp) { continue }
+        return true
+    }
+    false
+}
+
+priv fn prose_policy_is_table_separator_row(line: str) -> bool {
+    let trimmed = protocol.trim_js(line)
+    if trimmed.is_empty() { return false }
+    let start = if trimmed.byte(0) == '|' { 1u64 } else { 0u64 }
+    let end = trimmed.len()
+    if end > start && trimmed.byte(end - 1) == '|' { end = end - 1 }
+    let start_cell = start
+    let cells = 0u64
+    let i = start
+    while i <= end {
+        if i == end || trimmed.byte(i) == '|' {
+            if !prose_policy_separator_cell(trimmed[start_cell..i]) { return false }
+            cells += 1
+            start_cell = i + 1
+        }
+        i += 1
+    }
+    cells > 0
+}
+
+priv fn prose_policy_separator_cell(raw: str) -> bool {
+    let cell = protocol.trim_js(raw)
+    let n = cell.len()
+    if n == 0 { return false }
+    let start = if cell.byte(0) == ':' { 1u64 } else { 0u64 }
+    let end = if n > start && cell.byte(n - 1) == ':' { n - 1 } else { n }
+    if end < start || end - start < 3 { return false }
+    for i in start..end {
+        if cell.byte(i) != '-' { return false }
+    }
+    true
+}
+
+priv fn prose_policy_split_table_cells(line: str) -> Vec<str> {
+    let s = protocol.trim_js(line)
+    if s.starts_with("|") { s = s[1..s.len()].clone() }
+    if !s.is_empty() && s.ends_with("|") { s = s[0..s.len() - 1].clone() }
+    if s.is_empty() {
+        let parts: Vec<str> = []
+        parts.push("")
+        return move parts
+    }
+    s.split("|")
+}
+
+priv fn prose_policy_build_separator_row(cell_count: u64, source_cells: [str]) -> str {
+    let out = "|"
+    for i in 0..cell_count {
+        let src = if i < source_cells.len() {
+            protocol.trim_js(source_cells[i])
+        } else {
+            ""
+        }
+        let cell = prose_policy_separator_cell_text(src)
+        out.push(" ")
+        out.push(cell)
+        out.push(" |")
+    }
+    move out
+}
+
+priv fn prose_policy_separator_cell_text(src: str) -> str {
+    let a = if src.len() > 0 && src.byte(0) == ':' { 1u64 } else { 0u64 }
+    let b = src.len()
+    let trailing_colon = b > a && src.byte(b - 1) == ':'
+    if trailing_colon { b = b - 1 }
+    let ok = b >= a
+    let dashes = 0u64
+    if ok {
+        for i in a..b {
+            if src.byte(i) != '-' {
+                ok = false
+            } else {
+                dashes += 1
+            }
+        }
+    }
+    if ok && dashes >= 1 {
+        if a == 1 && trailing_colon { return ":---:" }
+        if a == 1 { return ":---" }
+        if trailing_colon { return "---:" }
+    }
+    "---"
+}
+
+/// Repair a two-backtick closing line inside a triple-backtick fence while
+/// leaving marker-free text and properly closed fences byte-for-byte intact.
+pub fn prose_policy_normalize_short_code_fence_closers(text: str) -> str {
+    if !text.contains("``") { return text.clone() }
+    let lines = prose_policy_split_lines(text)
+    let in_fence = false
+    let changed = false
+    for i in 0..lines.len() {
+        if lines[i].line.is_empty() { continue }
+        let body = lines[i].body.clone()
+        let newline = lines[i].newline.clone()
+        if !in_fence {
+            if prose_policy_fence_open(body) { in_fence = true }
+            continue
+        }
+        if prose_policy_fence_close(body) {
+            in_fence = false
+            continue
+        }
+        if prose_policy_short_closer(body) is .Some(lead) {
+            in_fence = false
+            changed = true
+            let replacement = body[0..lead].clone()
+            replacement.push("\x60\x60\x60")
+            replacement.push(newline)
+            lines[i].line = move replacement
+        }
+    }
+    if !changed { return text.clone() }
+    let out = ""
+    for line in lines { out.push(line.line) }
+    move out
+}
+
+priv fn prose_policy_has_formatting(text: str) -> bool {
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b == 13 || b == 10 || b == 96 || b == 42 || b == 95 || b == 126 || b == 36 ||
+            b == 92 || b == 60 || b == 62 || b == 35 || b == 124 || b == 47 || b == 38 ||
+            b == 64 || b == 46 { return true }
+    }
+    text.contains("](") || text.contains("![")
+}
+
+/// Keep links, paths, code, math, and other formatting on the Markdown renderer.
+pub fn prose_policy_should_use_chunked_plain_text(text: str) -> bool {
+    protocol.utf16_len(text) >= PROSE_POLICY_MIN_WINDOWED_LENGTH &&
+        !prose_policy_has_formatting(text)
+}
+
+/// Apply the chat preprocessing order used before the shared Markdown parse.
+pub fn prose_policy_prepare_markdown(text: str) -> str {
+    prose_policy_normalize_gfm_table_separators(
+        prose_policy_normalize_short_code_fence_closers(text)
+    )
+}
+
+pub fn prose_policy_parse_markdown(text: str) -> Markdown {
+    Markdown.parse(prose_policy_prepare_markdown(text))
+}
