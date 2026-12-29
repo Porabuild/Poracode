@@ -1,0 +1,84 @@
+namespace strumdown
+
+// Keep the table root, header and completed rows in the caller's arena.
+// Only re-lex the bounded header for alignment and the unfinished row for
+// content. The next append replaces that row and repairs the root's end.
+priv const LIVE_TABLE: u32 = 256
+
+@derive(Copy)
+priv struct Repair { first: u32, root: Node }
+
+priv fn table_header(src: [u8], start: u64) -> Option<u64> {
+    let stop = std.num.min(start + LIVE_BYTES, src.len())
+    let a = std.bytes.find_byte(src, start, stop, '\n')
+    if a == stop || std.bytes.find_byte(src, start, a, '|') == a { return .None }
+    let b = std.bytes.find_byte(src, a + 1, stop, '\n')
+    if b == stop || std.bytes.find_byte(src, a + 1, b, '-') == b { return .None }
+    .Some(b + 1)
+}
+
+priv fn table_part(mut b: Builder, batch: md.Batch, mut sc: md.Inlines,
+    src: [u8], first: u64, resume: bool, mut next: Cursor, mut columns: u32) {
+    if batch.events.len() != 1 { return }
+    let .Table { text, layout } = batch.events[0] else { return }
+    let cols = batch.columns[layout.start..layout.end]
+    if cols.is_empty() || cols.len() > 1024 { return }
+    columns = cols.len().to_u32()
+    b.lo = next.stable.to_u64()
+    b.hi = src.len()
+    if !resume { table(mut b, text.slice(batch.text), cols, layout.body, mut sc) }
+    next.ready_nodes = node_count(b).to_u32()
+    next.ready_text = text_count(b).to_u32()
+    let spans: Vec<md.Span> = []
+    let i = first
+    while i < src.len() && !b.failed {
+        let end = std.bytes.find_byte(src, i, src.len(), '\n')
+        let line = src[i..end]
+        if line.len() > LIVE_BYTES || line.is_empty() || line[0] != '|' ||
+            std.bytes.find_byte2(line, 0, line.len(), 0, '\r') < line.len() {
+            columns = 0
+            return
+        }
+        b.lo = i
+        b.hi = end
+        body_row(mut b, line, cols, mut spans, mut sc)
+        if end < src.len() {
+            next.ready_nodes = node_count(b).to_u32()
+            next.ready_text = text_count(b).to_u32()
+        }
+        i = end + 1
+    }
+}
+
+priv fn live_table(old: Cursor, state: Cursor, src: [u8]) -> Option<Patch> {
+    let start = old.stable.to_u64()
+    let .Some(header) = table_header(src, start) else { return .None }
+    let resume = old.hold == LIVE_TABLE
+    let row = if resume { old.line.to_u64() } else { header }
+    if row < header || (resume && old.ready_nodes <= old.stable_nodes) { return .None }
+    let nodes = if resume { old.ready_nodes } else { old.stable_nodes }
+    let pool = if resume { old.ready_text } else { old.stable_text }
+    let b = Builder { node_base: nodes.to_u64(), pool_base: pool.to_u64(), preview: true }
+    let next = state
+    let columns = 0u32
+    let reader = md.EventStream.new(.Gfm)
+    reader.feed(src[start..header]) { batch, mut sc =>
+        table_part(mut b, batch, mut sc, src, row, resume, mut next, mut columns)
+    }
+    reader.finish { batch, mut sc =>
+        table_part(mut b, batch, mut sc, src, row, resume, mut next, mut columns)
+    }
+    if columns == 0 || b.failed { return .None }
+    next.snapshot = next.line
+    next.hold = LIVE_TABLE
+    next.replace = old.stable_nodes
+    next.replace_text = pool
+    next.scanned = old.scanned.saturating_add((header - start + src.len() - row).to_u32())
+    let top = Node {
+        kind: TABLE, flags: PENDING, value: columns, from: next.stable, to: next.valid,
+        text: old.stable_text, aux: old.stable_text, end: node_count(b).to_u32()
+    }
+    if !resume { b.doc.nodes[0] = top }
+    let fix: Option<Repair> = if resume { .Some(Repair { first: nodes, root: top }) } else { .None }
+    .Some(Patch { cursor: next, suffix: move b.doc, fix })
+}

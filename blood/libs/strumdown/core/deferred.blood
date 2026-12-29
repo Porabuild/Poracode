@@ -1,0 +1,57 @@
+namespace strumdown
+
+// A forward reference can affect every subsequent block. Keep a second
+// (provisional) boundary so typing after it does not hide unrelated markup.
+// Only EOF resolves the complete suffix against all its definitions.
+priv const DEFERRED: u32 = 512
+
+priv fn deferred(old: Cursor, state: Cursor, src: [u8], split: u64) -> Option<Patch> {
+    let resume = (old.hold & DEFERRED) != 0
+    let before = if resume { old.snapshot.to_u64() } else { old.stable.to_u64() }
+    let cut = std.num.max(before, split)
+    let next = state
+    next.replace = if resume { old.ready_nodes } else { old.stable_nodes }
+    next.replace_text = if resume { old.ready_text } else { old.stable_text }
+    let b = Builder {
+        node_base: next.replace.to_u64(), pool_base: next.replace_text.to_u64(), preview: true
+    }
+    if cut > before {
+        if !std.bytes.is_valid_utf8(src[before..cut]) { return .None }
+        parse_range(mut b, src[before..cut], .Gfm, before, cut)
+        next.scanned = next.scanned.saturating_add((cut - before).to_u32())
+    }
+    next.snapshot = cut.to_u32()
+    next.hold |= DEFERRED
+    next.ready_nodes = node_count(b).to_u32()
+    next.ready_text = text_count(b).to_u32()
+    if src.len() - cut > LIVE_BYTES {
+        if b.doc.nodes.is_empty() && !b.failed { return tail_patch(next, cut, src.len()) }
+        source_tail(mut b, cut, src.len(), next.fence)
+    } else if src.len() > cut {
+        let pending = src[cut..src.len()]
+        if !std.bytes.is_valid_utf8(pending) { return .None }
+        preview(mut b, src, cut, next.fence != 0)
+        next.scanned = next.scanned.saturating_add(pending.len().to_u32())
+    }
+    if b.failed { return .None }
+    .Some(Patch { cursor: next, suffix: move b.doc })
+}
+
+priv fn source_tail(mut b: Builder, start: u64, end: u64, fence: u32) {
+    b.lo = start
+    b.hi = end
+    let kind = if fence == 0 { TEXT } else { CODE_BLOCK }
+    add(mut b, Node { kind: TAIL, value: kind, flags: PENDING }, b"", b"")
+}
+
+// The common case between checkpoints is a single raw range.
+// Its text lives in the source and consumes no decoded pool bytes.
+priv fn tail_patch(c: Cursor, start: u64, end: u64) -> Option<Patch> {
+    if c.replace.to_u64() >= MAX_NODES { return .None }
+    let node = Node {
+        kind: TAIL, flags: PENDING, value: if c.fence == 0 { TEXT } else { CODE_BLOCK },
+        from: start.to_u32(), to: end.to_u32(), end: c.replace + 1,
+        text: c.replace_text, aux: c.replace_text
+    }
+    .Some(Patch { cursor: c, delta: .Some(Delta { node, content: b"", extra: b"" }) })
+}

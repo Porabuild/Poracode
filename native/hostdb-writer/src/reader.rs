@@ -98,7 +98,7 @@ pub(crate) fn assemble_streams(
     seed_raw: Option<&str>,
 ) -> OpResult<Map<String, Value>> {
     let seed: Map<String, Value> = seed_raw
-        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .and_then(crate::export_session::parse_stored)
         .and_then(|value| match value {
             Value::Object(map) => Some(map),
             _ => None,
@@ -1481,17 +1481,17 @@ const TOP_LEVEL_CONVERSATION_PREDICATE: &str =
     "parent_item_id IS NULL AND type IN ('user_message', 'assistant_message')";
 
 /// `encodeDbThreadPageCursor`: `tp1.` + base64url of `{s,i}`.
-fn encode_thread_page_cursor(sort_order: i64, id: &str) -> String {
-    let payload = crate::js_json::json_string(&serde_json::json!({"s": sort_order, "i": id}));
+fn encode_thread_page_cursor(sort_order: SortKey, id: &str) -> String {
+    let payload = crate::js_json::json_string(&sort_order.cursor(id));
     format!(
         "{THREAD_PAGE_CURSOR_PREFIX}{}",
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload.as_bytes())
     )
 }
 
-/// `decodeDbThreadPageCursor`: strict prefix, base64url JSON, safe-integer
-/// `s`, nonempty string `i`.
-fn decode_thread_page_cursor(cursor: &str) -> OpResult<(i64, String)> {
+/// `decodeDbThreadPageCursor`: strict prefix, base64url JSON, a sort key,
+/// nonempty string `i`.
+fn decode_thread_page_cursor(cursor: &str) -> OpResult<(SortKey, String)> {
     let malformed = || failed("Malformed thread page cursor.");
     let encoded = cursor
         .strip_prefix(THREAD_PAGE_CURSOR_PREFIX)
@@ -1503,11 +1503,7 @@ fn decode_thread_page_cursor(cursor: &str) -> OpResult<(i64, String)> {
     let Some(record) = parsed.as_object() else {
         return Err(malformed());
     };
-    let sort_order = record
-        .get("s")
-        .and_then(Value::as_i64)
-        .filter(|value| (-9_007_199_254_740_991..=9_007_199_254_740_991).contains(value))
-        .ok_or_else(malformed)?;
+    let sort_order = SortKey::from_cursor(record).ok_or_else(malformed)?;
     let id = record
         .get("i")
         .and_then(Value::as_str)
@@ -1527,7 +1523,7 @@ fn bind_int(value: i64) -> rusqlite::types::Value {
 
 struct ThreadPageQuery {
     limit: i64,
-    cursor: Option<(i64, String)>,
+    cursor: Option<(SortKey, String)>,
     project_id: Option<String>,
 }
 
@@ -1560,7 +1556,7 @@ fn thread_page_query(params: &Value) -> OpResult<ThreadPageQuery> {
 
 struct ThreadPageRow {
     thread: ThreadRow,
-    sort_order: i64,
+    sort_order: SortKey,
 }
 
 /// `dbGetThreadsPage` window: one lookahead row distinguishes "more remain"
@@ -1573,8 +1569,8 @@ fn read_thread_page_rows(
     let mut bind: Vec<rusqlite::types::Value> = Vec::new();
     if let Some((sort_order, id)) = &query.cursor {
         conditions.push("(sort_order > ? OR (sort_order = ? AND id > ?))");
-        bind.push(bind_int(*sort_order));
-        bind.push(bind_int(*sort_order));
+        bind.push(sort_order.bind());
+        bind.push(sort_order.bind());
         bind.push(bind_text(id));
     }
     if let Some(project_id) = &query.project_id {
@@ -1594,7 +1590,7 @@ fn read_thread_page_rows(
         .query_map(params_from_iter(bind.iter()), |row| {
             Ok(ThreadPageRow {
                 thread: read_thread_row(row)?,
-                sort_order: row.get(34)?,
+                sort_order: SortKey::read(row, 34)?,
             })
         })
         .map_err(sql_failed)?;
@@ -1857,8 +1853,7 @@ fn runtime_item_state(state: &str) -> &str {
 }
 
 fn parsed_payload(raw: Option<&str>) -> Option<Value> {
-    let text = raw.filter(|text| !text.is_empty())?;
-    serde_json::from_str(text).ok()
+    crate::export_session::parse_stored(raw.filter(|text| !text.is_empty())?)
 }
 
 fn thread_has_inline_image_refs(conn: &Connection, thread_id: &str) -> OpResult<bool> {
@@ -3570,12 +3565,17 @@ pub fn op_read_committed_runtime_snapshot(conn: &Connection, params: &Value) -> 
 
 // ── Profile rollups ─────────────────────────────────────────────────
 
+/// The offset comes from the request. An absurd one must not end the host.
+fn local_ms(epoch_ms: i64, offset_min: i64) -> i64 {
+    epoch_ms.wrapping_add(offset_min.wrapping_mul(60_000))
+}
+
 fn local_day_index(epoch_ms: i64, offset_min: i64) -> i64 {
-    (epoch_ms + offset_min * 60_000).div_euclid(DAY_MS)
+    local_ms(epoch_ms, offset_min).div_euclid(DAY_MS)
 }
 
 fn local_hour(epoch_ms: i64, offset_min: i64) -> i64 {
-    (epoch_ms + offset_min * 60_000).rem_euclid(DAY_MS) / 3_600_000
+    local_ms(epoch_ms, offset_min).rem_euclid(DAY_MS) / 3_600_000
 }
 
 fn base_agent_kind(kind: &str) -> String {
@@ -4266,6 +4266,9 @@ fn cost_details_with_dated_estimate(
 mod catalog;
 #[path = "reader/refusal.rs"]
 mod refusal;
+#[path = "reader/sort_key.rs"]
+mod sort_key;
+use sort_key::SortKey;
 
 const CATALOG_HOST_WIRE_MAX_BYTES: i64 = 32 * 1024 * 1024;
 const CATALOG_HOST_DECODE_MAX_BYTES: i64 = 64 * 1024 * 1024;
@@ -4362,13 +4365,6 @@ fn cursor_non_empty_string(record: &Map<String, Value>, key: &str) -> Option<Str
         .map(str::to_string)
 }
 
-fn cursor_safe_integer(record: &Map<String, Value>, key: &str) -> Option<i64> {
-    record
-        .get(key)
-        .and_then(Value::as_i64)
-        .filter(|value| (-9_007_199_254_740_991..=9_007_199_254_740_991).contains(value))
-}
-
 struct CatalogInventoryCursor {
     id: String,
     frontier: String,
@@ -4384,7 +4380,7 @@ fn decode_catalog_inventory_cursor(cursor: &str, prefix: &str) -> Option<Catalog
 }
 
 struct CatalogThreadPaintCursor {
-    sort_order: i64,
+    sort_order: SortKey,
     key: String,
     id: String,
 }
@@ -4399,17 +4395,17 @@ fn decode_catalog_thread_paint_cursor(
     let id = cursor_non_empty_string(record, "i")?;
     match order {
         "manual" => Some(CatalogThreadPaintCursor {
-            sort_order: cursor_safe_integer(record, "s")?,
+            sort_order: SortKey::from_cursor(record)?,
             key: String::new(),
             id,
         }),
         "updated" => Some(CatalogThreadPaintCursor {
-            sort_order: 0,
+            sort_order: SortKey::Integer(0),
             key: cursor_non_empty_string(record, "u")?,
             id,
         }),
         "created" => Some(CatalogThreadPaintCursor {
-            sort_order: 0,
+            sort_order: SortKey::Integer(0),
             key: cursor_non_empty_string(record, "c")?,
             id,
         }),
@@ -4417,11 +4413,11 @@ fn decode_catalog_thread_paint_cursor(
     }
 }
 
-fn decode_catalog_project_paint_cursor(cursor: &str) -> Option<(i64, String)> {
+fn decode_catalog_project_paint_cursor(cursor: &str) -> Option<(SortKey, String)> {
     let payload = decode_catalog_cursor(cursor, CATALOG_PAINT_PROJECT_CURSOR_PREFIX)?;
     let record = payload.as_object()?;
     Some((
-        cursor_safe_integer(record, "s")?,
+        SortKey::from_cursor(record)?,
         cursor_non_empty_string(record, "i")?,
     ))
 }
@@ -4533,7 +4529,7 @@ fn catalog_bound_wire_expression(raw: &[&str], json: &[&str]) -> String {
 #[derive(Clone)]
 struct CatalogRowMeta {
     id: String,
-    sort_order: i64,
+    sort_order: SortKey,
     updated_at: String,
     created_at: String,
     bound_wire_bytes: i64,
@@ -4549,7 +4545,7 @@ struct CatalogPhase1Page {
 
 fn catalog_row_meta(
     id: String,
-    sort_order: i64,
+    sort_order: SortKey,
     updated_at: String,
     created_at: String,
     bound_wire: Option<i64>,
@@ -4583,7 +4579,7 @@ fn read_catalog_phase1_rows(
         .query_map(params_from_iter(bind.iter()), |row| {
             Ok((
                 row.get::<_, String>(0)?,
-                row.get::<_, i64>(1)?,
+                SortKey::read(row, 1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
                 row.get::<_, Option<i64>>(4)?,
@@ -4659,7 +4655,7 @@ fn catalog_thread_phase1(
             match order {
                 "manual" => {
                     conditions.push("(t.sort_order, t.id) > (?, ?)".into());
-                    bind.push(bind_int(decoded.sort_order));
+                    bind.push(decoded.sort_order.bind());
                     bind.push(bind_text(&decoded.id));
                 }
                 "updated" => {
@@ -4838,7 +4834,7 @@ fn catalog_project_phase1(
                 return Ok(None);
             };
             conditions.push("(p.sort_order, p.id) > (?, ?)".into());
-            bind.push(bind_int(sort_order));
+            bind.push(sort_order.bind());
             bind.push(bind_text(&id));
         }
     } else {
@@ -5103,7 +5099,7 @@ fn catalog_thread_continuation_cursor(
     Some(match order {
         "manual" => encode_catalog_cursor(
             CATALOG_PAINT_THREAD_CURSOR_PREFIX,
-            &serde_json::json!({"s": last.sort_order, "i": last.id}),
+            &last.sort_order.cursor(&last.id),
         ),
         "updated" => encode_catalog_cursor(
             CATALOG_PAINT_UPDATED_CURSOR_PREFIX,
@@ -5131,7 +5127,7 @@ fn catalog_project_continuation_cursor(
     }
     Some(encode_catalog_cursor(
         CATALOG_PAINT_PROJECT_CURSOR_PREFIX,
-        &serde_json::json!({"s": last.sort_order, "i": last.id}),
+        &last.sort_order.cursor(&last.id),
     ))
 }
 
@@ -5306,6 +5302,7 @@ fn catalog_thread_page(
         "reads".into(),
         Value::String(CATALOG_READS_CAPABILITY.into()),
     );
+    let frontier = phase1.frontier.clone();
     let inventory_frontier = if mode == "inventory" && cursor.is_none() {
         phase1.frontier
     } else {
@@ -5314,7 +5311,10 @@ fn catalog_thread_page(
     if let Some(frontier) = inventory_frontier {
         page.insert("inventoryFrontier".into(), Value::String(frontier));
     }
-    Ok(Some(catalog::list(page, "thread", &caps)))
+    Ok(Some(catalog::list(page, "thread", &caps, |id| {
+        let row = packed.iter().find(|row| row.id == id)?;
+        catalog_thread_continuation_cursor(mode, order, row, frontier.as_deref())
+    })))
 }
 
 fn catalog_project_page(
@@ -5367,6 +5367,7 @@ fn catalog_project_page(
         "reads".into(),
         Value::String(CATALOG_READS_CAPABILITY.into()),
     );
+    let frontier = phase1.frontier.clone();
     let inventory_frontier = if mode == "inventory" && cursor.is_none() {
         phase1.frontier
     } else {
@@ -5375,7 +5376,10 @@ fn catalog_project_page(
     if let Some(frontier) = inventory_frontier {
         page.insert("inventoryFrontier".into(), Value::String(frontier));
     }
-    Ok(Some(catalog::list(page, "project", &caps)))
+    Ok(Some(catalog::list(page, "project", &caps, |id| {
+        let row = packed.iter().find(|row| row.id == id)?;
+        catalog_project_continuation_cursor(mode, row, frontier.as_deref())
+    })))
 }
 
 /// `createCatalogShellPageBody` + the exact-cap measurement of
@@ -5591,7 +5595,7 @@ pub fn op_read_catalog_project_phase1(conn: &Connection, params: &Value) -> OpRe
         .map(|row| {
             serde_json::json!({
                 "id": row.id,
-                "sortOrder": row.sort_order,
+                "sortOrder": row.sort_order.to_json(),
                 "updatedAt": row.updated_at,
                 "createdAt": row.created_at,
                 "boundWireBytes": row.bound_wire_bytes,
@@ -7971,7 +7975,7 @@ mod tests {
         assert!(cursor.starts_with("tp1."));
         assert_eq!(
             decode_thread_page_cursor(cursor).map_err(|error| error.message)?,
-            (1, "t2".to_string()),
+            (SortKey::Integer(1), "t2".to_string()),
             "the cursor names the last returned row"
         );
 
@@ -8845,7 +8849,7 @@ mod tests {
             json!({
                 "query": {
                     "limit": 1,
-                    "cursor": encode_thread_page_cursor(0, "t1")
+                    "cursor": encode_thread_page_cursor(SortKey::Integer(0), "t1")
                 }
             }),
         )?;
@@ -9753,6 +9757,41 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn stored_halves_of_surrogate_pairs_do_not_close_a_thread() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        insert_item(
+            &conn,
+            "a",
+            0,
+            "assistant_message",
+            Some(r#"{"content":[{"kind":"text","text":"p \ud83d"}]}"#),
+            r#"{"assistant_text":"cut \ud83d"}"#,
+        )?;
+        let items = read_op(
+            &conn,
+            "read_thread_runtime_items",
+            json!({"threadId": "t1"}),
+        )?;
+        assert_eq!(items[0]["streams"]["assistant_text"], "cut \u{fffd}");
+        assert_eq!(items[0]["payload"]["content"][0]["text"], "p \u{fffd}");
+        assert_eq!(
+            read_op(
+                &conn,
+                "read_handoff_transcript",
+                json!({"threadId": "t1", "maxChars": 1000})
+            )?,
+            "Assistant:\ncut \u{fffd}"
+        );
+        read_op(
+            &conn,
+            "read_bounded_history_items",
+            json!({"input": {"threadId": "t1", "limit": 5}, "caps": caps_value()}),
+        )?;
+        Ok(())
+    }
+
     fn caps_value() -> Value {
         json!({
             "maxWireBytes": 32_i64 * 1024 * 1024,
@@ -9768,6 +9807,63 @@ mod tests {
     fn parse_body(value: &Value) -> Result<Value, String> {
         let body = value.as_str().ok_or("expected a serialized page body")?;
         serde_json::from_str(body.trim_end()).map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn cut_catalog_page_continues_after_its_last_row() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        seed_thread_with_order(&conn, "t2", 1)?;
+        seed_thread_with_order(&conn, "t3", 2)?;
+        conn.execute_batch(
+            "INSERT INTO projects (id, name, location_kind, location_path, sort_order, created_at)
+             VALUES ('p2', 'P', 'posix', '/tmp/p2', 1, '2026-01-01T00:00:00.000Z'),
+                    ('p3', 'P', 'posix', '/tmp/p3', 2, '2026-01-01T00:00:00.000Z')",
+        )
+        .map_err(|e| e.to_string())?;
+        for (op, rows, next) in [
+            ("read_catalog_thread_page", "threads", "nextCursor"),
+            (
+                "read_catalog_project_page",
+                "projects",
+                "projectsNextCursor",
+            ),
+        ] {
+            let read = |cursor: &Value, wire: i64| -> Result<Value, String> {
+                parse_body(&execute(
+                    &conn,
+                    op,
+                    json!({
+                        "projection": {}, "cursor": cursor,
+                        "negotiation": {"mode": "page", "order": "manual", "limit": 10,
+                            "projectLimit": 10, "summaries": false, "caps": {"maxWireBytes": wire,
+                            "maxDecodeBytes": 512 * 1024, "softPackWireBytes": 512 * 1024}},
+                    }),
+                )?)
+            };
+            let ids = |page: &Value| -> Vec<String> {
+                page[rows].as_array().map_or_else(Vec::new, |rows| {
+                    rows.iter()
+                        .filter_map(|row| row["id"].as_str().map(str::to_owned))
+                        .collect()
+                })
+            };
+            let whole = read(&Value::Null, 512 * 1024)?;
+            let size = crate::js_json::json_string(&whole).len() as i64;
+            let mut seen = Vec::new();
+            let mut cursor = Value::Null;
+            for _ in 0..10 {
+                let page = read(&cursor, size - 100)?;
+                seen.extend(ids(&page));
+                cursor = page[next].clone();
+                if cursor.is_null() {
+                    break;
+                }
+            }
+            assert_eq!(ids(&whole).len(), 3, "{op}");
+            assert_eq!(seen, ids(&whole), "{op}");
+        }
+        Ok(())
     }
 
     fn seed_thread_with_order(conn: &Connection, id: &str, sort_order: i64) -> Result<(), String> {
@@ -9949,6 +10045,191 @@ mod tests {
         let removed = rows.iter().find(|t| t["id"] == "t2").ok_or("no t2")?;
         assert_eq!(removed["archived"], true);
         assert_eq!(removed["archivedAt"], removed["updatedAt"]);
+        Ok(())
+    }
+
+    /// Orders that `catalog_intents.rs` preserves: integers beyond 2^53,
+    /// fractions between and beside them, and ties.
+    const MIXED_ORDERS: &str = "(9007199254740993,'a'),(2.5,'b'),(2,'c'),(2.5,'d'),(3,'e'),
+        (0.30000000000000004,'f'),(-1.5,'g'),(-9007199254740995,'h'),(2,'i'),(1e300,'j'),(5e-324,'k'),(0,'l')";
+
+    fn seed_mixed_orders(conn: &Connection) -> Result<Vec<String>, String> {
+        conn.execute_batch(&format!(
+            "CREATE TEMP TABLE mixed(sort_order,id);INSERT INTO mixed VALUES {MIXED_ORDERS};
+             INSERT INTO projects(id,name,location_kind,location_path,sort_order,created_at)
+               SELECT id,id,'posix','/'||id,sort_order,'2026' FROM mixed;
+             INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,sort_order,created_at,updated_at)
+               SELECT id,'a',id,'claude','{{}}','inactive','none',sort_order,'2026','2026' FROM mixed;"
+        ))
+        .map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT id FROM threads ORDER BY sort_order,id")
+            .map_err(|e| e.to_string())?;
+        stmt.query_map([], |row| row.get(0))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<_, _>>()
+            .map_err(|e| e.to_string())
+    }
+
+    /// Follow the cursors of one walk and return the ids in reply order.
+    fn walk_ids(
+        rows: &str,
+        next: &str,
+        mut read: impl FnMut(&Value) -> Result<Value, String>,
+    ) -> Result<Vec<String>, String> {
+        let (mut ids, mut cursor) = (Vec::new(), Value::Null);
+        for _ in 0..50 {
+            let page = read(&cursor)?;
+            let list = page[rows].as_array().ok_or("rows missing")?;
+            ids.extend(
+                list.iter()
+                    .filter_map(|row| row["id"].as_str().map(str::to_owned)),
+            );
+            cursor = page[next].clone();
+            if cursor.is_null() {
+                return Ok(ids);
+            }
+            // Released clients refuse a paint cursor whose `s` is not a safe integer.
+            if let Some(text) = cursor
+                .as_str()
+                .filter(|c| c.starts_with("tp1.") || c.starts_with("pj1."))
+            {
+                let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                    .decode(&text[4..])
+                    .map_err(|e| e.to_string())?;
+                let payload: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+                assert!(
+                    payload["s"].as_i64().is_some_and(|s| s.abs() < 1 << 53),
+                    "{payload}"
+                );
+            }
+        }
+        Err("the walk does not end".into())
+    }
+
+    #[test]
+    fn thread_pages_walk_mixed_integer_and_fractional_orders() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        let expected = seed_mixed_orders(&conn)?;
+        for op in ["read_threads_page", "read_legacy_thread_catalog"] {
+            for limit in [1, 2, 5] {
+                let ids = walk_ids("threads", "nextCursor", |cursor| {
+                    execute(&conn, op, json!({"query":{"limit":limit,"cursor":cursor}}))
+                })?;
+                assert_eq!(ids, expected, "{op} {limit}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn catalog_pages_walk_mixed_integer_and_fractional_orders() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        let expected = seed_mixed_orders(&conn)?;
+        let mut by_id = expected.clone();
+        by_id.sort();
+        for (mode, expected) in [("page", &expected), ("inventory", &by_id)] {
+            for limit in [1, 2, 5] {
+                let negotiation = json!({"mode":mode,"order":"manual","limit":limit,"projectLimit":limit,
+                    "summaries":false,"caps":caps_value()});
+                for (op, rows, next) in [
+                    ("read_catalog_thread_page", "threads", "nextCursor"),
+                    (
+                        "read_catalog_project_page",
+                        "projects",
+                        "projectsNextCursor",
+                    ),
+                ] {
+                    let ids = walk_ids(rows, next, |cursor| {
+                        parse_body(&execute(
+                            &conn,
+                            op,
+                            json!({"negotiation":negotiation,"projection":{},"cursor":cursor}),
+                        )?)
+                    })?;
+                    assert_eq!(&ids, expected, "{op} {mode} {limit}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn catalog_shell_continues_after_fractional_orders() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        let expected = seed_mixed_orders(&conn)?;
+        let negotiation = json!({"mode":"page","order":"manual","limit":5,"projectLimit":5,
+            "summaries":false,"caps":caps_value()});
+        let shell = execute(
+            &conn,
+            "read_catalog_shell",
+            json!({"negotiation":negotiation,"projection":{"seq":1,"gitSummaries":{}}}),
+        )?;
+        let shell: Value = serde_json::from_str(&format!(
+            "{}}}",
+            shell["jsonPrefix"].as_str().ok_or("prefix")?
+        ))
+        .map_err(|e| e.to_string())?;
+        for (op, rows, shell_next, next) in [
+            (
+                "read_catalog_thread_page",
+                "threads",
+                "threadsNextCursor",
+                "nextCursor",
+            ),
+            (
+                "read_catalog_project_page",
+                "projects",
+                "projectsNextCursor",
+                "projectsNextCursor",
+            ),
+        ] {
+            let mut first = Some(json!({rows:shell[rows],next:shell[shell_next]}));
+            let ids = walk_ids(rows, next, |cursor| match first.take() {
+                Some(page) => Ok(page),
+                None => parse_body(&execute(
+                    &conn,
+                    op,
+                    json!({"negotiation":negotiation,"projection":{},"cursor":cursor}),
+                )?),
+            })?;
+            assert_eq!(ids, expected, "{op}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn integer_orders_keep_the_released_cursor() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        seed_thread_with_order(&conn, "t2", 7)?;
+        seed_thread_with_order(&conn, "t3", 8)?;
+        let released = "tp1.eyJzIjo3LCJpIjoidDIifQ"; // {"s":7,"i":"t2"}
+        let page = execute(&conn, "read_threads_page", json!({"query":{"limit":2}}))?;
+        assert_eq!(page["nextCursor"], released);
+        let rest = execute(
+            &conn,
+            "read_threads_page",
+            json!({"query":{"limit":2,"cursor":released}}),
+        )?;
+        assert_eq!(rest["threads"][0]["id"], "t3");
+        for (payload, valid) in [
+            (r#"{"s":7,"i":"t2","k":"7.5"}"#, true),
+            (r#"{"s":7,"i":"t2","k":"nan"}"#, false),
+            (r#"{"s":7,"i":"t2","k":7.5}"#, false),
+            (r#"{"s":7.5,"i":"t2"}"#, false),
+        ] {
+            let cursor = format!(
+                "tp1.{}",
+                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload)
+            );
+            let read = execute(
+                &conn,
+                "read_threads_page",
+                json!({"query":{"limit":2,"cursor":cursor}}),
+            );
+            assert_eq!(read.is_ok(), valid, "{payload}");
+        }
         Ok(())
     }
 
