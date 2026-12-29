@@ -71,6 +71,14 @@ import { AGENT_NAMES, AgentIcon } from "@/components/AgentIcons";
 import { LightboxProvider, LightboxTrigger, useLightbox } from "@/components/Lightbox";
 import { LandingFaq } from "./landing-faq";
 
+/** The same product row as the footers on porabuild.com. */
+const PORABUILD_PRODUCTS = [
+  { name: "Porabuild", href: "https://porabuild.com" },
+  { name: "Poracode", href: "https://poracode.com" },
+  { name: "Poratake", href: "https://porabuild.com/poratake" },
+  { name: "PoraUI", href: "https://porabuild.com/poraui" },
+] as const;
+
 const ACP_REGISTRY_CDN = "https://cdn.agentclientprotocol.com/registry/v1/latest";
 const WEB_APP_URL = "https://app.poracode.com";
 
@@ -981,6 +989,16 @@ function HomeBody({
             <MonoLockup className="text-xs" />
           </div>
         </div>
+        <nav
+          aria-label="Porabuild products"
+          className="mx-auto mt-8 flex max-w-7xl flex-wrap items-center justify-center gap-x-6 gap-y-3 border-t border-white/[0.06] pt-6 font-mono text-[13px] text-dim md:justify-start"
+        >
+          {PORABUILD_PRODUCTS.map(({ name, href }) => (
+            <a key={href} href={href} className="transition-colors hover:text-moon">
+              {name}
+            </a>
+          ))}
+        </nav>
       </footer>
     </div>
   );
