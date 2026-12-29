@@ -11,7 +11,7 @@ priv fn bool_value(n: std.json.DocNode) -> bool fails { wire.Invalid } {
 }
 
 priv fn unsigned_value(n: std.json.DocNode, ty: str) -> u64 fails { wire.Invalid } {
-    if wire.unsigned(n) is .Some(value) {
+    if n.as_u64() is .Some(value) {
         if ty != "u32" || value <= 4294967295 { return value }
     } else if n.as_i64().is_none() || n.encode() == "-0" { fail wire.value_mismatch(n, ty) }
     fail wire.Invalid { reason: "invalid value: integer ${wire.quoted(n.encode())}, expected $ty" }
@@ -46,24 +46,46 @@ priv fn window_id(n: std.json.DocNode) -> i64 fails { wire.Invalid } {
     fail wire.Invalid { reason: "window.id must be an integer" }
 }
 
-priv fn choice(n: std.json.DocNode, values: Vec<str>) -> str fails { wire.Invalid } {
-    let name = ""
+priv fn variant_name(n: std.json.DocNode) -> str fails { wire.Invalid } {
     if n.is_object() {
         let keys = wire.sorted_keys(n)
         if keys.len() != 1 { fail wire.Invalid { reason: "invalid value: map, expected map with a single key" } }
-        name = keys[0].clone()
-    } else {
-        let .Some(text) = n.as_str() else { fail wire.value_mismatch(n, "string or map") }
-        name = move text
+        return keys[0].clone()
     }
+    let .Some(text) = n.as_str() else { fail wire.value_mismatch(n, "string or map") }
+    move text
+}
+
+priv fn unknown_variant(name: str, values: [str]) -> wire.Invalid {
+    let expected = if values.len() == 2 { "${wire.quoted(values[0])} or ${wire.quoted(values[1])}" }
+        else {
+            let joined = ""
+            for j in 0..values.len() {
+                if j != 0 { joined.push("\u{60}, \u{60}") }
+                joined.push(values[j])
+            }
+            "one of ${wire.quoted(joined)}"
+        }
+    wire.Invalid { reason: "unknown variant ${wire.quoted(name)}, expected $expected" }
+}
+
+priv fn choice(n: std.json.DocNode, values: [str]) -> str fails { wire.Invalid } {
+    let name = variant_name(n)?
     for key in values {
         if key != name { continue }
         if n.is_object() && n.get(name) is .Some(v) && !v.is_null() { fail wire.value_mismatch(v, "unit") }
         return name
     }
-    let expected = if values.len() == 2 { "${wire.quoted(values[0])} or ${wire.quoted(values[1])}" }
-        else { "one of ${wire.quoted(std.text.join(values, "\u{60}, \u{60}"))}" }
-    fail wire.Invalid { reason: "unknown variant ${wire.quoted(name)}, expected $expected" }
+    fail unknown_variant(name, values)
+}
+
+priv fn choice_element_action(n: std.json.DocNode) -> str fails { wire.Invalid } {
+    let name = variant_name(n)?
+    if action_mask(name) != 0 {
+        if n.is_object() && n.get(name) is .Some(v) && !v.is_null() { fail wire.value_mismatch(v, "unit") }
+        return name
+    }
+    fail unknown_variant(name, action_list(std.u32.MAX))
 }
 
 priv fn length_error(n: u64, name: str, count: u64) -> wire.Invalid {
@@ -84,8 +106,9 @@ priv fn window_ref(n: std.json.DocNode) -> WindowRef fails { wire.Invalid } {
     }
     if !n.is_object() { fail wire.value_mismatch(n, "struct WindowRef") }
     if n.get("app") is .Some(app) && !app.is_null() { w.app = string_value(app)? }
-    if n.get("id") is .Some(id) { w.id = window_id(id)? }
+    let has_id = false
+    if n.get("id") is .Some(id) { has_id = true; w.id = window_id(id)? }
     if n.get("title") is .Some(title) && !title.is_null() { w.title = string_value(title)? }
-    if n.get("id").is_none() { fail wire.Invalid { reason: "missing field \u{60}id\u{60}" } }
+    if !has_id { fail wire.Invalid { reason: "missing field \u{60}id\u{60}" } }
     w
 }

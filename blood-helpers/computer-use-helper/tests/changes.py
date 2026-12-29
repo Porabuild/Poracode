@@ -6,7 +6,7 @@ scenario can be used as evidence only after its test killed the mutation.
 
 # name, test name prefix, relative source, original statement, changed statement
 BLOOD = [
-    ("bad-envelope", "request envelopes", "protocol/envelope", "if !seen.insert(key.clone())", "if seen.insert(key.clone())"),
+    ("bad-envelope", "request envelopes", "protocol/envelope", "if seen & bit != 0", "if seen & bit == 0"),
     ("id-salvage", "request envelopes", "protocol/envelope", 'wire.unsigned(doc.root().get("id")?)', 'wire.unsigned(doc.root().get("number")?)'),
     ("line", "host reports unknown", "protocol/envelope", r"\"ok\":true", r"\"ok\":false"),
     ("unknown", "host reports unknown", "protocol/decode", '"unknown_action"', '"invalid_input"'),
@@ -26,8 +26,8 @@ BLOOD = [
         "if std.f64.is_finite(value) { return value + 1.0 }",
     ),
     ("window-number", "window object and numeric", "protocol/values", "if parsed is .Some(id) { return id }", "if parsed is .Some(id) { return id + 1 }"),
-    ("shape", "positional arrays", "protocol/decode", "fail length_error(j, spec.name", "fail length_error(j+1, spec.name"),
-    ("scroll", "canonical input names", "protocol/actions", 'required("scrollX")', 'required("scroll_x")'),
+    ("shape", "positional arrays", "protocol/decode", "fail length_error(j, name", "fail length_error(j+1, name"),
+    ("scroll", "canonical input names", "protocol/actions", '("scrollX",true,false)', '("scroll_x",true,false)'),
     ("actions", "canonical input names", "protocol/actions", '("scroll","Scroll")', '("wheel","Scroll")'),
     ("chord", "key synonyms", "protocol/keys", "c.modifiers | CONTROL", "c.modifiers | ALT"),
     ("aliases", "key synonyms", "protocol/keys", '"option" | "alt"', '"opt" | "alt"'),
@@ -53,8 +53,8 @@ BLOOD = [
         "catalog-merge",
         "App catalog merges",
         "backend/apps",
-        "wire.lowercase(running[j].display) != display",
-        "wire.lowercase(running[j].display) == display",
+        "let by_name = first_live_app(entries, mut head_display, next_display, display)",
+        "let by_name: Option<u64> = .None",
     ),
     ("windows-app", "Start menu identities", "backend/windows/apps", '"AppID"', '"AppId"'),
     ("launch", "launch validation", "backend/launch", 'app.starts_with("-")', 'app.starts_with("+")'),

@@ -55,45 +55,64 @@ priv fn action_label(operation: str) -> str {
     operation.clone()
 }
 
-priv struct Field {
-    name: str, required: bool = false, nullable: bool = false
-}
-
-priv fn required(name: str) -> Field { Field { name: name.clone(), required: true } }
-priv fn optional(name: str) -> Field { Field { name: name.clone(), nullable: true } }
-priv fn defaulted(name: str) -> Field { Field { name: name.clone() } }
-
 // Preserve field order for the positional representation and missing-field
-// diagnostics. Object values are inspected in sorted key order.
-priv struct Schema { name: str, fields: Vec<Field> }
-
-priv fn schema(action: str) -> Schema {
-    let window = required("window")
-    let mode = defaulted("mode")
-    let verify = defaulted("verify")
-    match action {
-        "hello" => Schema { name: "HelloInput", fields: [optional("protocolVersion"), optional("clientVersion")] },
-        "cancel" => Schema { name: "CancelInput", fields: [required("id")] },
-        "list_apps" => Schema { name: "ListAppsInput", fields: [optional("query")] },
-        "get_window" | "activate_window" => Schema { name: "WindowOnlyInput", fields: [window] },
-        "get_window_state" => Schema { name: "GetWindowStateInput", fields: [window, optional("include_screenshot"),
-            optional("include_text"), optional("max_dimension"), optional("format"), optional("tree_max_nodes")] },
-        "click" => Schema { name: "ClickInput", fields: [window, required("x"), required("y"),
-            optional("click_count"), optional("mouse_button"), mode, verify] },
-        "press_key" => Schema { name: "PressKeyInput", fields: [window, required("key"), mode, verify] },
-        "type_text" => Schema { name: "TypeTextInput", fields: [window, required("text"), mode, verify] },
-        "scroll" => Schema { name: "ScrollInput", fields: [window, required("x"), required("y"),
-            required("scrollX"), required("scrollY"), mode, verify] },
-        "drag" => Schema { name: "DragInput", fields: [window, required("from_x"), required("from_y"),
-            required("to_x"), required("to_y"), mode, optional("steps"), verify] },
-        "launch_app" => Schema { name: "LaunchAppInput", fields: [required("app"), mode] },
-        "find_elements" => Schema { name: "FindElementsInput", fields: [window, optional("role"), optional("name"),
-            optional("automation_id"), optional("text"), optional("max_results"), optional("snapshot_id")] },
-        "invoke_element" => Schema { name: "InvokeElementInput", fields: [window, required("element_id"), defaulted("action")] },
-        "set_element_value" => Schema { name: "SetElementValueInput", fields: [window, required("element_id"), required("value")] },
-        "locked_use_begin" => Schema { name: "LockedUseBeginInput", fields: [required("threadId"), optional("overlayTitle"),
-            optional("overlaySubtitle"), defaulted("dimDisplay"), optional("maxSessionMs")] },
-        "locked_use_end" => Schema { name: "LockedUseEndInput", fields: [required("reason")] },
-        _ => Schema { name: "", fields: [] }
-    }
-}
+// diagnostics. Sorted index arrays inspect object members in key order without
+// allocating or sorting a per-request schema vector. Tuple: (name, required, nullable).
+priv const HELLO_FIELDS: [(str,bool,bool);2] = [("protocolVersion",false,true), ("clientVersion",false,true)]
+priv const HELLO_SORTED: [u64;2] = [1, 0]
+priv const CANCEL_FIELDS: [(str,bool,bool);1] = [("id",true,false)]
+priv const CANCEL_SORTED: [u64;1] = [0]
+priv const LIST_APPS_FIELDS: [(str,bool,bool);1] = [("query",false,true)]
+priv const LIST_APPS_SORTED: [u64;1] = [0]
+priv const WINDOW_ONLY_FIELDS: [(str,bool,bool);1] = [("window",true,false)]
+priv const WINDOW_ONLY_SORTED: [u64;1] = [0]
+priv const GET_WINDOW_STATE_FIELDS: [(str,bool,bool);6] = [
+    ("window",true,false), ("include_screenshot",false,true), ("include_text",false,true),
+    ("max_dimension",false,true), ("format",false,true), ("tree_max_nodes",false,true)
+]
+priv const GET_WINDOW_STATE_SORTED: [u64;6] = [4, 1, 2, 3, 5, 0]
+priv const CLICK_FIELDS: [(str,bool,bool);7] = [
+    ("window",true,false), ("x",true,false), ("y",true,false),
+    ("click_count",false,true), ("mouse_button",false,true), ("mode",false,false), ("verify",false,false)
+]
+priv const CLICK_SORTED: [u64;7] = [3, 5, 4, 6, 0, 1, 2]
+priv const PRESS_KEY_FIELDS: [(str,bool,bool);4] = [
+    ("window",true,false), ("key",true,false), ("mode",false,false), ("verify",false,false)
+]
+priv const PRESS_KEY_SORTED: [u64;4] = [1, 2, 3, 0]
+priv const TYPE_TEXT_FIELDS: [(str,bool,bool);4] = [
+    ("window",true,false), ("text",true,false), ("mode",false,false), ("verify",false,false)
+]
+priv const TYPE_TEXT_SORTED: [u64;4] = [2, 1, 3, 0]
+priv const SCROLL_FIELDS: [(str,bool,bool);7] = [
+    ("window",true,false), ("x",true,false), ("y",true,false),
+    ("scrollX",true,false), ("scrollY",true,false), ("mode",false,false), ("verify",false,false)
+]
+priv const SCROLL_SORTED: [u64;7] = [5, 3, 4, 6, 0, 1, 2]
+priv const DRAG_FIELDS: [(str,bool,bool);8] = [
+    ("window",true,false), ("from_x",true,false), ("from_y",true,false),
+    ("to_x",true,false), ("to_y",true,false), ("mode",false,false), ("steps",false,true), ("verify",false,false)
+]
+priv const DRAG_SORTED: [u64;8] = [1, 2, 5, 6, 3, 4, 7, 0]
+priv const LAUNCH_APP_FIELDS: [(str,bool,bool);2] = [("app",true,false), ("mode",false,false)]
+priv const LAUNCH_APP_SORTED: [u64;2] = [0, 1]
+priv const FIND_ELEMENTS_FIELDS: [(str,bool,bool);7] = [
+    ("window",true,false), ("role",false,true), ("name",false,true),
+    ("automation_id",false,true), ("text",false,true), ("max_results",false,true), ("snapshot_id",false,true)
+]
+priv const FIND_ELEMENTS_SORTED: [u64;7] = [3, 5, 2, 1, 6, 4, 0]
+priv const INVOKE_ELEMENT_FIELDS: [(str,bool,bool);3] = [
+    ("window",true,false), ("element_id",true,false), ("action",false,false)
+]
+priv const INVOKE_ELEMENT_SORTED: [u64;3] = [2, 1, 0]
+priv const SET_ELEMENT_VALUE_FIELDS: [(str,bool,bool);3] = [
+    ("window",true,false), ("element_id",true,false), ("value",true,false)
+]
+priv const SET_ELEMENT_VALUE_SORTED: [u64;3] = [1, 2, 0]
+priv const LOCKED_USE_BEGIN_FIELDS: [(str,bool,bool);5] = [
+    ("threadId",true,false), ("overlayTitle",false,true), ("overlaySubtitle",false,true),
+    ("dimDisplay",false,false), ("maxSessionMs",false,true)
+]
+priv const LOCKED_USE_BEGIN_SORTED: [u64;5] = [3, 4, 2, 1, 0]
+priv const LOCKED_USE_END_FIELDS: [(str,bool,bool);1] = [("reason",true,false)]
+priv const LOCKED_USE_END_SORTED: [u64;1] = [0]

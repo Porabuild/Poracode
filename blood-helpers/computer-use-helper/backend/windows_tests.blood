@@ -139,3 +139,62 @@ test "catalog refresh retries misses, expires and never overwrites a newer scan"
     for i in 0..55 { many.push(App { id: "$i", display: "Name", running: false }) }
     assert catalog_matches(many,"name").len() == 50
 }
+
+test "merge_apps preserves earliest match priority, running sort and id dedup" {
+    let w0 = example_window(10, "First")
+    let w1 = example_window(20, "Second")
+    let w2 = example_window(30, "Third")
+    let running: Vec<App> = [
+        App { id: "com.example.Zero", display: "Alpha", running: true, windows: [w0] },
+        App { id: "com.example.One", display: "Beta", running: true, windows: [w1] },
+        App { id: "com.example.Dup", display: "Zeta", running: true, windows: [w2.clone()] },
+        App { id: "COM.EXAMPLE.DUP", display: "Gamma", running: true, windows: [w2] }
+    ]
+    let installed: Vec<App> = [
+        App { id: "COM.EXAMPLE.ONE", display: "alpha", running: false },
+        App { id: "com.example.Idle", display: "aardvark", running: false }
+    ]
+    let merged = merge_apps(move running, move installed)
+    assert merged.len() == 3
+    // Earliest running entry (index 0, display "Alpha") must be claimed over index 1 (id match),
+    // and dedup keeps the lowest displayName entry for each lowercased id.
+    assert merged[0].running && merged[0].id == "COM.EXAMPLE.ONE" && merged[0].windows[0].info.id == 10
+    assert merged[1].running && merged[1].id == "COM.EXAMPLE.DUP" && merged[1].display == "Gamma"
+    assert !merged[2].running && merged[2].id == "com.example.Idle"
+}
+
+test "merge_apps advances dead buckets, resets exhausted keys and preserves tie order" {
+    let w1 = example_window(1, "One")
+    let w2 = example_window(2, "Two")
+    let w3 = example_window(3, "Three")
+    let w4 = example_window(4, "Four")
+    let w5 = example_window(5, "Five")
+    let running: Vec<App> = [
+        App { id: "dup.shared", display: "Same", running: true, windows: [w1] },
+        App { id: "dup.shared", display: "Same", running: true, windows: [w2] },
+        App { id: "sole.id", display: "Sole", running: true, windows: [w3] },
+        // Equal (running=true, lower_display="tie") preserves input order without merging.
+        App { id: "tie.first", display: "Tie", running: true, windows: [w4] },
+        App { id: "tie.second", display: "tie", running: true, windows: [w5] }
+    ]
+    let installed: Vec<App> = [
+        // Claim first "dup.shared", advancing its bucket head to index 1.
+        App { id: "DUP.SHARED", display: "ClaimFirst", running: false },
+        // Claim second "dup.shared" via the advanced bucket head.
+        App { id: "dup.other", display: "same", running: false },
+        // Tombstone "sole.id" via display "Sole", then query "sole.id" (exhausts id bucket to NO_APP).
+        App { id: "sole.alias", display: "SOLE", running: false },
+        App { id: "sole.id", display: "Reborn", running: false },
+        // Chain-match the re-appended "sole.id" after its bucket was previously marked NO_APP.
+        App { id: "SOLE.ID", display: "Final", running: false }
+    ]
+    let merged = merge_apps(move running, move installed)
+    assert merged.len() == 6
+    assert merged[0].running && merged[0].id == "DUP.SHARED" && merged[0].windows[0].info.id == 1
+    // Chained installed-on-installed match follows Rust merge_installed_apps parity (isRunning=true, empty windows).
+    assert merged[1].running && merged[1].id == "SOLE.ID" && merged[1].display == "Final" && merged[1].windows.is_empty()
+    assert merged[2].running && merged[2].id == "dup.other" && merged[2].windows[0].info.id == 2
+    assert merged[3].running && merged[3].id == "sole.alias" && merged[3].windows[0].info.id == 3
+    assert merged[4].running && merged[4].id == "tie.first" && merged[4].windows[0].info.id == 4
+    assert merged[5].running && merged[5].id == "tie.second" && merged[5].windows[0].info.id == 5
+}

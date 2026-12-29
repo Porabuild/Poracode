@@ -22,14 +22,23 @@ static void applications(CuList *out, NSString *folder, int depth, uint64_t toke
     }
 }
 
-static void entry(CuList *out, NSDictionary *row) {
+static void entry(CuList *out, NSDictionary *row,
+                  NSMutableDictionary<NSNumber *, NSArray<NSString *> *> *cache) {
     CuWindow w;
     if (!cu_visible_window(row, &w)) return;
     NSString *owner = cu_window_text(row[(id)kCGWindowOwnerName]);
     NSString *title = cu_window_text(row[(id)kCGWindowName]);
-    NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:(pid_t)w.pid];
-    NSString *path = app.bundleURL.path ?: app.executableURL.path;
-    NSString *name = app.localizedName;
+    NSNumber *key = @(w.pid);
+    NSArray<NSString *> *meta = cache[key];
+    if (!meta) {
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:(pid_t)w.pid];
+        NSString *resolvedPath = app.bundleURL.path ?: app.executableURL.path;
+        NSString *resolvedName = app.localizedName;
+        meta = @[resolvedPath ?: @"", resolvedName ?: @""];
+        cache[key] = meta;
+    }
+    NSString *path = meta[0];
+    NSString *name = meta[1];
     cu_append(out, &w, (path.length ? path : owner).UTF8String, (name.length ? name : owner).UTF8String,
               title.UTF8String);
 }
@@ -48,9 +57,10 @@ void cu_enumerate(CuList *out, bool catalog, int64_t target, uint64_t token) {
         CFArrayRef rows = CGWindowListCopyWindowInfo(
             kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
         if (!rows) return;
+        NSMutableDictionary<NSNumber *, NSArray<NSString *> *> *cache = [NSMutableDictionary dictionary];
         for (NSDictionary *row in (__bridge NSArray *)rows) {
             if (pc_cu_cancelled(token)) break;
-            entry(out, row);
+            entry(out, row, cache);
         }
         CFRelease(rows);
     }
