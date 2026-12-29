@@ -1,0 +1,123 @@
+namespace strumdown.ui
+
+priv fn unit_width(text: str, _font: ui.Font) -> f32 { text.len().to_f32() * 7.5 }
+priv fn box_size(_slot: Slot) -> ui.Size { ui.Size { w: 30.0, h: 24.0 } }
+
+priv fn same_layout(live: Layout, fresh: Layout) {
+    assert live.line_count() == fresh.line_count() && live.height == fresh.height
+    assert live.runs.len() == fresh.runs.len()
+    for i in 0..live.runs.len() {
+        let a = live.runs[i]
+        let b = fresh.runs[i]
+        assert a.visible == b.visible && b.visible.to_u64() == b.content.len()
+        assert a.content[0..a.visible.to_u64()] == b.content && a.link == b.link
+        assert a.x == b.x && a.height == b.height && a.slot.width == b.slot.width
+        assert a.slot.node == b.slot.node && a.slot.kind == b.slot.kind
+    }
+}
+
+priv fn live_trace(input: str, width: f32, interval: u64) -> u64 {
+    let stream = strumdown.Stream.new()
+    let .Some(cache) = LiveLayout.new(0, width, Theme {}) else { assert false; return 0 }
+    let bytes: [u8] = input
+    let calls = 0u64
+    for i in 0..bytes.len() {
+        assert stream.push(bytes[i..i+1])
+        assert cache.update(stream, { text, font =>
+            calls += 1
+            unit_width(text, font)
+        }, box_size)
+        if i % interval == 0 || i + 1 == bytes.len() {
+            let .Some(fresh) = prepare(stream.document(), stream.source(), 0, width,
+                Theme {}, unit_width, box_size) else { assert false; return 0 }
+            same_layout(cache.layout(), fresh)
+        }
+    }
+    assert stream.finish() && cache.update(stream, unit_width, box_size)
+    let .Some(complete) = prepare(stream.document(), stream.source(), 0, width,
+        Theme {}, unit_width, box_size) else { assert false; return 0 }
+    let retained = LiveLayout.finish(move cache)
+    same_layout(retained, complete)
+    calls
+}
+
+test "streamed paragraphs remeasure only the last word including across UTF-8 splits" {
+    let text = std.text.repeat("A friendly test of streaming: yes! ", 100)
+    let calls = live_trace(text, 225.0, 331)
+    assert calls < text.len() * 3
+    assert live_trace("Working with café and 🎨 then **format** or $$x$$.", 103.0, 1) > 0
+    assert live_trace(std.text.repeat("a", 810), 89.0, 83) > 0
+}
+
+test "a long table retains completed wrapped rows through changes of the open row" {
+    let data = "| a | b |\n|:-|--:|\n"
+    data.push(std.text.repeat("| hello world | 20 |\n", 140))
+    let calls = live_trace(data, 140.0, 141)
+    assert calls < 45000
+}
+
+test "only the active root receives a live prose update" {
+    let stream = strumdown.Stream.new()
+    assert stream.push("**ok**\n\nnext")
+    let doc = stream.document()
+    let positions = [0u64, doc.nodes()[0].end.to_u64()]
+    for at in positions {
+        let .Some(cache) = LiveLayout.new(at, 200.0, Theme {}) else { assert false; return }
+        assert cache.update(stream, unit_width, box_size)
+        let .Some(fresh) = prepare(doc, stream.source(), at, 200.0, Theme {}, unit_width, box_size) else {
+            assert false
+            return
+        }
+        same_layout(cache.layout(), fresh)
+    }
+}
+
+test "a pending reference does not force quadratic remeasurement of later text" {
+    let stream = strumdown.Stream.new()
+    assert stream.push("[pending]\n\n")
+    let .Some(cache) = LiveLayout.new(2, 200.0, Theme {}) else { assert false; return }
+    let input = std.text.repeat("word ", 400)
+    let bytes: [u8] = input
+    let calls = 0u64
+    for i in 0..bytes.len() {
+        assert stream.push(bytes[i..i+1])
+        assert cache.update(stream, { text, font =>
+            calls += 1
+            unit_width(text, font)
+        }, box_size)
+    }
+    let .Some(fresh) = prepare(stream.document(), stream.source(), 2, 200.0,
+        Theme {}, unit_width, box_size) else { assert false; return }
+    same_layout(cache.layout(), fresh)
+    assert calls < bytes.len() * 4
+}
+
+test "long code and display slots append only new fallback bytes and refresh height" {
+    for opener in ["~~~js\n", "~~~math\n"] {
+        let stream = strumdown.Stream.new()
+        assert stream.push(opener)
+        let .Some(cache) = LiveLayout.new(0, 360.0, Theme {}) else { assert false; return }
+        assert cache.update(stream, unit_width, box_size)
+        let input = std.text.repeat("Aλ\n", 1024)
+        let bytes: [u8] = input
+        let requested = 0u64
+        for i in 0..bytes.len() {
+            assert stream.push(bytes[i..i+1])
+            let h = (i % 79).to_f32() + 10.0
+            let before = std.perf.heap_bytes()
+            assert cache.update(stream, unit_width, { _slot => ui.Size { h, w: 60.0 } })
+            requested += std.perf.heap_bytes() - before
+            assert cache.layout().height == h
+            let doc = stream.document()
+            assert cache.layout().runs[0].content.len() == doc.text(doc.nodes()[0]).len()
+        }
+        for end in ["~~", "~", "more", "\n~~~\n"] {
+            assert stream.push(end)
+            assert cache.update(stream, unit_width, box_size)
+            let .Some(fresh) = prepare(stream.document(), stream.source(), 0, 360.0,
+                Theme {}, unit_width, box_size) else { assert false; return }
+            same_layout(cache.layout(), fresh)
+        }
+        assert requested < 100_000
+    }
+}

@@ -1,0 +1,77 @@
+namespace koralist
+
+// An intentionally linear oracle. It stores no cached geometry.
+priv fn compare(l: List, heights: [f64], expected: f64, view: f64) {
+    let n = heights.len()
+    let w = l.window(3)
+    let top = 0.0f64
+    let first = n
+    let end = 0u64
+    for i in 0..n {
+        let .Some(row) = l.row(i) else { assert false; return }
+        assert row.index == i && row.height == heights[i] && row.top == top
+        if top + heights[i] > expected && top < expected + view {
+            first = std.num.min(first, i)
+            end = i + 1
+        }
+        top += heights[i]
+    }
+    assert l.len() == n && l.total() == top
+    assert w.top == expected && w.first == first && w.end == end
+    assert w.start == first.saturating_sub(3) && w.stop == std.num.min(n, end + 3)
+    assert valid_arena(l.slots)
+    for i in 2u64..l.slots.len() {
+        if l.slots[i].level > 0 { assert valid_cell(l.slots, i) }
+    }
+}
+
+priv fn total(h: [f64]) -> f64 {
+    let sum = 0.0f64
+    for x in h { sum += x }
+    sum
+}
+
+priv fn simulate(mut l: List, mut h: Vec<f64>, mut top: f64, mut view: f64, r: u64) {
+    let op = r % 8
+    let at = if h.len() > 0 { (r / 8) % h.len() } else { 0u64 }
+    let size = 1.0f64 + ((r / 1024) % 512).to_f64() / 4.0
+    let y = total(h[0..at])
+    if op <= 2 || h.is_empty() {
+        let i = if op == 0 { 0u64 } else if op == 1 { at } else { h.len() }
+        if i < h.len() && total(h[0..i]) <= top { top += size }
+        assert l.edit(i, .Insert(size))
+        h.insert(i, size) catch { NotFound { .. } => { assert false } }
+    } else if op == 3 {
+        if y + h[at] <= top { top -= h[at] }
+        else if y <= top { top = y }
+        assert l.edit(at, .Remove)
+        let _ = h.remove(at) ?? 0.0
+    } else if op == 4 {
+        if y + h[at] <= top { top += size - h[at] }
+        else if y <= top && y + size <= top { top = y + size - 0.015625 }
+        assert l.edit(at, .Measure(size))
+        h[at] = size
+    } else if op == 5 {
+        view = size
+        assert l.resize(view)
+    } else if op == 6 {
+        top = (r % 12000).to_f64() / 4.0
+        assert l.scroll(top)
+    } else {
+        assert l.edit(at, .Heading(r % 16 == 7))
+    }
+    top = std.f64.clamp(top, 0.0, std.f64.max(0.0, total(h) - view))
+    compare(l, h, top, view)
+}
+
+test "random insert remove prepend remeasure viewport traces preserve the reading point" (seed: u64) {
+    let heights: Vec<f64> = []
+    let view = 70.0f64
+    let top = 0.0f64
+    let .Some(l) = List.new(heights, view) else { assert false; return }
+    let s = seed
+    for _step in 0u64..320 {
+        s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        simulate(mut l, mut heights, mut top, mut view, s >> 24)
+    }
+}

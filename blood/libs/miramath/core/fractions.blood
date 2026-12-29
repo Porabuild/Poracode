@@ -1,0 +1,91 @@
+namespace miramath
+
+/// TeX rule 15. Pin the bar to the math axis, then move each argument
+/// independently until it clears the rule. A binomial has no bar.
+priv fn fraction(mut p: Parser, mut t: [Node], s: Style,
+    numerator: u64, denominator: u64, bar: bool) -> u64 fails { Error } {
+    let a = t[numerator]
+    let b = t[denominator]
+    let em = scale(s)
+    let axis = 0.25f32 * em
+    let theta = sigma(s, 0.04, 0.049, 0.049)
+    let display = s.step == 0
+    let up = if display { 0.677f32 } else if bar { sigma(s, 0.394, 0.384, 0.387) }
+        else { sigma(s, 0.444, 0.471, 0.504) }
+    let down = if display { 0.686f32 } else { sigma(s, 0.345, 0.344, 0.532) }
+    let pad = if bar { 0.12f32 } else { 0.0f32 }
+    let span = std.f32.max(a.width, b.width)
+    if bar {
+        let clearance = if display { 3.5f32 * theta } else { 1.5f32 * theta }
+        up = std.f32.max(up, a.descent + axis + clearance)
+        down = std.f32.max(down, b.ascent - axis + clearance)
+        let rule = alloc(mut p, mut t, Node {
+            kind: RULE, x: pad, y: -axis, width: span,
+            ascent: theta * 0.5, descent: theta * 0.5, rgba: s.color
+        })?
+        t[denominator].next = rule
+    } else {
+        let gap = if display { 7.0f32 * theta } else { 3.0f32 * theta }
+        let adjustment = std.f32.max(0.0, gap + a.descent + b.ascent - up - down) * 0.5
+        up += adjustment
+        down += adjustment
+    }
+    t[numerator].next = denominator
+    t[numerator].x = pad + (span - a.width) * 0.5
+    t[numerator].y = -up
+    t[denominator].x = pad + (span - b.width) * 0.5
+    t[denominator].y = down
+    alloc(mut p, mut t, Node {
+        kind: FRACTION, first: numerator, em, width: span + pad * 2.0,
+        ascent: a.ascent + up, descent: b.descent + down
+    })?
+}
+
+priv fn root_box(mut p: Parser, mut t: [Node], s: Style, body: u64, index: u64) -> u64 fails { Error } {
+    let a = t[body]
+    let em = scale(s)
+    let theta = sigma(s, 0.04, 0.049, 0.049)
+    let rule = 0.04f32 * em
+    let phi = if s.step == 0 { 0.431f32 } else { theta }
+    let clearance = theta + phi * 0.25
+    let rise = if a.ascent == 0.0 { 0.431f32 * em } else { a.ascent }
+    let height = rise + a.descent + clearance + theta
+    let size = height
+    let advance = 1.056f32
+    if height <= em {
+        size = em
+        advance = 0.833 * em
+    } else {
+        for h in [1.0f32, 1.2, 1.8, 2.4, 3.0] {
+            if height <= h {
+                size = h
+                advance = if h == 1.0 { 0.833 } else { 1.0 }
+                break
+            }
+        }
+    }
+    clearance = std.f32.max(clearance, (clearance + size - rule - rise - a.descent) * 0.5)
+    // Include the top kern above the vinculum in the outer box. It also
+    // determines which size the next enclosing radical must select.
+    let ascent = rise + clearance + 2.0 * rule
+    let descent = std.f32.max(size + rule - ascent, a.descent)
+    let indent = if index == 0 { 0.0f32 } else { std.f32.max(0.0, t[index].width - advance * 0.55) }
+    let sign = alloc(mut p, mut t, Node {
+        kind: STRETCH, code: 0x221a, x: indent, width: advance, ascent: ascent - rule, descent: size + rule - ascent, em, rgba: s.color
+    })?
+    let line = alloc(mut p, mut t, Node {
+        kind: RULE, x: advance + indent - rule * 0.5, y: rule - ascent,
+        width: a.width + rule * 0.5, descent: rule, rgba: s.color
+    })?
+    t[body].x = advance + indent
+    t[body].next = sign
+    t[sign].next = line
+    let n = Node { kind: RADICAL, first: body, em, width: a.width + advance + indent, ascent, descent }
+    if index != 0 {
+        t[line].next = index
+        t[index].y = -0.6 * (ascent - descent)
+        t[index].x = std.f32.max(0.0, indent + advance * 0.52 - t[index].width)
+        place(mut n, t[index])
+    }
+    alloc(mut p, mut t, n)?
+}

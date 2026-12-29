@@ -1,0 +1,146 @@
+namespace miramath
+
+priv fn count_kind(f: Formula, kind: u32) -> u64 {
+    let count = 0u64
+    for n in f.nodes() {
+        if n.kind == kind { count += 1 }
+    }
+    count
+}
+
+priv fn check_geometry(f: Formula) {
+    let m = f.metrics()
+    assert m.kind == METRICS && m.w >= 0.0 && m.h >= 0.0 && m.u >= 0.0
+    assert m.w.is_finite() && m.h.is_finite() && m.u.is_finite()
+    assert m.face > 0 && m.face < m.rgba
+    let nodes = f.nodes()
+    for i in 1..nodes.len() {
+        let n = nodes[i]
+        assert n.first < nodes.len() && n.next < nodes.len()
+        assert n.first != i && n.next != i
+    }
+    for op in f.commands() {
+        assert op.kind >= GLYPH && op.kind <= CUBIC
+        assert op.x.is_finite() && op.y.is_finite() && op.w.is_finite() && op.h.is_finite()
+        if op.kind == RULE { assert op.w >= 0.0 && op.h > 0.0 }
+        if op.kind == GLYPH { assert op.em > 0.0 && op.face < 16 }
+    }
+}
+
+test "KaTeX font units, binary spacing and compound display fraction" {
+    let f = Formula.new()
+    assert f.layout("1+2")
+    assert (f.metrics().w - (1.0 + 0.77778 + 8.0 / 18.0)).abs() < 0.00001
+    assert (f.metrics().h - 0.64444).abs() < 0.00001
+    assert f.layout(r"\frac{1}{2}", true)
+    assert f.commands().len() == 3 && f.commands()[2].kind == RULE
+    assert (f.metrics().w - 0.74).abs() < 0.00001
+    assert (f.metrics().h - 1.32144).abs() < 0.00001
+    assert (f.metrics().u - 0.686).abs() < 0.00001
+    assert f.commands()[0].y < f.commands()[2].y && f.commands()[1].y > f.commands()[2].y
+    assert f.layout(r"\frac{1}{2}")
+    assert f.commands()[0].em == 0.7 && f.metrics().w < 0.74
+}
+
+test "display limits, inline scripts, integral default and overrides" {
+    let f = Formula.new()
+    let source = r"\sum_{k=1}^n k+\prod_i a_i+\int_0^1 x\,dx"
+    assert f.layout(source, true)
+    assert f.metrics().code == 0
+    assert count_kind(f, LIMITS) == 2 && count_kind(f, SCRIPTS) == 2
+    let outer = f.metrics().h + f.metrics().u
+    assert f.layout(source)
+    assert count_kind(f, LIMITS) == 0 && count_kind(f, SCRIPTS) == 4
+    assert f.metrics().h + f.metrics().u < outer
+    assert f.layout(r"\sum\nolimits_{i=1}^n\int\limits_a^b", true)
+    assert count_kind(f, LIMITS) == 1
+}
+
+test "matrices, cases and aligned rows keep columns and boundaries" {
+    let f = Formula.new()
+    for tex in [r"\begin{pmatrix}a&b\\c&d\end{pmatrix}",
+        r"\begin{cases}x&x>0\\-x&x\le0\end{cases}",
+        r"\begin{aligned}y&=mx+b\\z&=x^2\end{aligned}"] {
+        assert f.layout(tex, true)
+        assert f.metrics().code == 0
+        assert count_kind(f, MATRIX) == 1
+        check_geometry(f)
+        let nodes = f.nodes()
+        for n in nodes {
+            if n.kind == MATRIX {
+                assert n.code == 2 && n.first != 0
+                let r = nodes[n.first]
+                assert r.next != 0 && r.y < nodes[r.next].y
+                assert nodes[r.first].next != 0
+            }
+        }
+    }
+}
+
+test "Unicode, styles, colors and paths survive layout" {
+    let f = Formula.new()
+    assert f.layout(r"\mathbb{R}\mathcal{L}\mathbf{x}\text{ ab}\color{#39f}α+\beta")
+    assert f.metrics().code == 0
+    let ops = f.commands()
+    assert ops[0].face == AMS && ops[1].face == CAL && ops[2].face == BOLD
+    assert ops[3].code == 32 && ops[6].code == 945 && ops[6].rgba == 0x3399ffff
+    assert ops[8].code == 946
+    assert f.layout(r"\left\{\sqrt[3]{\frac{\frac{a}{b}}{\frac{c}{d}}}\right\}+\vec{x}+\hat{y}+\bar{z}+\overline{AB}", true)
+    assert f.metrics().code == 0
+    assert count_kind(f, RADICAL) == 1 && count_kind(f, ACCENT) == 4
+    let curves = 0u64
+    for op in f.commands() { if op.kind == CUBIC { curves += 1 } }
+    assert curves == 8
+}
+
+test "error fallback is inert, bounded and cleared by the next valid expression" {
+    let f = Formula.new()
+    for bad in [r"\frac{x}{", "a_b_c", "a^b^c", r"\left(x", r"\end{matrix}",
+        r"\begin{matrix}x&y\end{cases}", r"\textcolor{url(x)}{y}",
+        r"\def\a{\a}\a", std.text.repeat(r"\sqrt", 800), std.text.repeat("{", 3000)] {
+        assert f.layout(bad)
+        assert f.metrics().code == 1
+        assert f.commands().len() == bad.len()
+        for op in f.commands() { assert op.rgba == ERROR_COLOR }
+        check_geometry(f)
+    }
+    assert f.layout(r"a+\mystery{x}+b") && f.metrics().code == 2
+    assert f.layout("x") && f.metrics().code == 0 && f.commands().len() == 1
+    assert !f.layout(std.text.repeat("x", MAX_BYTES + 1))
+    assert f.commands().len() == 1 && f.commands()[0].code == 120
+}
+
+@budget(max_heap_allocs: 0)
+priv fn repeat_layout(mut f: Formula, source: str) -> bool {
+    for _i in 0u64..200 {
+        if !f.layout(source, true) || f.metrics().code != 0 { return false }
+    }
+    true
+}
+
+test "a repeated parse and display-list pass does not grow the heap" {
+    let f = Formula.new()
+    let src = r"\sum_{k=0}^n \frac{\sqrt{\alpha^2+x_i}}{k!}+\begin{bmatrix}x&y\\1&2\end{bmatrix}"
+    assert f.layout(src, true)
+    let before = std.perf.heap_allocs()
+    assert repeat_layout(mut f, src)
+    assert before == std.perf.heap_allocs()
+}
+
+test "generated math lists remain finite and repeatable" (seed: u64) {
+    let f = Formula.new()
+    let state = seed
+    let tokens = ["a", "γ", "_", "^", "{", "}", r"\sqrt", r"\sum", r"\frac", "&", r"\\", "#", "1", "(", "}"]
+    for _i in 0u64..100 {
+        let source = ""
+        for _j in 0u64..32 {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1)
+            source.push(tokens[(state >> 23) % tokens.len()])
+        }
+        assert f.layout(source)
+        check_geometry(f)
+        let m = f.metrics()
+        assert f.layout(source)
+        assert m.code == f.metrics().code && m.w == f.metrics().w
+    }
+}

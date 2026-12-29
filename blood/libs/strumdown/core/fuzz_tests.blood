@@ -1,0 +1,9 @@
+namespace strumdown
+
+test "Markdown tape arbitrary delimiters and graphemes" (_seed: u64, mut tape: std.Tape) {
+    let input = ""
+    let tokens = ["#", "*", "_", "\n", ">", "x", "é", "!", "(", ")", "[", "]", "$$", "\\", "~", "|", " ", "🌱"]
+    for _i in 0..tape.pick(48) { input.push(tokens[tape.pick(tokens.len())]) }
+    assert parse(input).is_some()
+    replay(input, 1 + tape.pick(8))
+}

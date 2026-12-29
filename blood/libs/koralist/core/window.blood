@@ -1,0 +1,95 @@
+namespace koralist
+
+@derive(Copy)
+pub struct Row {
+    pub index: u64
+    pub key: u64
+    pub top: f64
+    pub height: f64
+    pub heading: bool
+    priv before: u64
+}
+
+@derive(Copy)
+pub struct Sticky {
+    pub row: Row
+    pub y: f64
+}
+
+// A header that consumes the entire viewport must scroll with the content.
+priv fn inset(t: [Slot], row: Row, view: f64) -> f64 {
+    if row.heading || row.before == 0 { return 0.0 }
+    let .Some(header) = seek(t, .Heading(row.before - 1)) else { return -1.0 }
+    if header.height < view { header.height } else { 0.0 }
+}
+
+/// Both ranges are half-open. offset is measured in the first visible row,
+/// independent of overscan. Total and scroll coordinates stay double precision.
+pub struct Window {
+    pub first: u64 = 0
+    pub end: u64 = 0
+    pub start: u64 = 0
+    pub stop: u64 = 0
+    pub top: f64 = 0.0
+    pub offset: f64 = 0.0
+    pub total: f64 = 0.0
+    pub sticky: Option<Sticky> = .None
+}
+
+priv fn limit(t: [Slot], viewport: f64) -> f64 {
+    std.f64.max(0.0, t[root(t)].sum - viewport)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn visible(t: [Slot], scroll: f64, viewport: f64, overscan: u64) -> Window {
+    let total = t[root(t)].sum
+    let n = t[root(t)].count.to_u64()
+    let top = std.f64.clamp(scroll, 0.0, limit(t, viewport))
+    if n == 0 || viewport <= 0.0 { return Window { total, top } }
+    let .Some(rows) = interval(t, top, top + viewport) else { return Window {} }
+    let head = rows.first
+    let end = rows.end
+    let marks = head.before
+    if head.heading { marks += 1 }
+    let sticky: Option<Sticky> = .None
+    if marks != 0 {
+        let .Some(header) = seek(t, .Heading(marks - 1)) else { return Window {} }
+        if header.height < viewport {
+            let y = 0.0f64
+            if marks < t[root(t)].headings.to_u64() {
+                let .Some(next) = seek(t, .Heading(marks)) else { return Window {} }
+                y = std.f64.min(0.0, next.top - top - header.height)
+            }
+            sticky = .Some(Sticky { row: header, y })
+        }
+    }
+    Window {
+        first: head.index, end, start: head.index.saturating_sub(overscan),
+        stop: end + std.num.min(overscan, n - end), top, offset: std.f64.max(0.0, top - head.top),
+        total, sticky
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Align { Start, Center, End, Auto }
+
+priv fn target(t: [Slot], index: u64, align: Align, top: f64, viewport: f64) -> Option<f64> {
+    let .Some(r) = seek(t, .Index(index)) else { return .None }
+    let end = r.top + r.height
+    let to = match align {
+        .Start => r.top
+        .Center => r.top + (r.height - viewport) * 0.5
+        .End => end - viewport
+        .Auto => {
+            let pad = inset(t, r, viewport)
+            if pad < 0.0 { return .None }
+            let start = r.top - pad
+            let room = viewport - pad
+            if r.height > room && start <= top && end >= top + viewport { top }
+            else if end >= top + viewport && r.height <= room { end - viewport }
+            else if start <= top || end >= top + viewport { start }
+            else { top }
+        }
+    }
+    .Some(std.f64.clamp(to, 0.0, limit(t, viewport)))
+}
