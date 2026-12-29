@@ -312,14 +312,8 @@ pub fn apply_move(
                 return .Err(.DisabledItem)
             }
             if target_group_index == source_group_index {
-                if target_index == source_index {
-                    return sortable_noop(groups, source_loc, source_group_id)
-                }
-                let already_before =
-                    intent.placement == .Before && source_index + 1 == target_index
-                let already_after =
-                    intent.placement == .After && source_index == target_index + 1
-                if already_before || already_after {
+                let count = groups[source_group_index].items.len()
+                if relative_index(count, source_index, target_index, intent.placement).is_none() {
                     return sortable_noop(groups, source_loc, source_group_id)
                 }
                 let next = groups.clone()

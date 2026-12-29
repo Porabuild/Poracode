@@ -248,17 +248,10 @@ pub fn catalog_walk_absent_ids(requested: Vec<str>, existing: Vec<str>, protecte
 /// Move one row before/after a target in a plain id list, returning the new
 /// order for optimistic local paints (source/target unknown or equal => no-op).
 pub fn catalog_walk_reorder_ids(ids: Vec<str>, source: str, target: str, placement: str) -> Vec<str> {
-    if source == target || (placement != "before" && placement != "after") { return ids.clone() }
-    let source_at = ids.find_index { id => id == source }
-    let target_at = ids.find_index { id => id == target }
-    let .Some(from) = source_at else { return ids.clone() }
-    let .Some(to) = target_at else { return ids.clone() }
-    let result: Vec<str> = []
-    for i in 0..ids.len() {
-        if i == from { continue }
-        if i == to && placement == "before" { result.push(source.clone()) }
-        result.push(ids[i].clone())
-        if i == to && placement == "after" { result.push(source.clone()) }
+    let out=ids.clone()
+    if placement=="before" || placement=="after" {
+        let side=if placement=="before" {poradrag.Placement.Before} else {poradrag.Placement.After}
+        let _=poradrag.reorder_ids(mut out,source,target,side)
     }
-    move result
+    move out
 }

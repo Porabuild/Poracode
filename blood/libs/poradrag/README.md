@@ -18,6 +18,8 @@ let proposed=drag.preview(1,intent,poradrag.ReorderRules {})
 let result=drag.confirm(1,intent,poradrag.ReorderRules {})
 ```
 
+For a flat list of unique IDs, `reorder_ids(mut ids, source, target, side)` moves in place and returns whether the order changed. `relative_index(count, source, target, side)` returns a final zero-based index for custom row types. Missing or adjacent no-op placements leave the input untouched. Neither path allocates.
+
 An explicit index describes the final position after removal. A valid hovered item takes precedence over fallback indices. `apply_move` checks duplicate IDs and returns a fresh order. Retain the mounted view order independently of temporary previews.
 
 For release-based lists, attach `poradrag.ui.on_sortable` to a row or button. Record the first move as an activation and keep that flag until release or cancellation. On release, test the saved activation or `poradrag.ui.crossed` to distinguish a quick click from an out-and-back drag. Use the core pointer sample API directly for touch holds.

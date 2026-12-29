@@ -17072,5 +17072,27 @@
       "tests/context-window.test.mjs#thread context is sourced from owner history and closes independently across the compact boundary"
     ],
     "suites": {}
+  },
+  "sidebar-relative-order": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "libs/poradrag/core/relative.blood",
+      "packages/state/catalog_walk_algorithm.blood",
+      "packages/state/sidebar_rows_order.blood"
+    ],
+    "checks": [
+      "libs/poradrag/core/relative_tests.blood#flat IDs keep the same storage and order on adjacent or unresolved drops",
+      "libs/poradrag/core/relative_tests.blood#relative destination agrees with the checked board for all placements and rejects invalid indices",
+      "packages/state/sidebar_rows_order_tests.blood#relative sidebar IDs preserve adjacency, detect no-ops and move to either side",
+      "packages/state/sidebar_rows_order_tests.blood#relative sidebar order stays inside project slots and refuses cross-project changes",
+      "packages/state/sidebar_rows_order_tests.blood#relative sidebar flat order honors adjacent targets across projects without rewriting project membership"
+    ],
+    "suites": {
+      "src/renderer/state/reorder.test.ts": {
+        "digest": "2128e936b78eef0d66326d62b929b0df3b11157f74e562d1058ae5304114d77e",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+      }
+    }
   }
 }

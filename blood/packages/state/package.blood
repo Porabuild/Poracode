@@ -4,6 +4,7 @@ Package {
     test_caps: [.Fs]
     deps: [
         Dep { name: "protocol" }
+        Dep { name: "poradrag" }
         Dep { name: "poradiff" }
         Dep { name: "vt", source: .Blood }
         // This package exports its pure algorithms for other frontends.

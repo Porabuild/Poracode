@@ -122,68 +122,46 @@ pub fn sidebar_rows_reorder_ids(
     catalog_walk_reorder_ids(ids, source, target, sidebar_rows_placement_str(placement))
 }
 
-/// Global manual-order move across projects (the flat list).
-pub fn sidebar_rows_reorder_threads_across_projects(
-    threads: Vec<SidebarRowsThread>,
-    source_id: str,
-    target_id: str,
-    placement: SidebarRowsPlacement,
-) -> Vec<SidebarRowsThread> {
-    let ids: Vec<str> = []
-    for thread in threads { ids.push(thread.id.clone()) }
-    let reordered = sidebar_rows_reorder_ids(ids, source_id, target_id, placement)
-    if reordered == ids { return threads.clone() }
-    let positions: std.OrderedMap<str, u64> = std.OrderedMap.new<str, u64>()
-    for i in 0..threads.len() { positions.insert(threads[i].id.clone(), i) }
-    let out: Vec<SidebarRowsThread> = []
-    for id in reordered {
-        if positions.get_cloned(id) is .Some(index) { out.push(threads[index].clone()) }
-    }
-    move out
-}
-
-/// Project-scoped move: reorders only the source project's slots, leaving
-/// threads of other projects in place.
-pub fn sidebar_rows_reorder_threads_in_project(
-    threads: Vec<SidebarRowsThread>,
-    source_id: str,
-    target_id: str,
-    placement: SidebarRowsPlacement,
-) -> Vec<SidebarRowsThread> {
-    let .Some(source_index) = threads.find_index { thread => thread.id == source_id } else {
-        return threads.clone()
-    }
-    let .Some(target_index) = threads.find_index { thread => thread.id == target_id } else {
-        return threads.clone()
-    }
-    if threads[source_index].project_id != threads[target_index].project_id {
-        return threads.clone()
-    }
-    let project_id = threads[source_index].project_id.clone()
-    let project_ids: Vec<str> = []
-    for thread in threads {
-        if thread.project_id == project_id { project_ids.push(thread.id.clone()) }
-    }
-    let reordered = sidebar_rows_reorder_ids(project_ids, source_id, target_id, placement)
-    if reordered == project_ids { return threads.clone() }
-    let positions: std.OrderedMap<str, u64> = std.OrderedMap.new<str, u64>()
-    for i in 0..threads.len() { positions.insert(threads[i].id.clone(), i) }
-    let ordered_project: Vec<SidebarRowsThread> = []
-    for id in reordered {
-        if positions.get_cloned(id) is .Some(index) { ordered_project.push(threads[index].clone()) }
-    }
-    let out: Vec<SidebarRowsThread> = []
-    let cursor = 0u64
-    for thread in threads {
-        if thread.project_id != project_id { out.push(thread.clone()); continue }
-        if cursor < ordered_project.len() {
-            out.push(ordered_project[cursor].clone())
-            cursor += 1
-        } else {
-            out.push(thread.clone())
+/// Reorder a resident list in place. Existing order, missing targets and
+/// disallowed project changes return false without invalidating the owner.
+/// When moving in a project, skip over other projects without moving them.
+@budget(max_heap_allocs:0)
+pub fn sidebar_rows_move(mut threads:Vec<SidebarRowsThread>,source:str,target:str,
+    placement:SidebarRowsPlacement,across:bool) -> bool {
+    if source==target {return false}
+    let .Some(from)=threads.find_index {t=>t.id==source} else {return false}
+    let .Some(to)=threads.find_index {t=>t.id==target} else {return false}
+    if !across && threads[from].project_id!=threads[to].project_id {return false}
+    let side=if placement==.Before {poradrag.Placement.Before} else {poradrag.Placement.After}
+    let .Some(last)=poradrag.relative_index(threads.len(),from,to,side) else {return false}
+    let at=from
+    let scan=from
+    while scan!=last {
+        scan=if scan<last {scan+1} else {scan-1}
+        if across || threads[scan].project_id==threads[at].project_id {
+            threads.swap(at,scan)
+            at=scan
         }
     }
-    move out
+    at!=from
+}
+
+/// Project a global manual-order change without mutating the authoritative input.
+pub fn sidebar_rows_reorder_threads_across_projects(
+    threads: Vec<SidebarRowsThread>, source_id: str, target_id: str, placement: SidebarRowsPlacement,
+) -> Vec<SidebarRowsThread> {
+    let next=threads.clone()
+    let _=sidebar_rows_move(mut next,source_id,target_id,placement,true)
+    move next
+}
+
+/// Project a move using only the source project's existing slots.
+pub fn sidebar_rows_reorder_threads_in_project(
+    threads: Vec<SidebarRowsThread>, source_id: str, target_id: str, placement: SidebarRowsPlacement,
+) -> Vec<SidebarRowsThread> {
+    let next=threads.clone()
+    let _=sidebar_rows_move(mut next,source_id,target_id,placement,false)
+    move next
 }
 
 /// Applies one host's authoritative manual order to that host's rows inside a

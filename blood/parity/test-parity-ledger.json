@@ -24385,9 +24385,23 @@
         "gives each project the same order as reorderThreadsInProject",
         "returns the same array for a no-op drop"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["sidebar-relative-order"],
+        "2": ["sidebar-relative-order"],
+        "3": ["sidebar-relative-order"],
+        "4": ["sidebar-relative-order"],
+        "5": ["sidebar-relative-order"],
+        "6": ["sidebar-relative-order"],
+        "7": ["sidebar-relative-order"],
+        "8": ["sidebar-relative-order"],
+        "9": ["sidebar-relative-order"],
+        "10": ["sidebar-relative-order"],
+        "11": ["sidebar-relative-order"],
+        "12": ["sidebar-relative-order"],
+        "13": ["sidebar-relative-order"]
+      },
+      "verifiedCases": 13,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/runningThreadImagePrefetch.test.ts",
