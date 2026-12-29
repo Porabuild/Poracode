@@ -20,7 +20,7 @@
 - Generate project glyphs and search metadata together from the renderer catalog. Render project, pull request and registered provider marks with shared helpers at the actual display scale. Use a separate external `BLOOD_DB` for each test workspace.
 - Keep early thread choices bound to the displayed host and row identity until replay completes. Recheck scopes and membership before requesting history and cancel on a new choice.
 - Animate status marks through the retained indicator clock. Stop frame requests on idle, replacement and reduced motion. Name repeated controls by fixture slot while preserving every original accessible label.
-- Retire a refresh grant only on a definitive rejection at the token endpoint. Preserve a new grant through policy errors, transient failures and a retried resource 401.
+- Retire a refresh grant only on a definitive rejection at the token endpoint. Preserve a new grant through policy errors, transient failures and a retried resource 401. Release retired streams and recheck the owner before resuming.
 - Use `file_mark` for file or folder identity and keep disclosure separate. Regenerate the local pack from installed assets and verify it against the renderer lookup table. Never fetch icons from user paths.
 - Route buttons through `app_button` with the generated color and sizing roles. Verify hover, down, keyboard focus, pointer release and disabled states, including the inside perimeter on momentary buttons.
 - Render cards and groups with the shared content surface, use `inline_alert` for status or failure feedback and `empty_state` for centered copy. Borrow localized strings, preserve live roles and bound frame strokes independently of viewport width.

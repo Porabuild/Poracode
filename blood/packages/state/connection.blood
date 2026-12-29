@@ -71,6 +71,7 @@ pub struct Connection {
     priv upload_expiry:u64=0
     priv parts:Vec<protocol.Request> = []
     priv retry:Vec<protocol.Request> = []
+    priv renewing_live:bool=false
     priv active_seq: u64 = 0
     priv agent_seq: u64 = 0
     priv windows_agents_seq:u64=0
@@ -237,6 +238,7 @@ fn Connection.install_grant(mut s:Connection,move grant:protocol.Tokens) fails {
     if s.scopes == 0 { fail .Scopes }
     let rotating = !s.grant.access.is_empty()
     s.grant = move grant
+    s.renewing_live=false
     s.credential_revision=s.credential_revision.wrapping_add(1)
     s.phase = if s.socket != 0 { .Live } else { .Synchronizing }
     if !rotating {s.shell_read()?}
@@ -254,6 +256,7 @@ fn Connection.install_grant(mut s:Connection,move grant:protocol.Tokens) fails {
 pub fn Connection.renew(mut s: Connection) fails { protocol.Rejection } {
     if s.grant.refresh.is_empty() || s.phase == .Pairing { fail .Grant }
     s.enqueue("token-exchange", Command { body: protocol.rotate_request(s.grant.refresh)? })?
+    s.renewing_live=s.phase==.Live && s.socket!=0
     prioritize(mut s.queue)
     s.phase = .Pairing
 }
@@ -290,6 +293,23 @@ pub fn Connection.answer(mut s: Connection, epoch: u64, serial: u64, code: u64, 
         return
     }
     s.active = .None
+    if op=="token-exchange" && code!=200 && !s.grant.refresh.is_empty() &&
+        !protocol.definitive_refresh_grant_refusal(code,data) {
+        s.decline_rotation(code)
+        return
+    }
+    if repeated && code==401 {
+        // A bearer refusal belongs to this operation. It cannot revoke a
+        // successor refresh grant that the owner just issued.
+        let handled:Option<()> = try s.finish_response(op,path,move started,serial,code,data)
+        if handled.is_none() {s.pause_session(code)}
+        return
+    }
+    s.finish_response(op,path,move started,serial,code,data)?
+}
+
+fn Connection.finish_response(mut s:Connection,op:str,path:str,move started:str,serial:u64,code:u64,data:str)
+    fails {std.json.Bad,protocol.Rejection} {
     if s.complete_json(serial,code,data) { s.jobs.retain { job => !job.discarded || !job.completed }; return }
     if op == "thread-item-presentations" {
         s.finish_advice(code, data)
@@ -544,7 +564,7 @@ pub fn Connection.receive(mut s: Connection, epoch: u64, serial: u64, ws: bool, 
     } else {
         try s.answer(epoch, serial, code, body, pin)
     }
-    if outcome.is_some() { return true }
+    if outcome.is_some() { return !s.can_resume_session() }
     let status = s.last_status
     s.disconnect()
     s.last_status = status

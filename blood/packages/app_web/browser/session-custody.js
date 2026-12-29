@@ -1,5 +1,9 @@
 import { sessionVault } from "./session-vault.js";
 
+// Fail closed on a different pairing, including after a tab replacement.
+// Transient vault and network failures remain eligible for a new attempt.
+export class SessionSuperseded extends Error {}
+
 const localQueues = new Map();
 
 function exclusive(locks, scope, signal, task) {
@@ -75,7 +79,7 @@ export function sessionCustody(port, options = {}) {
       observed = null;
       retired = false;
     } else if (retired) {
-      throw new Error("Session has been retired");
+      throw new SessionSuperseded("Session has been retired");
     }
     const ticket = generation;
     const valid = () => ticket === generation && current();
@@ -97,9 +101,10 @@ export function sessionCustody(port, options = {}) {
         if (!valid() || signal.aborted) return;
         if (!initial) {
           if (!observed || !saved || saved.version.pair !== observed.pair)
-            throw new Error("Session has been replaced");
+            throw new SessionSuperseded("Session has been replaced");
           if (saved.version.revision !== observed.revision) {
-            if (!port.adoptRotation(req, saved.bytes)) throw new Error("Rotated session refused");
+            if (!port.adoptRotation(req, saved.bytes))
+              throw new SessionSuperseded("Rotated session refused");
             observed = saved.version;
             return;
           }

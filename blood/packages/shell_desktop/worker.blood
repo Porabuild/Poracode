@@ -55,16 +55,30 @@ priv fn http_reply(req: protocol.Request,files:std.sync.Mutex<LocalFiles>) -> De
     }
 }
 
-priv fn relay(window: u64, watch: transport_native.Observer, inbox: std.sync.Channel<protocol.Request>,
-    out: std.sync.Channel<Delivery>, req: protocol.Request,files:std.sync.Mutex<LocalFiles>) -> Option<protocol.Request>
+/// Keep transport lifecycle messages out of the host protocol. A retired
+/// socket may have no successor, for instance after grant revocation.
+priv enum LinkTask {
+    Dispatch {request:protocol.Request}
+    Release {epoch:u64,serial:u64}
+}
+
+priv fn releases_stream(task:LinkTask,epoch:u64,serial:u64) -> bool {
+    if task is .Release {epoch:owner,serial:stream} {return owner==epoch && stream==serial}
+    false
+}
+
+priv fn relay(window: u64, watch: transport_native.Observer, inbox: std.sync.Channel<LinkTask>,
+    out: std.sync.Channel<Delivery>, req: protocol.Request,files:std.sync.Mutex<LocalFiles>) -> Option<LinkTask>
     needs { Wake, transport_native.Network, std.sys.Clock,std.sys.Fs } fails { transport_native.Failure } {
     let ws = transport_native.Socket.open(req)?
     defer { transport_native.Socket.close(move ws) }
     loop {
         if inbox.is_closed() { return .None }
-        if inbox.try_recv() is .Ok(next) {
+        if inbox.try_recv() is .Ok(work) {
             if inbox.len() == 23 { let _ = Wake.post(window, 0x5043, 0, 0, 0) }
-            if next.epoch != req.epoch || next.method == "WS" { return .Some(move next) }
+            if releases_stream(work,req.epoch,req.serial) {return .Some(move work)}
+            let .Dispatch(next)=work else {continue}
+            if next.epoch != req.epoch || next.method == "WS" { return .Some(move work) }
             if next.method == "SEND" {
                 let sent = try ws.send(next.body)
                 if next.operation == "terminal-input" && !emit(window, out, Delivery {
@@ -92,11 +106,11 @@ priv fn relay(window: u64, watch: transport_native.Observer, inbox: std.sync.Cha
     }
 }
 
-priv fn worker(window: u64, watch: transport_native.Observer, inbox: std.sync.Channel<protocol.Request>,
+priv fn worker(window: u64, watch: transport_native.Observer, inbox: std.sync.Channel<LinkTask>,
     out: std.sync.Channel<Delivery>,files:std.sync.Mutex<LocalFiles>) needs { Wake, transport_native.Network, std.sys.Clock,std.sys.Fs } {
-    let saved: Option<protocol.Request> = .None
+    let saved: Option<LinkTask> = .None
     while !inbox.is_closed() {
-        let req = if saved is .Some(next) { next.clone() }
+        let work = if saved is .Some(next) { next.clone() }
         else if inbox.try_recv() is .Ok(next) { next.clone() }
         else {
             let event = watch.wait(0)
@@ -107,6 +121,7 @@ priv fn worker(window: u64, watch: transport_native.Observer, inbox: std.sync.Ch
             continue
         }
         saved = .None
+        let .Dispatch(req)=move work else {continue}
         if req.method == "WS" {
             let result = try relay(window, watch, inbox, out, req,files)
             match move result {
@@ -126,7 +141,7 @@ priv fn worker(window: u64, watch: transport_native.Observer, inbox: std.sync.Ch
 }
 
 priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native.Watch,
-    inbox: std.sync.Channel<protocol.Request>, out: std.sync.Channel<Delivery>,jobs:std.sync.Channel<DeviceJob>,
+    inbox: std.sync.Channel<LinkTask>, out: std.sync.Channel<Delivery>,jobs:std.sync.Channel<DeviceJob>,
     files:std.sync.Mutex<LocalFiles>,source:SpeechRequest,speech:std.sync.Channel<SpeechRequest>,
     recorder:std.sync.Mutex<SpeechControl>) -> u8
     needs { ui.WindowHost, transport_native.Network, std.sys.Clock, std.sys.Fs, Installation, std.sys.Env } {
@@ -137,6 +152,8 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
     let events = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 64]
     model.native_material=model.platform=="darwin" || model.platform=="win32"
     let style=WindowStyle {}
+    let stream_epoch=0u64
+    let stream_serial=0u64
     let hotkeys=quick_keys_register(mut sh,model.keys)
     defer { quick_keys_release(mut sh,mut hotkeys) }
     model.quick_hotkeys=hotkeys.active.len().to_u32()
@@ -397,12 +414,18 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
             if jobs.try_send(.WriteNews {value:move value,cache:true}).is_ok() {model.news.device.cache_dirty=false}
         }
         sh.core.sidebar_w=if ui_app.glass_enabled(model) {ui_app.glass_width(scene)} else {0.0}
+        if stream_serial!=0 && !model.connection.holds_stream(stream_epoch,stream_serial) {
+            if inbox.try_send(.Release {epoch:stream_epoch,serial:stream_serial}).is_err() {return 1}
+            stream_serial=0
+            watch.signal()
+        }
         while inbox.len() < 24 && model.connection.take() is .Some(req) {
             // A held status read must not block WebSocket traffic or the
             // host cancellation, which share the main transport worker.
             if req.voice_wait() && jobs.try_send(.VoiceWait(req.clone())).is_ok() {continue}
             if req.upload is .Some(part) {dispatch_upload(files,part.handle,req.serial)}
-            if inbox.try_send(move req).is_err() { return 1 }
+            if req.method=="WS" {stream_epoch=req.epoch;stream_serial=req.serial}
+            if inbox.try_send(.Dispatch(move req)).is_err() { return 1 }
             watch.signal()
         }
         let active = scene.wants_frame()
@@ -427,7 +450,7 @@ pub fn interactive(mut model: ui_app.Model, lease: u32, backend: u32,base:str,co
     let handle = sh.host_handle()
     let watch = transport_native.Watch.open(lease, backend)?
     defer { transport_native.Watch.close(move watch) }
-    let inbox = std.sync.Channel.new<protocol.Request>(32)
+    let inbox = std.sync.Channel.new<LinkTask>(32)
     let out = std.sync.Channel.new<Delivery>(32)
     defer { std.sync.Channel.release(move out) }
     defer { std.sync.Channel.release(move inbox) }

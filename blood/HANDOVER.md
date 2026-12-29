@@ -154,6 +154,14 @@ The PWA used to delete a refresh grant after an origin policy failure or a secon
 
 `node --test --test-concurrency=1 blood/tests/{session-custody,session-vault,session-resume}.test.mjs` passed 30/30 on newly built clients. The real isolated owner paired, survived five policy and transient responses without losing its encrypted grant, rotated exactly once and restored its successor after a protected-resource 401. Only a definitive refresh denial removed the record. A separate two-tab test used real token expiry and verified a single exchange and identical successor across tabs. The independent browser, terminal and context checks passed 12/12. See the session and browser sections of `tmp/blood/chrome-09.log`. The same combined run detected an unrelated drag-distance assertion and invalidated an in-progress kit build after a source edit. Those sections need their own green run.
 
+### Retry without losing the live pairing
+
+A public owner lookup still precedes every resumed bootstrap request. A transient denial clears bootstrap projections and leaves no active scope. Connect checks that same owner and the negotiated scope cap again. A live socket keeps its cursor and delivers the original 401 to the affected command. Revocation or replacement cancels the exact exchange, releases its socket and drops the stale credentials. No action replays a rejected mutation automatically.
+
+The first assertion in `tmp/blood/chrome-15.log` is the deliberate pre-fix reproduction. The previous binary requested a new pairing after a policy denial. The updated build passed 56/56 guarded checks, 31/31 custody, vault and live resume tests, 5/5 runtime checks and 10/10 browser checks. A second isolated tab erased the saved pairing between discovery and refresh. The former tab sent no exchange and the subsequent reload sent no authenticated requests.
+
+`node --test --test-concurrency=1 blood/tests/rotation-browser.test.mjs` passed. Eight independent Wasm clients used real encrypted IndexedDB and Web Locks with a gated test response at the exchange boundary. All eight received tickets. A ninth instance restored the new credential after the first closed and the clients received 27 more tickets with one exchange in total. See `tmp/blood/rotation-clients.log`. The two-tab expiry check in `session-resume.test.mjs` uses real Rust host credentials.
+
 ## Contract issue to resolve upstream
 
 The Rust host accepts `--host-mode cli` in `native/hostd/src/main.rs` and reports `"hostMode":"cli"` from its environment endpoint. The v3 `remoteHostModeSchema` in `src/shared/remote/protocol/core.ts` currently admits only `desktop` and `helper` when this optional field is present. A real large-file transfer to a CLI owner exposed this discrepancy during capability refresh.

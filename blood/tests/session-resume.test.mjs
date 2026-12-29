@@ -219,12 +219,24 @@ await test("the paired client keeps a live grant after policy denials and a retr
           assert.equal(exchange.request().postDataJSON().grantType, "refresh_token");
           assert.equal(exchange.status(), status);
           await connect(page).waitFor();
+          const fields = page.getByRole("textbox");
+          if (code === "invalid_refresh_token") {
+            await fields.first().waitFor();
+          } else {
+            assert.equal(
+              await fields.count(),
+              0,
+              "A temporary denial cannot request a new pairing",
+            );
+            await page.getByRole("button", { name: "Cancel", exact: true }).waitFor();
+          }
         } finally {
           await context.unroute(token, interceptor);
         }
       };
       for (const [status, code] of [
         [403, "origin_not_allowed"],
+        [429, "rate_limited"],
         [400, "invalid_request"],
         [401, "invalid_access_token"],
         [401, null],
@@ -253,6 +265,18 @@ await test("the paired client keeps a live grant after policy denials and a retr
       assert.ok(successor && successor !== original);
       await ensurePrivate(page);
       await context.unroute(snapshot, denyAccess);
+      assert.equal(await page.getByRole("textbox").count(), 0);
+      // A retry in this same document must rediscover the public endpoint
+      // before it reuses the already rotated bearer.
+      const discovery = page.waitForRequest((r) => path(r).endsWith("/poracode/environment"));
+      const retry = page.waitForRequest((r) => path(r) === "/api/snapshot");
+      const button = await connect(page).boundingBox();
+      assert.ok(button && button.width > 0 && button.height > 0);
+      await page.mouse.click(button.x + button.width / 2, button.y + button.height / 2);
+      assert.equal(await (await discovery).headerValue("authorization"), null);
+      assert.ok((await (await retry).headerValue("authorization")) === successor);
+      await page.getByRole("button", { name: "New thread", exact: true }).first().waitFor();
+      await ensurePrivate(page);
       await page.goto("about:blank");
       const resumed = await open(page, url);
       assert.ok((await resumed.headerValue("authorization")) === successor);
@@ -283,6 +307,62 @@ await test("the paired client keeps a live grant after policy denials and a retr
       await page.goto(url);
       await connect(page).waitFor();
       assert.deepEqual(calls, []);
+    } finally {
+      await browser.close();
+    }
+  });
+});
+
+await test("a former tab loses access before exchange when the saved pairing disappears", async () => {
+  await standalone(async ({ link, url }) => {
+    const browser = await chromium.launch();
+    try {
+      const context = await browser.newContext({ serviceWorkers: "block" });
+      context.setDefaultTimeout(12000);
+      const page = await context.newPage();
+      await open(page, link);
+      await ensurePrivate(page);
+      const sibling = await context.newPage();
+      await open(sibling, url);
+      await page.goto("about:blank");
+      const calls = [];
+      page.on("request", (r) => {
+        if (path(r) === "/oauth/token" || path(r) === "/api/snapshot") calls.push(path(r));
+      });
+      // One tab forgets the pair after discovery and before the failed
+      // protected request reaches the original tab's refresh handler.
+      await page.route("**/api/snapshot*", async (route) => {
+        await sibling.evaluate(async () => {
+          const db = await new Promise((ok, fail) => {
+            const q = indexedDB.open("poracode.blood.sessions");
+            q.onsuccess = () => ok(q.result);
+            q.onerror = () => fail(q.error);
+          });
+          try {
+            await new Promise((ok, fail) => {
+              const tx = db.transaction("sessions", "readwrite");
+              tx.oncomplete = ok;
+              tx.onabort = () => fail(tx.error);
+              tx.objectStore("sessions").clear();
+            });
+          } finally {
+            db.close();
+          }
+        });
+        await route.fulfill({
+          status: 401,
+          json: { error: { code: "invalid_access_token", message: "Expired" } },
+        });
+      });
+      await page.goto(url);
+      await connect(page).waitFor();
+      await page.getByRole("textbox").first().waitFor();
+      assert.equal(await page.getByRole("button", { name: "Cancel", exact: true }).count(), 0);
+      assert.deepEqual(calls, ["/api/snapshot"]);
+      await page.goto("about:blank");
+      await page.goto(url);
+      await connect(page).waitFor();
+      assert.deepEqual(calls, ["/api/snapshot"]);
     } finally {
       await browser.close();
     }

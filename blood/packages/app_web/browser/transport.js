@@ -9,7 +9,7 @@ import { installedFonts } from "./font-access.js";
 import { releases } from "./releases.js";
 import { newsLine } from "./news.js";
 import { finishThreadTarget } from "./thread-path.js";
-import { sessionCustody } from "./session-custody.js";
+import { sessionCustody, SessionSuperseded } from "./session-custody.js";
 const limit = 64 * 1024 * 1024;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -418,6 +418,14 @@ export function bridge(exports, handle, guard, reserve) {
         exports.poracode_adopt_rotation(handle, BigInt(req.epoch), BigInt(req.serial), ptr, n),
       );
     },
+    holdsStream(epoch, serial) {
+      return !!guard(() => exports.poracode_holds_stream(handle, BigInt(epoch), BigInt(serial)));
+    },
+    retireExchange(req) {
+      return guard(() =>
+        exports.poracode_retire_exchange(handle, BigInt(req.epoch), BigInt(req.serial)),
+      );
+    },
     grantRejected(status, bytes) {
       return !!transfer(bytes, (ptr, n) => exports.poracode_grant_rejected(status, ptr, n));
     },
@@ -666,6 +674,7 @@ export async function transport(port, redraw, options) {
     disabled: document.documentElement.hasAttribute("data-sidebar-client"),
   });
   let epoch = 0;
+  let streamSerial = 0;
   let reconnect;
   let failures = 0;
   const active = new Set();
@@ -673,6 +682,7 @@ export async function transport(port, redraw, options) {
   function send(req, code, bytes = new Uint8Array()) {
     if (closed || req.epoch !== epoch) return;
     const accepted = port.receive(req, code, bytes);
+    if (!accepted && socket && !port.holdsStream(epoch, streamSerial)) stopSocket();
     redraw();
     return accepted;
   }
@@ -687,6 +697,7 @@ export async function transport(port, redraw, options) {
     stopSocket();
     const current = new WebSocket(req.endpoint.replace(/^http/u, "ws") + req.path);
     socket = current;
+    streamSerial = req.serial;
     current.onmessage = (event) => {
       if (current !== socket) return;
       if (typeof event.data !== "string" || event.data.length > 16 * 1024 * 1024) {
@@ -780,8 +791,13 @@ export async function transport(port, redraw, options) {
           if (!closed) redraw();
         }
       } else await perform();
-    } catch {
-      send(req, 0);
+    } catch (error) {
+      if (error instanceof SessionSuperseded) {
+        if (!closed && req.epoch === epoch && port.retireExchange(req)) {
+          stopSocket();
+          redraw();
+        }
+      } else send(req, 0);
     } finally {
       clearTimeout(timer);
       localFiles.finish(req, controller);

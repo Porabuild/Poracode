@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { IDBFactory } from "fake-indexeddb";
 import { sessionVault } from "../packages/app_web/browser/session-vault.js";
-import { sessionCustody } from "../packages/app_web/browser/session-custody.js";
+import { sessionCustody, SessionSuperseded } from "../packages/app_web/browser/session-custody.js";
 
 const scope = "https://local.test/root/";
 const initial = { body: JSON.stringify({ grantType: "pairing-token" }) };
@@ -480,7 +480,11 @@ await test("refusing a pairing preserves the previous grant and an expired refre
     grantRejected: true,
   }));
   assert.equal(await vault.read(), null);
-  await assert.rejects(b.exchange(rotation, signal, active, b.issue), /replaced/u);
+  await assert.rejects(b.exchange(rotation, signal, active, b.issue), (error) => {
+    assert.ok(error instanceof SessionSuperseded);
+    assert.match(error.message, /replaced/u);
+    return true;
+  });
   assert.equal(b.calls.requests, 0);
 });
 

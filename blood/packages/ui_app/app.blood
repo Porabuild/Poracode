@@ -17,6 +17,8 @@ pub enum Msg {
     QuickMove {x:f32,y:f32}
     EditLink { value: str }
     Connect
+    RetryOwner {epoch:u64}
+    CancelRetry {epoch:u64}
     Manual
     Ports {event:PortsAction}
     Git { event: GitMessage }
@@ -257,6 +259,24 @@ impl ui.App<Msg> for Model {
             return
         }
         let t = s.theme
+        if s.connection.can_resume_session() {
+            hero.page(mut v,"reconnect",t) {mut v=>
+                let epoch=s.connection.epoch
+                v.col("status",ui.Box {w:.Hug,h:.Hug,gap:12.0,align:.Center}) {mut v=>
+                    app_icon(mut v)
+                    hero.text(mut v,"explanation",s.catalog.text("Connection failed."),t,hero.Text {})
+                    app_button(s,mut v,"connect",s.catalog.text("Connect"),t,hero.Button {
+                        size:.Lg,variant:.Tertiary
+                    },.RetryOwner(epoch))
+                    if !s.managed {
+                        app_button(s,mut v,"cancel",s.catalog.text("Cancel"),t,hero.Button {
+                            variant:.Ghost
+                        },.CancelRetry(epoch))
+                    }
+                }
+            }
+            return
+        }
         if s.managed || (s.surface == .Desktop && s.connection.phase != .Disconnected && s.connection.phase != .Refused) {
             hero.page(mut v, "loading", t) { mut v =>
                 app_icon(mut v)
@@ -623,7 +643,14 @@ impl ui.App<Msg> for Model {
                 s.invalid = false
                 s.link = value.clone()
             }
+            .RetryOwner(epoch)=>{let _=s.connection.retry_session(epoch)}
+            .CancelRetry(epoch)=>{
+                if !s.managed && epoch==s.connection.epoch && s.connection.can_resume_session() {
+                    s.connection.disconnect()
+                }
+            }
             .Connect => {
+                if s.connection.can_resume_session() {return}
                 if s.connection.phase != .Disconnected && s.connection.phase != .Refused { return }
                 let link = protocol.parse_pairing(s.link) catch {
                     protocol.InvalidLink { .. } => {

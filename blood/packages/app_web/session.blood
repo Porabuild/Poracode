@@ -44,3 +44,23 @@ pub fn grant_rejected(status:u32,bytes:[u8]) -> bool {
     let body=std.text.from_utf8_slice(bytes)??return false
     protocol.definitive_refresh_grant_refusal(status.to_u64(),body)
 }
+
+/// A caller that failed to acquire the expected session lineage cannot
+/// reuse even an otherwise valid grant. Only the exact request may retire.
+@export("poracode_retire_exchange")
+pub fn retire_exchange(handle:u64,epoch:u64,serial:u64) -> bool {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return false}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if s.model.surface!=.Browser || !s.model.connection.retire_exchange(epoch,serial) {return false}
+    s.model.reconcile()
+    s.model.push.update(mut s.model.connection)
+    invalidate_frame(mut s)
+    true
+}
+
+@export("poracode_holds_stream")
+pub fn holds_stream(handle:u64,epoch:u64,serial:u64) -> bool {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return false}
+    defer {std.hot.box_put<State>(handle,move s)}
+    s.model.connection.holds_stream(epoch,serial)
+}
