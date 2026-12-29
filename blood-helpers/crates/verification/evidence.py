@@ -7,9 +7,9 @@ import platform
 import sys
 from pathlib import Path
 
-from campaign import check_campaign, guards
-from cross import FOREIGN
-from eligibility import selected_plan, selection
+from campaign import check_campaign, guards, selected_plan
+from cross import FOREIGN, UNIVERSAL_HOST
+from eligibility import selection
 from inventory import all_groups, resolve, rust_tests
 from measurements import check_benchmarks, check_dispatch_trial, verified_hash
 from native_objects import sources
@@ -108,6 +108,14 @@ def check_resources(winres, platform_name):
 def check_result(result, *, archive=False):
     if archive and not all(result.get(field) for field in ("cross", "native", "benchmarks", "staged")):
         raise ValueError("archived evidence requires the staged, cross, FFI and benchmark runs")
+    host = result.get("platform"), result.get("cpu")
+    if result.get("cross") and host != UNIVERSAL_HOST:
+        raise ValueError("cross evidence requires the universal host")
+    if bench := result.get("benchmarks"):
+        os_name, cpu = host
+        prefix = {"darwin": ("macOS-", "Darwin-"), "linux": ("Linux-",)}.get(os_name, ())
+        if not cpu or bench.get("arch") != cpu or not bench.get("platform", "").startswith(prefix):
+            raise ValueError("benchmark host differs from the qualification host")
     if type(result["staged"]) is not bool:
         raise ValueError("invalid staged-resource declaration")
     if (result["format"], result["source"], result["blood"], result["rust"]) != (

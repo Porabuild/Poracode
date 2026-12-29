@@ -193,7 +193,7 @@ priv fn run(input: std.json.Value) -> std.json.Value {
         }
     }
     streams.object([("output",probe.array(move t.output)),("events",probe.array(move t.events)),("result",t.result),
-        ("error",t.error),("selected",optional(c.selected_model())),("outcome",outcome)])
+        ("error",t.error),("selected",probe.optional_text(c.selected_model())),("outcome",outcome)])
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio } { probe.serve(run) }

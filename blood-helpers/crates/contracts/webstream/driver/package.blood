@@ -3,6 +3,7 @@ Package {
     entry: "webstream_driver.main"
     deps: [
         Dep { name: "wire", caps: [] }
+        Dep { name: "probe", caps: [.Stdio] }
         Dep { name: "opencode", caps: [] }
         Dep { name: "claude_stream", caps: [] }
     ]

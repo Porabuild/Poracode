@@ -6,7 +6,7 @@ import re
 from collections import Counter
 from functools import cache
 
-from eligibility import applicable
+from eligibility import applicable, selection
 from inventory import BLOOD_TEST, NAMESPACE, rust_tests
 from reference import CRATES
 from workspace import packages
@@ -37,6 +37,23 @@ def guards(platform, staged):
     return targets, properties
 
 
+def selected_plan(links, plan, platform_name, staged):
+    # Rust mappings follow their own cfg. Extra regressions in the port
+    # have only Blood's @target, including the POSIX child-process probes.
+    cases = selection(links, platform_name, staged)
+    required = set(cases["verified"].values()) | set(cases["portable"].values())
+    available, _ = guards(platform_name, staged)
+    if not required.issubset(available):
+        raise ValueError(f"mapped guards are unavailable: {required - available}")
+    excluded = {links[key]["test"] for key in cases["excluded"]}
+    selected = []
+    for label, item, tests in plan:
+        names = [name for name in tests if name in available and name not in excluded]
+        if names:
+            selected.append((label, item, names))
+    return selected
+
+
 def tape_names(groups):
     names = set()
     for group in groups:
@@ -63,12 +80,12 @@ def minimum_pairs(group, platform, staged):
         "base": 1763,
         "codex": 3000,
         "control": 330,
-        "muse": 96,
+        "muse": 98,
         "stdio": 0,
         "terminal": 1468,
         "webstream": 355,
         "workflow": 667,
-        "transport": 39 + 2 * posix,
+        "transport": 40 + posix,
         "trees": 735 + 7 * posix,
         # Includes 12 invocations of the independent distro executable.
         "helpers": 46 + 3 * posix + (5 + 2 * posix) * staged,

@@ -1,15 +1,26 @@
 """Fast checks on the checker. Run directly with python3 -B."""
 
 import json
+import os
 import runpy
 import subprocess as sp
+import tempfile
 import tomllib
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import TestCase, main
 from unittest.mock import Mock, patch
 
-from campaign import check_campaign, guards, minimum_pairs, reference_count, tape_names
-from eligibility import applicable, selected_plan, selection
+from campaign import (
+    check_campaign,
+    guards,
+    minimum_pairs,
+    reference_count,
+    selected_plan,
+    tape_names,
+)
+from differential import distro_cli
+from eligibility import applicable, selection
 from evidence import (
     check_native,
     check_resources,
@@ -17,13 +28,114 @@ from evidence import (
     coverage,
     unique_fields,
 )
+from guarded import mutations
 from inventory import all_groups, resolve, rust_tests
 from measurements import check_benchmarks, check_sample
-from reference import CRATES, NATIVE, staged_manifest
-from workspace import build_environment
+from reference import CRATES, EXE, NATIVE, RUSTC, staged_manifest
+from workspace import VERSION, build_environment
 
 
 class Contracts(TestCase):
+    def test_linux_distro_cli_must_accept_the_documented_flag(self):
+        blood = Mock(env={})
+        blood.build.return_value = Path("candidate")
+        refused = sp.CompletedProcess([], 1, stdout=b"", stderr=b"")
+        with (
+            patch("sys.platform", "linux"),
+            patch("subprocess.run", return_value=refused),
+            self.assertRaisesRegex(ValueError, "Linux forge"),
+        ):
+            distro_cli(blood, Path("work"), Path("reference"))
+
+    def test_archive_requires_the_universal_host_and_matching_benchmark_platform(self):
+        data = json.loads((CRATES / "evidence/darwin-arm64.json").read_text(encoding="utf-8"))
+        for field, value in (("cpu", None), ("cpu", "x86_64"), ("platform", "linux")):
+            row = {**data, field: value}
+            if value is None:
+                del row[field]
+            with self.subTest(field, value=value), self.assertRaisesRegex(ValueError, "universal host"):
+                check_result(row, archive=True)
+        for field, value in (("arch", "x86_64"), ("platform", "Linux-6.0-aarch64")):
+            bench = {**data["benchmarks"], field: value}
+            with self.subTest(field), self.assertRaisesRegex(ValueError, "benchmark host"):
+                check_result({**data, "benchmarks": bench}, archive=True)
+
+    def test_benchmarks_use_the_checkout_compiler_when_path_is_empty(self):
+        toolchains = runpy.run_path(str(CRATES / "bench/run.py"))["toolchains"]
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            compiler = root / "tmp/blood-toolchain/bin" / ("blood" + EXE)
+            compiler.parent.mkdir(parents=True)
+            compiler.touch()
+            with (
+                patch("workspace.ROOT", root),
+                patch("pathlib.Path.home", return_value=root),
+                patch.dict(os.environ, {"PATH": ""}, clear=True),
+                patch("subprocess.check_output", side_effect=[f"rustc {RUSTC}", f"blood {VERSION}"]) as call,
+            ):
+                self.assertEqual(toolchains()["blood"], f"blood {VERSION}")
+                self.assertEqual(call.call_args.args[0], [str(compiler), "--version"])
+
+    def test_mutation_and_baseline_use_the_same_guard_mode(self):
+        with tempfile.TemporaryDirectory() as temp:
+            blood = Mock(root=Path(temp))
+            src = blood.root / "sample.blood"
+            src.write_text("true", encoding="utf-8")
+            item = {"path": src.name, "before": "true", "after": "false"}
+            test = "sample.regression"
+            observation = {"stop": "Failed", "detail": f"blood failure: assert failed in {test} (sample_tests.blood:7)"}
+            blood.tests.return_value = {"choices": [{"name": test, "observation": observation}]}
+            baseline = {"choices": [{"name": test}]}
+            self.assertEqual(mutations(blood, [("sample", item, [test])], baseline), {"sample": [test]})
+            blood.tests.assert_called_once_with("--guard", test, fail=True)
+            self.assertEqual(src.read_text(encoding="utf-8"), "true")
+            observation["detail"] = "blood trap: assertion_failed in sample.fixture at sample_tests.blood:3"
+            self.assertEqual(mutations(blood, [("sample", item, [test])], baseline), {"sample": [test]})
+            for detail in (
+                "blood failure: assert failed in sample.helper (sample.blood:7)",
+                "blood trap: index_out_of_bounds at sample_tests.blood:7",
+                "invalid frame: assert failed",
+            ):
+                observation["detail"] = detail
+                with self.subTest(detail), self.assertRaises(ValueError):
+                    mutations(blood, [("sample", item, [test])], baseline)
+                self.assertEqual(src.read_text(encoding="utf-8"), "true")
+
+    def test_windows_fixture_exit_must_be_observed(self):
+        finish = runpy.run_path(str(CRATES / "contracts/transport/channel.py"))["Channel"].finish
+        client = Mock(ready_pid=421)
+        client.child.wait.return_value = 0
+        client.child.stderr.read.return_value = b""
+        client.replies.get.return_value = None
+        gone = Mock()
+        with patch.dict(finish.__globals__, os=SimpleNamespace(name="nt"), assert_gone=gone):
+            finish(client)
+        gone.assert_called_once_with(421)
+
+    def test_windows_wait_is_observational_and_fails_for_a_live_fixture(self):
+        gone = runpy.run_path(str(CRATES / "contracts/transport/channel.py"))["assert_gone"]
+        winapi = Mock()
+        winapi.OpenProcess.return_value = 81
+        winapi.WaitForSingleObject.return_value = 258
+        with (
+            patch.dict(gone.__globals__, os=SimpleNamespace(name="nt")),
+            patch.dict("sys.modules", {"_winapi": winapi}),
+        ):
+            with self.assertRaisesRegex(AssertionError, "unreaped"):
+                gone(421)
+            winapi.OpenProcess.assert_called_once_with(0x00100000, False, 421)
+            winapi.WaitForSingleObject.assert_called_once_with(81, 2000)
+            winapi.CloseHandle.assert_called_once_with(81)
+            winapi.WaitForSingleObject.return_value = 0
+            gone(421)
+            retired = OSError("pid no longer allocated")
+            retired.winerror = 87
+            winapi.OpenProcess.side_effect = retired
+            gone(421)
+            retired.winerror = 5
+            with self.assertRaises(OSError):
+                gone(421)
+
     def test_windows_preserves_the_modern_msvc_and_sdk_layout(self):
         # Windows Python uppercases os.environ keys. A lone VCINSTALLDIR
         # tells Clang to look in the legacy VC/bin directory.
@@ -127,6 +239,12 @@ class Contracts(TestCase):
         self.assertIn("paths.rename_race_never_escapes_the_root", names)
         self.assertIn("hello.windows_probe_is_hidden_and_bounds_output_and_exit", names)
         self.assertNotIn("paths.create_file_new_creates_and_writes", names)
+        self.assertNotIn("router.an expired queued prompt never reaches the agent", names)
+        for os_name in ("darwin", "linux", "win32"):
+            active = selected_plan(links, plan, os_name, True)
+            tests = {name for _, _, selected in active for name in selected}
+            self.assertEqual("router.an expired queued prompt never reaches the agent" in tests, os_name != "win32")
+            self.assertTrue(tests.issubset(guards(os_name, True)[0]))
         self.assertTrue(set(target["verified"].values()).issubset(names))
         mac = selection(links, "darwin", True)
         self.assertEqual(len(mac["portable"]), 23)

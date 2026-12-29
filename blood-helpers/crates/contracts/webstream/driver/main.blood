@@ -1,26 +1,8 @@
 namespace webstream_driver
 
-priv fn array(move values: Vec<std.json.Value>) -> std.json.Value {
-    let items = std.buf.new<std.json.Value>()
-    items.reserve(values.len())
-    for item in move values { items.push(item) }
-    .List { items }
-}
-
-priv fn optional(value: Option<str>) -> std.json.Value {
-    if value is .Some(s) { return .Str(s.clone()) }
-    .Null
-}
-
 priv fn number(value: Option<u64>) -> std.json.Value {
     if value is .Some(n) { return std.json.Value.from_u64(n) }
     .Null
-}
-
-priv fn texts(values: Vec<str>) -> std.json.Value {
-    let items = std.buf.new<std.json.Value>()
-    for s in values { items.push(.Str(s.clone())) }
-    .List { items }
 }
 
 priv fn field(value: std.json.Value, key: str) -> Option<str> {

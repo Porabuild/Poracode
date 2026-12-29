@@ -80,13 +80,17 @@ def mutations(blood, plan, report):
             raise ValueError(f"stale mutation: {label}")
         try:
             path.write_text(original.replace(item["before"], item["after"]), encoding="utf-8")
-            failed = blood.tests(*active, fail=True)
+            failed = blood.tests("--guard", *active, fail=True)
         finally:
             path.write_text(original, encoding="utf-8")
         killed = set()
         for choice in failed["choices"]:
             obs = choice["observation"]
-            if obs["stop"] == "Failed" and "assert failed" in obs["detail"]:
+            # The guard identifies a test helper assertion as a trap. Reject
+            # production traps, arbitrary diagnostics and all other failures.
+            header = obs["detail"].partition("\n")[0]
+            assertion = header.startswith(("blood failure: assert failed in ", "blood trap: assertion_failed in "))
+            if obs["stop"] == "Failed" and assertion and "_tests.blood:" in header:
                 killed.add(choice["name"])
         if set(active) != killed:
             why = [
@@ -139,7 +143,11 @@ def platform_smoke(blood, transport):
     if sys.platform == "linux":
         targets += ["paths/special_tests.blood", "terminal/linux_session_tests.blood"]
     elif sys.platform == "win32":
-        targets.append("supervisor/providers/router/process_tests.blood")
+        targets += [
+            "supervisor/child/environment_tests.blood",
+            "supervisor/transport/host_tests.blood",
+            "supervisor/providers/router/process_tests.blood",
+        ]
     report = blood.tests("--guard", *targets)
     baseline = {c["name"] for c in report["choices"]}
     required = set(cases.values())
@@ -164,11 +172,11 @@ def platform_smoke(blood, transport):
     interact = runpy.run_path(str(CRATES / "contracts/transport/cases.py"))["interact"]
     root = blood.root.parent / "pipe-smoke"
     root.mkdir()
-    for action in ("echo", "reject-input", "blocked"):
+    for action in ("echo", "reject-input", "blocked", "graceful", "timeout", "descendant"):
         interact([transport, "one-shot"], action, root)
     stalled_reader = runpy.run_path(str(CRATES / "contracts/transport/pressure.py"))["stalled_reader"]
     stalled_reader([transport, "one-shot"], root)
     print(
-        f"{sys.platform}: child stdin drain, broken pipe, stalled output and pending-write timeout passed",
+        f"{sys.platform}: stdin EOF, broken pipe, stalled output, timeout and descendant cleanup passed",
         flush=True,
     )

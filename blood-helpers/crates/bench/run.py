@@ -7,14 +7,12 @@ import hashlib
 import json
 import os
 import platform
-import shutil
 import signal
 import statistics
 import subprocess
 import sys
 import tempfile
 import time
-import tomllib
 from pathlib import Path
 from typing import NamedTuple
 
@@ -244,16 +242,13 @@ def evaluate(paths: dict, env: dict, case: Fixture | None, alternate: Fixture | 
     }
 
 
-def toolchains():
-    native = ROOT / "native"
-    version = tomllib.loads((native / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
-    rustc = subprocess.check_output(["rustc", "+" + version, "-V"], text=True).strip()
-    installed = Path.home() / ".blood/toolchains/v0.0.25/blood"
-    compiler = os.environ.get("BLOOD") or (str(installed) if installed.is_file() else shutil.which("blood"))
-    if not compiler:
-        raise RuntimeError("Blood 0.0.25 is required")
-    blood = subprocess.check_output([compiler, "--version"], cwd=ROOT / "blood-helpers", text=True).strip()
-    if blood.split()[:2] != ["blood", "0.0.25"]:
+def toolchains(binary=None):
+    from reference import RUSTC
+    from workspace import VERSION, compiler
+
+    rustc = subprocess.check_output(["rustc", "+" + RUSTC, "-V"], text=True).strip()
+    blood = subprocess.check_output([binary or compiler(), "--version"], cwd=ROOT / "blood-helpers", text=True).strip()
+    if blood.split()[:2] != ["blood", VERSION]:
         raise RuntimeError(f"unexpected Blood compiler: {blood}")
     return {"rust": rustc, "blood": blood}
 
@@ -270,7 +265,7 @@ def hardware():
     return info
 
 
-def compare(rust: Path, blood: Path, runs: int) -> dict:
+def compare(rust: Path, blood: Path, runs: int, *, binary=None) -> dict:
     if sys.platform not in ("darwin", "linux") or runs < 1:
         raise ValueError("use at least one pair on a POSIX host with wait4")
     paths = {"rust": rust.resolve(strict=True), "blood": blood.resolve(strict=True)}
@@ -280,7 +275,7 @@ def compare(rust: Path, blood: Path, runs: int) -> dict:
         "platform": platform.platform(),
         "arch": platform.machine(),
         "runs": runs,
-        "versions": toolchains(),
+        "versions": toolchains(binary),
         "hardware": hardware(),
         "profiles": {
             "rust": "Cargo release, opt-level=s, thin LTO, codegen-units=16",
@@ -317,6 +312,7 @@ def compare(rust: Path, blood: Path, runs: int) -> dict:
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "verification"))
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("rust", type=Path)
     parser.add_argument("blood", type=Path)

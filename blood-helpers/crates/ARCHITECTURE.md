@@ -13,17 +13,17 @@ above 600 lines.
 The table uses filenames without their `.blood` suffix. The package name is
 the directory name with hyphens changed to underscores unless shown.
 
-| Package         | File boundaries                                                                                                                                                                                                                   |
-| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `custody`       | `identity` gives each fence, execution, executor and grant a different fixed-width type.                                                                                                                                          |
-| `json-fields`   | `selectors` compiles the path trie. `skip` checks ignored subtrees. `stream` and `tokens` project paged records without holding skipped bodies.                                                                                   |
-| `framing`       | `codec` owns the five-byte header and JSON and PTY byte layouts. `decoder` lends payload views and compacts consumed prefixes.                                                                                                    |
-| `hello`         | `launch` snapshots private inputs. `catalog`, `manifest` and `validation` check installed images. `probe`, `inventory` and `selection` handle startup and fallback. File digests use `oscrypto`.                                  |
-| `hook-contract` | `intent`, `envelope` and `validate` own version negotiation, state changes and routing.                                                                                                                                           |
-| `paths`         | `components` validates names, `resolve` walks links, `handles` owns handles and listings, and `mutations` implements fenced filesystem operations. `native` binds POSIX and NT primitives.                                        |
-| `watch`         | `filter` and `folders` select coverage. `watcher` binds `darwin`, `linux` or `windows` and `notifications`. Poll events, follow changes and re-register after loss. Both path and watch policy use the common wire noise filters. |
-| `terminal`      | `cursor` preserves split UTF-8 input and UTF-16 offsets. `ansi` and `osc` parse control sequences. `rules` and `rule_scan` reuse the executor's matching tables. `linux_session` owns session retirement checks.                  |
-| `forge-http`    | `request`, `proxy` and `roots` define policy. `exchange` uses the approved system curl backend and bounds compressed and decoded bytes. `response`, `stdio` and `main` encode replies and the Linux CLI.                          |
+| Package         | File boundaries                                                                                                                                                                                                                                                             |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `custody`       | `identity` gives each fence, execution, executor and grant a different fixed-width type.                                                                                                                                                                                    |
+| `json-fields`   | `selectors` compiles the path trie. `skip` checks ignored subtrees. `stream` and `tokens` project paged records without holding skipped bodies.                                                                                                                             |
+| `framing`       | `codec` owns the five-byte header and JSON and PTY byte layouts. `decoder` lends payload views and compacts consumed prefixes.                                                                                                                                              |
+| `hello`         | `launch` snapshots private inputs. `catalog`, `manifest` and `validation` check installed images. `probe`, `inventory` and `selection` handle startup and fallback. File digests use `oscrypto`. The shared child and stream libraries run probes and normalize identities. |
+| `hook-contract` | `intent`, `envelope` and `validate` own version negotiation, state changes and routing.                                                                                                                                                                                     |
+| `paths`         | `components` validates names, `resolve` walks links, `handles` separates portable paths from native directory listings, and `mutations` implements fenced filesystem operations. `native` binds POSIX and NT primitives.                                                    |
+| `watch`         | `filter` and `folders` select coverage. `watcher` binds `darwin`, `linux` or `windows` and `notifications`. Poll events, follow changes and re-register after loss. Both path and watch policy use the common wire noise filters.                                           |
+| `terminal`      | `cursor` preserves split UTF-8 input and UTF-16 offsets. `ansi` and `osc` parse control sequences. `rules` and `rule_scan` reuse the executor's matching tables. `linux_session` owns session retirement checks.                                                            |
+| `forge-http`    | `request`, `proxy` and `roots` define policy. `exchange` uses the approved system curl backend and bounds compressed and decoded bytes. `response`, `stdio` and `main` encode replies and the Linux CLI.                                                                    |
 
 ## Embedded supervisor
 
@@ -34,7 +34,7 @@ the directory name with hyphens changed to underscores unless shown.
 | `skills`, `tool-filter`                    | `scanner` and `frontmatter` inspect bounded skill files through `paths`. `policy` evaluates MCP tool access.                                                                                                                                                                                                                         |
 | `subagents`, `workflow`                    | `registry`, `runs` and `transcript` retain child state. `validation`, `graph` and `execution` validate scopes, select ready stages and propagate failures.                                                                                                                                                                           |
 | `sidecar`                                  | `lifecycle` owns idle and drain transitions. `requests`, `request_writer`, `events`, `fields`, `tags` and `usage` own protocol v6.                                                                                                                                                                                                   |
-| `child` (package `provider_child`)         | `child` owns one process group or Windows job until retirement. `pipes` supports partial writes. `windows` and `job.c` preserve full exit status and keep blocked children off the service loop.                                                                                                                                     |
+| `child` (package `provider_child`)         | `child` owns one process group or Windows job until retirement. `pipes` supports partial writes. `environment` merges validated keys in sorted order before launch. `windows` and `job.c` preserve full exit status and keep blocked children off the service loop.                                                                  |
 | `acp`, `acp-process`                       | `rpc`, `envelopes`, `legacy` and `transport` handle wire compatibility. `client`, `requests`, `responses`, `inbound`, `updates` and `handler` own the session. Typed content, MCP, launch, capability and diagnostic files stay independent. The optional process package supplies `owner` and `pump`.                               |
 | `transport` (package `provider_transport`) | `adapter` defines the typed protocol hooks and launch policy. `host`, `envelopes` and `session` handle versioned frames and backpressure. `launch`, `process`, `pump`, `lifecycle` and `errors` manage a single child. `stdio` and `output` drive the independent framed endpoint. The ACP terminal uses this transport in raw mode. |
 | `providers/registry`, `providers/router`   | The registry supplies lane profiles. The router binds a mode to an adapter and forwards typed operations. Wire parsing stays in the corresponding package.                                                                                                                                                                           |
@@ -50,11 +50,14 @@ plan used when launching or keeping a snapshot.
 
 The host drives `Running.poll` without blocking, consumes `output` before the
 next turn and calls `close` on every exit. The owner assigns unique RPC ids
-for the life of each process. Cancellation can suppress queued writes, but a
-partially written line must finish before the next one. A transport owns its
-own correlation state. The direct ACP owner receives only the admitted
-environment. The framed service uses an isolated environment for one-shot
-commands and ACP terminals.
+for the life of each process. Each transport tracks its own replies.
+Cancellation and expiry suppress unstarted requests. A partially written
+line must finish before the next one. A receipt releases the write ID even
+when the adapter handled an expired request locally. Once the queue is
+empty, the child can receive EOF while the host still holds output.
+
+The direct ACP owner receives only the admitted environment. The framed
+service uses an isolated environment for one-shot commands and ACP terminals.
 
 ## Provider boundaries
 
@@ -74,13 +77,20 @@ commands and ACP terminals.
   late reply cannot be distinguished from a new call with the same id.
   Out-of-band ids and retained replies share 16,384 slots and one maximum
   line of storage. A failed registration stops dispatch. A recipient can
-  consume an explicit size error and release its reservation.
+  consume an explicit size error and release its reservation. At ACP EOF,
+  pending waiters retire and delivered replies remain charged until taken.
+  Cancelled extensions consume one of the 1,024 extension slots until a
+  late reply or connection close releases it.
 - Deferred provider messages use a byte limit of 64 MiB plus 64 KiB in
   addition to the message count. Input that exhausts this budget fails
   explicitly, including during control calls. Rust permits larger aggregate
   queues. The transport stops reading child output under host backpressure
   while continuing to process deadlines and shutdown. A final relay with
   no write progress for three seconds retires with an output failure.
+  After a nonterminal leader exits, a silent inherited pipe has three
+  seconds to close while the host is reading. For a timed command, the
+  later of exit or the command deadline also starts a three-second limit
+  on active output. Terminals can keep their inherited streams.
 - History traversal bounds cursor count and retained bytes. Codex accepts
   1,024 cursors. OpenCode accepts 16,384 cursors and at most 16 MiB of
   cursor text. Its HTTP client requires loopback and rejects line breaks in
@@ -88,7 +98,9 @@ commands and ACP terminals.
 - Muse defaults to Rust's numeric-only matching for retired requests.
   `with_abandoned_reply_ids` also supports canonical decimal strings. The
   caller may explicitly reset the handshake with `reset_after_timeout` when
-  reinitializing after an expired handshake.
+  reinitializing after an expired handshake. Each turn retains at most
+  4,096 distinct steer and echo ids within one line budget. The 256 most
+  recent sent commands share a separate line budget and evict oldest first.
 
 ## Embedding
 
@@ -113,7 +125,9 @@ to require named assertion failures, `--resources PATH` for staged helpers,
 `--cross` for macOS universal and foreign object generation, and `--bench`
 for paired release measurements. `--inventory` only checks discovery.
 `--smoke` links host binaries, exercises the isolated consumer and runs
-live platform contracts. A full receipt also needs `--c-headers` and
+live platform contracts. Linux compares both forge executables and
+observes replacement worktrees through inotify. Windows waits for child
+and descendant exit with process handles. A full receipt also needs `--c-headers` and
 `--report`. See [the benchmark record](BENCHMARKS.md) for reproduction.
 
 The test inventory includes 504 synchronous Rust test attributes and one
@@ -123,8 +137,8 @@ mutation and a clean run after restoration. Portable cases stay distinct
 from native Windows and Linux execution.
 
 The [macOS receipt](evidence/darwin-arm64.json) covers 479 native Rust tests,
-692 guarded Blood tests, 38 properties with 150 seeds each, 32 fuzz tests
-with 250 inputs each and 9,503 paired comparisons. All 381 runtime
+723 guarded Blood tests, 38 properties with 150 seeds each, 32 fuzz tests
+with 250 inputs each and 9,505 paired comparisons. All 410 runtime
 mutations and seven resource mutations were detected. Of 496 runtime
 contracts, 472 ran on their native platform and 23 exercised portable
 counterparts. The Windows probe and two loader cases require Windows.

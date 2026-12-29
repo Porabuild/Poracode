@@ -1,11 +1,6 @@
 namespace muse_driver
 
 priv fn string(value: str) -> std.json.Value { .Str(value.clone()) }
-priv fn optional(value: Option<str>) -> std.json.Value {
-    if value is .Some(s) { return string(s) }
-    .Null
-}
-
 priv fn optional_flag(value: Option<bool>) -> std.json.Value {
     if value is .Some(b) { return .Bool(b) }
     .Null
@@ -14,12 +9,6 @@ priv fn optional_flag(value: Option<bool>) -> std.json.Value {
 priv fn optional_value(value: Option<std.json.Value>) -> std.json.Value {
     if value is .Some(v) { return v.clone() }
     .Null
-}
-
-priv fn strings(values: Vec<str>) -> std.json.Value {
-    let items = std.buf.new<std.json.Value>()
-    for s in values { items.push(string(s)) }
-    .List { items }
 }
 
 priv fn phase(value: muse.MuseItemPhase) -> str {
@@ -47,10 +36,10 @@ priv fn event(value: muse.MuseEvent) -> std.json.Value {
             if t.model_access_failure is .Some(reason) { model = string(reason.model_id) }
             probe.array([.Str("done"),string(t.turn_id),wire.field(t.raw,"terminal"),turn_error(t.error),model,t.raw.clone()])
         },
-        .Item(item) => probe.array([.Str("item"),string(item.item_id),string(item.kind),optional(item.text),optional(item.status),
+        .Item(item) => probe.array([.Str("item"),string(item.item_id),string(item.kind),probe.optional_text(item.text),probe.optional_text(item.status),
             .Str(phase(item.phase)),item.raw.clone()]),
-        .ToolCall(t) => probe.array([.Str("tool"),string(t.item_id),string(t.name),optional(t.call_id),optional(t.title),
-            .Str(status(t.status)),optional_value(t.args),optional(t.result),t.raw.clone()]),
+        .ToolCall(t) => probe.array([.Str("tool"),string(t.item_id),string(t.name),probe.optional_text(t.call_id),probe.optional_text(t.title),
+            .Str(status(t.status)),optional_value(t.args),probe.optional_text(t.result),t.raw.clone()]),
         .ContentDelta(d) => probe.array([.Str("delta"),string(d.item_id),string(d.field),.Str(stream(d.stream)),string(d.delta),d.raw.clone()]),
         .Request(r) => probe.array([.Str("request"),optional_value(r.id),string(r.method),r.params.clone(),r.raw.clone()]),
         .Notification { method, params } => probe.array([.Str("notification"),string(method),params.clone()])
@@ -60,11 +49,11 @@ priv fn event(value: muse.MuseEvent) -> std.json.Value {
 priv fn reply(value: muse.MuseReply) -> std.json.Value {
     match value {
         .Initialized(i) => probe.array([string(i.server_name),string(i.server_version),std.json.Value.from_u64(i.schema_version.to_u64()),
-            string(i.schema_fingerprint),string(i.session_durability),strings(i.granted_capabilities),string(i.muse_home),
+            string(i.schema_fingerprint),string(i.session_durability),probe.strings(i.granted_capabilities),string(i.muse_home),
             string(i.user_agent),.Bool(i.experimental_api)]),
-        .Session(s) => probe.array([string(s.session_id),optional(s.model_id),optional(s.path),optional(s.active_turn_id),
+        .Session(s) => probe.array([string(s.session_id),probe.optional_text(s.model_id),probe.optional_text(s.path),probe.optional_text(s.active_turn_id),
             optional_value(s.goal),optional_value(s.todo_list),probe.array(s.history_items.clone())]),
-        .Provider(s) | .Profile(s) => optional(s),
+        .Provider(s) | .Profile(s) => probe.optional_text(s),
         .Updated => .Null,
         .Result(v) => v.clone()
     }

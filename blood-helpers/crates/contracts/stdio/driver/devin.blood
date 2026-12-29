@@ -18,7 +18,7 @@ priv fn devin_event(event: devin.DevinEvent) -> std.json.Value {
             for location in t.locations { locations.push(string(location)) }
             let phase = if t.phase == .Started { "Started" } else { "Updated" }
             probe.array([string("tool"), string(phase), string(t.tool_call_id), maybe_text(t.title), maybe_text(t.kind),
-                maybe_text(t.status), .Bool(t.is_terminal()), maybe_value(t.raw_input), maybe(t.content_text),
+                maybe_text(t.status), .Bool(t.is_terminal()), maybe_value(t.raw_input), probe.optional_text(t.content_text),
                 probe.array(move locations), t.raw.to_owned()])
         },
         .TurnCompleted(t) => {
@@ -75,7 +75,7 @@ priv fn run_devin(input: std.json.Value, op: str, mut trace: Trace)
             client.receive_line(line) { event => trace.events.push(devin_event(event)) }?
         }
         match move outcome {
-            .Initialized(i) => return probe.array([maybe(i.agent_name), maybe(i.agent_version), .Bool(i.load_session), .Bool(i.supports_resume), i.raw]),
+            .Initialized(i) => return probe.array([probe.optional_text(i.agent_name), probe.optional_text(i.agent_version), .Bool(i.load_session), .Bool(i.supports_resume), i.raw]),
             .Session(s) => return probe.array([string(s.session_id), s.raw]),
             .Config(data) => return data,
             .SessionClosed => return .Null,

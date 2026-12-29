@@ -32,7 +32,7 @@ priv fn answer(req: acp.ClientRequest) -> std.json.Value {
 priv fn init_response(init: acp.InitializeResponse) -> std.json.Value {
     let caps = init.agent_capabilities
     let agent = if init.agent_info is .Some(info) {
-        streams.object([("name", string(info.name)), ("version", string(info.version)), ("title", option(info.title))])
+        streams.object([("name", string(info.name)), ("version", string(info.version)), ("title", probe.optional_text(info.title))])
     } else { std.json.Value.Null }
     let auth = std.buf.new<std.json.Value>()
     for item in init.auth_methods { auth.push(item.clone()) }

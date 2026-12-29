@@ -14,10 +14,9 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "crates/verification"))
-from campaign import reference_count
+from campaign import reference_count, selected_plan
 from cross import FOREIGN, cross, llc
 from differential import build_drivers, compare, distro_cli
-from eligibility import selected_plan
 from evidence import check_receipt, check_result, record
 from guarded import (
     embedded_owner,
@@ -159,7 +158,7 @@ def run(args, work, profile):
         run_comparison = runpy.run_path(str(CRATES / "bench/run.py"))["compare"]
         rust = driver(work, [], env, bench=True)
         candidate = b.build("bench.main", work / ("bench-blood" + EXE))
-        benchmarks = run_comparison(rust, candidate, args.runs)
+        benchmarks = run_comparison(rust, candidate, args.runs, binary=b.binary)
         print(json.dumps(benchmarks, indent=2))
     if args.mutate:
         selected = selected_plan(links, plan, sys.platform, bool(resources))

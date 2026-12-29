@@ -73,14 +73,3 @@ def selection(links, platform_name, staged):
         else:
             excluded[key] = "requires staged helpers" if key == STAGED else "target OS"
     return {"verified": native, "portable": analogues, "excluded": excluded}
-
-
-def selected_plan(links, plan, platform_name, staged):
-    excluded = selection(links, platform_name, staged)["excluded"]
-    unavailable = {links[k]["test"] for k in excluded}
-    selected = []
-    for label, item, tests in plan:
-        names = [name for name in tests if name not in unavailable]
-        if names:
-            selected.append((label, item, names))
-    return selected

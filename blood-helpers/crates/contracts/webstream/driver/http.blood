@@ -1,16 +1,16 @@
 namespace webstream_driver
 
 priv fn event(item: opencode.SseEvent) -> std.json.Value {
-    array([optional(item.event), .Str(item.data.clone()), optional(item.id), number(item.retry)])
+    probe.array([probe.optional_text(item.event), .Str(item.data.clone()), probe.optional_text(item.id), number(item.retry)])
 }
 
 priv fn failure(error: opencode.OpenCodeClientError) -> std.json.Value {
     match error {
-        .Io { .. } => array([.Str("io")]),
-        .MalformedResponse(message) => array([.Str("http"), .Str(message.clone())]),
-        .HttpStatus { status, body } => array([.Str("status"), std.json.Value.from_u64(status.to_u64()), .Str(body.clone())]),
-        .MalformedJson { context, body, .. } => array([.Str("json"), .Str(context.clone()), .Str(body.clone())]),
-        .InvalidMessage(message) => array([.Str("invalid"), .Str(message.clone())])
+        .Io { .. } => probe.array([.Str("io")]),
+        .MalformedResponse(message) => probe.array([.Str("http"), .Str(message.clone())]),
+        .HttpStatus { status, body } => probe.array([.Str("status"), std.json.Value.from_u64(status.to_u64()), .Str(body.clone())]),
+        .MalformedJson { context, body, .. } => probe.array([.Str("json"), .Str(context.clone()), .Str(body.clone())]),
+        .InvalidMessage(message) => probe.array([.Str("invalid"), .Str(message.clone())])
     }
 }
 
@@ -23,7 +23,7 @@ priv fn values(input: std.json.Value, key: str) -> Vec<std.json.Value> {
 }
 
 priv fn session(move value: opencode.OpenCodeSession) -> std.json.Value {
-    array([.Str(value.id), value.raw])
+    probe.array([.Str(value.id), value.raw])
 }
 
 priv fn http(input: std.json.Value) -> std.json.Value needs { opencode.Network } fails { opencode.OpenCodeClientError } {
@@ -61,14 +61,14 @@ priv fn http(input: std.json.Value) -> std.json.Value needs { opencode.Network }
         "command_files" => client.session_command_with_attachments(id, name, text, values(input, "files"), values(input, "skills"), steer)?,
         "permission" => client.reply_permission(id, name, wire.field(input, "response"))?,
         "form" => client.reply_form(id, name, wire.field(input, "response"), wire.field(input, "reject").as_bool() ?? false)?,
-        "rollback" => return optional(client.rollback_boundary(id, wire.field(input, "turns").as_u64() ?? 0)?),
+        "rollback" => return probe.optional_text(client.rollback_boundary(id, wire.field(input, "turns").as_u64() ?? 0)?),
         "revert" => client.revert_session(id, name)?,
         "events" => {
             let stream = client.subscribe_events()?
             defer opencode.OpenCodeEventStream.close(move stream)
             let out: Vec<std.json.Value> = []
             while stream.next_event()? is .Some(item) { out.push(event(item)) }
-            return array(move out)
+            return probe.array(move out)
         },
         _ => return .Null
     }
@@ -84,7 +84,7 @@ priv fn open_code(input: std.json.Value, op: str)
         let reader = opencode.SseReader.new()
         let out: Vec<std.json.Value> = []
         while reader.next_event(raw, mut at, true)? is .Some(item) { out.push(event(item)) }
-        return array(move out)
+        return probe.array(move out)
     }
     let decoded = std.bytes.Bytes.new()
     let reader = opencode.ChunkedReader.new()

@@ -1,12 +1,13 @@
 # Wave 3B release measurements
 
 On an Apple M5 Pro with 18 logical cores and 48 GiB RAM running macOS 27.2 arm64,
-Blood 0.0.25 had higher median throughput than Rust 1.101.0 on all eleven
-processing workloads. The stripped benchmark image grew by 258,208 bytes
-(40.2%). Median process launch took 2.998 ms in Blood and 3.057 ms in Rust.
+Blood 0.0.25 had higher median throughput than Rust 1.101.0 on all 11
+processing workloads. The stripped Blood benchmark was 258,160 bytes
+larger (40.2%).
+Median process launch took 2.649 ms in Blood and 2.583 ms in Rust.
 
-Peak RSS varied by workload. Four-subscriber delivery used 5.56 MiB in Blood
-and 6.31 MiB in Rust. Dispatcher lookup used 2.75 MiB and 2.44 MiB respectively.
+Four-subscriber delivery used 5.58 MiB in Blood and 6.30 MiB in Rust at peak.
+Dispatcher lookup used 2.73 MiB and 2.44 MiB respectively.
 These measurements cover the release drivers on this machine. Other worktrees
 were active. The shipping host still uses Rust.
 
@@ -16,17 +17,17 @@ Each timed row has 7 interleaved pairs. A pair runs one fresh Rust process and o
 
 | Workload               |   Items | Unit         |         Rust |        Blood | Rate change | ns per item, Rust / Blood |
 | ---------------------- | ------: | ------------ | -----------: | -----------: | ----------: | ------------------------: |
-| Encode frames          | 262,144 | MiB/s        |     29,060.6 |     59,509.6 |     +104.8% |               34.2 / 16.7 |
-| Decode borrowed frames | 524,288 | MiB/s        |    153,577.9 |    203,384.9 |      +32.4% |                 6.5 / 4.9 |
-| Reassemble frames      | 131,072 | MiB/s        |     25,640.5 |     37,327.2 |      +45.6% |               38.8 / 26.6 |
-| Event buffer           | 100,000 | deliveries/s |  3,243,729.8 |  5,339,515.5 |      +64.6% |             308.3 / 187.3 |
-| Dispatcher             | 100,000 | decisions/s  | 18,384,042.7 | 31,139,716.7 |      +69.4% |               54.4 / 32.1 |
-| Four subscribers       | 400,000 | deliveries/s |  3,210,309.4 |  5,168,387.2 |      +61.0% |             311.5 / 193.5 |
-| NDJSON                 | 100,000 | MiB/s        |        462.2 |        700.0 |      +51.5% |             414.9 / 273.9 |
-| ACP                    | 100,000 | MiB/s        |        306.0 |        505.5 |      +65.2% |             737.6 / 446.5 |
-| UTF-8 cursor           |   5,632 | MiB/s        |        686.7 |        705.3 |       +2.7% |         5,556.4 / 5,409.7 |
-| ANSI and OSC           |   5,632 | MiB/s        |        452.7 |        755.1 |      +66.8% |         8,427.8 / 5,053.0 |
-| Workflow               |  16,384 | stages/s     |    365,432.5 |  3,480,249.8 |     +852.4% |           2,736.5 / 287.3 |
+| Encode frames          | 262,144 | MiB/s        |     29,342.5 |     59,433.3 |     +102.6% |               33.9 / 16.7 |
+| Decode borrowed frames | 524,288 | MiB/s        |    146,454.5 |    204,940.8 |      +39.9% |                 6.8 / 4.9 |
+| Reassemble frames      | 131,072 | MiB/s        |     26,051.0 |     37,531.1 |      +44.1% |               38.2 / 26.5 |
+| Event buffer           | 100,000 | deliveries/s |  3,395,609.8 |  5,450,185.3 |      +60.5% |             294.5 / 183.5 |
+| Dispatcher             | 100,000 | decisions/s  | 19,070,169.1 | 32,633,529.1 |      +71.1% |               52.4 / 30.6 |
+| Four subscribers       | 400,000 | deliveries/s |  2,993,199.8 |  4,876,762.7 |      +62.9% |             334.1 / 205.1 |
+| NDJSON                 | 100,000 | MiB/s        |        452.4 |        698.8 |      +54.5% |             423.8 / 274.4 |
+| ACP                    | 100,000 | MiB/s        |        301.1 |        512.1 |      +70.1% |             749.8 / 440.8 |
+| UTF-8 cursor           |   5,632 | MiB/s        |        676.0 |        700.3 |       +3.6% |         5,644.4 / 5,448.3 |
+| ANSI and OSC           |   5,632 | MiB/s        |        468.0 |        772.8 |      +65.1% |         8,153.6 / 4,937.4 |
+| Workflow               |  16,384 | stages/s     |    383,483.6 |  3,832,252.9 |     +899.3% |           2,607.7 / 260.9 |
 
 ## CPU, memory and elapsed time
 
@@ -34,18 +35,18 @@ Values in each cell are Rust / Blood. Work starts after loading the input bytes.
 
 | Workload               |      Work (ms) |      Wall (ms) |       CPU (ms) | Peak RSS (MiB) |
 | ---------------------- | -------------: | -------------: | -------------: | -------------: |
-| Encode frames          |    8.97 / 4.38 |   12.09 / 7.48 |   10.37 / 5.82 |    2.39 / 2.61 |
-| Decode borrowed frames |    3.39 / 2.56 |    6.30 / 5.66 |    4.73 / 4.04 |    2.39 / 2.62 |
-| Reassemble frames      |    5.08 / 3.49 |    8.16 / 6.74 |    6.50 / 5.08 |    2.39 / 2.62 |
-| Event buffer           |  30.83 / 18.73 |  34.07 / 22.46 |  32.19 / 20.41 |    3.53 / 3.55 |
-| Dispatcher             |    5.44 / 3.21 |    8.40 / 6.14 |    6.79 / 4.62 |    2.44 / 2.75 |
-| Four subscribers       | 124.60 / 77.39 | 128.20 / 81.14 | 126.03 / 78.92 |    6.31 / 5.56 |
-| NDJSON                 |  41.49 / 27.39 |  45.13 / 30.85 |  43.20 / 29.01 |    2.97 / 2.78 |
-| ACP                    |  73.76 / 44.65 |  76.79 / 48.20 |  75.30 / 46.28 |    3.11 / 2.84 |
-| UTF-8 cursor           |  31.29 / 30.47 |  34.99 / 34.15 |  32.85 / 32.29 |    2.58 / 2.86 |
-| ANSI and OSC           |  47.47 / 28.46 |  51.16 / 31.96 |  49.13 / 30.07 |    2.67 / 2.92 |
-| Workflow               |   44.83 / 4.71 |   48.09 / 8.05 |   46.15 / 6.24 |    2.91 / 2.67 |
-| Process launch         |    3.06 / 3.00 |    3.06 / 3.00 |    1.46 / 1.44 |    2.02 / 2.27 |
+| Encode frames          |    8.88 / 4.39 |   12.21 / 7.88 |   10.36 / 5.99 |    2.39 / 2.59 |
+| Decode borrowed frames |    3.56 / 2.54 |    7.29 / 5.93 |    5.20 / 4.12 |    2.39 / 2.61 |
+| Reassemble frames      |    5.00 / 3.47 |    8.34 / 6.86 |    6.60 / 5.11 |    2.39 / 2.61 |
+| Event buffer           |  29.45 / 18.35 |  33.32 / 22.17 |  31.34 / 20.11 |    3.55 / 3.56 |
+| Dispatcher             |    5.24 / 3.06 |    8.65 / 6.36 |    6.84 / 4.63 |    2.44 / 2.73 |
+| Four subscribers       | 133.64 / 82.02 | 137.96 / 85.70 | 135.19 / 83.53 |    6.30 / 5.58 |
+| NDJSON                 |  42.38 / 27.44 |  45.54 / 31.45 |  43.22 / 29.30 |    3.05 / 2.78 |
+| ACP                    |  74.98 / 44.08 |  79.33 / 48.25 |  75.36 / 45.07 |    3.14 / 2.83 |
+| UTF-8 cursor           |  31.79 / 30.68 |  36.51 / 35.07 |  33.52 / 31.99 |    2.59 / 2.86 |
+| ANSI and OSC           |  45.92 / 27.81 |  50.77 / 31.93 |  47.37 / 29.62 |    2.70 / 2.94 |
+| Workflow               |   42.72 / 4.28 |   47.13 / 8.44 |   44.44 / 6.16 |    2.84 / 2.61 |
+| Process launch         |    2.58 / 2.65 |    2.58 / 2.65 |    1.47 / 1.51 |    2.03 / 2.25 |
 
 ## Startup and image size
 
@@ -53,8 +54,8 @@ Startup covers 21 pairs from spawn to the exit of a process writing the same eig
 
 | Implementation | Median (ms) | p95 (ms) | Release bytes | Stripped bytes |
 | -------------- | ----------: | -------: | ------------: | -------------: |
-| Rust           |       3.057 |    3.548 |       641,744 |        641,784 |
-| Blood          |       2.998 |    3.553 |       899,976 |        899,992 |
+| Rust           |       2.583 |    3.218 |       641,792 |        641,832 |
+| Blood          |       2.649 |    3.264 |       899,976 |        899,992 |
 
 The p95 value uses the nearest rank. Both release profiles already remove symbols. A second strip pass can change Mach-O alignment and code-signature size.
 

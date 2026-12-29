@@ -40,13 +40,13 @@ priv fn pi_event(event: pi.PiEvent) -> std.json.Value {
             match update.assistant_message_event {
                 .TextDelta => probe.array([string("text"), maybe_text(update.delta()), raw]),
                 .ThinkingDelta => probe.array([string("thinking"), maybe_text(update.delta()), raw]),
-                .Error => probe.array([string("error"), maybe(update.error_message()), raw]),
+                .Error => probe.array([string("error"), probe.optional_text(update.error_message()), raw]),
                 .Other => probe.array([string("other"), wire.field(wire.field(update.raw, "assistantMessageEvent"), "type"), raw])
             }
         },
         .ToolExecutionStart(t) => probe.array([string("start"), string(t.tool_call_id), string(t.tool_name), maybe_value(t.args()), t.raw.clone()]),
         .ToolExecutionEnd(t) => probe.array([string("end"), string(t.tool_call_id), string(t.tool_name), .Bool(t.is_error), maybe_value(t.result()), t.raw.clone()]),
-        .AgentEnd(end) => probe.array([string("agent_end"), .Bool(end.will_retry), maybe(end.final_error()), end.raw.clone()]),
+        .AgentEnd(end) => probe.array([string("agent_end"), .Bool(end.will_retry), probe.optional_text(end.final_error()), end.raw.clone()]),
         .Other { event_type, raw } => probe.array([string("event"), string(event_type), raw.clone()])
     }
 }

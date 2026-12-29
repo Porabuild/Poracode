@@ -14,6 +14,7 @@ from native_objects import object_header
 from reference import CRATES
 from workspace import digest
 
+UNIVERSAL_HOST = ("darwin", "arm64")
 FOREIGN = {
     "x86_64-unknown-linux-gnu": 62,
     "aarch64-unknown-linux-gnu": 183,
@@ -36,7 +37,7 @@ def llc():
 
 
 def universal(blood, group, native, dest):
-    if sys.platform != "darwin" or platform.machine() != "arm64":
+    if (sys.platform, platform.machine()) != UNIVERSAL_HOST:
         raise RuntimeError("run the universal link and dual-slice checks on Apple silicon")
     other = blood.build(group + "_driver.main", dest / "intel", "--target", "x86_64-apple-darwin")
     combined = dest / "universal"

@@ -2,11 +2,6 @@ namespace acp_driver
 
 priv fn string(value: str) -> std.json.Value { .Str(value.clone()) }
 priv fn boolean(value: bool) -> std.json.Value { .Bool(value) }
-priv fn option(v: Option<str>) -> std.json.Value {
-    if v is .Some(s) { return string(s) }
-    .Null
-}
-
 priv fn pair(kind: str, move value: std.json.Value) -> std.json.Value {
     let items = std.buf.new<std.json.Value>()
     items.push(string(kind))
@@ -23,7 +18,7 @@ priv fn envelope(input: std.json.Value) -> std.json.Value {
     let invalid = match try acp.validate_transport_message(msg) {
         .Ok(_) => std.json.Value.Null, .Err(problem) => string(problem.reason)
     }
-    let id = if msg.get_view("id") is .Some(v) { option(acp.id_key(v)) } else { std.json.Value.Null }
+    let id = if msg.get_view("id") is .Some(v) { probe.optional_text(acp.id_key(v)) } else { std.json.Value.Null }
     let outbound = match try acp.outbound_request_id(msg) {
         .Ok(.Some((key, raw))) => pair(key, raw.clone()),
         .Ok(.None) => std.json.Value.Null,
@@ -79,7 +74,7 @@ priv fn launch(input: std.json.Value) -> std.json.Value {
     for (key, value) in launch.env.entries() { env.push(key, string(value)) }
     streams.object([
         ("binary", string(launch.binary)), ("args", .List(args)),
-        ("cwd", option(launch.cwd)), ("env", std.json.ObjectBuilder.finish(move env))
+        ("cwd", probe.optional_text(launch.cwd)), ("env", std.json.ObjectBuilder.finish(move env))
     ])
 }
 

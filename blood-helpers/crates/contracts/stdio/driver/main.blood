@@ -7,11 +7,6 @@ priv struct Trace {
 
 priv fn string(s: view str) -> std.json.Value from {} { .Str(s.to_owned()) }
 
-priv fn maybe(value: Option<str>) -> std.json.Value {
-    if value is .Some(s) { return string(s) }
-    .Null
-}
-
 priv fn maybe_text(value: Option<view str>) -> std.json.Value {
     if value is .Some(s) { return .Str(s.to_owned()) }
     .Null

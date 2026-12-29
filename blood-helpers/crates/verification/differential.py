@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 from equivalence import equivalent
-from reference import CRATES, EXE
+from reference import CRATES, EXE, NATIVE, cargo
 from workspace import digest
 
 
@@ -77,7 +77,11 @@ def distro_cli(blood, work, rust=None):
     """The distro executable has exactly one Linux-only flag and one stdin request."""
     app = blood.build("forge_http.main", work / ("forge-stdio" + EXE))
     if rust is None:
-        return 0
+        if sys.platform != "linux":
+            return 0
+        # The native smoke lane reuses the debug target from the ACP fixture.
+        cargo(NATIVE, blood.env, "build", "--locked", "-p", "poracode-forge-http", "--bin", "poracode-forge-http")
+        rust = Path(blood.env["CARGO_TARGET_DIR"]) / "debug/poracode-forge-http"
     count = 0
     for args in ([], ["--unknown"], ["--forge-http-stdio"], ["--forge-http-stdio", "extra"]):
         for data in (b"{}", b"not-json", b'{"url":"http://127.0.0.1/","method":"GET","headers":{}}'):
@@ -89,6 +93,11 @@ def distro_cli(blood, work, rust=None):
                 replies.append((run.returncode, run.stdout, run.stderr))
             if replies[0] != replies[1]:
                 raise ValueError(f"forge CLI {args}: differing exit, stdout or stderr")
+            if sys.platform == "linux" and args == ["--forge-http-stdio"]:
+                if data == b"not-json" and replies[0] != (0, b'{"ok":false,"error":"invalid-request"}\n', b""):
+                    raise ValueError("Linux forge CLI did not dispatch the stdin request")
+            elif replies[0] != (1, b"", b""):
+                raise ValueError("forge CLI accepted unsupported arguments or platform")
             count += 1
     print(f"forge executable: {count} Rust/Blood pairs", flush=True)
     return count

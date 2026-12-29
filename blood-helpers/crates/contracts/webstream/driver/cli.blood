@@ -21,27 +21,27 @@ priv fn usage(value: Option<claude_stream.ClaudeUsage>) -> std.json.Value {
 
 priv fn permission(request: claude_stream.ClaudeControlRequest) -> std.json.Value {
     let .Some(item) = request.permission else { return .Null }
-    array([.Str(item.tool_name.clone()), item.input.clone(), array(item.permission_suggestions.clone()), optional(item.blocked_path)])
+    probe.array([.Str(item.tool_name.clone()), item.input.clone(), probe.array(item.permission_suggestions.clone()), probe.optional_text(item.blocked_path)])
 }
 
 priv fn frame(value: claude_stream.ClaudeStreamFrame) -> std.json.Value {
     match value {
-        .Assistant(item) => array([
-            .Str("assistant"), optional(item.message_id), optional(item.model), .Str(item.text()), .Str(item.thinking()),
-            usage(item.usage), optional(item.session_id), optional(item.parent_tool_use_id), item.raw.clone()
+        .Assistant(item) => probe.array([
+            .Str("assistant"), probe.optional_text(item.message_id), probe.optional_text(item.model), .Str(item.text()), .Str(item.thinking()),
+            usage(item.usage), probe.optional_text(item.session_id), probe.optional_text(item.parent_tool_use_id), item.raw.clone()
         ]),
-        .ControlRequest(item) => array([.Str("request"), .Str(item.request_id.clone()), .Str(item.subtype.clone()), permission(item)]),
-        .ControlResponse(item) => array([.Str("response"), .Str(item.subtype.clone()), optional(item.request_id)]),
-        .System(item) => array([
-            .Str("system"), .Str(item.subtype.clone()), optional(item.session_id), optional(item.model), texts(item.tools), optional(item.cwd)
+        .ControlRequest(item) => probe.array([.Str("request"), .Str(item.request_id.clone()), .Str(item.subtype.clone()), permission(item)]),
+        .ControlResponse(item) => probe.array([.Str("response"), .Str(item.subtype.clone()), probe.optional_text(item.request_id)]),
+        .System(item) => probe.array([
+            .Str("system"), .Str(item.subtype.clone()), probe.optional_text(item.session_id), probe.optional_text(item.model), probe.strings(item.tools), probe.optional_text(item.cwd)
         ]),
         .Result(item) => {
             let cost = if item.total_cost_usd is .Some(n) { std.json.Value.from_f64(n) } else { std.json.Value.Null }
-            array([.Str("result"), .Str(item.subtype.clone()), .Bool(item.is_success()), optional(item.result), usage(item.usage),
+            probe.array([.Str("result"), .Str(item.subtype.clone()), .Bool(item.is_success()), probe.optional_text(item.result), usage(item.usage),
                 cost, number(item.duration_ms), number(item.duration_api_ms), number(item.num_turns), item.model_usage.clone() ?? .Null,
-                texts(item.errors), optional(item.session_id)])
+                probe.strings(item.errors), probe.optional_text(item.session_id)])
         },
-        .Other { frame_type, raw } => array([.Str("other"), .Str(frame_type.clone()), raw.clone()])
+        .Other { frame_type, raw } => probe.array([.Str("other"), .Str(frame_type.clone()), raw.clone()])
     }
 }
 
@@ -76,7 +76,7 @@ priv fn exchange(input: std.json.Value, op: str, mut writes: Vec<std.json.Value>
                 events.push(frame(incoming))
                 if start.exchange.is_finished() && incoming is .Result(result) { return .Bool(result.is_success()) }
             },
-            .Applied(report) => return array([texts(report.added), texts(report.removed), texts(report.failed)]),
+            .Applied(report) => return probe.array([probe.strings(report.added), probe.strings(report.removed), probe.strings(report.failed)]),
             .Reconnected => return .Bool(true)
         }
     }
@@ -86,10 +86,10 @@ priv fn cli(input: std.json.Value, op: str) -> std.json.Value {
     let writes: Vec<std.json.Value> = []
     let events: Vec<std.json.Value> = []
     let result = exchange(input, op, mut writes, mut events) catch {
-        claude_stream.ClaudeStreamError.Closed => array([.Str("closed")]),
-        claude_stream.ClaudeStreamError.Io(_) => array([.Str("io")]),
-        claude_stream.ClaudeStreamError.MalformedJson { line, .. } => array([.Str("json"), .Str(line.clone())]),
-        claude_stream.ClaudeStreamError.InvalidMessage(message) => array([.Str("invalid"), .Str(message.clone())])
+        claude_stream.ClaudeStreamError.Closed => probe.array([.Str("closed")]),
+        claude_stream.ClaudeStreamError.Io(_) => probe.array([.Str("io")]),
+        claude_stream.ClaudeStreamError.MalformedJson { line, .. } => probe.array([.Str("json"), .Str(line.clone())]),
+        claude_stream.ClaudeStreamError.InvalidMessage(message) => probe.array([.Str("invalid"), .Str(message.clone())])
     }
-    array([result, array(move writes), array(move events)])
+    probe.array([result, probe.array(move writes), probe.array(move events)])
 }
