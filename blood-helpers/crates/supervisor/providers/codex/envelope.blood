@@ -1,0 +1,76 @@
+namespace codex
+
+// The relay accepts opaque IDs and future methods. The interactive client
+// independently diagnoses malformed envelopes and gives RPC errors priority.
+pub fn validate_transport_message(message: std.json.Value) fails { wire.Invalid } {
+    if !message.is_object() { fail wire.Invalid { reason: "Expected a JSON-RPC object" } }
+    if message.get_view("jsonrpc") is .Some(v) && v.as_str_view() != .Some("2.0") {
+        fail wire.Invalid { reason: "Invalid JSON-RPC version" }
+    }
+    if message.get_view("method") is .Some(v) {
+        if v.as_str_view() is .Some(name) && !name.is_empty() { return }
+        fail wire.Invalid { reason: "Invalid JSON-RPC method" }
+    }
+    if message.get_view("id").is_none() ||
+        message.get_view("result").is_some() == message.get_view("error").is_some() {
+        fail wire.Invalid { reason: "Invalid JSON-RPC response" }
+    }
+}
+
+pub fn classify_transport_message(message: std.json.Value) -> str fails { wire.Invalid } {
+    validate_transport_message(message)?
+    if message.get_view("method").is_none() { return "response" }
+    if message.get_view("id").is_some() { "request" } else { "notification" }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn is_trace(message: std.json.Value) -> bool {
+    if streams.str_field(message, "timestamp").is_none() || streams.str_field(message, "level").is_none() { return false }
+    if streams.str_field(message, "target").is_none() {
+        let .Some(fields) = message.get_view("fields") else { return false }
+        if !fields.is_object() { return false }
+    }
+    for key in ["jsonrpc", "method", "id", "params", "result", "error"] {
+        if message.get_view(key).is_some() { return false }
+    }
+    true
+}
+
+priv enum Message {
+    Trace,
+    Request { id: std.json.Value, method: str, params: std.json.Value },
+    Notification { method: str, params: std.json.Value },
+    Response { id: std.json.Value, outcome: Result<std.json.Value, ClientError> }
+}
+
+// Keep diagnostics shape-only. Unknown members can contain prompt content.
+priv fn missing_id(obj: std.json.Value) -> ClientError {
+    let shape: Vec<str> = []
+    for key in ["error", "result", "type", "event", "data", "message", "level", "timestamp", "params"] {
+        if obj.get_view(key).is_some() { shape.push(std.json.encode(key)) }
+    }
+    .Invalid("JSON-RPC response is missing an id (${obj.len()} fields, known fields [${std.text.join(shape, ", ")}])")
+}
+
+priv fn classify(move message: std.json.Value) -> Message fails { ClientError } {
+    if !message.is_object() { fail .Invalid("JSON-RPC message must be an object") }
+    if is_trace(message) { return .Trace }
+    if message.get_view("jsonrpc") is .Some(v) && v.as_str_view() != .Some("2.0") {
+        fail .Invalid("JSON-RPC message has invalid jsonrpc version")
+    }
+    let id = (try message.get("id")).ok()
+    if message.get_view("method") is .Some(v) {
+        let .Some(method) = v.as_str() else { fail .Invalid("JSON-RPC method must be a string") }
+        let params = streams.into_field(move message, "params") ?? .Null
+        if move id is .Some(key) { return .Request { id: key, method, params } }
+        return .Notification { method, params }
+    }
+    let .Some(key) = move id else { fail missing_id(message) }
+    if message.get_view("error") is .Some(error) {
+        return .Response { id: key, outcome: .Err(.Rpc(rpc_error(error))) }
+    }
+    let .Some(value) = streams.into_field(move message, "result") else {
+        fail .Invalid("JSON-RPC response carries neither result nor error")
+    }
+    .Response { id: key, outcome: .Ok(value) }
+}

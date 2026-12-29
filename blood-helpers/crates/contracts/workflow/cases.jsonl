@@ -1,0 +1,56 @@
+{"op":"graph","stages":[]}
+{"op":"graph","stages":[{"id":"a"},{"id":"a"}]}
+{"op":"graph","stages":[{"id":"a","depends_on":["x"]}]}
+{"op":"graph","stages":[{"id":"a","depends_on":["a","a"]}]}
+{"op":"graph","stages":[{"id":"a"},{"id":"b","depends_on":["c"]},{"id":"c","depends_on":["b"]}]}
+{"op":"graph","stages":[{"id":"bad.id"}],"retries":["startup"]}
+{"op":"graph","stages":[{"id":"a"}],"retries":["any-failure"]}
+{"op":"graph","stages":[{"id":"a","depends_on":["a"]}],"retries":["any-failure"]}
+{"op":"graph","stages":[{"id":"a"}],"retries":[]}
+{"op":"graph","stages":[{"id":"writer","write_scope":["src/Workflows/"]},{"id":"reader","write_scope":["src/workflows/stage.rs"]}]}
+{"op":"graph","stages":[{"id":"a","write_scope":["."]},{"id":"b","write_scope":["docs"]}],"retries":["startup","startup"]}
+{"op":"graph","stages":[{"id":"plan","write_scope":["."]},{"id":"implement","depends_on":["plan"],"write_scope":["src"]},{"id":"verify","depends_on":["implement"],"write_scope":["src"]}],"steps":[["peek","",4],["run","plan",4],["fail","plan",4],["complete","plan",4],["run","verify",4]]}
+{"op":"graph","stages":[{"id":"prepare"},{"id":"left","depends_on":["prepare"]},{"id":"right","depends_on":["prepare"]},{"id":"join","depends_on":["left","right"]}],"steps":[["peek","",4],["run","prepare",4],["complete","prepare",4],["run","left",1],["run","right",2],["complete","left",3],["complete","right",4],["run","join",4],["complete","join",4]]}
+{"op":"graph","stages":[{"id":"join","depends_on":["left","right"]},{"id":"left","depends_on":["start"]},{"id":"right","depends_on":["start"]},{"id":"start"}],"steps":[["peek","",8],["run","missing",0],["run","left",1],["run","start",3],["complete","start",3],["run","left",4],["fail","left",4],["run","right",4],["complete","right",4]]}
+{"op":"graph","stages":[{"id":"invalid","depends_on":null}]}
+{"op":"graph","stages":[{"id":"a","write_scope":["C:/x"]}]}
+{"op":"filter","allow":[],"deny":[],"names":["","anything"]}
+{"op":"filter","allow":["github__*","工具__*"],"deny":["*_delete","*__private*"],"names":["github__","github__delete","github__delete_file","Github__search","工具__搜索","工具__private搜索",""]}
+{"op":"filter","allow":["a*b*c","**","mcp__*__read"],"deny":["*write"],"names":["aXbYc","mcp__a__b__read","mcp__github__write","","**"]}
+{"op":"children","limits":[2,2,8],"steps":[["register","r1","p","c1","one"],["register","r2","p","c2","two"],["register","r3","q","c3","three"],["register","r4","p","c4","over"],["append","r1","abc😀defgh"],["tail","r1",6],["replace","r1",1,3,"x"],["settle","r1","failed"],["append","r1","late"],["settle","r1","completed"],["settle","r2","running"],["list","p"],["close","p"],["list","q"],["tail","r1",4]]}
+{"op":"children","limits":[5,2,4],"steps":[["register","r1","p","c","1"],["register","r2","p","c","2"],["register","r3","p","c","3"],["collect","r2"],["settle","r2","completed"],["settle","r1","cancelled"],["settle","r3","completed"],["list","p"],["close","p"],["close","p"]]}
+{"op":"children","limits":[1,0,0],"steps":[["register","r","p","c",""],["append","r","a😀b"],["tail","r",0],["settle","r","completed"],["list","p"],["register","r","p","c",""]]}
+{"op":"lifecycle","steps":[["peek",0],["ready",0],["begin",0],["start",0],["ready",1000],["peek",60999],["peek",61000],["begin",62000],["end",66000],["peek",0],["peek",126000],["drain",127000],["begin",127000],["stop",128000],["start",128001],["drain",128002],["stop",128003]]}
+{"op":"lifecycle","limit":2,"idle":0,"steps":[["start",0],["ready",100],["begin",100],["begin",101],["begin",102],["drain",103],["end",104],["end",105],["end",106],["stop",107],["start",108],["ready",109],["begin",110],["end",120],["peek",119]]}
+{"op":"lifecycle","limit":0,"idle":18446744073709551615,"steps":[["start",0],["ready",123],["peek",0],["begin",1],["peek",18446744073709551615]]}
+{"op":"request","line":"{\"type\":\"hello\",\"protocolVersion\":6,\"clientVersion\":\"1.2.3\"}"}
+{"op":"request","line":"{\"type\":\"start_session\",\"sessionId\":\"s\",\"threadId\":\"t\",\"providerId\":\"test\",\"cwd\":\"/home/user\",\"wslLocation\":{\"distro\":\"Ubuntu\",\"linuxPath\":\"/home/user\",\"relayPath\":\"/tmp/r\"},\"model\":\"m\",\"resumeSessionId\":\"vendor\",\"mcpServers\":[],\"profileEnv\":{\"Z\":\"fixture-secret\",\"A\":\"setting\"},\"contextSize\":\"large\",\"agentSettings\":{\"x\":true}}"}
+{"op":"request","line":"{\"type\":\"send_prompt\",\"sessionId\":\"s\",\"turnId\":\"t\",\"prompt\":\"fixture-prompt\",\"mcpServers\":[],\"config\":{\"thinking\":true,\"workflows\":false}}"}
+{"op":"request","line":"{\"type\":\"cancel\",\"sessionId\":\"s\"}"}
+{"op":"request","line":"{\"type\":\"end_session\",\"sessionId\":\"s\"}"}
+{"op":"request","line":"{\"type\":\"resolve_server_request\",\"rpcId\":\"1\",\"sessionId\":\"s\",\"requestId\":\"r\",\"response\":null}"}
+{"op":"request","line":"{\"type\":\"steer_turn\",\"rpcId\":\"2\",\"sessionId\":\"s\",\"turnId\":\"t\",\"prompt\":\"好\",\"segments\":[1],\"config\":{}}"}
+{"op":"request","line":"{\"type\":\"rollback\",\"rpcId\":\"3\",\"sessionId\":\"s\",\"numTurns\":18446744073709551615}"}
+{"op":"request","line":"{\"type\":\"create_revert_anchor\",\"rpcId\":\"4\",\"sessionId\":\"s\",\"numTurns\":1}"}
+{"op":"request","line":"{\"type\":\"restore_revert_anchor\",\"rpcId\":\"5\",\"sessionId\":\"s\",\"anchor\":{\"version\":1}}"}
+{"op":"request","line":"{\"type\":\"invoke_session_action\",\"rpcId\":\"6\",\"sessionId\":\"s\",\"actionId\":\"act\",\"payload\":false}"}
+{"op":"request","line":"  {\"type\":\"shutdown\",\"future\":true}\r\n"}
+{"op":"request","line":"not json"}
+{"op":"request","line":"{\"type\":"}
+{"op":"request","line":"{\"type\":\"secret-value\",\"profileEnv\":{\"KEY\":\"secret-value\"}}"}
+{"op":"event","line":"{\"type\":\"hello\",\"protocolVersion\":6,\"sidecarVersion\":\"1.2.3\"}"}
+{"op":"event","line":"{\"type\":\"session_started\",\"sessionId\":\"s\"}"}
+{"op":"event","line":"{\"type\":\"runtime_event\",\"sessionId\":\"s\",\"event\":{\"type\":\"item.started\",\"threadId\":\"t\",\"payload\":{\"changes\":[1]}}}"}
+{"op":"event","line":"{\"type\":\"turn_completed\",\"sessionId\":\"s\",\"turnId\":\"t\",\"stopReason\":\"stop\"}"}
+{"op":"event","line":"{\"type\":\"session_status\",\"sessionId\":\"s\",\"status\":\"working\",\"attention\":\"needs-input\",\"providerSessionId\":\"v\",\"slashCommands\":[{\"id\":\"ship\"}]}"}
+{"op":"event","line":"{\"type\":\"rpc_result\",\"rpcId\":\"r\",\"ok\":false,\"error\":\"denied\"}"}
+{"op":"event","line":"{\"type\":\"error\",\"code\":\"failed\",\"message\":\"exited\",\"fatal\":true}"}
+{"op":"event","line":"{\"type\":\"runtime_event\",\"sessionId\":\"s\"}"}
+{"op":"event","line":"{\"type\":\"text_delta\",\"sessionId\":\"s\",\"turnId\":\"t\",\"delta\":\"x\"}"}
+{"op":"usage","line":"{\"counterKind\":\"total\",\"counter\":100,\"scopeId\":\"x\",\"epoch\":1,\"fresh\":false,\"sampleId\":\"s\",\"turnId\":\"turn\",\"occurredAt\":10,\"model\":\"m\",\"tokens\":{\"input\":1,\"output\":2,\"cacheRead\":3,\"cacheWrite\":4,\"cacheWrite1h\":5},\"cost\":{\"amount\":0.03125,\"currency\":\"USD\"},\"helper\":{\"agentKind\":\"a\",\"crewRoleId\":\"r\"}}"}
+{"op":"usage","line":"{\"counterKind\":\"total\",\"counter\":-1,\"scopeId\":\"x\",\"epoch\":1,\"sampleId\":\"s\"}"}
+{"op":"context","line":"{\"usedTokens\":42,\"maxTokens\":24000,\"breakdown\":[{\"id\":\"files\",\"label\":\"Files\",\"tokens\":42}]}"}
+{"op":"context","line":"{\"breakdown\":[{\"id\":\"invalid\"}]}"}
+{"op":"fields","line":"﻿---\r\nname: 'I''m quoted'\r\ndescription: >-\r\n  Build,\r\n\r\n  report.\r\nmetadata:\r\n  name: ignored\r\n---\r\n"}
+{"op":"fields","line":"---\nname: one\ndescription: |\n  a\n  b\n...\n"}
+{"op":"fields","line":"---\nname: open\ndescription: \"test\\n\\t\\\\\\q\"\n"}

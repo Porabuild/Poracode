@@ -1,0 +1,179 @@
+namespace terminal.linux_session
+
+@derive(Copy)
+pub struct SessionError {}
+
+@repr(transparent)
+pub linear struct ProcDir { priv raw: u64 }
+
+pub extern service Native {
+    fn owner_pid() -> u32 = "pc_term_owner_pid"
+    fn absent(pid: u32) -> i32 = "pc_term_absent"
+    fn signal_group(pid: u32, signal: i32) -> i32 = "pc_term_signal_group"
+    fn stat(pid: u32, mut result: [u8]) -> i32 = "pc_term_stat"
+    fn open() -> Option<ProcDir> = "pc_term_open"
+    fn next(handle: ProcDir) -> i32 = "pc_term_next"
+    fn close(move handle: ProcDir) = "pc_term_close"
+    fn pin(pid: u32) -> i32 = "pc_term_pin"
+    fn release(fd: i32) = "pc_term_release"
+    fn signal(fd: i32, signal: i32) -> i32 = "pc_term_signal"
+    fn wait(pid: i32) -> i32 = "pc_term_wait"
+}
+
+@derive(Copy, Eq)
+priv struct Session { id: u32, state: u8 }
+
+@derive(Copy, Eq)
+priv enum Snapshot { Known(Session), NeedsConfirmation }
+
+@budget(max_heap_allocs: 0)
+priv fn stat_field(raw: [u8], mut at: u64) -> [u8] from { raw } fails { SessionError } {
+    while at < raw.len() && std.text.is_ascii_space(raw[at]) { at += 1 }
+    let start = at
+    while at < raw.len() && !std.text.is_ascii_space(raw[at]) { at += 1 }
+    if at == start { fail SessionError {} }
+    raw[start..at]
+}
+
+// Read the four fields we need without copying the executable name or
+// allocating a vector of every process statistic in a session-wide scan.
+@budget(max_heap_allocs: 0)
+priv fn parse_stat(raw: [u8]) -> Snapshot fails { SessionError } {
+    // The executable name may contain ')' and arbitrary non-UTF-8 bytes.
+    let .Some(end) = std.bytes.rfind_byte(raw, 41) else { fail SessionError {} }
+    if end + 2 >= raw.len() { fail SessionError {} }
+    let at = end + 2
+    std.bytes.validate_utf8(raw[at..]) catch { _ => fail SessionError {} }
+    let state = stat_field(raw, mut at)?[0]
+    let parent = stat_field(raw, mut at)?
+    let group = stat_field(raw, mut at)?
+    let session = stat_field(raw, mut at)?
+    if std.bytes.cmp(parent, "0") == .Equal && std.bytes.cmp(group, "-1") == .Equal &&
+        std.bytes.cmp(session, "-1") == .Equal {
+        return .NeedsConfirmation
+    }
+    let offset: u64 = if session[0] == 43 { 1 } else { 0 }
+    let id = std.bytes.parse_u64(session, 10, mut offset) catch { _ => fail SessionError {} }
+    if id > 4294967295 || offset != session.len() { fail SessionError {} }
+    .Known(Session { id: id.to_u32(), state })
+}
+
+// The kernel may lose the dying task's sighand between reading its state
+// and its session. Only ESRCH from a second kernel query proves disappearance.
+priv fn confirm(stat: Snapshot, absent: bool) -> Option<Session> fails { SessionError } {
+    if stat is .Known(session) { return .Some(session) }
+    if absent { return .None }
+    fail SessionError {}
+}
+
+priv fn proc_session(pid: u32, mut scratch: Vec<u8>) -> Option<Session> needs { Native } fails { SessionError } {
+    let count = Native.stat(pid, mut scratch)
+    if count < 0 { fail SessionError {} }
+    if count == 0 { return .None }
+    let stat = parse_stat(scratch[0..count.to_u64()])?
+    confirm(stat, stat is .NeedsConfirmation && Native.absent(pid) == 1)?
+}
+
+priv fn namespace_matches(status: str, pid: u32) -> bool {
+    for line in std.text.split_views(status, "\n") {
+        if line.starts_with("NSpid:") {
+            let ids = std.text.words_views(line[6..])
+            return ids.len() == 1 && (std.num.parse_u32(ids[0]) ?? 0) == pid
+        }
+    }
+    false
+}
+
+priv fn all_visible(options: str) -> bool {
+    for option in std.text.split_views(options, ",") {
+        if option.starts_with("hidepid=") && option != "hidepid=0" { return false }
+    }
+    true
+}
+
+priv fn inspect_mounts(mounts: str) -> bool {
+    let proc_mount = false
+    let at: u64 = 0
+    while at < mounts.len() {
+        let start = at
+        let end = std.bytes.next_line(mounts, mut at)
+        let line = mounts[start..end]
+        let split = line.find(" - ") catch { NotFound { .. } => return false }
+        let fields = std.text.words_views(line[..split])
+        if fields.len() < 5 { return false }
+        let target = fields[4]
+        if target == "/proc" {
+            if proc_mount || fields[3] != "/" { return false }
+            let fs = std.text.words_views(line[split+3..])
+            if fs.len() < 3 || fs[0] != "proc" { return false }
+            if !all_visible(fs[2]) { return false }
+            proc_mount = true
+        } else if target.starts_with("/proc/") {
+            let slash = std.bytes.find_byte(target, 6, target.len(), 47)
+            let first = target[6..slash]
+            let pid: Option<u32> = try std.num.parse_u32(first)
+            if first == "self" || first == "thread-self" || pid.is_some() { return false }
+        }
+    }
+    proc_mount
+}
+
+@budget(max_heap_allocs: 0)
+priv fn live(session: Session) -> bool { session.state != 90 && session.state != 88 }
+
+// Pin first, then re-read membership. A recycled numeric PID must never let a
+// signal escape the session. Every path releases the opened descriptor.
+priv fn signal_member(pid: u32, expected: Option<u32>, signal: i32, mut scratch: Vec<u8>)
+    needs { Native } fails { SessionError } {
+    let fd = Native.pin(pid)
+    if fd == -2 { return }
+    if fd < 0 { fail SessionError {} }
+    defer Native.release(fd)
+    if expected is .Some(id) {
+        let .Some(member) = proc_session(pid, mut scratch)? else { return }
+        if member.id != id || !live(member) { return }
+    }
+    if Native.signal(fd, signal) != 0 { fail SessionError {} }
+}
+
+// All three operations require an unreaped direct child, never a persisted PID.
+// A caller must isolate the blocking wait from the single-threaded service loop.
+pub fn signal_owned_group(leader: u32, signal: i32) needs { Native } fails { SessionError } {
+    if leader <= 1 || leader > 2147483647 || Native.signal_group(leader, signal) != 0 { fail SessionError {} }
+}
+
+pub fn scan_session(session: u32, signal: Option<i32>) -> bool
+    needs { Native, std.sys.Fs, std.sys.Clock } fails { SessionError } {
+    if session <= 1 || session > 2147483647 { fail SessionError {} }
+    let status = std.sys.Fs.read_text("/proc/self/status") catch { _ => fail SessionError {} }
+    if !namespace_matches(status, Native.owner_pid()) { fail SessionError {} }
+    let mounts = std.sys.Fs.read_text("/proc/self/mountinfo") catch { _ => fail SessionError {} }
+    if !inspect_mounts(mounts) { fail SessionError {} }
+    let scratch = Vec.filled<u8>(8192, 0)
+    let .Some(leader) = proc_session(session, mut scratch)? else { fail SessionError {} }
+    if leader.id != session {
+        if !live(leader) { return false }
+        if signal is .Some(sig) { signal_member(session, .None, sig, mut scratch)? }
+        return true
+    }
+    let deadline = std.sys.Clock.now().saturating_add(250000000)
+    let .Some(handle) = Native.open() else { fail SessionError {} }
+    defer Native.close(move handle)
+    let found = false
+    loop {
+        let raw = Native.next(handle)
+        if raw == 0 { return found }
+        if raw < 0 || std.sys.Clock.now() >= deadline { fail SessionError {} }
+        let pid = raw.to_u32()
+        let .Some(peer) = proc_session(pid, mut scratch)? else { continue }
+        if peer.id != session || !live(peer) { continue }
+        found = true
+        if signal is .Some(sig) { signal_member(pid, .Some(session), sig, mut scratch)? }
+    }
+}
+
+pub fn wait_for_exit_unreaped(pid: i32) -> u32 needs { Native } fails { SessionError } {
+    let status = Native.wait(pid)
+    if status < 0 { fail SessionError {} }
+    status.to_u32()
+}

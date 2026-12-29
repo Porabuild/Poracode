@@ -1,0 +1,45 @@
+namespace provider_transport
+
+// One wait set per child. A slow host stops both child reads while kill,
+// EOF, process exit and timers remain observable. A queued write is watched
+// only while the pump can make progress on that write.
+priv fn interests(s: Session, host_input: bool, host_output: bool) -> provider_child.Interests {
+    let open = s.discard || s.output.is_empty()
+    provider_child.Interests {
+        stdout: open && !s.stdout_closed,
+        stderr: open && !s.stderr_closed,
+        stdin: open && !s.closed && !s.writes.is_empty(),
+        exit: s.exit.is_none(),
+        host_input,
+        host_output: host_output && !s.discard && !s.output.is_empty()
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn wait_ms(deadline: Option<u64>, now: u64) -> i32 {
+    let .Some(end) = deadline else { return -1 }
+    std.num.min(end.saturating_sub(now), 2147483647u64).to_i32()
+}
+
+// A dedicated owner can park after an idle poll. A host multiplexing many
+// transports keeps using nonblocking poll() and next_deadline() separately.
+pub fn Running.wait_ready<A: Adapter>(mut r: Running<A>, now: u64, max_ms: u64) -> bool
+    needs { provider_child.Native } fails { std.sys.IoError } {
+    if r.done() || !r.output().is_empty() || r.cursor < r.filled { return true }
+    if !r.session.closed && r.session.end_requested && r.session.writes.is_empty() { return true }
+    let timer = r.next_deadline()
+    if reached(timer, now) { return true }
+    let until = now.saturating_add(max_ms)
+    let delay = wait_ms(earlier(timer, .Some(until)), now)
+    r.child.wait_ready(interests(r.session, false, false), delay)? || reached(timer, until)
+}
+
+priv fn wait_endpoint<A: Adapter>(mut r: Running<A>, peer: Endpoint)
+    needs { provider_child.Native, std.sys.Clock } fails { std.sys.IoError } {
+    let owner: Option<u64> = if r.done() { .None } else { r.next_deadline() }
+    let deadline = earlier(owner, earlier(peer.drain_by, peer.reclaim_at))
+    let delay = wait_ms(deadline, wire.milliseconds())
+    if delay == 0 { return }
+    let ready = interests(r.session, !peer.ended, true)
+    let _ = r.child.wait_ready(ready, delay)?
+}

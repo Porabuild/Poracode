@@ -1,0 +1,82 @@
+namespace sidecar
+
+// serde reads the tag directly from the wire, then replays the other fields
+// from an in-memory map. Only tag errors still have source coordinates.
+priv fn frame_tag(node: std.json.DocNode) -> str fails { WireError } {
+    if node.is_object() || node.is_array() {
+        let selected = try member(node, "type", 0)
+        if selected is .Ok(.Some(child)) && child.as_str() is .Some(tag) { return tag }
+        if selected is .Err(_) { fail tag_error(node, true) }
+    }
+    fail tag_error(node, false)
+}
+
+priv fn tag_error(node: std.json.DocNode, repeated: bool) -> WireError {
+    let source = node.raw_bytes()
+    if node.is_array() {
+        let .Some(child) = node.at(0) else { return error_at(source, .Data, source.len()) }
+        let start = wire.token_at(source, 1)
+        let end = if child.is_object() || child.is_array() { start } else { start + child.raw_bytes().len() }
+        return error_at(source, .Data, end)
+    }
+    if node.is_object() {
+        let it = node.fields()
+        let offset: u64 = 1
+        let seen = false
+        while it.next(node) is .Some(field) {
+            let span = wire.member_extent(source, offset, field.value.raw_bytes().len()) catch {
+                wire.Invalid { .. } => return invalid()
+            }
+            offset = span.end
+            if !field.key_eq("type") { continue }
+            if repeated {
+                if seen { return error_at(source, .Data, span.key_end) }
+                seen = true
+                continue
+            }
+            if field.value.is_array() || field.value.is_object() { offset -= field.value.raw_bytes().len() }
+            return error_at(source, .Data, offset)
+        }
+    }
+    error_at(source, .Data, source.len())
+}
+
+// A tag can already be invalid before the parser reaches a broken payload.
+// Only revisit the prefix on errors. Report the first failure without ever
+// interpolating the untrusted tag or a later part of the frame.
+priv fn prefix_error(source: [u8], accepted: str -> bool) -> Option<WireError> fails { std.json.Bad } {
+    if source.is_empty() || (source[0] != 123 && source[0] != 91) { return .None }
+    let p = std.json.Pull.with_surrogates(source, .Reject)
+    if source[0] == 123 {
+        p.enter_object()?
+        loop {
+            let .Some(key) = p.next_field_key()? else { return .None }
+            if std.json.key_eq(key, "type") { break }
+            let raw = p.read_raw()?
+            let _ = wire.document(raw, .LastWins)?
+        }
+    } else {
+        p.enter_array()?
+        if p.next_elem_kind()?.is_none() { return .None }
+    }
+    let start = wire.token_at(source, p.offset())
+    if start >= source.len() { return .None }
+    if source[start] == 91 || source[start] == 123 { return .Some(error_at(source, .Data, start)) }
+    if source[start] == 34 {
+        let tag = p.read_str()?
+        if accepted(tag) { return .None }
+    } else {
+        let raw = p.read_raw()?
+        let _ = wire.document(raw, .LastWins)?
+    }
+    .Some(error_at(source, .Data, p.offset()))
+}
+
+priv fn frame_document(line: str, accepted: str -> bool) -> std.json.Doc from { line } fails { WireError } {
+    document(line) catch {
+        error => {
+            if (try prefix_error(wire.trim(line), accepted)) is .Ok(.Some(earlier)) { fail earlier }
+            fail error
+        }
+    }
+}

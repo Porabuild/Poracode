@@ -1,0 +1,122 @@
+namespace opencode
+
+pub struct OpenCodeClient {
+    priv address: std.sys.SocketAddr,
+    priv authorization: Option<str> = .None,
+    priv timeout_ms: u64 = DEFAULT_TIMEOUT_MS
+}
+
+pub fn OpenCodeClient.new(address: std.sys.SocketAddr) -> OpenCodeClient {
+    OpenCodeClient { address }
+}
+
+pub fn OpenCodeClient.with_authorization(move client: OpenCodeClient, move authorization: str) -> OpenCodeClient {
+    OpenCodeClient { authorization: .Some(authorization), ..client }
+}
+
+pub fn OpenCodeClient.with_timeout(move client: OpenCodeClient, timeout_ms: u64) -> OpenCodeClient {
+    OpenCodeClient { timeout_ms, ..client }
+}
+
+priv struct Request {
+    method: str,
+    path: str,
+    body: Option<str> = .None,
+    command: bool = false,
+    events: bool = false
+}
+
+priv fn request_head(client: OpenCodeClient, request: Request) -> std.bytes.Bytes fails { OpenCodeClientError } {
+    let loopback = match client.address.ip() {
+        .V4(ip) => ip.octets()[0] == 127,
+        .V6(ip) => ip == std.sys.Ipv6Addr.LOCALHOST
+    }
+    if !loopback { fail .InvalidMessage("expected a loopback server address") }
+    let head = std.bytes.Bytes.with_capacity(256)
+    head.push_str("${request.method} ${request.path} HTTP/1.1\r\nHost: ${client.address.text()}\r\nConnection: close\r\n")
+    head.push_str(if request.events { "Accept: text/event-stream\r\n" } else { "Accept: application/json\r\n" })
+    if client.authorization is .Some(value) {
+        for c in value.chars() {
+            if (c < 32 && c != 9) || c == 127 { fail .InvalidMessage("invalid authorization header") }
+        }
+        head.push_str("Authorization: ")
+        head.push_str(value)
+        head.push_str("\r\n")
+    }
+    if request.body is .Some(body) {
+        head.push_str("Content-Type: application/json\r\nContent-Length: ${body.len()}\r\n")
+    }
+    head.push_str("\r\n")
+    head
+}
+
+priv fn begin(client: OpenCodeClient, request: Request) -> Socket needs { Network } fails { OpenCodeClientError } {
+    let head = request_head(client, request)?
+    defer head.zeroize()
+    open_socket(client.address, client.timeout_ms, head, request)?
+}
+
+priv fn read_head(mut socket: Socket) -> ResponseHead needs { Network } fails { OpenCodeClientError } {
+    let head = ResponseHead.new()
+    loop {
+        refill(mut socket)?
+        if head.read(socket.input, mut socket.at, socket.eof)? { return head }
+    }
+}
+
+priv fn collect(mut socket: Socket, mut body: ResponseBody) -> std.bytes.Bytes needs { Network } fails { OpenCodeClientError } {
+    let out = std.bytes.Bytes.new()
+    while !body.finished() {
+        refill(mut socket)?
+        body.read(socket.input, mut socket.at, socket.eof, mut out)?
+    }
+    out
+}
+
+priv fn request_json(client: OpenCodeClient, request: Request)
+    -> Option<std.json.Value> needs { Network } fails { OpenCodeClientError } {
+    let socket = begin(client, request)?
+    defer close_socket(move socket)
+    let head = read_head(mut socket)?
+    let body = ResponseBody.new(head, false)?
+    let data = collect(mut socket, mut body)?
+    json_response(head, data, request.command)?
+}
+
+pub linear struct OpenCodeEventStream {
+    priv socket: Socket,
+    priv body: ResponseBody,
+    priv reader: SseReader = SseReader.new(),
+    priv block: std.bytes.Bytes = std.bytes.Bytes.with_capacity(8192),
+    priv at: u64 = 0
+}
+
+priv fn subscribe_request() -> Request { Request { method: "GET", path: "/api/event", events: true } }
+
+pub fn OpenCodeClient.subscribe_events(client: OpenCodeClient)
+    -> OpenCodeEventStream needs { Network } fails { OpenCodeClientError } {
+    let socket = begin(client, subscribe_request())?
+    errdefer close_socket(move socket)
+    let head = read_head(mut socket)?
+    let body = ResponseBody.new(head, true)?
+    if !head.success() { require_success(head, collect(mut socket, mut body)?)? }
+    OpenCodeEventStream { socket, body }
+}
+
+pub fn OpenCodeEventStream.close(move stream: OpenCodeEventStream) needs { std.sys.Poll, std.sys.Net } {
+    let OpenCodeEventStream { socket, .. } = move stream
+    close_socket(move socket)
+}
+
+pub fn OpenCodeEventStream.next_event(mut stream: OpenCodeEventStream)
+    -> Option<SseEvent> needs { Network } fails { OpenCodeClientError } {
+    loop {
+        let done = stream.body.finished()
+        let event = stream.reader.next_event(stream.block, mut stream.at, done)?
+        if event.is_some() || done { return event }
+        stream.at = 0
+        stream.block.clear()
+        refill(mut stream.socket)?
+        stream.body.read(stream.socket.input, mut stream.socket.at, stream.socket.eof, mut stream.block)?
+    }
+}

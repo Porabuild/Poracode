@@ -1,0 +1,115 @@
+namespace muse
+
+// The turn acknowledged by the server can differ from a pending predecessor
+// and an accepted steer can become a follow-up turn. Track the command and
+// native turn separately. The empty turn has no reserved request id.
+priv struct Turn {
+    id: u64 = 0,
+    command: str = "",
+    session_id: str = "",
+    expected: Option<str> = .None,
+    acknowledged: bool = false,
+    emitted: bool = false,
+    early: Option<MuseTurnCompletion> = .None,
+    steers: Set<str> = Set.new(),
+    echoed: Set<str> = Set.new(),
+    command_bytes: u64 = 0,
+    command_limit: u64 = streams.MAX_JSON_LINE_BYTES
+}
+
+// An echo can precede its acknowledgement. Each command owns one slot and
+// one byte charge across both sets, even when it changes from pending to echoed.
+priv fn remember(mut t: Turn, id: str, echo: bool) fails { MuseClientError } {
+    if id.is_empty() || t.echoed.contains(id) { return }
+    if t.steers.contains(id) {
+        if !echo { return }
+        let _ = t.steers.remove(id)
+    } else {
+        if t.steers.len() + t.echoed.len() >= MAX_PENDING || id.len() > t.command_limit - t.command_bytes {
+            fail .InvalidMessage("Muse turn command history exceeded limit")
+        }
+        t.command_bytes += id.len()
+    }
+    if echo { let _ = t.echoed.insert_str_view(id) }
+    else { let _ = t.steers.insert_str_view(id) }
+}
+
+priv fn take_steer(mut t: Turn, id: str) -> bool {
+    if !t.steers.remove(id) { return false }
+    t.command_bytes -= id.len()
+    true
+}
+
+priv fn record_steer(mut turn: Turn, result: std.json.Value) fails { MuseClientError } {
+    if wire.string(result, "status") != "accepted" || optional_text(result, "turnId") != turn.expected { return }
+    if streams.str_field(result, "commandId") is .Some(id) { remember(mut turn, id, false)? }
+}
+
+priv fn acknowledge(mut t: Turn, move raw: std.json.Value) -> Step fails { MuseClientError } {
+    if raw.get_view("error") is .Some(err) { fail .Rpc(rpc_error("turn/start", err)) }
+    if raw.get_view("result").is_none() { fail .InvalidMessage("turn/start response carries no result") }
+    let result = streams.into_field(move raw, "result") ?? .Null
+    let id = required(result, "turnId")?
+    if t.expected is .Some(current) && current != id {
+        fail .InvalidMessage("turn/start acknowledged $id but $current already started")
+    }
+    t.expected = .Some(id.clone())
+    t.acknowledged = true
+    let events: Vec<MuseEvent> = []
+    if wire.string(result, "disposition") == "started" && !t.emitted {
+        events.push(.TurnStarted { turn_id: id.clone(), raw: result })
+        t.emitted = true
+    }
+    if t.early.take() is .Some(early) && early.turn_id == id {
+        events.push(.TurnCompleted(early))
+        t = Turn {}
+    }
+    Step { events }
+}
+
+priv fn started(mut t: Turn, move params: std.json.Value) -> Step fails { MuseClientError } {
+    let turn_id = required(params, "turnId")?
+    let command = optional_text(params, "commandId")
+    if t.acknowledged && t.expected.is_none() {
+        let accepted = command is .Some(key) && take_steer(mut t, key)
+        if !accepted && !take_steer(mut t, turn_id) { return Step {} }
+    } else if !t.acknowledged && command is .Some(key) && key != t.command {
+        return Step {}
+    }
+    if t.expected is .Some(current) && current != turn_id { return Step {} }
+    t.expected = .Some(turn_id.clone())
+    if t.emitted { return Step {} }
+    t.emitted = true
+    Step { events: [.TurnStarted { turn_id, raw: params }] }
+}
+
+priv fn settled(mut t: Turn, move completion: MuseTurnCompletion) -> Step {
+    if t.expected is .Some(current) && current != completion.turn_id { return Step {} }
+    if !t.acknowledged {
+        t.early = .Some(completion)
+        return Step {}
+    }
+    if t.expected.is_none() { return Step {} }
+    if completion.status == .Completed && !t.steers.is_empty() {
+        t.expected = .None
+        t.emitted = false
+        return Step {}
+    }
+    t = Turn {}
+    Step { events: [.TurnCompleted(completion)] }
+}
+
+priv fn turn_notification(mut c: MuseClient, move method: str, move params: std.json.Value)
+    -> Step fails { MuseClientError } {
+    if !belongs_to_session(params, c.turn.session_id) { return Step {} }
+    if (method == "item/started" || method == "item/completed") &&
+        params.get_view("item") is .Some(item) && streams.str_field(item, "commandId") is .Some(id) {
+        remember(mut c.turn, id, true)?
+    }
+    if method == "turn/started" { return started(mut c.turn, move params)? }
+    if method == "turn/completed" {
+        let completion = parse_completion(move params, c.selected_model)?
+        return settled(mut c.turn, move completion)
+    }
+    Step { events: parse_batch(mut c, move method, move params)? }
+}

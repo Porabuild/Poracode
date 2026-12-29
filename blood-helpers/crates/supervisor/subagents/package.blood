@@ -1,0 +1,6 @@
+Package {
+    name: "subagents"
+    deps: [Dep { name: "wire", caps: [] }]
+    caps: []
+    test_caps: [.Scheduler]
+}

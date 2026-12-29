@@ -1,0 +1,40 @@
+namespace pi
+
+// Only short discriminants need decoding. Fall back to the full decoder
+// for a large tag, malformed field, response or other stateful envelope.
+priv fn short_type(node: std.json.DocNode) -> Option<str> {
+    let kind = node.get("type")?
+    if !kind.is_str() || kind.raw_bytes().len() > 128 { return .None }
+    kind.as_str()
+}
+
+priv fn plain_class(kind: view str) -> str from {} {
+    match kind {
+        "agent_end" | "message_end" | "tool_execution_update" | "agent_start" |
+        "compaction_start" | "compaction_end" | "auto_retry_start" | "auto_retry_end" |
+        "agent_settled" | "extension_ui_request" | "entry_appended" => kind.to_owned(),
+        _ => "other"
+    }
+}
+
+pub fn notification_class(node: std.json.DocNode) -> Option<str> {
+    if !node.is_object() { return .None }
+    let kind = short_type(node)?
+    match kind {
+        "response" => .None,
+        "message_update" => {
+            let item = node.get("assistantMessageEvent")?
+            if !item.is_object() { return .None }
+            let change = short_type(item)?
+            if (change == "text_delta" || change == "thinking_delta") && !streams.has_text(item, "delta") {
+                return .None
+            }
+            .Some(kind)
+        },
+        "tool_execution_start" | "tool_execution_end" => {
+            if !streams.has_text(node, "toolCallId") || !streams.has_text(node, "toolName") { return .None }
+            .Some(kind)
+        },
+        _ => .Some(plain_class(kind))
+    }
+}

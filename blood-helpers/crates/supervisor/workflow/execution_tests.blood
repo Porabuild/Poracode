@@ -1,0 +1,132 @@
+namespace workflow
+
+priv fn diamond() -> Execution fails { GraphError } {
+    Execution.new(Dag.new([
+        stage("prepare", [], ["src/prepare"]),
+        stage("left", ["prepare"], ["src/left"]),
+        stage("right", ["prepare"], ["src/right"]),
+        stage("join", ["left", "right"], ["src/join"])
+    ])?)
+}
+
+priv fn ids(run: Execution, cap: u64) -> Vec<str> {
+    let names: Vec<str> = []
+    for node in run.ready_stages(cap) { names.push(node.id.clone()) }
+    names
+}
+
+test "diamond_runs_in_dependency_order" {
+    let run = diamond()?
+    assert !run.is_finished()
+    assert ids(run, 4) == ["prepare"]
+    run.mark_running("prepare")?
+    assert ids(run, 4).is_empty()
+    run.mark_completed("prepare")?
+    assert ids(run, 4) == ["left", "right"]
+    run.mark_running("left")?
+    run.mark_running("right")?
+    assert ids(run, 4).is_empty()
+    run.mark_completed("left")?
+    assert ids(run, 4).is_empty()
+    run.mark_completed("right")?
+    assert ids(run, 4) == ["join"]
+    run.mark_running("join")?
+    run.mark_completed("join")?
+    assert run.is_finished()
+    assert run.status("join") == .Some(.Completed)
+}
+
+test "scheduling_does_not_depend_on_declaration_order" {
+    let run = Execution.new(Dag.new([
+        stage("join", ["left", "right"], ["out"]),
+        stage("left", ["start"], ["left"]),
+        stage("right", ["start"], ["right"]),
+        stage("start", [], ["start"])
+    ])?)
+    assert ids(run, 8) == ["start"]
+    run.mark_running("start")?
+    run.mark_completed("start")?
+    assert ids(run, 8) == ["left", "right"]
+    let snapshot = run.statuses()
+    assert snapshot.len() == 4 && snapshot[0].0 == "join" && snapshot[3].1 == .Completed
+}
+
+test "ready_stages_respects_the_parallel_cap" {
+    let run = Execution.new(Dag.new([stage("a", [], ["a"]), stage("b", [], ["b"]), stage("c", [], ["c"])])?)
+    assert ids(run, 2) == ["a", "b"]
+    run.mark_running("a")?
+    run.mark_running("b")?
+    assert ids(run, 2).is_empty()
+    assert ids(run, 3) == ["c"]
+    run.mark_running("c")?
+    assert ids(run, 8).is_empty() && ids(run, 0).is_empty()
+    run.mark_completed("a")?
+    assert ids(run, 8).is_empty()
+    run.mark_completed("b")?
+    run.mark_completed("c")?
+    assert run.is_finished()
+}
+
+test "failure_skips_every_transitive_dependent" {
+    let run = diamond()?
+    run.mark_running("prepare")?
+    run.mark_completed("prepare")?
+    run.mark_running("left")?
+    run.mark_failed("left")?
+    assert run.status("left") == .Some(.Failed)
+    assert run.status("join") == .Some(.Skipped)
+    assert run.status("right") == .Some(.Pending)
+    assert ids(run, 4) == ["right"]
+    run.mark_running("right")?
+    run.mark_completed("right")?
+    assert run.is_finished()
+    assert run.status("join") == .Some(.Skipped)
+}
+
+test "failure_skips_transitive_dependents_in_a_chain" {
+    let run = Execution.new(Dag.new([stage("a", [], ["a"]), stage("b", ["a"], ["b"]), stage("c", ["b"], ["c"])])?)
+    run.mark_running("a")?
+    run.mark_failed("a")?
+    assert run.status("b") == .Some(.Skipped)
+    assert run.status("c") == .Some(.Skipped)
+    assert ids(run, 8).is_empty()
+    assert run.is_finished()
+}
+
+test "execution_rejects_invalid_transitions" {
+    let run = diamond()?
+    assert (try run.mark_running("left")).err() == .Some(.DependenciesIncomplete("left"))
+    let expected = TransitionError.StageNotRunning { stage: "prepare", status: .Pending }
+    assert (try run.mark_completed("prepare")).err() == .Some(expected.clone())
+    assert (try run.mark_failed("prepare")).err() == .Some(expected.clone())
+    run.mark_running("prepare")?
+    assert (try run.mark_running("prepare")).err() == .Some(.StageNotPending { stage: "prepare", status: .Running })
+    assert (try run.mark_running("missing")).err() == .Some(.UnknownStage("missing"))
+    assert run.status("missing").is_none()
+    assert run.dag().stage_count() == 4
+    assert (try run.complete_at(4)).is_err()
+    assert (try run.start_at(4)).is_err()
+}
+
+test "full stage mask preserves dependencies at both word boundaries" (seed: u64) {
+    let chain: Vec<Stage> = []
+    for i in 0..MAX_WORKFLOW_STAGES {
+        let deps: Vec<str> = if i == 0 { [] } else { ["node${i - 1}"] }
+        chain.push(stage("node$i", move deps, ["shared"]))
+    }
+    let run = Execution.new(Dag.new(move chain)?)
+    let ready: Vec<u64> = []
+    let stop = seed % MAX_WORKFLOW_STAGES
+    for i in 0..=stop {
+        run.ready_indices(8, mut ready)
+        assert ready.len() == 1 && ready[0] == i
+        run.start_at(i)?
+        if i == stop { run.mark_failed("node$i")? }
+        else { run.complete_at(i)? }
+    }
+    assert run.is_finished()
+    for i in 0..MAX_WORKFLOW_STAGES {
+        let expected = if i < stop { Status.Completed } else if i > stop { Status.Skipped } else { Status.Failed }
+        assert run.status("node$i") == .Some(expected)
+    }
+}

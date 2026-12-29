@@ -1,0 +1,15 @@
+Package {
+    name: "acp_driver"
+    entry: "acp_driver.main"
+    deps: [
+        Dep { name: "acp", caps: [] }
+        Dep { name: "antigravity", caps: [] }
+        Dep { name: "grok", caps: [] }
+        Dep { name: "streams", caps: [] }
+        Dep { name: "wire", caps: [] }
+        Dep { name: "probe", caps: [.Stdio] }
+    ]
+    test_deps: [Dep { name: "acp_process", caps: [], allow_ffi: true }]
+    caps: [.Stdio]
+    ffi: Ffi {}
+}

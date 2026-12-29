@@ -1,0 +1,100 @@
+namespace hook_contract
+
+@derive(Copy, Eq)
+pub enum ThreadStatus {
+    Inactive, Launching, Working, Idle, Finished, NeedsApproval, NeedsReply, Error
+}
+
+pub fn ThreadStatus.as_str(status: ThreadStatus) -> str {
+    match status {
+        .Inactive => "inactive",
+        .Launching => "launching",
+        .Working => "working",
+        .Idle => "idle",
+        .Finished => "finished",
+        .NeedsApproval => "needs_approval",
+        .NeedsReply => "needs_reply",
+        .Error => "error"
+    }
+}
+
+@derive(Copy, Eq)
+pub enum ThreadAttention { None, Working, NeedsApproval, NeedsReply, Error }
+
+pub fn ThreadAttention.as_str(attention: ThreadAttention) -> str {
+    match attention {
+        .None => "none",
+        .Working => "working",
+        .NeedsApproval => "needs_approval",
+        .NeedsReply => "needs_reply",
+        .Error => "error"
+    }
+}
+
+@derive(Copy, Eq)
+pub struct AgentEventStateChange {
+    pub status: ThreadStatus,
+    pub attention: ThreadAttention
+}
+
+@derive(Copy, Eq)
+pub enum AgentEventIntent {
+    Started, TurnStarted, NeedsApproval, NeedsReply, TurnFinished, TurnErrored
+}
+
+pub const ALL_INTENTS: [AgentEventIntent; 6] = [
+    .Started, .TurnStarted, .NeedsApproval, .NeedsReply, .TurnFinished, .TurnErrored
+]
+
+pub fn AgentEventIntent.as_str(intent: AgentEventIntent) -> str {
+    match intent {
+        .Started => "session.started",
+        .TurnStarted => "session.turn_started",
+        .NeedsApproval => "session.needs_approval",
+        .NeedsReply => "session.needs_reply",
+        .TurnFinished => "session.turn_finished",
+        .TurnErrored => "session.turn_errored"
+    }
+}
+
+pub fn AgentEventIntent.parse(text: str) -> Option<AgentEventIntent> {
+    for intent in ALL_INTENTS {
+        if text == intent.as_str() { return .Some(intent) }
+    }
+    .None
+}
+
+// The envelope never gets to supply the resulting state. Session start only
+// proves the hook is installed and must leave the current state intact.
+@budget(max_heap_allocs: 0)
+pub fn intent_to_state(intent: AgentEventIntent) -> Option<AgentEventStateChange> {
+    match intent {
+        .Started => .None,
+        .TurnStarted => .Some(.{ status: .Working, attention: .Working }),
+        .NeedsApproval => .Some(.{ status: .NeedsApproval, attention: .NeedsApproval }),
+        .NeedsReply => .Some(.{ status: .NeedsReply, attention: .NeedsReply }),
+        .TurnFinished => .Some(.{ status: .Idle, attention: .None }),
+        .TurnErrored => .Some(.{ status: .Error, attention: .Error })
+    }
+}
+
+// Host state updates accept only the canonical wire names. Reuse the same
+// spelling table as outgoing hook transitions.
+pub fn ThreadStatus.parse(text: str) -> Option<ThreadStatus> {
+    let states: [ThreadStatus; 8] = [.Inactive, .Launching, .Working, .Idle, .Finished, .NeedsApproval, .NeedsReply, .Error]
+    for status in states { if status.as_str() == text { return .Some(status) } }
+    .None
+}
+
+pub fn ThreadAttention.parse(text: str) -> Option<ThreadAttention> {
+    let states: [ThreadAttention; 5] = [.None, .Working, .NeedsApproval, .NeedsReply, .Error]
+    for attention in states { if attention.as_str() == text { return .Some(attention) } }
+    .None
+}
+
+pub fn AgentEventStateChange.to_json(change: AgentEventStateChange) -> std.json.Value {
+    let obj = std.json.object()
+    obj.push("status", .Str(change.status.as_str()))
+    obj.push("attention", .Str(change.attention.as_str()))
+    std.json.ObjectBuilder.finish(move obj)
+}

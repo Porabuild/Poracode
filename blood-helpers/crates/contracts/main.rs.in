@@ -1,0 +1,32 @@
+use serde_json::Value;
+use std::io::{self, BufRead, Write};
+
+// MODULES
+
+fn main() -> io::Result<()> {
+    let mut args = std::env::args().skip(1);
+    let Some(suite) = args.next() else {
+        return Err(io::Error::other("missing contract name"));
+    };
+    let run: fn(&Value) -> Value = match suite.as_str() {
+        "transport" => {
+            let mode = args
+                .next()
+                .ok_or_else(|| io::Error::other("missing mode"))?;
+            return poracode_supervisor::provider_transport::serve_provider_transport(&mode);
+        }
+        "forge" => return poracode_forge_http::serve().map_err(io::Error::other),
+        "forge-distro" => {
+            return poracode_forge_http::serve_distro_stdio().map_err(io::Error::other);
+        }
+        // ARMS
+        _ => return Err(io::Error::other("unknown contract")),
+    };
+    let mut out = io::stdout().lock();
+    for line in io::stdin().lock().lines() {
+        let input: Value = serde_json::from_str(&line?)?;
+        serde_json::to_writer(&mut out, &run(&input))?;
+        out.write_all(b"\n")?;
+    }
+    out.flush()
+}

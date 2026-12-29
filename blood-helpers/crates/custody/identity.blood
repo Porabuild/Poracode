@@ -1,0 +1,31 @@
+namespace custody
+
+@derive(Copy, Eq, Hash)
+pub struct HostRootId { pub bytes: [u8; 32] }
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct FencingEpoch { pub value: u64 }
+
+@derive(Copy, Eq, Hash)
+pub struct ExecutionGeneration { pub bytes: [u8; 16] }
+
+@derive(Copy, Eq, Hash)
+pub struct ExecutorId { pub bytes: [u8; 16] }
+
+@derive(Copy, Eq, Hash)
+pub struct LeaseId { pub bytes: [u8; 32] }
+
+@derive(Eq, Hash)
+pub struct LeaseIdentity {
+    pub root: HostRootId,
+    pub epoch: FencingEpoch,
+    pub execution: ExecutionGeneration,
+    pub executor: ExecutorId,
+    pub lease: LeaseId
+}
+
+@budget(max_heap_allocs: 0)
+pub fn FencingEpoch.checked_next(epoch: FencingEpoch) -> Option<FencingEpoch> {
+    if epoch.value == std.u64.MAX { return .None }
+    .Some(FencingEpoch { value: epoch.value + 1 })
+}

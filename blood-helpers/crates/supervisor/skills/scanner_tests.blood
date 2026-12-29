@@ -1,0 +1,238 @@
+namespace skills
+
+priv fn put(tree: std.r#test.TempDir, relative: str, content: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = tree.join(relative)?
+    std.sys.Fs.make_dir_all(std.path.parent_in(wire.path_flavor(), path) ?? tree.path())?
+    std.sys.write_text(path, content)?
+    path
+}
+
+priv fn fixture(name: str, description: str) -> str {
+    "---\nname: $name\ndescription: $description\n---\n\n# $name\n"
+}
+
+test "scans_valid_skill_file" {
+    provide { paths.Native, std.sys.SystemFs, std.sys.SystemEnv } {
+        let tree = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tree)?
+        let path = put(tree, "research/SKILL.md", fixture("deep-research", "Research a topic across sources."))?
+        let found = scan_skills([tree.path()])
+        assert found.len() == 1
+        assert found[0].name == "deep-research" && found[0].description == "Research a topic across sources."
+        assert found[0].path == path
+    }
+}
+
+test "pages_immediate_skill_root_entries" {
+    provide { paths.Native, std.sys.SystemFs, std.sys.SystemEnv } {
+        let tree = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tree)?
+        for path in ["first/SKILL.md", "second/SKILL.md", "nested/child/SKILL.md", "not-a-directory"] {
+            let _ = put(tree, path, "ignored")?
+        }
+        let first = scan_skill_root_page(tree.path(), 0, 1)?
+        assert first.entries.len() == 1 && first.next_offset == .Some(1)
+        let second = scan_skill_root_page(tree.path(), 1, 64)?
+        assert second.entries.len() == 2 && second.next_offset.is_none()
+        assert second.entries[0].directory && !second.entries[0].symlink
+        assert scan_skill_root_page(tree.path(), 0, 0)? == first
+        assert scan_skill_root_page(tree.path(), 10, 4)?.entries.is_empty()
+    }
+}
+
+@target(os: "macos", os: "linux")
+test "native skill names keep POSIX colons and literal backslashes" {
+    provide { paths.Native, std.sys.SystemFs, std.sys.SystemEnv } {
+        let tree = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tree)?
+        let a = put(tree, "team:review/SKILL.md", "plain")?
+        let b = put(tree, "team\\tools/SKILL.md", "plain")?
+        let page = scan_skill_root_page(tree.path(), 0, 1)?
+        assert page.entries.len() == 1 && page.next_offset == .Some(1)
+        let rest = scan_skill_root_page(tree.path(), 1, 1)?
+        assert rest.entries.len() == 1 && rest.next_offset.is_none()
+        assert page.entries[0].name != rest.entries[0].name
+        let found = scan_skills([tree.path()])
+        assert found.len() == 2
+        assert found[0].name == "team:review" && found[0].path == a
+        assert found[1].name == "team\\tools" && found[1].path == b
+    }
+}
+
+test "scans_skill_file_at_the_root" {
+    provide { paths.Native, std.sys.SystemFs, std.sys.SystemEnv } {
+        let tree = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tree)?
+        let _ = put(tree, "SKILL.md", fixture("root-skill", "Lives at the root."))?
+        let found = scan_skills([tree.path()])
+        assert found.len() == 1 && found[0].name == "root-skill"
+    }
+}
+
+test "parses_quoted_descriptions_and_names" {
+    provide { paths.Native, std.sys.SystemFs, std.sys.SystemEnv } {
+        let tree = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tree)?
+        let _ = put(tree, "quoted/SKILL.md", fixture("\"quoted-skill\"", "\"Runs: a quoted check\""))?
+        let _ = put(tree, "single/SKILL.md", fixture("'single-skill'", "'It''s quoted'"))?
+        let found = scan_skills([tree.path()])
+        assert found.len() == 2
+        assert found[0].name == "quoted-skill" && found[0].description == "Runs: a quoted check"
+        assert found[1].name == "single-skill" && found[1].description == "It's quoted"
+    }
+}
+
+test "reads_block_scalar_descriptions_and_ignores_nested_keys" {
+    provide { paths.Native, std.sys.SystemFs, std.sys.SystemEnv } {
+        let tree = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tree)?
+        let _ = put(tree, "folded/SKILL.md",
+            "---\r\nname: folded\r\ndescription: >-\r\n  Reads the file,\r\n\r\n  then reports.\r\nmetadata:\r\n  name: nested\r\n---\r\n")?
+        let _ = put(tree, "literal/SKILL.md", "---\nname: literal\ndescription: |\n  One\n  Two\n---\n")?
+        let found = scan_skills([tree.path()])
+        assert found.len() == 2
+        assert found[0].name == "folded" && found[0].description == "Reads the file, then reports."
+        assert found[1].description == "One\nTwo"
+    }
+}
+
+test "missing_frontmatter_falls_back_to_directory_name" {
+    provide { paths.Native, std.sys.SystemFs, std.sys.SystemEnv } {
+        let tree = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tree)?
+        let _ = put(tree, "plain-directory/SKILL.md", "# Just markdown, no frontmatter\n")?
+        let found = scan_skills([tree.path()])
+        assert found.len() == 1 && found[0].name == "plain-directory" && found[0].description == ""
+    }
+}
+
+test "unclosed_frontmatter_falls_back_to_directory_name" {
+    provide { paths.Native, std.sys.SystemFs, std.sys.SystemEnv } {
+        let tree = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tree)?
+        let _ = put(tree, "unclosed/SKILL.md", "---\nname: ignored\ndescription: also ignored\n")?
+        let found = scan_skills([tree.path()])
+        assert found.len() == 1 && found[0].name == "unclosed" && found[0].description == ""
+    }
+}
+
+test "missing_description_is_empty" {
+    provide { paths.Native, std.sys.SystemFs, std.sys.SystemEnv } {
+        let tree = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tree)?
+        let _ = put(tree, "no-description/SKILL.md", "---\nname: minimal\n---\n")?
+        let found = scan_skills([tree.path()])
+        assert found.len() == 1 && found[0].name == "minimal" && found[0].description == ""
+    }
+}
+
+test "depth_limit_includes_four_levels_and_excludes_five" {
+    provide { paths.Native, std.sys.SystemFs, std.sys.SystemEnv } {
+        let tree = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tree)?
+        let _ = put(tree, "a/b/c/d/SKILL.md", fixture("depth-four", "At the depth limit."))?
+        let _ = put(tree, "a/b/c/d/e/SKILL.md", fixture("depth-five", "Past the depth limit."))?
+        let found = scan_skills([tree.path()])
+        assert found.len() == 1 && found[0].name == "depth-four"
+    }
+}
+
+test "first_root_wins_for_duplicate_names" {
+    provide { paths.Native, std.sys.SystemFs, std.sys.SystemEnv } {
+        let tree = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tree)?
+        let _ = put(tree, "one/a/SKILL.md", fixture("shared", "from the first root"))?
+        let _ = put(tree, "one/z/SKILL.md", fixture("shared", "later in the first root"))?
+        let _ = put(tree, "two/b/SKILL.md", fixture("shared", "from the second root"))?
+        let _ = put(tree, "two/c/SKILL.md", fixture("only-second", "second only"))?
+        let found = scan_skills([tree.join("one")?, tree.join("two")?])
+        assert found.len() == 2 && found[0].name == "only-second"
+        assert found[1].name == "shared" && found[1].description == "from the first root"
+    }
+}
+
+test "results_are_sorted_by_name_then_path" {
+    provide { paths.Native, std.sys.SystemFs, std.sys.SystemEnv } {
+        let tree = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tree)?
+        let _ = put(tree, "a/SKILL.md", fixture("zeta", "z"))?
+        let _ = put(tree, "b/SKILL.md", fixture("alpha", "a"))?
+        let _ = put(tree, "c/SKILL.md", fixture("middle", "m"))?
+        let found = scan_skills([tree.path()])
+        assert found.len() == 3 && found[0].name == "alpha" && found[1].name == "middle" && found[2].name == "zeta"
+    }
+}
+
+test "skips_hidden_and_node_modules_directories" {
+    provide { paths.Native, std.sys.SystemFs, std.sys.SystemEnv } {
+        let tree = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tree)?
+        for path in [".git", ".hidden", "node_modules/pkg", "visible"] {
+            let _ = put(tree, "$path/SKILL.md", fixture(path, "example"))?
+        }
+        let found = scan_skills([tree.path()])
+        assert found.len() == 1 && found[0].name == "visible"
+    }
+}
+
+test "skips_symlinked_directories_and_files" {
+    provide { paths.Native, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let tree = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tree)?
+        let target = put(tree, "real/SKILL.md", fixture("outside", "outside the root"))?
+        let source = tree.join("real")?
+        let link = tree.join("root/linked-directory")?
+        std.sys.Fs.make_dir_all(tree.join("root/linked-file")?)?
+        if std.os.target() is .Windows {
+            let cmd = std.sys.command("cmd.exe")
+            cmd.args = ["/d", "/c", "mklink", "/J", std.text.replace(link, "/", "\\"), std.text.replace(source, "/", "\\")]
+            let _ = std.sys.Process.run(cmd)?
+        } else {
+            let dir_link = std.sys.command("/bin/ln")
+            dir_link.args = ["-s", source, link]
+            let _ = std.sys.Process.run(dir_link)?
+            let file_link = std.sys.command("/bin/ln")
+            file_link.args = ["-s", target, tree.join("root/linked-file/SKILL.md")?]
+            let _ = std.sys.Process.run(file_link)?
+        }
+        assert scan_skills([tree.join("root")?]).is_empty()
+        let page = scan_skill_root_page(tree.join("root")?, 0, 64)?
+        assert page.entries.len() == 2
+        assert page.entries[0].symlink != page.entries[1].symlink
+    }
+}
+
+test "file_reads_are_bounded_to_the_maximum_size" {
+    provide { paths.Native, std.sys.SystemFs, std.sys.SystemEnv } {
+        let tree = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tree)?
+        let _ = put(tree, "oversized/SKILL.md", fixture("oversized", std.text.repeat("x", MAX_SKILL_FILE_BYTES + 1024)))?
+        let found = scan_skills([tree.path()])
+        assert found.len() == 1 && found[0].name == "oversized" && found[0].description == ""
+    }
+}
+
+test "empty_root_list_yields_no_skills" {
+    provide { paths.Native } {
+        assert scan_skills([]).is_empty()
+    }
+}
+
+test "missing_root_is_ignored" {
+    provide { paths.Native, std.sys.SystemFs, std.sys.SystemEnv } {
+        let tree = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tree)?
+        let missing = tree.join("does-not-exist")?
+        assert scan_skills([missing.clone()]).is_empty()
+        assert (try scan_skill_root_page(missing, 0, 64)).is_err()
+    }
+}
+
+test "a partial editor block differs from complete discovery" (seed: u64) {
+    let ws = std.text.repeat(" ", seed % 3)
+    let text = "\u{feff}---$ws\nname: a\nname: b\nmetadata:\n  name: nested\ndescription: \"x\\n\\t\\q\"\n...\n"
+    let fields = frontmatter_fields(text)
+    assert fields.len() == 4 && fields[3].value == "x\n\t\\q"
+    assert identity(text) == ("", "")
+    assert identity("${text}---\n") == ("b", "x\n\t\\q")
+}

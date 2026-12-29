@@ -1,0 +1,89 @@
+namespace watch
+
+priv fn follow_until(mut watcher: TreeWatcher, wanted: str) -> bool
+    needs { std.sys.Clock, std.sys.Fs, Inotify, Registration } fails { std.sys.IoError } {
+    let end = wire.milliseconds() + 10000
+    loop {
+        let remain = end.saturating_sub(wire.milliseconds())
+        if remain == 0 { return false }
+        let .Some(event) = watcher.poll(remain.to_i32())? else { continue }
+        if event.need_rescan() { return false }
+        watcher.follow(event)?
+        for name in event.paths {
+            if name.contains("/node_modules/") { return false }
+            if name == wanted { return true }
+        }
+    }
+}
+
+priv fn count_inotify(watcher: TreeWatcher) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let info = std.sys.Fs.read_text("/proc/self/fdinfo/${watcher.linux.folders.fd}")?
+    let count: u64 = 0
+    for line in info.split("\n") { if line.starts_with("inotify wd:") { count += 1 } }
+    count
+}
+
+test "live subscription observes new files and ignores generated children" {
+    provide { paths.Native, Inotify, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, Live } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = path_name(tmp.path(), std.os.target() is .Windows)
+        std.sys.Fs.make_dir_all("$root/src/ui")?
+        std.sys.Fs.make_dir_all("$root/node_modules/pkg")?
+        let watcher = TreeWatcher.start()?
+        defer TreeWatcher.close(move watcher)
+        watcher.set_roots([root.clone()])?
+        watcher.watch(root)?
+        if std.os.target() is .Linux {
+            assert watcher.watched() == [root.clone(), "$root/src", "$root/src/ui"]
+            assert count_inotify(watcher)? == 3
+        }
+        std.sys.Fs.write("$root/node_modules/pkg/noise", b"quiet")?
+        std.sys.Fs.write("$root/src/ui/file", b"visible")?
+        assert follow_until(mut watcher, "$root/src/ui/file")?
+        watcher.unwatch(root)?
+        assert watcher.watched().is_empty()
+        if std.os.target() is .Linux { assert count_inotify(watcher)? == 0 }
+    }
+}
+
+test "live subscription reports failure for a missing root without retaining a watch" {
+    provide { paths.Native, Inotify, std.sys.SystemFs, std.sys.SystemEnv, Live } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = tmp.join("missing")?
+        let watcher = TreeWatcher.start()?
+        defer TreeWatcher.close(move watcher)
+        watcher.set_roots([root.clone()])?
+        assert (try watcher.watch(root)).is_err()
+        assert watcher.watched().is_empty()
+        assert (try watcher.watch("bad\0name")).is_err()
+    }
+}
+
+@target(os: "linux")
+test "linux directory coverage agrees with inotify after rename and replacement" {
+    provide { paths.Native, std.os.Libc, Inotify, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, Live } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = tmp.path()
+        std.sys.Fs.make_dir_all("$root/a/deep")?
+        std.sys.Fs.make_dir_all("$root/dist/ignored")?
+        std.os.symlink("$root/dist", "$root/link")?
+        let watcher = TreeWatcher.start()?
+        defer TreeWatcher.close(move watcher)
+        watcher.set_roots([root.clone()])?
+        watcher.watch(root)?
+        assert count_inotify(watcher)? == 3
+        std.sys.Fs.rename("$root/a", "$root/b")?
+        std.sys.Fs.make_dir_all("$root/a/replaced")?
+        std.sys.Fs.write("$root/marker", b"x")?
+        assert follow_until(mut watcher, "$root/marker")?
+        assert watcher.watched() == [root.clone(), "$root/a", "$root/a/replaced", "$root/b", "$root/b/deep"]
+        assert count_inotify(watcher)? == 5
+        std.sys.Fs.write("$root/a/replaced/file", b"x")?
+        assert follow_until(mut watcher, "$root/a/replaced/file")?
+        std.sys.Fs.write("$root/b/deep/file", b"x")?
+        assert follow_until(mut watcher, "$root/b/deep/file")?
+    }
+}

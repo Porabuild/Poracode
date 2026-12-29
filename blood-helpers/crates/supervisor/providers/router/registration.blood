@@ -1,0 +1,39 @@
+namespace router
+
+// This is the only composition point that sees the set of built-in framed
+// modes. It binds a typed adapter to the lifetime of a single child.
+pub enum Protocol {
+    Raw,
+    Acp { requests: acp.RequestRegistry, compatibility: acp.Compatibility },
+    Codex(codex.RpcRegistry),
+    Muse(muse.Transport),
+    Pi(pi.Transport)
+}
+
+pub struct Binding { pub profile: provider_transport.Profile, pub protocol: Protocol }
+
+pub fn bind_acp(move compatibility: acp.Compatibility) -> Binding {
+    let profile = provider_transport.Profile { name: "acp", max_line_bytes: streams.MAX_JSON_LINE_BYTES,
+        parse_error_reply: .Some(acp.TRANSPORT_PARSE_ERROR), object_lines_only: true,
+        relay: .Some(streams.rpc_notification) }
+    Binding { profile, protocol: .Acp { requests: acp.RequestRegistry.new(), compatibility } }
+}
+
+pub fn bind(name: str) -> Binding fails { wire.Invalid } {
+    match name {
+        "one-shot" => Binding { profile: provider_transport.Profile.one_shot(), protocol: .Raw },
+        "acp-terminal" => Binding { profile: provider_transport.Profile.terminal(), protocol: .Raw },
+        // The v1 framed ACP mode accepts mixed legacy streams. Direct clients
+        // supply the compatibility profile of their specific runtime.
+        "acp" => bind_acp(grok.compatibility()),
+        "codex" => Binding {
+            profile: .{ name: "codex", max_line_bytes: codex.MAX_INPUT_BYTES,
+                relay: .Some(streams.rpc_notification),
+                queue_capacity: codex.MAX_PENDING_REQUESTS, write_failure: "Codex app-server stdin write failed" },
+            protocol: .Codex(codex.RpcRegistry.new())
+        },
+        "muse" => Binding { profile: .{ name: "muse", relay: .Some(muse.notification_class) }, protocol: .Muse(muse.Transport.new()) },
+        "pi" => Binding { profile: .{ name: "pi", ignore_malformed: true, relay: .Some(pi.notification_class) }, protocol: .Pi(pi.Transport.new()) },
+        _ => fail wire.Invalid { reason: "Unknown provider" }
+    }
+}

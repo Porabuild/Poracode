@@ -1,0 +1,278 @@
+[
+  {
+    "path": "supervisor/acp/rpc.blood",
+    "before": "std.json.encode(value)",
+    "after": "value.clone()",
+    "tests": ["ids_preserve_wire_type_and_accept_null"]
+  },
+  {
+    "path": "supervisor/acp/rpc.blood",
+    "before": "if message.get_view(\"method\").is_none()",
+    "after": "if message.get_view(\"method\").is_some()",
+    "tests": ["only_requests_are_registered_for_response_correlation"]
+  },
+  {
+    "path": "supervisor/acp/rpc.blood",
+    "before": "r.suppressed.insert(move key)",
+    "after": "r.pending.insert(move key)",
+    "tests": [
+      "registry_caps_pending_and_suppressed_ids_in_aggregate",
+      "registry_rejects_duplicate_ids_and_suppresses_the_late_provider_response"
+    ]
+  },
+  {
+    "path": "supervisor/acp/rpc.blood",
+    "before": "streams.error_response(id, code, message)",
+    "after": "streams.error_response(id, code + 1, message)",
+    "tests": [
+      "local_error_response_keeps_the_original_id",
+      "a_broken_line_during_a_prompt_does_not_fail_it",
+      "session_prompt_answers_agent_requests_and_keeps_reading",
+      "an_unknown_agent_request_is_still_answered_method_not_found",
+      "a_default_handler_answers_every_client_method_with_method_not_found"
+    ]
+  },
+  {
+    "path": "supervisor/acp/envelopes.blood",
+    "before": "{ \"request\" } else { \"notification\" }",
+    "after": "{ \"notification\" } else { \"request\" }",
+    "tests": ["classifies_acp_requests_notifications_and_responses"]
+  },
+  {
+    "path": "supervisor/acp/envelopes.blood",
+    "before": "if (try validate_transport_message(message)).is_err() { return \"noise\" }",
+    "after": "if (try validate_transport_message(message)).is_err() { return \"response\" }",
+    "tests": ["classifies_unknown_envelopes_as_noise"]
+  },
+  {
+    "path": "supervisor/acp/envelopes.blood",
+    "before": "if method.as_str_view() is .Some(name) && !name.is_empty()",
+    "after": "if method.is_str()",
+    "tests": ["validates_outbound_acp_parse_errors_and_rejects_invalid_envelopes"]
+  },
+  {
+    "path": "supervisor/acp/legacy.blood",
+    "before": "if message.get_view(\"id\").is_none() { return false }",
+    "after": "if message.get_view(\"method\").is_none() { return false }",
+    "tests": ["legacy_tolerance_is_limited_to_matching_requests_and_preserves_nulls"]
+  },
+  {
+    "path": "supervisor/acp/legacy.blood",
+    "before": "n <= 4294967295.0",
+    "after": "n <= 4294967296.0",
+    "tests": ["restores_legacy_optional_parameter_tolerance_for_client_requests"]
+  },
+  {
+    "path": "supervisor/providers/grok/launch.blood",
+    "before": "ignore_reply: .Some(\"skills-reload\")",
+    "after": "ignore_reply: .Some(\"reload\")",
+    "tests": [
+      "grok_skills_reload_does_not_consume_the_next_prompt_response",
+      "suppresses_the_legacy_skills_reload_response_but_not_other_responses"
+    ]
+  },
+  {
+    "path": "supervisor/acp/capabilities.blood",
+    "before": "(\"terminal\", flag(caps.terminal))",
+    "after": "(\"terminal\", flag(!caps.terminal))",
+    "tests": [
+      "initialize_validates_protocol_version_and_agent_capabilities",
+      "initialize_with_capabilities_advertises_the_served_client_methods"
+    ]
+  },
+  {
+    "path": "supervisor/acp/capabilities.blood",
+    "before": "version < MIN_PROTOCOL_VERSION || version > PROTOCOL_VERSION",
+    "after": "version > PROTOCOL_VERSION",
+    "tests": ["initialize_rejects_an_unsupported_protocol_version"]
+  },
+  {
+    "path": "supervisor/acp/capabilities.blood",
+    "before": "image: capability(prompt, \"image\", 0)?",
+    "after": "image: capability(prompt, \"image\", 0) ?? false",
+    "tests": ["initialize_validates_the_agent_capability_shape"]
+  },
+  {
+    "path": "supervisor/acp/capabilities.blood",
+    "before": "load_session: capability(value, \"loadSession\", 0)?",
+    "after": "load_session: !capability(value, \"loadSession\", 0)?",
+    "tests": [
+      "acp_client_handshake_streaming_and_cancel_over_child_stdio",
+      "acp_client_session_load_resume_close_and_active_cancel_over_child_stdio"
+    ]
+  },
+  {
+    "path": "supervisor/acp/requests.blood",
+    "before": "\"session/set_config_option\"",
+    "after": "\"session/set_config\"",
+    "tests": ["session_options_are_retained_and_selection_requests_use_wire_values"]
+  },
+  {
+    "path": "supervisor/acp/requests.blood",
+    "before": "\"session/new\"",
+    "after": "\"session/open\"",
+    "tests": [
+      "session_new_returns_the_session_id_and_sends_cwd_and_mcp_servers",
+      "initialize_start_session_and_prompt_use_the_shared_acp_wire_shape",
+      "initialize_start_session_prompt_and_cancel_use_the_shared_acp_wire_shape"
+    ]
+  },
+  {
+    "path": "supervisor/acp/requests.blood",
+    "before": "\"session/load\"",
+    "after": "\"session/replay\"",
+    "tests": [
+      "session_load_resume_and_close_round_trip_capabilities_and_replay",
+      "antigravity_client.load_resume_and_close_session_delegate_to_acp",
+      "grok_client.load_resume_and_close_session_delegate_to_acp"
+    ]
+  },
+  {
+    "path": "supervisor/acp/mcp.blood",
+    "before": "(\"headers\", named_values(headers))",
+    "after": "(\"header\", named_values(headers))",
+    "tests": ["session_resume_preserves_required_empty_mcp_arrays"]
+  },
+  {
+    "path": "supervisor/acp/responses.blood",
+    "before": "require_session(id)?",
+    "after": "if kind != .New { require_session(id)? }",
+    "tests": ["session_new_rejects_an_empty_session_id"]
+  },
+  {
+    "path": "supervisor/acp/updates.blood",
+    "before": "\"agent_message_chunk\" => .AgentMessageChunk(content(update)?)",
+    "after": "\"agent_message_chunk\" => .AgentThoughtChunk(content(update)?)",
+    "tests": ["session_prompt_dispatches_streaming_updates_until_the_turn_response"]
+  },
+  {
+    "path": "supervisor/acp/handler.blood",
+    "before": "\"fs/read_text_file\" => .ReadTextFile",
+    "after": "\"fs/read_text_file\" => .WriteTextFile",
+    "tests": [
+      "session_prompt_with_handler_dispatches_every_client_method",
+      "acp_client_dispatches_mid_turn_agent_requests_to_the_handler"
+    ]
+  },
+  {
+    "path": "supervisor/acp/handler.blood",
+    "before": "text(\"decline\")",
+    "after": "text(\"accept\")",
+    "tests": ["elicitation_is_advertised_and_answered"]
+  },
+  {
+    "path": "supervisor/acp/handler.blood",
+    "before": "(\"id\", req.id.clone())",
+    "after": "(\"id\", .Null)",
+    "tests": [
+      "a_handler_error_is_returned_to_the_agent_and_the_turn_continues",
+      "idle_lines_are_served_one_at_a_time"
+    ]
+  },
+  {
+    "path": "supervisor/acp/handler.blood",
+    "before": ".Deferred => .None",
+    "after": ".Deferred => .Some(req.default_reply())",
+    "tests": ["a_deferred_reply_is_left_to_the_handler"]
+  },
+  {
+    "path": "supervisor/acp/inbound.blood",
+    "before": "name == \"available_commands_update\"",
+    "after": "name == \"commands_update\"",
+    "tests": ["commands_sent_while_the_session_opens_are_kept"]
+  },
+  {
+    "path": "supervisor/acp/client.blood",
+    "before": "if prompt { .Prompt } else { .Request }",
+    "after": "if prompt { .Request } else { .Prompt }",
+    "tests": ["prompt_dispatch_callback_runs_before_response_read"]
+  },
+  {
+    "path": "supervisor/acp/requests.blood",
+    "before": "join_request(mut c, request, .Prompt)?",
+    "after": "join_request(mut c, request, .Extension)?",
+    "tests": ["a_steer_reply_is_awaited_after_the_prompt_it_joined"]
+  },
+  {
+    "path": "supervisor/acp/requests.blood",
+    "before": "\"session/cancel\"",
+    "after": "\"session/close\"",
+    "tests": ["session_cancel_sends_a_json_rpc_notification"]
+  },
+  {
+    "path": "supervisor/acp/inbound.blood",
+    "before": "if move line is .Some(message) { return c.receive(move message)? }\n    .Ignored",
+    "after": "if move line is .Some(message) { return c.receive(move message)? }\n    .Result(.Null)",
+    "tests": ["text_an_agent_prints_to_stdout_is_skipped"]
+  },
+  {
+    "path": "supervisor/acp/inbound.blood",
+    "before": "line: error.line, message: error.message",
+    "after": "line: error.message.clone(), message: error.message",
+    "tests": ["malformed_json_lines_are_reported_with_the_offending_line"]
+  },
+  {
+    "path": "supervisor/acp/inbound.blood",
+    "before": "if wire.string(msg, \"jsonrpc\") != \"2.0\"",
+    "after": "if msg.get_view(\"jsonrpc\").is_some() && wire.string(msg, \"jsonrpc\") != \"2.0\"",
+    "tests": ["invalid_json_rpc_envelopes_are_protocol_errors"]
+  },
+  {
+    "path": "supervisor/acp/client.blood",
+    "before": "if waiting { fail .Closed }",
+    "after": "if !waiting { fail .Closed }",
+    "tests": ["a_closed_stream_is_reported_before_a_response_arrives"]
+  },
+  {
+    "path": "supervisor/providers/antigravity/version.blood",
+    "before": "\"${version.major}.${version.minor}.${version.patch}\"",
+    "after": "\"${version.major}.${version.minor}.${version.minor}\"",
+    "tests": ["validate_agy_version_accepts_the_minimum_and_newer_releases"]
+  },
+  {
+    "path": "supervisor/providers/antigravity/version.blood",
+    "before": "patch: 4 }",
+    "after": "patch: 3 }",
+    "tests": ["validate_agy_version_rejects_older_and_malformed_strings"]
+  },
+  {
+    "path": "supervisor/providers/antigravity/launch.blood",
+    "before": "\"antigravity-acp\"",
+    "after": "\"default\"",
+    "tests": ["launch_config_uses_the_chat_data_root_and_disables_auto_update"]
+  },
+  {
+    "path": "supervisor/providers/grok/launch.blood",
+    "before": "\"--no-auto-update\"",
+    "after": "\"--auto-update\"",
+    "tests": [
+      "launch_args_keep_the_verified_order_and_end_with_agent_stdio",
+      "blank_model_and_reasoning_effort_never_emit_empty_flag_values",
+      "launch_command_carries_the_binary_and_working_directory"
+    ]
+  },
+  {
+    "path": "supervisor/acp/client.blood",
+    "before": "client.waiters.close()",
+    "after": "client.waiters.clear()",
+    "tests": ["EOF releases pending waiters but keeps completed replies until joined once"]
+  },
+  {
+    "path": "supervisor/acp/client.blood",
+    "before": "update.session_id.len() + streams.json_size(update.payload)",
+    "after": "streams.json_size(update.payload)",
+    "tests": ["the unread command backlog charges escaped bytes until replay"]
+  },
+  {
+    "path": "supervisor/acp/inbound.blood",
+    "before": "if c.cancelled.remove(number)",
+    "after": "if c.cancelled.remove(number) && number == 0",
+    "tests": ["cancelled extension replies cannot interrupt this prompt or its successor"]
+  },
+  {
+    "path": "supervisor/acp/inbound.blood",
+    "before": "c.extensions.len() + c.cancelled.len()",
+    "after": "c.extensions.len()",
+    "tests": ["cancelled extension ids occupy bounded slots until answered or closed"]
+  }
+]

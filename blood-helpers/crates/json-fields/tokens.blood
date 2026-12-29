@@ -1,0 +1,85 @@
+namespace json_fields
+
+@derive(Copy)
+priv enum Token {
+    Idle, String, Escape, Unicode(u8),
+    Literal { word: u8, position: u64 },
+    Minus, Zero, Integer, Point, Decimal, Power, Sign, Exponent
+}
+
+priv fn token_start(r: ProjectionReader, c: u8) -> Token fails { std.json.Bad } {
+    match c {
+        34 => .String,
+        116 | 102 | 110 => .Literal { word: c, position: 1 },
+        45 => .Minus,
+        48 => .Zero,
+        _ if c >= 49 && c <= 57 => .Integer,
+        _ => fail invalid(r, "value")
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn complete(token: Token) -> bool {
+    token is .Zero | .Integer | .Decimal | .Exponent
+}
+
+priv fn number_step(token: Token, c: u8) -> Option<Token> {
+    let digit = c >= 48 && c <= 57
+    if digit {
+        return match token {
+            .Minus => if c == 48 { .Some(.Zero) } else { .Some(.Integer) },
+            .Integer => .Some(.Integer),
+            .Point | .Decimal => .Some(.Decimal),
+            .Power | .Sign | .Exponent => .Some(.Exponent),
+            _ => .None
+        }
+    }
+    if c == 46 && (token is .Zero | .Integer) { return .Some(.Point) }
+    if (c == 101 || c == 69) && (token is .Zero | .Integer | .Decimal) { return .Some(.Power) }
+    if (c == 43 || c == 45) && token is .Power { return .Some(.Sign) }
+    .None
+}
+
+priv fn advance_token(mut r: ProjectionReader, c: u8) fails { std.json.Bad } {
+    let finished = false
+    match r.token {
+        .String => {
+            if c < 32 { fail invalid(r, "string character") }
+            if c == 92 { r.token = .Escape }
+            if c == 34 { finished = true }
+        },
+        .Escape => {
+            r.token = match c {
+                117 => .Unicode(4),
+                34 | 47 | 92 | 98 | 102 | 110 | 114 | 116 => .String,
+                _ => fail invalid(r, "escape")
+            }
+        },
+        .Unicode(remaining) => {
+            if std.enc.hex_nibble(c).is_none() { fail invalid(r, "hex digit") }
+            r.token = if remaining == 1 { .String } else { .Unicode(remaining - 1) }
+        },
+        .Literal { word, position } => {
+            let name = if word == 116 { "true" } else if word == 102 { "false" } else { "null" }
+            if name.byte(position) != c { fail invalid(r, name) }
+            finished = position + 1 == name.len()
+            if !finished { r.token = .Literal { word, position: position + 1 } }
+        },
+        _ => {
+            let .Some(next) = number_step(r.token, c) else {
+                if !complete(r.token) { fail invalid(r, "digit") }
+                r.token = .Idle
+                done_value(mut r)
+                punctuation(mut r, c)?
+                return
+            }
+            r.token = next
+        }
+    }
+    let key = r.state == .FirstKey || r.state == .Key
+    if !(r.pick is .Skip) { r.projected.push_byte(c) }
+    if finished {
+        r.token = .Idle
+        if key { select_key(mut r)? } else { done_value(mut r) }
+    }
+}

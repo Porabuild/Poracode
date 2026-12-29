@@ -1,0 +1,95 @@
+namespace webstream_driver
+
+priv struct Handler { decision: claude_stream.ClaudePermissionDecision }
+
+impl claude_stream.ClaudeControlHandler for Handler {
+    fn can_use_tool(mut handler: Handler, _request: claude_stream.ClaudePermissionRequest) -> claude_stream.ClaudePermissionDecision {
+        handler.decision.clone()
+    }
+}
+
+priv fn decide(input: std.json.Value) -> Handler {
+    if !(wire.field(input, "allow").as_bool() ?? false) { return Handler { decision: .Deny("fixture denied") } }
+    if input.get_view("updated") is .Some(value) { return Handler { decision: .Allow(.Some(value.to_owned())) } }
+    Handler { decision: .Allow(.None) }
+}
+
+priv fn usage(value: Option<claude_stream.ClaudeUsage>) -> std.json.Value {
+    if value is .Some(item) { return item.raw.clone() }
+    .Null
+}
+
+priv fn permission(request: claude_stream.ClaudeControlRequest) -> std.json.Value {
+    let .Some(item) = request.permission else { return .Null }
+    probe.array([.Str(item.tool_name.clone()), item.input.clone(), probe.array(item.permission_suggestions.clone()), probe.optional_text(item.blocked_path)])
+}
+
+priv fn frame(value: claude_stream.ClaudeStreamFrame) -> std.json.Value {
+    match value {
+        .Assistant(item) => probe.array([
+            .Str("assistant"), probe.optional_text(item.message_id), probe.optional_text(item.model), .Str(item.text()), .Str(item.thinking()),
+            usage(item.usage), probe.optional_text(item.session_id), probe.optional_text(item.parent_tool_use_id), item.raw.clone()
+        ]),
+        .ControlRequest(item) => probe.array([.Str("request"), .Str(item.request_id.clone()), .Str(item.subtype.clone()), permission(item)]),
+        .ControlResponse(item) => probe.array([.Str("response"), .Str(item.subtype.clone()), probe.optional_text(item.request_id)]),
+        .System(item) => probe.array([
+            .Str("system"), .Str(item.subtype.clone()), probe.optional_text(item.session_id), probe.optional_text(item.model), probe.strings(item.tools), probe.optional_text(item.cwd)
+        ]),
+        .Result(item) => {
+            let cost = if item.total_cost_usd is .Some(n) { std.json.Value.from_f64(n) } else { std.json.Value.Null }
+            probe.array([.Str("result"), .Str(item.subtype.clone()), .Bool(item.is_success()), probe.optional_text(item.result), usage(item.usage),
+                cost, number(item.duration_ms), number(item.duration_api_ms), number(item.num_turns), item.model_usage.clone() ?? .Null,
+                probe.strings(item.errors), probe.optional_text(item.session_id)])
+        },
+        .Other { frame_type, raw } => probe.array([.Str("other"), .Str(frame_type.clone()), raw.clone()])
+    }
+}
+
+priv fn exchange(input: std.json.Value, op: str, mut writes: Vec<std.json.Value>, mut events: Vec<std.json.Value>)
+    -> std.json.Value fails { claude_stream.ClaudeStreamError } {
+    let client = claude_stream.ClaudeStreamClient.new()
+    let source = wire.string(input, "input")
+    let at: u64 = 0
+    if op == "frame" {
+        let .Some(item) = client.next_frame(source, mut at, true)? else { fail .Closed }
+        return frame(item)
+    }
+    if op == "interrupt" {
+        let command = client.interrupt()
+        writes.push(wire.parse(command.bytes) ?? .Null)
+        return .Str(command.request_id)
+    }
+    let deadline: u64 = if wire.field(input, "expired").as_bool() ?? false { 0 } else { 5000 }
+    let start = match op {
+        "turn" => claude_stream.run_turn(wire.string(input, "text"))?,
+        "set" => client.set_mcp_servers(wire.field(input, "servers"), 0, deadline)?,
+        "reconnect" => client.reconnect_mcp_server(wire.string(input, "name"), 0, deadline)?,
+        _ => return .Null
+    }
+    writes.push(wire.parse(start.bytes) ?? .Null)
+    let handler = decide(input)
+    loop {
+        let .Some(item) = client.next_frame(source, mut at, true)? else { fail .Closed }
+        match start.exchange.accept(move item, 1, mut handler)? {
+            .Event { frame: incoming, reply } => {
+                if reply is .Some(bytes) { writes.push(wire.parse(bytes) ?? .Null) }
+                events.push(frame(incoming))
+                if start.exchange.is_finished() && incoming is .Result(result) { return .Bool(result.is_success()) }
+            },
+            .Applied(report) => return probe.array([probe.strings(report.added), probe.strings(report.removed), probe.strings(report.failed)]),
+            .Reconnected => return .Bool(true)
+        }
+    }
+}
+
+priv fn cli(input: std.json.Value, op: str) -> std.json.Value {
+    let writes: Vec<std.json.Value> = []
+    let events: Vec<std.json.Value> = []
+    let result = exchange(input, op, mut writes, mut events) catch {
+        claude_stream.ClaudeStreamError.Closed => probe.array([.Str("closed")]),
+        claude_stream.ClaudeStreamError.Io(_) => probe.array([.Str("io")]),
+        claude_stream.ClaudeStreamError.MalformedJson { line, .. } => probe.array([.Str("json"), .Str(line.clone())]),
+        claude_stream.ClaudeStreamError.InvalidMessage(message) => probe.array([.Str("invalid"), .Str(message.clone())])
+    }
+    probe.array([result, probe.array(move writes), probe.array(move events)])
+}

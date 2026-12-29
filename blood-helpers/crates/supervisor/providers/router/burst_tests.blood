@@ -1,0 +1,61 @@
+namespace router
+
+priv fn notification(mode: str, size: u64) -> str {
+    let text = std.text.repeat("🌙", size / 4)
+    if mode == "pi" {
+        return "{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"text_delta\",\"delta\":\"$text\"}}\r\n"
+    }
+    "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"n\":1.00,\"text\":\"$text\"}}\r\n"
+}
+
+priv fn read_all(mut s: provider_transport.Session, mut p: Protocol, input: [u8], step: u64) fails { wire.Invalid } {
+    let at = 0u64
+    while at < input.len() {
+        let end = std.num.min(at + step, input.len())
+        let cursor = 0u64
+        while cursor < end - at { s.stdout(mut p, input[at..end], mut cursor, false, 0)? }
+        at = end
+    }
+}
+
+test "large split notifications keep their exact frame, order and later output" {
+    for mode in ["acp", "codex", "muse", "pi"] {
+        let kind = if mode == "pi" { "message_update" } else { "notification" }
+        let Binding { profile, protocol } = bind(mode)?
+        let s = provider_transport.Session.new(move profile, .{}, 0)
+        let small = notification(mode, 8)
+        for size in [300000u64, 1200000, 262144, 700000] {
+            let large = notification(mode, size)
+            for step in [65536u64, 8191] {
+                let expected = std.bytes.Bytes.new()
+                provider_transport.write_message(mut expected, kind, large)?
+                read_all(mut s, mut protocol, large, step)?
+                assert std.bytes.eq(s.output(), expected)
+                // Frames queued behind an unsent large one follow it intact.
+                provider_transport.write_message(mut expected, kind, small)?
+                provider_transport.write_message(mut expected, kind, large)?
+                read_all(mut s, mut protocol, small, step)?
+                read_all(mut s, mut protocol, large, step)?
+                assert std.bytes.eq(s.output(), expected)
+                s.clear_output()
+                assert s.output().is_empty()
+            }
+        }
+    }
+}
+
+test "large split requests and malformed lines keep the ordinary path" {
+    let pad = std.text.repeat("x", 300000)
+    for mode in ["acp", "codex", "muse"] {
+        for body in ["\"id\":7,\"method\":\"unknown/ask\",\"params\":{\"pad\":\"$pad\"}}\n", "\"pad\":\"$pad\",}\n"] {
+            let line = "{\"jsonrpc\":\"2.0\",$body"
+            let whole = bind(mode)?
+            let split = bind(mode)?
+            let a = provider_transport.Session.new(move whole.profile, .{}, 0)
+            let b = provider_transport.Session.new(move split.profile, .{}, 0)
+            a.line(mut whole.protocol, line, 0)?
+            read_all(mut b, mut split.protocol, line, 65536)?
+            assert std.bytes.eq(a.output(), b.output()) && a.queued() == b.queued()
+        }
+    }
+}

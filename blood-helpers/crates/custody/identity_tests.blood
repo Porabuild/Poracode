@@ -1,0 +1,43 @@
+namespace custody
+
+test "every_fence_and_grant_component_is_part_of_identity" {
+    let identity = LeaseIdentity {
+        root: HostRootId { bytes: [1u8; 32] }, epoch: FencingEpoch { value: 2 },
+        execution: ExecutionGeneration { bytes: [3u8; 16] },
+        executor: ExecutorId { bytes: [4u8; 16] }, lease: LeaseId { bytes: [5u8; 32] }
+    }
+    assert identity == identity
+    assert identity != (LeaseIdentity { root: HostRootId { bytes: [0u8; 32] }, ..identity.clone() })
+    assert identity != (LeaseIdentity { epoch: FencingEpoch { value: 3 }, ..identity.clone() })
+    assert identity != (LeaseIdentity { execution: ExecutionGeneration { bytes: [0u8; 16] }, ..identity.clone() })
+    assert identity != (LeaseIdentity { executor: ExecutorId { bytes: [0u8; 16] }, ..identity.clone() })
+    assert identity != (LeaseIdentity { lease: LeaseId { bytes: [0u8; 32] }, ..identity.clone() })
+}
+
+test "epochs_advance_without_wrapping" {
+    let first = FencingEpoch { value: 0 }
+    let last = FencingEpoch { value: std.u64.MAX }
+    assert first.checked_next() == .Some(FencingEpoch { value: 1 })
+    assert last.checked_next().is_none()
+}
+
+test "advancing a live fence never repeats an epoch" (seed: u64) {
+    let epoch = FencingEpoch { value: seed % std.u64.MAX }
+    let .Some(next) = epoch.checked_next() else { assert false; return }
+    assert next.value > epoch.value
+    assert next.value - epoch.value == 1
+}
+
+test "the whole lease is a map key and fence ordering is unsigned" {
+    let identity = LeaseIdentity {
+        root: HostRootId { bytes: [1u8; 32] }, epoch: FencingEpoch { value: 2 },
+        execution: ExecutionGeneration { bytes: [3u8; 16] },
+        executor: ExecutorId { bytes: [4u8; 16] }, lease: LeaseId { bytes: [5u8; 32] }
+    }
+    let later = FencingEpoch { value: std.u64.MAX }
+    assert identity.epoch < later
+    let grants = Map.new<LeaseIdentity, u64>()
+    grants.insert(identity.clone(), 42)
+    assert grants.lookup(identity) == .Some(42)
+    assert grants.lookup(LeaseIdentity { epoch: later, ..identity.clone() }).is_none()
+}

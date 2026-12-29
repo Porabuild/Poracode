@@ -1,0 +1,25 @@
+namespace hook_contract
+
+test "host status updates and hook state changes share a closed vocabulary" {
+    let statuses = ["inactive", "launching", "working", "idle", "finished", "needs_approval", "needs_reply", "error"]
+    let attention = ["none", "working", "needs_approval", "needs_reply", "error"]
+    for name in statuses { assert ThreadStatus.parse(name) is .Some(status) && status.as_str() == name }
+    for name in attention { assert ThreadAttention.parse(name) is .Some(state) && state.as_str() == name }
+    for bad in ["", " Working", "waiting", "needsReply", "ERROR", "idle "] {
+        assert ThreadStatus.parse(bad).is_none() && ThreadAttention.parse(bad).is_none()
+    }
+    assert ThreadAttention.parse("inactive").is_none() && ThreadStatus.parse("none").is_none()
+    let change = AgentEventStateChange { status: .NeedsReply, attention: .NeedsReply }
+    assert change.to_json().encode() == r#"{"status":"needs_reply","attention":"needs_reply"}"#
+}
+
+test "externally tagged intents resolve duplicates before checking the unit payload" {
+    let base = r#"{"protocolVersion":1,"ts":0,"agentKind":"test","pluginVersion":"v1","threadId":"t","intent":"replace"}"#
+    let valid = base.replace("\"replace\"", r#"{"session.started":1,"session.\u0073tarted":null}"#)
+    assert validate_agent_event(valid)?.envelope.intent == .Started
+    for invalid in [r#"{"session.started":null,"session.started":0}"#,
+        r#"{"session.started":null,"session.turn_started":null}"#, "{}"] {
+        let body = base.replace("\"replace\"", invalid)
+        assert (try validate_agent_event(body)) is .Err(.InvalidEnvelope(_))
+    }
+}

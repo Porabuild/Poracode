@@ -1,0 +1,84 @@
+namespace router
+
+// A signal, or a system without an exit descriptor, ends one wait early.
+priv fn wakes(mut r: provider_transport.Running<Protocol>, now: u64) -> bool
+    needs { std.sys.Clock, std.sys.ProcSys, provider_child.Native } fails { std.sys.IoError } {
+    let end = wire.milliseconds() + 3000
+    while wire.milliseconds() < end {
+        if r.wait_ready(now, 3000)? { return true }
+    }
+    false
+}
+
+@target(os: "macos", os: "linux")
+test "wait_ready services a silent child, buffered output and an idle command deadline" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live,
+        std.os.Libc, std.sys.ProcSys, provider_child.Native } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let spec = admitted(tmp.path(), "printf ready; cat >/dev/null", "")?
+        let Binding { profile, protocol } = bind("one-shot")?
+        let r = provider_transport.Running.open(spec, move profile, move protocol,
+            .{ timeout_ms: .Some(5000) }, 100)?
+        defer provider_transport.Running.close(move r)
+        assert wakes(mut r, 100)?
+        assert r.poll(101)? && !r.output().is_empty()
+        assert r.wait_ready(102, 0)?
+        let initial = events(r.output())?
+        assert initial.len() == 1 && wire.string(initial[0], "kind") == "terminalOutput"
+        r.clear_output()
+        assert !r.wait_ready(103, 0)?
+        assert r.next_deadline() == .Some(5100)
+        assert r.wait_ready(5100, 0)?
+        assert r.poll(5100)?
+        let expired = events(r.output())?
+        assert expired.len() == 1 && wire.string(expired[0], "code") == "ETIMEDOUT"
+    }
+}
+
+@target(os: "macos", os: "linux")
+test "readiness wakes on child stderr and does not lose a final stdout frame" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live,
+        std.os.Libc, std.sys.ProcSys, provider_child.Native } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let spec = admitted(tmp.path(), "printf early >&2; cat >/dev/null; printf last", "")?
+        let Binding { profile, protocol } = bind("one-shot")?
+        let r = provider_transport.Running.open(spec, move profile, move protocol, .{}, 0)?
+        defer provider_transport.Running.close(move r)
+        assert wakes(mut r, 0)? && r.poll(0)?
+        let first = events(r.output())?
+        assert first.len() == 1 && wire.string(first[0], "stream") == "stderr"
+        r.clear_output()
+        r.command(wire.parse(r#"{"kind":"stdinEnd"}"#)?, 1)?
+        assert r.wait_ready(1, 0)? && r.poll(1)?
+        let rest = events(finish(mut r, wire.milliseconds() + 3000)?)?
+        assert r.done() && rest.len() == 2 && wire.string(rest[0], "stream") == "stdout"
+        assert wire.string(rest[0], "data") == "bGFzdA==" && wire.string(rest[1], "kind") == "exit"
+    }
+}
+
+@target(os: "macos", os: "linux")
+test "a quiet owner wakes once to release the storage of a large line" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live,
+        std.os.Libc, std.sys.ProcSys, provider_child.Native } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let script = r#"printf '{"jsonrpc":"2.0","method":"x","params":"'; head -c 600000 /dev/zero | tr '\0' x
+            printf '"}\n'; cat >/dev/null"#
+        let spec = admitted(tmp.path(), script, "")?
+        let Binding { profile, protocol } = bind("acp")?
+        let r = provider_transport.Running.open(spec, move profile, move protocol, .{}, 0)?
+        defer provider_transport.Running.close(move r)
+        for _ in 0..10000 {
+            if !r.output().is_empty() { break }
+            assert wakes(mut r, 0)?
+            let _ = r.poll(0)?
+        }
+        assert r.output().len() > 600000
+        r.clear_output()
+        assert !r.poll(100)? && r.next_deadline() == .Some(500)
+        assert !r.wait_ready(499, 0)? && r.wait_ready(500, 0)?
+        assert !r.poll(500)? && r.next_deadline().is_none()
+    }
+}

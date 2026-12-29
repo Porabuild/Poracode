@@ -1,0 +1,131 @@
+namespace acp
+
+@derive(Eq)
+pub struct ResourceContents {
+    pub uri: str,
+    pub mime_type: Option<str> = .None,
+    pub text: Option<str> = .None,
+    pub blob: Option<str> = .None
+}
+
+@derive(Eq)
+pub struct ResourceLink {
+    pub uri: str,
+    pub name: str,
+    pub title: Option<str> = .None,
+    pub description: Option<str> = .None,
+    pub mime_type: Option<str> = .None,
+    pub size: Option<u64> = .None
+}
+
+@derive(Eq)
+pub enum ContentBlock {
+    Text(str),
+    Image { data: str, mime_type: str, uri: Option<str> },
+    Audio { data: str, mime_type: str },
+    ResourceLink(ResourceLink),
+    Resource(ResourceContents),
+    Unknown
+}
+
+pub fn ContentBlock.to_value(block: ContentBlock) -> std.json.Value {
+    match block {
+        .Text(body) => streams.object([("type", text("text")), ("text", text(body))]),
+        .Image { data, mime_type, uri } => {
+            let fields: Vec<(str, std.json.Value)> = [("type", text("image")), ("data", text(data)), ("mimeType", text(mime_type))]
+            put_text(mut fields, "uri", uri)
+            streams.object(move fields)
+        },
+        .Audio { data, mime_type } => streams.object([("type", text("audio")), ("data", text(data)), ("mimeType", text(mime_type))]),
+        .ResourceLink(link) => {
+            let fields: Vec<(str, std.json.Value)> = [("type", text("resource_link")), ("uri", text(link.uri)), ("name", text(link.name))]
+            put_text(mut fields, "title", link.title)
+            put_text(mut fields, "description", link.description)
+            put_text(mut fields, "mimeType", link.mime_type)
+            if link.size is .Some(size) { fields.push(("size", std.json.Value.from_u64(size))) }
+            streams.object(move fields)
+        },
+        .Resource(resource) => {
+            let fields: Vec<(str, std.json.Value)> = [("uri", text(resource.uri))]
+            put_text(mut fields, "mimeType", resource.mime_type)
+            put_text(mut fields, "text", resource.text)
+            put_text(mut fields, "blob", resource.blob)
+            streams.object([("type", text("resource")), ("resource", streams.object(move fields))])
+        },
+        .Unknown => streams.object([("type", text("unknown"))])
+    }
+}
+
+// For an internally tagged enum the sequence element at index zero is the
+// tag. Its payload is decoded as a separate struct variant.
+priv fn content_arity(value: std.json.Value, name: str, ctx: str) fails { ClientError } {
+    let (variant, required, count) = match name {
+        "text" => ("Text", 1u64, 1u64),
+        "image" => ("Image", 2u64, 3u64),
+        "audio" => ("Audio", 2u64, 2u64),
+        "resource_link" => ("ResourceLink", 2u64, 6u64),
+        "resource" => ("Resource", 1u64, 1u64),
+        _ => ("Unknown", 0u64, 0u64)
+    }
+    let n = value.len() - 1
+    let noun = if count == 1 { "element" } else { "elements" }
+    if n < required {
+        fail .InvalidMessage("$ctx: invalid length $n, expected struct variant ContentBlock::$variant with $count $noun")
+    }
+    if n > count {
+        fail .InvalidMessage("$ctx: invalid length $n, expected $count $noun in sequence")
+    }
+}
+
+pub fn ContentBlock.parse(value: std.json.Value) -> ContentBlock fails { ClientError } {
+    let ctx = "invalid session/update content"
+    if !value.is_object() && !value.is_array() {
+        fail mismatch(ctx, value, "internally tagged enum ContentBlock")
+    }
+    let .Some(tag) = member(value, "type", 0) else { fail missing(ctx, "type") }
+    let .Some(name) = tag.as_str_view() else { fail mismatch(ctx, tag, "variant identifier") }
+    if value.is_array() { content_arity(value, name, ctx)? }
+    match name {
+        "text" => .Text(member_text(value, "text", 1, ctx)?),
+        "image" => {
+            // Validate present fields before reporting missing required ones.
+            let uri = optional_member_text(value, "uri", 3, ctx)?
+            .Image {
+                data: member_text(value, "data", 1, ctx)?,
+                mime_type: member_text(value, "mimeType", 2, ctx)?,
+                uri
+            }
+        },
+        "audio" => .Audio {
+            data: member_text(value, "data", 1, ctx)?,
+            mime_type: member_text(value, "mimeType", 2, ctx)?
+        },
+        "resource_link" => {
+            let size: Option<u64> = .None
+            if member(value, "size", 6) is .Some(n) && !n.is_null() {
+                size = .Some(unsigned_field(n, "u64", ctx)?)
+            }
+            .ResourceLink(ResourceLink {
+                uri: member_text(value, "uri", 1, ctx)?,
+                name: member_text(value, "name", 2, ctx)?,
+                title: optional_member_text(value, "title", 3, ctx)?,
+                description: optional_member_text(value, "description", 4, ctx)?,
+                mime_type: optional_member_text(value, "mimeType", 5, ctx)?,
+                size
+            })
+        },
+        "resource" => {
+            let .Some(r) = member(value, "resource", 1) else { fail missing(ctx, "resource") }
+            record(r, "ResourceContents", 1, 4, ctx)?
+            let contents = ResourceContents {
+                uri: member_text(r, "uri", 0, ctx)?,
+                mime_type: optional_member_text(r, "mimeType", 1, ctx)?,
+                text: optional_member_text(r, "text", 2, ctx)?,
+                blob: optional_member_text(r, "blob", 3, ctx)?
+            }
+            end_record(r, 4, ctx)?
+            .Resource(contents)
+        },
+        _ => .Unknown
+    }
+}

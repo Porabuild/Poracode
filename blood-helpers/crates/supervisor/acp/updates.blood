@@ -1,0 +1,69 @@
+namespace acp
+
+@derive(Eq)
+pub enum SessionUpdateKind {
+    AgentMessageChunk(ContentBlock),
+    AgentThoughtChunk(ContentBlock),
+    ToolCall(str),
+    ToolCallUpdate(str),
+    Other(str)
+}
+
+pub struct SessionUpdate {
+    pub session_id: str,
+    pub kind: SessionUpdateKind,
+    pub payload: std.json.Value
+}
+
+priv fn content(update: std.json.Value) -> ContentBlock fails { ClientError } {
+    let .Some(value) = update.get_view("content") else {
+        fail .InvalidMessage("session/update content chunk is missing the content block")
+    }
+    ContentBlock.parse(value)?
+}
+
+priv fn tool_id(update: std.json.Value) -> str fails { ClientError } {
+    let id = wire.string(update, "toolCallId")
+    if id.is_empty() { fail .InvalidMessage("tool-call update is missing a non-empty toolCallId") }
+    id
+}
+
+priv fn parse_kind(update: std.json.Value) -> SessionUpdateKind fails { ClientError } {
+    let .Some(kind) = update.get_view("sessionUpdate") else {
+        fail .InvalidMessage("session/update is missing a string sessionUpdate kind")
+    }
+    let .Some(name) = kind.as_str_view() else {
+        fail .InvalidMessage("session/update is missing a string sessionUpdate kind")
+    }
+    match name {
+        "agent_message_chunk" => .AgentMessageChunk(content(update)?),
+        "agent_thought_chunk" => .AgentThoughtChunk(content(update)?),
+        "tool_call" => .ToolCall(tool_id(update)?),
+        "tool_call_update" => .ToolCallUpdate(tool_id(update)?),
+        _ => .Other(name.to_owned())
+    }
+}
+
+priv fn update_session(params: std.json.Value) -> str fails { ClientError } {
+    let session_id = wire.string(params, "sessionId")
+    if session_id.is_empty() { fail .InvalidMessage("session/update is missing a non-empty sessionId") }
+    session_id
+}
+
+// Decode a borrowed value for callers that retain the original envelope.
+pub fn parse_session_update(params: std.json.Value) -> SessionUpdate fails { ClientError } {
+    let session_id = update_session(params)?
+    let .Some(payload) = params.get_view("update") else {
+        fail .InvalidMessage("session/update is missing the update object")
+    }
+    SessionUpdate { session_id, kind: parse_kind(payload)?, payload: payload.to_owned() }
+}
+
+// Streaming path. Transfer the payload directly into the delivered event.
+pub fn into_session_update(move params: std.json.Value) -> SessionUpdate fails { ClientError } {
+    let session_id = update_session(params)?
+    let .Some(payload) = streams.into_field(move params, "update") else {
+        fail .InvalidMessage("session/update is missing the update object")
+    }
+    SessionUpdate { session_id, kind: parse_kind(payload)?, payload }
+}

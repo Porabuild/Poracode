@@ -1,0 +1,156 @@
+namespace codex
+
+priv fn wait_after_overload(call: Call, error: ClientError) -> bool {
+    if call.attempts >= 2 { return false }
+    if call.intent is .Follow(turn) && (turn.expected.is_some() || turn.notified.is_some()) { return false }
+    if error is .Rpc(rpc) { return rpc.code == -32001 }
+    false
+}
+
+priv fn retry_without_turns(call: Call, error: ClientError) -> bool {
+    (call.method == "thread/resume" || call.method == "thread/fork") &&
+        call.params.get_view("excludeTurns").is_some() && legacy_exclude(error)
+}
+
+// The request was built locally from typed settings. Omit only the legacy
+// switch, preserving every override and a fork's lastTurnId.
+priv fn legacy_params(move value: std.json.Value) -> std.json.Value {
+    let .Object { keys, values } = move value else { return .Null }
+    let i = keys.len()
+    while i != 0 {
+        i -= 1
+        if keys.get(i) == "excludeTurns" {
+            keys.swap(i, keys.len() - 1)
+            values.swap(i, values.len() - 1)
+            let _ = keys.pop()
+            let _ = values.pop()
+            break
+        }
+    }
+    .Object { keys, values }
+}
+
+priv fn settle<H: Handler>(mut c: Client, move call: Call, move result: Result<std.json.Value, ClientError>,
+    now: u64, mut handler: H) -> Step fails { ClientError } {
+    // The reply itself has retired its id. If it races the owner's timer,
+    // retire tentative replay before scheduling any retry or barrier.
+    if owner_expired(c, now) {
+        end_replay(mut c, call)?
+        fail .TimedOut(call.method)
+    }
+    if result is .Err(error) {
+        if wait_after_overload(call, error) {
+            let delay: u64 = if call.attempts == 0 { 100 } else { 200 }
+            call.attempts += 1
+            call.deadline = .None
+            call.retry_at = .Some(now.saturating_add(delay))
+            c.active = .Some(call)
+            return Step {}
+        }
+        if retry_without_turns(call, error) {
+            call.attempts = 0
+            call.params = legacy_params(move call.params)
+            return issue(mut c, move call, now)?
+        }
+    }
+    match std.mem.replace(mut call.intent, .Return) {
+        .Initialize => {
+            let response = initialize_response(result?)?
+            let ready = streams.object([("jsonrpc", .Str("2.0")), ("method", .Str("initialized"))])
+            Step { write: .Some(streams.encode_line(ready)), done: .Some(.Initialized(response)) }
+        },
+        .Return => finish(.Returned(result?)),
+        .Acknowledge => {
+            let _ = result?
+            finish(.Acknowledged)
+        },
+        .Open(expected) => finish(.Thread(opened(result?, expected)?)),
+        .Recent(pages) => process_page(mut c, move pages, call.method, move result, now)?,
+        .Reload(reload) => process_reload(mut c, move reload, move result, now)?,
+        .Follow(follow) => {
+            started(mut follow, result?, mut handler)?
+            call.params = .Null
+            call.deadline = .None
+            let write = retarget(mut follow, mut handler)
+            continue_turn(mut c, move call, move follow, move write)
+        }
+    }
+}
+
+// Report an I/O failure to the owner, still allowing a failed context
+// update to restore the previous subscription.
+pub fn Client.failed(mut c: Client, move error: ClientError, now: u64) -> Step fails { ClientError } {
+    if c.busy() && owner_expired(c, now) { return c.tick(now)? }
+    let .Some(call) = std.mem.replace(mut c.active, .None) else { fail error }
+    if call.intent is .Reload(_) {
+        let noop = NoopHandler {}
+        return settle(mut c, move call, .Err(error), now, mut noop)?
+    }
+    fail error
+}
+
+priv fn abandon(mut c: Client, call: Call) {
+    // An overload reply or accepted turn already settled its request ID.
+    if call.retry_at.is_some() || (call.intent is .Follow(turn) && turn.expected.is_some()) { return }
+    let _ = c.abandoned.insert(call.id)
+}
+
+priv fn end_replay(mut c: Client, call: Call) fails { ClientError } {
+    if call.intent is .Reload(reload) && reload.phase != .Unsubscribe {
+        discard_replay(mut c, reload.queued, reload.current.thread_id)?
+    }
+}
+
+// A full notification queue cannot safely absorb another resume replay.
+// Stop the operation and release only this thread's tentative replay.
+priv fn full_backlog(mut c: Client) -> Step fails { ClientError } {
+    if std.mem.replace(mut c.active, .None) is .Some(call) {
+        abandon(mut c, call)
+        end_replay(mut c, call)?
+    }
+    fail .Invalid("Codex pending notification buffer exceeded limit")
+}
+
+// Wake from time alone. Do not retain a write reservation while backing off.
+pub fn Client.tick(mut c: Client, now: u64) -> Step fails { ClientError } {
+    let .Some(deadline) = c.next_deadline() else { return Step {} }
+    if now < deadline { return Step {} }
+    let .Some(call) = std.mem.replace(mut c.active, .None) else { return Step {} }
+    // Owner expiry wins even if the wakeup arrived after both timers.
+    abandon(mut c, call)
+    if owner_expired(c, now) || c.abandoned.len() >= MAX_ABANDONED {
+        end_replay(mut c, call)?
+        fail .TimedOut(call.method)
+    }
+    if call.retry_at.is_some() { return issue(mut c, move call, now)? }
+    let timeout = ClientError.TimedOut(call.method.clone())
+    let noop = NoopHandler {}
+    settle(mut c, move call, .Err(timeout), now, mut noop)?
+}
+
+priv fn route_reply<H: Handler>(mut c: Client, id: std.json.Value, move result: Result<std.json.Value, ClientError>,
+    now: u64, mut handler: H) -> Step fails { ClientError } {
+    if c.active is .Some(request) && request.intent is .Follow(_) &&
+        id.as_str_view() is .Some(key) && key.starts_with("poracode-interrupt-") {
+        let .Some(call) = std.mem.replace(mut c.active, .None) else { return Step {} }
+        let .Follow(turn) = std.mem.replace(mut call.intent, .Return) else { return Step {} }
+        interrupt_reply(mut turn, key, result)?
+        let write = retarget(mut turn, mut handler)
+        return continue_turn(mut c, move call, move turn, move write)
+    }
+    if id.as_u64() is .Some(number) {
+        if c.active is .Some(request) && request.id == number && request.retry_at.is_none() {
+            let .Some(call) = std.mem.replace(mut c.active, .None) else { return Step {} }
+            return settle(mut c, move call, move result, now, mut handler)?
+        }
+        if c.abandoned.remove(number) { return Step {} }
+    }
+    let reply: Result<std.json.Value, str> = match move result {
+        .Ok(value) => .Ok(value),
+        .Err(error) => .Err(error.describe())
+    }
+    if c.waiters.deliver(id, move reply) { return Step {} }
+    let detail = "unexpected JSON-RPC response id ${format_id(id)}"
+    if c.active is .Some(request) { detail.push(", expected ${request.id}") }
+    c.failed(.Invalid(detail), now)?
+}

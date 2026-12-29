@@ -1,0 +1,235 @@
+namespace muse
+
+priv fn feed(mut c: MuseClient, frame: std.json.Value) -> Step fails { MuseClientError } {
+    let line = streams.encode_line(frame)
+    let at: u64 = 0
+    let step = c.next_event(line, mut at, false)?
+    if at != line.len() { fail .InvalidMessage("undrained deferred event") }
+    step
+}
+
+priv fn reply(mut c: MuseClient, id: u64, result: str) -> Step fails { MuseClientError, std.json.Bad } {
+    feed(mut c, streams.success(std.json.Value.from_u64(id), wire.parse(result)?))?
+}
+
+priv fn start_result(mut c: MuseClient, id: u64) -> Step fails { MuseClientError, std.json.Bad } {
+    reply(mut c, id, r#"{"session":{"sessionId":"session-1","modelId":"muse-spark-1.3","path":"/tmp/project/.muse/sessions/session-1","activeTurnId":null},"viewCursor":"cursor-1"}"#)?
+}
+
+priv fn initialize_result(mut c: MuseClient) -> Step fails { MuseClientError, std.json.Bad } {
+    reply(mut c, 1, r#"{"serverInfo":{"name":"muse","version":"1.4.23"},"schema":{"fingerprint":"sha256:b7fb9137267aa35c92424df37a5ac56287006a0e546b197bf0930d593fecbdb1","version":1},"sessionDurability":"durable","grantedCapabilities":["sessionMcp","userShell"],"museHome":"/home/person/.muse","userAgent":"muse/1.4.23","experimentalApi":true}"#)?
+}
+
+priv fn parameters(request: std.json.Value) -> std.json.Value { wire.field(request, "params") }
+
+test "resume_session_goal_is_read_from_snapshot" {
+    let resumed = parse_session_result(wire.parse(r#"{"session":{"sessionId":"s"},"history":{"snapshot":{"state":{"goal":{"objective":"Ship","status":"paused"}}}}}"#)?)?
+    assert resumed.goal == .Some(wire.parse(r#"{"objective":"Ship","status":"paused"}"#)?)
+    let empty = parse_session_result(wire.parse(r#"{"session":{"sessionId":"s"},"history":{"snapshot":{"state":{"goal":null}}}}"#)?)?
+    assert empty.goal.is_none()
+    let direct = parse_session_result(wire.parse(r#"{"session":{"sessionId":"s","goal":{"objective":"Direct"},"todoList":[0]},"history":{"items":[2],"snapshot":{"state":{"items":[1],"todoList":[3],"goal":{"objective":"skip"}}}}}"#)?)?
+    assert direct.goal == .Some(wire.parse(r#"{"objective":"Direct"}"#)?)
+    assert direct.todo_list == .Some(wire.parse("[3]")?)
+    assert direct.history_items == [std.json.Value.from_u64(2)]
+}
+
+test "initialize_sends_the_handshake_and_parses_the_schema" {
+    let c = MuseClient.new(.Standard)
+    let frame = c.initialize("poracode", "1.0.0")?
+    assert wire.string(frame, "jsonrpc") == "2.0" && wire.string(frame,"method") == "initialize"
+    let params = parameters(frame)
+    assert wire.string(wire.field(params,"clientInfo"), "name") == "poracode"
+    assert wire.string(wire.field(params,"clientInfo"), "version") == "1.0.0"
+    assert params.get_view("capabilities").is_none()
+    let step = initialize_result(mut c)?
+    assert step.outbound == .Some(wire.parse(r#"{"jsonrpc":"2.0","method":"initialized"}"#)?)
+    assert step.reply is .Some(.Initialized(_))
+    if step.reply is .Some(.Initialized(info)) {
+        assert info.server_name == "muse" && info.server_version == "1.4.23"
+        assert info.schema_version == MSP_SCHEMA_VERSION && info.schema_fingerprint == MSP_SCHEMA_FINGERPRINT
+        assert info.session_durability == "durable" && info.experimental_api
+        assert info.granted_capabilities == ["sessionMcp", "userShell"]
+        assert info.muse_home == "/home/person/.muse" && info.user_agent == "muse/1.4.23"
+    }
+}
+
+test "initialize_requests_capabilities_and_rejects_schema_drift" {
+    let c = MuseClient.new(.Standard)
+    let request = c.initialize_with_capabilities("poracode", "1.0.0", ["sessionMcp"], false)?
+    assert wire.field(parameters(request),"capabilities") == wire.parse(r#"{"requestedCapabilities":["sessionMcp"]}"#)?
+    assert initialize_result(mut c)?.outbound.is_some()
+    let drift = MuseClient.new(.Standard)
+    let _ = drift.initialize("poracode","1.0.0")?
+    let frame = streams.success(std.json.Value.from_u64(1),wire.parse(r#"{"schema":{"fingerprint":"sha256:other","version":2}}"#)?)
+    let result = try feed(mut drift, frame)
+    assert result is .Err(.UnsupportedSchemaVersion { supported: 1, received: 2 })
+    assert !drift.busy()
+}
+
+test "mode_selects_the_environment_value_and_outbound_model_id" {
+    assert MuseMode.Standard.env_value() == "0" && !MuseMode.Standard.is_contributor()
+    assert MuseMode.Contributor.env_value() == "1" && MuseMode.Contributor.is_contributor()
+    assert (MuseStartSession { workspace_root: "/", model: "m" }).approval_mode == .OnRequest
+    for model in MUSE_CONTRIBUTOR_MODELS {
+        let alias = "$model-contributor"
+        assert MuseMode.for_model(alias, false) == .Standard && MuseMode.for_model(alias, true) == .Contributor
+        assert MuseMode.Standard.outbound_model_id(alias) == model
+        assert MuseMode.Contributor.outbound_model_id(alias) == alias
+    }
+    assert MuseMode.for_model("unknown", true) == .Standard
+    assert muse_standard_base_model_id("other-contributor") == "other-contributor"
+    assert muse_standard_base_model_id("muse-ember-1.0") == "muse-ember-1.0"
+}
+
+test "session_start_and_resume_send_negotiated_mcp_config" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        let servers = wire.parse(r#"{"example":{"transport":"streamableHttp","url":"https://example.test/mcp","mode":"optional"}}"#)?
+        let c = MuseClient.new(.Standard)
+        let start = c.start_session(MuseStartSession { workspace_root: "/tmp/project", model: "muse-spark-1.3",
+            mcp_servers: .Some(servers.clone()) })?
+        assert wire.field(wire.field(parameters(start),"config"), "mcpServers") == servers
+        assert start_result(mut c,1)?.reply is .Some(.Session(_))
+        let resume = c.resume_session(MuseResumeSession { session_id: "session-1", mcp_servers: .Some(servers.clone()) })?
+        assert wire.field(wire.field(parameters(resume),"config"), "mcpServers") == servers
+        assert start_result(mut c,2)?.reply is .Some(.Session(_))
+    }
+}
+
+test "read_only_needs_an_available_native_profile" {
+    let c = MuseClient.new(.Standard)
+    assert wire.string(c.read_only_profile()?, "method") == "permissionProfile/list"
+    let first = reply(mut c, 1, r#"{"profiles":[{"profileId":":workspace"},{"profileId":":read-only"}]}"#)?
+    assert first.reply is .Some(.Profile(.Some(":read-only")))
+    let _ = c.read_only_profile()?
+    let second = reply(mut c,2, r#"{"profiles":[{"profileId":":read-only","available":false}]}"#)?
+    assert second.reply is .Some(.Profile(.None))
+}
+
+test "approval_mode_changes_on_a_live_session" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        let c = MuseClient.new(.Standard)
+        let frame = c.set_approval_mode("session-1", .PromptUnmatched)?
+        assert wire.string(frame,"method") == "session/setApprovalMode"
+        assert wire.string(parameters(frame),"mode") == "promptUnmatched"
+        assert wire.string(parameters(frame),"sessionId") == "session-1"
+        assert reply(mut c,1,r#"{"status":"accepted"}"#)?.reply is .Some(.Updated)
+    }
+}
+
+test "set_model_uses_catalog_provider_and_profile" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        let c = MuseClient.new(.Standard)
+        let request = c.set_model("session-1", "muse-spark-1.3-contributor")? ?? .Null
+        assert wire.string(request,"method") == "model/list"
+        let step = reply(mut c,1,r#"{"providerId":"fallback","profileId":"profile","models":[{"modelId":"muse-spark-1.3","displayLabel":"Spark","providerId":"provider"}]}"#)?
+        let update = step.outbound ?? .Null
+        assert wire.string(update,"method") == "session/setModel"
+        assert wire.field(parameters(update),"model") == wire.parse(r#"{"modelId":"muse-spark-1.3","providerId":"provider","profileId":"profile"}"#)?
+        assert c.selected_model().is_none()
+        assert reply(mut c,2,r#"{"status":"accepted"}"#)?.reply is .Some(.Updated)
+        assert c.set_model("session-1", "muse-spark-1.3")?.is_none()
+    }
+}
+
+test "provider_lookup_timeout_preserves_partial_and_late_reply" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        let c = MuseClient.new(.Standard)
+        let _ = c.resolve_provider_id("muse-spark-1.3")?
+        let line = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"providerId\":\"meta\"}}\n"
+        let at: u64 = 0
+        assert c.next_event(line[0..12], mut at, false)?.reply.is_none()
+        assert at == 12
+        assert c.transport_error(true, "timed out")?.reply is .Some(.Provider(.None))
+        let _ = c.start_session(MuseStartSession { workspace_root: "/tmp/project", model: "muse-spark-1.3" })?
+        assert (try c.next_event(line, mut at, false)) is .Ok(step) && step.reply.is_none()
+        assert at == line.len() && c.busy()
+        let result = start_result(mut c,2)?
+        assert result.reply is .Some(.Session(session)) && session.session_id == "session-1"
+    }
+}
+
+test "new_session_routes_through_the_model_catalog" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        let c = MuseClient.new(.Standard)
+        let model = "muse-spark-1.3-contributor"
+        assert wire.string(c.resolve_provider_id(model)?, "method") == "model/list"
+        let result = reply(mut c,1,r#"{"providerId":"fallback","models":[{"modelId":"muse-spark-1.3","displayLabel":"Spark","providerId":"meta"}]}"#)?
+        assert result.reply is .Some(.Provider(.Some("meta")))
+        if result.reply is .Some(.Provider(route)) {
+            let frame = c.start_session(MuseStartSession { workspace_root: "/tmp/project", model, provider_id: route.clone() })?
+            assert wire.string(parameters(frame),"modelId") == "muse-spark-1.3"
+            assert wire.string(parameters(frame),"providerId") == "meta"
+        }
+        assert start_result(mut c,2)?.reply is .Some(.Session(_))
+        assert catalog_provider_id(wire.parse(r#"{"providerId":"fallback","models":[]}"#)?,"other") == .Some("fallback")
+        assert catalog_provider_id(wire.parse(r#"{"models":[]}"#)?,"other").is_none()
+    }
+}
+
+test "start_session_normalizes_the_model_and_sends_the_start_params" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        let c = MuseClient.new(.Standard)
+        let request = MuseStartSession { workspace_root: "/tmp/project", model: "muse-spark-1.3-contributor",
+            provider_id: .Some("provider-1"), permission_profile: .Some("read-only"),
+            previous_session_id: .Some("session-0"), command_id: .Some("command-1") }
+        let frame = c.start_session(request)?
+        assert wire.string(frame,"method") == "session/start"
+        assert parameters(frame) == wire.parse(r#"{"commandId":"command-1","workspaceRoot":"/tmp/project","modelId":"muse-spark-1.3","approvalMode":"onRequest","providerId":"provider-1","permissionProfile":"read-only","previousSessionId":"session-0"}"#)?
+        let result = start_result(mut c,1)?
+        assert result.reply is .Some(.Session(_))
+        if result.reply is .Some(.Session(s)) {
+            assert s.session_id == "session-1" && s.model_id == .Some("muse-spark-1.3")
+            assert s.path == .Some("/tmp/project/.muse/sessions/session-1") && s.active_turn_id.is_none()
+        }
+        assert c.selected_model() == .Some("muse-spark-1.3")
+    }
+}
+
+test "start_session_in_contributor_mode_keeps_the_alias" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        let c = MuseClient.new(.Contributor)
+        let frame = c.start_session(MuseStartSession { workspace_root: "/tmp/project", model: "muse-spark-1.3-contributor" })?
+        assert wire.string(parameters(frame),"modelId") == "muse-spark-1.3-contributor"
+        let _ = start_result(mut c,1)?
+        assert c.selected_model() == .Some("muse-spark-1.3-contributor")
+    }
+}
+
+test "start_session_rejects_empty_inputs_and_a_missing_session_id" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        let c = MuseClient.new(.Standard)
+        let no_root = MuseStartSession { workspace_root: "  ", model: "m" }
+        let no_model = MuseStartSession { workspace_root: "/", model: " " }
+        assert (try c.start_session(no_root)) is .Err(.InvalidMessage(s)) && s.contains("workspace root")
+        assert (try c.start_session(no_model)) is .Err(.InvalidMessage(s)) && s.contains("model")
+        assert !c.busy() && c.sent_commands().is_empty()
+        let _ = c.start_session(MuseStartSession { workspace_root: "/tmp/project", model: "m" })?
+        let frame = streams.success(std.json.Value.from_u64(1), wire.parse(r#"{"session":{"modelId":"m"}}"#)?)
+        assert (try feed(mut c, frame)) is .Err(.InvalidMessage(s)) && s.contains("session id")
+        assert c.selected_model().is_none()
+    }
+}
+
+test "resume_session_sends_snapshot_and_downgrades_contributor_model_in_standard_mode" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        let c = MuseClient.new(.Standard)
+        let req = MuseResumeSession { session_id: "muse-ses-1", model: .Some("muse-sonnet-contributor"), command_id: .Some("cmd-resume-1") }
+        let frame = c.resume_session(req)?
+        assert wire.string(frame,"method") == "session/resume"
+        assert parameters(frame) == wire.parse(r#"{"commandId":"cmd-resume-1","sessionId":"muse-ses-1","history":"snapshot","modelId":"muse-sonnet"}"#)?
+        let result = reply(mut c,1,r#"{"session":{"sessionId":"muse-ses-1","modelId":"muse-sonnet"}}"#)?
+        assert result.reply is .Some(.Session(s)) && s.session_id == "muse-ses-1" && s.model_id == .Some("muse-sonnet")
+    }
+}
+
+test "mint_command_id_is_uuidv7_shaped_and_unique" {
+    provide { std.sys.Random.Live, std.sys.Clock.Live } {
+        let first = mint_command_id()?
+        assert first != mint_command_id()?
+        let parts = first.split("-")
+        assert parts.len() == 5 && parts[0].len() == 8 && parts[1].len() == 4 && parts[2].len() == 4
+        assert parts[3].len() == 4 && parts[4].len() == 12 && parts[2].starts_with("7")
+        assert "89ab".contains(parts[3][0..1])
+        for i in 0..first.len() { assert first.byte(i) == 45 || std.text.is_ascii_hexdigit(first.byte(i)) }
+    }
+}

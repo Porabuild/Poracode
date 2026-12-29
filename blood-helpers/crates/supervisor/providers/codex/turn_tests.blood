@@ -1,0 +1,189 @@
+namespace codex
+
+test "turn_settings_only_send_supported_keys_and_preserve_null_tier" {
+    let turn = TurnStart.text("thread-1", "Ping")
+    assert turn.params()?.get_view("effort").is_none()
+    turn.settings = wire.parse(r#"{"model":"gpt-5.6-terra","effort":"low","summary":"auto","approvalPolicy":"on-request","approvalsReviewer":"user","sandboxPolicy":{"type":"readOnly"},"collaborationMode":{"mode":"plan"},"serviceTier":null,"threadId":"other","input":[],"xUnknown":123}"#)?
+    let params = turn.params()?
+    assert wire.string(params, "threadId") == "thread-1"
+    assert wire.string(params.get("input")?.at(0)?, "text") == "Ping"
+    assert params.get_view("serviceTier") is .Some(tier) && tier.is_null()
+    for key in ["model", "effort", "summary", "approvalPolicy", "approvalsReviewer", "sandboxPolicy",
+        "collaborationMode", "serviceTier"] {
+        assert params.get(key)? == turn.settings.get(key)?
+    }
+    assert params.get_view("xUnknown").is_none()
+}
+
+test "turn_start_streams_deltas_tool_calls_and_turn_completion" {
+    let c = Client.new()
+    let h = Recorder {}
+    let req = written(run_turn(mut c, mut h)?)?
+    assert wire.string(req, "method") == "turn/start"
+    let params = req.get("params")?
+    assert wire.string(params, "threadId") == "thread-1"
+    let text = params.get("input")?.at(0)?
+    assert wire.string(text, "type") == "text" && wire.string(text, "text") == "Ping"
+    assert text.get("text_elements")? == wire.parse("[]")?
+    for raw in [
+        r#"{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"turn-1"}}}"#,
+        r#"{"method":"item/started","params":{"threadId":"thread-1","turnId":"turn-1","item":{"id":"msg-1","type":"agentMessage","text":""}}}"#,
+        r#"{"method":"item/agentMessage/delta","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"msg-1","delta":"Hel"}}"#,
+        r#"{"method":"item/agentMessage/delta","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"msg-1","delta":"lo"}}"#,
+        r#"{"method":"item/started","params":{"threadId":"thread-1","turnId":"turn-1","item":{"id":"cmd-1","type":"commandExecution","command":"ls","status":"inProgress"}}}"#,
+        r#"{"method":"item/completed","params":{"threadId":"thread-1","turnId":"turn-1","item":{"id":"cmd-1","type":"commandExecution","status":"completed","exitCode":0}}}"#,
+        r#"{"method":"thread/tokenUsage/updated","params":{"threadId":"thread-1","tokenUsage":{"total":3}}}"#,
+        r#"{"method":"item/completed","params":{"threadId":"thread-1","turnId":"turn-1","item":{"id":"msg-1","type":"agentMessage","text":"Hello"}}}"#
+    ] {
+        assert feed(mut c, raw, mut h)?.done.is_none()
+    }
+    let _ = turn_ok(mut c, 1, "turn-1", mut h)?
+    assert done_turn(completed(mut c, "thread-1", "turn-1", "completed", mut h)?, "turn-1", "completed")
+    assert h.notices.len() == 9
+    assert h.notices[0] is .TurnStarted { thread_id, turn_id } && thread_id == "thread-1" && turn_id == "turn-1"
+    assert h.notices[1] is .ItemStarted { item, .. } && item.id == "msg-1" && item.kind == .AgentMessage("")
+    assert h.notices[2] is .AgentMessageDelta { item_id, delta, .. } && item_id == "msg-1" && delta == "Hel"
+    assert h.notices[3] is .AgentMessageDelta { delta, .. } && delta == "lo"
+    assert h.notices[4] is .ItemStarted { item, .. } && item.kind == .ToolCall { tool: "commandExecution", status: .Some("inProgress") }
+    assert h.notices[5] is .ItemCompleted { item, .. } && item.kind == .ToolCall { tool: "commandExecution", status: .Some("completed") } &&
+        wire.field(item.raw, "exitCode").as_u64() == .Some(0)
+    assert h.notices[6] is .Other { method, params: raw } && method == "thread/tokenUsage/updated" &&
+        wire.field(wire.field(raw, "tokenUsage"), "total").as_u64() == .Some(3)
+    assert h.notices[7] is .ItemCompleted { item, .. } && item.kind == .AgentMessage("Hello")
+    assert h.notices[8] is .TurnCompleted { turn, .. } && turn.id == "turn-1" && turn.status == "completed"
+}
+
+priv fn interrupt_rejected(mut c: Client, mut h: Recorder) -> Step fails { ClientError } {
+    feed(mut c, r#"{"jsonrpc":"2.0","id":"poracode-interrupt-stale","error":{"code":-32602,"message":"expected active turn id live but found stale"}}"#, mut h)?
+}
+
+priv fn early_rejection(mut c: Client, mut h: Recorder) -> Step fails { ClientError } {
+    let _ = run_turn(mut c, mut h)?
+    let _ = feed(mut c, r#"{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"stale"}}}"#, mut h)?
+    interrupt_rejected(mut c, mut h)?
+}
+
+test "turn_start_retargets_a_rejected_interrupt_before_settlement" {
+    let c = Client.new()
+    let h = Recorder { allow: true }
+    let _ = run_turn(mut c, mut h)?
+    let _ = turn_ok(mut c, 1, "stale", mut h)?
+    let retry = written(interrupt_rejected(mut c, mut h)?)?
+    assert h.changes == [("stale", "live")]
+    assert wire.string(retry, "method") == "turn/interrupt" && wire.string(retry.get("params")?, "turnId") == "live"
+    assert wire.string(retry, "id") == "poracode-interrupt-retry-live"
+    assert done_turn(completed(mut c, "thread-1", "live", "interrupted", mut h)?, "live", "interrupted")
+    let _ = run_turn(mut c, mut h)?
+    let _ = feed(mut c, r#"{"id":"poracode-interrupt-retry-live","result":{}}"#, mut h)?
+    let _ = turn_ok(mut c, 2, "next", mut h)?
+    assert done_turn(completed(mut c, "thread-1", "next", "completed", mut h)?, "next", "completed")
+}
+
+test "turn_start_handles_interrupt_rejection_before_start_response" {
+    let c = Client.new()
+    let h = Recorder { allow: true }
+    assert early_rejection(mut c, mut h)?.write.is_none() && h.changes.is_empty()
+    let retry = written(turn_ok(mut c, 1, "stale", mut h)?)?
+    assert h.changes == [("stale", "live")]
+    assert wire.string(retry.get("params")?, "turnId") == "live"
+    assert done_turn(completed(mut c, "thread-1", "live", "interrupted", mut h)?, "live", "interrupted")
+}
+
+test "early_interrupt_rejection_cannot_override_a_different_start_response" {
+    let c = Client.new()
+    let h = Recorder { allow: true }
+    assert early_rejection(mut c, mut h)?.write.is_none()
+    assert turn_ok(mut c, 1, "current", mut h)?.write.is_none() && h.changes.is_empty()
+    assert done_turn(completed(mut c, "thread-1", "current", "completed", mut h)?, "current", "completed")
+}
+
+test "turn_start_does_not_retarget_an_unowned_interrupt" {
+    let c = Client.new()
+    let h = Recorder {}
+    let _ = run_turn(mut c, mut h)?
+    let _ = turn_ok(mut c, 1, "stale", mut h)?
+    assert interrupt_rejected(mut c, mut h)?.write.is_none()
+    assert h.changes == [("stale", "live")]
+    assert done_turn(completed(mut c, "thread-1", "stale", "interrupted", mut h)?, "stale", "interrupted")
+}
+
+test "turn_start_ignores_completions_for_another_thread" {
+    let c = Client.new()
+    let h = Recorder {}
+    let _ = run_turn(mut c, mut h)?
+    let _ = turn_ok(mut c, 1, "u1", mut h)?
+    assert completed(mut c, "child-thread", "u1", "completed", mut h)?.done.is_none()
+    let _ = feed(mut c, r#"{"method":"item/agentMessage/delta","params":{"threadId":"thread-1","turnId":"u1","itemId":"msg-1","delta":"parent"}}"#, mut h)?
+    assert done_turn(completed(mut c, "thread-1", "u1", "completed", mut h)?, "u1", "completed")
+    assert h.notices.len() == 3 && h.notices[0] is .TurnCompleted { thread_id, .. } && thread_id == "child-thread"
+}
+
+test "turn_start_reports_remote_id_before_processing_interrupt_response" {
+    let c = Client.new()
+    let h = Recorder {}
+    assert c.pending.push_back(.TurnStarted { thread_id: "thread-1", turn_id: "previous" }, 60)
+    let _ = run_turn(mut c, mut h)?
+    let _ = turn_ok(mut c, 1, "remote-turn", mut h)?
+    assert h.started_ids == ["remote-turn"]
+    let _ = feed(mut c, r#"{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"unrelated"}}}"#, mut h)?
+    let _ = feed(mut c, r#"{"id":"poracode-interrupt-1","result":{}}"#, mut h)?
+    assert done_turn(completed(mut c, "thread-1", "remote-turn", "interrupted", mut h)?, "remote-turn", "interrupted")
+    assert h.started_ids == ["remote-turn"] && !c.waiters.contains("poracode-interrupt-1")
+}
+
+test "turn_start_rejects_an_unexpected_response_id" {
+    let c = Client.new()
+    let h = Recorder {}
+    let _ = run_turn(mut c, mut h)?
+    let bad = try turn_ok(mut c, 9, "u", mut h)
+    assert bad is .Err(.Invalid(detail)) && detail == "unexpected JSON-RPC response id 9, expected 1"
+}
+
+test "turn_start_reports_a_json_rpc_error" {
+    let c = Client.new()
+    let h = Recorder {}
+    let _ = run_turn(mut c, mut h)?
+    let refusal = try feed(mut c, r#"{"id":1,"error":{"code":-32000,"message":"Server overloaded","data":{"retryAfterMs":100}}}"#, mut h)
+    assert refusal is .Err(.Rpc(e)) && e.code == -32000 && e.message == "Server overloaded" &&
+        e.data is .Some(data) && wire.field(data, "retryAfterMs").as_u64() == .Some(100)
+}
+
+test "turn_start_rejects_empty_thread_ids_and_empty_input" {
+    let c = Client.new()
+    let h = Recorder {}
+    let bad = try c.turn_start(TurnStart.text(" ", "Ping"), 0, mut h)
+    let empty = try c.turn_start(TurnStart { thread_id: "t", input: [] }, 0, mut h)
+    assert bad is .Err(.Invalid(detail)) && detail.contains("thread id")
+    assert empty is .Err(.Invalid(detail)) && detail.contains("input")
+    assert !c.busy() && c.next_id == 1
+}
+
+test "turn_interrupt_sends_ids_and_next_notification_reports_completion" {
+    let c = Client.new()
+    let h = Recorder {}
+    let req = written(c.turn_interrupt("thread-1", "turn-1", 0)?)?
+    assert wire.string(req, "method") == "turn/interrupt"
+    assert wire.string(req.get("params")?, "threadId") == "thread-1"
+    assert wire.string(req.get("params")?, "turnId") == "turn-1"
+    let _ = completed(mut c, "thread-1", "turn-1", "interrupted", mut h)?
+    assert feed(mut c, r#"{"id":1,"result":{}}"#, mut h)?.done is .Some(.Acknowledged)
+    let at: u64 = 0
+    assert c.next_notification("", mut at, true, clock())? is .Event(.TurnCompleted { thread_id, turn }) &&
+        thread_id == "thread-1" && turn.id == "turn-1" && turn.status == "interrupted"
+    assert c.next_notification("", mut at, true, clock())? is .Closed
+}
+
+test "turn_interrupt_rejects_empty_ids_without_writing" {
+    let c = Client.new()
+    assert (try c.turn_interrupt("", "turn", 0)) is .Err(.Invalid(_))
+    assert (try c.turn_interrupt("thread", " ", 0)) is .Err(.Invalid(_))
+    assert !c.busy() && c.next_id == 1
+}
+
+test "a_blocked_turn_without_a_message_gives_its_misalignment_explanation" {
+    let value = wire.parse(r#"{"id":"turn-1","status":"failed","error":{"message":"","misalignment":{"detailedExplanation":"Why it stopped."}}}"#)?
+    assert parse_turn(move value)?.error == .Some("Why it stopped.")
+    let params = wire.parse(r#"{"threadId":"t","turnId":"turn-1","error":{"misalignment":{"detailedExplanation":"Why it stopped."}}}"#)?
+    let n = parse_notification("error", move params)?
+    assert n is .Error { message, will_retry, .. } && message == "Why it stopped." && !will_retry
+}

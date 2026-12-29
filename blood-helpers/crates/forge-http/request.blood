@@ -1,0 +1,127 @@
+namespace forge_http
+
+pub const MAX_REQUEST_BYTES: u64 = 8 * 1024 * 1024
+pub const MAX_RESPONSE_BYTES: u64 = 50 * 1024 * 1024
+pub const MAX_HEADER_BYTES: u64 = 64 * 1024
+pub const MAX_REPLY_BYTES: u64 = 68 * 1024 * 1024
+pub const REQUEST_TIMEOUT_MS: u64 = 30000
+
+// Errors are intentionally data-free. URLs, proxy credentials, bodies and
+// diagnostic strings from the TLS backend must not cross this boundary.
+@derive(Copy, Eq)
+pub enum Error {
+    InvalidRequest, LargeRequest, InvalidUrl, InvalidMethod, InvalidHeaders, BodyForbidden,
+    InvalidProxy, UnsupportedProxy, InvalidCredentials, InvalidBypass, InvalidPort,
+    MissingRoots, EmptyRoots, RequestFailed, ResponseTooLarge
+}
+
+pub struct Request {
+    pub url: str,
+    pub method: str,
+    pub headers: Map<str, str> = Map.new(),
+    pub body: Option<str> = .None,
+    pub proxy_url: Option<str> = .None,
+    pub no_proxy: Option<str> = .None
+}
+
+priv const FIELDS: [str; 6] = ["url", "method", "headers", "body", "proxyUrl", "noProxy"]
+
+priv fn decode_headers(node: std.json.DocNode) -> Map<str, str> fails { Error } {
+    if !node.is_object() { fail .InvalidRequest }
+    let headers: Map<str, str> = Map.new()
+    let iter = node.fields()
+    while iter.next(node) is .Some(entry) {
+        let .Some(text) = entry.value.as_str() else { fail .InvalidRequest }
+        headers.insert(entry.key_str(), text)
+    }
+    headers
+}
+
+priv fn read_member(mut request: Request, key: str, node: std.json.DocNode) fails { Error } {
+    if key == "headers" { request.headers = decode_headers(node)?; return }
+    let text = node.as_str()
+    if text.is_none() && !node.is_null() { fail .InvalidRequest }
+    match key {
+        "url" => {
+            let .Some(url) = move text else { fail .InvalidRequest }
+            request.url = url
+        },
+        "method" => {
+            let .Some(method) = move text else { fail .InvalidRequest }
+            request.method = method
+        },
+        "body" => request.body = text,
+        "proxyUrl" => request.proxy_url = text,
+        "noProxy" => request.no_proxy = text,
+        _ => fail .InvalidRequest
+    }
+}
+
+// Like serde, reject duplicate struct members but keep the last value of
+// repeated map keys. A positional tuple must include all non-default fields.
+pub fn parse_request(bytes: [u8]) -> Request fails { Error } {
+    if bytes.len() > MAX_REQUEST_BYTES { fail .LargeRequest }
+    let doc = wire.document(bytes, .LastWins) catch { std.json.Bad { .. } => fail .InvalidRequest }
+    let node = doc.root()
+    let result = Request { url: "", method: "" }
+    if node.is_object() {
+        let it = node.fields()
+        let seen: Set<str> = Set.new()
+        while it.next(node) is .Some(field) {
+            let key = field.key_str()
+            if !seen.insert(key.clone()) { fail .InvalidRequest }
+            read_member(mut result, key, field.value)?
+        }
+        if !seen.contains("url") || !seen.contains("method") || !seen.contains("headers") { fail .InvalidRequest }
+    } else {
+        if !node.is_array() || node.len() < 3 || node.len() > FIELDS.len() { fail .InvalidRequest }
+        for i in 0..node.len() {
+            let .Some(field) = node.at(i) else { fail .InvalidRequest }
+            read_member(mut result, FIELDS[i], field)?
+        }
+    }
+    result
+}
+
+priv fn node_proxy_enabled() -> bool needs { std.sys.Env } {
+    if std.sys.Env.var("NODE_USE_ENV_PROXY") == .Some("1") { return true }
+    let options = std.sys.Env.var("NODE_OPTIONS") ?? ""
+    let start: u64 = 0
+    for i in 0..=options.len() {
+        if i == options.len() || std.text.is_ascii_space(options.byte(i)) {
+            if options[start..i] == "--use-env-proxy" { return true }
+            start = i + 1
+        }
+    }
+    false
+}
+
+pub fn with_distro_environment(mut request: Request) needs { std.sys.Env } fails { Error } {
+    if request.proxy_url.is_some() || request.no_proxy.is_some() { fail .InvalidRequest }
+    if !node_proxy_enabled() { return }
+    request.proxy_url = std.sys.Env.var_non_empty("HTTPS_PROXY")
+    if request.proxy_url.is_none() { request.proxy_url = std.sys.Env.var_non_empty("https_proxy") }
+    request.no_proxy = std.sys.Env.var_non_empty("NO_PROXY")
+    if request.no_proxy.is_none() { request.no_proxy = std.sys.Env.var_non_empty("no_proxy") }
+}
+
+pub fn validate(request: Request) -> std.url.Url fails { Error } {
+    if request.url.len() > 16384 { fail .InvalidUrl }
+    let url = std.url.parse(request.url) catch { std.Malformed { .. } => fail .InvalidUrl }
+    if url.scheme != "https" || url.host.is_empty() || !url.userinfo.is_empty() || url.fragment.is_some() {
+        fail .InvalidUrl
+    }
+    match request.method {
+        "GET" | "HEAD" | "OPTIONS" => { if request.body.is_some() { fail .BodyForbidden } },
+        "POST" | "PUT" | "PATCH" | "DELETE" => {},
+        _ => fail .InvalidMethod
+    }
+    if request.headers.len() > 128 { fail .InvalidHeaders }
+    let count: u64 = 0
+    for key in request.headers.keys_view() {
+        let .Some(value) = request.headers.get_view(key) else { fail .InvalidHeaders }
+        count += key.len() + value.len()
+        if count > MAX_HEADER_BYTES || !wire.header_token(key) || !transport.valid_value(value) { fail .InvalidHeaders }
+    }
+    url
+}

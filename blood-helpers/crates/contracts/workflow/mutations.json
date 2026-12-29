@@ -1,0 +1,390 @@
+[
+  {
+    "path": "supervisor/tool-filter/policy.blood",
+    "before": "policy.allow.is_empty()",
+    "after": "!policy.allow.is_empty()",
+    "tests": [
+      "empty_policy_allows_every_tool",
+      "allowlist_defaults_to_deny_when_present",
+      "allowlist_matching_is_exact_and_case_sensitive",
+      "denylist_blocks_matching_tools_and_allows_the_rest",
+      "prefix_wildcard_matches_only_the_whole_prefix",
+      "wildcard_is_unicode_safe"
+    ]
+  },
+  {
+    "path": "supervisor/tool-filter/policy.blood",
+    "before": "if glob_matches(pattern, name) { return false }",
+    "after": "if glob_matches(pattern, name) { return true }",
+    "tests": [
+      "deny_takes_precedence_over_allow",
+      "suffix_wildcard_matches_only_the_whole_suffix",
+      "deny_everything_with_star"
+    ]
+  },
+  {
+    "path": "supervisor/tool-filter/policy.blood",
+    "before": "pattern.byte(pattern_index) == 42",
+    "after": "pattern.byte(pattern_index) == 63",
+    "tests": ["star_matches_an_empty_run"]
+  },
+  {
+    "path": "supervisor/tool-filter/policy.blood",
+    "before": "if token.c == 42",
+    "after": "if token.c == 63",
+    "tests": ["wildcard_can_appear_in_the_middle_or_multiple_times"]
+  },
+  {
+    "path": "supervisor/tool-filter/policy.blood",
+    "before": "return pattern == name",
+    "after": "return pattern.starts_with(name)",
+    "tests": ["wildcard_pattern_without_star_is_an_exact_match"]
+  },
+  {
+    "path": "supervisor/workflow/graph.blood",
+    "before": "if stages.len() > MAX_WORKFLOW_STAGES",
+    "after": "if stages.len() > MAX_WORKFLOW_STAGES + 1",
+    "tests": ["rejects_empty_duplicate_and_unknown_shapes"]
+  },
+  {
+    "path": "supervisor/workflow/validation.blood",
+    "before": "if any_failure { fail",
+    "after": "if !any_failure { fail",
+    "tests": ["native_preflight_matches_public_workflow_validation_errors"]
+  },
+  {
+    "path": "supervisor/workflow/graph.blood",
+    "before": "if indegree[i] > 0",
+    "after": "if indegree[i] == 0",
+    "tests": ["rejects_dependency_cycles"]
+  },
+  {
+    "path": "supervisor/workflow/validation.blood",
+    "before": "std.text.ascii_lower_str(std.text.join(parts, \"/\"))",
+    "after": "std.text.join(parts, \"/\")",
+    "tests": ["rejects_overlapping_write_scopes_without_ordering"]
+  },
+  {
+    "path": "supervisor/workflow/graph.blood",
+    "before": "dag.stages.get_view(index)",
+    "after": "dag.stages.get_view(index.saturating_sub(1))",
+    "tests": ["accepts_write_scopes_separated_by_dependency_edges"]
+  },
+  {
+    "path": "supervisor/workflow/validation.blood",
+    "before": "0 | 42 | 63",
+    "after": "0 | 63",
+    "tests": ["rejects_unsafe_write_scopes"]
+  },
+  {
+    "path": "supervisor/workflow/execution.blood",
+    "before": "result.len() >= available { break }\n        if ready(run, i) &&",
+    "after": "result.len() >= available.saturating_sub(1) { break }\n        if ready(run, i) &&",
+    "tests": ["empty_write_scopes_are_read_only", "ready_stages_respects_the_parallel_cap"]
+  },
+  {
+    "path": "supervisor/workflow/execution.blood",
+    "before": "run.state[i] == .Pending && covers",
+    "after": "run.state[i] == .Pending || covers",
+    "tests": ["diamond_runs_in_dependency_order", "scheduling_does_not_depend_on_declaration_order"]
+  },
+  {
+    "path": "supervisor/workflow/execution.blood",
+    "before": "run.state[i] = .Skipped",
+    "after": "run.state[i] = .Failed",
+    "tests": [
+      "failure_skips_every_transitive_dependent",
+      "failure_skips_transitive_dependents_in_a_chain"
+    ]
+  },
+  {
+    "path": "supervisor/workflow/execution.blood",
+    "before": "if !covers(run.done, run.graph.ancestors[i])",
+    "after": "if covers(run.done, run.graph.ancestors[i])",
+    "tests": ["execution_rejects_invalid_transitions"]
+  },
+  {
+    "path": "supervisor/workflow/execution.blood",
+    "before": ".Skipped => \"skipped\"",
+    "after": ".Skipped => \"failed\"",
+    "tests": ["stage_specs_round_trip_through_json"]
+  },
+  {
+    "path": "supervisor/subagents/registry.blood",
+    "before": "active >= limit",
+    "after": "active > limit",
+    "tests": ["active_children_are_capped_per_parent_and_freed_on_settle"]
+  },
+  {
+    "path": "supervisor/subagents/transcript.blood",
+    "before": "if c > 65535 { 2 }",
+    "after": "if c > 1114111 { 2 }",
+    "tests": [
+      "transcript_tail_is_bounded_in_utf16_units",
+      "run_tail_copies_only_requested_utf16_suffix"
+    ]
+  },
+  {
+    "path": "supervisor/subagents/registry.blood",
+    "before": "if !status.is_terminal() { fail .InvalidStatus }",
+    "after": "if !status.is_terminal() && id.is_empty() { fail .InvalidStatus }",
+    "tests": ["settled_transcripts_are_frozen_and_updates_are_refused"]
+  },
+  {
+    "path": "supervisor/subagents/registry.blood",
+    "before": "if run.collected { return .Some(i) }",
+    "after": "if !run.collected { return .Some(i) }",
+    "tests": ["settled_runs_are_retained_up_to_the_cap_with_collected_first_eviction"]
+  },
+  {
+    "path": "supervisor/subagents/registry.blood",
+    "before": "if wire.trim(request.run_id).is_empty()",
+    "after": "if request.run_id.is_empty()",
+    "tests": ["ids_duplicates_and_parent_removal_are_enforced"]
+  },
+  {
+    "path": "supervisor/skills/frontmatter.blood",
+    "before": "\"name\" => name = wire.trim(field.value).to_owned()",
+    "after": "\"title\" => name = wire.trim(field.value).to_owned()",
+    "tests": [
+      "scans_valid_skill_file",
+      "scans_skill_file_at_the_root",
+      "parses_quoted_descriptions_and_names",
+      "missing_description_is_empty",
+      "first_root_wins_for_duplicate_names"
+    ]
+  },
+  {
+    "path": "supervisor/skills/scanner.blood",
+    "before": "let count = std.num.clamp(limit, 1, 64)",
+    "after": "let count = std.num.clamp(limit, 2, 64)",
+    "tests": ["pages_immediate_skill_root_entries"]
+  },
+  {
+    "path": "supervisor/skills/frontmatter.blood",
+    "before": "block(text, mut pos, \" \")",
+    "after": "block(text, mut pos, \"\\n\")",
+    "tests": ["reads_block_scalar_descriptions_and_ignores_nested_keys"]
+  },
+  {
+    "path": "supervisor/skills/scanner.blood",
+    "before": "if name.is_empty() { name = fallback(base, path) }",
+    "after": "if name.is_empty() { name = path.clone() }",
+    "tests": ["missing_frontmatter_falls_back_to_directory_name"]
+  },
+  {
+    "path": "supervisor/skills/frontmatter.blood",
+    "before": "if complete(text)",
+    "after": "if !text.is_empty()",
+    "tests": [
+      "unclosed_frontmatter_falls_back_to_directory_name",
+      "file_reads_are_bounded_to_the_maximum_size"
+    ]
+  },
+  {
+    "path": "supervisor/skills/scanner.blood",
+    "before": "depth >= MAX_SKILL_SCAN_DEPTH",
+    "after": "depth > MAX_SKILL_SCAN_DEPTH",
+    "tests": ["depth_limit_includes_four_levels_and_excludes_five"]
+  },
+  {
+    "path": "supervisor/skills/scanner.blood",
+    "before": "left.name.cmp(right.name) }\n    move search.found",
+    "after": "right.name.cmp(left.name) }\n    move search.found",
+    "tests": ["results_are_sorted_by_name_then_path"]
+  },
+  {
+    "path": "supervisor/skills/scanner.blood",
+    "before": "entry.name == \"node_modules\"",
+    "after": "entry.name == \"node-modules\"",
+    "tests": ["skips_hidden_and_node_modules_directories"]
+  },
+  {
+    "path": "supervisor/skills/scanner.blood",
+    "before": "let symlink = entry.kind == .Symlink",
+    "after": "let symlink = entry.kind == .Other",
+    "tests": ["skips_symlinked_directories_and_files"]
+  },
+  {
+    "path": "supervisor/skills/scanner.blood",
+    "before": "    move search.found",
+    "after": "    if search.found.is_empty() {\n        search.found.push(DiscoveredSkill { name: \"\", description: \"\", path: SKILL_FILE_NAME })\n    }\n    move search.found",
+    "tests": ["empty_root_list_yields_no_skills", "missing_root_is_ignored"]
+  },
+  {
+    "path": "supervisor/sidecar/lifecycle.blood",
+    "before": "DEFAULT_MAX_CONCURRENT_SESSIONS: u64 = 256",
+    "after": "DEFAULT_MAX_CONCURRENT_SESSIONS: u64 = 32",
+    "tests": [
+      "the_default_policy_leaves_room_for_many_chat_threads",
+      "policy_defaults_match_the_documented_limits"
+    ]
+  },
+  {
+    "path": "supervisor/sidecar/lifecycle.blood",
+    "before": "priv state: State = .Stopped",
+    "after": "priv state: State = .Starting",
+    "tests": [
+      "lifecycle_starts_stopped_and_never_reaps",
+      "illegal_transitions_are_refused_without_mutating_state"
+    ]
+  },
+  {
+    "path": "supervisor/sidecar/lifecycle.blood",
+    "before": "life.state = .Stopped",
+    "after": "life.state = .Starting",
+    "tests": [
+      "happy_path_moves_through_every_state",
+      "a_crashed_sidecar_resets_and_can_start_again"
+    ]
+  },
+  {
+    "path": "supervisor/sidecar/lifecycle.blood",
+    "before": "timeout.saturating_sub(now_ms - since)",
+    "after": "timeout.saturating_sub(now_ms - since).saturating_add(1)",
+    "tests": [
+      "idle_timeout_is_measured_from_the_last_session_end",
+      "idle_timeout_covers_a_sidecar_that_never_started_a_session",
+      "a_new_session_resets_idle_time"
+    ]
+  },
+  {
+    "path": "supervisor/sidecar/lifecycle.blood",
+    "before": "life.state == .Running(0)",
+    "after": "life.state == .Running(1)",
+    "tests": ["busy_sidecars_are_never_reaped"]
+  },
+  {
+    "path": "supervisor/sidecar/lifecycle.blood",
+    "before": "if now_ms < since { return .Some((since - now_ms).saturating_add(timeout)) }",
+    "after": "if now_ms < since { return .Some(timeout) }",
+    "tests": ["a_backwards_clock_never_reaps", "a_zero_timeout_reaps_at_the_session_end_timestamp"]
+  },
+  {
+    "path": "supervisor/sidecar/lifecycle.blood",
+    "before": "if n >= limit",
+    "after": "if n > limit",
+    "tests": ["concurrent_sessions_are_capped_without_changing_state"]
+  },
+  {
+    "path": "supervisor/sidecar/lifecycle.blood",
+    "before": ".Running(0) | .Draining(0) => fail .SessionUnderflow",
+    "after": ".Running(0) | .Draining(0) => return",
+    "tests": ["ending_a_session_without_one_is_refused"]
+  },
+  {
+    "path": "supervisor/sidecar/lifecycle.blood",
+    "before": "life.state = .Draining(life.active_sessions())",
+    "after": "life.state = .Running(life.active_sessions())",
+    "tests": [
+      "draining_refuses_sessions_and_idle_reaping",
+      "draining_allows_live_sessions_to_finish_but_refuses_new_ones",
+      "starting_can_drain_when_shutdown_arrives_before_the_handshake"
+    ]
+  },
+  {
+    "path": "supervisor/sidecar/lifecycle.blood",
+    "before": ".Draining(_) => \"draining\"",
+    "after": ".Draining(_) => \"stopped\"",
+    "tests": ["lifecycle_state_spellings_are_stable"]
+  },
+  {
+    "path": "supervisor/sidecar/fields.blood",
+    "before": "SIDECAR_PROTOCOL_VERSION: u32 = 6",
+    "after": "SIDECAR_PROTOCOL_VERSION: u32 = 5",
+    "tests": ["request_frames_round_trip_through_ndjson"]
+  },
+  {
+    "path": "supervisor/sidecar/request_writer.blood",
+    "before": "writer.field_opt(\"mcpServers\", message.mcp_servers)",
+    "after": "writer.field_opt(\"servers\", message.mcp_servers)",
+    "tests": ["prompt_mcp_replacement_distinguishes_absent_and_empty_and_redacts_debug"]
+  },
+  {
+    "path": "supervisor/sidecar/events.blood",
+    "before": "w.field_bool(\"fatal\", fatal)",
+    "after": "w.field_bool(\"fatal\", !fatal)",
+    "tests": ["event_frames_round_trip_through_ndjson"]
+  },
+  {
+    "path": "supervisor/sidecar/events.blood",
+    "before": "w.field(\"event\", body)",
+    "after": "w.field(\"body\", body)",
+    "tests": ["runtime_events_pass_through_with_every_field"]
+  },
+  {
+    "path": "supervisor/sidecar/events.blood",
+    "before": "        .Unknown => fail tag_error(node, false)",
+    "after": "        .Unknown => .SessionStarted(text(node, \"sessionId\", 1)?)",
+    "tests": ["version_4_event_frames_are_refused"]
+  },
+  {
+    "path": "supervisor/sidecar/request_writer.blood",
+    "before": "writer.field_object(\"wslLocation\")",
+    "after": "writer.field_object(\"location\")",
+    "tests": ["wsl_location_round_trips_without_changing_local_frames"]
+  },
+  {
+    "path": "supervisor/sidecar/request_writer.blood",
+    "before": "writer.field_opt(\"contextSize\", start.context_size)",
+    "after": "writer.field_opt(\"size\", start.context_size)",
+    "tests": ["profile_environment_is_optional_and_redacted_from_diagnostics"]
+  },
+  {
+    "path": "supervisor/sidecar/request_writer.blood",
+    "before": "writer.field_str(\"type\", \"start_session\")",
+    "after": "writer.field_str(\"type\", \"startSession\")",
+    "tests": ["wire_frames_use_snake_case_tags_and_camel_case_fields"]
+  },
+  {
+    "path": "supervisor/sidecar/request_writer.blood",
+    "before": "w.field_opt(\"turnId\", turn_id)",
+    "after": "w.field(\"turnId\", turn_id)",
+    "tests": ["shutdown_and_optional_fields_use_the_compact_form"]
+  },
+  {
+    "path": "supervisor/sidecar/requests.blood",
+    "before": ".Shutdown => { check_record(node, 1)?; .Shutdown }",
+    "after": ".Shutdown => { check_record(node, 1)?; .EndSession(\"\") }",
+    "tests": [
+      "parsing_trims_surrounding_whitespace_and_newlines",
+      "unknown_fields_are_ignored_for_forward_compatibility"
+    ]
+  },
+  {
+    "path": "supervisor/sidecar/fields.blood",
+    "before": "if n > 4294967295 { fail invalid() }",
+    "after": "if n > 4294967295 { return 0 }",
+    "tests": ["malformed_and_unknown_frames_are_refused"]
+  },
+  {
+    "path": "supervisor/sidecar/lifecycle.blood",
+    "before": "\"no active sidecar session to end\"",
+    "after": "\"no sidecar session\"",
+    "tests": ["wire_errors_describe_the_problem"]
+  },
+  {
+    "path": "supervisor/sidecar/request_writer.blood",
+    "before": "w.field_u64(\"numTurns\", num_turns)\n        },\n        .CreateRevertAnchor",
+    "after": "w.field_u64(\"numTurns\", num_turns.saturating_add(1))\n        },\n        .CreateRevertAnchor",
+    "tests": ["interactive_rpc_and_request_frames_round_trip"]
+  },
+  {
+    "path": "supervisor/skills/scanner.blood",
+    "before": "dir.open_listed_dir(entry)",
+    "after": "dir.open_child_dir(entry.name, .Reject)",
+    "tests": ["native skill names keep POSIX colons and literal backslashes"]
+  },
+  {
+    "path": "supervisor/skills/scanner.blood",
+    "before": "listing.next_native()?",
+    "after": "listing.next()?",
+    "tests": ["native skill names keep POSIX colons and literal backslashes"]
+  },
+  {
+    "path": "supervisor/subagents/transcript.blood",
+    "before": "if end == 0 { return .None }",
+    "after": "if end == 0 && len == 0 { return .None }",
+    "tests": ["splice coordinates floor UTF-8 bytes and clip already evicted prefixes"]
+  }
+]

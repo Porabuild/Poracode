@@ -1,0 +1,107 @@
+namespace watch
+
+test "inotify separates moved halves and fails closed on truncated records" {
+    let folders = Folders { fd: -1 }
+    folders.names.insert(3, ["/root"])
+    let batch: Vec<u8> = [
+        3, 0, 0, 0, 64, 0, 0, 64, 4, 0, 0, 0, 4, 0, 0, 0, 97, 0, 0, 0,
+        3, 0, 0, 0, 128, 0, 0, 64, 4, 0, 0, 0, 4, 0, 0, 0, 98, 0, 0, 0
+    ]
+    let i: u64 = 0
+    let a = linux_record(mut folders, batch, mut i) ?? Event { kind: .Rescan }
+    let b = linux_record(mut folders, batch, mut i) ?? Event { kind: .Rescan }
+    assert a.kind == .RenamedFrom && a.paths == ["/root/a"]
+    assert b.kind == .RenamedTo && b.paths == ["/root/b"]
+    assert a.cookie == 4 && b.cookie == 4 && i == batch.len()
+    for cut in 1..20 {
+        let at: u64 = 0
+        assert linux_record(mut folders, batch[0..cut], mut at) is .Some(Event { kind: .Rescan, .. })
+        assert at == cut
+    }
+    i = 0
+    batch[16] = 255
+    assert linux_record(mut folders, batch, mut i) is .Some(Event { kind: .Rescan, .. })
+    batch[4] = 0
+    batch[5] = 64
+    i = 0
+    assert linux_record(mut folders, batch, mut i) is .Some(Event { kind: .Rescan, .. })
+    assert i == batch.len()
+}
+
+test "win32 notification offsets count bytes, and dropped names request a scan" {
+    provide { std.sys.Fs.Empty } {
+        let bytes: Vec<u8> = [
+            16, 0, 0, 0, 4, 0, 0, 0, 2, 0, 0, 0, 97, 0, 0, 0,
+            0, 0, 0, 0, 5, 0, 0, 0, 4, 0, 0, 0, 61, 216, 0, 222
+        ]
+        let data = Notifications { root: "C:/tree" }
+        data.bytes.push_bytes(bytes)
+        let from = decode_notification(mut data)
+        let to = decode_notification(mut data)
+        assert from.kind == .RenamedFrom && from.paths == ["C:/tree/a"]
+        assert to.kind == .RenamedTo && to.paths == ["C:/tree/😀"]
+        assert data.cursor == bytes.len()
+        data.cursor = 16
+        data.bytes.truncate(30)
+        assert decode_notification(mut data).need_rescan()
+        data.bytes.clear()
+        data.bytes.resize(86, 0)
+        data.cursor = 0
+        data.extended = true
+        let raw = data.bytes.slice_mut(0, 86)
+        raw[4] = 2
+        raw[56] = 16
+        raw[80] = 2
+        raw[84] = 122
+        let removed = decode_notification(mut data)
+        assert removed.kind == .RemovedFolder && removed.paths == ["C:/tree/z"]
+    }
+}
+
+test "platform loss flags always request a rescan" (seed: u64) {
+    let bits = (seed % 65536).to_u32() << 8
+    let dropped = translate(bits | std.sys.PAL_WATCH_DARWIN_KERNEL_DROPPED)
+    assert dropped.count > 0 && dropped.kinds[0] == .Rescan
+    let root = translate(bits | std.sys.PAL_WATCH_DARWIN_ROOT_CHANGED)
+    assert root.count > 0
+    if bits & std.sys.PAL_WATCH_DARWIN_ITEM_REMOVED != 0 {
+        assert root.kinds[0] is .RemovedFolder | .RemovedFile | .Removed
+    } else if bits & std.sys.PAL_WATCH_DARWIN_ITEM_RENAMED != 0 {
+        assert root.kinds[0] == .RenamedFrom
+    } else { assert root.kinds[0] == .Removed }
+    let created = translate(std.sys.PAL_WATCH_DARWIN_ITEM_CREATED | std.sys.PAL_WATCH_DARWIN_ITEM_IS_DIR)
+    assert created.count == 1 && created.kinds[0] == .AddedFolder
+}
+
+test "coalesced directory events preserve creation through removal" {
+    let flags = std.sys.PAL_WATCH_DARWIN_ITEM_CREATED | std.sys.PAL_WATCH_DARWIN_ITEM_IS_DIR |
+        std.sys.PAL_WATCH_DARWIN_ITEM_MODIFIED | std.sys.PAL_WATCH_DARWIN_ITEM_REMOVED |
+        std.sys.PAL_WATCH_DARWIN_ITEM_RENAMED
+    let state = Darwin { pending: translate(flags), path: "/app/src" }
+    let expected: Vec<Change> = [.AddedFolder, .Renamed, .Modified, .RemovedFolder]
+    for kind in expected {
+        let event = darwin_pending(mut state) ?? Event { kind: .Rescan }
+        assert event.kind == kind && event.paths == ["/app/src"]
+    }
+    assert darwin_pending(mut state).is_none()
+    assert translate(0x10).count == 0
+}
+
+test "inotify emits a combined rename only for the corresponding halves" {
+    let source = Linux { ep: -1, folders: Folders { fd: -1 }, records: [] }
+    let from = Event { kind: .RenamedFrom, paths: ["/root/a"], cookie: 19 }
+    let to = Event { kind: .RenamedTo, paths: ["/root/b"], cookie: 19 }
+    correlate(mut source, from)
+    correlate(mut source, Event { kind: .RenamedTo, paths: ["/root/unrelated"], cookie: 20 })
+    assert source.paired.is_none()
+    correlate(mut source, to)
+    let pair = source.paired.take() ?? Event { kind: .Rescan }
+    assert pair.kind == .RenamedBoth && pair.cookie == 19
+    assert pair.paths == ["/root/a", "/root/b"]
+    correlate(mut source, to)
+    assert source.paired.is_none()
+    correlate(mut source, from)
+    correlate(mut source, Event { kind: .Rescan })
+    correlate(mut source, to)
+    assert source.paired.is_none()
+}

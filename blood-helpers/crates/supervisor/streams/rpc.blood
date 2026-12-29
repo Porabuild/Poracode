@@ -1,0 +1,33 @@
+namespace streams
+
+// Transfer ownership of attachments into the JSON object. The standard
+// ObjectBuilder.push takes a borrowed Value and would clone each subtree.
+pub fn object(move fields: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let keys = std.buf.new<str>()
+    let values = std.buf.new<std.json.Value>()
+    keys.reserve(fields.len())
+    values.reserve(fields.len())
+    for item in move fields {
+        let (key, value) = move item
+        keys.push(move key)
+        values.push(move value)
+    }
+    .Object { keys, values }
+}
+
+pub fn request(id: std.json.Value, method: str, move params: std.json.Value) -> std.json.Value {
+    object([("jsonrpc", .Str("2.0")), ("id", id.clone()), ("method", .Str(method.clone())), ("params", params)])
+}
+
+pub fn notification(method: str, move params: std.json.Value) -> std.json.Value {
+    object([("jsonrpc", .Str("2.0")), ("method", .Str(method.clone())), ("params", params)])
+}
+
+pub fn success(id: std.json.Value, move result: std.json.Value) -> std.json.Value {
+    object([("jsonrpc", .Str("2.0")), ("id", id.clone()), ("result", result)])
+}
+
+pub fn error_response(id: std.json.Value, code: i64, message: str) -> std.json.Value {
+    let error = object([("code", std.json.Value.from_i64(code)), ("message", .Str(message.clone()))])
+    object([("jsonrpc", .Str("2.0")), ("id", id.clone()), ("error", error)])
+}

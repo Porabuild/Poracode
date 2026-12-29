@@ -1,0 +1,116 @@
+namespace codex
+
+test "resume_rejects_a_different_thread" {
+    let c = Client.new()
+    let h = Recorder {}
+    let _ = c.thread_resume(ThreadResume { thread_id: "expected" }, 0)?
+    let bad = try feed(mut c, r#"{"id":1,"result":{"thread":{"id":"other"}}}"#, mut h)
+    assert bad is .Err(.Invalid(detail)) && detail.contains("different thread id")
+}
+
+test "thread_resume_sends_exclude_turns_and_falls_back_on_legacy_servers" {
+    let c = Client.new()
+    let h = Recorder {}
+    let resume = ThreadResume { thread_id: "thread-resumed", cwd: .Some("/work/project"),
+        options: ThreadOptions { model: .Some("gpt-5"), approvals_reviewer: .Some("user") } }
+    let first = written(c.thread_resume(resume, 0)?)?
+    assert wire.string(first, "method") == "thread/resume"
+    assert first.get("params")?.get("excludeTurns")? == .Bool(true)
+    assert wire.string(first.get("params")?, "approvalsReviewer") == "user"
+    let fallback = written(feed(mut c, r#"{"id":1,"error":{"code":-32602,"message":"unknown field excludeTurns"}}"#, mut h)?)?
+    assert wire.string(fallback, "method") == "thread/resume"
+    assert wire.string(fallback.get("params")?, "approvalsReviewer") == "user"
+    assert fallback.get("params")?.get_view("excludeTurns").is_none()
+    let result = feed(mut c, r#"{"id":2,"result":{"thread":{"id":"thread-resumed"},"model":"gpt-5"}}"#, mut h)?
+    assert result.done is .Some(.Thread(t)) && t.thread_id == "thread-resumed" && t.model == .Some("gpt-5")
+}
+
+test "context_reload_discards_only_its_replay_and_restores_on_failure" {
+    let c = Client.new()
+    let h = Recorder {}
+    let current = ThreadResume { thread_id: "target", options: ThreadOptions { model: .Some("new") } }
+    let previous = ThreadResume { thread_id: "target", options: ThreadOptions { model: .Some("old") } }
+    let before = Notification.ThreadStarted { thread_id: "target", thread: wire.parse(r#"{"id":"target"}"#)? }
+    let earlier_bytes = "thread/started".len() + streams.json_size(wire.parse(r#"{"thread":{"id":"target"}}"#)?)
+    assert c.pending.push_back(before.clone(), earlier_bytes)
+    let unsub = written(c.reload_context_window(current, previous, 0)?)?
+    assert wire.string(unsub, "method") == "thread/unsubscribe"
+    let apply = written(feed(mut c, r#"{"id":1,"result":{}}"#, mut h)?)?
+    assert wire.string(apply, "method") == "thread/resume" && wire.string(apply.get("params")?, "model") == "new"
+    let replay = r#"{"method":"thread/started","params":{"thread":{"id":"target"}}}"#
+    let _ = feed(mut c, replay, mut h)?
+    let _ = feed(mut c, r#"{"method":"thread/started","params":{"thread":{"id":"other"}}}"#, mut h)?
+    let restore = written(feed(mut c, r#"{"id":2,"error":{"code":-32603,"message":"resume failed"}}"#, mut h)?)?
+    assert wire.string(restore, "method") == "thread/resume" && wire.string(restore.get("params")?, "model") == "old"
+    let barrier = written(feed(mut c, r#"{"id":3,"result":{"thread":{"id":"target"}}}"#, mut h)?)?
+    assert wire.string(barrier, "method") == "thread/read" && barrier.get("params")?.get("includeTurns")? == .Bool(false)
+    let _ = feed(mut c, replay, mut h)?
+    let result = feed(mut c, r#"{"id":4,"result":{}}"#, mut h)?
+    assert result.done is .Some(.Reloaded(false)) && c.pending_notifications() == 2
+    let other_bytes = "thread/started".len() + streams.json_size(wire.parse(r#"{"thread":{"id":"other"}}"#)?)
+    assert c.pending_bytes() == earlier_bytes + other_bytes
+    let at: u64 = 0
+    assert c.next_notification("", mut at, true, clock())? is .Event(n) && n == before
+    assert c.pending_bytes() == other_bytes
+    assert c.next_notification("", mut at, true, clock())? is .Event(.ThreadStarted { thread_id, .. }) && thread_id == "other"
+    assert c.pending_bytes() == 0
+}
+
+test "a fork preserves its anchor after a legacy fallback and accepts a new thread ID" {
+    let c = Client.new()
+    let h = Recorder {}
+    let input = ThreadResume { thread_id: "source" }
+    assert (try c.thread_fork(input, " ", 0)).is_err()
+    let first = written(c.thread_fork(input, "anchor", 0)?)?
+    assert wire.string(first, "method") == "thread/fork" && wire.string(first.get("params")?, "lastTurnId") == "anchor"
+    let retry = written(feed(mut c, r#"{"id":1,"error":{"code":-32602,"message":"UNKNOWN PARAMETER EXCLUDETURNS"}}"#, mut h)?)?
+    assert retry.get("params")?.get_view("excludeTurns").is_none() && wire.string(retry.get("params")?, "lastTurnId") == "anchor"
+    let finished = feed(mut c, r#"{"id":2,"result":{"thread":{"id":"copy"}}}"#, mut h)?
+    assert finished.done is .Some(.Thread(t)) && t.thread_id == "copy"
+}
+
+test "turn history uses bounded pages and refuses repeated cursors" {
+    let c = Client.new()
+    let h = Recorder {}
+    let query = written(c.recent_turn_ids("t", 350, 0)?)?
+    assert wire.string(query, "method") == "thread/turns/list"
+    let page = query.get("params")?
+    assert page.get("cursor")?.is_null() && page.get("limit")?.as_u64() == .Some(100)
+    assert wire.string(page, "itemsView") == "notLoaded" && wire.string(page, "sortDirection") == "desc"
+    let next = written(feed(mut c, r#"{"id":1,"result":{"data":[{"id":"2"}],"nextCursor":"after2"}}"#, mut h)?)?
+    assert wire.string(next.get("params")?, "cursor") == "after2"
+    let refused = try feed(mut c, r#"{"id":2,"result":{"data":[],"nextCursor":"after2"}}"#, mut h)
+    assert refused is .Err(.Invalid(detail)) && detail.contains("invalid cursor")
+    assert !c.busy()
+    let _ = c.recent_turn_ids("t", 2, 0)?
+    let _ = feed(mut c, r#"{"id":3,"result":{"data":[{"id":"newest"}],"nextCursor":"after"}}"#, mut h)?
+    let end = feed(mut c, r#"{"id":4,"result":{"data":[{"id":"older"}]}}"#, mut h)?
+    assert end.done is .Some(.Recent(ids)) && ids == ["newest", "older"]
+}
+
+test "turn history falls back to the last turns in reverse order exactly once" {
+    let c = Client.new()
+    let h = Recorder {}
+    let _ = c.recent_turn_ids("t", 2, 0)?
+    let request = written(feed(mut c, r#"{"id":1,"error":{"code":-32601}}"#, mut h)?)?
+    assert wire.string(request, "method") == "thread/read" && request.get("params")?.get("includeTurns")? == .Bool(true)
+    let result = feed(mut c, r#"{"id":2,"result":{"thread":{"turns":[{"id":"first"},{"id":"second"},{"id":"third"}]}}}"#, mut h)?
+    assert result.done is .Some(.Recent(ids)) && ids == ["third", "second"]
+}
+
+test "rollback, steer and config validation produce one request per valid operation" {
+    let c = Client.new()
+    let h = Recorder {}
+    assert (try c.thread_rollback("t", 0, 0)).is_err()
+    assert (try c.turn_steer("t", "u", " ", 0)).is_err()
+    let cfg = written(c.read_config("/tmp/project", 0)?)?
+    assert cfg.get("params")?.get("includeLayers")? == .Bool(false)
+    let _ = feed(mut c, r#"{"id":1,"result":{}}"#, mut h)?
+    let rollback = written(c.thread_rollback("t", 2, 0)?)?
+    assert rollback.get("params")?.get("numTurns")?.as_u64() == .Some(2)
+    let _ = feed(mut c, r#"{"id":2,"result":{}}"#, mut h)?
+    let steer = written(c.turn_steer("t", "u", "next", 0)?)?
+    let params = steer.get("params")?
+    assert wire.string(params, "expectedTurnId") == "u"
+    assert params.get("input")? == wire.parse(r#"[{"type":"text","text":"next"}]"#)?
+}

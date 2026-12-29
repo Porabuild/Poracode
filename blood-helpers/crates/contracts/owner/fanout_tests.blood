@@ -1,0 +1,38 @@
+namespace owner_contract
+
+test "one publisher can detach a full subscriber without affecting a live or new subscriber" {
+    let owner = supervisor.RuntimeEventBuffer.new(.{})
+    defer supervisor.RuntimeEventBuffer.close(move owner)
+    let fast = supervisor.RuntimeEventSubscription.new(.{})
+    defer supervisor.RuntimeEventSubscription.close(move fast)
+    {
+        let slow = supervisor.RuntimeEventSubscription.new(.{ max_pending_events_per_thread: 1 })
+        defer supervisor.RuntimeEventSubscription.close(move slow)
+        for index in 1..=2 {
+            let value = std.json.Value.from_u64(index)
+            owner.enqueue("topic", mut value)?
+            let batch = owner.drain_shared(1, 100)
+            defer Vec.drain_with(move batch) { move entry => supervisor.SharedRuntimeBatch.close(move entry) }
+            let shared = batch.view_linear()[0]
+            fast.offer(shared)?
+            if index == 1 { slow.offer(shared)? }
+            else { assert (try slow.offer(shared)) is .Err(.Backpressure { scope: .Thread, .. }) }
+            assert shared.read({ row => row.events[0].seq }) == index
+        }
+    }
+    let next = supervisor.RuntimeEventSubscription.new(.{})
+    defer supervisor.RuntimeEventSubscription.close(move next)
+    assert next.is_empty() && fast.pending_events() == 2 && fast.pending_bytes() == 2
+    for index in 1..=2 {
+        let .Some(delivery) = fast.take() else { assert false; return }
+        defer supervisor.SharedRuntimeBatch.close(move delivery)
+        let seq = delivery.read { row =>
+            assert row.thread_id == "topic"
+            assert row.events[0].event.as_u64() == .Some(index)
+            assert fast.pending_events() == 2 - index
+            row.events[0].seq
+        }
+        assert seq == index
+    }
+    assert fast.is_empty() && fast.pending_bytes() == 0
+}

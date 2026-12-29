@@ -1,0 +1,179 @@
+namespace streams
+
+pub const MAX_JSON_LINE_BYTES: u64 = 64 * 1024 * 1024 + 64 * 1024
+
+// An allocator can keep each outgrown block resident. Take fewer, larger
+// steps once a split line is big, then double to bound the unused tail.
+priv const LARGE_LINE: u64 = 256 * 1024
+priv const STEADY_LINE: u64 = 2 * 1024 * 1024
+// Payload caps are often powers of two. Leave room for the fields around
+// them, or the last few bytes cost one more block.
+priv const FIELD_ROOM: u64 = 64 * 1024
+
+@derive(Copy, Eq)
+pub enum Mode { Any, Object }
+
+@derive(Copy, Eq)
+pub enum ErrorKind { InvalidUtf8, Oversized, Malformed, Closed }
+
+pub struct LineError { pub kind: ErrorKind, pub line: str = "", pub message: str }
+
+// Only split lines use scratch space. A complete line in one read borrows
+// the caller's bytes. The next read invalidates the previous view.
+pub struct LineBuffer {
+    pub limit: u64 = MAX_JSON_LINE_BYTES,
+    priv tail: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv headroom: u64 = 0,
+    priv returned: bool = false
+}
+
+pub fn LineBuffer.new(limit: u64) -> LineBuffer { LineBuffer { limit } }
+
+// Reserve space before every split line. An owner can then wrap the line
+// in its own envelope and forward it without a second copy.
+pub fn LineBuffer.with_headroom(limit: u64, headroom: u64) -> LineBuffer { LineBuffer { limit, headroom } }
+
+pub fn LineBuffer.buffered_len(b: LineBuffer) -> u64 {
+    if b.returned { 0 } else { b.tail.len().saturating_sub(b.headroom) }
+}
+
+// Only completed lines can release their scratch. The mutable receiver
+// guarantees the caller has finished using the previous line's view.
+@budget(max_heap_allocs: 0)
+pub fn LineBuffer.reclaimable_bytes(b: LineBuffer) -> u64 {
+    if b.buffered_len() == 0 { b.tail.cap() } else { 0 }
+}
+
+pub fn LineBuffer.release_idle(mut b: LineBuffer, keep: u64) {
+    if b.reclaimable_bytes() <= keep { return }
+    b.tail = std.bytes.Bytes.new()
+    b.returned = false
+}
+
+priv fn LineBuffer.grow(mut b: LineBuffer, extra: u64) {
+    let need = b.tail.len() + extra
+    let cap = b.tail.cap()
+    if need <= cap || cap < LARGE_LINE { return }
+    let factor: u64 = if cap > STEADY_LINE { 2 } else { 4 }
+    let room = b.limit.saturating_add(b.headroom + 1)
+    let target = cap.saturating_mul(factor).saturating_add(FIELD_ROOM)
+    let next = std.bytes.Bytes.with_capacity(std.num.min(room, std.num.max(need, target)))
+    next.push_bytes(b.tail)
+    b.tail = next
+}
+
+pub fn LineBuffer.read(mut b: LineBuffer, chunk: [u8], mut at: u64, eof: bool)
+    -> Option<[u8]> from { b, chunk } fails { LineError } {
+    if b.returned { b.tail.clear(); b.returned = false }
+    let start = at
+    let lf = std.bytes.find_byte(chunk, start, chunk.len(), 10)
+    let end = if lf == chunk.len() { lf } else { lf + 1 }
+    if end - start > b.limit.saturating_sub(b.buffered_len()) {
+        fail LineError { kind: .Oversized, message: "JSONL line exceeds size limit" }
+    }
+    at = end
+    let complete = lf < chunk.len() || eof
+    if b.tail.is_empty() {
+        if start == end { return .None }
+        if complete { return .Some(chunk[start..end]) }
+        b.tail.resize(b.headroom, 0)
+    }
+    b.grow(end - start)
+    b.tail.push_bytes(chunk[start..end])
+    if !complete { return .None }
+    b.returned = true
+    .Some(b.tail.view_range(b.headroom, b.tail.len()))
+}
+
+// Whether the line from the last read lives here, not in the caller's chunk.
+pub fn LineBuffer.holds_line(b: LineBuffer) -> bool { b.returned }
+
+// Exchange the last split line for the owner's head, leaving head, line and
+// suffix contiguous in the owner's buffer. Return where the head starts.
+pub fn LineBuffer.wrap(mut b: LineBuffer, mut head: std.bytes.Bytes, suffix: u8) -> Option<u64> {
+    if !b.returned { return .None }
+    if head.len() > b.headroom {
+        head.push_bytes(b.tail.view_range(b.headroom, b.tail.len()))
+        head.push_byte(suffix)
+        b.tail.clear()
+        b.returned = false
+        return .Some(0)
+    }
+    let at = b.headroom - head.len()
+    b.tail.copy_from_slice(at, head.view_of(), 0, head.len())
+    b.tail.push_byte(suffix)
+    head.clear()
+    std.mem.swap(mut head, mut b.tail)
+    b.returned = false
+    .Some(at)
+}
+
+// Take back a drained buffer, so a burst alternates between two blocks.
+pub fn LineBuffer.recycle(mut b: LineBuffer, mut drained: std.bytes.Bytes) {
+    if drained.is_empty() && b.tail.is_empty() && drained.cap() > b.tail.cap() {
+        std.mem.swap(mut drained, mut b.tail)
+    }
+}
+
+pub fn encode_line(message: std.json.Value) -> std.bytes.Bytes {
+    let writer = std.json.Writer.new()
+    writer.value(message)
+    writer.newline()
+    writer.finish_bytes()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn blank(c: std.text.Char, mode: Mode) -> bool {
+    (mode == .Object && c == 65279) || std.text.is_whitespace(c)
+}
+
+// Drop wrapper banners before UTF-8 validation, as a wrapper may emit a
+// native-codepage diagnostic. Once an object begins, validate every byte.
+@budget(max_heap_allocs: 0)
+pub fn trimmed(bytes: [u8], mode: Mode) -> [u8] from { bytes } {
+    let start: u64 = 0
+    let end = bytes.len()
+    while start < end {
+        let c = std.bytes.decode_utf8_at(bytes, start) catch { std.Malformed { .. } => break }
+        if !blank(c.c, mode) { break }
+        start += c.len
+    }
+    if mode == .Object && (start == end || bytes[start] != 123) { return bytes[0..0] }
+    while end > start {
+        let i = end - 1
+        while i > start && end - i < 4 && (bytes[i] & 192) == 128 { i -= 1 }
+        let c = std.bytes.decode_utf8_at(bytes, i) catch { std.Malformed { .. } => break }
+        if i + c.len != end || !blank(c.c, mode) { break }
+        end = i
+    }
+    bytes[start..end]
+}
+
+pub fn decode_line(bytes: [u8], mode: Mode) -> Option<std.json.Value> fails { LineError } {
+    if bytes.len() > MAX_JSON_LINE_BYTES {
+        fail LineError { kind: .Oversized, message: "JSONL line exceeds size limit" }
+    }
+    let raw = trimmed(bytes, mode)
+    if raw.is_empty() { return .None }
+    if !std.bytes.is_valid_utf8(raw) {
+        fail LineError { kind: .InvalidUtf8, message: invalid_utf8(bytes) }
+    }
+    let value = parse_json(raw) catch {
+        bad => fail LineError { kind: .Malformed, line: std.text.from_utf8_lossy(raw),
+            message: wire.describe(raw, wire.syntax(raw, bad)) }
+    }
+    .Some(value)
+}
+
+// Consume at most the bytes supplied by the caller. Missing input and EOF
+// differ so an idle pipe is never mistaken for a closed one.
+pub fn LineBuffer.next(mut b: LineBuffer, chunk: [u8], mut at: u64, eof: bool, mode: Mode)
+    -> Option<std.json.Value> fails { LineError } {
+    loop {
+        let .Some(line) = b.read(chunk, mut at, eof)? else {
+            if eof { fail LineError { kind: .Closed, message: "stream closed" } }
+            return .None
+        }
+        if decode_line(line, mode)? is .Some(message) { return .Some(message) }
+    }
+}

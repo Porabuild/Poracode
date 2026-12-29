@@ -1,0 +1,184 @@
+namespace pi
+
+test "abort_writes_the_abort_command_without_an_id" {
+    let line = streams.encode_line(abort())
+    assert std.text.from_utf8_lossy(line) == "{\"type\":\"abort\"}\n"
+}
+
+test "abort_rejects_nothing_on_an_empty_stream" {
+    let client = PiClient.new()
+    assert wire.string(abort(), "type") == "abort"
+    assert client.closed(0, ignore_event)? is .Closed
+}
+
+test "next_event_returns_events_until_the_stream_closes" {
+    let client = PiClient.new()
+    let seen: Vec<PiEvent> = []
+    let _ = play(mut client, [r#"{"type":"agent_start"}"#, SETTLED], mut seen)?
+    assert seen.len() == 2
+    assert seen[0] is .Other { event_type, .. } && event_type == "agent_start"
+    assert seen[1] is .Other { event_type, .. } && event_type == "agent_settled"
+    assert client.closed(0, ignore_event)? is .Closed
+}
+
+test "a_command_pi_does_not_know_is_rejected_although_the_reply_has_no_id" {
+    let c = PiClient.new()
+    let _ = c.request("get_commands", .Null)?
+    let result = try c.receive_line(r#"{"type":"response","command":"get_commands","success":false,"error":"Unknown command: get_commands"}"#, 0, ignore_event)
+    assert result is .Err(.Rejected { message, .. }) && message == "Unknown command: get_commands"
+}
+
+test "pi_client.next_event_rejects_an_uncorrelated_response" {
+    let c = PiClient.new()
+    let result = try c.receive_line(ACCEPT, 0, ignore_event)
+    assert result is .Err(.InvalidMessage(message)) && message.contains("response")
+}
+
+test "prompt_rejects_an_empty_message_without_writing" {
+    let c = PiClient.new()
+    let result = try c.prompt("   ", [])
+    assert result is .Err(.InvalidMessage(message)) && message.contains("message")
+    assert c.idle() && c.next_id == 1
+}
+
+test "pi_client.malformed_json_lines_are_reported_with_the_offending_line" {
+    let c = PiClient.new()
+    let result = try c.receive_line("not json\n", 0, ignore_event)
+    assert result is .Err(.MalformedJson { line, .. }) && line == "not json"
+}
+
+test "a_closed_stream_is_reported_before_agent_end" {
+    let c = PiClient.new()
+    let _ = c.prompt("Ping", [])?
+    assert (try c.closed(0, ignore_event)) is .Err(.Closed)
+}
+
+test "session_stats_switch_session_and_abort_request_correlate_replies" {
+    let c = PiClient.new()
+    let stats = c.get_session_id()?
+    assert wire.string(stats, "type") == "get_session_stats"
+    let _ = c.receive_line(r#"{"type":"agent_start"}"#, 0, ignore_event)?
+    assert c.pending_count() == 1
+    let response = c.receive_line(r#"{"type":"response","id":"1","command":"get_session_stats","success":true,"data":{"sessionId":"pi-ses-1"}}"#, 0, ignore_event)?
+    assert response is .Command(.Some(data)) && session_id(data)? == "pi-ses-1"
+    let change = c.switch_session("/sessions/pi-ses-1.jsonl")?
+    assert wire.string(change, "type") == "switch_session"
+    assert wire.string(change, "sessionPath") == "/sessions/pi-ses-1.jsonl"
+    let _ = c.receive_line(r#"{"type":"response","id":"2","command":"switch_session","success":true}"#, 0, ignore_event)?
+    let stop = c.abort_request()?
+    assert wire.string(stop, "type") == "abort" && wire.string(stop, "id") == "3"
+    let _ = c.receive_line(r#"{"type":"response","id":"3","command":"abort","success":true}"#, 0, ignore_event)?
+    assert c.next_event() is .Some(.Other { event_type, .. }) && event_type == "agent_start"
+    let seen: Vec<PiEvent> = []
+    let _ = play(mut c, [r#"{"type":"response","command":"abort","success":true}"#], mut seen)?
+    assert seen.len() == 1 && seen[0] is .Other { event_type, .. } && event_type == "response"
+}
+
+test "pi out-of-band delivery preserves rejected steer details during a prompt" {
+    let c = PiClient.new()
+    let _ = c.prompt("help", [])?
+    assert c.oob_waiters.register("poracode-steer-1")
+    let seen: Vec<PiEvent> = []
+    let done = play(mut c, [
+        ACCEPT, r#"{"type":"response","id":"poracode-steer-1","success":false,"error":"stale command"}"#,
+        r#"{"type":"response","id":"poracode-steer-1","success":true}"#, END, SETTLED
+    ], mut seen)?
+    assert seen.len() == 2 && done is .Prompt(.Some(_))
+    assert c.oob_waiters.take("poracode-steer-1") is .Some(.Err(reason)) && reason == "stale command"
+}
+
+test "pi command buffer replays once and no unacknowledged settle completes a new prompt" {
+    let c = PiClient.new()
+    let _ = c.request("set_model", .Null)?
+    let _ = c.receive_line(SETTLED, 0, ignore_event)?
+    let _ = c.receive_line(r#"{"type":"response","id":"1","success":true}"#, 1, ignore_event)?
+    let _ = c.prompt("hello", [])?
+    let seen: Vec<PiEvent> = []
+    let outcome = play(mut c, [r#"{"type":"response","id":"2","success":true}"#, END, SETTLED], mut seen)?
+    assert seen.len() == 3 && outcome is .Prompt(.Some(_)) && c.pending_count() == 0
+}
+
+test "pi transport errors clear the command without reusing its id" {
+    let c = PiClient.new()
+    let _ = c.prompt("hello", [])?
+    assert c.transport_error("Broken pipe").describe() == "Pi RPC transport error: Broken pipe"
+    assert wire.string(c.prompt("retry", [])?, "id") == "2"
+}
+
+test "pi queued command notifications refuse overflow without discarding history" {
+    let c = PiClient.new()
+    let _ = c.request("get_commands", .Null)?
+    let event = streams.object([("type", .Str("agent_start"))])
+    for _ in 0..MAX_PENDING_EVENTS { let _ = c.receive(event.clone(), 0, ignore_event)? }
+    assert c.pending_count() == 16384
+    let result = try c.receive(move event, 0, ignore_event)
+    assert result is .Err(.InvalidMessage(reason)) && reason == "Pi pending event buffer exceeded limit"
+    assert c.pending_count() == 16384 && c.idle()
+}
+
+test "pi split command response does not swallow the next event" (seed: u64) {
+    let c = PiClient.new()
+    let _ = c.get_session_id()?
+    let reply = "{\"type\":\"response\",\"id\":\"1\",\"success\":true,\"data\":{\"sessionId\":\"α\"}}\n"
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(reply)
+    let n = bytes.len()
+    bytes.push_str(END)
+    let cut = seed % n
+    let at: u64 = 0
+    let first = c.pump(bytes.view_range(0, cut), mut at, false, 0, ignore_event)?
+    assert first is .Waiting && at == cut
+    at = 0
+    let ack = c.pump(bytes.view_range(cut, bytes.len()), mut at, true, 0, ignore_event)?
+    assert ack is .Command(.Some(data)) && session_id(data)? == "α" && at == n - cut
+    let seen = false
+    let _ = c.pump(bytes.view_range(cut, bytes.len()), mut at, true, 0) { event => seen = event is .AgentEnd(_) }?
+    assert seen && at == bytes.len() - cut
+    assert c.pump(bytes.view_range(cut, bytes.len()), mut at, true, 0, ignore_event)? is .Closed
+}
+
+test "pi structured rejection text follows serde field order and number spelling" {
+    let c = PiClient.new()
+    let _ = c.prompt("test", [])?
+    let frame = r#"{"type":"response","id":"1","success":false,"error":{"z":4,"a":-0,"b":1.00}}"#
+    let outcome = try c.receive_line(frame, 0, ignore_event)
+    assert outcome is .Err(.Rejected { message, .. }) && message == r#"{"a":-0.0,"b":1.0,"z":4}"#
+}
+
+test "pi command backlog charges complete wire frames and refuses aggregate overflow" {
+    let c = PiClient.new()
+    let first = "  {\"type\":\"agent_start\"}\n"
+    let second = "{\"type\":\"agent_end\"}\n"
+    c.pending = streams.Backlog.with_limits<PiEvent>(5, first.len() + second.len())
+    let _ = c.get_session_id()?
+    let _ = c.receive_line(first, 0, ignore_event)?
+    let at = 0u64
+    let bytes: [u8] = second
+    let _ = c.pump(bytes[0..6], mut at, false, 1, ignore_event)?
+    assert c.pending.used() == first.len()
+    at = 0
+    let _ = c.pump(bytes[6..bytes.len()], mut at, false, 1, ignore_event)?
+    assert c.pending.used() == first.len() + second.len()
+    let overflow = try c.receive_line(first, 2, ignore_event)
+    assert overflow is .Err(.InvalidMessage(reason)) && reason.contains("buffer exceeded")
+    assert c.idle() && c.pending_count() == 2
+    assert c.next_event() is .Some(.Other { event_type, .. }) && event_type == "agent_start"
+    assert c.pending.used() == second.len()
+    assert c.next_event() is .Some(.AgentEnd(_)) && c.pending.used() == 0
+}
+
+test "pi decoded notifications release their charge when a prompt replays them" {
+    let c = PiClient.new()
+    let data = streams.object([("type", .Str("custom")), ("payload", .Str("α\n"))])
+    let size = data.encode().len()
+    c.pending = streams.Backlog.with_limits<PiEvent>(4, size)
+    let _ = c.get_session_id()?
+    let _ = c.receive(data.clone(), 1, ignore_event)?
+    assert c.pending.used() == size
+    assert (try c.receive(move data, 2, ignore_event)).is_err()
+    let _ = c.prompt("again", [])?
+    let seen: Vec<PiEvent> = []
+    let _ = play(mut c, [r#"{"type":"response","id":"2","success":true}"#, END, SETTLED], mut seen)?
+    assert seen.len() == 3 && seen[0] is .Other { event_type, .. } && event_type == "custom"
+    assert c.pending.used() == 0 && c.pending_count() == 0
+}

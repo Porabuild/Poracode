@@ -1,0 +1,12 @@
+namespace muse
+
+// MSP requires an explicit protocol version, treats a null id as absent
+// and accepts empty method names. Non-notifications go through classify().
+pub fn notification_class(node: std.json.DocNode) -> Option<str> {
+    if !node.is_object() { return .None }
+    let version = node.get("jsonrpc")?
+    if !std.bytes.eq(version.raw_bytes(), r#""2.0""#) { return .None }
+    if node.get("id") is .Some(id) && !id.is_null() { return .None }
+    if !node.get("method")?.is_str() { return .None }
+    .Some("notification")
+}

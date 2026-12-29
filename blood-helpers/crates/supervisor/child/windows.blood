@@ -1,0 +1,69 @@
+namespace provider_child
+
+@budget(max_heap_allocs: 0)
+pub fn Exit.from_windows(code: u32) -> Exit {
+    let n = code.to_i64()
+    .Code(if n > 2147483647 { n - 4294967296 } else { n })
+}
+
+priv fn win_error(status: i64) -> std.sys.IoError {
+    let kind: std.sys.IoKind = match status {
+        -2 | -3 => .NotFound,
+        -5 => .Denied,
+        -109 | -232 | -233 => .BrokenPipe,
+        -267 => .NotDir,
+        -121 => .TimedOut,
+        _ => .Invalid
+    }
+    std.sys.io(kind, "")
+}
+
+// Match the executor's counted UTF-8 argument format and its Windows argv
+// quoting. The job name is empty because a supervisor job is never reopened.
+priv fn encode(cmd: std.sys.Command, env: Vec<str>) -> std.bytes.Bytes fails { std.sys.IoError } {
+    if cmd.program.is_empty() || cmd.program.contains("\"") { fail std.sys.io(.Invalid, "") }
+    let data = std.bytes.Bytes.with_capacity(1024)
+    data.push_byte(0)
+    field(mut data, cmd.cwd)?
+    field(mut data, cmd.program)?
+    for arg in cmd.args { field(mut data, arg)? }
+    for entry in env {
+        let split = entry.find("=") catch { NotFound { .. } => fail std.sys.io(.Invalid, "") }
+        if split == 0 { fail std.sys.io(.Invalid, "") }
+        field(mut data, entry[0..split])?
+        field(mut data, entry[split + 1..entry.len()])?
+    }
+    data
+}
+
+priv fn win_launch(cmd: std.sys.Command, streams: Streams) -> i64 needs { Native } fails { std.sys.IoError } {
+    let mode: u8 = match streams { .InheritErrors => 0, .Capture => 1, .Probe => 2 }
+    let handle = if cmd.env is .Some(env) {
+        Native.launch(encode(cmd, env)?, cmd.args.len() + 1, env.len(), mode, 0)
+    } else {
+        if streams != .Probe { fail std.sys.io(.Invalid, "") }
+        Native.launch(encode(cmd, [])?, cmd.args.len() + 1, 0, mode, 1)
+    }
+    if handle <= 0 { fail win_error(handle) }
+    handle
+}
+
+priv fn win_read(job: i64, errors: bool, mut out: std.bytes.Bytes, wait_ns: u64) -> u64
+    needs { Native } fails { std.sys.IoError } {
+    let stderr: u8 = if errors { 1 } else { 0 }
+    let ms = std.num.min(25u64, wait_ns.saturating_add(999999) / 1000000)
+    let available = Native.peek(job, stderr, ms.to_u32())
+    if available < 0 { fail win_error(available) }
+    if available == 0 { return 0 }
+    let start = out.len()
+    let limit: u64 = if errors { 8192 } else { 65536 }
+    let end = start + std.num.min(limit, available.to_u64())
+    out.resize(end, 0)
+    let n = Native.read(job, stderr, mut out.slice_mut(start, end))
+    if n < 0 {
+        out.resize(start, 0)
+        fail win_error(n)
+    }
+    out.resize(start + n.to_u64(), 0)
+    n.to_u64()
+}

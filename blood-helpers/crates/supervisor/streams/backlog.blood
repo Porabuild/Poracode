@@ -1,0 +1,65 @@
+namespace streams
+
+// The JSON writer advances its cursor by the full required size even when
+// started at the end of the destination. Keep the original number spelling.
+@budget(max_heap_allocs: 0)
+pub fn json_size(value: std.json.Value) -> u64 {
+    let sink = [0u8; 1]
+    let length = 1u64
+    std.Json.to_json(value, mut sink, mut length)
+    length - 1
+}
+
+// Decoded notifications may outlive their input frame. Keep the byte charge
+// with each entry until replay, discard or cancellation releases the entry.
+pub struct Backlog<T> {
+    priv queue: std.VecDeque<(T, u64)>,
+    priv max_items: u64,
+    priv max_bytes: u64,
+    priv bytes: u64 = 0
+}
+
+pub fn Backlog.new<T>(max_items: u64) -> Backlog<T> {
+    Backlog.with_limits<T>(max_items, MAX_JSON_LINE_BYTES)
+}
+
+pub fn Backlog.with_limits<T>(max_items: u64, max_bytes: u64) -> Backlog<T> {
+    Backlog { queue: std.VecDeque.new<(T, u64)>(), max_items, max_bytes }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Backlog.len<T>(q: Backlog<T>) -> u64 { q.queue.len() }
+
+@budget(max_heap_allocs: 0)
+pub fn Backlog.used<T>(q: Backlog<T>) -> u64 { q.bytes }
+
+@budget(max_heap_allocs: 0)
+pub fn Backlog.is_empty<T>(q: Backlog<T>) -> bool { q.queue.is_empty() }
+
+@budget(max_heap_allocs: 0)
+pub fn Backlog.front_bytes<T>(q: Backlog<T>) -> u64 {
+    if q.queue.front() is .Some(entry) { entry.1 } else { 0 }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Backlog.can_fit<T>(q: Backlog<T>, bytes: u64) -> bool {
+    q.len() < q.max_items && bytes <= q.max_bytes - q.bytes
+}
+
+pub fn Backlog.push_back<T>(mut q: Backlog<T>, move item: T, bytes: u64) -> bool {
+    if !q.can_fit(bytes) { return false }
+    q.bytes += bytes
+    q.queue.push_back((item, bytes))
+    true
+}
+
+pub fn Backlog.pop_front<T>(mut q: Backlog<T>) -> Option<T> {
+    let (item, bytes) = q.queue.pop_front()?
+    q.bytes -= bytes
+    .Some(item)
+}
+
+pub fn Backlog.clear<T>(mut q: Backlog<T>) {
+    q.queue.clear()
+    q.bytes = 0
+}

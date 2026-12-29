@@ -1,0 +1,195 @@
+namespace terminal
+
+@derive(Eq)
+pub enum OscEvent {
+    Title { code: u8, text: str },
+    Cwd(str),
+    Notification { code: u16, title: str, body: str, payload: Option<str> },
+    Shell { code: u16, event: OscShellEvent },
+    ProgramStatus { code: u16, state: OscProgramState, kind: Option<str>, app: Option<str> }
+}
+
+@derive(Eq)
+pub enum OscShellEvent {
+    PromptStart,
+    PromptEnd,
+    CommandPreExec,
+    CommandFinished(Option<i32>),
+    CommandLine { command: str, nonce: Option<str> },
+    Property { key: str, value: str }
+}
+
+@derive(Copy, Eq)
+pub enum OscProgramState { Idle, Working, Blocked, Done, Error, Clear }
+
+pub fn OscProgramState.as_str(state: OscProgramState) -> str {
+    match state {
+        .Idle => "idle", .Working => "working", .Blocked => "blocked",
+        .Done => "done", .Error => "error", .Clear => "clear"
+    }
+}
+
+priv fn present(move s: str) -> Option<str> { if s.is_empty() { .None } else { .Some(s) } }
+
+priv fn pair(text: str, sep: u8) -> (view str, view str) from { text } {
+    let at = std.bytes.find_byte(text, 0, text.len(), sep)
+    let rest = if at < text.len() { at + 1 } else { at }
+    (text[..at], text[rest..])
+}
+
+// OSC 633 interprets each hex escape as a scalar, including 80..ff.
+priv fn osc_argument(text: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let slash = std.bytes.find_byte(text, at, text.len(), 92)
+        out.push(text[at..slash])
+        if slash == text.len() { break }
+        at = slash + 1
+        if at < text.len() && text.byte(at) == 92 { at += 1 }
+        else if at + 2 < text.len() && text.byte(at) == 120
+            && std.enc.hex_nibble(text.byte(at + 1)) is .Some(hi)
+            && std.enc.hex_nibble(text.byte(at + 2)) is .Some(lo) {
+            out.push_scalar((hi * 16 + lo).to_u32())
+            at += 3
+            continue
+        }
+        out.push("\\")
+    }
+    out
+}
+
+priv fn leading_decimal(s: str) -> Option<i32> {
+    let text = wire.trim(s)
+    let negative = text.starts_with("-")
+    let at: u64 = if negative || text.starts_with("+") { 1 } else { 0 }
+    let mag: i64 = 0
+    let pos = at
+    while pos < text.len() && std.text.is_ascii_digit(text.byte(pos)) {
+        mag = mag * 10 + (text.byte(pos) - 48).to_i64()
+        if mag > 2147483647 { return .None }
+        pos += 1
+    }
+    if pos == at { return .None }
+    .Some(if negative { 0 - mag.to_i32() } else { mag.to_i32() })
+}
+
+priv fn shell_marker(code: u16, payload: str) -> Option<OscEvent> {
+    let (marker, rest) = pair(payload, 59)
+    let event: OscShellEvent = match marker {
+        "A" => .PromptStart, "B" => .PromptEnd, "C" => .CommandPreExec,
+        "D" => .CommandFinished(leading_decimal(rest)),
+        "E" if code == 633 => {
+            let (command, nonce) = pair(rest, 59)
+            .CommandLine { command: osc_argument(command), nonce: present(nonce.to_owned()) }
+        },
+        "P" if code == 633 => {
+            let (key, value) = pair(rest, 61)
+            if key.is_empty() || key.len() == rest.len() { return .None }
+            .Property { key: key.to_owned(), value: osc_argument(value) }
+        },
+        _ => return .None
+    }
+    .Some(.Shell { code, event })
+}
+
+priv fn program_status(payload: str) -> Option<OscEvent> {
+    let state: Option<OscProgramState> = .None
+    let kind: Option<str> = .None
+    let app: Option<str> = .None
+    for field in std.text.split_views(payload, ":") {
+        let (key, value) = pair(field, 61)
+        if key.len() == field.len() { continue }
+        match key {
+            "state" => {
+                state = match value {
+                    "idle" => .Some(.Idle), "working" => .Some(.Working), "blocked" => .Some(.Blocked),
+                    "done" => .Some(.Done), "error" => .Some(.Error), "clear" => .Some(.Clear), _ => .None
+                }
+            },
+            "kind" => { kind = present(value.to_owned()) },
+            "app" => { app = present(value.to_owned()) },
+            _ => {}
+        }
+    }
+    let .Some(value) = state else { return .None }
+    .Some(.ProgramStatus { code: 7501, state: value, kind, app })
+}
+
+// The reference bounds the depth of a value, including scalar leaves. A
+// container at depth 64 is legal only if empty. Skip strings so braces in a
+// quoted message cannot influence the count. The caller has validated syntax.
+priv fn depth_allowed(bytes: [u8]) -> bool {
+    if bytes.len() < 130 { return true }
+    let depth: u64 = 0
+    let at: u64 = 0
+    while at < bytes.len() {
+        let c = bytes[at]
+        if c == 34 {
+            let .Some(span) = std.json.scan_string_span(bytes, at, .Replace) else { return false }
+            at = span.end
+            continue
+        }
+        if c == 123 || c == 91 {
+            if depth == 64 {
+                let next = std.json.skip_ws(bytes, at + 1)
+                if next >= bytes.len() || (bytes[next] != 93 && bytes[next] != 125) { return false }
+            }
+            depth += 1
+        } else if c == 125 || c == 93 { depth -= 1 }
+        at += 1
+    }
+    true
+}
+
+// Syntax only. Preserve original whitespace, number spellings and escapes,
+// including lone surrogate escapes. No DOM is needed for notifications.
+priv fn json_object(bytes: [u8]) -> bool {
+    let at = std.json.skip_ws(bytes, 0)
+    if at == bytes.len() || bytes[at] != 123 { return false }
+    if (try std.json.skip_value(bytes, mut at)).is_err() { return false }
+    std.json.skip_ws(bytes, at) == bytes.len() && depth_allowed(bytes)
+}
+
+priv fn notification(code: u16, move title: str, move body: str) -> Option<OscEvent> {
+    let payload: Option<str> = if json_object(body) { .Some(body.clone()) } else { .None }
+    .Some(.Notification { code, title, body, payload })
+}
+
+priv fn kitty(payload: str) -> Option<OscEvent> {
+    let parts = std.text.split_views(payload, ";")
+    for i in 0..parts.len() {
+        let part = parts[parts.len() - 1 - i]
+        if !part.starts_with("p=") { continue }
+        let rest = part[2..]
+        let (kind, data) = pair(rest, 58)
+        if kind.len() == rest.len() { return if rest.is_empty() { .None } else { notification(99, "", rest.clone()) } }
+        if data.is_empty() { return .None }
+        return if kind == "title" { notification(99, data.to_owned(), "") } else { notification(99, "", data.to_owned()) }
+    }
+    .None
+}
+
+priv fn parse_osc(body: str) -> Option<OscEvent> {
+    let (code, payload) = pair(body, 59)
+    if code.len() == body.len() { return .None }
+    match code {
+        "0" | "2" => .Some(.Title { code: if code == "0" { 0 } else { 2 }, text: payload.to_owned() }),
+        "7" => {
+            if !payload.starts_with("file://") { return .Some(.Cwd(payload.to_owned())) }
+            let rest = payload[7..]
+            let slash = rest.find("/") ?? 0
+            .Some(.Cwd(rest[slash..].clone()))
+        },
+        "9" => notification(9, "", payload.to_owned()),
+        "99" => kitty(payload),
+        "777" if payload.starts_with("notify;") => {
+            let (title, text) = pair(payload[7..], 59)
+            notification(777, title.to_owned(), text.to_owned())
+        },
+        "133" => shell_marker(133, payload),
+        "633" => shell_marker(633, payload),
+        "7501" => program_status(payload),
+        _ => .None
+    }
+}

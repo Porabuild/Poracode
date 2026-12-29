@@ -1,0 +1,231 @@
+namespace router
+
+// Make a partial line available and close only stdout. The next OS read
+// must see EOF. Input stays writable so we can exercise the ordering of a
+// previously accepted write or an RPC expiry and the terminal parse error.
+priv fn partial(pipe: std.r#test.TempDir, mode: str) -> provider_transport.Running<Protocol>
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.os.Libc, provider_child.Native }
+    fails { std.sys.IoError, wire.Invalid, supervisor.AdmissionError } {
+    let source = r#"printf '{'; exec 1>&-; cat >/dev/null"#
+    let spec = admitted(pipe.path(), source, "")?
+    let Binding { profile, protocol } = bind(mode)?
+    provider_transport.Running.open(spec, move profile, move protocol, .{}, 0)?
+}
+
+priv fn await_partial(mut r: provider_transport.Running<Protocol>)
+    needs { std.sys.Process, std.sys.Clock, std.sys.ProcSys, provider_child.Native }
+    fails { std.sys.IoError, wire.Invalid } {
+    let start = wire.milliseconds()
+    while wire.milliseconds() - start < 3000 {
+        if r.poll(0)? { return }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+    fail wire.Invalid { reason: "missing initial JSONL fragment" }
+}
+
+priv fn expect_partial(mut r: provider_transport.Running<Protocol>)
+    needs { std.sys.Process, std.sys.Clock, std.sys.ProcSys, provider_child.Native }
+    fails { std.sys.IoError } {
+    let start = wire.milliseconds()
+    while wire.milliseconds() - start < 3000 {
+        let _ = r.poll(50) catch {
+            wire.Invalid { reason } => {
+                assert reason == "provider closed with a partial JSONL frame"
+                return
+            },
+            other => fail other
+        }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+    assert false
+}
+
+@target(os: "macos", os: "linux")
+test "a committed write receipt precedes a later input error" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live,
+        std.os.Libc, std.sys.ProcSys, provider_child.Native } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let r = partial(tmp, "acp")?
+        defer provider_transport.Running.close(move r)
+        await_partial(mut r)?
+        let command = wire.parse(r#"{"kind":"writeJson","writeId":1,"data":{"id":1,"method":"probe"}}"#)?
+        r.command(move command, 0)?
+        assert r.poll(1)?
+        let rows = events(r.output())?
+        assert rows.len() == 1 && wire.string(rows[0], "kind") == "written"
+        r.clear_output()
+        expect_partial(mut r)?
+    }
+}
+
+@target(os: "macos", os: "linux")
+test "an expiry advances even when the host still owes an output drain" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live,
+        std.os.Libc, std.sys.ProcSys, provider_child.Native } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let r = partial(tmp, "codex")?
+        defer provider_transport.Running.close(move r)
+        await_partial(mut r)?
+        let command = wire.parse(r#"{"kind":"rpcCall","channelId":"thread","callId":"id","timeoutMs":50,"data":{"id":"id","method":"probe"}}"#)?
+        r.command(move command, 0)?
+        assert r.next_deadline() == .Some(50)
+        assert r.poll(50)?
+        let rows = events(r.output())?
+        assert rows.len() == 2 && wire.string(rows[0], "kind") == "rpcAccepted"
+        assert wire.string(rows[1], "kind") == "rpcFailure" && r.next_deadline().is_none()
+        r.clear_output()
+        expect_partial(mut r)?
+    }
+}
+
+@target(os: "macos", os: "linux")
+test "stdinEnd reaches a child even while its output is held" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live,
+        std.os.Libc, std.sys.ProcSys, provider_child.Native } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let marker = tmp.join("closed")?
+        let spec = admitted(tmp.path(), r#"printf ready; cat >/dev/null; printf ok > "$1""#, marker)?
+        let Binding { profile, protocol } = bind("one-shot")?
+        let child = provider_transport.Running.open(spec, move profile, move protocol, .{}, 0)?
+        defer provider_transport.Running.close(move child)
+        await_partial(mut child)?
+        let held = child.output().len()
+        assert held > 0
+        child.command(wire.parse(r#"{"kind":"stdinEnd"}"#)?, 1)?
+        // This child cannot exit until we close stdin. Its stdout frame
+        // stays committed, so the sole possible progress is sending EOF.
+        assert child.poll(1)? && child.output().len() == held
+        let _ = finish(mut child, wire.milliseconds() + 3000)?
+        assert child.done() && std.sys.Fs.read_text(marker)? == "ok"
+    }
+}
+
+priv fn observed_eof(marker: str) -> bool needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let until = wire.milliseconds() + 3000
+    while wire.milliseconds() < until {
+        if std.sys.Fs.exists(marker)? { return true }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+    false
+}
+
+priv fn expired_write(mode: str, data: str) -> Vec<u8>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.os.Libc, std.sys.ProcSys, provider_child.Native }
+    fails { std.sys.IoError, std.json.Bad, wire.Invalid, supervisor.AdmissionError } {
+    let tmp = std.r#test.TempDir.new()?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let marker = tmp.join("sent")?
+    let spec = admitted(tmp.path(), r#"cat > pending; mv pending "$1""#, marker)?
+    let Binding { profile, protocol } = bind(mode)?
+    let child = provider_transport.Running.open(spec, move profile, move protocol, .{}, 0)?
+    defer provider_transport.Running.close(move child)
+    child.command(wire.parse("{\"kind\":\"writeJson\",\"writeId\":1,\"data\":$data}")?, 0)?
+    assert child.next_deadline() == .Some(1) && child.poll(1)?
+    let timed = events(child.output())?
+    assert timed.len() == 1 && wire.string(timed[0], "classification") == "response"
+    assert wire.string(wire.field(timed[0], "raw"), "id") == "a"
+    // Hold the timeout frame. The first turn must retire the stale write,
+    // the second must deliver EOF without waiting for the host to read.
+    child.command(wire.parse(r#"{"kind":"stdinEnd"}"#)?, 2)?
+    assert child.poll(2)? && child.poll(3)?
+    assert observed_eof(marker)?
+    let held = events(child.output())?
+    assert held.len() == 2 && held[0] == timed[0] && wire.string(held[1], "kind") == "written"
+    assert wire.field(held[1], "writeId").as_u64() == .Some(1)
+    child.clear_output()
+    let result = events(finish(mut child, wire.milliseconds() + 3000)?)?
+    assert child.done() && result.len() == 1 && wire.string(result[0], "kind") == "exit"
+    std.sys.Fs.read(marker)?
+}
+
+@target(os: "macos", os: "linux")
+test "an expired queued prompt never reaches the agent" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live,
+        std.os.Libc, std.sys.ProcSys, provider_child.Native } {
+        let data = r#"{"pi":"request","requestId":"a","timeoutMs":1,"message":{"type":"prompt"}}"#
+        assert expired_write("pi", data)?.is_empty()
+    }
+}
+
+@target(os: "macos", os: "linux")
+test "an expired queued handshake never reaches the agent" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live,
+        std.os.Libc, std.sys.ProcSys, provider_child.Native } {
+        let data = r#"{"msp":"request","requestId":"a","timeoutMs":1,"method":"initialize"}"#
+        assert expired_write("muse", data)?.is_empty()
+    }
+}
+
+@target(os: "macos", os: "linux")
+test "expiry cannot cut a partially accepted JSON line in half" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live,
+        std.os.Libc, std.sys.ProcSys, provider_child.Native } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let marker = tmp.join("sent")?
+        let spec = admitted(tmp.path(), r#"while [ ! -f release ]; do sleep 0.01; done; cat > "$1""#, marker)?
+        let Binding { profile, protocol } = bind("pi")?
+        let child = provider_transport.Running.open(spec, move profile, move protocol, .{}, 0)?
+        defer provider_transport.Running.close(move child)
+        let text = std.text.repeat("x", 2 * 1024 * 1024)
+        let message = streams.object([("type", .Str("prompt")), ("message", .Str(text.clone()))])
+        let data = streams.object([("pi", .Str("request")), ("requestId", .Str("a")),
+            ("timeoutMs", std.json.Value.from_u64(1)), ("message", message)])
+        child.command(streams.object([("kind", .Str("writeJson")), ("writeId", std.json.Value.from_u64(1)), ("data", data)]), 0)?
+        assert child.poll(0)? && child.output().is_empty()
+        assert child.poll(1)? && events(child.output())?.len() == 1
+        child.clear_output()
+        child.command(wire.parse(r#"{"kind":"stdinEnd"}"#)?, 2)?
+        std.sys.Fs.write(tmp.join("release")?, b"ready")?
+        let result = events(finish(mut child, wire.milliseconds() + 3000)?)?
+        assert child.done() && result.len() == 2 && wire.string(result[0], "kind") == "written"
+        let expected = streams.object([("type", .Str("prompt")), ("message", .Str(text)), ("id", .Str("a"))])
+        assert std.bytes.eq(std.sys.Fs.read(marker)?, streams.encode_line(expected))
+    }
+}
+
+test "a departed leader cannot leave silent pipes open indefinitely" {
+    let Binding { profile, protocol } = bind("one-shot")?
+    let s = provider_transport.Session.new(move profile, .{ timeout_ms: .Some(50) }, 0)
+    s.exited(.Code(0), 1)
+    assert s.next_deadline(protocol) == .Some(3001)
+    assert s.tick(mut protocol, 3000)? == .None && !s.done()
+    assert (try s.tick(mut protocol, 3001)) is .Err(wire.Invalid { reason }) && reason.contains("pipes")
+}
+
+test "periodic descendant output cannot keep a timed command alive" {
+    let Binding { profile, protocol } = bind("one-shot")?
+    let s = provider_transport.Session.new(move profile, .{ timeout_ms: .Some(50) }, 0)
+    s.exited(.Code(0), 1)
+    for now in [1u64, 1000, 2000, 3000, 3049] {
+        s.stderr("x", false)?
+        assert s.tick(mut protocol, now)? == .None && !s.done()
+        s.clear_output()
+    }
+    assert s.next_deadline(protocol) == .Some(3050)
+    s.stderr("y", false)?
+    assert (try s.tick(mut protocol, 3050)) is .Err(wire.Invalid { reason }) && reason.contains("pipes")
+    assert events(s.output())?.len() == 1 && !s.done()
+}
+
+test "host backpressure and partial input pause the post-exit pipe deadline" {
+    let Binding { profile, protocol } = bind("acp")?
+    let s = provider_transport.Session.new(move profile, .{}, 0)
+    s.exited(.Code(0), 0)
+    let at = 0u64
+    s.stdout(mut protocol, "{", mut at, false, 2999)?
+    assert s.tick(mut protocol, 3000)? == .None
+    assert s.next_deadline(protocol) == .Some(6000)
+    s.stderr("queued", false)?
+    assert s.tick(mut protocol, 9000)? == .None && s.next_deadline(protocol).is_none()
+    s.clear_output()
+    assert s.tick(mut protocol, 12000)? == .None && s.next_deadline(protocol) == .Some(15000)
+    at = 0
+    s.stdout(mut protocol, "}\n", mut at, true, 12001)?
+    s.stderr("", true)?
+    assert s.tick(mut protocol, 12001)? == .None && s.done()
+    assert s.next_deadline(protocol).is_none()
+}

@@ -1,0 +1,75 @@
+namespace acp
+
+pub struct SessionOpenOutcome {
+    pub session_id: str,
+    pub raw: std.json.Value
+}
+
+// Lend the optional fields instead of copying configuration trees a second time.
+pub fn SessionOpenOutcome.modes(o: SessionOpenOutcome) -> Option<view std.json.Value> from { o } {
+    o.raw.get_view("modes")
+}
+
+pub fn SessionOpenOutcome.config_options(o: SessionOpenOutcome) -> Option<view std.json.Value> from { o } {
+    o.raw.get_view("configOptions")
+}
+
+pub struct PromptResponse {
+    pub stop_reason: str,
+    pub usage: std.json.Value = .Null,
+    pub meta: std.json.Value = .Null
+}
+
+priv fn open_outcome(kind: Call, requested: str, move raw: std.json.Value) -> SessionOpenOutcome fails { ClientError } {
+    let id = ""
+    if kind == .New {
+        let context = "invalid ACP session/new response"
+        record(raw, "NewSessionResponse", 1, 1, context)?
+        id = member_text(raw, "sessionId", 0, context)?
+        end_record(raw, 1, context)?
+    } else {
+        let method = if kind == .Load { "session/load" } else { "session/resume" }
+        if !raw.is_object() { fail .InvalidMessage("invalid ACP $method response: expected object") }
+        if raw.get_view("sessionId") is .Some(v) {
+            let .Some(resolved) = v.as_str() else {
+                fail .InvalidMessage("invalid ACP $method response: sessionId must be a string")
+            }
+            id = resolved
+        } else { id = requested.clone() }
+    }
+    require_session(id)?
+    SessionOpenOutcome { session_id: id, raw }
+}
+
+pub fn parse_prompt_response(raw: std.json.Value) -> PromptResponse fails { ClientError } {
+    let context = "invalid ACP session/prompt response"
+    record(raw, "PromptResponse", 1, 3, context)?
+    let reason = member_text(raw, "stopReason", 0, context)?
+    end_record(raw, 3, context)?
+    PromptResponse { stop_reason: reason, usage: member_value(raw, "usage", 1), meta: member_value(raw, "_meta", 2) }
+}
+
+// Each message produces at most one action. Extension hooks can emit several
+// updates through publish_update(), followed by a correlated extension request.
+pub enum Action {
+    Ignored,
+    Write(std.json.Value),
+    Update(SessionUpdate),
+    Request(ClientRequest),
+    ExtensionNotification { method: str, params: std.json.Value },
+    ExtensionResponse { method: str, outcome: Result<std.json.Value, str> },
+    Initialized(InitializeResponse),
+    Opened(SessionOpenOutcome),
+    Prompt(PromptResponse),
+    Result(std.json.Value)
+}
+
+priv fn complete(call: Call, requested: str, move result: std.json.Value) -> Action fails { ClientError } {
+    match call {
+        .Initialize => .Initialized(parse_initialize_response(result)?),
+        .New | .Load | .Resume => .Opened(open_outcome(call, requested, move result)?),
+        .Prompt => .Prompt(parse_prompt_response(result)?),
+        .Config | .Extension => .Result(result),
+        .Close | .Model | .Mode => .Result(.Null)
+    }
+}

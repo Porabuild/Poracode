@@ -1,0 +1,170 @@
+namespace supervisor
+
+@derive(Eq)
+pub struct AcpProviderManifest {
+    pub id: str,
+    pub display_name: str,
+    pub binary: str,
+    pub acp_args: Vec<str>,
+    pub supports_mcp: bool,
+    pub supports_steering: bool,
+    pub supports_session_resume: bool,
+    pub hook_supported: bool
+}
+
+@derive(Eq)
+pub enum ManifestError {
+    InvalidJson(str), EmptyField(str), NulByte(str), DuplicateProvider(str)
+}
+
+pub fn ManifestError.message(error: ManifestError) -> str {
+    match error {
+        .InvalidJson(message) => "invalid ACP provider manifest: $message",
+        .EmptyField(field) => "$field must not be empty",
+        .NulByte(field) => "$field must not contain a NUL byte",
+        .DuplicateProvider(id) => "duplicate provider id ${wire.debug_text(id)}"
+    }
+}
+
+pub fn AcpProviderManifest.validate(m: AcpProviderManifest) fails { ManifestError } {
+    if wire.trim(m.id).is_empty() { fail .EmptyField("id") }
+    if wire.trim(m.display_name).is_empty() { fail .EmptyField("displayName") }
+    if m.id.contains("\0") { fail .NulByte("id") }
+    if m.display_name.contains("\0") { fail .NulByte("displayName") }
+    // A generic manifest can leave the binary to the provider instance.
+    if m.binary.contains("\0") { fail .NulByte("binary") }
+    for arg in m.acp_args {
+        if arg.contains("\0") { fail .NulByte("acpArgs") }
+    }
+}
+
+pub fn AcpProviderManifest.to_json(m: AcpProviderManifest) -> std.json.Value {
+    let args = std.buf.new<std.json.Value>()
+    for arg in m.acp_args { args.push(.Str(arg.clone())) }
+    let b = std.json.object()
+    b.push("id", .Str(m.id.clone()))
+    b.push("displayName", .Str(m.display_name.clone()))
+    b.push("binary", .Str(m.binary.clone()))
+    b.push("acpArgs", .List(args))
+    b.push("supportsMcp", .Bool(m.supports_mcp))
+    b.push("supportsSteering", .Bool(m.supports_steering))
+    b.push("supportsSessionResume", .Bool(m.supports_session_resume))
+    b.push("hookSupported", .Bool(m.hook_supported))
+    std.json.ObjectBuilder.finish(move b)
+}
+
+priv const FIELDS: [str; 8] = [
+    "id", "displayName", "binary", "acpArgs", "supportsMcp",
+    "supportsSteering", "supportsSessionResume", "hookSupported"
+]
+
+priv fn read_text(bytes: [u8], node: std.json.DocNode, end: u64) -> str fails { wire.Invalid } {
+    let .Some(s) = node.as_str() else { fail wire.wrong_type(bytes, node, "a string", end) }
+    s
+}
+
+priv fn read_flag(bytes: [u8], node: std.json.DocNode, end: u64) -> bool fails { wire.Invalid } {
+    let .Some(flag) = node.as_bool() else { fail wire.wrong_type(bytes, node, "a boolean", end) }
+    flag
+}
+
+priv fn assign(mut m: AcpProviderManifest, key: str, node: std.json.DocNode, bytes: [u8],
+    key_end: u64, end: u64) fails { wire.Invalid } {
+    match key {
+        "id" => m.id = read_text(bytes, node, end)?,
+        "displayName" => m.display_name = read_text(bytes, node, end)?,
+        "binary" => m.binary = read_text(bytes, node, end)?,
+        "acpArgs" => m.acp_args = wire.strings(node, bytes, end)?,
+        "supportsMcp" => m.supports_mcp = read_flag(bytes, node, end)?,
+        "supportsSteering" => m.supports_steering = read_flag(bytes, node, end)?,
+        "supportsSessionResume" => m.supports_session_resume = read_flag(bytes, node, end)?,
+        "hookSupported" => m.hook_supported = read_flag(bytes, node, end)?,
+        _ => {
+            let known: Vec<str> = []
+            for name in FIELDS { known.push(wire.quoted(name)) }
+            fail wire.at_position(bytes, "unknown field ${wire.quoted(key)}, expected one of ${std.text.join(known, ", ")}", key_end)
+        }
+    }
+}
+
+// serde structs accept both named and positional fields. Track the absolute
+// byte cursor so errors in an exported array still refer to the full input.
+priv fn decode_manifest(root: std.json.DocNode, bytes: [u8], start: u64)
+    -> AcpProviderManifest fails { wire.Invalid } {
+    let m = AcpProviderManifest {
+        id: "", display_name: "", binary: "", acp_args: [],
+        supports_mcp: false, supports_steering: false, supports_session_resume: false, hook_supported: false
+    }
+    let pos = start + 1
+    let end = start + root.raw_bytes().len()
+    if root.is_array() {
+        let it = root.elems()
+        let n = 0u64
+        while it.next(root) is .Some(node) {
+            let at = wire.token_at(bytes, pos)
+            if n == FIELDS.len() { fail wire.at_position(bytes, "trailing characters", at + 1) }
+            let next = at + node.raw_bytes().len()
+            assign(mut m, FIELDS[n], node, bytes, at, next)?
+            pos = wire.token_at(bytes, next) + 1
+            n += 1
+        }
+        if n != FIELDS.len() {
+            fail wire.at_position(bytes, "invalid length $n, expected struct AcpProviderManifest with 8 elements", end)
+        }
+        return m
+    }
+    if !root.is_object() { fail wire.wrong_type(bytes, root, "struct AcpProviderManifest", end) }
+    let seen: Set<str> = Set.new()
+    let it = root.fields()
+    while it.next(root) is .Some(item) {
+        let key = item.key_str()
+        let part = wire.member_extent(bytes, pos, item.value.raw_bytes().len())?
+        if !seen.insert(key.clone()) {
+            fail wire.at_position(bytes, "duplicate field ${wire.quoted(key)}", part.key_end)
+        }
+        assign(mut m, key, item.value, bytes, part.key_end, part.end)?
+        pos = part.end
+    }
+    for key in FIELDS {
+        if !seen.contains(key) { fail wire.at_position(bytes, "missing field ${wire.quoted(key)}", end) }
+    }
+    m
+}
+
+priv fn manifest_document(bytes: [u8]) -> std.json.Doc from { bytes } fails { ManifestError } {
+    wire.document(bytes, .LastWins) catch {
+        bad => fail .InvalidJson(wire.describe(bytes, wire.syntax(bytes, bad)))
+    }
+}
+
+pub fn AcpProviderManifest.parse(json: str) -> AcpProviderManifest fails { ManifestError } {
+    let doc = manifest_document(json)?
+    let m = decode_manifest(doc.root(), json, wire.token_at(json, 0)) catch {
+        error => fail .InvalidJson(error.reason)
+    }
+    m.validate()?
+    m
+}
+
+pub fn AcpProviderManifest.parse_all(json: str) -> Vec<AcpProviderManifest> fails { ManifestError } {
+    let doc = manifest_document(json)?
+    let root = doc.root()
+    if !root.is_array() {
+        fail .InvalidJson(wire.wrong_type(json, root, "a sequence", wire.previous_token(json, json.len())).reason)
+    }
+    let manifests = Vec.with_capacity<AcpProviderManifest>(root.len())
+    let it = root.elems()
+    let pos = wire.token_at(json, 0) + 1
+    while it.next(root) is .Some(node) {
+        let start = wire.token_at(json, pos)
+        let item = decode_manifest(node, json, start) catch { error => fail .InvalidJson(error.reason) }
+        manifests.push(item)
+        pos = wire.token_at(json, start + node.raw_bytes().len()) + 1
+    }
+    let seen: Set<str> = Set.new()
+    for m in manifests {
+        m.validate()?
+        if !seen.insert(m.id.clone()) { fail .DuplicateProvider(m.id.clone()) }
+    }
+    manifests
+}

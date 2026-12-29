@@ -1,0 +1,164 @@
+namespace sidecar
+
+// These typed projections are opt-in. The runtime_event codec itself always
+// preserves the complete payload, including any fields added in the future.
+@derive(Copy, Eq)
+pub struct TokenCategories {
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub cache_write_1h: Option<u64> = .None
+}
+
+@derive(Eq)
+pub struct Money { pub amount: std.json.Number, pub currency: str }
+
+@derive(Eq)
+pub struct UsageHelper { pub agent_kind: str, pub crew_role_id: Option<str> = .None }
+
+@derive(Eq)
+pub struct Usage {
+    pub counter_kind: str,
+    pub counter: u64,
+    pub scope_id: str,
+    pub epoch: u64,
+    pub fresh: Option<bool> = .None,
+    pub sample_id: str,
+    pub turn_id: Option<str> = .None,
+    pub occurred_at: Option<u64> = .None,
+    pub model: Option<str> = .None,
+    pub tokens: Option<TokenCategories> = .None,
+    pub cost: Option<Money> = .None,
+    pub helper: Option<UsageHelper> = .None
+}
+
+@derive(Eq)
+pub struct ContextUsage {
+    pub used_tokens: Option<u64> = .None,
+    pub max_tokens: Option<u64> = .None,
+    pub breakdown: Option<Vec<ContextEntry>> = .None
+}
+
+@derive(Eq, std.Json)
+pub struct ContextEntry { pub id: str, pub label: str, pub tokens: u64 }
+
+pub fn TokenCategories.read(node: std.json.DocNode) -> TokenCategories fails { WireError } {
+    check_record(node, 5)?
+    TokenCategories {
+        input: number(node, "input", 0)?, output: number(node, "output", 1)?,
+        cache_read: number(node, "cacheRead", 2)?, cache_write: number(node, "cacheWrite", 3)?,
+        cache_write_1h: maybe_number(node, "cacheWrite1h", 4)?
+    }
+}
+
+pub fn Money.read(node: std.json.DocNode) -> Money fails { WireError } {
+    check_record(node, 2)?
+    let amount = mandatory(node, "amount", 0)?
+    if !amount.is_number() || amount.as_f64().is_none() { fail invalid() }
+    Money {
+        amount: std.json.Number { text: wire.number_text(std.text.from_utf8_lossy(amount.raw_bytes())) },
+        currency: text(node, "currency", 1)?
+    }
+}
+
+pub fn UsageHelper.read(node: std.json.DocNode) -> UsageHelper fails { WireError } {
+    check_record(node, 2)?
+    UsageHelper { agent_kind: text(node, "agentKind", 0)?, crew_role_id: maybe_text(node, "crewRoleId", 1)? }
+}
+
+pub fn Usage.read(node: std.json.DocNode) -> Usage fails { WireError } {
+    check_record(node, 12)?
+    let record = Usage {
+        counter_kind: text(node, "counterKind", 0)?, counter: number(node, "counter", 1)?,
+        scope_id: text(node, "scopeId", 2)?, epoch: number(node, "epoch", 3)?,
+        sample_id: text(node, "sampleId", 5)?, turn_id: maybe_text(node, "turnId", 6)?,
+        occurred_at: maybe_number(node, "occurredAt", 7)?, model: maybe_text(node, "model", 8)?
+    }
+    if optional(node, "fresh", 4)? is .Some(fresh) {
+        let .Some(value) = fresh.as_bool() else { fail invalid() }
+        record.fresh = .Some(value)
+    }
+    if optional(node, "tokens", 9)? is .Some(tokens) { record.tokens = .Some(TokenCategories.read(tokens)?) }
+    if optional(node, "cost", 10)? is .Some(cost) { record.cost = .Some(Money.read(cost)?) }
+    if optional(node, "helper", 11)? is .Some(helper) { record.helper = .Some(UsageHelper.read(helper)?) }
+    record
+}
+
+pub fn Usage.parse_line(line: str) -> Usage fails { WireError } {
+    let doc = document(line)?
+    Usage.read(doc.root())?
+}
+
+pub fn Usage.to_line(record: Usage) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("counterKind", record.counter_kind)
+    w.field_u64("counter", record.counter)
+    w.field_str("scopeId", record.scope_id)
+    w.field_u64("epoch", record.epoch)
+    w.field_opt("fresh", record.fresh)
+    w.field_str("sampleId", record.sample_id)
+    w.field_opt("turnId", record.turn_id)
+    w.field_opt("occurredAt", record.occurred_at)
+    w.field_opt("model", record.model)
+    if record.tokens is .Some(tokens) {
+        w.field_object("tokens") { mut body =>
+            body.field_u64("input", tokens.input)
+            body.field_u64("output", tokens.output)
+            body.field_u64("cacheRead", tokens.cache_read)
+            body.field_u64("cacheWrite", tokens.cache_write)
+            body.field_opt("cacheWrite1h", tokens.cache_write_1h)
+        }
+    }
+    if record.cost is .Some(cost) {
+        w.field_object("cost") { mut body =>
+            body.field("amount", cost.amount)
+            body.field_str("currency", cost.currency)
+        }
+    }
+    if record.helper is .Some(helper) {
+        w.field_object("helper") { mut body =>
+            body.field_str("agentKind", helper.agent_kind)
+            body.field_opt("crewRoleId", helper.crew_role_id)
+        }
+    }
+    w.end_object()
+    std.json.Writer.finish(move w)
+}
+
+pub fn ContextUsage.read(node: std.json.DocNode) -> ContextUsage fails { WireError } {
+    check_record(node, 3)?
+    let record = ContextUsage {
+        used_tokens: maybe_number(node, "usedTokens", 0)?,
+        max_tokens: maybe_number(node, "maxTokens", 1)?
+    }
+    if optional(node, "breakdown", 2)? is .Some(entries) {
+        if !entries.is_array() { fail invalid() }
+        let items = Vec.with_capacity<ContextEntry>(entries.len())
+        let it = entries.elems()
+        while it.next(entries) is .Some(entry) {
+            check_record(entry, 3)?
+            items.push(ContextEntry {
+                id: text(entry, "id", 0)?, label: text(entry, "label", 1)?, tokens: number(entry, "tokens", 2)?
+            })
+        }
+        record.breakdown = .Some(items)
+    }
+    record
+}
+
+pub fn ContextUsage.parse_line(line: str) -> ContextUsage fails { WireError } {
+    let doc = document(line)?
+    ContextUsage.read(doc.root())?
+}
+
+pub fn ContextUsage.to_line(record: ContextUsage) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_opt("usedTokens", record.used_tokens)
+    w.field_opt("maxTokens", record.max_tokens)
+    w.field_opt("breakdown", record.breakdown)
+    w.end_object()
+    std.json.Writer.finish(move w)
+}

@@ -1,0 +1,42 @@
+namespace provider_transport
+
+priv fn io_message(kind: std.sys.IoKind) -> str {
+    if std.os.target() is .Windows {
+        return match kind {
+            .NotFound => "The system cannot find the file specified. (os error 2)",
+            .Denied | .NotPermitted => "Access is denied. (os error 5)",
+            .NotDir => "The directory name is invalid. (os error 267)",
+            .BrokenPipe => "The pipe has been ended. (os error 109)",
+            _ => "The parameter is incorrect. (os error 87)"
+        }
+    }
+    match kind {
+        .NotFound => "No such file or directory (os error 2)",
+        .Denied => "Permission denied (os error 13)",
+        .NotPermitted => "Operation not permitted (os error 1)",
+        .NotDir => "Not a directory (os error 20)",
+        .IsDir => "Is a directory (os error 21)",
+        .Other { code: 8 } => "Exec format error (os error 8)",
+        .BrokenPipe => "Broken pipe (os error 32)",
+        .UnexpectedEof => "failed to fill whole buffer",
+        .TimedOut => "timed out",
+        .WouldBlock => "operation would block",
+        .Invalid => "Invalid argument (os error 22)",
+        .Exists => "File exists (os error 17)",
+        .NotEmpty => "Directory not empty",
+        .Other { code } => "I/O error (os error $code)"
+    }
+}
+
+priv fn launch_error(reason: str, code: str) -> std.json.Value {
+    streams.object([("kind", .Str("error")), ("message", .Str(reason.clone())), ("code", .Str(code.clone()))])
+}
+
+priv fn launch_io(kind: std.sys.IoKind) -> std.json.Value {
+    let code = match kind {
+        .NotFound => "ENOENT",
+        .Denied | .NotPermitted => "EACCES",
+        _ => "EIO"
+    }
+    launch_error(io_message(kind), code)
+}

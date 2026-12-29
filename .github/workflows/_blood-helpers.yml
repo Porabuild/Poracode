@@ -177,6 +177,12 @@ jobs:
       - name: Verify the staged bundle with the host resolver
         if: ${{ !inputs.cli_only }}
         run: python scripts/build-blood-helpers.py --verify-staged
+        id: staged_bundle
+      - name: Link the Blood supervisor drivers and check native OS behavior
+        if: ${{ !inputs.release && steps.staged_bundle.outcome == 'success' }}
+        run: |
+          python -B blood-helpers/crates/verification/test_verifier.py
+          python -B blood-helpers/scripts/verify_supervisor_crates.py --smoke --resources resources
       - name: Freeze the verified resource tree
         run: |
           node scripts/prepare-blood-helpers.mjs --check

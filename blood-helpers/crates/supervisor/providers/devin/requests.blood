@@ -1,0 +1,104 @@
+namespace devin
+
+pub struct DevinStartSession {
+    pub cwd: str,
+    pub mcp_servers: Vec<std.json.Value> = [],
+    pub meta: Option<std.json.Value> = .None
+}
+
+priv fn check_session(id: str) fails { DevinClientError } {
+    if wire.trim(id).is_empty() { fail .InvalidMessage("Devin session id must not be empty") }
+}
+
+priv fn capabilities(extra: std.json.Value) -> std.json.Value {
+    let meta = std.json.object()
+    for flag in ["cognition.ai/subagentSupport", "cognition.ai/partialContent", "cognition.ai/messageGrouping"] {
+        if extra.get_view(flag).is_none() { meta.push(flag, .Bool(true)) }
+    }
+    if extra is .Object { keys, values } {
+        for i in 0..keys.len() { meta.push(keys.view_of()[i], values.view_of()[i]) }
+    }
+    let fs = streams.object([("readTextFile", .Bool(false)), ("writeTextFile", .Bool(false))])
+    let forms = streams.object([("form", streams.object([])), ("url", streams.object([]))])
+    streams.object([
+        ("fs", fs), ("terminal", .Bool(false)), ("elicitation", forms),
+        ("_meta", std.json.ObjectBuilder.finish(move meta))
+    ])
+}
+
+pub fn DevinClient.initialize(mut c: DevinClient, name: str, version: str) -> std.json.Value fails { DevinClientError } {
+    if wire.trim(name).is_empty() || wire.trim(version).is_empty() {
+        fail .InvalidMessage("Devin client name and version must not be empty")
+    }
+    let info = streams.object([("name", .Str(name.clone())), ("version", .Str(version.clone()))])
+    let params = streams.object([
+        ("protocolVersion", std.json.Value.from_u64(DEVIN_PROTOCOL_VERSION.to_u64())),
+        ("clientCapabilities", capabilities(c.capability_meta)), ("clientInfo", info)
+    ])
+    begin(mut c, .Initialize, "", move params)?
+}
+
+priv fn open_session(mut c: DevinClient, call: Call, id: str, request: DevinStartSession)
+    -> std.json.Value fails { DevinClientError } {
+    if call != .New { check_session(id)? }
+    if wire.trim(request.cwd).is_empty() { fail .InvalidMessage("Devin session cwd must not be empty") }
+    let items = std.buf.new<std.json.Value>()
+    items.reserve(request.mcp_servers.len())
+    for server in request.mcp_servers { items.push(server.clone()) }
+    let fields: Vec<(str, std.json.Value)> = [("cwd", .Str(request.cwd.clone())), ("mcpServers", .List { items })]
+    if call != .New { fields.push(("sessionId", .Str(id.clone()))) }
+    if request.meta is .Some(value) { fields.push(("_meta", value.clone())) }
+    begin(mut c, call, id, streams.object(move fields))?
+}
+
+pub fn DevinClient.start_session(mut c: DevinClient, request: DevinStartSession)
+    -> std.json.Value fails { DevinClientError } {
+    open_session(mut c, .New, "", request)?
+}
+
+// Both load and resume stream replay events. The owner chooses whether to
+// render those events or discard them with a no-op callback.
+pub fn DevinClient.load_session(mut c: DevinClient, id: str, request: DevinStartSession)
+    -> std.json.Value fails { DevinClientError } {
+    open_session(mut c, .Load, id, request)?
+}
+
+pub fn DevinClient.resume_session(mut c: DevinClient, id: str, request: DevinStartSession)
+    -> std.json.Value fails { DevinClientError } {
+    open_session(mut c, .Resume, id, request)?
+}
+
+pub fn DevinClient.set_config_option(mut c: DevinClient, id: str, config: str, value: str)
+    -> std.json.Value fails { DevinClientError } {
+    check_session(id)?
+    begin(mut c, .Config, id, streams.object([
+        ("sessionId", .Str(id.clone())), ("configId", .Str(config.clone())), ("value", .Str(value.clone()))
+    ]))?
+}
+
+pub fn DevinClient.close_session(mut c: DevinClient, id: str) -> std.json.Value fails { DevinClientError } {
+    check_session(id)?
+    begin(mut c, .Close, id, streams.object([("sessionId", .Str(id.clone()))]))?
+}
+
+pub fn DevinClient.send_prompt_content(mut c: DevinClient, id: str, content: Vec<acp.ContentBlock>)
+    -> std.json.Value fails { DevinClientError } {
+    check_session(id)?
+    if content.is_empty() { fail .InvalidMessage("Devin prompt must not be empty") }
+    let items = std.buf.new<std.json.Value>()
+    items.reserve(content.len())
+    for block in content { items.push(block.to_value()) }
+    begin(mut c, .Prompt, id, streams.object([("sessionId", .Str(id.clone())), ("prompt", .List { items })]))?
+}
+
+pub fn DevinClient.send_prompt(mut c: DevinClient, id: str, prompt: str)
+    -> std.json.Value fails { DevinClientError } {
+    if wire.trim(prompt).is_empty() { fail .InvalidMessage("Devin prompt must not be empty") }
+    c.send_prompt_content(id, [.Text(prompt.clone())])?
+}
+
+// No id or pending slot. A stop still waits for the prompt response.
+pub fn cancel(id: str) -> std.json.Value fails { DevinClientError } {
+    check_session(id)?
+    streams.notification("session/cancel", streams.object([("sessionId", .Str(id.clone()))]))
+}

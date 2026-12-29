@@ -1,0 +1,229 @@
+namespace hello
+
+test "absent_installation_is_a_reversible_rust_fallback" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, provider_child.Native, std.sys.ProcSys, oscrypto.Native, Platform } {
+        let launch = capture()
+        let disabled = resolve(.None, false, .None)
+        assert !disabled.active()
+        assert disabled.status(launch).get_view("fallbackReason").is_none()
+        let requested = resolve(.None, true, .None)
+        assert !requested.active()
+        assert wire.string(requested.status(launch), "requestedBackend") == "blood"
+        assert wire.string(requested.status(launch), "fallbackReason") == "unavailable"
+    }
+}
+
+priv fn fixture_digest(bytes: [u8]) -> str needs { oscrypto.Native } {
+    std.enc.hex_str(oscrypto.sha256(bytes) ?? [])
+}
+
+priv fn save_manifest(image: Image, root: str, bytes: [u8]) needs { std.sys.Fs, oscrypto.Native } fails { std.sys.IoError } {
+    let digest = fixture_digest(bytes)
+    let name = target(image)
+    let manifest = identity(image.spec, wire.platform(), host_arch())
+    let record = std.json.object()
+    record.push("sha256", .Str(digest))
+    record.push("bytes", std.json.Value.from_u64(bytes.len()))
+    if image.spec.slot == "execd" { record.push("relativePath", .Str("$name/${filename(image)}")) }
+    let artifacts = std.json.object()
+    artifacts.push(name, std.json.ObjectBuilder.finish(move record))
+    let obj = std.json.object()
+    obj.push("helper", wire.field(manifest, "helper"))
+    obj.push("helperVersion", wire.field(manifest, "helperVersion"))
+    obj.push(protocol_key(image.spec.slot), wire.field(manifest, "protocolVersion"))
+    if image.spec.slot == "execd" {
+        obj.push("formatVersion", std.json.Value.from_u64(1))
+        obj.push("targets", std.json.ObjectBuilder.finish(move artifacts))
+    } else {
+        obj.push("targets", .List { items: std.buf.one<std.json.Value>(.Str(name)) })
+        obj.push("artifacts", std.json.ObjectBuilder.finish(move artifacts))
+    }
+    let text = std.json.ObjectBuilder.finish(move obj).encode()
+    std.sys.Fs.write(manifest_path(image.spec, root), std.bytes.of_str(text))?
+}
+
+test "wsl_programs_are_optional_together_and_never_run_unverified" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, provider_child.Native, std.sys.ProcSys, oscrypto.Native, Platform } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path()
+        let count = specs(wire.platform()).len()
+        assert installed(root, true).len() == count
+        let image = Image { spec: SPECS[9].clone(), foreign: "linux-arm64" }
+        let path = executable(image, root)
+        std.sys.Fs.make_dir_all(std.path.parent_in(wire.path_flavor(), path)?)?
+        std.sys.Fs.write(path, b"a Linux program")?
+        let found = installed(root, true)
+        assert found.len() == count + 1
+        assert !complete(found[count], root)
+        save_manifest(image, root, "a Linux program")?
+        assert complete(image, root) && verify_bytes(image, root).is_some()
+        let candidate = authorize(image.clone(), root, true)
+        assert inspect_one(move candidate, root) == .Ok(identity(image.spec, "linux", "arm64"))
+        let resources = wire.path(root, "resources")
+        let plan = Selection { root: .Some(resources.clone()), wanted: true, failure: .Some(.Unavailable) }
+        assert plan.wsl_path("wslexec", "linux-arm64").is_none()
+        plan.failure = .None
+        assert plan.wsl_path("wslexec", "linux-arm64").is_none()
+        plan.entries.insert(key_of(image), .Null)
+        assert plan.wsl_path("wslexec", "linux-arm64") == .Some(executable(image, wire.path(resources, "blood-helpers")))
+        assert plan.wsl_path("wslexec", "linux-x64").is_none()
+        std.sys.Fs.write(path, b"another program")?
+        assert verify_bytes(image, root).is_none()
+        std.sys.Fs.remove(path)?
+        assert !complete(image, root)
+    }
+}
+
+priv fn install(root: str, bad: str, substitute: str)
+    needs { std.sys.Fs, oscrypto.Native } fails { std.sys.IoError } {
+    for spec in specs(wire.platform()) {
+        let image = Image { spec: spec.clone() }
+        let path = executable(image, root)
+        let folder = wire.path(wire.path(root, spec.dir), target(image))
+        std.sys.Fs.make_dir_all(folder)?
+        let normal = fixture_frame(spec, false).encode()
+        let inventory = fixture_frame(spec, true).encode()
+        let reply = "case \"$$1\" in --hello) echo '$normal' ;; --hello-v6) echo '$inventory' ;; *) exit 2 ;; esac"
+        let body: view str = if spec.slot == bad { substitute } else { reply }
+        if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+        write_script(path, body)?
+        save_manifest(image, root, "#!/bin/sh\n$body\n")?
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "all_or_nothing_preflight_has_no_sibling_or_raw_error_leaks" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, provider_child.Native, std.sys.ProcSys, oscrypto.Native, Platform } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let resources = dir.path()
+        let root = dir.join("blood-helpers")?
+        let launch = capture()
+        install(root, "", "")?
+        let plan = resolve(.Some(resources.clone()), true, .None)
+        assert plan.active()
+        assert plan.verified().len() == specs(wire.platform()).len()
+        assert wire.field(plan.verified().lookup("execd") ?? .Null, "inventoryProtocolVersion").as_u64() == .Some(6)
+        for (_, path) in plan.paths().entries() { assert path.starts_with(root) }
+        assert !plan.status(launch).encode().contains(resources)
+        for (slot, body) in [
+            ("relay", "echo sensitive-payload; exit 1"),
+            ("mcp-relay", "echo '{\"helper\":\"poracode-git-helper\"}'"),
+            ("git-helper", "echo not-json"),
+            ("usage-scanner", "head -c 100000 /dev/zero"),
+            ("hook", "exit 0"),
+            ("chrome-native-host", "echo '{}'"),
+            ("execd", "echo '${fixture_frame(SPECS[5], false).encode()}'")
+        ] {
+            install(root, slot, body)?
+            let ready = resolve(.Some(resources.clone()), true, .None)
+            let status = ready.status(launch)
+            assert wire.string(status, "failedHelper") == slot
+            assert wire.string(status, "fallbackReason") == "invalid"
+            assert !status.encode().contains("sensitive-payload")
+            assert ready.verified().is_empty()
+            for (_, path) in ready.paths().entries() { assert !path.starts_with(root) }
+        }
+        install(root, "", "")?
+        let exe = executable(Image { spec: SPECS[5].clone() }, root)
+        std.sys.Fs.write(exe, b"broken")?
+        assert resolve(.Some(resources.clone()), true, .None).failure == .Some(.Invalid)
+        std.sys.Fs.remove(exe)?
+        assert resolve(.Some(resources.clone()), true, .None).failure == .Some(.Missing)
+        std.sys.Fs.symlink("/bin/sh", exe)?
+        assert !resolve(.Some(resources), true, .None).active()
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "the_rust_inventory_starts_only_what_the_host_starts_itself" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, provider_child.Native, std.sys.ProcSys, oscrypto.Native, Platform } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let resources = dir.path()
+        let started = dir.join("started")?
+        std.sys.Fs.make_dir_all(started)?
+        for spec in specs(wire.platform()) {
+            let path = executable(Image { spec: spec.clone() }, resources)
+            std.sys.Fs.make_dir_all(std.path.parent_in(wire.path_flavor(), path)?)?
+            write_script(path, ": > '$started/${spec.slot}'")?
+        }
+        let plan = Selection { root: .Some(resources), wanted: false, present: true }
+        plan.record_rust_identities(Launch { inputs: Map.new() })
+        let seen: Vec<str> = []
+        for entry in std.sys.Fs.list(started)? { seen.push(entry.name.clone()) }
+        seen.sort()
+        assert seen == ["credstore", "execd", "git-helper", "mcp-relay", "relay", "usage-scanner"]
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "preflight_uses_one_deadline_and_rust_does_not_run_blood" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, provider_child.Native, std.sys.ProcSys, oscrypto.Native, Platform } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let resources = dir.path()
+        let marker = dir.join("launched")?
+        install(dir.join("blood-helpers")?, "git-helper", ": > '$marker'; exec sleep 15")?
+        assert !resolve(.Some(resources.clone()), false, .None).active()
+        assert !std.sys.Fs.exists(marker)?
+        let plan = resolve(.Some(resources), true, .None)
+        assert std.sys.Fs.exists(marker)?
+        assert plan.failure == .Some(.Timeout)
+        assert plan.failed_slot == .Some("git-helper")
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "a replacement after validation cannot run in the preflight batch" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, provider_child.Native, std.sys.ProcSys, oscrypto.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path()
+        let marker = dir.join("unexpected")?
+        let image = Image { spec: SPECS[2].clone() }
+        install(root, "", "")?
+        let candidate = authorize(image.clone(), root, true)
+        assert current(candidate, root)
+        let path = executable(image, root)
+        std.sys.Fs.remove(path)?
+        write_script(path, ": > '$marker'")?
+        assert inspect_one(move candidate, root) is .Err(.Invalid)
+        assert !std.sys.Fs.exists(marker)?
+    }
+}
+
+
+priv fn inspect_one(move candidate: Candidate, root: str) -> Result<std.json.Value, Reason>
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, provider_child.Native, std.sys.ProcSys } {
+    let batch = batch_for(1)
+    launch(mut batch, candidate, 0, root, .None)
+    let results = collect(move batch, [candidate], root)
+    results[0].clone()
+}
+
+@target(os: "linux", os: "macos")
+test "one silent helper cannot block a sibling launch" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, provider_child.Native, std.sys.ProcSys, oscrypto.Native, Platform } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join("blood-helpers")?
+        let marker = dir.join("ready")?
+        install(root, "", "")?
+        // The first reply can only arrive after the second process starts.
+        for i in 0..2 {
+            let image = Image { spec: SPECS[i].clone() }
+            let path = executable(image, root)
+            let script = std.sys.Fs.read_text(path)?
+            let prefix = if i == 0 { "while [ ! -f '$marker' ]; do sleep 0.01; done" } else { ": > '$marker'" }
+            let body = "$prefix\n$script"
+            std.sys.Fs.remove(path)?
+            write_script(path, body)?
+            save_manifest(image, root, "#!/bin/sh\n$body\n")?
+        }
+        let plan = resolve(.Some(dir.path()), true, .None)
+        assert plan.active()
+        assert std.sys.Fs.exists(marker)?
+    }
+}

@@ -1,0 +1,119 @@
+namespace muse
+
+priv enum Command {
+    Initialize, Profile, Provider(str),
+    Catalog { session_id: str, target: str, command_id: str },
+    SetModel(str), Approval, Start(str), Resume, Interrupt, Session
+}
+
+priv struct Invocation { id: u64, method: str, kind: Command }
+
+priv fn begin(mut c: MuseClient, method: str, move params: std.json.Value, move kind: Command)
+    -> std.json.Value fails { MuseClientError } {
+    // There is at most one active command, so reserving room before the
+    // write guarantees a timeout can always leave a marker. A late reply
+    // frees its slot. If none arrives the owner must reopen the transport.
+    if (kind is .Provider(_) | .Session) && c.abandoned.len() >= c.abandoned_limit {
+        fail .InvalidMessage("Muse abandoned request limit reached, drain late replies or reconnect")
+    }
+    let command = streams.str_field(params, "commandId")
+    if command is .Some(key) && key.len() > c.sent_limit {
+        fail .InvalidMessage("Muse command id exceeded limit")
+    }
+    let id = reserve(mut c)?
+    if command is .Some(sent) { push_sent(mut c, sent.to_owned()) }
+    c.command = .Some(Invocation { id, method: method.clone(), kind })
+    streams.request(std.json.Value.from_u64(id), method, move params)
+}
+
+priv fn model_selection(catalog: std.json.Value, target: str) -> std.json.Value {
+    let selection = std.json.object()
+    put(mut selection, "modelId", text(target))
+    append_string(mut selection, "providerId", catalog_provider_id(catalog, target))
+    append_string(mut selection, "profileId", nonempty(catalog, "profileId"))
+    std.json.ObjectBuilder.finish(move selection)
+}
+
+priv fn finish_command(mut c: MuseClient, move call: Invocation, move raw: std.json.Value)
+    -> Step fails { MuseClientError } {
+    if raw.get_view("error") is .Some(error) {
+        if call.kind is .Provider(_) { return Step { reply: .Some(.Provider(.None)) } }
+        fail .Rpc(rpc_error(call.method, error))
+    }
+    if raw.get_view("result").is_none() { fail .InvalidMessage("${call.method} response carries no result") }
+    let result = streams.into_field(move raw, "result") ?? .Null
+    match move call.kind {
+        .Initialize => {
+            let init = parse_initialize_result(move result)?
+            let bare = streams.object([("jsonrpc", text("2.0")), ("method", text("initialized"))])
+            Step { outbound: .Some(bare), reply: .Some(.Initialized(init)) }
+        },
+        .Profile => Step { reply: .Some(.Profile(available_profile(result))) },
+        .Provider(model) => Step { reply: .Some(.Provider(catalog_provider_id(result, model))) },
+        .Catalog { session_id, target, command_id } => {
+            let params = streams.object([("commandId", .Str(command_id)), ("sessionId", .Str(session_id)),
+                ("model", model_selection(result, target))])
+            let request = begin(mut c, "session/setModel", move params, .SetModel(target))?
+            Step { outbound: .Some(request) }
+        },
+        .SetModel(target) => {
+            c.selected_model = .Some(target)
+            Step { reply: .Some(.Updated) }
+        },
+        .Approval => Step { reply: .Some(.Updated) },
+        .Start(model) => {
+            let session = parse_session_result(move result)?
+            c.selected_model = .Some(model)
+            Step { reply: .Some(.Session(session)) }
+        },
+        .Resume => {
+            let session = parse_session_result(move result)?
+            // A resumed host may retain a different model than requested.
+            c.selected_model = session.model_id.clone()
+            Step { reply: .Some(.Session(session)) }
+        },
+        .Interrupt | .Session => Step { reply: .Some(.Result(result)) }
+    }
+}
+
+priv fn retain_acknowledgement(mut c: MuseClient, key: str, result: std.json.Value, pump: bool)
+    -> Option<std.json.Value> fails { MuseClientError } {
+    if key.starts_with("poracode-goal-") {
+        if pump { return .Some(result.clone()) }
+        if nonempty(result, "turnId") is .Some(turn) {
+            let size = turn.len()
+            if !c.pending_goals.push_back(move turn, size) {
+                fail .InvalidMessage("Muse pending goal turn limit exceeded")
+            }
+        }
+    } else if c.turn.id != 0 && key.starts_with("poracode-steer-") {
+        record_steer(mut c.turn, result)?
+    }
+    .None
+}
+
+priv fn oob_response(mut c: MuseClient, id: std.json.Value, move raw: std.json.Value, pump: bool)
+    -> Step fails { MuseClientError } {
+    let key = id.as_str_view() ?? ""
+    let outcome: Result<std.json.Value, str> = .Ok(.Null)
+    let step = Step {}
+    if raw.get_view("error") is .Some(error) {
+        let method = if c.command is .Some(call) { call.method.clone() }
+            else if c.turn.id != 0 { "turn/steer" } else { "request" }
+        outcome = .Err(oob_error(id, method, error))
+    } else {
+        let result = streams.into_field(move raw, "result") ?? .Null
+        step.goal = retain_acknowledgement(mut c, key, result, pump) catch {
+            error => {
+                let _ = c.waiters.deliver(id, .Err(error.describe()))
+                fail error
+            }
+        }
+        outcome = .Ok(result)
+    }
+    if c.waiters.deliver(id, move outcome) { return step }
+    let suffix = if c.command is .Some(call) { ", expected ${call.id}" }
+        else if c.turn.id != 0 { " while awaiting turn/start" }
+        else if pump { "" } else { " with no pending request" }
+    fail .InvalidMessage("unexpected Muse response id ${id.encode()}$suffix")
+}

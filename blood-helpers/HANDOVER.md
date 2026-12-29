@@ -4,6 +4,21 @@
 
 The Windows images are x86-64 PE32+. The available SwiftVM image is Windows 11 Pro on ARM64, which ran these executables under x64 emulation. Native x86-64 Windows hardware and an x86-64 Windows kernel were unavailable on this Apple Silicon host. The WSL pipe tests ran under WSL 1 in an isolated copy. The macOS host and Ubuntu VM ran native arm64 executables. The Intel macOS slices were exercised under Rosetta.
 
+## Wave 3B supervisor crates
+
+[`crates/`](crates/ARCHITECTURE.md) contains Blood ports of `poracode-supervisor` and its nine shared crates. **No shipping program uses them yet.** The Rust host stays in place until Wave 4 embeds this owner. The crates have their own workspace, lock, [receipt](crates/evidence/darwin-arm64.json) and [measurements](crates/BENCHMARKS.md). The ledger and digests in the rest of this document cover only the helpers.
+
+**What to know before embedding it.**
+
+- One owner drives each child. Call `Running.poll`, consume `output`, then poll again, and call `close` on every exit. An owner that waits for a single child can park in `Running.wait_ready`.
+- The child receives descriptors 0, 1 and 2 only. On macOS and Linux a bare program name is resolved in the `PATH` and working directory of the admitted request, never in those of the host.
+- On Windows pass an absolute program path. `CreateProcessW` looks up a bare name in the host's directories and `PATH`, while Rust tries the admitted `PATH` first.
+- Where the system offers no exit descriptor, for example when a sandbox refuses `pidfd_open`, the wait set checks the child's status at least every 16 ms. If `waitid` is denied too, closing the owner falls back to `waitpid`, so the child is still killed and reaped.
+- A large buffer is released after 500 ms without progress. Partial lines and unsent output are kept.
+- Structured stderr is decoded one 8 KiB read at a time, as in Rust. A character split between two reads becomes U+FFFD in both.
+
+**How to check it.** Run `node scripts/heavy-run-gate.mjs -- python3 -B blood-helpers/scripts/verify_supervisor_crates.py --smoke` from the repository root for a quick pass. [BENCHMARKS.md](crates/BENCHMARKS.md#reproduction) has the full command. The receipt is bound to the sources, so any change under `crates/` needs a new one. Local evidence is macOS arm64. The packaging workflow runs the Linux and Windows contracts.
+
 ## Blood 0.0.25 upgrade
 
 The workspace moved from Blood 0.0.23 to 0.0.25. Remaining compiler and linker workarounds are in [upstream/INDEX.md](upstream/INDEX.md).

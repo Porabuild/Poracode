@@ -1,0 +1,68 @@
+namespace forge_http
+
+// Empty means the TLS backend uses its normal platform verifier. Only if the
+// caller supplies additional trust roots do we export a combined PEM set.
+// All certificate verification stays in the audited OS/libcurl backend.
+pub struct TlsConfig { priv pem: std.bytes.Bytes = std.bytes.Bytes.new() }
+
+priv const PEM_BEGIN: str = "-----BEGIN CERTIFICATE-----"
+priv const PEM_END: str = "-----END CERTIFICATE-----"
+
+priv fn append_cert(mut out: std.bytes.Bytes, der: [u8]) {
+    out.push_str(PEM_BEGIN)
+    out.push_byte(10)
+    let encoded = std.enc.base64_str(der, .Standard)
+    let start: u64 = 0
+    while start < encoded.len() {
+        let n = std.num.min(64, encoded.len() - start)
+        out.push_str_range(encoded, start, n)
+        out.push_byte(10)
+        start += n
+    }
+    out.push_str(PEM_END)
+    out.push_byte(10)
+}
+
+// Ignore comments, keys and non-certificate PEM records. Refuse an empty or
+// unreadable file instead of silently sending a credential using other roots.
+priv fn certificates(raw: [u8]) -> Vec<Vec<u8>> {
+    let found: Vec<Vec<u8>> = []
+    let at: u64 = 0
+    while at < raw.len() {
+        let start = std.bytes.find(raw, at, raw.len(), PEM_BEGIN)
+        if start == raw.len() { break }
+        let body = start + PEM_BEGIN.len()
+        let end = std.bytes.find(raw, body, raw.len(), PEM_END)
+        if end == raw.len() { break }
+        at = end + PEM_END.len()
+        let encoded = std.bytes.Bytes.with_capacity(end - body)
+        for i in body..end { if !std.text.is_ascii_space(raw[i]) { encoded.push_byte(raw[i]) } }
+        let der = std.enc.base64_decode_vec(encoded, .Standard) catch { std.Malformed { .. } => continue }
+        if !der.is_empty() { found.push(der) }
+    }
+    found
+}
+
+pub fn tls_config() -> TlsConfig needs { std.sys.Env, std.sys.Fs, std.sys.TlsRoots } fails { Error } {
+    let .Some(path) = std.sys.Env.var_non_empty("NODE_EXTRA_CA_CERTS") else { return TlsConfig {} }
+    let raw = std.sys.Fs.read_regular_bounded(path, 16 * 1024 * 1024) catch { std.sys.IoError { .. } => fail .MissingRoots }
+    let extra = certificates(raw)
+    if extra.is_empty() { fail .EmptyRoots }
+    let roots = std.sys.TlsRoots.system_roots() catch { std.sys.IoError { .. } => fail .MissingRoots }
+    let pem = std.bytes.Bytes.new()
+    match roots {
+        .Pem { bytes } => {
+            pem.push_bytes(bytes)
+            pem.push_byte(10)
+            for der in extra { append_cert(mut pem, der) }
+        },
+        .Der { certs, denied, .. } => {
+            for der in certs { if !denied.contains(der) { append_cert(mut pem, der) } }
+            for der in extra {
+                if denied.contains(der) { fail .EmptyRoots }
+                append_cert(mut pem, der)
+            }
+        }
+    }
+    TlsConfig { pem }
+}

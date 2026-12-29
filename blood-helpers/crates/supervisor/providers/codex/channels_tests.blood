@@ -1,0 +1,158 @@
+namespace codex
+
+priv fn call_message(call: str, channel: str, timeout: u64) -> std.json.Value {
+    let data = streams.request(.Str(call.clone()), "thread/start", .Null)
+    streams.object([("callId", .Str(call.clone())), ("channelId", .Str(channel.clone())),
+        ("timeoutMs", std.json.Value.from_u64(timeout)), ("data", data)])
+}
+
+test "accepts_versionless_app_server_messages_and_checks_response_shape" {
+    assert classify_transport_message(wire.parse(r#"{"method":"thread/started","params":{}}"#)?)? == "notification"
+    assert classify_transport_message(wire.parse(r#"{"id":2,"method":"approval/request","params":{}}"#)?)? == "request"
+    assert classify_transport_message(wire.parse(r#"{"id":"opaque","result":null}"#)?)? == "response"
+    for json in [r#"{"id":2,"result":null,"error":{}}"#, r#"{"jsonrpc":"1.0","method":"test"}"#,
+        r#"{"method":""}"#, r#"{"method":null}"#, r#"{"result":null}"#, "[]"] {
+        let value = wire.parse(json)?
+        assert (try validate_transport_message(value)).is_err()
+    }
+}
+
+test "codex_input_budget_follows_queued_bytes_until_writer_drops_command" {
+    let registry = RpcRegistry.new()
+    let full = reserve(mut registry, MAX_INPUT_BYTES)
+    assert full.is_some()
+    assert reserve(mut registry, 1).is_none()
+    let token = full ?? 0
+    cancel_write(mut registry, token)
+    assert !registry.active(token)
+    assert reserve(mut registry, 1).is_none()
+    registry.release(token)
+    assert reserve(mut registry, 1).is_some()
+}
+
+test "codex_rpc_result_frames_keep_one_original_response_payload" {
+    let registry = RpcRegistry.new()
+    let call = call_message("poracode-4", "channel", 123)
+    let accepted = registry.submit(call, 0, false)?
+    assert wire.string(accepted.reply, "kind") == "rpcAccepted"
+    let raw = r#"{"jsonrpc":"2.0","id":"poracode-4","result":{"n":1.00,"text":"🌊"}}"#
+    let response = registry.response(wire.parse(raw)?, raw)
+    assert response.is_some()
+    if response is .Some(bytes) {
+        assert bytes.to_str()? == "{\"kind\":\"rpcResult\",\"callId\":\"poracode-4\",\"raw\":$raw}"
+        let result = wire.parse(bytes)?
+        assert wire.string(result, "kind") == "rpcResult" && wire.field(result, "raw") == wire.parse(raw)?
+    }
+}
+
+test "codex_stdout_routes_responses_to_correlation_without_duplicate_messages" {
+    let registry = RpcRegistry.new()
+    let accepted = registry.submit(call_message("poracode-4", "c", 1), 0, false)?
+    let raw = r#"{"jsonrpc":"2.0","id":"poracode-4","result":{"unknown":1.00}}"#
+    let value = wire.parse(raw)?
+    assert classify_transport_message(value)? == "response"
+    assert registry.response(value, raw).is_some()
+    assert registry.response(value, raw).is_none()
+    assert registry.len() == 0
+    assert accepted.write.is_some()
+    if accepted.write is .Some(write) {
+        registry.release(write.token)
+        assert registry.queued_bytes() == 0
+    }
+}
+
+test "cancellation cannot revive a queued write if the host reuses its call ID" (seed: u64) {
+    let registry = RpcRegistry.new()
+    let call = call_message("quoted-\"$seed", "c", 500)
+    let accepted = registry.submit(call, 3, false)?
+    assert accepted.write.is_some()
+    let other = registry.submit(call_message("different", "other", 499), 2, false)?
+    assert other.write.is_some()
+    assert registry.next_deadline() == .Some(501)
+    let cancelled = registry.cancel(call)?
+    assert cancelled.len() == 2 && wire.string(cancelled[0], "kind") == "rpcFailure"
+    assert wire.string(cancelled[1], "kind") == "rpcChannelCancelled"
+    let again = registry.submit(call, 19, false)?
+    assert again.write.is_some()
+    if accepted.write is .Some(prior) && again.write is .Some(next) && other.write is .Some(outstanding) {
+        assert !registry.active(prior.token) && registry.active(next.token) && registry.active(outstanding.token)
+        assert registry.queued_bytes() == prior.bytes.len() + next.bytes.len() + outstanding.bytes.len()
+        registry.release(prior.token)
+        assert registry.timeouts(500).is_empty()
+        let expired = registry.timeouts(501)
+        assert expired.len() == 1 && wire.string(expired[0], "message") == "Timed out waiting for Codex app-server response to thread/start."
+        assert !registry.active(outstanding.token) && registry.active(next.token)
+        registry.release(outstanding.token)
+        assert registry.queued_bytes() == next.bytes.len()
+        assert next.bytes.byte(next.bytes.len() - 1) == 10 && wire.parse(next.bytes)? == wire.field(call, "data")
+        registry.release(next.token)
+        assert registry.queued_bytes() == 0 && registry.next_deadline() == .Some(519)
+    }
+}
+
+test "rpc calls bound request count, identity, timeout, queue space and input bytes independently" {
+    let reg = RpcRegistry.new()
+    for invalid in [call_message("ok", "", 100), call_message(std.text.repeat("é", 65), "c", 1),
+        call_message("ok", std.text.repeat("é", 129), 10), call_message("ok", "c", 0), call_message("ok", "c", 86400001)] {
+        let answer = reg.submit(invalid, 0, false)?
+        assert answer.write.is_none() && wire.string(answer.reply, "kind") == "rpcFailure"
+    }
+    assert (try reg.submit(.Null, 0, false)).is_err()
+    assert (try reg.cancel(.Null)).is_err()
+    let valid = call_message("ok", "c", 86400000)
+    assert reg.submit(valid, 0, true)?.write.is_none() && reg.queued_bytes() == 0 && reg.len() == 0
+    let token = reserve(mut reg, MAX_INPUT_BYTES) ?? 0
+    assert reg.submit(valid, 0, false)?.write.is_none()
+    reg.release(token)
+    for i in 0..1024 {
+        let a = reg.submit(call_message("c-$i", "c", 1234), 0, false)?
+        assert a.write.is_some()
+        if a.write is .Some(write) { reg.release(write.token) }
+    }
+    assert reg.len() == 1024 && reg.queued_bytes() == 0
+    assert reg.submit(valid, 0, false)?.write.is_none()
+    assert reg.timeouts(1234).len() == 1024 && reg.next_deadline().is_none()
+}
+
+test "call and channel limits count UTF-8 bytes, including their endpoints" {
+    let reg = RpcRegistry.new()
+    let id = std.text.repeat("🌊", 32)
+    let channel = std.text.repeat("é", 128)
+    assert reg.submit(call_message(id, channel, 1), 0, false)?.write.is_some()
+    let oversized = reg.submit(call_message("${id}a", channel, 1), 0, false)?
+    assert oversized.write.is_none() && wire.string(oversized.reply, "message") == "Codex request identity exceeds its limit"
+    assert reg.submit(call_message("other", "${channel}a", 1), 0, false)?.write.is_none()
+    assert reg.len() == 1
+}
+
+test "the cached timer tracks the earliest surviving request" (seed: u64) {
+    let reg = RpcRegistry.new()
+    let times: Vec<u64> = []
+    for i in 0..32 {
+        let delay = 1 + (seed % 11 + i * 7) % 13
+        times.push(delay)
+        let accepted = reg.submit(call_message("id-$i", "c-${i % 3}", delay), 0, false)?
+        assert accepted.write.is_some()
+        if accepted.write is .Some(w) { reg.release(w.token) }
+    }
+    for i in 0..32 {
+        if i % 4 == 1 {
+            let response = streams.success(.Str("id-$i"), .Null)
+            assert reg.response(response, response.encode()).is_some()
+            times[i] = 0
+        }
+    }
+    let _ = reg.cancel(streams.object([("channelId", .Str("c-2"))]))?
+    for i in 0..32 { if i % 3 == 2 { times[i] = 0 } }
+    for now in 0..14 {
+        let count: u64 = 0
+        let min: Option<u64> = .None
+        for t in times {
+            if t == now && t != 0 { count += 1 }
+            if t > now { min = .Some(std.num.min(min ?? std.u64.MAX, t)) }
+        }
+        assert reg.timeouts(now).len() == count
+        assert reg.next_deadline() == min
+    }
+    assert reg.len() == 0
+}

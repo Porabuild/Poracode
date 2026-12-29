@@ -1,0 +1,24 @@
+namespace streams
+
+// The Rust clients validate UTF-8 before trimming. Compute the diagnostic
+// only after the vectorized check fails, relative to the original input.
+priv fn invalid_utf8(bytes: [u8]) -> str {
+    let i: u64 = 0
+    while i < bytes.len() {
+        let c = bytes[i]
+        if c < 128 { i += 1; continue }
+        let width: u64 = if c >= 194 && c <= 223 { 2 } else if c >= 224 && c <= 239 { 3 }
+            else if c >= 240 && c <= 244 { 4 } else { 1 }
+        if width == 1 { return "invalid utf-8 sequence of 1 bytes from index $i" }
+        for j in 1..width {
+            if i + j == bytes.len() { return "incomplete utf-8 byte sequence from index $i" }
+            let b = bytes[i + j]
+            if b < 128 || b > 191 || (j == 1 && ((c == 224 && b < 160) || (c == 237 && b >= 160) ||
+                (c == 240 && b < 144) || (c == 244 && b >= 144))) {
+                return "invalid utf-8 sequence of $j bytes from index $i"
+            }
+        }
+        i += width
+    }
+    "stream did not contain valid UTF-8"
+}

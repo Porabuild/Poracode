@@ -1,0 +1,146 @@
+namespace supervisor
+
+priv const SAMPLE: str = r#"{"protocolVersion":1,"agentKind":"test","pluginVersion":"1.2.3","sessionId":"session-1","threadId":"thread-1","ts":1700000000000,"intent":"session.turn_started","extra":{"hook":"Start"}}"#
+
+priv fn sample_with(key: str, replacement: str) -> str {
+    let end = SAMPLE.len() - 1
+    "${SAMPLE[0..end]},\"$key\":$replacement}"
+}
+
+test "every_intent_validates_and_maps_to_the_shared_state_table" {
+    let events = ["session.started", "session.turn_started", "session.needs_approval", "session.needs_reply", "session.turn_finished", "session.turn_errored"]
+    let status = ["", "working", "needs_approval", "needs_reply", "idle", "error"]
+    let attention = ["", "working", "needs_approval", "needs_reply", "none", "error"]
+    assert hook_contract.ALL_INTENTS.len() == events.len()
+    for i in 0..events.len() {
+        let event = HookCoordinator.accept(sample_with("intent", std.json.encode(events[i])))?
+        assert event.http_status() == 202
+        assert event.envelope.intent.as_str() == events[i]
+        if event.transition is .Some(change) {
+            assert change.status.as_str() == status[i]
+            assert change.attention.as_str() == attention[i]
+        } else { assert i == 0 }
+    }
+}
+
+test "session_started_is_bookkeeping_only" {
+    let event = HookCoordinator.accept(sample_with("intent", "\"session.started\""))?
+    assert event.transition.is_none()
+}
+
+test "thread_or_session_identity_is_required_and_thread_id_routes_first" {
+    let session = SAMPLE.replace("\"threadId\":\"thread-1\",", "")
+    let missing = session.replace("\"sessionId\":\"session-1\",", "")
+    assert (try HookCoordinator.accept(missing)) is .Err(err) && err.http_status() == 400 &&
+        err.error_code() == "invalid_envelope" && err.issues().contains("agent-event requires threadId or sessionId for routing")
+    let fallback = HookCoordinator.accept(session)?
+    assert fallback.routing_key() is .Some(.Session(id)) && id == "session-1"
+    let primary = HookCoordinator.accept(SAMPLE)?
+    assert primary.routing_key() is .Some(.Thread(id)) && id == "thread-1"
+}
+
+test "empty_identifiers_are_refused" {
+    for key in ["agentKind", "pluginVersion", "threadId", "sessionId"] {
+        assert (try HookCoordinator.accept(sample_with(key, "\"\""))) is .Err(err) &&
+            err.http_status() == 400 && err.error_code() == "invalid_envelope" &&
+            err.issues().contains("$key must not be empty")
+    }
+}
+
+test "explicit_null_optionals_are_refused" {
+    for key in ["threadId", "sessionId", "extra"] {
+        assert (try HookCoordinator.accept(sample_with(key, "null"))) is .Err(err) &&
+            err.http_status() == 400 && err.issues().contains("$key must not be null")
+    }
+    assert (try HookCoordinator.accept(r#"{"protocolVersion":0,"threadId":null}"#)) is .Err(.InvalidEnvelope(_))
+}
+
+test "old_protocol_versions_require_an_upgrade" {
+    for version in ["0", "-1", "0.5"] {
+        assert (try HookCoordinator.accept(sample_with("protocolVersion", version))) is .Err(err) &&
+            err.http_status() == 426 && err.error_code() == "upgrade_required" &&
+            err == .UpgradeRequired { supported_protocol: 1, min_protocol: 1 }
+    }
+}
+
+test "newer_protocol_versions_are_accepted_as_downgraded" {
+    let event = HookCoordinator.accept(sample_with("protocolVersion", "2"))?
+    assert event.http_status() == 200 && event.disposition == .AcceptedDowngraded(1)
+    assert hook_contract.validate_agent_event_for_protocol(sample_with("protocolVersion", "2"), 2)?.disposition == .Accepted
+}
+
+test "missing_and_fractional_protocol_versions_are_refused" {
+    let missing = SAMPLE.replace("\"protocolVersion\":1,", "")
+    assert (try HookCoordinator.accept(missing)) is .Err(.InvalidEnvelope(_))
+    for value in ["1.5", "\"1\"", "null", "true"] {
+        assert (try HookCoordinator.accept(sample_with("protocolVersion", value))) is .Err(err) &&
+            err.http_status() == 400 && err.error_code() == "invalid_envelope"
+    }
+}
+
+test "unknown_intents_are_refused" {
+    assert (try HookCoordinator.accept(sample_with("intent", "\"session.unknown\""))) is .Err(err) &&
+        err.http_status() == 400 && err.error_code() == "invalid_envelope" && !err.issues().is_empty()
+}
+
+test "timestamps_must_be_non_negative_integers" {
+    for ts in ["-1", "1.5", "9007199254740992"] {
+        assert (try HookCoordinator.accept(sample_with("ts", ts))) is .Err(err) && err.http_status() == 400
+    }
+    assert HookCoordinator.accept(sample_with("ts", "1.0"))?.envelope.ts == 1
+    assert HookCoordinator.accept(sample_with("ts", "9007199254740991"))?.envelope.ts == 9007199254740991
+}
+
+test "accepts_integral_exponents_and_rejects_unsafe_protocol_versions" {
+    let raw = SAMPLE.replace("Version\":1,", "Version\":1e3,").replace("1700000000000", "1.7e12")
+    let event = HookCoordinator.accept(raw)?
+    assert event.envelope.protocol_version == 1000 && event.envelope.ts == 1700000000000 && event.http_status() == 200
+    assert (try HookCoordinator.accept(sample_with("protocolVersion", "9007199254740992"))) is .Err(.InvalidEnvelope(_))
+}
+
+test "malformed_and_oversized_bodies_are_refused_before_schema_parsing" {
+    assert (try HookCoordinator.accept("{not json")) is .Err(err) && err.http_status() == 400 && err.error_code() == "invalid_json"
+    let full = std.text.repeat(" ", 65536 - SAMPLE.len())
+    assert (try HookCoordinator.accept("$SAMPLE$full")) is .Ok(event) && event.http_status() == 202
+    assert (try HookCoordinator.accept("$SAMPLE$full ")) is .Err(err) &&
+        err.http_status() == 413 && err.error_code() == "payload_too_large" && err == .PayloadTooLarge(65536)
+}
+
+test "optional_fields_default_and_extra_is_preserved" {
+    let body = SAMPLE.replace("\"sessionId\":\"session-1\",", "").replace(",\"extra\":{\"hook\":\"Start\"}", "")
+    let event = HookCoordinator.accept(body)?
+    assert event.envelope.session_id.is_none() && event.envelope.extra.is_none()
+    let output = event.envelope.to_json()
+    assert output.get_view("sessionId").is_none() && output.get_view("extra").is_none()
+    assert wire.field(output, "protocolVersion").as_i64() == .Some(1)
+    assert wire.string(output, "agentKind") == "test" && wire.string(output, "pluginVersion") == "1.2.3"
+    assert wire.string(output, "threadId") == "thread-1" && wire.string(output, "intent") == "session.turn_started"
+    let nested = HookCoordinator.accept(sample_with("extra", r#"{"diagnostic":{"nested":[1,2,3]}}"#))?
+    assert nested.envelope.extra is .Some(extra) && extra.encode() == r#"{"diagnostic":{"nested":[1,2,3]}}"#
+    assert (try HookCoordinator.accept(sample_with("extra", "[]"))) is .Err(.InvalidEnvelope(_))
+}
+
+test "unknown_top_level_fields_are_stripped" {
+    let event = HookCoordinator.accept(sample_with("futureField", r#"{"anything":true}"#))?
+    assert event.envelope.to_json().get_view("futureField").is_none()
+    let spoof = HookCoordinator.accept(sample_with("change", r#"{"status":"error","attention":"error"}"#))?
+    assert spoof.transition is .Some(change) && change.status == .Working && change.attention == .Working
+    assert spoof.envelope.to_json().get_view("change").is_none()
+}
+
+test "status_and_attention_wire_spellings_match_the_renderer_contract" {
+    assert hook_contract.ThreadStatus.NeedsApproval.as_str() == "needs_approval"
+    assert hook_contract.ThreadStatus.Error.as_str() == "error"
+    assert hook_contract.ThreadStatus.NeedsReply.as_str() == "needs_reply"
+    assert hook_contract.ThreadAttention.None.as_str() == "none"
+    assert hook_contract.ThreadAttention.NeedsReply.as_str() == "needs_reply"
+    assert hook_contract.ThreadAttention.Error.as_str() == "error"
+}
+
+test "safe timestamp and intent round trip" (seed: u64) {
+    let stamp = seed % 9007199254740992
+    let body = sample_with("ts", "$stamp")
+    let event = HookCoordinator.accept(body)?
+    let encoded = event.envelope.to_json().encode()
+    assert HookCoordinator.accept(encoded)?.envelope == event.envelope && event.envelope.ts == stamp
+}

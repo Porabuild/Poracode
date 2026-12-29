@@ -1,0 +1,51 @@
+namespace acp
+
+test "classifies_acp_requests_notifications_and_responses" {
+    assert classify_transport_message(wire.parse(r#"{"jsonrpc":"2.0","id":1,"method":"session/new"}"#)?) == "request"
+    assert classify_transport_message(wire.parse(r#"{"jsonrpc":"2.0","method":"session/update"}"#)?) == "notification"
+    assert classify_transport_message(wire.parse(r#"{"jsonrpc":"2.0","id":"r","result":{}}"#)?) == "response"
+    assert classify_transport_message(wire.parse(r#"{"id":null,"error":{}}"#)?) == "response"
+}
+
+test "classifies_unknown_envelopes_as_noise" {
+    for line in ["null", r#"{"jsonrpc":"1.0","method":"x"}"#, r#"{"id":1,"result":{},"error":{}}"#] {
+        assert classify_transport_message(wire.parse(line)?) == "noise"
+    }
+}
+
+test "validates_outbound_acp_parse_errors_and_rejects_invalid_envelopes" {
+    validate_transport_message(wire.parse(TRANSPORT_PARSE_ERROR)?)?
+    validate_transport_message(wire.parse(r#"{"jsonrpc":"2.0","method":"session/update","params":{}}"#)?)?
+    for line in [r#"{"jsonrpc":"2.0","method":""}"#, r#"{"jsonrpc":"1.0","method":"x"}"#, r#"{"result":{},"error":{}}"#] {
+        let message = wire.parse(line)?
+        assert (try validate_transport_message(message)).is_err()
+    }
+}
+
+test "restores_legacy_optional_parameter_tolerance_for_client_requests" {
+    let read = wire.parse(r#"{"jsonrpc":"2.0","id":1,"method":"fs/read_text_file","params":{"line":"bad","limit":-1,"path":"/x","vendor":true}}"#)?
+    assert normalize_legacy_client_request(mut read)
+    assert read == wire.parse(r#"{"jsonrpc":"2.0","id":1,"method":"fs/read_text_file","params":{"path":"/x","vendor":true}}"#)?
+    let bounds = wire.parse(r#"{"id":2,"method":"fs/read_text_file","params":{"line":4294967295.0,"limit":4294967296}}"#)?
+    assert normalize_legacy_client_request(mut bounds)
+    assert wire.field(bounds, "params") == wire.parse(r#"{"line":4294967295.0}"#)?
+    let create = wire.parse(r#"{"id":2,"method":"terminal/create","params":{"args":["a",1,"b"],"env":[{"name":"A","value":"1"},{"bad":1},{"name":"MISSING"}],"cwd":1,"outputByteLimit":-1,"vendor":"preserved"}}"#)?
+    assert normalize_legacy_client_request(mut create)
+    assert wire.field(create, "params") == wire.parse(r#"{"args":["a","b"],"env":[{"name":"A","value":"1"}],"vendor":"preserved"}"#)?
+    let valid = wire.parse(r#"{"id":3,"method":"terminal/create","params":{"args":["a"],"env":[],"cwd":null,"outputByteLimit":1.0}}"#)?
+    assert !normalize_legacy_client_request(mut valid)
+    assert wire.field(wire.field(valid, "params"), "outputByteLimit").encode() == "1.0"
+}
+
+test "legacy_tolerance_is_limited_to_matching_requests_and_preserves_nulls" {
+    for line in [
+        r#"{"method":"terminal/create","params":{"args":1,"cwd":null,"outputByteLimit":null}}"#,
+        r#"{"id":4,"method":"vendor/terminal.create","params":{"args":1}}"#,
+        r#"{"id":5,"method":"terminal/create","params":{"cwd":null,"outputByteLimit":null}}"#,
+        r#"{"id":6,"method":"terminal/create","params":false}"#
+    ] {
+        let original = wire.parse(line)?
+        assert !normalize_legacy_client_request(mut original)
+        assert original.encode() == line
+    }
+}

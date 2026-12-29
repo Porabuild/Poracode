@@ -1,0 +1,83 @@
+namespace codex
+
+priv fn approval() -> str {
+    r#"{"jsonrpc":"2.0","id":"approval-1","method":"item/commandExecution/requestApproval","params":{"threadId":"thread-1","turnId":"turn-1","command":["rm","-rf","build"]}}"#
+}
+
+test "turn_start_answers_server_requests_and_keeps_streaming" {
+    let c = Client.new()
+    let h = NoopHandler {}
+    let _ = c.turn_start(TurnStart.text("thread-1", "Run it"), 0, mut h)?
+    let reply = written(c.receive(wire.parse(approval())?, clock(), mut h)?)?
+    assert wire.string(reply, "id") == "approval-1"
+    assert reply.get("error")?.get("code")?.as_i64() == .Some(-32601)
+    assert wire.string(reply.get("error")?, "message").contains("item/commandExecution/requestApproval")
+    let _ = c.receive(wire.parse(r#"{"id":1,"result":{"turn":{"id":"turn-1"}}}"#)?, clock(), mut h)?
+    let raw = r#"{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"turn-1","status":"completed"}}}"#
+    assert done_turn(c.receive(wire.parse(raw)?, clock(), mut h)?, "turn-1", "completed")
+}
+
+test "turn_start_with_handler_answers_an_approval_request_mid_turn" {
+    let c = Client.new()
+    let h = Recorder { decision: .Some(.Ok(wire.parse(r#"{"decision":"approved"}"#)?)) }
+    let _ = run_turn(mut c, mut h)?
+    let reply = written(feed(mut c, approval(), mut h)?)?
+    assert h.requests.len() == 1
+    let (method, params) = h.requests[0]
+    assert method == "item/commandExecution/requestApproval"
+    assert params.get("command")? == wire.parse(r#"["rm","-rf","build"]"#)?
+    assert wire.string(reply, "jsonrpc") == "2.0" && wire.string(reply, "id") == "approval-1"
+    assert wire.string(reply.get("result")?, "decision") == "approved"
+    let _ = turn_ok(mut c, 1, "turn-1", mut h)?
+    assert done_turn(completed(mut c, "thread-1", "turn-1", "completed", mut h)?, "turn-1", "completed")
+}
+
+test "turn_start_with_handler_sends_handler_errors_as_json_rpc_errors" {
+    let c = Client.new()
+    let refusal = RpcError { code: -32000, message: "user denied the command", data: .Some(wire.parse(r#"{"reason":"denied"}"#)?) }
+    let h = Recorder { decision: .Some(.Err(refusal)) }
+    let _ = run_turn(mut c, mut h)?
+    let request = r#"{"jsonrpc":"2.0","id":7,"method":"item/tool/requestUserInput","params":{"questions":[]}}"#
+    let reply = written(feed(mut c, request, mut h)?)?
+    assert reply.get("id")?.as_u64() == .Some(7)
+    let e = reply.get("error")?
+    assert e.get("code")?.as_i64() == .Some(-32000)
+    assert wire.string(e, "message") == "user denied the command"
+    assert wire.string(e.get("data")?, "reason") == "denied"
+    let _ = turn_ok(mut c, 1, "turn-1", mut h)?
+    assert done_turn(completed(mut c, "thread-1", "turn-1", "completed", mut h)?, "turn-1", "completed")
+}
+
+test "accepts_versionless_codex_app_server_responses_notifications_and_requests" {
+    let c = Client.new()
+    let h = Recorder {}
+    let _ = hello(mut c)?
+    let init = feed(mut c, r#"{"id":1,"result":{"userAgent":"codex-cli/0.178.0"}}"#, mut h)?
+    assert init.done is .Some(.Initialized(response)) && response.user_agent == "codex-cli/0.178.0"
+    let _ = c.thread_start(ThreadStart { cwd: "/work/project" }, 0)?
+    let thread = feed(mut c, r#"{"id":2,"result":{"thread":{"id":"codex-thread-1"},"model":"gpt-6.3-astra"}}"#, mut h)?
+    assert thread.done is .Some(.Thread(open)) && open.thread_id == "codex-thread-1"
+    let _ = c.turn_start(TurnStart.text("codex-thread-1", "hi"), 0, mut h)?
+    for json in [
+        r#"{"id":"srv-1","method":"item/commandExecution/requestApproval","params":{"itemId":"cmd-1"}}"#,
+        r#"{"method":"turn/started","params":{"threadId":"codex-thread-1","turn":{"id":"turn-1"}}}"#,
+        r#"{"method":"item/agentMessage/delta","params":{"threadId":"codex-thread-1","turnId":"turn-1","itemId":"msg-1","delta":"PHASE8_SMOKE_OK"}}"#,
+        r#"{"id":3,"result":{"turn":{"id":"turn-1","status":"completed"}}}"#
+    ] {
+        let _ = feed(mut c, json, mut h)?
+    }
+    let result = feed(mut c, r#"{"method":"turn/completed","params":{"threadId":"codex-thread-1","turn":{"id":"turn-1","status":"completed"}}}"#, mut h)?
+    assert result.done is .Some(.Turn { turn, .. }) && turn.status == "completed"
+    assert h.requests.len() == 1 && h.notices.len() == 3 && h.notices[1] is .AgentMessageDelta { delta, .. } && delta == "PHASE8_SMOKE_OK"
+}
+
+test "deferred approvals do not block streaming and retain the original server ID" {
+    let c = Client.new()
+    let h = Recorder {}
+    let _ = run_turn(mut c, mut h)?
+    assert feed(mut c, approval(), mut h)?.write.is_none() && h.requests.len() == 1
+    let _ = turn_ok(mut c, 1, "turn-1", mut h)?
+    let reply = server_reply(.Str("approval-1"), .Ok(wire.parse(r#"{"decision":"deny"}"#)?))
+    assert wire.string(reply.get("result")?, "decision") == "deny" && wire.string(reply, "id") == "approval-1"
+    assert done_turn(completed(mut c, "thread-1", "turn-1", "completed", mut h)?, "turn-1", "completed")
+}

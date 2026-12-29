@@ -1,0 +1,102 @@
+namespace skills
+
+pub const SKILL_FILE_NAME: str = "SKILL.md"
+pub const MAX_SKILL_FILE_BYTES: u64 = 65536
+pub const MAX_SKILL_SCAN_DEPTH: u64 = 4
+
+@derive(Eq, std.Json)
+pub struct DiscoveredSkill { pub name: str, pub description: str, pub path: str }
+
+@derive(Eq, std.Json)
+pub struct SkillRootEntry { pub name: str, pub directory: bool, pub symlink: bool }
+
+@derive(Eq, std.Json)
+pub struct SkillRootPage { pub entries: Vec<SkillRootEntry>, pub next_offset: Option<u64> }
+
+// Direct-child enumeration is for the host's provider-root picker. Unlike
+// discovery it includes links and hidden directories in native listing order.
+pub fn scan_skill_root_page(root: str, offset: u64, limit: u64) -> SkillRootPage
+    needs { paths.Native } fails { paths.ContainmentError } {
+    let count = std.num.clamp(limit, 1, 64)
+    let handle = paths.ContainedRoot.open(root)?
+    defer paths.ContainedRoot.close(move handle)
+    let dir = handle.root_dir()?
+    defer paths.ContainedDir.close(move dir)
+    let listing = dir.list()?
+    defer paths.Listing.close(move listing)
+    let entries = Vec.with_capacity<SkillRootEntry>(count)
+    let skipped: u64 = 0
+    let next_offset: Option<u64> = .None
+    while listing.next_native()? is .Some(entry) {
+        let directory = entry.kind == .Directory
+        let symlink = entry.kind == .Symlink
+        if !directory && !symlink { continue }
+        if skipped < offset { skipped += 1; continue }
+        if entries.len() == count {
+            next_offset = .Some(offset.saturating_add(count))
+            break
+        }
+        entries.push(SkillRootEntry { name: move entry.name, directory, symlink })
+    }
+    SkillRootPage { entries, next_offset }
+}
+
+priv struct Search {
+    seen: Set<str> = Set.new(),
+    found: Vec<DiscoveredSkill> = [],
+    buffer: Vec<u8> = []
+}
+
+pub fn scan_skills(roots: Vec<str>) -> Vec<DiscoveredSkill> needs { paths.Native } {
+    let search = Search {}
+    for path in roots {
+        let root = paths.ContainedRoot.open(path) catch { paths.ContainmentError.Refused(_) | paths.ContainmentError.Io(_) => continue }
+        defer paths.ContainedRoot.close(move root)
+        let dir = root.root_dir() catch { paths.ContainmentError.Refused(_) | paths.ContainmentError.Io(_) => continue }
+        defer paths.ContainedDir.close(move dir)
+        scan_directory(dir, path, 0, mut search)
+    }
+    // A name can be admitted only once, so the path tie-breaker is implicit.
+    search.found.sort_by { left, right => left.name.cmp(right.name) }
+    move search.found
+}
+
+// Pin each directory while visiting its children. Both descent and file open
+// reject links even when another process changes an entry after enumeration.
+priv fn scan_directory(dir: paths.ContainedDir, base: str, depth: u64, mut search: Search) needs { paths.Native } {
+    let entries = dir.native_entries() catch { paths.ContainmentError.Refused(_) | paths.ContainmentError.Io(_) => return }
+    entries.sort_by { left, right => left.name.cmp(right.name) }
+    for entry in entries {
+        if entry.kind == .Directory {
+            if depth >= MAX_SKILL_SCAN_DEPTH || entry.name.starts_with(".") || entry.name == "node_modules" { continue }
+            let child = dir.open_listed_dir(entry) catch { paths.ContainmentError.Refused(_) | paths.ContainmentError.Io(_) => continue }
+            defer paths.ContainedDir.close(move child)
+            scan_directory(child, wire.path(base, entry.name), depth + 1, mut search)
+        } else if entry.kind == .File && entry.name == SKILL_FILE_NAME {
+            let path = wire.path(base, entry.name)
+            let skill = read_skill(dir, base, move path, mut search.buffer) catch { paths.ContainmentError.Refused(_) | paths.ContainmentError.Io(_) => continue }
+            if search.seen.insert(skill.name.clone()) { search.found.push(move skill) }
+        }
+    }
+}
+
+priv fn fallback(base: str, path: str) -> str {
+    let name = std.path.file_name_in(wire.path_flavor(), base) ?? ""
+    if name.is_empty() || name == "." || name == ".." { path.clone() } else { name }
+}
+
+priv fn read_skill(dir: paths.ContainedDir, base: str, move path: str, mut buffer: Vec<u8>)
+    -> DiscoveredSkill needs { paths.Native } fails { paths.ContainmentError } {
+    let file = dir.open_child_file(SKILL_FILE_NAME)?
+    defer paths.ContainedFile.close(move file)
+    if buffer.is_empty() { buffer = Vec.filled<u8>(MAX_SKILL_FILE_BYTES, 0) }
+    let used: u64 = 0
+    while used < MAX_SKILL_FILE_BYTES {
+        let n = file.read(mut buffer.slice_mut(used, MAX_SKILL_FILE_BYTES))?
+        if n == 0 { break }
+        used += n
+    }
+    let (name, description) = identity(std.text.from_utf8_lossy(buffer[0..used]))
+    if name.is_empty() { name = fallback(base, path) }
+    DiscoveredSkill { name, description, path }
+}

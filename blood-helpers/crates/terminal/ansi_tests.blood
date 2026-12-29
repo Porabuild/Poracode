@@ -1,0 +1,165 @@
+namespace terminal
+
+test "stripper_removes_sgr_and_csi_sequences" {
+    let s = AnsiStripper.new()
+    assert s.push("\u{1b}[31mred\u{1b}[0m").text == "red"
+    assert s.push("\u{1b}[1;32mbold\u{1b}[2K\n").text == "bold\n"
+}
+
+test "stripper_handles_sequences_split_across_chunks" {
+    let s = AnsiStripper.new()
+    assert s.push("\u{1b}[3").text == ""
+    assert s.push("1mred\u{1b}").text == "red"
+    assert s.push("[0m").text == ""
+    assert s.push("\u{1b}[2Jdone").text == "done"
+}
+
+test "stripper_preserves_plain_text_and_control_characters" {
+    let s = AnsiStripper.new()
+    let chunk = s.push("plain\ntext\u{7}\tend")
+    assert chunk.text == "plain\ntext\u{7}\tend"
+    assert chunk.events.is_empty()
+}
+
+test "extracts_titles_terminated_by_bel_and_st_across_chunks" {
+    let s = AnsiStripper.new()
+    let first = s.push("\u{1b}]0;hello")
+    assert first.text.is_empty() && first.events.is_empty()
+    let second = s.push(" world\u{7}after")
+    assert second.text == "after"
+    assert second.events == [OscEvent.Title { code: 0, text: "hello world" }]
+    assert s.push("\u{1b}]2;window").text == ""
+    assert s.push("\u{1b}").events.is_empty()
+    let third = s.push("\\tail")
+    assert third.text == "tail"
+    assert third.events == [OscEvent.Title { code: 2, text: "window" }]
+}
+
+test "extracts_osc7_cwd_urls" {
+    let s = AnsiStripper.new()
+    assert s.push("\u{1b}]7;file://host/work/project\u{7}").events == [OscEvent.Cwd("/work/project")]
+    assert s.push("\u{1b}]7;/plain/path\u{7}").events == [OscEvent.Cwd("/plain/path")]
+    assert s.push("\u{1b}]7;file://host\u{7}").events == [OscEvent.Cwd("host")]
+}
+
+priv fn notice(code: u16, move title: str, move body: str) -> OscEvent {
+    .Notification { code, title, body, payload: .None }
+}
+
+test "extracts_osc9_and_osc777_notifications" {
+    let s = AnsiStripper.new()
+    assert s.push("\u{1b}]9;Build finished\u{7}").events == [notice(9, "", "Build finished")]
+    assert s.push("\u{1b}]777;notify;Title;Body text\u{1b}\\").events == [notice(777, "Title", "Body text")]
+    assert s.push("\u{1b}]777;notify;Only title\u{7}").events == [notice(777, "Only title", "")]
+}
+
+test "strips_unknown_osc_and_string_sequences_without_events" {
+    let s = AnsiStripper.new()
+    assert s.push("\u{1b}]8;;https://example.com\u{7}link").text == "link"
+    assert s.push("\u{1b}Pqdcs payload\u{1b}\\text").text == "text"
+    let chunk = s.push("\u{1b}]7501;state=working\u{7}")
+    assert chunk.text.is_empty()
+    assert chunk.events == [OscEvent.ProgramStatus { code: 7501, state: .Working, kind: .None, app: .None }]
+}
+
+test "extracts_osc99_kitty_notifications" {
+    let s = AnsiStripper.new()
+    assert s.push("\u{1b}]99;i=1;e=1;d=0;p=title:Build Complete\u{1b}\\").events == [notice(99, "Build Complete", "")]
+    assert s.push("\u{1b}]99;i=1;d=1;p=body:All tests passed\u{7}").events == [notice(99, "", "All tests passed")]
+    assert s.push("\u{1b}]99;i=1;p=subtitle:Project X\u{7}").events == [notice(99, "", "Project X")]
+    assert s.push("\u{1b}]99;i=1;e=1\u{7}").events.is_empty()
+    assert s.push("\u{1b}]99;p=title:t;p=x\u{7}").events == [notice(99, "", "x")]
+}
+
+test "extracts_json_notification_payloads" {
+    let s = AnsiStripper.new()
+    let object = r#"{"event":"stop","agent":"example"}"#
+    let chunk = s.push("\u{1b}]9;$object\u{7}")
+    assert chunk.events == [OscEvent.Notification { code: 9, title: "", body: object.clone(), payload: .Some(object) }]
+    assert s.push("\u{1b}]777;notify;Title;{broken json\u{7}").events == [notice(777, "Title", "{broken json")]
+    assert s.push("\u{1b}]777;notify;T;[1,2,3]\u{7}").events == [notice(777, "T", "[1,2,3]")]
+}
+
+priv fn shell(code: u16, move event: OscShellEvent) -> OscEvent { .Shell { code, event } }
+
+test "extracts_osc133_shell_integration_markers" {
+    let s = AnsiStripper.new()
+    assert s.push("\u{1b}]133;A\u{7}").events == [shell(133, .PromptStart)]
+    assert s.push("\u{1b}]133;B\u{1b}\\").events == [shell(133, .PromptEnd)]
+    assert s.push("\u{1b}]133;C\u{7}").events == [shell(133, .CommandPreExec)]
+    assert s.push("\u{1b}]133;D;137\u{7}").events == [shell(133, .CommandFinished(.Some(137)))]
+    assert s.push("\u{1b}]133;D\u{7}").events == [shell(133, .CommandFinished(.None))]
+    assert s.push("\u{1b}]133;D;abc\u{7}").events == [shell(133, .CommandFinished(.None))]
+    assert s.push("\u{1b}]133;E;echo\u{7}\u{1b}]133;P;Cwd=/tmp\u{7}").events.is_empty()
+    assert s.push("\u{1b}]133;D; -75more\u{7}").events == [shell(133, .CommandFinished(.Some(-75)))]
+}
+
+test "extracts_osc633_shell_integration_markers" {
+    let s = AnsiStripper.new()
+    let chunk = s.push("\u{1b}]633;A\u{7}\u{1b}]633;B\u{1b}\\\u{1b}]633;C\u{7}\u{1b}]633;D;0\u{7}\u{1b}]633;D\u{7}")
+    assert chunk.events == [
+        shell(633, .PromptStart), shell(633, .PromptEnd), shell(633, .CommandPreExec),
+        shell(633, .CommandFinished(.Some(0))), shell(633, .CommandFinished(.None))
+    ]
+    assert s.push("\u{1b}]633;E;echo a\\x3bb;nonce-1\u{7}").events ==
+        [shell(633, .CommandLine { command: "echo a;b", nonce: .Some("nonce-1") })]
+    assert s.push("\u{1b}]633;P;Cwd=/path/with\\x20space\u{7}").events ==
+        [shell(633, .Property { key: "Cwd", value: "/path/with space" })]
+    assert s.push("\u{1b}]633;Z;ignored\u{7}\u{1b}]633;P;NoEqualsHere\u{7}").events.is_empty()
+    assert s.push("\u{1b}]633;E;\\xE9\\\\\\q;\u{7}").events ==
+        [shell(633, .CommandLine { command: "é\\\\q", nonce: .None })]
+}
+
+test "extracts_osc7501_program_status_variants" {
+    let s = AnsiStripper.new()
+    assert s.push("\u{1b}]7501;state=blocked:kind=question:app=demo\u{7}").events ==
+        [OscEvent.ProgramStatus { code: 7501, state: .Blocked, kind: .Some("question"), app: .Some("demo") }]
+    assert s.push("\u{1b}]7501;state=done:app=:extra=ignored:kind=permission:state=error\u{1b}\\").events ==
+        [OscEvent.ProgramStatus { code: 7501, state: .Error, kind: .Some("permission"), app: .None }]
+    assert s.push("\u{1b}]7501;state=sleeping:app=demo\u{7}").events.is_empty()
+}
+
+test "preserves_layout_for_cup_and_cuf_when_enabled" {
+    let s = AnsiStripper.new_preserving_layout()
+    let chunk = s.push("\u{1b}[3;3HDo you trust\u{1b}[4;3Hthe contents")
+    assert chunk.text == "\nDo you trust\nthe contents" && chunk.events.is_empty()
+    assert s.push(">\u{1b}[1C1.\u{1b}[1CYes\u{1b}[C.\u{1b}[4Cdone").text == "> 1. Yes .    done"
+    assert s.push(">\u{1b}[0Czero").text == "> zero"
+    assert s.push("\u{1b}[1;1Hfoo\u{1b}[2;1fbar").text == "\nfoo\nbar"
+    assert s.push("\u{1b}[?25lhidden\u{1b}[2K").text == "hidden"
+    assert s.push("\u{1b}[32768C").text == std.text.repeat(" ", 8192)
+    assert s.push("\u{1b}[1;2C\u{1b}[?1H").text == ""
+    s.set_preserve_layout(false)
+    assert s.push("\u{1b}[3;3HDo you trust\u{1b}[1C now").text == "Do you trust now"
+}
+
+test "drops_oversized_osc_bodies_and_recovers" {
+    let s = AnsiStripper.new()
+    let oversized = std.text.repeat("a", MAX_OSC_BODY_BYTES + 1)
+    assert s.push("\u{1b}]0;$oversized").events.is_empty()
+    let second = s.push("\u{7}recovered")
+    assert second.text == "recovered" && second.events.is_empty()
+    let near = std.text.repeat("x", MAX_OSC_BODY_BYTES - 3)
+    assert s.push("\u{1b}]2;$near😀\u{7}").events.len() == 1
+    assert s.push("\u{1b}]2;$near😀!\u{7}").events.is_empty()
+}
+
+test "partial CSI and OSC reset without leaking body into plain output" {
+    let s = AnsiStripper.with_layout_preservation(true)
+    assert s.push("\u{1b}]0;unterminated").events.is_empty()
+    s.reset()
+    assert s.preserve_layout()
+    assert s.push("x\u{1b}[19").text == "x"
+    s.set_preserve_layout(true)
+    assert s.push("C!").text == " !"
+    assert s.push("\u{1b}]2;a\u{1b}x\u{7}").events == [OscEvent.Title { code: 2, text: "a\u{1b}x" }]
+}
+
+test "OSC notification depth counts parsed values including scalar leaves" {
+    let prefix = std.text.repeat("[", 64)
+    let suffix = std.text.repeat("]", 64)
+    let empty = "{\"x\":$prefix$suffix}"
+    let nested = "{\"x\":$prefix 1$suffix}"
+    assert parse_osc("9;$empty") is .Some(.Notification { payload: .Some(raw), .. }) && raw == empty
+    assert parse_osc("9;$nested") is .Some(.Notification { payload: .None, .. })
+}

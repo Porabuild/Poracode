@@ -1,0 +1,173 @@
+[
+  {
+    "path": "supervisor/streams/normalize.blood",
+    "before": "if raw != \"-0\"",
+    "after": "if raw == \"-0\"",
+    "tests": ["decoded numeric fields preserve the signed zero and the serde integer boundaries"]
+  },
+  {
+    "path": "supervisor/streams/normalize.blood",
+    "before": "if raw.len() < 20",
+    "after": "if raw.len() < 21",
+    "tests": ["decoded numeric fields preserve the signed zero and the serde integer boundaries"]
+  },
+  {
+    "path": "custody/identity.blood",
+    "before": "@derive(Eq, Hash)\npub struct LeaseIdentity",
+    "after": "impl Eq for LeaseIdentity {\n    fn eq(a: LeaseIdentity, b: LeaseIdentity) -> bool {\n        a.epoch == b.epoch && a.execution == b.execution && a.executor == b.executor && a.lease == b.lease\n    }\n}\n\n@derive(Hash)\npub struct LeaseIdentity",
+    "tests": ["every_fence_and_grant_component_is_part_of_identity"]
+  },
+  {
+    "path": "custody/identity.blood",
+    "before": "epoch.value + 1",
+    "after": "epoch.value",
+    "tests": ["epochs_advance_without_wrapping"]
+  },
+  {
+    "path": "framing/codec.blood",
+    "before": "length > limit.max_bytes",
+    "after": "length >= limit.max_bytes",
+    "tests": ["limit_includes_the_maximum", "the_limit_applies_to_payloads_not_the_header"]
+  },
+  {
+    "path": "framing/codec.blood",
+    "before": "out.push_byte(FRAME_KIND_JSON)",
+    "after": "out.push_byte(FRAME_KIND_PTY_OUTPUT)",
+    "tests": ["json_frames_round_trip"]
+  },
+  {
+    "path": "framing/codec.blood",
+    "before": "out.push_u64_be(from_byte)",
+    "after": "out.push_u64_be(from_byte.saturating_sub(1))",
+    "tests": ["pty_frames_round_trip_raw_bytes_and_cursors"]
+  },
+  {
+    "path": "framing/codec.blood",
+    "before": "end - start != size",
+    "after": "end - start < size",
+    "tests": ["mismatched_cursors_are_refused_on_encode_and_decode"]
+  },
+  {
+    "path": "framing/codec.blood",
+    "before": "bytes.len() < total",
+    "after": "bytes.len() <= total",
+    "tests": [
+      "decode_waits_for_the_whole_frame",
+      "decoder_handles_partial_reads_and_multiple_frames"
+    ]
+  },
+  {
+    "path": "framing/codec.blood",
+    "before": "_ => fail .Invalid(.UnknownKind)",
+    "after": "_ => .Json(payload)",
+    "tests": ["decoder_preserves_earlier_frames_when_a_later_one_is_malformed"]
+  },
+  {
+    "path": "json-fields/selectors.blood",
+    "before": "fields.nodes[index].subtree = true",
+    "after": "fields.nodes[index].subtree = false",
+    "tests": ["keeps_known_paths_and_drops_the_rest"]
+  },
+  {
+    "path": "json-fields/selectors.blood",
+    "before": "values.set(previous, move value)",
+    "after": "if previous > 0 { values.set(previous, move value) }",
+    "tests": ["follows_full_parse_rules_for_kept_fields"]
+  },
+  {
+    "path": "json-fields/selectors.blood",
+    "before": "skip(bytes, mut at)?\n        }",
+    "after": "let _ = retained(bytes, mut at, depth + 1)?\n        }",
+    "tests": ["odd_values_in_skipped_fields_are_not_errors"]
+  },
+  {
+    "path": "supervisor/streams/lines.blood",
+    "before": "writer.newline()",
+    "after": "if !message.is_object() { writer.newline() }",
+    "tests": ["a_message_is_written_in_one_piece"]
+  },
+  {
+    "path": "supervisor/streams/waiters.blood",
+    "before": "key.starts_with(\"poracode-voice-\")",
+    "after": "key.starts_with(\"poracode-voix-\")",
+    "tests": ["late_voice_acknowledgements_do_not_require_a_waiter"]
+  },
+  {
+    "path": "supervisor/streams/waiters.blood",
+    "before": "if key.starts_with(\"poracode-interrupt-\") { return true }",
+    "after": "if key.starts_with(\"poracode-interrupt-\") { return false }",
+    "tests": ["interrupt_acknowledgements_do_not_require_a_waiter"]
+  },
+  {
+    "path": "supervisor/streams/waiters.blood",
+    "before": "key.starts_with(\"poracode-steer-\")",
+    "after": "key.starts_with(\"poracode-steer-v2-\")",
+    "tests": ["steer_response_reaches_a_live_waiter_and_is_harmless_after_timeout"]
+  },
+  {
+    "path": "supervisor/streams/lines.blood",
+    "before": "line: std.text.from_utf8_lossy(raw)",
+    "after": "line: std.text.from_utf8_lossy(bytes)",
+    "tests": ["reads_one_message_at_a_time_and_preserves_errors"]
+  },
+  {
+    "path": "supervisor/streams/lines.blood",
+    "before": "end - start > b.limit",
+    "after": "end - start > b.limit.saturating_add(1)",
+    "tests": ["rejects_oversized_lines_without_allocating_unbounded_buffers"]
+  },
+  {
+    "path": "supervisor/streams/normalize.blood",
+    "before": "count <= 16 || kept",
+    "after": "count <= 8192 || kept",
+    "tests": ["a small retained value cannot pin thousands of duplicate member slots"]
+  },
+  {
+    "path": "supervisor/streams/waiters.blood",
+    "before": "w.closed = true",
+    "after": "w.closed = false",
+    "tests": ["EOF does not release charges for completed out-of-band replies"]
+  },
+  {
+    "path": "framing/decoder.blood",
+    "before": "if d.reclaimable_bytes() <= keep",
+    "after": "if d.reclaimable_bytes() < keep",
+    "tests": ["a decoder releases idle capacity only after draining all frame bytes"]
+  },
+  {
+    "path": "supervisor/streams/lines.blood",
+    "before": "if b.reclaimable_bytes() <= keep",
+    "after": "if b.reclaimable_bytes() < keep",
+    "tests": ["partial lines survive reclamation and completed lines release reusable scratch"]
+  },
+  {
+    "path": "supervisor/streams/lines.blood",
+    "before": "let at = b.headroom - head.len()",
+    "after": "let at = b.headroom.saturating_sub(head.len() + 1)",
+    "tests": ["a split line and its envelope become one buffer at every split"]
+  },
+  {
+    "path": "supervisor/streams/lines.blood",
+    "before": "if start == end { return .None }",
+    "after": "if start == end && complete { return .None }",
+    "tests": ["headroom never counts as input and an empty read leaves none behind"]
+  },
+  {
+    "path": "supervisor/streams/lines.blood",
+    "before": "if need <= cap || cap < LARGE_LINE { return }",
+    "after": "if need > 0 { return }",
+    "tests": ["large split lines grow in few steps within the line limit"]
+  },
+  {
+    "path": "supervisor/streams/lines.blood",
+    "before": "if drained.is_empty() && b.tail.is_empty()",
+    "after": "if drained.is_empty()",
+    "tests": ["a drained owner buffer returns only when it saves an allocation"]
+  },
+  {
+    "path": "supervisor/streams/lines.blood",
+    "before": ".saturating_add(FIELD_ROOM)",
+    "after": "",
+    "tests": ["the fields around a power-of-two payload take no extra block"]
+  }
+]

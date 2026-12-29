@@ -1,0 +1,69 @@
+namespace acp
+
+pub const MAX_PENDING_REQUESTS: u64 = 1024
+pub const MAX_REQUEST_ID_BYTES: u64 = 256
+pub const TRANSPORT_PARSE_ERROR: str = r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}"#
+
+pub struct Invalid { pub reason: str }
+
+// Retain the JSON spelling, so 7, "7" and null never alias. Reject a long
+// string before escaping it. The limit includes the quotes and escapes.
+pub fn id_key(id: std.json.Value) -> Option<str> {
+    let key = match id {
+        .Null => "null",
+        .Str { value } => {
+            if value.len() > MAX_REQUEST_ID_BYTES - 2 { return .None }
+            std.json.encode(value)
+        },
+        .Number { value } => wire.number_text(value.text),
+        _ => return .None
+    }
+    if key.len() <= MAX_REQUEST_ID_BYTES { .Some(key) } else { .None }
+}
+
+pub fn outbound_request_id(message: std.json.Value) -> Option<(str, std.json.Value)> fails { Invalid } {
+    if !message.is_object() { fail Invalid { reason: "ACP message must be a JSON object" } }
+    if message.get_view("method").is_none() { return .None }
+    let .Some(id) = message.get_view("id") else { return .None }
+    let .Some(key) = id_key(id) else {
+        fail Invalid { reason: "ACP request id must be a string, number, or null" }
+    }
+    .Some((key, id.to_owned()))
+}
+
+@derive(Copy, Eq)
+pub enum RegisterRequest { Registered, Duplicate, AtCapacity }
+@derive(Copy, Eq)
+pub enum ResolveResponse { Matched, Suppressed, Unmatched }
+
+// Host-originated requests only. A second request with the same id makes
+// both ambiguous. Count the suppression against the same budget until the
+// agent's late answer arrives, then allow the id to be reused.
+pub struct RequestRegistry {
+    priv pending: Set<str> = Set.new(),
+    priv suppressed: Set<str> = Set.new()
+}
+
+pub fn RequestRegistry.register(mut r: RequestRegistry, move key: str) -> RegisterRequest {
+    if r.suppressed.contains(key) { return .Duplicate }
+    if r.pending.remove(key) {
+        let _ = r.suppressed.insert(move key)
+        return .Duplicate
+    }
+    if r.pending.len() + r.suppressed.len() >= MAX_PENDING_REQUESTS { return .AtCapacity }
+    let _ = r.pending.insert(move key)
+    .Registered
+}
+
+@budget(max_heap_allocs: 0)
+pub fn RequestRegistry.resolve(mut r: RequestRegistry, key: str) -> ResolveResponse {
+    if r.suppressed.remove(key) { return .Suppressed }
+    if r.pending.remove(key) { return .Matched }
+    .Unmatched
+}
+
+pub fn RequestRegistry.new() -> RequestRegistry { RequestRegistry {} }
+
+pub fn error_response(id: std.json.Value, code: i64, message: str) -> std.json.Value {
+    streams.error_response(id, code, message)
+}

@@ -1,0 +1,119 @@
+namespace skills
+
+@derive(Eq)
+pub struct Field { pub key: str, pub value: str }
+
+priv fn indented(line: str) -> bool {
+    !line.is_empty() && std.text.is_whitespace(std.text.decode_char(line, 0).c)
+}
+
+priv fn trim_end(line: str) -> view str from { line } {
+    let end = line.len()
+    while end != 0 {
+        let start = std.text.floor_char_boundary(line, end - 1)
+        if !std.text.is_whitespace(std.text.decode_char_bounded(line, start, end).c) { break }
+        end = start
+    }
+    line[0..end]
+}
+
+// Rust lines() drops CR immediately before LF. Leave a bare CR in the last
+// line so the individual field rules decide whether to trim it.
+priv fn next_line(text: str, mut pos: u64) -> view str from { text } {
+    let begin = pos
+    let stop = std.bytes.find_byte(text, pos, text.len(), 10)
+    if stop == text.len() { pos = stop; return text[begin..stop] }
+    pos = stop + 1
+    let end = if stop > begin && text.byte(stop - 1) == 13 { stop - 1 } else { stop }
+    text[begin..end]
+}
+
+priv fn unescape(inner: str) -> str {
+    let text = std.text.with_capacity(inner.len())
+    let escaped = false
+    for ch in inner.chars() {
+        if escaped {
+            match ch {
+                110 => text.push("\n"),
+                116 => text.push("\t"),
+                34 | 92 => text.push_char(ch),
+                _ => { text.push("\\"); text.push_char(ch) }
+            }
+            escaped = false
+        } else if ch == 92 { escaped = true }
+        else { text.push_char(ch) }
+    }
+    if escaped { text.push("\\") }
+    text
+}
+
+priv fn scalar(move value: str) -> str {
+    if value.len() >= 2 {
+        let last = value.len() - 1
+        if value.byte(0) == 34 && value.byte(last) == 34 { return unescape(value[1..last]) }
+        if value.byte(0) == 39 && value.byte(last) == 39 { return std.text.replace(value[1..last].clone(), "''", "'") }
+    }
+    value
+}
+
+priv fn block(text: str, mut pos: u64, separator: str) -> str {
+    let result = ""
+    while pos < text.len() {
+        let before = pos
+        let line = next_line(text, mut pos)
+        if !line.is_empty() && !indented(line) { pos = before; break }
+        let trimmed = wire.trim(line)
+        if trimmed.is_empty() { continue }
+        if !result.is_empty() { result.push(separator) }
+        result.push(trimmed)
+    }
+    result
+}
+
+// The host also consumes partially written frontmatter while editing. Only
+// discovery requires a complete block ending with a three-dash delimiter.
+pub fn frontmatter_fields(text: str) -> Vec<Field> {
+    let pos: u64 = if text.starts_with("\u{feff}") { 3 } else { 0 }
+    let fields: Vec<Field> = []
+    if trim_end(next_line(text, mut pos)) != "---" { return fields }
+    while pos < text.len() {
+        let line = next_line(text, mut pos)
+        let end = trim_end(line)
+        if end == "---" || end == "..." { break }
+        if indented(line) { continue }
+        let colon = std.bytes.find_byte(line, 0, line.len(), 58)
+        if colon == line.len() { continue }
+        let raw = wire.trim(line[colon + 1..line.len()])
+        let value = match raw {
+            ">" | ">-" | ">+" => block(text, mut pos, " "),
+            "|" | "|-" | "|+" => block(text, mut pos, "\n"),
+            _ => scalar(raw.to_owned())
+        }
+        fields.push(Field { key: trim_end(line[0..colon]).to_owned(), value })
+    }
+    fields
+}
+
+priv fn complete(text: str) -> bool {
+    let pos: u64 = 0
+    let _ = next_line(text, mut pos)
+    while pos < text.len() {
+        if wire.trim(next_line(text, mut pos)) == "---" { return true }
+    }
+    false
+}
+
+priv fn identity(text: str) -> (str, str) {
+    let name = ""
+    let description = ""
+    if complete(text) {
+        for field in move frontmatter_fields(text) {
+            match field.key {
+                "name" => name = wire.trim(field.value).to_owned(),
+                "description" => description = wire.trim(field.value).to_owned(),
+                _ => {}
+            }
+        }
+    }
+    (name, description)
+}

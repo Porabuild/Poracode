@@ -1,0 +1,131 @@
+namespace json_fields
+
+// Paths are compiled once and indexed by the decoded member name. Numeric
+// indices keep the trie flat even for paths deeper than the JSON parser.
+priv struct Node {
+    name: str,
+    children: Map<str, u64> = Map.new<str, u64>(),
+    subtree: bool = false
+}
+
+pub struct JsonFields { priv nodes: Vec<Node> }
+
+pub fn JsonFields.new(paths: Vec<str>) -> JsonFields {
+    let fields = JsonFields { nodes: [Node { name: "" }] }
+    for path in paths { let _ = fields.node(path) }
+    fields
+}
+
+priv fn JsonFields.node(mut fields: JsonFields, path: str) -> u64 {
+    let parent: u64 = 0
+    if path.is_empty() { return parent }
+    for part in path.split(".") {
+        if fields.nodes[parent].children.lookup(part) is .Some(index) {
+            parent = index
+        } else {
+            let index = fields.nodes.len()
+            fields.nodes[parent].children.insert(part.clone(), index)
+            fields.nodes.push(Node { name: part.clone() })
+            parent = index
+        }
+    }
+    parent
+}
+
+pub fn JsonFields.with_subtree(move fields: JsonFields, path: str) -> JsonFields {
+    let index = fields.node(path)
+    fields.nodes[index].subtree = true
+    fields
+}
+
+pub fn JsonFields.parse_str(fields: JsonFields, text: str) -> std.json.Value fails { std.json.Bad } {
+    fields.parse_bytes(text)?
+}
+
+pub fn JsonFields.parse_reader(fields: JsonFields, mut reader: std.bytes.Reader) -> std.json.Value fails { std.json.Bad } {
+    let count = reader.remaining()
+    let bytes = reader.take(count) ?? []
+    fields.parse_bytes(bytes)?
+}
+
+pub fn JsonFields.parse_bytes(fields: JsonFields, bytes: [u8]) -> std.json.Value fails { std.json.Bad } {
+    let at = std.json.skip_ws(bytes, 0)
+    let result = project(fields.nodes, 0, bytes, mut at, 0)?
+    let end = std.json.skip_ws(bytes, at)
+    if end != bytes.len() { fail bad(bytes, end, "end of JSON input") }
+    result
+}
+
+priv fn bad(bytes: [u8], at: u64, expected: str) -> std.json.Bad {
+    std.json.Bad { at, expected: expected.clone(), found: if at == bytes.len() { .End } else { .Other } }
+}
+
+// A plain unknown key costs no allocation. Unescaping is needed for path
+// comparison even if the escaped key ultimately turns out to be unknown.
+priv fn lookup(node: Node, bytes: [u8], mut at: u64) -> Option<u64> fails { std.json.Bad } {
+    let .Some(span) = std.json.scan_string_span(bytes, at, .Reject) else { fail bad(bytes, at, "object key") }
+    if span.has_escape {
+        let name = std.json.get_str(bytes, mut at)?
+        return node.children.lookup(name)
+    }
+    let start = at + 1
+    at = span.end
+    node.children.lookup_bytes(bytes[start..at - 1])
+}
+
+priv fn retained(bytes: [u8], mut at: u64, depth: u64) -> std.json.Value fails { std.json.Bad } {
+    let start = at
+    std.json.skip_value_at(bytes, mut at, depth)?
+    let raw = bytes[start..at]
+    let doc = wire.document(raw, .LastWins)?
+    let root = doc.root()
+    if root.is_object() || root.is_array() {
+        let out = std.bytes.Bytes.with_capacity(raw.len())
+        wire.put_ordered(mut out, root, .Written)
+        return std.json.Value.parse_bytes(out)?
+    }
+    if root.is_number() { return std.json.Value.parse(wire.number_text(std.text.from_utf8_lossy(raw)))? }
+    root.to_value()
+}
+
+priv fn project(nodes: Vec<Node>, index: u64, bytes: [u8], mut at: u64, depth: u64)
+    -> std.json.Value fails { std.json.Bad } {
+    if at >= bytes.len() { fail bad(bytes, at, "value") }
+    if (bytes[at] == 123 || bytes[at] == 91) && depth >= 127 { fail bad(bytes, at, "shallower JSON value") }
+    if nodes[index].subtree { return retained(bytes, mut at, depth)? }
+    if bytes[at] == 91 { skip(bytes, mut at)?; return .Null }
+    if bytes[at] != 123 { return retained(bytes, mut at, depth)? }
+
+    let keys = std.buf.new<str>()
+    let values = std.buf.new<std.json.Value>()
+    let seen: Map<u64, u64> = Map.new()
+    at = std.json.skip_ws(bytes, at + 1)
+    if at < bytes.len() && bytes[at] == 125 {
+        at += 1
+        return .Object { keys, values }
+    }
+    loop {
+        let child = lookup(nodes[index], bytes, mut at)?
+        at = std.json.skip_ws(bytes, at)
+        if at >= bytes.len() || bytes[at] != 58 { fail bad(bytes, at, "colon") }
+        at = std.json.skip_ws(bytes, at + 1)
+        if child is .Some(next) {
+            let value = project(nodes, next, bytes, mut at, depth + 1)?
+            if seen.lookup(next) is .Some(previous) {
+                values.set(previous, move value)
+            } else {
+                seen.insert(next, keys.len())
+                keys.push(nodes[next].name.clone())
+                values.push(move value)
+            }
+        } else {
+            skip(bytes, mut at)?
+        }
+        at = std.json.skip_ws(bytes, at)
+        if at == bytes.len() { fail bad(bytes, at, "object delimiter") }
+        if bytes[at] == 125 { at += 1; break }
+        if bytes[at] != 44 { fail bad(bytes, at, "comma") }
+        at = std.json.skip_ws(bytes, at + 1)
+    }
+    .Object { keys, values }
+}

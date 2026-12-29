@@ -1,0 +1,155 @@
+namespace winres
+
+// Read only the compiler's scratch outputs and the original application icons.
+// The tested executable contains no code from this verifier.
+priv fn fixture(name: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let root = std.sys.Env.var_non_empty("W3B_WINRES") ?? ""
+    std.sys.Fs.read("$root/$name")?
+}
+
+priv fn word(bytes: [u8], at: u64) -> u64 { std.bytes.load_u16_le(bytes,at).to_u64() }
+priv fn dword(bytes: [u8], at: u64) -> u64 { std.bytes.load_u32_le(bytes,at).to_u64() }
+
+// A .res entry uses ordinal type and id. Its body and successor are each
+// DWORD-aligned. Reject duplicate resources and partial headers.
+priv fn resource(file: [u8], kind: u64, id: u64) -> Option<[u8]> from { file } {
+    let found: Option<[u8]> = .None
+    let at: u64 = 0
+    while at < file.len() {
+        if at + 32 > file.len() || dword(file, at + 4) != 32 ||
+            word(file, at + 8) != 65535 || word(file, at + 12) != 65535 { return .None }
+        let end = at + 32 + dword(file, at)
+        if end > file.len() { return .None }
+        if word(file, at + 10) == kind && word(file, at + 14) == id {
+            if found.is_some() || word(file, at + 22) != 1033 { return .None }
+            found = .Some(file[at + 32..end])
+        }
+        at = (end + 3) / 4 * 4
+    }
+    if at != file.len() { return .None }
+    found
+}
+
+priv fn group_matches(file: [u8], icon: [u8]) -> bool {
+    let .Some(group) = resource(file, 14, 1) else { return false }
+    if icon.len() < 6 || group.len() < 6 || !std.bytes.eq(group[0..6],icon[0..6]) { return false }
+    let count = word(icon,4)
+    if count == 0 || group.len() != 6 + 14 * count || icon.len() < 6 + 16 * count { return false }
+    for i in 0..count {
+        let src = 6 + 16 * i
+        let dest = 6 + 14 * i
+        if !std.bytes.eq(group[dest..dest+12],icon[src..src+12]) { return false }
+        let .Some(image) = resource(file,3,word(group,dest+12)) else { return false }
+        let start = dword(icon,src+12)
+        let end = start + dword(icon,src+8)
+        if end > icon.len() || !std.bytes.eq(image,icon[start..end]) { return false }
+    }
+    resource(file,3,count+1).is_none()
+}
+
+// Fixture keys and the selected product labels contain ASCII code points.
+priv fn wide(text: str) -> Vec<u8> {
+    let data: Vec<u8> = []
+    for i in 0..text.len() { data.push_u16_le(text.byte(i).to_u16()) }
+    data.push_u16_le(0)
+    data
+}
+
+priv fn has(data: [u8], text: str) -> bool {
+    std.bytes.find(data,0,data.len(),wide(text)) < data.len()
+}
+
+test "starts_with_the_empty_entry" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let data = fixture("stable.res")?
+        assert data.len() >= 32 && dword(data,0) == 0 && dword(data,4) == 32
+        assert word(data,8) == 65535 && word(data,10) == 0
+        assert word(data,12) == 65535 && word(data,14) == 0 && word(data,22) == 0
+    }
+}
+
+test "icon_group_lists_every_image_of_the_icon" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let data = fixture("stable.res")?
+        let icon = fixture("stable.ico")?
+        assert group_matches(data,icon)
+        let oracle = fixture("stable-rust.res")?
+        assert group_matches(oracle,icon)
+    }
+}
+
+test "version_block_carries_the_numbers_and_strings" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let data = fixture("stable.res")?
+        let block = resource(data,16,1) ?? data[0..0]
+        assert block.len() >= 92 && word(block,0) == block.len() && word(block,2) == 52
+        assert std.bytes.eq(block[6..38],wide("VS_VERSION_INFO"))
+        let oracle = fixture("stable-rust.res")?
+        let expected = resource(oracle,16,1) ?? oracle[0..0]
+        assert expected.len() >= 92 && std.bytes.eq(expected[40..92],block[40..92])
+        assert dword(block,40) == 0xfeef04bd
+        assert dword(block,48) == 0x00010002 && dword(block,52) == 0x00030000
+        assert dword(block,56) == 0x00010002 && dword(block,60) == 0x00030000
+        assert has(block,"040904B0") || has(block,"040904b0")
+        for value in ["StringFileInfo","Poracode Test Helper","poracode-test-helper.exe","Porabuild","1.2.3",
+            "Poracode","VarFileInfo","Translation"] { assert has(block,value) }
+    }
+}
+
+test "string_values_count_characters_with_their_terminator" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let data = fixture("short.res")?
+        let block = resource(data,16,1) ?? data[0..0]
+        let key = std.bytes.find(block,0,block.len(),wide("FileDescription"))
+        let value = wide("ab")
+        assert key >= 6 && key + 34 + value.len() <= block.len()
+        assert word(block,key-4) * 2 == value.len()
+        assert word(block,key-6) == 40 + value.len()
+        assert std.bytes.eq(block[key+34..key+34+value.len()],value)
+    }
+}
+
+test "rejects_files_that_are_not_icons" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let root = std.sys.Env.var_non_empty("W3B_WINRES") ?? ""
+        for name in ["non-icon", "empty", "truncated"] {
+            assert std.sys.Fs.exists("$root/$name/input.ico")?
+            assert !std.sys.Fs.exists("$root/$name/icon.ico")?
+        }
+    }
+}
+
+test "icon_matches_the_application_icon" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        assert fixture("stable.ico")? == fixture("application.ico")?
+    }
+}
+
+test "nightly_icon_matches_application_nightly_icon_and_embeds_nightly_product_name" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let data = fixture("nightly.res")?
+        let icon = fixture("nightly.ico")?
+        assert icon == fixture("application-nightly.ico")? && icon == fixture("legacy.ico")?
+        assert group_matches(data,icon)
+        let block = resource(data,16,1) ?? data[0..0]
+        let oracle = fixture("nightly-rust.res")?
+        assert group_matches(oracle,icon)
+        assert has(block,"Poracode Nightly") && has(oracle,"Poracode Nightly")
+    }
+}
+
+@target(os: "windows")
+priv extern service Loader {
+    fn version() -> i32 = "pc_resource_version"
+    fn icon() -> i32 = "pc_resource_icon"
+}
+
+@target(os: "windows")
+test "windows_reads_the_version_strings" {
+    provide { Loader } { assert Loader.version() == 1 }
+}
+
+@target(os: "windows")
+test "windows_loads_the_icon" {
+    provide { Loader } { assert Loader.icon() == 1 }
+}

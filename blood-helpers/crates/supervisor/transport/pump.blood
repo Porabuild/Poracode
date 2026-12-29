@@ -1,0 +1,126 @@
+namespace provider_transport
+
+// Partial writes stay at the head. Once the first byte has been accepted,
+// finish the message even if its channel is cancelled in the meantime.
+priv fn pump_write<A: Adapter>(mut r: Running<A>, paused: bool) -> bool needs { std.sys.Process, provider_child.Native }
+    fails { wire.Invalid } {
+    if r.session.closed { return false }
+    let .Some(item) = r.session.writes.pop_front() else {
+        if !r.session.end_requested { return false }
+        r.child.close_stdin()
+        r.session.closed = true
+        return true
+    }
+    if item.at == 0 && item.token is .Some(token) && !r.adapter.active(token) {
+        r.adapter.release(token)
+        // An expired request was settled locally. Release its host sequence
+        // just like any other consumed write, without sending stale work.
+        if item.id is .Some(id) { r.session.acknowledge(id)? }
+        return true
+    }
+    // Under backpressure only control work is allowed. A live or partially
+    // written frame still owns the head and must complete before EOF.
+    if paused {
+        r.session.writes.push_front(move item)
+        return false
+    }
+    let n = r.child.write_some(item.data.view_range(item.at, item.data.len())) catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => 0,
+        std.sys.IoError { kind, .. } => {
+            if item.token is .Some(token) { r.adapter.release(token) }
+            if kind == .BrokenPipe && r.session.profile.mode == .OneShot {
+                r.child.close_stdin()
+                r.session.closed = true
+                return true
+            }
+            let source = if item.token.is_some() { r.session.profile.write_failure.clone() }
+                else if item.id.is_none() { "ACP parse-error response write failed" } else { "provider stdin" }
+            fail wire.Invalid { reason: "$source: ${io_message(kind)}" }
+        }
+    }
+    item.at += n
+    if item.at < item.data.len() {
+        r.session.writes.push_front(move item)
+        return n > 0
+    }
+    if item.token is .Some(token) { r.adapter.release(token) }
+    if item.id is .Some(id) { r.session.acknowledge(id)? }
+    true
+}
+
+priv fn pump_stdout<A: Adapter>(mut r: Running<A>, now: u64) -> bool needs { provider_child.Native }
+    fails { std.sys.IoError, wire.Invalid } {
+    if r.session.stdout_closed { return false }
+    if r.cursor == r.filled {
+        let n = r.child.read_available(false, mut r.stdout.slice_mut(0, r.stdout.len())) catch {
+            std.sys.IoError { kind: .TimedOut | .WouldBlock, .. } => return false,
+            other => fail other
+        }
+        r.cursor = 0
+        r.filled = n
+        if n == 0 {
+            r.session.stdout(mut r.adapter, "", mut r.cursor, true, now)?
+            return true
+        }
+    }
+    let end = if r.session.profile.mode == .Structured { r.filled }
+        else { std.num.min(r.filled, r.cursor + 48 * 1024) }
+    r.session.stdout(mut r.adapter, r.stdout[0..end], mut r.cursor, false, now)?
+    true
+}
+
+priv fn pump_stderr<A: Adapter>(mut r: Running<A>) -> bool needs { provider_child.Native }
+    fails { std.sys.IoError, wire.Invalid } {
+    if r.session.stderr_closed { return false }
+    let n = r.child.read_available(true, mut r.stderr.slice_mut(0, r.stderr.len())) catch {
+        std.sys.IoError { kind: .TimedOut | .WouldBlock, .. } => return false,
+        other => fail other
+    }
+    let size: u64 = if r.session.profile.mode == .Structured { 8192 } else { 48 * 1024 }
+    let start: u64 = 0
+    while start < n {
+        let end = std.num.min(start + size, n)
+        r.session.stderr(r.stderr[start..end], false)?
+        start = end
+    }
+    if n == 0 { r.session.stderr("", true)? }
+    true
+}
+
+// A host runs one bounded turn for each ready transport. It consumes output
+// before asking for another turn. No read waits on one particular child.
+pub fn Running.poll<A: Adapter>(mut r: Running<A>, now: u64) -> bool
+    needs { std.sys.Process, std.sys.ProcSys, provider_child.Native } fails { std.sys.IoError, wire.Invalid } {
+    let progress = pump(mut r, now)?
+    reclaim_session(mut r.session, mut r.reclaim_at, now, progress)
+    progress
+}
+
+priv fn pump<A: Adapter>(mut r: Running<A>, now: u64) -> bool
+    needs { std.sys.Process, std.sys.ProcSys, provider_child.Native } fails { std.sys.IoError, wire.Invalid } {
+    let before = r.session.output.len()
+    let progress = false
+    match advance(mut r.session, mut r.adapter, now)? {
+        .Terminate => { signal(mut r, "SIGTERM"); progress = true },
+        .Kill => { signal(mut r, "SIGKILL"); progress = true },
+        _ => {}
+    }
+    // Let pending deadlines and cancellation advance under backpressure.
+    // Pause ordinary child I/O until the consumer accepts committed frames.
+    let blocked = !r.session.output.is_empty() && !r.session.discard
+    if !blocked || r.session.end_requested {
+        if pump_write(mut r, blocked)? { progress = true }
+    }
+    if !r.session.output.is_empty() && !r.session.discard {
+        if observe_exit(mut r, now)? { progress = true }
+        publish_exit(mut r.session, now)?
+        return progress || r.session.output.len() != before
+    }
+    // Probe both pipes before deciding that an exited child's drain stalled.
+    if pump_stdout(mut r, now)? { progress = true }
+    if pump_stderr(mut r)? { progress = true }
+    if observe_exit(mut r, now)? { progress = true }
+    publish_exit(mut r.session, now)?
+    if r.session.discard { r.session.clear_output() }
+    progress || !r.session.output.is_empty()
+}

@@ -1,0 +1,122 @@
+namespace claude_stream
+
+pub struct ClaudePermissionRequest {
+    pub request_id: str,
+    pub tool_name: str,
+    pub input: std.json.Value,
+    pub permission_suggestions: Vec<std.json.Value>,
+    pub blocked_path: Option<str>,
+    pub raw: std.json.Value
+}
+
+pub struct ClaudeControlRequest {
+    pub request_id: str,
+    pub subtype: str,
+    pub permission: Option<ClaudePermissionRequest>,
+    pub raw: std.json.Value
+}
+
+pub struct ClaudeControlResponse {
+    pub subtype: str,
+    pub request_id: Option<str>,
+    pub response: Option<std.json.Value>,
+    pub error: Option<str>,
+    pub raw: std.json.Value
+}
+
+impl std.Show for ClaudeControlResponse {
+    fn show(response: ClaudeControlResponse, mut out: str) {
+        let kind = match response.subtype { "success" => "success", "error" => "error", _ => "unknown" }
+        out.push("ClaudeControlResponse { subtype: $kind, .. }")
+    }
+}
+
+pub fn ClaudeControlResponse.is_success(response: ClaudeControlResponse) -> bool { response.subtype == "success" }
+
+pub enum ClaudePermissionDecision {
+    Allow(Option<std.json.Value>),
+    Deny(str)
+}
+
+pub fn ClaudePermissionDecision.allow() -> ClaudePermissionDecision { .Allow(.None) }
+pub fn ClaudePermissionDecision.allow_with_input(move input: std.json.Value) -> ClaudePermissionDecision { .Allow(.Some(input)) }
+pub fn ClaudePermissionDecision.deny(move reason: str) -> ClaudePermissionDecision { .Deny(reason) }
+
+pub trait ClaudeControlHandler {
+    fn can_use_tool(mut handler: Self, request: ClaudePermissionRequest) -> ClaudePermissionDecision
+}
+
+@derive(Copy)
+pub struct DenyTools {}
+
+impl ClaudeControlHandler for DenyTools {
+    fn can_use_tool(mut _handler: DenyTools, _request: ClaudePermissionRequest) -> ClaudePermissionDecision {
+        .Deny("tool use is not permitted by this client")
+    }
+}
+
+priv fn control_request(move raw: std.json.Value) -> ClaudeControlRequest fails { ClaudeStreamError } {
+    let request_id = required(raw, "request_id")?
+    let .Some(request) = raw.get_view("request") else { fail .InvalidMessage("control_request frame is missing the request object") }
+    let subtype = required(request, "subtype")?
+    let permission: Option<ClaudePermissionRequest> = .None
+    if subtype == "can_use_tool" {
+        let suggestions: Vec<std.json.Value> = []
+        if request.get_view("permission_suggestions") is .Some(list) && list is .List { items } {
+            for i in 0..items.len() { suggestions.push(items[i].clone()) }
+        }
+        permission = .Some(ClaudePermissionRequest {
+            request_id: request_id.clone(), tool_name: required(request, "tool_name")?,
+            input: wire.field(request, "input"), permission_suggestions: suggestions,
+            blocked_path: text(request, "blocked_path"), raw: request.to_owned()
+        })
+    }
+    ClaudeControlRequest { request_id, subtype, permission, raw }
+}
+
+priv fn control_response(move raw: std.json.Value) -> ClaudeControlResponse fails { ClaudeStreamError } {
+    let .Some(response) = raw.get_view("response") else { fail .InvalidMessage("control_response frame is missing the response object") }
+    if !response.is_object() { fail .InvalidMessage("control_response frame is missing the response object") }
+    let .Some(subtype) = text(response, "subtype") else {
+        fail .InvalidMessage("control_response frame is missing the string field subtype")
+    }
+    ClaudeControlResponse {
+        subtype, request_id: text(response, "request_id"), response: optional(response, "response"),
+        error: text(response, "error"), raw
+    }
+}
+
+// One complete JSONL write precedes forwarding the permission event. A
+// pending UI broker may retain the request and call this after the user acts.
+pub fn answer_control_request<H: ClaudeControlHandler>(request: ClaudeControlRequest, mut handler: H) -> std.bytes.Bytes {
+    let writer = std.json.Writer.new()
+    writer.begin_object()
+    writer.field_str("type", "control_response")
+    writer.key("response")
+    writer.begin_object()
+    writer.field_str("request_id", request.request_id)
+    if request.permission is .Some(permission) {
+        writer.field_str("subtype", "success")
+        writer.key("response")
+        writer.begin_object()
+        match H.can_use_tool(mut handler, permission) {
+            .Allow(updated) => {
+                writer.field_str("behavior", "allow")
+                if updated is .Some(input) { writer.field("updatedInput", input) }
+                else { writer.field("updatedInput", permission.input) }
+            },
+            .Deny(reason) => {
+                writer.field_str("behavior", "deny")
+                writer.field_str("message", reason)
+            }
+        }
+        writer.end_object()
+    } else {
+        writer.field_str("subtype", "error")
+        writer.field_str("error", "Unsupported control request subtype")
+    }
+    writer.end_object()
+    writer.end_object()
+    writer.newline()
+    writer.finish_bytes()
+}

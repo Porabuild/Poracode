@@ -1,0 +1,8 @@
+Package {
+    name: "claude_stream"
+    deps: [
+        Dep { name: "wire", caps: [] }
+        Dep { name: "streams", caps: [] }
+    ]
+    caps: []
+}

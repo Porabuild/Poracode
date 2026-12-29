@@ -1,0 +1,52 @@
+namespace json_fields
+
+// IgnoredAny checks structure without materializing omitted records. The
+// usual path stays allocation-free. Deep ignored arrays may exceed the
+// depth limit of *retained* JSON, so fall back to an iterative walk.
+priv fn skip(bytes: [u8], mut at: u64) fails { std.json.Bad } {
+    let start = at
+    std.json.skip_value(bytes, mut at) catch {
+        std.json.Bad { .. } => {
+            at = start
+            skip_nested(bytes, mut at)?
+        }
+    }
+}
+
+priv fn skip_nested(bytes: [u8], mut at: u64) fails { std.json.Bad } {
+    let stack: Vec<u8> = []
+    let value = true
+    loop {
+        at = std.json.skip_ws(bytes, at)
+        if at == bytes.len() { fail bad(bytes, at, "value") }
+        let c = bytes[at]
+        if value {
+            if c != 123 && c != 91 {
+                std.json.skip_value(bytes, mut at)?
+                if stack.is_empty() { return }
+                value = false
+                continue
+            }
+            let close: u8 = if c == 123 { 125 } else { 93 }
+            stack.push(close)
+            at = std.json.skip_ws(bytes, at + 1)
+            if at < bytes.len() && bytes[at] == close { value = false; continue }
+        } else {
+            if c == stack[stack.len() - 1] {
+                at += 1
+                let _ = stack.pop() ?? 0
+                if stack.is_empty() { return }
+                continue
+            }
+            if c != 44 { fail bad(bytes, at, "comma") }
+            at = std.json.skip_ws(bytes, at + 1)
+        }
+        if stack[stack.len() - 1] == 125 {
+            let .Some(key) = std.json.scan_string_span(bytes, at, .Replace) else { fail bad(bytes, at, "object key") }
+            at = std.json.skip_ws(bytes, key.end)
+            if at == bytes.len() || bytes[at] != 58 { fail bad(bytes, at, "colon") }
+            at += 1
+        }
+        value = true
+    }
+}

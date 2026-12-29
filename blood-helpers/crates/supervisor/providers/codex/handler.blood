@@ -1,0 +1,50 @@
+namespace codex
+
+// Callbacks run on the connection owner. Return None to defer an approval
+// and queue server_reply later without blocking the next read.
+pub trait Handler {
+    fn notify(mut handler: Self, move notification: Notification)
+    fn started(mut handler: Self, turn_id: str)
+    fn can_retarget(mut handler: Self, previous: str, replacement: str) -> bool
+    fn answer(mut handler: Self, id: std.json.Value, method: str, move params: std.json.Value)
+        -> Option<Result<std.json.Value, RpcError>>
+}
+
+@derive(Copy)
+pub struct NoopHandler {}
+
+impl Handler for NoopHandler {
+    fn notify(mut handler: NoopHandler, move notification: Notification) {}
+    fn started(mut handler: NoopHandler, turn_id: str) {}
+    fn can_retarget(mut handler: NoopHandler, previous: str, replacement: str) -> bool { false }
+    fn answer(mut handler: NoopHandler, id: std.json.Value, method: str, move params: std.json.Value)
+        -> Option<Result<std.json.Value, RpcError>> {
+        .Some(.Err(RpcError.method_not_found(method)))
+    }
+}
+
+pub fn server_reply(id: std.json.Value, move result: Result<std.json.Value, RpcError>) -> std.json.Value {
+    match move result {
+        .Ok(value) => streams.success(id, move value),
+        .Err(error) => {
+            if move error.data is .Some(data) {
+                let payload = streams.object([("code", std.json.Value.from_i64(error.code)), ("message", .Str(error.message)), ("data", data)])
+                return streams.object([("jsonrpc", .Str("2.0")), ("id", id.clone()), ("error", payload)])
+            }
+            streams.error_response(id, error.code, error.message)
+        }
+    }
+}
+
+priv fn handle_request<H: Handler>(mut handler: H, id: std.json.Value, method: str, move params: std.json.Value,
+    unary: bool, unix_seconds: u64) -> Step {
+    let reply: Option<Result<std.json.Value, RpcError>> = if method == "currentTime/read" {
+        .Some(.Ok(streams.object([("currentTimeAt", std.json.Value.from_u64(unix_seconds))])))
+    } else if unary {
+        .Some(.Err(RpcError.method_not_found(method)))
+    } else {
+        handler.answer(id, method, move params)
+    }
+    let .Some(outcome) = move reply else { return Step {} }
+    Step { write: .Some(streams.encode_line(server_reply(id, move outcome))) }
+}

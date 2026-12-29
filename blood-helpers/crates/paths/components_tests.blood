@@ -1,0 +1,33 @@
+namespace paths
+
+test "accepts_only_nonempty_relative_paths_without_parent_components" {
+    for name in ["folder/file", "file", "a//b/./", "path/."] { assert is_normal_relative_path(name) }
+    for name in ["", ".", "..", "./foo", "../file", "folder/../file", "/file", "path/.."] {
+        assert !is_normal_relative_path(name)
+    }
+}
+
+test "lexical_validation_rejects_hostile_components" {
+    for name in ["../escape", "a/../../escape", "a/:b", "a/b:c", "\0", "a/b\0c"] {
+        assert (try components(name)).is_err()
+    }
+    assert components("a/normal/path")? == ["a", "normal", "path"]
+    assert components("a//b/./c/")? == ["a", "b", "c"]
+    assert (try validate_component("a\\b")).is_err()
+}
+
+test "rejects_lexically_hostile_paths" {
+    for name in ["../escape.txt", "a/../../escape.txt", "real.txt:stream", "CON", "nul.txt", "LPT1",
+        "com1", "trailingdot.", "trailingspace ", "CoM¹.ext", "LPT³", "lpt²", "C:foo", "//server/share"] {
+        assert (try components_in(name, true)).is_err()
+    }
+    for name in ["auxiliary", "lpt10", "a/console", "a/COMPILE", "com𐀀"] {
+        assert (try components_in(name, true)).is_ok()
+    }
+}
+
+test "byte paths reject invalid UTF-8 before conversion" (seed: u64) {
+    let bad: Vec<u8> = [97, 47, (128 + seed % 128).to_u8(), 98]
+    assert (try path_text(bad)).is_err()
+    assert path_text("λ/📂")? == "λ/📂"
+}

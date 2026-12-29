@@ -1,0 +1,93 @@
+namespace pi
+
+test "transport_validation_accepts_pi_responses_and_events" {
+    let reply = wire.parse(r#"{"type":"response","id":"1","command":"prompt","success":true}"#)?
+    let end = wire.parse(r#"{"type":"agent_end"}"#)?
+    let invalid = wire.parse(r#"{"type":"message_update"}"#)?
+    assert (try validate_transport_message(reply)).is_ok()
+    assert (try validate_transport_message(end)).is_ok()
+    assert (try validate_transport_message(invalid)).is_err()
+}
+
+test "classifies_typed_events_and_preserves_unknown_provider_events" {
+    for name in [
+        "message_end", "tool_execution_update", "agent_start", "compaction_start",
+        "compaction_end", "auto_retry_start", "auto_retry_end", "agent_settled",
+        "extension_ui_request", "entry_appended", "agent_end"
+    ] {
+        let raw = wire.parse("{\"type\":\"$name\",\"opaque\":42}")?
+        assert classify_transport_message(raw)? == name
+        let event = parse_event(move raw)?
+        assert wire.field(event.raw(), "opaque").as_u64() == .Some(42)
+    }
+    for name in ["tool_execution_start", "tool_execution_end"] {
+        let raw = wire.parse("{\"type\":\"$name\",\"toolCallId\":\"t\",\"toolName\":\"bash\"}")?
+        assert classify_transport_message(raw)? == name
+    }
+    let frame = wire.parse(r#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"hi"}}"#)?
+    assert classify_transport_message(frame)? == "message_update"
+    let future = wire.parse(r#"{"type":"future_event","opaque":7}"#)?
+    assert classify_transport_message(future)? == "other"
+    assert wire.field(future, "opaque").as_u64() == .Some(7)
+}
+
+test "accepts_idless_response_and_rejects_malformed_messages_before_classification" {
+    let reply = wire.parse(r#"{"type":"response","success":true}"#)?
+    assert classify_transport_message(reply)? == "response"
+    let missing = wire.parse(r#"{"type":"response","id":4}"#)?
+    let result = try classify_transport_message(missing)
+    assert result is .Err(e) && e.message == "Pi response is missing a boolean success flag"
+    let tool = wire.parse(r#"{"type":"tool_execution_start","toolName":"bash"}"#)?
+    assert (try classify_transport_message(tool)).is_err()
+}
+
+test "final_error_only_reports_the_last_failed_assistant_response" {
+    let error = r#"{"role":"assistant","stopReason":"error","errorMessage":"Authentication required"}"#
+    let raw = wire.parse("{\"type\":\"agent_end\",\"messages\":[$error]}")?
+    let end = PiAgentEnd { raw, will_retry: false }
+    assert end.final_error() == .Some("Authentication required")
+    end.will_retry = true
+    assert end.final_error().is_none()
+    end.will_retry = false
+    end.raw = wire.parse("{\"messages\":[$error,{\"role\":\"assistant\",\"stopReason\":\"stop\"}]}")?
+    assert end.final_error().is_none()
+    end.raw = wire.parse(r#"{"messages":[{"role":"assistant","stopReason":"error","errorMessage":" "}]}"#)?
+    assert end.final_error() == .Some("Pi model request failed")
+}
+
+test "tool_events_require_call_ids_and_names" {
+    for (line, field) in [
+        (r#"{"type":"tool_execution_start","toolName":"bash","args":{}}"#, "toolCallId"),
+        (r#"{"type":"tool_execution_end","toolCallId":"call-1","result":{}}"#, "toolName")
+    ] {
+        let client = PiClient.new()
+        let _ = client.prompt("Ping", [])?
+        let _ = client.receive_line(ACCEPT, 0, ignore_event)?
+        let result = try client.receive_line(line, 1, ignore_event)
+        assert result is .Err(.InvalidMessage(reason)) && reason.contains(field)
+    }
+}
+
+test "invalid_envelopes_are_protocol_errors" {
+    let client = PiClient.new()
+    let kind = try client.receive_line(r#"{"type":5}"#, 0, ignore_event)
+    assert kind is .Err(.InvalidMessage(message)) && message.contains("type")
+    let update = try client.receive_line(r#"{"type":"message_update"}"#, 0, ignore_event)
+    assert update is .Err(.InvalidMessage(message)) && message.contains("assistantMessageEvent")
+}
+
+// Guard the borrowed delta path, including transport classification and
+// ownership transfer of the envelope. JSON tokenization happens upstream.
+@budget(max_heap_allocs: 0)
+priv fn delta_len(move raw: std.json.Value) -> u64 fails { RpcError, PiClientError } {
+    if classify_transport_message(raw)? != "message_update" { return 0 }
+    let parsed = parse_event(move raw)?
+    if parsed is .MessageUpdate(update) && update.delta() is .Some(value) { return value.len() }
+    0
+}
+
+test "pi normalizing a long delta never clones its string or envelope" {
+    let update = streams.object([("type", .Str("text_delta")), ("delta", .Str(std.text.repeat("x", 65536)))])
+    let message = streams.object([("type", .Str("message_update")), ("assistantMessageEvent", update)])
+    assert delta_len(move message)? == 65536
+}

@@ -1,0 +1,160 @@
+namespace supervisor
+
+priv const GEN: custody.ExecutionGeneration = custody.ExecutionGeneration { bytes: [7u8; 16] }
+priv const NEXT: custody.ExecutionGeneration = custody.ExecutionGeneration { bytes: [9u8; 16] }
+
+priv fn registration(thread: str) -> SupervisorSessionRegistration {
+    SupervisorSessionRegistration {
+        thread_id: thread.clone(), provider_id: "agent", instance_id: .Some("work"),
+        runtime_lane: .NodeSidecar, generation: GEN, started_at_ms: 1000
+    }
+}
+
+test "registration_records_every_field_and_starts_launching" {
+    let registry = SupervisorSessionRegistry.new()
+    defer SupervisorSessionRegistry.close(move registry)
+    assert registry.is_empty()
+    let session = registry.register(registration("thread-1"))?
+    assert registry.len() == 1 && !registry.is_empty()
+    assert registry.get("thread-1") == .Some(session.clone())
+    assert session.thread_id == "thread-1" && session.provider_id == "agent" && session.instance_id == .Some("work")
+    assert session.runtime_lane == .NodeSidecar && session.generation == GEN
+    assert session.status == .Launching && session.attention == .None
+    assert session.started_at_ms == 1000 && session.updated_at_ms == 1000
+    assert registry.get("missing").is_none()
+}
+
+test "status_and_attention_updates_advance_without_touching_the_start" {
+    let registry = SupervisorSessionRegistry.new()
+    defer SupervisorSessionRegistry.close(move registry)
+    let _ = registry.register(registration("t"))?
+    let states: [hook_contract.ThreadStatus; 4] = [.Working, .NeedsApproval, .Idle, .Finished]
+    let attention: [hook_contract.ThreadAttention; 4] = [.Working, .NeedsApproval, .None, .None]
+    for i in 0..4 {
+        let now = 1500 + 500 * i
+        let session = registry.update_state("t", GEN, states[i], attention[i], now)?
+        assert session.status == states[i] && session.attention == attention[i]
+        assert session.updated_at_ms == now && session.started_at_ms == 1000
+        assert registry.get("t") == .Some(session)
+    }
+}
+
+test "the_update_timestamp_never_moves_backwards" {
+    let registry = SupervisorSessionRegistry.new()
+    defer SupervisorSessionRegistry.close(move registry)
+    let _ = registry.register(registration("t"))?
+    let stale = registry.update_state("t", GEN, .Working, .Working, 500)?
+    assert stale.status == .Working && stale.updated_at_ms == 1000
+    let _ = registry.update_state("t", GEN, .Idle, .None, 1750)?
+    assert registry.get("t") is .Some(row) && row.updated_at_ms == 1750
+}
+
+test "duplicate_threads_are_refused_until_the_live_session_is_removed" {
+    let registry = SupervisorSessionRegistry.new()
+    defer SupervisorSessionRegistry.close(move registry)
+    let _ = registry.register(registration("t"))?
+    let result = try registry.register(.{ generation: NEXT, runtime_lane: .Acp, ..registration("t") })
+    assert result is .Err(.DuplicateThread("t"))
+    assert registry.get("t") is .Some(session) && session.generation == GEN && session.runtime_lane == .NodeSidecar
+    assert registry.remove("t", GEN)?.generation == GEN
+    assert registry.get("t").is_none() && registry.is_empty()
+    let _ = registry.register(.{ generation: NEXT, ..registration("t") })?
+    assert registry.get("t") is .Some(replacement) && replacement.generation == NEXT
+}
+
+test "a_stale_generation_cannot_update_or_remove_its_replacement" {
+    let registry = SupervisorSessionRegistry.new()
+    defer SupervisorSessionRegistry.close(move registry)
+    let _ = registry.register(registration("t"))?
+    assert registry.remove("t", GEN)?.generation == GEN
+    let replacement = registry.register(.{ generation: NEXT, ..registration("t") })?
+    let mismatch = SessionRegistryError.GenerationMismatch { expected: GEN, actual: NEXT }
+    let stale = try registry.update_state("t", GEN, .Error, .Error, 2000)
+    assert stale is .Err(err) && err == mismatch
+    assert registry.get("t") == .Some(replacement.clone())
+    assert (try registry.remove("t", GEN)) is .Err(err) && err == mismatch
+    assert registry.get("t") == .Some(replacement)
+    let _ = registry.update_state("t", NEXT, .Working, .Working, 2000)?
+    assert registry.remove("t", NEXT)?.generation == NEXT && registry.is_empty()
+}
+
+test "updates_and_removals_for_unknown_threads_do_not_mutate_the_registry" {
+    let registry = SupervisorSessionRegistry.new()
+    defer SupervisorSessionRegistry.close(move registry)
+    assert (try registry.update_state("missing", GEN, .Working, .Working, 2000)) is .Err(.UnknownThread("missing"))
+    assert (try registry.remove("missing", GEN)) is .Err(.UnknownThread("missing"))
+    assert registry.is_empty()
+    let kept = registry.register(registration("kept"))?
+    assert (try registry.update_state("missing", GEN, .Error, .Error, 2000)) is .Err(.UnknownThread("missing"))
+    assert kept.status == .Launching && kept.attention == .None
+    assert registry.len() == 1 && registry.get("kept") == .Some(kept)
+}
+
+test "list_returns_thread_sorted_snapshots" {
+    let registry = SupervisorSessionRegistry.new()
+    defer SupervisorSessionRegistry.close(move registry)
+    for id in ["c", "a", "b"] { let _ = registry.register(registration(id))? }
+    let before = registry.list()
+    assert before.len() == 3 && before[0].thread_id == "a" && before[1].thread_id == "b" && before[2].thread_id == "c"
+    let _ = registry.update_state("a", GEN, .Working, .Working, 2000)?
+    assert before[0].status == .Launching && registry.get("a") is .Some(current) && current.status == .Working
+}
+
+test "blank_or_padded_identifiers_are_refused" {
+    let registry = SupervisorSessionRegistry.new()
+    defer SupervisorSessionRegistry.close(move registry)
+    for invalid in ["", "  ", " padded", "padded ", "\u{2003}"] {
+        for field in ["thread id", "provider id", "instance id"] {
+            let item = registration("t")
+            match field {
+                "thread id" => item.thread_id = invalid.clone(),
+                "provider id" => item.provider_id = invalid.clone(),
+                _ => item.instance_id = .Some(invalid.clone())
+            }
+            let expected = if wire.trim(invalid).is_empty() {
+                SessionRegistryError.EmptyId(field.clone())
+            } else { SessionRegistryError.PaddedId(field.clone()) }
+            assert (try registry.register(move item)) is .Err(err) && err == expected
+        }
+    }
+    assert registry.is_empty()
+    let _ = registry.register(.{ instance_id: .None, ..registration("t") })?
+    assert registry.get("t") is .Some(row) && row.instance_id.is_none()
+}
+
+test "concurrent_registrations_are_thread_safe" {
+    let registry = SupervisorSessionRegistry.new()
+    defer SupervisorSessionRegistry.close(move registry)
+    provide { std.tasks.PoolTasks } {
+        let totals = std.tasks.for_n_bounded(8, 3) { worker =>
+            let n = 0u64
+            for i in 0..25 {
+                if (try registry.register(registration("thread-$worker-$i"))).is_ok() { n += 1 }
+            }
+            n
+        }
+        for total in totals { assert total == 25 }
+    }
+    assert registry.len() == 200
+    for worker in 0..8 {
+        for i in 0..25 { assert registry.get("thread-$worker-$i").is_some() }
+    }
+}
+
+test "concurrent_duplicate_registration_admits_one_writer" {
+    let registry = SupervisorSessionRegistry.new()
+    defer SupervisorSessionRegistry.close(move registry)
+    provide { std.tasks.PoolTasks } {
+        let outcomes = std.tasks.for_n_bounded(8, 3) { _ =>
+            try registry.register(registration("contested"))
+        }
+        let admitted = 0u64
+        let refused = 0u64
+        for outcome in outcomes {
+            if outcome.is_ok() { admitted += 1 }
+            if outcome is .Err(.DuplicateThread("contested")) { refused += 1 }
+        }
+        assert admitted == 1 && refused == 7
+    }
+    assert registry.len() == 1
+}

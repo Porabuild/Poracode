@@ -1,0 +1,159 @@
+namespace base_driver
+
+priv fn bytes(value: std.json.Value) -> Vec<u8> {
+    let items = Vec.with_capacity<u8>(value.len())
+    for i in 0..value.len() {
+        items.push(((value.at(i) ?? .Null).as_u64() ?? 0).to_u8())
+    }
+    items
+}
+
+priv fn byte_array(data: [u8]) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    items.reserve(data.len())
+    for b in data { items.push(std.json.Value.from_u64(b.to_u64())) }
+    .List { items }
+}
+
+priv fn error_value(error: framing.FrameError) -> std.json.Value {
+    streams.object([("error", .Str(error.message()))])
+}
+
+priv fn frames(input: std.json.Value, limit: framing.FrameLimit) -> std.json.Value {
+    let decoder = framing.FrameDecoder.new(limit)
+    let items = std.buf.new<std.json.Value>()
+    let chunks = wire.field(input, "chunks")
+    for i in 0..chunks.len() {
+        decoder.push(bytes(chunks.at(i) ?? .Null))
+        loop {
+            let next = decoder.next() catch {
+                err => {
+                    items.push(error_value(err))
+                    return .List { items }
+                }
+            }
+            match next {
+                .None => break,
+                .Some(.Json(payload)) => items.push(streams.object([("json", byte_array(payload))])),
+                .Some(.PtyOutput(p)) => items.push(streams.object([
+                    ("id", .Str(std.text.from_utf8_lossy(p.exec_id))),
+                    ("from", std.json.Value.from_u64(p.from_byte)), ("to", std.json.Value.from_u64(p.to_byte)),
+                    ("data", byte_array(p.data))
+                ]))
+            }
+        }
+        items.push(std.json.Value.from_u64(decoder.buffered_len()))
+    }
+    .List { items }
+}
+
+priv fn lines(input: std.json.Value) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    let data = bytes(wire.field(input, "data"))
+    let mode: streams.Mode = if wire.field(input, "objects").as_bool() == .Some(true) { .Object } else { .Any }
+    let buf = streams.LineBuffer.new(streams.MAX_JSON_LINE_BYTES)
+    let at: u64 = 0
+    while at < data.len() {
+        let .Some(line) = (buf.read(data, mut at, true) ?? .None) else { break }
+        let result = match (try streams.decode_line(line, mode)) {
+            .Ok(.Some(value)) => streams.object([("value", value)]),
+            .Ok(.None) => streams.object([("skip", .Bool(true))]),
+            .Err(e) if e.kind == .InvalidUtf8 => streams.object([("invalidUtf8", .Bool(true))]),
+            .Err(e) => streams.object([("malformed", .Str(e.line))])
+        }
+        items.push(result)
+    }
+    .List { items }
+}
+
+priv fn fields(input: std.json.Value) -> std.json.Value {
+    let selectors = wire.field(input, "paths")
+    let paths: Vec<str> = []
+    for i in 0..selectors.len() { paths.push((selectors.at(i) ?? .Null).as_str() ?? "") }
+    let f = json_fields.JsonFields.new(paths)
+    if wire.field(input, "tree").as_str() is .Some(path) { f = f.with_subtree(path) }
+    let text = wire.string(input, "text")
+    let result = if wire.field(input, "reader").as_bool() == .Some(true) {
+        let reader = f.stream()
+        let bytes: [u8] = text
+        try {
+            let at: u64 = 0
+            let width = wire.field(input, "page").as_u64() ?? 3
+            while at < bytes.len() {
+                let next = std.num.min(at.saturating_add(std.num.max(1u64, width)), bytes.len())
+                reader.feed(bytes[at..next])?
+                at = next
+            }
+            json_fields.ProjectionReader.finish(move reader)?
+        }
+    } else { try f.parse_str(text) }
+    match result {
+        .Ok(value) => streams.object([("value", value)]),
+        .Err(_) => streams.object([("invalid", .Bool(true))])
+    }
+}
+
+priv fn component(input: std.json.Value, i: u64) -> u64 { (input.at(i) ?? .Null).as_u64() ?? 0 }
+
+priv fn lease(input: std.json.Value) -> custody.LeaseIdentity {
+    custody.LeaseIdentity {
+        root: custody.HostRootId { bytes: [component(input, 0).to_u8(); 32] },
+        epoch: custody.FencingEpoch { value: component(input, 1) },
+        execution: custody.ExecutionGeneration { bytes: [component(input, 2).to_u8(); 16] },
+        executor: custody.ExecutorId { bytes: [component(input, 3).to_u8(); 16] },
+        lease: custody.LeaseId { bytes: [component(input, 4).to_u8(); 32] }
+    }
+}
+
+priv fn first(input: std.json.Value) -> std.json.Value {
+    let data = bytes(wire.field(input, "data"))
+    let mode: streams.Mode = if wire.field(input, "objects").as_bool() == .Some(true) { .Object } else { .Any }
+    let buf = streams.LineBuffer.new(streams.MAX_JSON_LINE_BYTES)
+    let at: u64 = 0
+    match (try buf.next(data, mut at, true, mode)) {
+        .Ok(.Some(value)) => streams.object([("value", value)]),
+        .Err(e) if e.kind == .InvalidUtf8 => streams.object([("error", .Str(e.message))]),
+        .Err(e) if e.kind == .Malformed => streams.object([("error", .Str(e.line))]),
+        _ => streams.object([("error", .Str("closed"))])
+    }
+}
+
+priv fn oob(input: std.json.Value) -> std.json.Value {
+    let waiters = streams.OobResponseWaiters.new()
+    let registered = wire.string(input, "register")
+    if !registered.is_empty() { let _ = waiters.register(registered) }
+    let sent = waiters.deliver(wire.field(input, "id"), .Ok(.Bool(true)))
+    let items = std.buf.new<std.json.Value>()
+    items.push(.Bool(sent))
+    items.push(.Bool(waiters.take(registered).is_some()))
+    .List { items }
+}
+
+priv fn run(input: std.json.Value) -> std.json.Value {
+    let limit = framing.FrameLimit { max_bytes: wire.field(input, "limit").as_u64() ?? 1024 }
+    let result = match wire.string(input, "op") {
+        "frames" => return frames(input, limit),
+        "fields" => return fields(input),
+        "lines" => return lines(input),
+        "first" => return first(input),
+        "oob" => return oob(input),
+        "encode" => return byte_array(streams.encode_line(wire.field(input, "message"))),
+        "lease" => return .Bool(lease(wire.field(input, "left")) == lease(wire.field(input, "right"))),
+        "epoch" => {
+            let epoch = custody.FencingEpoch { value: wire.field(input, "epoch").as_u64() ?? 0 }
+            let .Some(next) = epoch.checked_next() else { return .Null }
+            return std.json.Value.from_u64(next.value)
+        },
+        "json" => try framing.encode_json_frame(limit, bytes(wire.field(input, "data"))),
+        "pty" => try framing.encode_pty_output_frame(limit, wire.string(input, "id"),
+            wire.field(input, "from").as_u64() ?? 0, wire.field(input, "to").as_u64() ?? 0,
+            bytes(wire.field(input, "data"))),
+        _ => return .Null
+    }
+    match result {
+        .Ok(data) => byte_array(data),
+        .Err(err) => error_value(err)
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } { probe.serve(run) }

@@ -1,0 +1,124 @@
+namespace provider_child
+
+// UPSTREAM(blood/io-child-readiness): IoChild's private handles cannot be
+// included in the owner's wait. One linear handle owns a duplex transport.
+// Ordinary single-pipe clients and inventory probes still use Child.
+pub linear struct StreamChild {
+    priv handle: i64,
+    priv process_id: u32,
+    priv sigpipe: Option<std.sys.SigpipeGuard> = .None
+}
+
+priv fn open_streams(cmd: std.sys.Command) -> i64 needs { Native } fails { std.sys.IoError } {
+    let .Some(env) = cmd.env else { fail std.sys.io(.Invalid, "") }
+    let bytes = std.bytes.Bytes.with_capacity(1024)
+    field(mut bytes, cmd.cwd)?
+    field(mut bytes, cmd.program)?
+    for arg in cmd.args { field(mut bytes, arg)? }
+    for entry in env { field(mut bytes, entry)? }
+    let held = std.sys.WatchedSpawn.hold()
+    defer std.sys.WatchedSpawn.release(move held)
+    let handle = Native.spawn_streams(bytes, cmd.args.len() + 1, env.len(), held.sigdef, held.unblock)
+    if handle <= 0 { fail std.sys.io_of((0 - handle).to_i32(), cmd.program) }
+    handle
+}
+
+pub fn StreamChild.spawn(cmd: std.sys.Command) -> StreamChild needs { Native, std.sys.Process }
+    fails { std.sys.IoError } {
+    if !std.sys.allows_native_spawn() { fail std.sys.io(.Denied, cmd.program) }
+    if std.os.target() is .Windows {
+        let handle = win_launch(cmd, .Capture)?
+        return StreamChild { handle, process_id: Native.pid(handle) }
+    }
+    let guard = std.sys.ignore_sigpipe_scoped() catch { std.os.Errno { code } => fail std.sys.io_of(code, "") }
+    errdefer std.sys.SigpipeGuard.restore(move guard)
+    let handle = open_streams(cmd)?
+    StreamChild { handle, process_id: Native.pid(handle), sigpipe: .Some(move guard) }
+}
+
+pub fn StreamChild.pid(c: StreamChild) -> u32 { c.process_id }
+
+pub fn StreamChild.status(c: StreamChild) -> Option<Exit> needs { Native, std.sys.ProcSys } fails { std.sys.IoError } {
+    process_status(c.process_id, c.handle)?
+}
+
+pub fn StreamChild.signal(c: StreamChild, code: i32) needs { Native, std.sys.ProcSys } {
+    signal_group(c.process_id, c.handle, code)
+}
+
+pub fn StreamChild.close_stdin(mut c: StreamChild) needs { Native, std.sys.Process } {
+    Native.end(c.handle)
+    if std.mem.replace(mut c.sigpipe, .None) is .Some(guard) { std.sys.SigpipeGuard.restore(move guard) }
+}
+
+pub fn StreamChild.abort(move c: StreamChild) needs { Native, std.sys.Process } {
+    let StreamChild { handle, sigpipe, .. } = move c
+    Native.close(handle)
+    if (move sigpipe) is .Some(guard) { std.sys.SigpipeGuard.restore(move guard) }
+}
+
+priv fn stream_error(status: i64) -> std.sys.IoError {
+    if std.os.target() is .Windows { win_error(status) } else { std.sys.io_of((0 - status).to_i32(), "") }
+}
+
+pub fn StreamChild.write_some(mut c: StreamChild, bytes: [u8]) -> u64 needs { Native } fails { std.sys.IoError } {
+    if bytes.is_empty() { return 0 }
+    let n = Native.write(c.handle, bytes)
+    if n < 0 { fail stream_error(n) }
+    n.to_u64()
+}
+
+// Destination storage stays allocated between reads. Never resize or
+// zero-fill a 64 KiB buffer to read a small notification.
+pub fn StreamChild.read_available(mut c: StreamChild, errors: bool, mut out: [u8]) -> u64
+    needs { Native } fails { std.sys.IoError } {
+    if out.is_empty() { fail std.sys.io(.Invalid, "") }
+    let stream: u8 = if errors { 1 } else { 0 }
+    let count = out.len()
+    if std.os.target() is .Windows {
+        let available = Native.peek(c.handle, stream, 0)
+        if available < 0 { fail win_error(available) }
+        if available == 0 { return 0 }
+        count = std.num.min(count, available.to_u64())
+    }
+    let n = Native.read(c.handle, stream, mut out[0..count])
+    if n < 0 { fail stream_error(n) }
+    n.to_u64()
+}
+
+// A ready notification authorizes another bounded turn, never a blocking read.
+@derive(Copy, Eq)
+pub struct Interests {
+    pub stdout: bool = false,
+    pub stderr: bool = false,
+    pub stdin: bool = false,
+    pub exit: bool = false,
+    pub host_input: bool = false,
+    pub host_output: bool = false
+}
+
+@budget(max_heap_allocs: 0)
+priv fn flags(w: Interests) -> u32 {
+    let mask = 0u32
+    if w.stdout { mask = mask | 1 }
+    if w.stderr { mask = mask | 2 }
+    if w.stdin { mask = mask | 4 }
+    if w.exit { mask = mask | 8 }
+    if w.host_input { mask = mask | 16 }
+    if w.host_output { mask = mask | 32 }
+    mask
+}
+
+pub fn StreamChild.wait_ready(mut c: StreamChild, w: Interests, timeout_ms: i32) -> bool
+    needs { Native } fails { std.sys.IoError } {
+    let n = Native.wait(c.handle, flags(w), timeout_ms)
+    if n < 0 { fail stream_error(n.to_i64()) }
+    n > 0
+}
+
+// In a dedicated endpoint a Windows worker may already own the next input
+// block. The ordinary bootstrap reader must not read from that handle again.
+pub fn StreamChild.read_host_windows(mut c: StreamChild, mut out: [u8]) -> i64 needs { Native } {
+    if std.os.target() is .Windows { return Native.host_read(c.handle, mut out) }
+    -1
+}

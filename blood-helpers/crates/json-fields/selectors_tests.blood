@@ -1,0 +1,54 @@
+namespace json_fields
+
+test "keeps_known_paths_and_drops_the_rest" {
+    let fields = JsonFields.new(["id", "message.role", "message.usage", "list"]).with_subtree("kind")
+    let text = r#"{"id":7,"skip":{"a":[1,{"b":2}]},"list":[1,2],"kind":{"x":[true]},
+        "message":{"r\u006fle":"user","usage":{"input":3},"content":"dropped"}}"#
+    let wanted = wire.parse(r#"{"id":7,"list":null,"kind":{"x":[true]},"message":{"role":"user","usage":{}}}"#)?
+    assert fields.parse_str(text)? == wanted
+    let reader = std.bytes.Reader.new(text)
+    assert fields.parse_reader(mut reader)? == wanted
+    assert reader.is_empty()
+}
+
+test "follows_full_parse_rules_for_kept_fields" {
+    let fields = JsonFields.new(["a.b"])
+    assert fields.parse_str(r#"{"a":{"b":1},"a":{"b":2}}"#)? == wire.parse(r#"{"a":{"b":2}}"#)?
+    assert fields.parse_str(r#"{"a":{"b":1},"a":null}"#)? == wire.parse(r#"{"a":null}"#)?
+    for text in [r#"{"a":"text"}"#, r#"{"a":{"b":-1.5}}"#, "null", r#""text""#] {
+        assert fields.parse_str(text)? == wire.parse(text)?
+    }
+    for text in ["", "{", r#"{"a":{}} x"#, r#"{"a":{"b":"\ud800"}}"#, r#"{"z":[1,}"#,
+            r#"{"a":{"b":1e999}}"#, r#"{"a":{"b":1e999},"a":null}"#, r#"{"\ud800":1}"#] {
+        assert (try fields.parse_str(text)).is_err()
+    }
+}
+
+test "odd_values_in_skipped_fields_are_not_errors" {
+    let fields = JsonFields.new(["id"])
+    let deep = "${std.text.repeat("[", 200)}${std.text.repeat("]", 200)}"
+    for skipped in [r#""cut \ud83d""#, "1e999", deep] {
+        let text = "{\"skip\":$skipped,\"id\":1}"
+        assert (try fields.parse_str(text)) == .Ok(wire.parse(r#"{"id":1}"#)?)
+    }
+}
+
+test "subtree and empty path selectors preserve object and array shape" {
+    let whole = JsonFields.new([]).with_subtree("")
+    assert whole.parse_str("[{\"x\":1,\"x\":2},true]")? == wire.parse("[{\"x\":2},true]")?
+    let nested = JsonFields.new(["x..y"])
+    assert nested.parse_str(r#"{"x":{"":{"y":"kept","z":0}}}"#)? == wire.parse(r#"{"x":{"":{"y":"kept"}}}"#)?
+    assert nested.parse_str("[]")?.is_null()
+    assert nested.parse_str("{}")?.is_object()
+}
+
+test "skip depth has no effect on a neighboring selection" (seed: u64) {
+    let levels = 1 + seed % 320
+    let fields = JsonFields.new(["y"])
+    let head = std.text.repeat("[{\"k\":", levels)
+    let tail = std.text.repeat("}]", levels)
+    let text = "{\"x\":${head}null$tail,\"y\":$seed}"
+    assert fields.parse_str(text)?.get("y")?.as_u64() == .Some(seed)
+    let broken = "{\"x\":${head}null,$tail,\"y\":$seed}"
+    assert (try fields.parse_str(broken)).is_err()
+}

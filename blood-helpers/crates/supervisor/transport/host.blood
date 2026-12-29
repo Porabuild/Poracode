@@ -1,0 +1,116 @@
+namespace provider_transport
+
+// Stop at the header when a peer declares the wrong frame kind or exceeds
+// the payload budget. Read only one message per dispatch turn.
+pub struct HostInput { priv decoder: framing.FrameDecoder }
+
+pub fn HostInput.new(p: Profile) -> HostInput { HostInput { decoder: framing.FrameDecoder.new(p.limit()) } }
+
+pub fn HostInput.push(mut host: HostInput, data: [u8]) { host.decoder.push(data) }
+pub fn HostInput.pending(host: HostInput) -> u64 { host.decoder.buffered_len() }
+
+priv fn bad_frame(why: str) -> wire.Invalid { wire.Invalid { reason: "invalid provider frame: $why" } }
+
+pub fn HostInput.next(mut host: HostInput) -> Option<std.json.Value> fails { wire.Invalid } {
+    let head = host.decoder.header() catch { err => fail bad_frame(err.message()) }
+    let .Some(header) = head else { return .None }
+    if header.kind != framing.FRAME_KIND_JSON { fail bad_frame("unsupported provider frame kind") }
+    let packet = host.decoder.next() catch { err => fail bad_frame(err.message()) }
+    let .Some(.Json(payload)) = packet else { return .None }
+    let value = streams.parse_json(payload) catch {
+        err => fail bad_frame(wire.describe(payload, wire.syntax(payload, err)))
+    }
+    .Some(value)
+}
+
+priv fn check_sequence(session: Session, write_id: u64) fails { wire.Invalid } {
+    if write_id == 0 || write_id != session.last_id.saturating_add(1) || session.pending_id.is_some() {
+        fail wire.Invalid { reason: "provider writes must use the next id and wait for acknowledgement" }
+    }
+}
+
+priv fn queue_write(mut session: Session, id: u64, move data: std.bytes.Bytes, token: Option<u64>) fails { wire.Invalid } {
+    if session.end_requested { fail wire.Invalid { reason: "provider stdin closed" } }
+    if session.writes.len() >= session.profile.queue_capacity {
+        fail wire.Invalid { reason: "provider stdin queue is full" }
+    }
+    session.last_id = id
+    session.pending_id = .Some(id)
+    session.writes.push_back(Write { id: .Some(id), data, token })
+}
+
+priv fn notice(mut session: Session, text: str) fails { wire.Invalid } {
+    append_value(mut session.output, session.profile.limit(), error_frame(text))?
+}
+
+priv fn write_raw(mut s: Session, command: std.json.Value) fails { wire.Invalid } {
+    if s.profile.mode != .OneShot {
+        notice(mut s, "raw stdin is available only for one-shot transports")?
+        return
+    }
+    let id = wire.field(command, "writeId").as_u64() ?? 0
+    if id == 0 { notice(mut s, "writeId must be a positive integer")?; return }
+    if command.get_view("data") is .Some(data) && data.as_str_view() is .Some(text) {
+        check_sequence(s, id)?
+        let bytes = std.bytes.Bytes.with_capacity(text.len())
+        bytes.push_str(text)
+        queue_write(mut s, id, move bytes, .None)?
+    } else { notice(mut s, "write data must be text")? }
+}
+
+priv fn write_json<A: Adapter>(mut s: Session, mut adapter: A, move command: std.json.Value, now: u64)
+    fails { wire.Invalid } {
+    if s.profile.mode != .Structured { notice(mut s, "structured input is unavailable for this provider")?; return }
+    let .Some(id) = wire.field(command, "writeId").as_u64() else {
+        fail wire.Invalid { reason: "writeId must be a positive integer" }
+    }
+    check_sequence(s, id)?
+    let .Some(data) = streams.into_field(move command, "data") else {
+        fail wire.Invalid { reason: "structured JSON input is missing data" }
+    }
+    let outcome = adapter.outbound(move data, now)?
+    let token: Option<u64> = if outcome is .Tracked { token, .. } { .Some(token) } else { .None }
+    match move outcome {
+        .Forward(msg) | .Tracked { message: msg, .. } => {
+            let bytes = streams.encode_line(msg)
+            if bytes.len() > s.profile.max_line_bytes {
+                fail wire.Invalid { reason: "${s.profile.name} message exceeds the input limit" }
+            }
+            queue_write(mut s, id, move bytes, token)?
+            return
+        },
+        .Local(reply) => write_message(mut s.output, "response", reply.encode())?,
+        .Consumed => {}
+    }
+    s.last_id = id
+    receipt(mut s.output, s.profile.limit(), id)?
+}
+
+// The returned signal is handled by the process owner. A protocol error
+// terminates this transport only. Recoverable errors go to the peer in-band.
+pub fn Session.command<A: Adapter>(mut s: Session, mut adapter: A, move command: std.json.Value, now: u64)
+    -> Option<str> fails { wire.Invalid } {
+    let .Some(kind) = wire.field(command, "kind").as_str() else {
+        notice(mut s, "provider message has no kind")?
+        return .None
+    }
+    match kind {
+        "write" => write_raw(mut s, command)?,
+        "writeJson" => write_json(mut s, mut adapter, move command, now)?,
+        "stdinEnd" => { s.explicit_end = true; s.end_requested = true },
+        "kill" => return .Some(wire.string(command, "signal")),
+        _ => {
+            let full = s.end_requested || s.writes.len() >= s.profile.queue_capacity
+            let .Some(action) = adapter.extension(command, now, full)? else {
+                notice(mut s, "unsupported provider transport command: $kind")?
+                return .None
+            }
+            for reply in action.replies { append_value(mut s.output, s.profile.limit(), reply)? }
+            if move action.write is .Some(write) {
+                if full { adapter.release(write.token); fail wire.Invalid { reason: "provider stdin queue is full" } }
+                s.writes.push_back(Write { token: .Some(write.token), data: write.bytes })
+            }
+        }
+    }
+    .None
+}

@@ -1,0 +1,125 @@
+namespace streams
+
+test "a_message_is_written_in_one_piece" {
+    let msg = wire.parse(r#"{"id":1,"params":{"text":"a\nb"}}"#)?
+    let encoded = encode_line(msg)
+    assert std.bytes.find_byte(encoded, 0, encoded.len(), 10) + 1 == encoded.len()
+    assert encoded.byte(encoded.len() - 2) == 125
+    assert wire.parse(encoded)? == msg
+}
+
+test "late_voice_acknowledgements_do_not_require_a_waiter" {
+    let w = OobResponseWaiters.new()
+    assert w.deliver(.Str("poracode-voice-123"), .Ok(.Null))
+    assert w.deliver(.Str("poracode-child-read-1"), .Ok(.Null))
+    assert !w.contains("poracode-voice-123")
+}
+
+test "interrupt_acknowledgements_do_not_require_a_waiter" {
+    let w = OobResponseWaiters.new()
+    assert w.deliver(.Str("poracode-interrupt-123"), .Ok(.Null))
+    assert !w.deliver(.Str("unknown"), .Ok(.Null))
+    assert !w.contains("poracode-interrupt-123")
+}
+
+test "steer_response_reaches_a_live_waiter_and_is_harmless_after_timeout" {
+    let w = OobResponseWaiters.new()
+    let id = "poracode-steer-e616bf83-a500-4cca-8c5a-d9906aabf377"
+    assert w.register(id)
+    assert !w.register(id)
+    assert w.deliver(.Str(id.clone()), .Ok(.Bool(true)))
+    assert !w.contains(id)
+    assert w.take(id) == .Some(.Ok(.Bool(true)))
+    assert w.deliver(.Str(id.clone()), .Err("late"))
+    assert w.take(id).is_none()
+    assert w.register(id)
+    assert w.cancel(id)
+    assert w.deliver(.Str(id.clone()), .Ok(.Null))
+    assert w.take(id).is_none()
+}
+
+test "reads_one_message_at_a_time_and_preserves_errors" {
+    let input = " \r\n true\n  bad json \r\n42"
+    let b = LineBuffer {}
+    let at: u64 = 0
+    assert b.next(input, mut at, true, .Any)? == .Some(.Bool(true))
+    let error = try b.next(input, mut at, true, .Any)
+    let .Err(detail) = error else { assert false; return }
+    assert detail.kind == .Malformed && detail.line == "bad json" && !detail.message.is_empty()
+    assert b.next(input, mut at, true, .Any)? == .Some(std.json.Value.from_u64(42))
+    assert (try b.next(input, mut at, true, .Any)) is .Err(LineError { kind: .Closed, .. })
+}
+
+test "rejects_oversized_lines_without_allocating_unbounded_buffers" {
+    assert MAX_JSON_LINE_BYTES == 64 * 1024 * 1024 + 64 * 1024
+    let b = LineBuffer.new(16)
+    let at: u64 = 0
+    assert (try b.read("{\"text\":\"0123456789abcdef\"}\n", mut at, false)) is .Err(LineError { kind: .Oversized, .. })
+    assert at == 0 && b.buffered_len() == 0
+    let cut = LineBuffer.new(3)
+    assert cut.read("123", mut at, false)?.is_none()
+    at = 0
+    assert (try cut.read("\n", mut at, false)) is .Err(LineError { kind: .Oversized, .. })
+    assert cut.buffered_len() == 3 && at == 0
+}
+
+test "object reader skips native banners but never corrupts an object" {
+    let data: Vec<u8> = [255, 254, 10]
+    let bad: Vec<u8> = [123, 34, 255, 34, 58, 49, 125]
+    assert decode_line(data, .Object)?.is_none()
+    assert (try decode_line(bad, .Object)) is .Err(LineError { kind: .InvalidUtf8, .. })
+    assert decode_line(" \u{feff} \t{}\u{feff}\r\n", .Object)? == .Some(wire.parse("{}")?)
+    assert decode_line("[1]", .Object)?.is_none()
+    assert decode_line("true", .Object)?.is_none()
+}
+
+test "line reader keeps split scalars and byte limits" (seed: u64) {
+    let input = "\u{feff} {\"x\":\"🍵\"}\r\n"
+    let bytes: [u8] = input
+    let len = bytes.len()
+    let split = seed % len
+    let b = LineBuffer.new(len)
+    let at: u64 = 0
+    assert b.read(bytes[0..split], mut at, false)?.is_none()
+    assert at == split
+    at = 0
+    let .Some(line) = b.read(bytes[split..len], mut at, true)? else { assert false; return }
+    assert decode_line(line, .Object)? == .Some(wire.parse(r#"{"x":"🍵"}"#)?)
+    assert b.buffered_len() == 0
+}
+
+test "extracts and edits only the final occurrence of a key" {
+    let original = wire.parse(r#"{"id":7,"payload":"old","payload":[1,2]}"#)?
+    assert edit_field(mut original, "payload") { mut part =>
+        if !part.is_array() { return false }
+        part = .Bool(true)
+        true
+    }
+    assert into_field(move original, "payload") == .Some(.Bool(true))
+}
+
+test "JSON-RPC envelopes retain request types and payloads" {
+    let id = std.json.Value.Str("01")
+    let query = request(id, "go", .Null)
+    assert query == wire.parse(r#"{"jsonrpc":"2.0","id":"01","method":"go","params":null}"#)?
+    assert notification("go", .Null).get_view("id").is_none()
+    assert success(id, .Bool(true)).get("result")? == .Bool(true)
+    assert error_response(id, -32700, "parse error").get("error")?.get("code")?.as_i64() == .Some(-32700)
+    let w = OobResponseWaiters.new()
+    assert w.register("77")
+    assert w.deliver(std.json.Value.from_u64(77), .Err("no"))
+    assert w.take("77") == .Some(.Err("no"))
+    assert !w.deliver(.Null, .Ok(.Null))
+}
+
+test "UTF-8 error indexes precede trimming and include incomplete tails" {
+    let interrupted: Vec<u8> = [32, 32, 123, 240, 159, 141, 10]
+    let partial: Vec<u8> = [32, 32, 240, 159]
+    let malformed: Vec<u8> = [123, 237, 160, 128]
+    let .Err(a) = (try decode_line(interrupted, .Object)) else { assert false; return }
+    let .Err(b) = (try decode_line(partial, .Any)) else { assert false; return }
+    let .Err(c) = (try decode_line(malformed, .Object)) else { assert false; return }
+    assert a.message == "invalid utf-8 sequence of 3 bytes from index 3"
+    assert b.message == "incomplete utf-8 byte sequence from index 2"
+    assert c.message == "invalid utf-8 sequence of 1 bytes from index 1"
+}

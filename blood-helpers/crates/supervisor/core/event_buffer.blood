@@ -1,0 +1,212 @@
+namespace supervisor
+
+pub struct QueuedRuntimeEvent {
+    pub seq: u64,
+    pub bytes: u64,
+    pub event: std.json.Value
+}
+
+pub struct RuntimeEventBatch {
+    pub thread_id: str,
+    pub events: Vec<QueuedRuntimeEvent>,
+    pub estimated_bytes: u64
+}
+
+priv struct ThreadQueue {
+    events: std.VecDeque<QueuedRuntimeEvent> = std.VecDeque.new<QueuedRuntimeEvent>(),
+    bytes: u64 = 0
+}
+
+priv struct BufferState {
+    threads: Map<str, ThreadQueue> = Map.new(),
+    pending_events: u64 = 0,
+    pending_bytes: u64 = 0,
+    sequence: u64 = 0
+}
+
+pub linear struct RuntimeEventBuffer {
+    priv bounds: RuntimeEventBufferLimits,
+    priv state: std.sync.Mutex<BufferState>
+}
+
+pub fn RuntimeEventBuffer.new(bounds: RuntimeEventBufferLimits) -> RuntimeEventBuffer {
+    RuntimeEventBuffer { bounds, state: std.sync.Mutex.new(BufferState {}) }
+}
+
+pub fn RuntimeEventBuffer.close(move buffer: RuntimeEventBuffer) {
+    let RuntimeEventBuffer { state, .. } = move buffer
+    let _ = std.sync.Mutex.into_inner(move state)
+}
+
+pub fn RuntimeEventBuffer.limits(buffer: RuntimeEventBuffer) -> RuntimeEventBufferLimits { buffer.bounds }
+
+// The only assignment of a sequence and transfer of ownership happen after
+// both capacity checks under the same lock. Refusal leaves the caller's
+// message intact, including when a second producer concurrently fills a cap.
+priv fn admit_event<T>(mut state: BufferState, bounds: RuntimeEventBufferLimits,
+    thread: str, mut value: std.json.Value, bytes: u64,
+    accepted: QueuedRuntimeEvent -> T from {}) -> T from {} fails { EventBufferError } {
+    let index = state.threads.index_of_str_opt(thread)
+    let (count, used) = if index is .Some(i) {
+        let q = state.threads.values_view()[i]
+        (q.events.len(), q.bytes)
+    } else { (0u64, 0u64) }
+    check_capacity(thread, .Thread, 1, bytes, count, used,
+        bounds.max_pending_events_per_thread, bounds.max_pending_bytes_per_thread)?
+    check_capacity(thread, .Global, 1, bytes, state.pending_events, state.pending_bytes,
+        bounds.max_pending_events_global, bounds.max_pending_bytes_global)?
+    if state.sequence == std.u64.MAX { fail .Unserializable("event sequence is exhausted") }
+    let slot = if index is .Some(i) { i } else {
+        let capacity = std.num.min(8u64, std.num.min(bounds.max_pending_events_per_thread, bounds.max_pending_events_global))
+        state.threads.ensure_str(thread, ThreadQueue { events: std.VecDeque.with_capacity<QueuedRuntimeEvent>(capacity) })
+    }
+    state.sequence += 1
+    let queues = state.threads.values_view_mut()
+    let event = std.mem.replace(mut value, .Null)
+    let item = QueuedRuntimeEvent { seq: state.sequence, bytes, event }
+    let receipt = accepted(item)
+    queues[slot].events.push_back(item)
+    queues[slot].bytes += bytes
+    state.pending_events += 1
+    state.pending_bytes += bytes
+    receipt
+}
+
+priv fn sequence(item: QueuedRuntimeEvent) -> u64 { item.seq }
+
+priv fn snapshot(item: QueuedRuntimeEvent) -> QueuedRuntimeEvent { item.clone() }
+
+priv fn measure(bounds: RuntimeEventBufferLimits, thread: str, event: std.json.Value)
+    -> Measurement fails { EventBufferError } {
+    if wire.trim(thread).is_empty() { fail .EmptyThreadId }
+    let charge = measure_event(event)?
+    let max_bytes = bounds.max_pending_bytes_per_thread
+    if charge.bytes > max_bytes {
+        fail .Oversized { thread_id: thread.clone(), bytes: charge.bytes, max_bytes }
+    }
+    charge
+}
+
+priv fn enqueue_measured(buffer: RuntimeEventBuffer, thread: str, mut value: std.json.Value, bytes: u64)
+    fails { EventBufferError } {
+    let _ = (buffer.state.with { mut state =>
+        try admit_event(mut state, buffer.bounds, thread, mut value, bytes, sequence)
+    })?
+}
+
+pub fn RuntimeEventBuffer.enqueue(buffer: RuntimeEventBuffer, thread: str, mut event: std.json.Value)
+    fails { EventBufferError } {
+    let charge = measure(buffer.bounds, thread, event)?
+    if move charge.replacement is .Some(compact) {
+        enqueue_measured(buffer, thread, mut compact, charge.bytes)?
+        event = .Null
+    } else { enqueue_measured(buffer, thread, mut event, charge.bytes)? }
+}
+
+// Callers that need the full accepted event receive a snapshot. On the hot
+// path use enqueue to transfer without cloning the payload.
+pub fn RuntimeEventBuffer.append(buffer: RuntimeEventBuffer, thread: str, move event: std.json.Value)
+    -> QueuedRuntimeEvent fails { EventBufferError } {
+    let charge = measure(buffer.bounds, thread, event)?
+    if move charge.replacement is .Some(compact) { event = compact }
+    let accepted = buffer.state.with { mut state =>
+        try admit_event(mut state, buffer.bounds, thread, mut event, charge.bytes, snapshot)
+    }
+    accepted?
+}
+
+priv fn take_batch(mut state: BufferState, thread: str, max_events: u64, max_bytes: u64)
+    -> Option<RuntimeEventBatch> {
+    let .Some(index) = state.threads.index_of_str_opt(thread) else { return .None }
+    let queues = state.threads.values_view_mut()
+    let events = Vec.with_capacity<QueuedRuntimeEvent>(std.num.min(max_events, queues[index].events.len()))
+    let bytes = 0u64
+    while events.len() < max_events {
+        let .Some(front) = queues[index].events.front() else { break }
+        // Every nonempty thread must make progress, including when the byte
+        // budget remaining from earlier threads has reached zero.
+        if !events.is_empty() && front.bytes > max_bytes.saturating_sub(bytes) { break }
+        let .Some(item) = queues[index].events.pop_front() else { break }
+        bytes += item.bytes
+        events.push(item)
+    }
+    queues[index].bytes -= bytes
+    if queues[index].events.is_empty() { let _ = state.threads.remove(thread) }
+    state.pending_events -= events.len()
+    state.pending_bytes -= bytes
+    .Some(RuntimeEventBatch { thread_id: thread.clone(), events, estimated_bytes: bytes })
+}
+
+pub fn RuntimeEventBuffer.drain_thread_limited(buffer: RuntimeEventBuffer, thread: str,
+    max_events: u64, max_bytes: u64) -> Option<RuntimeEventBatch> {
+    if max_events == 0 { return .None }
+    buffer.state.with { mut state => take_batch(mut state, thread, max_events, max_bytes) }
+}
+
+pub fn RuntimeEventBuffer.drain_thread(buffer: RuntimeEventBuffer, thread: str) -> Option<RuntimeEventBatch> {
+    buffer.drain_thread_limited(thread, std.u64.MAX, std.u64.MAX)
+}
+
+pub fn RuntimeEventBuffer.drain_ready(buffer: RuntimeEventBuffer, max_events: u64, max_bytes: u64) -> Vec<RuntimeEventBatch> {
+    if max_events == 0 { return [] }
+    let ids = buffer.state.with { mut state => state.threads.keys() }
+    ids.sort()
+    let remaining = max_events
+    let room = max_bytes
+    let batches = Vec.with_capacity<RuntimeEventBatch>(std.num.min(ids.len(), max_events))
+    for id in ids {
+        if remaining == 0 { break }
+        let .Some(batch) = buffer.drain_thread_limited(id, remaining, room) else { continue }
+        remaining -= batch.events.len()
+        room = room.saturating_sub(batch.estimated_bytes)
+        batches.push(batch)
+    }
+    batches
+}
+
+pub fn RuntimeEventBuffer.pending_for_thread(buffer: RuntimeEventBuffer, thread: str) -> u64 {
+    buffer.state.with { mut state =>
+        if state.threads.get_view(thread) is .Some(q) { q.events.len() } else { 0u64 }
+    }
+}
+
+pub fn RuntimeEventBuffer.pending_bytes_for_thread(buffer: RuntimeEventBuffer, thread: str) -> u64 {
+    buffer.state.with { mut state =>
+        if state.threads.get_view(thread) is .Some(q) { q.bytes } else { 0u64 }
+    }
+}
+
+pub fn RuntimeEventBuffer.pending_events(buffer: RuntimeEventBuffer) -> u64 {
+    buffer.state.with { mut state => state.pending_events }
+}
+
+pub fn RuntimeEventBuffer.pending_bytes(buffer: RuntimeEventBuffer) -> u64 {
+    buffer.state.with { mut state => state.pending_bytes }
+}
+
+pub fn RuntimeEventBuffer.thread_count(buffer: RuntimeEventBuffer) -> u64 {
+    buffer.state.with { mut state => state.threads.len() }
+}
+
+pub fn RuntimeEventBuffer.is_empty(buffer: RuntimeEventBuffer) -> bool { buffer.pending_events() == 0 }
+
+pub fn RuntimeEventBuffer.discard_thread(buffer: RuntimeEventBuffer, thread: str) -> u64 {
+    let discarded = buffer.state.with { mut state =>
+        let queue = state.threads.remove(thread)
+        if queue is .Some(q) {
+            state.pending_events -= q.events.len()
+            state.pending_bytes -= q.bytes
+        }
+        queue
+    }
+    // Deallocate large payloads outside the critical section.
+    if discarded is .Some(q) { q.events.len() } else { 0 }
+}
+
+pub fn RuntimeEventBuffer.clear(buffer: RuntimeEventBuffer) {
+    let _ = buffer.state.with { mut state =>
+        state.pending_events = 0
+        state.pending_bytes = 0
+        std.mem.replace(mut state.threads, Map.new<str, ThreadQueue>())
+    }
+}

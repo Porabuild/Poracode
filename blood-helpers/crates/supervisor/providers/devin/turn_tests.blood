@@ -1,0 +1,180 @@
+namespace devin
+
+priv const END: str = r#"{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn","_meta":{"usage":{}}}}"#
+
+test "send_prompt_streams_text_thoughts_tools_and_stop_reason" {
+    let c = DevinClient.new()
+    let request = c.send_prompt("session-1", "Read the notes")?
+    assert wire.string(request, "method") == "session/prompt"
+    let params = wire.field(request, "params")
+    assert wire.string(params, "sessionId") == "session-1"
+    let block = wire.field(params, "prompt").at(0)?
+    assert wire.string(block, "type") == "text" && wire.string(block, "text") == "Read the notes"
+    assert c.sent()? == .Prompt
+    let frames: Vec<std.json.Value> = [
+        chunk("agent_message_chunk", "Hel"), chunk("agent_message_chunk", "lo"),
+        chunk("agent_thought_chunk", "thinking"),
+        update(r#"{"sessionUpdate":"tool_call","toolCallId":"toolu_1","title":"Reading …","kind":"read","rawInput":"","_meta":{"cognition.ai/inferenceToolName":"read"}}"#)?,
+        update(r#"{"sessionUpdate":"tool_call_update","toolCallId":"toolu_1","status":"in_progress"}"#)?,
+        update(r#"{"sessionUpdate":"tool_call_update","toolCallId":"toolu_1","title":"Reading notes.txt","status":"completed","locations":[{"path":"notes.txt"}],"content":[{"type":"content","content":{"type":"text","text":"5 lines"}}]}"#)?,
+        wire.parse(END)?
+    ]
+    let seen: Vec<str> = []
+    let outcome = Action.Waiting
+    for raw in move frames {
+        outcome = c.receive(move raw) { event =>
+            match event {
+                .TextDelta { text, .. } => seen.push("text $text"),
+                .ReasoningDelta { text, .. } => seen.push("thought $text"),
+                .ToolCall(t) => {
+                    if t.phase == .Started && t.tool_call_id == "toolu_1" && t.kind == .Some("read") &&
+                        t.raw_input.is_none() && !t.is_terminal() { seen.push("start") }
+                    if t.phase == .Updated && t.status == .Some("in_progress") { seen.push("running") }
+                    if t.is_terminal() && t.status == .Some("completed") && t.title == .Some("Reading notes.txt") &&
+                        t.locations.len() == 1 && t.locations[0] == "notes.txt" && t.content_text == .Some("5 lines") {
+                        seen.push("done")
+                    }
+                },
+                .TurnCompleted(turn) => seen.push(turn.stop_reason.clone()),
+                _ => seen.push("unexpected")
+            }
+        }?
+    }
+    assert std.text.join(seen, "/") == "text Hel/text lo/thought thinking/start/running/done/end_turn"
+    assert outcome is .Turn(turn) && turn.status == .Completed && turn.stop_reason == "end_turn" &&
+        turn.meta() is .Some(meta) && meta.encode() == r#"{"usage":{}}"#
+}
+
+test "send_prompt_maps_cancelled_and_refused_stop_reasons" {
+    for (reason, status) in [("cancelled", DevinTurnStatus.Cancelled), ("refusal", .Refused), ("future_stop", .Other)] {
+        let c = DevinClient.new()
+        let _ = c.send_prompt("session-1", "Ping")?
+        let result = reply(mut c, 1, "{\"stopReason\":\"$reason\"}")?
+        assert result is .Turn(turn) && turn.status == status && turn.stop_reason == reason
+    }
+}
+
+test "send_prompt_reports_rpc_errors_as_events_and_errors" {
+    let c = DevinClient.new()
+    let _ = c.send_prompt("session-1", "Ping")?
+    let frame = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"quota exhausted","data":{"quota":"daily"}}}"#
+    let errors: u64 = 0
+    let result = try c.receive_line(frame, { event =>
+        if event is .Error { failure, raw } && failure.code == -32000 && failure.message == "quota exhausted" &&
+            wire.string(raw, "message") == "quota exhausted" { errors += 1 }
+    })
+    assert result is .Err(.Rpc(e)) && e.code == -32000 && e.message == "quota exhausted" &&
+        e.method == "session/prompt" && e.data is .Some(details) && wire.string(details, "quota") == "daily"
+    assert errors == 1 && !c.waiting()
+}
+
+test "send_prompt_ignores_updates_for_other_sessions" {
+    let c = DevinClient.new()
+    let _ = c.send_prompt("session-1", "Ping")?
+    let foreign = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"other","update":{"sessionUpdate":"agent_message_chunk","content":{"text":"wrong"}}}}"#
+    let received = ""
+    for frame in [wire.parse(foreign)?, chunk("agent_message_chunk", "right"), wire.parse(END)?] {
+        let _ = c.receive(frame.clone()) { event =>
+            match event {
+                .TextDelta { text, .. } => received.push(text),
+                .TurnCompleted(_) => received.push("!"),
+                _ => received.push("?")
+            }
+        }?
+    }
+    assert received == "right!"
+}
+
+test "send_prompt_reports_unknown_session_updates_and_notifications" {
+    let c = DevinClient.new()
+    let _ = c.send_prompt("session-1", "Ping")?
+    let seen: Vec<str> = []
+    let _ = c.receive(update(r#"{"sessionUpdate":"future_update","value":1}"#)?) { event =>
+        if event is .SessionUpdate { kind, raw } && wire.field(raw, "value").as_u64() == .Some(1) {
+            seen.push(kind.to_owned())
+        }
+    }?
+    let _ = c.receive_line(r#"{"jsonrpc":"2.0","method":"unrelated/notification","params":{"sessionId":"session-1"}}"#) { event =>
+        if event is .Notification { method, params } && wire.string(params, "sessionId") == "session-1" {
+            seen.push(method.to_owned())
+        }
+    }?
+    let _ = c.receive_line(END, ignore)?
+    assert std.text.join(seen, "|") == "future_update|unrelated/notification"
+}
+
+test "send_prompt_validates_inputs_without_writing" {
+    let c = DevinClient.new()
+    let blank = try c.send_prompt("session-1", "  ")
+    assert blank is .Err(.InvalidMessage(message)) && message.contains("prompt")
+    let invalid = try c.send_prompt("   ", "Ping")
+    assert invalid is .Err(.InvalidMessage(message)) && message.contains("session id")
+    assert (try c.send_prompt_content("s", [])).is_err()
+    assert c.next_id == 1 && !c.waiting()
+}
+
+test "cancel_writes_the_session_cancel_notification" {
+    let c = DevinClient.new()
+    let _ = c.send_prompt("session-1", "work")?
+    let frame = cancel("session-1")?
+    assert wire.string(frame, "jsonrpc") == "2.0" && wire.string(frame, "method") == "session/cancel"
+    assert wire.string(wire.field(frame, "params"), "sessionId") == "session-1"
+    assert frame.get_view("id").is_none()
+    assert wire.string(wire.field(cancel(" session-1 " )?, "params"), "sessionId") == " session-1 "
+    assert (try cancel("  ")) is .Err(.InvalidMessage(reason)) && reason.contains("session id")
+    assert c.waiting() && reply(mut c, 1, r#"{"stopReason":"cancelled"}"#)? is .Turn(turn) && turn.status == .Cancelled
+}
+
+test "malformed_and_closed_streams_are_reported" {
+    let c = DevinClient.new()
+    let _ = c.send_prompt("s", "Ping")?
+    let broken = try c.receive_line("not json\n", ignore)
+    assert broken is .Err(.MalformedJson { line, .. }) && line == "not json"
+    let _ = c.send_prompt("s", "Ping")?
+    assert (try c.closed(ignore)) is .Err(.Closed)
+    let _ = c.send_prompt("s", "Ping")?
+    let invalid = try c.receive_line(r#"{"jsonrpc":"2.0","method":5}"#, ignore)
+    assert invalid is .Err(.InvalidMessage(reason)) && reason.contains("method")
+}
+
+test "unexpected_response_ids_and_missing_stop_reasons_are_protocol_errors" {
+    let c = DevinClient.new()
+    let _ = c.send_prompt("s", "Ping")?
+    let unexpected = try c.receive_line(r#"{"jsonrpc":"2.0","id":9,"result":{"stopReason":"end_turn"}}"#, ignore)
+    assert unexpected is .Err(.InvalidMessage(e)) && e.contains("unexpected Devin response id 9")
+    let _ = c.send_prompt("s", "Ping")?
+    let missing = try c.receive_line(r#"{"jsonrpc":"2.0","id":"2","result":{"_meta":{}}}"#, ignore)
+    assert missing is .Err(.InvalidMessage(e)) && e.contains("stopReason")
+}
+
+test "tool_content_blocks_join_and_text_blocks_are_ignored_without_text" {
+    let c = DevinClient.new()
+    let _ = c.send_prompt("session-1", "Ping")?
+    let frame = update(r#"{"sessionUpdate":"tool_call_update","toolCallId":"toolu_1","status":"completed","rawInput":{"file_path":"notes.txt"},"content":[{"type":"content","content":{"type":"text","text":"first"}},{"type":"content","content":{"type":"text","text":"second"}},{"type":"image","mimeType":"image/png","data":"..."}]}"#)?
+    let seen = false
+    let _ = c.receive(move frame) { event =>
+        if event is .ToolCall(tool) && tool.raw_input is .Some(input) {
+            seen = tool.content_text == .Some("first\nsecond") && wire.string(input, "file_path") == "notes.txt"
+        }
+    }?
+    let _ = c.receive_line(END, ignore)?
+    assert seen
+}
+
+// All text events borrow the same raw update, even when it contains a long
+// list of content blocks. A clone per block would make this path quadratic.
+@budget(max_heap_allocs: 0)
+priv fn text_bytes(params: std.json.Value) -> u64 fails { DevinClientError } {
+    let length: u64 = 0
+    session_update(params) { event =>
+        if event is .TextDelta { text, .. } { length += text.len() }
+    }?
+    length
+}
+
+test "devin content block callbacks borrow a single update without allocation" {
+    let items = std.buf.new<std.json.Value>()
+    for _ in 0..64 { items.push(streams.object([("text", .Str(std.text.repeat("x", 1024)))])) }
+    let update = streams.object([("sessionUpdate", .Str("agent_message_chunk")), ("content", .List { items })])
+    assert text_bytes(streams.object([("update", update)]))? == 65536
+}

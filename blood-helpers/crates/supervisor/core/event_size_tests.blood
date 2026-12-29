@@ -1,0 +1,38 @@
+namespace supervisor
+
+test "malformed integer spellings cannot enter a serialized event" {
+    let queue = RuntimeEventBuffer.new(.{})
+    defer RuntimeEventBuffer.close(move queue)
+    for number in ["01", "00", "-01", "+1", "+0", "1_0", "2 3", "Infinity", "", "1 ", " 1", "1\n"] {
+        let value = std.json.Value.Number(.{ text: number.clone() })
+        assert (try measure_event(value)) is .Err(.Unserializable(_))
+        assert (try queue.enqueue("thread", mut value)) is .Err(.Unserializable(_))
+        assert value is .Number(n) && n.text == number
+    }
+    assert queue.is_empty() && queue.pending_bytes() == 0
+    assert queue.append("thread", .Bool(true))?.seq == 1
+}
+
+test "noncanonical number measurement prepares exactly the charged bytes" {
+    let zeros = std.text.repeat("0", 32768)
+    let input = "1.$zeros"
+    let raw = std.json.decode_bytes<std.json.Value>(input)?
+    assert raw.encode().len() == input.len()
+    let charge = measure_event(raw)?
+    assert charge.bytes == 3
+    assert charge.replacement is .Some(compact) && compact.encode() == "1.0"
+    assert raw.encode().len() == input.len()
+    let exponent = std.json.decode_bytes<std.json.Value>("1e${zeros}2")?
+    let normalized = measure_event(exponent)?
+    assert normalized.bytes == 5 && normalized.replacement is .Some(entry) && entry.encode() == "100.0"
+    for (number, expected) in [("1e2", "100.0"), ("1.5E-7", "1.5e-7"), ("-0", "-0.0"), ("1e-999", "0.0")] {
+        let value = std.json.decode_bytes<std.json.Value>(number)?
+        let measured = measure_event(value)?
+        assert measured.bytes == expected.len() && measured.replacement is .Some(v) && v.encode() == expected
+    }
+    for number in ["0", "1", "-1", "1.0", "1.5e-7", "18446744073709551615"] {
+        let value = std.json.decode_bytes<std.json.Value>(number)?
+        let measured = measure_event(value)?
+        assert measured.bytes == number.len() && measured.replacement.is_none()
+    }
+}

@@ -1,0 +1,38 @@
+namespace control_driver
+
+priv fn row(session: supervisor.SupervisorSession) -> std.json.Value {
+    probe.array([
+        text(session.thread_id), number(session.generation.bytes[0].to_u64()),
+        text(session.status.as_str()), text(session.attention.as_str()),
+        number(session.started_at_ms), number(session.updated_at_ms)
+    ])
+}
+
+priv fn sessions(steps: std.json.Value) -> std.json.Value {
+    let registry = supervisor.SupervisorSessionRegistry.new()
+    defer supervisor.SupervisorSessionRegistry.close(move registry)
+    let rows: Vec<std.json.Value> = []
+    for i in 0..steps.len() {
+        let .Some(step) = steps.at_view(i) else { continue }
+        let id = wire.string(step, "thread")
+        let n = amount(step, "gen", 0)
+        let value = if n > 255 { 0u8 } else { n.to_u8() }
+        let generation = custody.ExecutionGeneration { bytes: [value; 16] }
+        let ms = amount(step, "ms", 0)
+        let result = match wire.string(step, "action") {
+            "open" => try registry.register(.{
+                thread_id: id.clone(), provider_id: "agent", runtime_lane: .Acp, generation, started_at_ms: ms
+            }),
+            "work" => try registry.update_state(id, generation, .Working, .Working, ms),
+            "close" => try registry.remove(id, generation),
+            _ => {
+                let snapshots: Vec<std.json.Value> = []
+                for item in registry.list() { snapshots.push(row(item)) }
+                rows.push(probe.array(move snapshots))
+                continue
+            }
+        }
+        rows.push(match result { .Ok(s) => row(s), .Err(err) => text(err.message()) })
+    }
+    probe.array(move rows)
+}

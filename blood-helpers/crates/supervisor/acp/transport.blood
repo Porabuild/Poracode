@@ -1,0 +1,35 @@
+namespace acp
+
+pub fn transport_outbound(mut requests: RequestRegistry, move msg: std.json.Value)
+    -> streams.Outbound fails { wire.Invalid } {
+    validate_transport_message(msg) catch {
+        Invalid { reason } => fail wire.Invalid { reason: "invalid acp message: $reason" }
+    }
+    let request = outbound_request_id(msg) catch {
+        Invalid { reason } => fail wire.Invalid { reason }
+    }
+    if move request is .Some(pair) {
+        let (key, id) = move pair
+        match requests.register(move key) {
+            .Registered => {},
+            .Duplicate => return .Local(error_response(id, -32600, "duplicate outstanding ACP request id")),
+            .AtCapacity => return .Local(error_response(id, -32000, "too many outstanding ACP requests"))
+        }
+    }
+    .Forward(msg)
+}
+
+pub fn transport_inbound(mut requests: RequestRegistry, compat: Compatibility, move message: std.json.Value)
+    -> streams.Inbound {
+    let changed = normalize_legacy_client_request(mut message)
+    let classification = compat.classify_transport_message(message)
+    if classification == "noise" { return .Drop }
+    if classification == "response" {
+        let .Some(id) = message.get_view("id") else { return .Drop }
+        let .Some(key) = id_key(id) else { return .Drop }
+        if requests.resolve(key) != .Matched { return .Drop }
+        return .Original { classification, include_lf: false }
+    }
+    if changed { return .Translated { classification, message } }
+    .Original { classification, include_lf: true }
+}

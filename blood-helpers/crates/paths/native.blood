@@ -1,0 +1,86 @@
+namespace paths
+
+@derive(Copy, Eq)
+pub enum EntryKind { File, Directory, Symlink, Other }
+
+pub struct ContainedEntry { pub name: str, pub kind: EntryKind }
+
+@derive(Copy, Eq)
+pub struct Metadata {
+    pub kind: EntryKind,
+    pub size: u64,
+    pub seconds: i64,
+    pub nanoseconds: i64,
+    pub device: u64,
+    pub inode: u64,
+    pub mode: u64
+}
+
+@repr(C)
+@derive(Copy)
+pub struct FileInfo {
+    priv kind: i64 = 3,
+    priv size: u64 = 0,
+    priv seconds: i64 = 0,
+    priv nanoseconds: i64 = 0,
+    priv device: u64 = 0,
+    priv inode: u64 = 0,
+    priv mode: u64 = 0
+}
+
+priv fn entry_kind(kind: u8) -> EntryKind {
+    match kind { 0 => .File, 1 => .Directory, 2 => .Symlink, _ => .Other }
+}
+
+priv fn describe(info: FileInfo) -> Metadata {
+    Metadata { kind: entry_kind(info.kind.to_u8()), size: info.size, seconds: info.seconds,
+        nanoseconds: info.nanoseconds, device: info.device, inode: info.inode, mode: info.mode }
+}
+
+// Native code owns only syscall adaptation. All names are counted. The only
+// operation that can accept an unrestricted path is the trusted root open.
+pub shareable extern service Native {
+    fn root(path: [u8]) -> i64 = "pc_path_root"
+    fn real(fd: i64, mut out: [u8]) -> i64 = "pc_path_real"
+    fn dup(fd: i64) -> i64 = "pc_path_dup"
+    fn close(fd: i64) = "pc_path_close"
+    fn open(fd: i64, name: [u8], kind: u8) -> i64 = "pc_path_open"
+    fn resolve(fd: i64, path: [u8], kind: u8, follow: u8) -> i64 = "pc_path_resolve"
+    fn link(fd: i64, name: [u8], mut absolute: [u8], mut out: [u8]) -> i64 = "pc_path_link"
+    fn stat(fd: i64, mut info: FileInfo) -> i64 = "pc_path_stat"
+    fn stat_at(fd: i64, name: [u8], mut info: FileInfo) -> i64 = "pc_path_statat"
+    fn list(fd: i64) -> i64 = "pc_path_list"
+    fn next(listing: i64, mut kind: [u8], mut out: [u8]) -> i64 = "pc_path_next"
+    fn unlist(listing: i64) = "pc_path_unlist"
+    fn read(fd: i64, mut out: [u8]) -> i64 = "pc_path_read"
+    fn write(fd: i64, data: [u8]) -> i64 = "pc_path_write"
+    fn truncate(fd: i64, size: u64) -> i64 = "pc_path_truncate"
+    fn change(fd: i64, name: [u8], action: u8) -> i64 = "pc_path_change"
+    fn rename(from: i64, old: [u8], to: i64, name: [u8], exclusive: u8) -> i64 = "pc_path_rename"
+}
+
+priv const DIRECTORY: u8 = 0
+priv const READ: u8 = 1
+priv const WRITE: u8 = 2
+priv const CREATE: u8 = 3
+priv const ENTER: u8 = 4
+priv const PATH_BYTES: u64 = 131072
+
+// Negative values are native error numbers except these policy codes. Keep
+// native EEXIST on a failed exclusive create, even if a link occupied the name.
+priv fn checked(n: i64) -> i64 fails { ContainmentError } {
+    match n {
+        -10001 => fail .Refused(.EscapesRoot),
+        -10002 => fail .Refused(.ReparsePoint),
+        -10003 => fail .Refused(.InvalidComponent),
+        -10004 => fail .Refused(.WrongKind),
+        -10005 => fail .Refused(.UnsupportedPlatform),
+        _ => { if n < 0 { fail .Io(0 - n) }; n }
+    }
+}
+
+priv fn metadata(fd: i64) -> Metadata needs { Native } fails { ContainmentError } {
+    let found = FileInfo {}
+    let _ = checked(Native.stat(fd, mut found))?
+    describe(found)
+}

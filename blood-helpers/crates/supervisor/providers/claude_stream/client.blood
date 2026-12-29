@@ -1,0 +1,99 @@
+namespace claude_stream
+
+pub fn protocol_args() -> Vec<str> {
+    ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--permission-prompt-tool=stdio"]
+}
+
+// The owner supplies chunks from the executor and writes each returned frame
+// as one complete buffer. No worker waits for another chunk in this library.
+pub struct ClaudeStreamClient {
+    priv input: streams.LineBuffer,
+    priv next_request_id: u64 = 1
+}
+
+pub fn ClaudeStreamClient.new() -> ClaudeStreamClient {
+    ClaudeStreamClient { input: streams.LineBuffer.new(streams.MAX_JSON_LINE_BYTES) }
+}
+
+pub fn ClaudeStreamClient.next_frame(mut client: ClaudeStreamClient, bytes: [u8], mut at: u64, eof: bool)
+    -> Option<ClaudeStreamFrame> fails { ClaudeStreamError } {
+    let next = client.input.next(bytes, mut at, eof, .Any) catch {
+        streams.LineError { kind, line, message } => match kind {
+            .Malformed => fail .MalformedJson { line, message },
+            .Closed => fail .Closed,
+            .InvalidUtf8 | .Oversized => fail .Io(message)
+        }
+    }
+    let .Some(raw) = move next else { return .None }
+    .Some(parse_frame(move raw)?)
+}
+
+pub fn send_user_prompt(prompt: str) -> std.bytes.Bytes fails { ClaudeStreamError } {
+    if wire.trim(prompt).is_empty() { fail .InvalidMessage("Claude prompt must not be empty") }
+    let writer = std.json.Writer.new()
+    writer.begin_object()
+    writer.field_str("type", "user")
+    writer.key("message")
+    writer.begin_object()
+    writer.field_str("role", "user")
+    writer.key("content")
+    writer.begin_array()
+    writer.begin_object()
+    writer.field_str("type", "text")
+    writer.field_str("text", prompt)
+    writer.end_object()
+    writer.end_array()
+    writer.end_object()
+    writer.end_object()
+    writer.newline()
+    writer.finish_bytes()
+}
+
+pub struct Command { pub request_id: str, pub bytes: std.bytes.Bytes }
+
+priv fn command(mut client: ClaudeStreamClient, subtype: str, extra: (mut std.json.Writer) -> ()) -> Command {
+    let id = "req-${client.next_request_id}"
+    client.next_request_id = client.next_request_id.saturating_add(1)
+    let writer = std.json.Writer.new()
+    writer.begin_object()
+    writer.field_str("type", "control_request")
+    writer.field_str("request_id", id)
+    writer.key("request")
+    writer.begin_object()
+    writer.field_str("subtype", subtype)
+    extra(mut writer)
+    writer.end_object()
+    writer.end_object()
+    writer.newline()
+    Command { request_id: id, bytes: writer.finish_bytes() }
+}
+
+pub fn ClaudeStreamClient.interrupt(mut client: ClaudeStreamClient) -> Command {
+    command(mut client, "interrupt") { mut _writer => () }
+}
+
+pub struct Start { pub bytes: std.bytes.Bytes, pub exchange: Exchange }
+
+pub fn run_turn(prompt: str) -> Start fails { ClaudeStreamError } {
+    Start { bytes: send_user_prompt(prompt)?, exchange: Exchange { operation: .Turn } }
+}
+
+priv fn pending(move request: Command, op: Operation, deadline_ms: u64) -> Start {
+    let Command { request_id, bytes } = move request
+    Start { bytes, exchange: Exchange { operation: op, request_id, deadline_ms } }
+}
+
+pub fn ClaudeStreamClient.set_mcp_servers(mut client: ClaudeStreamClient, servers: std.json.Value,
+    now_ms: u64, deadline_ms: u64) -> Start fails { ClaudeStreamError } {
+    if !servers.is_object() { fail .InvalidMessage("Claude MCP servers must be an object") }
+    if now_ms >= deadline_ms { fail .InvalidMessage("Claude MCP request timed out") }
+    let request = command(mut client, "mcp_set_servers") { mut writer => writer.field("servers", servers) }
+    pending(move request, .SetServers, deadline_ms)
+}
+
+pub fn ClaudeStreamClient.reconnect_mcp_server(mut client: ClaudeStreamClient, name: str,
+    now_ms: u64, deadline_ms: u64) -> Start fails { ClaudeStreamError } {
+    if now_ms >= deadline_ms { fail .InvalidMessage("Claude MCP request timed out") }
+    let request = command(mut client, "mcp_reconnect") { mut writer => writer.field_str("serverName", name) }
+    pending(move request, .Reconnect, deadline_ms)
+}

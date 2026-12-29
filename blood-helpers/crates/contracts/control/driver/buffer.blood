@@ -1,0 +1,56 @@
+namespace control_driver
+
+priv fn batch(move group: supervisor.RuntimeEventBatch) -> std.json.Value {
+    let rows: Vec<std.json.Value> = []
+    for event in move group.events {
+        rows.push(probe.array([number(event.seq), number(event.bytes), event.event]))
+    }
+    probe.array([text(group.thread_id), number(group.estimated_bytes), probe.array(move rows)])
+}
+
+priv fn operation(b: supervisor.RuntimeEventBuffer, step: std.json.Value, id: str) -> std.json.Value {
+    let max_events = amount(step, "events", std.u64.MAX)
+    let max_bytes = amount(step, "bytes", std.u64.MAX)
+    match wire.string(step, "action") {
+        "add" => {
+            let event = wire.field(step, "event")
+            let result = try b.enqueue(id, mut event)
+            let message = if result is .Err(err) { text(err.message()) } else { std.json.Value.Null }
+            probe.array([message, event])
+        },
+        "drain" => {
+            let .Some(group) = b.drain_thread_limited(id, max_events, max_bytes) else { return .Null }
+            batch(move group)
+        },
+        "ready" => {
+            let groups = b.drain_ready(max_events, max_bytes)
+            let rows: Vec<std.json.Value> = []
+            for group in move groups { rows.push(batch(move group)) }
+            probe.array(move rows)
+        },
+        "discard" => number(b.discard_thread(id)),
+        "clear" => { b.clear(); std.json.Value.Null },
+        _ => .Null
+    }
+}
+
+priv fn buffer(input: std.json.Value, steps: std.json.Value) -> std.json.Value {
+    let b = supervisor.RuntimeEventBuffer.new(.{
+        max_pending_events_per_thread: amount(input, "threadEvents", 2000),
+        max_pending_bytes_per_thread: amount(input, "threadBytes", 2097152),
+        max_pending_events_global: amount(input, "events", 20000),
+        max_pending_bytes_global: amount(input, "bytes", 8388608)
+    })
+    defer supervisor.RuntimeEventBuffer.close(move b)
+    let rows: Vec<std.json.Value> = []
+    for i in 0..steps.len() {
+        let .Some(step) = steps.at_view(i) else { continue }
+        let id = wire.string(step, "thread")
+        let item = operation(b, step, id)
+        rows.push(probe.array([
+            item, number(b.pending_events()), number(b.pending_bytes()), number(b.thread_count()),
+            number(b.pending_for_thread(id)), number(b.pending_bytes_for_thread(id))
+        ]))
+    }
+    probe.array(move rows)
+}

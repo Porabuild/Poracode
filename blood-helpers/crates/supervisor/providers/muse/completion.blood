@@ -1,0 +1,51 @@
+namespace muse
+
+@derive(Eq)
+pub enum MuseTurnStatus { Completed, Failed, Cancelled, Unknown(str) }
+
+pub struct MuseTurnError {
+    pub kind: str,
+    pub message: str,
+    pub retryable: Option<bool>,
+    pub quota: Option<std.json.Value>
+}
+
+pub struct MuseTurnCompletion {
+    pub turn_id: str,
+    pub status: MuseTurnStatus,
+    pub error: Option<MuseTurnError>,
+    pub model_access_failure: Option<MuseModelAccessFailure>,
+    pub raw: std.json.Value
+}
+
+priv fn turn_error(params: std.json.Value, failed: bool) -> Option<MuseTurnError> {
+    let reason = nonempty(params, "reason")
+    if params.get_view("error") is .Some(err) && err.is_object() {
+        let quota: Option<std.json.Value> = .None
+        if object_field(err, "quota") { quota = .Some(wire.field(err, "quota")) }
+        return .Some(MuseTurnError {
+            kind: optional_text(err, "kind") ?? "unknown",
+            message: optional_text(err, "message") ?? reason ?? "Muse turn failed",
+            retryable: wire.field(err, "retryable").as_bool(), quota
+        })
+    }
+    if !failed { return .None }
+    .Some(MuseTurnError { kind: "unknown", message: reason?, retryable: .None, quota: .None })
+}
+
+pub fn parse_completion(move params: std.json.Value, selected_model: Option<str>)
+    -> MuseTurnCompletion fails { MuseClientError } {
+    let turn_id = required(params, "turnId")?
+    let .Some(terminal) = optional_text(params, "terminal") else {
+        fail .InvalidMessage("turn/completed is missing a string terminal")
+    }
+    let status: MuseTurnStatus = match terminal {
+        "completed" => .Completed, "failed" => .Failed, "cancelled" => .Cancelled, _ => .Unknown(terminal)
+    }
+    let error = turn_error(params, status == .Failed)
+    let failure: Option<MuseModelAccessFailure> = .None
+    if status == .Failed && error is .Some(detail) && object_field(params, "error") {
+        failure = classify_model_access_failure(detail.kind, detail.message, detail.retryable, selected_model)
+    }
+    MuseTurnCompletion { turn_id, status, error, model_access_failure: failure, raw: params }
+}

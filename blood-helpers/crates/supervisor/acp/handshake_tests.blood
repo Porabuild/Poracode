@@ -1,0 +1,125 @@
+namespace acp
+
+priv fn test_info() -> ClientInfo { ClientInfo { name: "poracode", version: "0.1.0" } }
+
+priv fn start_handshake(mut c: Client, caps: ClientCapabilities) -> std.json.Value fails { ClientError } {
+    let request = c.initialize(test_info(), caps)?
+    let _ = c.sent()?
+    request
+}
+
+priv fn finish(mut c: Client, id: u64, move result: std.json.Value) -> Action fails { ClientError } {
+    c.receive(streams.success(std.json.Value.from_u64(id), move result))?
+}
+
+test "initialize_validates_protocol_version_and_agent_capabilities" {
+    let c = Client.new()
+    c.initialize_meta = .Some(wire.parse(r#"{"enabled":true}"#)?)
+    let request = start_handshake(mut c, ClientCapabilities {})?
+    assert wire.string(request, "jsonrpc") == "2.0"
+    assert wire.field(request, "id").as_u64() == .Some(1)
+    assert wire.string(request, "method") == "initialize"
+    let params = wire.field(request, "params")
+    assert wire.field(params, "protocolVersion").as_u64() == .Some(1)
+    assert wire.field(params, "clientInfo") == wire.parse(r#"{"name":"poracode","version":"0.1.0"}"#)?
+    assert wire.field(params, "_meta") == wire.parse(r#"{"enabled":true}"#)?
+    let served = wire.field(params, "clientCapabilities")
+    assert wire.field(served, "terminal").as_bool() == .Some(false)
+    assert wire.field(served, "fs") == wire.parse(r#"{"readTextFile":false,"writeTextFile":false}"#)?
+    let response = wire.parse(r#"{
+        "protocolVersion":1,
+        "agentCapabilities":{
+            "loadSession":true,
+            "promptCapabilities":{"image":true,"audio":false,"embeddedContext":true},
+            "mcpCapabilities":{"http":true,"sse":false},"_meta":{"topic":"agent"}
+        },
+        "agentInfo":{"name":"fake-agent","version":"0.1.0"},"authMethods":[],"_meta":{"topic":"root"}
+    }"#)?
+    let .Initialized(init) = finish(mut c, 1, move response)? else { assert false; return }
+    assert init.protocol_version == 1
+    let caps = init.agent_capabilities
+    assert caps.load_session && caps.prompt_capabilities.image && !caps.prompt_capabilities.audio
+    assert caps.prompt_capabilities.embedded_context && caps.mcp_capabilities.http && !caps.mcp_capabilities.sse
+    assert wire.string(caps.meta, "topic") == "agent" && wire.string(init.meta, "topic") == "root"
+    assert init.agent_info is .Some(agent) && agent.name == "fake-agent"
+    assert init.auth_methods.is_empty()
+    assert !c.waiting()
+}
+
+test "initialize_with_capabilities_advertises_the_served_client_methods" {
+    let c = Client.new()
+    let request = start_handshake(mut c, ClientCapabilities { fs_read: true, terminal: true })?
+    let served = wire.field(wire.field(request, "params"), "clientCapabilities")
+    assert wire.string(request, "method") == "initialize"
+    assert wire.field(served, "terminal").as_bool() == .Some(true)
+    assert wire.field(served, "fs") == wire.parse(r#"{"readTextFile":true,"writeTextFile":false}"#)?
+    assert finish(mut c, 1, wire.parse(r#"{"protocolVersion":1}"#)?)? is .Initialized(_)
+}
+
+test "initialize_rejects_an_unsupported_protocol_version" {
+    for version in [0u64, 2u64] {
+        let c = Client.new()
+        let _ = start_handshake(mut c, ClientCapabilities {})?
+        let bad = streams.object([("protocolVersion", std.json.Value.from_u64(version))])
+        let result = try finish(mut c, 1, move bad)
+        assert result is .Err(.UnsupportedProtocolVersion { supported, received }) && supported == 1 && received == version
+        assert !c.waiting()
+    }
+}
+
+test "initialize_validates_the_agent_capability_shape" {
+    for line in [
+        r#"{"protocolVersion":1,"agentCapabilities":{"promptCapabilities":{"image":"yes"}}}"#,
+        r#"{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":null}}"#,
+        r#"{"protocolVersion":1,"agentCapabilities":{"mcpCapabilities":{"http":null}}}"#,
+        r#"{"protocolVersion":1,"agentCapabilities":{"loadSession":1}}"#,
+        r#"{"protocolVersion":1,"agentInfo":{"version":"1"}}"#,
+        r#"{"protocolVersion":1,"authMethods":null}"#
+    ] {
+        let c = Client.new()
+        let _ = start_handshake(mut c, ClientCapabilities {})?
+        let reply = wire.parse(line)?
+        let result = try finish(mut c, 1, move reply)
+        assert result is .Err(.InvalidMessage(reason)) && reason.contains("initialize response")
+    }
+}
+
+test "text_an_agent_prints_to_stdout_is_skipped" {
+    let c = Client.new()
+    let _ = start_handshake(mut c, ClientCapabilities {})?
+    for line in ["Welcome to the agent!\n", "\n", "[warn] slow start\n"] {
+        assert c.receive_line(line)? is .Ignored
+    }
+    let reply = "\u{feff}  {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1}}\n"
+    assert c.receive_line(reply)? is .Initialized(_)
+}
+
+test "malformed_json_lines_are_reported_with_the_offending_line" {
+    let c = Client.new()
+    let _ = start_handshake(mut c, ClientCapabilities {})?
+    let result = try c.receive_line("{not json\n")
+    assert result is .Err(.MalformedJson { line, .. }) && line == "{not json"
+    assert !c.waiting()
+}
+
+test "invalid_json_rpc_envelopes_are_protocol_errors" {
+    let c = Client.new()
+    let _ = start_handshake(mut c, ClientCapabilities {})?
+    let invalid = try c.receive_line(r#"{"id":1,"result":{}}"#)
+    assert invalid is .Err(.InvalidMessage(reason)) && reason.contains("jsonrpc")
+    let _ = start_handshake(mut c, ClientCapabilities {})?
+    let unexpected = try c.receive_line(r#"{"jsonrpc":"2.0","id":3,"result":{}}"#)
+    assert unexpected is .Err(.InvalidMessage(reason)) && reason.contains("unexpected")
+    let _ = start_handshake(mut c, ClientCapabilities {})?
+    let rpc = try c.receive_line(r#"{"jsonrpc":"2.0","id":3,"error":{"code":-32602,"message":"Invalid params","data":{"field":"cwd"}}}"#)
+    let .Err(.Rpc(error)) = rpc else { assert false; return }
+    assert error.code == -32602 && error.message == "Invalid params"
+    assert error.data is .Some(data) && wire.string(data, "field") == "cwd"
+}
+
+test "a_closed_stream_is_reported_before_a_response_arrives" {
+    let c = Client.new()
+    let _ = start_handshake(mut c, ClientCapabilities {})?
+    assert (try c.closed()) is .Err(.Closed)
+    assert !c.waiting()
+}

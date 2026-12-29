@@ -1,0 +1,30 @@
+namespace hello
+
+test "executor capabilities tolerate duplicates but never a missing requirement" (seed: u64, mut tape: std.Tape) {
+    let labels: Vec<str> = ["executor-inventory-v2", "epoch-barrier-v1", "pipe-custody-v1",
+        "mutual-hmac-v1", "lease-renewal-v1", "execution-readoption-v1", "stream-writeback-v1",
+        "pipe-stderr-merge-v1", "pipe-stderr-tail-v1"]
+    if std.os.target() is .Windows {
+        labels.push("windows-conpty-v2")
+        labels.push("named-job-custody-v1")
+        labels.push("named-pipe-custody-v1")
+    } else {
+        labels.push("posix-pty-v1")
+        labels.push("process-group-custody-v1")
+        labels.push("unix-socket-custody-v1")
+    }
+    let inventory = seed % 2 == 0
+    if inventory { labels.push("executor-inventory-pages-v1") }
+    let omit = tape.pick(labels.len() + 1)
+    let caps = std.buf.new<std.json.Value>()
+    for i in 0..labels.len() {
+        if i == omit { continue }
+        caps.push(.Str(labels[i].clone()))
+        if tape.pick(2) == 1 { caps.push(.Str(labels[i].clone())) }
+    }
+    caps.push(.Str("future"))
+    let obj = std.json.object()
+    obj.push("capabilities", .List { items: caps })
+    let value = std.json.ObjectBuilder.finish(move obj)
+    assert executor_caps(value, inventory) == (omit == labels.len())
+}

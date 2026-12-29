@@ -1,0 +1,120 @@
+namespace devin
+
+// A control request temporarily owns the reader. Defer notifications until
+// the prompt or idle consumer is ready, with both a byte and count budget.
+priv const MAX_HELD: u64 = 16384
+
+// Control calls and session replay wait for fresh input. Advertising the
+// held queue during those calls would spin the service loop without progress.
+pub fn DevinClient.has_buffered_input(c: DevinClient) -> bool {
+    if c.held.is_empty() { return false }
+    if c.pending is .Some(p) { return p.call is .Prompt | .ExternalPrompt }
+    true
+}
+
+priv fn hold(mut c: DevinClient, move raw: std.json.Value, size: Option<u64>) fails { DevinClientError } {
+    let bytes = size ?? streams.json_size(raw)
+    if !c.held.push_back(move raw, bytes) {
+        fail .InvalidMessage("Devin pending notification buffer exceeded limit")
+    }
+}
+
+@derive(Copy, Eq)
+pub enum SettingKind { ConfigOption, CurrentMode }
+
+pub struct HeldSetting {
+    pub kind: SettingKind,
+    pub raw: std.json.Value
+}
+
+priv fn setting_kind(frame: std.json.Value, session: str) -> Option<SettingKind> {
+    if wire.string(frame, "method") != "session/update" { return .None }
+    let params = frame.get_view("params")?
+    if !belongs(params, session) { return .None }
+    let update = params.get_view("update")?
+    match wire.string(update, "sessionUpdate") {
+        "config_option_update" => .Some(.ConfigOption),
+        "current_mode_update" => .Some(.CurrentMode),
+        _ => .None
+    }
+}
+
+// Settings returned by the command supersede settings sent while it was
+// running. Preserve every unrelated update at its original relative position.
+pub fn DevinClient.take_held_settings(mut c: DevinClient, session: str) -> Vec<HeldSetting> {
+    let settings: Vec<HeldSetting> = []
+    let count = c.held.len()
+    for _ in 0..count {
+        let bytes = c.held.front_bytes()
+        let .Some(frame) = c.held.pop_front() else { break }
+        if setting_kind(frame, session) is .Some(kind) {
+            let params = streams.into_field(move frame, "params") ?? std.json.Value.Null
+            if streams.into_field(move params, "update") is .Some(raw) { settings.push(HeldSetting { kind, raw }) }
+        } else {
+            // The preceding pop released this exact slot and byte charge.
+            let restored = c.held.push_back(move frame, bytes)
+            assert restored
+        }
+    }
+    settings
+}
+
+// Drain held notifications before the next prompt's first transport read.
+// The owner can also call this immediately after sent() when no data is ready.
+pub fn DevinClient.drain_prompt(mut c: DevinClient, on_event: DevinEvent -> ()) fails { DevinClientError } {
+    errdefer reset(mut c)
+    let .Some(pending) = c.pending else { return }
+    if !(pending.call is .Prompt | .ExternalPrompt) || c.held.is_empty() { return }
+    let session = pending.session.clone()
+    while c.held.pop_front() is .Some(frame) { notification(frame, session, on_event)? }
+}
+
+priv fn before_read(mut c: DevinClient, on_event: DevinEvent -> ()) fails { DevinClientError } {
+    if !c.waiting() { fail .InvalidMessage("Use pump_idle for an idle Devin stream") }
+    c.drain_prompt(on_event)?
+}
+
+// A caller with held input must consume it before reading another line.
+// None means EOF and is distinct from a blank line or a wrapper banner.
+pub fn DevinClient.pump_idle(mut c: DevinClient, session: str, line: Option<str>, on_event: DevinEvent -> ())
+    -> Action fails { DevinClientError } {
+    require_idle(c)?
+    if c.has_buffered_input() {
+        if line.is_some() { fail .InvalidMessage("Drain held Devin notifications before reading a new line") }
+        if c.held.pop_front() is .Some(frame) { notification(frame, session, on_event)? }
+        return .Waiting
+    }
+    let .Some(content) = line else { return .Closed }
+    let decoded = streams.decode_line(content, .Object) catch { e => fail line_error(move e) }
+    let .Some(raw) = decoded else {
+        // read_until includes the LF. A non-object tail without one was
+        // read at EOF, whereas a terminated banner consumes one idle turn.
+        if !content.ends_with("\n") { return .Closed }
+        return .Waiting
+    }
+    accept(mut c, session, move raw, .Some(content.len()), on_event)?
+}
+
+// Process at most one complete line, leaving the caller's offset at the next
+// line. An idle reader must consume a banner without waiting for another read.
+// Incomplete chunks are retained in the shared bounded JSONL decoder.
+pub fn DevinClient.pump(mut c: DevinClient, chunk: [u8], mut at: u64, eof: bool,
+    idle_session: str, on_event: DevinEvent -> ()) -> Action fails { DevinClientError } {
+    errdefer reset(mut c)
+    let idle = !c.waiting()
+    if idle && c.has_buffered_input() { return c.pump_idle(idle_session, .None, on_event)? }
+    if !idle { c.drain_prompt(on_event)? }
+    let complete = c.lines.read(chunk, mut at, eof) catch { e => fail line_error(move e) }
+    let .Some(line) = complete else {
+        if eof { return c.closed(on_event)? }
+        return .Waiting
+    }
+    let size = line.len()
+    let mode: streams.Mode = if idle { .Object } else { .Any }
+    let decoded = streams.decode_line(line, mode) catch { e => fail line_error(move e) }
+    let .Some(raw) = decoded else {
+        if idle && eof && (size == 0 || line[size - 1] != 10) { return .Closed }
+        return .Waiting
+    }
+    accept(mut c, idle_session, move raw, .Some(size), on_event)?
+}

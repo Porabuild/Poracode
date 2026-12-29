@@ -1,0 +1,143 @@
+namespace acp
+
+priv fn method_names() -> Vec<str> {
+    [
+        "session/request_permission", "fs/read_text_file", "fs/write_text_file", "terminal/create",
+        "terminal/output", "terminal/wait_for_exit", "terminal/kill", "terminal/release"
+    ]
+}
+
+priv fn agent_call(mut c: Client, id: u64, name: str, move params: std.json.Value) -> ClientRequest fails { ClientError } {
+    let request = streams.request(std.json.Value.from_u64(id), name, move params)
+    let .Request(req) = c.receive(move request)? else { fail .InvalidMessage("expected a client request") }
+    req
+}
+
+priv fn check_not_found(reply: std.json.Value, id: u64, method: str) -> bool {
+    let error = wire.field(reply, "error")
+    wire.field(reply, "id").as_u64() == .Some(id) && wire.field(error, "code").as_i64() == .Some(-32601) &&
+        wire.string(error, "message").contains(method)
+}
+
+test "session_prompt_answers_agent_requests_and_keeps_reading" {
+    let c = Client.new()
+    let _ = start_prompt(mut c)?
+    let req = agent_call(mut c, 99, "session/request_permission", wire.parse(r#"{"sessionId":"session-1"}"#)?)?
+    assert req.method == .Permission
+    assert check_not_found(req.default_reply(), 99, "session/request_permission")
+    assert end_prompt(mut c, 1)?
+}
+
+priv fn handle(method: Method) -> std.json.Value fails { std.json.Bad } {
+    match method {
+        .Permission => wire.parse(r#"{"outcome":{"outcome":"selected","optionId":"allow-once"}}"#)?,
+        .ReadTextFile => wire.parse(r#"{"content":"file body"}"#)?,
+        .TerminalCreate => wire.parse(r#"{"terminalId":"terminal-1"}"#)?,
+        .TerminalOutput => wire.parse(r#"{"output":"done","truncated":false}"#)?,
+        .TerminalWaitForExit => wire.parse(r#"{"exitCode":0}"#)?,
+        _ => streams.object([])
+    }
+}
+
+test "session_prompt_with_handler_dispatches_every_client_method" {
+    let c = Client.new()
+    let _ = start_prompt(mut c)?
+    let names = method_names()
+    let expected: Vec<Method> = [
+        .Permission, .ReadTextFile, .WriteTextFile, .TerminalCreate,
+        .TerminalOutput, .TerminalWaitForExit, .TerminalKill, .TerminalRelease
+    ]
+    for i in 0..names.len() {
+        let params = streams.object([("sessionId", text("session-1")), ("index", std.json.Value.from_u64(i))])
+        let req = agent_call(mut c, 100 + i, names[i], move params)?
+        assert req.method == expected[i] && req.name == names[i]
+        assert wire.string(req.params, "sessionId") == "session-1"
+        assert wire.field(req.params, "index").as_u64() == .Some(i)
+        let .Some(reply) = req.answer(.Success(handle(req.method)?)) else { assert false; return }
+        assert wire.field(reply, "id").as_u64() == .Some(100 + i)
+        assert reply.get_view("error").is_none()
+        let result = wire.field(reply, "result")
+        assert result == handle(expected[i])?
+        if i == 0 { assert wire.string(wire.field(result, "outcome"), "optionId") == "allow-once" }
+        if i == 1 { assert wire.string(result, "content") == "file body" }
+        if i == 3 { assert wire.string(result, "terminalId") == "terminal-1" }
+        if i == 4 { assert wire.string(result, "output") == "done" }
+        if i == 5 { assert wire.field(result, "exitCode").as_u64() == .Some(0) }
+    }
+    assert end_prompt(mut c, 1)?
+}
+
+test "elicitation_is_advertised_and_answered" {
+    let c = Client.new()
+    let handshake = start_handshake(mut c, ClientCapabilities {})?
+    let caps = wire.field(wire.field(handshake, "params"), "clientCapabilities")
+    assert wire.field(caps, "elicitation") == wire.parse(r#"{"form":{},"url":{}}"#)?
+    let _ = finish(mut c, 1, wire.parse(r#"{"protocolVersion":1}"#)?)?
+    let _ = start_prompt(mut c)?
+    let req = agent_call(mut c, 70, "elicitation/create", wire.parse(r#"{"sessionId":"session-1","mode":"form","message":"Name?"}"#)?)?
+    let .Some(reply) = req.answer(.Default) else { assert false; return }
+    assert wire.field(reply, "id").as_u64() == .Some(70)
+    assert wire.field(reply, "result") == wire.parse(r#"{"action":"decline"}"#)?
+    assert end_prompt(mut c, 2)?
+}
+
+test "a_deferred_reply_is_left_to_the_handler" {
+    let c = Client.new()
+    let _ = start_prompt(mut c)?
+    let req = agent_call(mut c, 70, "terminal/wait_for_exit", wire.parse(r#"{"sessionId":"session-1"}"#)?)?
+    assert req.id.as_u64() == .Some(70) && req.method == .TerminalWaitForExit
+    assert req.answer(.Deferred).is_none()
+    assert end_prompt(mut c, 1)?
+    let .Some(later) = req.answer(.Success(handle(req.method)?)) else { assert false; return }
+    assert wire.field(later, "id").as_u64() == .Some(70)
+    assert wire.field(later, "result") == wire.parse(r#"{"exitCode":0}"#)?
+}
+
+priv fn failing_reply(req: ClientRequest) -> Option<std.json.Value> {
+    let data = streams.object([("field", text("command"))])
+    req.answer(.Error(RpcError { code: -32602, message: "missing command", data: .Some(data) }))
+}
+
+test "a_handler_error_is_returned_to_the_agent_and_the_turn_continues" {
+    let c = Client.new()
+    let _ = start_prompt(mut c)?
+    let req = agent_call(mut c, 70, "terminal/create", wire.parse(r#"{"sessionId":"session-1"}"#)?)?
+    let .Some(reply) = failing_reply(req) else { assert false; return }
+    assert wire.field(reply, "id").as_u64() == .Some(70)
+    let error = wire.field(reply, "error")
+    assert wire.field(error, "code").as_i64() == .Some(-32602)
+    assert wire.string(error, "message") == "missing command"
+    assert wire.string(wire.field(error, "data"), "field") == "command"
+    assert end_prompt(mut c, 1)?
+}
+
+test "an_unknown_agent_request_is_still_answered_method_not_found" {
+    let c = Client.new()
+    let _ = start_prompt(mut c)?
+    let req = agent_call(mut c, 71, "session/elicitation", streams.object([]))?
+    assert req.method == .Unknown
+    assert check_not_found(req.default_reply(), 71, "session/elicitation")
+    assert end_prompt(mut c, 1)?
+}
+
+test "a_default_handler_answers_every_client_method_with_method_not_found" {
+    let c = Client.new()
+    let _ = start_prompt(mut c)?
+    let names = method_names()
+    for i in 0..names.len() {
+        let req = agent_call(mut c, 100 + i, names[i], streams.object([]))?
+        assert check_not_found(req.default_reply(), 100 + i, names[i])
+    }
+    assert end_prompt(mut c, 1)?
+}
+
+test "idle_lines_are_served_one_at_a_time" {
+    let c = Client.new()
+    let action = c.receive_line(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-1","update":{"sessionUpdate":"plan"}}}"#)?
+    assert action is .Update(u) && u.kind == .Other("plan")
+    let req = agent_call(mut c, 9, "terminal/create", streams.object([]))?
+    let .Some(reply) = failing_reply(req) else { assert false; return }
+    assert wire.field(reply, "id").as_u64() == .Some(9)
+    assert c.receive_line(r#"{"jsonrpc":"2.0","id":"late","result":{}}"#)? is .Ignored
+    assert !c.closed()?
+}

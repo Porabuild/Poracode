@@ -1,0 +1,78 @@
+namespace acp
+
+// ACP 1.x ignored invalid optional fields. Restrict that tolerance to
+// requests, preserving explicit nulls, extension fields, and list order.
+pub fn normalize_legacy_client_request(mut message: std.json.Value) -> bool {
+    if message.get_view("id").is_none() { return false }
+    match wire.string(message, "method") {
+        "fs/read_text_file" => streams.edit_field(mut message, "params", normalize_read),
+        "terminal/create" => streams.edit_field(mut message, "params", normalize_terminal),
+        _ => false
+    }
+}
+
+priv fn unsigned_integer(value: std.json.Value, limited: bool) -> bool {
+    let .Some(n) = value.as_f64() else { return false }
+    n >= 0.0 && n.trunc() == n && (!limited || n <= 4294967295.0)
+}
+
+priv fn valid_entry(value: std.json.Value, env: bool) -> bool {
+    if !env { return value.is_str() }
+    let .Some(name) = value.get_view("name") else { return false }
+    let .Some(item) = value.get_view("value") else { return false }
+    name.is_str() && item.is_str()
+}
+
+priv fn filter_list(mut value: std.json.Value, env: bool) -> bool {
+    let .List { items } = std.mem.replace(mut value, .Null) else {
+        value = .List { items: std.buf.new<std.json.Value>() }
+        return true
+    }
+    let n: u64 = 0
+    for i in 0..items.len() {
+        if valid_entry(items.view_of()[i], env) {
+            if n != i { items.swap(n, i) }
+            n += 1
+        }
+    }
+    let changed = n != items.len()
+    items.truncate(n)
+    value = .List { items }
+    changed
+}
+
+priv fn normalize_read(mut params: std.json.Value) -> bool { normalize_fields(mut params, false) }
+priv fn normalize_terminal(mut params: std.json.Value) -> bool { normalize_fields(mut params, true) }
+
+priv fn normalize_fields(mut params: std.json.Value, terminal: bool) -> bool {
+    if !params.is_object() { return false }
+    let .Object { keys, values } = std.mem.replace(mut params, .Null) else { return false }
+    let changed = false
+    let n: u64 = 0
+    for i in 0..keys.len() {
+        let key = keys.view_of()[i]
+        if terminal && (key == "args" || key == "env") {
+            let vals = values.view_of_mut()
+            if filter_list(mut vals[i], key == "env") { changed = true }
+        } else if !values.view_of()[i].is_null() {
+            if terminal {
+                if key == "cwd" && !values.view_of()[i].is_str() { continue }
+                if key == "outputByteLimit" && !unsigned_integer(values.view_of()[i], false) { continue }
+            } else if (key == "line" || key == "limit") && !unsigned_integer(values.view_of()[i], true) {
+                continue
+            }
+        }
+        if n != i {
+            keys.swap(n, i)
+            values.swap(n, i)
+        }
+        n += 1
+    }
+    if n != keys.len() {
+        keys.truncate(n)
+        values.truncate(n)
+        changed = true
+    }
+    params = .Object { keys, values }
+    changed
+}

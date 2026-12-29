@@ -1,0 +1,135 @@
+namespace watch
+
+@derive(Copy, Eq)
+pub enum Change {
+    Added, AddedFile, AddedFolder, Removed, RemovedFile, RemovedFolder,
+    RenamedFrom, RenamedTo, Renamed, RenamedBoth, Modified, Rescan
+}
+
+pub struct Event {
+    pub kind: Change,
+    pub paths: Vec<str> = [],
+    pub cookie: u32 = 0
+}
+
+pub fn Event.need_rescan(event: Event) -> bool { event.kind == .Rescan }
+
+priv fn changes_folder(change: Change) -> bool { change == .AddedFolder || change == .RemovedFolder }
+
+// A linked checkout's own directory is quiet after its creation, but adding
+// or removing that directory can change which checkout should be watched.
+pub fn git_event_noise(event: Event, name: str) -> bool {
+    wire.git_noise(name) && (!changes_folder(event.kind) || wire.git_noise("$name/"))
+}
+
+@derive(Copy, Eq)
+pub enum RootKind { Project, GitDir }
+
+priv fn regular(path: str) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) is .Ok(std.sys.Stat { kind: .File, .. })
+}
+
+priv fn folder(path: str) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) is .Ok(std.sys.Stat { kind: .Dir, .. })
+}
+
+priv fn classify(root: str) -> RootKind needs { std.sys.Fs } {
+    if regular(wire.path(root, "HEAD")) && (regular(wire.path(root, "commondir")) ||
+        (folder(wire.path(root, "objects")) && folder(wire.path(root, "refs")))) { .GitDir } else { .Project }
+}
+
+priv fn path_name(path: str, windows: bool) -> str {
+    let name = if windows { std.text.replace(path, "\\", "/") } else { path.clone() }
+    // Keep a drive root rooted. "C:" alone names the drive's current directory.
+    let stop: u64 = if windows && name.len() >= 3 && name.byte(1) == 58 && name.byte(2) == 47 { 3 } else { 1 }
+    let end = name.len()
+    while end > stop && name.byte(end - 1) == 47 { end -= 1 }
+    if end == name.len() { name } else { name[0..end].clone() }
+}
+
+priv fn folded(name: str, windows: bool) -> str {
+    // Comparison keys omit the trailing slash on drive roots only. Native
+    // opens always receive the original rooted name.
+    if windows && name.len() == 3 && name.byte(1) == 58 && name.byte(2) == 47 {
+        return std.text.ascii_lower_str(name[0..2].clone())
+    }
+    if windows { std.text.ascii_lower_str(name) } else { name.clone() }
+}
+
+priv fn parent_name(path: str) -> Option<str> {
+    let .Some(parent) = std.path.parent_view_in(.Posix, path) else { return .None }
+    if parent == path || parent.is_empty() { return .None }
+    .Some(parent.to_owned())
+}
+
+// Every root votes, including a worktree nested in another root's ignored
+// tree. Lookup walks just the path's ancestors, independent of root count.
+pub struct NoiseFilter {
+    priv kinds: Map<str, RootKind> = Map.new(),
+    priv parents: Set<str> = Set.new(),
+    priv windows: bool
+}
+
+pub fn NoiseFilter.new(windows: bool) -> NoiseFilter { NoiseFilter { windows } }
+
+pub fn NoiseFilter.add(mut filter: NoiseFilter, root: str, kind: RootKind) {
+    let key = folded(path_name(root, filter.windows), filter.windows)
+    let parent = parent_name(key)
+    while parent is .Some(path) {
+        if !filter.parents.insert(path.clone()) { break }
+        parent = parent_name(path)
+    }
+    filter.kinds.insert(key, kind)
+}
+
+pub fn NoiseFilter.from_roots(roots: Vec<str>) -> NoiseFilter needs { std.sys.Fs } {
+    let filter = NoiseFilter.new(std.os.target() is .Windows)
+    for root in roots { filter.add(root, classify(root)) }
+    filter
+}
+
+pub fn NoiseFilter.ignores(filter: NoiseFilter, path: str, directory: bool) -> bool {
+    if !filter.windows && !path.ends_with("/") {
+        return ignored_by_roots(filter, path, path, directory)
+    }
+    let text = path_name(path, filter.windows)
+    ignored_by_roots(filter, text, folded(text, filter.windows), directory)
+}
+
+priv fn quiet(kind: RootKind, name: str) -> bool {
+    if kind == .GitDir { wire.git_noise(name) } else { wire.project_noise(name) }
+}
+
+priv fn ignored_by_roots(filter: NoiseFilter, text: str, key: str, directory: bool) -> bool {
+    if filter.parents.contains(key) || filter.kinds.contains(key) { return false }
+    let inside = false
+    let end = key.len()
+    while end > 1 {
+        while end > 0 && key.byte(end - 1) != 47 { end -= 1 }
+        if end == 0 { break }
+        let start = end
+        if end > 1 { end -= 1 }
+        let .Some(kind) = filter.kinds.lookup(key[0..end]) else { continue }
+        inside = true
+        // Match the root spelling case-insensitively on Windows, but pass
+        // the original case into the Git and project rules.
+        let relative = text[start..text.len()]
+        if relative.is_empty() { return false }
+        if !directory && !relative.contains("\\") {
+            if !quiet(kind, relative) { return false }
+        } else {
+            let name = if directory { "$relative/" } else { relative.clone() }
+            if name.contains("\\") { name = std.text.replace(name, "\\", "/") }
+            if !quiet(kind, name) { return false }
+        }
+    }
+    inside
+}
+
+pub fn NoiseFilter.drops(filter: NoiseFilter, event: Event) -> bool {
+    if event.need_rescan() || event.paths.is_empty() { return false }
+    for path in event.paths {
+        if !filter.ignores(path, false) || (changes_folder(event.kind) && !filter.ignores(path, true)) { return false }
+    }
+    true
+}

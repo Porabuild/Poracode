@@ -1,0 +1,61 @@
+namespace bench
+
+priv fn encode(input: [u8], passes: u64) -> Totals fails { framing.FrameError } {
+    let out = Totals {}
+    let limit = framing.FrameLimit { max_bytes: 2048 }
+    for _ in 0..passes {
+        for i in 0..input.len() / 1024 {
+            let at = i * 1024
+            let body = input[at..at + 1024]
+            let frame = if i % 2 == 0 { framing.encode_json_frame(limit, body)? }
+                else { framing.encode_pty_output_frame(limit, "exec-π", at, at + 1024, body)? }
+            out.mix(frame.byte(4).to_u64())
+            out.sample(frame.view_of())
+            out.bytes += frame.len()
+            out.items += 1
+        }
+    }
+    out
+}
+
+priv fn consume(mut out: Totals, frame: framing.Frame) {
+    out.mix(frame.kind().to_u64())
+    match frame {
+        .Json(body) => out.sample(body),
+        .PtyOutput(pty) => {
+            out.sample(pty.exec_id)
+            out.mix(pty.from_byte)
+            out.mix(pty.to_byte)
+            out.sample(pty.data)
+        }
+    }
+    out.items += 1
+}
+
+priv fn decode(input: [u8], passes: u64, fragmented: bool) -> Totals fails { framing.FrameError } {
+    let out = Totals {}
+    let limit = framing.FrameLimit { max_bytes: 2048 }
+    let decoder = framing.FrameDecoder.new(limit)
+    for _ in 0..passes {
+        let start = 0u64
+        if fragmented {
+            while start < input.len() {
+                let end = std.num.min(start + 521, input.len())
+                decoder.push(input[start..end])
+                while decoder.next()? is .Some(frame) { consume(mut out, frame) }
+                start = end
+            }
+            if decoder.buffered_len() != 0 { fail framing.FrameError.Invalid(.Truncated) }
+        } else {
+            while start < input.len() {
+                let .Some(pair) = framing.decode_frame(limit, input[start..input.len()])? else {
+                    fail framing.FrameError.Invalid(.Truncated)
+                }
+                consume(mut out, pair.0)
+                start += pair.1
+            }
+        }
+        out.bytes += input.len()
+    }
+    out
+}

@@ -1,0 +1,49 @@
+namespace streams
+
+test "decoded numeric fields preserve the signed zero and the serde integer boundaries" {
+    let raw = r#"{"id":-0,"list":[0,-0,18446744073709551615,18446744073709551616,-9223372036854775809]}"#
+    let .Some(value) = decode_line(raw, .Object)? else { assert false; return }
+    let doc = wire.document(raw, .LastWins)?
+    assert value.encode() == wire.encoded(doc.root())
+    let zero = wire.field(value, "id")
+    assert zero.encode() == "-0.0" && zero.as_i64().is_none()
+    let list = wire.field(value, "list")
+    assert list.at(0)?.as_i64() == .Some(0)
+    assert list.at(2)?.as_u64() == .Some(std.u64.MAX)
+}
+
+test "duplicate members preserve first position and last value throughout arrays" {
+    let item = wire.parse(r#"{"x":0,"b":[{"k":"old","y":1,"\u006b":2},["a",{"a":0,"a":3}]],"x":4,"z":0,"x":5}"#)?
+    assert normalize_members(mut item)
+    assert item.encode() == r#"{"x":5,"b":[{"k":2,"y":1},["a",{"a":3}]],"z":0}"#
+    assert !normalize_members(mut item)
+}
+
+test "wide object compaction agrees with serde projection" (seed: u64) {
+    let body = "{"
+    let width = seed % 50 + 1
+    for i in 0..100 {
+        if i != 0 { body.push(",") }
+        body.push("\"k${(i * 13 + seed % 11) % width}\":$i")
+    }
+    body.push("}")
+    let doc = wire.document(body, .LastWins)?
+    let item = doc.to_value()
+    assert normalize_members(mut item)
+    assert item.encode() == wire.encoded(doc.root())
+    assert !normalize_members(mut item)
+}
+
+test "a small retained value cannot pin thousands of duplicate member slots" {
+    let raw = "{"
+    for _ in 0..4096 { raw.push("\"k\":0,") }
+    raw.push("\"k\":1,\"tail\":true}")
+    let value = wire.parse(raw)?
+    assert normalize_members(mut value)
+    assert value.encode() == r#"{"k":1,"tail":true}"#
+    let .Object { keys, values } = move value else { assert false; return }
+    // try_push never grows a buffer. Neither side should have room for a
+    // second page of members after the superseded fields have been dropped.
+    for _ in 0..32 { let _ = keys.try_push("k"); let _ = values.try_push(.Null) }
+    assert keys.try_push("extra").is_err() && values.try_push(.Null).is_err()
+}

@@ -1,0 +1,54 @@
+namespace opencode
+
+priv fn permission_request(id: str, permission_id: str, response: std.json.Value) -> Request fails { OpenCodeClientError } {
+    if wire.trim(id).is_empty() || wire.trim(permission_id).is_empty() {
+        fail .InvalidMessage("session id and permission id must not be empty")
+    }
+    let path = "/api/session/${encode_path_segment(id)}/permission/${encode_path_segment(permission_id)}/reply"
+    let key = if response.get_view("decision").is_some() { "decision" } else { "optionId" }
+    let decision = match wire.string(response, key) {
+        "accept" | "approve" | "allow" | "once" => "once",
+        "acceptForSession" | "always" => "always",
+        _ => "reject"
+    }
+    Request { method: "POST", path, body: .Some("{\"decision\":\"$decision\"}") }
+}
+
+pub fn OpenCodeClient.reply_permission(client: OpenCodeClient, id: str, permission_id: str, response: std.json.Value)
+    needs { Network } fails { OpenCodeClientError } {
+    let _ = request_json(client, permission_request(id, permission_id, response)?)?
+}
+
+priv fn valid_answer(value: std.json.Value) -> bool {
+    if value.is_str() || value.is_bool() || value.is_number() { return true }
+    let .List { items } = value else { return false }
+    for i in 0..items.len() { if !items[i].is_str() { return false } }
+    true
+}
+
+priv fn form_request(id: str, form_id: str, response: std.json.Value, reject: bool)
+    -> Request fails { OpenCodeClientError } {
+    if wire.trim(id).is_empty() || wire.trim(form_id).is_empty() {
+        fail .InvalidMessage("session and form ids must not be empty")
+    }
+    let path = "/api/session/${encode_path_segment(id)}/form/${encode_path_segment(form_id)}"
+    if reject { return Request { method: "DELETE", path } }
+    let key = if response.get_view("content").is_some() { "content" } else { "answers" }
+    let .Some(answers) = response.get_view(key) else { fail .InvalidMessage("a form answer is required") }
+    let .Object { keys, values } = answers else { fail .InvalidMessage("a form answer is required") }
+    let writer = std.json.Writer.new()
+    writer.begin_object()
+    writer.key("answer")
+    writer.begin_object()
+    for i in 0..keys.len() {
+        if valid_answer(values[i]) { writer.field(keys[i], values[i]) }
+    }
+    writer.end_object()
+    writer.end_object()
+    Request { method: "POST", path: "$path/reply", body: .Some(std.json.Writer.finish(move writer)) }
+}
+
+pub fn OpenCodeClient.reply_form(client: OpenCodeClient, id: str, form_id: str, response: std.json.Value, reject: bool)
+    needs { Network } fails { OpenCodeClientError } {
+    let _ = request_json(client, form_request(id, form_id, response, reject)?)?
+}

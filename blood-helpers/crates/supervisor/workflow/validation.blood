@@ -1,0 +1,130 @@
+namespace workflow
+
+@derive(Eq)
+pub enum GraphError {
+    EmptyStages,
+    EmptyStageId(u64),
+    InvalidStageId(u64),
+    TooManyStages(u64),
+    DuplicateStageId(str),
+    DuplicateDependency { stage: str, dependency: str },
+    UnknownDependency { stage: str, dependency: str },
+    DependencyCycle(Vec<str>),
+    InvalidWriteScope { stage: str, scope: str },
+    OverlappingWriteScopes { first: str, second: str }
+}
+
+pub fn GraphError.message(error: GraphError) -> str {
+    match error {
+        .EmptyStages => "a workflow requires at least one stage",
+        .EmptyStageId(index) => "workflow stage at index $index has an empty id",
+        .InvalidStageId(index) => "workflow stage at index $index has an invalid id",
+        .TooManyStages(maximum) => "workflow has more than $maximum stages",
+        .DuplicateStageId(stage) => "workflow stage id $stage is duplicated",
+        .DuplicateDependency { stage, dependency } => "stage $stage declares dependency $dependency more than once",
+        .UnknownDependency { stage, dependency } => "stage $stage depends on unknown stage $dependency",
+        .DependencyCycle(stages) => "workflow dependencies must not contain cycles (involving ${std.text.join(stages, ", ")})",
+        .InvalidWriteScope { stage, scope } => "stage $stage has invalid write scope ${wire.debug_text(scope)}; write scopes must be literal project-relative file or directory paths",
+        .OverlappingWriteScopes { first, second } => "concurrent stages $first and $second have overlapping write scopes"
+    }
+}
+
+pub fn GraphError.public_message(error: GraphError) -> str {
+    match error {
+        .EmptyStages | .TooManyStages(_) => "A workflow requires 1–$MAX_WORKFLOW_STAGES tasks",
+        .EmptyStageId(_) | .InvalidStageId(_) | .DuplicateStageId(_) =>
+            "Workflow task IDs must be unique, with 1–64 letters, digits, underscores or hyphens",
+        .DuplicateDependency { stage, .. } => "Duplicate dependency for $stage",
+        .UnknownDependency { dependency, .. } => "Unknown workflow dependency: $dependency",
+        .DependencyCycle(_) => "Workflow dependencies must not contain cycles",
+        .InvalidWriteScope { .. } => "Write scopes must be literal project-relative file or directory paths",
+        .OverlappingWriteScopes { first, second } => "Concurrent tasks $first and $second have overlapping write scopes"
+    }
+}
+
+pub struct InvalidDefinition { pub message: str }
+
+// Public preflight validates malformed request shapes before graph errors.
+// Unsupported retry policies are reported only after the graph validates.
+pub fn validate_workflow_definition(move stages: Vec<Stage>, modes: Vec<str>) fails { InvalidDefinition } {
+    if stages.is_empty() || stages.len() > MAX_WORKFLOW_STAGES {
+        fail InvalidDefinition { message: "A workflow requires 1–$MAX_WORKFLOW_STAGES tasks" }
+    }
+    let invalid = modes.len() != stages.len()
+    let any_failure = false
+    for mode in modes {
+        if mode == "any-failure" { any_failure = true }
+        else if mode != "startup" { invalid = true }
+    }
+    if invalid { fail InvalidDefinition { message: "Invalid workflow validation request" } }
+    let _ = Dag.new(move stages) catch {
+        error => fail InvalidDefinition { message: error.public_message() }
+    }
+    if any_failure { fail InvalidDefinition { message: "Workflows allow only startup retries" } }
+}
+
+priv fn valid_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 64 { return false }
+    let bytes: [u8] = id
+    for c in bytes {
+        if c != 95 && c != 45 && !std.text.is_ascii_alnum(c) { return false }
+    }
+    true
+}
+
+// Scope paths coordinate writes between siblings. They do not authorize any
+// filesystem access. Preserve whitespace and fold ASCII as in the wire API.
+priv fn normalize_scope(path: str) -> Option<str> {
+    if wire.trim(path).is_empty() || path.starts_with("/") || path.starts_with("\\") { return .None }
+    let bytes: [u8] = path
+    for c in bytes {
+        match c { 0 | 42 | 63 | 91 | 93 | 123 | 125 => return .None, _ => {} }
+    }
+    let parts: Vec<str> = []
+    let replaced = std.text.replace_ascii_byte(path, 92, 47)
+    for segment in move replaced.split("/") {
+        if segment.is_empty() || segment == "." { continue }
+        if segment == ".." {
+            if parts.is_empty() { return .None }
+            let _ = parts.pop() ?? ""
+            continue
+        }
+        if parts.is_empty() && segment.len() >= 2 && std.text.is_ascii_alpha(segment.byte(0)) && segment.byte(1) == 58 {
+            return .None
+        }
+        parts.push(segment)
+    }
+    if parts.is_empty() { .Some(".") } else { .Some(std.text.ascii_lower_str(std.text.join(parts, "/"))) }
+}
+
+priv fn path_covers(parent: str, child: str) -> bool {
+    parent == "." || (child.starts_with(parent) && (child.len() == parent.len() || child.byte(parent.len()) == 47))
+}
+
+priv fn overlap(left: Vec<str>, right: Vec<str>) -> bool {
+    for a in left {
+        for b in right {
+            if path_covers(a, b) || path_covers(b, a) { return true }
+        }
+    }
+    false
+}
+
+pub fn Stage.parse(text: str) -> Stage fails { wire.Invalid } {
+    let rules: Vec<wire.Rule> = [
+        .{ name: "id", ty: "str", required: true, positional: true },
+        .{ name: "depends_on", ty: "strings" },
+        .{ name: "write_scope", ty: "strings" }
+    ]
+    let doc = wire.typed(text, "WorkflowStageSpec", rules)?
+    let root = doc.root()
+    let .Some(id) = wire.typed_field(root, rules, "id") else { fail wire.Invalid { reason: "missing id" } }
+    let stage = Stage { id: id.as_str() ?? "" }
+    if wire.typed_field(root, rules, "depends_on") is .Some(deps) {
+        stage.depends_on = wire.strings(deps, deps.raw_bytes(), deps.raw_bytes().len())?
+    }
+    if wire.typed_field(root, rules, "write_scope") is .Some(paths) {
+        stage.write_scope = wire.strings(paths, paths.raw_bytes(), paths.raw_bytes().len())?
+    }
+    stage
+}

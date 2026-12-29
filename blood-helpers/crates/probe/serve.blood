@@ -1,0 +1,17 @@
+namespace probe
+
+// Black-box JSONL drivers read a finite vector of cases. Protocol transports
+// use their own streaming I/O and have no dependency on this test package.
+pub fn serve(run: std.json.Value -> std.json.Value) -> u8 needs { std.sys.Stdio } {
+    let input = std.sys.Stdio.read_all_bytes(128 * 1024 * 1024) catch { std.sys.IoError { .. } => return 2 }
+    let bytes = input.view_of()
+    let at: u64 = 0
+    while at < bytes.len() {
+        let start = at
+        let end = std.bytes.next_line(bytes, mut at)
+        if start == end { continue }
+        let value = wire.parse(bytes[start..end]) catch { std.json.Bad { .. } => return 3 }
+        if wire.emit(run(value).encode()) != 0 { return 1 }
+    }
+    0
+}

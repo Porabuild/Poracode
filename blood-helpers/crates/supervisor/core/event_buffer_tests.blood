@@ -1,0 +1,215 @@
+namespace supervisor
+
+priv fn delta(text: str) -> std.json.Value {
+    let b = std.json.object()
+    b.push("type", .Str("content.delta"))
+    b.push("threadId", .Str("t1"))
+    b.push("delta", .Str(text.clone()))
+    std.json.ObjectBuilder.finish(move b)
+}
+
+test "admitted_size_is_the_serialized_size_computed_once" {
+    let buffer = RuntimeEventBuffer.new(.{})
+    defer RuntimeEventBuffer.close(move buffer)
+    let input = delta("hello")
+    let queued = buffer.append("t1", input.clone())?
+    assert queued.bytes == input.encode().len() && queued.seq == 1 && queued.event == input
+    let batch = buffer.drain_thread("t1")
+    assert batch is .Some(b) && b.estimated_bytes == input.encode().len()
+}
+
+test "per_thread_count_cap_refuses_without_queueing" {
+    let buffer = RuntimeEventBuffer.new(.{
+        max_pending_events_per_thread: 3, max_pending_bytes_per_thread: 1000,
+        max_pending_events_global: 4, max_pending_bytes_global: 2000
+    })
+    defer RuntimeEventBuffer.close(move buffer)
+    for i in 0..3 {
+        let item = delta("event-$i")
+        buffer.enqueue("t1", mut item)?
+        assert item.is_null()
+    }
+    let item = delta("overflow")
+    let result = try buffer.enqueue("t1", mut item)
+    assert result is .Err(.Backpressure { scope: .Thread, pending_events: 3, .. })
+    assert item == delta("overflow") && buffer.pending_events() == 3 && buffer.pending_for_thread("t1") == 3
+    assert buffer.append("t2", delta("next"))?.seq == 4
+}
+
+test "per_thread_byte_cap_refuses_and_oversized_events_are_explicit" {
+    let buffer = RuntimeEventBuffer.new(.{
+        max_pending_events_per_thread: 100, max_pending_bytes_per_thread: 128,
+        max_pending_events_global: 100, max_pending_bytes_global: 1000
+    })
+    defer RuntimeEventBuffer.close(move buffer)
+    let _ = buffer.append("t1", delta("ok"))?
+    let result = try buffer.append("t1", delta(std.text.repeat("x", 64)))
+    assert result is .Err(.Backpressure { scope: .Thread, max_bytes: 128, pending_bytes, .. }) &&
+        pending_bytes == buffer.pending_bytes_for_thread("t1")
+    let large = delta(std.text.repeat("x", 128))
+    assert (try buffer.enqueue("t1", mut large)) is .Err(.Oversized { thread_id: "t1", bytes, max_bytes: 128 }) &&
+        bytes == large.encode().len()
+    assert buffer.pending_events() == 1
+}
+
+test "global_caps_refuse_across_threads" {
+    let buffer = RuntimeEventBuffer.new(.{
+        max_pending_events_per_thread: 10, max_pending_bytes_per_thread: 1000,
+        max_pending_events_global: 4, max_pending_bytes_global: 2000
+    })
+    defer RuntimeEventBuffer.close(move buffer)
+    for id in ["a", "b", "c", "d"] { let _ = buffer.append(id, delta(id))? }
+    let result = try buffer.append("e", delta("5"))
+    assert result is .Err(.Backpressure { scope: .Global, pending_events: 4, max_events: 4, .. })
+    assert buffer.thread_count() == 4 && buffer.pending_events() == 4
+    let bytes = RuntimeEventBuffer.new(.{ max_pending_bytes_global: 8 })
+    defer RuntimeEventBuffer.close(move bytes)
+    for id in ["a", "b"] { let _ = bytes.append(id, .Null)? }
+    assert (try bytes.append("c", .Null)) is .Err(.Backpressure { scope: .Global, pending_bytes: 8, .. })
+    assert bytes.pending_bytes() == 8
+}
+
+test "batch_drain_preserves_order_and_resets_accounting" {
+    let buffer = RuntimeEventBuffer.new(.{})
+    defer RuntimeEventBuffer.close(move buffer)
+    let first = buffer.append("t1", delta("one"))?
+    let second = buffer.append("t1", delta("two"))?
+    assert buffer.append("t2", delta("other"))?.seq == 3
+    let result = buffer.drain_thread("t1")
+    assert result is .Some(batch) && batch.thread_id == "t1" && batch.events.len() == 2 &&
+        batch.events[0].seq == first.seq && batch.events[1].seq == second.seq &&
+        batch.estimated_bytes == first.bytes + second.bytes
+    assert buffer.pending_events() == 1 && buffer.pending_for_thread("t1") == 0
+    assert buffer.thread_count() == 1 && buffer.drain_thread("t1").is_none()
+    buffer.clear()
+    assert buffer.is_empty() && buffer.pending_bytes() == 0
+    assert buffer.append("t1", delta("new"))?.seq == 4
+}
+
+test "limited_drain_makes_progress_on_one_oversize_batch_budget" {
+    let buffer = RuntimeEventBuffer.new(.{})
+    defer RuntimeEventBuffer.close(move buffer)
+    let _ = buffer.append("t1", delta("first"))?
+    let _ = buffer.append("t1", delta("second"))?
+    assert buffer.drain_thread_limited("t1", 0, 1).is_none()
+    assert buffer.drain_thread_limited("t1", 10, 1) is .Some(b) && b.events.len() == 1
+    assert buffer.pending_for_thread("t1") == 1
+    assert buffer.drain_thread_limited("t1", 10, 1000) is .Some(b) && b.events.len() == 1
+    assert buffer.pending_events() == 0
+}
+
+test "drain_ready_is_stable_and_bounded" {
+    let buffer = RuntimeEventBuffer.new(.{})
+    defer RuntimeEventBuffer.close(move buffer)
+    for id in ["b", "a", "c"] { let _ = buffer.append(id, delta(id))? }
+    assert buffer.drain_ready(0, std.u64.MAX).is_empty()
+    let batches = buffer.drain_ready(2, std.u64.MAX)
+    assert batches.len() == 2 && batches[0].thread_id == "a" && batches[1].thread_id == "b"
+    assert buffer.pending_events() == 1 && buffer.pending_for_thread("c") == 1
+    let _ = buffer.append("a", delta("new"))?
+    let _ = buffer.append("a", delta("more"))?
+    let tiny = buffer.drain_ready(4, 0)
+    assert tiny.len() == 2 && tiny[0].events.len() == 1 && tiny[1].events.len() == 1
+    assert buffer.pending_for_thread("a") == 1
+}
+
+test "empty_thread_ids_and_discard_are_handled" {
+    let buffer = RuntimeEventBuffer.new(.{})
+    defer RuntimeEventBuffer.close(move buffer)
+    assert (try buffer.append("  ", delta("x"))) is .Err(.EmptyThreadId)
+    let _ = buffer.append("t1", delta("one"))?
+    let _ = buffer.append("t1", delta("two"))?
+    assert buffer.discard_thread("t1") == 2
+    assert buffer.pending_events() == 0 && buffer.pending_bytes() == 0
+    assert buffer.discard_thread("t1") == 0
+}
+
+test "JSON byte accounting handles nested strings, escapes and numbers" {
+    for s in [r#""a\nb\t\u007f\u0000😀\"""#, r#"{"é":[{},"",true,null,false,-3],"あ":1.0}"#,
+        "0", "1.5e-7", "1e10", "-0", "18446744073709551615", "[0,1.2,[]]"] {
+        let doc = wire.document(s, .LastWins)?
+        let event = doc.to_value()
+        assert measure_event(event)?.bytes == wire.encoded(doc.root()).len()
+    }
+}
+
+test "success and refusal conserve byte budgets under interleaved drains" (seed: u64) {
+    let buffer = RuntimeEventBuffer.new(.{
+        max_pending_events_per_thread: 12, max_pending_bytes_per_thread: 640,
+        max_pending_events_global: 20, max_pending_bytes_global: 980
+    })
+    defer RuntimeEventBuffer.close(move buffer)
+    let count = 0u64
+    let bytes = 0u64
+    let accepted = 0u64
+    let next = 1u64
+    for i in 0..120 {
+        let input = delta("😀-$seed-$i")
+        let n = input.encode().len()
+        let result = try buffer.enqueue("t", mut input)
+        if result.is_ok() {
+            count += 1
+            accepted += 1
+            bytes += n
+            assert input.is_null()
+        } else { assert !input.is_null() }
+        if i % (seed % 16 + 1) == 0 && buffer.drain_thread_limited("t", seed % 9 + 1, seed % 201) is .Some(batch) {
+            for event in batch.events {
+                assert event.seq == next && event.bytes == event.event.encode().len()
+                next += 1
+            }
+            count -= batch.events.len()
+            bytes -= batch.estimated_bytes
+        }
+        assert buffer.pending_events() == count && buffer.pending_bytes() == bytes
+        assert bytes <= 640 && count <= 12
+    }
+    assert next + count == accepted + 1
+}
+
+test "duplicate event members only consume the last value's budget" {
+    let b = RuntimeEventBuffer.new(.{ max_pending_bytes_per_thread: 9 })
+    defer RuntimeEventBuffer.close(move b)
+    let item = wire.parse(r#"{"k":"stale","\u006b":"v"}"#)?
+    b.enqueue("t", mut item)?
+    assert item.is_null() && b.pending_bytes() == 9
+    let next = wire.parse(r#"{"k":"first","k":"x"}"#)?
+    assert (try b.enqueue("t", mut next)) is .Err(.Backpressure { scope: .Thread, .. })
+    assert next.len() == 2
+    let first = b.drain_thread("t")
+    assert first is .Some(batch) && batch.events[0].event.encode() == r#"{"k":"v"}"# && batch.estimated_bytes == 9
+    let wide = wire.parse(r#"[{"a":1,"b":2,"c":3,"d":4,"e":5,"f":6,"g":7,"h":8,"a":9}]"#)?
+    let charge = measure_event(wide)?
+    assert charge.replacement is .Some(compact) && compact.at(0)?.len() == 8
+}
+
+test "the queue retains only the bytes charged for long decimal and exponent spellings" {
+    let zeros = std.text.repeat("0", 32768)
+    let decimal = "1.$zeros"
+    let raw = std.json.decode_bytes<std.json.Value>(decimal)?
+    assert raw.encode().len() == decimal.len()
+    let b = RuntimeEventBuffer.new(.{ max_pending_bytes_per_thread: 3 })
+    defer RuntimeEventBuffer.close(move b)
+    b.enqueue("t", mut raw)?
+    assert raw.is_null() && b.pending_bytes() == 3
+    let blocked = std.json.decode_bytes<std.json.Value>(decimal)?
+    assert (try b.enqueue("t", mut blocked)) is .Err(.Backpressure { scope: .Thread, .. })
+    assert blocked.encode() == decimal
+    let .Some(batch) = b.drain_thread("t") else { assert false; return }
+    assert batch.events[0].event.encode() == "1.0"
+    assert batch.events[0].bytes == batch.events[0].event.encode().len()
+    let huge = std.json.decode_bytes<std.json.Value>("1e16")?
+    assert (try b.enqueue("t", mut huge)) is .Err(.Oversized { bytes: 5, max_bytes: 3, .. })
+    assert huge.encode() == "1e16"
+}
+
+test "nested numeric spellings follow serde integer and floating point types" {
+    let b = RuntimeEventBuffer.new(.{})
+    defer RuntimeEventBuffer.close(move b)
+    let input = r#"{"k":0,"k":[1,1.000,1e2,1.5E-7,-0,-0.00,18446744073709551615,1e-999]}"#
+    let expected = r#"{"k":[1,1.0,100.0,1.5e-7,-0.0,-0.0,18446744073709551615,0.0]}"#
+    let queued = b.append("t", std.json.decode_bytes<std.json.Value>(input)?)?
+    assert queued.bytes == expected.len() && queued.event.encode() == expected
+    let .Some(batch) = b.drain_thread("t") else { assert false; return }
+    assert batch.events[0].event.encode() == expected && batch.estimated_bytes == expected.len()
+}

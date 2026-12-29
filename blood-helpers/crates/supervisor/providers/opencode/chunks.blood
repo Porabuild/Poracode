@@ -1,0 +1,85 @@
+namespace opencode
+
+priv const BLOCK: u64 = 8192
+
+@derive(Copy, Eq)
+priv enum Phase { Size, Data, CarriageReturn, LineFeed, Trailers, End }
+
+pub struct ChunkedReader {
+    priv phase: Phase = .Size,
+    priv lines: Lines = Lines {},
+    priv remaining: u64 = 0,
+    priv trailer_bytes: u64 = 0,
+    priv tail: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+pub fn ChunkedReader.new() -> ChunkedReader { ChunkedReader {} }
+
+pub fn ChunkedReader.finished(reader: ChunkedReader) -> bool { reader.phase == .End }
+
+// Appends at most one block. Never allocate from the advertised chunk size.
+// A final block waits for CRLF validation so a malformed chunk cannot publish
+// its final event before the error arrives.
+pub fn ChunkedReader.read(mut reader: ChunkedReader, input: [u8], mut at: u64, eof: bool, mut out: std.bytes.Bytes)
+    fails { OpenCodeClientError } {
+    loop {
+        match reader.phase {
+            .End => return,
+            .Size | .Trailers => {
+                let .Some(line) = read_line(mut reader.lines, input, mut at, eof, MAX_HEADER_BYTES)? else {
+                    if eof { reader.phase = .End }
+                    return
+                }
+                if reader.phase == .Trailers {
+                    reader.trailer_bytes += reader.lines.count
+                    if reader.trailer_bytes > MAX_HEADER_BYTES {
+                        fail invalid_data("chunked trailers exceed the size limit")
+                    }
+                    if wire.trim(line).is_empty() { reader.phase = .End }
+                    continue
+                }
+                if line.is_empty() { continue }
+                let end = std.bytes.find_byte(line, 0, line.len(), 59)
+                let .Some(size) = unsigned(wire.trim(line[0..end]), 16) else {
+                    fail invalid_data("invalid chunk size: $line")
+                }
+                reader.remaining = size
+                reader.phase = if size == 0 { .Trailers } else { .Data }
+            },
+            .Data => {
+                let take = std.num.min(reader.remaining, std.num.min(input.len() - at, BLOCK))
+                if take == 0 {
+                    if eof { fail truncated("chunked body ended mid-chunk") }
+                    return
+                }
+                let start = at
+                at += take
+                reader.remaining -= take
+                if reader.remaining > 0 {
+                    out.push_bytes(input[start..at])
+                    return
+                }
+                reader.tail.push_bytes(input[start..at])
+                reader.phase = .CarriageReturn
+            },
+            .CarriageReturn | .LineFeed => {
+                if at == input.len() {
+                    if eof { fail truncated("failed to fill whole buffer") }
+                    return
+                }
+                let byte = input[at]
+                at += 1
+                if byte != (if reader.phase == .CarriageReturn { 13u8 } else { 10u8 }) {
+                    fail invalid_data("chunked body chunk is not followed by CRLF")
+                }
+                if reader.phase == .LineFeed {
+                    out.push_bytes(reader.tail)
+                    reader.tail.clear()
+                    reader.phase = .Size
+                    return
+                }
+                reader.phase = .LineFeed
+            }
+        }
+    }
+}

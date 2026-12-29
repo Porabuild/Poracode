@@ -1,0 +1,26 @@
+namespace provider_child
+
+// UPSTREAM(blood/windows-pipe-write): the standard Win32 write_some waits
+// for completion. Keep all pending bytes in the Blood caller instead.
+// UPSTREAM(blood/windows-child-exit): preserve the job and the raw DWORD.
+// UPSTREAM(blood/io-child-readiness): wait for host and child streams together.
+pub shareable extern service Native {
+    fn spawn_streams(data: [u8], argc: u64, envc: u64, defaults: u64, unblock: u64) -> i64 = "pc_sup_spawn_streams"
+    fn wait(job: i64, interests: u32, timeout_ms: i32) -> i32 = "pc_sup_wait"
+    fn host_read(job: i64, mut out: [u8]) -> i64 = "pc_sup_host_read"
+    fn launch(data: [u8], argc: u64, envc: u64, mode: u8, inherit_env: u8) -> i64 = "pc_sup_launch"
+    fn pid(job: i64) -> u32 = "pc_sup_pid"
+    fn peek(job: i64, stderr: u8, ms: u32) -> i64 = "pc_sup_peek"
+    fn read(job: i64, stderr: u8, mut out: [u8]) -> i64 = "pc_sup_read"
+    fn write(job: i64, data: [u8]) -> i64 = "pc_sup_write"
+    fn end(job: i64) = "pc_sup_end"
+    fn status(job: i64) -> i64 = "pc_sup_status"
+    fn kill(job: i64) = "pc_sup_kill"
+    fn close(job: i64) = "pc_sup_close"
+}
+
+priv fn field(mut data: std.bytes.Bytes, text: str) fails { std.sys.IoError } {
+    if text.contains("\0") { fail std.sys.io(.Invalid, "") }
+    data.push_str(text)
+    data.push_byte(0)
+}

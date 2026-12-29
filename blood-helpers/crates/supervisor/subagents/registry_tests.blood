@@ -1,0 +1,186 @@
+namespace subagents
+
+priv fn limits() -> Limits {
+    Limits { max_active_per_parent: 2, max_retained_settled_per_parent: 2, max_transcript_chars: 8 }
+}
+
+priv fn required(registry: Registry, id: str, units: u64) -> Run fails { Error } {
+    let .Some(snapshot) = registry.run_tail(id, units) else { fail .UnknownRun(id.clone()) }
+    snapshot
+}
+
+test "active_children_are_capped_per_parent_and_freed_on_settle" {
+    let registry = Registry.new(limits())
+    defer Registry.close(move registry)
+    registry.register(.{ parent_thread_id: "parent", run_id: "r1", child_thread_id: "c1", label: "first" })?
+    registry.register(.{ parent_thread_id: "parent", run_id: "r2", child_thread_id: "c2", label: "second" })?
+    registry.register(.{ parent_thread_id: "other", run_id: "r3", child_thread_id: "c3", label: "other parent" })?
+    assert (try registry.register(.{ parent_thread_id: "parent", run_id: "r4", child_thread_id: "c4", label: "third" })).err() ==
+        .Some(.TooManyActive { parent_thread_id: "parent", active: 2, max: 2 })
+    assert registry.active_count_for_parent("parent") == 2
+    registry.settle("r1", .Completed)?
+    assert registry.active_count_for_parent("parent") == 1
+    registry.register(.{ parent_thread_id: "parent", run_id: "r5", child_thread_id: "c5", label: "third" })?
+    assert registry.active_count_for_parent("parent") == 2
+    let summaries = registry.summaries_for_parent("parent")
+    assert summaries.len() == 3 && summaries[0].status == .Completed && summaries[1].run_id == "r2"
+    assert summaries[2].label == "third" && summaries[2].status == .Running
+    assert required(registry, "r5", 8)?.sequence == 4
+}
+
+test "transcript_tail_is_bounded_in_utf16_units" {
+    let first = Registry.new(limits())
+    defer Registry.close(move first)
+    first.register(.{ parent_thread_id: "p", run_id: "r1", child_thread_id: "c1" })?
+    first.append_transcript("r1", "abcdef")?
+    first.append_transcript("r1", "ghij")?
+    let run = required(first, "r1", 8)?
+    assert run.transcript_tail == "cdefghij" && run.transcript_truncated
+    let second = Registry.new(.{ max_transcript_chars: 3 })
+    defer Registry.close(move second)
+    second.register(.{ parent_thread_id: "p", run_id: "r2", child_thread_id: "c2" })?
+    second.append_transcript("r2", "a😀b")?
+    assert required(second, "r2", 8)?.transcript_tail == "😀b"
+}
+
+test "run_tail_copies_only_requested_utf16_suffix" {
+    let registry = Registry.new(limits())
+    defer Registry.close(move registry)
+    registry.register(.{ parent_thread_id: "p", run_id: "r", child_thread_id: "c", label: "label" })?
+    registry.append_transcript("r", "a😀b")?
+    let full = required(registry, "r", 4)?
+    assert full.transcript_tail == "a😀b" && !full.transcript_truncated
+    let tail = required(registry, "r", 2)?
+    assert tail.transcript_tail == "b" && tail.transcript_truncated
+    assert tail.label == "label"
+    assert required(registry, "r", 0)?.transcript_tail == ""
+    assert registry.run_tail("missing", 2).is_none()
+    assert registry.run("r") == .Some(full)
+}
+
+test "settled_transcripts_are_frozen_and_updates_are_refused" {
+    let registry = Registry.new(limits())
+    defer Registry.close(move registry)
+    registry.register(.{ parent_thread_id: "p", run_id: "r1", child_thread_id: "c1" })?
+    registry.append_transcript("r1", "before")?
+    registry.settle("r1", .Failed)?
+    assert (try registry.append_transcript("r1", "after")).err() == .Some(.RunNotActive("r1"))
+    assert (try registry.replace_transcript("r1", 0, 6, "after")).err() == .Some(.RunNotActive("r1"))
+    assert required(registry, "r1", 8)?.status == .Failed
+    registry.settle("r1", .Completed)?
+    let run = required(registry, "r1", 8)?
+    assert run.status == .Failed && run.transcript_tail == "before"
+    assert (try registry.settle("r2", .Running)).err() == .Some(.InvalidStatus)
+}
+
+test "settled_runs_are_retained_up_to_the_cap_with_collected_first_eviction" {
+    let registry = Registry.new(.{ max_retained_settled_per_parent: 2 })
+    defer Registry.close(move registry)
+    for id in ["r1", "r2", "r3"] { registry.register(.{ parent_thread_id: "p", run_id: id.clone(), child_thread_id: "c" })? }
+    registry.settle("r1", .Completed)?
+    assert registry.mark_collected("r1")
+    registry.settle("r2", .Completed)?
+    registry.settle("r3", .Completed)?
+    assert registry.settled_count_for_parent("p") == 2
+    assert registry.run("r1").is_none() && registry.run("r2").is_some() && registry.run("r3").is_some()
+    registry.register(.{ parent_thread_id: "p", run_id: "r4", child_thread_id: "c" })?
+    registry.settle("r4", .Cancelled)?
+    assert registry.settled_count_for_parent("p") == 2
+    assert registry.run("r2").is_none() && registry.run("r3").is_some() && registry.run("r4").is_some()
+    assert registry.mark_collected("r4")
+    registry.register(.{ parent_thread_id: "p", run_id: "r5", child_thread_id: "c" })?
+    registry.settle("r5", .Completed)?
+    assert registry.run("r4").is_none() && registry.run("r3").is_some() && registry.run("r5").is_some()
+}
+
+test "ids_duplicates_and_parent_removal_are_enforced" {
+    let registry = Registry.new(limits())
+    defer Registry.close(move registry)
+    assert (try registry.register(.{ parent_thread_id: "p", run_id: " ", child_thread_id: "c" })).err() == .Some(.EmptyId("run id"))
+    assert (try registry.register(.{ parent_thread_id: " ", run_id: "r1", child_thread_id: "c" })).err() == .Some(.EmptyId("parent thread id"))
+    assert (try registry.register(.{ parent_thread_id: "p", run_id: "r1", child_thread_id: "\u{3000}" })).err() == .Some(.EmptyId("child thread id"))
+    registry.register(.{ parent_thread_id: "p", run_id: "r1", child_thread_id: "c1", label: "label" })?
+    assert (try registry.register(.{ parent_thread_id: "p", run_id: "r1", child_thread_id: "c2" })).err() == .Some(.DuplicateRun("r1"))
+    registry.register(.{ parent_thread_id: "p2", run_id: "r2", child_thread_id: "c2" })?
+    assert registry.len() == 2
+    assert registry.remove_parent("p") == 1
+    assert registry.run("r1").is_none() && registry.run("r2").is_some()
+    assert registry.remove_parent("missing") == 0
+    assert registry.runs_for_parent("p2").len() == 1
+    assert !registry.mark_collected("missing")
+    assert (try registry.settle("missing", .Completed)).err() == .Some(.UnknownRun("missing"))
+}
+
+test "zero bounds free all retained storage" {
+    let registry = Registry.new(.{ max_retained_settled_per_parent: 0, max_transcript_chars: 0 })
+    defer Registry.close(move registry)
+    registry.register(.{ parent_thread_id: "p", run_id: "r", child_thread_id: "c", label: "label" })?
+    registry.append_transcript("r", "text")?
+    let run = required(registry, "r", 10)?
+    assert run.transcript_tail.is_empty() && run.transcript_truncated
+    registry.settle("r", .Cancelled)?
+    assert registry.is_empty()
+    assert registry.remove_parent("p") == 0
+}
+
+test "splice coordinates floor UTF-8 bytes and clip already evicted prefixes" {
+    let text = "a😀b"
+    splice_tail(mut text, 2, 1, "R")
+    assert text == "R😀b"
+    splice_tail(mut text, 8, 2, "forgotten")
+    assert text == "R😀b"
+    let registry = Registry.new(.{ max_transcript_chars: 4 })
+    defer Registry.close(move registry)
+    registry.register(.{ parent_thread_id: "p", run_id: "r", child_thread_id: "c" })?
+    registry.append_transcript("r", "prefix-a😀b")?
+    registry.replace_transcript("r", 1, 2, "中é")?
+    assert required(registry, "r", 8)?.transcript_tail == "a中éb"
+    registry.replace_transcript("r", 1, 100, "longer")?
+    let snapshot = required(registry, "r", 8)?
+    assert snapshot.transcript_tail == "gerb" && snapshot.transcript_truncated
+}
+
+test "chunked transcript clips only whole scalars" (seed: u64) {
+    let limit = seed % 50
+    let registry = Registry.new(.{ max_transcript_chars: limit })
+    defer Registry.close(move registry)
+    registry.register(.{ parent_thread_id: "p", run_id: "r", child_thread_id: "c" })?
+    for i in 0..100 {
+        registry.append_transcript("r", if i % 2 == 0 { "😀" } else { "a" })?
+    }
+    let run = required(registry, "r", 200)?
+    let tail = std.text.repeat("😀a", limit / 3)
+    let expected = if limit % 3 == 0 { tail } else { "a$tail" }
+    assert run.transcript_tail == expected && run.transcript_truncated
+}
+
+test "parallel registrations and updates consume each slot once" {
+    let registry = Registry.new(.{ max_active_per_parent: 2, max_transcript_chars: 128 })
+    defer Registry.close(move registry)
+    provide { std.tasks.PoolTasks } {
+        let launched = std.tasks.for_n_bounded(12, 3) { worker =>
+            try registry.register(.{ parent_thread_id: "p", run_id: "same", child_thread_id: "c$worker" })
+        }
+        let winners: u64 = 0
+        let duplicates: u64 = 0
+        for result in launched {
+            if result.is_ok() { winners += 1 }
+            if result is .Err(.DuplicateRun("same")) { duplicates += 1 }
+        }
+        assert winners == 1 && duplicates == 11
+        let jobs = std.tasks.for_n_bounded(12, 3) { worker =>
+            let registered = try registry.register(.{ parent_thread_id: "p", run_id: "other$worker", child_thread_id: "child" })
+            let appended = try registry.append_transcript("same", "😀")
+            (registered, appended)
+        }
+        let capped: u64 = 0
+        for job in jobs {
+            if job.0 is .Err(.TooManyActive { active: 2, max: 2, .. }) { capped += 1 }
+            assert job.1.is_ok()
+        }
+        assert capped == 11
+    }
+    assert registry.active_count_for_parent("p") == 2
+    assert required(registry, "same", 128)?.transcript_tail == std.text.repeat("😀", 12)
+    assert registry.remove_parent("p") == 2 && registry.is_empty()
+}

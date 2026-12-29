@@ -1,0 +1,64 @@
+namespace opencode
+
+// A command and a prompt carry the same optional delivery and attachment
+// fields. Only commands may have an empty text. Compact accepts delivery only.
+priv enum Action { Prompt, Command(str), Compact }
+
+priv fn prompt_request(id: str, action: Action, text: str, files: Vec<std.json.Value>,
+    skills: Vec<std.json.Value>, steer: bool) -> Request fails { OpenCodeClientError } {
+    let path = "/api/session/${encode_path_segment(id)}"
+    let body = std.json.Writer.new()
+    body.begin_object()
+    match action {
+        .Command(name) => {
+            if wire.trim(id).is_empty() || wire.trim(name).is_empty() {
+                fail .InvalidMessage("session id and command name must not be empty")
+            }
+            path.push("/command")
+            body.field_str("name", name)
+            body.field_str("text", text)
+        },
+        .Prompt | .Compact => {
+            if wire.trim(id).is_empty() { fail .InvalidMessage("session id must not be empty") }
+            if action is .Prompt {
+                if wire.trim(text).is_empty() { fail .InvalidMessage("prompt text must not be empty") }
+                path.push("/prompt")
+                body.field_str("text", text)
+            } else { path.push("/compact") }
+        }
+    }
+    if !files.is_empty() { body.field("files", files) }
+    if !skills.is_empty() { body.field("skills", skills) }
+    if steer { body.field_str("delivery", "steer") }
+    body.end_object()
+    Request { method: "POST", path, body: .Some(std.json.Writer.finish(move body)), command: action is .Command(_) }
+}
+
+pub fn OpenCodeClient.send_prompt(client: OpenCodeClient, id: str, text: str) needs { Network } fails { OpenCodeClientError } {
+    client.send_prompt_with_attachments(id, text, [], [], false)?
+}
+
+pub fn OpenCodeClient.steer_prompt(client: OpenCodeClient, id: str, text: str) needs { Network } fails { OpenCodeClientError } {
+    client.send_prompt_with_attachments(id, text, [], [], true)?
+}
+
+pub fn OpenCodeClient.send_prompt_with_attachments(client: OpenCodeClient, id: str, text: str,
+    files: Vec<std.json.Value>, skills: Vec<std.json.Value>, steer: bool) needs { Network } fails { OpenCodeClientError } {
+    let _ = request_json(client, prompt_request(id, .Prompt, text, files, skills, steer)?)?
+}
+
+pub fn OpenCodeClient.compact_session(client: OpenCodeClient, id: str, steer: bool)
+    needs { Network } fails { OpenCodeClientError } {
+    let _ = request_json(client, prompt_request(id, .Compact, "", [], [], steer)?)?
+}
+
+pub fn OpenCodeClient.session_command(client: OpenCodeClient, id: str, name: str, text: str)
+    needs { Network } fails { OpenCodeClientError } {
+    client.session_command_with_attachments(id, name, text, [], [], false)?
+}
+
+pub fn OpenCodeClient.session_command_with_attachments(client: OpenCodeClient, id: str, name: str, text: str,
+    files: Vec<std.json.Value>, skills: Vec<std.json.Value>, steer: bool) needs { Network } fails { OpenCodeClientError } {
+    let request = prompt_request(id, .Command(name.clone()), text, files, skills, steer)?
+    let _ = request_json(client, request)?
+}

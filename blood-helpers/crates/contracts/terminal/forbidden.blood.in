@@ -1,0 +1,7 @@
+namespace terminal_driver
+
+// Negative compile fixture. Only the decoder may set the number of pending
+// bytes. A forged count would exceed the fixed four-byte carry buffer.
+pub fn forged() -> terminal.Utf8StreamDecoder {
+    terminal.Utf8StreamDecoder { used: 19 }
+}

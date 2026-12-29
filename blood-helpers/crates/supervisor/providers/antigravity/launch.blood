@@ -1,0 +1,27 @@
+namespace antigravity
+
+pub const ACP_COMMAND: str = "agy"
+pub const ACP_DATA_ROOT_NAME: str = "antigravity-acp"
+pub const DISABLE_AUTO_UPDATE_ENV: str = "AGY_CLI_DISABLE_AUTO_UPDATE"
+
+pub struct LaunchConfig {
+    pub binary: str = ACP_COMMAND,
+    pub cwd: Option<str> = .None
+}
+
+pub fn args() -> Vec<str> { ["acp", "--app-data-dir", ACP_DATA_ROOT_NAME] }
+
+pub fn LaunchConfig.command(config: LaunchConfig) -> acp.Launch {
+    let env: Map<str, str> = Map.new()
+    env.insert(DISABLE_AUTO_UPDATE_ENV.clone(), "true")
+    acp.Launch { binary: config.binary.clone(), args: args(), cwd: config.cwd.clone(), env }
+}
+
+pub fn LaunchConfig.qualified(config: LaunchConfig, version: str) -> acp.Launch fails { AgyVersionError } {
+    validate_agy_version(version)?
+    config.command()
+}
+
+pub fn describe(error: acp.ClientError) -> str { "Antigravity ACP error: ${error.describe()}" }
+
+pub fn version_error(error: AgyVersionError) -> str { "Antigravity version error: ${error.describe()}" }

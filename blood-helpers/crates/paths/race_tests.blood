@@ -1,0 +1,83 @@
+namespace paths
+
+// Exchange two names on an independent worker. All names, including the
+// sentinel outside the authorized subdirectory, belong to the same fixture.
+priv fn exchange(a: str, b: str, stage: str, rounds: u64) needs { std.sys.Fs } {
+    for round in 0..rounds {
+        let _ = try std.sys.Fs.rename(a, stage)
+        let _ = try std.sys.Fs.rename(b, a)
+        let _ = try std.sys.Fs.rename(stage, b)
+    }
+}
+
+test "rename_race_never_escapes_the_root" {
+    provide { Native, std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        std.sys.Fs.make_dir_all(tmp.join("root/inside")?)?
+        std.sys.Fs.create_dir(tmp.join("outside")?)?
+        std.sys.Fs.write(tmp.join("root/inside/marker")?, b"inside")?
+        std.sys.Fs.write(tmp.join("outside/evil")?, b"outside")?
+        let a = tmp.join("root/racing")?
+        let b = tmp.join("root/replacement")?
+        let stage = tmp.join("root/stage")?
+        dir_link(tmp.join("root/inside")?, a)?
+        dir_link(tmp.join("outside")?, b)?
+        let root = ContainedRoot.open(tmp.join("root")?)?
+        defer ContainedRoot.close(move root)
+        // Establish that each resolution works independently before racing.
+        assert dir_error(try root.open_dir("racing", .FollowContained)).is_none()
+        assert dir_error(try root.open_dir("replacement", .FollowContained)).is_some()
+        let escaped = false
+        scope(max_concurrency = 2) {
+            let racer = fork { exchange(a, b, stage, 200) }
+            for round in 0..200 {
+                if (try root.open_dir("racing", .FollowContained)) is .Ok(dir) {
+                    defer ContainedDir.close(move dir)
+                    for item in dir.entries() ?? [] {
+                        if item.name == "evil" { escaped = true }
+                    }
+                }
+            }
+            std.tasks.Task.join_ok(move racer)
+        }
+        assert !escaped
+    }
+}
+
+test "remove_dir_all_under_rename_storm_stays_contained" {
+    provide { Native, std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        std.sys.Fs.create_dir(tmp.join("outside")?)?
+        std.sys.Fs.write(tmp.join("outside/sentinel")?, b"must survive")?
+        std.sys.Fs.create_dir(tmp.join("root")?)?
+        let root = ContainedRoot.open(tmp.join("root")?)?
+        defer ContainedRoot.close(move root)
+        for round in 0..40 {
+            let tree = "tree-$round"
+            let a = tmp.join("root/$tree/a")?
+            let b = tmp.join("root/$tree/b")?
+            let stage = tmp.join("root/$tree/stage")?
+            std.sys.Fs.make_dir_all(a)?
+            std.sys.Fs.make_dir_all(b)?
+            std.sys.Fs.write(wire.path(a, "file"), b"x")?
+            std.sys.Fs.write(wire.path(b, "file"), b"y")?
+            dir_link(tmp.join("outside")?, wire.path(b, "escape"))?
+            assert dir_error(try root.open_dir("$tree/b/escape", .Reject)).is_some()
+            scope(max_concurrency = 2) {
+                let racer = fork { exchange(a, b, stage, 8) }
+                let result = try root.remove_dir_all(tree)
+                std.tasks.Task.join_ok(move racer)
+                if result.is_ok() { assert !std.sys.Fs.exists(tmp.join("root/$tree")?)? }
+            }
+            // After the racer stops, removal must also complete. A no-op
+            // that protects the external file by refusing every tree is wrong.
+            if !(std.os.target() is .Windows) && std.sys.Fs.exists(tmp.join("root/$tree")?)? {
+                assert (try root.remove_dir_all(tree)).is_ok()
+                assert !std.sys.Fs.exists(tmp.join("root/$tree")?)?
+            }
+            assert std.sys.Fs.read_text(tmp.join("outside/sentinel")?)? == "must survive"
+        }
+    }
+}

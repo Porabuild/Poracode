@@ -1,0 +1,92 @@
+namespace workflow
+
+priv fn stage(id: str, move deps: Vec<str>, move scopes: Vec<str>) -> Stage {
+    Stage { id: id.clone(), depends_on: deps, write_scope: scopes }
+}
+
+priv fn rejection(move stages: Vec<Stage>) -> Option<GraphError> {
+    (try Dag.new(move stages)).err()
+}
+
+priv fn preflight(move stages: Vec<Stage>, modes: Vec<str>) -> str {
+    validate_workflow_definition(move stages, modes) catch {
+        InvalidDefinition { message } => return message
+    }
+    ""
+}
+
+test "rejects_empty_duplicate_and_unknown_shapes" {
+    assert rejection([]) == .Some(.EmptyStages)
+    assert rejection([.{ id: " " }]) == .Some(.EmptyStageId(0))
+    assert rejection([.{ id: "a" }, .{ id: "a" }]) == .Some(.DuplicateStageId("a"))
+    assert rejection([stage("a", ["missing"], [])]) == .Some(.UnknownDependency { stage: "a", dependency: "missing" })
+    assert rejection([stage("a", ["a", "a"], [])]) == .Some(.DuplicateDependency { stage: "a", dependency: "a" })
+    assert rejection([.{ id: std.text.repeat("x", 65) }]) == .Some(.InvalidStageId(0))
+    assert rejection(Vec.filled<Stage>(129, .{ id: "a" })) == .Some(.TooManyStages(128))
+}
+
+test "native_preflight_matches_public_workflow_validation_errors" {
+    let good: Vec<Stage> = [stage("build", [], ["src"]), stage("test", ["build"], ["tests"])]
+    assert preflight(move good, ["startup", "startup"]) == ""
+    assert preflight([.{ id: "bad.id" }], ["startup"]) ==
+        "Workflow task IDs must be unique, with 1–64 letters, digits, underscores or hyphens"
+    assert preflight([.{ id: "a" }, stage("b", [], ["src"]), stage("c", [], ["src/file"])],
+        ["startup", "startup", "startup"]) == "Concurrent tasks b and c have overlapping write scopes"
+    assert preflight([.{ id: "a" }], ["any-failure"]) == "Workflows allow only startup retries"
+    assert preflight([.{ id: "a" }], []) == "Invalid workflow validation request"
+    assert preflight([stage("a", ["a"], [])], ["any-failure"]) == "Workflow dependencies must not contain cycles"
+    assert preflight([stage("a", ["b"], [])], ["always"]) == "Invalid workflow validation request"
+}
+
+test "rejects_dependency_cycles" {
+    let failed = rejection([.{ id: "a" }, stage("b", ["c"], []), stage("c", ["b"], [])])
+    assert failed == .Some(.DependencyCycle(["b", "c"]))
+    assert rejection([stage("self", ["self"], [])]) == .Some(.DependencyCycle(["self"]))
+    assert rejection([stage("child", ["p"], []), stage("p", ["p"], [])]) == .Some(.DependencyCycle(["child", "p"]))
+}
+
+test "rejects_overlapping_write_scopes_without_ordering" {
+    assert rejection([stage("writer", [], ["src/Workflows/"]), stage("reader", [], ["src/workflows/stage.rs"])]) ==
+        .Some(.OverlappingWriteScopes { first: "writer", second: "reader" })
+    assert rejection([stage("everything", [], ["."]), stage("docs", [], ["docs"])]) ==
+        .Some(.OverlappingWriteScopes { first: "everything", second: "docs" })
+    assert rejection([stage("first", [], ["src/./nested\\"]), stage("second", [], ["SRC/nested/file.rs"])]) ==
+        .Some(.OverlappingWriteScopes { first: "first", second: "second" })
+    assert rejection([stage("a", [], ["src"]), stage("b", [], ["src2"])]).is_none()
+    assert rejection([stage("a", [], ["src/../doc"]), stage("b", [], ["DOC"])]).is_some()
+}
+
+test "accepts_write_scopes_separated_by_dependency_edges" {
+    let dag = Dag.new([stage("plan", [], ["."]), stage("implement", ["plan"], ["src"]), stage("verify", ["implement"], ["src"])])?
+    assert dag.stage_count() == 3
+    assert dag.stages()[0].id == "plan"
+    let last = dag.stage("verify")
+    assert last.is_some()
+    if last is .Some(spec) { assert spec.id == "verify" }
+    assert dag.stage("absent").is_none()
+}
+
+test "empty_write_scopes_are_read_only" {
+    let dag = Dag.new([.{ id: "first_read" }, .{ id: "second_read" }, stage("writer", [], ["src"]), stage("other_writer", [], ["tests"])])?
+    let run = Execution.new(move dag)
+    assert run.ready_stages(4).len() == 4
+}
+
+test "rejects_unsafe_write_scopes" {
+    for scope in ["/absolute", "../outside", "src/*.rs", "src/{a,b}", "C:/repo", "", "a\0b", "a/../z:.", "\\server", "a/../../b", "?", "[", "]"] {
+        assert rejection([stage("a", [], [scope.clone()])]) == .Some(.InvalidWriteScope { stage: "a", scope: scope.clone() })
+    }
+}
+
+test "stage_specs_round_trip_through_json" {
+    let spec = stage("draft", ["outline"], ["src/workflow_dag.rs"])
+    let encoded = std.json.encode(spec)
+    assert Stage.parse(encoded)? == spec
+    let minimal = Stage.parse(r#"{"id":"read-only"}"#)?
+    assert minimal.depends_on.is_empty()
+    assert minimal.write_scope.is_empty()
+    assert std.json.encode(Status.Skipped.as_str()) == "\"skipped\""
+    assert (try Stage.parse(r#"{"id":"a","id":"b"}"#)).is_err()
+    assert (try Stage.parse(r#"{"id":"a","depends_on":null}"#)).is_err()
+    assert (try Stage.parse(r#"{"id":"a","write_scope":[false]}"#)).is_err()
+}

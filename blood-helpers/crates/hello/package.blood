@@ -1,0 +1,15 @@
+Package {
+    name: "hello"
+    deps: [
+        Dep { name: "provider_child", caps: [], allow_ffi: true }
+        Dep { name: "streams", caps: [] }
+        Dep { name: "wire", caps: [] }
+        Dep { name: "oscrypto", caps: [], allow_ffi: true }
+    ]
+    caps: [.Env, .Clock, .Process, .Fs]
+    test_caps: [.Scheduler]
+    ffi: Ffi {
+        symbols: ["pc_hello_supported"]
+        common: Link { c_sources: ["platform.c"] }
+    }
+}

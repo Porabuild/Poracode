@@ -1,0 +1,8 @@
+Package {
+    name: "pi"
+    caps: []
+    deps: [
+        Dep { name: "wire", caps: [] }
+        Dep { name: "streams", caps: [] }
+    ]
+}

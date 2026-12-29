@@ -1,0 +1,55 @@
+namespace muse
+
+// A completed turn can still supply context for untyped, late deltas in
+// the following turn. Retain one prior window, never the whole session.
+// Both windows cap retained UTF-8 bytes and the number of tracking keys.
+priv struct History {
+    items: Set<str> = Set.new(),
+    fields: Map<str, str> = Map.new(),
+    bytes: u64 = 0,
+    limit: u64 = streams.MAX_JSON_LINE_BYTES
+}
+
+priv fn forget_item(mut h: History, key: str) {
+    if h.items.remove(key) { h.bytes -= key.len() }
+}
+
+priv fn record_kind(mut c: MuseClient, id: str, kind: str) fails { MuseClientError } {
+    if kind != "reasoning" {
+        forget_item(mut c.history, id)
+        forget_item(mut c.previous, id)
+        return
+    }
+    if c.history.items.contains(id) { return }
+    if c.history.items.len() >= MAX_DEFERRED_FRAMES || id.len() > c.history.limit - c.history.bytes {
+        fail .InvalidMessage("Muse reasoning item history exceeded limit")
+    }
+    let _ = c.history.items.insert(id.clone())
+    c.history.bytes += id.len()
+}
+
+priv fn record_summary(mut c: MuseClient, id: str, field: str) -> bool fails { MuseClientError } {
+    let boundary = c.previous.fields.get_view(id) is .Some(previous) && previous != field
+    let bytes = c.history.bytes
+    if c.history.fields.get_view(id) is .Some(current) {
+        if current == field { return false }
+        boundary = true
+        bytes -= current.len()
+    } else {
+        if c.history.fields.len() >= MAX_DEFERRED_FRAMES {
+            fail .InvalidMessage("Muse summary field history exceeded limit")
+        }
+        bytes = bytes.saturating_add(id.len())
+    }
+    if bytes > c.history.limit || field.len() > c.history.limit - bytes {
+        fail .InvalidMessage("Muse summary field history exceeded limit")
+    }
+    c.history.fields.insert(id.clone(), field.clone())
+    c.history.bytes = bytes + field.len()
+    boundary
+}
+
+priv fn roll_history(mut c: MuseClient) {
+    let limit = c.history.limit
+    c.previous = std.mem.replace(mut c.history, History { limit })
+}

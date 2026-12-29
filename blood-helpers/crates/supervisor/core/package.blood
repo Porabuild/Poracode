@@ -1,0 +1,11 @@
+Package {
+    name: "supervisor"
+    deps: [
+        Dep { name: "custody", caps: [] }
+        Dep { name: "wire", caps: [] }
+        Dep { name: "streams", caps: [] }
+        Dep { name: "hook_contract", caps: [] }
+    ]
+    caps: []
+    test_caps: [.Scheduler]
+}

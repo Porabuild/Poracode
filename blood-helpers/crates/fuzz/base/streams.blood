@@ -1,0 +1,23 @@
+namespace streams
+
+// UPSTREAM(blood/tape-needs-vm): the verifier stages tapes only for the VM run.
+test "bounded NDJSON reads advance or report incomplete input" (seed: u64, mut tape: std.Tape) {
+    let count = tape.pick(400)
+    let data: Vec<u8> = []
+    for i in 0..count { data.push(tape.pick(256).to_u8()) }
+    let maximum = seed % 256
+    let reader = LineBuffer.new(maximum)
+    let at: u64 = 0
+    while at < data.len() {
+        let start = at
+        match (try reader.read(data, mut at, true)) {
+            .Ok(.Some(line)) => {
+                assert at > start && at - start == line.len() && line.len() <= maximum
+                let _ = try decode_line(line, .Object)
+            },
+            .Ok(.None) => { assert false; return },
+            .Err(e) => { assert e.kind == .Oversized && start == at; break }
+        }
+    }
+    assert at == data.len() || data.len() - at > maximum
+}

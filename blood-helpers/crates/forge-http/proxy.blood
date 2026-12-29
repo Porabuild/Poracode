@@ -1,0 +1,97 @@
+namespace forge_http
+
+// Proxy URLs may contain credentials. Do not derive Show or return them in
+// diagnostics. Resolve bypass locally rather than inheriting curl's environment.
+pub struct Proxy {
+    priv endpoint: str,
+    priv bypass: Vec<str>
+}
+
+priv fn default_port(url: std.url.Url) -> u16 {
+    url.port ?? (if url.scheme == "https" { 443u16 } else { 80u16 })
+}
+
+priv fn valid_port(text: str) -> u16 fails { Error } {
+    std.num.parse_u16(text) catch { _ => fail .InvalidPort }
+}
+
+priv fn matching_no_proxy_hosts(raw: str, target: std.url.Url) -> Vec<str> fails { Error } {
+    if raw.len() > 16384 { fail .InvalidBypass }
+    let result: Vec<str> = []
+    for item in raw.split(",") {
+        let entry = wire.trim(item)
+        if entry.is_empty() { continue }
+        let split = entry.rfind(":") catch { NotFound { .. } => {
+            result.push(entry.to_owned())
+            continue
+        } }
+        let host = entry[0..split]
+        let suffix = entry[split + 1..entry.len()]
+        if host.contains(":") && !(host.starts_with("[") && host.contains("]")) {
+            result.push(entry.to_owned())
+            continue
+        }
+        if !host.contains(":") {
+            for i in 0..suffix.len() { if !std.text.is_ascii_digit(suffix.byte(i)) { fail .InvalidBypass } }
+        }
+        if valid_port(suffix)? == default_port(target) { result.push(host.clone()) }
+    }
+    result
+}
+
+// A range bypass is resolved before proxy validation. A long untrusted
+// bypass string must not allocate a String for every comma on this path.
+priv fn ip_range_bypasses_proxy(raw: str, target: std.url.Url) -> bool {
+    if !raw.contains("-") { return false }
+    let address = std.sys.IpAddr.parse(target.host) catch { std.Malformed { .. } => return false }
+    let at: u64 = 0
+    while at < raw.len() {
+        let start = at
+        let end = std.bytes.find_byte(raw, start, raw.len(), 44)
+        at = end + 1
+        let entry = wire.trim(raw[start..end])
+        let split = entry.find("-") catch { NotFound { .. } => continue }
+        let a = std.sys.IpAddr.parse(entry[0..split]) catch { std.Malformed { .. } => continue }
+        let b = std.sys.IpAddr.parse(entry[split + 1..entry.len()]) catch { std.Malformed { .. } => continue }
+        if a.family() == address.family() && b.family() == address.family() && a <= address && address <= b {
+            return true
+        }
+    }
+    false
+}
+
+pub fn Proxy.is_no_proxy(proxy: Proxy, host: str) -> bool {
+    let name = std.text.ascii_lower_str(host)
+    for entry in proxy.bypass {
+        let pattern = std.text.ascii_lower_str(entry)
+        if pattern == "*" { return true }
+        if pattern.starts_with("*") {
+            if name.ends_with(pattern[1..pattern.len()]) { return true }
+        } else if pattern.starts_with(".") {
+            if name.ends_with(pattern) { return true }
+        } else if pattern.ends_with("*") {
+            if name.starts_with(pattern[0..pattern.len() - 1]) { return true }
+        } else if pattern.ends_with(".") {
+            if name.starts_with(pattern) { return true }
+        } else if name == pattern { return true }
+    }
+    false
+}
+
+pub fn proxy_for(target: std.url.Url, proxy_url: Option<str>, no_proxy: Option<str>) -> Option<Proxy> fails { Error } {
+    let .Some(text) = proxy_url else { return .None }
+    if no_proxy is .Some(raw) && ip_range_bypasses_proxy(raw, target) { return .None }
+    let parsed = std.url.parse(text) catch { std.Malformed { .. } => fail .InvalidProxy }
+    if (parsed.scheme != "http" && parsed.scheme != "https") || parsed.host.is_empty() { fail .UnsupportedProxy }
+    if parsed.path != "/" || parsed.query.is_some() || parsed.fragment.is_some() { fail .InvalidProxy }
+    let auth = ""
+    if !parsed.userinfo.is_empty() {
+        let decoded = ""
+        std.enc.push_percent_decode(mut decoded, parsed.userinfo) catch { std.Malformed { .. } => fail .InvalidCredentials }
+        if decoded.contains("\0") { fail .InvalidCredentials }
+        auth = "${parsed.userinfo}@"
+    }
+    let endpoint = "${parsed.scheme}://$auth${parsed.host}:${default_port(parsed)}"
+    let bypass = if no_proxy is .Some(list) { matching_no_proxy_hosts(list, target)? } else { [] }
+    .Some(Proxy { endpoint, bypass })
+}

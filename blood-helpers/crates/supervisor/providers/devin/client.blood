@@ -1,0 +1,185 @@
+namespace devin
+
+// One call is owned by the reader. Steers and other requests written by
+// another task retain their own ids and complete through oob_waiters.
+pub struct DevinClient {
+    pub oob_waiters: streams.OobResponseWaiters = streams.OobResponseWaiters.new(),
+    pub capability_meta: std.json.Value = .Null,
+    priv lines: streams.LineBuffer = streams.LineBuffer.new(streams.MAX_JSON_LINE_BYTES),
+    priv next_id: u64 = 1,
+    priv pending: Option<Pending> = .None,
+    priv held: streams.Backlog<std.json.Value> = streams.Backlog.new<std.json.Value>(MAX_HELD)
+}
+
+@derive(Copy, Eq)
+priv enum Call { Initialize, New, Load, Resume, Config, Close, Prompt, ExternalPrompt }
+
+priv struct Pending {
+    id: str,
+    session: str,
+    call: Call,
+    sent: bool
+}
+
+pub enum Action {
+    Waiting,
+    Initialized(DevinInitialize),
+    Session(DevinSession),
+    Config(std.json.Value),
+    SessionClosed,
+    Turn(DevinTurnCompletion),
+    Request(AgentRequest),
+    Closed
+}
+
+pub fn DevinClient.new() -> DevinClient { DevinClient {} }
+
+pub fn DevinClient.waiting(c: DevinClient) -> bool { c.pending.is_some() }
+
+priv fn rpc_method(call: Call) -> str {
+    match call {
+        .Initialize => "initialize", .New => "session/new",
+        .Load => "session/load", .Resume => "session/resume",
+        .Config => "session/set_config_option", .Close => "session/close",
+        .Prompt | .ExternalPrompt => "session/prompt"
+    }
+}
+
+priv fn streaming(c: DevinClient) -> bool {
+    if c.pending is .Some(p) { return p.call is .Load | .Resume | .Prompt | .ExternalPrompt }
+    true
+}
+
+priv fn require_idle(c: DevinClient) fails { DevinClientError } {
+    if c.waiting() { fail .InvalidMessage("Devin JSON-RPC request already pending") }
+}
+
+priv fn begin(mut c: DevinClient, call: Call, session: str, move params: std.json.Value)
+    -> std.json.Value fails { DevinClientError } {
+    require_idle(c)?
+    if c.next_id == std.u64.MAX { fail .InvalidMessage("Devin JSON-RPC request id overflow") }
+    let id = c.next_id
+    c.next_id += 1
+    c.pending = .Some(Pending { id: "$id", session: session.clone(), call, sent: false })
+    streams.request(std.json.Value.from_u64(id), rpc_method(call), move params)
+}
+
+// Only invoke the prompt-sent hook for an acknowledged write. A subsequent
+// request must never overtake the original prompt.
+pub fn DevinClient.sent(mut c: DevinClient) -> acp.Sent fails { DevinClientError } {
+    let .Some(p) = std.mem.replace(mut c.pending, .None) else {
+        fail .InvalidMessage("Devin has no request to acknowledge")
+    }
+    let duplicate = p.sent
+    let prompt = p.call == .Prompt
+    p.sent = true
+    c.pending = .Some(p)
+    if duplicate { fail .InvalidMessage("Devin request already acknowledged") }
+    if prompt { .Prompt } else { .Request }
+}
+
+pub fn DevinClient.write_failed(mut c: DevinClient, move reason: str) -> DevinClientError {
+    c.pending = .None
+    .Io(reason)
+}
+
+// A write made outside this client is now the primary call. Its response
+// takes precedence over suppression of a late steer acknowledgement.
+pub fn DevinClient.session_prompt_reply(mut c: DevinClient, session: str, request_id: str) fails { DevinClientError } {
+    require_idle(c)?
+    let _ = c.oob_waiters.cancel(request_id)
+    c.pending = .Some(Pending { id: request_id.clone(), session: session.clone(), call: .ExternalPrompt, sent: true })
+}
+
+priv fn deliver(mut c: DevinClient, id: std.json.Value, move raw: std.json.Value) -> bool {
+    if raw.get_view("error") is .Some(error) {
+        let failure = DevinClientError.Rpc(rpc_error("session/prompt", error))
+        return c.oob_waiters.deliver(id, .Err(failure.describe()))
+    }
+    c.oob_waiters.deliver(id, .Ok(streams.into_field(move raw, "result") ?? .Null))
+}
+
+priv fn response(mut c: DevinClient, move raw: std.json.Value, on_event: DevinEvent -> ())
+    -> Action fails { DevinClientError } {
+    let id = wire.field(raw, "id")
+    let .Some(p) = std.mem.replace(mut c.pending, .None) else {
+        let _ = deliver(mut c, id, move raw)
+        return .Waiting
+    }
+    if !matches_id(id, p.id) {
+        if deliver(mut c, id, move raw) {
+            c.pending = .Some(p)
+            return .Waiting
+        }
+        if p.call is .Prompt | .ExternalPrompt {
+            fail .InvalidMessage("unexpected Devin response id ${id.encode()} while awaiting session/prompt")
+        }
+        fail .InvalidMessage("unexpected Devin response id ${id.encode()}, expected ${p.id}")
+    }
+    let method = rpc_method(p.call)
+    if raw.get_view("error") is .Some(error) {
+        let failure = rpc_error(method, error)
+        if p.call == .Prompt { on_event(.Error { failure, raw: error }) }
+        fail .Rpc(failure)
+    }
+    let .Some(result) = streams.into_field(move raw, "result") else {
+        fail .InvalidMessage("$method response carries no result")
+    }
+    match p.call {
+        .Initialize => .Initialized(parse_init(move result)?),
+        .New | .Load | .Resume => .Session(parse_session(method, p.session, move result)?),
+        .Close => .SessionClosed,
+        .Config => .Config(result),
+        .Prompt | .ExternalPrompt => {
+            let turn = completion(move result)?
+            on_event(.TurnCompleted(turn))
+            .Turn(turn)
+        }
+    }
+}
+
+priv fn accept(mut c: DevinClient, idle_session: str, move raw: std.json.Value,
+    bytes: Option<u64>, on_event: DevinEvent -> ()) -> Action fails { DevinClientError } {
+    match classify_frame(raw)? {
+        .Unknown => .Waiting,
+        .Response => response(mut c, move raw, on_event)?,
+        .ServerRequest => {
+            let id = wire.field(raw, "id")
+            let method = wire.string(raw, "method")
+            .Request(AgentRequest { id, method, raw, report: streaming(c) })
+        },
+        .Notification => {
+            if !streaming(c) { hold(mut c, move raw, bytes)? }
+            else if c.pending is .Some(p) { notification(raw, p.session, on_event)? }
+            else { notification(raw, idle_session, on_event)? }
+            .Waiting
+        }
+    }
+}
+
+priv fn reset(mut c: DevinClient) { c.pending = .None }
+
+pub fn DevinClient.receive(mut c: DevinClient, move raw: std.json.Value, on_event: DevinEvent -> ())
+    -> Action fails { DevinClientError } {
+    errdefer reset(mut c)
+    before_read(mut c, on_event)?
+    accept(mut c, "", move raw, .None, on_event)?
+}
+
+pub fn DevinClient.receive_line(mut c: DevinClient, line: [u8], on_event: DevinEvent -> ())
+    -> Action fails { DevinClientError } {
+    errdefer reset(mut c)
+    before_read(mut c, on_event)?
+    let value = streams.decode_line(line, .Any) catch { e => fail line_error(move e) }
+    let .Some(raw) = value else { return .Waiting }
+    accept(mut c, "", move raw, .Some(line.len()), on_event)?
+}
+
+pub fn DevinClient.closed(mut c: DevinClient, on_event: DevinEvent -> ()) -> Action fails { DevinClientError } {
+    errdefer reset(mut c)
+    if c.waiting() {
+        before_read(mut c, on_event)?
+        fail .Closed
+    }
+    .Closed
+}

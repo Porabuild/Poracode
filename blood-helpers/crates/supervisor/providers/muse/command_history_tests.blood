@@ -1,0 +1,44 @@
+namespace muse
+
+test "a repeated or reordered command consumes one slot across both sets" {
+    let t = Turn { command_limit: 5 }
+    remember(mut t, "😀", false)?
+    remember(mut t, "😀", false)?
+    assert t.command_bytes == 4 && t.steers.len() == 1
+    remember(mut t, "a", true)?
+    remember(mut t, "a", false)?
+    assert t.command_bytes == 5 && t.echoed.len() == 1 && t.steers.len() == 1
+    remember(mut t, "😀", true)?
+    remember(mut t, "😀", true)?
+    assert t.command_bytes == 5 && t.steers.is_empty() && t.echoed.len() == 2
+    assert (try remember(mut t, "b", false)) is .Err(.InvalidMessage(_))
+    assert (try remember(mut t, "c", true)) is .Err(.InvalidMessage(_))
+    assert t.command_bytes == 5 && t.steers.is_empty() && t.echoed.len() == 2
+}
+
+test "following a steer releases exactly its byte charge" {
+    let t = Turn { id: 8, acknowledged: true, command_limit: 5 }
+    remember(mut t, "next", false)?
+    remember(mut t, "x", true)?
+    let step = started(mut t, wire.parse(r#"{"turnId":"actual","commandId":"next"}"#)?)?
+    assert step.events.len() == 1 && t.command_bytes == 1
+    assert !take_steer(mut t, "next") && t.command_bytes == 1
+    remember(mut t, "more", false)?
+    assert t.command_bytes == 5
+}
+
+test "oversized pinned ids cannot evict recent commands or reserve a request" {
+    let c = MuseClient { mode: .Standard, sent_limit: 5 }
+    c.record_sent_command("a")
+    c.record_sent_command("bc")
+    c.record_sent_command("de")
+    assert c.sent_bytes == 5
+    c.record_sent_command("xyz")
+    assert c.sent_commands().len() == 2 && c.sent_commands().front() == .Some("de")
+    assert c.sent_bytes == 5
+    let params = streams.object([("commandId", text("sixsix"))])
+    assert (try c.session_command("probe", move params)) is .Err(.InvalidMessage(_))
+    assert !c.busy() && c.next_id == 1 && c.sent_bytes == 5 && c.sent_commands().len() == 2
+    c.record_sent_command("sixsix")
+    assert c.sent_bytes == 5 && c.sent_commands().front() == .Some("de")
+}

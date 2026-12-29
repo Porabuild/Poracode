@@ -1,0 +1,61 @@
+namespace terminal
+
+test "reusable output matches owned chunks across every split and empty read" {
+    let source = "界🦊\u{1b}[3C🚀\u{1b}]2;新しい題\u{1b}\\\u{1b}]133;D;4\u{7}\u{1b}[3;2Hé"
+    for preserve in [false, true] {
+        let scratch = AnsiChunk {}
+        for i in 0..=source.len() {
+            let at = std.text.floor_char_boundary(source, i)
+            let owned = AnsiStripper.with_layout_preservation(preserve)
+            let reuse = AnsiStripper.with_layout_preservation(preserve)
+            for part in [source[0..at].clone(), "", source[at..source.len()].clone(), ""] {
+                let expected = owned.push(part)
+                reuse.push_reusing(part, mut scratch)
+                assert scratch.text == expected.text && scratch.events == expected.events
+            }
+        }
+    }
+}
+
+test "reused and appending calls share parser state but keep distinct output semantics" {
+    let s = AnsiStripper.new()
+    let scratch = s.push("old\u{1b}]0;old\u{7}\u{1b}]2;half")
+    s.push_reusing("way\u{7}first", mut scratch)
+    s.push_into("\u{1b}]0;second\u{7}tail", mut scratch)
+    assert scratch.text == "firsttail"
+    assert scratch.events == [OscEvent.Title { code: 2, text: "halfway" }, OscEvent.Title { code: 0, text: "second" }]
+    s.push_reusing("next", mut scratch)
+    assert scratch.text == "next" && scratch.events.is_empty()
+}
+
+test "warm reusable printable reads allocate no additional heap storage" {
+    let s = AnsiStripper.new()
+    let input = std.text.repeat("text 📚", 512)
+    let scratch = s.push(input)
+    let n = 0u64
+    let before = std.perf.heap_allocs()
+    for _ in 0..256 {
+        s.push_reusing(input, mut scratch)
+        n += scratch.text.len()
+    }
+    let after = std.perf.heap_allocs()
+    assert n == input.len() * 256 && scratch.text == input
+    assert after == before
+}
+
+test "reusable output releases burst storage without truncation" {
+    let s = AnsiStripper.new()
+    let scratch = AnsiChunk {}
+    let burst = std.text.repeat("x", 65537)
+    let markers = std.text.repeat("\u{1b}]133;A\u{7}", 1025)
+    s.push_reusing("$burst$markers", mut scratch)
+    assert scratch.text == burst && scratch.events.len() == 1025
+    s.push_reusing("", mut scratch)
+    assert scratch.events.cap() <= 1024 && scratch.events.is_empty() && scratch.text.is_empty()
+    // The next non-inline text must acquire fresh storage.
+    let small = std.text.repeat("z", 4096)
+    let before = std.perf.heap_allocs()
+    s.push_reusing(small, mut scratch)
+    let after = std.perf.heap_allocs()
+    assert scratch.text == small && after > before
+}

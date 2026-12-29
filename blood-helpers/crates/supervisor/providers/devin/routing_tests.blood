@@ -1,0 +1,225 @@
+namespace devin
+
+test "a_served_agent_request_is_answered_with_its_result" {
+    let c = DevinClient.new()
+    let _ = c.send_prompt("session-1", "hello")?
+    let permission = r#"{"jsonrpc":"2.0","id":7,"method":"session/request_permission","params":{"sessionId":"session-1"}}"#
+    let .Request(req) = c.receive_line(permission, ignore)? else { assert false; return }
+    assert req.method == "session/request_permission"
+    let grant = req.answer(.Result(streams.object([("asked", wire.field(req.params(), "sessionId"))])))
+    assert wire.field(grant, "id").as_u64() == .Some(7)
+    assert wire.string(wire.field(grant, "result"), "asked") == "session-1"
+    let read = r#"{"jsonrpc":"2.0","id":8,"method":"fs/read_text_file","params":{}}"#
+    let .Request(fs) = c.receive_line(read, ignore)? else { assert false; return }
+    let missing = fs.answer(.Unknown)
+    assert wire.field(missing, "id").as_u64() == .Some(8)
+    assert wire.field(wire.field(missing, "error"), "code").as_i64() == .Some(-32601)
+    let _ = c.receive_line(END, ignore)?
+}
+
+test "send_prompt_answers_permission_requests_with_method_not_found" {
+    let c = DevinClient.new()
+    let _ = c.send_prompt("session-1", "Ping")?
+    let line = r#"{"jsonrpc":"2.0","id":5,"method":"session/request_permission","params":{"sessionId":"session-1","toolCall":{"toolCallId":"toolu_1"},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"}]}}"#
+    let .Request(req) = c.receive_line(line, ignore)? else { assert false; return }
+    let answer = req.answer(.Unknown)
+    assert wire.field(answer, "id").as_u64() == .Some(5)
+    let error = wire.field(answer, "error")
+    assert wire.field(error, "code").as_i64() == .Some(-32601)
+    assert wire.string(error, "message").contains("session/request_permission")
+    let observed = false
+    AgentRequest.answered(move req) { event =>
+        if event is .ServerRequest(r) {
+            observed = r.method == "session/request_permission" && r.id.as_u64() == .Some(5)
+        }
+    }
+    assert observed
+    let _ = c.receive_line(END, ignore)?
+}
+
+test "concurrent_prompt_replies_resolve_in_either_order" {
+    let c = DevinClient.new()
+    assert c.oob_waiters.register("early")
+    let _ = c.send_prompt("s", "hello")?
+    let _ = c.receive_line(r#"{"jsonrpc":"2.0","id":"early","result":{"stopReason":"end_turn","usage":{"totalTokens":12}}}"#, ignore)?
+    assert c.waiting()
+    let _ = c.receive_line(END, ignore)?
+    let early = c.oob_waiters.take("early")
+    assert early is .Some(.Ok(value)) && wire.field(wire.field(value, "usage"), "totalTokens").as_u64() == .Some(12)
+    c.session_prompt_reply("s", "late")?
+    let late = c.receive_line(r#"{"jsonrpc":"2.0","id":"late","result":{"stopReason":"end_turn","usage":{"totalTokens":12}}}"#, ignore)?
+    assert late is .Turn(turn) && wire.field(wire.field(turn.raw, "usage"), "totalTokens").as_u64() == .Some(12)
+}
+
+test "updates_sent_while_a_request_waits_are_kept" {
+    let c = DevinClient.new()
+    let request = c.set_config_option("session-1", "mode", "ask")?
+    assert wire.string(request, "method") == "session/set_config_option"
+    let _ = c.receive(chunk("agent_message_chunk", "before"), ignore)?
+    let _ = c.receive(update(r#"{"sessionUpdate":"current_mode_update","currentModeId":"bypass"}"#)?, ignore)?
+    let result = reply(mut c, 1, r#"{"configOptions":[]}"#)?
+    assert result is .Config(_) && c.has_buffered_input()
+    let settings = c.take_held_settings("session-1")
+    assert settings.len() == 1 && settings[0].kind == .CurrentMode && wire.string(settings[0].raw, "currentModeId") == "bypass"
+    let visible = ""
+    let _ = c.pump_idle("session-1", .None) { event =>
+        if event is .TextDelta { text, .. } { visible.push(text) }
+    }?
+    assert visible == "before" && !c.has_buffered_input() && c.held.used() == 0
+}
+
+test "late_steer_after_stop_does_not_break_next_config_selection" {
+    let c = DevinClient.new()
+    let _ = c.set_config_option("s", "mode", "ask")?
+    let late = r#"{"jsonrpc":"2.0","id":"poracode-steer-cancelled","result":{"stopReason":"cancelled"}}"#
+    assert (try c.receive_line(late, ignore)) is .Ok(.Waiting)
+    assert reply(mut c, 1, r#"{"configOptions":[]}"#)? is .Config(_)
+}
+
+test "a_steer_answered_during_the_turn_reaches_its_sender" {
+    let c = DevinClient.new()
+    assert c.oob_waiters.register("poracode-steer-1")
+    let _ = c.send_prompt_content("session-1", [.Text("hello")])?
+    assert c.sent()? == .Prompt && (try c.sent()).is_err()
+    let errors: u64 = 0
+    let _ = c.receive_line(r#"{"jsonrpc":"2.0","id":"poracode-steer-1","error":{"code":-32000,"message":"turn closed"}}"#) { event =>
+        if event is .Error { .. } { errors += 1 }
+    }?
+    let done = c.receive_line(END, ignore)?
+    assert done is .Turn(t) && t.status == .Completed && errors == 0
+    assert c.oob_waiters.take("poracode-steer-1") is .Some(.Err(reason)) && reason.contains("turn closed")
+}
+
+test "a_steer_reply_is_read_after_the_turn" {
+    let c = DevinClient.new()
+    c.session_prompt_reply("session-1", "poracode-steer-1")?
+    let visible = ""
+    let _ = c.receive(chunk("agent_message_chunk", "steered")) { event =>
+        if event is .TextDelta { text, .. } { visible.push(text) }
+    }?
+    assert c.receive_line(r#"{"jsonrpc":"2.0","id":"poracode-steer-1","result":{"stopReason":"end_turn"}}"#, ignore)? is .Turn(_)
+    c.session_prompt_reply("session-1", "poracode-steer-2")?
+    let errors: u64 = 0
+    let rejected = try c.receive_line(r#"{"jsonrpc":"2.0","id":"poracode-steer-2","error":{"code":-32000,"message":"refused"}}"#, { event =>
+        if event is .Error { .. } { errors += 1 }
+    })
+    assert rejected is .Err(.Rpc(e)) && e.message == "refused" && errors == 0 && visible == "steered"
+    let _ = c.send_prompt("session-1", "next")?
+    let _ = c.receive_line(r#"{"jsonrpc":"2.0","id":"poracode-steer-3","result":{"stopReason":"cancelled"}}"#, ignore)?
+    let _ = c.receive_line(END, ignore)?
+    let _ = c.send_prompt("session-1", "more")?
+    assert (try c.receive_line(r#"{"jsonrpc":"2.0","id":"stranger","result":{}}"#, ignore)).is_err()
+}
+
+test "devin held settings preserve session isolation and notification order" (seed: u64) {
+    let c = DevinClient.new()
+    let _ = c.set_config_option("session-1", "mode", "ask")?
+    let count = seed % 10 + 1
+    for i in 0..count {
+        let _ = c.receive(update(r#"{"sessionUpdate":"config_option_update"}"#)?, ignore)?
+        let _ = c.receive(chunk("agent_message_chunk", "$i"), ignore)?
+    }
+    let _ = reply(mut c, 1, "{}")?
+    assert c.take_held_settings("other").is_empty()
+    assert c.take_held_settings("session-1").len() == count
+    let _ = c.send_prompt("session-1", "Ping")?
+    let visible = ""
+    c.drain_prompt() { event =>
+        if event is .TextDelta { text, .. } { visible.push(text) }
+    }?
+    let expected = "0123456789"
+    assert visible == expected[0..count] && !c.has_buffered_input() && c.held.used() == 0
+}
+
+test "devin idempotent idle reads and broken writes do not report a sent prompt" {
+    let c = DevinClient.new()
+    assert c.pump_idle("s", .Some("startup warning\n"), ignore)? is .Waiting
+    assert c.pump_idle("s", .None, ignore)? is .Closed
+    let _ = c.send_prompt("s", "Ping")?
+    let error = c.write_failed("Broken pipe")
+    assert error.describe() == "Devin JSONL transport error: Broken pipe"
+    assert !c.waiting() && (try c.sent()).is_err()
+}
+
+test "devin held byte budget rejects overflow before admission and releases on drain" {
+    let c = DevinClient.new()
+    let _ = c.set_config_option("session-1", "mode", "ask")?
+    hold(mut c, chunk("agent_message_chunk", "first"), .Some(streams.MAX_JSON_LINE_BYTES))?
+    let refused = try c.receive_line(r#"{"jsonrpc":"2.0","method":"notice"}"#, ignore)
+    assert refused is .Err(.InvalidMessage(e)) && e.contains("buffer exceeded")
+    assert !c.waiting() && c.held.len() == 1
+    let _ = c.pump_idle("session-1", .None, ignore)?
+    assert !c.has_buffered_input() && c.held.used() == 0
+}
+
+test "devin chunk boundaries preserve one idle notification per pump" (seed: u64) {
+    let c = DevinClient.new()
+    let payload = chunk("agent_message_chunk", "hello 👋")
+    let bytes = streams.encode_line(payload)
+    let n = bytes.len()
+    let cut = seed % n
+    let visible = ""
+    let at: u64 = 0
+    let _ = c.pump(bytes.view_range(0, cut), mut at, false, "session-1") { event =>
+        if event is .TextDelta { text, .. } { visible.push(text) }
+    }?
+    assert visible.is_empty() && at == cut
+    bytes.push_str("banner\n")
+    at = 0
+    let _ = c.pump(bytes.view_range(cut, bytes.len()), mut at, true, "session-1") { event =>
+        if event is .TextDelta { text, .. } { visible.push(text) }
+    }?
+    assert visible == "hello 👋" && at == n - cut
+    assert c.pump(bytes.view_range(cut, bytes.len()), mut at, true, "session-1", ignore)? is .Waiting
+    assert c.pump(bytes.view_range(cut, bytes.len()), mut at, true, "session-1", ignore)? is .Closed
+}
+
+test "devin unterminated idle banners signal EOF and final objects still dispatch" {
+    let c = DevinClient.new()
+    for line in [" ", "boot warning"] {
+        assert c.pump_idle("s", .Some(line.clone()), ignore)? is .Closed
+        let at: u64 = 0
+        assert c.pump(line, mut at, true, "s", ignore)? is .Closed
+    }
+    let status = r#"{"jsonrpc":"2.0","method":"status"}"#
+    let received = false
+    let result = c.pump_idle("s", .Some(status)) { event => received = event is .Notification { .. } }?
+    assert result is .Waiting && received
+}
+
+test "devin negative zero is not an integer RPC error code" {
+    let c = DevinClient.new()
+    let _ = c.send_prompt("s", "test")?
+    let frame = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-0,"message":"invalid"}}"#
+    let result = try c.receive_line(frame, ignore)
+    assert result is .Err(.Rpc(error)) && error.code == -32603
+}
+
+test "devin held readiness follows the consumer across successive calls" {
+    let c = DevinClient.new()
+    let _ = c.set_config_option("session-1", "mode", "a")?
+    let _ = c.receive(chunk("agent_message_chunk", "first"), ignore)?
+    assert !c.has_buffered_input()
+    let _ = reply(mut c, 1, "{}")?
+    assert c.has_buffered_input()
+    let _ = c.set_config_option("session-1", "mode", "b")?
+    assert !c.has_buffered_input()
+    let _ = c.receive(update(r#"{"sessionUpdate":"config_option_update"}"#)?, ignore)?
+    let _ = c.receive(chunk("agent_message_chunk", "last"), ignore)?
+    let _ = reply(mut c, 2, "{}")?
+    let load = DevinStartSession { cwd: "/work" }
+    let _ = c.resume_session("session-1", load)?
+    assert !c.has_buffered_input()
+    let _ = reply(mut c, 3, "{}")?
+    let bytes = chunk("agent_message_chunk", "first").encode().len() + chunk("agent_message_chunk", "last").encode().len()
+    assert c.take_held_settings("session-1").len() == 1
+    assert c.held.used() == bytes
+    c.session_prompt_reply("session-1", "external")?
+    assert c.has_buffered_input()
+    let visible = ""
+    let at = 0u64
+    let _ = c.pump("", mut at, false, "session-1") { event =>
+        if event is .TextDelta { text, .. } { visible.push(text) }
+    }?
+    assert visible == "firstlast" && c.held.used() == 0 && !c.has_buffered_input()
+}

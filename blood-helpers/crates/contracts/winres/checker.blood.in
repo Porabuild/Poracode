@@ -1,0 +1,10 @@
+Package {
+    name: "winres"
+    toolchain: "0.0.25"
+    caps: []
+    test_caps: [.Fs,.Env]
+    ffi: Ffi {
+        symbols: ["pc_resource_version", "pc_resource_icon"]
+        windows: Link { c_sources: ["loader.c"], libs: ["version", "user32"] }
+    }
+}

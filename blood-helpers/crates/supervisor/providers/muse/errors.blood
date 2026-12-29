@@ -1,0 +1,71 @@
+namespace muse
+
+pub const MUSE_CHILD_READ_PREFIX: str = "poracode-child-read-"
+pub const MUSE_REQUEST_PREFIX: str = "poracode-request-"
+pub const MUSE_ALREADY_RESOLVED: str = "approvalAlreadyResolved:"
+
+pub struct MuseRpcError {
+    pub method: str,
+    pub code: i64,
+    pub kind: Option<str>,
+    pub message: str,
+    pub retryable: Option<bool>,
+    pub data: Option<std.json.Value>
+}
+
+pub enum MuseClientError {
+    Io(str),
+    MalformedJson { line: str, message: str },
+    InvalidMessage(str),
+    Rpc(MuseRpcError),
+    UnsupportedSchemaVersion { supported: u32, received: u32 },
+    Closed
+}
+
+pub fn MuseClientError.describe(error: MuseClientError) -> str {
+    match error {
+        .Io(message) => "Muse MSP transport error: $message",
+        .MalformedJson { message, .. } => "malformed Muse MSP JSONL line: $message",
+        .InvalidMessage(message) => "invalid Muse MSP message: $message",
+        .Rpc(detail) => "Muse MSP ${detail.method} failed (${detail.code}): ${detail.message}",
+        .UnsupportedSchemaVersion { supported, received } =>
+            "Muse MSP schema version $received is incompatible with supported version $supported",
+        .Closed => "Muse closed the MSP stream"
+    }
+}
+
+priv fn required(obj: std.json.Value, name: str) -> str fails { MuseClientError } {
+    let .Some(value) = nonempty(obj, name) else {
+        fail .InvalidMessage("Muse MSP message is missing a string $name")
+    }
+    value
+}
+
+priv fn ensure_session_id(id: str) fails { MuseClientError } {
+    if wire.trim(id).is_empty() { fail .InvalidMessage("Muse session id must not be empty") }
+}
+
+priv fn rpc_error(method: str, error: std.json.Value) -> MuseRpcError {
+    let data = wire.field(error, "data")
+    MuseRpcError {
+        method: method.clone(),
+        code: wire.field(error, "code").as_i64() ?? -32603,
+        kind: optional_text(data, "kind"),
+        message: optional_text(error, "message") ?? "Muse MSP error",
+        retryable: wire.field(data, "retryable").as_bool(),
+        data: if data.is_object() { .Some(data) } else { .None }
+    }
+}
+
+priv fn oob_error(id: std.json.Value, method: str, error: std.json.Value) -> str {
+    let parsed = rpc_error(method, error)
+    if id.as_str_view() is .Some(key) && parsed.kind is .Some(kind) {
+        if key.starts_with(MUSE_CHILD_READ_PREFIX) { return kind.clone() }
+        if key.starts_with(MUSE_REQUEST_PREFIX) && kind == "approvalAlreadyResolved" &&
+            parsed.data is .Some(data) && data.get_view("resolution") is .Some(resolution) &&
+            optional_text(resolution, "decision") is .Some(decision) {
+            return "$MUSE_ALREADY_RESOLVED$decision"
+        }
+    }
+    MuseClientError.Rpc(parsed).describe()
+}

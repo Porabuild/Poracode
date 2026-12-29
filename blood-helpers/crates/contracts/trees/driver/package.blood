@@ -1,0 +1,12 @@
+Package {
+    name: "trees_driver"
+    entry: "trees_driver.main"
+    deps: [
+        Dep { name: "wire", caps: [] }
+        Dep { name: "probe", caps: [.Stdio] }
+        Dep { name: "paths", caps: [], allow_ffi: true }
+        Dep { name: "watch", caps: [.Fs], allow_ffi: true }
+    ]
+    caps: [.Stdio, .Fs, .Env, .Clock]
+    ffi: Ffi {}
+}

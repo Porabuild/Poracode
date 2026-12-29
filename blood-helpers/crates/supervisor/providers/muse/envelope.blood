@@ -1,0 +1,76 @@
+namespace muse
+
+// The transport handles both transparent JSON-RPC and the private host command
+// dialect. Select the registry by presence, even if the command is malformed.
+pub fn wrapped(command: std.json.Value) -> bool { command.get_view("msp").is_some() }
+
+pub struct ProtocolError { pub message: str }
+
+priv fn refused(move message: str) -> ProtocolError { ProtocolError { message } }
+
+@derive(Copy, Eq)
+priv enum Frame { Response, Notification, Request, Unknown }
+
+priv fn object_field(obj: std.json.Value, field: str) -> bool {
+    let .Some(child) = obj.get_view(field) else { return false }
+    child.is_object()
+}
+
+priv fn classify(raw: std.json.Value) -> Frame fails { ProtocolError } {
+    if !raw.is_object() { fail refused("Muse MSP message must be an object") }
+    if wire.string(raw, "jsonrpc") != "2.0" { return .Unknown }
+    if raw.get_view("method") is .Some(method) {
+        if !method.is_str() { fail refused("Muse MSP method must be a string") }
+        let .Some(id) = raw.get_view("id") else { return .Notification }
+        if id.is_null() { return .Notification }
+        if !id.is_number() && !id.is_str() { fail refused("Muse MSP request id must be a number or string") }
+        return .Request
+    }
+    let .Some(id) = raw.get_view("id") else { return .Unknown }
+    if !id.is_number() && !id.is_str() { return .Unknown }
+    if object_field(raw, "result") || object_field(raw, "error") { return .Response }
+    .Unknown
+}
+
+pub fn classify_transport_message(raw: std.json.Value) -> str fails { ProtocolError } {
+    let kind = classify(raw) catch {
+        ProtocolError { message } => fail refused("invalid Muse MSP message: $message")
+    }
+    match kind {
+        .Request => "request", .Response => "response",
+        .Notification => "notification", .Unknown => "unknown"
+    }
+}
+
+pub fn validate_transport_message(raw: std.json.Value) fails { ProtocolError } {
+    let _ = classify_transport_message(raw)?
+}
+
+priv fn text(value: str) -> std.json.Value { .Str { value: value.clone() } }
+
+// Move nested objects into the envelope instead of copying their payloads.
+priv fn put(mut obj: std.json.ObjectBuilder, move key: str, move value: std.json.Value) {
+    obj.keys.push(move key)
+    obj.values.push(move value)
+}
+
+priv fn optional_text(obj: std.json.Value, key: str) -> Option<str> {
+    let .Some(value) = obj.get_view(key) else { return .None }
+    value.as_str()
+}
+
+priv fn nonempty(obj: std.json.Value, key: str) -> Option<str> {
+    let .Some(value) = optional_text(obj, key) else { return .None }
+    if value.is_empty() { return .None }
+    .Some(value)
+}
+
+priv fn uint(obj: std.json.Value, key: str) -> Option<u64> {
+    let .Some(value) = obj.get_view(key) else { return .None }
+    value.as_u64()
+}
+
+priv fn schema_version(result: std.json.Value) -> u64 {
+    let .Some(schema) = result.get_view("schema") else { return 0 }
+    uint(schema, "version") ?? 0
+}

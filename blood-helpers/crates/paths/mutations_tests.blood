@@ -1,0 +1,239 @@
+namespace paths
+
+test "create_file_new_creates_and_writes" {
+    provide { Native, std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = ContainedRoot.open(tmp.path())?
+        defer ContainedRoot.close(move root)
+        if std.os.target() is .Windows {
+            assert file_error(try root.create_file_new("new.txt")) == .Some(.Refused(.UnsupportedPlatform))
+        } else {
+            let file = root.create_file_new("new.txt")?
+            defer ContainedFile.close(move file)
+            file.write_all("hello")?
+            assert std.sys.Fs.read_text(tmp.join("new.txt")?)? == "hello"
+        }
+    }
+}
+
+test "create_file_new_refuses_existing_file" {
+    provide { Native, std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        std.sys.Fs.write(tmp.join("dup.txt")?, b"here")?
+        let root = ContainedRoot.open(tmp.path())?
+        defer ContainedRoot.close(move root)
+        let refusal = file_error(try root.create_file_new("dup.txt"))
+        if std.os.target() is .Windows { assert refusal == .Some(.Refused(.UnsupportedPlatform)) }
+        else { assert refusal == .Some(.Io(17)) }
+        assert std.sys.Fs.read_text(tmp.join("dup.txt")?)? == "here"
+    }
+}
+
+test "create_file_new_refuses_existing_symlink" {
+    provide { Native, std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        std.sys.Fs.write(tmp.join("real")?, b"x")?
+        if !(std.os.target() is .Windows) { std.os.symlink("real", tmp.join("link")?)? }
+        let root = ContainedRoot.open(tmp.path())?
+        defer ContainedRoot.close(move root)
+        let refusal = file_error(try root.create_file_new("link"))
+        if std.os.target() is .Windows { assert refusal == .Some(.Refused(.UnsupportedPlatform)) }
+        else { assert refusal == .Some(.Io(17)) }
+        assert std.sys.Fs.read_text(tmp.join("real")?)? == "x"
+    }
+}
+
+test "create_file_new_rejects_symlinked_parent" {
+    provide { Native, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.os.Libc } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        std.sys.Fs.create_dir(tmp.join("real")?)?
+        dir_link(tmp.join("real")?, tmp.join("parent-link")?)?
+        let root = ContainedRoot.open(tmp.path())?
+        defer ContainedRoot.close(move root)
+        assert file_error(try root.create_file_new("parent-link/child.txt")) is .Some(.Refused(_))
+        assert !std.sys.Fs.exists(tmp.join("real/child.txt")?)?
+    }
+}
+
+test "open_file_write_does_not_truncate_at_open" {
+    provide { Native, std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let path = tmp.join("data")?
+        std.sys.Fs.write(path, b"preserved")?
+        let root = ContainedRoot.open(tmp.path())?
+        defer ContainedRoot.close(move root)
+        if std.os.target() is .Windows {
+            assert file_error(try root.open_file_write("data")) == .Some(.Refused(.UnsupportedPlatform))
+        } else {
+            let file = root.open_file_write("data")?
+            defer ContainedFile.close(move file)
+            assert std.sys.Fs.read_text(path)? == "preserved"
+            assert file.metadata()?.size == 9
+            assert root.stat_no_follow("data")? == file.metadata()?
+            file.set_len(0)?
+            assert std.sys.Fs.read_text(path)? == ""
+        }
+    }
+}
+
+test "open_file_write_rejects_symlink" {
+    provide { Native, std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        std.sys.Fs.write(tmp.join("real")?, b"x")?
+        if !(std.os.target() is .Windows) { std.os.symlink("real", tmp.join("link")?)? }
+        let root = ContainedRoot.open(tmp.path())?
+        defer ContainedRoot.close(move root)
+        assert file_error(try root.open_file_write("link")) is .Some(.Refused(_))
+    }
+}
+
+test "create_dir_single_and_recursive" {
+    provide { Native, std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = ContainedRoot.open(tmp.path())?
+        defer ContainedRoot.close(move root)
+        assert (try root.create_dir("a/b", false)).is_err()
+        if std.os.target() is .Windows {
+            assert (try root.create_dir("a/b", true)) is .Err(.Refused(.UnsupportedPlatform))
+        } else {
+            root.create_dir("a", false)?
+            root.create_dir("a/b", false)?
+            assert (try root.create_dir("x/y/z", true)).is_ok()
+            assert (try root.create_dir("x/y/z", true)).is_ok()
+            assert std.sys.Fs.stat(tmp.join("x/y/z")?)?.kind is .Dir
+        }
+    }
+}
+
+test "create_dir_rejects_symlinked_intermediate" {
+    provide { Native, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.os.Libc } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        std.sys.Fs.create_dir(tmp.join("real")?)?
+        dir_link(tmp.join("real")?, tmp.join("ln")?)?
+        let root = ContainedRoot.open(tmp.path())?
+        defer ContainedRoot.close(move root)
+        let outcome = try root.create_dir("ln/child", true)
+        if std.os.target() is .Windows { assert outcome is .Err(.Refused(.UnsupportedPlatform)) }
+        else { assert outcome is .Err(.Refused(.WrongKind)) }
+        assert !std.sys.Fs.exists(tmp.join("real/child")?)?
+    }
+}
+
+test "remove_file_unlinks_symlink_not_target" {
+    provide { Native, std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        std.sys.Fs.write(tmp.join("real")?, b"target")?
+        let root = ContainedRoot.open(tmp.path())?
+        defer ContainedRoot.close(move root)
+        if std.os.target() is .Windows {
+            assert (try root.remove_file("real")) is .Err(.Refused(.UnsupportedPlatform))
+        } else {
+            std.os.symlink("real", tmp.join("link")?)?
+            assert (try root.remove_file("link")).is_ok()
+            assert !std.sys.Fs.exists(tmp.join("link")?)?
+        }
+        assert std.sys.Fs.read_text(tmp.join("real")?)? == "target"
+    }
+}
+
+test "remove_file_refuses_directory" {
+    provide { Native, std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        std.sys.Fs.create_dir(tmp.join("dir")?)?
+        let root = ContainedRoot.open(tmp.path())?
+        defer ContainedRoot.close(move root)
+        assert (try root.remove_file("dir")).is_err()
+        assert std.sys.Fs.exists(tmp.join("dir")?)?
+    }
+}
+
+test "remove_dir_requires_empty" {
+    provide { Native, std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        std.sys.Fs.create_dir(tmp.join("empty")?)?
+        std.sys.Fs.create_dir(tmp.join("full")?)?
+        std.sys.Fs.write(tmp.join("full/x")?, b"x")?
+        let root = ContainedRoot.open(tmp.path())?
+        defer ContainedRoot.close(move root)
+        if std.os.target() is .Windows { assert (try root.remove_dir("empty")) is .Err(.Refused(.UnsupportedPlatform)) }
+        else { assert (try root.remove_dir("empty")).is_ok() }
+        assert (try root.remove_dir("full")).is_err()
+    }
+}
+
+test "remove_dir_all_never_follows_escaping_symlinks" {
+    provide { Native, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.os.Libc } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        std.sys.Fs.make_dir_all(tmp.join("root/tree/sub")?)?
+        std.sys.Fs.create_dir(tmp.join("outside")?)?
+        std.sys.Fs.write(tmp.join("outside/precious")?, b"preserved")?
+        std.sys.Fs.write(tmp.join("root/tree/file")?, b"x")?
+        std.sys.Fs.write(tmp.join("root/tree/sub/file")?, b"y")?
+        dir_link(tmp.join("outside")?, tmp.join("root/tree/escape")?)?
+        dir_link(tmp.join("root/tree")?, tmp.join("root/tree/sub/cycle")?)?
+        let root = ContainedRoot.open(tmp.join("root")?)?
+        defer ContainedRoot.close(move root)
+        if std.os.target() is .Windows { assert (try root.remove_dir_all("tree")) is .Err(.Refused(.UnsupportedPlatform)) }
+        else {
+            assert (try root.remove_dir_all("tree")).is_ok()
+            assert !std.sys.Fs.exists(tmp.join("root/tree")?)?
+        }
+        assert std.sys.Fs.read_text(tmp.join("outside/precious")?)? == "preserved"
+    }
+}
+
+test "remove_dir_all_refuses_symlink_target" {
+    provide { Native, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.os.Libc } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        std.sys.Fs.create_dir(tmp.join("real")?)?
+        dir_link(tmp.join("real")?, tmp.join("tree-link")?)?
+        let root = ContainedRoot.open(tmp.path())?
+        defer ContainedRoot.close(move root)
+        let result = try root.remove_dir_all("tree-link")
+        if std.os.target() is .Windows { assert result is .Err(.Refused(.UnsupportedPlatform)) }
+        else { assert result is .Err(.Refused(.ReparsePoint)) }
+        assert std.sys.Fs.exists(tmp.join("real")?)?
+    }
+}
+
+test "a_nul_byte_never_names_the_root" {
+    provide { Native, std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        std.sys.Fs.create_dir(tmp.join("folder")?)?
+        std.sys.Fs.write(tmp.join("folder/file.txt")?, b"kept")?
+        let root = ContainedRoot.open(tmp.path())?
+        defer ContainedRoot.close(move root)
+        let invalid = ContainmentError.Refused(.InvalidComponent)
+        for name in ["\0", "x\0", "folder/\0", "folder\0/file.txt"] {
+            assert (try root.remove_dir_all(name)).err() == .Some(invalid)
+            assert (try root.remove_dir(name)).err() == .Some(invalid)
+            assert (try root.remove_file(name)).err() == .Some(invalid)
+            assert (try root.create_dir(name, true)).err() == .Some(invalid)
+            assert file_error(try root.create_file_new(name)) == .Some(invalid)
+            assert file_error(try root.open_file(name)) == .Some(invalid)
+            assert file_error(try root.open_file_write(name)) == .Some(invalid)
+            assert file_error(try root.open_file_follow_contained(name)) == .Some(invalid)
+            assert dir_error(try root.open_dir(name, .Reject)) == .Some(invalid)
+            assert dir_error(try root.open_dir(name, .FollowContained)) == .Some(invalid)
+            assert (try root.stat_no_follow(name)).err() == .Some(invalid)
+            assert (try root.rename(name, "moved")).err() == .Some(invalid)
+            assert (try root.rename("folder", name)).err() == .Some(invalid)
+            assert (try root.move_no_replace(name, "moved")).err() == .Some(invalid)
+            assert std.sys.Fs.read_text(tmp.join("folder/file.txt")?)? == "kept"
+        }
+    }
+}

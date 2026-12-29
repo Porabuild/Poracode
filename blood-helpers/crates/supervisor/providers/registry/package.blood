@@ -1,0 +1,5 @@
+Package {
+    name: "provider_registry"
+    deps: [Dep { name: "supervisor", caps: [] }]
+    caps: []
+}

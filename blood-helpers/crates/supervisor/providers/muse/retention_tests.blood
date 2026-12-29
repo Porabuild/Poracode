@@ -1,0 +1,193 @@
+namespace muse
+
+test "one item cannot accumulate unlimited command echoes within a turn" {
+    let c = MuseClient.new(.Standard)
+    c.turn = Turn { id: 1, session_id: "s" }
+    for i in 0..MAX_PENDING {
+        let row = streams.object([("itemId", text("same")), ("kind", text("userMessage")), ("commandId", text("$i"))])
+        let _ = turn_notification(mut c, "item/started", streams.object([("item", row)]))?
+    }
+    let row = wire.parse(r#"{"item":{"itemId":"same","kind":"userMessage","commandId":"next"}}"#)?
+    assert (try feed(mut c, streams.notification("item/started", move row))) is .Err(.InvalidMessage(_))
+    assert !c.busy() && c.turn.echoed.is_empty()
+}
+
+test "accepted steer ids share the turn limit with echoes" {
+    let c = MuseClient.new(.Standard)
+    c.turn = Turn { id: 1, session_id: "s", expected: .Some("turn") }
+    assert c.waiters.register("poracode-steer-2")
+    for i in 0..MAX_PENDING { remember(mut c.turn, "$i", true)? }
+    let raw = wire.parse(r#"{"jsonrpc":"2.0","id":"poracode-steer-2","result":{"status":"accepted","turnId":"turn","commandId":"next"}}"#)?
+    assert (try feed(mut c, raw)) is .Err(.InvalidMessage(_))
+    assert !c.busy() && c.turn.steers.is_empty()
+    assert c.waiters.take("poracode-steer-2") is .Some(.Err(reason)) && reason.contains("command")
+}
+
+test "a rejected goal turn also settles the registered recipient" {
+    let c = MuseClient.new(.Standard)
+    c.pending_goals = streams.Backlog.with_limits<str>(1, 1)
+    assert c.waiters.register("poracode-goal-1")
+    let raw = wire.parse(r#"{"jsonrpc":"2.0","id":"poracode-goal-1","result":{"turnId":"next"}}"#)?
+    assert (try feed(mut c, raw)) is .Err(.InvalidMessage(_))
+    assert c.waiters.take("poracode-goal-1") is .Some(.Err(reason)) && reason.contains("goal")
+    assert !c.waiters.contains("poracode-goal-1")
+}
+
+test "embedded arguments and labels use the same JSON policy as the outer message" {
+    let raw = wire.parse(r#"{"args":"{\"k\":1,\"\u005cu006b\":2,\"list\":[-0]}","displayLabel":"{\"active\":\"old\",\"active\":\"shown\"}"}"#)?
+    let tool = tool_call(raw, "tool", .Started)
+    assert tool.args is .Some(args) && args.encode() == r#"{"k":2,"list":[-0.0]}"#
+    assert tool.title == .Some("shown")
+    assert embedded_json(.Str("malformed")) == .Some(.Str("malformed"))
+}
+
+test "mixed deferrals share their byte budget and replay answered requests once" {
+    let notice = streams.notification("tick", wire.parse(r#"{"text":"🌙\n"}"#)?)
+    let request = wire.parse(r#"{"jsonrpc":"2.0","id":9,"method":"approval/request","params":{"a":1}}"#)?
+    let max = notice.encode().len() + request.encode().len()
+    let c = MuseClient { mode: .Standard, deferred_limit: max }
+    let _ = c.session_command("session/read", streams.object([]))?
+    assert feed(mut c, notice)?.events.is_empty()
+    assert c.deferred.used() == notice.encode().len()
+    let approved = feed(mut c, request)?
+    assert approved.outbound.is_some() && approved.events.is_empty()
+    assert c.deferred_events.used() == request.encode().len() && room(c) == 0
+    assert (try feed(mut c, notice)) is .Err(.InvalidMessage("Muse deferred notification buffer exceeded limit"))
+    assert !c.busy() && room(c) == 0
+    let first = drain(mut c)?
+    assert first.outbound.is_none() && first.events[0] is .Request(_)
+    assert c.deferred_events.used() == 0 && room(c) == request.encode().len()
+    let second = drain(mut c)?
+    assert second.events[0] is .Notification { method: "tick", .. } && room(c) == max
+    assert !c.has_buffered_input()
+}
+
+test "excess requests cannot be answered or displace previously queued notifications" {
+    let tick = streams.notification("tick", .Null)
+    let request = wire.parse(r#"{"jsonrpc":"2.0","id":4,"method":"userInput/request"}"#)?
+    let max = streams.json_size(tick) + streams.json_size(request) - 1
+    let c = MuseClient { mode: .Standard, deferred_limit: max }
+    let _ = c.session_command("session/read", streams.object([]))?
+    let _ = feed(mut c,tick)?
+    assert (try feed(mut c,request)) is .Err(.InvalidMessage("Muse deferred server-request buffer exceeded limit"))
+    assert c.deferred_events.is_empty() && c.deferred.len() == 1
+    let first = drain(mut c)?
+    assert first.outbound.is_none() && first.events[0] is .Notification { method: "tick", .. }
+    assert room(c) == max
+}
+
+test "cancelled commands transfer tool data from the raw queue without double charging" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        let item = wire.parse(r#"{"itemId":"x","kind":"toolCall","tool":"bash","args":{"cmd":"pwd"}}"#)?
+        let raw = streams.notification("item/started",streams.object([("item",item.clone())]))
+        let max = streams.json_size(raw)
+        let c = MuseClient { mode: .Standard, deferred_limit: max }
+        let _ = c.cancel("s",.None)?
+        assert feed(mut c,raw)?.events.is_empty() && room(c) == 0
+        let _ = reply(mut c,1,"{}")?
+        let first = drain(mut c)?
+        assert first.events.len() == 1 && first.events[0] is .Item(row) && row.item_id == "x"
+        assert c.deferred.used() == 0 && c.deferred_events.used() == streams.json_size(item)
+        assert drain(mut c)?.events[0] is .ToolCall(t) && t.item_id == "x"
+        assert room(c) == max
+    }
+}
+
+test "late reasoning deltas preserve the previous turn and expire at the next completion" {
+    let c = MuseClient.new(.Standard)
+    let _ = notify(mut c, "item/completed",r#"{"item":{"itemId":"x","kind":"reasoning"}}"#)?
+    let _ = notify(mut c, "item/delta",r#"{"itemId":"x","field":"summary.0","delta":"a"}"#)?
+    let _ = done(mut c, "first", "completed")?
+    assert c.history.bytes == 0 && c.previous.bytes == 11
+    let _ = notify(mut c,"turn/started", r#"{"turnId":"second"}"#)?
+    let late = notify(mut c,"item/delta",r#"{"itemId":"x","field":"text","delta":"b"}"#)?
+    assert late.events[0] is .ContentDelta(d) && d.stream == .ReasoningText
+    let boundary = notify(mut c,"item/delta",r#"{"itemId":"x","field":"summary.1","delta":"c"}"#)?
+    assert boundary.events[0] is .ContentDelta(d) && d.delta == "\n\nc"
+    let _ = done(mut c, "second", "completed")?
+    assert c.previous.items.is_empty() && c.previous.fields.len() == 1
+    let _ = done(mut c, "third", "completed")?
+    assert c.previous.bytes == 0 && c.history.bytes == 0
+}
+
+test "reasoning history obeys its byte limit before changing the recorded field" {
+    let c = MuseClient { mode: .Standard, history: History { limit: 11 } }
+    let _ = notify(mut c,"item/started",r#"{"item":{"itemId":"x","kind":"reasoning"}}"#)?
+    let _ = notify(mut c,"item/delta",r#"{"itemId":"x","field":"summary.0","delta":"a"}"#)?
+    assert c.history.bytes == 11
+    let too_large = streams.notification("item/delta",wire.parse(r#"{"itemId":"x","field":"summary.12","delta":"b"}"#)?)
+    assert (try feed(mut c,too_large)) is .Err(.InvalidMessage("Muse summary field history exceeded limit"))
+    assert c.history.bytes == 11 && c.history.fields.lookup("x") == .Some("summary.0")
+    let next = notify(mut c,"item/delta",r#"{"itemId":"x","field":"summary.1","delta":"c"}"#)?
+    assert next.events[0] is .ContentDelta(d) && d.delta == "\n\nc" && c.history.bytes == 11
+    let other = streams.notification("item/started",wire.parse(r#"{"item":{"itemId":"y","kind":"reasoning"}}"#)?)
+    assert (try feed(mut c,other)) is .Err(.InvalidMessage("Muse reasoning item history exceeded limit"))
+    assert c.history.items.len() == 1 && c.history.bytes == 11
+}
+
+test "early completion rotates reasoning context only after its own acknowledgement" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        let c = prompted()?
+        let _ = notify(mut c,"item/started",r#"{"item":{"itemId":"x","kind":"reasoning"}}"#)?
+        assert done(mut c,"t","completed")?.events.is_empty()
+        assert c.history.items.contains("x") && c.previous.items.is_empty()
+        let _ = ack(mut c,1,"t","started")?
+        assert c.history.items.is_empty() && c.previous.items.contains("x")
+    }
+}
+
+test "the owner refuses abandonable requests at capacity and admits after a late reply" {
+    let c = MuseClient { mode: .Standard, abandoned_limit: 2 }
+    let _ = c.resolve_provider_id("muse-x")?
+    assert c.transport_error(true,"timeout")?.reply is .Some(.Provider(.None))
+    let _ = c.session_command("session/read", streams.object([]))?
+    assert (try c.transport_error(true,"timeout")) is .Err(.Io("timeout"))
+    assert c.abandoned.len() == 2 && !c.busy()
+    assert (try c.resolve_provider_id("muse-y")) is .Err(.InvalidMessage(s)) && s.contains("abandoned")
+    assert (try c.session_command("session/compact", .Null)) is .Err(.InvalidMessage(s)) && s.contains("abandoned")
+    assert !c.busy() && c.next_id == 3 && c.abandoned.len() == 2
+    assert reply(mut c,1,"{}")?.reply.is_none() && c.abandoned.len() == 1
+    assert uint(c.resolve_provider_id("muse-z")?, "id") == .Some(3)
+    let _ = reply(mut c,3,r#"{"providerId":"p"}"#)?
+    let _ = reply(mut c,2,"{}")?
+    assert c.abandoned.is_empty() && c.next_id == 4
+}
+
+test "canonical decimal retirement is opt-in and leaves a new startup intact" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        for policy in [AbandonedReplyIds.NumericOnly, AbandonedReplyIds.NumericAndDecimalStrings] {
+            let c = MuseClient.with_abandoned_reply_ids(.Standard,policy)
+            let _ = c.resolve_provider_id("muse-x")?
+            let _ = c.transport_error(true, "timed out")?
+            let _ = c.start_session(MuseStartSession { workspace_root: "/tmp", model: "muse-x" })?
+            let late = streams.success(text("1"), streams.object([]))
+            let step = try feed(mut c,late)
+            if policy == .NumericOnly {
+                assert step is .Err(.InvalidMessage(s)) && s.contains("unexpected Muse response id")
+                assert !c.busy() && c.abandoned.contains(1)
+            } else {
+                assert step is .Ok(ok) && ok.reply.is_none() && c.busy() && c.abandoned.is_empty()
+                assert start_result(mut c,2)?.reply is .Some(.Session(s)) && s.session_id == "session-1"
+            }
+        }
+    }
+}
+
+test "string retirement never swallows server requests or another writer's response" {
+    let c = MuseClient.with_abandoned_reply_ids(.Standard,.NumericAndDecimalStrings)
+    let _ = c.session_command("session/read",.Null)?
+    assert (try c.transport_error(true, "timed out")).is_err()
+    let request = wire.parse(r#"{"jsonrpc":"2.0","id":"1","method":"approval/request"}"#)?
+    assert feed(mut c,request)?.outbound.is_some() && c.abandoned.contains(1)
+    for alias in ["01", " 1", "+1", "1.0", "18446744073709551616"] {
+        let response = streams.success(text(alias), streams.object([]))
+        assert (try feed(mut c,response)) is .Err(.InvalidMessage(_)) && c.abandoned.contains(1)
+    }
+    assert c.waiters.register("1")
+    let bare = streams.success(text("1"),streams.object([]))
+    let _ = feed(mut c,bare)?
+    assert c.waiters.take("1") is .Some(.Ok(_)) && c.abandoned.contains(1)
+    let _ = feed(mut c,bare)?
+    assert c.abandoned.is_empty()
+    assert (try feed(mut c,bare)) is .Err(.InvalidMessage(_))
+}

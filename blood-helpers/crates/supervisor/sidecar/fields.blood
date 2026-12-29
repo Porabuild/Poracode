@@ -1,0 +1,148 @@
+namespace sidecar
+
+pub const SIDECAR_PROTOCOL_VERSION: u32 = 6
+
+// Never include the rejected frame or a provider-controlled value in an
+// error. Bad events may carry arbitrary runtime payloads or credentials.
+@derive(Copy, Eq)
+pub enum ErrorKind { Eof, Syntax, Data }
+
+@derive(Copy, Eq)
+pub enum WireError { MalformedJson { kind: ErrorKind, line: u64, column: u64 }, Encode }
+
+pub fn WireError.message(error: WireError) -> str {
+    match error {
+        .MalformedJson { kind, line, column } => {
+            let category = match kind { .Eof => "Eof", .Syntax => "Syntax", .Data => "Data" }
+            "invalid sidecar NDJSON line ($category at $line:$column)"
+        },
+        .Encode => "could not encode sidecar NDJSON frame: invalid JSON"
+    }
+}
+
+impl std.Show for WireError {
+    fn show(error: WireError, mut out: str) { out.push(error.message()) }
+}
+
+priv fn invalid() -> WireError { .MalformedJson { kind: .Data, line: 0, column: 0 } }
+
+priv fn error_at(text: [u8], kind: ErrorKind, offset: u64) -> WireError {
+    let line: u64 = 1
+    let column: u64 = 0
+    for i in 0..std.num.min(offset, text.len()) {
+        if text[i] == 10 { line += 1; column = 0 } else { column += 1 }
+    }
+    .MalformedJson { kind, line, column }
+}
+
+priv fn document(line: str) -> std.json.Doc from { line } fails { WireError } {
+    let text = wire.trim(line)
+    wire.document(text, .LastWins) catch {
+        bad => {
+            let problem = wire.syntax(text, bad)
+            let kind = if problem.message.starts_with("EOF") { ErrorKind.Eof } else { ErrorKind.Syntax }
+            fail error_at(text, kind, problem.offset)
+        }
+    }
+}
+
+priv fn check_record(node: std.json.DocNode, arity: u64) fails { WireError } {
+    if !node.is_object() && !(node.is_array() && node.len() <= arity) { fail invalid() }
+}
+
+// Struct fields accept positional encoding as well as named members. Reject
+// duplicate known fields, leave unknown fields untouched. There are at most
+// twelve declared members, and key_eq compares borrowed keys without copies.
+priv fn member(node: std.json.DocNode, key: str, position: u64)
+    -> Option<std.json.DocNode> from { node } fails { WireError } {
+    if node.is_array() { return node.at(position) }
+    let it = node.fields()
+    let found: Option<std.json.DocNode> = .None
+    while it.next(node) is .Some(field) {
+        if !field.key_eq(key) { continue }
+        if found.is_some() { fail invalid() }
+        found = .Some(field.value)
+    }
+    found
+}
+
+priv fn mandatory(node: std.json.DocNode, key: str, position: u64)
+    -> std.json.DocNode from { node } fails { WireError } {
+    let .Some(child) = member(node, key, position)? else { fail invalid() }
+    child
+}
+
+priv fn optional(node: std.json.DocNode, key: str, position: u64)
+    -> Option<std.json.DocNode> from { node } fails { WireError } {
+    let .Some(child) = member(node, key, position)? else { return .None }
+    if child.is_null() { .None } else { .Some(child) }
+}
+
+priv fn text(node: std.json.DocNode, key: str, pos: u64) -> str fails { WireError } {
+    let .Some(value) = mandatory(node, key, pos)?.as_str() else { fail invalid() }
+    value
+}
+
+priv fn maybe_text(node: std.json.DocNode, key: str, pos: u64) -> Option<str> fails { WireError } {
+    let .Some(child) = optional(node, key, pos)? else { return .None }
+    let .Some(s) = child.as_str() else { fail invalid() }
+    .Some(s)
+}
+
+priv fn number(node: std.json.DocNode, key: str, pos: u64) -> u64 fails { WireError } {
+    let .Some(value) = wire.unsigned(mandatory(node, key, pos)?) else { fail invalid() }
+    value
+}
+
+priv fn maybe_number(node: std.json.DocNode, key: str, pos: u64) -> Option<u64> fails { WireError } {
+    let .Some(child) = optional(node, key, pos)? else { return .None }
+    let .Some(value) = wire.unsigned(child) else { fail invalid() }
+    .Some(value)
+}
+
+priv fn protocol(node: std.json.DocNode) -> u32 fails { WireError } {
+    let n = number(node, "protocolVersion", 1)?
+    if n > 4294967295 { fail invalid() }
+    n.to_u32()
+}
+
+priv fn flag(node: std.json.DocNode, key: str, pos: u64) -> bool fails { WireError } {
+    let .Some(value) = mandatory(node, key, pos)?.as_bool() else { fail invalid() }
+    value
+}
+
+// Dynamic payloads follow serde_json's last-duplicate-wins map semantics.
+// Build the object once and move its members, without a second JSON parse.
+priv fn payload(node: std.json.DocNode) -> std.json.Value {
+    if node.is_array() {
+        let items = std.buf.new<std.json.Value>()
+        let it = node.elems()
+        while it.next(node) is .Some(child) { items.push(payload(child)) }
+        return .List(items)
+    }
+    if node.is_object() {
+        let values = Map.with_capacity<str, std.json.Value>(node.len())
+        let it = node.fields()
+        while it.next(node) is .Some(entry) { values.insert(entry.key_str(), payload(entry.value)) }
+        let sorted = values.keys()
+        sorted.sort()
+        let keys = std.buf.new<str>()
+        let ordered = std.buf.new<std.json.Value>()
+        for key in move sorted {
+            if values.remove(key) is .Some(value) {
+                keys.push(move key)
+                ordered.push(move value)
+            }
+        }
+        return .Object { keys, values: ordered }
+    }
+    if node.is_number() {
+        return .Number(std.json.Number { text: wire.number_text(std.text.from_utf8_lossy(node.raw_bytes())) })
+    }
+    node.to_value()
+}
+
+priv fn maybe_value(node: std.json.DocNode, key: str, pos: u64) -> Option<std.json.Value> fails { WireError } {
+    let .Some(child) = optional(node, key, pos)? else { return .None }
+    .Some(payload(child))
+}

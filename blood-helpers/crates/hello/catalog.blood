@@ -1,0 +1,96 @@
+namespace hello
+
+// Keep the deployed helper identities unchanged. Updating a helper version
+// also requires the matching staged manifest and both handshake fixtures.
+pub const FRONTEND_AVAILABLE: bool = false
+
+priv struct Spec {
+    slot: str,
+    dir: str,
+    version: str = "0.1.0",
+    protocol: u64 = 1,
+    platform: str = "",
+    version_only: bool = false
+}
+
+priv const SPECS: [Spec; 12] = [
+    Spec { slot: "credstore", dir: "credstore" },
+    Spec { slot: "usage-scanner", dir: "wsl-helpers/usage-scanner", protocol: 2 },
+    Spec { slot: "relay", dir: "relay", protocol: 3 },
+    Spec { slot: "git-helper", dir: "wsl-helpers/git-helper", version: "0.8.7", protocol: 6 },
+    Spec { slot: "mcp-relay", dir: "wsl-helpers/mcp-relay", version: "0.4.0" },
+    Spec { slot: "execd", dir: "execd", version: "0.5.0", protocol: 5 },
+    Spec { slot: "hook", dir: "wsl-helpers/hook" },
+    Spec { slot: "chrome-native-host", dir: "chrome-native-host" },
+    Spec { slot: "wslfs", dir: "wsl-helpers/wslfs", platform: "linux", protocol: 2 },
+    Spec { slot: "wslexec", dir: "wsl-helpers/wslexec", platform: "linux" },
+    Spec { slot: "service-launcher", dir: "service-launcher", version: "1.0.0", platform: "win32", version_only: true },
+    Spec { slot: "pty-job-owner", dir: "pty-job-owner", version: "1.0.0", platform: "win32", version_only: true }
+]
+
+priv const WSL_TARGETS: [str; 2] = ["linux-x64", "linux-arm64"]
+
+priv struct Image { spec: Spec, foreign: str = "" }
+
+pub fn known_slot(slot: str) -> bool {
+    for spec in SPECS { if spec.slot == slot { return true } }
+    false
+}
+
+priv fn specs(platform: str) -> Vec<Spec> {
+    let list: Vec<Spec> = []
+    for spec in SPECS {
+        if spec.platform.is_empty() || spec.platform == platform { list.push(spec.clone()) }
+    }
+    list
+}
+
+priv fn host_arch() -> str {
+    // All supported Windows programs are x64, even on an ARM64 kernel.
+    if std.os.target() is .Windows { "x64" } else { wire.arch() }
+}
+
+pub extern service Platform {
+    fn supported() -> i32 = "pc_hello_supported"
+}
+
+priv fn protocol_key(slot: str) -> str {
+    if slot == "mcp-relay" { "relayConfigVersion" } else { "protocolVersion" }
+}
+
+priv fn target(image: Image) -> str {
+    if !image.foreign.is_empty() { return image.foreign.clone() }
+    if std.os.target() is .MacOs && image.spec.slot != "execd" { return "darwin-universal" }
+    "${wire.platform()}-${host_arch()}"
+}
+
+priv fn filename(image: Image) -> str {
+    let stem = match image.spec.slot {
+        "execd" => "execd-v1",
+        "service-launcher" => "service-launcher-v1",
+        _ => "poracode-${image.spec.slot}"
+    }
+    if image.foreign.is_empty() && std.os.target() is .Windows { "$stem.exe" } else { stem }
+}
+
+priv fn executable(image: Image, root: str) -> str {
+    wire.path(wire.path(wire.path(root, image.spec.dir), target(image)), filename(image))
+}
+
+priv fn manifest_path(spec: Spec, root: str) -> str {
+    wire.path(wire.path(root, spec.dir), "manifest.json")
+}
+
+priv fn key_of(image: Image) -> str {
+    if image.foreign.is_empty() { image.spec.slot.clone() } else { "${image.spec.slot}/${image.foreign}" }
+}
+
+priv fn identity(spec: Spec, platform: str, arch: str) -> std.json.Value {
+    let obj = std.json.object()
+    obj.push("helper", .Str("poracode-${spec.slot}"))
+    obj.push("helperVersion", .Str(spec.version.clone()))
+    obj.push("protocolVersion", std.json.Value.from_u64(spec.protocol))
+    obj.push("platform", .Str(platform.clone()))
+    obj.push("arch", .Str(arch.clone()))
+    std.json.ObjectBuilder.finish(move obj)
+}

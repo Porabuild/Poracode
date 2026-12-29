@@ -1,0 +1,71 @@
+namespace forge_http
+
+pub struct Reply {
+    pub status: u16,
+    pub headers: Map<str, str>,
+    pub body: std.bytes.Bytes
+}
+
+priv fn headers_of(bytes: [u8]) -> Map<str, str> fails { Error } {
+    let headers: Map<str, str> = Map.new()
+    let parts: Map<str, u64> = Map.new()
+    let lines: Vec<str> = []
+    let size: u64 = 0
+    let at: u64 = 0
+    while at < bytes.len() {
+        let start = at
+        let end = std.bytes.next_line(bytes, mut at)
+        if start == end { break }
+        let line = std.text.from_utf8_lossy(bytes[start..end])
+        if line.starts_with("HTTP/") { continue }
+        for i in start..end {
+            if (bytes[i] < 32 && bytes[i] != 9) || bytes[i] >= 127 { fail .InvalidHeaders }
+        }
+        let split = line.find(":") catch { NotFound { .. } => fail .InvalidHeaders }
+        let key = std.text.ascii_lower_str(line[0..split].clone())
+        if !wire.header_token(key) { fail .InvalidHeaders }
+        let value = line[split + 1..line.len()].trim()
+        size += key.len() + value.len()
+        if size > MAX_HEADER_BYTES { fail .InvalidHeaders }
+        if parts.lookup(key) is .Some(index) {
+            lines[index].push(", ")
+            lines[index].push(value)
+        } else {
+            parts.insert(key, lines.len())
+            lines.push(value)
+        }
+    }
+    for key in parts.keys_view() {
+        if parts.lookup(key) is .Some(index) { headers.insert(key.clone(), lines[index].clone()) }
+    }
+    headers
+}
+
+// Reserve exactly once for expansion of the binary body. Only header values
+// need JSON escaping, and base64 contains no quote or backslash.
+pub fn Reply.encode(reply: Reply) -> std.bytes.Bytes fails { Error } {
+    let keys = reply.headers.keys()
+    keys.sort()
+    let capacity = std.enc.base64_encoded_len(reply.body.len(), .Standard) + 64
+    for key in keys {
+        let .Some(value) = reply.headers.get_view(key) else { fail .InvalidHeaders }
+        capacity += std.json.str_encoded_len(key) + std.json.str_encoded_len(value) + 2
+    }
+    let out = std.bytes.Bytes.with_capacity(capacity)
+    out.push_str("{\"ok\":true,\"status\":${reply.status},\"headers\":{")
+    for i in 0..keys.len() {
+        if i > 0 { out.push_byte(44) }
+        std.json.push_str(mut out, keys[i])
+        out.push_byte(58)
+        let .Some(value) = reply.headers.get_view(keys[i]) else { fail .InvalidHeaders }
+        std.json.push_str(mut out, value)
+    }
+    out.push_str("},\"bodyBase64\":\"")
+    let start = out.len()
+    let n = std.enc.base64_encoded_len(reply.body.len(), .Standard)
+    if start + n + 2 > MAX_REPLY_BYTES { fail .ResponseTooLarge }
+    out.resize(start + n, 0)
+    let _ = std.enc.base64_encode_into(reply.body, .Standard, mut out.slice_mut(start, start + n))
+    out.push_str("\"}")
+    out
+}

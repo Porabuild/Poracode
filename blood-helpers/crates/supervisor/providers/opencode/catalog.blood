@@ -1,0 +1,61 @@
+namespace opencode
+
+priv fn scoped(kind: str, directory: str) -> str {
+    "/api/$kind?location%5Bdirectory%5D=${encode_path_segment(directory)}"
+}
+
+priv fn catalog(client: OpenCodeClient, kind: str, directory: str)
+    -> std.json.Value needs { Network } fails { OpenCodeClientError } {
+    let request = Request { method: "GET", path: scoped(kind, directory) }
+    let .Some(response) = request_json(client, request)? else {
+        let label = if kind == "config" { "configuration" } else { kind.clone() }
+        fail .InvalidMessage("$label catalog is empty")
+    }
+    response
+}
+
+pub fn OpenCodeClient.plugins_ready(client: OpenCodeClient, directory: str) -> bool needs { Network } fails { OpenCodeClientError } {
+    let .Some(response) = request_json(client, Request { method: "GET", path: scoped("plugin", directory) })? else { return false }
+    let .Some(data) = response.get_view("data") else { return false }
+    data.is_array() && data.len() > 0
+}
+
+pub fn OpenCodeClient.list_models(client: OpenCodeClient, directory: str)
+    -> std.json.Value needs { Network } fails { OpenCodeClientError } {
+    catalog(client, "model", directory)?
+}
+
+pub fn OpenCodeClient.list_commands(client: OpenCodeClient, directory: str)
+    -> std.json.Value needs { Network } fails { OpenCodeClientError } {
+    catalog(client, "command", directory)?
+}
+
+pub fn OpenCodeClient.list_skills(client: OpenCodeClient, directory: str)
+    -> std.json.Value needs { Network } fails { OpenCodeClientError } {
+    catalog(client, "skill", directory)?
+}
+
+pub fn OpenCodeClient.list_agents(client: OpenCodeClient, directory: str)
+    -> std.json.Value needs { Network } fails { OpenCodeClientError } {
+    catalog(client, "agent", directory)?
+}
+
+pub fn OpenCodeClient.goal_config(client: OpenCodeClient, directory: str)
+    -> std.json.Value needs { Network } fails { OpenCodeClientError } {
+    catalog(client, "config", directory)?
+}
+
+priv fn goal_request(directory: str, id: str) -> Request {
+    let body = "{\"input\":{\"sessionID\":${std.json.encode(id)}}}"
+    Request { method: "POST", path: scoped("rpc/opencode.goal/get", directory), body: .Some(body) }
+}
+
+priv fn goal_output(response: Option<std.json.Value>) -> Option<std.json.Value> {
+    if response is .Some(value) && value.get_view("output") is .Some(output) { return .Some(output.to_owned()) }
+    .None
+}
+
+pub fn OpenCodeClient.native_goal(client: OpenCodeClient, directory: str, id: str)
+    -> Option<std.json.Value> needs { Network } fails { OpenCodeClientError } {
+    goal_output(request_json(client, goal_request(directory, id))?)
+}

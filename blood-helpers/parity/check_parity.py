@@ -10,8 +10,22 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "scripts"))
-from lab import (BIN, HELPERS, NATIVE, RUST, STACK, SYSTEM, TARGETS, TMP, VERSIONED, crate, digest, executable,
-                 sandbox, sources)
+from lab import (
+    BIN,
+    HELPERS,
+    NATIVE,
+    RUST,
+    STACK,
+    SYSTEM,
+    TARGETS,
+    TMP,
+    VERSIONED,
+    crate,
+    digest,
+    executable,
+    sandbox,
+    sources,
+)
 from original_cases import executable_case
 
 TEST = re.compile(r"#\[(?:tokio::)?test\]\s*(?:#\[[^\n]*\]\s*)*(?:pub )?(?:async )?fn (\w+)")
@@ -163,7 +177,7 @@ def matches_wire(helper, receipt):
             frames = []
             for folder in (RUST, BIN):
                 run = sp.run([executable(folder, helper), flag], env=env, cwd=root,
-                             capture_output=True, input=b"", timeout=10)
+                             capture_output=True, input=b"", timeout=10, check=False)
                 if run.returncode or run.stderr or not run.stdout.endswith(b"\n") or run.stdout.count(b"\n") != 1:
                     return False
                 frames.append(run.stdout)
@@ -331,6 +345,8 @@ def check(helper, spec, platforms, evidence, *, live=True):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--inventory", action="store_true", help="refresh discovery without claiming parity")
+    parser.add_argument("--supervisor-crates", type=Path, metavar="RECEIPT",
+                        help="check the source-bound Wave 3B runtime and build-resource evidence")
     parser.add_argument("--platform", choices=PLATFORMS, action="append")
     parser.add_argument("--evidence", type=Path, help="directory with per-platform run receipts")
     parser.add_argument("--recorded", action="store_true", help="check the archived source-bound receipts without local binaries")
@@ -344,6 +360,12 @@ def main():
         sp.run([sys.executable, desktop, "--inventory"], check=True)
         return
     ledger = read_json(LEDGER) if LEDGER.exists() else {"version": 1, "helpers": {}}
+    if args.supervisor_crates:
+        if args.platform or args.helpers or args.evidence or args.inventory:
+            parser.error("--supervisor-crates takes one complete runtime receipt")
+        verifier = HERE.parent / "scripts" / "verify_supervisor_crates.py"
+        sp.run([sys.executable, "-B", verifier, "--recorded", args.supervisor_crates], check=True)
+        return
     if args.inventory:
         update(ledger)
         return

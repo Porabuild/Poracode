@@ -1,0 +1,137 @@
+namespace pi
+
+priv const ACCEPT: str = r#"{"type":"response","id":"1","command":"prompt","success":true}"#
+priv const SETTLED: str = r#"{"type":"agent_settled","aborted":false}"#
+priv const END: str = r#"{"type":"agent_end","messages":[{"role":"assistant"}],"willRetry":false}"#
+
+priv fn ignore_event(_event: PiEvent) {}
+
+priv fn play(mut c: PiClient, lines: Vec<str>, mut seen: Vec<PiEvent>) -> Outcome fails { PiClientError } {
+    let outcome = Outcome.Waiting
+    for i in 0..lines.len() {
+        outcome = c.receive_line(lines[i], i, { event => seen.push(event.clone()) })?
+        if !(outcome is .Waiting) { break }
+    }
+    outcome
+}
+
+test "prompt_streams_text_thinking_tools_and_agent_end" {
+    let client = PiClient.new()
+    let frame = client.prompt("List the files", [])?
+    assert wire.string(frame, "type") == "prompt" && wire.string(frame, "message") == "List the files"
+    assert wire.string(frame, "source") == "rpc" && wire.string(frame, "id") == "1"
+    assert frame.get_view("images").is_none()
+    let seen: Vec<PiEvent> = []
+    let outcome = play(mut client, [
+        ACCEPT,
+        r#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"Hel"}}"#,
+        r#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"lo"}}"#,
+        r#"{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"hmm"}}"#,
+        r#"{"type":"tool_execution_start","toolCallId":"call-1","toolName":"bash","args":{"command":"ls"}}"#,
+        r#"{"type":"tool_execution_end","toolCallId":"call-1","toolName":"bash","result":{"content":[{"type":"text","text":"file.txt"}]},"isError":false}"#,
+        END, SETTLED
+    ], mut seen)?
+    assert seen.len() == 7
+    assert seen[0] is .MessageUpdate(a) && a.assistant_message_event == .TextDelta && a.delta() == .Some("Hel")
+    assert seen[1] is .MessageUpdate(b) && b.delta() == .Some("lo")
+    assert seen[2] is .MessageUpdate(t) && t.assistant_message_event == .ThinkingDelta && t.delta() == .Some("hmm")
+    assert seen[3] is .ToolExecutionStart(s) && s.tool_call_id == "call-1" && s.tool_name == "bash" &&
+        s.args() is .Some(args) && wire.string(args, "command") == "ls"
+    assert seen[4] is .ToolExecutionEnd(e) && e.tool_call_id == "call-1" && e.tool_name == "bash" &&
+        !e.is_error && e.result() is .Some(result) && result.encode().contains("file.txt")
+    assert seen[5] is .AgentEnd(_) && seen[6] is .Other { event_type, .. } && event_type == "agent_settled"
+    assert outcome is .Prompt(.Some(end)) && !end.will_retry && end.messages() is .Some(messages) &&
+        messages.encode() == r#"[{"role":"assistant"}]"#
+}
+
+test "disposition_waits_for_retries_and_queued_work_before_stats" {
+    let client = PiClient.new()
+    let _ = client.prompt("ping", [])?
+    let seen: Vec<PiEvent> = []
+    let waiting = play(mut client, [
+        r#"{"type":"response","id":"1","success":true,"data":{"disposition":"started"}}"#,
+        r#"{"type":"agent_end","willRetry":true,"messages":[{"role":"assistant","stopReason":"error"}]}"#,
+        r#"{"type":"auto_retry_start"}"#,
+        r#"{"type":"agent_end","messages":[{"role":"assistant","stopReason":"stop"}]}"#,
+        r#"{"type":"agent_start"}"#,
+        r#"{"type":"agent_end","messages":[{"role":"assistant","stopReason":"stop","text":"last"}]}"#
+    ], mut seen)?
+    assert waiting is .Waiting && client.prompt_until(false, { _ => true }) is .Waiting
+    let done = play(mut client, [SETTLED], mut seen)?
+    assert done is .Prompt(.Some(end)) && end.raw.encode().contains("last") && seen.len() == 6
+    let stats = client.get_session_id()?
+    assert wire.string(stats, "id") == "2"
+    let result = play(mut client, [
+        r#"{"type":"response","id":"poracode-steer-late","success":true}"#,
+        r#"{"type":"response","id":"2","success":true,"data":{"sessionId":"saved"}}"#
+    ], mut seen)?
+    assert result is .Command(.Some(data)) && session_id(data)? == "saved" && seen.len() == 6
+}
+
+test "an_unannounced_run_may_end_once_nothing_follows_its_last_end" {
+    let client = PiClient.new()
+    let _ = client.prompt("ping", [])?
+    let seen: Vec<PiEvent> = []
+    let waiting = play(mut client, [
+        ACCEPT, r#"{"type":"agent_start"}"#, r#"{"type":"agent_end","willRetry":true}"#,
+        r#"{"type":"agent_start"}"#, r#"{"type":"agent_end","messages":[{"text":"last"}]}"#
+    ], mut seen)?
+    assert waiting is .Waiting && seen.len() == 4
+    let asked: u64 = 0
+    assert client.prompt_until(true, { _ => asked += 1; true }) is .Waiting
+    let done = client.prompt_until(false, { since => asked += 1; since == 4 })
+    assert done is .Prompt(.Some(end)) && end.raw.encode().contains("last") && asked == 1
+}
+
+test "extension_dialog_can_precede_a_handled_response_without_an_agent_run" {
+    let client = PiClient.new()
+    client.extensions = true
+    let _ = client.prompt("/pick", [])?
+    let seen: Vec<PiEvent> = []
+    let dialog = play(mut client, [r#"{"type":"extension_ui_request","method":"select","id":"dialog"}"#], mut seen)?
+    assert dialog is .Extension(request) && wire.string(request, "id") == "dialog"
+    let handled = play(mut client, [r#"{"type":"response","id":"1","success":true,"data":{"disposition":"handled"}}"#], mut seen)?
+    assert handled is .Prompt(.None) && seen.is_empty()
+    let image = wire.parse(r#"{"type":"image","data":"AA==","mimeType":"image/png"}"#)?
+    let queued = client.prompt("look", [image.clone()])?
+    assert wire.field(queued, "images").at(0)? == image
+    let result = play(mut client, [
+        r#"{"type":"response","id":"2","success":true,"data":{"disposition":"queued"}}"#,
+        END, SETTLED
+    ], mut seen)?
+    assert result is .Prompt(.Some(_)) && seen.len() == 2
+}
+
+test "prompt_reports_a_rejected_prompt" {
+    let client = PiClient.new()
+    let _ = client.prompt("Ping", [])?
+    let result = try client.receive_line(r#"{"type":"response","id":"1","success":false,"error":"model is unavailable"}"#, 0, ignore_event)
+    assert result is .Err(.Rejected { message, data }) && message == "model is unavailable" && data.is_none()
+    assert client.idle()
+}
+
+test "prompt_maps_assistant_error_events" {
+    let client = PiClient.new()
+    let _ = client.prompt("Ping", [])?
+    let seen: Vec<PiEvent> = []
+    let end = play(mut client, [
+        ACCEPT, r#"{"type":"message_update","assistantMessageEvent":{"type":"error","error":{"errorMessage":"OAuth refresh failed"}}}"#,
+        r#"{"type":"agent_end","willRetry":true}"#, SETTLED
+    ], mut seen)?
+    assert end is .Prompt(.Some(record)) && record.will_retry
+    assert seen[0] is .MessageUpdate(update) && update.error_message() == .Some("OAuth refresh failed")
+}
+
+test "prompt_keeps_unknown_events_and_assistant_variants" {
+    let client = PiClient.new()
+    let _ = client.prompt("Ping", [])?
+    let seen: Vec<PiEvent> = []
+    let _ = play(mut client, [
+        ACCEPT, r#"{"type":"compaction_start"}"#,
+        r#"{"type":"message_update","assistantMessageEvent":{"type":"tool_call_delta","delta":"x"}}"#,
+        END, SETTLED
+    ], mut seen)?
+    assert seen[0] is .Other { event_type, .. } && event_type == "compaction_start"
+    assert seen[1] is .MessageUpdate(update) && update.assistant_message_event == .Other &&
+        update.assistant() is .Some(a) && wire.string(a, "type") == "tool_call_delta"
+}

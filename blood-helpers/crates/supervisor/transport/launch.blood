@@ -1,0 +1,99 @@
+namespace provider_transport
+
+pub const MAX_TIMEOUT_MS: u64 = 24 * 60 * 60 * 1000
+
+pub fn valid_hello(value: std.json.Value) -> bool {
+    wire.string(value, "kind") == "hello" && wire.field(value, "protocolVersion").as_u64() == .Some(PROTOCOL_VERSION) &&
+        wire.string(value, "role") == "host"
+}
+
+@derive(Copy, Eq)
+pub struct StartOptions {
+    pub graceful_stdin_eof: bool = false,
+    pub timeout_ms: Option<u64> = .None
+}
+
+pub fn StartOptions.parse(start: std.json.Value, mode: Mode) -> StartOptions fails { wire.Invalid } {
+    let opts = StartOptions {}
+    if start.get_view("gracefulStdinEof") is .Some(value) {
+        let .Some(graceful) = value.as_bool() else {
+            fail wire.Invalid { reason: "gracefulStdinEof must be a boolean" }
+        }
+        if graceful && mode != .OneShot {
+            fail wire.Invalid { reason: "gracefulStdinEof is supported only by one-shot transports" }
+        }
+        opts.graceful_stdin_eof = graceful
+    }
+    if start.get_view("timeoutMs") is .Some(value) {
+        if mode != .OneShot {
+            fail wire.Invalid { reason: "timeoutMs is supported only by one-shot transports" }
+        }
+        let timeout = value.as_u64() ?? 0
+        if timeout == 0 || timeout > MAX_TIMEOUT_MS {
+            fail wire.Invalid { reason: "one-shot timeoutMs must be a positive bounded integer" }
+        }
+        opts.timeout_ms = .Some(timeout)
+    }
+    opts
+}
+
+pub fn relay_after_eof(mode: Mode, timeout: Option<u64>, explicit_end: bool) -> bool {
+    mode == .OneShot && timeout.is_some() && explicit_end
+}
+
+priv fn required(obj: std.json.Value, key: str) -> str fails { wire.Invalid } {
+    if obj.get_view(key) is .Some(v) && v.as_str() is .Some(s) { return s }
+    fail wire.Invalid { reason: "provider $key must be a string" }
+}
+
+priv fn arguments(start: std.json.Value) -> Vec<str> fails { wire.Invalid } {
+    if start.get_view("args") is .Some(array) && array.is_array() {
+        let result = Vec.with_capacity<str>(array.len())
+        for i in 0..array.len() {
+            if array.at_view(i) is .Some(v) && v.as_str() is .Some(s) && !s.contains("\0") {
+                result.push(s)
+            } else { fail wire.Invalid { reason: "provider args contains an invalid value" } }
+        }
+        return result
+    }
+    fail wire.Invalid { reason: "provider args must be an array" }
+}
+
+priv fn admitted_environment(env: Map<str, str>, inherit: bool) -> Vec<str> needs { std.sys.Env } {
+    if inherit { provider_child.environment(env, std.sys.Env.vars(), .Some("xterm-256color")) }
+    else { provider_child.environment(env, [], .None) }
+}
+
+priv fn environment(start: std.json.Value, inherit: bool) -> Vec<str> needs { std.sys.Env } fails { wire.Invalid } {
+    let entries = Map.new<str, str>()
+    if start.get_view("env") is .Some(obj) {
+        let .Object { keys, values } = obj else { fail wire.Invalid { reason: "provider env must be an object" } }
+        for i in 0..keys.len() {
+            let key = keys.view_of()[i]
+            if !key.is_empty() && !key.contains("=") && !key.contains("\0") &&
+                values.view_of()[i].as_str_view() is .Some(text) && !text.contains("\0") {
+                entries.insert(key.clone(), text.to_owned())
+            } else { fail wire.Invalid { reason: "provider $key contains an invalid value" } }
+        }
+    }
+    admitted_environment(entries, inherit)
+}
+
+// Empty cwd means a fresh private directory, never the owner's cwd. The
+// process owner creates it only after the whole request has been validated.
+pub fn launch_command(p: Profile, start: std.json.Value) -> std.sys.Command needs { std.sys.Env } fails { wire.Invalid } {
+    if required(start, "provider")? != p.name {
+        fail wire.Invalid { reason: "provider mode does not match requested provider" }
+    }
+    let program = required(start, "command")?
+    if program.is_empty() || program.contains("\0") { fail wire.Invalid { reason: "provider command is invalid" } }
+    let cmd = std.sys.command(program)
+    cmd.args = arguments(start)?
+    cmd.env = .Some(environment(start, p.mode == .Structured)?)
+    if start.get_view("cwd") is .Some(value) && !value.is_null() {
+        let .Some(path) = value.as_str() else { fail wire.Invalid { reason: "provider cwd must be a path string" } }
+        if path.contains("\0") { fail wire.Invalid { reason: "nul byte found in provided data" } }
+        cmd.cwd = path
+    }
+    cmd
+}

@@ -1,0 +1,44 @@
+namespace acp
+
+pub struct NamedValue { pub name: str, pub value: str }
+
+pub enum McpServer {
+    Stdio { name: str, command: str, args: Vec<str>, env: Vec<NamedValue> },
+    Http { name: str, url: str, headers: Vec<NamedValue> },
+    Sse { name: str, url: str, headers: Vec<NamedValue> }
+}
+
+pub fn McpServer.stdio(move name: str, move command: str, move args: Vec<str>) -> McpServer {
+    .Stdio { name, command, args, env: [] }
+}
+
+priv fn named_values(fields: Vec<NamedValue>) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    items.reserve(fields.len())
+    for pair in fields { items.push(streams.object([("name", text(pair.name)), ("value", text(pair.value))])) }
+    .List { items }
+}
+
+priv fn remote(kind: str, name: str, url: str, headers: Vec<NamedValue>) -> std.json.Value {
+    streams.object([("type", text(kind)), ("name", text(name)), ("url", text(url)), ("headers", named_values(headers))])
+}
+
+pub fn McpServer.to_value(server: McpServer) -> std.json.Value {
+    match server {
+        .Http { name, url, headers } => remote("http", name, url, headers),
+        .Sse { name, url, headers } => remote("sse", name, url, headers),
+        .Stdio { name, command, args, env } => {
+            let items = std.buf.new<std.json.Value>()
+            items.reserve(args.len())
+            for arg in args { items.push(text(arg)) }
+            streams.object([("name", text(name)), ("command", text(command)), ("args", .List { items }), ("env", named_values(env))])
+        }
+    }
+}
+
+priv fn mcp_servers(servers: Vec<McpServer>) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    items.reserve(servers.len())
+    for server in servers { items.push(server.to_value()) }
+    .List { items }
+}

@@ -1,0 +1,138 @@
+namespace router
+
+priv fn transparent(mode: str, kind: str, line: str) -> bool fails { wire.Invalid } {
+    let Binding { profile, protocol } = bind(mode)?
+    let session = provider_transport.Session.new(move profile, .{}, 0)
+    let expected = std.bytes.Bytes.new()
+    provider_transport.write_message(mut expected, kind, line)?
+    session.line(mut protocol, line, 0)?
+    std.bytes.eq(session.output(), expected) && session.queued() == 0
+}
+
+test "pass through notifications retain every original JSONL byte" {
+    let raw = r#" {"jsonrpc":"wrong","\u006asonrpc":"2.0","method":false,"meth\u006fd":"session/update","params":{"n":1.00,"n":-0,"text":"\ud83d\ude00"}}  "#
+    for mode in ["acp","muse","codex"] {
+        assert transparent(mode, "notification", "$raw\r\n")?
+    }
+    let pi = r#"{"type":"response","t\u0079pe":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"\n"}} "#
+    assert transparent("pi", "message_update", "$pi\n")?
+    assert transparent("muse", "notification", "{\"jsonrpc\":\"2.0\",\"method\":\"\",\"id\":null}\n")?
+    assert transparent("codex", "request", "{\"id\":null,\"method\":\"go\"}\n")?
+    assert transparent("acp", "notification", "{\"method\":\"terminal/create\",\"params\":{\"args\":false}}\n")?
+}
+
+test "a pass through decision requires validation even in unused nested values" {
+    for mode in ["acp","codex","muse","pi"] {
+        let Binding { profile, protocol } = bind(mode)?
+        let session = provider_transport.Session.new(move profile, .{}, 0)
+        for value in ["1e9999", r#""\ud800""#, "false,"] {
+            let frame = "{\"jsonrpc\":\"2.0\",\"method\":\"go\",\"type\":\"agent_start\",\"meta\":[$value]}\n"
+            session.line(mut protocol, frame, 0)?
+        }
+        let rows = events(session.output())?
+        if mode == "acp" { assert session.queued() == 3 && rows.is_empty() }
+        else if mode == "pi" { assert rows.is_empty() }
+        else {
+            assert rows.len() == 3
+            for row in rows { assert wire.string(row, "kind") == "stderr" }
+        }
+    }
+}
+
+test "outer method and id combinations preserve each transport contract" {
+    let raw = "{\"jsonrpc\":\"1\",\"method\":\"ping\"}\n"
+    assert transparent("muse", "unknown", raw)?
+    for mode in ["codex", "acp", "muse"] {
+        let Binding { profile, protocol } = bind(mode)?
+        let session = provider_transport.Session.new(move profile, .{}, 0)
+        session.line(mut protocol, "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"method\":false}\n", 0)?
+        let rows = events(session.output())?
+        if mode == "acp" { assert rows.is_empty() }
+        else { assert rows.len() == 1 && wire.string(rows[0], "kind") == "stderr" }
+    }
+    let Binding { profile, protocol } = bind("pi")?
+    let session = provider_transport.Session.new(move profile, .{}, 0)
+    session.line(mut protocol, "{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"text_delta\",\"delta\":\"\"}}\n", 0)?
+    session.line(mut protocol, "{\"type\":\"tool_execution_start\",\"toolCallId\":\"a\"}\n", 0)?
+    let invalid = events(session.output())?
+    assert invalid.len() == 2 && wire.string(invalid[0], "kind") == "stderr" && wire.string(invalid[1], "kind") == "stderr"
+}
+
+priv fn compare_routes(mode: str, input: str) -> bool fails { wire.Invalid } {
+    let candidate = bind(mode)?
+    let owned = bind(mode)?
+    owned.profile.relay = .None
+    let a = provider_transport.Session.new(move candidate.profile, .{}, 0)
+    let b = provider_transport.Session.new(move owned.profile, .{}, 0)
+    a.line(mut candidate.protocol, input, 17)?
+    b.line(mut owned.protocol, input, 17)?
+    std.bytes.eq(a.output(), b.output()) && a.queued() == b.queued() &&
+        a.next_deadline(candidate.protocol) == b.next_deadline(owned.protocol)
+}
+
+test "borrowed and owned envelopes agree on duplicate ids and validation" (seed: u64) {
+    let methods = [r#""session/update""#, r#""fs/read_text_file""#, r#""terminal/create""#, r#""\u006d""#, "false", "null", r#""""#]
+    let ids = ["null", "0", "7", r#""skills-reload""#, "{}", "[]", "false"]
+    let versions = [r#""2.0""#, r#""2\u002e0""#, r#""2""#, "null", "true"]
+    let method = methods[seed % methods.len()]
+    let id = ids[(seed / 11) % ids.len()]
+    let version = versions[(seed / 7) % versions.len()]
+    let ending = if seed % 2 == 0 { "\n" } else { "\r\n" }
+    let body = r#""params":{"line":"bad","args":[0,1,"ok"],"unknown":-0}"#
+    for input in [
+        "{\"method\":$method,$body}$ending",
+        "{\"jsonrpc\":$version,\"\\u006dethod\":$method,$body}$ending",
+        "{\"id\":1,\"\\u0069d\":$id,\"method\":$method,$body}$ending",
+        "{\"id\":$id,\"result\":{},\"jsonrpc\":$version}$ending",
+        "{\"method\":\"ok\",\"jsonrpc\":\"2.0\",\"method\":$method,\"jsonrpc\":$version,$body}$ending"
+    ] {
+        for mode in ["acp","codex","muse"] { assert compare_routes(mode, input)? }
+    }
+}
+
+test "typed stream events take the same validation path on malformed fields" {
+    for frame in [
+        r#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":0}}"#,
+        r#"{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"🌙"}}"#,
+        r#"{"type":"message_update","assistantMessageEvent":{"type":"future"}}"#,
+        r#"{"type":"message_update","assistantMessageEvent":{"type":"error","type":"thinking_delta"}}"#,
+        r#"{"type":"message_update","assistantMessageEvent":[]}"#,
+        r#"{"type":"tool_execution_end","toolName":"ls","toolCallId":"ok"}"#,
+        r#"{"type":"tool_execution_start","toolName":false,"toolCallId":"ok"}"#,
+        r#"{"type":"agent_end","type":"\u0072esponse","id":"a","success":true,"data":{"x":-0}}"#,
+        r#"{"type":"message_end","type":"response"}"#,
+        r#"{"type":"agent_settled","unknown":"x"}"#,
+        r#"{"type":"unknown_vendor_extension","future":1}"#,
+        r#"{"type":null}"#
+    ] { assert compare_routes("pi", "$frame\r\n")? }
+}
+
+priv fn borrowed(mode: str, raw: str) -> Option<str> fails { wire.Invalid, std.json.Bad } {
+    let binding = bind(mode)?
+    let .Some(classify) = binding.profile.relay else { return .None }
+    let doc = wire.document(raw, .LastWins)?
+    classify(doc.root()).clone()
+}
+
+test "only uncorrelated notifications qualify for the document relay" {
+    let notification = r#"{"jsonrpc":"2.0","method":"session/update","params":{"data":"sample"}}"#
+    let response = r#"{"jsonrpc":"2.0","id":"abc","result":{}}"#
+    let request = r#"{"jsonrpc":"2.0","method":"fs/read_text_file","id":13,"params":{"line":-1}}"#
+    for mode in ["acp","codex","muse"] {
+        assert borrowed(mode, notification)? == .Some("notification")
+        assert borrowed(mode, response)?.is_none()
+        assert borrowed(mode, request)?.is_none()
+        assert borrowed(mode, r#"{"method":"notify","jsonrpc":"2.0","jsonrpc":false}"#)?.is_none()
+    }
+    for mode in ["acp","codex"] {
+        assert borrowed(mode, r#"{"method":"notify"}"#)? == .Some("notification")
+        assert borrowed(mode, r#"{"id":null,"method":"notify"}"#)?.is_none()
+        assert borrowed(mode, r#"{"method":""}"#)?.is_none()
+    }
+    assert borrowed("muse", r#"{"jsonrpc":"2.0","id":null,"method":""}"#)? == .Some("notification")
+    assert borrowed("muse", r#"{"method":"notify"}"#)?.is_none()
+    assert borrowed("pi", r#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"x"}}"#)? == .Some("message_update")
+    assert borrowed("pi", r#"{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":""}}"#)?.is_none()
+    assert borrowed("pi", r#"{"type":"tool_execution_end","toolName":"ls","toolCallId":"a"}"#)? == .Some("tool_execution_end")
+    assert borrowed("pi", r#"{"type":"response","success":true}"#)?.is_none()
+}
