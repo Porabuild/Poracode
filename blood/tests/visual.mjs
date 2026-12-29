@@ -1392,6 +1392,49 @@ async function referenceCapture(dir, viewport, mode, scene) {
   }
 }
 
+// Opening an inactive fixture makes Electron ask the mock host to reopen
+// the runtime. Allow that real owner transition to finish once, before
+// native takes its snapshot. Otherwise the "before" and "after" scenes
+// compare different statuses, alerts and collapsed-rail membership.
+async function settleSeededConversations(selected) {
+  const names = new Set(
+    selected.filter((item) => onThread(item) && item !== "workflow").map(threadName),
+  );
+  for (const name of names) {
+    const id = await electron.evaluate(async (title) => {
+      const dev = window.__poracodeDev;
+      const row = dev.stores.app.getState().threads.find((entry) => entry.title === title);
+      if (
+        !row ||
+        row.projectId !== "smoke-project" ||
+        !["smoke-fork-source", "sample-tools"].includes(row.id)
+      )
+        return "";
+      const navigation = await dev.loadThreadNavigation();
+      await navigation.openThread(row.id);
+      return row.id;
+    }, name);
+    assert.ok(id, "Only the isolated mock conversation may be prepared");
+    await electron.waitForFunction(
+      (key) => {
+        const row = window.__poracodeDev.stores.app
+          .getState()
+          .threads.find((item) => item.id === key);
+        return row && !["inactive", "launching"].includes(row.status);
+      },
+      id,
+      { timeout: 7000 },
+    );
+  }
+  if (names.size) {
+    await electron.evaluate(async () => {
+      const navigation = await window.__poracodeDev.loadThreadNavigation();
+      await navigation.openNewThread("smoke-project");
+    });
+    await settleReference(electron);
+  }
+}
+
 async function main() {
   profile = await mkdtemp(join(session.root, "visual-guest-"));
   const prior = await electron.evaluate(
@@ -1420,6 +1463,7 @@ async function main() {
     const selected = requested.filter(
       (scene) => scene !== "notification-prompt" && !projectCreation(scene),
     );
+    await settleSeededConversations(selected);
     for (const scene of creation) await nativeCapture("", [scene]);
     if (selected.some(profileScene)) {
       // Only a validated disposable mock owner can receive this synthetic
