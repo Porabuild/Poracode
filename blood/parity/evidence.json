@@ -19253,6 +19253,225 @@
       }
     }
   },
+  "metadata-ops-browserMetadataCache-1-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/metadata_ops_cache.blood",
+      "packages/state/metadata_ops_cache_drain.blood",
+      "packages/state/metadata_ops_cache_legacy.blood",
+      "packages/state/metadata_ops_cache_session.blood",
+      "packages/protocol/metadata_ops_records.blood",
+      "packages/protocol/metadata_ops_projection.blood"
+    ],
+    "checks": [
+      "packages/state/metadata_ops_tests.blood#metadata cache: coalesces a synchronous write burst into one commit of the latest snapshot",
+      "packages/state/metadata_ops_tests.blood#metadata cache: keeps at most one pending snapshot behind an in-flight commit",
+      "packages/state/metadata_ops_tests.blood#metadata cache: dedupes exact state identities across fresh persist wrappers and hydration",
+      "packages/state/metadata_ops_tests.blood#metadata cache: skips committed identity deduplication but keeps revisions when WeakRef is unavailable",
+      "packages/state/metadata_ops_tests.blood#metadata cache: orders a removal after an in-flight commit and never resurrects the older snapshot",
+      "packages/state/metadata_ops_tests.blood#metadata cache: drops a queued snapshot when a removal arrives before it commits",
+      "packages/state/metadata_ops_tests.blood#metadata cache: settles a superseded queued snapshot while the commit ahead of it is stalled",
+      "packages/state/metadata_ops_tests.blood#metadata cache: settles a dropped queued write and collapses consecutive removals during a stalled commit",
+      "packages/state/metadata_ops_tests.blood#metadata cache: recreates the record when removal superseded an in-flight identical commit (WeakRef: true, false)",
+      "packages/state/metadata_ops_tests.blood#metadata cache: commits an identical write issued while a removal is still committing",
+      "packages/state/metadata_ops_tests.blood#metadata cache: hydrates the committed snapshot after a reopen"
+    ],
+    "suites": {
+      "src/renderer/state/browserMetadataCache.test.ts": {
+        "digest": "b4375585c8f4ff4a6ca977d2fef9ee3cdf9c65420cfe88502d59fa02493b501e",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+      }
+    }
+  },
+  "metadata-ops-browserMetadataCache-2-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/metadata_ops_cache.blood",
+      "packages/state/metadata_ops_cache_drain.blood",
+      "packages/state/metadata_ops_cache_legacy.blood",
+      "packages/state/metadata_ops_cache_session.blood",
+      "packages/protocol/metadata_ops_records.blood",
+      "packages/protocol/metadata_ops_projection.blood"
+    ],
+    "checks": [
+      "packages/state/metadata_ops_migration_tests.blood#metadata cache: migrates a legacy localStorage payload once and removes it only after the commit",
+      "packages/state/metadata_ops_migration_tests.blood#metadata cache: keeps a legacy payload that was rewritten while the migration was in flight",
+      "packages/state/metadata_ops_migration_tests.blood#metadata cache: finishes an interrupted migration removal on the next read",
+      "packages/state/metadata_ops_migration_tests.blood#metadata cache: keeps a rewritten legacy payload when the committed marker names the old bytes",
+      "packages/state/metadata_ops_migration_tests.blood#metadata cache: retains an interrupted migration payload and retries it after a failed commit",
+      "packages/state/metadata_ops_migration_tests.blood#metadata cache: preserves unparsable and unknown-format legacy payloads instead of overwriting them",
+      "packages/state/metadata_ops_migration_tests.blood#metadata cache: degrades to memory when IndexedDB is unavailable and keeps legacy drafts readable",
+      "packages/state/metadata_ops_migration_tests.blood#metadata cache: clears the legacy payload on explicit removal so a later session cannot re-migrate it",
+      "packages/state/metadata_ops_migration_tests.blood#metadata cache: clears the legacy payload on explicit removal while IndexedDB is unavailable",
+      "packages/state/metadata_ops_migration_tests.blood#metadata cache: preserves unparsable and unknown-format legacy payloads across an explicit removal",
+      "packages/state/metadata_ops_migration_tests.blood#metadata cache: preserves a legacy payload rewritten while an explicit removal parsed it",
+      "packages/state/metadata_ops_migration_tests.blood#metadata cache: keeps a concurrent read from re-migrating bytes an explicit removal is clearing",
+      "packages/state/metadata_ops_migration_tests.blood#metadata cache: preserves newer legacy bytes when an explicit removal follows an interrupted migration",
+      "packages/state/metadata_ops_migration_tests.blood#metadata cache: resolves an explicit removal when legacy storage removal is unavailable",
+      "packages/state/metadata_ops_migration_tests.blood#metadata cache: resolves an explicit removal when legacy storage removal hits quota",
+      "packages/state/metadata_ops_migration_tests.blood#metadata cache: reports a quota write failure once and keeps serving memory",
+      "packages/state/metadata_ops_migration_tests.blood#metadata cache: does not strongly retain a retired projected catalog after quota degradation (WeakRef: true, false)"
+    ],
+    "suites": {
+      "src/renderer/state/browserMetadataCache.test.ts": {
+        "digest": "b4375585c8f4ff4a6ca977d2fef9ee3cdf9c65420cfe88502d59fa02493b501e",
+        "cases": [12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 27]
+      }
+    }
+  },
+  "metadata-ops-browserMetadataCache-2-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/state/metadata_ops_cache.blood",
+      "packages/state/metadata_ops_cache_drain.blood",
+      "packages/state/metadata_ops_cache_legacy.blood",
+      "packages/state/metadata_ops_cache_session.blood",
+      "packages/protocol/metadata_ops_records.blood",
+      "packages/protocol/metadata_ops_projection.blood"
+    ],
+    "checks": [
+      "packages/state/metadata_ops_migration_tests.blood#metadata cache: migrates a legacy localStorage payload once and removes it only after the commit",
+      "packages/state/metadata_ops_migration_tests.blood#metadata cache: keeps a legacy payload that was rewritten while the migration was in flight",
+      "packages/state/metadata_ops_migration_tests.blood#metadata cache: finishes an interrupted migration removal on the next read",
+      "packages/state/metadata_ops_migration_tests.blood#metadata cache: keeps a rewritten legacy payload when the committed marker names the old bytes",
+      "packages/state/metadata_ops_migration_tests.blood#metadata cache: retains an interrupted migration payload and retries it after a failed commit",
+      "packages/state/metadata_ops_migration_tests.blood#metadata cache: preserves unparsable and unknown-format legacy payloads instead of overwriting them",
+      "packages/state/metadata_ops_migration_tests.blood#metadata cache: degrades to memory when IndexedDB is unavailable and keeps legacy drafts readable",
+      "packages/state/metadata_ops_migration_tests.blood#metadata cache: clears the legacy payload on explicit removal so a later session cannot re-migrate it",
+      "packages/state/metadata_ops_migration_tests.blood#metadata cache: clears the legacy payload on explicit removal while IndexedDB is unavailable",
+      "packages/state/metadata_ops_migration_tests.blood#metadata cache: preserves unparsable and unknown-format legacy payloads across an explicit removal",
+      "packages/state/metadata_ops_migration_tests.blood#metadata cache: preserves a legacy payload rewritten while an explicit removal parsed it",
+      "packages/state/metadata_ops_migration_tests.blood#metadata cache: keeps a concurrent read from re-migrating bytes an explicit removal is clearing",
+      "packages/state/metadata_ops_migration_tests.blood#metadata cache: preserves newer legacy bytes when an explicit removal follows an interrupted migration",
+      "packages/state/metadata_ops_migration_tests.blood#metadata cache: resolves an explicit removal when legacy storage removal is unavailable",
+      "packages/state/metadata_ops_migration_tests.blood#metadata cache: resolves an explicit removal when legacy storage removal hits quota",
+      "packages/state/metadata_ops_migration_tests.blood#metadata cache: reports a quota write failure once and keeps serving memory",
+      "packages/state/metadata_ops_migration_tests.blood#metadata cache: does not strongly retain a retired projected catalog after quota degradation (WeakRef: true, false)"
+    ],
+    "suites": {
+      "src/renderer/state/browserMetadataCache.test.ts": {
+        "digest": "b4375585c8f4ff4a6ca977d2fef9ee3cdf9c65420cfe88502d59fa02493b501e",
+        "cases": [25, 26, 28]
+      }
+    }
+  },
+  "metadata-ops-browserMetadataCache-3-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/metadata_ops_cache.blood",
+      "packages/state/metadata_ops_cache_drain.blood",
+      "packages/state/metadata_ops_cache_legacy.blood",
+      "packages/state/metadata_ops_cache_session.blood",
+      "packages/protocol/metadata_ops_records.blood",
+      "packages/protocol/metadata_ops_projection.blood"
+    ],
+    "checks": [
+      "packages/state/metadata_ops_store_tests.blood#metadata cache: preserves an unknown future-format record and serves the session from memory",
+      "packages/state/metadata_ops_store_tests.blood#metadata cache: preserves a future-format record across a removal",
+      "packages/state/metadata_ops_store_tests.blood#metadata cache: preserves a future-format record when a write arrives before any read",
+      "packages/state/metadata_ops_store_tests.blood#metadata cache: does not cache values that are not Zustand persist payloads",
+      "packages/state/metadata_ops_store_tests.blood#metadata cache: bounds a snapshot over the record cap and preserves the active view and pinned panes",
+      "packages/state/metadata_ops_store_tests.blood#metadata cache: keeps composer drafts loadable when an oversized snapshot is truncated",
+      "packages/state/metadata_ops_store_tests.blood#metadata cache: keeps a non-projectable oversized snapshot in memory and reports once",
+      "packages/state/metadata_ops_store_tests.blood#metadata cache: bounds the aggregate cache across store names, not just per record",
+      "packages/state/metadata_ops_store_tests.blood#metadata cache: orders revisions across independent writers",
+      "packages/state/metadata_ops_store_tests.blood#metadata cache: rejects a delayed snapshot after another writer commits a newer revision (WeakRef: true, false)",
+      "packages/state/metadata_ops_store_tests.blood#metadata cache: keeps the newer in-memory snapshot when a disk read was already in flight",
+      "packages/state/metadata_ops_store_tests.blood#metadata cache: does not resurrect a removed record through a delayed disk read",
+      "packages/state/metadata_ops_store_tests.blood#metadata cache: fails fast when opening the cache is blocked by another connection",
+      "packages/state/metadata_ops_store_tests.blood#metadata cache: degrades instead of hanging when IndexedDB never answers, releasing a late connection",
+      "packages/state/metadata_ops_store_tests.blood#metadata cache: reads its own queued snapshot while a commit is still in flight",
+      "packages/state/metadata_ops_store_tests.blood#metadata cache: keeps the memory map free of removed values after a removal"
+    ],
+    "suites": {
+      "src/renderer/state/browserMetadataCache.test.ts": {
+        "digest": "b4375585c8f4ff4a6ca977d2fef9ee3cdf9c65420cfe88502d59fa02493b501e",
+        "cases": [29, 30, 31, 32, 33, 35, 36, 37, 38, 39, 40, 43, 44]
+      }
+    }
+  },
+  "metadata-ops-browserMetadataCache-3-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/state/metadata_ops_cache.blood",
+      "packages/state/metadata_ops_cache_drain.blood",
+      "packages/state/metadata_ops_cache_legacy.blood",
+      "packages/state/metadata_ops_cache_session.blood",
+      "packages/protocol/metadata_ops_records.blood",
+      "packages/protocol/metadata_ops_projection.blood"
+    ],
+    "checks": [
+      "packages/state/metadata_ops_store_tests.blood#metadata cache: preserves an unknown future-format record and serves the session from memory",
+      "packages/state/metadata_ops_store_tests.blood#metadata cache: preserves a future-format record across a removal",
+      "packages/state/metadata_ops_store_tests.blood#metadata cache: preserves a future-format record when a write arrives before any read",
+      "packages/state/metadata_ops_store_tests.blood#metadata cache: does not cache values that are not Zustand persist payloads",
+      "packages/state/metadata_ops_store_tests.blood#metadata cache: bounds a snapshot over the record cap and preserves the active view and pinned panes",
+      "packages/state/metadata_ops_store_tests.blood#metadata cache: keeps composer drafts loadable when an oversized snapshot is truncated",
+      "packages/state/metadata_ops_store_tests.blood#metadata cache: keeps a non-projectable oversized snapshot in memory and reports once",
+      "packages/state/metadata_ops_store_tests.blood#metadata cache: bounds the aggregate cache across store names, not just per record",
+      "packages/state/metadata_ops_store_tests.blood#metadata cache: orders revisions across independent writers",
+      "packages/state/metadata_ops_store_tests.blood#metadata cache: rejects a delayed snapshot after another writer commits a newer revision (WeakRef: true, false)",
+      "packages/state/metadata_ops_store_tests.blood#metadata cache: keeps the newer in-memory snapshot when a disk read was already in flight",
+      "packages/state/metadata_ops_store_tests.blood#metadata cache: does not resurrect a removed record through a delayed disk read",
+      "packages/state/metadata_ops_store_tests.blood#metadata cache: fails fast when opening the cache is blocked by another connection",
+      "packages/state/metadata_ops_store_tests.blood#metadata cache: degrades instead of hanging when IndexedDB never answers, releasing a late connection",
+      "packages/state/metadata_ops_store_tests.blood#metadata cache: reads its own queued snapshot while a commit is still in flight",
+      "packages/state/metadata_ops_store_tests.blood#metadata cache: keeps the memory map free of removed values after a removal"
+    ],
+    "suites": {
+      "src/renderer/state/browserMetadataCache.test.ts": {
+        "digest": "b4375585c8f4ff4a6ca977d2fef9ee3cdf9c65420cfe88502d59fa02493b501e",
+        "cases": [34, 41, 42]
+      }
+    }
+  },
+  "metadata-ops-browserMetadataCacheProjection-4-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/protocol/metadata_ops_projection.blood"],
+    "checks": [
+      "packages/protocol/metadata_ops_tests.blood#metadata projection: estimates size from the object graph without serializing it",
+      "packages/protocol/metadata_ops_tests.blood#metadata projection: reuses measured substructure sizes when a new root shares them",
+      "packages/protocol/metadata_ops_tests.blood#metadata projection: keeps the 8 MiB per-record cap",
+      "packages/protocol/metadata_ops_tests.blood#metadata projection: keeps a snapshot under the cap unchanged",
+      "packages/protocol/metadata_ops_tests.blood#metadata projection: drops the oldest threads while preserving projects, view, group layouts, and pinned panes",
+      "packages/protocol/metadata_ops_tests.blood#metadata projection: reports oversized when nothing can be dropped under the cap",
+      "packages/protocol/metadata_ops_tests.blood#metadata projection: pins keep-alive panes, pane layout leaves, and saved group layout panes",
+      "packages/protocol/metadata_ops_tests.blood#metadata projection: reports oversized when pinned panes alone exceed the cap"
+    ],
+    "suites": {
+      "src/renderer/state/browserMetadataCacheProjection.test.ts": {
+        "digest": "ace9ac10c3f2b8418f6b9e4b5a42f1d2ca559af6342312060d4bfc7b7a219f96",
+        "cases": [3, 6, 7, 8]
+      }
+    }
+  },
+  "metadata-ops-browserMetadataCacheProjection-4-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": ["packages/protocol/metadata_ops_projection.blood"],
+    "checks": [
+      "packages/protocol/metadata_ops_tests.blood#metadata projection: estimates size from the object graph without serializing it",
+      "packages/protocol/metadata_ops_tests.blood#metadata projection: reuses measured substructure sizes when a new root shares them",
+      "packages/protocol/metadata_ops_tests.blood#metadata projection: keeps the 8 MiB per-record cap",
+      "packages/protocol/metadata_ops_tests.blood#metadata projection: keeps a snapshot under the cap unchanged",
+      "packages/protocol/metadata_ops_tests.blood#metadata projection: drops the oldest threads while preserving projects, view, group layouts, and pinned panes",
+      "packages/protocol/metadata_ops_tests.blood#metadata projection: reports oversized when nothing can be dropped under the cap",
+      "packages/protocol/metadata_ops_tests.blood#metadata projection: pins keep-alive panes, pane layout leaves, and saved group layout panes",
+      "packages/protocol/metadata_ops_tests.blood#metadata projection: reports oversized when pinned panes alone exceed the cap"
+    ],
+    "suites": {
+      "src/renderer/state/browserMetadataCacheProjection.test.ts": {
+        "digest": "ace9ac10c3f2b8418f6b9e4b5a42f1d2ca559af6342312060d4bfc7b7a219f96",
+        "cases": [1, 2, 4, 5]
+      }
+    }
+  },
   "edit-actions-editContextMenu-1-covered": {
     "complete": true,
     "features": [],

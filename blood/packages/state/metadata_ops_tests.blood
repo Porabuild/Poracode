@@ -1,0 +1,288 @@
+namespace state
+
+test "metadata cache: coalesces a synchronous write burst into one commit of the latest snapshot" {
+    let scope = mops_test_scope("poracode-app-v2")
+    let h = mops_test_harness()
+    let store = MopsStore {}
+    let reqs: Vec<u64> = []
+    for i in 0..50 {
+        reqs.push(mops_h_write(mut h, scope, mops_snapshot("thread-${i}"), i + 1))
+    }
+    assert h.pending.is_empty()
+    mops_h_flush(mut h, mut store, scope)
+    let record = mops_test_record(store, scope)
+    assert record is .Some(_)
+    let .Some(saved) = record else { assert false; return }
+    assert saved.revision == 1
+    assert mops_json_same(saved.value, mops_snapshot("thread-49"))
+    for i in 0..49 { assert mops_h_write_status(h, reqs[i]) == .Some(.Superseded) }
+    assert mops_h_write_status(h, reqs[49]) == .Some(.Committed)
+    assert mops_h_reports(h) == 0
+}
+
+test "metadata cache: keeps at most one pending snapshot behind an in-flight commit" {
+    let scope = mops_test_scope("poracode-app-v2")
+    let h = mops_test_harness()
+    let store = MopsStore {}
+    let first = mops_h_write(mut h, scope, mops_snapshot("first"), 1)
+    mops_h_pump(mut h, scope)
+    assert mops_h_pending_count(h, .WriteRecord, scope) == 1
+    let second = mops_h_write(mut h, scope, mops_snapshot("second"), 2)
+    let third = mops_h_write(mut h, scope, mops_snapshot("third"), 3)
+    assert mops_h_write_status(h, second) == .Some(.Superseded)
+    assert metadata_ops_cache_stats(h.cache).queued_operations == 1
+    assert mops_h_pending_count(h, .WriteRecord, scope) == 1
+    assert mops_h_step_kind(mut h, mut store, .WriteRecord, scope)
+    assert mops_h_pending_count(h, .WriteRecord, scope) == 1
+    mops_h_flush(mut h, mut store, scope)
+    let record = mops_test_record(store, scope)
+    assert record is .Some(_)
+    let .Some(saved) = record else { assert false; return }
+    assert saved.revision == 2
+    assert mops_json_same(saved.value, mops_snapshot("third"))
+    assert mops_h_write_status(h, first) == .Some(.Committed)
+    assert mops_h_write_status(h, third) == .Some(.Committed)
+}
+
+test "metadata cache: dedupes exact state identities across fresh persist wrappers and hydration" {
+    let scope = mops_test_scope("poracode-app-v2")
+    let h = mops_test_harness()
+    let store = MopsStore {}
+    let value = mops_snapshot("stable")
+    let text = value.encode()
+    let first = mops_h_write(mut h, scope, value, 11)
+    mops_h_flush(mut h, mut store, scope)
+    assert mops_h_write_status(h, first) == .Some(.Committed)
+    let wrapper = mops_h_write(mut h, scope, value, 11)
+    assert mops_h_write_status(h, wrapper) == .Some(.Skipped)
+    assert h.pending.is_empty()
+    let record = mops_test_record(store, scope)
+    assert record is .Some(_)
+    let .Some(saved) = record else { assert false; return }
+    assert saved.revision == 1
+    assert saved.value.encode() == text
+
+    let reopened = mops_test_harness()
+    let read_req = mops_h_read(mut reopened, scope)
+    mops_h_flush(mut reopened, mut store, scope)
+    let read = mops_h_read_result(reopened, read_req)
+    assert read is .Some(_)
+    let .Some(hydrated) = read else { assert false; return }
+    assert hydrated.has_value && hydrated.value.encode() == text
+    let token = hydrated.identity
+    let hydrated_write = mops_h_write(mut reopened, scope, hydrated.value, token)
+    assert mops_h_write_status(reopened, hydrated_write) == .Some(.Skipped)
+    assert reopened.pending.is_empty()
+    let after_hydrate = mops_test_record(store, scope)
+    assert after_hydrate is .Some(_)
+    let .Some(after_record) = after_hydrate else { assert false; return }
+    assert after_record.revision == 1
+
+    // Equal contents with a different state identity must still commit.
+    let next = mops_h_write(mut reopened, scope, mops_snapshot("stable"), 12)
+    mops_h_flush(mut reopened, mut store, scope)
+    assert mops_h_write_status(reopened, next) == .Some(.Committed)
+    let committed = mops_test_record(store, scope)
+    assert committed is .Some(_)
+    let .Some(final_record) = committed else { assert false; return }
+    assert final_record.revision == 2
+    assert final_record.value.encode() == text
+}
+
+test "metadata cache: skips committed identity deduplication but keeps revisions when WeakRef is unavailable" {
+    let scope = mops_test_scope("poracode-app-v2")
+    let store = MopsStore {}
+    let h = mops_test_harness_options(MetadataOpsCacheOptions { identity_dedupe: false })
+    let value = mops_snapshot("stable")
+    let first = mops_h_write(mut h, scope, value, 11)
+    mops_h_flush(mut h, mut store, scope)
+    assert mops_h_write_status(h, first) == .Some(.Committed)
+    let second = mops_h_write(mut h, scope, mops_snapshot("stable"), 11)
+    mops_h_flush(mut h, mut store, scope)
+    assert mops_h_write_status(h, second) == .Some(.Committed)
+    let record2 = mops_test_record(store, scope)
+    assert record2 is .Some(_)
+    let .Some(saved2) = record2 else { assert false; return }
+    assert saved2.revision == 2
+
+    let reopened = mops_test_harness_options(MetadataOpsCacheOptions { identity_dedupe: false })
+    let read_req = mops_h_read(mut reopened, scope)
+    mops_h_flush(mut reopened, mut store, scope)
+    let read = mops_h_read_result(reopened, read_req)
+    assert read is .Some(_)
+    let .Some(hydrated) = read else { assert false; return }
+    assert hydrated.has_value
+    let third = mops_h_write(mut reopened, scope, hydrated.value, hydrated.identity)
+    mops_h_flush(mut reopened, mut store, scope)
+    assert mops_h_write_status(reopened, third) == .Some(.Committed)
+    let record3 = mops_test_record(store, scope)
+    assert record3 is .Some(_)
+    let .Some(saved3) = record3 else { assert false; return }
+    assert saved3.revision == 3
+    let reread = mops_h_read(mut reopened, scope)
+    let final_read = mops_h_read_result(reopened, reread)
+    assert final_read is .Some(_)
+    let .Some(result) = final_read else { assert false; return }
+    assert result.has_value && result.value.encode() == value.encode()
+}
+
+test "metadata cache: orders a removal after an in-flight commit and never resurrects the older snapshot" {
+    let scope = mops_test_scope("poracode-app-v2")
+    let h = mops_test_harness()
+    let store = MopsStore {}
+    let first = mops_h_write(mut h, scope, mops_snapshot("first"), 1)
+    mops_h_pump(mut h, scope)
+    assert mops_h_pending_count(h, .WriteRecord, scope) == 1
+    let removal = mops_h_remove(mut h, scope)
+    let later = mops_h_write(mut h, scope, mops_snapshot("later"), 3)
+    assert mops_h_step_kind(mut h, mut store, .WriteRecord, scope)
+    mops_h_flush(mut h, mut store, scope)
+    let record = mops_test_record(store, scope)
+    assert record is .Some(_)
+    let .Some(saved) = record else { assert false; return }
+    assert saved.revision == 1
+    assert mops_json_same(saved.value, mops_snapshot("later"))
+    assert mops_h_write_status(h, first) == .Some(.Committed)
+    assert mops_h_write_status(h, removal) == .Some(.Removed)
+    assert mops_h_write_status(h, later) == .Some(.Committed)
+
+    let reopened = mops_test_harness()
+    let read_req = mops_h_read(mut reopened, scope)
+    mops_h_flush(mut reopened, mut store, scope)
+    let read = mops_h_read_result(reopened, read_req)
+    assert read is .Some(_)
+    let .Some(hydrated) = read else { assert false; return }
+    assert hydrated.has_value && mops_json_same(hydrated.value, mops_snapshot("later"))
+}
+
+test "metadata cache: drops a queued snapshot when a removal arrives before it commits" {
+    let scope = mops_test_scope("poracode-app-v2")
+    let h = mops_test_harness()
+    let store = MopsStore {}
+    let dropped = mops_h_write(mut h, scope, mops_snapshot("dropped"), 1)
+    let removal = mops_h_remove(mut h, scope)
+    assert mops_h_write_status(h, dropped) == .Some(.Superseded)
+    mops_h_flush(mut h, mut store, scope)
+    assert mops_test_record(store, scope) is .None
+    assert mops_h_write_status(h, removal) == .Some(.Removed)
+    let after = mops_h_write(mut h, scope, mops_snapshot("after-removal"), 2)
+    mops_h_flush(mut h, mut store, scope)
+    let record = mops_test_record(store, scope)
+    assert record is .Some(_)
+    let .Some(saved) = record else { assert false; return }
+    assert saved.revision == 1
+    assert mops_json_same(saved.value, mops_snapshot("after-removal"))
+    assert mops_h_write_status(h, after) == .Some(.Committed)
+}
+
+test "metadata cache: settles a superseded queued snapshot while the commit ahead of it is stalled" {
+    let scope = mops_test_scope("poracode-app-v2")
+    let h = mops_test_harness()
+    let store = MopsStore {}
+    let first = mops_h_write(mut h, scope, mops_snapshot("first"), 1)
+    mops_h_pump(mut h, scope)
+    assert mops_h_pending_count(h, .WriteRecord, scope) == 1
+    let superseded = mops_h_write(mut h, scope, mops_snapshot("superseded"), 2)
+    let replacement = mops_h_write(mut h, scope, mops_snapshot("replacement"), 3)
+    assert mops_h_write_status(h, superseded) == .Some(.Superseded)
+    assert mops_h_write_status(h, replacement) is .None
+    assert mops_h_step_kind(mut h, mut store, .WriteRecord, scope)
+    mops_h_flush(mut h, mut store, scope)
+    let record = mops_test_record(store, scope)
+    assert record is .Some(_)
+    let .Some(saved) = record else { assert false; return }
+    assert saved.revision == 2
+    assert mops_json_same(saved.value, mops_snapshot("replacement"))
+    assert mops_h_write_status(h, first) == .Some(.Committed)
+    assert mops_h_write_status(h, replacement) == .Some(.Committed)
+}
+
+test "metadata cache: settles a dropped queued write and collapses consecutive removals during a stalled commit" {
+    let scope = mops_test_scope("poracode-app-v2")
+    let h = mops_test_harness()
+    let store = MopsStore {}
+    let first = mops_h_write(mut h, scope, mops_snapshot("first"), 1)
+    mops_h_pump(mut h, scope)
+    assert mops_h_pending_count(h, .WriteRecord, scope) == 1
+    let dropped = mops_h_write(mut h, scope, mops_snapshot("dropped"), 2)
+    let first_removal = mops_h_remove(mut h, scope)
+    let second_removal = mops_h_remove(mut h, scope)
+    assert mops_h_write_status(h, dropped) == .Some(.Superseded)
+    assert mops_h_write_status(h, first_removal) == .Some(.Superseded)
+    assert mops_h_write_status(h, second_removal) is .None
+    assert mops_h_step_kind(mut h, mut store, .WriteRecord, scope)
+    mops_h_flush(mut h, mut store, scope)
+    assert mops_test_record(store, scope) is .None
+    assert mops_h_write_status(h, first) == .Some(.Committed)
+    assert mops_h_write_status(h, second_removal) == .Some(.Removed)
+}
+
+test "metadata cache: recreates the record when removal superseded an in-flight identical commit (WeakRef: true, false)" {
+    for dedupe in [true, false] {
+        let scope = mops_test_scope("poracode-app-v2")
+        let h = mops_test_harness_options(MetadataOpsCacheOptions { identity_dedupe: dedupe })
+        let store = MopsStore {}
+        let value = mops_snapshot("inflight")
+        let write_req = mops_h_write(mut h, scope, value, 21)
+        mops_h_pump(mut h, scope)
+        assert mops_h_pending_count(h, .WriteRecord, scope) == 1
+        let removal = mops_h_remove(mut h, scope)
+        assert mops_h_step_kind(mut h, mut store, .WriteRecord, scope)
+        let committed = mops_test_record(store, scope)
+        assert committed is .Some(_)
+        mops_h_flush(mut h, mut store, scope)
+        assert mops_test_record(store, scope) is .None
+        assert mops_h_write_status(h, write_req) == .Some(.Committed)
+        assert mops_h_write_status(h, removal) == .Some(.Removed)
+        let again = mops_h_write(mut h, scope, value, 21)
+        mops_h_flush(mut h, mut store, scope)
+        assert mops_h_write_status(h, again) == .Some(.Committed)
+        let record = mops_test_record(store, scope)
+        assert record is .Some(_)
+        let .Some(saved) = record else { assert false; return }
+        assert saved.revision == 1
+        assert mops_json_same(saved.value, value)
+    }
+}
+
+test "metadata cache: commits an identical write issued while a removal is still committing" {
+    let scope = mops_test_scope("poracode-app-v2")
+    let h = mops_test_harness()
+    let store = MopsStore {}
+    let value = mops_snapshot("inflight")
+    let write_req = mops_h_write(mut h, scope, value, 31)
+    mops_h_pump(mut h, scope)
+    assert mops_h_pending_count(h, .WriteRecord, scope) == 1
+    let removal = mops_h_remove(mut h, scope)
+    assert mops_h_step_kind(mut h, mut store, .WriteRecord, scope)
+    // Write completed, delete for removal is now pending.
+    assert mops_h_pending_count(h, .DeleteRecord, scope) == 1
+    let rewrite = mops_h_write(mut h, scope, value, 31)
+    assert mops_h_write_status(h, rewrite) is .None
+    assert metadata_ops_cache_stats(h.cache).queued_operations == 1
+    mops_h_flush(mut h, mut store, scope)
+    assert mops_h_write_status(h, write_req) == .Some(.Committed)
+    assert mops_h_write_status(h, removal) == .Some(.Removed)
+    assert mops_h_write_status(h, rewrite) == .Some(.Committed)
+    let record = mops_test_record(store, scope)
+    assert record is .Some(_)
+    let .Some(saved) = record else { assert false; return }
+    assert saved.revision == 1
+    assert mops_json_same(saved.value, value)
+}
+
+test "metadata cache: hydrates the committed snapshot after a reopen" {
+    let scope = mops_test_scope("poracode-app-v2")
+    let h = mops_test_harness()
+    let store = MopsStore {}
+    let write_req = mops_h_write(mut h, scope, mops_snapshot("committed"), 1)
+    mops_h_flush(mut h, mut store, scope)
+    assert mops_h_write_status(h, write_req) == .Some(.Committed)
+    let reopened = mops_test_harness()
+    let read_req = mops_h_read(mut reopened, scope)
+    mops_h_flush(mut reopened, mut store, scope)
+    let read = mops_h_read_result(reopened, read_req)
+    assert read is .Some(_)
+    let .Some(hydrated) = read else { assert false; return }
+    assert hydrated.has_value && mops_json_same(hydrated.value, mops_snapshot("committed"))
+}

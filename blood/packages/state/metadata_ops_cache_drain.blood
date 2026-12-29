@@ -1,0 +1,333 @@
+/// Queue, drain, and durable read/write/delete completion logic for the
+/// metadata cache state machine.
+namespace state
+
+priv fn mops_internal_wait_index(cache: MetadataOpsCache, id: u64) -> Option<u64> {
+    for i in 0..cache.internal_waits.len() {
+        if cache.internal_waits[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn mops_find_pending_index(cache: MetadataOpsCache, effect_id: u64, kind: MetadataOpsPendingKind) -> Option<u64> {
+    for i in 0..cache.pending.len() {
+        if cache.pending[i].id == effect_id && cache.pending[i].kind == kind { return .Some(i) }
+    }
+    .None
+}
+
+priv fn mops_take_pending(mut cache: MetadataOpsCache, effect_id: u64, kind: MetadataOpsPendingKind) -> Option<MetadataOpsPending> {
+    let found = mops_find_pending_index(cache, effect_id, kind)
+    if found is .None { return .None }
+    let .Some(index) = found else { return .None }
+    let taken = cache.pending.try_remove(index)
+    if taken is .None { return .None }
+    taken
+}
+
+priv fn mops_active_id(cache: MetadataOpsCache, idx: u64) -> u64 {
+    if cache.slots[idx].active is .Some(op) { op.id } else { 0u64 }
+}
+
+priv fn mops_take_active(mut cache: MetadataOpsCache, idx: u64) -> Option<MetadataOpsOp> {
+    let taken: Option<MetadataOpsOp> = std.mem.replace(mut cache.slots[idx].active, .None)
+    taken
+}
+
+/// Settle one queued/active operation's waiters. Internal migration waiters
+/// resume their pending read; external callers receive a write settlement.
+priv fn mops_settle_waiters(
+    mut cache: MetadataOpsCache,
+    idx: u64,
+    waiters: Vec<u64>,
+    status: MetadataOpsWriteStatus,
+    mut out: MetadataOpsCacheOutput,
+) {
+    for i in 0..waiters.len() {
+        let id = waiters[i]
+        let internal = mops_internal_wait_index(cache, id)
+        if internal is .Some(found) {
+            let wait = cache.internal_waits.try_remove(found)
+            if wait is .Some(entry) {
+                mops_settle_migration_wait(mut cache, idx, entry, status, mut out)
+            }
+        } else {
+            mops_push_write_settlement(mut out, id, status)
+        }
+    }
+}
+
+/// Clear the active operation when it matches `op_id` and settle its waiters.
+/// Returns true when an operation was completed.
+priv fn mops_settle_active(
+    mut cache: MetadataOpsCache,
+    idx: u64,
+    op_id: u64,
+    status: MetadataOpsWriteStatus,
+    mut out: MetadataOpsCacheOutput,
+) -> bool {
+    if mops_active_id(cache, idx) != op_id { return false }
+    let taken = mops_take_active(mut cache, idx)
+    if taken is .None { return false }
+    let .Some(op) = taken else { return false }
+    mops_settle_waiters(mut cache, idx, op.waiters, status, mut out)
+    true
+}
+
+/// Queue an operation with the renderer's coalescing rules: a newer write
+/// replaces a queued write (settling old waiters immediately), and a removal
+/// drops a queued write and collapses consecutive removals.
+priv fn mops_enqueue_op(
+    mut cache: MetadataOpsCache,
+    idx: u64,
+    op: MetadataOpsOp,
+    mut out: MetadataOpsCacheOutput,
+) {
+    if op.kind == .Write {
+        let count = cache.slots[idx].queue.len()
+        if count > 0 && cache.slots[idx].queue[count - 1].kind == .Write {
+            let waiters = cache.slots[idx].queue[count - 1].waiters.clone()
+            cache.slots[idx].queue[count - 1].waiters.clear()
+            mops_settle_waiters(mut cache, idx, waiters, .Superseded, mut out)
+            cache.slots[idx].queue[count - 1].value = op.value.clone()
+            cache.slots[idx].queue[count - 1].state_id = op.state_id
+            if cache.slots[idx].queue[count - 1].migrated_from is .None && op.migrated_from is .Some(source) {
+                cache.slots[idx].queue[count - 1].migrated_from = .Some(source.clone())
+            }
+            if cache.slots[idx].queue[count - 1].migrated_fingerprint is .None &&
+                op.migrated_fingerprint is .Some(fingerprint) {
+                cache.slots[idx].queue[count - 1].migrated_fingerprint = .Some(fingerprint.clone())
+            }
+            for i in 0..op.waiters.len() {
+                cache.slots[idx].queue[count - 1].waiters.push(op.waiters[i])
+            }
+        } else {
+            cache.slots[idx].queue.push(op.clone())
+        }
+    } else {
+        let count = cache.slots[idx].queue.len()
+        if count > 0 && cache.slots[idx].queue[count - 1].kind == .Write {
+            let removed = cache.slots[idx].queue.try_remove(count - 1)
+            if removed is .Some(entry) {
+                mops_settle_waiters(mut cache, idx, entry.waiters, .Superseded, mut out)
+            }
+        }
+        let after_write = cache.slots[idx].queue.len()
+        if after_write > 0 && cache.slots[idx].queue[after_write - 1].kind == .Remove {
+            let removed = cache.slots[idx].queue.try_remove(after_write - 1)
+            if removed is .Some(entry) {
+                mops_settle_waiters(mut cache, idx, entry.waiters, .Superseded, mut out)
+            }
+        }
+        cache.slots[idx].queue.push(op.clone())
+    }
+    cache.slots[idx].busy = true
+    if !cache.slots[idx].draining {
+        cache.slots[idx].draining = true
+        out.scheduled.push(mops_slot_scope(cache, idx))
+    }
+}
+
+/// Drain queued operations until one needs an effect (returns with active set)
+/// or the queue is empty (clears busy and the drain flag).
+priv fn mops_drain_continue(mut cache: MetadataOpsCache, idx: u64, mut out: MetadataOpsCacheOutput) {
+    loop {
+        if cache.slots[idx].active.is_some() { return }
+        if cache.slots[idx].queue.is_empty() {
+            cache.slots[idx].draining = false
+            cache.slots[idx].busy = false
+            return
+        }
+        let next = cache.slots[idx].queue.try_remove(0)
+        if next is .None {
+            cache.slots[idx].draining = false
+            cache.slots[idx].busy = false
+            return
+        }
+        let .Some(op) = next else { return }
+        cache.slots[idx].active = .Some(move op)
+        let issued = mops_start_op(mut cache, idx, mut out)
+        if issued { return }
+    }
+}
+
+priv fn mops_start_op(mut cache: MetadataOpsCache, idx: u64, mut out: MetadataOpsCacheOutput) -> bool {
+    if cache.slots[idx].active.is_none() { return false }
+    let kind = if cache.slots[idx].active is .Some(op) { op.kind } else { return false }
+    if kind == .Write { return mops_start_write(mut cache, idx, mut out) }
+    mops_start_remove(mut cache, idx, mut out)
+}
+
+priv fn mops_start_write(mut cache: MetadataOpsCache, idx: u64, mut out: MetadataOpsCacheOutput) -> bool {
+    let op_id = mops_active_id(cache, idx)
+    let value = if cache.slots[idx].active is .Some(op) { op.value.clone() } else { return false }
+    let state_id = if cache.slots[idx].active is .Some(op) { op.state_id } else { 0u64 }
+    let migrated_from: Option<str> = if cache.slots[idx].active is .Some(op) { op.migrated_from.clone() } else { .None }
+    let migrated_fingerprint: Option<str> = if cache.slots[idx].active is .Some(op) { op.migrated_fingerprint.clone() } else { .None }
+    let host = cache.slots[idx].scope.host.clone()
+    if cache.slots[idx].frozen || mops_host_disabled(cache, host) || !cache.storage_available {
+        let _ = mops_settle_active(mut cache, idx, op_id, .MemoryOnly, mut out)
+        return false
+    }
+    let projection = protocol.metadata_ops_project_bounded_cache_value(value, cache.max_record_bytes)
+    if projection.kind == .Oversized {
+        mops_report_oversized(mut cache, idx, projection.bytes, mut out)
+        let _ = mops_settle_active(mut cache, idx, op_id, .MemoryOnly, mut out)
+        return false
+    }
+    let removal_at_start = cache.slots[idx].removal_generation
+    let expected_revision = cache.slots[idx].committed_revision
+    let scope_name = cache.slots[idx].scope.name.clone()
+    let input_opt = protocol.metadata_ops_record_write_input(
+        scope_name, projection, expected_revision, cache.max_total_bytes,
+        migrated_from, migrated_fingerprint)
+    if input_opt is .None {
+        let _ = mops_settle_active(mut cache, idx, op_id, .MemoryOnly, mut out)
+        return false
+    }
+    let .Some(input) = input_opt else { return false }
+    let scope = mops_slot_scope(cache, idx)
+    let pending = MetadataOpsPending {
+        kind: .WriteCommit,
+        op_id: op_id,
+        removal_at_start: removal_at_start,
+        state_id: state_id
+    }
+    let _ = mops_emit_effect(mut cache, scope, .WriteRecord, pending, input, "", mut out)
+    true
+}
+
+priv fn mops_start_remove(mut cache: MetadataOpsCache, idx: u64, mut out: MetadataOpsCacheOutput) -> bool {
+    let op_id = mops_active_id(cache, idx)
+    let scope = mops_slot_scope(cache, idx)
+    let host = scope.host.clone()
+    if mops_host_disabled(cache, host) || !cache.storage_available {
+        mops_report_unavailable(mut cache, host, mut out)
+        let pending = MetadataOpsPending {
+            kind: .RemoveLegacyRead,
+            op_id: op_id,
+            final_status: .MemoryOnly
+        }
+        let _ = mops_emit_effect(mut cache, scope, .ReadLegacy, pending,
+            protocol.MetadataOpsRecordWriteInput {}, "", mut out)
+        return true
+    }
+    let pending = MetadataOpsPending { kind: .DeleteCommit, op_id: op_id }
+    let _ = mops_emit_effect(mut cache, scope, .DeleteRecord, pending,
+        protocol.MetadataOpsRecordWriteInput {}, "", mut out)
+    true
+}
+
+/// Complete a durable write effect. Failure degrades to memory and reports
+/// once; a preserved future record freezes the slot; an over-budget write
+/// reports once; a removal generation change prevents this commit from
+/// reinstalling committed identity; a stale revision adopts the winner's
+/// revision without installing identity.
+pub fn metadata_ops_cache_complete_record_write(
+    mut cache: MetadataOpsCache,
+    effect_id: u64,
+    reply: protocol.MetadataOpsWriteReply,
+    failed: bool,
+    message: str,
+) -> MetadataOpsCacheOutput {
+    let out = MetadataOpsCacheOutput {}
+    let taken = mops_take_pending(mut cache, effect_id, .WriteCommit)
+    if taken is .None { return out }
+    let .Some(pending) = taken else { return out }
+    let slot = mops_slot_index(cache, pending.scope)
+    if slot is .None { return out }
+    let .Some(found) = slot else { return out }
+    let slot_idx = found
+    let op_id = pending.op_id
+    if failed || reply.kind == .Failed {
+        mops_disable_host(mut cache, pending.scope.host)
+        let detail = if message.is_empty() { "Unable to write the browser metadata cache." } else { message.clone() }
+        mops_report_degradation(mut cache, pending.scope.host, "write of browser metadata cache \"${pending.scope.name}\"", detail, mut out)
+        if mops_settle_active(mut cache, slot_idx, op_id, .MemoryOnly, mut out) {
+            mops_drain_continue(mut cache, slot_idx, mut out)
+        }
+        return out
+    }
+    if reply.kind == .Preserved {
+        cache.slots[slot_idx].frozen = true
+        if mops_settle_active(mut cache, slot_idx, op_id, .Preserved, mut out) {
+            mops_drain_continue(mut cache, slot_idx, mut out)
+        }
+        return out
+    }
+    if reply.kind == .OverBudget {
+        mops_report_over_budget(mut cache, slot_idx, reply.total_bytes, mut out)
+        if mops_settle_active(mut cache, slot_idx, op_id, .MemoryOnly, mut out) {
+            mops_drain_continue(mut cache, slot_idx, mut out)
+        }
+        return out
+    }
+    if cache.slots[slot_idx].removal_generation != pending.removal_at_start {
+        let status: MetadataOpsWriteStatus = if reply.kind == .Stale { .Stale } else { .Committed }
+        if mops_settle_active(mut cache, slot_idx, op_id, status, mut out) {
+            mops_drain_continue(mut cache, slot_idx, mut out)
+        }
+        return out
+    }
+    if reply.kind == .Stale {
+        cache.slots[slot_idx].committed_revision = reply.revision
+        cache.slots[slot_idx].committed_has_state = false
+        cache.slots[slot_idx].committed_state_id = 0
+        if mops_settle_active(mut cache, slot_idx, op_id, .Stale, mut out) {
+            mops_drain_continue(mut cache, slot_idx, mut out)
+        }
+        return out
+    }
+    cache.slots[slot_idx].committed_revision = reply.revision
+    if cache.identity_dedupe && pending.state_id != 0 {
+        cache.slots[slot_idx].committed_has_state = true
+        cache.slots[slot_idx].committed_state_id = pending.state_id
+    } else {
+        cache.slots[slot_idx].committed_has_state = false
+        cache.slots[slot_idx].committed_state_id = 0
+    }
+    if mops_settle_active(mut cache, slot_idx, op_id, .Committed, mut out) {
+        mops_drain_continue(mut cache, slot_idx, mut out)
+    }
+    out
+}
+
+/// Complete a durable delete effect. Future records stay frozen/preserved;
+/// successful delete clears committed metadata and runs legacy cleanup before
+/// the removal settles.
+pub fn metadata_ops_cache_complete_record_delete(
+    mut cache: MetadataOpsCache,
+    effect_id: u64,
+    reply: protocol.MetadataOpsDeleteReply,
+    failed: bool,
+    message: str,
+) -> MetadataOpsCacheOutput {
+    let out = MetadataOpsCacheOutput {}
+    let taken = mops_take_pending(mut cache, effect_id, .DeleteCommit)
+    if taken is .None { return out }
+    let .Some(pending) = taken else { return out }
+    let slot = mops_slot_index(cache, pending.scope)
+    if slot is .None { return out }
+    let .Some(found) = slot else { return out }
+    let slot_idx = found
+    if failed || reply.kind == .Failed {
+        mops_disable_host(mut cache, pending.scope.host)
+        let detail = if message.is_empty() { "Unable to delete the browser metadata cache." } else { message.clone() }
+        mops_report_degradation(mut cache, pending.scope.host, "removal of browser metadata cache \"${pending.scope.name}\"", detail, mut out)
+        mops_start_remove_legacy(mut cache, slot_idx, pending.op_id, .MemoryOnly, mut out)
+        return out
+    }
+    if reply.kind == .Preserved {
+        cache.slots[slot_idx].frozen = true
+        if mops_settle_active(mut cache, slot_idx, pending.op_id, .Preserved, mut out) {
+            mops_drain_continue(mut cache, slot_idx, mut out)
+        }
+        return out
+    }
+    cache.slots[slot_idx].frozen = false
+    cache.slots[slot_idx].committed_revision = 0
+    cache.slots[slot_idx].committed_has_state = false
+    cache.slots[slot_idx].committed_state_id = 0
+    mops_start_remove_legacy(mut cache, slot_idx, pending.op_id, .Removed, mut out)
+    out
+}
