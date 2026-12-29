@@ -54,7 +54,7 @@ export function BrandWordmark({
       <svg
         viewBox="0 0 24 100"
         aria-hidden="true"
-        className={`mx-[0.05em] inline-block h-[1em] w-[0.26em] overflow-visible align-baseline [filter:drop-shadow(0_0_6px_rgba(139,123,255,0.6))] ${
+        className={`mx-[0.05em] inline-block h-[1em] w-[0.26em] overflow-visible align-baseline ${
           pulse ? "pora-pulse" : ""
         }`}
       >
@@ -95,7 +95,7 @@ export function MonoLockup({ className }: { className?: string }) {
       <svg
         viewBox="0 0 24 100"
         aria-hidden="true"
-        className="mx-[0.05em] inline-block h-[1em] w-[0.26em] overflow-visible align-baseline [filter:drop-shadow(0_0_5px_rgba(139,123,255,0.6))]"
+        className="mx-[0.05em] inline-block h-[1em] w-[0.26em] overflow-visible align-baseline"
       >
         <circle cx="12" cy="92" r="9.5" fill="#8B7BFF" />
       </svg>
