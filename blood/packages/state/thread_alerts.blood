@@ -48,14 +48,15 @@ pub fn thread_alert(source:ContextRowsErrorDockState,catalog:Catalog) -> ThreadA
     let cut=raw.find(marker) ?? raw.len()
     let clean=raw[0..cut].clone().replace("\x00","")
     let details=if cut<raw.len() {raw[cut+marker.len()..raw.len()].clone().replace("\x00","")} else {""}
-    let summary=catalog.text(clean).to_owned()
+    let message=friendly_message(catalog,clean,details,"")
+    let summary=message.summary
     let warning=source.severity==.Some("warning")
     let first=summary.find("\n") ?? summary.len()
     let head=protocol.trim_js(summary[0..first])
     let end=alert_title_end(head)
     let title=if end>0 {head[0..end].clone()} else {catalog.text(if warning {"Warning"} else {"Error"}).to_owned()}
     let body=if end>0 {protocol.trim_js(head[end+1..head.len()])} else {head.clone()}
-    let full=if details.is_empty() {summary.clone()} else {"$summary\n$details"}
+    let full=if message.details.is_empty() {summary.clone()} else {"$summary\n${message.details}"}
     let expandable=full.contains("\n") || protocol.utf16_len(full)>120
     ThreadAlert {id:source.source_item_id.clone(),title,body,summary,expanded_text:full,warning,expandable}
 }

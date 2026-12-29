@@ -1,0 +1,386 @@
+namespace state
+
+priv fn ff_catalog() -> Catalog {
+    let messages = Map.new<str, str>()
+    messages.insert(
+        "Another client is running this thread. Stop that run before replacing the thread or sending more input.",
+        "Otro cliente está ejecutando este hilo.",
+    )
+    messages.insert(
+        "This agent does not support the selected model options. Choose different options and try again.",
+        "Elige otras opciones de modelo.",
+    )
+    messages.insert("The voice connection failed. Try again.", "La conexión de voz falló.")
+    messages.insert("Enter a valid absolute project path.", "Ruta de proyecto no válida.")
+    messages.insert(
+        "Too many remote requests are in progress. Try again in a moment.",
+        "Hay demasiadas solicitudes remotas en curso.",
+    )
+    messages.insert(
+        "The threads linked to this worktree changed. Refresh and try again.",
+        "Los hilos vinculados a este worktree cambiaron.",
+    )
+    messages.insert(
+        "The moved thread could not be read. Start the move again.",
+        "El hilo movido no se pudo leer.",
+    )
+    messages.insert(
+        r#"Profile "{profile}" needs account owner "{dependency}". Reassign its account before changing or removing the owner."#,
+        "Perfil {profile}: cuenta {dependency}",
+    )
+    messages.insert(
+        "Local changes need to be stashed before pulling from {branch}",
+        "Guarda los cambios antes de tirar de {branch}",
+    )
+    messages.insert(
+        "The changes are too large to move ({size}). Commit or ignore large files first.",
+        "Los cambios son demasiado grandes para moverlos ({size}).",
+    )
+    messages.insert(
+        "No free branch name is left for {branch}.",
+        "No queda un nombre de rama disponible para {branch}.",
+    )
+    messages.insert("Pre-commit hook failed", "Falló el hook de pre-commit")
+    messages.insert("{hook} hook failed", "Falló el hook {hook}")
+    messages.insert(
+        r#"Couldn't access the GitHub account "{login}". Run "gh auth login" and try again."#,
+        "No se pudo acceder a la cuenta GitHub {login}.",
+    )
+    messages.insert(
+        r#"None of the signed-in GitHub accounts can access {repository}. Run "gh auth login" with an account that can, or check the remote."#,
+        "Ninguna cuenta puede acceder a {repository}.",
+    )
+    messages.insert(
+        "The current GitHub account can't access {repository}, or it doesn't exist.",
+        "La cuenta actual no puede acceder a {repository}.",
+    )
+    messages.insert("The selected SDK profile requires {variable}.", "Falta {variable}.")
+    messages.insert(
+        "This {agent} version cannot use MCP servers, so this chat started without them: {servers}.",
+        "{agent}: {servers}",
+    )
+    messages.insert(
+        "{agent} reported authentication success, but Poracode could not verify it. Configure {agent} directly, then try again.",
+        "{agent} informó que la autenticación se realizó correctamente. Configura {agent} directamente.",
+    )
+    messages.insert(
+        "Poracode Helper is not ready yet (HTTP {status}).",
+        "Poracode Helper aún no está listo (HTTP {status}).",
+    )
+    messages.insert(
+        "Poracode SSH runtime manifest is missing or invalid: {path}",
+        "Manifiesto SSH no válido: {path}",
+    )
+    messages.insert(
+        "The remote host runs an incompatible Poracode Helper ({version}). Stop the remote helper, then reconnect to install this app's version.",
+        "Helper incompatible ({version}).",
+    )
+    let shared=Set.new<str>()
+    for key in messages.keys_view() {let _=shared.insert(key.clone())}
+    messages.insert("Send","Enviar")
+    Catalog {locale:"xx",messages:move messages,shared:move shared}
+}
+
+test "friendly message: static catalog sources localize and unknown prose stays byte exact" {
+    let catalog = ff_catalog()
+    let owned = friendly_message(
+        catalog,
+        "Another client is running this thread. Stop that run before replacing the thread or sending more input.",
+        "",
+        "",
+    )
+    assert owned.summary == "Otro cliente está ejecutando este hilo." && owned.details == ""
+
+    let unsupported = friendly_message(
+        catalog,
+        "This agent does not support the selected model options. Choose different options and try again.",
+        "raw detail",
+        "",
+    )
+    assert unsupported.summary == "Elige otras opciones de modelo." && unsupported.details == "raw detail"
+
+    let voice = friendly_message(catalog, "The voice connection failed. Try again.", "", "")
+    assert voice.summary == "La conexión de voz falló." && voice.details == ""
+
+    let unknown_raw = "plain  text\nwith quotes \"x\" and emoji \u{1F680}"
+    let unknown = friendly_message(catalog, unknown_raw, "line 1\nline 2", "")
+    assert unknown.summary == unknown_raw && unknown.details == "line 1\nline 2"
+
+    assert friendly_message(catalog,"Send","","").summary=="Send"
+    let plain = friendly_message(Catalog.source(), "something broke", "", "")
+    assert plain.summary == "something broke" && plain.details == ""
+
+    let split = friendly_message(
+        catalog,
+        "Git commit failed: stuff",
+        "stderr line 1\nstderr line 2",
+        "",
+    )
+    assert split.summary == "Git commit failed: stuff"
+    assert split.details == "stderr line 1\nstderr line 2"
+}
+
+test "friendly message: profile captures translate before single-pass interpolation" {
+    let catalog = ff_catalog()
+    let refusal = friendly_message(
+        catalog,
+        r#"Profile "Work" needs account owner "Owner". Reassign its account before changing or removing the owner."#,
+        "",
+        "",
+    )
+    assert refusal.summary == "Perfil Work: cuenta Owner" && refusal.details == ""
+
+    let tricky = friendly_message(
+        catalog,
+        r#"Profile "{dependency}" needs account owner "Owner". Reassign its account before changing or removing the owner."#,
+        "",
+        "",
+    )
+    assert tricky.summary == "Perfil {dependency}: cuenta Owner" && tricky.details == ""
+}
+
+test "friendly message: remote codes win and preserve details fallback" {
+    let english = Catalog.source()
+    let path_summary = "A project path may not contain traversal segments."
+    let path = friendly_message(english, path_summary, "", "invalid_project_path")
+    assert path.summary == "Enter a valid absolute project path." && path.details == path_summary
+    let with_details = friendly_message(english, path_summary, "stack", "invalid_project_path")
+    assert with_details.summary == "Enter a valid absolute project path." && with_details.details == "stack"
+
+    let already = friendly_message(english, "Thread already exists.", "", "thread_already_exists")
+    assert already.summary == "Thread already exists." && already.details == ""
+
+    let catalog = ff_catalog()
+    let translated_path = friendly_message(catalog, path_summary, "", "invalid_project_path")
+    assert translated_path.summary == "Ruta de proyecto no válida." && translated_path.details == path_summary
+
+    let admission = "Too many active remote requests for this window."
+    let busy_english = friendly_message(english, admission, "", "overloaded")
+    assert busy_english.summary == "Too many remote requests are in progress. Try again in a moment."
+    assert busy_english.details == admission
+    for code in ["overloaded", "principal_busy", "host_busy", "settings_overloaded"] {
+        let result = friendly_message(catalog, admission, "", code)
+        assert result.summary == "Hay demasiadas solicitudes remotas en curso."
+        assert result.details == admission
+    }
+
+    let worktree = friendly_message(english, "stale worktree thread list", "", "worktree_threads_changed")
+    assert worktree.summary == "The threads linked to this worktree changed. Refresh and try again."
+    assert worktree.details == "stale worktree thread list"
+
+    for code in [
+        "thread_transfer_mismatch",
+        "thread_transfer_out_of_order",
+        "thread_transfer_incomplete",
+        "thread_transfer_chunk_too_large",
+    ] {
+        let translated = friendly_message(catalog, "wire detail", "", code)
+        assert translated.summary == "El hilo movido no se pudo leer." && translated.details == "wire detail"
+    }
+    let invalid_source = friendly_message(english, "wire detail", "", "thread_transfer_incomplete")
+    assert invalid_source.summary == "The moved thread could not be read. Start the move again."
+    assert invalid_source.details == "wire detail"
+}
+
+test "friendly message: helper and transport patterns map and preserve details" {
+    let english = Catalog.source()
+    let catalog = ff_catalog()
+    let unreachable = "Can't reach the remote server. Check that it is online, then reconnect it."
+
+    let fetch = friendly_message(english, "fetch failed", "stack", "")
+    assert fetch.summary == unreachable && fetch.details == "stack"
+    let refused = friendly_message(english, "connect ECONNREFUSED 127.0.0.1:39001", "", "")
+    assert refused.summary == unreachable && refused.details == ""
+    let trailing = friendly_message(english, "fetch failed\n", "", "")
+    assert trailing.summary == "fetch failed\n" && trailing.details == ""
+
+    let probe = friendly_message(english, "Poracode Helper probe returned HTTP 503.", "", "")
+    assert probe.summary == "Poracode Helper is not ready yet (HTTP 503)." && probe.details == ""
+    let translated_probe = friendly_message(
+        catalog,
+        "Poracode Helper probe returned HTTP 503.",
+        "stderr",
+        "",
+    )
+    assert translated_probe.summary == "Poracode Helper aún no está listo (HTTP 503)."
+    assert translated_probe.details == "stderr"
+
+    let start = friendly_message(
+        english,
+        "Poracode SSH requires Node 24.10 or newer on the remote host.",
+        "",
+        "",
+    )
+    assert start.summary == "Poracode Helper failed to start. Check that Node 24.10 or newer and npm are installed on the remote machine."
+    assert start.details == ""
+
+    let manifest_path = r"C:\Poracode\server.ssh-runtime-manifest.json"
+    let manifest_english = friendly_message(
+        english,
+        "Poracode SSH runtime manifest is missing or invalid: $manifest_path",
+        "",
+        "",
+    )
+    assert manifest_english.summary == "Poracode SSH runtime manifest is missing or invalid: $manifest_path"
+    let manifest = friendly_message(
+        catalog,
+        "Poracode SSH runtime manifest is missing or invalid: $manifest_path",
+        "",
+        "",
+    )
+    assert manifest.summary == "Manifiesto SSH no válido: $manifest_path" && manifest.details == ""
+
+    let incompatible = friendly_message(
+        catalog,
+        "The remote host runs an incompatible Poracode Helper (2.5).",
+        "",
+        "",
+    )
+    assert incompatible.summary == "Helper incompatible (2.5)." && incompatible.details == ""
+    let unknown = friendly_message(
+        catalog,
+        "The remote host runs an incompatible Poracode Helper (unterminated",
+        "",
+        "",
+    )
+    assert unknown.summary == "Helper incompatible (unknown)." && unknown.details == ""
+}
+
+test "friendly message: hook failures detect from details first and keep stderr exact" {
+    let english = Catalog.source()
+    let catalog = ff_catalog()
+    let husky_stderr = "running pre-commit\nhusky - pre-commit hook exited with code 1 (error)"
+    let husky = friendly_message(english, "Git commit failed: ...", husky_stderr, "")
+    assert husky.summary == "Pre-commit hook failed" && husky.details == husky_stderr
+    let translated = friendly_message(catalog, "Git commit failed: ...", husky_stderr, "")
+    assert translated.summary == "Falló el hook de pre-commit" && translated.details == husky_stderr
+
+    let bash_stderr = "/bin/bash: line 1: setSportsMaxSignals: command not found\n.husky/pre-commit: line 7: unexpected token"
+    let bash = friendly_message(english, "Git commit failed: bash exited 2", bash_stderr, "")
+    assert bash.summary == "Pre-commit hook failed" && bash.details == bash_stderr
+
+    let named_stderr = ".git/hooks/pre-push: line 2: bad"
+    let named = friendly_message(catalog, "Git commit failed: ...", named_stderr, "")
+    assert named.summary == "Falló el hook pre-push" && named.details == named_stderr
+
+    let precedence = friendly_message(
+        catalog,
+        "commit failed",
+        "hook script failed\n.husky/post-merge: line 1",
+        "",
+    )
+    assert precedence.summary == "Falló el hook post-merge"
+    assert precedence.details == "hook script failed\n.husky/post-merge: line 1"
+
+    let summary_hook = friendly_message(
+        catalog,
+        "husky - pre-push hook exited with code 1",
+        "",
+        "",
+    )
+    assert summary_hook.summary == "Falló el hook pre-push"
+    assert summary_hook.details == "husky - pre-push hook exited with code 1"
+
+    let unrelated = friendly_message(
+        catalog,
+        "Git commit failed: nothing to commit, working tree clean",
+        "",
+        "",
+    )
+    assert unrelated.summary == "Git commit failed: nothing to commit, working tree clean"
+    assert unrelated.details == ""
+}
+
+test "friendly message: ordered pattern replacements localize captured parameters" {
+    let english = Catalog.source()
+    let catalog = ff_catalog()
+
+    let unavailable = friendly_message(
+        catalog,
+        r#"Couldn't access the GitHub account "octocat". Run "gh auth login" and try again."#,
+        "",
+        "",
+    )
+    assert unavailable.summary == "No se pudo acceder a la cuenta GitHub octocat."
+    assert unavailable.details == ""
+
+    let no_access = friendly_message(
+        catalog,
+        r#"None of the signed-in GitHub accounts can access acme/app.js. Run "gh auth login" with an account that can, or check the remote."#,
+        "",
+        "",
+    )
+    assert no_access.summary == "Ninguna cuenta puede acceder a acme/app.js."
+
+    let current = friendly_message(
+        catalog,
+        "The current GitHub account can't access acme/app.js, or it doesn't exist.",
+        "",
+        "",
+    )
+    assert current.summary == "La cuenta actual no puede acceder a acme/app.js."
+    let graphql = friendly_message(
+        catalog,
+        "GraphQL: Could not resolve to a Repository with the name 'acme/app.js'.",
+        "",
+        "",
+    )
+    assert graphql.summary == current.summary
+
+    let sdk = friendly_message(catalog, "The selected SDK profile requires SAMPLE_KEY.", "", "")
+    assert sdk.summary == "Falta SAMPLE_KEY." && sdk.details == ""
+
+    let mcp = friendly_message(
+        catalog,
+        "This Agent version cannot use MCP servers, so this chat started without them: docs, poracode.",
+        "",
+        "",
+    )
+    assert mcp.summary == "Agent: docs, poracode"
+
+    let acp = friendly_message(
+        catalog,
+        "My ACP reported authentication success, but Poracode could not verify it. Configure My ACP directly, then try again.",
+        "",
+        "",
+    )
+    assert acp.summary == "My ACP informó que la autenticación se realizó correctamente. Configura My ACP directamente."
+
+    let pull_text = "Git pull failed: Command failed: git pull --no-rebase origin\nYour local changes would be overwritten by merge"
+    let pull_english = friendly_message(english, pull_text, "", "")
+    assert pull_english.summary == "Local changes need to be stashed before pulling from origin"
+    let pull = friendly_message(catalog, pull_text, "pull details", "")
+    assert pull.summary == "Guarda los cambios antes de tirar de origin" && pull.details == "pull details"
+
+    let switched = friendly_message(
+        english,
+        "Git switch failed: Your local changes would be overwritten by checkout",
+        "",
+        "",
+    )
+    assert switched.summary == "Cannot switch branches — commit or stash your changes first"
+    assert switched.details == ""
+
+    let conflict = friendly_message(english, "CONFLICT (content): Merge conflict in src/x.ts", "", "")
+    assert conflict.summary == "Merge has conflicts" && conflict.details == ""
+    let not_merged = friendly_message(english, "error: The branch 'topic' is not fully merged.", "", "")
+    assert not_merged.summary == "Merge failed" && not_merged.details == ""
+
+    let too_large = friendly_message(
+        catalog,
+        "The changes are too large to move (600 MB). Commit or ignore large files first.",
+        "",
+        "thread_transfer_too_large",
+    )
+    assert too_large.summary == "Los cambios son demasiado grandes para moverlos (600 MB)."
+    assert too_large.details == ""
+
+    let branch = friendly_message(
+        catalog,
+        "No free branch name is left for feat.",
+        "",
+        "thread_transfer_failed",
+    )
+    assert branch.summary == "No queda un nombre de rama disponible para feat."
+    assert branch.details == ""
+}

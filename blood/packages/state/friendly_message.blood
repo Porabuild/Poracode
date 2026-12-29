@@ -1,0 +1,89 @@
+namespace state
+
+/// A localized error summary paired with the exact details block to disclose.
+pub struct FriendlyMessage {
+    pub summary: str = ""
+    pub details: str = ""
+}
+
+priv fn friendly_placeholder_at(template: str, at: u64, name: str) -> bool {
+    if name.is_empty() { return false }
+    let end = at + name.len() + 2
+    if end > template.len() { return false }
+    if template.byte(at) != 123u8 || template.byte(end - 1) != 125u8 { return false }
+    template[at + 1..end - 1] == name
+}
+
+// Substitute only placeholders present in the translated template. Values are
+// appended verbatim, so a value that looks like another placeholder is never
+// interpreted a second time.
+priv fn friendly_match_text(catalog:Catalog,found:protocol.FriendlyMatch) -> str {
+    let template=catalog.text(found.msgid).to_owned()
+    let has_first = !found.param1.is_empty()
+    let has_second = !found.param2.is_empty()
+    if !has_first && !has_second { return move template }
+    let out = std.bytes.Bytes.with_capacity(template.len())
+    let i: u64 = 0
+    while i < template.len() {
+        if template.byte(i) == 123u8 {
+            if has_first && friendly_placeholder_at(template, i, found.param1) {
+                out.push_str(found.value1)
+                i += found.param1.len() + 2
+                continue
+            }
+            if has_second && friendly_placeholder_at(template, i, found.param2) {
+                out.push_str(found.value2)
+                i += found.param2.len() + 2
+                continue
+            }
+        }
+        out.push_byte(template.byte(i))
+        i += 1
+    }
+    std.bytes.Bytes.into_str(move out) ?? template
+}
+
+priv fn friendly_exact_text(catalog: Catalog, source: str) -> str {
+    if catalog.shared.contains(source) {return catalog.text(source).to_owned()}
+    source.clone()
+}
+
+/// Turn already-unwrapped, sentinel-split host error text into a localized
+/// summary and exact details block, matching `friendlyErrorWithDetail`.
+pub fn friendly_message(
+    catalog: Catalog,
+    summary: str,
+    details: str,
+    code: str,
+) -> FriendlyMessage {
+    if protocol.friendly_remote_match(code) is .Some(found) {
+        let localized = friendly_match_text(catalog, found)
+        let kept_details = if !details.is_empty() { details.clone() }
+            else if summary == localized { "" }
+            else { summary.clone() }
+        return FriendlyMessage { summary: localized, details: kept_details }
+    }
+
+    let hook_match: Option<protocol.FriendlyMatch> = if details.is_empty() {
+        protocol.friendly_hook_match(summary)
+    } else {
+        protocol.friendly_hook_match(details)
+    }
+    if hook_match is .Some(found) {
+        let localized = friendly_match_text(catalog, found)
+        let kept_details = if details.is_empty() { summary.clone() } else { details.clone() }
+        return FriendlyMessage { summary: localized, details: kept_details }
+    }
+
+    if protocol.friendly_pattern_match(summary) is .Some(found) {
+        return FriendlyMessage {
+            summary: friendly_match_text(catalog, found),
+            details: details.clone(),
+        }
+    }
+
+    FriendlyMessage {
+        summary: friendly_exact_text(catalog, summary),
+        details: details.clone(),
+    }
+}

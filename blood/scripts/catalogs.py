@@ -7,6 +7,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import re
+import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = ROOT.parent
@@ -58,6 +59,10 @@ def messages(path):
 def compiled():
     languages = supported()
     data = {}
+    # Only exact shared sources are eligible for automatic translation.
+    # A provider's own prose must not be looked up among unrelated UI keys.
+    shared = json.loads(subprocess.check_output(
+        ["node", str(ROOT / "scripts/error-messages.mjs"), "--catalog"], cwd=REPO))
     keys = None
     for language in languages:
         catalog = messages(PO / language / "messages.po")
@@ -65,7 +70,9 @@ def compiled():
             keys = set(catalog)
         if keys != set(catalog):
             raise ValueError(f"{language}: {len(keys-set(catalog))} missing, {len(set(catalog)-keys)} extra keys")
-        payload = {"format": 1, "locale": language, "messages": catalog}
+        if not set(shared).issubset(keys):
+            raise ValueError(f"{language}: unknown shared catalog message")
+        payload = {"format": 1, "locale": language, "messages": catalog, "shared": shared}
         data[language] = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
     return languages, keys, data
 

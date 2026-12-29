@@ -22,7 +22,12 @@ await test("the browser and native packages contain the same complete, localized
       const web = await readFile(new URL(file, base));
       assert.ok(web.equals(native));
       assert.equal(createHash("sha256").update(native).digest("hex"), entry.sha256);
-      const { messages } = JSON.parse(web);
+      const { messages, shared } = JSON.parse(web);
+      assert.equal(shared.length, 263);
+      assert.equal(new Set(shared).size, shared.length);
+      assert.ok(shared.every((key) => Object.hasOwn(messages, key)));
+      assert.ok(!shared.includes("Send"));
+      assert.ok(shared.includes("The voice connection failed. Try again."));
       assert.equal(Object.keys(messages).length, reference.keys);
       assert.ok(Object.values(messages).every((text) => text.length > 0));
       const page = await browser.newPage({

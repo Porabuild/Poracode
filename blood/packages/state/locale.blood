@@ -20,6 +20,7 @@ pub struct Catalog {
     pub thread_terminal:str="Thread mode: CLI"
     pub trusted_label:str="Trusted No prompts"
     pub default_permission_label:str="Default permissions Use config"
+    priv shared:Set<str> = Set.new<str>()
     priv messages: Map<str, str>
 }
 
@@ -44,6 +45,16 @@ pub fn Catalog.parse(value: str, expected: str) -> Catalog fails { protocol.Reje
     if entries.len() != MESSAGE_COUNT { fail .Invalid }
     // Menu headers are derived once when their localized catalog loads.
     let loaded=Catalog {locale:move locale,messages:move entries}
+    // Version 1 archives before the host labels were added are still
+    // readable. Absent membership leaves unrecognized host prose alone.
+    if root.get_field("shared")? is .Some(shared) {
+        let keys=shared
+        while keys.next_elem()? is .Some(item) {
+            let key=item.as_str()?
+            if !loaded.messages.contains(key) || !loaded.shared.insert(move key) {fail .Invalid}
+        }
+        if loaded.shared.len()!=protocol.FRIENDLY_CATALOG_COUNT {fail .Invalid}
+    }
     loaded.reasoning=std.text.upper(loaded.text("Reasoning").to_owned())
     loaded.trusted_label=join_caption(loaded,"Trusted","No prompts")
     loaded.default_permission_label=join_caption(loaded,"Default permissions","Use config")

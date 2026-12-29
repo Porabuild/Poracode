@@ -1,0 +1,230 @@
+namespace protocol
+
+priv fn ff_compiles(pattern: str, icase: bool) -> bool {
+    let _ = regex.compile_pcre_with(
+        pattern,
+        regex.PcreOptions { case_insensitive: icase },
+    ) catch { regex.Refused { .. } => return false }
+    true
+}
+
+priv fn ff_pattern(summary: str) -> FriendlyMatch {
+    let .Some(matched) = friendly_pattern_match(summary) else {
+        assert false
+        return FriendlyMatch {}
+    }
+    matched
+}
+
+priv fn ff_hook(text: str) -> FriendlyMatch {
+    let .Some(matched) = friendly_hook_match(text) else {
+        assert false
+        return FriendlyMatch {}
+    }
+    matched
+}
+
+test "friendly-message: generated tables cover catalog, patterns, hooks and remote codes" {
+    assert FRIENDLY_CATALOG_COUNT == 263u64
+    assert FRIENDLY_PATTERN_COUNT == 38u64
+    assert FRIENDLY_REMOTE_COUNT == 31u64
+    assert FRIENDLY_HOOK_PATTERN_COUNT == 3u64
+    assert friendly_pattern_at(FRIENDLY_PATTERN_COUNT).is_none()
+    assert friendly_remote_at(FRIENDLY_REMOTE_COUNT).is_none()
+    assert friendly_hook_pattern_at(FRIENDLY_HOOK_PATTERN_COUNT).is_none()
+
+    let index: u64 = 0
+    while index < FRIENDLY_PATTERN_COUNT {
+        let .Some(rule) = friendly_pattern_at(index) else { assert false; return }
+        assert ff_compiles(rule.regex, rule.case_insensitive)
+        if !rule.extract_regex.is_empty() { assert ff_compiles(rule.extract_regex, rule.extract_icase) }
+        if !rule.extract_regex2.is_empty() { assert ff_compiles(rule.extract_regex2, rule.extract_icase2) }
+        assert !rule.msgid.is_empty()
+        index += 1
+    }
+    index = 0
+    while index < FRIENDLY_HOOK_PATTERN_COUNT {
+        let .Some(rule) = friendly_hook_pattern_at(index) else { assert false; return }
+        assert ff_compiles(rule.regex, rule.case_insensitive)
+        index += 1
+    }
+    index = 0
+    while index < FRIENDLY_REMOTE_COUNT {
+        let .Some(entry) = friendly_remote_at(index) else { assert false; return }
+        assert !entry.code.is_empty() && !entry.msgid.is_empty()
+        let .Some(matched) = friendly_remote_match(entry.code) else { assert false; return }
+        assert matched.msgid == entry.msgid
+        index += 1
+    }
+    assert friendly_remote_match("").is_none()
+    assert friendly_remote_match("unmapped_code").is_none()
+    let .Some(traversal) = friendly_remote_match("invalid_project_path") else { assert false; return }
+    assert traversal.msgid == "Enter a valid absolute project path."
+}
+
+test "friendly pattern: GitHub, profile, SDK, MCP and ACP captures preserve source order" {
+    let account = ff_pattern(
+        "Couldn't access the GitHub account \"octocat\". Run \"gh auth login\" and try again.",
+    )
+    assert account.msgid == "Couldn't access the GitHub account \"{login}\". Run \"gh auth login\" and try again."
+    assert account.param1 == "login" && account.value1 == "octocat" && account.param2.is_empty()
+
+    let no_access = ff_pattern(
+        "None of the signed-in GitHub accounts can access acme/app.js. Run \"gh auth login\" with an account that can, or check the remote.",
+    )
+    assert no_access.msgid == "None of the signed-in GitHub accounts can access {repository}. Run \"gh auth login\" with an account that can, or check the remote."
+    assert no_access.param1 == "repository" && no_access.value1 == "acme/app.js"
+
+    let current = ff_pattern(
+        "The current GitHub account can't access acme/app.js, or it doesn't exist.",
+    )
+    assert current.msgid == "The current GitHub account can't access {repository}, or it doesn't exist."
+    assert current.value1 == "acme/app.js"
+
+    let graphql = ff_pattern(
+        "GraphQL: Could not resolve to a Repository with the name 'acme/app.js'.",
+    )
+    assert graphql.msgid == current.msgid && graphql.value1 == "acme/app.js"
+
+    let profile = ff_pattern(
+        "Profile \"Work\" needs account owner \"Owner\". Reassign its account before changing or removing the owner.",
+    )
+    assert profile.msgid == "Profile \"{profile}\" needs account owner \"{dependency}\". Reassign its account before changing or removing the owner."
+    assert profile.param1 == "profile" && profile.value1 == "Work"
+    assert profile.param2 == "dependency" && profile.value2 == "Owner"
+
+    let sdk = ff_pattern("The selected SDK profile requires SAMPLE_API_KEY.")
+    assert sdk.msgid == "The selected SDK profile requires {variable}."
+    assert sdk.param1 == "variable" && sdk.value1 == "SAMPLE_API_KEY"
+
+    let mcp = ff_pattern(
+        "This Agent version cannot use MCP servers, so this chat started without them: docs, poracode.",
+    )
+    assert mcp.msgid == "This {agent} version cannot use MCP servers, so this chat started without them: {servers}."
+    assert mcp.param1 == "agent" && mcp.value1 == "Agent"
+    assert mcp.param2 == "servers" && mcp.value2 == "docs, poracode"
+
+    let acp = ff_pattern(
+        "My ACP reported authentication success, but Poracode could not verify it. Configure My ACP directly, then try again.",
+    )
+    assert acp.msgid == "{agent} reported authentication success, but Poracode could not verify it. Configure {agent} directly, then try again."
+    assert acp.param1 == "agent" && acp.value1 == "My ACP"
+}
+
+test "friendly pattern: steer and follow-up queue rules keep exact catalog msgids" {
+    for (summary, msgid) in [
+        ("Steer was cancelled before the message was sent.", "Steer was cancelled before the message was sent."),
+        ("Steer was replaced by a newer message.", "Steer was replaced by a newer message."),
+        ("The replacement message could not be sent.", "The replacement message could not be sent."),
+        ("This thread is not ready for Steer.", "This thread is not ready for Steer."),
+        ("Queued follow-ups are only supported for chat threads.", "Queued follow-ups are only supported for chat threads."),
+        ("The thread session is not available for queued follow-ups.", "The thread session is not available for queued follow-ups."),
+        ("This thread does not support queued follow-ups.", "This thread does not support queued follow-ups."),
+        ("This queued follow-up changed. Reopen it before saving.", "This queued follow-up changed. Reopen it before saving."),
+        ("This queued follow-up is already being sent.", "This queued follow-up is already being sent."),
+    ] {
+        let matched = ff_pattern(summary)
+        assert matched.msgid == msgid
+        assert matched.param1.is_empty() && matched.param2.is_empty()
+    }
+    let queued = ff_pattern("Queued follow-up not found: job-7.")
+    assert queued.msgid == "Queued follow-up not found: {id}."
+    assert queued.param1 == "id" && queued.value1 == "job-7"
+}
+
+test "friendly pattern: git and transport patterns preserve precedence and captures" {
+    let pull = ff_pattern(
+        "Git pull failed: Command failed: git pull --no-rebase origin\nYour local changes would be overwritten by merge",
+    )
+    assert pull.msgid == "Local changes need to be stashed before pulling from {branch}"
+    assert pull.param1 == "branch" && pull.value1 == "origin"
+
+    let second = ff_pattern("git pull --ff-only upstream\nplease commit or stash before merge")
+    assert second.msgid == pull.msgid && second.value1 == "upstream"
+
+    let fallback = ff_pattern("cannot pull because changes need stash")
+    assert fallback.msgid == pull.msgid && fallback.value1 == "remote"
+
+    let switched = ff_pattern("Git switch failed: Your local changes would be overwritten by checkout")
+    assert switched.msgid == "Cannot switch branches — commit or stash your changes first"
+    assert switched.param1.is_empty()
+
+    assert ff_pattern("error: The branch 'topic' is not fully merged.").msgid == "Merge failed"
+    assert ff_pattern("CONFLICT (content): Merge conflict in src/x.ts").msgid == "Merge has conflicts"
+    assert ff_pattern("Merge conflict in README.md").msgid == "Merge has conflicts"
+
+    let unreachable = "Can't reach the remote server. Check that it is online, then reconnect it."
+    assert ff_pattern("fetch failed").msgid == unreachable
+    assert ff_pattern("Failed to fetch").msgid == unreachable
+    assert ff_pattern("connect ECONNREFUSED 127.0.0.1:39001").msgid == unreachable
+    assert friendly_pattern_match("fetch failed\n").is_none()
+}
+
+test "friendly pattern: remote helper rules capture status, path and version" {
+    assert ff_pattern("remote Poracode command returned no JSON result").msgid ==
+        "Poracode Helper returned an invalid response."
+    assert ff_pattern("Expected a Poracode Helper, but the endpoint is hosted by evil.example").msgid ==
+        "The SSH tunnel reached an incompatible Poracode server."
+    let probe = ff_pattern("Poracode Helper probe returned HTTP 503.")
+    assert probe.msgid == "Poracode Helper is not ready yet (HTTP {status})."
+    assert probe.param1 == "status" && probe.value1 == "503"
+    let manifest = ff_pattern(
+        "Poracode SSH runtime manifest is missing or invalid: C:\\Poracode\\server.ssh-runtime-manifest.json",
+    )
+    assert manifest.msgid == "Poracode SSH runtime manifest is missing or invalid: {path}"
+    assert manifest.param1 == "path" && manifest.value1 == "C:\\Poracode\\server.ssh-runtime-manifest.json"
+    assert ff_pattern("Timed out waiting for the SSH tunnel to reach Poracode Helper").msgid ==
+        "Timed out waiting for Poracode Helper."
+    assert ff_pattern("Poracode SSH requires Node 24.10 or newer on the remote host.").msgid ==
+        "Poracode Helper failed to start. Check that Node 24.10 or newer and npm are installed on the remote machine."
+    assert ff_pattern("The remote host has a Poracode Helper this client cannot verify.").msgid ==
+        "The remote host has a Poracode Helper this client cannot verify. Stop the remote helper, then reconnect."
+    assert ff_pattern("A Poracode Helper owns this connection but is not responding.").msgid ==
+        "A Poracode Helper owns this connection but is not responding. Stop the remote helper, then reconnect."
+    let incompatible = ff_pattern("The remote host runs an incompatible Poracode Helper (2.5).")
+    assert incompatible.msgid == "The remote host runs an incompatible Poracode Helper ({version}). Stop the remote helper, then reconnect to install this app's version."
+    assert incompatible.param1 == "version" && incompatible.value1 == "2.5"
+    let unknown_version = ff_pattern("The remote host runs an incompatible Poracode Helper (unterminated")
+    assert unknown_version.msgid == incompatible.msgid && unknown_version.value1 == "unknown"
+    assert ff_pattern("Another Poracode owner already holds this connection's data root.").msgid ==
+        "Another Poracode owner already holds this connection's data root. Stop it on the remote host, then reconnect."
+    assert ff_pattern("Another Poracode client is installing the remote runtime.").msgid ==
+        "Another Poracode client is preparing this connection. Try again in a moment."
+    assert ff_pattern("The remote helper did not stop within its shutdown window.").msgid ==
+        "The remote helper did not stop within its shutdown window and was left running. Stop it on the remote host, then try again."
+}
+
+test "friendly pattern: transfer rules capture size and branch without extra details" {
+    let too_large = ff_pattern(
+        "The changes are too large to move (600 MB). Commit or ignore large files first.",
+    )
+    assert too_large.msgid == "The changes are too large to move ({size}). Commit or ignore large files first."
+    assert too_large.param1 == "size" && too_large.value1 == "600 MB"
+    let branch = ff_pattern("No free branch name is left for feat.")
+    assert branch.msgid == "No free branch name is left for {branch}."
+    assert branch.param1 == "branch" && branch.value1 == "feat"
+    assert ff_pattern("No free branch name is left for .").value1 == ""
+}
+
+test "friendly pattern: hook detection follows husky, path and loose order" {
+    let husky = ff_hook("husky - pre-commit hook exited with code 1")
+    assert husky.msgid == "Pre-commit hook failed" && husky.param1.is_empty()
+
+    let named = ff_hook("husky - pre-push hook exited with code 1")
+    assert named.msgid == "{hook} hook failed"
+    assert named.param1 == "hook" && named.value1 == "pre-push"
+
+    let path = ff_hook(".husky/pre-push: line 7: unexpected token")
+    assert path.msgid == named.msgid && path.value1 == "pre-push"
+
+    let git_path = ff_hook("fatal: .git/hooks/post-checkout failed")
+    assert git_path.msgid == named.msgid && git_path.value1 == "post-checkout"
+
+    let path_precedence = ff_hook("hook failed\n.husky/post-merge: line 1")
+    assert path_precedence.msgid == named.msgid && path_precedence.value1 == "post-merge"
+
+    let loose = ff_hook("hook script exited with 2")
+    assert loose.msgid == "Pre-commit hook failed" && loose.param1.is_empty()
+    assert friendly_hook_match("").is_none()
+    assert friendly_hook_match("nothing like a hook here").is_none()
+}

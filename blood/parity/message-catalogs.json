@@ -6,80 +6,80 @@
     "en": {
       "source": "src/renderer/locales/en/messages.po",
       "keys": 5490,
-      "bytes": 368574,
-      "sha256": "644b9493b5a9fdcb9e923cb85d54a900fa23b56321ff8608bf6c71b2fd965505"
+      "bytes": 385061,
+      "sha256": "16afb75729dfa16f75b64bc119692ee9a22255253f01162513b6821db229aff7"
     },
     "es": {
       "source": "src/renderer/locales/es/messages.po",
       "keys": 5490,
-      "bytes": 408615,
-      "sha256": "c1de87093ac29bed4d2a5a800075299dc348799296cbedf54fe36ef4f84ab4c1"
+      "bytes": 425102,
+      "sha256": "5434ad09a1ee6bdff70d2b1985aba40f4a35c2cad1524aeb48fda6ac1a3d932d"
     },
     "ru": {
       "source": "src/renderer/locales/ru/messages.po",
       "keys": 5490,
-      "bytes": 547718,
-      "sha256": "0fca7a7f17a9925b54003371bc405929a36d112980fd263b752d8b9913c28e28"
+      "bytes": 564205,
+      "sha256": "f60564a23901bd1402b45c545130c6230848decf133abeca36515642a1df2395"
     },
     "uk": {
       "source": "src/renderer/locales/uk/messages.po",
       "keys": 5490,
-      "bytes": 543555,
-      "sha256": "1ac73916c276e7ae2e51eebdda7b7ea358898b90171b8e1ed4952a1472458e3a"
+      "bytes": 560042,
+      "sha256": "a92db05b6c0ba62fdde12e19495fa8344e8e044041c2285ef89e5df5cd59e62b"
     },
     "zh-CN": {
       "source": "src/renderer/locales/zh-CN/messages.po",
       "keys": 5490,
-      "bytes": 365998,
-      "sha256": "b84f9aacc9f2cef7d7d1fb4a88e0063ea8e97be2be50477f842641bfd7efc591"
+      "bytes": 382485,
+      "sha256": "8e054fc667ad4e727747f2a57026479c30d35f03b8425edc1cec45236e5f8d06"
     },
     "ja": {
       "source": "src/renderer/locales/ja/messages.po",
       "keys": 5490,
-      "bytes": 471242,
-      "sha256": "b5456458c850e4a850d0c7092c0857a48e1f231dc38229ea6a1a4fb68c83fb14"
+      "bytes": 487729,
+      "sha256": "51b7a4c742d33b68b36a2d49e5571a669a13400663e123b325902af28cbf68a8"
     },
     "pt-BR": {
       "source": "src/renderer/locales/pt-BR/messages.po",
       "keys": 5490,
-      "bytes": 406475,
-      "sha256": "1feed37fb21cafdd8096516425b972c4d7b0f10308d88695395204a9b079b5ae"
+      "bytes": 422962,
+      "sha256": "4133b6c01adf4b65b809668b9e697b9c94b4ec39be90433964bf729f11736724"
     },
     "de": {
       "source": "src/renderer/locales/de/messages.po",
       "keys": 5490,
-      "bytes": 415456,
-      "sha256": "9ef8178df4dc08f6470e5f999a3d33883f90dac8d6cb274e4b1b54183fb59762"
+      "bytes": 431943,
+      "sha256": "37d8ddd453205731fec12c1f028e050baa11fc62b53c0ec66ab918d06f7cb857"
     },
     "fr": {
       "source": "src/renderer/locales/fr/messages.po",
       "keys": 5490,
-      "bytes": 425008,
-      "sha256": "163ac5c87d62351521bbaebccf53e122fc9d27fa716fe8609fe75bcaa1d7dbb5"
+      "bytes": 441495,
+      "sha256": "2778e18fd8c3589f6533a7bfc09cdc7fed7cdd8c8b46c63ce8cdc8ae0fe9209f"
     },
     "ko": {
       "source": "src/renderer/locales/ko/messages.po",
       "keys": 5490,
-      "bytes": 425737,
-      "sha256": "cb16f808216c4fabb7117a5a0c9e862b6cc3783f45ec145c22d72cc7720a30be"
+      "bytes": 442224,
+      "sha256": "202b7d5355323f2efbb9ee9ed0206aab1b171b86416a5c1a6a8a7a812e678d70"
     },
     "pl": {
       "source": "src/renderer/locales/pl/messages.po",
       "keys": 5490,
-      "bytes": 410520,
-      "sha256": "81658f3a18f2a284929f0d99f2ace92c1c2444aa0e5749757a786000b2713968"
+      "bytes": 427007,
+      "sha256": "6a9cb68c70d403978bc08c2c31acea4a235aeaa5071b9d983763bd75cc4b36e0"
     },
     "vi": {
       "source": "src/renderer/locales/vi/messages.po",
       "keys": 5490,
-      "bytes": 441658,
-      "sha256": "092ab282856272d33c40f3a95b7b1b2ecf2c67c42e8b28c3cab6168d867ec90a"
+      "bytes": 458145,
+      "sha256": "fe6a6365651713cd01be286b7d998be81ee9799447ce91ae1f97d4cf7cf5b43a"
     },
     "tr": {
       "source": "src/renderer/locales/tr/messages.po",
       "keys": 5490,
-      "bytes": 407711,
-      "sha256": "96af9c27f7b8f5154e310e662a17d7a257870cf577167a2a1cdaba522e893be4"
+      "bytes": 424198,
+      "sha256": "a370daf8849642715037a28e2098b40fa188f9917f86a740250fde2428a330cf"
     }
   }
 }

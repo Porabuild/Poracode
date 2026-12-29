@@ -59,7 +59,8 @@ def domains():
     subprocess.run([sys.executable,str(ROOT / "scripts/icons.py"),"--check"],cwd=REPO,check=True)
     for script in ("defaults.mjs", "zone-data.mjs", "case-ranges.mjs", "status-policies.mjs"):
         subprocess.run(["node", str(ROOT / "scripts" / script)], cwd=REPO, check=True, stdout=subprocess.DEVNULL)
-    subprocess.run(["node", str(ROOT / "scripts/settings-keys.mjs"), "--check"], cwd=REPO, check=True)
+    for script in ("settings-keys.mjs","error-messages.mjs"):
+        subprocess.run(["node", str(ROOT/"scripts"/script), "--check"], cwd=REPO, check=True)
     subprocess.run(["node", str(ROOT / "scripts/extract-theme-tokens.mjs"), "--check"],
                    cwd=REPO, check=True)
     subprocess.run([sys.executable, str(ROOT / "upstream/check.py")], cwd=REPO, check=True)

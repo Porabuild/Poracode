@@ -27,3 +27,26 @@ test "wrong locale, partial or future message catalogs never replace the active 
     let c = Catalog.source()
     assert c.text("New thread") == "New thread"
 }
+
+test "older format-one catalogs still load while invalid shared-message projections are rejected" {
+    let source="{\"format\":1,\"locale\":\"de\",\"messages\":{"
+    for i in 0..MESSAGE_COUNT {
+        if i!=0 {source.push(",")}
+        source.push("\"key-$i\":\"text-$i\"")
+    }
+    source.push("}")
+    let previous=source.clone()
+    previous.push("}")
+    let active=Catalog.parse(previous,"de")?
+    assert active.text("key-0")=="text-0"
+    assert friendly_message(active,"key-0","","").summary=="key-0"
+    for raw in ["[]","[\"key-0\",\"key-0\"]","[\"unknown\"]","true"] {
+        let invalid=source.clone()
+        invalid.push(",\"shared\":")
+        invalid.push(raw)
+        invalid.push("}")
+        let rejected:Option<Catalog> = try Catalog.parse(invalid,"de")
+        assert rejected.is_none()
+        assert active.text("key-0")=="text-0"
+    }
+}
