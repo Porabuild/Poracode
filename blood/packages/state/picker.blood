@@ -92,22 +92,8 @@ pub fn Connection.refresh_picker(mut s: Connection) fails { std.json.Bad } {
 }
 
 pub fn Connection.controls(c:Connection,choice:Selection) -> Option<view RuntimeSurface> from { c } {
-    if c.resolve(choice) is .Some(key) {
-        return .Some(c.providers[key.provider].surfaces[key.surface])
-    }
-    // A persisted model may no longer be selectable. The host can still
-    // declare this thread's permissions and modes for its runtime.
-    for i in 0..c.providers.len() {
-        let agent = c.providers[i]
-        if agent.kind != choice.provider || agent.distro != choice.distro ||
-            (!choice.environment.is_empty() && agent.environment!=choice.environment) { continue }
-        for j in 0..agent.surfaces.len() {
-            if agent.surfaces[j].presentation == choice.presentation && agent.surfaces[j].runtime == choice.runtime {
-                return .Some(c.providers[i].surfaces[j])
-            }
-        }
-    }
-    .None
+    let .Some(key)=c.control_key(choice) else {return .None}
+    .Some(c.providers[key.provider].surfaces[key.surface])
 }
 
 /// When a host has only one presentation its resolved surface takes

@@ -1,0 +1,40 @@
+namespace ui_app
+
+test "the retained model keeps the provider mark, effort menu and permissions without offering a fake model" {
+    for size in [390.0f32,768.0f32,1280.0f32] {
+        let model=provide {std.sys.Host} {permission_editor(.Browser,true)?}
+        model.page=.Conversation
+        let id=model.connection.workspace.threads[0].id.clone()
+        model.connection.workspace.threads[0].provider="custom"
+        model.connection.workspace.threads[0].presentation="gui"
+        model.connection.workspace.threads[0].config=r#"{"model":"previous"}"#
+        model.connection.timeline=state.Timeline.new(id,"seed")
+        model.connection.providers[0].surfaces[0].default_efforts=["low","high"]
+        model.connection.refresh_picker()?
+        model.composer.switch("thread:$id")
+        model.composer.current.selection=model.connection.workspace.threads[0].selection()
+        model.composer.expanded=true
+        let h=hero.scene.Harness.open<Model,Msg>(move model,size,844.0,true)
+        h.redraw()
+        let bar="surface/workspace/body/stage/compose/card/tools"
+        assert h.speak("$bar/model/action").contains("Select model")
+        assert h.speak("$bar/effort/action").contains("Effort and context")
+        assert h.find("$bar/permissions/action").is_some()
+        assert h.model.connection.resolve(h.model.composer.current.selection).is_none()
+        assert h.click("$bar/effort/action")
+        h.redraw()
+        let _=h.settle(200)
+        let options="surface/picker/place/panel/choices"
+        assert h.speak("$options/#0/pick/action").contains("Low")
+        assert h.speak("$options/#1/pick/action").contains("High")
+        assert h.click("$options/#1/pick/action")
+        h.redraw()
+        assert h.model.composer.current.selection.effort=="high" && h.model.composer.current.selection.model=="previous"
+        assert h.click("$bar/model/action")
+        h.redraw()
+        let _=h.settle(200)
+        assert h.speak("$options/pick/#0/option/action").contains("Basic")
+        assert h.speak("$options/pick/#1/option/action").contains("Other")
+        assert h.find("$options/pick/#2/option/action").is_none()
+    }
+}

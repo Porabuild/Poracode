@@ -1,0 +1,96 @@
+namespace state
+
+/// A host may retain the running model after it vanishes from the picker.
+/// Its runtime still owns the advertised permissions, modes and reasoning
+/// levels. A surface identity never invents a selectable model row.
+@derive(Copy,Eq)
+pub struct RuntimeKey {
+    pub provider:u64
+    pub surface:u64
+    pub choice:Option<u64> = .None
+    pub revision:u64
+    pub epoch:u64
+}
+
+pub fn Connection.runtime_for(c:Connection,slot:Slot) -> RuntimeKey {
+    RuntimeKey {provider:slot.provider,surface:slot.surface,revision:slot.revision,epoch:c.epoch,choice:.Some(slot.choice)}
+}
+
+@budget(max_heap_allocs:0)
+pub fn Connection.control_key(c:Connection,selection:Selection) -> Option<RuntimeKey> {
+    if c.resolve(selection) is .Some(key) {return .Some(c.runtime_for(key))}
+    if selection.provider.is_empty() {return .None}
+    for i in 0..c.providers.len() {
+        let agent=c.providers[i]
+        if agent.kind!=selection.provider || agent.distro!=selection.distro ||
+            (!selection.environment.is_empty() && agent.environment!=selection.environment) {continue}
+        for j in 0..agent.surfaces.len() {
+            let surface=agent.surfaces[j]
+            if surface.presentation==selection.presentation && surface.runtime==selection.runtime {
+                return .Some(RuntimeKey {provider:i,surface:j,revision:c.model_revision,epoch:c.epoch})
+            }
+        }
+    }
+    .None
+}
+
+/// A missing picker entry may only be retained for that same live thread.
+/// Never offer an unavailable model as a new launch or a provider handoff.
+fn Connection.owns_runtime(c:Connection,selection:Selection,target:RuntimeKey) -> bool {
+    if c.phase!=.Live || c.awaiting_baseline() || c.control_key(selection)!=.Some(target) {return false}
+    let surface=c.providers[target.provider].surfaces[target.surface]
+    if !surface.installed {return false}
+    if target.choice.is_some() {return true}
+    if c.timeline.thread.is_empty() || selection.model.is_empty() || (selection.edits&EDIT_MODEL)!=0 {return false}
+    for row in c.workspace.threads {
+        if row.id!=c.timeline.thread {continue}
+        if row.provider!=selection.provider || row.presentation!=selection.presentation {return false}
+        let current=row.selection()
+        return current.model==selection.model && current.runtime==selection.runtime &&
+            current.distro==selection.distro
+    }
+    false
+}
+
+pub fn RuntimeSurface.reasoning(s:RuntimeSurface,key:RuntimeKey,model:str) -> view Vec<str> from {s} {
+    if key.choice is .Some(i) && i<s.choices.len() {return s.choices[i].efforts}
+    if s.model_efforts.get_view(model) is .Some(explicit) {return explicit}
+    s.default_efforts
+}
+
+pub fn RuntimeSurface.preferred_reasoning(s:RuntimeSurface,key:RuntimeKey) -> view str from {s} {
+    if key.choice is .Some(i) && i<s.choices.len() {return s.choices[i].preferred}
+    ""
+}
+
+pub fn Connection.select_reasoning(c:Connection,mut choice:Selection,key:RuntimeKey,index:u64) -> bool {
+    if !c.owns_runtime(choice,key) {return false}
+    let surface=c.providers[key.provider].surfaces[key.surface]
+    let values=surface.reasoning(key,choice.model)
+    if index>=values.len() || values.len()<2 {return false}
+    choice.effort=values[index].clone()
+    choice.edits=choice.edits|EDIT_EFFORT
+    true
+}
+
+pub fn Connection.select_mode(c:Connection,mut choice:Selection,key:RuntimeKey,index:u64) -> bool {
+    if !c.owns_runtime(choice,key) {return false}
+    let surface=c.providers[key.provider].surfaces[key.surface]
+    if index>=surface.modes.len() {return false}
+    choice.mode=surface.modes[index].clone()
+    choice.edits=choice.edits|EDIT_MODE
+    true
+}
+
+/// Check each edited axis against the same authoritative surface. Existing
+/// unedited values can remain in the stored config after an inventory update.
+fn Connection.accepts_retained_edits(c:Connection,value:Selection) -> bool {
+    if (value.edits & (EDIT_MODE|EDIT_EFFORT|EDIT_APPROVAL))!=value.edits {return false}
+    let .Some(key)=c.control_key(value) else {return false}
+    if !c.owns_runtime(value,key) {return false}
+    let surface=c.providers[key.provider].surfaces[key.surface]
+    if (value.edits & EDIT_APPROVAL)!=0 && !surface.accepts_permission(value.permission()) {return false}
+    if (value.edits & EDIT_MODE)!=0 && !surface.modes.contains(value.mode) {return false}
+    if (value.edits & EDIT_EFFORT)!=0 && !surface.reasoning(key,value.model).contains(value.effort) {return false}
+    true
+}

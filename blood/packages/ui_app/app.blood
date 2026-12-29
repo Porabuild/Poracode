@@ -76,11 +76,11 @@ pub enum Msg {
     ChatMode { chat: bool, revision:u64 }
     PresentationTab
     DismissSelectionError
-    Permission {slot:state.Slot,index:u64}
-    Sandbox {slot:state.Slot,index:u64}
-    PermissionPair {slot:state.Slot,expected:state.PermissionPair}
-    Effort { index: u64 }
-    Mode { index: u64 }
+    Permission {slot:state.RuntimeKey,index:u64}
+    Sandbox {slot:state.RuntimeKey,index:u64}
+    PermissionPair {slot:state.RuntimeKey,expected:state.PermissionPair}
+    Effort { target:state.RuntimeKey,index:u64 }
+    Mode { target:state.RuntimeKey,index:u64 }
     Retry
     ProjectChoice {index:u64,revision:u64}
     NewThread
@@ -605,18 +605,18 @@ impl ui.App<Msg> for Model {
             }
             .PermissionPair {slot,expected}=>{
                 if s.composer.menu==.Permissions || (expected==.Trusted && s.can_edit()) {
-                    if s.connection.switch_pair(mut s.composer.current.selection,slot,expected) {s.remember_draft_choice()}
+                    if s.connection.set_runtime_pair(mut s.composer.current.selection,slot,expected) {s.remember_draft_choice()}
                 }
                 s.composer.menu=.Closed
             }
             .Sandbox {slot,index}=>if s.composer.menu==.Permissions {
-                if s.connection.pick_sandbox(mut s.composer.current.selection,slot,index) {s.remember_draft_choice()}
+                if s.connection.set_runtime_sandbox(mut s.composer.current.selection,slot,index) {s.remember_draft_choice()}
                 s.composer.menu=.Closed
             }
             .Permission {slot,index}=>{
                 let available=s.composer.menu==.Permissions
                 if available || s.can_edit() {
-                    if s.connection.pick_permission(mut s.composer.current.selection,slot,index) {s.remember_draft_choice()}
+                    if s.connection.set_runtime_permission(mut s.composer.current.selection,slot,index) {s.remember_draft_choice()}
                 }
                 s.composer.menu=.Closed
             }
@@ -626,25 +626,15 @@ impl ui.App<Msg> for Model {
                 if s.switch_presentation(chat,s.connection.model_revision) {cmds.focus(presentation_tab_id(chat))}
             }
             .ChatMode {chat,revision}=>{let _=s.switch_presentation(chat,revision)}
-            .Effort(index) | .Mode(index) => {
-                if s.connection.resolve(s.composer.current.selection) is .Some(slot) {
-                    let surface = s.connection.providers[slot.provider].surfaces[slot.surface]
-                    if s.composer.menu == .Mode {
-                        if index < surface.modes.len() {
-                            s.composer.current.selection.mode = surface.modes[index].clone()
-                            s.remember_draft_choice()
-                            s.composer.current.selection.edits = s.composer.current.selection.edits | state.EDIT_MODE
-                        }
-                    } else {
-                        let values = surface.choices[slot.choice].efforts
-                        if index < values.len() {
-                            s.composer.current.selection.effort = values[index].clone()
-                            s.remember_draft_choice()
-                            s.composer.current.selection.edits = s.composer.current.selection.edits | state.EDIT_EFFORT
-                        }
-                    }
-                }
-                s.composer.menu = .Closed
+            .Effort {target,index}=>{
+                if s.composer.menu==.Effort &&
+                    s.connection.select_reasoning(mut s.composer.current.selection,target,index) {s.remember_draft_choice()}
+                s.composer.menu=.Closed
+            }
+            .Mode {target,index}=>{
+                if s.composer.menu==.Mode &&
+                    s.connection.select_mode(mut s.composer.current.selection,target,index) {s.remember_draft_choice()}
+                s.composer.menu=.Closed
             }
             .ExpandRail => s.navigation.expanded_overlay = true
             .Navigate(menu) => {

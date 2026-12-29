@@ -3,14 +3,16 @@ namespace ui_app
 fn mode_controls(s: Model, mut v: ui.View<Msg>, width: f32) {
     let t = page_theme(s)
     let selection = s.composer.current.selection
-    let slot = s.connection.resolve(selection)
+    let slot = s.connection.control_key(selection)
     let phone=compact(s.surface,v.width())
     let side=if phone {32.0f32} else {36.0f32}
     let compact = width < 525.0
     let button = ActionStyle { center: true, height:side, trailing: .Some(.ChevronDown), inset: 5.0 }
     if slot is .Some(key) {
         let surface = s.connection.providers[key.provider].surfaces[key.surface]
-        let choice = surface.choices[key.choice]
+        let label:view str=if key.choice is .Some(i) {surface.choices[i].label} else {selection.model}
+        let levels=surface.reasoning(key,selection.model)
+        let efforts=levels.len()>1
         let permission=!surface.policies.is_empty() || !surface.sandboxes.is_empty()
         let modes=!surface.modes.is_empty() && (!permission || !s.media.available || !s.connection.can_plan(selection) ||
             (surface.modes.any {id=>id!="agent" && id!="plan"}))
@@ -19,20 +21,20 @@ fn mode_controls(s: Model, mut v: ui.View<Msg>, width: f32) {
         let reserve=if phone {56.0f32} else {74.0f32}
         // Fit the model first, then the effort label. Long model names
         // collapse to the agent mark before any trailing control can clip.
-        let budget=width-reserve-extra-(if choice.efforts.is_empty() {0.0} else {side+4.0})
-        let natural = v.measure_text(choice.label, ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM})+(if phone {54.0f32} else {57.0f32})
+        let budget=width-reserve-extra-(if !efforts {0.0} else {side+4.0})
+        let natural = v.measure_text(label, ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM})+(if phone {54.0f32} else {57.0f32})
         let label_width=std.f32.clamp(natural,if phone {73.0} else {76.0},if compact {118.0} else {205.0})
         let narrow=budget<label_width
         let used=if narrow {side} else {label_width}
         let agent=s.connection.providers[key.provider]
-        action_with_leading(mut v, "model", s.catalog.text("Select model"), choice.label, t, ActionStyle {
+        action_with_leading(mut v, "model", s.catalog.text("Select model"), label, t, ActionStyle {
             width: if narrow {side} else { label_width }, label: !narrow
             trailing: if narrow { .None } else { .Some(.ChevronDown) }, active: s.composer.menu == .Models, ..button
         }, .Show(.Models)) {mut v=>agent_mark(s,mut v,"icon",agent.kind,15.0,t.foreground)}
-        if !choice.efforts.is_empty() {
-            let selected:view str=if selection.effort.is_empty() {choice.preferred} else {selection.effort}
-            let level=state.effort_indicator(choice.efforts.view_of(),selected)
-            let label=effort_name(s,selected)
+        if efforts {
+            let selected:view str=if selection.effort.is_empty() {surface.preferred_reasoning(key)} else {selection.effort}
+            let level=state.effort_indicator(levels.view_of(),selected)
+            let label=if selected.is_empty() {s.catalog.text("Options")} else {effort_name(s,selected)}
             let natural_effort=std.f32.max(87.0,v.measure_text(label,ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM})+56.0)
             // Reserve the send target, trailing gaps and card insets before
             // expanding the label. Narrow cards can fit short effort names.

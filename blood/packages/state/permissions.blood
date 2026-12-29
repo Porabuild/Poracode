@@ -3,7 +3,11 @@ namespace state
 /// The host can withdraw a policy or change its companion settings between
 /// presenting a choice and the operator accepting it. Refuse stale choices.
 pub fn Connection.pick_permission(c:Connection,mut selection:Selection,slot:Slot,index:u64) -> bool {
-    if c.phase!=.Live || c.resolve(selection)!=.Some(slot) {return false}
+    c.set_runtime_permission(mut selection,c.runtime_for(slot),index)
+}
+
+pub fn Connection.set_runtime_permission(c:Connection,mut selection:Selection,slot:RuntimeKey,index:u64) -> bool {
+    if !c.owns_runtime(selection,slot) {return false}
     let surface=c.providers[slot.provider].surfaces[slot.surface]
     if !surface.installed || index>=surface.approvals.len() ||
         surface.permission_pair(selection,c.show_all_permissions)!=.Separate {return false}
@@ -27,7 +31,11 @@ pub fn Connection.pick_permission(c:Connection,mut selection:Selection,slot:Slot
 /// Only explicit sandbox choices on a retained native policy can change
 /// this axis independently. Composite postures keep their companion data.
 pub fn Connection.pick_sandbox(c:Connection,mut choice:Selection,slot:Slot,index:u64) -> bool {
-    if c.phase!=.Live || c.resolve(choice)!=.Some(slot) {return false}
+    c.set_runtime_sandbox(mut choice,c.runtime_for(slot),index)
+}
+
+pub fn Connection.set_runtime_sandbox(c:Connection,mut choice:Selection,slot:RuntimeKey,index:u64) -> bool {
+    if !c.owns_runtime(choice,slot) {return false}
     let s=c.providers[slot.provider].surfaces[slot.surface]
     if !s.installed || index>=s.sandboxes.len() || s.permissions.kind(choice.approval)!=.Native ||
         s.permission_pair(choice,c.show_all_permissions)!=.Separate {return false}
@@ -86,7 +94,11 @@ pub fn RuntimeSurface.permission_pair(s:RuntimeSurface,choice:Selection,all:bool
 /// Only a current gesture, bound to this exact inventory and posture,
 /// can choose full access. Disabling it clears all three companion fields.
 pub fn Connection.switch_pair(c:Connection,mut choice:Selection,slot:Slot,expected:PermissionPair) -> bool {
-    if expected==.Separate || c.phase!=.Live || c.resolve(choice)!=.Some(slot) {return false}
+    c.set_runtime_pair(mut choice,c.runtime_for(slot),expected)
+}
+
+pub fn Connection.set_runtime_pair(c:Connection,mut choice:Selection,slot:RuntimeKey,expected:PermissionPair) -> bool {
+    if expected==.Separate || !c.owns_runtime(choice,slot) {return false}
     let s=c.providers[slot.provider].surfaces[slot.surface]
     if !s.installed || s.permission_pair(choice,c.show_all_permissions)!=expected {return false}
     let next=if expected==.Trusted {protocol.PermissionConfig {}} else {s.permissions.unrestricted_pair.clone()}

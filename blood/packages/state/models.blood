@@ -29,6 +29,8 @@ pub struct RuntimeSurface {
     pub policies: Vec<LabeledOption> = []
     pub sandboxes:Vec<LabeledOption> = []
     pub default_approval: str = ""
+    pub default_efforts: Vec<str> = []
+    pub model_efforts: Map<str,Vec<str>> = Map.new<str,Vec<str>>()
     pub modes: Vec<str>
     pub hidden: Vec<str>
     pub choices: Vec<ModelOption> = []
@@ -152,12 +154,24 @@ priv fn surface_for(source: std.json.Cursor, caps: std.json.Cursor, kind: str, m
         }
     }
     let rules=protocol.permission_rules(std.text.from_utf8_slice(caps.raw()?)??"",approvals)?
+    // Existing sessions can outlive an entry in the new-thread model
+    // picker. Preserve orphaned overrides, including an explicit empty list.
+    let model_efforts=Map.new<str,Vec<str>>()
+    if caps.opt_field("modelEfforts")? is .Some(sets) {
+        let map=sets
+        while map.next_field()? is .Some(entry) {
+            let model=entry.key_str()?
+            let values=entry.value.decode<Vec<str>>()?
+            model_efforts.insert(move model,move values)
+        }
+    }
     RuntimeSurface {
         permissions:move rules,sandboxes:move sandboxes,key: move key, runtime: variant.clone(), presentation: mode.clone()
         auth: source.str_or("authState", "unknown")?, installed: source.bool_or("installed", false)?
         label: caps.str_or("runtimeLabel", "")?, modes: strings(caps, "modes")?
         approvals:move approvals,policies:move policies,default_approval:caps.str_or("defaultApprovalPolicy","")?
         hidden: strings(caps, "defaultHiddenModels")?, choices: resolve_choices(caps, kind)?
+        model_efforts,default_efforts:strings(caps,"efforts")?
         input: caps.str_or("liveInputMode", "terminal")?, raw: std.text.from_utf8_slice(caps.raw()?) ?? ""
     }
 }
