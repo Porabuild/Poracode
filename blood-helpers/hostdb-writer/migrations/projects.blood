@@ -1,0 +1,194 @@
+namespace hostdb.migrations
+
+priv fn normalize_path(path: str, fold: bool, windows: bool) -> str {
+    let text = if windows { path.replace("\\", "/") } else { path.clone() }
+    let share = windows && text.starts_with("//") && !text.starts_with("///")
+    let out = if share { "/" } else { "" }
+    let from: u64 = 0
+    while from < text.len() {
+        let slash = std.bytes.find_byte(text, from, text.len(), 47)
+        let next = slash
+        while next < text.len() && text.byte(next) == 47 { next += 1 }
+        out.push(text[from..slash])
+        if next > slash { out.push("/") }
+        from = next
+    }
+    let drive = windows && out.len() == 3 && out.byte(1) == 58 && std.text.is_ascii_alpha(out.byte(0)) && out.ends_with("/")
+    let end = out.len()
+    if end > 1 && !drive { while end > 0 && out.byte(end - 1) == 47 { end -= 1 } }
+    if fold { hostdb.lowercase(out[0..end]) } else { out[0..end].clone() }
+}
+
+priv fn location_key(location: hostdb.J, fold_posix: bool) -> str {
+    let kind = location.str_at("kind") ?? ""
+    if kind == "wsl" {
+        let distro = hostdb.lowercase(hostdb.trim(location.str_at("distro") ?? ""))
+        return "wsl:$distro:${normalize_path(location.str_at("linuxPath") ?? "", false, false)}"
+    }
+    let fold = kind == "windows" || (kind == "posix" && fold_posix)
+    "$kind:${normalize_path(location.str_at("path") ?? "", fold, kind == "windows")}"
+}
+
+// Two projects with the same key show the same folder.
+pub fn project_identity(project: hostdb.J, fold_posix: bool) -> str {
+    let id = project.str_at("id") ?? ""
+    if hostdb.is_home(id) { return "home:$id" }
+    let location = if project.get("location") is .Some(v) { v.to_owned() } else { hostdb.J.object() }
+    let remote = if project.has("remoteServerId") { project.str_at("remoteServerId") } else { location.str_at("remoteServerId") }
+    "${remote ?? "local"}:${location_key(location, fold_posix && remote is .None)}"
+}
+
+priv fn age(project: hostdb.J) -> f64 { hostdb.parse_date_ms(project.str_at("createdAt") ?? "") ?? 1e308 * 10.0 }
+priv fn older(a: hostdb.J, b: hostdb.J) -> std.Ordering {
+    let left = age(a)
+    let right = age(b)
+    if left < right { return .Less }
+    if left > right { return .Greater }
+    std.text.cmp(a.str_at("id") ?? "", b.str_at("id") ?? "")
+}
+
+priv fn has_setting(value: Option<view hostdb.J>) -> bool {
+    let .Some(v) = value else { return false }
+    match v {
+        .Null => false,
+        .Str(s) => !hostdb.trim(s).is_empty(),
+        .Obj(m) => {
+            for child in m[0].values() { if has_setting(.Some(child)) { return true } }
+            false
+        },
+        .Arr(items) => {
+            for child in items { if has_setting(.Some(child)) { return true } }
+            false
+        },
+        .Bool(_) | .Int(_) | .Big(_) | .Real(_) => true
+    }
+}
+
+// Members of `over` win, but keep the places that `base` gave them.
+priv fn overlay(base: Option<view hostdb.J>, over: Option<view hostdb.J>) -> hostdb.J {
+    let merged = if base is .Some(b) { b.to_owned() } else { hostdb.J.object() }
+    if over is .Some(o) { for key in o.keys() { merged.set(key, o.copy_at(key)) } }
+    merged
+}
+
+@derive(Copy, Eq)
+priv enum EntryKey { Name, Id }
+priv fn entry_key(entry: hostdb.J, by: EntryKey) -> str {
+    if by == .Name { hostdb.lowercase(entry.str_at("name") ?? "") } else { entry.text_at("id") }
+}
+// The canonical entries, with the last of a repeated key, then the new ones.
+priv fn merge_entries(canonical: Option<[hostdb.J]>, duplicate: Option<[hostdb.J]>, by: EntryKey) -> Vec<hostdb.J> {
+    let found: Map<str, hostdb.J> = Map.new()
+    if canonical is .Some(items) { for item in items { found.insert(entry_key(item, by), item.clone()) } }
+    if duplicate is .Some(items) {
+        for item in items {
+            let key = entry_key(item, by)
+            if !found.contains(key) { found.insert(key, item.clone()) }
+        }
+    }
+    found.values()
+}
+
+priv fn merge_scripts(canonical: Option<view hostdb.J>, duplicate: Option<view hostdb.J>) -> hostdb.J {
+    let merged = overlay(duplicate, canonical)
+    let ours: hostdb.J = if canonical is .Some(v) { v.to_owned() } else { .Null }
+    let theirs: hostdb.J = if duplicate is .Some(v) { v.to_owned() } else { .Null }
+    merged.set("actions", .Arr(merge_entries(ours.array_at("actions"), theirs.array_at("actions"), .Id)))
+    for key in ["setupScript", "cleanupScript"] {
+        if !has_setting(ours.get(key)) && has_setting(theirs.get(key)) { merged.set(key, theirs.copy_at(key)) }
+    }
+    if ours.has("worktreeCopyPatterns") || theirs.has("worktreeCopyPatterns") {
+        let seen: Set<str> = Set.new()
+        let patterns: Vec<hostdb.J> = []
+        if ours.array_at("worktreeCopyPatterns") is .Some(items) {
+            for item in items { if seen.insert(item.script()) { patterns.push(item.clone()) } }
+        }
+        if theirs.array_at("worktreeCopyPatterns") is .Some(items) {
+            for item in items { if seen.insert(item.script()) { patterns.push(item.clone()) } }
+        }
+        merged.set("worktreeCopyPatterns", .Arr(patterns))
+    }
+    merged
+}
+
+priv fn merge_search(ours: Option<view hostdb.J>, theirs: Option<view hostdb.J>) -> hostdb.J {
+    let primary: hostdb.J = if ours is .Some(v) { v.to_owned() } else { .Null }
+    let fallback: hostdb.J = if theirs is .Some(v) { v.to_owned() } else { .Null }
+    let result = hostdb.J.object()
+    let ignore = if primary.has("useIgnoreFiles") { primary.copy_at("useIgnoreFiles") } else { fallback.copy_at("useIgnoreFiles") }
+    if !ignore.is_null() { result.set("useIgnoreFiles", ignore) }
+    let first = primary.object_at("exclude")
+    let second = fallback.object_at("exclude")
+    if first is .Some(_) || second is .Some(_) { result.set("exclude", overlay(second, first)) }
+    result
+}
+
+priv fn merge_projects(canonical: hostdb.J, duplicate: hostdb.J) -> hostdb.J {
+    let merged = canonical.clone()
+    for key in ["icon", "lastDraftConfig", "worktreeLocation", "worktreeBaseBranch", "pinnedBranches", "ghAccount", "workspaceId"] {
+        if !has_setting(merged.get(key)) && has_setting(duplicate.get(key)) { merged.set(key, duplicate.copy_at(key)) }
+    }
+    if merged.has("scripts") || duplicate.has("scripts") {
+        merged.set("scripts", merge_scripts(canonical.object_at("scripts"), duplicate.object_at("scripts")))
+    }
+    if merged.has("mcpServers") || duplicate.has("mcpServers") {
+        let servers = merge_entries(canonical.array_at("mcpServers"), duplicate.array_at("mcpServers"), .Name)
+        let owner = duplicate.str_at("id") ?? ""
+        let seen: Set<str> = Set.new()
+        let renamed: Vec<hostdb.J> = []
+        for server in servers {
+            let next = server.clone()
+            let old = server.text_at("id")
+            let id = old.clone()
+            let suffix: u64 = 0
+            while seen.contains(id) { id = "$owner:$old:$suffix"; suffix += 1 }
+            if id != old && next.is_object() { next.set_text("id", id) }
+            let _ = seen.insert(id)
+            renamed.push(next)
+        }
+        merged.set("mcpServers", .Arr(renamed))
+    }
+    if merged.has("pluginOverrides") || duplicate.has("pluginOverrides") {
+        merged.set("pluginOverrides", overlay(duplicate.object_at("pluginOverrides"), canonical.object_at("pluginOverrides")))
+    }
+    if merged.has("searchSettings") || duplicate.has("searchSettings") {
+        merged.set("searchSettings", merge_search(canonical.object_at("searchSettings"), duplicate.object_at("searchSettings")))
+    }
+    merged
+}
+
+// A project that goes away, and the one that takes its place.
+pub struct Rehomed { pub from: str, pub to: str }
+pub struct Deduplicated { pub projects: Vec<hostdb.J>, pub moved: Vec<Rehomed> }
+
+// Group projects by folder. The oldest one stays and takes missing settings
+// from the others.
+pub fn dedupe_projects(projects: [hostdb.J], fold_posix: bool) -> Deduplicated {
+    let groups: Map<str, Vec<hostdb.J>> = Map.new()
+    for project in projects { groups.push_entry(project_identity(project, fold_posix), project.clone()) }
+    let result = Deduplicated { projects: [], moved: [] }
+    for (_, group) in groups.into_entries() {
+        let sorted = group.clone()
+        sorted.sort_by { a, b => older(a, b) }
+        let canonical = sorted[0].clone()
+        for i in 1..sorted.len() {
+            canonical = merge_projects(canonical, sorted[i])
+            let to = canonical.text_at("id")
+            let from = sorted[i].text_at("id")
+            if from != to { result.moved.push(Rehomed { from, to }) }
+        }
+        result.projects.push(canonical)
+    }
+    result
+}
+
+// Version 50.
+priv fn repair_duplicate_projects(conn: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let all = [project_of_row(row) for row in star_rows(conn, "SELECT * FROM projects ORDER BY sort_order ASC, rowid ASC", [])?]
+    let found = dedupe_projects(all, std.os.target() is .MacOs)
+    if found.moved.is_empty() { return }
+    complete_projects(conn)?
+    for i in 0..found.projects.len() { hostdb.upsert_project(conn, found.projects[i], i.to_i64())? }
+    rehome_references(conn, found.moved)?
+    for move_ in found.moved { let _ = conn.run("DELETE FROM projects WHERE id = ?", [.Text(move_.from)])? }
+}

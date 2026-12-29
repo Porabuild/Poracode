@@ -1,0 +1,88 @@
+namespace hostdb.reads
+
+// The names that profile statistics show for providers, accounts, models and tools.
+
+// Characters whose upper case is more than one character.
+priv const LONG_UPPER: [(u32, str); 102] = [
+    (0xdf, "\u{53}\u{53}"), (0x149, "\u{2bc}\u{4e}"), (0x1f0, "\u{4a}\u{30c}"), (0x390, "\u{399}\u{308}\u{301}"), (0x3b0, "\u{3a5}\u{308}\u{301}"),
+    (0x587, "\u{535}\u{552}"), (0x1e96, "\u{48}\u{331}"), (0x1e97, "\u{54}\u{308}"), (0x1e98, "\u{57}\u{30a}"), (0x1e99, "\u{59}\u{30a}"),
+    (0x1e9a, "\u{41}\u{2be}"), (0x1f50, "\u{3a5}\u{313}"), (0x1f52, "\u{3a5}\u{313}\u{300}"), (0x1f54, "\u{3a5}\u{313}\u{301}"),
+    (0x1f56, "\u{3a5}\u{313}\u{342}"), (0x1f80, "\u{1f08}\u{399}"), (0x1f81, "\u{1f09}\u{399}"), (0x1f82, "\u{1f0a}\u{399}"),
+    (0x1f83, "\u{1f0b}\u{399}"), (0x1f84, "\u{1f0c}\u{399}"), (0x1f85, "\u{1f0d}\u{399}"), (0x1f86, "\u{1f0e}\u{399}"), (0x1f87, "\u{1f0f}\u{399}"),
+    (0x1f88, "\u{1f08}\u{399}"), (0x1f89, "\u{1f09}\u{399}"), (0x1f8a, "\u{1f0a}\u{399}"), (0x1f8b, "\u{1f0b}\u{399}"), (0x1f8c, "\u{1f0c}\u{399}"),
+    (0x1f8d, "\u{1f0d}\u{399}"), (0x1f8e, "\u{1f0e}\u{399}"), (0x1f8f, "\u{1f0f}\u{399}"), (0x1f90, "\u{1f28}\u{399}"), (0x1f91, "\u{1f29}\u{399}"),
+    (0x1f92, "\u{1f2a}\u{399}"), (0x1f93, "\u{1f2b}\u{399}"), (0x1f94, "\u{1f2c}\u{399}"), (0x1f95, "\u{1f2d}\u{399}"), (0x1f96, "\u{1f2e}\u{399}"),
+    (0x1f97, "\u{1f2f}\u{399}"), (0x1f98, "\u{1f28}\u{399}"), (0x1f99, "\u{1f29}\u{399}"), (0x1f9a, "\u{1f2a}\u{399}"), (0x1f9b, "\u{1f2b}\u{399}"),
+    (0x1f9c, "\u{1f2c}\u{399}"), (0x1f9d, "\u{1f2d}\u{399}"), (0x1f9e, "\u{1f2e}\u{399}"), (0x1f9f, "\u{1f2f}\u{399}"), (0x1fa0, "\u{1f68}\u{399}"),
+    (0x1fa1, "\u{1f69}\u{399}"), (0x1fa2, "\u{1f6a}\u{399}"), (0x1fa3, "\u{1f6b}\u{399}"), (0x1fa4, "\u{1f6c}\u{399}"), (0x1fa5, "\u{1f6d}\u{399}"),
+    (0x1fa6, "\u{1f6e}\u{399}"), (0x1fa7, "\u{1f6f}\u{399}"), (0x1fa8, "\u{1f68}\u{399}"), (0x1fa9, "\u{1f69}\u{399}"), (0x1faa, "\u{1f6a}\u{399}"),
+    (0x1fab, "\u{1f6b}\u{399}"), (0x1fac, "\u{1f6c}\u{399}"), (0x1fad, "\u{1f6d}\u{399}"), (0x1fae, "\u{1f6e}\u{399}"), (0x1faf, "\u{1f6f}\u{399}"),
+    (0x1fb2, "\u{1fba}\u{399}"), (0x1fb3, "\u{391}\u{399}"), (0x1fb4, "\u{386}\u{399}"), (0x1fb6, "\u{391}\u{342}"), (0x1fb7, "\u{391}\u{342}\u{399}"),
+    (0x1fbc, "\u{391}\u{399}"), (0x1fc2, "\u{1fca}\u{399}"), (0x1fc3, "\u{397}\u{399}"), (0x1fc4, "\u{389}\u{399}"), (0x1fc6, "\u{397}\u{342}"),
+    (0x1fc7, "\u{397}\u{342}\u{399}"), (0x1fcc, "\u{397}\u{399}"), (0x1fd2, "\u{399}\u{308}\u{300}"), (0x1fd3, "\u{399}\u{308}\u{301}"),
+    (0x1fd6, "\u{399}\u{342}"), (0x1fd7, "\u{399}\u{308}\u{342}"), (0x1fe2, "\u{3a5}\u{308}\u{300}"), (0x1fe3, "\u{3a5}\u{308}\u{301}"),
+    (0x1fe4, "\u{3a1}\u{313}"), (0x1fe6, "\u{3a5}\u{342}"), (0x1fe7, "\u{3a5}\u{308}\u{342}"), (0x1ff2, "\u{1ffa}\u{399}"), (0x1ff3, "\u{3a9}\u{399}"),
+    (0x1ff4, "\u{38f}\u{399}"), (0x1ff6, "\u{3a9}\u{342}"), (0x1ff7, "\u{3a9}\u{342}\u{399}"), (0x1ffc, "\u{3a9}\u{399}"), (0xfb00, "\u{46}\u{46}"),
+    (0xfb01, "\u{46}\u{49}"), (0xfb02, "\u{46}\u{4c}"), (0xfb03, "\u{46}\u{46}\u{49}"), (0xfb04, "\u{46}\u{46}\u{4c}"), (0xfb05, "\u{53}\u{54}"),
+    (0xfb06, "\u{53}\u{54}"), (0xfb13, "\u{544}\u{546}"), (0xfb14, "\u{544}\u{535}"), (0xfb15, "\u{544}\u{53b}"), (0xfb16, "\u{54e}\u{546}"),
+    (0xfb17, "\u{544}\u{53d}")
+]
+priv fn put_upper(mut out: str, c: u32) {
+    if c > 0xdf || c == 0xdf { for pair in LONG_UPPER { if pair.0 == c { out.push(pair.1); return } } }
+    out.push(std.text.upper(std.text.from_scalar(c)))
+}
+priv fn is_break(c: u32) -> bool { hostdb.is_space(c) || c == 95 || c == 58 || c == 45 }
+// "read_file" is "Read File". Only the first letter of a word changes.
+pub fn title_case(s: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    let start = true
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        if is_break(d.c) { start = true } else if start {
+            if !out.is_empty() { out.push(" ") }
+            put_upper(mut out, d.c)
+            start = false
+        } else { out.push(s[at..at + d.len]) }
+        at += d.len
+    }
+    out
+}
+
+// The provider of an account: "claude" for "claude:work".
+pub fn base_kind(kind: str) -> str {
+    let at = kind.find(":") catch { NotFound { .. } => return hostdb.own(kind) }
+    if at == 0 { hostdb.own(kind) } else { hostdb.own(kind[0..at]) }
+}
+pub fn provider_label(kind: str) -> str {
+    match kind {
+        "claude" => "Claude", "codex" => "Codex", "commandcode" => "Command Code", "copilot" => "Copilot", "gemini" => "Gemini",
+        "grok" => "Grok Build", "cursor" => "Grok Build SDK", "opencode" => "OpenCode", "antigravity" => "Antigravity", "acp-generic" => "ACP Agent",
+        _ => title_case(kind)
+    }
+}
+pub fn account_label(kind: str) -> str {
+    let (base, instance) = hostdb.split_once(kind, ":") ?? (hostdb.own(kind), "")
+    if instance.is_empty() { return provider_label(base) }
+    "${provider_label(base)} - ${if instance == "z-ai" { "z.ai" } else { instance }}"
+}
+// A model counts apart for each account that uses it.
+pub fn model_key(provider: Option<str>, model: str) -> str { "${provider ?? ""}\u{1f}$model" }
+pub fn model_label(key: str) -> str {
+    let .Some(pair) = hostdb.split_once(key, "\u{1f}") else { return hostdb.own(key) }
+    if pair.0.is_empty() { pair.1.clone() } else { "${pair.1} (${account_label(pair.0)})" }
+}
+pub fn server_label(id: str) -> str { if id == "codex_apps" { "Codex Apps" } else { title_case(id) } }
+
+// Names such as "mcp" and "MCP tool call" say nothing about the server.
+pub fn is_generic_server(name: str) -> bool {
+    let short = ""
+    let lower = hostdb.lowercase(hostdb.loose_trim(name))
+    let at: u64 = 0
+    while at < lower.len() {
+        let d = std.text.decode_char(lower, at)
+        if !hostdb.is_space(d.c) && d.c != 95 && d.c != 45 { short.push(lower[at..at + d.len]) }
+        at += d.len
+    }
+    short == "mcp" || short == "mcptoolcall"
+}

@@ -2,8 +2,8 @@ Package {
     name: "oscrypto"
     caps: []
     ffi: Ffi {
-        symbols: ["pc_random", "pc_digest", "pc_digest_file", "pc_equal"]
-        common: Link { c_sources: ["platform.c"] }
+        symbols: ["pc_random", "pc_digest", "pc_digest_file", "pc_equal", "pc_hash_open", "pc_hash_add", "pc_hash_end"]
+        common: Link { c_sources: ["platform.c", "stream.c"] }
         linux: Link { libs: ["crypto"] }
         windows: Link { libs: ["bcrypt"] }
     }

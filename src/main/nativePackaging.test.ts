@@ -167,6 +167,7 @@ describe("native N-API packaging", () => {
         "chrome-native-host",
         "cli",
         "execd",
+        "hostdb-writer",
       ]) {
         const bloodTargets =
           slot === "execd" ? ["darwin-x64", "darwin-arm64"] : ["darwin-universal"];

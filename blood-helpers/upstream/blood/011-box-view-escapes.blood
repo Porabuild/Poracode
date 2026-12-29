@@ -1,0 +1,6 @@
+namespace repro
+
+struct Item { size: u64 }
+enum Value { None, Held(Box<Item>) }
+fn held(v: Value) -> Option<view Item> from { v } { if v is .Held(b) { .Some(b.view()) } else { .None } }
+pub fn main() { let _ = held(.None) is .None }

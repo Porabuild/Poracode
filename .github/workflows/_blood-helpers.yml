@@ -54,7 +54,8 @@ jobs:
             {"os": "windows-latest", "target": "win32-x64", "rust": "x86_64-pc-windows-msvc"}
           ]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    # Two comparisons with Rust follow the build, and the one of the storage writer is slow on Windows.
+    timeout-minutes: 65
     env:
       PORACODE_INCLUDE_BLOOD_HELPERS: "1"
       BUN_INSTALL_GLOBAL_STORE: "0"
@@ -130,6 +131,11 @@ jobs:
         if: ${{ !inputs.release && !inputs.cli_only }}
         timeout-minutes: 20
         run: python scripts/build-blood-helpers.py --verify-cli
+      - name: Compare the storage writer with its Rust reference
+        if: ${{ !inputs.release && !inputs.cli_only }}
+        # 9 to 11 minutes, but over 22 on Windows, where most of it is waiting for the disk.
+        timeout-minutes: 35
+        run: python scripts/build-blood-helpers.py --verify-hostdb
       - name: Sign and notarize the universal binaries and both executor slices
         if: inputs.release && runner.os == 'macOS'
         env:

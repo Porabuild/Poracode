@@ -1,0 +1,91 @@
+namespace hostdb.reads
+
+// The host adds its live state to the stored threads of a page before the page
+// is measured. The order of the page stays that of the stored rows.
+
+priv fn same_agent(entry: hostdb.J, thread: hostdb.J) -> bool { same_member(entry, thread, "agentKind") }
+
+@derive(Copy)
+priv struct Malformed {}
+priv fn overlay_thread(mut thread: hostdb.J, removals: Set<str>, projection: hostdb.J) fails { Malformed } {
+    let id = thread.text_at("id")
+    if removals.contains_str(id) && !thread.is_true("archived") {
+        thread.set("archived", .Bool(true))
+        thread.set("archivedAt", thread.copy_at("updatedAt"))
+    }
+    if projection.copy_at("sessionConfigEntries").get(id) is .Some(entry) {
+        if same_agent(entry, thread) {
+            let .Some(options) = entry.get("options") else { fail Malformed {} }
+            thread.set("sessionConfigOptions", options.to_owned())
+        }
+    }
+    if projection.copy_at("pendingInterruptedTurns").get(id) is .Some(entry) {
+        if same_agent(entry, thread) {
+            let .Some(turn) = entry.get("interruptedTurn") else { fail Malformed {} }
+            if turn.is_null() { let _ = thread.remove("interruptedTurn") } else { thread.set("interruptedTurn", turn.to_owned()) }
+        }
+    }
+    if projection.copy_at("pendingThreadActivities").get(id) is .Some(entry) {
+        if entry.has("agentKind") && !same_agent(entry, thread) { return }
+        for key in ["status", "attention"] {
+            let .Some(text) = entry.str_at(key) else { fail Malformed {} }
+            thread.set_text(key, text)
+        }
+        if entry.get("updatedAt") is .Some(at) {
+            let .Some(text) = at.as_str() else { fail Malformed {} }
+            if std.text.cmp(text, thread.str_at("updatedAt") ?? "") is .Greater { thread.set_text("updatedAt", text) }
+        }
+    }
+}
+// False when the projection has another shape than this version knows.
+pub fn overlay_threads(mut threads: Vec<hostdb.J>, projection: hostdb.J) -> bool {
+    let removals: Set<str> = Set.new()
+    if projection.present("pendingRemovalIds") is .Some(ids) {
+        if !ids.is_array() { return false }
+        for id in ids.as_array() ?? [] {
+            let .Some(text) = id.as_str() else { return false }
+            let _ = removals.insert(text.to_owned())
+        }
+    }
+    for key in ["sessionConfigEntries", "pendingInterruptedTurns", "pendingThreadActivities"] {
+        if projection.present(key) is .Some(v) { if !v.is_object() { return false } }
+    }
+    try {
+        for thread in mut threads { overlay_thread(mut thread, removals, projection)? }
+        true
+    } catch { Malformed {} => false }
+}
+
+// The Git state of these threads, in the order of the host.
+pub fn pick_git(projection: hostdb.J, ids: [str]) -> hostdb.J {
+    let wanted: Set<str> = Set.new()
+    for id in ids { let _ = wanted.insert(id.clone()) }
+    let found = hostdb.J.object()
+    if projection.get("gitSummaries") is .Some(all) {
+        for id in all.keys() { if wanted.contains_str(id) { found.set(id, all.copy_at(id)) } }
+    }
+    found
+}
+
+priv const THREAD_MEMBERS: [str; 39] = [
+    "id", "remoteServerId", "remoteId", "projectId", "workspaceId", "title", "agentKind", "agentInstanceId", "additionalDirectories",
+    "workspaceGrantRevision", "config", "status", "attention", "canResumeWithConfig", "sessionRef", "worktreePath", "worktreeBranch", "prNumber",
+    "pullRequests", "groupId", "groupName", "archived", "archivedAt", "done", "doneAt", "starred", "presentationMode", "createdAt", "updatedAt",
+    "activeTurnStartedAt", "lastTurnStartedAt", "lastTurnEndedAt", "threadStatusSource", "errorMessage", "interruptedTurn", "slashCommands",
+    "sessionConfigOptions", "parentThreadId", "forkedFrom"
+]
+priv const PROJECT_MEMBERS: [str; 18] = [
+    "id", "remoteServerId", "remoteId", "name", "icon", "iconDataUrl", "location", "lastDraftConfig", "scripts", "searchSettings",
+    "worktreeLocation", "worktreeBaseBranch", "pinnedBranches", "pluginOverrides", "ghAccount", "workspaceId", "disabled", "createdAt"
+]
+// The hash of a shell needs one order of members. A member that is not listed,
+// such as the MCP servers of a project, never leaves the host.
+pub fn order_members(mut rows: Vec<hostdb.J>, table: Table) {
+    for row in mut rows {
+        let ordered = hostdb.J.object()
+        for key in if table == .Threads { THREAD_MEMBERS[0..39] } else { PROJECT_MEMBERS[0..18] } {
+            if row.has(key) { ordered.set(key, row.lift(key)) }
+        }
+        row = ordered
+    }
+}

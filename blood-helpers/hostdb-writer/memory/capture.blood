@@ -1,0 +1,175 @@
+namespace hostdb.memory
+
+// One capture may keep this many notes, and activate this many at once. The
+// rest waits as candidates, so that one long summary can not flood the memory.
+priv const MOST_NOTES: u64 = 5
+priv const MOST_ACTIVE: u64 = 3
+
+priv struct Origin { spool: Option<str>, expected: i64, cursor: i64 }
+priv fn read_origin(input: hostdb.J) -> Origin fails { hostdb.Fault } {
+    let origin = text(input, "origin")?
+    if origin == "spool" { return Origin { spool: .Some(text(input, "spoolId")?), expected: 0, cursor: 0 } }
+    if origin != "thread" { fail bad() }
+    Origin { spool: .None, expected: int(input, "expectedCursor")?, cursor: int(input, "cursor")? }
+}
+
+// A thread can go away, change its mode or have its history read while the
+// model works.
+priv fn is_current(conn: hostdb.Db, origin: Origin, thread: str, project: Option<str>) -> bool needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if origin.spool is .Some(id) {
+        return conn.exists("SELECT 1 FROM memory_capture_spool WHERE id=?1 AND thread_id=?2 AND project_id IS ?3",
+            [.Text(id), .Text(thread), hostdb.text_or_null(project)])?
+    }
+    if origin.cursor <= origin.expected { fail hostdb.failed("Invalid memory capture cursor") }
+    conn.exists(r#"SELECT 1 FROM threads t LEFT JOIN memory_thread_state s ON s.thread_id=t.id
+        WHERE t.id=?1 AND t.project_id IS ?2 AND t.parent_thread_id IS NULL
+        AND NOT EXISTS (SELECT 1 FROM scheduled_task_runs r WHERE r.thread_id=t.id)
+        AND COALESCE(s.mode,'learn')='learn' AND COALESCE(s.last_item_position,-1)=?3
+        AND EXISTS(SELECT 1 FROM thread_runtime_items WHERE thread_id=t.id AND position=?4)"#, [.Text(thread), hostdb.text_or_null(project), .Int(origin.expected), .Int(origin.cursor)])?
+}
+
+// Whether the user said this, and not only a summary of the assistant.
+priv struct Said { key: str, words: Vec<str>, known: Set<str> }
+priv fn Said.has(s: Said, word: str) -> bool {
+    if s.known.contains_str(word) { return true }
+    if word.len() < 4 { return false }
+    // "ship" and "ships" are one word here.
+    for other in s.words { if other.len() >= 4 && (other.starts_with(word) || word.starts_with(other)) { return true } }
+    false
+}
+priv fn Said.share(s: Said, words: Set<str>) -> u64 {
+    let n: u64 = 0
+    for word in words.items_view() { if s.has(word) { n += 1 } }
+    n
+}
+priv fn Said.supports(s: Said, n: Note, statement: Phrase) -> bool {
+    if s.key.is_empty() { return false }
+    if n.quote is .Some(quote) {
+        let quoted = Phrase.new(quote)
+        if quoted.key.len() >= 8 && s.key.contains(quoted.key) { return true }
+        if quoted.words.len() >= 2 {
+            let common = s.share(quoted.words)
+            if common >= 2 && common * 100 >= quoted.words.len() * 50 { return true }
+        }
+    }
+    if statement.words.is_empty() { return false }
+    let common = s.share(statement.words)
+    common >= std.num.min(statement.words.len(), 2) && common * 100 >= statement.words.len() * 40
+}
+
+priv struct Waiting { scope: str, polarity: str, phrase: Phrase }
+priv fn waiting_candidates(conn: hostdb.Db, project: Option<str>) -> Vec<Waiting> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.cached(r#"SELECT scope, statement FROM memory_candidates
+        WHERE status IN ('pending','conflict') AND (scope='global' OR project_id IS ?1)"#, [hostdb.text_or_null(project)])?
+    defer rows.end()
+    let found: Vec<Waiting> = []
+    while rows.next()? { found.push(Waiting { scope: rows.text(0)?, polarity: "", phrase: Phrase.new(rows.text(1)?) }) }
+    found
+}
+
+pub fn capture(conn: hostdb.Db, input: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    if !input.is_object() { fail bad() }
+    let thread = text(input, "threadId")?
+    let project = text_opt(input, "projectId")?
+    let repo = text_opt(input, "repoKey")?
+    let now = text(input, "now")?
+    let notes = read_notes(input, "observations")?
+    let user_text = text_opt(input, "userText")?
+    let origin = read_origin(input)?
+    if !is_current(conn, origin, thread, project)? { return .Bool(false) }
+    if !notes.is_empty() {
+        let said = if user_text is .Some(s) {
+            let phrase = Phrase.new(s)
+            Option.Some(Said { key: phrase.key.clone(), words: phrase.words.items(), known: phrase.words })
+        } else { Option<Said>.None }
+        // What the user said outright comes first.
+        let ordered: Vec<Note> = []
+        let later: Vec<Note> = []
+        for n in move notes { if n.explicit { ordered.push(n) } else { later.push(n) } }
+        for n in move later { ordered.push(n) }
+        keep_notes(conn, ordered, thread, project, repo, now, said)?
+    }
+    if origin.spool is .Some(id) { let _ = conn.run_cached("DELETE FROM memory_capture_spool WHERE id=?", [.Text(id)])? } else { save_cursor(conn, thread, origin.cursor, now)? }
+    .Bool(true)
+}
+// The mode of the thread stays.
+priv fn save_cursor(conn: hostdb.Db, thread: str, cursor: i64, now: str) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let mode = conn.find_text("SELECT mode FROM memory_thread_state WHERE thread_id = ?", [.Text(thread)])? ?? "learn"
+    save_thread_state(conn, thread, mode, cursor, .None, now)?
+}
+
+priv fn keep_notes(conn: hostdb.Db, notes: [Note], thread: str, project: Option<str>, repo: Option<str>, now: str, said: Option<Said>)
+    needs { hostdb.Engine } fails { hostdb.Fault } {
+    let existing = scoped_entries(conn, project, repo)?
+    let phrases = [Phrase.new(e.summary) for e in existing]
+    let waiting = waiting_candidates(conn, project)?
+    let inventory = Inventory.new()
+    let seen: Vec<Waiting> = []
+    let kept: u64 = 0
+    let active: u64 = 0
+    for given in notes {
+        if kept >= MOST_NOTES { break }
+        let note = Note {
+            scope: given.scope.clone(), project: project.clone(), repo: repo.clone(), category: given.category.clone(), statement: given.statement.clone(),
+            quote: given.quote.clone(), polarity: given.polarity.clone(), explicit: given.explicit
+        }
+        note.normalize()
+        if !note.is_valid(inventory) { continue }
+        let phrase = Phrase.new(note.statement)
+        let repeated = for one in seen {
+            if one.scope == note.scope && is_compatible(one.polarity, note.polarity) && is_near(one.phrase, phrase) { break true }
+        } else { false }
+        if repeated { continue }
+        seen.push(Waiting { scope: note.scope.clone(), polarity: note.polarity.clone(), phrase: Phrase.new(note.statement) })
+        if said is .Some(user) { if note.explicit && !user.supports(note, phrase) { note.explicit = false } }
+
+        let same: i64 = 0
+        let match_ = Option<u64>.None
+        let conflict = false
+        for i in 0..existing.len() {
+            let e = existing[i]
+            if note.conflicts(phrase, e, phrases[i]) { conflict = true }
+            if !e.applies(project, repo) || !is_compatible(e.polarity, note.polarity) || !is_near(phrases[i], phrase) { continue }
+            same += 1
+            if match_ is .None && note.matches(e) && e.scope == note.scope { match_ = .Some(i) }
+        }
+        let confidence = std.num.min(if note.explicit { 0.75 + 0.05 * same.to_f64() } else { 0.45 + 0.15 * same.to_f64() }, 0.95)
+        if note.explicit && !conflict && active < MOST_ACTIVE {
+            if match_ is .Some(i) {
+                if existing[i].locked { continue }
+                let entry = if phrases[i].key == phrase.key { note.entry("", .Some(existing[i].clone()), confidence, now, "learned") } else { reinforced(existing[i], confidence, now, note.repo) }
+                entry.save(conn)?
+                phrases[i] = Phrase.new(entry.summary)
+                existing[i] = entry
+            } else {
+                let entry = note.entry(hostdb.new_uuid()?, .None, confidence, now, "learned")
+                entry.save(conn)?
+                phrases.push(Phrase.new(entry.summary))
+                existing.push(entry)
+            }
+            active += 1
+        } else {
+            if !conflict {
+                let known = match_ is .Some(_)
+                for one in waiting { if one.scope == note.scope && is_near(one.phrase, phrase) { known = true; break } }
+                if known { continue }
+            }
+            let candidate = Candidate {
+                id: hostdb.new_uuid()?, thread: .Some(thread.clone()), project: note.project.clone(), scope: note.scope.clone(), category: note.category.clone(),
+                statement: note.statement.clone(), quote: note.quote.clone(), polarity: note.polarity.clone(), confidence, explicit: note.explicit,
+                status: if conflict { "conflict" } else { "pending" }, created: now.clone()
+            }
+            candidate.save(conn)?
+            if !conflict { waiting.push(Waiting { scope: note.scope.clone(), polarity: "", phrase }) }
+        }
+        kept += 1
+    }
+}
+// The same rule in other words makes the old wording stronger.
+priv fn reinforced(old: Entry, confidence: f64, now: str, repo: Option<str>) -> Entry {
+    let e = old.clone()
+    e.confidence = std.num.min(std.num.max(e.confidence, confidence), 0.90)
+    e.updated = now.clone()
+    if e.repo is .None { e.repo = repo.clone() }
+    e
+}

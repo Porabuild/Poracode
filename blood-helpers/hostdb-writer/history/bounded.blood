@@ -1,0 +1,108 @@
+namespace hostdb.history
+
+const MAX_PAGE_ITEMS: i64 = 500
+
+priv fn entry_target(input: hostdb.J) -> Option<i64> fails { hostdb.Fault } {
+    if !input.has("targetTimelineEntryCount") { return .None }
+    let n = input.int_at("targetTimelineEntryCount") ?? 0
+    if n < 1 || n > 100 { fail hostdb.failed("targetTimelineEntryCount must be an integer between 1 and 100.") }
+    .Some(n)
+}
+priv fn wrong_page() -> hostdb.Fault { hostdb.failed("Invalid history page limit or cursor.") }
+
+// What a client needs to open a thread: the newest items and everything else.
+priv fn bounded_snapshot(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    conn.begin_deferred()?
+    defer conn.finish()
+    let previews = Previews.of(params)
+    let v = snapshot_value(conn, params, mut previews)?
+    conn.commit()?
+    Previews.finish(move previews, v)
+}
+priv fn snapshot_value(conn: hostdb.Db, params: hostdb.J, mut previews: Previews) -> hostdb.J needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    let thread = hostdb.need_text(params, "threadId")?
+    let .Some(input) = params.object_at("input") else { fail hostdb.failed("params.input must be an object") }
+    let caps = caps_of(input)?
+    let request = Request {
+        thread: thread.clone(), before: .None, limit: SCAN_ROWS, target: entry_target(input)?, conversation: false, compact: input.is_true("compactDetails"),
+        defer_files: input.is_true("deferFileChangeBodies"), defer_unsettled: input.is_true("deferUnsettledFileChanges"), caps
+    }
+    let reading = request.read(conn, mut previews)?
+    let window = match move reading { .Read(found) => found, .Refused(refusal) => return refusal }
+    let .Some(limit) = input.int_at("completedTurnsLimit") else { fail wrong_page() }
+    let turns = recent_turns(conn, thread, limit, caps, std.num.min(SOFT_TURNS_WIRE, caps.wire))?
+    let (listed_turns, more_turns) = match move turns { .Page { turns, more } => (turns, more), .Refused(refusal) => return refusal }
+    let v = hostdb.J.object()
+    v.set("keptMeta", .Arr([m.json() for m in window.meta]))
+    v.set("projectedDesc", .Arr(move window.items))
+    v.set("itemsOmitted", .Bool(window.omitted))
+    v.set("turnsMeta", listed_turns)
+    v.set("turnsOmitted", .Bool(more_turns))
+    v.set("goal", goal_in_snapshot(conn, thread)?)
+    v.set("contextUsage", context_usage(conn, thread)?)
+    v.set("terminalScrollback", .Str(if input.is_true("includeTerminalScrollback") { scrollback(conn, thread)? } else { "" }))
+    if !window.meta.is_empty() { v.set("newestCandidatePosition", .Int(window.meta[0].position)) }
+    v
+}
+
+// One page of a transcript as text.
+priv fn bounded_items(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    conn.begin_deferred()?
+    defer conn.finish()
+    let previews = Previews.of(params)
+    let v = page_text(conn, params, mut previews)?
+    conn.commit()?
+    Previews.finish(move previews, v)
+}
+priv fn page_text(conn: hostdb.Db, params: hostdb.J, mut previews: Previews) -> hostdb.J needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    let .Some(input) = params.object_at("input") else { fail hostdb.failed("params.input must be an object") }
+    let caps = caps_of(params)?
+    let .Some(id) = input.str_at("threadId") else { fail hostdb.failed("Invalid history input.") }
+    let thread = hostdb.own(id)
+    let limit = input.int_at("limit") ?? 0
+    if limit < 1 || limit > MAX_PAGE_ITEMS { fail wrong_page() }
+    let before: Option<i64> = .None
+    if input.present("beforePosition") is .Some(at) {
+        before = .Some(at.as_int() ?? -1)
+        if (before ?? 0) < 0 { fail wrong_page() }
+    }
+    if !conn.has_thread(thread)? { return missing_thread() }
+    let compact = params.is_true("compactDetails")
+    let defer_files = params.is_true("deferFileChangeBodies")
+    let request = Request {
+        thread: thread.clone(), before, limit, defer_unsettled: compact && defer_files && is_settled(conn, thread, params, before)?,
+        target: entry_target(input)?, conversation: input.is_true("conversationOnly"), compact, defer_files, caps
+    }
+    let reading = request.read(conn, mut previews)?
+    let window = match move reading { .Read(found) => found, .Refused(refusal) => return refusal }
+    let notice = params.copy_at("runtimeNotice")
+    let page = window.page(compact, notice, caps)
+    if move page is .Some(body) { return .Str(body) }
+    let first: Option<str> = if window.meta.is_empty() { .None } else { .Some(window.meta[0].id.clone()) }
+    hostdb.reads.exact_refusal("runtime_item", first, window.body(std.num.min(window.items.len(), 1), compact, notice), caps)
+}
+// Whether no file change of the page can still grow: the thread is idle, or
+// the page is older than its last prompt.
+priv fn is_settled(conn: hostdb.Db, thread: str, params: hostdb.J, before: Option<i64>) -> bool needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let active = params.bool_at("threadTurnActive")
+        ?? (conn.int("SELECT status IN ('launching','working','needs_approval','needs_reply') FROM threads WHERE id=?", [.Text(thread)])? != 0)
+    if !active { return true }
+    let .Some(at) = before else { return false }
+    conn.exists("SELECT 1 FROM thread_runtime_items WHERE thread_id=? AND type='user_message' AND parent_item_id IS NULL AND position>=?", [.Text(thread), .Int(at)])?
+}
+
+// The state that a returning client compares with its own.
+priv fn history_resume(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let id = hostdb.need_text(params, "threadId")?
+    let caps = caps_of(params)?
+    let .Some(limit) = params.int_at("limit") else { fail hostdb.failed("Invalid history limit.") }
+    conn.begin_deferred()?
+    defer conn.finish()
+    let thread = hostdb.reads.thread_by_id(conn, id)?
+    if thread.is_null() { return missing_thread() }
+    let found = recent_turns(conn, id, limit, caps, SOFT_TURNS_WIRE)?
+    let (turns, more) = match move found { .Page { turns, more } => (turns, more), .Refused(refusal) => return refusal }
+    let usage = context_usage(conn, id)?
+    conn.commit()?
+    hostdb.record([("thread", thread), ("turns", turns), ("more", .Bool(more)), ("contextUsage", usage)])
+}

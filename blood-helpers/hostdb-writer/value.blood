@@ -1,0 +1,306 @@
+namespace hostdb
+
+// A JSON value as serde_json holds it: 64-bit integers are exact, any other
+// number is a double, and an object keeps the order of its first insertions.
+// Removing a member moves the last one into its place.
+// UPSTREAM(blood/box-view-escapes): the members inside would make every value
+// 80 bytes large instead of 32, so an object is a list of exactly one `Members`.
+pub enum J { Null, Bool(bool), Int(i64), Big(u64), Real(f64), Str(str), Arr(Vec<J>), Obj(Vec<Members>) }
+
+// Number.MAX_SAFE_INTEGER
+pub const MAX_SAFE: i64 = 9007199254740991
+
+pub fn J.object() -> J { .Obj([Members.new()]) }
+pub fn J.array() -> J { .Arr([]) }
+pub fn J.string(s: str) -> J { .Str(s.clone()) }
+pub fn J.maybe(s: Option<str>) -> J { if s is .Some(text) { .Str(text.clone()) } else { .Null } }
+pub fn J.maybe_int(n: Option<i64>) -> J { if n is .Some(value) { .Int(value) } else { .Null } }
+pub fn J.unsigned(n: u64) -> J { if n <= 9223372036854775807 { .Int(n.to_i64()) } else { .Big(n) } }
+// json!() of a double: NaN and the infinities are null.
+pub fn J.real(n: f64) -> J { if n - n == 0.0 { .Real(n) } else { .Null } }
+pub fn J.strings(items: [str]) -> J { .Arr([J.Str(s.clone()) for s in items]) }
+
+// An object with these members in this order.
+pub fn record(move members: Vec<(str, J)>) -> J {
+    let v = J.object()
+    for m in move members {
+        let (key, x) = move m
+        v.set(key, x)
+    }
+    v
+}
+// An object with one text, such as {"status": "noop"}.
+pub fn tagged(key: str, value: str) -> J { record([(key.clone(), .Str(value.clone()))]) }
+
+pub fn J.is_null(v: J) -> bool { v is .Null }
+pub fn J.is_str(v: J) -> bool { v is .Str(_) }
+pub fn J.is_object(v: J) -> bool { v is .Obj(_) }
+pub fn J.is_array(v: J) -> bool { v is .Arr(_) }
+pub fn J.is_bool(v: J) -> bool { v is .Bool(_) }
+pub fn J.is_number(v: J) -> bool { v is .Int(_) | .Big(_) | .Real(_) }
+
+pub fn J.as_str(v: J) -> Option<view str> from { v } { if v is .Str(s) { .Some(s) } else { .None } }
+pub fn J.as_bool(v: J) -> Option<bool> { if v is .Bool(b) { .Some(b) } else { .None } }
+pub fn J.as_int(v: J) -> Option<i64> { if v is .Int(n) { .Some(n) } else { .None } }
+pub fn J.as_unsigned(v: J) -> Option<u64> {
+    match v { .Int(n) => if n >= 0 { .Some(n.to_u64()) } else { .None }, .Big(n) => .Some(n), _ => .None }
+}
+pub fn J.as_real(v: J) -> Option<f64> {
+    match v { .Int(n) => .Some(n.to_f64()), .Big(n) => .Some(n.to_f64()), .Real(n) => .Some(n), _ => .None }
+}
+pub fn J.as_array(v: J) -> Option<[J]> from { v } { if v is .Arr(items) { .Some(items.view_of()) } else { .None } }
+pub fn J.as_map(v: J) -> Option<view Members> from { v } { if v is .Obj(m) { .Some(m[0]) } else { .None } }
+
+// value.get(key) on an object, or .None for any other value.
+pub fn J.get(v: J, key: str) -> Option<view J> from { v } { if v is .Obj(m) { m[0].get(key) } else { .None } }
+pub fn J.at(v: J, i: u64) -> Option<view J> from { v } { if v is .Arr(items) { items.get_view(i) } else { .None } }
+pub fn J.has(v: J, key: str) -> bool { if v is .Obj(m) { m[0].has(key) } else { false } }
+// value[key].as_str() and its relatives.
+pub fn J.str_at(v: J, key: str) -> Option<view str> from { v } { if v.get(key) is .Some(x) { x.as_str() } else { .None } }
+pub fn J.int_at(v: J, key: str) -> Option<i64> { if v.get(key) is .Some(x) { x.as_int() } else { .None } }
+pub fn J.unsigned_at(v: J, key: str) -> Option<u64> { if v.get(key) is .Some(x) { x.as_unsigned() } else { .None } }
+pub fn J.real_at(v: J, key: str) -> Option<f64> { if v.get(key) is .Some(x) { x.as_real() } else { .None } }
+pub fn J.bool_at(v: J, key: str) -> Option<bool> { if v.get(key) is .Some(x) { x.as_bool() } else { .None } }
+pub fn J.array_at(v: J, key: str) -> Option<[J]> from { v } { if v.get(key) is .Some(x) { x.as_array() } else { .None } }
+pub fn J.object_at(v: J, key: str) -> Option<view J> from { v } {
+    if v.get(key) is .Some(x) { if x.is_object() { .Some(x) } else { .None } } else { .None }
+}
+// value[key].clone(): a missing member reads as null.
+pub fn J.copy_at(v: J, key: str) -> J { if v.get(key) is .Some(x) { x.to_owned() } else { .Null } }
+// A member that is present and not null.
+pub fn J.present(v: J, key: str) -> Option<view J> from { v } {
+    if v.get(key) is .Some(x) { if x is .Null { .None } else { .Some(x) } } else { .None }
+}
+// The same as owned text, or an empty one for anything else.
+pub fn J.owned_at(v: J, key: str) -> Option<str> { if v.str_at(key) is .Some(s) { .Some(s.to_owned()) } else { .None } }
+pub fn J.text_at(v: J, key: str) -> str { if v.str_at(key) is .Some(s) { own(s) } else { "" } }
+// The JSON.stringify text of a member that is present and not null.
+pub fn J.script_at(v: J, key: str) -> Option<str> { if v.present(key) is .Some(x) { .Some(x.script()) } else { .None } }
+// true and any integer but zero, as SQLite stores a flag.
+pub fn J.is_on(v: J, key: str) -> bool { v.is_true(key) || (v.int_at(key) ?? 0) != 0 }
+pub fn J.is_text(v: J, key: str, want: str) -> bool { if v.str_at(key) is .Some(s) { s == want } else { false } }
+pub fn J.is_true(v: J, key: str) -> bool { v.bool_at(key) == .Some(true) }
+
+pub fn J.len(v: J) -> u64 { match v { .Arr(items) => items.len(), .Obj(m) => m[0].len(), _ => 0 } }
+pub fn J.keys(v: J) -> Vec<str> { if v is .Obj(m) { [k.clone() for k in m[0].names()] } else { [] } }
+
+// Insert or replace a member. Like serde_json's index, null becomes an object.
+pub fn J.set(mut v: J, key: str, move x: J) {
+    match move std.mem.replace(mut v, .Null) {
+        .Obj(m) => { let _ = m[0].insert(key, x); v = .Obj(m) },
+        .Null => {
+            let m = Members.new()
+            let _ = m.insert(key, x)
+            v = .Obj([m])
+        },
+        other => { v = other }
+    }
+}
+pub fn J.set_text(mut v: J, key: str, s: str) { v.set(key, .Str(s.clone())) }
+// Set the member only when there is a value.
+pub fn J.set_some(mut v: J, key: str, s: Option<str>) { if s is .Some(text) { v.set(key, .Str(text.clone())) } }
+pub fn J.remove(mut v: J, key: str) -> Option<J> {
+    let gone = Option<J>.None
+    match move std.mem.replace(mut v, .Null) {
+        .Obj(m) => { gone = m[0].remove(key); v = .Obj(m) },
+        other => { v = other }
+    }
+    gone
+}
+// The same, but the others keep their order.
+pub fn J.drop(mut v: J, key: str) {
+    match move std.mem.replace(mut v, .Null) {
+        .Obj(m) => { m[0].shift_remove(key); v = .Obj(m) },
+        other => { v = other }
+    }
+}
+pub fn J.push(mut v: J, move x: J) {
+    match move std.mem.replace(mut v, .Null) {
+        .Arr(items) => { items.push(x); v = .Arr(items) },
+        other => { v = other }
+    }
+}
+// Change a member in place. A missing one starts as null and is inserted.
+pub fn J.edit(mut v: J, key: str, f: (mut J) -> () fails E) fails E {
+    match move std.mem.replace(mut v, .Null) {
+        .Obj(m) => {
+            let i = m[0].place(key) ?? m[0].insert(key, .Null)
+            m[0].swap(i, mut v)
+            f(mut v)?
+            m[0].swap(i, mut v)
+            v = .Obj(m)
+        },
+        other => { v = other }
+    }
+}
+pub fn J.edit_item(mut v: J, i: u64, f: (mut J) -> () fails E) fails E {
+    match move std.mem.replace(mut v, .Null) {
+        .Arr(items) => {
+            if i < items.len() {
+                std.mem.swap(mut items[i], mut v)
+                f(mut v)?
+                std.mem.swap(mut items[i], mut v)
+            }
+            v = .Arr(items)
+        },
+        other => { v = other }
+    }
+}
+
+// Take a member or an item out and leave null in its place. Put it back with
+// `set` or `put_item`.
+// UPSTREAM(blood/recursive-closure-callback): a closure that calls its own
+// function does not link, so recursive changes use these.
+pub fn J.lift(mut v: J, key: str) -> J {
+    let taken: J = .Null
+    match move std.mem.replace(mut v, .Null) {
+        .Obj(m) => {
+            if m[0].place(key) is .Some(i) { m[0].swap(i, mut taken) }
+            v = .Obj(m)
+        },
+        other => { v = other }
+    }
+    taken
+}
+pub fn J.lift_item(mut v: J, i: u64) -> J {
+    let taken: J = .Null
+    v.put_item(i, mut taken)
+    taken
+}
+pub fn J.put_item(mut v: J, i: u64, mut item: J) {
+    match move std.mem.replace(mut v, .Null) {
+        .Arr(items) => {
+            if i < items.len() { std.mem.swap(mut items[i], mut item) }
+            v = .Arr(items)
+        },
+        other => { v = other }
+    }
+}
+
+// serde_json's equality: 1 and 1.0 differ, and member order does not matter.
+pub fn J.same(a: J, b: J) -> bool {
+    match (a, b) {
+        (.Null, .Null) => true,
+        (.Bool(x), .Bool(y)) => x == y,
+        (.Int(x), .Int(y)) => x == y,
+        (.Big(x), .Big(y)) => x == y,
+        (.Real(x), .Real(y)) => x == y,
+        (.Str(x), .Str(y)) => x == y,
+        (.Arr(x), .Arr(y)) => {
+            if x.len() != y.len() { return false }
+            for i in 0..x.len() { if !x[i].same(y[i]) { return false } }
+            true
+        },
+        (.Obj(x), .Obj(y)) => {
+            if x[0].len() != y[0].len() { return false }
+            let keys = x[0].names()
+            let values = x[0].values()
+            for i in 0..keys.len() {
+                let .Some(other) = y[0].get(keys[i]) else { return false }
+                if !values[i].same(other) { return false }
+            }
+            true
+        },
+        _ => false
+    }
+}
+
+// a[key] == b[other], where a missing member equals null.
+pub fn J.same_as(a: J, key: str, b: J, other: str) -> bool {
+    if a.get(key) is .Some(x) { return if b.get(other) is .Some(y) { x.same(y) } else { x.is_null() } }
+    b.present(other) is .None
+}
+pub fn J.same_at(a: J, b: J, key: str) -> bool { a.same_as(key, b, key) }
+
+// How a double is written: as serde_json does, or as JSON.stringify does.
+// Everything that is stored uses .Script. Replies on the wire use .Serde.
+@derive(Copy, Eq)
+pub enum Style { Serde, Script }
+
+pub fn put_json(mut out: std.bytes.Bytes, v: J, style: Style) {
+    match v {
+        .Null => out.push_str("null"),
+        .Bool(b) => out.push_str(if b { "true" } else { "false" }),
+        .Int(n) => out.push_i64(n),
+        .Big(n) => out.push_u64(n),
+        .Real(n) => out.push_str(if style == .Script { script_number(n) } else { serde_number(n) }),
+        .Str(s) => std.json.push_str(mut out, s),
+        .Arr(items) => {
+            out.push_byte(91)
+            for i in 0..items.len() {
+                if i > 0 { out.push_byte(44) }
+                put_json(mut out, items[i], style)
+            }
+            out.push_byte(93)
+        },
+        .Obj(m) => {
+            let keys = m[0].names()
+            let values = m[0].values()
+            out.push_byte(123)
+            for i in 0..keys.len() {
+                if i > 0 { out.push_byte(44) }
+                std.json.push_str(mut out, keys[i])
+                out.push_byte(58)
+                put_json(mut out, values[i], style)
+            }
+            out.push_byte(125)
+        }
+    }
+}
+priv fn written(v: J, style: Style) -> str {
+    let out = std.bytes.Bytes.new()
+    put_json(mut out, v, style)
+    std.bytes.Bytes.into_str(move out) ?? ""
+}
+// js_json::json_string
+pub fn J.script(v: J) -> str { written(v, .Script) }
+// value.to_string() and serde_json::to_string(&value)
+pub fn J.serde(v: J) -> str { written(v, .Serde) }
+
+pub fn serde_number(n: f64) -> str {
+    if n - n != 0.0 { return "null" }
+    if n == 0.0 { return if 1.0 / n < 0.0 { "-0.0" } else { "0.0" } }
+    wire.float_text(n)
+}
+
+// ECMAScript Number::toString.
+pub fn script_number(n: f64) -> str {
+    if n - n != 0.0 { return "null" }
+    if n == 0.0 { return "0" }
+    let raw = ""
+    std.text.push_f64_shortest(mut raw, n)
+    let sign = if raw.starts_with("-") { "-" } else { "" }
+    let body = raw[sign.len()..raw.len()]
+    let digits = ""
+    let point: i64 = 0
+    let power: i64 = 0
+    let seen_point = false
+    let at: u64 = 0
+    while at < body.len() {
+        let c = body.byte(at)
+        if c == 101 || c == 69 {
+            let tail = body[at + 1..body.len()]
+            power = std.num.parse_i64(if tail.starts_with("+") { tail[1..tail.len()] } else { tail }) ?? 0
+            break
+        }
+        if c == 46 { seen_point = true } else if std.text.is_ascii_digit(c) {
+            digits.push_byte(c)
+            if !seen_point { point += 1 }
+        }
+        at += 1
+    }
+    let first: u64 = 0
+    while first + 1 < digits.len() && digits.byte(first) == 48 { first += 1 }
+    let end = digits.len()
+    while end > first + 1 && digits.byte(end - 1) == 48 { end -= 1 }
+    let d = digits[first..end]
+    let count = d.len().to_i64()
+    // The value is 0.d × 10^n.
+    let place = point - first.to_i64() + power
+    if count <= place && place <= 21 { return "$sign$d${std.text.repeat("0", (place - count).to_u64())}" }
+    if place > 0 && place <= 21 { return "$sign${d[0..place.to_u64()]}.${d[place.to_u64()..d.len()]}" }
+    if place > -6 && place <= 0 { return "${sign}0.${std.text.repeat("0", (0 - place).to_u64())}$d" }
+    let e = place - 1
+    let mark = if e < 0 { "e-${0 - e}" } else { "e+$e" }
+    if count == 1 { "$sign$d$mark" } else { "$sign${d[0..1]}.${d[1..d.len()]}$mark" }
+}

@@ -1,0 +1,48 @@
+namespace hostdb.custody
+
+// The public state of the journal at one moment. It holds no secrets.
+pub fn projection(db: hostdb.Db) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let result = hostdb.J.object()
+    result.set("global", .Bool(db.holds("SELECT EXISTS(SELECT 1 FROM executor_contradictions WHERE global=1)", [])?))
+    // The part of `is_quarantined` that concerns scopes, in one query.
+    let quarantined = db.texts("SELECT scope_key FROM executor_quarantined_scopes
+        UNION SELECT scope_key FROM inventory_v6_quarantine
+        UNION SELECT scope_key FROM executor_rejected_constraints
+        UNION SELECT scope_key FROM executor_contradiction_scopes
+        UNION SELECT c.scope_key FROM execution_claims c JOIN execution_operations o
+        ON o.execution_generation_id=c.execution_generation_id AND o.kind='launch'
+        WHERE $UNPROVEN ORDER BY 1", [
+        .Text(LEGACY_UNVERIFIED), .Text(NOT_ADMITTED), .Text(NOT_ATTEMPTED), .Text(INVENTORY_NOT_ADMITTED), .Text(INVENTORY_RETIRED),
+        .Text(WSL_INVENTORY_RETIRED), .Text(RETIRED), .Text(EXECUTOR_RETIRED)
+    ])?
+    for scope in quarantined { if hostdb.trim(scope).is_empty() { fail hostdb.failed("Malformed execution custody scope evidence") } }
+    let orphaned = db.holds(r#"SELECT EXISTS(SELECT 1 FROM execution_operations o
+        LEFT JOIN execution_claims c ON c.execution_generation_id=o.execution_generation_id
+        WHERE o.kind='launch' AND c.execution_generation_id IS NULL)"#, [])?
+    if orphaned { fail hostdb.failed("Launch operation is missing its execution claim") }
+
+    let rows = db.query(r#"SELECT o.operation_id,o.execution_generation_id,o.scope_key,o.state,
+        c.scope_key,c.state
+        FROM execution_claims c
+        JOIN execution_operations o ON o.execution_generation_id=c.execution_generation_id
+        WHERE c.state<>'retired' AND o.kind='launch'
+        ORDER BY c.scope_key,o.operation_id"#, [])?
+    defer rows.end()
+    let active: Vec<hostdb.J> = []
+    while rows.next()? {
+        let .Some(operation) = read_uuid(rows.text(0)?) else { fail hostdb.failed("Malformed execution custody operation evidence") }
+        let .Some(generation) = read_uuid(rows.text(1)?) else { fail hostdb.failed("Malformed execution custody generation evidence") }
+        let scope = rows.text(4)?
+        if rows.text(2)? != scope || hostdb.trim(scope).is_empty() { fail hostdb.failed("Malformed execution custody launch scope evidence") }
+        // The table allows no other claim state than those that Rust lists here.
+        let entry = hostdb.J.object()
+        entry.set_text("scopeKey", scope)
+        entry.set_text("operationId", operation)
+        entry.set_text("executionGenerationId", generation)
+        entry.set_text("state", rows.text(5)?)
+        active.push(entry)
+    }
+    result.set("quarantined", hostdb.J.strings(quarantined))
+    result.set("active", .Arr(active))
+    result
+}

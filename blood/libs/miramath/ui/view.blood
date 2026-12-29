@@ -1,0 +1,62 @@
+namespace miramath.ui
+
+/// If KaTeX faces have been registered in ABI order, set first_face to
+/// their first user id. Otherwise use the host's built-in fallback faces.
+@derive(Copy)
+pub struct Theme {
+    pub em: f32 = 18.0
+    pub color: ui.Color = ui.Color.from_rgb(0x202124, 1.0)
+    pub first_face: u8 = 0
+    pub baseline: f32 = 0.8
+}
+
+priv fn color(theme: Theme, rgba: u32) -> ui.Color {
+    if rgba == 0 { return theme.color }
+    ui.Color.from_rgb(rgba >> 8, (rgba & 255).to_f32() / 255.0)
+}
+
+priv fn font_face(theme: Theme, face: u32) -> u8 {
+    if theme.first_face >= ui.FACE_USER && theme.first_face <= 240 {
+        return theme.first_face + face.to_u8()
+    }
+    if face == miramath.BOLD || face == miramath.BOLD_ITALIC { return ui.FACE_BOLD }
+    if face == miramath.MONO { return ui.FACE_MONO }
+    ui.FACE_REGULAR
+}
+
+/// Place one formula. The group owns the accessible source string and
+/// hit region. All primitive coordinates share the same top-left origin.
+pub fn equation<Msg>(mut v: ui.View<Msg>, key: str, formula: miramath.Formula,
+    label: str, theme: Theme = Theme {}) {
+    let m = formula.metrics()
+    let em = theme.em
+    if !em.is_finite() || em <= 0.0 || em > 4096.0 || m.w <= 0.0 { return }
+    let size = ui.Size { w: m.w * em, h: (m.h + m.u) * em }
+    let stack = v.open_stack(key, ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) })
+    let ink_paths = false
+    for cmd in formula.commands() {
+        let ink = color(theme, cmd.rgba)
+        if cmd.kind == miramath.GLYPH {
+            let pt = cmd.em * em
+            let _ = v.paint_text(std.text.from_scalar(cmd.code), ui.PaintText {
+                at: ui.Rect {
+                    x: cmd.x * em, y: cmd.y * em - theme.baseline * pt,
+                    w: std.f32.max(cmd.w * em, pt), h: pt
+                },
+                color: ink, font: ui.Font {
+                    size_pt: pt, face: font_face(theme, cmd.face), explicit_face: true, line_height: pt
+                }
+            })
+        } else if cmd.kind == miramath.RULE {
+            let _ = v.paint_rect(ui.PaintRect {
+                at: ui.Rect { x: cmd.x * em, y: cmd.y * em, w: cmd.w * em, h: cmd.h * em },
+                fill: ink
+            })
+        } else { ink_paths = true }
+    }
+    if ink_paths {
+        draw_paths(mut v, formula, size, theme)
+    }
+    v.end(move stack)
+    v.describe_image(label)
+}

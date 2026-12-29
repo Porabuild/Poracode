@@ -1,0 +1,30 @@
+Package {
+    name: "hostdb"
+    entry: "hostdb.main"
+    deps: [
+        Dep { name: "wire", caps: [] }
+        Dep { name: "oscrypto", caps: [], allow_ffi: true }
+    ]
+    caps: [.Env, .Stdio, .Fs, .Clock, .Scheduler]
+    ffi: Ffi {
+        symbols: [
+            "pc_sq_open", "pc_sq_close", "pc_sq_code", "pc_sq_error", "pc_sq_offset", "pc_sq_start", "pc_sq_batch", "pc_sq_prepare", "pc_sq_end",
+            "pc_sq_params", "pc_sq_null", "pc_sq_bind_int", "pc_sq_bind_real", "pc_sq_bind_text",
+            "pc_sq_bind_blob", "pc_sq_step", "pc_sq_width", "pc_sq_kind", "pc_sq_int", "pc_sq_real", "pc_sq_size",
+            "pc_sq_read", "pc_sq_name", "pc_sq_changes", "pc_sq_total", "pc_sq_rowid", "pc_sq_auto", "pc_sq_busy",
+            "pc_sq_search", "pc_sq_blob_open", "pc_sq_blob_write", "pc_sq_blob_size", "pc_sq_blob_close",
+            "pc_sq_search_text", "pc_os_text", "pc_os_not_found", "pc_os_peak",
+            "pc_cu_moved", "pc_gz_room", "pc_gz_place", "pc_gz_open", "pc_gz_close", "pc_gz_again", "pc_gz_run"
+        ]
+        common: Link {
+            c_sources: [
+                "sqlite.c", "os.c", "gzip.c", "imports/gunzip.c", "custody/custody.c",
+                "vendor/zlib/adler32.c", "vendor/zlib/crc32.c", "vendor/zlib/deflate.c", "vendor/zlib/inflate.c", "vendor/zlib/inffast.c", "vendor/zlib/inftrees.c", "vendor/zlib/trees.c", "vendor/zlib/zutil.c"
+            ]
+            include_dirs: ["vendor/include", "vendor/zlib"]
+            lib_dirs: ["vendor/lib"]
+            libs: ["sqlite3"]
+        }
+        linux: Link { libs: ["m", "dl"] }
+    }
+}

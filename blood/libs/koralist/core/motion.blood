@@ -1,0 +1,128 @@
+namespace koralist
+
+priv fn valid_view(h: f64) -> bool { h.is_finite() && h >= 0.0 && h <= MAX_HEIGHT }
+
+/// Follow starts at the end. Any explicit upward scroll detaches it until
+/// the user reaches the end again. Resizing cannot accidentally reattach it.
+pub fn List.follow_end(mut l: List, enabled: bool) {
+    l.follow = enabled
+    l.pinned = enabled
+    if enabled { l.top = limit(l.slots, l.viewport) }
+    l.velocity = 0.0
+}
+
+pub fn List.resize(mut l: List, height: f64) -> bool {
+    if !valid_view(height) { return false }
+    l.viewport = height
+    let bottom = limit(l.slots, height)
+    l.top = if l.pinned { bottom } else { std.f64.min(l.top, bottom) }
+    true
+}
+
+priv fn position(mut l: List, to: f64) {
+    let bottom = limit(l.slots, l.viewport)
+    l.top = std.f64.clamp(to, 0.0, bottom)
+    l.pinned = l.follow && l.top == bottom
+}
+
+pub fn List.scroll(mut l: List, to: f64) -> bool {
+    if !to.is_finite() { return false }
+    l.velocity = 0.0
+    position(mut l, to)
+    true
+}
+
+pub fn List.jump(mut l: List, index: u64, align: Align = .Auto) -> bool {
+    let .Some(to) = target(l.slots, index, align, l.top, l.viewport) else { return false }
+    l.scroll(to)
+}
+
+@derive(Copy, Eq)
+pub enum Key { Up, Down, Home, End, PageUp, PageDown }
+
+@derive(Copy)
+priv struct Navigation { focus: u64, top: f64 }
+
+priv fn navigate(t: [Slot], focus: u64, key: Key, top: f64, view: f64) -> Option<Navigation> {
+    let count = t[root(t)].count.to_u64()
+    if count == 0 { return .None }
+    let last = count - 1
+    let here = std.num.min(focus, last)
+    let index = match key {
+        .Up => here.saturating_sub(1)
+        .Down => std.num.min(here + 1, last)
+        .Home => 0u64
+        .End => last
+        .PageUp | .PageDown => {
+            let down = key == .PageDown
+            let .Some(row) = seek(t, .Index(here)) else { return .None }
+            let pad = inset(t, row, view)
+            if pad < 0.0 { return .None }
+            let room = view - pad
+            let start = row.top - pad
+            let bottom = row.top + row.height - view
+            // The focused row may overlap just one edge. Page a screen
+            // through unread content before moving focus to its neighbor.
+            if room > 0.0 && row.height > room {
+                if down && row.top < top + view && top < bottom {
+                    return .Some(Navigation { focus: here, top: std.f64.min(top + room, bottom) })
+                }
+                if !down && row.top + row.height > top + pad && top > start {
+                    return .Some(Navigation { focus: here, top: std.f64.max(top - room, start) })
+                }
+            }
+            let delta = if down { room } else { -room }
+            let to = std.f64.max(0.0, row.top + delta)
+            if seek(t, .Point { px: to, upper: false }) is .Some(next) {
+                if down { std.num.max(next.index, std.num.min(here + 1, last)) }
+                else { std.num.min(next.index, here.saturating_sub(1)) }
+            } else { last }
+        }
+    }
+    let align: Align = match key { .Home => Align.Start, .End => .End, _ => .Auto }
+    if key == .PageUp && index < here {
+        let .Some(prev) = seek(t, .Index(index)) else { return .None }
+        let pad = inset(t, prev, view)
+        if pad < 0.0 { return .None }
+        if prev.height > view - pad { align = .End }
+    }
+    let .Some(to) = target(t, index, align, top, view) else { return .None }
+    .Some(Navigation { focus: index, top: to })
+}
+
+/// Returns the new focused row. Focus ownership remains with the application.
+pub fn List.navigate(mut l: List, focus: u64, key: Key) -> Option<u64> {
+    let .Some(next) = navigate(l.slots, focus, key, l.top, l.viewport) else { return .None }
+    let _ = l.scroll(next.top)
+    .Some(next.focus)
+}
+
+pub fn List.fling(mut l: List, pixels_per_second: f64) -> bool {
+    if !pixels_per_second.is_finite() { return false }
+    l.velocity = std.f64.clamp(pixels_per_second, -100_000.0, 100_000.0)
+    true
+}
+
+@derive(Copy)
+priv struct Step { top: f64, velocity: f64 }
+
+priv fn integrate(t: [Slot], top: f64, view: f64, speed: f64, seconds: f64) -> Step {
+    let decay = std.f64.exp(-6.0 * std.f64.min(seconds, 10.0))
+    let velocity = std.f64.clamp(speed, -100_000.0, 100_000.0)
+    let to = top + velocity * (1.0 - decay) / 6.0
+    let at = std.f64.clamp(to, 0.0, limit(t, view))
+    velocity *= decay
+    if at != to || velocity.abs() < 0.5 { velocity = 0.0 }
+    Step { top: at, velocity }
+}
+
+/// Integrate exponential drag exactly, independent of display refresh rate.
+/// Stop on either boundary. Returns whether another tick is required.
+pub fn List.tick(mut l: List, seconds: f64) -> bool {
+    if !seconds.is_finite() || seconds <= 0.0 { return l.velocity != 0.0 }
+    if l.velocity == 0.0 { return false }
+    let step = integrate(l.slots, l.top, l.viewport, l.velocity, seconds)
+    position(mut l, step.top)
+    l.velocity = step.velocity
+    l.velocity != 0.0
+}

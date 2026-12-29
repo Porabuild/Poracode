@@ -1,0 +1,92 @@
+namespace miramath.ui
+
+priv fn draw(f: miramath.Formula, mut v: ui.View<u64>) {
+    v.col("page", ui.Box { h: .Fill }) { mut v =>
+        equation(mut v, "math", f, "root and fraction", Theme { em: 24.0 })
+    }
+}
+
+test "headless scene paints text rules and a scalable root" {
+    let formula = miramath.Formula.new()
+    assert formula.layout(r"\sqrt{x}+\frac{1}{y}", true)
+    let scene = ui.Scene.open<u64>(128, 400.0, 120.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(formula, mut shell, ui.TestText {}, draw)
+    assert shell.presented == 1
+    // Inline marks are counted in the GPU pass. FakeShell only counts
+    // the text in retained nodes.
+    let fb = ui.engine.FrameBuffers.new()
+    fb.ensure_for(scene.slab.v.decl, scene.slab.shown)
+    ui.engine.encode_gpu(scene.slab.v.decl, scene.slab.shown, .Dark, mut fb)
+    let described = false
+    for mark in scene.slab.v.decl.marks {
+        if mark.extra == ui.engine.MARK_IMAGE {
+            let at = mark.value_at.to_u64()
+            let end = at + mark.value_len.to_u64()
+            assert std.bytes.eq(scene.slab.v.decl.bytes[at..end], b"root and fraction")
+            described = true
+        }
+    }
+    assert described
+    assert fb.runs.len() == 4
+    assert fb.quads.len() >= 2
+    assert shell.strokes >= 3 && fb.strokes.len() >= 3
+    let m = formula.metrics()
+    let .Some(box) = scene.rect_of(ui.Id.root().child("page").child("math")) else { assert false; return }
+    assert (box.w - m.w * 24.0).abs() < 0.1
+    assert (box.h - (m.h + m.u) * 24.0).abs() < 0.1
+}
+
+@budget(max_heap_allocs: 0)
+priv fn redraw(mut scene: ui.Scene<u64>, f: miramath.Formula, mut shell: ui.FakeShell) {
+    scene.invalidate()
+    let _ = scene.step_with(f, mut shell, ui.TestText {}, draw)
+}
+
+test "replaying a warmed formula needs no allocations" {
+    let formula = miramath.Formula.new()
+    assert formula.layout(r"\left\{\frac{\sqrt{x_1}}{y}\right\}+\hat{a}", true)
+    let scene = ui.Scene.open<u64>(128, 400.0, 120.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(formula, mut shell, ui.TestText {}, draw)
+    scene.invalidate()
+    let _ = scene.step_with(formula, mut shell, ui.TestText {}, draw)
+    let before = std.perf.heap_allocs()
+    redraw(mut scene, formula, mut shell)
+    assert std.perf.heap_allocs() == before && shell.strokes > 6
+}
+
+test "long equations never lose the last not-equal stroke" {
+    let formula = miramath.Formula.new()
+    assert formula.layout(std.text.repeat(r"\neq", 257))
+    let scene = ui.Scene.open<u64>(512, 6400.0, 100.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(formula, mut shell, ui.TestText {}, draw)
+    // FakeShell counts both the declaration and its projected copy.
+    assert scene.slab.v.decl.strokes.len() == 257
+    assert scene.slab.shown.live.len() == 257
+    assert scene.slab.v.decl.canvases.len() > 1
+    for canvas in scene.slab.v.decl.canvases { assert canvas.dropped == 0 }
+}
+
+test "path batches cover mixed cubic and line commands without exhausting a canvas" {
+    let formula = miramath.Formula.new()
+    assert formula.layout(std.text.repeat(r"\oiint+\neq", 37), true)
+    let theme = Theme {}
+    let ctx = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 6400.0, 400.0), 0)
+    let i = 0u64
+    let total = 0u64
+    while i < formula.commands().len() {
+        ctx.begin()
+        let next = path_batch(mut ctx, formula, theme, i)
+        assert next > i && next <= formula.commands().len()
+        assert ctx.dropped() == 0
+        total += ctx.len()
+        i = next
+    }
+    assert total >= 37 * 5
+    let scene = ui.Scene.open<u64>(256, 6400.0, 400.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(formula, mut shell, ui.TestText {}, draw)
+    for canvas in scene.slab.v.decl.canvases { assert canvas.dropped == 0 }
+}

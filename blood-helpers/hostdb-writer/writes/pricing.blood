@@ -1,0 +1,222 @@
+namespace hostdb.writes
+
+// What tokens cost at list price on the day they were used. This mirrors
+// historicalPricing.ts of the agents-usage package.
+@derive(Copy)
+pub struct Tokens { pub input: i64, pub output: i64, pub cache_read: i64, pub cache_write: i64, pub cache_write_1h: Option<i64> }
+@derive(Copy)
+priv struct Rates { input: f64, output: f64, cache_read: f64, cache_write: f64, cache_write_1h: f64 }
+priv struct Price {
+    id: str, model: str, source: str, reviewed: str, effective: str, rates: Rates, most: Option<i64>, threshold: Option<i64>, long: Rates,
+    // Prices of OpenRouter list their members in another order.
+    routed: bool
+}
+pub struct Estimate { pub amount: f64, priv price: Price }
+
+priv fn rate(cell: str) -> f64 { if cell.is_empty() { 0.0 } else { wire.float_value(cell) } }
+priv fn rates_at(cells: [str], i: u64) -> Rates {
+    Rates { input: rate(cells[i]), output: rate(cells[i + 1]), cache_read: rate(cells[i + 2]), cache_write: rate(cells[i + 3]), cache_write_1h: rate(cells[i + 4]) }
+}
+priv fn price_of(line: str) -> Price {
+    let c = line.split("|")
+    Price { id: c[3].clone(), model: c[0].clone(), source: c[4].clone(), reviewed: c[2].clone(), effective: c[1].clone(), rates: rates_at(c, 5),
+            most: hostdb.parse_int(c[10]), threshold: hostdb.parse_int(c[11]), long: rates_at(c, 12), routed: false }
+}
+priv fn routed_price(line: str) -> Price {
+    let c = line.split("|")
+    let day = OPEN_ROUTER_REVIEWED
+    Price { id: "openrouter:${c[1]}:$day", model: c[1].clone(), source: "https://openrouter.ai/${c[1]}", reviewed: day.clone(), effective: day.clone(), rates: rates_at(c, 2),
+            most: .None, threshold: hostdb.parse_int(c[7]), long: rates_at(c, 8), routed: true }
+}
+
+priv fn line_start(table: str, at: u64) -> u64 { let i = at; while i > 0 && table.byte(i - 1) != 10 { i -= 1 }; i }
+// Where the first row of this key starts. The rows are sorted by key.
+priv fn first_row(table: str, key: str) -> Option<u64> {
+    let low: u64 = 0
+    let high = table.len()
+    while low < high {
+        let start = line_start(table, low + (high - low) / 2)
+        let name = table[start..std.bytes.find_byte(table, start, table.len(), 124)]
+        if std.text.cmp(name, key) is .Less { low = std.num.min(std.bytes.find_byte(table, start, table.len(), 10) + 1, table.len()) } else { high = start }
+    }
+    if is_row(table, low, key) { .Some(low) } else { .None }
+}
+priv fn is_row(table: str, at: u64, key: str) -> bool {
+    let end = at + key.len()
+    end < table.len() && std.text.matches_at(table, at, key) && table.byte(end) == 124
+}
+priv fn row_at(table: str, at: u64) -> view str from { table } { table[at..std.bytes.find_byte(table, at, table.len(), 10)] }
+
+priv const UNPRICED: [str; 8] = ["<synthetic>", "synthetic", "opus", "sonnet", "haiku", "fable", "default", "auto"]
+priv const VENDOR_PREFIXES: [str; 45] = [
+    "openrouter/anthropic/", "openrouter/openai/", "openrouter/google/", "openrouter/x-ai/", "openrouter/deepseek/", "openrouter/moonshotai/", "openrouter/qwen/",
+    "openrouter/z-ai/", "openrouter/mistralai/", "openrouter/minimax/", "openrouter/", "amazon-bedrock/", "google-vertex/", "github-copilot/", "us.anthropic.",
+    "eu.anthropic.", "apac.anthropic.", "global.anthropic.", "anthropic/", "openai/", "google/", "gemini/", "vertex/", "bedrock/", "azure/", "copilot/", "xai/", "x-ai/",
+    "grok/", "deepseek/", "moonshot/", "moonshotai/", "kimi/", "qwen/", "dashscope/", "z-ai/", "zai/", "mistral/", "mistralai/", "minimax/", "antigravity/", "opencode/",
+    "opencode-go/", "anthropic.", "cursor-"
+]
+
+// A route is stored as ["provider", "model"].
+priv fn routed_model(raw: str) -> str {
+    if raw.starts_with("[") && raw.ends_with("]") {
+        let parts = texts_in(hostdb.read_json(raw) ?? .Null)
+        if parts.len() == 2 && (hostdb.read_json(raw) ?? hostdb.J.Null).len() == 2 {
+            let model = hostdb.js_trim(parts[1])
+            if !model.is_empty() { return model.to_owned() }
+        }
+    }
+    hostdb.own(raw)
+}
+priv fn digits_before(s: str, end: u64) -> u64 { let i = end; while i > 0 && std.text.is_ascii_digit(s.byte(i - 1)) { i -= 1 }; i }
+// Without "-v1:0" at the end, as Bedrock names its versions.
+priv fn without_version(s: str) -> str {
+    let colon = digits_before(s, s.len())
+    if colon == s.len() || colon == 0 || s.byte(colon - 1) != 58 { return "" }
+    let v = digits_before(s, colon - 1)
+    if v == colon - 1 || v < 2 || s.byte(v - 1) != 118 || s.byte(v - 2) != 45 { return "" }
+    s[0..v - 2].clone()
+}
+// Without the suffixes "-thinking", an effort and "-fast", which Cursor adds in
+// this order.
+priv fn without_variant(s: str) -> str {
+    let end = s.len()
+    if s[0..end].ends_with("-fast") { end -= 5 }
+    for level in ["-none", "-minimal", "-low", "-medium", "-high", "-xhigh", "-max"] { if s[0..end].ends_with(level) { end -= level.len(); break } }
+    if s[0..end].ends_with("-thinking") { end -= 9 }
+    if end == s.len() { "" } else { s[0..end].clone() }
+}
+priv fn without_muse_version(s: str) -> str {
+    if !s.starts_with("muse-") { return "" }
+    if s.ends_with("-full-1.0") { return s[0..s.len() - 9].clone() }
+    if s.ends_with("-1.0") { s[0..s.len() - 4].clone() } else { "" }
+}
+priv fn is_digit_at(s: str, i: u64) -> bool { i < s.len() && std.text.is_ascii_digit(s.byte(i)) }
+// 5-5 and 5.5 name the same minor version. Longer numbers are dates.
+priv fn other_version(s: str, from: u8, to: str) -> str {
+    let out = ""
+    let start: u64 = 0
+    for i in 1..s.len() {
+        if s.byte(i) == from && is_digit_at(s, i - 1) && is_digit_at(s, i + 1) && !(i >= 2 && is_digit_at(s, i - 2)) && !is_digit_at(s, i + 2) {
+            out.push(s[start..i])
+            out.push(to)
+            start = i + 1
+        }
+    }
+    if start == 0 { return "" }
+    "$out${s[start..s.len()]}"
+}
+priv fn add_name(mut names: Vec<str>, name: str) { if !name.is_empty() && !hostdb.listed(UNPRICED, name) && !names.contains(name) { names.push(name.clone()) } }
+
+// The ids under which the price of a model may be listed, best first.
+pub fn price_names(model: str) -> Vec<str> {
+    let names: Vec<str> = []
+    let raw = hostdb.lowercase(routed_model(hostdb.js_trim(model)))
+    let name = raw[0..std.bytes.find_byte(raw, 0, raw.len(), 91)].clone()
+    if name.is_empty() || hostdb.listed(UNPRICED, name) { return names }
+    add_name(mut names, name)
+    let bare = name.clone()
+    for prefix in VENDOR_PREFIXES { if name.starts_with(prefix) { bare = name[prefix.len()..name.len()].clone(); break } }
+    if bare.len() == name.len() {
+        let slash = std.bytes.find_byte(name, 0, name.len(), 47)
+        if slash > 0 && slash < name.len() && std.bytes.find_byte(name, slash + 1, name.len(), 47) == name.len() { bare = name[slash + 1..name.len()].clone() }
+    }
+    add_name(mut names, bare)
+    let versionless = without_version(bare)
+    if !versionless.is_empty() { bare = versionless; add_name(mut names, bare) }
+    let plain = without_variant(bare)
+    if !plain.is_empty() { bare = plain; add_name(mut names, bare) }
+    let muse = without_muse_version(bare)
+    if !muse.is_empty() { add_name(mut names, muse) }
+    for i in 0..names.len() {
+        let one = names[i].clone()
+        add_name(mut names, other_version(one, 45, "."))
+        add_name(mut names, other_version(one, 46, "-"))
+    }
+    names
+}
+
+priv fn price_on(names: [str], day: str) -> Option<Price> {
+    for name in names {
+        let .Some(first) = first_row(PRICES, name) else { continue }
+        // A listed model never falls back to another one, even when its price
+        // for this day is not known.
+        let at = first
+        while is_row(PRICES, at, name) {
+            let price = price_of(row_at(PRICES, at))
+            if !hostdb.is_after(price.effective, day) { return .Some(price) }
+            at += row_at(PRICES, at).len() + 1
+        }
+        return .None
+    }
+    if hostdb.is_after(OPEN_ROUTER_REVIEWED, day) { return .None }
+    for name in names { if first_row(OPEN_ROUTER_RATES, name) is .Some(at) { return .Some(routed_price(row_at(OPEN_ROUTER_RATES, at))) } }
+    .None
+}
+
+// None when the price is not certain: an unknown model or day, too large a
+// context, or a cache write whose lifetime is not known.
+@overflow(wrap)
+pub fn estimate_cost(model: Option<str>, t: Tokens, at: i64) -> Option<Estimate> {
+    let names = price_names(model ?? "")
+    if names.is_empty() { return .None }
+    let .Some(price) = price_on(names, hostdb.format_iso(at)[0..10]) else { return .None }
+    let prompt = t.input + t.cache_read + t.cache_write
+    if price.most is .Some(most) { if prompt > most { return .None } }
+    if price.threshold is .Some(limit) {
+        if prompt > limit {
+            price.id = "${price.id}:long-context"
+            price.rates = price.long
+        }
+    }
+    let r = price.rates
+    if t.cache_write > 0 && (r.cache_write == 0.0 || (r.cache_write_1h != r.cache_write && t.cache_write_1h is .None)) { return .None }
+    let hour = t.cache_write_1h ?? 0
+    if hour > t.cache_write { return .None }
+    let amount = (t.input.to_f64() * r.input + t.output.to_f64() * r.output + t.cache_read.to_f64() * r.cache_read + (t.cache_write - hour).to_f64() * r.cache_write
+        + hour.to_f64() * r.cache_write_1h) / 1000000.0
+    .Some(Estimate { amount, price })
+}
+
+// Whole numbers are stored without a decimal point, as JavaScript does.
+priv fn whole(n: f64) -> hostdb.J {
+    if n - n == 0.0 && n >= -9223372036854775808.0 && n <= 9223372036854775807.0 { if n.to_i64().to_f64() == n { return .Int(n.to_i64()) } }
+    hostdb.J.real(n)
+}
+priv fn set_origin(mut v: hostdb.J, p: Price) {
+    v.set_text("source", p.source)
+    v.set_text("reviewedAt", p.reviewed)
+    v.set_text("effectiveFrom", p.effective)
+}
+priv fn price_json(p: Price) -> hostdb.J {
+    let v = hostdb.record([("id", .string(p.id)), ("model", .string(p.model))])
+    if p.routed { set_origin(mut v, p) }
+    v.set("input", whole(p.rates.input))
+    v.set("output", whole(p.rates.output))
+    v.set("cacheRead", whole(p.rates.cache_read))
+    v.set("cacheWrite", whole(p.rates.cache_write))
+    v.set("cacheWrite1h", whole(p.rates.cache_write_1h))
+    if !p.routed { set_origin(mut v, p) }
+    v
+}
+pub fn estimate_json(e: Estimate) -> hostdb.J { hostdb.record([("amount", whole(e.amount)), ("pricing", price_json(e.price))]) }
+
+pub fn tokens_json(t: Tokens) -> hostdb.J {
+    let v = hostdb.record([("input", .Int(t.input)), ("output", .Int(t.output)), ("cacheRead", .Int(t.cache_read)), ("cacheWrite", .Int(t.cache_write))])
+    if t.cache_write_1h is .Some(n) { v.set("cacheWrite1h", .Int(n)) }
+    v
+}
+
+pub struct Money { pub amount: f64, pub currency: str }
+// The record of usage_events.cost_details. `flipped`: a cost that is the
+// difference of two samples names its currency first.
+pub fn cost_details(model: Option<str>, tokens: Option<view Tokens>, observed: Option<view Money>, flipped: bool, estimate: Option<view Estimate>) -> str {
+    let v = hostdb.record([("version", .Int(1))])
+    v.set_some("model", model)
+    if tokens is .Some(t) { v.set("tokens", tokens_json(t)) }
+    if observed is .Some(m) {
+        let amount = whole(m.amount)
+        v.set("observed", if flipped { hostdb.record([("currency", .string(m.currency)), ("amount", amount)]) } else { hostdb.record([("amount", amount), ("currency", .string(m.currency))]) })
+    }
+    if estimate is .Some(e) { v.set("estimate", estimate_json(e)) }
+    v.script()
+}

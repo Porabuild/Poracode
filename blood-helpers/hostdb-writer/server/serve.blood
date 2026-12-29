@@ -1,0 +1,140 @@
+namespace hostdb.server
+
+// Replies come from the owner of the connection and from exports, so each
+// one takes the lock for its whole line.
+priv struct Export { id: hostdb.J, work: hostdb.history.Export }
+priv struct Session { path: str, out: std.sync.Mutex<bool>, exports: std.sync.Channel<Export> }
+
+priv fn reply(s: Session, value: hostdb.J) needs { std.sys.Stdio, hostdb.Os } fails { hostdb.Fault } {
+    let problem = s.out.with { mut _ => {
+        let sent: Result<(), hostdb.Fault> = try send(value)
+        sent
+    } }
+    if problem is .Err(f) { fail hostdb.failed(f.message) }
+}
+
+// What a connection carries from one request to the next.
+pub struct State {
+    pub rollups: hostdb.reads.Rollups
+    pub epoch: hostdb.writes.RuntimeEpoch
+    pub watching: bool = false
+}
+pub fn State.new() -> State { State { rollups: hostdb.reads.Rollups.new(), epoch: hostdb.writes.RuntimeEpoch.new() } }
+
+// One request on the owner's connection. The host calls this in-process.
+pub fn State.handle(mut state: State, conn: hostdb.Db, request: Request) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let before = conn.total_changes()
+    let answered = hostdb.J.Null
+    if request.op == "ping" {
+        answered = pong(request.id)
+        if !state.watching && request.params.int_at("activityVersion") == .Some(2) {
+            try {
+                let snapshot = hostdb.writes.subscribe_activity(conn)?
+                state.watching = true
+                answered.set("activity", snapshot)
+            } catch { f => { answered = refusal(request.id, fault_json(f)) } }
+        }
+    } else if request.op == "migrate" {
+        state.rollups = hostdb.reads.Rollups.new()
+        answered = migrated(conn, request.id)
+    } else {
+        answered = try { answer(request.id, state.result(conn, request)?) } catch { f => refusal(request.id, fault_json(f)) }
+    }
+    // The next decision of a supervisor must not use a stale projection.
+    if state.watching && before != conn.total_changes() {
+        let changes = hostdb.writes.activity_changes(conn) catch { f => fail f.plain() }
+        if move changes is .Some(patch) { answered.set("activity", patch) }
+    }
+    answered
+}
+
+priv fn State.result(mut state: State, conn: hostdb.Db, request: Request) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    match request.op {
+        "prepare_runtime_epoch" => {
+            state.rollups = hostdb.reads.Rollups.new()
+            hostdb.migrations.validate_profile(conn) catch { f => fail f.plain() }
+            state.epoch.arm(conn)?
+        },
+        "read_profile_core_stats" | "read_profile_token_stats" => state.rollups.read(conn, request.op, request.params)?,
+        "touch_runtime_threads" => state.epoch.touch(conn, request.params)?,
+        "record_runtime_gap" => state.epoch.record(conn, request.params)?,
+        "close_runtime_epoch" => state.epoch.close(conn, request.params)?,
+        _ => hostdb.ops.execute(conn, request.op, request.params)?
+    }
+}
+
+// Two of these run beside the owner. Each export has pinned its snapshot
+// already, so one that has to wait still writes the same data.
+priv fn run_exports(s: Session) needs { hostdb.Engine, std.sys.Stdio } {
+    while true {
+        let job = s.exports.recv() catch { std.sync.ChannelClosed { .. } => return }
+        let result = try { answer(job.id, job.work.stage()?) } catch { f => refusal(job.id, fault_json(f)) }
+        // Nobody is left to tell when the pipe is closed. The owner sees it too.
+        reply(s, result) catch { hostdb.Fault { .. } => continue }
+    }
+}
+
+// The end of the input and an error both wait for every export.
+priv fn session(s: Session, conn: hostdb.Db) -> Result<Option<hostdb.J>, hostdb.Fault> needs { hostdb.Engine, std.sys.Stdio, std.tasks.Tasks } {
+    scope {
+        let a = fork { run_exports(s) }
+        let b = fork { run_exports(s) }
+        let last: Result<Option<hostdb.J>, hostdb.Fault> = try requests(s, conn)
+        s.exports.close()
+        std.tasks.Task.join_ok(move a)
+        std.tasks.Task.join_ok(move b)
+        last
+    }
+}
+
+// Answer until shutdown or the end of the input. Returns the id to confirm.
+priv fn requests(s: Session, conn: hostdb.Db) -> Option<hostdb.J> needs { hostdb.Engine, std.sys.Stdio } fails { hostdb.Fault } {
+    let state = State.new()
+    let lines = Lines.new()
+    while lines.next()? is .Some(line) {
+        if line.is_empty() { continue }
+        let request = read_request(line) catch {
+            hostdb.Unreadable { message } => { reply(s, refusal(.Null, coded("bad-request", message)))?; continue }
+        }
+        if request.op == "shutdown" { return .Some(request.id.clone()) }
+        if request.op.starts_with("host.") {
+            reply(s, refusal(request.id, coded("host-refused", "Host operations require a managed owner.")))?
+            continue
+        }
+        if request.op == "stage_thread_transfer" {
+            let pinned: Result<hostdb.history.Export, hostdb.Fault> = try hostdb.history.Export.pin(s.path, request.params)
+            match move pinned {
+                .Err(f) => reply(s, refusal(request.id, fault_json(f)))?,
+                .Ok(work) => {
+                    let ready = hostdb.J.object()
+                    ready.set("id", request.id.clone())
+                    ready.set("snapshotReady", .Bool(true))
+                    // The snapshot would keep the log from being emptied when nobody takes the export.
+                    reply(s, ready) catch { f => { work.discard(); fail f } }
+                    let sent = s.exports.try_send(Export { id: request.id.clone(), work })
+                    match move sent { .Ok(_) => {}, .Err(refused) => match move refused { .Full { item } | .Closed { item } => item.work.discard() } }
+                }
+            }
+            continue
+        }
+        reply(s, state.handle(conn, request)?)?
+    }
+    .None
+}
+
+pub fn serve(path: str) needs { hostdb.Engine, std.sys.Stdio, std.tasks.Tasks } fails { hostdb.Fault } {
+    let conn = hostdb.migrations.open_and_migrate(path)?
+    let s = Session { path: path.clone(), out: std.sync.Mutex.new(true), exports: std.sync.Channel.new<Export>(0) }
+    let last = session(s, conn)
+    // A lost parent looks like the end of the input. Checkpoint in any case.
+    // The database is closed before the reply, so that the caller may move it then.
+    hostdb.migrations.clean_shutdown(conn)
+    conn.close()
+    let Session { out, exports, .. } = move s
+    let _ = std.sync.Mutex.into_inner(move out)
+    std.sync.Channel.release(move exports)
+    match move last {
+        .Err(f) => fail f,
+        .Ok(id) => { if id is .Some(value) { send(answer(value, .Null))? } }
+    }
+}

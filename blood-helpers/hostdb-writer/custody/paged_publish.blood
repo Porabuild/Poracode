@@ -1,0 +1,86 @@
+namespace hostdb.custody
+
+priv fn quarantine_item(db: hostdb.Db, scope: str, generation: str, snapshot: str) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let _ = db.run_cached("INSERT OR IGNORE INTO inventory_v6_quarantine(scope_key,generation_id,snapshot_id) VALUES(?1,?2,?3)",
+        [.Text(scope), .Text(generation), .Text(snapshot)])?
+}
+
+// Try to free the scope with a proof of its own generation. Evidence of other
+// generations still counts, and then nothing is released.
+priv fn release_scope(db: hostdb.Db, scope: str, generation: str, retired: bool, refused: bool) -> bool needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    db.batch("SAVEPOINT resolve_inventory_claim")?
+    if retired || refused {
+        let _ = db.run_cached("DELETE FROM inventory_v6_quarantine WHERE generation_id=?1", [.Text(generation)])?
+        let _ = db.run_cached("DELETE FROM executor_quarantined_scopes WHERE execution_generation_id=?1", [.Text(generation)])?
+    }
+    if retired { let _ = db.run_cached("DELETE FROM executor_rejected_constraints WHERE execution_generation_id=?1", [.Text(generation)])? }
+    let own: Option<str> = if retired { .Some(generation.clone()) } else { .None }
+    let blocked = is_quarantined(db, scope, own, true)?
+    if blocked { db.batch("ROLLBACK TO resolve_inventory_claim")? }
+    db.batch("RELEASE resolve_inventory_claim")?
+    !blocked
+}
+
+priv fn settle_item(db: hostdb.Db, item: hostdb.J, historical: bool, snapshot: str, highest: i64) needs { hostdb.Engine } fails { hostdb.Fault } {
+    let generation = generation_of(item)
+    let scope = item.text_at("scopeKey")
+    let known = claimed(db, generation)?
+    let .Some(found) = known else {
+        if !historical && !item.is_text("state", "not-admitted") { quarantine_item(db, scope, generation, snapshot)? }
+        return
+    }
+    if found.claim.is_text("state", "retired") || found.claim.is_text("state", "prepared") {
+        if !historical { quarantine_item(db, scope, generation, snapshot)? }
+        return
+    }
+    let retired = is_proven_retired(item) && found.claim.same_at(item, "leaseId") && is_epoch_accepted(found.claim, highest)
+    let refused = is_no_admission(item, found.claim, found.launch, highest)
+    let free = release_scope(db, scope, generation, retired, refused)?
+    let launch = text_or(found.launch, "operationId", "Invalid launch operation")?
+    let now = hostdb.now_ms()
+    if free && refused {
+        let _ = db.run_cached("UPDATE execution_operations SET state='rejected',outcome=?1,updated_at=?2 WHERE operation_id=?3",
+            [.Text(INVENTORY_NOT_ADMITTED), .Int(now), .Text(launch)])?
+        close_retirements(db, generation, now)?
+        set_claim(db, generation, "retired", "retire")?
+    } else if free && retired {
+        let _ = db.run_cached(r#"UPDATE execution_claims SET os_pid=?1,os_creation_time=?2,job_name=?3,state='retired',desired_state='retire',updated_at=?4
+            WHERE execution_generation_id=?5"#,
+            [int_arg(item, "pid"), item.text_arg("creationTicks"), item.text_arg("jobName"), .Int(now), .Text(generation)])?
+        let _ = db.run_cached(r#"UPDATE execution_operations SET state=CASE WHEN state IN ('dispatching','acknowledged','ambiguous') THEN 'completed' ELSE state END,
+            outcome=?1,updated_at=?2 WHERE operation_id=?3"#,
+            [.Text(INVENTORY_RETIRED), .Int(now), .Text(launch)])?
+        close_retirements(db, generation, now)?
+    } else {
+        let _ = db.run_cached(r#"UPDATE execution_operations SET state='ambiguous',updated_at=?1
+            WHERE operation_id=?2 AND state IN ('dispatching','acknowledged')"#, [.Int(now), .Text(launch)])?
+        let _ = db.run_cached(r#"UPDATE execution_claims SET state='reconciling',updated_at=?1
+            WHERE execution_generation_id=?2 AND state NOT IN ('retired','prepared','unresolved')"#, [.Int(now), .Text(generation)])?
+    }
+}
+priv fn close_retirements(db: hostdb.Db, generation: str, now: i64) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let _ = db.run_cached(r#"UPDATE execution_operations SET state=CASE WHEN state='prepared' THEN 'rejected' ELSE 'completed' END,updated_at=?1
+        WHERE execution_generation_id=?2 AND kind='retire' AND state IN ('prepared','dispatching','acknowledged','ambiguous')"#, [.Int(now), .Text(generation)])?
+}
+
+pub fn publish(db: hostdb.Db, b: hostdb.J, snapshot: str) needs { hostdb.Engine } fails { hostdb.Fault } {
+    let highest = page_number(b, "highestAcceptedEpoch", 0)?
+    let witness = page_number(b, "highestAdmittedOperationSeq", 0)?
+    let rows = db.query("SELECT body,historical FROM inventory_v6_rows WHERE snapshot_id=?1 ORDER BY seq", [.Text(snapshot)])?
+    defer rows.end()
+    while rows.next()? {
+        let body = rows.text(0)?
+        let .Some(item) = hostdb.read_json(body) else { fail hostdb.failed("Invalid staged inventory") }
+        let hash = hostdb.sha256_hex(body)
+        let _ = db.run_cached(r#"INSERT INTO inventory_v6_evidence(root_id,store_id,seq,operation_id,generation_id,lease_id,digest,body)
+            VALUES(?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(root_id,store_id,seq,digest) DO NOTHING"#, [
+            b.text_arg("rootId"), b.text_arg("executorStoreId"), int_arg(item, "operationSeq"), item.text_arg("operationId"),
+            item.text_arg("executionGenerationId"), item.text_arg("leaseId"), .Text(hash), .Text(body)
+        ])?
+        settle_item(db, item, rows.flag(1)?, snapshot, highest)?
+    }
+    let _ = db.run(r#"UPDATE executor_instances SET highest_accepted_epoch=?1,highest_admitted_operation_seq=?2,root_epoch=?3,updated_at=?4
+        WHERE executor_instance_id=?5"#,
+        [.Int(highest), .Int(witness), int_arg(b, "rootEpoch"), .Int(hostdb.now_ms()), b.text_arg("executorInstanceId")])?
+    let _ = db.run("UPDATE execution_sequence SET highest_assigned=MAX(highest_assigned,?1) WHERE id=1", [.Int(witness)])?
+}

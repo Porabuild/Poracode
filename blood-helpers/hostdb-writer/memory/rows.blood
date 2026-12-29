@@ -1,0 +1,166 @@
+namespace hostdb.memory
+
+pub fn upsert_entry(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let v = hostdb.nested(params, "entry")?
+    let entry = Entry {
+        id: v.text_at("id"), scope: v.text_at("scope"), project: v.owned_at("projectId"), repo: v.owned_at("repoKey"), category: v.text_at("category"),
+        summary: v.text_at("summary"), body: v.text_at("body"), confidence: v.real_at("confidence") ?? 0.0, polarity: v.text_at("polarity"),
+        quote: v.owned_at("quote"), locked: v.is_on("lockedByUser"), pinned: v.is_on("pinned"), archived: v.is_on("archived"),
+        uses: v.int_at("usageCount") ?? 0, used_at: v.owned_at("lastUsedAt"), created: v.text_at("createdAt"), updated: v.text_at("updatedAt"),
+        source: v.text_at("source")
+    }
+    entry.save(conn)?
+    .Null
+}
+pub fn delete_entry(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite, std.sys.Clock } fails { hostdb.Fault } {
+    let id = hostdb.need_text(params, "id")?
+    let at = params.owned_at("deletedAt") ?? hostdb.now_iso()
+    remove(conn, id, at, params.bool_at("recordTombstone") ?? true)?
+    .Null
+}
+pub fn upsert_tombstone(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let v = hostdb.nested(params, "tombstone")?
+    bury(conn, Tombstone { id: v.text_at("id"), scope: v.text_at("scope"), project: v.owned_at("projectId"), repo: v.owned_at("repoKey"), deleted: v.text_at("deletedAt") })?
+    .Null
+}
+pub fn touch_entries(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let at = hostdb.need_text(params, "at")?
+    let ids: Vec<str> = []
+    for id in params.array_at("ids") ?? [] { if id.as_str() is .Some(s) { ids.push(hostdb.own(s)) } }
+    if ids.is_empty() { return .Null }
+    let args: Vec<hostdb.Arg> = [.Text(at)]
+    for id in ids { args.push(.Text(id)) }
+    let _ = conn.run("UPDATE memory_entries SET usage_count = usage_count + 1, last_used_at = ? WHERE id IN (${hostdb.reads.marks(args.len() - 1)})", args)?
+    .Null
+}
+
+pub struct Candidate {
+    pub id: str
+    pub thread: Option<str>
+    pub project: Option<str>
+    pub scope: str
+    pub category: str
+    pub statement: str
+    pub quote: Option<str>
+    pub polarity: str
+    pub confidence: f64
+    pub explicit: bool
+    pub status: str
+    pub created: str
+}
+pub fn Candidate.save(c: Candidate, conn: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let _ = conn.run_cached("INSERT INTO memory_candidates (id, thread_id, project_id, scope, category, statement, quote, polarity, confidence, explicit, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [
+        .Text(c.id), hostdb.text_or_null(c.thread), hostdb.text_or_null(c.project), .Text(c.scope), .Text(c.category), .Text(c.statement),
+        hostdb.text_or_null(c.quote), .Text(c.polarity), .Real(c.confidence), hostdb.flag(c.explicit), .Text(c.status), .Text(c.created)
+    ])?
+}
+pub fn insert_candidate(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let v = hostdb.nested(params, "candidate")?
+    let candidate = Candidate {
+        id: v.text_at("id"), thread: v.owned_at("threadId"), project: v.owned_at("projectId"), scope: v.text_at("scope"), category: v.text_at("category"),
+        statement: v.text_at("statement"), quote: v.owned_at("quote"), polarity: v.text_at("polarity"), confidence: v.real_at("confidence") ?? 0.0,
+        explicit: v.is_on("explicit"), status: v.text_at("status"), created: v.text_at("createdAt")
+    }
+    candidate.save(conn)?
+    .Null
+}
+pub fn set_candidate_status(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let id = hostdb.need_text(params, "id")?
+    let status = hostdb.need_text(params, "status")?
+    let _ = conn.run("UPDATE memory_candidates SET status = ? WHERE id = ?", [.Text(status), .Text(id)])?
+    .Null
+}
+
+pub fn spool(conn: hostdb.Db, id: str, thread: str, project: Option<str>, body: str, at: str) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let _ = conn.run_cached("INSERT INTO memory_capture_spool (id, thread_id, project_id, text, created_at) VALUES (?, ?, ?, ?, ?)",
+        [.Text(id), .Text(thread), hostdb.text_or_null(project), .Text(body), .Text(at)])?
+}
+pub fn spool_capture(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    let thread = hostdb.need_text(params, "threadId")?
+    let at = hostdb.need_text(params, "createdAt")?
+    let body = hostdb.need_text(params, "text")?
+    let id = if params.owned_at("id") is .Some(given) { given.clone() } else { hostdb.new_uuid()? }
+    spool(conn, id, thread, params.owned_at("projectId"), body, at)?
+    let result = hostdb.J.object()
+    result.set_text("id", id)
+    result
+}
+// The op deletes one row of `table` by its id.
+pub fn delete_row(conn: hostdb.Db, table: str, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let id = hostdb.need_text(params, "id")?
+    let _ = conn.run("DELETE FROM $table WHERE id = ?", [.Text(id)])?
+    .Null
+}
+
+pub fn save_thread_state(conn: hostdb.Db, thread: str, mode: str, cursor: i64, next: Option<str>, at: str) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let _ = conn.run_cached("INSERT INTO memory_thread_state (thread_id, mode, last_item_position, next_attempt_at, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(thread_id) DO UPDATE SET mode = excluded.mode, last_item_position = excluded.last_item_position, next_attempt_at = excluded.next_attempt_at, updated_at = excluded.updated_at",
+        [.Text(thread), .Text(mode), .Int(cursor), hostdb.text_or_null(next), .Text(at)])?
+}
+pub fn set_thread_state(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let thread = hostdb.need_text(params, "threadId")?
+    let at = hostdb.need_text(params, "updatedAt")?
+    let mode = "learn"
+    let cursor: i64 = -1
+    let next: Option<str> = .None
+    {
+        let rows = conn.query("SELECT mode, last_item_position, next_attempt_at FROM memory_thread_state WHERE thread_id = ?", [.Text(thread)])?
+        defer rows.end()
+        if rows.next()? { mode = rows.text(0)?; cursor = rows.int(1)?; next = rows.text_opt(2)? }
+    }
+    // The caller read this cursor before a slow model call.
+    if params.has("expectedCursor") {
+        if params.int_at("expectedCursor") != .Some(cursor) || mode != "learn" { return .Null }
+        if !conn.has_thread(thread)? { return .Null }
+    }
+    if params.owned_at("mode") is .Some(given) { mode = given.clone() }
+    if params.get("nextAttemptAt") is .Some(given) { if given is .Null { next = .None } else if given.as_str() is .Some(s) { next = .Some(hostdb.own(s)) } }
+    save_thread_state(conn, thread, mode, params.int_at("cursor") ?? cursor, next, at)?
+    .Null
+}
+
+pub fn set_meta(conn: hostdb.Db, key: str, value: str) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let _ = conn.run_cached("INSERT INTO memory_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", [.Text(key), .Text(value)])?
+}
+pub fn set_meta_op(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let key = hostdb.need_text(params, "key")?
+    let value = hostdb.need_text(params, "value")?
+    set_meta(conn, key, value)?
+    .Null
+}
+
+// Capture starts now: everything that threads already hold counts as read.
+pub fn start_capture(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let now = hostdb.need_text(params, "now")?
+    conn.begin_deferred()?
+    defer conn.finish()
+    if params.is_true("onlyIfMissing") { if conn.holds("SELECT EXISTS(SELECT 1 FROM memory_meta WHERE key='captureCutoffAt' AND value!='')", [])? { return .Null } }
+    let _ = conn.run("INSERT INTO memory_thread_state (thread_id, mode, last_item_position, updated_at) SELECT thread_id, 'learn', MAX(position), ? FROM thread_runtime_items WHERE parent_item_id IS NULL AND type IN ('user_message', 'assistant_message') GROUP BY thread_id ON CONFLICT(thread_id) DO UPDATE SET last_item_position = MAX(last_item_position, excluded.last_item_position), next_attempt_at = NULL, updated_at = excluded.updated_at", [.Text(now)])?
+    set_meta(conn, "captureCutoffAt", now)?
+    conn.commit()?
+    .Null
+}
+
+pub fn save_run(conn: hostdb.Db, id: str, started: str, finished: Option<str>, report: str, undo: Option<str>, undone: bool) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let _ = conn.run("INSERT INTO memory_dream_runs (id, scope_key, started_at, finished_at, report_json, undo_json, undone) VALUES (?, 'all', ?, ?, ?, ?, ?)",
+        [.Text(id), .Text(started), hostdb.text_or_null(finished), .Text(report), hostdb.text_or_null(undo), hostdb.flag(undone)])?
+}
+pub fn insert_dream_run(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let v = hostdb.nested(params, "run")?
+    save_run(conn, v.text_at("id"), v.text_at("startedAt"), v.owned_at("finishedAt"), v.text_at("report"), v.owned_at("undo"), v.is_on("undone"))?
+    .Null
+}
+pub fn mark_dream_undone(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let id = hostdb.need_text(params, "id")?
+    let _ = conn.run("UPDATE memory_dream_runs SET undone = 1 WHERE id = ?", [.Text(id)])?
+    .Null
+}
+
+pub fn upsert_suggestion(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let v = hostdb.nested(params, "suggestion")?
+    let texts = [v.text_at(key) for key in ["id", "name", "description", "body", "scope", "availability", "why", "status", "createdAt", "updatedAt"]]
+    let _ = conn.run_cached("INSERT INTO memory_skill_suggestions (id, project_id, name, description, body, scope, availability, why, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name, description = excluded.description, body = excluded.body, scope = excluded.scope, availability = excluded.availability, status = excluded.status, updated_at = excluded.updated_at", [
+        .Text(texts[0]), hostdb.text_or_null(v.owned_at("projectId")), .Text(texts[1]), .Text(texts[2]), .Text(texts[3]), .Text(texts[4]), .Text(texts[5]),
+        .Text(texts[6]), .Text(texts[7]), .Text(texts[8]), .Text(texts[9])
+    ])?
+    .Null
+}

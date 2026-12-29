@@ -1,0 +1,107 @@
+namespace hostdb.custody
+
+// Check the records before a migration can give them another meaning.
+pub fn check_records(db: hostdb.Db, version: i64) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if version == 0 { return }
+    if !db.exists(r#"SELECT 1 FROM execution_authority a JOIN execution_epochs e
+        ON e.root_epoch=a.root_epoch AND e.root_id=a.root_id AND e.authority_instance_id=a.authority_instance_id
+        AND e.owner_generation=a.owner_generation AND e.writer_generation=a.writer_generation
+        WHERE a.id=1 AND a.root_epoch=(SELECT MAX(root_epoch) FROM execution_epochs)"#, [])? { fail hostdb.failed("Invalid execution custody authority journal") }
+    if db.exists(r#"SELECT 1 FROM execution_operations o JOIN execution_claims c USING(execution_generation_id)
+        WHERE o.scope_kind<>c.scope_kind OR o.scope_key<>c.scope_key OR (o.kind='launch' AND o.request_digest<>c.launch_digest)"#, [])? { fail hostdb.failed("Inconsistent execution custody records") }
+    if version >= 2 {
+        if db.exists(r#"SELECT 1 FROM execution_operations o JOIN execution_claims c USING(execution_generation_id)
+            WHERE o.kind='launch' AND o.root_epoch IS NOT c.root_epoch"#, [])? { fail hostdb.failed("Inconsistent execution custody dispatch epoch") }
+        if !db.exists("SELECT 1 FROM execution_sequence WHERE id=1 AND highest_assigned>=COALESCE((SELECT MAX(operation_seq) FROM execution_operations),0)", [])? { fail hostdb.failed("Invalid execution custody operation sequence") }
+    }
+    if version >= 3 { if !are_contradictions_valid(db, version)? { fail hostdb.failed("Invalid execution custody contradiction evidence") } }
+}
+
+priv struct Evidence {
+    id: i64
+    global: bool
+    reason: str
+    epoch: i64
+    root: str
+    authority: str
+    executor_root: str
+    store: str
+    body: hostdb.J
+}
+
+priv fn are_contradictions_valid(db: hostdb.Db, version: i64) -> bool needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = db.query(r#"SELECT c.id,c.global,c.reason,c.evidence,c.root_epoch,
+        e.root_id,e.authority_instance_id,i.root_id,i.executor_store_id
+        FROM executor_contradictions c JOIN execution_epochs e ON e.root_epoch=c.root_epoch
+        JOIN executor_instances i ON i.executor_instance_id=c.executor_instance_id"#, [])?
+    defer rows.end()
+    while rows.next()? {
+        let .Some(body) = hostdb.read_json(rows.text(3)?) else { return false }
+        if !body.is_object() { return false }
+        let one = Evidence {
+            id: rows.int(0)?, global: rows.int(1)? != 0, reason: rows.text(2)?, epoch: rows.int(4)?, root: rows.text(5)?, authority: rows.text(6)?,
+            executor_root: rows.text(7)?, store: rows.text(8)?, body: body.clone()
+        }
+        let rejected = if version >= 4 { rejected_rows(db, one.id)? } else { [] }
+        if one.body.get("items") is .None {
+            if !is_valid_notice(one) || rejected.len() > 0 { return false }
+        } else {
+            if !is_valid_inventory(one, version) { return false }
+            for row in rejected { if one.global || !is_valid_constraint(db, one.body, row)? { return false } }
+        }
+    }
+    true
+}
+priv fn rejected_rows(db: hostdb.Db, id: i64) -> Vec<Blocked> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = db.cached("SELECT scope_key,execution_generation_id FROM executor_rejected_constraints WHERE contradiction_id=?1", [.Int(id)])?
+    defer rows.end()
+    let found: Vec<Blocked> = []
+    while rows.next()? { found.push(Blocked { scope: rows.text(0)?, generation: rows.text(1)? }) }
+    found
+}
+
+// Evidence without rows belongs to an executor that failed to register.
+priv fn is_valid_notice(one: Evidence) -> bool {
+    if one.reason.starts_with("Executor inventory ") && one.reason != "Executor inventory identity differs" { return false }
+    one.body.is_text("phase", "service-ready")
+        || !hostdb.listed(["Executor high-water rolled back", "Executor store witness is missing or rolled back"], one.reason)
+}
+
+priv fn is_valid_inventory(one: Evidence, version: i64) -> bool {
+    let .Some(items) = one.body.array_at("items") else { return false }
+    let .Some(witness) = one.body.int_at("highestAdmittedOperationSeq") else { return false }
+    let .Some(highest) = one.body.int_at("highestAcceptedEpoch") else { return false }
+    if !one.body.is_text("rootId", one.root) || one.executor_root != one.root || one.body.int_at("rootEpoch") != .Some(one.epoch)
+        || !one.body.is_text("authorityInstanceId", one.authority) || !one.body.is_text("executorStoreId", one.store)
+        || !is_canonical(one.store) || highest < 0 || highest > std.num.min(one.epoch, hostdb.MAX_SAFE) || witness < 0 || witness > hostdb.MAX_SAFE
+        || items.len() > 4096 { return false }
+    for item in items {
+        let normal: Option<hostdb.J> = try normal_item(item, witness)
+        if normal is .None { return false }
+        if version < 5 && item.is_text("state", "orphaned") { return false }
+        for key in ["executionGenerationId", "operationId", "leaseId"] { if !is_canonical(item.text_at(key)) { return false } }
+    }
+    true
+}
+
+// A constraint needs a row of its generation, or a claim with that process.
+priv fn is_valid_constraint(db: hostdb.Db, body: hostdb.J, row: Blocked) -> bool needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if !is_canonical(row.generation) || !is_scope(row.scope) || has_nul(row.scope) { return false }
+    for item in body.array_at("items") ?? [] {
+        if !item.is_text("executionGenerationId", row.generation) || item.is_text("state", "not-admitted") { continue }
+        if item.is_text("scopeKey", row.scope) { return true }
+        let .Some(pid) = item.int_at("pid") else { continue }
+        let rows = db.cached(r#"SELECT c.execution_generation_id,c.os_creation_time FROM execution_claims c
+            JOIN execution_operations o USING(execution_generation_id) WHERE o.kind='launch' AND c.scope_key=?1 AND c.os_pid=?2"#, [.Text(row.scope), .Int(pid)])?
+        defer rows.end()
+        while rows.next()? {
+            if !is_canonical(rows.text(0)?) { continue }
+            let ticks = rows.text_opt(1)?
+            if ticks is .Some(s) {
+                if !is_ticks(s) || !(is_blank(item, "creationTicks") || item.is_text("creationTicks", s)) { continue }
+            }
+            return true
+        }
+    }
+    false
+}

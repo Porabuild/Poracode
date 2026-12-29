@@ -1,0 +1,209 @@
+namespace hostdb.writes
+
+@derive(Copy)
+pub struct Repository { pub project: view str, pub id: view str, pub source: view str, pub path: view str }
+pub fn insert_repository(conn: hostdb.Db, r: Repository, now: str, keep: bool) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rest = if keep { " ON CONFLICT(project_id,repository_id) DO NOTHING" } else { "" }
+    let _ = conn.run_cached("INSERT INTO project_repositories(project_id,repository_id,source,path,created_at,updated_at) VALUES (?1,?2,?3,?4,?5,?5)$rest",
+                            [.Text(r.project), .Text(r.id), .Text(r.source), .Text(r.path), .Text(now)])?
+}
+
+// Repositories of projects with several of them: what the user chose, which
+// checkouts are in a thread folder, and what a checkpoint saved for each. A
+// request writes all of its rows or none. Rows about folders on disk are only
+// removed when the caller says so.
+priv fn rows_of(params: hostdb.J, key: str, move shape: Record, what: str) -> Vec<hostdb.J> fails { hostdb.Fault } {
+    let v = decode(params.copy_at(key), list(.Row(shape))) catch { hostdb.Fault { message, .. } => fail hostdb.failed("Invalid $what: $message") }
+    (v.as_array() ?? []).to_vec()
+}
+// A text or null. A missing member counts as null.
+priv fn optional_text(params: hostdb.J, key: str) -> Option<str> fails { hostdb.Fault } {
+    if params.present(key) is .Some(v) { if !v.is_str() { fail hostdb.failed("$key must be a string") } }
+    params.owned_at(key)
+}
+// Stored JSON that cannot be read is an error. Dropping it would lose a
+// setting, or the files of a turn, without anyone noticing.
+priv fn json_column(rows: hostdb.Rows, i: u64) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let .Some(raw) = rows.text_opt(i)? else { return .Null }
+    hostdb.parse_json(raw) catch { hostdb.Unreadable { message } => fail hostdb.failed("Conversion error from type Text at index: $i, $message") }
+}
+// A row as an object. An optional column that is null has no member.
+priv fn row_object(rows: hostdb.Rows, names: [str], optional: [str]) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let v = hostdb.J.object()
+    for i in 0..names.len() {
+        if hostdb.listed(optional, names[i]) { v.set_some(names[i], rows.text_opt(i)?) } else { v.set(names[i], .Str(rows.text(i)?)) }
+    }
+    v
+}
+priv fn json_at(v: hostdb.J, key: str) -> Option<str> { if v.get(key) is .Some(x) { .Some(x.script()) } else { .None } }
+
+pub fn read_repository_choices(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let project = hostdb.need_text(params, "projectId")?
+    let found: Vec<hostdb.J> = []
+    {
+        let rows = conn.cached(r#"SELECT repository_id,source,path,description,base_branch,hidden,setup_script,copy_patterns_json
+             FROM project_repositories WHERE project_id=? ORDER BY created_at,rowid"#, [.Text(project)])?
+        defer rows.end()
+        while rows.next()? {
+            let v = row_object(rows, ["repositoryId", "source", "path", "description", "baseBranch"], ["description", "baseBranch"])?
+            v.set("hidden", .Bool(rows.flag(5)?))
+            v.set_some("setupScript", rows.text_opt(6)?)
+            let patterns = json_column(rows, 7)?
+            if !rows.is_null(7) { v.set("copyPatterns", patterns) }
+            found.push(v)
+        }
+    }
+    let selection: hostdb.J = .Null
+    if conn.find_text("SELECT repository_ids_json FROM project_repository_selections WHERE project_id=?", [.Text(project)])? is .Some(raw) {
+        selection = stored_strings(raw)?
+    }
+    hostdb.record([("repositories", .Arr(found)), ("lastSelection", selection)])
+}
+
+pub fn add_repository(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite, std.sys.Clock } fails { hostdb.Fault } {
+    let project = hostdb.need_text(params, "projectId")?
+    let id = hostdb.need_text(params, "repositoryId")?
+    let path = hostdb.need_text(params, "path")?
+    conn.begin()?
+    defer conn.finish()
+    need_project(conn, project)?
+    if conn.holds(r#"SELECT EXISTS(SELECT 1 FROM project_repositories
+             WHERE project_id=? AND (repository_id=? OR (source='added' AND path=?)))"#, [.Text(project), .Text(id), .Text(path)])? {
+        fail hostdb.Fault { code: "repository_already_added", message: "This repository is already in the project." }
+    }
+    insert_repository(conn, Repository { project, id, source: "added", path }, hostdb.now_iso(), false)?
+    conn.commit()?
+    .Null
+}
+
+// Change only the settings that the patch names. Null clears one. So two
+// clients that edit different settings both keep their edit.
+pub fn patch_repository(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite, std.sys.Clock } fails { hostdb.Fault } {
+    let project = hostdb.need_text(params, "projectId")?
+    let id = hostdb.need_text(params, "repositoryId")?
+    let source = hostdb.need_text(params, "source")?
+    let path = optional_text(params, "path")? ?? ""
+    let patch = params.copy_at("patch")
+    if !patch.is_object() { fail hostdb.failed("patch is required") }
+    for key in patch.keys() { let _ = repository_column(key, patch.copy_at(key))? }
+    conn.begin()?
+    defer conn.finish()
+    need_project(conn, project)?
+    let now = hostdb.now_iso()
+    // An added repository is only its row. An edit that comes after the
+    // removal must not bring it back.
+    if source == "added" {
+        if !conn.exists("SELECT 1 FROM project_repositories WHERE project_id=? AND repository_id=? AND source='added'", [.Text(project), .Text(id)])? {
+            fail hostdb.Fault { code: "repository_not_found", message: "This repository is not in the project." }
+        }
+    } else { insert_repository(conn, Repository { project, id, source, path }, now, true)? }
+    for key in patch.keys() {
+        let value = patch.copy_at(key)
+        let column = repository_column(key, value)?
+        let text = if value.as_str() is .Some(s) { s.to_owned() } else { value.script() }
+        let slot: hostdb.Arg = if value.is_null() { .Null } else if value.is_bool() { hostdb.flag(value.as_bool() ?? false) } else { .Text(text) }
+        let _ = conn.run_cached("UPDATE project_repositories SET $column=?,updated_at=? WHERE project_id=? AND repository_id=?", [slot, .Text(now), .Text(project), .Text(id)])?
+    }
+    conn.commit()?
+    .Null
+}
+priv fn repository_column(key: str, value: hostdb.J) -> str fails { hostdb.Fault } {
+    let text = value.is_null() || value.is_str()
+    match key {
+        "description" => { if text { return "description" } },
+        "baseBranch" => { if text { return "base_branch" } },
+        "setupScript" => { if text { return "setup_script" } },
+        "hidden" => { if value.is_bool() { return "hidden" }; fail hostdb.failed("hidden must be a boolean") },
+        "copyPatterns" => {
+            if value.is_null() || (value.is_array() && texts_in(value).len() == value.len()) { return "copy_patterns_json" }
+            fail hostdb.failed("copyPatterns must hold strings")
+        },
+        _ => fail hostdb.failed("Unknown repository setting: $key")
+    }
+    fail hostdb.failed("Invalid repository setting")
+}
+
+// Forget an added repository. Its folder stays. Returns whether there was one.
+pub fn remove_repository(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let project = hostdb.need_text(params, "projectId")?
+    let id = hostdb.need_text(params, "repositoryId")?
+    .Bool(conn.run("DELETE FROM project_repositories WHERE project_id=? AND repository_id=? AND source='added'", [.Text(project), .Text(id)])? > 0)
+}
+
+pub fn select_repositories(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite, std.sys.Clock } fails { hostdb.Fault } {
+    let project = hostdb.need_text(params, "projectId")?
+    let ids = hostdb.J.strings(texts_at(params, "repositoryIds")?).script()
+    conn.begin()?
+    defer conn.finish()
+    need_project(conn, project)?
+    let now = hostdb.now_iso()
+    let _ = conn.run(r#"INSERT INTO project_repository_selections(project_id,repository_ids_json,updated_at)
+             VALUES (?,?,?) ON CONFLICT(project_id) DO UPDATE SET
+              repository_ids_json=excluded.repository_ids_json,updated_at=excluded.updated_at"#, [.Text(project), .Text(ids), .Text(now)])?
+    conn.commit()?
+    .Null
+}
+
+priv fn worktree_shape() -> Record {
+    Record { name: "WorktreeRepositoryRow", strict: true, fields: [
+        field("worktreePath", .Text), field("repositoryId", .Text), field("projectId", .Text), field("name", .Text), field("locationKind", .Text), soft("locationDistro", .Text),
+        field("sourcePath", .Text), field("checkoutPath", .Text), field("branch", .Text), soft("baseRef", .Text), soft("baseCommit", .Text), field("createdByUs", .Flag),
+        field("state", .Text), soft("operationKey", .Text), soft("copiedFiles", .Any)
+    ] }
+}
+// #[serde(default)] Option<T>
+priv fn soft(name: str, move shape: Shape) -> Field { Field { name: name.clone(), shape, nullable: true, fallback: true } }
+
+pub fn read_worktree_repositories(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let path = optional_text(params, "worktreePath")?
+    let project = optional_text(params, "projectId")?
+    let rows = conn.cached(r#"SELECT worktree_path,repository_id,project_id,name,location_kind,location_distro,
+               source_path,checkout_path,branch,base_ref,base_commit,created_by_us,state,operation_key,copied_files_json
+         FROM worktree_repositories WHERE (?1 IS NULL OR worktree_path=?1) AND (?2 IS NULL OR project_id=?2)
+         ORDER BY worktree_path,repository_id<>'',created_at,rowid"#, [hostdb.text_or_null(path), hostdb.text_or_null(project)])?
+    defer rows.end()
+    let found: Vec<hostdb.J> = []
+    while rows.next()? {
+        let v = row_object(rows, ["worktreePath", "repositoryId", "projectId", "name", "locationKind", "locationDistro", "sourcePath", "checkoutPath", "branch", "baseRef", "baseCommit"],
+                           ["locationDistro", "baseRef", "baseCommit"])?
+        v.set("createdByUs", .Bool(rows.flag(11)?))
+        v.set("state", .Str(rows.text(12)?))
+        v.set_some("operationKey", rows.text_opt(13)?)
+        let files = json_column(rows, 14)?
+        if !rows.is_null(14) { v.set("copiedFiles", files) }
+        found.push(v)
+    }
+    .Arr(found)
+}
+
+pub fn save_worktree_repositories(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite, std.sys.Clock } fails { hostdb.Fault } {
+    let rows = rows_of(params, "repositories", worktree_shape(), "repository rows")?
+    let now = hostdb.now_iso()
+    conn.begin()?
+    defer conn.finish()
+    for row in rows {
+        let files = json_at(row, "copiedFiles")
+        let _ = conn.run_cached(r#"INSERT INTO worktree_repositories(worktree_path,repository_id,project_id,name,
+                 location_kind,location_distro,source_path,checkout_path,branch,base_ref,
+                 base_commit,created_by_us,state,operation_key,copied_files_json,created_at,updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?16)
+             ON CONFLICT(worktree_path,repository_id) DO UPDATE SET
+              project_id=excluded.project_id,name=excluded.name,
+              location_kind=excluded.location_kind,location_distro=excluded.location_distro,
+              source_path=excluded.source_path,checkout_path=excluded.checkout_path,
+              branch=excluded.branch,base_ref=excluded.base_ref,base_commit=excluded.base_commit,
+              created_by_us=excluded.created_by_us,state=excluded.state,operation_key=excluded.operation_key,
+              copied_files_json=excluded.copied_files_json,updated_at=excluded.updated_at"#, [
+            row.text_arg("worktreePath"), row.text_arg("repositoryId"), row.text_arg("projectId"), row.text_arg("name"), row.text_arg("locationKind"), row.text_arg("locationDistro"),
+            row.text_arg("sourcePath"), row.text_arg("checkoutPath"), row.text_arg("branch"), row.text_arg("baseRef"), row.text_arg("baseCommit"), hostdb.flag(row.is_true("createdByUs")),
+            row.text_arg("state"), row.text_arg("operationKey"), hostdb.text_or_null(files), .Text(now)
+        ])?
+    }
+    conn.commit()?
+    .Int(rows.len().to_i64())
+}
+pub fn delete_worktree_repositories(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let path = hostdb.need_text(params, "worktreePath")?
+    let id = optional_text(params, "repositoryId")?
+    .Int(conn.run("DELETE FROM worktree_repositories WHERE worktree_path=?1 AND (?2 IS NULL OR repository_id=?2)", [.Text(path), hostdb.text_or_null(id)])?)
+}

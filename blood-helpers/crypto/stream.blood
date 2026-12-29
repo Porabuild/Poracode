@@ -1,0 +1,9 @@
+namespace oscrypto
+
+// SHA-256 of data that arrives in parts. `end` must follow `open`: it writes
+// the digest to 32 bytes, and to none it only frees the state.
+pub extern service Digests {
+    fn open() -> i64 = "pc_hash_open"
+    fn add(h: i64, data: [u8]) -> i32 = "pc_hash_add"
+    fn end(h: i64, mut out: [u8]) -> i32 = "pc_hash_end"
+}

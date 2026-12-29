@@ -1,0 +1,140 @@
+namespace strumdown
+
+pub const MAX_INPUT: u64 = 1_048_576
+pub const MAX_NODES: u64 = 262_144
+pub const MAX_TEXT: u64 = 8_388_608
+pub const MAX_DEPTH: u64 = 96
+
+pub const PARAGRAPH: u32 = 1
+pub const HEADING: u32 = 2
+pub const QUOTE: u32 = 3
+pub const LIST: u32 = 4
+pub const ITEM: u32 = 5
+pub const CODE_BLOCK: u32 = 6
+pub const THEMATIC: u32 = 7
+pub const TABLE: u32 = 8
+pub const ROW: u32 = 9
+pub const CELL: u32 = 10
+pub const TEXT: u32 = 11
+pub const EMPHASIS: u32 = 12
+pub const STRONG: u32 = 13
+pub const STRIKE: u32 = 14
+pub const CODE: u32 = 15
+pub const LINK: u32 = 16
+pub const IMAGE: u32 = 17
+pub const BREAK: u32 = 18
+pub const MATH: u32 = 19
+pub const DISPLAY_MATH: u32 = 20
+pub const HTML: u32 = 21
+pub const TAIL: u32 = 22
+
+pub const ORDERED: u32 = 1
+pub const TIGHT: u32 = 2
+pub const TASK: u32 = 4
+pub const CHECKED: u32 = 8
+pub const HEADER: u32 = 16
+pub const SAFE: u32 = 32
+pub const AUTO: u32 = 64
+pub const HARD: u32 = 128
+pub const PENDING: u32 = 256
+
+/// Preorder, with an exclusive subtree end. All ranges count UTF-8 bytes.
+/// Source bounds identify the enclosing block. Text and auxiliary ranges
+/// refer to the decoded pool. A TAIL node borrows raw source[from..to].
+@repr(C)
+@derive(Copy, Eq)
+pub struct Node {
+    pub kind: u32
+    pub flags: u32 = 0
+    pub from: u32 = 0
+    pub to: u32 = 0
+    pub text: u32 = 0
+    pub length: u32 = 0
+    pub aux: u32 = 0
+    pub size: u32 = 0
+    pub end: u32 = 0
+    pub value: u32 = 0
+}
+
+pub struct Document {
+    priv nodes: Vec<Node> = []
+    priv pool: Vec<u8> = []
+}
+
+pub fn Document.nodes(d: Document) -> [Node] { d.nodes.view_of() }
+pub fn Document.pool(d: Document) -> [u8] { d.pool.view_of() }
+
+pub fn Document.text(d: Document, n: Node) -> [u8] {
+    let pos = n.text.to_u64()
+    let end = pos + n.length.to_u64()
+    if end > d.pool.len() { return d.pool[0..0] }
+    d.pool[pos..end]
+}
+
+pub fn Document.aux(d: Document, n: Node) -> [u8] {
+    let pos = n.aux.to_u64()
+    let end = pos + n.size.to_u64()
+    if end > d.pool.len() { return d.pool[0..0] }
+    d.pool[pos..end]
+}
+
+priv struct Builder {
+    doc: Document = Document {}
+    stack: Vec<u64> = []
+    failed: bool = false
+    math: bool = true
+    preview: bool = false
+    base: u64 = 0
+    limit: u64 = 0
+    lo: u64 = 0
+    hi: u64 = 0
+    node_base: u64 = 0
+    pool_base: u64 = 0
+}
+
+priv fn node_count(b: Builder) -> u64 { b.node_base + b.doc.nodes.len() }
+priv fn text_count(b: Builder) -> u64 { b.pool_base + b.doc.pool.len() }
+
+priv fn add(mut b: Builder, n: Node, content: [u8], extra: [u8]) {
+    if b.failed { return }
+    let off = text_count(b)
+    if node_count(b) >= MAX_NODES || off + content.len() + extra.len() > MAX_TEXT {
+        b.failed = true
+        return
+    }
+    let flags = if b.preview { n.flags | PENDING } else { n.flags }
+    let node = Node {
+        flags, from: b.lo.to_u32(), to: b.hi.to_u32(),
+        text: off.to_u32(), length: content.len().to_u32(),
+        aux: (off + content.len()).to_u32(), size: extra.len().to_u32(),
+        end: (node_count(b) + 1).to_u32(), ..n
+    }
+    b.doc.nodes.push(node)
+    b.doc.pool.push_bytes(content)
+    b.doc.pool.push_bytes(extra)
+}
+
+priv fn leaf(mut b: Builder, kind: u32, text: [u8]) {
+    add(mut b, Node { kind }, text, b"")
+}
+
+priv fn begin(mut b: Builder, n: Node, content: [u8], extra: [u8]) {
+    if b.failed || b.stack.len() >= MAX_DEPTH { b.failed = true; return }
+    b.stack.push(b.doc.nodes.len())
+    add(mut b, n, content, extra)
+}
+
+priv fn open(mut b: Builder, n: Node) { begin(mut b, n, b"", b"") }
+
+priv fn close(mut b: Builder) {
+    if b.failed { return }
+    let i = b.stack.pop() catch { NotFound { .. } => { b.failed = true; return } }
+    let end = node_count(b).to_u32()
+    b.doc.nodes[i].end = end
+    b.doc.nodes[i].to = std.num.max(b.doc.nodes[i].to, b.hi.to_u32())
+}
+
+priv fn bounds(mut b: Builder, span: md.Span) {
+    b.lo = std.num.min(b.base + span.start, b.limit)
+    b.hi = std.num.min(b.base + span.end, b.limit)
+}

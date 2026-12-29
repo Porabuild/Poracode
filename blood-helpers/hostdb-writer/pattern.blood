@@ -1,0 +1,399 @@
+namespace hostdb
+
+// The part of the regex crate that fixed patterns of the writer use: classes,
+// groups, one capture, lazy and counted repeats, word boundaries, and the
+// flags i and s. Words, digits and spaces are Unicode. A search is linear in
+// the text and prefers the leftmost match, then the first alternative.
+@derive(Copy, Eq)
+priv enum Op { Char, Any, Set, Split, Jump, Start, End, Boundary, Open, Close, Match }
+@derive(Copy)
+priv struct Step { op: Op, a: u64 = 0, b: u64 = 0 }
+priv struct Set { edges: Vec<u32> = [], negated: bool = false, words: bool = false, digits: bool = false, spaces: bool = false, solids: bool = false }
+
+pub struct Pattern { priv steps: Vec<Step>, priv sets: Vec<Set>, priv fold: bool, priv dots: bool, priv first: [bool; 128], priv wide: bool }
+@derive(Copy, Eq)
+pub struct Hit { pub start: u64, pub end: u64, pub open: u64 = std.u64.MAX, pub close: u64 = std.u64.MAX }
+
+priv enum Node { Empty, Char(u32), Any, Set(u64), Start, End, Boundary, Group(Vec<Node>), Either(Vec<Node>), Capture(Vec<Node>), Repeat { body: Vec<Node>, least: u64, most: u64, lazy: bool } }
+
+priv struct Parser { at: u64 = 0, fold: bool = false, dots: bool = false, captured: bool = false, sets: Vec<Set> = [] }
+
+// The patterns are constants, so a mistake in one is a defect of the program.
+pub fn Pattern.new(source: str) -> Pattern {
+    let p = Parser {}
+    let tree = alternatives(mut p, source)
+    let steps: Vec<Step> = []
+    emit_all(tree, mut steps)
+    steps.push(Step { op: .Match })
+    let pattern = Pattern { steps, sets: p.sets, fold: p.fold, dots: p.dots, first: [false; 128], wide: false }
+    pattern.find_first_bytes()
+    pattern
+}
+
+priv fn alternatives(mut p: Parser, s: str) -> Vec<Node> {
+    let options: Vec<Node> = []
+    let current: Vec<Node> = []
+    while p.at < s.len() && s.byte(p.at) != 41 {
+        if s.byte(p.at) == 124 {
+            p.at += 1
+            options.push(.Group(current))
+            current = []
+            continue
+        }
+        let node = atom(mut p, s)
+        if node is .Empty { continue }
+        current.push(repeated(mut p, s, node))
+    }
+    if options.is_empty() { return current }
+    options.push(.Group(current))
+    [.Either(options)]
+}
+
+priv fn count_of(mut p: Parser, s: str) -> u64 {
+    let n: u64 = 0
+    while s.byte(p.at) >= 48 && s.byte(p.at) <= 57 { n = n * 10 + (s.byte(p.at) - 48).to_u64(); p.at += 1 }
+    n
+}
+priv fn repeated(mut p: Parser, s: str, move node: Node) -> Node {
+    if p.at >= s.len() { return node }
+    let least: u64 = 0
+    let most = std.u64.MAX
+    match s.byte(p.at) {
+        42 => {},
+        43 => { least = 1 },
+        63 => { most = 1 },
+        123 => {
+            p.at += 1
+            least = count_of(mut p, s)
+            most = least
+            if s.byte(p.at) == 44 {
+                p.at += 1
+                most = if s.byte(p.at) == 125 { std.u64.MAX } else { count_of(mut p, s) }
+            }
+        },
+        _ => return node
+    }
+    p.at += 1
+    let lazy = p.at < s.len() && s.byte(p.at) == 63
+    if lazy { p.at += 1 }
+    .Repeat { body: [node], least, most, lazy }
+}
+
+priv fn atom(mut p: Parser, s: str) -> Node {
+    let d = std.text.decode_char(s, p.at)
+    p.at += d.len
+    if d.c == 40 {
+        // Only the first group is reported.
+        let capture = !p.captured
+        if s.byte(p.at) == 63 {
+            capture = false
+            p.at += 1
+            while s.byte(p.at) != 58 && s.byte(p.at) != 41 {
+                if s.byte(p.at) == 105 { p.fold = true } else { p.dots = true }
+                p.at += 1
+            }
+            p.at += 1
+            // (?i) sets flags for the whole pattern.
+            if s.byte(p.at - 1) == 41 { return .Empty }
+        }
+        if capture { p.captured = true }
+        let body = alternatives(mut p, s)
+        p.at += 1
+        return if capture { .Capture(body) } else { .Group(body) }
+    }
+    if d.c == 91 { return class(mut p, s) }
+    if d.c == 46 { return .Any }
+    if d.c == 94 { return .Start }
+    if d.c == 36 { return .End }
+    if d.c != 92 { return .Char(d.c) }
+    let c = s.byte(p.at)
+    p.at += 1
+    if c == 98 { return .Boundary }
+    let set = Set {}
+    if named(mut set, c) {
+        p.sets.push(set)
+        return .Set(p.sets.len() - 1)
+    }
+    .Char(escaped(c))
+}
+priv fn escaped(c: u8) -> u32 { if c == 110 { 10 } else if c == 116 { 9 } else if c == 114 { 13 } else { c.to_u32() } }
+priv fn named(mut set: Set, c: u8) -> bool {
+    if c == 119 { set.words = true } else if c == 100 { set.digits = true } else if c == 115 { set.spaces = true }
+    else if c == 83 { set.solids = true } else { return false }
+    true
+}
+priv fn class(mut p: Parser, s: str) -> Node {
+    let set = Set {}
+    if s.byte(p.at) == 94 { set.negated = true; p.at += 1 }
+    let open = true
+    while open || s.byte(p.at) != 93 {
+        open = false
+        let c = class_char(mut p, s, mut set)
+        if c == std.u32.MAX { continue }
+        let last = c
+        if s.byte(p.at) == 45 && s.byte(p.at + 1) != 93 {
+            p.at += 1
+            last = class_char(mut p, s, mut set)
+        }
+        set.edges.push(c)
+        set.edges.push(last)
+    }
+    p.at += 1
+    p.sets.push(set)
+    .Set(p.sets.len() - 1)
+}
+priv fn class_char(mut p: Parser, s: str, mut set: Set) -> u32 {
+    let d = std.text.decode_char(s, p.at)
+    p.at += d.len
+    if d.c != 92 { return d.c }
+    let c = s.byte(p.at)
+    p.at += 1
+    if named(mut set, c) { std.u32.MAX } else { escaped(c) }
+}
+
+priv fn emit_all(nodes: [Node], mut out: Vec<Step>) { for node in nodes { emit(node, mut out) } }
+priv fn emit(node: Node, mut out: Vec<Step>) {
+    match node {
+        .Empty => {},
+        .Char(c) => out.push(Step { op: .Char, a: c.to_u64() }),
+        .Any => out.push(Step { op: .Any }),
+        .Set(i) => out.push(Step { op: .Set, a: i }),
+        .Start => out.push(Step { op: .Start }),
+        .End => out.push(Step { op: .End }),
+        .Boundary => out.push(Step { op: .Boundary }),
+        .Group(body) => emit_all(body, mut out),
+        .Capture(body) => {
+            out.push(Step { op: .Open })
+            emit_all(body, mut out)
+            out.push(Step { op: .Close })
+        },
+        .Either(options) => {
+            let jumps: Vec<u64> = []
+            for i in 0..options.len() {
+                let split = out.len()
+                if i + 1 < options.len() { out.push(Step { op: .Split, a: split + 1 }) }
+                emit(options[i], mut out)
+                if i + 1 < options.len() {
+                    jumps.push(out.len())
+                    out.push(Step { op: .Jump })
+                    out[split].b = out.len()
+                }
+            }
+            for at in jumps { out[at].a = out.len() }
+        },
+        .Repeat { body, least, most, lazy } => {
+            for _ in 0..least { emit_all(body, mut out) }
+            if most == std.u64.MAX {
+                let split = out.len()
+                out.push(Step { op: .Split })
+                emit_all(body, mut out)
+                out.push(Step { op: .Jump, a: split })
+                set_split(mut out, split, split + 1, lazy)
+            } else {
+                let splits: Vec<u64> = []
+                for _ in least..most {
+                    splits.push(out.len())
+                    out.push(Step { op: .Split })
+                    emit_all(body, mut out)
+                }
+                for at in splits { set_split(mut out, at, at + 1, lazy) }
+            }
+        }
+    }
+}
+// The first target is tried first. Skipping goes to the end of what is emitted.
+priv fn set_split(mut out: Vec<Step>, at: u64, body: u64, lazy: bool) {
+    let end = out.len()
+    out[at].a = if lazy { end } else { body }
+    out[at].b = if lazy { body } else { end }
+}
+
+priv fn in_ranges(table: [u32], c: u32) -> bool {
+    let low: u64 = 0
+    let high = table.len() / 2
+    while low < high {
+        let mid = (low + high) / 2
+        if table[mid * 2 + 1] < c { low = mid + 1 } else { high = mid }
+    }
+    low * 2 < table.len() && table[low * 2] <= c
+}
+pub fn is_word(c: u32) -> bool {
+    if c < 128 { return c == 95 || std.text.is_ascii_alnum(c.to_u8()) }
+    in_ranges(WORD_CHARS, c)
+}
+pub fn is_digit(c: u32) -> bool { if c < 128 { c >= 48 && c <= 57 } else { in_ranges(DECIMAL_DIGITS, c) } }
+
+// Patterns contain only ASCII letters. The long s and the Kelvin sign are the
+// other scalars that fold to one.
+priv fn folded(c: u32) -> u32 {
+    if c >= 65 && c <= 90 { c + 32 } else if c == 0x17f { 115 } else if c == 0x212a { 107 } else { c }
+}
+priv fn in_edges(edges: [u32], c: u32) -> bool {
+    let i: u64 = 0
+    while i < edges.len() { if c >= edges[i] && c <= edges[i + 1] { return true }; i += 2 }
+    false
+}
+priv fn Set.has(set: Set, c: u32, fold: bool) -> bool {
+    let found = in_edges(set.edges, c) || (set.words && is_word(c)) || (set.digits && is_digit(c))
+        || (set.spaces && is_space(c)) || (set.solids && !is_space(c))
+    if !found && fold {
+        let low = folded(c)
+        found = in_edges(set.edges, low) || (low >= 97 && low <= 122 && in_edges(set.edges, low - 32))
+    }
+    found != set.negated
+}
+priv fn accepts(p: Pattern, step: Step, c: u32) -> bool {
+    match step.op {
+        .Char => step.a == c.to_u64() || (p.fold && folded(step.a.to_u32()) == folded(c)),
+        .Any => p.dots || c != 10,
+        .Set => p.sets[step.a].has(c, p.fold),
+        .Split | .Jump | .Start | .End | .Boundary | .Open | .Close | .Match => false
+    }
+}
+
+// Which bytes a match can begin with. An empty match can begin anywhere.
+priv fn Pattern.find_first_bytes(mut p: Pattern) {
+    let todo: Vec<u64> = [0]
+    let seen = Vec.filled<bool>(p.steps.len(), false)
+    let anywhere = false
+    while !todo.is_empty() {
+        let pc = todo.pop() ?? 0
+        if seen[pc] { continue }
+        seen[pc] = true
+        let step = p.steps[pc]
+        match step.op {
+            .Match => { anywhere = true },
+            .Split => { todo.push(step.a); todo.push(step.b) },
+            .Jump => todo.push(step.a),
+            .Start | .End | .Boundary | .Open | .Close => todo.push(pc + 1),
+            .Char | .Any | .Set => {
+                for c in 0..128u32 { if accepts(p, step, c) { p.first[c.to_u64()] = true } }
+                if step.op != .Char || step.a >= 128 || p.fold { p.wide = true }
+            }
+        }
+    }
+    if anywhere {
+        for c in 0..128u64 { p.first[c] = true }
+        p.wide = true
+    }
+}
+
+priv fn scalar_at(s: str, at: u64) -> u32 { std.text.decode_char(s, at).c.to_u64().to_u32() }
+
+@derive(Copy)
+priv struct Thread { pc: u64, hit: Hit }
+
+pub fn Pattern.find(p: Pattern, s: str, from: u64) -> Option<Hit> {
+    let count = p.steps.len()
+    let active: Vec<Thread> = Vec.with_capacity(count)
+    let next: Vec<Thread> = Vec.with_capacity(count)
+    let stack: Vec<Thread> = []
+    let seen = Vec.filled<u64>(count, std.u64.MAX)
+    let best = Option<Hit>.None
+    let at = from
+    let before = std.u32.MAX
+    if from > 0 {
+        let back = from - 1
+        while (s.byte(back) & 0xc0) == 0x80 { back -= 1 }
+        before = scalar_at(s, back)
+    }
+    while true {
+        if active.is_empty() {
+            if best is .Some(_) { return best }
+            // No thread is alive, so jump to the next byte that can start one.
+            while at < s.len() {
+                let c = s.byte(at)
+                if c >= 0xc0 { if p.wide { break } } else if c < 128 { if p.first[c.to_u64()] { break } }
+                at += 1
+            }
+            if at > from {
+                let back = at - 1
+                while (s.byte(back) & 0xc0) == 0x80 { back -= 1 }
+                before = scalar_at(s, back)
+            }
+        }
+        let c = std.u32.MAX
+        let width: u64 = 0
+        if at < s.len() {
+            let d = std.text.decode_char(s, at)
+            c = d.c.to_u64().to_u32()
+            width = d.len
+        }
+        if best is .None { active.push(Thread { pc: 0, hit: Hit { start: at, end: at } }) }
+        next.clear()
+        let i: u64 = 0
+        let done = false
+        while i < active.len() && !done {
+            stack.push(active[i])
+            i += 1
+            while !stack.is_empty() {
+                let t = stack.pop() ?? Thread { pc: 0, hit: Hit { start: 0, end: 0 } }
+                if seen[t.pc] == at { continue }
+                seen[t.pc] = at
+                let step = p.steps[t.pc]
+                match step.op {
+                    .Match => {
+                        t.hit.end = at
+                        best = .Some(t.hit)
+                        done = true
+                        stack.clear()
+                    },
+                    .Split => {
+                        stack.push(Thread { pc: step.b, hit: t.hit })
+                        stack.push(Thread { pc: step.a, hit: t.hit })
+                    },
+                    .Jump => stack.push(Thread { pc: step.a, hit: t.hit }),
+                    .Start => { if at == 0 { stack.push(Thread { pc: t.pc + 1, hit: t.hit }) } },
+                    .End => { if at == s.len() { stack.push(Thread { pc: t.pc + 1, hit: t.hit }) } },
+                    .Boundary => {
+                        let left = before != std.u32.MAX && is_word(before)
+                        let right = c != std.u32.MAX && is_word(c)
+                        if left != right { stack.push(Thread { pc: t.pc + 1, hit: t.hit }) }
+                    },
+                    .Open => { t.hit.open = at; stack.push(Thread { pc: t.pc + 1, hit: t.hit }) },
+                    .Close => { t.hit.close = at; stack.push(Thread { pc: t.pc + 1, hit: t.hit }) },
+                    .Char | .Any | .Set => {
+                        if c != std.u32.MAX && accepts(p, step, c) { next.push(Thread { pc: t.pc + 1, hit: t.hit }) }
+                    }
+                }
+            }
+        }
+        if c == std.u32.MAX { return best }
+        before = c
+        at += width
+        std.mem.swap(mut active, mut next)
+    }
+    best
+}
+
+pub fn Pattern.matches(p: Pattern, s: str) -> bool { p.find(s, 0) is .Some(_) }
+
+// Every match in turn. An empty one moves on by a scalar and may not touch
+// the end of the match before it.
+pub fn Pattern.find_all(p: Pattern, s: str) -> Vec<Hit> {
+    let hits: Vec<Hit> = []
+    let at: u64 = 0
+    let last = std.u64.MAX
+    while at <= s.len() {
+        let .Some(hit) = p.find(s, at) else { break }
+        if hit.end == hit.start {
+            at = if hit.end < s.len() { hit.end + std.text.decode_char(s, hit.end).len } else { hit.end + 1 }
+            if hit.end == last { continue }
+        } else { at = hit.end }
+        last = hit.end
+        hits.push(hit)
+    }
+    hits
+}
+// replace_all with a literal text
+pub fn Pattern.replace(p: Pattern, s: str, with: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    for hit in p.find_all(s) {
+        out.push(s[from..hit.start])
+        out.push(with)
+        from = hit.end
+    }
+    out.push(s[from..s.len()])
+    out
+}

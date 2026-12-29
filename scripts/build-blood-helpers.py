@@ -131,10 +131,10 @@ def musl(prefix, work):
         run("make", "-C", part, "install", cwd=src, **env)
     triple = CPU + "-unknown-linux-musl"
     key = triple.replace("-", "_")
-    deps = cargo(triple, "git-helper", LIBZ_SYS_STATIC="1", **{
+    deps = cargo(triple, "git-helper", "execd", LIBZ_SYS_STATIC="1", **{
         f"CC_{key}": "musl-gcc", f"CFLAGS_{key}": f"-I{kernel} -O2 -fPIC",
         f"CARGO_TARGET_{key.upper()}_LINKER": "musl-gcc"}) / "build"
-    for pattern in ("libgit2-sys*/**/out/build/libgit2.a", "libz-sys*/**/out/lib/libz.a"):
+    for pattern in ("libgit2-sys*/**/out/build/libgit2.a", "libz-sys*/**/out/lib/libz.a", "libsqlite3-sys*/**/out/libsqlite3.a"):
         archive, = deps.glob(pattern)
         shutil.copyfile(archive, lib / archive.name)
     for pattern in ("libgit2-sys*/**/out/include/git2*", "libz-sys*/**/out/include/z*.h"):
@@ -202,13 +202,35 @@ def build_cli():
     run(sys.executable, "scripts/macos_universal.py", "--cli")
 
 
+def verify_hostdb():
+    """Compare the storage writer that was just built with the Rust one of this system."""
+    triple, env = {
+        "darwin": ("aarch64-apple-darwin", {"MACOSX_DEPLOYMENT_TARGET": "15.0"}),
+        # The error texts of musl differ from the ones of glibc, and the Blood program uses musl.
+        "linux": (CPU + "-unknown-linux-musl", {f"CC_{CPU}_unknown_linux_musl": "musl-gcc", "BLOOD_MUSL_PREFIX": str(CACHE / "musl"), "BLOOD_MUSL_CC": "clang"}),
+        "win32": ("x86_64-pc-windows-msvc", {"CARGO_ENCODED_RUSTFLAGS": "-C\x1ftarget-feature=+crt-static"}),
+    }[sys.platform]
+    if os.name == "nt" and "RUNNER_TEMP" in os.environ:
+        # The system drive of the hosted machines is several times slower than this folder.
+        env |= dict.fromkeys(("TEMP", "TMP"), os.environ["RUNNER_TEMP"])
+    # A target folder of its own holds exactly one copy of each library.
+    target = TARGET.with_name("blood-hostdb")
+    env |= dict(CARGO_TARGET_DIR=str(target), CARGO_BUILD_BUILD_DIR=str(target))
+    run("cargo", "build", "--locked", "--profile", "ci-release", "--target", triple, "-p", "poracode-hostdb-writer", cwd=NATIVE, **env)
+    env["RUST_BIN_DIR"] = str(target / triple / "ci-release")
+    with linux_linker() if sys.platform == "linux" else contextlib.nullcontext() as linker:
+        env["BLOOD_CC"] = linker or shutil.which("clang") or "clang"
+        run(sys.executable, "scripts/verify_hostdb_writer.py", **env)
+        run(sys.executable, "scripts/test_verify_hostdb_writer.py", **env)
+
+
 def build():
     if sys.platform == "darwin":
         # UPSTREAM(blood/macos-deployment-floor): match the minimum that Blood writes.
         os.environ["MACOSX_DEPLOYMENT_TARGET"] = "15.0"
         native = cargo("aarch64-apple-darwin", "git-helper", "execd")
         intel = cargo("x86_64-apple-darwin", "credstore", "usage-scanner", "relay", "git-helper", "mcp-relay", "execd",
-                      "hook", "chrome-native-host", "cli")
+                      "hook", "chrome-native-host", "hostdb-writer", "cli")
         run(sys.executable, "scripts/build.py", RUST_BIN_DIR=str(native))
         run(sys.executable, "scripts/macos_universal.py", intel)
         return
@@ -238,6 +260,7 @@ if __name__ == "__main__":
     parser.add_argument("--cli", action="store_true", help="Build only the CLI")
     mode.add_argument("--install", action="store_true", help="Install the checksum-pinned compiler into the CI scratch directory")
     mode.add_argument("--verify-cli", action="store_true", help="Compare the built CLI with the Rust one on this system")
+    mode.add_argument("--verify-hostdb", action="store_true", help="Compare the built storage writer with the Rust one on this system")
     mode.add_argument("--verify-staged", action="store_true", help="Run the real host resolver against the finished package")
     args = parser.parse_args()
     if os.name == "nt":
@@ -248,6 +271,9 @@ if __name__ == "__main__":
     elif args.verify_cli:
         compiler(False)
         verify_cli()
+    elif args.verify_hostdb:
+        compiler(False)
+        verify_hostdb()
     else:
         # A developer machine without the compiler gets the same pinned one as CI.
         known = os.environ.get("BLOOD") or shutil.which("blood") or (Path.home() / ".blood/bin/blood").is_file() or (ROOT / "tmp/blood-toolchain").is_dir()

@@ -75,6 +75,10 @@ def locate(deps, name):
     return max(choices, key=lambda item: item.stat().st_size)
 
 
+def extern(deps, *names):
+    return [arg for name in names for arg in ("--extern", f"{name}={locate(deps, name)}")]
+
+
 def run_tests(argv, root, env):
     if not WINDOWS:
         sp.run(argv, cwd=root, env=env, check=True)

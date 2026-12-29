@@ -1,0 +1,119 @@
+namespace miramath
+
+// All points are absolute including the start of each segment. C, SVG and
+// Canvas2D callers need no implicit path state or bundled SVG parser.
+priv fn segment(mut out: [Command], at: u64, n: Node, x: f32, y: f32, end_x: f32, end_y: f32) {
+    if at < out.len() {
+        let square = n.code == 91 || n.code == 93 || (n.code >= 0x2308 && n.code <= 0x230b)
+        let thickness = if square { 0.084f32 } else { 0.045f32 * n.em }
+        out[at] = Command {
+            kind: LINE, code: n.code, rgba: n.rgba, em: thickness, x, y, w: end_x, h: end_y
+        }
+    }
+}
+
+priv fn curve(mut out: [Command], at: u64, n: Node, x: f32, y: f32,
+    u: f32, v: f32, s: f32, t: f32, end_x: f32, end_y: f32) {
+    if at < out.len() {
+        out[at] = Command {
+            kind: CUBIC, code: n.code, rgba: n.rgba, em: 0.055 * n.em,
+            x, y, u, v, s, t, w: end_x, h: end_y
+        }
+    }
+}
+
+priv fn path_count(n: Node) -> u64 {
+    match n.code {
+        58 => {
+            let count = std.f32.ceil(n.descent / 0.3).to_u64()
+            if count > 0 && (count-1).to_f32() * 0.3 >= n.descent { count - 1 } else { count }
+        }
+        0x221a | 0x2192 | 91 | 93 => 3
+        123 | 125 | 0x222f | 0x2230 => 4
+        0x5e | 0x2016 | 0x27e8 | 0x27e9 | 0x2308 | 0x2309 | 0x230a | 0x230b => 2
+        _ => 1
+    }
+}
+
+priv fn path(mut out: [Command], at: u64, n: Node, x: f32, baseline: f32) {
+    let edge = 0.028f32 * n.em
+    let l = x + edge
+    let r = x + n.width - edge
+    let top = baseline - n.ascent + edge
+    let bot = baseline + n.descent - edge
+    let mid = (top + bot) * 0.5
+    let center = (l + r) * 0.5
+    let code = n.code
+    if code == 58 {
+        for j in 0..path_count(n) {
+            let from = j.to_f32() * 0.3
+            out[at + j] = Command {
+                kind: RULE, rgba: n.rgba, x, y: baseline + from,
+                w: n.width, h: std.f32.clamp(n.descent - from, 0.0, 0.16)
+            }
+        }
+    } else if code == 0x222f || code == 0x2230 {
+        // Four quarter-ellipse cubics, sharing tangent endpoints.
+        let dx = 0.55228475f32 * (r - center)
+        let dy = 0.55228475f32 * (bot - mid)
+        curve(mut out, at, n, center, top, center+dx, top, r, mid-dy, r, mid)
+        curve(mut out, at+1, n, r, mid, r, mid+dy, center+dx, bot, center, bot)
+        curve(mut out, at+2, n, center, bot, center-dx, bot, l, mid+dy, l, mid)
+        curve(mut out, at+3, n, l, mid, l, mid-dy, center-dx, top, center, top)
+    } else if code == 0x221a {
+        let start = bot - 0.38f32 * n.em
+        let peak = bot - 0.45f32 * n.em
+        segment(mut out, at, n, l, start, l + n.width * 0.16, peak)
+        segment(mut out, at + 1, n, l + n.width * 0.16, peak, l + n.width * 0.38, bot)
+        segment(mut out, at + 2, n, l + n.width * 0.38, bot, x + n.width, top)
+    } else if code == 0x2192 {
+        segment(mut out, at, n, l, mid, r, mid)
+        segment(mut out, at + 1, n, r - n.width * 0.22, top, r, mid)
+        segment(mut out, at + 2, n, r - n.width * 0.22, bot, r, mid)
+    } else if code == 0x5e {
+        segment(mut out, at, n, l, bot, center, top)
+        segment(mut out, at + 1, n, center, top, r, bot)
+    } else if code == 124 {
+        segment(mut out, at, n, center, top, center, bot)
+    } else if code == 0x2016 {
+        segment(mut out, at, n, l + 0.13, top, l + 0.13, bot)
+        segment(mut out, at + 1, n, r - 0.13, top, r - 0.13, bot)
+    } else if code == 47 || code == 92 {
+        let from = if code == 47 { r } else { l }
+        let to = if code == 47 { l } else { r }
+        segment(mut out, at, n, from, top, to, bot)
+    } else {
+        let flip = code == 41 || code == 93 || code == 125 || code == 0x27e9 ||
+            code == 0x2309 || code == 0x230b
+        // The tall bracket glyph has a substantial side bearing. Its
+        // stem is 0.361 em from the outer edge, well inside the advance.
+        let bracket = code == 91 || code == 93 || (code >= 0x2308 && code <= 0x230b)
+        let brace = code == 123 || code == 125
+        let bearing = if bracket { 0.361f32 } else if brace { n.width * 0.17 } else { edge }
+        let outer = if flip { x + n.width - bearing } else { x + bearing }
+        let inner = if flip { l } else { r }
+        if brace {
+            let neck = std.f32.min((bot - top) / 5.0, 0.35)
+            let a = top + neck
+            let b = bot - neck
+            curve(mut out, at, n, inner, top, center, top, center, top, center, a)
+            curve(mut out, at + 1, n, center, a, center, mid - neck, center, mid, outer, mid)
+            curve(mut out, at + 2, n, outer, mid, center, mid, center, mid + neck, center, b)
+            curve(mut out, at + 3, n, center, b, center, bot, center, bot, inner, bot)
+        } else if code == 40 || code == 41 {
+            let ctrl = (4.0f32 * outer - inner) / 3.0
+            curve(mut out, at, n, inner, top, ctrl, top + (bot - top) * 0.25,
+                ctrl, bot - (bot - top) * 0.25, inner, bot)
+        } else if code == 0x27e8 || code == 0x27e9 {
+            segment(mut out, at, n, inner, top, outer, mid)
+            segment(mut out, at + 1, n, outer, mid, inner, bot)
+        } else {
+            segment(mut out, at, n, outer, top, outer, bot)
+            let y = if code == 0x230a || code == 0x230b { bot } else { top }
+            segment(mut out, at + 1, n, outer, y, inner, y)
+            if code == 91 || code == 93 {
+                segment(mut out, at + 2, n, outer, bot, inner, bot)
+            }
+        }
+    }
+}

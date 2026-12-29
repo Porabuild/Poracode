@@ -28,7 +28,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="bh-intel-") as work, sandbox("universal") as (root, runtime):
         stage = Path(work).resolve()
         copy_workspace(stage)
-        for package, lib in [] if args.cli else [("git-helper", "libgit2.a"), ("execd", "libsqlite3.a")]:
+        for package, lib in [] if args.cli else [("git-helper", "libgit2.a"), ("execd", "libsqlite3.a"), ("hostdb-writer", "libsqlite3.a")]:
             matches = list((intel / "build").glob("**/" + lib))
             require(len(matches) == 1, f"provide exactly one Intel {lib} archive")
             # Apple cctools in Xcode 16 consumes everything after -verify_arch as architectures.

@@ -1,0 +1,253 @@
+namespace hostdb.images
+
+// Sizes read from the start of an image, as shared/imageDimensions.ts does.
+@derive(Copy, Eq)
+pub struct Size { pub width: i64, pub height: i64 }
+
+priv fn sized(width: i64, height: i64) -> Option<Size> {
+    if width > 0 && height > 0 { .Some(Size { width, height }) } else { .None }
+}
+priv fn b(d: [u8], at: u64) -> i64 { if at < d.len() { d[at].to_i64() } else { 0 } }
+priv fn u16_le(d: [u8], at: u64) -> i64 { b(d, at) + (b(d, at + 1) << 8) }
+priv fn u16_be(d: [u8], at: u64) -> i64 { (b(d, at) << 8) + b(d, at + 1) }
+priv fn u32_le(d: [u8], at: u64) -> i64 { u16_le(d, at) + (u16_le(d, at + 2) << 16) }
+priv fn u32_be(d: [u8], at: u64) -> i64 { (u16_be(d, at) << 16) + u16_be(d, at + 2) }
+priv fn marks(d: [u8], at: u64, want: str) -> bool {
+    if at + want.len() > d.len() { return false }
+    for i in 0..want.len() { if d[at + i] != want.byte(i) { return false } }
+    true
+}
+
+// The EXIF orientation of a TIFF block, or zero.
+priv fn orientation(block: [u8]) -> i64 {
+    let d = if marks(block, 0, "Exif\u{0}\u{0}") { block[6..block.len()] } else { block }
+    if d.len() < 8 { return 0 }
+    let little = marks(d, 0, "II")
+    if !little && !marks(d, 0, "MM") { return 0 }
+    if (if little { u16_le(d, 2) } else { u16_be(d, 2) }) != 42 { return 0 }
+    let start = if little { u32_le(d, 4) } else { u32_be(d, 4) }
+    if start < 8 || start + 2 > d.len().to_i64() { return 0 }
+    let first = start.to_u64()
+    let count = (if little { u16_le(d, first) } else { u16_be(d, first) }).to_u64()
+    for i in 0..count {
+        let at = first + 2 + i * 12
+        if at + 12 > d.len() { break }
+        if (if little { u16_le(d, at) } else { u16_be(d, at) }) != 0x112 { continue }
+        let kind = if little { u16_le(d, at + 2) } else { u16_be(d, at + 2) }
+        let value = if kind == 3 { if little { u16_le(d, at + 8) } else { u16_be(d, at + 8) } }
+            else if kind == 4 { if little { u32_le(d, at + 8) } else { u32_be(d, at + 8) } }
+            else { 0 }
+        return if value >= 1 && value <= 8 { value } else { 0 }
+    }
+    0
+}
+priv fn turned(size: Option<Size>, turn: i64) -> Option<Size> {
+    let .Some(s) = size else { return .None }
+    if turn >= 5 && turn <= 8 { .Some(Size { width: s.height, height: s.width }) } else { .Some(s) }
+}
+
+// A probe of a prefix can find that the answer may lie behind it.
+@derive(Copy)
+priv struct Probe { size: Option<Size>, more: bool = false }
+
+priv fn probe_png(d: [u8], cut: bool) -> Probe {
+    if d.len() < 24 || d[0] != 0x89 || !marks(d, 1, "PNG") || !marks(d, 12, "IHDR") { return Probe { size: .None } }
+    let size = sized(u32_be(d, 16), u32_be(d, 20))
+    if size is .None { return Probe { size } }
+    let at: u64 = 8
+    while at + 8 <= d.len() {
+        let length = u32_be(d, at).to_u64()
+        if marks(d, at + 4, "IDAT") || marks(d, at + 4, "IEND") { return Probe { size } }
+        if marks(d, at + 4, "eXIf") {
+            if cut && at + 8 + length > d.len() { return Probe { size, more: true } }
+            return Probe { size: turned(size, orientation(d[at + 8..std.num.min(at + 8 + length, d.len())])) }
+        }
+        if length > 0x7fffffff { return Probe { size } }
+        if at + 12 + length > d.len() { return Probe { size, more: cut } }
+        at += 12 + length
+    }
+    Probe { size, more: cut }
+}
+
+priv fn probe_jpeg(d: [u8], cut: bool) -> Probe {
+    if d.len() < 4 || d[0] != 0xff || d[1] != 0xd8 { return Probe { size: .None } }
+    let at: u64 = 2
+    let size = Option<Size>.None
+    let turn: i64 = 0
+    while at < d.len() {
+        if d[at] != 0xff { at += 1; continue }
+        while at < d.len() && d[at] == 0xff { at += 1 }
+        if at >= d.len() { break }
+        let marker = d[at]
+        at += 1
+        if marker <= 1 || (marker >= 0xd0 && marker <= 0xd8) { continue }
+        if marker == 0xda || marker == 0xd9 { return Probe { size: turned(size, turn) } }
+        if at + 2 > d.len() { break }
+        let length = u16_be(d, at).to_u64()
+        if length < 2 { return Probe { size: turned(size, turn) } }
+        let end = std.num.min(at + length, d.len())
+        let frame = marker >= 0xc0 && marker <= 0xcf && marker != 0xc4 && marker != 0xc8 && marker != 0xcc
+        if marker == 0xe1 && turn == 0 && end >= at + 8 && marks(d, at + 2, "Exif\u{0}\u{0}") {
+            turn = orientation(d[at + 2..end])
+            if turn == 0 && cut && at + length > d.len() { return Probe { size, more: true } }
+        } else if frame && size is .None && at + 7 <= d.len() {
+            size = sized(u16_be(d, at + 5), u16_be(d, at + 3))
+        }
+        if size is .Some(_) && turn != 0 { return Probe { size: turned(size, turn) } }
+        if at + length > d.len() { break }
+        at += length
+    }
+    Probe { size: turned(size, turn), more: cut }
+}
+
+priv fn probe_webp(d: [u8], cut: bool) -> Probe {
+    if d.len() < 30 || !marks(d, 0, "RIFF") || !marks(d, 8, "WEBP") { return Probe { size: .None } }
+    if marks(d, 12, "VP8L") {
+        let width = 1 + b(d, 21) + ((b(d, 22) & 0x3f) << 8)
+        let height = 1 + ((b(d, 22) & 0xc0) >> 6) + (b(d, 23) << 2) + ((b(d, 24) & 0x0f) << 10)
+        return Probe { size: sized(width, height) }
+    }
+    if marks(d, 12, "VP8 ") && d[23] == 0x9d && d[24] == 0x01 && d[25] == 0x2a {
+        return Probe { size: sized(u16_le(d, 26) & 0x3fff, u16_le(d, 28) & 0x3fff) }
+    }
+    if !marks(d, 12, "VP8X") { return Probe { size: .None } }
+    let size = sized(1 + u16_le(d, 24) + (b(d, 26) << 16), 1 + u16_le(d, 27) + (b(d, 29) << 16))
+    if (d[20] & 8) == 0 { return Probe { size } }
+    let head = u32_le(d, 16).to_u64()
+    let at = 20 + head + (head & 1)
+    while at + 8 <= d.len() {
+        let length = u32_le(d, at + 4).to_u64()
+        if marks(d, at, "EXIF") {
+            if cut && at + 8 + length > d.len() { return Probe { size, more: true } }
+            return Probe { size: turned(size, orientation(d[at + 8..std.num.min(at + 8 + length, d.len())])) }
+        }
+        if length > 0x7fffffff { return Probe { size } }
+        let padded = length + (length & 1)
+        if at + 8 + padded > d.len() { return Probe { size, more: cut } }
+        at += 8 + padded
+    }
+    Probe { size, more: cut }
+}
+
+priv fn probe(d: [u8], mime: str, cut: bool) -> Probe {
+    match mime {
+        "image/png" => probe_png(d, cut),
+        "image/jpeg" => probe_jpeg(d, cut),
+        "image/webp" => probe_webp(d, cut),
+        "image/gif" => Probe { size: if d.len() >= 10 && marks(d, 0, "GIF8") { sized(u16_le(d, 6), u16_le(d, 8)) } else { .None } },
+        _ => Probe { size: .None }
+    }
+}
+pub fn stored_size(d: [u8], mime: str, cut: bool) -> Option<Size> { probe(d, mime, cut).size }
+
+priv struct Prefix { bytes: Vec<u8>, more: bool }
+// Decode about `count` bytes. Control characters and spaces are skipped.
+priv fn decode_prefix(value: str, from: u64, count: u64) -> Option<Prefix> {
+    let target = (count + 2) / 3 * 4
+    let text = ""
+    let at = from
+    while at < value.len() && text.len() < target {
+        if value.byte(at) <= 32 { at += 1; continue }
+        let limit = std.num.min(at + target - text.len(), value.len())
+        let end = at + 1
+        while end < limit && value.byte(end) > 32 { end += 1 }
+        while end < value.len() && !value.is_char_boundary(end) { end += 1 }
+        text.push(value[at..end])
+        at = end
+    }
+    if text.is_empty() { return .None }
+    while text.len() % 4 != 0 { text.push("=") }
+    let bytes = decode64(text)?
+    if bytes.is_empty() { .None } else { .Some(Prefix { bytes, more: at < value.len() }) }
+}
+
+priv fn number_end(text: str) -> u64 {
+    let n: u64 = 0
+    while n < text.len() && (text.byte(n) == 46 || std.text.is_ascii_digit(text.byte(n))) { n += 1 }
+    n
+}
+// What follows `=` and a quote, or none.
+priv fn quoted_value(text: str) -> Option<view str> from { text } {
+    let rest = hostdb.trim_start(text)
+    if !rest.starts_with("=") { return .None }
+    let after = hostdb.trim_start(rest[1..rest.len()])
+    if !after.starts_with("\"") && !after.starts_with("'") { return .None }
+    .Some(after[1..after.len()])
+}
+// /\b<attr>\s*=\s*["']\s*([.\d]+)/
+priv fn svg_length(svg: str, attr: str) -> Option<f64> {
+    let from: u64 = 0
+    while true {
+        let at = svg.find_from(attr, from) catch { NotFound { .. } => return .None }
+        from = at + attr.len()
+        if at > 0 && (std.text.is_ascii_alnum(svg.byte(at - 1)) || svg.byte(at - 1) == 95) { continue }
+        let .Some(inner) = quoted_value(svg[from..svg.len()]) else { continue }
+        let digits = hostdb.trim_start(inner)
+        let .Some(n) = hostdb.parse_real(digits[0..number_end(digits)]) else { return .None }
+        return if n > 0.0 && n - n == 0.0 { .Some(n) } else { .None }
+    }
+    .None
+}
+
+priv fn percent_decoded(body: str) -> Option<str> {
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < body.len() {
+        if body.byte(at) != 37 { out.push_byte(body.byte(at)); at += 1; continue }
+        if at + 2 >= body.len() { return .None }
+        // u8::from_str_radix takes a leading plus.
+        let high = if body.byte(at + 1) == 43 { 0u8 } else { std.enc.hex_nibble(body.byte(at + 1))? }
+        out.push_byte(high * 16 + std.enc.hex_nibble(body.byte(at + 2))?)
+        at += 3
+    }
+    .Some(std.text.from_utf8_lossy(out))
+}
+priv fn svg_size(value: str, class: Class) -> Option<Size> {
+    let svg = value.clone()
+    if class.kind == .Base64 { return .None }
+    if class.kind == .DataUrl {
+        let comma = std.bytes.find_byte(value, 0, value.len(), 44)
+        if comma == value.len() { return .None }
+        let body = value[comma + 1..value.len()]
+        svg = if hostdb.lowercase(value[0..comma + 1]).contains(";base64") {
+            std.text.from_utf8_lossy(decode64(body)?)
+        } else { percent_decoded(body) ?? body.clone() }
+    }
+    if svg_length(svg, "width") is .Some(width) {
+        if svg_length(svg, "height") is .Some(height) { return sized(width.to_i64(), height.to_i64()) }
+    }
+    let at = hostdb.lowercase(svg).find("viewbox") catch { NotFound { .. } => return .None }
+    if at + 7 > svg.len() || !svg.is_char_boundary(at + 7) { return .None }
+    let .Some(inner) = quoted_value(svg[at + 7..svg.len()]) else { return .None }
+    let numbers: Vec<f64> = []
+    let from: u64 = 0
+    while from < inner.len() {
+        let end = from
+        while end < inner.len() && (inner.byte(end) == 46 || inner.byte(end) == 45 || std.text.is_ascii_digit(inner.byte(end))) { end += 1 }
+        if end > from && hostdb.parse_real(inner[from..end]) is .Some(n) { numbers.push(n) }
+        from = end
+        if from < inner.len() { from += std.text.decode_char(inner, from).len }
+    }
+    if numbers.len() < 4 { return .None }
+    sized(numbers[2].to_i64(), numbers[3].to_i64())
+}
+
+pub fn dimensions(value: str, class: Class) -> Option<Size> {
+    if class.mime == "image/svg+xml" { return svg_size(value, class) }
+    let budget: u64 = match class.mime {
+        "image/gif" => 16, "image/webp" => 32, "image/png" => 1024, "image/jpeg" => 4096, _ => return .None
+    }
+    let from: u64 = 0
+    if class.kind == .RawSvg { return .None }
+    if class.kind == .DataUrl {
+        let comma = std.bytes.find_byte(value, 0, value.len(), 44)
+        if comma == value.len() || !hostdb.lowercase(value[0..comma]).contains(";base64") { return .None }
+        from = comma + 1
+    }
+    let .Some(first) = decode_prefix(value, from, budget) else { return .None }
+    let found = probe(first.bytes, class.mime, first.more)
+    if !found.more { return found.size }
+    let .Some(longer) = decode_prefix(value, from, 32768) else { return found.size }
+    let second = probe(longer.bytes, class.mime, false).size
+    if second is .Some(_) { second } else { found.size }
+}

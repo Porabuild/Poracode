@@ -1,0 +1,59 @@
+namespace hostdb.writes
+
+pub const EXPERIMENTS: str = "poracode-experiments-v1"
+
+pub fn experiment_state(conn: hostdb.Db) -> Option<str> needs { hostdb.Sqlite } fails { hostdb.Fault } { conn.stored_state(EXPERIMENTS)? }
+pub fn experiment_revision(raw: Option<str>) -> str needs { oscrypto.Native } { "xh1:${hostdb.sha256_hex(raw ?? "")}" }
+
+// The identity of an archived thread that is old enough to purge.
+priv fn purge_identity(conn: hostdb.Db, id: str, cutoff: str) -> Option<str> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    conn.find_text(r#"SELECT json_array(created_at, workspace_owner_incarnation) FROM threads
+         WHERE id=? AND archived=1 AND COALESCE(archived_at,updated_at)<=?"#, [.Text(id), .Text(cutoff)])?
+}
+
+pub fn inspect_housekeeping(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    conn.begin_deferred()?
+    defer conn.finish()
+    let identity = Option<str>.None
+    if params.has("threadId") {
+        let id = hostdb.need_text(params, "threadId")?
+        let cutoff = hostdb.need_text(params, "cutoff")?
+        identity = purge_identity(conn, id, cutoff)?
+    }
+    let raw = experiment_state(conn)?
+    conn.commit()?
+    let kept = protected_threads(raw)?
+    hostdb.record([("revision", .Str(experiment_revision(raw))), ("protectedThreadIds", .strings(kept.items_view())), ("identity", .maybe(identity))])
+}
+
+// Threads that an experiment owns, if the caller saw the same experiments.
+priv fn checked_protected(conn: hostdb.Db, params: hostdb.J) -> Set<str> needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    let revision = hostdb.need_text(params, "revision")?
+    let raw = experiment_state(conn)?
+    if experiment_revision(raw) != revision { fail hostdb.failed("Experiment ownership changed during housekeeping") }
+    protected_threads(raw)?
+}
+
+pub fn check_purge(conn: hostdb.Db, id: str, guard: hostdb.J) needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    let epoch = hostdb.need_int(guard, "currentEpoch", "Missing purge owner")?
+    check_owner(conn, epoch)?
+    if checked_protected(conn, guard)?.contains_str(id) { fail hostdb.failed("Experiment owns this thread") }
+    let identity = purge_identity(conn, id, hostdb.need_text(guard, "cutoff")?)?
+    if !hostdb.says(identity, hostdb.need_text(guard, "identity")?) { fail hostdb.failed("Thread no longer eligible for purge") }
+}
+
+pub fn archive_done_threads(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    let now = hostdb.need_text(params, "now")?
+    let cutoff = hostdb.need_text(params, "cutoff")?
+    conn.begin()?
+    defer conn.finish()
+    let epoch = hostdb.need_int(params, "currentEpoch", "Missing archive owner")?
+    check_owner(conn, epoch)?
+    let kept = hostdb.J.strings(checked_protected(conn, params)?.items_view()).serde()
+    let ids = conn.texts(r#"UPDATE threads SET archived=1,archived_at=?1
+        WHERE done=1 AND archived=0 AND starred=0 AND COALESCE(done_at,updated_at)<=?2
+        AND id NOT IN (SELECT value FROM json_each(?3)) RETURNING id"#, [.Text(now), .Text(cutoff), .Text(kept)])?
+    conn.commit()?
+    sort_texts(mut ids)
+    hostdb.J.strings(ids)
+}

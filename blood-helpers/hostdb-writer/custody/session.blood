@@ -1,0 +1,217 @@
+namespace hostdb.custody
+
+// Only a managed session needs this. Provide it next to `hostdb.Engine`.
+pub extern service Files {
+    fn moved(db: i64) -> i32 = "pc_cu_moved"
+}
+
+priv const CHANGED: str = "Execution custody file changed"
+
+// The connection that the native host keeps to the journal beside its
+// database. The host must hold its ownership lock as long as it uses this,
+// and call it from one thread at a time. Close it when done.
+pub struct ManagedSession {
+    priv db: hostdb.Db
+    priv path: str
+    priv requested: str
+    priv file: std.sys.Stat
+}
+
+priv fn sole_file(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    try {
+        let stat = std.sys.Fs.lstat(path)?
+        if stat.kind is .File && stat.nlink == 1 { Option.Some(stat) } else { .None }
+    } catch { std.sys.IoError { .. } => .None }
+}
+
+pub fn ManagedSession.open(owner: hostdb.Db, requested: str) -> ManagedSession needs { hostdb.Engine, Files } fails { hostdb.Fault } {
+    let path = journal_path(requested, owner)?
+    let db = journal(owner, requested, true)?
+    errdefer db.close()
+    let .Some(file) = sole_file(path) else { fail hostdb.failed(CHANGED) }
+    install_index(db)?
+    let session = ManagedSession { db, path, requested: requested.clone(), file }
+    session.verify()?
+    session
+}
+pub fn ManagedSession.close(s: ManagedSession) needs { hostdb.Sqlite } { s.db.close() }
+
+// Refuse a journal that was replaced, linked or removed under the connection.
+priv fn ManagedSession.verify(s: ManagedSession) needs { std.sys.Fs, Files } fails { hostdb.Fault } {
+    let .Some(now) = sole_file(s.path) else { fail hostdb.failed(CHANGED) }
+    if !is_same_file(now, s.file) || Files.moved(s.db.handle) != 0 { fail hostdb.failed(CHANGED) }
+}
+priv fn ManagedSession.check(s: ManagedSession, params: hostdb.J) needs { std.sys.Fs, Files } fails { hostdb.Fault } {
+    let path = requested_path(params)?
+    if !is_same_path(path, s.path) && !is_same_path(path, s.requested) { fail hostdb.failed("Invalid execution custody database path") }
+    s.verify()?
+}
+
+// Commit one action. The answer has no projection.
+pub fn ManagedSession.commit(s: ManagedSession, params: hostdb.J) -> hostdb.J needs { hostdb.Engine, Files } fails { hostdb.Fault } {
+    s.check(params)?
+    let receipt = s.write(params)?
+    s.verify()?
+    let result = hostdb.J.object()
+    result.set("receipt", receipt)
+    result.set("projection", .Null)
+    result
+}
+priv fn ManagedSession.write(s: ManagedSession, params: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    s.db.begin()?
+    defer s.db.finish()
+    refresh_index(s.db)?
+    let _ = check_authority(s.db, params)?
+    let action = params.clone()
+    let receipt = match params.str_at("action") ?? "" {
+        "recordOrphanRetirement" => retire_orphan(s.db, params)?,
+        // The identity and the start of a process belong together.
+        "recordExecutionStarted" => {
+            action.set_text("action", "recordExecutionIdentity")
+            let _ = write(s.db, action)?
+            action.set_text("action", "completeLaunch")
+            write(s.db, action)?
+        },
+        _ => write(s.db, params)?
+    }
+    s.db.commit()?
+    receipt
+}
+
+pub fn ManagedSession.read(s: ManagedSession, params: hostdb.J) -> hostdb.J needs { hostdb.Engine, Files } fails { hostdb.Fault } {
+    s.check(params)?
+    let result = s.answer(params)?
+    s.verify()?
+    result
+}
+priv fn ManagedSession.answer(s: ManagedSession, params: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    s.db.begin()?
+    defer s.db.finish()
+    refresh_index(s.db)?
+    let result = match params.str_at("query") ?? "" {
+        "startupBlockedScopes" => {
+            let _ = check_authority(s.db, params)?
+            // Before admission every live claim is of an older generation. A
+            // global contradiction blocks launches but names no thread.
+            hostdb.J.strings(s.db.texts(r#"SELECT scope_key FROM execution_claims WHERE state <> 'retired'
+                UNION SELECT scope_key FROM executor_quarantined_scopes
+                UNION SELECT scope_key FROM inventory_v6_quarantine
+                UNION SELECT scope_key FROM executor_rejected_constraints
+                UNION SELECT scope_key FROM executor_contradiction_scopes
+                UNION SELECT scope_key FROM temp.managed_unproven_retirements"#, [])?)
+        },
+        "executionScopesClear" => are_clear(s.db, params, true)?,
+        "recoveryScopesClear" => are_clear(s.db, params, false)?,
+        _ => answer(s.db, params)?
+    }
+    s.db.commit()?
+    result
+}
+priv fn are_clear(db: hostdb.Db, params: hostdb.J, include_global: bool) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let _ = check_authority(db, params)?
+    let scopes = params.array_at("scopeKeys") ?? []
+    if scopes.len() == 0 || scopes.len() > 16 { fail hostdb.failed("Invalid execution scopes") }
+    for scope in scopes { if !is_scope(scope.as_str() ?? "") { fail hostdb.failed("Invalid execution scopes") } }
+    for scope in scopes {
+        let key = hostdb.own(scope.as_str() ?? "")
+        let live = db.holds("SELECT EXISTS(SELECT 1 FROM execution_claims INDEXED BY execution_claims_live_scope WHERE scope_kind='controlled-windows-terminal' AND scope_key=?1 AND state<>'retired')",
+            [.Text(key)])?
+        if live || is_quarantined(db, key, .None, include_global)? { return .Bool(false) }
+    }
+    .Bool(true)
+}
+
+// Retire an orphan by the evidence that the active inventory holds for it.
+priv fn retire_orphan(db: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let orphan = params.copy_at("orphan")
+    let evidence = params.copy_at("evidence")
+    let authority = params.copy_at("authority")
+    let operation = text_or(params, "operationId", "Invalid orphan operation")?
+    let generation = text_or(params, "executionGenerationId", "Invalid orphan generation")?
+    let snapshot = text_or(params, "snapshotId", "Invalid orphan snapshot")?
+    if !hostdb.listed(["orphaned", "exited", "retiring", "starting"], orphan.text_at("state")) || !orphan.is_text("operationId", operation)
+        || !orphan.is_text("executionGenerationId", generation) || operation != generation || !orphan.same_at(evidence, "leaseId")
+        || !orphan.same_at(evidence, "operationSeq") || !has_proof(evidence) { fail hostdb.failed("Invalid orphan retirement evidence") }
+    let matched = false
+    {
+        let rows = db.query(r#"SELECT e.body FROM inventory_v6_receipts r
+            JOIN executor_instances i ON i.executor_instance_id=?2 AND i.root_id=r.root_id AND i.executor_store_id=r.store_id
+            JOIN inventory_v6_evidence e ON e.root_id=r.root_id AND e.store_id=r.store_id
+            WHERE r.snapshot_id=?1 AND r.phase='active' AND r.root_id=?3
+            AND json_extract(r.binding,'$.rootEpoch')=?4 AND json_extract(r.binding,'$.authorityInstanceId')=?5
+            AND json_extract(r.binding,'$.executorInstanceId')=?2 AND json_extract(r.binding,'$.incarnation')=?6
+            AND e.generation_id=?7 AND e.operation_id=?8 AND e.lease_id=?9 AND e.seq=?10"#, [
+            .Text(snapshot), params.text_arg("currentExecutorInstanceId"), authority.text_arg("rootId"), int_arg(authority, "rootEpoch"),
+            authority.text_arg("authorityInstanceId"), int_arg(params, "currentExecutorOpenedIncarnation"), .Text(generation), .Text(operation),
+            evidence.text_arg("leaseId"), int_arg(evidence, "operationSeq")
+        ])?
+        defer rows.end()
+        while !matched && rows.next()? { if hostdb.read_json(rows.text(0)?) is .Some(body) { matched = body.same(orphan) } }
+    }
+    if !matched || !evidence.same_as("executorInstanceId", params, "currentExecutorInstanceId")
+        || !params.same_as("currentExecutorOpenedEpoch", authority, "rootEpoch") { fail hostdb.failed("Orphan retirement does not match the active inventory") }
+    let scope = text_or(orphan, "scopeKey", "Invalid orphan scope")?
+    let blocked = hostdb.J.object()
+    blocked.set("blocked", .Bool(true))
+    let claimed = db.holds(r#"SELECT EXISTS(SELECT 1 FROM execution_claims c JOIN execution_operations o
+        ON o.execution_generation_id=c.execution_generation_id AND o.scope_key=c.scope_key
+        WHERE c.execution_generation_id=?1 AND c.root_id=?2 AND c.executor_instance_id=?3
+        AND c.lease_id=?4 AND c.state='reconciling' AND c.scope_key=?5 AND c.os_pid=?6
+        AND c.os_creation_time=?7 AND c.job_name=?8 AND o.operation_id=?9 AND o.kind='launch' AND o.operation_seq=?10)"#, [
+        .Text(generation), authority.text_arg("rootId"), params.text_arg("currentExecutorInstanceId"), evidence.text_arg("leaseId"), .Text(scope),
+        int_arg(orphan, "pid"), orphan.text_arg("creationTicks"), orphan.text_arg("jobName"), .Text(operation), int_arg(evidence, "operationSeq")
+    ])?
+    if !claimed || is_quarantined(db, scope, .None, true)? { return blocked }
+    let id = retirement_id(operation)
+    let state = db.find_text("SELECT state FROM execution_operations WHERE operation_id=?1 AND execution_generation_id=?2 AND kind='retire'", [.Text(id), .Text(generation)])? ?? ""
+    if !hostdb.listed(["dispatching", "acknowledged", "ambiguous"], state) {
+        let dispatch = params.clone()
+        dispatch.set_text("action", "dispatchRetirement")
+        let _ = retire(db, dispatch)?
+    }
+    finish_executor_retirement(db, params, uuid_of(operation)?)?
+}
+
+// The unproven retirements as a query without parameters.
+priv fn unproven_rows() -> str {
+    let condition = UNPROVEN
+    let names = markers()
+    for i in 0..names.len() { condition = condition.replace("?${i + 1}", "'${names[i]}'") }
+    "SELECT c.execution_generation_id,c.scope_key FROM main.execution_claims c
+        JOIN main.execution_operations o ON o.execution_generation_id=c.execution_generation_id AND o.kind='launch'
+        WHERE $condition"
+}
+
+// Temporary triggers keep the unproven retirements in an index, so that a
+// check of one scope does not scan the whole history.
+priv fn install_index(db: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    db.batch(r#"CREATE TEMP TABLE managed_unproven_retirements(generation_id TEXT PRIMARY KEY,scope_key TEXT NOT NULL);
+        CREATE INDEX temp.managed_unproven_scope ON managed_unproven_retirements(scope_key);
+        CREATE TEMP TABLE managed_retirement_version(id INTEGER PRIMARY KEY,version INTEGER NOT NULL);"#)?
+    let select = unproven_rows()
+    for table in ["execution_claims", "execution_operations"] {
+        for operation in ["INSERT", "UPDATE", "DELETE"] {
+            let generations = match operation {
+                "INSERT" => "(NEW.execution_generation_id)",
+                "DELETE" => "(OLD.execution_generation_id)",
+                _ => "(OLD.execution_generation_id,NEW.execution_generation_id)"
+            }
+            db.batch("CREATE TEMP TRIGGER managed_${table}_${operation} AFTER ${operation} ON main.${table} BEGIN
+                DELETE FROM managed_unproven_retirements WHERE generation_id IN ${generations};
+                INSERT INTO managed_unproven_retirements ${select} AND c.execution_generation_id IN ${generations};
+                END;")?
+        }
+    }
+}
+
+// Rebuild the index when another connection changed the journal. Call this
+// after BEGIN IMMEDIATE: nobody can write between the check and its use, and a
+// rollback also restores the index and its version.
+priv fn refresh_index(db: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let version = db.int("PRAGMA data_version", [])?
+    if db.find_int("SELECT version FROM temp.managed_retirement_version WHERE id=1", [])? == .Some(version) { return }
+    let _ = db.run("DELETE FROM temp.managed_unproven_retirements", [])?
+    let _ = db.run("INSERT INTO temp.managed_unproven_retirements ${unproven_rows()}", [])?
+    let _ = db.run(r#"INSERT INTO temp.managed_retirement_version VALUES(1,?1)
+        ON CONFLICT(id) DO UPDATE SET version=excluded.version"#, [.Int(version)])?
+}

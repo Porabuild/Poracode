@@ -1,0 +1,33 @@
+namespace miramath
+
+@export("miramath_abi_version")
+pub fn abi_version() -> u32 { 1 }
+
+@export("miramath_allocs")
+pub fn allocations() -> u64 { std.perf.heap_allocs() }
+
+@export("miramath_node_bytes")
+pub fn node_bytes() -> u32 { std.mem.size_of<Node>().to_u32() }
+
+@export("miramath_command_bytes")
+pub fn command_bytes() -> u32 { std.mem.size_of<Command>().to_u32() }
+
+/// Every consumed byte creates at most a leaf, group and decoration.
+/// Include the null slot and root even for the empty expression.
+@export("miramath_capacity")
+pub fn workspace_size(bytes: u32) -> u32 { capacity(bytes) }
+
+priv fn capacity(bytes: u32) -> u32 {
+    if bytes.to_u64() > MAX_BYTES { return 0 }
+    bytes * 3 + 8
+}
+
+/// Check the ABI version first. Return zero on malformed UTF-8, invalid
+/// flags or insufficient scratch. A short command buffer is untouched.
+@export("miramath_layout")
+pub fn layout(src: [u8], display: u32, mut scratch: [Node], mut out: [Command]) -> u32 {
+    if display > 1 { return 0 }
+    let .Some(result) = parse(src, display == 1, mut scratch) else { return 0 }
+    render(scratch, result, mut out)
+    result.length.to_u32()
+}

@@ -1,0 +1,233 @@
+namespace hostdb.reads
+
+priv struct Counted { key: str, count: i64 }
+// The largest count first. Equal counts keep their order.
+priv fn ranked(counts: Map<str, i64>) -> Vec<Counted> {
+    let numbers = counts.values_view()
+    let keys = counts.keys_view()
+    let all = [Counted { key: keys[i].clone(), count: numbers[i] } for i in 0..keys.len()]
+    all.sort_by { a, b => b.count.cmp(a.count) }
+    all
+}
+// A share in percent with one decimal.
+priv fn percent(part: i64, whole: i64) -> hostdb.J {
+    if whole <= 0 { return .Real(0.0) }
+    .Real(std.f64.round(part.to_f64() / whole.to_f64() * 100.0 * 10.0) / 10.0)
+}
+@derive(Copy, Eq)
+pub enum Names { Provider, Account, Model, Mode, Effort, Plain }
+priv fn shown_name(key: str, names: Names) -> str {
+    match names {
+        .Provider => provider_label(key),
+        .Account => account_label(key),
+        .Model => model_label(key),
+        .Mode => if key == "chat" { "Chat" } else { "CLI" },
+        .Effort => title_case(key),
+        .Plain => hostdb.own(key)
+    }
+}
+priv fn ranks(counts: Map<str, i64>, names: Names, whole: i64) -> hostdb.J {
+    .Arr([hostdb.record([("key", .string(e.key)), ("label", .Str(shown_name(e.key, names))), ("count", .Int(e.count)), ("percent", percent(e.count, whole))]) for e in ranked(counts)])
+}
+priv fn top_runs(counts: Map<str, i64>, kind: str) -> hostdb.J {
+    let found = hostdb.J.array()
+    for e in ranked(counts) {
+        if found.len() == 8 { break }
+        let name = if kind == "mcp" { server_label(e.key) } else { e.key.clone() }
+        found.push(hostdb.record([("name", .string(e.key)), ("displayName", .Str(name)), ("kind", .string(kind)), ("runCount", .Int(e.count))]))
+    }
+    found
+}
+priv fn hour_counts(hours: Map<i64, i64>) -> hostdb.J {
+    let found = hostdb.J.array()
+    for hour in 0..24i64 {
+        let n = hours.get_cloned(hour) ?? 0
+        if n > 0 { found.push(hostdb.record([("hour", .Int(hour)), ("count", .Int(n))])) }
+    }
+    found
+}
+priv fn action_values(actions: Map<str, Action>) -> hostdb.J {
+    let found = hostdb.J.array()
+    for (kind, label) in [("commit", "AI commits"), ("pr", "AI pull requests"), ("conflict", "Conflicts resolved")] {
+        let .Some(action) = actions.get_view_str(kind) else { continue }
+        let v = hostdb.record([("type", .Str(kind.clone())), ("label", .Str(label.clone())), ("count", .Int(action.count))])
+        let providers = ranked(action.providers)
+        let models = ranked(action.models)
+        if !providers.is_empty() { v.set("topProvider", .Str(provider_label(base_kind(providers[0].key)))) }
+        if !models.is_empty() { v.set("topModel", .string(models[0].key)) }
+        found.push(v)
+    }
+    found
+}
+
+priv struct Sum { a: Activity = Activity {}, prompts_on_weekdays: i64 = 0, prompts_on_weekends: i64 = 0, providers: Map<str, i64> = Map.new(), accounts: Map<str, i64> = Map.new(), days: Map<i64, i64> = Map.new() }
+@overflow(wrap)
+priv fn Sum.add(mut s: Sum, b: Activity) {
+    s.a.threads += b.threads
+    s.a.messages += b.messages
+    s.a.goals += b.goals
+    count_all(mut s.a.modes, b.modes)
+    if b.turns > 0 {
+        s.a.turns += b.turns
+        s.a.longest = std.num.max(s.a.longest, b.longest)
+        s.a.turn_time += b.turn_time
+        count_number(mut s.days, b.day, b.turns)
+        // Day 0 was a Thursday.
+        let weekday = hostdb.floor_mod(b.day + 4, 7)
+        if weekday == 0 || weekday == 6 { s.prompts_on_weekends += b.turns } else { s.prompts_on_weekdays += b.turns }
+        if b.provider is .Some(provider) {
+            count(mut s.providers, base_kind(provider), b.turns)
+            count(mut s.accounts, provider, b.turns)
+        }
+        count_all(mut s.a.models, b.models)
+        s.a.fast += b.fast
+        s.a.effort_turns += b.effort_turns
+        count_all(mut s.a.efforts, b.efforts)
+        b.hours.for_each { hour, n => count_number(mut s.a.hours, hour, n) }
+    }
+    count_all(mut s.a.skills, b.skills)
+    s.a.skills_used += b.skills_used
+    s.a.workflows += b.workflows
+    s.a.subagents += b.subagents
+    s.a.tool_calls += b.tool_calls
+    count_all(mut s.a.servers, b.servers)
+    b.actions.for_each { kind, more =>
+        let i = s.a.actions.ensure_str(kind, Action {})
+        s.a.actions.with_value_mut(i) { mut action =>
+            action.count += more.count
+            count_all(mut action.providers, more.providers)
+            count_all(mut action.models, more.models)
+        }
+    }
+}
+
+// One reply never lists more days than this. The day comes from a remote client,
+// and nobody has usage from more than a century ago.
+priv const MAX_SHOWN_DAYS: i64 = 40000
+
+// A range of days that the page compares with another one.
+@derive(Copy)
+pub struct Span { from: i64, to: i64 }
+@overflow(wrap)
+priv fn recent_spans(today: i64) -> [Span; 6] {
+    [Span { from: today, to: today }, Span { from: today - 1, to: today - 1 }, Span { from: today - 6, to: today }, Span { from: today - 13, to: today - 7 },
+     Span { from: today - 29, to: today }, Span { from: today - 59, to: today - 30 }]
+}
+priv const SPAN_NAMES: [str; 6] = ["today", "yesterday", "last7d", "prev7d", "last30d", "prev30d"]
+
+@overflow(wrap)
+priv fn period_value(s: Sum, span: Span) -> hostdb.J {
+    let a = s.a
+    hostdb.record([("days", .Int(span.to - span.from + 1)), ("activeDays", .Int(s.days.len().to_i64())), ("threads", .Int(a.threads)), ("prompts", .Int(a.turns)),
+                   ("messages", .Int(a.messages)), ("goals", .Int(a.goals)), ("longestTaskMs", .Int(a.longest)), ("totalTurnMs", .Int(a.turn_time)),
+                   ("fastTurns", .Int(a.fast)), ("effortTurns", .Int(a.effort_turns)), ("skillsUsed", .Int(a.skills_used)), ("workflowRuns", .Int(a.workflows)),
+                   ("subagentRuns", .Int(a.subagents)), ("mcpToolCalls", .Int(a.tool_calls)), ("weekdayPrompts", .Int(s.prompts_on_weekdays)),
+                   ("weekendPrompts", .Int(s.prompts_on_weekends)), ("providers", ranks(s.providers, .Provider, a.turns)), ("models", ranks(a.models, .Model, a.turns)),
+                   ("modes", ranks(a.modes, .Mode, a.threads)), ("efforts", ranks(a.efforts, .Effort, a.effort_turns)), ("hours", hour_counts(a.hours)),
+                   ("skills", top_runs(a.skills, "skill")), ("mcps", top_runs(a.servers, "mcp")), ("aiActions", action_values(a.actions))])
+}
+
+priv fn day_text(day: i64) -> str {
+    let iso = hostdb.format_iso(after_first_second(std.i64.saturating_mul(day, DAY)))
+    iso[0..10].clone()
+}
+priv struct Heat { cells: hostdb.J, most: i64, active: i64 }
+// One cell for each day up to today, in five steps of the greatest count.
+@overflow(wrap)
+priv fn heatmap(days: Map<i64, i64>, today: i64, window: i64) -> Heat {
+    let from = today - (window - 1)
+    // The greatest of the days that exist. It can be below zero.
+    let greatest = Option<i64>.None
+    let active: i64 = 0
+    for day in from..=today {
+        let .Some(n) = days.get_cloned(day) else { continue }
+        greatest = .Some(std.num.max(greatest ?? n, n))
+        if n > 0 { active += 1 }
+    }
+    let most = greatest ?? 0
+    let cells = hostdb.J.array()
+    for day in from..=today {
+        let n = days.get_cloned(day) ?? 0
+        let share = if most > 0 { n.to_f64() / most.to_f64() } else { 0.0 }
+        let step: i64 = if n <= 0 || most <= 0 { 0 } else if share <= 0.25 { 1 } else if share <= 0.5 { 2 } else if share <= 0.75 { 3 } else { 4 }
+        cells.push(hostdb.record([("day", .Str(day_text(day))), ("count", .Int(n)), ("intensity", .Int(step))]))
+    }
+    Heat { cells, most, active }
+}
+
+// Days in a row with a prompt, up to today or yesterday.
+@overflow(wrap)
+priv fn current_streak(days: Map<i64, i64>, today: i64) -> i64 {
+    let day = if days.contains(today) { today } else { today - 1 }
+    let n: i64 = 0
+    while days.contains(day) { n += 1; day -= 1 }
+    n
+}
+@overflow(wrap)
+priv fn longest_streak(days: Map<i64, i64>) -> i64 {
+    let longest: i64 = 0
+    for day in days.keys_view() {
+        if days.contains(day - 1) { continue }
+        let end = day
+        while days.contains(end + 1) { end += 1 }
+        longest = std.num.max(longest, end - day + 1)
+    }
+    longest
+}
+
+priv fn busiest_hour(hours: Map<i64, i64>) -> Option<hostdb.J> {
+    let best: i64 = 0
+    let at: i64 = 0
+    hours.for_each { hour, n => if n > best { best = n; at = hour } }
+    if best == 0 { return .None }
+    let label = "${if at % 12 == 0 { 12 } else { at % 12 }} ${if at < 12 { "AM" } else { "PM" }}"
+    .Some(hostdb.record([("hour", .Int(at)), ("label", .Str(label)), ("count", .Int(best))]))
+}
+priv fn first_of(mut v: hostdb.J, key: str, all: hostdb.J) { if all.at(0) is .Some(first) { v.set(key, first.to_owned()) } }
+
+// `provider` narrows to one account, and `windowDays` to the days up to today.
+@overflow(wrap)
+pub fn core_stats(c: Core, params: hostdb.J) -> hostdb.J fails { hostdb.Fault } {
+    let today = int_param(params, "todayIndex")?
+    let window = std.num.min(params.int_at("windowDays") ?? 0, MAX_SHOWN_DAYS)
+    let only = params.text_at("provider")
+    let daily: Map<i64, i64> = Map.new()
+    let all = Sum {}
+    let spans = recent_spans(today)
+    let periods = [Sum {} for _ in 0..6]
+    for bucket in c.buckets.values_view() {
+        if !only.is_empty() && (bucket.provider ?? "") != only { continue }
+        if window <= 0 || (bucket.day > today - window && bucket.day <= today) {
+            count_number(mut daily, bucket.day, bucket.turns)
+            all.add(bucket)
+        }
+        for i in 0..6u64 { if bucket.day >= spans[i].from && bucket.day <= spans[i].to { periods[i].add(bucket) } }
+    }
+    let known = c.accounts.entries()
+    known.sort_by { a, b => if a.1.count == b.1.count { a.1.first.cmp(b.1.first) } else { b.1.count.cmp(a.1.count) } }
+    let accounts = hostdb.J.Arr([hostdb.record([("key", .string(e.0)), ("label", .Str(account_label(e.0)))]) for e in known])
+    let shown_days: i64 = if window > 0 { window } else { 364 }
+    let heat = heatmap(daily, today, shown_days)
+
+    let a = all.a
+    let providers = ranks(all.providers, .Provider, a.turns)
+    let models = ranks(a.models, .Model, a.turns)
+    let insights = hostdb.record([("fastModePercent", percent(a.fast, a.turns)), ("skillsExplored", .Int(a.skills.len().to_i64())), ("totalSkillsUsed", .Int(a.skills_used)),
+                                  ("workflowRuns", .Int(a.workflows)), ("subagentRuns", .Int(a.subagents)), ("mcpToolCalls", .Int(a.tool_calls))])
+    first_of(mut insights, "topProvider", providers)
+    first_of(mut insights, "topModel", models)
+    first_of(mut insights, "topReasoning", ranks(a.efforts, .Effort, a.effort_turns))
+    let busiest = busiest_hour(a.hours)
+    if move busiest is .Some(v) { insights.set("mostActiveHour", v) }
+    let recent = hostdb.J.object()
+    for i in 0..6u64 { recent.set(SPAN_NAMES[i], period_value(periods[i], spans[i])) }
+    recent.set("windowHours", hour_counts(a.hours))
+    let totals = hostdb.record([("totalThreads", .Int(a.threads)), ("totalPrompts", .Int(a.turns)), ("messagesSent", .Int(a.messages)), ("goalsSet", .Int(a.goals)),
+                                ("longestTaskMs", .Int(a.longest)), ("currentStreakDays", .Int(current_streak(all.days, today))),
+                                ("longestStreakDays", .Int(longest_streak(all.days))), ("activeDays", .Int(heat.active))])
+    hostdb.record([("todayIndex", .Int(today)), ("totals", totals),
+                   ("promptHeatmap", hostdb.record([("metric", .Str("prompts")), ("windowDays", .Int(shown_days)), ("cells", heat.cells.clone()), ("max", .Int(heat.most))])),
+                   ("insights", insights), ("providers", providers), ("accounts", ranks(all.accounts, .Account, a.turns)), ("models", models),
+                   ("modes", ranks(a.modes, .Mode, a.threads)), ("skills", top_runs(a.skills, "skill")), ("mcps", top_runs(a.servers, "mcp")),
+                   ("aiActions", action_values(a.actions)), ("availableAccounts", accounts), ("recent", recent)])
+}

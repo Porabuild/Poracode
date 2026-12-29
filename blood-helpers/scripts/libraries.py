@@ -1,4 +1,5 @@
 """Select one qualified C input and replace only managed vendor snapshots."""
+import os
 from pathlib import Path
 import shutil
 import tempfile
@@ -12,6 +13,12 @@ def locked_version(crate):
     versions = {p["version"] for p in lock["package"] if p["name"] == crate}
     require(len(versions) == 1, f"expected one locked {crate} version")
     return versions.pop()
+
+
+def crate_file(crate, path):
+    """A file of a locked crate in the sources that Cargo has unpacked."""
+    registry = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")) / "registry/src"
+    return unique_file(registry.glob(f"*/{crate}-{locked_version(crate)}/{path}"), f"locked {crate} {path}")
 
 
 def unique_file(paths, label):

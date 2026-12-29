@@ -1,0 +1,63 @@
+namespace hostdb.migrations
+
+pub fn cell_json(cell: hostdb.Cell) -> hostdb.J {
+    match cell {
+        .Null | .Broken(_) => .Null,
+        .Int(n) => .Int(n),
+        .Real(n) => hostdb.J.real(n),
+        .Text(s) => .Str(s.clone()),
+        .Blob(b) => .Str(std.enc.hex_str(b))
+    }
+}
+
+// SELECT * as objects whose members are the columns.
+pub fn star_rows(conn: hostdb.Db, sql: str, args: [hostdb.Arg]) -> Vec<hostdb.J> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.query(sql, args)?
+    defer rows.end()
+    let names = [rows.name(i) for i in 0..rows.width()]
+    let found: Vec<hostdb.J> = []
+    while rows.next()? {
+        let row = hostdb.J.object()
+        for i in 0..names.len() { row.set(names[i], cell_json(rows.cell(i))) }
+        found.push(row)
+    }
+    found
+}
+
+priv fn stored(row: hostdb.J, name: str) -> Option<hostdb.J> {
+    if row.str_at(name) is .Some(raw) { hostdb.read_json(raw) } else { .None }
+}
+priv fn set_filled(mut project: hostdb.J, key: str, row: hostdb.J, name: str) {
+    let text = row.str_at(name) ?? ""
+    if !text.is_empty() { project.set_text(key, text) }
+}
+
+// rowToProject over a row of the projects table.
+pub fn project_of_row(row: hostdb.J) -> hostdb.J {
+    let project = hostdb.J.object()
+    project.set_text("id", row.str_at("id") ?? "")
+    project.set_text("name", row.str_at("name") ?? "")
+    set_filled(mut project, "icon", row, "icon")
+    let kind = row.str_at("location_kind") ?? ""
+    let location = hostdb.J.object()
+    location.set_text("kind", kind)
+    if kind == "wsl" {
+        location.set_text("distro", row.str_at("location_distro") ?? "")
+        location.set_text("linuxPath", row.str_at("location_linux_path") ?? "")
+        location.set_text("uncPath", row.str_at("location_unc_path") ?? "")
+    } else { location.set_text("path", row.str_at("location_path") ?? "") }
+    project.set("location", location)
+    if stored(row, "last_draft_config") is .Some(v) { project.set("lastDraftConfig", v.clone()) }
+    if stored(row, "scripts") is .Some(v) { project.set("scripts", v.clone()) }
+    if stored(row, "search_settings") is .Some(v) { project.set("searchSettings", v.clone()) }
+    if stored(row, "worktree_location") is .Some(v) { project.set("worktreeLocation", v.clone()) }
+    if stored(row, "mcp_servers") is .Some(v) { project.set("mcpServers", v.clone()) }
+    set_filled(mut project, "ghAccount", row, "gh_account")
+    set_filled(mut project, "worktreeBaseBranch", row, "worktree_base_branch")
+    if stored(row, "pinned_branches") is .Some(v) { project.set("pinnedBranches", v.clone()) }
+    if stored(row, "plugin_overrides") is .Some(v) { if v.is_object() && v.len() > 0 { project.set("pluginOverrides", v.clone()) } }
+    set_filled(mut project, "workspaceId", row, "workspace_id")
+    if (row.int_at("disabled") ?? 0) != 0 { project.set("disabled", .Bool(true)) }
+    project.set_text("createdAt", row.str_at("created_at") ?? "")
+    project
+}

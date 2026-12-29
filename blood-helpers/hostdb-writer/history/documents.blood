@@ -1,0 +1,52 @@
+namespace hostdb.history
+
+const BATCH_ITEMS: i64 = 32
+const BATCH_UNITS: u64 = 512 * 1024
+const GAP_START: str = "[... poracode elided "
+
+pub struct Document { pub thread: str, pub item: str, pub revision: i64, pub text: str }
+
+// The next items for the search index, the newest first.
+pub fn pending_documents(conn: hostdb.Db) -> Vec<Document> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    conn.begin_deferred()?
+    defer conn.finish()
+    let waiting: Vec<Document> = []
+    let rows = conn.query("SELECT thread_id, item_id, revision FROM conversation_search_pending ORDER BY rowid DESC LIMIT ?", [.Int(BATCH_ITEMS)])?
+    defer rows.end()
+    while rows.next()? { waiting.push(Document { thread: rows.text(0)?, item: rows.text(1)?, revision: rows.int(2)?, text: "" }) }
+    let found: Vec<Document> = []
+    let units: u64 = 0
+    for one in move waiting {
+        let text = indexed_text(conn, one.thread, one.item)?
+        units += hostdb.js_len(text)
+        found.push(Document { text, ..one })
+        if units >= BATCH_UNITS { break }
+    }
+    conn.commit()?
+    found
+}
+
+// The text of a finished message at the top level. Everything else is empty.
+priv fn indexed_text(conn: hostdb.Db, thread: str, item: str) -> str needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let .Some(row) = item_by_id(conn, thread, item)? else { return "" }
+    let streams = hostdb.exports.live_streams(conn, thread, item, row.streams, true)?
+    if row.parent is .Some(_) || row.state != "completed" { return "" }
+    let payload = parsed(row.payload) ?? hostdb.J.Null
+    if row.kind == "user_message" { return std.text.join(text_blocks(payload), "\n") }
+    if row.kind != "assistant_message" { return "" }
+    let stream: Option<str> = .None
+    if streams is .Some(v) { if v.str_at("assistant_text") is .Some(text) { stream = .Some(text.to_owned()) } }
+    let shown = display_text(payload, stream, true)
+    if repeats_form(payload, shown) { shown = "" }
+    // Text behind a gap would match words that are not in order.
+    let gap = shown.find(GAP_START) catch { NotFound { .. } => shown.len() }
+    if gap < shown.len() { return searchable(shown[0..gap]) }
+    let streamed = stream is .Some(_) && (stream ?? "") == shown
+    if streamed && has_gap(conn, thread, item)? { return "" }
+    searchable(shown)
+}
+priv fn has_gap(conn: hostdb.Db, thread: str, item: str) -> bool needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let elided = conn.find_int("SELECT elided_chars FROM thread_runtime_item_stream_state WHERE thread_id = ? AND item_id = ? AND stream = 'assistant_text'",
+                               [.Text(thread), .Text(item)])?
+    (elided ?? 0) > 0
+}

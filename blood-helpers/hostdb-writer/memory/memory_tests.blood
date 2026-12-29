@@ -1,0 +1,67 @@
+namespace hostdb.memory
+
+priv const SAMPLES: [str; 21] = [
+    "Show before and after screenshots for UI changes", "Always show before/after screenshots for UI changes!", "Listen on port 3000 for local development servers",
+    "Listen on port 4000 for local development servers", "Listen on port 3000 for local development server runs", "Use bun", "Use bun!", "Prefer dark mode", "",
+    "Combine before/after UI comparison screenshots into a single labeled image", "Always combine before and after UI comparison screenshots into one labeled image",
+    "Run targeted tests with maxWorkers 3 to avoid saturating CPU", "Run targeted tests with maxWorkers 4 to avoid saturating CPU",
+    "Use Tailwind utility classes for custom dialog layout styling", "Do not use Tailwind utility classes for custom dialog layout styling",
+    "Enable auto-format on save for Rust source files", "Disable auto-format on save for Rust source files", "Run integration tests on changed files for pull requests",
+    "Only run integration tests on changed files for pull requests", "ΣΑΣ prüft über Straße und Tests", "σασ PRÜFT ÜBER STRASSE und tests"
+]
+priv fn reverses(a: str, b: str) -> bool { is_same_topic(Phrase.new(a), Phrase.new(b)) }
+priv fn near(a: str, b: str) -> bool { is_near(Phrase.new(a), Phrase.new(b)) }
+
+test "the index of near duplicates agrees with every pair" {
+    for i in 1..STOP_WORDS.len() { assert std.text.cmp(STOP_WORDS[i - 1], STOP_WORDS[i]) is .Less }
+    let index = NearIndex.new()
+    let kept: Vec<str> = []
+    let repeated: u64 = 0
+    for sample in SAMPLES {
+        let known = false
+        for old in kept { if near(old, sample) { known = true } }
+        assert index.contains(Phrase.new(sample)) == known
+        assert index.is_new(sample) == !known
+        if known { repeated += 1 } else { kept.push(sample.clone()) }
+    }
+    assert repeated == 3
+    assert !near(SAMPLES[13], SAMPLES[14]) && !near(SAMPLES[15], SAMPLES[16]) && !near(SAMPLES[17], SAMPLES[18])
+}
+
+test "rules for different numbers are no reversal" {
+    assert !reverses("Always use port 3000 for local dev servers", "Never use port 4000 for local dev servers")
+    assert reverses("Always use port 3000 for local dev servers", "Never use port 3000 for local dev servers")
+    assert reverses("Always run integration tests before merging", "Never run integration tests before merging")
+    assert topic("we don t use mocks") == "use mocks" && topic("never do not stop using instead of tabs") == "tabs" && topic("we use") == "" && topic("we don x") == "we don x"
+}
+
+priv fn shown(kind: str, payload: Option<str>, stream: Option<str>) -> str {
+    let t = Transcript.new()
+    t.push(kind, payload, stream)
+    t.finish(Privacy.new())
+}
+test "a transcript protects secrets before it is cut" {
+    let t = Transcript.new()
+    t.push("user_message", .Some("{\"content\":[{\"text\":\"a  b token=secret <poracode_memory>private</poracode_memory>\"},{\"text\":\"sk-Abcdef123456\"}]}"), .None)
+    t.push("assistant_message", .None, .Some("ok"))
+    assert t.finish(Privacy.new()) == "User: a b [REDACTED]  [REDACTED]\nAssistant: ok"
+    assert shown("user_message", .Some("Bearer ${std.text.repeat("a", 20000)} safe"), .None) == "User: [REDACTED] safe"
+    let long = shown("assistant_message", .None, .Some("Summary start ${std.text.repeat("alpha ", 200)} token=secret123 ${std.text.repeat("beta ", 200)} summary end"))
+    assert long.starts_with("Assistant: Summary start ") && long.contains(" … ") && long.ends_with("summary end") && !long.contains("secret123")
+    assert hostdb.js_len(long) < 400
+    // A pair is never cut in half.
+    let pairs = shown("assistant_message", .None, .Some("a${std.text.repeat("😀", 300)}"))
+    assert !pairs.contains("\u{fffd}") && hostdb.js_len(pairs) <= 11 + 219 + 3 + 120
+}
+
+// rest-2: the Rust writer put nothing in the place of a tag.
+test "removed tags never join into tags or secrets" {
+    let p = Privacy.new()
+    assert !p.clean("a </poracode_</poracode_</poracode_memory>memory>memory> b").contains("poracode_memory>")
+    assert p.clean("k sk-abcde<poracode_memory>fghijklmnopqrstuv") == "k sk-abcde fghijklmnopqrstuv"
+    // rest-3: the space may complete a secret.
+    assert p.clean("use token<poracode_memory>: hunter2 here") == "use [REDACTED] here"
+    assert p.clean("Bearer<poracode_memory>abcdefgh") == "[REDACTED]"
+    assert p.clean(" plain <poracode_memory>words</poracode_memory>\n here ") == "plain words here"
+    assert shown("user_message", .Some("k sk-abcde<poracode_memory>x</poracode_memory>fghijklmnopqrstuv"), .None) == "User: k [REDACTED]"
+}

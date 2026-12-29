@@ -179,7 +179,7 @@ void test("publication preserves Rust, keeps the previous Blood tree on failure 
   writeFileSync(join(rust, "manifest.json"), "rust generation");
   const dest = join(root, "blood-helpers");
   publishBlood(root, (next) => fixture(next, "linux", ["x64"]));
-  assert.equal(checkBlood(dest, "linux", ["x64"]).length, 10);
+  assert.equal(checkBlood(dest, "linux", ["x64"]).length, 11);
   assert.throws(
     () =>
       publishBlood(root, () => {
@@ -187,7 +187,7 @@ void test("publication preserves Rust, keeps the previous Blood tree on failure 
       }),
     /failed stage/u,
   );
-  assert.equal(checkBlood(dest, "linux", ["x64"]).length, 10);
+  assert.equal(checkBlood(dest, "linux", ["x64"]).length, 11);
   writeFileSync(join(dest, "extra"), "unexpected");
   assert.throws(() => checkBlood(dest, "linux", ["x64"]), /Unexpected Blood resources/u);
   assert.equal(readFileSync(join(rust, "manifest.json"), "utf8"), "rust generation");
@@ -217,6 +217,7 @@ void test("each system ships exactly the programs it can run", () => {
     "execd",
     "hook",
     "chrome-native-host",
+    "hostdb-writer",
   ]);
   assert.deepEqual(names("linux", ["x64"]), [...shared, "wslfs", "wslexec"]);
   assert.deepEqual(names("win32", ["x64"]), [...shared, "service-launcher", "pty-job-owner"]);
@@ -237,7 +238,7 @@ void test("every package takes the CLI from the archives, with or without the ot
     const src = join(root, platform + "-" + arch);
     if (more) fixture(src, platform, [arch]);
     fixture(src, platform, [arch], blood.cliLayout(platform, [arch]));
-    assert.equal(checkBlood(src, platform, [arch]).length, more ? 11 : 1);
+    assert.equal(checkBlood(src, platform, [arch]).length, more ? 12 : 1);
     pack(root, platform + "-" + arch);
   }
   stageCliFromArchives(root, root, ["linux-x64", "linux-arm64"]);
@@ -268,7 +269,7 @@ void test("a Windows package adds the WSL programs of both Linux archives", (t) 
   const dest = join(root, "blood-helpers");
   const files = checkBlood(dest, "win32", ["x64"]);
   const guest = files.filter((path) => !path.endsWith(".exe"));
-  assert.equal(files.length, 16);
+  assert.equal(files.length, 17);
   assert.deepEqual(
     guest.map((path) => path.slice(dest.length + 1).replaceAll("\\", "/")).sort(),
     ["hook", "wslexec", "wslfs"].flatMap((slot) =>
@@ -288,7 +289,7 @@ void test("Linux server combines exact x64 and arm64 manifests without losing ei
   installBlood(root, root, "linux", ["arm64", "x64"]);
   const dest = join(root, "blood-helpers");
   const files = checkBlood(dest, "linux", ["x64", "arm64"]);
-  assert.equal(files.length, 20);
+  assert.equal(files.length, 22);
   appendFileSync(files[0], "changed");
   assert.throws(() => checkBlood(dest, "linux", ["x64", "arm64"]), /Wrong Blood size/u);
 });
@@ -313,7 +314,7 @@ void test("rejects foreign identities, CPU, protocol, versions and missing relay
   }
 });
 
-void test("macOS signs all nine files and the CLI and refreshes the byte inventory", (t) => {
+void test("macOS signs all ten files and the CLI and refreshes the byte inventory", (t) => {
   const root = scratch(t);
   fixture(root, "darwin", ["arm64", "x64"]);
   fixture(root, "darwin", ["arm64", "x64"], blood.cliLayout("darwin", ["arm64", "x64"]));
@@ -323,7 +324,7 @@ void test("macOS signs all nine files and the CLI and refreshes the byte invento
     appendFileSync(path, "signed");
   });
   assert.deepEqual(checkBlood(root, "darwin", ["arm64", "x64"]), signed);
-  assert.equal(signed.length, 10);
+  assert.equal(signed.length, 11);
   const signature = [
     "Authority=Developer ID Application: Fixture",
     "TeamIdentifier=FIXTURE",
@@ -359,7 +360,7 @@ void test("Windows uses GUI programs without a console and rejects changed bytes
   const root = scratch(t);
   fixture(root, "win32", ["x64"]);
   const files = checkBlood(root, "win32", ["x64"]);
-  assert.equal(files.length, 10);
+  assert.equal(files.length, 11);
   for (const slot of blood.windowsGui) {
     const file = join(root, slot + ".exe");
     writeFileSync(file, pe(3));
@@ -417,10 +418,16 @@ void test("CI builds real Linux x64 and arm64 images, Windows x64 and both macOS
     "src/shared/windowsGuiExecutable.ts",
     "build/blood-helpers.cjs",
     "scripts/prepare-hook.mjs",
+    "scripts/prepare-hostdb-writer.mjs",
+    "native/hostdb-writer/src/writer.rs",
     "scripts/prepare-chrome-native-host.mjs",
     "src/shared/contracts/ptyJobOwner.ts",
     "src/shared/serverServiceLauncherArtifact.ts",
     "native/poracode-cli/src/args.rs",
+    "native/hostdb-writer/src/writer.rs",
+    "native/Cargo.lock",
+    "native/Cargo.toml",
+    "native/rust-toolchain.toml",
   ])
     assert(affectsBloodHelpers([path]));
   assert(!affectsBloodHelpers(["src/renderer/app.tsx", "native/hostd/src/main.rs"]));

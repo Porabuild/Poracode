@@ -1,0 +1,59 @@
+namespace hostdb.history
+
+// An opening or closing line of a code block: up to three spaces, then at
+// least three marks.
+priv struct Fence { mark: u8, size: u64, info: str }
+priv fn fence_of(line: str) -> Option<Fence> {
+    let at: u64 = 0
+    while at < line.len() && line.byte(at) == 32 { at += 1 }
+    if at > 3 || at == line.len() { return .None }
+    let mark = line.byte(at)
+    if mark != 96 && mark != 126 { return .None }
+    let end = at
+    while end < line.len() && line.byte(end) == mark { end += 1 }
+    if end - at < 3 { return .None }
+    .Some(Fence { mark, size: end - at, info: line[end..line.len()].clone() })
+}
+// The title in "poracode-visual-v2 A title", or none for other code.
+priv fn visual_title(info: str) -> Option<str> {
+    let text = hostdb.trim(info)
+    let start: u64 = if text.starts_with("poracode-html-v") { 15 } else if text.starts_with("poracode-visual-v") { 17 } else { return .None }
+    let end = start
+    while end < text.len() && std.text.is_ascii_digit(text.byte(end)) { end += 1 }
+    if end == start || (end < text.len() && text.byte(end) != 32 && text.byte(end) != 9) { return .None }
+    .Some(hostdb.js_slice(hostdb.loose_trim(text[end..text.len()]), 0, 200))
+}
+// The text of a reply for the search index: of a visual only the title.
+pub fn searchable(text: str) -> str {
+    let out = ""
+    let open: Option<Fence> = .None
+    let title: Option<str> = .None
+    let from: u64 = 0
+    while from < text.len() {
+        let next = std.num.min(std.bytes.find_byte(text, from, text.len(), 10) + 1, text.len())
+        let end = next
+        if end > from && text.byte(end - 1) == 10 { end -= 1 }
+        if end > from && text.byte(end - 1) == 13 { end -= 1 }
+        let fence = fence_of(text[from..end])
+        let hidden = title is .Some(_)
+        if open is .Some(start) {
+            if fence is .Some(f) {
+                if f.mark == start.mark && f.size >= start.size && hostdb.trim(f.info).is_empty() {
+                    if title is .Some(name) { out.push("\n$name\n") }
+                    title = .None
+                    open = .None
+                }
+            }
+        } else if fence is .Some(f) {
+            if f.mark != 96 || !f.info.contains("`") {
+                open = .Some(f.clone())
+                title = visual_title(f.info)
+                hidden = title is .Some(_)
+            }
+        }
+        if !hidden { out.push(text[from..next]) }
+        from = next
+    }
+    if title is .Some(name) { out.push("\n$name\n") }
+    out
+}
