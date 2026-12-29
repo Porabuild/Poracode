@@ -1,0 +1,1144 @@
+namespace state
+
+priv fn aist_caps(extra: str) -> str {
+    "{\"models\":[{\"id\":\"sample-a\",\"label\":\"Sample A\"}],\"efforts\":[\"low\",\"medium\"],\"modelEfforts\":{},\"modes\":[\"agent\",\"plan\"],\"approvalPolicies\":[],\"sandboxModes\":[],\"supportsResume\":true,\"supportsDirectInput\":true,\"liveInputMode\":\"terminal\",\"presentationMode\":\"terminal\",\"settingDefs\":[]$extra}"
+}
+
+priv fn aist_caps_core(models: str, efforts: str, model_efforts: str, extra: str) -> str {
+    "{\"models\":$models,\"efforts\":$efforts,\"modelEfforts\":$model_efforts,\"modes\":[\"agent\",\"plan\"],\"approvalPolicies\":[],\"sandboxModes\":[],\"supportsResume\":true,\"supportsDirectInput\":true,\"liveInputMode\":\"terminal\",\"presentationMode\":\"terminal\",\"settingDefs\":[]$extra}"
+}
+
+priv fn aist_raw_caps(kind: str, label: str, auth: str, top: str, caps: str) -> str {
+    "{\"kind\":${std.json.encode(kind)},\"label\":${std.json.encode(label)},\"installed\":true,\"authState\":${std.json.encode(auth)}$top,\"capabilities\":$caps}"
+}
+
+priv fn aist_raw(kind: str, label: str, top: str, caps_extra: str) -> str {
+    aist_raw_caps(kind, label, "authenticated", top, aist_caps(caps_extra))
+}
+
+priv fn aist_raw_auth(kind: str, label: str, auth: str, top: str, caps_extra: str) -> str {
+    aist_raw_caps(kind, label, auth, top, aist_caps(caps_extra))
+}
+
+priv fn aist_parse(text: str) -> protocol.AgentInventoryStatus {
+    let parsed = protocol.agent_inventory_status_parse(text)
+    let .Some(value) = parsed else { assert false; return protocol.AgentInventoryStatus {} }
+    value
+}
+
+priv fn aist_status(kind: str) -> protocol.AgentInventoryStatus {
+    aist_parse(aist_raw(kind, kind, "", ""))
+}
+
+priv fn aist_policies() -> Vec<protocol.AgentInventoryCachePolicy> {
+    [
+        protocol.AgentInventoryCachePolicy { kind: "alpha", minimum_version: 100, retired_kinds: ["retired-alpha"] },
+        protocol.AgentInventoryCachePolicy { kind: "legacy", minimum_version: 98 },
+        protocol.AgentInventoryCachePolicy { kind: "gamma", minimum_version: 97, retired_kinds: ["retired-sdk"] },
+        protocol.AgentInventoryCachePolicy { kind: "delta", minimum_version: 96 },
+        protocol.AgentInventoryCachePolicy { kind: "beta", minimum_version: 95 },
+        protocol.AgentInventoryCachePolicy { kind: "theta", minimum_version: 96 }
+    ]
+}
+
+priv fn aist_list(items: Vec<str>) -> str {
+    "[${std.text.join(items, ",")}]"
+}
+
+priv fn aist_snapshot(version: u64, state_json: str) -> str {
+    "{\"version\":$version,\"state\":$state_json}"
+}
+
+priv fn aist_state(native: Vec<str>, wsl: Vec<str>) -> str {
+    "{\"agentStatuses\":${aist_list(native)},\"wslAgentStatuses\":${aist_list(wsl)}}"
+}
+
+priv fn aist_loaded_state(native: Vec<str>, wsl: Vec<str>) -> str {
+    "{\"agentStatuses\":${aist_list(native)},\"wslAgentStatuses\":${aist_list(wsl)},\"windowsLoaded\":true,\"wslLoaded\":true}"
+}
+
+priv fn aist_hydrate(current: AgentInventoryState, version: u64, state_json: str) -> AgentInventoryHydrate {
+    agent_inventory_hydrate(current, .Some(aist_snapshot(version, state_json)), aist_policies())
+}
+
+priv fn aist_hydrate_fresh(version: u64, state_json: str) -> AgentInventoryState {
+    let hydrated = aist_hydrate(AgentInventoryState.new(), version, state_json)
+    hydrated.state
+}
+
+priv fn aist_kinds(statuses: Vec<protocol.AgentInventoryStatus>) -> Vec<str> {
+    let out: Vec<str> = []
+    for status in statuses { out.push(status.kind.clone()) }
+    move out
+}
+
+priv fn aist_inner(raw: str) -> str {
+    let row = std.json.Cursor.new(protocol.trim_js(raw))
+    protocol.field_json(row, "state") ?? ""
+}
+
+priv fn aist_version(raw: str) -> u64 {
+    let row = std.json.Cursor.new(protocol.trim_js(raw))
+    row.u64_or("version", 0) ?? 0
+}
+
+priv fn aist_bool(raw: str, key: str) -> bool {
+    let row = std.json.Cursor.new(protocol.trim_js(raw))
+    row.bool_or(key, false) ?? false
+}
+
+priv fn aist_has(raw: str, key: str) -> bool {
+    protocol.agent_inventory_object_has_field(protocol.trim_js(raw), key)
+}
+
+priv fn aist_field(raw: str, key: str) -> str {
+    let row = std.json.Cursor.new(protocol.trim_js(raw))
+    protocol.field_json(row, key) ?? ""
+}
+
+priv fn aist_long(prefix: str, count: u64) -> str {
+    let out = prefix.clone()
+    for _ in 0..count { out.push("x") }
+    move out
+}
+
+priv fn aist_flag(status: protocol.AgentInventoryStatus, field: str) -> bool {
+    match field {
+        "contextSizeChangeReloadsSession" => status.capabilities.context_change_reloads
+        "contextSizeReloadStopsSubagents" => status.capabilities.context_reload_stops_subagents
+        "supportsOneShot" => status.capabilities.supports_one_shot
+        "supportsReadOnlyOneShotWorkspace" => status.capabilities.supports_read_only_one_shot_workspace
+        _ => false
+    }
+}
+
+test "agent inventory store refreshes v78 stale rows without repeating discovery onboarding" {
+    for kind in ["alpha", "alpha:profile"] {
+        let stale = aist_raw(kind, "Alpha", "", "")
+        let unaffected = aist_raw("unaffected", "Unaffected", "", "")
+        let stale_wsl = aist_raw(kind, "Alpha", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", "")
+        let state = aist_hydrate_fresh(78, aist_loaded_state([stale, unaffected], [stale_wsl]))
+        assert aist_kinds(state.agent_statuses) == ["unaffected"]
+        assert state.wsl_agent_statuses.is_empty()
+        assert !state.windows_loaded && !state.wsl_loaded && state.has_completed_discovery
+        assert !agent_inventory_begin_startup_discovery(mut state, .None, false)
+        assert !state.in_first_launch_discovery
+    }
+}
+
+test "agent inventory store refreshes v77 stale model labels without repeating discovery onboarding" {
+    for kind in ["beta", "beta:work"] {
+        let stale = aist_raw(kind, "Beta", "", ",\"models\":[{\"id\":\"sample-b\",\"label\":\"Old Label\"}]")
+        let unaffected = aist_raw("unaffected", "Unaffected", "", "")
+        let stale_wsl = aist_raw(kind, "Beta", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"",
+            ",\"models\":[{\"id\":\"sample-b\",\"label\":\"Old Label\"}]")
+        let state = aist_hydrate_fresh(77, aist_loaded_state([stale, unaffected], [stale_wsl]))
+        assert aist_kinds(state.agent_statuses) == ["unaffected"]
+        assert state.wsl_agent_statuses.is_empty() && !state.windows_loaded && !state.wsl_loaded
+        assert state.has_completed_discovery
+    }
+}
+
+test "agent inventory store keeps a newly requested WSL distro loading in the background after cache hydration" {
+    let state = AgentInventoryState.new()
+    agent_inventory_hydrate_from_cache(mut state, [aist_status("unaffected")], [])
+    assert state.windows_loaded && state.wsl_loaded
+    assert agent_inventory_begin_startup_discovery(mut state, .Some(AgentInventoryScope { kind: "wsl", distro: "Ubuntu" }), false)
+    assert state.windows_loaded && !state.wsl_loaded && !state.in_first_launch_discovery
+    let location = pane_focus_location_wsl("Ubuntu", "/project", "\\\\wsl$\\Ubuntu\\project")
+    assert agent_inventory_is_detecting_for_location(state, .Some(location.clone()))
+    let outcome = agent_inventory_set_wsl_agent_statuses(mut state,
+        [aist_parse(aist_raw("unaffected", "Unaffected", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", ""))])
+    assert outcome.changed && !state.in_first_launch_discovery
+    assert !agent_inventory_is_detecting_for_location(state, .Some(location))
+}
+
+test "agent inventory store retains a compatible upgrade cache without repeating fullscreen discovery" {
+    for env_kind in ["posix", "windows"] {
+        let status = aist_raw("unaffected", "Unaffected", ",\"envKind\":\"${env_kind}\"", "")
+        let state = aist_hydrate_fresh(64, aist_loaded_state([status], []))
+        assert aist_kinds(state.agent_statuses) == ["unaffected"]
+        let actual_env = state.agent_statuses[0].env_kind
+        assert actual_env is .Some(env_value) && env_value == env_kind
+        assert !state.windows_loaded && state.has_completed_discovery
+        assert !agent_inventory_begin_startup_discovery(mut state, .None, false)
+        assert !agent_inventory_begin_startup_discovery(mut state,
+            .Some(AgentInventoryScope { kind: "wsl", distro: "Ubuntu" }), false)
+        assert !state.in_first_launch_discovery
+        let fresh = aist_parse(aist_raw("unaffected", "Unaffected", ",\"envKind\":\"${env_kind}\",\"version\":\"new\"", ""))
+        let outcome = agent_inventory_set_agent_statuses(mut state, [fresh])
+        assert outcome.changed && outcome.list_replaced
+        assert state.agent_statuses[0].version is .Some("new")
+        assert agent_inventory_begin_first_launch_discovery(mut state,
+            .Some(AgentInventoryScope { kind: "all", wsl_distros: [] }))
+        assert state.in_first_launch_discovery
+    }
+}
+
+test "agent inventory store keeps current-version cached agents and infers discovery history from older writers" {
+    let status = aist_raw("unaffected", "Unaffected", "", "")
+    let state = aist_hydrate_fresh(95, aist_loaded_state([status], []))
+    assert aist_kinds(state.agent_statuses) == ["unaffected"]
+    assert state.windows_loaded && state.wsl_loaded && state.has_completed_discovery
+}
+
+test "agent inventory store re-probes v75 account observations while retaining other cached kinds" {
+    for kind in ["delta", "delta:profile"] {
+        let stale = aist_raw(kind, "Delta", ",\"envKind\":\"windows\"", "")
+        let unaffected = aist_raw("unaffected", "Unaffected", "", "")
+        let unaffected_wsl = aist_raw("unaffected", "Unaffected", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", "")
+        let stale_wsl = aist_raw(kind, "Delta", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", "")
+        let state = aist_hydrate_fresh(75, aist_loaded_state([stale, unaffected], [stale_wsl, unaffected_wsl]))
+        assert aist_kinds(state.agent_statuses) == ["unaffected"]
+        assert aist_kinds(state.wsl_agent_statuses) == ["unaffected"]
+        assert !state.windows_loaded && !state.wsl_loaded && state.has_completed_discovery
+        assert !agent_inventory_begin_startup_discovery(mut state, .None, false)
+        assert !state.in_first_launch_discovery
+    }
+}
+
+test "agent inventory store refreshes v82 stale statuses while keeping other kinds" {
+    for kind in ["legacy", "legacy:profile"] {
+        let stale = aist_raw(kind, "Legacy", ",\"envKind\":\"windows\"", "")
+        let unaffected = aist_raw("unaffected", "Unaffected", "", "")
+        let unaffected_wsl = aist_raw("unaffected", "Unaffected", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", "")
+        let stale_wsl = aist_raw(kind, "Legacy", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", "")
+        let state = aist_hydrate_fresh(82, aist_loaded_state([stale, unaffected], [stale_wsl, unaffected_wsl]))
+        assert aist_kinds(state.agent_statuses) == ["unaffected"]
+        assert aist_kinds(state.wsl_agent_statuses) == ["unaffected"]
+        assert !state.windows_loaded && !state.wsl_loaded && state.has_completed_discovery
+    }
+}
+
+test "agent inventory store re-probes v79 observations while retaining other cached kinds" {
+    for kind in ["beta", "beta:work"] {
+        let stale = aist_raw(kind, "Beta", ",\"envKind\":\"windows\"", "")
+        let unaffected = aist_raw("unaffected", "Unaffected", "", "")
+        let unaffected_wsl = aist_raw("unaffected", "Unaffected", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", "")
+        let stale_wsl = aist_raw(kind, "Beta", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", "")
+        let state = aist_hydrate_fresh(79, aist_loaded_state([stale, unaffected], [stale_wsl, unaffected_wsl]))
+        assert aist_kinds(state.agent_statuses) == ["unaffected"]
+        assert aist_kinds(state.wsl_agent_statuses) == ["unaffected"]
+        assert !state.windows_loaded && !state.wsl_loaded && state.has_completed_discovery
+        assert !agent_inventory_begin_startup_discovery(mut state, .None, false)
+        assert !state.in_first_launch_discovery
+    }
+}
+
+test "agent inventory store refreshes v82 stale statuses on persist rehydrate in both pools" {
+    for kind in ["legacy", "legacy:profile"] {
+        let stale = aist_raw(kind, "Legacy", ",\"envKind\":\"windows\"", "")
+        let unaffected = aist_raw("unaffected", "Unaffected", "", "")
+        let unaffected_wsl = aist_raw("unaffected", "Unaffected", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", "")
+        let stale_wsl = aist_raw(kind, "Legacy", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", "")
+        let state = aist_hydrate_fresh(82, aist_loaded_state([stale, unaffected], [stale_wsl, unaffected_wsl]))
+        assert aist_kinds(state.agent_statuses) == ["unaffected"]
+        assert aist_kinds(state.wsl_agent_statuses) == ["unaffected"]
+        assert !state.windows_loaded && !state.wsl_loaded && state.has_completed_discovery
+    }
+}
+
+test "agent inventory store refreshes v74 capabilities in both environments without repeating onboarding" {
+    for kind in ["gamma", "gamma:external-profile"] {
+        let stale = aist_raw(kind, "Gamma", "", "")
+        let unaffected = aist_raw("unaffected", "Unaffected", "", "")
+        let stale_wsl = aist_raw(kind, "Gamma", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", "")
+        let state = aist_hydrate_fresh(74, aist_loaded_state([stale, unaffected], [stale_wsl]))
+        assert aist_kinds(state.agent_statuses) == ["unaffected"]
+        assert state.wsl_agent_statuses.is_empty() && !state.windows_loaded && !state.wsl_loaded
+        assert state.has_completed_discovery
+    }
+}
+
+test "agent inventory store refreshes v72 terminal commands in both environments without repeating onboarding" {
+    for kind in ["legacy", "legacy:profile"] {
+        let stale = aist_raw(kind, "Legacy", "", "")
+        let unaffected = aist_raw("unaffected", "Unaffected", "", "")
+        let stale_wsl = aist_raw(kind, "Legacy", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", "")
+        let state = aist_hydrate_fresh(72, aist_loaded_state([stale, unaffected], [stale_wsl]))
+        assert aist_kinds(state.agent_statuses) == ["unaffected"]
+        assert state.wsl_agent_statuses.is_empty() && !state.windows_loaded && !state.wsl_loaded
+        assert state.has_completed_discovery
+    }
+}
+
+test "agent inventory store refreshes v71 reasoning capabilities in both environments" {
+    for kind in ["delta", "delta:profile"] {
+        let stale = aist_raw(kind, "Delta", "", "")
+        let unaffected = aist_raw("unaffected", "Unaffected", "", "")
+        let stale_wsl = aist_raw(kind, "Delta", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", "")
+        let state = aist_hydrate_fresh(71, aist_loaded_state([stale, unaffected], [stale_wsl]))
+        assert aist_kinds(state.agent_statuses) == ["unaffected"]
+        assert state.wsl_agent_statuses.is_empty() && !state.windows_loaded && !state.wsl_loaded
+        assert state.has_completed_discovery
+    }
+}
+
+test "agent inventory store refreshes v68 scoped models in both environments" {
+    for kind in ["theta", "theta:custom"] {
+        let stale = aist_raw(kind, "Theta", "", "")
+        let unaffected = aist_raw("unaffected", "Unaffected", "", "")
+        let stale_wsl = aist_raw(kind, "Theta", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", "")
+        let state = aist_hydrate_fresh(68, aist_loaded_state([stale, unaffected], [stale_wsl]))
+        assert aist_kinds(state.agent_statuses) == ["unaffected"]
+        assert state.wsl_agent_statuses.is_empty() && !state.windows_loaded && !state.wsl_loaded
+        assert state.has_completed_discovery
+    }
+}
+
+test "agent inventory store preserves discovery history across another invalidation before a rescan completes" {
+    let state = aist_hydrate_fresh(64,
+        "{\"hasCompletedDiscovery\":true,\"windowsLoaded\":false,\"agentStatuses\":[]}")
+    assert state.has_completed_discovery && !state.windows_loaded
+    let persisted = agent_inventory_persist_state_json(state)
+    assert aist_bool(persisted, "hasCompletedDiscovery")
+}
+
+test "agent inventory store shows fullscreen startup discovery for a new profile and remembers an empty completed scan" {
+    let state = AgentInventoryState.new()
+    let empty = agent_inventory_hydrate(state, .None, aist_policies())
+    assert !empty.hydrated
+    agent_inventory_begin_startup_discovery(mut state, .None, false)
+    assert state.in_first_launch_discovery
+    agent_inventory_set_agent_statuses(mut state, [])
+    assert state.has_completed_discovery && state.windows_loaded
+    agent_inventory_reset_discovered_agents(mut state)
+    let stored = agent_inventory_persist_snapshot(state)
+    let reloaded = agent_inventory_hydrate(state, .Some(stored), aist_policies())
+    assert reloaded.hydrated && !reloaded.migrated && reloaded.state.has_completed_discovery
+    assert !agent_inventory_begin_startup_discovery(mut reloaded.state, .None, false)
+    assert !reloaded.state.in_first_launch_discovery
+}
+
+test "agent inventory store does not persist manual discovery refresh cancellation or revisions" {
+    let state = AgentInventoryState.new()
+    state.discovery_auto_hide_cancelled = true
+    state.native_revision = 4
+    state.wsl_revision = 3
+    let persisted = agent_inventory_persist_state_json(state)
+    assert aist_has(persisted, "hasCompletedDiscovery")
+    assert !aist_has(persisted, "discoveryAutoHideCancelled")
+    assert !aist_has(persisted, "nativeRevision") && !aist_has(persisted, "wslRevision")
+    assert !aist_has(persisted, "discoveryHidden") && !aist_has(persisted, "discoveryScope")
+}
+
+test "agent inventory store does not persist slash-command catalogs from status or runtime variants" {
+    let catalog = "[{\"id\":\"review\",\"label\":\"Review\",\"description\":\"Review the diff.\"}]"
+    let variant_plain = "{\"presentationMode\":\"gui\",\"installed\":true,\"authState\":\"authenticated\",\"authUsesProviderLogin\":false,\"capabilities\":${aist_caps("")}}"
+    let variant_slash = "{\"presentationMode\":\"gui\",\"installed\":true,\"authState\":\"authenticated\",\"authUsesProviderLogin\":false,\"capabilities\":${aist_caps(",\"slashCommands\":$catalog")}}"
+    let expected = aist_parse(aist_raw("sample", "Sample", ",\"runtimeVariants\":{\"gui\":$variant_plain}", ""))
+    let expected_without_variants = aist_parse(aist_raw("sample", "Sample", "", ""))
+    let live = aist_parse(aist_raw("sample", "Sample", ",\"runtimeVariants\":{\"gui\":$variant_slash}", ",\"slashCommands\":$catalog"))
+    let state = AgentInventoryState.new()
+    agent_inventory_hydrate_from_cache(mut state, [expected_without_variants], [])
+    let outcome = agent_inventory_set_agent_statuses(mut state, [live])
+    assert outcome.list_replaced && state.agent_statuses[0].raw.contains("slashCommands")
+    let persisted = agent_inventory_persist_state_json(state)
+    assert !persisted.contains("slashCommands")
+    let snapshot = agent_inventory_persist_snapshot(state)
+    let hydrated = agent_inventory_hydrate(AgentInventoryState.new(), .Some(snapshot.clone()), aist_policies())
+    assert protocol.agent_inventory_statuses_equal(hydrated.state.agent_statuses, [expected.clone()])
+    assert !hydrated.state.agent_statuses[0].raw.contains("slashCommands")
+    let reheated = agent_inventory_hydrate(state, .Some(snapshot), aist_policies())
+    assert protocol.agent_inventory_statuses_equal(reheated.state.agent_statuses, [expected])
+}
+
+test "agent inventory store keeps persisting when a stored status carries no capabilities" {
+    let bare = aist_parse("{\"kind\":\"legacy\",\"label\":\"Legacy\",\"installed\":true,\"authState\":\"authenticated\"}")
+    let state = AgentInventoryState.new()
+    let outcome = agent_inventory_set_agent_statuses(mut state, [bare])
+    assert outcome.changed && state.agent_statuses.len() == 1 && state.agent_statuses[0].kind == "legacy"
+    let persisted = agent_inventory_persist_snapshot(state)
+    assert persisted.contains("Legacy")
+    let inner = aist_inner(persisted)
+    assert aist_field(inner, "agentStatuses").contains("Legacy")
+}
+
+test "agent inventory store loads a pre-upgrade snapshot with catalogs and rewrites it without them" {
+    let long = aist_long("", 2000)
+    let catalog = "[{\"id\":\"review\",\"label\":\"Review\",\"description\":\"$long\"}]"
+    let expected = aist_parse(aist_raw("unaffected", "Unaffected", "", ""))
+    let legacy = aist_parse(aist_raw("unaffected", "Unaffected", "", ",\"slashCommands\":$catalog"))
+    let legacy_snapshot = aist_snapshot(83, aist_loaded_state(
+        [aist_raw("unaffected", "Unaffected", "", ",\"slashCommands\":$catalog")], []))
+    let hydrated = aist_hydrate(AgentInventoryState.new(), 83, aist_loaded_state(
+        [aist_raw("unaffected", "Unaffected", "", ",\"slashCommands\":$catalog")], []))
+    assert hydrated.migrated && aist_kinds(hydrated.state.agent_statuses) == ["unaffected"]
+    assert hydrated.state.agent_statuses[0].capabilities.slash_commands_present
+    assert !hydrated.state.windows_loaded && !hydrated.state.wsl_loaded && hydrated.state.has_completed_discovery
+    let state = hydrated.state
+    agent_inventory_set_agent_statuses(mut state, [legacy])
+    assert state.windows_loaded
+    let stored = agent_inventory_persist_snapshot(state)
+    assert stored.len() < legacy_snapshot.len()
+    assert !stored.contains("slashCommands")
+    assert aist_version(stored) == 95
+    let inner = aist_inner(stored)
+    assert aist_field(inner, "agentStatuses").contains("\"label\":\"Unaffected\"")
+    let hydrated_again = agent_inventory_hydrate(state, .Some(stored), aist_policies())
+    assert protocol.agent_inventory_statuses_equal(hydrated_again.state.agent_statuses, [expected])
+    assert hydrated_again.state.wsl_agent_statuses.is_empty()
+    assert hydrated_again.state.windows_loaded && !hydrated_again.state.wsl_loaded
+    assert hydrated_again.state.has_completed_discovery
+}
+
+/// Pure best-effort storage mirror: a rejected write keeps the previous
+/// value and records one warning instead of throwing into the caller.
+priv struct AgentInventoryStorage {
+    pub value: str = ""
+    pub writes: u64 = 0
+    pub failures: u64 = 0
+    pub warnings: u64 = 0
+}
+
+priv fn agent_inventory_storage_read(storage: AgentInventoryStorage) -> Option<str> {
+    if storage.value.is_empty() { .None } else { .Some(storage.value.clone()) }
+}
+
+priv fn agent_inventory_storage_write(mut storage: AgentInventoryStorage, value: str, accept: bool) -> bool {
+    if accept {
+        storage.value = value.clone()
+        storage.writes += 1
+        return true
+    }
+    storage.failures += 1
+    storage.warnings += 1
+    false
+}
+
+test "agent inventory store keeps working when the status write is rejected" {
+    let status = aist_status("sample")
+    let state = AgentInventoryState.new()
+    agent_inventory_set_agent_statuses(mut state, [status])
+    let snapshot = agent_inventory_persist_snapshot(state)
+    let storage = AgentInventoryStorage {}
+    let accepted = agent_inventory_storage_write(mut storage, snapshot, false)
+    assert !accepted && storage.writes == 0 && storage.failures == 1 && storage.warnings == 1
+    assert storage.value.is_empty() && state.agent_statuses.len() == 1
+    assert agent_inventory_storage_read(storage).is_none()
+    let accepted_retry = agent_inventory_storage_write(mut storage, snapshot, true)
+    assert accepted_retry && storage.writes == 1 && agent_inventory_storage_read(storage) is .Some
+}
+
+test "agent inventory store stays the same size across a long session of catalog-bearing updates" {
+    let long = aist_long("", 2000)
+    let catalog = "[{\"id\":\"review\",\"label\":\"Review\",\"description\":\"$long\"}]"
+    let a = aist_raw("sample-a", "Sample A", "", ",\"slashCommands\":$catalog")
+    let b = aist_raw("sample-b", "Sample B", "", ",\"slashCommands\":$catalog")
+    let state = AgentInventoryState.new()
+    agent_inventory_set_agent_statuses(mut state, [aist_parse(a), aist_parse(b)])
+    let first_size = agent_inventory_persist_snapshot(state).len()
+    for index in 0..1000 {
+        if index % 2 == 0 {
+            agent_inventory_set_agent_statuses(mut state, [aist_parse(b)])
+        } else {
+            agent_inventory_set_agent_statuses(mut state, [aist_parse(a), aist_parse(b)])
+        }
+        let size = agent_inventory_persist_snapshot(state).len()
+        assert size <= first_size
+    }
+    let stored = agent_inventory_persist_snapshot(state)
+    assert stored.len() == first_size && first_size < 2000
+    assert !stored.contains("slashCommands")
+}
+
+test "agent inventory store migrates v65 stale statuses and reports store version 95" {
+    let stale = aist_raw("legacy", "Legacy", "",
+        ",\"modelContextSizes\":{\"sample-large-5\":[\"1m\",\"400k\"]}")
+    let hydrated = aist_hydrate(AgentInventoryState.new(), 65, aist_loaded_state([stale], []))
+    assert protocol.AGENT_INVENTORY_STORE_VERSION == 95
+    assert hydrated.migrated && hydrated.state.agent_statuses.is_empty()
+    assert hydrated.state.wsl_agent_statuses.is_empty()
+    assert !hydrated.state.windows_loaded && !hydrated.state.wsl_loaded
+}
+
+test "agent inventory store migrates v66 stale effort tiers while keeping other kinds" {
+    let stale = aist_raw("legacy", "Legacy", "",
+        ",\"efforts\":[\"high\",\"xHigh\",\"legacy-tier\"],\"modelEfforts\":{\"sample-large-5\":[\"high\",\"xHigh\",\"legacy-tier\"]}")
+    let other = aist_raw("unaffected", "Unaffected", "", "")
+    let hydrated = aist_hydrate(AgentInventoryState.new(), 66, aist_loaded_state([stale, other], []))
+    assert aist_kinds(hydrated.state.agent_statuses) == ["unaffected"]
+    assert hydrated.state.has_completed_discovery
+}
+
+test "agent inventory store re-probes v76 observations across native and WSL while retaining other cached kinds" {
+    for kind in ["delta", "delta:work"] {
+        let stale = aist_raw(kind, "Delta", ",\"envKind\":\"windows\"", "")
+        let unaffected = aist_raw("unaffected", "Unaffected", "", "")
+        let stale_wsl = aist_raw(kind, "Delta", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", "")
+        let unaffected_wsl = aist_raw("unaffected", "Unaffected", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", "")
+        let state = aist_hydrate_fresh(76, aist_loaded_state([stale, unaffected], [stale_wsl, unaffected_wsl]))
+        assert aist_kinds(state.agent_statuses) == ["unaffected"]
+        assert aist_kinds(state.wsl_agent_statuses) == ["unaffected"]
+        assert !state.windows_loaded && !state.wsl_loaded && state.has_completed_discovery
+    }
+}
+
+test "agent inventory store migrates v64 stale rows without prior command catalogs" {
+    let stale = aist_raw("delta", "Delta", "", "")
+    let hydrated = aist_hydrate(AgentInventoryState.new(), 64, aist_loaded_state([stale], []))
+    assert hydrated.state.agent_statuses.is_empty() && hydrated.state.has_completed_discovery
+}
+
+test "agent inventory store migrates v70 stale rows before the family relation refresh" {
+    let stale = aist_raw("delta", "Delta", "", "")
+    let hydrated = aist_hydrate(AgentInventoryState.new(), 70, aist_loaded_state([stale], []))
+    assert hydrated.state.agent_statuses.is_empty() && hydrated.state.has_completed_discovery
+}
+
+test "agent inventory store invalidates stored v30 through v59 inventories during rehydration" {
+    let stale = aist_raw("example", "Example", "", "")
+    for version in 30..=59 {
+        let state = aist_hydrate_fresh(version, aist_loaded_state([stale.clone()], [stale.clone()]))
+        assert state.agent_statuses.is_empty() && state.wsl_agent_statuses.is_empty()
+        assert !state.windows_loaded && !state.wsl_loaded && state.has_completed_discovery
+    }
+}
+
+test "agent inventory store refreshes added capability consequences when the catalog stays the same" {
+    for field in ["contextSizeChangeReloadsSession", "contextSizeReloadStopsSubagents"] {
+        let cached = aist_parse(aist_raw("sample", "Sample", "", ""))
+        let state = AgentInventoryState.new()
+        state.agent_statuses = [cached.clone()]
+        let extra = ",\"${field}\":true"
+        let fresh = aist_parse(aist_raw("sample", "Sample", "", extra))
+        let outcome = agent_inventory_set_agent_statuses(mut state, [fresh])
+        assert outcome.changed && outcome.list_replaced
+        assert aist_flag(state.agent_statuses[0], field)
+    }
+}
+
+test "agent inventory store preserves the existing list when statuses are identity-equal" {
+    let cached = aist_parse(aist_raw("sample", "Sample", "", ""))
+    let state = AgentInventoryState.new()
+    state.agent_statuses = [cached.clone()]
+    state.windows_loaded = true
+    let generation = state.native_list_generation
+    let equivalent = aist_parse(aist_raw("sample", "Sample", "", ""))
+    let outcome = agent_inventory_set_agent_statuses(mut state, [equivalent])
+    assert outcome.changed && !outcome.list_replaced
+    assert state.native_list_generation == generation
+    assert protocol.agent_inventory_status_equal(state.agent_statuses[0], cached)
+}
+
+test "agent inventory store replaces the list when slash commands change" {
+    let cached = aist_parse(aist_raw("sample", "Sample", "", ""))
+    let fresh = aist_parse(aist_raw("sample", "Sample", "",
+        ",\"slashCommands\":[{\"id\":\"status\",\"label\":\"status\",\"description\":\"Show config\"}]"))
+    let state = AgentInventoryState.new()
+    agent_inventory_hydrate_from_cache(mut state, [cached], [])
+    let outcome = agent_inventory_set_agent_statuses(mut state, [fresh])
+    assert outcome.list_replaced
+    assert state.agent_statuses[0].capabilities.slash_commands_present
+    assert state.agent_statuses[0].capabilities.slash_commands[0].id == "status"
+}
+
+test "agent inventory store replaces the list when thinking capabilities change" {
+    let cached = aist_parse(aist_raw("sample", "Sample", "", ""))
+    let fresh_caps = aist_caps_core("[{\"id\":\"sample-a\",\"label\":\"Sample A\"}]", "[\"low\",\"medium\"]",
+        "{\"sample-a\":[]}", ",\"modelDefaultEfforts\":{\"sample-a\":\"default\"},\"thinkingModels\":[\"sample-a\"]")
+    let fresh = aist_parse(aist_raw_caps("sample", "Sample", "authenticated", "", fresh_caps))
+    let state = AgentInventoryState.new()
+    agent_inventory_hydrate_from_cache(mut state, [cached], [])
+    let outcome = agent_inventory_set_agent_statuses(mut state, [fresh])
+    assert outcome.list_replaced
+    let caps = state.agent_statuses[0].capabilities
+    assert caps.model_efforts is .Some("{\"sample-a\":[]}")
+    assert caps.model_default_efforts is .Some("{\"sample-a\":\"default\"}")
+    assert caps.thinking_models is .Some("[\"sample-a\"]")
+}
+
+test "agent inventory store replaces the list when workflow-mode capabilities change" {
+    let cached = aist_parse(aist_raw("sample", "Sample", "", ",\"workflowModels\":[\"sample-a\"]"))
+    let fresh = aist_parse(aist_raw("sample", "Sample", "", ",\"workflowModels\":[],\"workflowLabel\":\"Mode\""))
+    let state = AgentInventoryState.new()
+    agent_inventory_hydrate_from_cache(mut state, [cached], [])
+    let outcome = agent_inventory_set_agent_statuses(mut state, [fresh])
+    assert outcome.list_replaced
+    assert state.agent_statuses[0].capabilities.workflow_models is .Some("[]")
+    assert state.agent_statuses[0].capabilities.workflow_label is .Some("Mode")
+}
+
+test "agent inventory store replaces the list when context-size capabilities change" {
+    let cached = aist_parse(aist_raw("sample", "Sample", "",
+        ",\"contextSizes\":[{\"id\":\"272k\",\"label\":\"272k\"},{\"id\":\"400k\",\"label\":\"400k\"},{\"id\":\"1m\",\"label\":\"1M\"}],\"defaultContextSize\":\"400k\""))
+    let fresh = aist_parse(aist_raw("sample", "Sample", "",
+        ",\"contextSizes\":[{\"id\":\"400k\",\"label\":\"400k\"},{\"id\":\"512k\",\"label\":\"512k\"}],\"defaultContextSize\":\"400k\",\"modelContextSizes\":{\"sample-b\":[\"400k\",\"512k\"]}"))
+    let state = AgentInventoryState.new()
+    agent_inventory_hydrate_from_cache(mut state, [cached], [])
+    let outcome = agent_inventory_set_agent_statuses(mut state, [fresh])
+    assert outcome.list_replaced
+    assert state.agent_statuses[0].capabilities.context_sizes.len() == 2
+    assert state.agent_statuses[0].capabilities.context_sizes[1].id == "512k"
+    assert state.agent_statuses[0].capabilities.model_context_sizes is .Some("{\"sample-b\":[\"400k\",\"512k\"]}")
+}
+
+test "agent inventory store replaces the list when session readiness changes" {
+    let cached = aist_parse(aist_raw_auth("sample", "Sample", "unknown", "", ""))
+    let fresh = aist_parse(aist_raw_auth("sample", "Sample", "unknown", ",\"acpSessionEstablished\":true", ""))
+    let state = AgentInventoryState.new()
+    state.agent_statuses = [cached]
+    state.windows_loaded = true
+    let outcome = agent_inventory_set_agent_statuses(mut state, [fresh])
+    assert outcome.list_replaced
+    assert state.agent_statuses[0].acp_session_established is .Some(true)
+}
+
+test "agent inventory store replaces the list when the displayed login command changes" {
+    let cached = aist_parse(aist_raw("sample", "Sample", ",\"loginCommand\":\"wrapped\",\"loginCommandDisplay\":\"old login\"", ""))
+    let fresh = aist_parse(aist_raw("sample", "Sample", ",\"loginCommand\":\"wrapped\",\"loginCommandDisplay\":\"new login\"", ""))
+    let state = AgentInventoryState.new()
+    state.agent_statuses = [cached]
+    state.windows_loaded = true
+    let outcome = agent_inventory_set_agent_statuses(mut state, [fresh])
+    assert outcome.list_replaced
+    assert state.agent_statuses[0].login_command_display is .Some("new login")
+}
+
+test "agent inventory store replaces the list when only a presentation capability catalog changes" {
+    let cached = aist_parse(aist_raw("sample", "Sample", "",
+        ",\"presentationCapabilities\":{\"gui\":{\"models\":[{\"id\":\"old-gui-model\",\"label\":\"Old GUI model\"}]}}"))
+    let fresh = aist_parse(aist_raw("sample", "Sample", "",
+        ",\"presentationCapabilities\":{\"gui\":{\"models\":[{\"id\":\"new-gui-model\",\"label\":\"New GUI model\"}]}}"))
+    let state = AgentInventoryState.new()
+    agent_inventory_hydrate_from_cache(mut state, [cached], [])
+    let outcome = agent_inventory_set_agent_statuses(mut state, [fresh])
+    assert outcome.list_replaced
+    assert state.agent_statuses[0].capabilities.presentation_capabilities is .Some
+    assert (state.agent_statuses[0].capabilities.presentation_capabilities ?? "").contains("new-gui-model")
+}
+
+test "agent inventory store replaces the list when only a pinned runtime variant changes" {
+    let old_variant = "{\"presentationMode\":\"gui\",\"installed\":true,\"authState\":\"authenticated\",\"authUsesProviderLogin\":false,\"capabilities\":${aist_caps_core("[{\"id\":\"old-sdk-model\",\"label\":\"Old SDK model\"}]", "[\"low\",\"medium\"]", "{}", "")}}"
+    let new_variant = "{\"presentationMode\":\"gui\",\"installed\":true,\"authState\":\"authenticated\",\"authUsesProviderLogin\":false,\"capabilities\":${aist_caps_core("[{\"id\":\"new-sdk-model\",\"label\":\"New SDK model\"}]", "[\"low\",\"medium\"]", "{}", "")}}"
+    let top_old = ",\"runtimeVariants\":{\"sdk\":$old_variant},\"sessionRuntimeRouting\":{\"prefixes\":{\"sdk:\":\"sdk\"}}"
+    let top_new = ",\"runtimeVariants\":{\"sdk\":$new_variant},\"sessionRuntimeRouting\":{\"prefixes\":{\"sdk:\":\"sdk\"}}"
+    let cached = aist_parse(aist_raw("sample", "Sample", top_old, ""))
+    let fresh = aist_parse(aist_raw("sample", "Sample", top_new, ""))
+    let state = AgentInventoryState.new()
+    agent_inventory_hydrate_from_cache(mut state, [cached], [])
+    let outcome = agent_inventory_set_agent_statuses(mut state, [fresh])
+    assert outcome.list_replaced
+    assert state.agent_statuses[0].runtime_variants.contains("new-sdk-model")
+}
+
+test "agent inventory store replaces the list when only session runtime routing changes" {
+    let cached = aist_parse(aist_raw("sample", "Sample",
+        ",\"sessionRuntimeRouting\":{\"prefixes\":{\"sdk:\":\"sdk\"},\"fallbackRuntime\":\"acp\"}", ""))
+    let fresh = aist_parse(aist_raw("sample", "Sample",
+        ",\"sessionRuntimeRouting\":{\"prefixes\":{\"sdk:\":\"sdk\",\"acp:\":\"acp\"}}", ""))
+    let state = AgentInventoryState.new()
+    agent_inventory_hydrate_from_cache(mut state, [cached], [])
+    let outcome = agent_inventory_set_agent_statuses(mut state, [fresh])
+    assert outcome.list_replaced
+    assert state.agent_statuses[0].session_runtime_routing.contains("acp:")
+    assert !state.agent_statuses[0].session_runtime_routing.contains("fallbackRuntime")
+}
+
+test "agent inventory store replaces the list when a post-upgrade capability flag flips" {
+    for capability in ["supportsOneShot", "supportsReadOnlyOneShotWorkspace"] {
+        let cached = aist_parse(aist_raw("sample", "Sample", "", ""))
+        let extra = ",\"${capability}\":true"
+        let fresh = aist_parse(aist_raw("sample", "Sample", "", extra))
+        let state = AgentInventoryState.new()
+        agent_inventory_hydrate_from_cache(mut state, [cached], [])
+        let outcome = agent_inventory_set_agent_statuses(mut state, [fresh])
+        assert outcome.list_replaced && aist_flag(state.agent_statuses[0], capability)
+    }
+}
+
+test "agent inventory store refreshes model pricing metadata when identifiers and versions stay the same" {
+    let cached = aist_parse(aist_raw_caps("sample", "Sample", "authenticated", "",
+        aist_caps_core("[{\"id\":\"sample-a\",\"label\":\"Model\",\"description\":\"old price\"}]", "[\"low\",\"medium\"]", "{}", "")))
+    let fresh = aist_parse(aist_raw_caps("sample", "Sample", "authenticated", "",
+        aist_caps_core("[{\"id\":\"sample-a\",\"label\":\"Model\",\"description\":\"new price\"}]", "[\"low\",\"medium\"]", "{}", "")))
+    let state = AgentInventoryState.new()
+    state.agent_statuses = [cached]
+    let outcome = agent_inventory_set_agent_statuses(mut state, [fresh])
+    assert outcome.list_replaced
+    let description = state.agent_statuses[0].capabilities.models[0].description
+    assert description is .Some("new price")
+}
+
+test "agent inventory store flips windows loaded on first apply while keeping discovery results open" {
+    let state = AgentInventoryState.new()
+    state.in_first_launch_discovery = true
+    state.discovery_scanning = true
+    let outcome = agent_inventory_set_agent_statuses(mut state, [])
+    assert outcome.changed && !outcome.list_replaced
+    assert state.windows_loaded && !state.discovery_scanning
+    assert state.in_first_launch_discovery && state.discovery_scope.is_none()
+}
+
+test "agent inventory store routes statuses into the WSL pool and completes WSL scans" {
+    let state = AgentInventoryState.new()
+    let outcome = agent_inventory_set_wsl_agent_statuses(mut state,
+        [aist_parse(aist_raw("sample", "Sample", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", ""))])
+    assert outcome.changed && state.wsl_agent_statuses.len() == 1 && state.agent_statuses.is_empty() && state.wsl_loaded
+    let scanning = AgentInventoryState.new()
+    scanning.in_first_launch_discovery = true
+    scanning.discovery_scanning = true
+    scanning.discovery_scope = .Some(AgentInventoryScope { kind: "wsl", distro: "Ubuntu" })
+    agent_inventory_set_wsl_agent_statuses(mut scanning,
+        [aist_parse(aist_raw("sample", "Sample", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", ""))])
+    assert scanning.wsl_loaded && !scanning.discovery_scanning && scanning.in_first_launch_discovery
+    assert agent_inventory_scope_equal(scanning.discovery_scope,
+        .Some(AgentInventoryScope { kind: "wsl", distro: "Ubuntu" }))
+}
+
+test "agent inventory store preserves the WSL list when re-applying identical statuses" {
+    let initial = aist_parse(aist_raw("sample", "Sample", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", ""))
+    let state = AgentInventoryState.new()
+    state.wsl_agent_statuses = [initial.clone()]
+    state.wsl_loaded = true
+    let generation = state.wsl_list_generation
+    let duplicate = aist_parse(aist_raw("sample", "Sample", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", ""))
+    let outcome = agent_inventory_set_wsl_agent_statuses(mut state, [duplicate])
+    assert outcome.changed && !outcome.list_replaced && state.wsl_list_generation == generation
+}
+
+test "agent inventory store hydrates both pools, marks both scopes loaded and ends discovery" {
+    let state = AgentInventoryState.new()
+    state.in_first_launch_discovery = true
+    state.discovery_scanning = true
+    agent_inventory_hydrate_from_cache(mut state,
+        [aist_status("sample-a")],
+        [aist_parse(aist_raw("sample-b", "Sample B", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", ""))])
+    assert state.agent_statuses.len() == 1 && state.wsl_agent_statuses.len() == 1
+    assert state.windows_loaded && state.wsl_loaded
+    assert !state.in_first_launch_discovery && !state.discovery_scanning && state.discovery_scope.is_none()
+}
+
+test "agent inventory store first-launch discovery scope and no-op gates" {
+    let state = AgentInventoryState.new()
+    state.discovered_agents = [aist_status("stale")]
+    assert agent_inventory_begin_first_launch_discovery(mut state, .None)
+    assert state.in_first_launch_discovery && state.discovery_scanning
+    assert agent_inventory_scope_equal(state.discovery_scope, .Some(AgentInventoryScope { kind: "native" }))
+    assert state.discovered_agents.is_empty()
+    let loaded = AgentInventoryState.new()
+    loaded.windows_loaded = true
+    assert !agent_inventory_begin_first_launch_discovery(mut loaded, .None)
+    assert !loaded.in_first_launch_discovery && !loaded.discovery_scanning
+    let wsl = AgentInventoryState.new()
+    wsl.windows_loaded = true
+    wsl.wsl_loaded = true
+    assert agent_inventory_begin_first_launch_discovery(mut wsl,
+        .Some(AgentInventoryScope { kind: "wsl", distro: "Ubuntu" }))
+    assert wsl.in_first_launch_discovery && wsl.discovery_scanning && !wsl.wsl_loaded
+    assert agent_inventory_scope_equal(wsl.discovery_scope,
+        .Some(AgentInventoryScope { kind: "wsl", distro: "Ubuntu" }))
+    let combined = AgentInventoryState.new()
+    combined.windows_loaded = true
+    combined.wsl_loaded = true
+    assert agent_inventory_begin_first_launch_discovery(mut combined,
+        .Some(AgentInventoryScope { kind: "all", wsl_distros: ["Ubuntu"] }))
+    assert combined.in_first_launch_discovery && combined.discovery_scanning
+    assert agent_inventory_scope_equal(combined.discovery_scope,
+        .Some(AgentInventoryScope { kind: "all", wsl_distros: ["Ubuntu"] }))
+}
+
+test "agent inventory store streamed discovery rows dedupe by target and respect scope" {
+    let state = AgentInventoryState.new()
+    agent_inventory_begin_first_launch_discovery(mut state, .None)
+    agent_inventory_push_discovered_agent(mut state, aist_status("sample"))
+    agent_inventory_push_discovered_agent(mut state, aist_status("sample"))
+    assert state.discovered_agents.len() == 1
+    let fresh = aist_parse(aist_raw_auth("sample", "Sample", "missing", "", ""))
+    agent_inventory_push_discovered_agent(mut state, fresh)
+    assert aist_kinds(state.discovered_agents) == ["sample"]
+    assert state.discovered_agents[0].auth_state == "missing"
+    let wsl_in_native = aist_parse(aist_raw("sample-b", "Sample B", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", ""))
+    agent_inventory_push_discovered_agent(mut state, wsl_in_native)
+    assert state.discovered_agents.len() == 1
+    let cancelled = AgentInventoryState.new()
+    agent_inventory_begin_first_launch_discovery(mut cancelled, .None)
+    agent_inventory_reset_discovered_agents(mut cancelled)
+    agent_inventory_push_discovered_agent(mut cancelled, aist_status("sample"))
+    assert cancelled.discovered_agents.is_empty()
+}
+
+test "agent inventory store WSL and combined discovery filter streamed rows" {
+    let wsl = AgentInventoryState.new()
+    agent_inventory_begin_first_launch_discovery(mut wsl,
+        .Some(AgentInventoryScope { kind: "wsl", distro: "Ubuntu" }))
+    agent_inventory_push_discovered_agent(mut wsl,
+        aist_parse(aist_raw("sample-b", "Sample B", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", "")))
+    agent_inventory_push_discovered_agent(mut wsl,
+        aist_parse(aist_raw("sample-c", "Sample C", ",\"envKind\":\"wsl\",\"envDistro\":\"Debian\"", "")))
+    assert aist_kinds(wsl.discovered_agents) == ["sample-b"]
+    let combined = AgentInventoryState.new()
+    agent_inventory_begin_first_launch_discovery(mut combined,
+        .Some(AgentInventoryScope { kind: "all", wsl_distros: ["Ubuntu"] }))
+    agent_inventory_push_discovered_agent(mut combined, aist_status("sample-a"))
+    agent_inventory_push_discovered_agent(mut combined,
+        aist_parse(aist_raw("sample-a", "Sample A", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", "")))
+    agent_inventory_push_discovered_agent(mut combined,
+        aist_parse(aist_raw("sample-b", "Sample B", ",\"envKind\":\"wsl\",\"envDistro\":\"Debian\"", "")))
+    assert combined.discovered_agents.len() == 2
+    assert combined.discovered_agents[0].env_kind.is_none()
+    assert combined.discovered_agents[1].env_kind is .Some("wsl")
+}
+
+test "agent inventory store reset discovered agents clears the session and is a no-op when clean" {
+    let state = AgentInventoryState.new()
+    state.discovered_agents = [aist_status("sample")]
+    state.in_first_launch_discovery = true
+    let outcome = agent_inventory_reset_discovered_agents(mut state)
+    assert outcome.changed && state.discovered_agents.is_empty()
+    assert !state.in_first_launch_discovery && !state.discovery_scanning && state.discovery_scope.is_none()
+    let clean = AgentInventoryState.new()
+    let publication = clean.publication
+    let noop = agent_inventory_reset_discovered_agents(mut clean)
+    assert !noop.changed && !noop.list_replaced && clean.publication == publication
+}
+
+test "agent inventory store merge status upserts by target and keeps discovery rows bounded" {
+    let state = AgentInventoryState.new()
+    assert agent_inventory_merge_agent_status(mut state,
+        aist_parse(aist_raw("sample-a", "Sample A", ",\"envKind\":\"posix\"", "")), true)
+    assert state.agent_statuses.len() == 1 && state.windows_loaded
+    let updated = aist_parse(aist_raw("sample-a", "Sample A", ",\"envKind\":\"posix\"", ""))
+    let initial = aist_parse(aist_raw_auth("sample-a", "Sample A", "missing", ",\"envKind\":\"posix\"", ""))
+    state.agent_statuses = [initial]
+    agent_inventory_merge_agent_status(mut state, updated, true)
+    assert state.agent_statuses.len() == 1 && state.agent_statuses[0].auth_state == "authenticated"
+    let wsl_state = AgentInventoryState.new()
+    agent_inventory_merge_agent_status(mut wsl_state,
+        aist_parse(aist_raw("sample-b", "Sample B", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", "")), true)
+    assert wsl_state.wsl_agent_statuses.len() == 1 && wsl_state.agent_statuses.is_empty() && wsl_state.wsl_loaded
+    agent_inventory_merge_agent_status(mut wsl_state,
+        aist_parse(aist_raw("sample-b", "Sample B", ",\"envKind\":\"wsl\",\"envDistro\":\"Debian\"", "")), true)
+    assert wsl_state.wsl_agent_statuses.len() == 2
+    let discovery = AgentInventoryState.new()
+    let listed = aist_parse(aist_raw_auth("sample", "Sample", "missing", "", ""))
+    discovery.discovered_agents = [listed]
+    agent_inventory_merge_agent_status(mut discovery,
+        aist_parse(aist_raw_auth("sample", "Sample", "authenticated", "", "")), true)
+    agent_inventory_merge_agent_status(mut discovery,
+        aist_parse(aist_raw("peer", "Peer", "", "")), true)
+    assert discovery.discovered_agents.len() == 1 && discovery.discovered_agents[0].auth_state == "authenticated"
+}
+
+test "agent inventory store removes matching statuses from native WSL and discovery lists" {
+    let profile = aist_parse(aist_raw("sample:profile", "Profile", "", ""))
+    let wsl_profile = aist_parse(aist_raw("sample:profile", "Profile", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", ""))
+    let other = aist_parse(aist_raw("other", "Other", "", ""))
+    let state = AgentInventoryState.new()
+    state.agent_statuses = [profile.clone(), other]
+    state.wsl_agent_statuses = [wsl_profile]
+    state.discovered_agents = [profile]
+    assert agent_inventory_remove_agent_status(mut state, "sample:profile")
+    assert aist_kinds(state.agent_statuses) == ["other"]
+    assert state.wsl_agent_statuses.is_empty() && state.discovered_agents.is_empty()
+    assert !agent_inventory_remove_agent_status(mut state, "missing")
+}
+
+test "agent inventory store detects per project environment loaded flags" {
+    let windows_loc = pane_focus_location_windows("C:\\tmp")
+    let wsl_loc = pane_focus_location_wsl("Ubuntu", "/home/u/p", "\\\\wsl.localhost\\Ubuntu\\home\\u\\p")
+    let state = AgentInventoryState.new()
+    state.windows_loaded = false
+    state.wsl_loaded = true
+    assert agent_inventory_is_detecting_for_location(state, .Some(windows_loc.clone()))
+    state.windows_loaded = true
+    state.wsl_loaded = false
+    assert !agent_inventory_is_detecting_for_location(state, .Some(windows_loc.clone()))
+    assert agent_inventory_is_detecting_for_location(state, .Some(wsl_loc.clone()))
+    state.windows_loaded = false
+    state.wsl_loaded = true
+    assert !agent_inventory_is_detecting_for_location(state, .Some(wsl_loc.clone()))
+}
+
+test "agent inventory store matches discovery activity to project locations" {
+    let windows_loc = pane_focus_location_windows("C:\\tmp")
+    let ubuntu = pane_focus_location_wsl("Ubuntu", "/home/u/p", "\\\\wsl.localhost\\Ubuntu\\home\\u\\p")
+    let state = AgentInventoryState.new()
+    state.in_first_launch_discovery = true
+    state.discovery_scope = .Some(AgentInventoryScope { kind: "native" })
+    assert agent_inventory_is_discovery_active_for_location(state, windows_loc)
+    let wsl_state = AgentInventoryState.new()
+    wsl_state.in_first_launch_discovery = true
+    wsl_state.discovery_scope = .Some(AgentInventoryScope { kind: "wsl", distro: "Ubuntu" })
+    assert agent_inventory_is_discovery_active_for_location(wsl_state, ubuntu)
+    let other_state = AgentInventoryState.new()
+    other_state.in_first_launch_discovery = true
+    other_state.discovery_scope = .Some(AgentInventoryScope { kind: "wsl", distro: "Debian" })
+    assert !agent_inventory_is_discovery_active_for_location(other_state, ubuntu)
+    let combined = AgentInventoryState.new()
+    combined.in_first_launch_discovery = true
+    combined.discovery_scope = .Some(AgentInventoryScope { kind: "all", wsl_distros: ["Ubuntu"] })
+    assert agent_inventory_is_discovery_active_for_location(combined, windows_loc)
+}
+
+test "agent inventory store publishes fresh background discovery rows before a stalled peer finishes" {
+    let state = AgentInventoryState.new()
+    state.has_completed_discovery = true
+    assert !agent_inventory_begin_startup_discovery(mut state, .None, false)
+    let fresh = aist_status("sample")
+    agent_inventory_apply_event(mut state, .Detected { status: fresh.clone() }, false)
+    assert aist_kinds(state.agent_statuses) == ["sample"]
+    assert !state.windows_loaded && !state.in_first_launch_discovery
+    let wsl = aist_parse(aist_raw("sample", "Sample", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", ""))
+    agent_inventory_apply_event(mut state, .Detected { status: wsl.clone() }, false)
+    assert state.agent_statuses.len() == 1 && state.wsl_agent_statuses.len() == 1
+    assert !state.windows_loaded && !state.wsl_loaded
+    agent_inventory_apply_event(mut state, .Windows { statuses: [fresh] }, false)
+    assert state.windows_loaded && !state.wsl_loaded
+}
+
+test "agent inventory store keeps first-launch discovery open while streamed rows become usable" {
+    let state = AgentInventoryState.new()
+    agent_inventory_begin_startup_discovery(mut state, .None, false)
+    let fresh = aist_status("sample")
+    agent_inventory_apply_event(mut state, .Detected { status: fresh }, false)
+    assert aist_kinds(state.agent_statuses) == ["sample"] && aist_kinds(state.discovered_agents) == ["sample"]
+    assert !state.windows_loaded && !state.has_completed_discovery
+    assert state.in_first_launch_discovery && state.discovery_scanning
+}
+
+test "agent inventory store uses partial observations without rolling back fresher events or completing startup" {
+    let state = AgentInventoryState.new()
+    let before = state.clone()
+    let stale = aist_parse(aist_raw("sample", "Sample", ",\"version\":\"old\"", ""))
+    let fresh = aist_parse(aist_raw("sample", "Sample", ",\"version\":\"fresh\"", ""))
+    let peer = aist_parse(aist_raw("peer", "Peer", "", ""))
+    agent_inventory_apply_event(mut state, .Detected { status: fresh.clone() }, false)
+    agent_inventory_apply_partial_statuses(mut state,
+        AgentInventoryStatusesResponse { windows: [stale.clone(), peer.clone()], wsl: [], from_cache: false },
+        before)
+    assert aist_kinds(state.agent_statuses) == ["sample", "peer"]
+    assert state.agent_statuses[0].version is .Some("fresh")
+    assert !state.windows_loaded
+    let pending = state.clone()
+    agent_inventory_apply_event(mut state, .Windows { statuses: [fresh] }, false)
+    agent_inventory_apply_partial_statuses(mut state,
+        AgentInventoryStatusesResponse { windows: [stale, peer], wsl: [], from_cache: false }, pending)
+    assert aist_kinds(state.agent_statuses) == ["sample"]
+    assert state.agent_statuses[0].version is .Some("fresh")
+}
+
+test "agent inventory store replaces retained legacy native rows with fresh observations" {
+    for env_kind in ["posix", "windows"] {
+        let stale = aist_raw("sample", "Sample", ",\"version\":\"old\"", "")
+        let hydrated = aist_hydrate(AgentInventoryState.new(), 65, aist_loaded_state([stale.clone()], []))
+        let state = hydrated.state
+        let before = state.clone()
+        let fresh = aist_parse(aist_raw("sample", "Sample", ",\"envKind\":\"${env_kind}\",\"version\":\"fresh\"", ""))
+        agent_inventory_apply_event(mut state, .Detected { status: fresh.clone() }, false)
+        assert protocol.agent_inventory_statuses_equal(state.agent_statuses, [fresh])
+        let stale_status = aist_parse(stale)
+        agent_inventory_apply_partial_statuses(mut state,
+            AgentInventoryStatusesResponse { windows: [stale_status], wsl: [], from_cache: false }, before)
+        assert protocol.agent_inventory_statuses_equal(state.agent_statuses,
+            [aist_parse(aist_raw("sample", "Sample", ",\"envKind\":\"${env_kind}\",\"version\":\"fresh\"", ""))])
+    }
+}
+
+test "agent inventory store rejects partial responses crossing terminal events when already loaded" {
+    for is_wsl in [false, true] {
+        let state = AgentInventoryState.new()
+        state.windows_loaded = true
+        state.wsl_loaded = true
+        let before = state.clone()
+        let removed = if is_wsl {
+            aist_parse(aist_raw("sample", "Sample", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", ""))
+        } else { aist_status("sample") }
+        if is_wsl {
+            agent_inventory_apply_event(mut state, .Wsl { statuses: [] }, false)
+        } else {
+            agent_inventory_apply_event(mut state, .Windows { statuses: [] }, false)
+        }
+        let response = if is_wsl {
+            AgentInventoryStatusesResponse { windows: [], wsl: [removed], from_cache: false }
+        } else {
+            AgentInventoryStatusesResponse { windows: [removed], wsl: [], from_cache: false }
+        }
+        agent_inventory_apply_partial_statuses(mut state, response, before)
+        assert state.agent_statuses.is_empty() && state.wsl_agent_statuses.is_empty()
+    }
+}
+
+test "agent inventory store publishes a progressive observation atomically to both surfaces" {
+    let state = AgentInventoryState.new()
+    agent_inventory_begin_startup_discovery(mut state, .None, false)
+    let publication = state.publication
+    let fresh = aist_status("sample")
+    agent_inventory_apply_event(mut state, .Detected { status: fresh }, false)
+    assert aist_kinds(state.agent_statuses) == ["sample"]
+    assert aist_kinds(state.discovered_agents) == ["sample"]
+    assert state.publication == publication + 1
+}
+
+test "agent inventory store skips first-launch discovery when testing onboarding is skipped" {
+    let state = AgentInventoryState.new()
+    assert !agent_inventory_begin_startup_discovery(mut state, .None, true)
+    assert !state.in_first_launch_discovery && !state.discovery_scanning
+    let wsl = AgentInventoryState.new()
+    wsl.wsl_loaded = true
+    assert agent_inventory_begin_startup_discovery(mut wsl,
+        .Some(AgentInventoryScope { kind: "wsl", distro: "Ubuntu" }), true)
+    assert !wsl.wsl_loaded && !wsl.in_first_launch_discovery
+}
+
+test "agent inventory store refreshes v80 stale rows in native and WSL caches" {
+    let stale = aist_raw("alpha", "Alpha", "", ",\"models\":[{\"id\":\"Sample 3.5 Fast\",\"label\":\"Sample 3.5 Fast\"}]")
+    let stale_wsl = aist_raw("alpha", "Alpha", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", ",\"models\":[{\"id\":\"Sample 3.5 Fast\",\"label\":\"Sample 3.5 Fast\"}]")
+    let unaffected = aist_raw("unchanged", "Unchanged", "", "")
+    let unaffected_wsl = aist_raw("unchanged", "Unchanged", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", "")
+    let state = aist_hydrate_fresh(80, aist_loaded_state([stale, unaffected], [stale_wsl, unaffected_wsl]))
+    assert aist_kinds(state.agent_statuses) == ["unchanged"]
+    assert aist_kinds(state.wsl_agent_statuses) == ["unchanged"]
+    assert state.has_completed_discovery && !state.windows_loaded && !state.wsl_loaded
+}
+
+test "agent inventory store v81 migration drops retired and stale family rows while keeping other kinds" {
+    let stale = aist_raw("alpha", "Alpha", "", ",\"models\":[{\"id\":\"sample-3-pro\",\"label\":\"Sample 3 Pro\"}]")
+    let retired = aist_raw("retired-alpha", "Retired", "", "")
+    let unaffected = aist_raw("unchanged", "Unchanged", "", "")
+    let state = aist_hydrate_fresh(81, aist_loaded_state([stale, retired, unaffected],
+        [aist_raw("alpha", "Alpha", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", ""),
+         aist_raw("retired-alpha", "Retired", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", ""),
+         aist_raw("unchanged", "Unchanged", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", "")]))
+    assert aist_kinds(state.agent_statuses) == ["unchanged"]
+    assert aist_kinds(state.wsl_agent_statuses) == ["unchanged"]
+    assert state.has_completed_discovery && !state.windows_loaded && !state.wsl_loaded
+}
+
+test "agent inventory store v82 migration refreshes stale policy rows in both pools" {
+    let stale = aist_raw("alpha", "Alpha", "", "")
+    let unaffected = aist_raw("unchanged", "Unchanged", "", "")
+    let stale_wsl = aist_raw("alpha", "Alpha", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", "")
+    let unaffected_wsl = aist_raw("unchanged", "Unchanged", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", "")
+    let state = aist_hydrate_fresh(82, aist_loaded_state([stale, unaffected], [stale_wsl, unaffected_wsl]))
+    assert aist_kinds(state.agent_statuses) == ["unchanged"]
+    assert aist_kinds(state.wsl_agent_statuses) == ["unchanged"]
+    assert state.has_completed_discovery && !state.windows_loaded && !state.wsl_loaded
+}
+
+test "agent inventory store v83 migration re-probes policy families and retired sdk rows" {
+    let unrelated = aist_raw("unchanged", "Unchanged", "", "")
+    let native: Vec<str> = [aist_raw("gamma", "Gamma", "", ""), aist_raw("retired-sdk", "Retired SDK", "", ""),
+        aist_raw("retired-sdk:work", "Retired SDK Work", "", "")]
+    native.push(unrelated.clone())
+    let wsl: Vec<str> = [aist_raw("gamma", "Gamma", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", ""),
+        aist_raw("retired-sdk", "Retired SDK", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", ""),
+        aist_raw("retired-sdk:work", "Retired SDK Work", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", "")]
+    let state = aist_hydrate_fresh(83, aist_state(native, wsl))
+    assert aist_kinds(state.agent_statuses) == ["unchanged"]
+    assert state.wsl_agent_statuses.is_empty() && state.has_completed_discovery
+}
+
+test "agent inventory store v87 migration re-probes restored capability rows across both pools" {
+    let stale_kinds = ["alpha", "gamma", "delta", "legacy", "beta", "theta", "theta:profile"]
+    let native: Vec<str> = []
+    let wsl: Vec<str> = []
+    for kind in stale_kinds {
+        native.push(aist_raw(kind, kind, "", ""))
+        wsl.push(aist_raw(kind, kind, ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", ""))
+    }
+    let kept = aist_raw("unchanged", "Unchanged", "", "")
+    let kept_wsl = aist_raw("unchanged", "Unchanged", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", "")
+    native.push(kept)
+    wsl.push(kept_wsl)
+    let state = aist_hydrate_fresh(87, aist_loaded_state(native, wsl))
+    assert aist_kinds(state.agent_statuses) == ["unchanged"]
+    assert aist_kinds(state.wsl_agent_statuses) == ["unchanged"]
+    assert state.has_completed_discovery && !state.windows_loaded && !state.wsl_loaded
+}
+
+test "agent inventory store backfills missed streamed rows during terminal bulk discovery events" {
+    let state = AgentInventoryState.new()
+    agent_inventory_begin_startup_discovery(mut state, .Some(AgentInventoryScope { kind: "native" }), false)
+    let first = aist_parse(aist_raw("sample-a", "Sample A", "", ""))
+    let second = aist_parse(aist_raw("sample-b", "Sample B", "", ""))
+    agent_inventory_apply_event(mut state, .Detected { status: first.clone() }, false)
+    assert aist_kinds(state.discovered_agents) == ["sample-a"]
+    agent_inventory_apply_event(mut state, .Windows { statuses: [first, second] }, false)
+    assert aist_kinds(state.discovered_agents) == ["sample-a", "sample-b"]
+    assert !state.discovery_scanning
+    agent_inventory_reset_discovered_agents(mut state)
+    let a = aist_parse(aist_raw("sample-a", "Sample A", "", ""))
+    let b = aist_parse(aist_raw("sample-b", "Sample B", "", ""))
+    agent_inventory_apply_event(mut state, .Windows { statuses: [a, b] }, false)
+    assert state.discovered_agents.is_empty()
+}
+
+test "agent inventory store backfills WSL rows during WSL discovery when streamed events were missed" {
+    let state = AgentInventoryState.new()
+    agent_inventory_begin_startup_discovery(mut state, .Some(AgentInventoryScope { kind: "wsl", distro: "Ubuntu" }), false)
+    let ubuntu = aist_parse(aist_raw("sample-a", "Sample A", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", ""))
+    let debian = aist_parse(aist_raw("sample-b", "Sample B", ",\"envKind\":\"wsl\",\"envDistro\":\"Debian\"", ""))
+    agent_inventory_apply_event(mut state, .Wsl { statuses: [ubuntu.clone(), debian] }, false)
+    assert protocol.agent_inventory_statuses_equal(state.discovered_agents, [ubuntu])
+    assert !state.discovery_scanning
+}
+
+test "agent inventory store keeps native rows out of discovered list during WSL discovery and preserves unchanged batches" {
+    let state = AgentInventoryState.new()
+    agent_inventory_begin_startup_discovery(mut state, .Some(AgentInventoryScope { kind: "wsl", distro: "Ubuntu" }), false)
+    let native = aist_parse(aist_raw("sample-a", "Sample A", "", ""))
+    agent_inventory_apply_event(mut state, .Windows { statuses: [native.clone()] }, false)
+    assert state.discovered_agents.is_empty() && state.discovery_scanning
+    let current: Vec<protocol.AgentInventoryStatus> = [native]
+    let clone: Vec<protocol.AgentInventoryStatus> = [aist_parse(aist_raw("sample-a", "Sample A", "", ""))]
+    let changed = agent_inventory_merge_discovered_batch(mut current, clone,
+        .Some(AgentInventoryScope { kind: "native" }), false)
+    assert !changed
+}
+
+test "agent inventory store cancels deferred first-launch timers on reset and preserves fresher row updates" {
+    let state = AgentInventoryState.new()
+    agent_inventory_begin_startup_discovery(mut state, .Some(AgentInventoryScope { kind: "native" }), false)
+    let stale = aist_parse(aist_raw_auth("sample-a", "Sample A", "missing", "", ""))
+    let fresh = aist_parse(aist_raw_auth("sample-a", "Sample A", "authenticated", "", ""))
+    let missed = aist_parse(aist_raw("sample-b", "Sample B", "", ""))
+    agent_inventory_apply_event(mut state, .Detected { status: stale.clone() }, false)
+    agent_inventory_apply_event(mut state, .Windows { statuses: [stale.clone(), missed.clone()] }, true)
+    assert state.deferred_native.is_some()
+    agent_inventory_apply_event(mut state, .Updated { status: fresh.clone() }, false)
+    assert agent_inventory_advance_timers(mut state, 1000)
+    assert aist_kinds(state.discovered_agents) == ["sample-a", "sample-b"]
+    assert state.discovered_agents[0].auth_state == "authenticated"
+    assert !state.discovery_scanning
+    let baseline_state = AgentInventoryState.new()
+    agent_inventory_begin_startup_discovery(mut baseline_state, .Some(AgentInventoryScope { kind: "native" }), false)
+    agent_inventory_apply_event(mut baseline_state, .Windows { statuses: [stale] }, true)
+    assert baseline_state.deferred_native.is_some()
+    agent_inventory_reset_discovered_agents(mut baseline_state)
+    let baseline = aist_parse(aist_raw("sample-c", "Sample C", "", ""))
+    baseline_state.agent_statuses = [baseline.clone()]
+    assert !agent_inventory_advance_timers(mut baseline_state, 1000)
+    assert protocol.agent_inventory_statuses_equal(baseline_state.agent_statuses, [baseline])
+    assert baseline_state.discovered_agents.is_empty()
+}
+
+test "agent inventory store invalidates cached delta rows when rehydrating a persisted v90 snapshot" {
+    let delta = aist_raw("delta", "Delta", "", "")
+    let other = aist_raw("unaffected", "Unaffected", "", "")
+    let delta_wsl = aist_raw("delta", "Delta", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", "")
+    let state = aist_hydrate_fresh(90, aist_loaded_state([delta, other], [delta_wsl]))
+    assert aist_kinds(state.agent_statuses) == ["unaffected"]
+    assert state.wsl_agent_statuses.is_empty()
+    assert state.has_completed_discovery
+}
+
+test "empty discovery and host bridge status records share one five-field cache envelope" {
+    let b=browser_owner_bridge_new()
+    let owner=BrowserOwnerServer {
+        authorized:true,connection_key:"test",desktop_id:"test",endpoint:"https://test.invalid",
+        status:"online",agent_statuses:.Some(BrowserOwnerAgentStatuses {})
+    }
+    let effect=b.sync([owner],BrowserOwnerShell {},false,"")
+    let state=AgentInventoryState {windows_loaded:true,wsl_loaded:true,has_completed_discovery:true}
+    let snapshot=agent_inventory_persist_snapshot(state)
+    assert snapshot.contains(r#""hasCompletedDiscovery":true"#)
+    assert snapshot.contains(r#""version":95"#)
+    assert effect.agent_copied && b.discovery_completed
+    let .Some(index)=effect.ops.find_index {op=>op.key==AGENT_INVENTORY_STORAGE_NAME} else {assert false;return}
+    assert effect.ops[index].value==snapshot
+    let reset=b.sync([],BrowserOwnerShell {},false,"")
+    let .Some(clean)=reset.ops.find_index {op=>op.key==AGENT_INVENTORY_STORAGE_NAME} else {assert false;return}
+    assert reset.ops[clean].value.contains(r#""hasCompletedDiscovery":true"#)
+    assert reset.ops[clean].value.contains(r#""windowsLoaded":false"#)
+}

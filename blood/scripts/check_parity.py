@@ -57,7 +57,7 @@ def find_commands():
 
 def domains():
     subprocess.run([sys.executable,str(ROOT / "scripts/icons.py"),"--check"],cwd=REPO,check=True)
-    for script in ("defaults.mjs", "zone-data.mjs", "case-ranges.mjs"):
+    for script in ("defaults.mjs", "zone-data.mjs", "case-ranges.mjs", "status-policies.mjs"):
         subprocess.run(["node", str(ROOT / "scripts" / script)], cwd=REPO, check=True, stdout=subprocess.DEVNULL)
     subprocess.run(["node", str(ROOT / "scripts/extract-theme-tokens.mjs"), "--check"],
                    cwd=REPO, check=True)

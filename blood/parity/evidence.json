@@ -20389,6 +20389,2364 @@
       }
     }
   },
+  "agent-inventory-agentStatusesStore-1-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store refreshes v78 stale rows without repeating discovery onboarding",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [1]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-2-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store refreshes v77 stale model labels without repeating discovery onboarding",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [2]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-3-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store keeps a newly requested WSL distro loading in the background after cache hydration",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [3]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-4-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store retains a compatible upgrade cache without repeating fullscreen discovery",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [4]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-5-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store keeps current-version cached agents and infers discovery history from older writers",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [5]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-6-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store re-probes v75 account observations while retaining other cached kinds",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [6]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-7-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store refreshes v82 stale statuses while keeping other kinds",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [7]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-8-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store re-probes v79 observations while retaining other cached kinds",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [8]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-9-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store refreshes v82 stale statuses on persist rehydrate in both pools",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [9]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-10-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store refreshes v74 capabilities in both environments without repeating onboarding",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [10]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-11-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store refreshes v72 terminal commands in both environments without repeating onboarding",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [11]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-12-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store refreshes v71 reasoning capabilities in both environments",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [12]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-13-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store refreshes v68 scoped models in both environments",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [13]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-14-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store preserves discovery history across another invalidation before a rescan completes",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [14]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-15-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store shows fullscreen startup discovery for a new profile and remembers an empty completed scan",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [15]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-16-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store does not persist manual discovery refresh cancellation or revisions",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [16]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-17-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store does not persist slash-command catalogs from status or runtime variants",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [17]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-18-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store keeps persisting when a stored status carries no capabilities",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [18]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-19-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store loads a pre-upgrade snapshot with catalogs and rewrites it without them",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [19]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-20-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store keeps working when the status write is rejected",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [20]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-21-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store stays the same size across a long session of catalog-bearing updates",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [21]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-22-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store migrates v65 stale statuses and reports store version 95",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [22]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-23-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store migrates v66 stale effort tiers while keeping other kinds",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [23]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-24-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store re-probes v76 observations across native and WSL while retaining other cached kinds",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [24]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-25-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store migrates v64 stale rows without prior command catalogs",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [25]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-26-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store migrates v70 stale rows before the family relation refresh",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [26]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-27-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store invalidates stored v30 through v59 inventories during rehydration",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [27]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-28-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store refreshes added capability consequences when the catalog stays the same",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [28]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-29-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store preserves the existing list when statuses are identity-equal",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [29]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-30-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store replaces the list when slash commands change",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [30]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-31-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store replaces the list when thinking capabilities change",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [31]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-32-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store replaces the list when workflow-mode capabilities change",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [32]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-33-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store replaces the list when context-size capabilities change",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [33]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-34-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store replaces the list when session readiness changes",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [34]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-35-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store replaces the list when the displayed login command changes",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [35]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-36-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store replaces the list when only a presentation capability catalog changes",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [36]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-37-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store replaces the list when only a pinned runtime variant changes",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [37]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-38-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store replaces the list when only session runtime routing changes",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [38]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-39-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store replaces the list when a post-upgrade capability flag flips",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [39]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-40-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store refreshes model pricing metadata when identifiers and versions stay the same",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [69]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-41-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store flips windows loaded on first apply while keeping discovery results open",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [40]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-42-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store routes statuses into the WSL pool and completes WSL scans",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [41, 42]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-43-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store preserves the WSL list when re-applying identical statuses",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [43]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-44-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store hydrates both pools, marks both scopes loaded and ends discovery",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [44]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-45-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store first-launch discovery scope and no-op gates",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [45, 46, 47, 48]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-46-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store streamed discovery rows dedupe by target and respect scope",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [49, 50, 51, 52]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-47-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store WSL and combined discovery filter streamed rows",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [53, 54]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-48-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store reset discovered agents clears the session and is a no-op when clean",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [55, 56]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-49-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store merge status upserts by target and keeps discovery rows bounded",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [57, 58, 59, 60, 61]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-50-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store removes matching statuses from native WSL and discovery lists",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [62]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-51-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store detects per project environment loaded flags",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [63, 64, 65]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-52-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store matches discovery activity to project locations",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [66, 67, 68]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-53-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store publishes fresh background discovery rows before a stalled peer finishes",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [70]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-54-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store keeps first-launch discovery open while streamed rows become usable",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [71]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-55-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store uses partial observations without rolling back fresher events or completing startup",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [72]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-56-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store replaces retained legacy native rows with fresh observations",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [73]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-57-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store rejects partial responses crossing terminal events when already loaded",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [74]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-58-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store publishes a progressive observation atomically to both surfaces",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [75]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-59-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store skips first-launch discovery when testing onboarding is skipped",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [76]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-60-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store refreshes v80 stale rows in native and WSL caches",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [77]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-61-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store v81 migration drops retired and stale family rows while keeping other kinds",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [78]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-62-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store v82 migration refreshes stale policy rows in both pools",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [79]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-63-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store v83 migration re-probes policy families and retired sdk rows",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [80]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-64-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store v87 migration re-probes restored capability rows across both pools",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [81]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-65-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store backfills missed streamed rows during terminal bulk discovery events",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [82]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-66-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store backfills WSL rows during WSL discovery when streamed events were missed",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [83]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-67-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store keeps native rows out of discovered list during WSL discovery and preserves unchanged batches",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [84]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-68-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store cancels deferred first-launch timers on reset and preserves fresher row updates",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [85]
+      }
+    }
+  },
+  "agent-inventory-agentStatusesStore-69-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_persist.blood",
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_store_tests.blood#agent inventory store invalidates cached delta rows when rehydrating a persisted v90 snapshot",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusesStore.test.ts": {
+        "digest": "66dabc66ace13fe25f982b00716bd68113b6e87bc0a87ca1e691b562170b915d",
+        "cases": [86]
+      }
+    }
+  },
+  "agent-inventory-agentStatusCacheMigration-70-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory migration drops stale policy rows at the version boundary while keeping other kinds",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusCacheMigration.test.ts": {
+        "digest": "735374314342ae893bc4ddc7ad61eb5ef850e9a65ba1cb50abc642c968c43f7e",
+        "cases": [1]
+      }
+    }
+  },
+  "agent-inventory-agentStatusCacheMigration-71-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory migration refreshes stale login and version rows while keeping other kinds",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusCacheMigration.test.ts": {
+        "digest": "735374314342ae893bc4ddc7ad61eb5ef850e9a65ba1cb50abc642c968c43f7e",
+        "cases": [2]
+      }
+    }
+  },
+  "agent-inventory-agentStatusCacheMigration-72-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory migration re-probes profile family rows across v88 v89 v91 but keeps v92",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusCacheMigration.test.ts": {
+        "digest": "735374314342ae893bc4ddc7ad61eb5ef850e9a65ba1cb50abc642c968c43f7e",
+        "cases": [3]
+      }
+    }
+  },
+  "agent-inventory-agentStatusCacheMigration-73-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory migration re-probes delta rows on the v91 boundary while keeping other kinds",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusCacheMigration.test.ts": {
+        "digest": "735374314342ae893bc4ddc7ad61eb5ef850e9a65ba1cb50abc642c968c43f7e",
+        "cases": [4]
+      }
+    }
+  },
+  "agent-inventory-agentStatusCacheMigration-74-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory migration keeps read-only workspace boundary rows at v93",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusCacheMigration.test.ts": {
+        "digest": "735374314342ae893bc4ddc7ad61eb5ef850e9a65ba1cb50abc642c968c43f7e",
+        "cases": [5]
+      }
+    }
+  },
+  "agent-inventory-agentStatusCacheMigration-75-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory migration invalidates v36 v37 v43 catalogs that omitted empty effort ladders",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusCacheMigration.test.ts": {
+        "digest": "735374314342ae893bc4ddc7ad61eb5ef850e9a65ba1cb50abc642c968c43f7e",
+        "cases": [6]
+      }
+    }
+  },
+  "agent-inventory-agentStatusCacheMigration-76-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory migration invalidates v30 snapshots with runtime variants",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusCacheMigration.test.ts": {
+        "digest": "735374314342ae893bc4ddc7ad61eb5ef850e9a65ba1cb50abc642c968c43f7e",
+        "cases": [7]
+      }
+    }
+  },
+  "agent-inventory-agentStatusCacheMigration-77-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory migration invalidates v29 snapshots",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusCacheMigration.test.ts": {
+        "digest": "735374314342ae893bc4ddc7ad61eb5ef850e9a65ba1cb50abc642c968c43f7e",
+        "cases": [8]
+      }
+    }
+  },
+  "agent-inventory-agentStatusCacheMigration-78-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory migration invalidates v30 skill invocation catalogs",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusCacheMigration.test.ts": {
+        "digest": "735374314342ae893bc4ddc7ad61eb5ef850e9a65ba1cb50abc642c968c43f7e",
+        "cases": [9]
+      }
+    }
+  },
+  "agent-inventory-agentStatusCacheMigration-79-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory migration invalidates v21 terminal auth environments in both pools",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusCacheMigration.test.ts": {
+        "digest": "735374314342ae893bc4ddc7ad61eb5ef850e9a65ba1cb50abc642c968c43f7e",
+        "cases": [10]
+      }
+    }
+  },
+  "agent-inventory-agentStatusCacheMigration-80-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory migration invalidates v19 terminal-only rows",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusCacheMigration.test.ts": {
+        "digest": "735374314342ae893bc4ddc7ad61eb5ef850e9a65ba1cb50abc642c968c43f7e",
+        "cases": [11]
+      }
+    }
+  },
+  "agent-inventory-agentStatusCacheMigration-81-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory migration invalidates v32 rows",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusCacheMigration.test.ts": {
+        "digest": "735374314342ae893bc4ddc7ad61eb5ef850e9a65ba1cb50abc642c968c43f7e",
+        "cases": [12]
+      }
+    }
+  },
+  "agent-inventory-agentStatusCacheMigration-82-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory migration invalidates v34 rows before derived capability refresh",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusCacheMigration.test.ts": {
+        "digest": "735374314342ae893bc4ddc7ad61eb5ef850e9a65ba1cb50abc642c968c43f7e",
+        "cases": [13]
+      }
+    }
+  },
+  "agent-inventory-agentStatusCacheMigration-83-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory migration invalidates v39 composite inventories and fast declarations",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusCacheMigration.test.ts": {
+        "digest": "735374314342ae893bc4ddc7ad61eb5ef850e9a65ba1cb50abc642c968c43f7e",
+        "cases": [14]
+      }
+    }
+  },
+  "agent-inventory-agentStatusCacheMigration-84-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory migration invalidates v40 v41 fallback inventories while preserving unrelated fields",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusCacheMigration.test.ts": {
+        "digest": "735374314342ae893bc4ddc7ad61eb5ef850e9a65ba1cb50abc642c968c43f7e",
+        "cases": [15]
+      }
+    }
+  },
+  "agent-inventory-agentStatusCacheMigration-85-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory migration invalidates v33 parameterized model rows",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusCacheMigration.test.ts": {
+        "digest": "735374314342ae893bc4ddc7ad61eb5ef850e9a65ba1cb50abc642c968c43f7e",
+        "cases": [16]
+      }
+    }
+  },
+  "agent-inventory-agentStatusCacheMigration-86-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory migration invalidates v17 terminal-only rows",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusCacheMigration.test.ts": {
+        "digest": "735374314342ae893bc4ddc7ad61eb5ef850e9a65ba1cb50abc642c968c43f7e",
+        "cases": [17]
+      }
+    }
+  },
+  "agent-inventory-agentStatusCacheMigration-87-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory migration invalidates v15 rows before live model discovery",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusCacheMigration.test.ts": {
+        "digest": "735374314342ae893bc4ddc7ad61eb5ef850e9a65ba1cb50abc642c968c43f7e",
+        "cases": [18]
+      }
+    }
+  },
+  "agent-inventory-agentStatusCacheMigration-88-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory migration invalidates v10 terminal auth rows",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusCacheMigration.test.ts": {
+        "digest": "735374314342ae893bc4ddc7ad61eb5ef850e9a65ba1cb50abc642c968c43f7e",
+        "cases": [19]
+      }
+    }
+  },
+  "agent-inventory-agentStatusCacheMigration-89-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory migration invalidates v14 subprovider grouping",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusCacheMigration.test.ts": {
+        "digest": "735374314342ae893bc4ddc7ad61eb5ef850e9a65ba1cb50abc642c968c43f7e",
+        "cases": [20]
+      }
+    }
+  },
+  "agent-inventory-agentStatusCacheMigration-90-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory migration invalidates v8 rows before session-established auth",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusCacheMigration.test.ts": {
+        "digest": "735374314342ae893bc4ddc7ad61eb5ef850e9a65ba1cb50abc642c968c43f7e",
+        "cases": [21]
+      }
+    }
+  },
+  "agent-inventory-agentStatusCacheMigration-91-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory migration invalidates v6 rows",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusCacheMigration.test.ts": {
+        "digest": "735374314342ae893bc4ddc7ad61eb5ef850e9a65ba1cb50abc642c968c43f7e",
+        "cases": [22]
+      }
+    }
+  },
+  "agent-inventory-agentStatusCacheMigration-92-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory migration invalidates v20 labels in both environments",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusCacheMigration.test.ts": {
+        "digest": "735374314342ae893bc4ddc7ad61eb5ef850e9a65ba1cb50abc642c968c43f7e",
+        "cases": [23]
+      }
+    }
+  },
+  "agent-inventory-agentStatusCacheMigration-93-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory migration invalidates v25 model catalogs in both environments",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusCacheMigration.test.ts": {
+        "digest": "735374314342ae893bc4ddc7ad61eb5ef850e9a65ba1cb50abc642c968c43f7e",
+        "cases": [24]
+      }
+    }
+  },
+  "agent-inventory-agentStatusCacheMigration-94-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory migration invalidates v29 through v62 account catalogs while preserving unrelated fields",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusCacheMigration.test.ts": {
+        "digest": "735374314342ae893bc4ddc7ad61eb5ef850e9a65ba1cb50abc642c968c43f7e",
+        "cases": [25]
+      }
+    }
+  },
+  "agent-inventory-agentStatusCacheMigration-95-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory migration re-probes v69 effort ownership in both pools",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusCacheMigration.test.ts": {
+        "digest": "735374314342ae893bc4ddc7ad61eb5ef850e9a65ba1cb50abc642c968c43f7e",
+        "cases": [26]
+      }
+    }
+  },
+  "agent-inventory-agentStatusCacheMigration-96-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory migration retains unchanged v63 v64 v65 v69 inventories",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusCacheMigration.test.ts": {
+        "digest": "735374314342ae893bc4ddc7ad61eb5ef850e9a65ba1cb50abc642c968c43f7e",
+        "cases": [27]
+      }
+    }
+  },
+  "agent-inventory-agentStatusCacheMigration-97-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory migration re-probes v87 policy rows across native and WSL pools",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusCacheMigration.test.ts": {
+        "digest": "735374314342ae893bc4ddc7ad61eb5ef850e9a65ba1cb50abc642c968c43f7e",
+        "cases": [28]
+      }
+    }
+  },
+  "agent-inventory-agentStatusCacheMigration-98-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/agent_inventory_cache.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory migration re-probes v94 rows on v95 migration while keeping other kinds",
+      "packages/protocol/agent_inventory_cache_tests.blood#agent inventory applies every registered migration across native and WSL pools"
+    ],
+    "suites": {
+      "src/renderer/state/agentStatusCacheMigration.test.ts": {
+        "digest": "735374314342ae893bc4ddc7ad61eb5ef850e9a65ba1cb50abc642c968c43f7e",
+        "cases": [29]
+      }
+    }
+  },
+  "agent-inventory-useHostAgentStatuses-99-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_host_tests.blood#agent inventory host selector returns no statuses without a location"
+    ],
+    "suites": {
+      "src/renderer/hooks/useHostAgentStatuses.test.ts": {
+        "digest": "d601d0532287726dca29719f7fc923429a5ab007a5c6941cc891aee69d892e7d",
+        "cases": [1]
+      }
+    }
+  },
+  "agent-inventory-useHostAgentStatuses-100-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_host_tests.blood#agent inventory host selector narrows to installed agents on request"
+    ],
+    "suites": {
+      "src/renderer/hooks/useHostAgentStatuses.test.ts": {
+        "digest": "d601d0532287726dca29719f7fc923429a5ab007a5c6941cc891aee69d892e7d",
+        "cases": [2]
+      }
+    }
+  },
+  "agent-inventory-useHostAgentStatuses-101-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_host_tests.blood#agent inventory host reads managed pools from the local status store"
+    ],
+    "suites": {
+      "src/renderer/hooks/useHostAgentStatuses.test.ts": {
+        "digest": "d601d0532287726dca29719f7fc923429a5ab007a5c6941cc891aee69d892e7d",
+        "cases": [3]
+      }
+    }
+  },
+  "agent-inventory-useHostAgentStatuses-102-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_host_tests.blood#agent inventory host reads paired pools from the connection runtime"
+    ],
+    "suites": {
+      "src/renderer/hooks/useHostAgentStatuses.test.ts": {
+        "digest": "d601d0532287726dca29719f7fc923429a5ab007a5c6941cc891aee69d892e7d",
+        "cases": [4]
+      }
+    }
+  },
+  "agent-inventory-useHostAgentStatuses-103-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_host_tests.blood#agent inventory host returns empty pools for a paired host without statuses or an unknown connection"
+    ],
+    "suites": {
+      "src/renderer/hooks/useHostAgentStatuses.test.ts": {
+        "digest": "d601d0532287726dca29719f7fc923429a5ab007a5c6941cc891aee69d892e7d",
+        "cases": [5]
+      }
+    }
+  },
+  "agent-inventory-useHostAgentStatuses-104-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_host_tests.blood#agent inventory host scopes the managed host to the project's environment"
+    ],
+    "suites": {
+      "src/renderer/hooks/useHostAgentStatuses.test.ts": {
+        "digest": "d601d0532287726dca29719f7fc923429a5ab007a5c6941cc891aee69d892e7d",
+        "cases": [6]
+      }
+    }
+  },
+  "agent-inventory-useHostAgentStatuses-105-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_host_tests.blood#agent inventory host scopes a paired host the same way to its own pools"
+    ],
+    "suites": {
+      "src/renderer/hooks/useHostAgentStatuses.test.ts": {
+        "digest": "d601d0532287726dca29719f7fc923429a5ab007a5c6941cc891aee69d892e7d",
+        "cases": [7]
+      }
+    }
+  },
+  "agent-inventory-useHostAgentStatuses-106-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_host_tests.blood#agent inventory host filters to installed agents on either host"
+    ],
+    "suites": {
+      "src/renderer/hooks/useHostAgentStatuses.test.ts": {
+        "digest": "d601d0532287726dca29719f7fc923429a5ab007a5c6941cc891aee69d892e7d",
+        "cases": [8]
+      }
+    }
+  },
+  "agent-inventory-useHostAgentStatuses-107-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_host_tests.blood#agent inventory host offers nothing without location and keeps a stable selection across renders"
+    ],
+    "suites": {
+      "src/renderer/hooks/useHostAgentStatuses.test.ts": {
+        "digest": "d601d0532287726dca29719f7fc923429a5ab007a5c6941cc891aee69d892e7d",
+        "cases": [9]
+      }
+    }
+  },
+  "agent-inventory-useHostAgentStatuses-108-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_host_tests.blood#agent inventory host follows the managed host scan for the location's environment"
+    ],
+    "suites": {
+      "src/renderer/hooks/useHostAgentStatuses.test.ts": {
+        "digest": "d601d0532287726dca29719f7fc923429a5ab007a5c6941cc891aee69d892e7d",
+        "cases": [10]
+      }
+    }
+  },
+  "agent-inventory-useHostAgentStatuses-109-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/agent_inventory_host.blood",
+      "packages/state/agent_inventory_store.blood",
+      "packages/state/agent_inventory_remote.blood",
+      "packages/protocol/agent_inventory_status.blood",
+      "packages/protocol/browser_owner_status.blood"
+    ],
+    "checks": [
+      "packages/state/agent_inventory_host_tests.blood#agent inventory host follows a paired host connection while establishing or warming detection"
+    ],
+    "suites": {
+      "src/renderer/hooks/useHostAgentStatuses.test.ts": {
+        "digest": "d601d0532287726dca29719f7fc923429a5ab007a5c6941cc891aee69d892e7d",
+        "cases": [11]
+      }
+    }
+  },
   "refresh-grants-refreshTokens-1-covered": {
     "complete": true,
     "features": [],

@@ -1,0 +1,717 @@
+/// Versioned persisted agent-inventory cache decoding and migration. Provider
+/// plugins pass their declared policy rows; this module contains no vendor
+/// names or per-vendor branches.
+namespace protocol
+
+/// Store persist schema version written by the agent inventory store.
+pub const AGENT_INVENTORY_STORE_VERSION: u64 = BROWSER_OWNER_STATUS_DOCUMENT_VERSION
+/// Highest producer cache generation understood by this client.
+pub const AGENT_INVENTORY_HOST_CACHE_VERSION: u64 = 100
+/// Oldest producer cache generation still compatible with current shapes.
+pub const AGENT_INVENTORY_MIN_HOST_CACHE_VERSION: u64 = 67
+
+/// Host-declared cache compatibility policy for one agent kind family.
+pub struct AgentInventoryCachePolicy {
+    pub kind: str = ""
+    pub minimum_version: u64 = 0
+    /// Retired kinds dropped even at current versions; prefixes include `:`.
+    pub retired_kinds: Vec<str> = []
+}
+
+/// Result of decoding one cached status pool snapshot.
+pub struct AgentInventoryCacheDecoded {
+    pub state: str = "invalid"
+    pub version: u64 = 0
+    pub has_version: bool = false
+    pub windows: Vec<AgentInventoryStatus> = []
+    pub wsl: Vec<AgentInventoryStatus> = []
+    pub from_cache: bool = false
+}
+
+/// Result of migrating one persisted store state document. `persisted`
+/// preserves unrelated keys and contains the five store-owned fields.
+pub struct AgentInventoryMigration {
+    pub persisted: str = "{}"
+    pub windows: Vec<AgentInventoryStatus> = []
+    pub wsl: Vec<AgentInventoryStatus> = []
+    pub has_completed_discovery: bool = false
+}
+
+/// Map a persisted store version to the producer cache generation it encodes.
+/// Older and future store versions map to an incompatible generation.
+pub fn agent_inventory_host_cache_version(store_version: u64) -> u64 {
+    match store_version {
+        63 => 67
+        64 => 68
+        65 => 69
+        66 => 70
+        67 => 71
+        68 => 72
+        69 => 73
+        70 => 74
+        71 => 75
+        72 => 76
+        73 => 77
+        74 => 78
+        75 => 79
+        76 => 80
+        77 => 81
+        78 => 82
+        79 => 83
+        80 => 84
+        81 => 85
+        82 => 86
+        83 => 87
+        84 => 88
+        85 => 89
+        86 => 90
+        87 => 91
+        88 => 92
+        89 => 94
+        90 => 95
+        91 => 96
+        92 => 97
+        93 => 98
+        94 => 99
+        95 => 100
+        _ => 1
+    }
+}
+
+/// Inputs used to infer whether a host completed a discovery sweep.
+@derive(Copy, Eq)
+pub struct AgentInventoryDiscoveryHistory {
+    pub explicit: bool = false,
+    pub windows_loaded: bool = false,
+    pub native_count: u64 = 0
+}
+
+/// Whether a host completed a discovery sweep, inferred from older writers
+/// that did not persist the flag.
+pub fn agent_inventory_has_completed_discovery(history: AgentInventoryDiscoveryHistory) -> bool {
+    history.explicit || history.windows_loaded || history.native_count > 0
+}
+
+priv fn aic_append_pair(mut out: str, name: str, value: str) {
+    if out.len() > 1 { out.push(",") }
+    out.push(std.json.encode(name))
+    out.push(":")
+    out.push(value)
+}
+
+priv fn aic_opt_field(row: std.json.Cursor, key: str) -> Option<std.json.Cursor> {
+    row.opt_field(key) catch { std.json.Bad { .. } => .None }
+}
+
+priv fn aic_get_field(row: std.json.Cursor, key: str) -> Option<std.json.Cursor> {
+    row.get_field(key) catch { std.json.Bad { .. } => .None }
+}
+
+priv fn aic_opt_string(row: std.json.Cursor, key: str) -> Option<str> {
+    let .Some(child) = aic_opt_field(row, key) else { return .None }
+    let kind = child.kind() catch { std.json.Bad { .. } => return .None }
+    if !(kind is .Str) { return .None }
+    let value = child.as_str() catch { std.json.Bad { .. } => return .None }
+    .Some(value)
+}
+
+priv fn aic_opt_bool(row: std.json.Cursor, key: str) -> Option<bool> {
+    let .Some(child) = aic_opt_field(row, key) else { return .None }
+    let kind = child.kind() catch { std.json.Bad { .. } => return .None }
+    if !(kind is .Bool) { return .None }
+    let value = child.as_bool() catch { std.json.Bad { .. } => return .None }
+    .Some(value)
+}
+
+priv fn aic_has_field(row: std.json.Cursor, key: str) -> bool {
+    aic_get_field(row, key).is_some()
+}
+
+priv fn aic_child_text(child: std.json.Cursor) -> str {
+    let raw = child.raw() catch { std.json.Bad { .. } => return "" }
+    std.text.from_utf8_slice(raw) ?? ""
+}
+
+priv fn aic_field_raw(row: std.json.Cursor, key: str) -> str {
+    let .Some(child) = aic_opt_field(row, key) else { return "" }
+    aic_child_text(child)
+}
+
+priv fn aic_kind_of(raw: str) -> std.json.Kind {
+    let row = std.json.Cursor.new(raw)
+    row.kind() catch { std.json.Bad { .. } => .Null }
+}
+
+priv fn aic_is_object(raw: str) -> bool {
+    aic_kind_of(raw) is .Object
+}
+
+priv fn aic_valid_optional_string_field(raw: str, key: str, nonempty: bool) -> bool {
+    let row = std.json.Cursor.new(raw)
+    if !aic_has_field(row, key) { return true }
+    let .Some(value) = aic_opt_string(row, key) else { return false }
+    if nonempty && value.is_empty() { return false }
+    true
+}
+
+priv fn aic_valid_bool_field(raw: str, key: str) -> bool {
+    let row = std.json.Cursor.new(raw)
+    if !aic_has_field(row, key) { return true }
+    aic_opt_bool(row, key).is_some()
+}
+
+priv fn aic_valid_option_entry(row: std.json.Cursor) -> bool {
+    let kind = row.kind() catch { std.json.Bad { .. } => return false }
+    if !(kind is .Object) { return false }
+    let .Some(id) = aic_opt_string(row, "id") else { return false }
+    let .Some(label) = aic_opt_string(row, "label") else { return false }
+    if id.is_empty() || label.is_empty() { return false }
+    for key in ["description", "tooltipDescription"] {
+        if aic_has_field(row, key) {
+            let .Some(value) = aic_opt_string(row, key) else { return false }
+            if value.is_empty() { return false }
+        }
+    }
+    true
+}
+
+priv fn aic_valid_option_array(raw: str) -> bool {
+    let row = std.json.Cursor.new(raw)
+    let kind = row.kind() catch { std.json.Bad { .. } => return false }
+    if !(kind is .Array) { return false }
+    let list = row
+    loop {
+        let next = list.next_elem() catch { std.json.Bad { .. } => return false }
+        let .Some(item) = next else { break }
+        if !aic_valid_option_entry(item) { return false }
+    }
+    true
+}
+
+priv fn aic_valid_string_array(raw: str, nonempty: bool) -> bool {
+    let row = std.json.Cursor.new(raw)
+    let kind = row.kind() catch { std.json.Bad { .. } => return false }
+    if !(kind is .Array) { return false }
+    let list = row
+    loop {
+        let next = list.next_elem() catch { std.json.Bad { .. } => return false }
+        let .Some(item) = next else { break }
+        let item_kind = item.kind() catch { std.json.Bad { .. } => return false }
+        if !(item_kind is .Str) { return false }
+        let value = item.as_str() catch { std.json.Bad { .. } => return false }
+        if nonempty && value.is_empty() { return false }
+    }
+    true
+}
+
+priv fn aic_valid_string_list_map(raw: str) -> bool {
+    if !aic_is_object(raw) { return false }
+    let row = std.json.Cursor.new(raw)
+    let fields = row
+    loop {
+        let next = fields.next_field() catch { std.json.Bad { .. } => return false }
+        let .Some(field) = next else { break }
+        if !aic_valid_string_array(aic_child_text(field.value), true) { return false }
+    }
+    true
+}
+
+priv fn aic_field_valid_option_array(row: std.json.Cursor, key: str) -> bool {
+    if !aic_has_field(row, key) { return true }
+    aic_valid_option_array(aic_field_raw(row, key))
+}
+
+priv fn aic_field_valid_string_array(row: std.json.Cursor, key: str, nonempty: bool) -> bool {
+    if !aic_has_field(row, key) { return true }
+    aic_valid_string_array(aic_field_raw(row, key), nonempty)
+}
+
+priv fn aic_valid_setting_def(row: std.json.Cursor) -> bool {
+    let kind = row.kind() catch { std.json.Bad { .. } => return false }
+    if !(kind is .Object) { return false }
+    let .Some(def_type) = aic_opt_string(row, "type") else { return false }
+    if def_type != "toggle" && def_type != "select" { return false }
+    for key in ["key", "label"] {
+        let .Some(value) = aic_opt_string(row, key) else { return false }
+        if value.is_empty() { return false }
+    }
+    if !aic_valid_optional_string_field(aic_child_text(row), "description", false) { return false }
+    if def_type == "toggle" {
+        if aic_opt_bool(row, "default").is_none() { return false }
+        if !aic_has_field(row, "env") || !aic_is_object(aic_field_raw(row, "env")) { return false }
+        if aic_has_field(row, "env") {
+            let env = std.json.Cursor.new(aic_field_raw(row, "env"))
+            let fields = env
+            loop {
+                let next = fields.next_field() catch { std.json.Bad { .. } => return false }
+                let .Some(field) = next else { break }
+                let value_kind = field.value.kind() catch { std.json.Bad { .. } => return false }
+                if !(value_kind is .Str) { return false }
+            }
+        }
+        return true
+    }
+    if aic_opt_string(row, "envVar").is_none() { return false }
+    if aic_opt_string(row, "default").is_none() { return false }
+    if !aic_has_field(row, "options") || !aic_valid_option_array(aic_field_raw(row, "options")) { return false }
+    if aic_has_field(row, "platforms") && !aic_valid_string_array(aic_field_raw(row, "platforms"), false) { return false }
+    true
+}
+
+priv fn aic_valid_slash_command(row: std.json.Cursor) -> bool {
+    let kind = row.kind() catch { std.json.Bad { .. } => return false }
+    if !(kind is .Object) { return false }
+    for key in ["id", "label"] {
+        let .Some(value) = aic_opt_string(row, key) else { return false }
+        if value.is_empty() { return false }
+    }
+    for key in ["description", "argumentHint", "section", "skillName", "skillPath",
+        "skillInvocation", "skillProvider", "skillScope", "pluginId", "pluginName"] {
+        if aic_has_field(row, key) {
+            let .Some(value) = aic_opt_string(row, key) else { return false }
+            if value.is_empty() { return false }
+        }
+    }
+    true
+}
+
+priv fn aic_valid_capabilities(raw: str) -> bool {
+    if !aic_is_object(raw) { return false }
+    let row = std.json.Cursor.new(raw)
+    if !aic_field_valid_option_array(row, "models") { return false }
+    if !aic_field_valid_string_array(row, "efforts", true) { return false }
+    if !aic_valid_optional_string_field(raw, "defaultEffort", false) { return false }
+    if aic_has_field(row, "modelEfforts") && !aic_valid_string_list_map(aic_field_raw(row, "modelEfforts")) { return false }
+    if aic_has_field(row, "modelDefaultEfforts") {
+        let map = aic_field_raw(row, "modelDefaultEfforts")
+        if !aic_is_object(map) { return false }
+        let fields = std.json.Cursor.new(map)
+        loop {
+            let next = fields.next_field() catch { std.json.Bad { .. } => return false }
+            let .Some(field) = next else { break }
+            let value_kind = field.value.kind() catch { std.json.Bad { .. } => return false }
+            if !(value_kind is .Str) { return false }
+        }
+    }
+    if !aic_field_valid_string_array(row, "thinkingModels", true) { return false }
+    if !aic_field_valid_string_array(row, "workflowModels", true) { return false }
+    if !aic_valid_optional_string_field(raw, "workflowLabel", true) { return false }
+    if aic_has_field(row, "contextSizes") && !aic_valid_option_array(aic_field_raw(row, "contextSizes")) { return false }
+    if aic_has_field(row, "modelContextSizes") && !aic_valid_string_list_map(aic_field_raw(row, "modelContextSizes")) { return false }
+    if !aic_valid_optional_string_field(raw, "defaultContextSize", false) { return false }
+    if !aic_field_valid_string_array(row, "fastModels", true) { return false }
+    if !aic_valid_optional_string_field(raw, "fastDisabledReason", false) { return false }
+    if !aic_field_valid_string_array(row, "defaultHiddenModels", true) { return false }
+    if !aic_field_valid_string_array(row, "disabledSkillNames", true) { return false }
+    if !aic_field_valid_string_array(row, "modes", true) { return false }
+    if !aic_field_valid_string_array(row, "presentationModes", true) { return false }
+    if !aic_field_valid_option_array(row, "approvalPolicies") { return false }
+    if !aic_field_valid_option_array(row, "sandboxModes") { return false }
+    for key in ["supportsResume", "supportsDirectInput", "supportsOneShot",
+        "supportsReadOnlyOneShotWorkspace", "supportsTextOnlyOneShot",
+        "contextSizeChangeReloadsSession", "contextSizeReloadStopsSubagents",
+        "requiresTerminalFocusBeforeInput", "requiresWorkspaceLocalAttachments",
+        "readsPdfAttachmentsFromHost", "readsImageAttachmentsFromHost",
+        "reportsSkillCatalog", "showRuntimeLabelInPicker"] {
+        if !aic_valid_bool_field(raw, key) { return false }
+    }
+    if !aic_valid_optional_string_field(raw, "liveInputMode", true) { return false }
+    if !aic_valid_optional_string_field(raw, "presentationMode", true) { return false }
+    if !aic_valid_optional_string_field(raw, "runtimeLabel", true) { return false }
+    for key in ["defaultApprovalPolicy", "defaultApprovalsReviewer", "defaultSandboxMode"] {
+        if !aic_valid_optional_string_field(raw, key, false) { return false }
+    }
+    if aic_has_field(row, "settingDefs") {
+        let defs = std.json.Cursor.new(aic_field_raw(row, "settingDefs"))
+        let kind = defs.kind() catch { std.json.Bad { .. } => return false }
+        if !(kind is .Array) { return false }
+        let list = defs
+        loop {
+            let next = list.next_elem() catch { std.json.Bad { .. } => return false }
+            let .Some(item) = next else { break }
+            if !aic_valid_setting_def(item) { return false }
+        }
+    }
+    if aic_has_field(row, "slashCommands") {
+        let cmds = std.json.Cursor.new(aic_field_raw(row, "slashCommands"))
+        let kind = cmds.kind() catch { std.json.Bad { .. } => return false }
+        if !(kind is .Array) { return false }
+        let list = cmds
+        loop {
+            let next = list.next_elem() catch { std.json.Bad { .. } => return false }
+            let .Some(item) = next else { break }
+            if !aic_valid_slash_command(item) { return false }
+        }
+    }
+    if aic_has_field(row, "presentationCapabilities") && !aic_is_object(aic_field_raw(row, "presentationCapabilities")) { return false }
+    if aic_has_field(row, "subProviders") && !aic_valid_option_array(aic_field_raw(row, "subProviders")) { return false }
+    if aic_has_field(row, "modelSubProvider") && !aic_is_object(aic_field_raw(row, "modelSubProvider")) { return false }
+    if aic_has_field(row, "modelFamilies") {
+        let families = std.json.Cursor.new(aic_field_raw(row, "modelFamilies"))
+        let kind = families.kind() catch { std.json.Bad { .. } => return false }
+        if !(kind is .Array) { return false }
+    }
+    true
+}
+
+priv fn aic_valid_variant(raw: str) -> bool {
+    if !aic_is_object(raw) { return false }
+    let row = std.json.Cursor.new(raw)
+    let .Some(mode) = aic_opt_string(row, "presentationMode") else { return false }
+    if mode != "terminal" && mode != "gui" { return false }
+    if aic_opt_bool(row, "installed").is_none() { return false }
+    let .Some(auth) = aic_opt_string(row, "authState") else { return false }
+    if auth != "authenticated" && auth != "missing" && auth != "unknown" { return false }
+    if aic_opt_bool(row, "authUsesProviderLogin").is_none() { return false }
+    if !aic_has_field(row, "capabilities") || !aic_valid_capabilities(aic_field_raw(row, "capabilities")) { return false }
+    for key in ["version", "installationSource", "loginCommand", "loginCommandDisplay"] {
+        if !aic_valid_optional_string_field(raw, key, true) { return false }
+    }
+    for key in ["preferTerminalLogin", "authLogoutSupported"] {
+        if !aic_valid_bool_field(raw, key) { return false }
+    }
+    true
+}
+
+priv fn aic_valid_auth_method(row: std.json.Cursor) -> bool {
+    let kind = row.kind() catch { std.json.Bad { .. } => return false }
+    if !(kind is .Object) { return false }
+    for key in ["id", "name"] {
+        let .Some(value) = aic_opt_string(row, key) else { return false }
+        if value.is_empty() { return false }
+    }
+    if aic_has_field(row, "type") {
+        let .Some(method_type) = aic_opt_string(row, "type") else { return false }
+        if method_type != "env_var" && method_type != "terminal" && method_type != "agent" { return false }
+    }
+    true
+}
+
+priv fn aic_valid_status(raw: str) -> bool {
+    if !aic_is_object(raw) { return false }
+    let row = std.json.Cursor.new(raw)
+    for key in ["kind", "label"] {
+        let .Some(value) = aic_opt_string(row, key) else { return false }
+        if value.is_empty() { return false }
+    }
+    if aic_opt_bool(row, "installed").is_none() { return false }
+    let .Some(auth) = aic_opt_string(row, "authState") else { return false }
+    if auth != "authenticated" && auth != "missing" && auth != "unknown" { return false }
+    if aic_has_field(row, "envKind") {
+        let .Some(env) = aic_opt_string(row, "envKind") else { return false }
+        if env != "windows" && env != "wsl" && env != "posix" { return false }
+    }
+    if !aic_valid_optional_string_field(raw, "envDistro", false) { return false }
+    if !aic_has_field(row, "capabilities") || !aic_valid_capabilities(aic_field_raw(row, "capabilities")) { return false }
+    for key in ["icon", "version"] {
+        if !aic_valid_optional_string_field(raw, key, false) { return false }
+    }
+    for key in ["loginCommand", "loginCommandDisplay"] {
+        if !aic_valid_optional_string_field(raw, key, true) { return false }
+    }
+    for key in ["acpSessionEstablished", "preferTerminalLogin", "authLogoutSupported"] {
+        if !aic_valid_bool_field(raw, key) { return false }
+    }
+    for key in ["presentationAuthStates", "presentationAuthUsesProviderLogin"] {
+        if aic_has_field(row, key) && !aic_is_object(aic_field_raw(row, key)) { return false }
+    }
+    if aic_has_field(row, "runtimeVariants") {
+        let variants = aic_field_raw(row, "runtimeVariants")
+        if !aic_is_object(variants) { return false }
+        let fields = std.json.Cursor.new(variants)
+        loop {
+            let next = fields.next_field() catch { std.json.Bad { .. } => return false }
+            let .Some(field) = next else { break }
+            if !aic_valid_variant(aic_child_text(field.value)) { return false }
+        }
+    }
+    if aic_has_field(row, "sessionRuntimeRouting") {
+        let routing = aic_field_raw(row, "sessionRuntimeRouting")
+        if !aic_is_object(routing) { return false }
+        let fields = std.json.Cursor.new(routing)
+        loop {
+            let next = fields.next_field() catch { std.json.Bad { .. } => return false }
+            let .Some(field) = next else { break }
+            let key = field.key_str() catch { std.json.Bad { .. } => return false }
+            if key == "prefixes" && !aic_is_object(aic_child_text(field.value)) { return false }
+        }
+    }
+    if aic_has_field(row, "authMethods") {
+        let methods = std.json.Cursor.new(aic_field_raw(row, "authMethods"))
+        let kind = methods.kind() catch { std.json.Bad { .. } => return false }
+        if !(kind is .Array) { return false }
+        let list = methods
+        loop {
+            let next = list.next_elem() catch { std.json.Bad { .. } => return false }
+            let .Some(item) = next else { break }
+            if !aic_valid_auth_method(item) { return false }
+        }
+    }
+    if aic_has_field(row, "providerMetadata") && !aic_is_object(aic_field_raw(row, "providerMetadata")) { return false }
+    true
+}
+
+priv fn aic_migrate_one_def(row: std.json.Cursor) -> str {
+    let def_kind = row.kind() catch { std.json.Bad { .. } => return "" }
+    if !(def_kind is .Object) { return "" }
+    let current_type = aic_opt_string(row, "type")
+    if current_type is .Some(value) && (value == "toggle" || value == "select") {
+        return aic_child_text(row)
+    }
+    let default_bool = aic_opt_bool(row, "default")
+    if default_bool is .None { return aic_child_text(row) }
+    let out = "{"
+    let fields = row
+    loop {
+        let next = fields.next_field() catch { std.json.Bad { .. } => return "" }
+        let .Some(field) = next else { break }
+        let key = field.key_str() catch { std.json.Bad { .. } => return "" }
+        if key == "type" || key == "env" { continue }
+        aic_append_pair(mut out, key, aic_child_text(field.value))
+    }
+    aic_append_pair(mut out, "type", "\"toggle\"")
+    let env = if aic_opt_string(row, "envVar") is .Some(env_var) {
+        "{\"${env_var}\":\"1\"}"
+    } else if aic_opt_field(row, "env") is .Some(raw_env) {
+        let raw_kind = raw_env.kind() catch { std.json.Bad { .. } => .Null }
+        if raw_kind is .Object { aic_child_text(raw_env) } else { "{}" }
+    } else { "{}" }
+    aic_append_pair(mut out, "env", env)
+    out.push("}")
+    move out
+}
+
+priv fn aic_migrate_setting_defs(caps_text: str) -> str {
+    if !aic_is_object(caps_text) { return caps_text.clone() }
+    let row = std.json.Cursor.new(caps_text)
+    let .Some(defs) = aic_opt_field(row, "settingDefs") else { return caps_text.clone() }
+    let kind = defs.kind() catch { std.json.Bad { .. } => return caps_text.clone() }
+    if !(kind is .Array) { return caps_text.clone() }
+    let list = defs
+    let out = "["
+    let count = 0u64
+    loop {
+        let next = list.next_elem() catch { std.json.Bad { .. } => return caps_text.clone() }
+        let .Some(item) = next else { break }
+        let item_kind = item.kind() catch { std.json.Bad { .. } => return caps_text.clone() }
+        if count > 0 { out.push(",") }
+        if item_kind is .Object {
+            let migrated = aic_migrate_one_def(item)
+            if migrated.is_empty() { return caps_text.clone() }
+            out.push(migrated)
+        } else {
+            out.push(aic_child_text(item))
+        }
+        count += 1
+    }
+    out.push("]")
+    if count == 0 { return caps_text.clone() }
+    protocol.agent_inventory_patch_object(caps_text, "settingDefs", .Some(out))
+}
+
+priv fn aic_migrate_entry(entry_text: str) -> str {
+    if !aic_is_object(entry_text) { return entry_text.clone() }
+    let mut_out = entry_text.clone()
+    let row = std.json.Cursor.new(entry_text)
+    let caps_text = aic_field_raw(row, "capabilities")
+    if !caps_text.is_empty() && aic_is_object(caps_text) {
+        let migrated_caps = aic_migrate_setting_defs(caps_text)
+        if migrated_caps != caps_text {
+            mut_out = protocol.agent_inventory_patch_object(mut_out, "capabilities", .Some(migrated_caps))
+        }
+    }
+    let updated_row = std.json.Cursor.new(mut_out)
+    if aic_has_field(updated_row, "providerMetadata") {
+        let meta_raw = aic_field_raw(updated_row, "providerMetadata")
+        let normalized = protocol.agent_inventory_provider_metadata_parse(meta_raw)
+        if normalized.is_empty() {
+            mut_out = protocol.agent_inventory_patch_object(mut_out, "providerMetadata", .None)
+        } else if normalized != meta_raw {
+            mut_out = protocol.agent_inventory_patch_object(mut_out, "providerMetadata", .Some(normalized))
+        }
+    }
+    move mut_out
+}
+
+priv fn aic_parse_cached_entry(entry_text: str) -> Option<AgentInventoryStatus> {
+    let migrated = aic_migrate_entry(entry_text)
+    if !aic_valid_status(migrated) { return .None }
+    protocol.agent_inventory_status_parse(migrated)
+}
+
+priv fn aic_parse_entries(array_raw: str, wsl: bool) -> Option<Vec<AgentInventoryStatus>> {
+    let trimmed = protocol.trim_js(array_raw)
+    let row = std.json.Cursor.new(trimmed)
+    let kind = row.kind() catch { std.json.Bad { .. } => return .None }
+    if !(kind is .Array) { return .None }
+    let list = row
+    let out: Vec<AgentInventoryStatus> = []
+    loop {
+        let next = list.next_elem() catch { std.json.Bad { .. } => return .None }
+        let .Some(item) = next else { break }
+        let item_kind = item.kind() catch { std.json.Bad { .. } => return .None }
+        if !(item_kind is .Object) { continue }
+        let parsed = aic_parse_cached_entry(aic_child_text(item))
+        let .Some(status) = parsed else { continue }
+        if wsl {
+            if status.env_kind is .Some(env) && env != "wsl" { continue }
+            if status.env_kind is .None {
+                status = protocol.agent_inventory_status_with_env(status, "wsl")
+            }
+        } else {
+            if status.env_kind is .Some(env) && env == "wsl" { continue }
+        }
+        out.push(move status)
+    }
+    .Some(move out)
+}
+
+priv fn aic_statuses_json(statuses: Vec<AgentInventoryStatus>) -> str {
+    let out = "["
+    for i in 0..statuses.len() {
+        if i > 0 { out.push(",") }
+        out.push(statuses[i].raw)
+    }
+    out.push("]")
+    move out
+}
+
+/// Decode cached windows/WSL status arrays for a known producer generation.
+pub fn agent_inventory_decode_lists(windows: Option<str>, wsl: Option<str>, host_version: u64,
+    policies: Vec<AgentInventoryCachePolicy>) -> AgentInventoryCacheDecoded {
+    let result = AgentInventoryCacheDecoded { version: host_version, has_version: true }
+    if host_version < AGENT_INVENTORY_MIN_HOST_CACHE_VERSION || host_version > AGENT_INVENTORY_HOST_CACHE_VERSION {
+        result.state = "incompatible"
+        return move result
+    }
+    let windows_raw = if windows is .Some(raw) { raw } else { "[]" }
+    let wsl_raw = if wsl is .Some(raw) { raw } else { "[]" }
+    let parsed_windows = aic_parse_entries(windows_raw, false)
+    let .Some(win_list) = parsed_windows else {
+        result.state = "invalid"
+        return move result
+    }
+    let parsed_wsl = aic_parse_entries(wsl_raw, true)
+    let .Some(wsl_list) = parsed_wsl else {
+        result.state = "invalid"
+        return move result
+    }
+    let win_len = win_list.len()
+    let wsl_len = wsl_list.len()
+    let accepted_windows: Vec<AgentInventoryStatus> = []
+    for status in move win_list {
+        if protocol.agent_inventory_policy_compatible(status.kind, host_version, policies) {
+            accepted_windows.push(move status)
+        }
+    }
+    let accepted_wsl: Vec<AgentInventoryStatus> = []
+    for status in move wsl_list {
+        if protocol.agent_inventory_policy_compatible(status.kind, host_version, policies) {
+            accepted_wsl.push(move status)
+        }
+    }
+    result.state = "available"
+    result.from_cache = accepted_windows.len() == win_len && accepted_wsl.len() == wsl_len
+    result.windows = move accepted_windows
+    result.wsl = move accepted_wsl
+    move result
+}
+
+/// Decode one persisted host cache snapshot `{version, windows, wsl}`.
+pub fn agent_inventory_decode_cache(text: str, policies: Vec<AgentInventoryCachePolicy>) -> AgentInventoryCacheDecoded {
+    let trimmed = protocol.trim_js(text)
+    if trimmed.is_empty() { return AgentInventoryCacheDecoded {} }
+    let row = std.json.Cursor.new(trimmed)
+    let kind = row.kind() catch { std.json.Bad { .. } => return AgentInventoryCacheDecoded {} }
+    if !(kind is .Object) { return AgentInventoryCacheDecoded {} }
+    let .Some(version_cursor) = aic_opt_field(row, "version") else { return AgentInventoryCacheDecoded {} }
+    let version_kind = version_cursor.kind() catch { std.json.Bad { .. } => return AgentInventoryCacheDecoded {} }
+    if !(version_kind is .Number) { return AgentInventoryCacheDecoded {} }
+    let number = version_cursor.as_f64() catch { std.json.Bad { .. } => return AgentInventoryCacheDecoded {} }
+    if !number.is_finite() || number.trunc() != number || number <= 0.0 || number > 9007199254740991.0 {
+        return AgentInventoryCacheDecoded {}
+    }
+    let source_version = number.to_u64()
+    let version_state = AgentInventoryCacheDecoded { version: source_version, has_version: true }
+    if source_version < AGENT_INVENTORY_MIN_HOST_CACHE_VERSION || source_version > AGENT_INVENTORY_HOST_CACHE_VERSION {
+        version_state.state = "incompatible"
+        return version_state
+    }
+    let windows_field = aic_opt_field(row, "windows")
+    let wsl_field = aic_opt_field(row, "wsl")
+    let windows_text: Option<str> = if windows_field is .Some(child) {
+        let k = child.kind() catch { std.json.Bad { .. } => return AgentInventoryCacheDecoded { version: source_version, has_version: true } }
+        if !(k is .Array) { return AgentInventoryCacheDecoded { version: source_version, has_version: true } }
+        .Some(aic_child_text(child))
+    } else { .None }
+    let wsl_text: Option<str> = if wsl_field is .Some(child) {
+        let k = child.kind() catch { std.json.Bad { .. } => return AgentInventoryCacheDecoded { version: source_version, has_version: true } }
+        if !(k is .Array) { return AgentInventoryCacheDecoded { version: source_version, has_version: true } }
+        .Some(aic_child_text(child))
+    } else { .None }
+    let decoded = agent_inventory_decode_lists(windows_text, wsl_text, source_version, policies)
+    decoded
+}
+
+/// Migrate one persisted store state document. Unrelated fields survive
+/// untouched; status pools decode through the host generation encoded by the
+/// persisted store version. Loaded flags reset to false so fresh detection runs.
+pub fn agent_inventory_migrate_cache(persisted_text: str, store_version: u64,
+    policies: Vec<AgentInventoryCachePolicy>) -> AgentInventoryMigration {
+    let trimmed = protocol.trim_js(persisted_text)
+    let row = std.json.Cursor.new(trimmed)
+    let kind = row.kind() catch { std.json.Bad { .. } => return AgentInventoryMigration {} }
+    if trimmed.is_empty() || !(kind is .Object) { return AgentInventoryMigration {} }
+    let has_flag = if aic_opt_bool(row, "hasCompletedDiscovery") is .Some(value) { value } else { false }
+    let windows_loaded = if aic_opt_bool(row, "windowsLoaded") is .Some(value) { value } else { false }
+    let statuses_field = aic_opt_field(row, "agentStatuses")
+    let native_count = if statuses_field is .Some(field) {
+        let field_kind = field.kind() catch { std.json.Bad { .. } => .Null }
+        if field_kind is .Array {
+            let list = field
+            let count = 0u64
+            loop {
+                let next = list.next_elem() catch { std.json.Bad { .. } => break }
+                if next.is_none() { break }
+                count += 1
+            }
+            count
+        } else { 0 }
+    } else { 0 }
+    let windows_present: Option<str> = if statuses_field is .Some(field) {
+        let field_kind = field.kind() catch { std.json.Bad { .. } => .Null }
+        if field_kind is .Array { .Some(aic_child_text(field)) } else { .Some("null") }
+    } else { .None }
+    let wsl_field = aic_opt_field(row, "wslAgentStatuses")
+    let wsl_present: Option<str> = if wsl_field is .Some(field) {
+        let field_kind = field.kind() catch { std.json.Bad { .. } => .Null }
+        if field_kind is .Array { .Some(aic_child_text(field)) } else { .Some("null") }
+    } else { .None }
+    let host_version = agent_inventory_host_cache_version(store_version)
+    let decoded = agent_inventory_decode_lists(windows_present, wsl_present, host_version, policies)
+    let has_completed = agent_inventory_has_completed_discovery(AgentInventoryDiscoveryHistory {
+        explicit: has_flag, windows_loaded: windows_loaded, native_count: native_count
+    })
+    let out = "{"
+    let fields = row
+    loop {
+        let next = fields.next_field() catch { std.json.Bad { .. } => return AgentInventoryMigration {} }
+        let .Some(field) = next else { break }
+        let name = field.key_str() catch { std.json.Bad { .. } => return AgentInventoryMigration {} }
+        if name == "hasCompletedDiscovery" || name == "agentStatuses" || name == "wslAgentStatuses" ||
+            name == "windowsLoaded" || name == "wslLoaded" { continue }
+        aic_append_pair(mut out, name, aic_child_text(field.value))
+    }
+    aic_append_pair(mut out, "hasCompletedDiscovery", if has_completed { "true" } else { "false" })
+    aic_append_pair(mut out, "agentStatuses", aic_statuses_json(decoded.windows))
+    aic_append_pair(mut out, "wslAgentStatuses", aic_statuses_json(decoded.wsl))
+    aic_append_pair(mut out, "windowsLoaded", "false")
+    aic_append_pair(mut out, "wslLoaded", "false")
+    out.push("}")
+    AgentInventoryMigration {
+        persisted: move out,
+        windows: decoded.windows,
+        wsl: decoded.wsl,
+        has_completed_discovery: has_completed
+    }
+}

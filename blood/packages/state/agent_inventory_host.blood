@@ -1,0 +1,212 @@
+/// Host-scoped agent status pools and location selection shared by the
+/// managed host store and paired host connection runtimes.
+namespace state
+
+/// Both status pools of one host.
+pub struct AgentInventoryHostPools {
+    pub windows: Vec<protocol.AgentInventoryStatus> = []
+    pub wsl: Vec<protocol.AgentInventoryStatus> = []
+}
+
+/// Paired host runtime row carrying agent statuses and detection state.
+pub struct AgentInventoryHostRuntime {
+    pub status: str = "online"
+    pub has_statuses: bool = false
+    pub windows: Vec<protocol.AgentInventoryStatus> = []
+    pub wsl: Vec<protocol.AgentInventoryStatus> = []
+    pub detecting: bool = false
+    pub updated_at: str = ""
+    pub revision: u64 = 0
+}
+
+/// One cached selector result; `reused` reports that a render with the same
+/// host pool generation, location and installed filter kept the previous row.
+pub struct AgentInventorySelection {
+    pub statuses: Vec<protocol.AgentInventoryStatus> = []
+    pub key: str = ""
+}
+
+pub struct AgentInventorySelectionResult {
+    pub selection: AgentInventorySelection = AgentInventorySelection {}
+    pub reused: bool = false
+}
+
+pub fn agent_inventory_empty_pools() -> AgentInventoryHostPools {
+    AgentInventoryHostPools {}
+}
+
+pub fn agent_inventory_managed_pools(state: AgentInventoryState) -> AgentInventoryHostPools {
+    AgentInventoryHostPools {
+        windows: state.agent_statuses.clone(),
+        wsl: state.wsl_agent_statuses.clone()
+    }
+}
+
+pub fn agent_inventory_paired_pools(runtime: Option<AgentInventoryHostRuntime>) -> AgentInventoryHostPools {
+    if runtime is .Some(row) {
+        if row.has_statuses {
+            return AgentInventoryHostPools { windows: row.windows.clone(), wsl: row.wsl.clone() }
+        }
+    }
+    AgentInventoryHostPools {}
+}
+
+/// Read one host's pools outside a view: managed key absent reads the local
+/// store; a paired key reads that connection's runtime row or empty pools.
+pub fn agent_inventory_read_host_pools(connection_key: Option<str>, managed: AgentInventoryState,
+    paired: Option<AgentInventoryHostRuntime>) -> AgentInventoryHostPools {
+    if connection_key.is_none() { return agent_inventory_managed_pools(managed) }
+    if paired is .Some(row) && row.has_statuses {
+        return AgentInventoryHostPools { windows: row.windows.clone(), wsl: row.wsl.clone() }
+    }
+    AgentInventoryHostPools {}
+}
+
+priv fn aih_select(windows: Vec<protocol.AgentInventoryStatus>, wsl: Vec<protocol.AgentInventoryStatus>,
+    location: Option<PaneFocusProjectLocation>, installed_only: bool) -> Vec<protocol.AgentInventoryStatus> {
+    let result: Vec<protocol.AgentInventoryStatus> = []
+    let .Some(place) = location else { return move result }
+    if place.kind != .Wsl {
+        for status in windows {
+            if !installed_only || status.installed { result.push(status.clone()) }
+        }
+        return move result
+    }
+    let exact_count = 0u64
+    for status in wsl {
+        if status.env_distro is .Some(distro) && distro == place.distro {
+            exact_count += 1
+            if !installed_only || status.installed { result.push(status.clone()) }
+        }
+    }
+    if exact_count > 0 { return move result }
+    for status in wsl {
+        if status.env_distro.is_none() && (!installed_only || status.installed) {
+            result.push(status.clone())
+        }
+    }
+    move result
+}
+
+/// The statuses a project at `location` can launch on its host: the pool of
+/// the location's environment (matching WSL distro inventory, or legacy rows
+/// without a distro tag when the distro has none), optionally installed-only.
+pub fn agent_inventory_select_location_statuses(pools: AgentInventoryHostPools,
+    location: Option<PaneFocusProjectLocation>, installed_only: bool) -> Vec<protocol.AgentInventoryStatus> {
+    aih_select(pools.windows, pools.wsl, location, installed_only)
+}
+
+priv fn aih_location_key(location: Option<PaneFocusProjectLocation>) -> str {
+    if location is .Some(place) {
+        match place.kind {
+            .Wsl => "wsl:${place.distro}"
+            .Windows => "windows"
+            .Posix => "posix"
+        }
+    } else { "none" }
+}
+
+/// Stable selector for host statuses. The key covers host identity, pool
+/// source generation/revision, location and installed filter; identical keys
+/// reuse the previous selection instead of rebuilding.
+pub fn agent_inventory_select_host_statuses(previous: Option<AgentInventorySelection>,
+    connection_key: Option<str>, managed: AgentInventoryState,
+    paired: Option<AgentInventoryHostRuntime>, location: Option<PaneFocusProjectLocation>,
+    installed_only: bool) -> AgentInventorySelectionResult {
+    let location_key = aih_location_key(location)
+    let installed_key = if installed_only { "installed" } else { "all" }
+    let host_key = if connection_key is .Some(key) { "paired:$key" } else { "managed" }
+    let source_key = if connection_key is .Some(_) {
+        if paired is .Some(row) {
+            "paired:${row.revision}:${row.has_statuses}:${row.updated_at}:${row.windows.len()}:${row.wsl.len()}"
+        } else { "paired:absent" }
+    } else {
+        "revisions:${managed.native_list_generation}:${managed.wsl_list_generation}"
+    }
+    let key = "$host_key|$source_key|$location_key|$installed_key"
+    if previous is .Some(prev) && prev.key == key {
+        return AgentInventorySelectionResult {
+            selection: AgentInventorySelection { statuses: prev.statuses.clone(), key: prev.key.clone() },
+            reused: true
+        }
+    }
+    let statuses = if connection_key.is_none() {
+        aih_select(managed.agent_statuses, managed.wsl_agent_statuses, location, installed_only)
+    } else if paired is .Some(row) {
+        if row.has_statuses {
+            aih_select(row.windows, row.wsl, location, installed_only)
+        } else { Vec.new<protocol.AgentInventoryStatus>() }
+    } else { Vec.new<protocol.AgentInventoryStatus>() }
+    AgentInventorySelectionResult {
+        selection: AgentInventorySelection { statuses, key },
+        reused: false
+    }
+}
+
+/// Detection state for a host: managed follows the selected environment's
+/// loaded flag; paired follows connection establishment or row detection.
+pub fn agent_inventory_host_agents_detecting(connection_key: Option<str>,
+    managed: AgentInventoryState, location: Option<PaneFocusProjectLocation>,
+    paired: Option<AgentInventoryHostRuntime>) -> bool {
+    if connection_key.is_none() {
+        return agent_inventory_is_detecting_for_location(managed, location)
+    }
+    if paired is .Some(row) {
+        if row.status == "connecting" { return true }
+        if row.detecting { return true }
+    }
+    false
+}
+
+priv fn aih_fallback_status(agent: Agent) -> Option<protocol.AgentInventoryStatus> {
+    let parsed = protocol.agent_inventory_status_parse(agent.raw)
+    if parsed is .Some(value) { return .Some(value) }
+    let env_field = if agent.environment.is_empty() { "" } else { ",\"envKind\":${std.json.encode(agent.environment)}" }
+    let distro_field = if agent.distro.is_empty() { "" } else { ",\"envDistro\":${std.json.encode(agent.distro)}" }
+    let installed = if agent.installed { "true" } else { "false" }
+    let auth = std.json.encode(agent.auth)
+    let kind = std.json.encode(agent.kind)
+    let label = std.json.encode(agent.name)
+    let raw = "{\"kind\":$kind,\"label\":$label,\"installed\":$installed,\"authState\":$auth$env_field$distro_field}"
+    protocol.agent_inventory_status_parse(raw)
+}
+
+/// Convert an established connection's provider projection into host pools.
+/// Status identity reads the host-normalized raw record retained on each
+/// provider row; WSL rows keep exact distro identity.
+pub fn agent_inventory_connection_pools(connection: Connection) -> AgentInventoryHostPools {
+    let pools = AgentInventoryHostPools {}
+    for agent in connection.providers {
+        let parsed = aih_fallback_status(agent)
+        let .Some(status) = parsed else { continue }
+        let is_wsl = agent.environment == "wsl" ||
+            (if status.env_kind is .Some(env) { env == "wsl" } else { false })
+        if is_wsl {
+            let with_env = protocol.agent_inventory_status_with_env(status, "wsl")
+            pools.wsl.push(with_env)
+        } else {
+            pools.windows.push(status)
+        }
+    }
+    move pools
+}
+
+/// Build the paired runtime row from a live connection projection.
+pub fn agent_inventory_paired_runtime_from_connection(connection: Connection,
+    detecting: bool, updated_at: str) -> AgentInventoryHostRuntime {
+    let pools = agent_inventory_connection_pools(connection)
+    let status = match connection.phase {
+        .Live => "online"
+        .Disconnected => "offline"
+        _ => "connecting"
+    }
+    AgentInventoryHostRuntime {
+        status: status.clone(),
+        has_statuses: connection.native_loaded || connection.wsl_loaded || !pools.windows.is_empty() || !pools.wsl.is_empty(),
+        windows: move pools.windows,
+        wsl: move pools.wsl,
+        detecting,
+        updated_at: updated_at.clone(),
+        revision: connection.revision
+    }
+}
