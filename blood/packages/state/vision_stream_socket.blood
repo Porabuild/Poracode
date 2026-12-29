@@ -46,3 +46,11 @@ fn Connection.accept_vision(mut c:Connection,raw:str) -> bool {
 pub fn Connection.vision_deadline(c:Connection) -> u64 {
     c.vision.deadline()
 }
+
+pub fn Connection.vision_listening(c:Connection,token:u64) -> bool {
+    c.vision.listening(token)
+}
+
+pub fn Connection.vision_snapshot(c:Connection,token:u64) -> Option<VisionStreamSnapshot> {
+    vision_stream_snapshot(c.vision,token)
+}

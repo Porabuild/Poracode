@@ -133,6 +133,7 @@ pub enum Msg {
     Project { index: u64 }
     Thread { index: u64 }
     Settings
+    OpenSettingsSection { section: str }
     Appearance {action:AppearanceAction}
     ThreadPrefs { action:ThreadPrefsAction }
     NotificationPrefs { action:NotificationPrefsAction }
@@ -157,6 +158,8 @@ pub enum Msg {
     Find { action: FindAction }
     ImageViewer { action: ImageViewerAction }
     SideChat { action: SideChatAction }
+    WelcomeGlow { x: f32, y: f32 }
+    PairScreen { action: PairScreenAction }
     PrAsk { action: PrAskAction }
     Mobile { event: MobileEvent }
 }
@@ -342,6 +345,10 @@ pub struct Model {
     pub link: str = ""
     pub manual: bool = false
     pub invalid: bool = false
+    pub pairing: state.BrowserPairing = state.BrowserPairing.new()
+    pub glow_x: f32 = -1000.0
+    pub glow_y: f32 = -1000.0
+    pub pair_token: hero.TextAreaState = hero.TextAreaState.new("")
     pub overview:state.HomeOverview=state.HomeOverview {}
     pub workspaces: state.Workspaces = state.Workspaces.new()
     pub workspaces_ui: WorkspacesUi = WorkspacesUi {}

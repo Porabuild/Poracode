@@ -142,6 +142,7 @@ pub fn Model.update_gh_actions(mut s: Model, event: GitHubActionsAction) {
         .TogglePin { id } => {
             s.gh_actions.toggle_pin(id)
             s.gh_actions.set_workflow_menu(0)
+            if id != 0 && !s.gh_actions.project.is_empty() { s.side_changed() }
         }
         .WorkflowMenu { id } => s.gh_actions.set_workflow_menu(id)
         .CloseWorkflowMenu => s.gh_actions.set_workflow_menu(0)

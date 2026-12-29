@@ -154,7 +154,8 @@ priv fn device_worker(window:u64,base:str,jobs:std.sync.Channel<DeviceJob>,out:s
             }
             .SidebarMemory(value)=>{
                 // The arrangement stays in this window when the disk refuses.
-                if !base.is_empty() && (try std.sys.Fs.write_atomic(local_path(base,SIDEBAR_MEMORY),value)).is_err() {continue}
+                if !base.is_empty() && !value.is_empty() && value.len()<=1048576 &&
+                    (try std.sys.Fs.write_atomic(local_path(base,SIDEBAR_MEMORY),value)).is_err() {continue}
             }
             .UnsentDrafts(value)=>{
                 if !save_unsent(base,value) {

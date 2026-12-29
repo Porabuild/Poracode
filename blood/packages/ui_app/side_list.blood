@@ -116,6 +116,8 @@ pub struct SideList {
     /// What this device last kept, and the change it was kept at.
     pub saved: u64 = 1
     pub written: str = ""
+    /// True after reading a newer-schema file so subsequent changes never clobber it.
+    pub writes_blocked: bool = false
     facts: Vec<state.SidebarRowsThread> = []
     /// Each project as the host last described it, in catalog order.
     projects: Vec<SideProject> = []

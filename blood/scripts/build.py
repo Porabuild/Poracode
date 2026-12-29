@@ -116,6 +116,10 @@ def web():
         public_content(stage)
         blood("build", "app_web", "--emit", "cdylib", "--target", "wasm32-unknown-unknown",
               "-o", str(stage / "surface.wasm"))
+        # Camera frames and image files use a pure portable module on a
+        # disposable worker. Only a decoded candidate crosses into the app.
+        blood("build", "kodaqr", "--emit", "cdylib", "--target", "wasm32-unknown-unknown",
+              "-o", str(stage / "kodaqr.wasm"))
         for name in ("abi.js", "editor.js", "host.js", "render.js", "trap.js", "window.js"):
             (stage / name).write_text(runtime(name))
         (stage / "ui.wgsl").write_text(web_shader())

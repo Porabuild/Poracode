@@ -95,3 +95,55 @@ test "context meter and usage snapshots keep host-selected outer and inner windo
     let missing=quota_ring_data(response.rail.find("different"),false)
     assert missing.inner.is_none() && missing.outer.is_none() && missing.mode==.Used
 }
+
+priv fn usage_linear_over(base: hero.core.RgbaColor, src: hero.core.RgbaColor) -> hero.core.RgbaColor {
+    let keep = base.a * (1.0 - src.a)
+    let oa = src.a + keep
+    hero.core.RgbaColor {
+        r: (src.r * src.a + base.r * keep) / oa
+        g: (src.g * src.a + base.g * keep) / oa
+        b: (src.b * src.a + base.b * keep) / oa
+        a: oa
+    }
+}
+
+priv fn usage_srgb_over_u32(base: hero.core.RgbaColor, ink: hero.core.RgbaColor) -> u32 {
+    let keep = base.a * (1.0 - ink.a)
+    let oa = ink.a + keep
+    let bp = packed_channels(base)
+    let ip = packed_channels(ink)
+    let r = (ip.r.to_f32() * ink.a + bp.r.to_f32() * keep) / oa
+    let g = (ip.g.to_f32() * ink.a + bp.g.to_f32() * keep) / oa
+    let b = (ip.b.to_f32() * ink.a + bp.b.to_f32() * keep) / oa
+    let a = oa * 255.0
+    ((r + 0.5).to_u32() << 24) | ((g + 0.5).to_u32() << 16) | ((b + 0.5).to_u32() << 8) | (a + 0.5).to_u32()
+}
+
+test "usage ring track matches CSS sRGB source-over on translucent glass and opaque surfaces" {
+    for dark in [true, false] {
+        let p = protocol.theme_paint(.Electron, dark)
+        let t = palette(dark, .Electron)
+        let glass_a = hero.core.rgba32(p.sidebar_glass_tint).a
+        let glass = hero.core.with_alpha(hero.core.rgba32(p.content_background), glass_a)
+        let track_a = hero.core.rgba32(p.quota_track).a
+        let exhausted_a = hero.core.rgba32(p.quota_exhausted).a
+        let track_ink = hero.core.with_alpha(t.foreground, track_a)
+        let exhausted_ink = hero.core.with_alpha(t.danger, exhausted_a)
+        // Opaque surface falls straight through to css_over.
+        assert usage_track_ink(t.background, track_ink).packed() == css_over(t.background, track_ink).packed()
+        assert usage_track_ink(t.background, exhausted_ink).packed() == css_over(t.background, exhausted_ink).packed()
+        // Translucent glass matches sRGB source-over RGB after linear GPU blending.
+        for ink in [track_ink, exhausted_ink] {
+            let solved = usage_track_ink(glass, ink)
+            let composed = usage_linear_over(glass, solved)
+            let expected = usage_srgb_over_u32(glass, ink)
+            assert (composed.packed() >> 8) == (expected >> 8)
+            if dark {
+                assert solved.a == ink.a
+                assert (composed.packed() & 255u32) == (expected & 255u32)
+            } else {
+                assert solved.a >= ink.a && solved.a < 1.0
+            }
+        }
+    }
+}

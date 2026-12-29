@@ -2446,7 +2446,7 @@
     "suites": {
       "protocol/remote/v3/conformance.test.ts": {
         "digest": "4fc07c6cb933fd3b1577645b5257c9f7eda4c3c6930c87e6f64f7a618ad16952",
-        "cases": [5, 6, 7, 8, 9]
+        "cases": [8, 9]
       }
     }
   },
@@ -14503,13 +14503,7 @@
       "tests/push-browser.test.mjs#the Blood Web Push prompt requires Allow",
       "tests/push-browser.test.mjs#Cancel dismisses for this launch",
       "tests/push-browser.test.mjs#device opt-out blocks"
-    ],
-    "suites": {
-      "src/renderer/browserNotificationPermission.test.ts": {
-        "digest": "776874a29378cef339abb40e335f1e646b643afcfa7a285a60e4bc104cff7ea9",
-        "cases": [1, 2, 3]
-      }
-    }
+    ]
   },
   "pwa-deviceId": {
     "complete": true,
@@ -14589,13 +14583,7 @@
       "tests/web_identity.test.mjs#parses relay visitor paths with decoded server ids and safe fallbacks",
       "tests/web_identity.test.mjs#builds IPv6 entry URLs and strips trailing slashes and fragments",
       "tests/web_identity.test.mjs#URL helpers never open a connection"
-    ],
-    "suites": {
-      "src/renderer/pwa/portForward.test.ts": {
-        "digest": "2d1e9a02862bb2046efd931b3d49b7075d71cba96d1cba37604f92f2db2adfbc",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8]
-      }
-    }
+    ]
   },
   "pwa-portForward-integration": {
     "complete": false,
@@ -19204,9 +19192,8 @@
       "src/renderer/components/thread/threadDraftViewHelpers.test.ts": {
         "digest": "14a675ed2352f4609718a595bbe024a4ab6bfa8c8f77efca4831c43b544bfb87",
         "cases": [
-          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
-          26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
-          48, 49, 50, 51
+          2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 30, 31, 32, 33, 34, 35, 36,
+          37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51
         ]
       }
     }
@@ -22919,13 +22906,7 @@
       "packages/state/refresh_grants_tests.blood#refresh grants keep the grant when a refresh fails transport-class with 429",
       "packages/state/refresh_grants_tests.blood#refresh grants keep the grant when the refresh exchange is refused by policy not the grant",
       "packages/state/refresh_grants_tests.blood#refresh grants keep the granted rotation when a retried request still returns 401"
-    ],
-    "suites": {
-      "src/renderer/state/remoteServers/tokenRotation.test.ts": {
-        "digest": "589121ac5fda4ddee1642dfe269ff062aaabf222c22a7cc803fef2b24a20da8a",
-        "cases": [13, 14, 15, 16, 17]
-      }
-    }
+    ]
   },
   "refresh-grants-connectionIncarnation-4-integration": {
     "complete": false,
@@ -30023,6 +30004,515 @@
       "src/renderer/views/MainView/parts/Sidebar/parts/SidebarFlatThreadList.test.tsx": {
         "digest": "2d32b42ac62a77f348b4bb3e1c64349a224c9b047c9fb0006ffaff3daa534259",
         "cases": [1, 2, 3, 4, 5, 6]
+      }
+    }
+  },
+  "m3a-harvest-d-task-progress-requests": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/task_progress.blood",
+      "packages/state/task_progress.blood",
+      "packages/state/task_progress_apply.blood",
+      "packages/state/task_progress_finished.blood",
+      "packages/state/task_progress_output.blood",
+      "packages/state/task_progress_stop.blood"
+    ],
+    "checks": [
+      "packages/state/task_progress_requests_tests.blood#keeps a read error latched until retry, and keeps the live task and Stop",
+      "packages/state/task_progress_requests_tests.blood#rejects a malformed output reply without hiding the task",
+      "packages/state/task_progress_requests_tests.blood#serializes polling and reschedules only after each read completes",
+      "packages/state/task_progress_requests_tests.blood#stops polling when collapsed or unmounted",
+      "packages/state/task_progress_requests_tests.blood#reuses one in-flight read across collapse/reopen and hide/show",
+      "packages/state/task_progress_requests_tests.blood#stops polling while the document is hidden and resumes when visible",
+      "packages/state/task_progress_requests_tests.blood#ignores a late response from an old arbitrary-payload run",
+      "packages/state/task_progress_requests_tests.blood#does not restart a read when only opaque payload key order changes",
+      "packages/state/task_progress_requests_tests.blood#keeps output reads separate from Stop while a read is pending",
+      "packages/state/task_progress_requests_tests.blood#keeps the Stop action pending until the existing session action confirms",
+      "packages/state/task_progress_requests_tests.blood#reveals a Stop failure and permits retry without hiding the live task",
+      "packages/state/task_progress_requests_tests.blood#does not leak a pending Stop into a new arbitrary-payload run",
+      "packages/state/task_progress_requests_tests.blood#marks stop requested before the Stop RPC settles and clears the mark if Stop fails",
+      "packages/state/task_progress_requests_tests.blood#attaches an in-flight output read to the finished row when a task finishes mid-read",
+      "packages/state/task_progress_requests_tests.blood#keeps a pending Stop when only the output action changes",
+      "packages/state/task_progress_requests_tests.blood#resets the row's pending Stop on a thread switch"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ThreadBackgroundTaskRow.test.tsx": {
+        "digest": "352820f92380287fc81d255ecd67b038c2fb312ddfb4bcc9c73a5b59fed3acab",
+        "cases": [15, 16, 17, 18, 19, 20, 21, 22, 23, 25, 26, 27, 31, 32]
+      },
+      "src/renderer/components/thread/ThreadBackgroundTasksDock.test.tsx": {
+        "digest": "a15deef3a508d5b7ab70ea5bca456e6a5aa29eb516e35fd4ede49caa47f94d18",
+        "cases": [1, 2]
+      }
+    }
+  },
+  "m3a-harvest-d-child-runs-terminal-partition": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/child_runs_terminal.blood"],
+    "checks": [
+      "packages/state/child_runs_history_tests.blood#child runs: shows all 4 settled runs inline with no disclosure when exactly 4 exist",
+      "packages/state/child_runs_history_tests.blood#child runs: scopes idle More failure whisper strictly to hidden slice",
+      "packages/state/child_runs_history_tests.blood#child runs: partitions settled agent rows consistently across idle and active states"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/SubAgentOverlay.test.tsx": {
+        "digest": "feda6d934263541308add2f6822afe8e63436bd6f9096aa30251c0eb4b7a7297",
+        "cases": [29, 30, 34]
+      }
+    }
+  },
+  "m3a-harvest-d-metadata-ops-projection": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/protocol/metadata_ops_projection.blood"],
+    "checks": [
+      "packages/protocol/metadata_ops_tests.blood#metadata projection: estimates size from the object graph without serializing it",
+      "packages/protocol/metadata_ops_tests.blood#metadata projection: reuses measured substructure sizes when a new root shares them",
+      "packages/protocol/metadata_ops_tests.blood#metadata projection: keeps the 8 MiB per-record cap",
+      "packages/protocol/metadata_ops_tests.blood#metadata projection: keeps a snapshot under the cap unchanged",
+      "packages/protocol/metadata_ops_tests.blood#metadata projection: drops the oldest threads while preserving projects, view, group layouts, and pinned panes",
+      "packages/protocol/metadata_ops_tests.blood#metadata projection: reports oversized when nothing can be dropped under the cap",
+      "packages/protocol/metadata_ops_tests.blood#metadata projection: pins keep-alive panes, pane layout leaves, and saved group layout panes",
+      "packages/protocol/metadata_ops_tests.blood#metadata projection: reports oversized when pinned panes alone exceed the cap"
+    ],
+    "suites": {
+      "src/renderer/state/browserMetadataCacheProjection.test.ts": {
+        "digest": "ace9ac10c3f2b8418f6b9e4b5a42f1d2ca559af6342312060d4bfc7b7a219f96",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8]
+      }
+    }
+  },
+  "m3a-harvest-d-launch-intent-uncertain": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/launch_intent.blood",
+      "packages/state/launch_intent_types.blood"
+    ],
+    "checks": [
+      "packages/state/launch_intent_uncertain_tests.blood#reconciles once and stays quiet for an automatic empty reopen",
+      "packages/state/launch_intent_uncertain_tests.blood#reconciles a wrapped transport failure on an automatic reopen without warning",
+      "packages/state/launch_intent_uncertain_tests.blood#keeps a definite remote start failure on the ordinary path",
+      "packages/state/launch_intent_uncertain_tests.blood#handles an uncertain local start the same way",
+      "packages/state/launch_intent_uncertain_tests.blood#reports a definite launch error without an uncertainty warning when reconciliation finds the thread failed",
+      "packages/state/launch_intent_uncertain_tests.blood#keeps uncertainty when reconciliation fails on an already-errored or resumed thread",
+      "packages/state/launch_intent_uncertain_tests.blood#keeps uncertainty when reconciliation shows an errored row that already has a sessionRef",
+      "packages/state/launch_intent_uncertain_tests.blood#does not touch uncertainty handling on a successful start"
+    ],
+    "suites": {
+      "src/renderer/actions/threadLaunchActions.uncertain.test.ts": {
+        "digest": "b5d0a2c8acbaf231bd948891f1a4f95ac8927d1090f2ff77aab5cf4f5054995c",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8]
+      }
+    }
+  },
+  "m3a-harvest-d-image-motion-swipe": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/image_motion_dismiss.blood",
+      "packages/state/image_motion_geometry.blood",
+      "packages/state/image_motion_gesture.blood",
+      "packages/state/image_motion_pager.blood",
+      "packages/state/image_motion_release.blood"
+    ],
+    "checks": [
+      "packages/state/image_motion_swipe_tests.blood#image motion: horizontal touch swipe commits without dismissal and zoomed pan ignores swipe",
+      "packages/state/image_motion_swipe_tests.blood#image motion: single image has no pager gesture or navigation",
+      "packages/state/image_motion_swipe_tests.blood#image motion: navigation bounds clamp and disable at both ends",
+      "packages/state/image_motion_swipe_tests.blood#image motion: click on an empty slide is not suppressed and reaches backdrop close",
+      "packages/state/image_motion_swipe_tests.blood#image motion: dismissal drag follows finger with scaled backdrop and chrome",
+      "packages/state/image_motion_swipe_tests.blood#image motion: dismissal closes once when settle transition ends",
+      "packages/state/image_motion_swipe_tests.blood#image motion: dismissal timer closes once when transition never ends",
+      "packages/state/image_motion_swipe_tests.blood#image motion: closed dismissal stays on final frame and ignores new drags",
+      "packages/state/image_motion_swipe_tests.blood#image motion: small dismissal drag snaps back and restores visuals",
+      "packages/state/image_motion_swipe_tests.blood#image motion: dismissal timer finishes snap back",
+      "packages/state/image_motion_swipe_tests.blood#image motion: short fast flick closes",
+      "packages/state/image_motion_swipe_tests.blood#image motion: rested finger before release does not close",
+      "packages/state/image_motion_swipe_tests.blood#image motion: flick under 24px does not close",
+      "packages/state/image_motion_swipe_tests.blood#image motion: release at exactly 15 percent closes without speed",
+      "packages/state/image_motion_swipe_tests.blood#image motion: release just under 15 percent snaps back",
+      "packages/state/image_motion_swipe_tests.blood#image motion: upward drag only stretches and never closes",
+      "packages/state/image_motion_swipe_tests.blood#image motion: pen dismisses like a finger",
+      "packages/state/image_motion_swipe_tests.blood#image motion: single image still dismisses",
+      "packages/state/image_motion_swipe_tests.blood#image motion: mouse drag never dismisses",
+      "packages/state/image_motion_swipe_tests.blood#image motion: horizontal touch drag pages and does not dismiss",
+      "packages/state/image_motion_swipe_tests.blood#image motion: diagonal horizontal lock stays with pager"
+    ],
+    "suites": {
+      "src/renderer/components/composer/ImageLightbox.test.tsx": {
+        "digest": "6d3ffb2739f8d7c2cf9674350fae489b0e9799b88a326ce657e40e09de609ba3",
+        "cases": [46]
+      },
+      "src/renderer/components/composer/ImageLightbox.pager.test.tsx": {
+        "digest": "010e5aa45ab8d5dc7297ccac3737dc0b818c212b4ffce52caf087b8df3929dbe",
+        "cases": [27, 29, 30]
+      },
+      "src/renderer/components/composer/ImageLightbox.dismiss.test.tsx": {
+        "digest": "88b2bc65d831129a9fb814613ecda803fe505d31d577c5f4931fe81200b32a61",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+      }
+    }
+  },
+  "m3a-harvest-d-login-session-install": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/login_session.blood",
+      "packages/state/login_session_script.blood",
+      "packages/state/login_session_urls.blood"
+    ],
+    "checks": [
+      "packages/state/login_session_install_tests.blood#agent install: bash wrapper, pipefail and completion marker",
+      "packages/state/login_session_install_tests.blood#agent update: background completion reports both exit codes without disturbing the active login",
+      "packages/state/login_session_install_tests.blood#agent update: missing marker on exit or timeout reports failure without disturbing login",
+      "packages/state/login_session_install_tests.blood#agent update: failed shell start reports failure and leaves the active login alone",
+      "packages/state/login_session_install_tests.blood#agent install: missing marker on exit or timeout reports failure once",
+      "packages/state/login_session_install_tests.blood#agent login: remote baselines complete with own token and ignore foreign tokens",
+      "packages/state/login_session_install_tests.blood#agent login: split exit codes wait for the terminator",
+      "packages/state/login_session_install_tests.blood#agent login: oversized live chunks scan the whole chunk",
+      "packages/state/login_session_install_tests.blood#agent login: echoed command text and post-close output never complete"
+    ],
+    "suites": {
+      "src/renderer/actions/agentLoginActions.test.ts": {
+        "digest": "c9bc82c84ab1aaef0e29981552ad863cbfa939dacca1d938dcc6ead012d26a89",
+        "cases": [17, 20, 21, 22, 23, 24, 25, 26, 27, 28]
+      }
+    }
+  },
+  "m3a-harvest-d-command-lifecycle-nav": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/command_lifecycle.blood",
+      "packages/state/command_lifecycle_nav.blood"
+    ],
+    "checks": [
+      "packages/state/command_lifecycle_nav_tests.blood#opens the next thread in sidebar order and wraps at the end",
+      "packages/state/command_lifecycle_nav_tests.blood#opens the previous thread and wraps at the start",
+      "packages/state/command_lifecycle_nav_tests.blood#stays within the current thread's project",
+      "packages/state/command_lifecycle_nav_tests.blood#does nothing when the project has a single thread",
+      "packages/state/command_lifecycle_nav_tests.blood#skips Home threads filed under other workspaces but keeps untagged ones",
+      "packages/state/command_lifecycle_nav_tests.blood#cycles across two projects in flat sidebar order and wraps at the ends",
+      "packages/state/command_lifecycle_nav_tests.blood#respects project order when the grouped-by-project layout is selected",
+      "packages/state/command_lifecycle_nav_tests.blood#skips archived, auxiliary, disabled-project, and out-of-workspace rows",
+      "packages/state/command_lifecycle_nav_tests.blood#honours the active flat-list project filter",
+      "packages/state/command_lifecycle_nav_tests.blood#does nothing when the workspace has fewer than two valid threads"
+    ],
+    "suites": {
+      "src/renderer/actions/threadActions.test.ts": {
+        "digest": "4a8320288082483849137d7e529c29c0c671b559ecbd35c5a1286b7e8aef0ddf",
+        "cases": [71, 72, 73, 74, 75, 76, 77, 78, 79, 80]
+      }
+    }
+  },
+  "m3a-harvest-d-thread-alerts-auth-ui": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/ui_app/thread_alerts_view.blood"],
+    "checks": [
+      "packages/ui_app/thread_alerts_auth_tests.blood#settings fallback opens settings and browser client hides desktop login buttons"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ThreadAuthRequiredDock.test.tsx": {
+        "digest": "95d938b27d325eaac65245b7f7cee097e276d17ad377e5c42f6889f12170766b",
+        "cases": [4]
+      }
+    }
+  },
+  "m3a-harvest-d-experiments-hub-winner": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/experiment_hub.blood"],
+    "checks": [
+      "packages/state/experiments_hub_tests.blood#experiment hub winner crew refresh resolves saved crews and project draft composition"
+    ],
+    "suites": {
+      "src/renderer/views/ExperimentView/parts/ExperimentWinnerCrewActions.test.tsx": {
+        "digest": "708ec2cc156ee53da0a4eb4f773d4886f0b9502d145c9656899c0dd419850c6d",
+        "cases": [1]
+      }
+    }
+  },
+  "m3a-harvest-d-mirror-inputs-gesture": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/mirror_inputs.blood",
+      "packages/state/mirror_inputs_gesture.blood",
+      "packages/state/mirror_inputs_types.blood"
+    ],
+    "checks": [
+      "packages/state/mirror_inputs_gesture_tests.blood#watches the remote browser and forwards mapped pointer input",
+      "packages/state/mirror_inputs_gesture_tests.blood#does not summon the mobile keyboard for a scroll gesture"
+    ],
+    "suites": {
+      "src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/RemoteBrowserMirror.test.tsx": {
+        "digest": "5b079b15639b598aaf535558056cb724dd18c158068dc5168198bc017b9578f6",
+        "cases": [1, 2]
+      }
+    }
+  },
+  "m3a-harvest-e-project-sync-regression": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/project_sync.blood",
+      "packages/state/project_sync.blood",
+      "packages/state/project_sync_queue.blood",
+      "packages/state/project_sync_settlement.blood",
+      "packages/state/project_sync_updates.blood"
+    ],
+    "checks": [
+      "packages/state/project_sync_regression_tests.blood#project-sync-regression: coalesces only the queued tail and keeps later commands ordered",
+      "packages/state/project_sync_regression_tests.blood#project-sync-regression: late refusal restores a fresher authoritative snapshot"
+    ],
+    "suites": {
+      "src/renderer/state/pendingCatalogEdits.test.ts": {
+        "digest": "bd2a246f92597a12b281a240dad4201bf3d58af1e81fe7055d87adf3536db770",
+        "cases": [2, 8]
+      }
+    }
+  },
+  "m3a-harvest-e-side-chat": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/side_chat_actions.blood",
+      "packages/state/side_chat_context.blood",
+      "packages/state/side_chat_launch.blood",
+      "packages/state/side_chat_panel.blood",
+      "packages/ui_app/side_chat.blood",
+      "packages/ui_app/side_chat_view.blood"
+    ],
+    "checks": [
+      "packages/ui_app/side_chat_tests.blood#side chat full lifecycle via + menu: model picker, launch, transcript, follow-up, stop, hide, unread bubble, reopen, delete",
+      "packages/ui_app/side_chat_tests.blood#side chat failed launch restores prompt and drops optimistic row while uncertain keeps it",
+      "packages/ui_app/side_chat_tests.blood#side chat launch preserves source approvalPolicy read-only and policy overrides"
+    ],
+    "suites": {
+      "src/renderer/components/composer/ComposerAddMenu.test.tsx": {
+        "digest": "81011108d0b7ffee79d4cb19fda35ee0365f83d918fc5ade578b8e087e9104ba",
+        "cases": [5]
+      },
+      "src/renderer/components/thread/SideChat/useSideChatSession.test.tsx": {
+        "digest": "375b9cec2a5623f47f4e098397e84ac9d4ab4452f0f4a03ae52acef0cf73cd8b",
+        "cases": [1, 9]
+      }
+    }
+  },
+  "m3a-harvest-e-command-palette": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/command_palette.blood"],
+    "checks": [
+      "packages/state/command_palette_tests.blood#thread selection uses descriptor capabilities disabled skills and catalog authority",
+      "packages/state/command_palette_tests.blood#thread and draft selection pass generic registration and side chat through"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ThreadSlashCommands.test.tsx": {
+        "digest": "20360c308cc3823d78b21fd5076ca3796051cea9c07a4decd85e98d4cf76d304",
+        "cases": [22]
+      },
+      "src/renderer/components/providers/providerSlashCommands.test.ts": {
+        "digest": "9336f08e8ab68c4696285e31fccdb3dc35ecfabd016b3d5a50dc2de5ec0a3aaa",
+        "cases": [6]
+      }
+    }
+  },
+  "m3a-harvest-e-composer-mentions": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/composer_mentions.blood"],
+    "checks": [
+      "packages/state/composer_mentions_tests.blood#the current worktree's threads come first, then other worktrees, then the newest",
+      "packages/state/composer_mentions_tests.blood#threads are offered only while the agent can read them",
+      "packages/state/composer_mentions_tests.blood#files are searched after a pause and a late answer never replaces a newer query",
+      "packages/state/composer_mentions_tests.blood#picking writes the token an agent reads and returns its typed reference"
+    ],
+    "suites": {
+      "src/renderer/components/composer/useThreadMentionItems.test.tsx": {
+        "digest": "0bd4102870dcedee1db22a37cc94fc10e2eca7a506b1d968620c6f860621ebee",
+        "cases": [6, 10]
+      },
+      "src/renderer/commands/useEverythingFileSearch.test.tsx": {
+        "digest": "2067481368f397989db48633526b6603d1cb125ff38e19f25b78baf0b063cbff",
+        "cases": [2]
+      },
+      "src/renderer/components/composer/MentionInput.test.ts": {
+        "digest": "0ea4a9c36dedf15c3e6d0ada2d951c7df36a78ca2b270db8553cc75430765c8e",
+        "cases": [18]
+      }
+    }
+  },
+  "m3a-harvest-e-pullreq-checkout": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pullreq_checkout.blood",
+      "packages/state/pullreq_checkout.blood"
+    ],
+    "checks": [
+      "packages/state/pullreq_checkout_tests.blood#pullreq checkout fetches branches, refuses mismatched tips and reads live status before switching",
+      "packages/state/pullreq_checkout_tests.blood#pullreq checkout only publishes a switch after the authoritative branch matches",
+      "packages/state/pullreq_checkout_tests.blood#pullreq new worktrees reuse local branches and select only the created path on the same review",
+      "packages/state/pullreq_checkout_tests.blood#pullreq checkout binds an existing worktree and refuses a superseded project or a failed fetch"
+    ],
+    "suites": {
+      "src/renderer/views/PullRequestsOverlay/detail/header/usePrCheckout.test.tsx": {
+        "digest": "b6780523e4d48ce0a6b51ce29ae3ec51b17648e7bda27f77c408da0544f6c475",
+        "cases": [1, 9, 10, 11, 12, 13, 14, 15, 17, 21, 22, 23, 26, 27]
+      }
+    }
+  },
+  "m3a-harvest-e-find-index-cursor": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/find_index_cursor.blood"],
+    "checks": [
+      "packages/state/find_index_cursor_tests.blood#find browser session resets a new tab, preserves case, scopes results and closes only its owner",
+      "packages/state/find_index_cursor_tests.blood#find browser stale ownership hides and clears only the owning tab session"
+    ],
+    "suites": {
+      "src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserFindBar.test.tsx": {
+        "digest": "efb8d01175ce74405bc1a72938747fe3fc53358b5b88ab294f68c8e4847973f5",
+        "cases": [4, 6]
+      }
+    }
+  },
+  "m3a-harvest-e-thread-menu": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/ui_app/thread_menu.blood"],
+    "checks": [
+      "packages/ui_app/thread_menu_tests.blood#an unloaded conversation cannot be unloaded again and says why"
+    ],
+    "suites": {
+      "src/renderer/views/MainView/parts/Sidebar/parts/SortableThreadItem/SortableThreadItem.test.tsx": {
+        "digest": "21922c92b9f00f434052244f52e57d498044597e48051efe6535e9e804d42e49",
+        "cases": [17]
+      }
+    }
+  },
+  "m3a-harvest-e-draft-checkout": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/ui_app/draft_checkout.blood"],
+    "checks": [
+      "packages/ui_app/draft_checkout_tests.blood#a draft in an existing worktree adds none and keeps its branch"
+    ],
+    "suites": {
+      "src/renderer/app.test.tsx": {
+        "digest": "45ce07fd912fdf8e0b485b828804035641ebb3612b238544a24bf2183ba8cde4",
+        "cases": [39]
+      }
+    }
+  },
+  "m3a-harvest-e-side-list": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/ui_app/side_list.blood"],
+    "checks": [
+      "packages/ui_app/side_list_tests.blood#deleting a worktree asks once, names what goes and sends one command"
+    ],
+    "suites": {
+      "src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.test.tsx": {
+        "digest": "0ced43aea0f49b8e76d0f1cca8783d925101025e2679ccc0ac8efa5c4a4c5b7c",
+        "cases": [7]
+      }
+    }
+  },
+  "m3a-harvest-f-sidebar-memory": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/protocol/sidebar_memory.blood"],
+    "checks": [
+      "packages/protocol/sidebar_memory_tests.blood#sidebar memory: ui v1 preferences encode exact partialized envelope and round-trip",
+      "packages/protocol/sidebar_memory_tests.blood#sidebar memory: ui v1 parse tolerates additive omissions and rejects malformed or future versions"
+    ],
+    "suites": {
+      "src/renderer/state/sidebarUiStore.test.ts": {
+        "digest": "b73b22d1b48615166ce2c8de24e6e58375be930ddf3655588b2a67a50fc3e60a",
+        "cases": [1, 2, 4, 5, 6, 7]
+      }
+    }
+  },
+  "m3a-harvest-f-checkpoint-revert": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/checkpoint_revert.blood"],
+    "checks": [
+      "packages/state/checkpoint_revert_tests.blood#every row's cached answer matches the revert target"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/checkpointRevertIdentity.test.ts": {
+        "digest": "d1be40ff27df6c2df2882abc9e9bdabedc3f6b6875a0e397398172bf4e0be599",
+        "cases": [5, 8]
+      }
+    }
+  },
+  "m3a-harvest-f-call-titles": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/call_titles.blood", "packages/state/call_titles_open.blood"],
+    "checks": [
+      "packages/state/call_titles_tests.blood#raw tool names are titled from their arguments",
+      "packages/state/call_titles_tests.blood#open protocol calls use their kind, locations and sentence",
+      "packages/state/call_titles_tests.blood#a delegated run says whose it is and whether it continues"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/toolDisplay.test.ts": {
+        "digest": "173b04009f5d43b97d1eb26bf9d28234869285f17e583275eb059da5c5c6d40e",
+        "cases": [2, 8, 9, 10, 11, 12, 15]
+      }
+    }
+  },
+  "m3a-harvest-f-mention-results": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/protocol/mention_results.blood"],
+    "checks": [
+      "packages/protocol/mention_results_tests.blood#plugins and servers match by the start of a name or alias and stay ahead of files",
+      "packages/protocol/mention_results_tests.blood#threads match anywhere in a title, stop at five, and an empty query shows three",
+      "packages/protocol/mention_results_tests.blood#a project name finds its threads and equal titles are told apart",
+      "packages/protocol/mention_results_tests.blood#a short hexadecimal query never matches raw thread ids",
+      "packages/protocol/mention_results_tests.blood#whole words rank before word starts and before matches inside a word"
+    ],
+    "suites": {
+      "src/renderer/components/composer/MentionInput.test.ts": {
+        "digest": "0ea4a9c36dedf15c3e6d0ada2d951c7df36a78ca2b270db8553cc75430765c8e",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15, 16]
+      }
+    }
+  },
+  "m3a-harvest-f-composer-commands": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/ui_app/composer_commands.blood"],
+    "checks": [
+      "packages/ui_app/composer_commands_tests.blood#slash opens the command list above the prompt and the keyboard runs it",
+      "packages/ui_app/composer_commands_tests.blood#keyboard movement scrolls the active command into a short window"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ThreadSlashCommands.test.tsx": {
+        "digest": "20360c308cc3823d78b21fd5076ca3796051cea9c07a4decd85e98d4cf76d304",
+        "cases": [3]
+      }
+    }
+  },
+  "m3a-harvest-f-composer-bubbles": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/ui_app/composer_bubbles.blood"],
+    "checks": [
+      "packages/ui_app/composer_bubbles_tests.blood#the scroll button leaves the row when a pill reaches it"
+    ],
+    "suites": {
+      "src/renderer/components/thread/composerBubbleRowGeometry.test.ts": {
+        "digest": "5bc3c9aa624aa13b81e0200c832225b06d06dbad64be4aabf252e582536274ba",
+        "cases": [1, 2, 3, 4, 6]
       }
     }
   }

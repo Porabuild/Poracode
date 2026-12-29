@@ -62,31 +62,7 @@ impl ui.App<Msg> for Model {
             }
             return
         }
-        let small = compact(s.surface, v.width())
-        let w = std.f32.clamp(v.width() - 48.0, 120.0, 460.0)
-        hero.page(mut v, "page", t) { mut v =>
-            v.col("pair", ui.Box { w: .Fixed(w), gap: 32.0, align: .Center }) { mut v =>
-                app_icon(mut v)
-                v.col("brand", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
-                    wordmark(mut v, t, if small { 28.0 } else { 48.0 })
-                    hero.text(mut v, "sync", s.catalog.text("Pair with Poracode on your desktop to sync threads, projects, and settings."), t,
-                        hero.Text { size: 14.0, line_height: 24.0, width: .Fixed(std.f32.min(w, 384.0)), muted: true, align: .Center })
-                }
-                if small && !s.manual {
-                    app_button(s,mut v, "manual", s.catalog.text("Other ways to connect"), t, hero.Button { variant: .Secondary, full_width: true }, Msg.Manual)
-                } else {
-                    v.row("link", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                        let busy = s.connection.phase == .Discovering || s.connection.phase == .Pairing
-                        app_input(s,mut v, "url", s.catalog.text("Paste pairing URL…"), s.link, t, hero.Input { size: .Lg, invalid: s.invalid, disabled: busy }) { move value => .EditLink(move value) }
-                        app_button(s,mut v, "connect", if busy { s.catalog.text("Pairing…") } else { s.catalog.text("Connect") }, t, hero.Button { size: .Lg, variant: .Tertiary, disabled: s.link.trim_view().is_empty(), pending: busy }, Msg.Connect)
-                    }
-                    if s.invalid { hero.field_error(mut v, "error", s.catalog.text("Enter the pairing URL shown on your desktop."), t) }
-                    else if s.connection.phase == .Refused { hero.field_error(mut v, "error", s.catalog.text("Connection failed."), t) }
-                }
-                hero.text(mut v, "help", s.catalog.text("Open Settings → Remote Access in Poracode on your desktop, then copy the pairing URL shown there."), t,
-                    hero.Text { size: 12.0, line_height: 20.0, width: .Fixed(std.f32.min(w, 384.0)), muted: true, align: .Center })
-            }
-        }
+        pairing_screen(s, mut v)
     }
 
     fn on(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
@@ -102,34 +78,34 @@ priv fn Model.respond(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if s.surface==.Browser && s.push.visible && !(msg is .Notify {..}) {return}
     if s.quick_drawing && (s.quick.session.pending_form.is_some() || s.quick.session.phase==.Closing)
         && !(msg is .Quick {..}) {return}
-    if msg is .Thread {..} | .Home | .Settings | .NewThread | .Project {..} | .Dismiss {
+    if msg is .Thread {..} | .Home | .Settings | .OpenSettingsSection {..} | .NewThread | .Project {..} | .Dismiss {
         s.project_context=ProjectContext {}
     }
-    if msg is .Thread {..} | .Home | .Settings | .NewThread {s.hovered_answer=ui.Id.none()}
-    if msg is .Thread {..} | .Home | .Settings | .NewThread | .Sidebar | .ExpandRail |
+    if msg is .Thread {..} | .Home | .Settings | .OpenSettingsSection {..} | .NewThread {s.hovered_answer=ui.Id.none()}
+    if msg is .Thread {..} | .Home | .Settings | .OpenSettingsSection {..} | .NewThread | .Sidebar | .ExpandRail |
         .Navigate {..} | .ToggleTerminal | .Git {..} | .AddProject | .Dismiss {s.cancel_rail_hint()}
-    if s.panel_menu.open && (msg is .Thread {..} | .Home | .Settings | .NewThread | .ToggleTerminal |
+    if s.panel_menu.open && (msg is .Thread {..} | .Home | .Settings | .OpenSettingsSection {..} | .NewThread | .ToggleTerminal |
         .ToggleFiles | .Git {..} | .Browser {..} | .Ports {..} | .UsageRail {..} | .ResizePanel {..} | .SideChat {..} | .Dismiss) {
         s.panel_menu.open=false
     }
-    if s.deferred_thread.is_some() && (msg is .Home | .Settings | .NewThread | .Project {..} |
+    if s.deferred_thread.is_some() && (msg is .Home | .Settings | .OpenSettingsSection {..} | .NewThread | .Project {..} |
         .Edit {..} | .ToggleFiles | .ToggleTerminal | .Git {..} | .Navigate {..} | .Show {..} |
         .SidebarLink {..} | .Dismiss | .OpenFolder | .AddProject | .Submit) {s.deferred_thread=.None}
-    if s.explorer.session.active() && (msg is .Thread { .. } | .Home | .Settings | .NewThread) {
+    if s.explorer.session.active() && (msg is .Thread { .. } | .Home | .Settings | .OpenSettingsSection { .. } | .NewThread) {
         s.editor_action(.Back {small:false})
         if s.explorer.session.active() {return}
     }
-    if s.gh_actions.open && (msg is .Thread { .. } | .Home | .Settings | .NewThread | .ToggleTerminal | .ToggleFiles | .Git { .. }) {
+    if s.gh_actions.open && (msg is .Thread { .. } | .Home | .Settings | .OpenSettingsSection { .. } | .NewThread | .ToggleTerminal | .ToggleFiles | .Git { .. }) {
         s.close_gh_actions()
     }
     if s.workflow.open && !(msg is .Workflow { .. }) &&
-        (msg is .Thread { .. } | .Home | .Settings | .NewThread | .ToggleTerminal | .ToggleFiles | .Git { .. }) {
+        (msg is .Thread { .. } | .Home | .Settings | .OpenSettingsSection { .. } | .NewThread | .ToggleTerminal | .ToggleFiles | .Git { .. }) {
         s.workflow_action(.Close)
     }
-    if s.ports.open && !s.quick_drawing && (msg is .UsageRail {..} | .Settings | .Home | .ToggleFiles | .Git {..} | .ToggleTerminal) {
+    if s.ports.open && !s.quick_drawing && (msg is .UsageRail {..} | .Settings | .OpenSettingsSection {..} | .Home | .ToggleFiles | .Git {..} | .ToggleTerminal) {
         s.ports.close(mut s.connection)
     }
-    if msg is .Home | .Settings | .Thread {..} | .NewThread | .Project {..} {
+    if msg is .Home | .Settings | .OpenSettingsSection {..} | .Thread {..} | .NewThread | .Project {..} {
         s.command_origin=""
         let _=s.release_panel_scope()
         s.close_conversation_tools()
@@ -145,7 +121,7 @@ priv fn Model.respond(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         s.close_conversation_tools()
         if s.side_chat_open() { let actions = s.side_chat.actions.view_of_mut(); state.side_chat_close_all_panels(mut actions[0].panels) }
     }
-    if s.browser.requested && (msg is .Settings | .ToggleFiles | .Git {..} | .UsageRail {..} |
+    if s.browser.requested && (msg is .Settings | .OpenSettingsSection {..} | .ToggleFiles | .Git {..} | .UsageRail {..} |
         .Ports {..} | .Workflow {..} | .TerminalHub(.ToggleGlobal) | .ToggleTerminal |
         .TerminalHub(.OpenNewTab { .. }) | .TerminalHub(.RunProjectAction { .. })) {
         s.browser.close(mut s.connection)
@@ -224,7 +200,9 @@ priv fn Model.respond(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Files(action) => s.file_action(action)
         .Fork(action) => s.fork_action(action)
         .Prompt {action} => s.prompt_action(action,mut cmds)
-        .Manual => s.manual = true
+        .Manual => s.pair_screen(.Manual)
+        .PairScreen(action) => s.pair_screen(action)
+        .WelcomeGlow { x, y } => { s.glow_x = x; s.glow_y = y }
         .ToggleTerminal => {
             s.close_navigation()
             if s.terminal_open {s.terminal_open=false}
@@ -529,6 +507,7 @@ priv fn Model.respond(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.title = "Home"
         }
         .Settings => s.open_options("general",false)
+        .OpenSettingsSection { section } => s.open_options(section,true)
         .Project(i) => {
             if i < s.connection.workspace.projects.len() {
                 let id = s.connection.workspace.projects[i].id.clone()
@@ -539,8 +518,11 @@ priv fn Model.respond(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Thread(i) => { if s.hold.fired { s.hold = Hold {} } else { s.open_chat(i) } }
         .RecentChat(forward) => { if s.recent_chat(forward) is .Some(i) { s.open_chat(i) } }
         .EditLink(value) => {
-            s.invalid = false
-            s.link = value.clone()
+            if state.pairing_available(s.connection) && value.len() <= 16384 {
+                s.pairing.edited()
+                s.invalid = false
+                s.link = value.clone()
+            }
         }
         .PanelMore(event)=>s.panel_menu_event(event,mut cmds)
         .ResizePanel(event)=>s.panel_split.update(event)
@@ -552,21 +534,7 @@ priv fn Model.respond(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Connect => {
             if s.connection.can_resume_session() {return}
-            if s.connection.phase != .Disconnected && s.connection.phase != .Refused { return }
-            let link = protocol.parse_pairing(s.link) catch {
-                protocol.InvalidLink { .. } => {
-                    s.invalid = true
-                    return
-                }
-            }
-            s.connection.start(move link, if s.surface == .Desktop { "desktop" } else { "browser" }) catch {
-                protocol.Rejection.Invalid | protocol.Rejection.Scopes | protocol.Rejection.Grant |
-                protocol.Rejection.Limit | protocol.Rejection.Version | protocol.Rejection.Stale | protocol.Rejection.Transport => {
-                    s.invalid = true
-                    return
-                }
-            }
-            s.link = ""
+            s.pair_submit()
         }
     }
     s.sync_mobile()

@@ -211,3 +211,19 @@ body {
     display: none;
   }
 }
+
+.pair-preview {
+  position: fixed;
+  pointer-events: none;
+  object-fit: cover;
+  border-radius: 21px;
+  z-index: 4;
+}
+
+.qr-photo-input {
+  position: fixed;
+  inset: auto auto 0 0;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+}

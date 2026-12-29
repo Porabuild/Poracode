@@ -418,6 +418,52 @@ pub fn device_vision_set_stream_active(
     changed
 }
 
+priv fn dv_from_protocol(value: protocol.Vision) -> Option<DeviceVision> {
+    if value.version != DEVICE_VISION_VERSION { return .None }
+    if value.stream_version is .Some(sv) && sv != DEVICE_VISION_STREAM_VERSION { return .None }
+    if value.source != "browser" && value.source != "chrome" && value.source != "computer" { return .None }
+    if value.tool_name.len() > 256 { return .None }
+    if value.status != "running" && value.status != "idle" && value.status != "error" { return .None }
+    if !std.f64.is_finite(value.updated_at) { return .None }
+    if value.target is .Some(text) && text.len() > 8192 { return .None }
+    if value.image is .Some(picture) && !dv_image_valid(picture) { return .None }
+    if value.captured_at is .Some(ts) && !std.f64.is_finite(ts) { return .None }
+    .Some(DeviceVision {
+        version: value.version,
+        stream_version: value.stream_version,
+        source: value.source.clone(),
+        tool_name: value.tool_name.clone(),
+        status: value.status.clone(),
+        updated_at: value.updated_at,
+        target: value.target.clone(),
+        image: value.image.clone(),
+        captured_at: value.captured_at,
+    })
+}
+
+/// Apply one typed stream snapshot without re-encoding JSON. Null clears
+/// immediately even after detach (for grace expiry); non-null frames still
+/// require an active stream and matching thread authority.
+pub fn device_vision_apply_value(
+    mut v: DeviceVisionState,
+    mut c: Connection,
+    thread_id: str,
+    vision: Option<protocol.Vision>,
+    now_ms: u64,
+) -> bool {
+    if !v.visible || v.thread_id != thread_id { return false }
+    if !v.stream_active && vision is .Some(_) { return false }
+    let authority = devices_surface_authority(c, thread_id)
+    if !dv_authority_same(v.authority, authority) { return false }
+    match vision {
+        .None => dv_accept(mut v, .None, now_ms)
+        .Some(value) => {
+            let .Some(mapped) = dv_from_protocol(value) else { return dv_miss(mut v, now_ms) }
+            dv_accept(mut v, .Some(mapped), now_ms)
+        }
+    }
+}
+
 /// Apply one pushed stream frame, fenced to the exact thread and host epoch.
 pub fn device_vision_apply_frame(
     mut v: DeviceVisionState,

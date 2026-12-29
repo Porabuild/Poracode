@@ -10,6 +10,11 @@ pub struct AgentVisionUi {
     pub status_text: str = "",
     pub cached_revision: u64 = 0,
     pub revision: u64 = 0,
+    pub stream_token: u64 = 0,
+    pub stream_updates: u64 = 0,
+    pub stream_thread: str = "",
+    pub stream_host: str = "",
+    pub stream_epoch: u64 = 0,
 }
 
 @derive(Copy)
@@ -20,6 +25,14 @@ pub enum VisionAction {
 }
 
 pub fn vision_ui_new() -> AgentVisionUi { AgentVisionUi {} }
+
+priv fn Model.vision_clear_stream(mut s: Model) {
+    s.vision.stream_token = 0
+    s.vision.stream_updates = 0
+    s.vision.stream_thread = ""
+    s.vision.stream_host = ""
+    s.vision.stream_epoch = 0
+}
 
 pub fn Model.vision_visible(s: Model) -> bool {
     s.page==.Conversation && s.thread_docks.panel=="thread-info" &&
@@ -35,14 +48,48 @@ pub fn Model.vision_deadline(s: Model) -> u64 {
 }
 
 pub fn Model.reconcile_vision(mut s: Model) {
-    let thread = if s.vision_visible() { s.connection.timeline.thread.clone() } else { "" }
     let visible = s.vision_visible()
+    let thread = if visible { s.connection.timeline.thread.clone() } else { "" }
+    let host = if visible { s.connection.host_id.clone() } else { "" }
+    let epoch = if visible { s.connection.epoch } else { 0 }
     let preview = !s.vision.collapsed
     let now = s.connection.clock()
     let _ = state.device_vision_sync(
         mut s.vision.state, mut s.connection, thread, visible, preview, now,
     )
+    let stale_owner = !visible || s.vision.stream_thread != thread ||
+        s.vision.stream_host != host || s.vision.stream_epoch != epoch
+    if stale_owner && s.vision.stream_token != 0 {
+        let token = s.vision.stream_token
+        s.vision_clear_stream()
+        let _ = s.connection.unsubscribe_vision(token)
+    }
     if visible {
+        if s.vision.stream_token != 0 && s.connection.vision_snapshot(s.vision.stream_token).is_none() {
+            s.vision_clear_stream()
+        }
+        if s.vision.stream_token == 0 {
+            let token = s.connection.subscribe_vision(thread)
+            if token != 0 {
+                s.vision.stream_token = token
+                s.vision.stream_thread = thread.clone()
+                s.vision.stream_host = move host
+                s.vision.stream_epoch = epoch
+                s.vision.stream_updates = if s.connection.vision_snapshot(token) is .Some(snap) { snap.updates } else { 0 }
+            }
+        }
+        let listening = s.vision.stream_token != 0 && s.connection.vision_listening(s.vision.stream_token)
+        let _ = state.device_vision_set_stream_active(mut s.vision.state, thread, listening, now)
+        if s.vision.stream_token != 0 && s.connection.vision_snapshot(s.vision.stream_token) is .Some(snap) {
+            if snap.updates != s.vision.stream_updates {
+                s.vision.stream_updates = snap.updates
+                if listening || snap.vision.is_none() {
+                    let _ = state.device_vision_apply_value(
+                        mut s.vision.state, mut s.connection, thread, snap.vision, now,
+                    )
+                }
+            }
+        }
         let _ = state.device_vision_tick(mut s.vision.state, mut s.connection, now)
     } else if s.vision.preview_open {
         s.vision.preview_open = false

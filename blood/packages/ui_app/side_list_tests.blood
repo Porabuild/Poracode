@@ -182,6 +182,45 @@ test "the arrangement survives a restart and a damaged file is ignored" {
     assert next.side.grouped && next.mobile_sort == .Created && !next.sidebar
     assert next.side.collapsed_projects.get_cloned("p1") == .Some(true) && next.mobile_ui.flat_filter == .Some(["p2"])
     assert !next.side_memory_changed() && !next.restore_side_memory("{\"version\":2}")
+    assert next.side.writes_blocked
+    let kept_written = next.side.written.clone()
+    next.side.collapsed_projects.insert("p2", true)
+    next.lay_out_side_list(false)
+    assert !next.side_memory_changed() && next.side_memory_snapshot().is_empty()
+    assert next.side.written == kept_written
+}
+
+test "pinned workflows persist across restarts and host resets while future overlays block writes" {
+    let model = provide { std.sys.Host } { sl_model(.Desktop)? }
+    model.gh_actions.project = "p1"
+    model.update_gh_actions(.TogglePin { id: 11 })
+    model.update_gh_actions(.TogglePin { id: 22 })
+    assert model.side_memory_changed()
+    let saved = model.side_memory_snapshot()
+    assert saved.contains(r#""pinnedGitHubWorkflows":{"p1":[11,22]}"#)
+    let next = provide { std.sys.Host } { sl_model(.Desktop)? }
+    assert next.restore_side_memory(saved)
+    assert next.gh_actions.pins_map().get_cloned("p1") == .Some([11u64, 22u64])
+    // Switching hosts or disconnecting resets transient state without losing device-local pins.
+    next.gh_actions.host = "other-host"
+    next.gh_actions.update(mut next.connection)
+    assert next.gh_actions.pins_map().get_cloned("p1") == .Some([11u64, 22u64])
+    next.connection.phase = .Disconnected
+    next.gh_actions.update(mut next.connection)
+    assert next.gh_actions.pins_map().get_cloned("p1") == .Some([11u64, 22u64])
+    // Future overlay schema versions block subsequent writes without replacing the written baseline.
+    let ov_ver = provide { std.sys.Host } { sl_model(.Desktop)? }
+    let prev = ov_ver.side.written.clone()
+    assert !ov_ver.restore_side_memory(r#"{"version":1,"overlayVersion":3}"#)
+    assert ov_ver.side.writes_blocked && ov_ver.side.written == prev
+    ov_ver.gh_actions.project = "p1"
+    ov_ver.update_gh_actions(.TogglePin { id: 9 })
+    assert !ov_ver.side_memory_changed() && ov_ver.side_memory_snapshot().is_empty()
+    let ov_obj = provide { std.sys.Host } { sl_model(.Desktop)? }
+    assert !ov_obj.restore_side_memory(r#"{"version":1,"overlay":{"version":3}}"#)
+    assert ov_obj.side.writes_blocked
+    ov_obj.side_changed()
+    assert !ov_obj.side_memory_changed() && ov_obj.side_memory_snapshot().is_empty()
 }
 
 test "the project filter toggles projects without closing and names what is shown" {

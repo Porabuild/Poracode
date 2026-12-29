@@ -112,3 +112,56 @@ test "negotiating the mirror puts Browser between search and the local desktop t
         }
     }
 }
+
+test "remote access button tracks local backend and shortcut pin across expanded footer, compact footer, and collapsed rail" {
+    let model=provide {std.sys.Host} {ready_model(.Desktop)?}
+    model.managed=true
+    model.reconcile()
+    assert model.directory.index("remoteAccess").is_some()
+    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    h.redraw()
+    let expanded="surface/workspace/sidebar/settings-row/remote-access/action"
+    assert h.find(expanded).is_some()
+    assert h.find("surface/workspace/sidebar/settings-row/settings/action").is_some()
+    assert h.click(expanded)
+    h.redraw()
+    assert h.model.page==.Settings && h.model.directory.active=="remoteAccess"
+    h.model.page=.Home
+    h.redraw()
+    // Compact footer includes Remote Access next to Settings.
+    assert h.click("surface/workspace/sidebar/bottom/collapse/action")
+    h.redraw()
+    assert h.find("surface/workspace/sidebar/footer/remote-access/action").is_some()
+    assert h.click("surface/workspace/sidebar/footer/remote-access/action")
+    h.redraw()
+    assert h.model.page==.Settings && h.model.directory.active=="remoteAccess"
+    h.model.page=.Home
+    h.redraw()
+    assert h.click("surface/workspace/sidebar/footer/expand/action")
+    h.redraw()
+    assert !h.model.workspaces_ui.footer_compact
+    // Collapsed rail places Remote Access in middle items without Add Project.
+    h.input(.Resize {width:820.0,height:800.0})
+    h.redraw()
+    assert h.find("surface/workspace/sidebar/remote-access/action").is_some()
+    assert h.find("surface/workspace/sidebar/add/action").is_none()
+    assert h.click("surface/workspace/sidebar/remote-access/action")
+    h.redraw()
+    assert h.model.page==.Settings && h.model.directory.active=="remoteAccess"
+    // Pinning settings:remoteAccess suppresses the duplicate icon button.
+    h.model.page=.Home
+    assert h.model.prefs.accept_local(r#"{"sidebarShortcutOrder":["settings:remoteAccess"],"sidebarHiddenShortcuts":[]}"#)
+    h.model.reconcile()
+    h.input(.Resize {width:1280.0,height:800.0})
+    h.redraw()
+    assert h.find(expanded).is_none()
+    assert h.find("surface/workspace/sidebar/settings/action").is_some()
+    // Remote / browser clients never show Remote Access.
+    let web=provide {std.sys.Host} {ready_model(.Browser)?}
+    web.managed=false
+    web.reconcile()
+    let hw=hero.scene.Harness.open<Model,Msg>(move web,1280.0,800.0,true)
+    hw.redraw()
+    assert hw.find(expanded).is_none()
+    assert hw.find("surface/workspace/sidebar/settings/action").is_some()
+}

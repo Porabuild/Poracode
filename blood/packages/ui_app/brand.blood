@@ -29,6 +29,30 @@ pub fn app_icon(mut v: ui.View<Msg>) {
 pub fn wordmark(mut v: ui.View<Msg>, t: hero.theme.Theme, size: f32) {
     let diameter = size * 0.18
     let dot = v.style(ui.Style { bg: .Some(hero.ink(t.accent)), radius: diameter })
+    if size >= 28.0 {
+        let line = size * (if size == 28.0 { 1.25 } else { 1.15 })
+        let face = ui.Font { size_pt: size, line_height: line, trim_line_height: false,
+            explicit_face: true, face: ui.FACE_BOLD, letter_spacing: -size * 0.025 }
+        let style = ui.Style { color: .Some(hero.ink(t.foreground)), font: face, skip_text_measure: true }
+        // A wordmark is a single heading for assistive technology. Its
+        // painted fragments have different font weights and no spoken gap.
+        v.stack("title", ui.Box { w: .Fixed(size * 4.8), h: .Fixed(line) }) { mut v =>
+            v.text_box("heading", "Poracode", .Fill, .Fill, v.style(ui.Style {
+                color: .Some(ui.Color.clear()), skip_text_measure: true
+            }))
+            v.describe_heading()
+            v.row("art", ui.Box { w: .Hug, h: .Fixed(line), align: .Center }) { mut v =>
+                v.decorative()
+                v.text_box("name", "Pora", .Fixed(size * 2.15), .Fixed(line), v.style(style))
+                v.col("separator", ui.Box { w: .Fixed(size * 0.37), h: .Fixed(size), pad: ui.Insets { top: size * 0.735, left: size * 0.13 } }) { mut v =>
+                    v.col("dot", ui.Box { w: .Fixed(diameter), h: .Fixed(diameter), style: dot }) { mut _v => () }
+                }
+                let suffix = ui.Font { face: ui.FACE_SEMIBOLD, ..face }
+                v.text_box("suffix", "code", .Fixed(size * 2.28), .Fixed(line), v.style(ui.Style { font: suffix, ..style }))
+            }
+        }
+        return
+    }
     v.row("title", ui.Box { w: .Hug, align: .Center }) { mut v =>
         hero.text(mut v, "name", "Pora", t, hero.Text { face: ui.FACE_BOLD, width: .Fixed(size * 2.25), align: .Right, size })
         v.col("separator", ui.Box { w: .Fixed(size * 0.37), h: .Fixed(size), align: .Center, pad: ui.Insets { top: size * 0.68 } }) { mut v =>

@@ -1,0 +1,98 @@
+namespace ui_app
+
+/// The sign-in surface has its own dark background, independent of the
+/// workspace. Respect an explicitly chosen palette on both platforms.
+fn pair_background_theme(s:Model) -> hero.theme.Theme {
+    let t=s.theme
+    if s.appearance.preset!=protocol.DEFAULT_THEME_ID {return t}
+    let p=default_paint(t.is_dark())
+    if t.is_dark() {
+        return hero.theme.Theme {
+            background:hero.core.rgba32(p.black),surface:hero.core.rgba32(p.surface_secondary)
+            surface_secondary:hero.core.rgba32(p.surface_secondary),default:hero.core.rgba32(p.surface)
+            muted:hero.core.rgba32(p.muted),..t
+        }
+    }
+    hero.theme.Theme {background:hero.core.rgba32(p.background),default:hero.core.rgba32(p.surface),
+        surface_secondary:hero.core.rgba32(p.content_background),..t}
+}
+
+// Decorative sample code only. Never read or echo a workspace document
+// or a device credential in the unpaired state.
+priv fn wallpaper(row:u64) -> str {
+    match row%16 {
+        0=>r#"import { startTransition, useEffect, useState } from "react";"#
+        1=>r#"import { invokeAgent, type AgentStatus } from "@poracode/agents";"#
+        2=>r#"import { PTYSession } from "@/shared/pty";"#
+        3=>r#"import { useAppStore } from "@/renderer/state/appStore";"#
+        4=>r#"import { readBridge } from "@/renderer/bridge";"#
+        5=>r#"import { parseUnifiedDiff } from "@/shared/lineUnifiedDiff";"#
+        7=>"export interface OrchestratorProps {"
+        8=>"  projectId: string;"
+        9=>"  initialPrompt?: string;"
+        10=>"}"
+        12=>"async function connect(endpoint: URL) {"
+        13=>"  const session = await workspace.open(endpoint);"
+        14=>"  return session.subscribe(onChange);"
+        15=>"}"
+        _=>""
+    }
+}
+
+priv fn glow_line(mut v:ui.View<Msg>,t:hero.theme.Theme,text:str,start:u64,limit:u64,x:f32,y:f32) {
+    let index=start
+    while index<limit {
+        let end=std.num.min(index+4u64,limit)
+        let dx=(index-start).to_f32()*7.2+14.4-x
+        let strength=1.0-std.f32.sqrt(dx*dx+y*y)/200.0
+        let width=(end-index).to_f32()*7.2
+        v.col_ix(index,ui.Box {w:.Fixed(width),h:.Fixed(18.0)}) {mut v=>
+            if strength>0.0 {
+                let ink=control_tint(t.background,t.foreground,strength.to_f64()*0.4)
+                let style=ui.Style {color:.Some(hero.ink(ink)),skip_text_measure:true,
+                    font:ui.Font {size_pt:12.0,line_height:18.0,face:ui.FACE_MONO,explicit_face:true}}
+                v.text_box("sample",text[index..end],.Fixed(width),.Fixed(18.0),v.style(style))
+            }
+        }
+        index=end
+    }
+}
+
+/// Draw only rows touched by the pointer mask. Input drives the light,
+/// so no background timer or continuous redraw is needed.
+fn welcome_background(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+    let start=control_tint(t.background,t.surface_secondary,0.70)
+    let paint=ui.Style {gradient:.Some(ui.Gradient {from:hero.ink(start),to:hero.ink(t.background),vertical:true}),
+        blocks_input:false}
+    v.col("wash",ui.Box {h:.Fixed(v.height()*0.58),style:v.style(paint)}) {mut v=>v.decorative()}
+    if s.glow_x<0.0 || s.glow_y<0.0 || s.pairing.panel!=.Start {return}
+    let wide=std.f32.max(1.0,v.width()-64.0)
+    let columns=std.f32.max(1.0,std.f32.floor((wide+48.0)/548.0))
+    let width=(wide+48.0)/columns-48.0
+    let cells=std.num.max(1u64,(width/7.2).to_u64())
+    let rows=std.num.min(256u64,std.f32.max(0.0,(v.height()-64.0)/18.0).to_u64())
+    v.row("code",ui.Box {h:.Fill,pad:ui.Insets.all(32.0),gap:48.0,
+        style:v.style(ui.Style {clip_children:true,blocks_input:false})}) {mut v=>
+        v.decorative()
+        let number=0u64
+        let first=0u64
+        for column in 0..std.num.min(16u64,columns.to_u64()) {
+            let px=s.glow_x-32.0-column.to_f32()*(width+48.0)
+            v.col_ix(column,ui.Box {w:.Fixed(width),h:.Fill}) {mut v=>
+                let top=0.0f32
+                for row in 0..rows {
+                    let source=wallpaper(number)
+                    let end=std.num.min(first+cells,source.len())
+                    let dy=41.0+row.to_f32()*18.0-s.glow_y
+                    if std.f32.abs(dy)<200.0 && px>(-200.0) && px<width+200.0 && end>first {
+                        v.row_ix(row,ui.Box {h:.Fixed(top+18.0),pad:ui.Insets {top}}) {mut v=>
+                            glow_line(mut v,t,source,first,end,px,dy)
+                        }
+                        top=0.0
+                    } else {top+=18.0}
+                    if end==source.len() {number+=1;first=0} else {first=end}
+                }
+            }
+        }
+    }
+}

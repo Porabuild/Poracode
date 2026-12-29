@@ -77,9 +77,9 @@
         "1": ["binding"],
         "2": ["binding"],
         "4": ["binding"],
-        "6": ["terminal-frames", "legacy-and-current-v3"],
-        "7": ["terminal-frames", "legacy-and-current-v3"],
-        "5": ["runtime-core", "legacy-and-current-v3"],
+        "6": ["terminal-frames"],
+        "7": ["terminal-frames"],
+        "5": ["runtime-core"],
         "3": ["ownership-usage-contract"],
         "8": ["legacy-and-current-v3"],
         "9": ["legacy-and-current-v3"]
@@ -2786,18 +2786,18 @@
         "14": ["client-login-session-2", "m2c2-harvest-c-login-session"],
         "15": ["client-login-session-2", "m2c2-harvest-c-login-session"],
         "16": ["client-login-session-2", "m2c2-harvest-c-login-session"],
-        "17": ["client-login-session-2"],
-        "20": ["client-login-session-2"],
-        "21": ["client-login-session-2"],
-        "22": ["client-login-session-2"],
-        "23": ["client-login-session-2"],
-        "24": ["client-login-session-2"],
-        "25": ["client-login-session-2"],
-        "26": ["client-login-session-2"],
-        "27": ["client-login-session-2"],
-        "28": ["client-login-session-2"]
+        "17": ["client-login-session-2", "m3a-harvest-d-login-session-install"],
+        "20": ["client-login-session-2", "m3a-harvest-d-login-session-install"],
+        "21": ["client-login-session-2", "m3a-harvest-d-login-session-install"],
+        "22": ["client-login-session-2", "m3a-harvest-d-login-session-install"],
+        "23": ["client-login-session-2", "m3a-harvest-d-login-session-install"],
+        "24": ["client-login-session-2", "m3a-harvest-d-login-session-install"],
+        "25": ["client-login-session-2", "m3a-harvest-d-login-session-install"],
+        "26": ["client-login-session-2", "m3a-harvest-d-login-session-install"],
+        "27": ["client-login-session-2", "m3a-harvest-d-login-session-install"],
+        "28": ["client-login-session-2", "m3a-harvest-d-login-session-install"]
       },
-      "verifiedCases": 16,
+      "verifiedCases": 26,
       "status": "partial"
     },
     {
@@ -3849,9 +3849,19 @@
         "67": ["reviewed-command-lifecycle"],
         "68": ["reviewed-command-lifecycle"],
         "69": ["reviewed-command-lifecycle"],
-        "70": ["reviewed-command-lifecycle"]
+        "70": ["reviewed-command-lifecycle"],
+        "71": ["m3a-harvest-d-command-lifecycle-nav"],
+        "72": ["m3a-harvest-d-command-lifecycle-nav"],
+        "73": ["m3a-harvest-d-command-lifecycle-nav"],
+        "74": ["m3a-harvest-d-command-lifecycle-nav"],
+        "75": ["m3a-harvest-d-command-lifecycle-nav"],
+        "76": ["m3a-harvest-d-command-lifecycle-nav"],
+        "77": ["m3a-harvest-d-command-lifecycle-nav"],
+        "78": ["m3a-harvest-d-command-lifecycle-nav"],
+        "79": ["m3a-harvest-d-command-lifecycle-nav"],
+        "80": ["m3a-harvest-d-command-lifecycle-nav"]
       },
-      "verifiedCases": 6,
+      "verifiedCases": 16,
       "status": "partial"
     },
     {
@@ -4106,9 +4116,18 @@
         "keeps uncertainty when reconciliation shows an errored row that already has a sessionRef",
         "does not touch uncertainty handling on a successful start"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["m3a-harvest-d-launch-intent-uncertain"],
+        "2": ["m3a-harvest-d-launch-intent-uncertain"],
+        "3": ["m3a-harvest-d-launch-intent-uncertain"],
+        "4": ["m3a-harvest-d-launch-intent-uncertain"],
+        "5": ["m3a-harvest-d-launch-intent-uncertain"],
+        "6": ["m3a-harvest-d-launch-intent-uncertain"],
+        "7": ["m3a-harvest-d-launch-intent-uncertain"],
+        "8": ["m3a-harvest-d-launch-intent-uncertain"]
+      },
+      "verifiedCases": 8,
+      "status": "verified"
     },
     {
       "source": "src/renderer/actions/threadPrActions.test.ts",
@@ -4541,9 +4560,11 @@
         "attaches a new thread to an existing worktree without creating another one",
         "uses a sibling thread branch when merge and remove is triggered from a worktree thread without branch metadata"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "39": ["m3a-harvest-e-draft-checkout"]
+      },
+      "verifiedCases": 1,
+      "status": "partial"
     },
     {
       "source": "src/renderer/bootstrap.managedSettings.test.ts",
@@ -4840,9 +4861,9 @@
         "treats a synchronous throw as undecided"
       ],
       "mapped": {
-        "1": ["pwa-notification-permission", "notification-permission"],
-        "2": ["pwa-notification-permission", "notification-permission"],
-        "3": ["pwa-notification-permission", "notification-permission"]
+        "1": ["notification-permission"],
+        "2": ["notification-permission"],
+        "3": ["notification-permission"]
       },
       "verifiedCases": 3,
       "status": "verified"
@@ -5193,9 +5214,11 @@
         "retries failures and filters directory results from a pre-upgrade host",
         "does not refetch when only a project title or thread update changes"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "2": ["m3a-harvest-e-composer-mentions"]
+      },
+      "verifiedCases": 1,
+      "status": "partial"
     },
     {
       "source": "src/renderer/commands/when.test.ts",
@@ -6454,9 +6477,10 @@
         "24": ["composer-tool-workflows"],
         "26": ["composer-tool-workflows"],
         "28": ["composer-tool-workflows"],
-        "31": ["composer-tool-workflows"]
+        "31": ["composer-tool-workflows"],
+        "5": ["m3a-harvest-e-side-chat"]
       },
-      "verifiedCases": 6,
+      "verifiedCases": 7,
       "status": "partial"
     },
     {
@@ -6617,23 +6641,23 @@
         "cancels instantly on a second finger"
       ],
       "mapped": {
-        "1": ["image-motion-imagelightbox-dismiss-partial"],
-        "2": ["image-motion-imagelightbox-dismiss-partial"],
-        "3": ["image-motion-imagelightbox-dismiss-partial"],
-        "4": ["image-motion-imagelightbox-dismiss-partial"],
-        "5": ["image-motion-imagelightbox-dismiss-partial"],
-        "6": ["image-motion-imagelightbox-dismiss-partial"],
-        "7": ["image-motion-imagelightbox-dismiss-partial"],
-        "8": ["image-motion-imagelightbox-dismiss-partial"],
-        "9": ["image-motion-imagelightbox-dismiss-partial"],
-        "10": ["image-motion-imagelightbox-dismiss-partial"],
-        "11": ["image-motion-imagelightbox-dismiss-partial"],
-        "12": ["image-motion-imagelightbox-dismiss-partial"],
-        "13": ["image-motion-imagelightbox-dismiss-partial"],
-        "14": ["image-motion-imagelightbox-dismiss-partial"],
-        "15": ["image-motion-imagelightbox-dismiss-partial"],
-        "16": ["image-motion-imagelightbox-dismiss-partial"],
-        "17": ["image-motion-imagelightbox-dismiss-partial"],
+        "1": ["image-motion-imagelightbox-dismiss-partial", "m3a-harvest-d-image-motion-swipe"],
+        "2": ["image-motion-imagelightbox-dismiss-partial", "m3a-harvest-d-image-motion-swipe"],
+        "3": ["image-motion-imagelightbox-dismiss-partial", "m3a-harvest-d-image-motion-swipe"],
+        "4": ["image-motion-imagelightbox-dismiss-partial", "m3a-harvest-d-image-motion-swipe"],
+        "5": ["image-motion-imagelightbox-dismiss-partial", "m3a-harvest-d-image-motion-swipe"],
+        "6": ["image-motion-imagelightbox-dismiss-partial", "m3a-harvest-d-image-motion-swipe"],
+        "7": ["image-motion-imagelightbox-dismiss-partial", "m3a-harvest-d-image-motion-swipe"],
+        "8": ["image-motion-imagelightbox-dismiss-partial", "m3a-harvest-d-image-motion-swipe"],
+        "9": ["image-motion-imagelightbox-dismiss-partial", "m3a-harvest-d-image-motion-swipe"],
+        "10": ["image-motion-imagelightbox-dismiss-partial", "m3a-harvest-d-image-motion-swipe"],
+        "11": ["image-motion-imagelightbox-dismiss-partial", "m3a-harvest-d-image-motion-swipe"],
+        "12": ["image-motion-imagelightbox-dismiss-partial", "m3a-harvest-d-image-motion-swipe"],
+        "13": ["image-motion-imagelightbox-dismiss-partial", "m3a-harvest-d-image-motion-swipe"],
+        "14": ["image-motion-imagelightbox-dismiss-partial", "m3a-harvest-d-image-motion-swipe"],
+        "15": ["image-motion-imagelightbox-dismiss-partial", "m3a-harvest-d-image-motion-swipe"],
+        "16": ["image-motion-imagelightbox-dismiss-partial", "m3a-harvest-d-image-motion-swipe"],
+        "17": ["image-motion-imagelightbox-dismiss-partial", "m3a-harvest-d-image-motion-swipe"],
         "18": ["image-motion-imagelightbox-dismiss-partial", "m2c2-harvest-image-motion-dismiss"],
         "19": ["image-motion-imagelightbox-dismiss-partial", "m2c2-harvest-image-motion-dismiss"],
         "20": ["image-motion-imagelightbox-dismiss-partial", "m2c2-harvest-image-motion-dismiss"],
@@ -6661,8 +6685,8 @@
         "42": ["image-motion-imagelightbox-dismiss-partial", "m2c2-harvest-image-motion-dismiss"],
         "43": ["image-motion-imagelightbox-dismiss-partial", "m2c2-harvest-image-motion-dismiss"]
       },
-      "verifiedCases": 26,
-      "status": "partial"
+      "verifiedCases": 43,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/composer/ImageLightbox.pager.test.tsx",
@@ -6748,17 +6772,17 @@
         "24": ["image-motion-imagelightbox-pager-partial", "m2c2-harvest-image-motion-pager"],
         "25": ["image-motion-imagelightbox-pager-partial", "m2c2-harvest-image-motion-pager"],
         "26": ["image-motion-imagelightbox-pager-partial", "m2c2-harvest-image-motion-pager"],
-        "27": ["image-motion-imagelightbox-pager-partial"],
+        "27": ["image-motion-imagelightbox-pager-partial", "m3a-harvest-d-image-motion-swipe"],
         "28": ["image-motion-imagelightbox-pager-partial", "m2c2-harvest-image-motion-pager"],
-        "29": ["image-motion-imagelightbox-pager-partial"],
-        "30": ["image-motion-imagelightbox-pager-partial"],
+        "29": ["image-motion-imagelightbox-pager-partial", "m3a-harvest-d-image-motion-swipe"],
+        "30": ["image-motion-imagelightbox-pager-partial", "m3a-harvest-d-image-motion-swipe"],
         "39": ["image-motion-imagelightbox-pager-partial", "m2c2-harvest-image-motion-pager"],
         "40": ["image-motion-imagelightbox-pager-partial", "m2c2-harvest-image-motion-pager"],
         "43": ["image-motion-imagelightbox-pager-partial", "m2c2-harvest-image-motion-pager"],
         "44": ["image-motion-imagelightbox-pager-partial", "m2c2-harvest-image-motion-pager"],
         "45": ["image-motion-imagelightbox-pager-partial", "m2c2-harvest-image-motion-pager"]
       },
-      "verifiedCases": 32,
+      "verifiedCases": 35,
       "status": "partial"
     },
     {
@@ -6890,9 +6914,9 @@
         "16": ["image-motion-imagelightbox-partial", "m2c2-harvest-image-motion-lightbox"],
         "17": ["image-motion-imagelightbox-partial", "m2c2-harvest-image-motion-lightbox"],
         "36": ["image-motion-imagelightbox-partial", "m2c2-harvest-image-motion-lightbox"],
-        "46": ["image-motion-imagelightbox-partial"]
+        "46": ["image-motion-imagelightbox-partial", "m3a-harvest-d-image-motion-swipe"]
       },
-      "verifiedCases": 18,
+      "verifiedCases": 19,
       "status": "partial"
     },
     {
@@ -7010,9 +7034,26 @@
         "inserts preview and commit transcripts without stealing focus or calling Selection.addRange when unfocused on compact layout",
         "restores editor focus on desktop commitVoiceTranscript"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "18": ["m3a-harvest-e-composer-mentions"],
+        "1": ["m3a-harvest-f-mention-results"],
+        "2": ["m3a-harvest-f-mention-results"],
+        "3": ["m3a-harvest-f-mention-results"],
+        "4": ["m3a-harvest-f-mention-results"],
+        "5": ["m3a-harvest-f-mention-results"],
+        "6": ["m3a-harvest-f-mention-results"],
+        "7": ["m3a-harvest-f-mention-results"],
+        "9": ["m3a-harvest-f-mention-results"],
+        "10": ["m3a-harvest-f-mention-results"],
+        "11": ["m3a-harvest-f-mention-results"],
+        "12": ["m3a-harvest-f-mention-results"],
+        "13": ["m3a-harvest-f-mention-results"],
+        "14": ["m3a-harvest-f-mention-results"],
+        "15": ["m3a-harvest-f-mention-results"],
+        "16": ["m3a-harvest-f-mention-results"]
+      },
+      "verifiedCases": 16,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/composer/MentionInput.undo.test.ts",
@@ -7510,9 +7551,12 @@
         "treats remote environment mirrors of Home and grouped projects as same-scope and labels their environment",
         "does not let local desktop MCP settings hide mentions in a remote environment draft"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "6": ["m3a-harvest-e-composer-mentions"],
+        "10": ["m3a-harvest-e-composer-mentions"]
+      },
+      "verifiedCases": 2,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/composer/voiceError.test.ts",
@@ -10441,9 +10485,11 @@
         "never appends the install-time capability catalog as session commands",
         "resolves Muse local action %s"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "6": ["m3a-harvest-e-command-palette"]
+      },
+      "verifiedCases": 1,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/providers/qoder/index.test.tsx",
@@ -12648,9 +12694,12 @@
         "returns null for the first user message",
         "agrees on the managed/local and remote-projected store slices"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "5": ["m3a-harvest-f-checkpoint-revert"],
+        "8": ["m3a-harvest-f-checkpoint-revert"]
+      },
+      "verifiedCases": 2,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/items/AssistantMessage.test.tsx",
@@ -13488,12 +13537,12 @@
         "4": ["child-runs-subagentoverlay-partial"],
         "27": ["child-runs-subagentoverlay-partial"],
         "28": ["child-runs-subagentoverlay-partial"],
-        "29": ["child-runs-subagentoverlay-partial"],
-        "30": ["child-runs-subagentoverlay-partial"],
+        "29": ["child-runs-subagentoverlay-partial", "m3a-harvest-d-child-runs-terminal-partition"],
+        "30": ["child-runs-subagentoverlay-partial", "m3a-harvest-d-child-runs-terminal-partition"],
         "31": ["child-runs-subagentoverlay-partial"],
         "32": ["child-runs-subagentoverlay-partial"],
         "33": ["child-runs-subagentoverlay-partial"],
-        "34": ["child-runs-subagentoverlay-partial"],
+        "34": ["child-runs-subagentoverlay-partial", "m3a-harvest-d-child-runs-terminal-partition"],
         "35": ["child-runs-subagentoverlay-partial"],
         "36": ["child-runs-subagentoverlay-partial"],
         "37": ["child-runs-subagentoverlay-partial"],
@@ -13532,7 +13581,7 @@
         "74": ["child-runs-subagentoverlay"],
         "75": ["child-runs-subagentoverlay"]
       },
-      "verifiedCases": 8,
+      "verifiedCases": 11,
       "status": "partial"
     },
     {
@@ -15118,9 +15167,17 @@
         "displays canonical plan tools with ListChecks and honors MCP precedence",
         "picks the icon by file type for %j"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "2": ["m3a-harvest-f-call-titles"],
+        "8": ["m3a-harvest-f-call-titles"],
+        "9": ["m3a-harvest-f-call-titles"],
+        "10": ["m3a-harvest-f-call-titles"],
+        "11": ["m3a-harvest-f-call-titles"],
+        "12": ["m3a-harvest-f-call-titles"],
+        "15": ["m3a-harvest-f-call-titles"]
+      },
+      "verifiedCases": 7,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/items/useWindowedAssistantText.test.tsx",
@@ -16198,9 +16255,12 @@
         "transitions to the thread view and paints the optimistic message before context or launch settles",
         "warms previews, retains draft assets across async bind/context, and updates optimistic content on materialization"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["m3a-harvest-e-side-chat"],
+        "9": ["m3a-harvest-e-side-chat"]
+      },
+      "verifiedCases": 2,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/TerminalPane.test.tsx",
@@ -16289,9 +16349,11 @@
         "runs a paired host's login command on that host and refreshes that host",
         "offers no desktop sign-in controls in a browser client"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "4": ["m3a-harvest-d-thread-alerts-auth-ui"]
+      },
+      "verifiedCases": 1,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/ThreadBackgroundTaskRow.test.tsx",
@@ -16341,9 +16403,23 @@
         "11": ["m2c2-harvest-task-progress-row"],
         "12": ["m2c2-harvest-task-progress-row"],
         "13": ["m2c2-harvest-task-progress-row"],
-        "28": ["m2c2-harvest-task-progress-row"]
+        "28": ["m2c2-harvest-task-progress-row"],
+        "15": ["m3a-harvest-d-task-progress-requests"],
+        "16": ["m3a-harvest-d-task-progress-requests"],
+        "17": ["m3a-harvest-d-task-progress-requests"],
+        "18": ["m3a-harvest-d-task-progress-requests"],
+        "19": ["m3a-harvest-d-task-progress-requests"],
+        "20": ["m3a-harvest-d-task-progress-requests"],
+        "21": ["m3a-harvest-d-task-progress-requests"],
+        "22": ["m3a-harvest-d-task-progress-requests"],
+        "23": ["m3a-harvest-d-task-progress-requests"],
+        "25": ["m3a-harvest-d-task-progress-requests"],
+        "26": ["m3a-harvest-d-task-progress-requests"],
+        "27": ["m3a-harvest-d-task-progress-requests"],
+        "31": ["m3a-harvest-d-task-progress-requests"],
+        "32": ["m3a-harvest-d-task-progress-requests"]
       },
-      "verifiedCases": 10,
+      "verifiedCases": 24,
       "status": "partial"
     },
     {
@@ -16379,9 +16455,11 @@
         "5": ["m2c2-harvest-task-progress-dock"],
         "6": ["m2c2-harvest-task-progress-dock"],
         "7": ["m2c2-harvest-task-progress-dock"],
-        "8": ["m2c2-harvest-task-progress-dock"]
+        "8": ["m2c2-harvest-task-progress-dock"],
+        "1": ["m3a-harvest-d-task-progress-requests"],
+        "2": ["m3a-harvest-d-task-progress-requests"]
       },
-      "verifiedCases": 5,
+      "verifiedCases": 7,
       "status": "partial"
     },
     {
@@ -17813,9 +17891,11 @@
         "17": ["reviewed-command-palette"],
         "18": ["reviewed-command-palette"],
         "19": ["reviewed-command-palette"],
-        "20": ["reviewed-command-palette"]
+        "20": ["reviewed-command-palette"],
+        "22": ["m3a-harvest-e-command-palette"],
+        "3": ["m3a-harvest-f-composer-commands"]
       },
-      "verifiedCases": 8,
+      "verifiedCases": 10,
       "status": "partial"
     },
     {
@@ -18227,9 +18307,15 @@
         "bubblesLeft 321 keeps control",
         "bubblesLeft 319 displaces control"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["m3a-harvest-f-composer-bubbles"],
+        "2": ["m3a-harvest-f-composer-bubbles"],
+        "3": ["m3a-harvest-f-composer-bubbles"],
+        "4": ["m3a-harvest-f-composer-bubbles"],
+        "6": ["m3a-harvest-f-composer-bubbles"]
+      },
+      "verifiedCases": 5,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/composerSelectionMutation.test.ts",
@@ -18758,18 +18844,18 @@
         "keeps the ordinary projection for a supported model's saved carriers"
       ],
       "mapped": {
-        "1": ["composer-preferences", "draft-choice-threadDraftViewHelpers-1-covered"],
-        "19": ["composer-preferences", "draft-choice-threadDraftViewHelpers-1-covered"],
-        "20": ["composer-preferences", "draft-choice-threadDraftViewHelpers-1-covered"],
-        "21": ["composer-preferences", "draft-choice-threadDraftViewHelpers-1-covered"],
-        "22": ["composer-preferences", "draft-choice-threadDraftViewHelpers-1-covered"],
-        "23": ["composer-preferences", "draft-choice-threadDraftViewHelpers-1-covered"],
-        "24": ["composer-preferences", "draft-choice-threadDraftViewHelpers-1-covered"],
-        "25": ["composer-preferences", "draft-choice-threadDraftViewHelpers-1-covered"],
-        "26": ["composer-preferences", "draft-choice-threadDraftViewHelpers-1-covered"],
-        "27": ["composer-preferences", "draft-choice-threadDraftViewHelpers-1-covered"],
-        "28": ["composer-preferences", "draft-choice-threadDraftViewHelpers-1-covered"],
-        "29": ["composer-preferences", "draft-choice-threadDraftViewHelpers-1-covered"],
+        "1": ["composer-preferences"],
+        "19": ["composer-preferences"],
+        "20": ["composer-preferences"],
+        "21": ["composer-preferences"],
+        "22": ["composer-preferences"],
+        "23": ["composer-preferences"],
+        "24": ["composer-preferences"],
+        "25": ["composer-preferences"],
+        "26": ["composer-preferences"],
+        "27": ["composer-preferences"],
+        "28": ["composer-preferences"],
+        "29": ["composer-preferences"],
         "2": ["draft-choice-threadDraftViewHelpers-1-covered"],
         "3": ["draft-choice-threadDraftViewHelpers-1-covered"],
         "4": ["draft-choice-threadDraftViewHelpers-1-covered"],
@@ -20515,14 +20601,14 @@
         "keeps the relay base path in the enter URL and drops endpoint query parameters"
       ],
       "mapped": {
-        "1": ["pwa-portForward", "forwarding-urls"],
-        "2": ["pwa-portForward", "forwarding-urls"],
-        "3": ["pwa-portForward", "forwarding-urls"],
-        "4": ["pwa-portForward", "forwarding-urls"],
-        "5": ["pwa-portForward", "forwarding-urls"],
-        "6": ["pwa-portForward", "forwarding-urls"],
-        "7": ["pwa-portForward", "forwarding-urls"],
-        "8": ["pwa-portForward", "forwarding-urls"]
+        "1": ["forwarding-urls"],
+        "2": ["forwarding-urls"],
+        "3": ["forwarding-urls"],
+        "4": ["forwarding-urls"],
+        "5": ["forwarding-urls"],
+        "6": ["forwarding-urls"],
+        "7": ["forwarding-urls"],
+        "8": ["forwarding-urls"]
       },
       "verifiedCases": 8,
       "status": "verified"
@@ -21660,17 +21746,41 @@
         "reports oversized when pinned panes alone exceed the cap"
       ],
       "mapped": {
-        "3": ["metadata-ops-browserMetadataCacheProjection-4-covered"],
-        "6": ["metadata-ops-browserMetadataCacheProjection-4-covered"],
-        "7": ["metadata-ops-browserMetadataCacheProjection-4-covered"],
-        "8": ["metadata-ops-browserMetadataCacheProjection-4-covered"],
-        "1": ["metadata-ops-browserMetadataCacheProjection-4-integration"],
-        "2": ["metadata-ops-browserMetadataCacheProjection-4-integration"],
-        "4": ["metadata-ops-browserMetadataCacheProjection-4-integration"],
-        "5": ["metadata-ops-browserMetadataCacheProjection-4-integration"]
+        "3": [
+          "metadata-ops-browserMetadataCacheProjection-4-covered",
+          "m3a-harvest-d-metadata-ops-projection"
+        ],
+        "6": [
+          "metadata-ops-browserMetadataCacheProjection-4-covered",
+          "m3a-harvest-d-metadata-ops-projection"
+        ],
+        "7": [
+          "metadata-ops-browserMetadataCacheProjection-4-covered",
+          "m3a-harvest-d-metadata-ops-projection"
+        ],
+        "8": [
+          "metadata-ops-browserMetadataCacheProjection-4-covered",
+          "m3a-harvest-d-metadata-ops-projection"
+        ],
+        "1": [
+          "metadata-ops-browserMetadataCacheProjection-4-integration",
+          "m3a-harvest-d-metadata-ops-projection"
+        ],
+        "2": [
+          "metadata-ops-browserMetadataCacheProjection-4-integration",
+          "m3a-harvest-d-metadata-ops-projection"
+        ],
+        "4": [
+          "metadata-ops-browserMetadataCacheProjection-4-integration",
+          "m3a-harvest-d-metadata-ops-projection"
+        ],
+        "5": [
+          "metadata-ops-browserMetadataCacheProjection-4-integration",
+          "m3a-harvest-d-metadata-ops-projection"
+        ]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 8,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/changelogStore.test.ts",
@@ -23540,9 +23650,12 @@
         "retains an accepted field when only unrelated authority changed before acknowledgment",
         "keeps the latest intent while an earlier host command is forwarded, without contaminating other fields"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "2": ["m3a-harvest-e-project-sync-regression"],
+        "8": ["m3a-harvest-e-project-sync-regression"]
+      },
+      "verifiedCases": 2,
+      "status": "partial"
     },
     {
       "source": "src/renderer/state/pendingThreadConfig.integration.test.ts",
@@ -25774,11 +25887,11 @@
         "keeps the grant when a rotation commits but the retried request still 401s"
       ],
       "mapped": {
-        "13": ["session-retention-after-refusal", "refresh-grants-tokenRotation-3-covered"],
-        "14": ["session-retention-after-refusal", "refresh-grants-tokenRotation-3-covered"],
-        "15": ["session-retention-after-refusal", "refresh-grants-tokenRotation-3-covered"],
-        "16": ["session-retention-after-refusal", "refresh-grants-tokenRotation-3-covered"],
-        "17": ["session-retention-after-refusal", "refresh-grants-tokenRotation-3-covered"]
+        "13": ["session-retention-after-refusal"],
+        "14": ["session-retention-after-refusal"],
+        "15": ["session-retention-after-refusal"],
+        "16": ["session-retention-after-refusal"],
+        "17": ["session-retention-after-refusal"]
       },
       "verifiedCases": 5,
       "status": "partial"
@@ -26514,9 +26627,16 @@
         "deduplicates project ids",
         "skips the update when the new value equals the current"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["m3a-harvest-f-sidebar-memory"],
+        "2": ["m3a-harvest-f-sidebar-memory"],
+        "4": ["m3a-harvest-f-sidebar-memory"],
+        "5": ["m3a-harvest-f-sidebar-memory"],
+        "6": ["m3a-harvest-f-sidebar-memory"],
+        "7": ["m3a-harvest-f-sidebar-memory"]
+      },
+      "verifiedCases": 6,
+      "status": "partial"
     },
     {
       "source": "src/renderer/state/slices/applyProviderSwitch.test.ts",
@@ -28391,9 +28511,11 @@
         "uses the refreshed saved crew by id for the project draft",
         "saves an unsaved winner crew inline and applies the saved binding"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["m3a-harvest-d-experiments-hub-winner"]
+      },
+      "verifiedCases": 1,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/ExperimentView/parts/experimentJudgeRationale.test.ts",
@@ -30095,13 +30217,19 @@
         "forwards mobile Backspace and Enter from virtual-keyboard input events"
       ],
       "mapped": {
-        "1": ["mirror-inputs-RemoteBrowserMirror-1-integration"],
-        "2": ["mirror-inputs-RemoteBrowserMirror-1-integration"],
+        "1": [
+          "mirror-inputs-RemoteBrowserMirror-1-integration",
+          "m3a-harvest-d-mirror-inputs-gesture"
+        ],
+        "2": [
+          "mirror-inputs-RemoteBrowserMirror-1-integration",
+          "m3a-harvest-d-mirror-inputs-gesture"
+        ],
         "3": ["mirror-inputs-RemoteBrowserMirror-1-integration"],
         "4": ["mirror-inputs-RemoteBrowserMirror-1-integration"],
         "5": ["mirror-inputs-RemoteBrowserMirror-1-integration"]
       },
-      "verifiedCases": 0,
+      "verifiedCases": 2,
       "status": "partial"
     },
     {
@@ -30162,9 +30290,12 @@
         "stops and closes the find session when the active page changes",
         "does not restore stale find results after switching away and back"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "4": ["m3a-harvest-e-find-index-cursor"],
+        "6": ["m3a-harvest-e-find-index-cursor"]
+      },
+      "verifiedCases": 2,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserImportModal.test.tsx",
@@ -31372,9 +31503,11 @@
         "includes archived siblings on the same worktree when confirming removal",
         "keeps the worktree when the dialog is cancelled"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "7": ["m3a-harvest-e-side-list"]
+      },
+      "verifiedCases": 1,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/MainView/parts/Sidebar/parts/SortableThreadItem/SortableThreadItem.dnd.test.tsx",
@@ -31428,9 +31561,11 @@
         "skips re-rendering unchanged sibling rows when parent list re-renders or another row starts editing",
         "keeps row data live behind retained parent props for compact=%s"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "17": ["m3a-harvest-e-thread-menu"]
+      },
+      "verifiedCases": 1,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/MainView/parts/Sidebar/parts/SyncBadge.test.tsx",
@@ -32684,27 +32819,27 @@
         "refuses a head branch git would read as an option"
       ],
       "mapped": {
-        "1": ["review-checkout"],
+        "1": ["review-checkout", "m3a-harvest-e-pullreq-checkout"],
         "2": ["review-checkout"],
         "3": ["review-checkout"],
         "4": ["review-checkout"],
         "8": ["review-checkout"],
-        "9": ["review-checkout"],
-        "10": ["review-checkout"],
-        "11": ["review-checkout"],
-        "12": ["review-checkout"],
-        "13": ["review-checkout"],
-        "14": ["review-checkout"],
-        "15": ["review-checkout"],
+        "9": ["review-checkout", "m3a-harvest-e-pullreq-checkout"],
+        "10": ["review-checkout", "m3a-harvest-e-pullreq-checkout"],
+        "11": ["review-checkout", "m3a-harvest-e-pullreq-checkout"],
+        "12": ["review-checkout", "m3a-harvest-e-pullreq-checkout"],
+        "13": ["review-checkout", "m3a-harvest-e-pullreq-checkout"],
+        "14": ["review-checkout", "m3a-harvest-e-pullreq-checkout"],
+        "15": ["review-checkout", "m3a-harvest-e-pullreq-checkout"],
         "16": ["review-checkout"],
-        "17": ["review-checkout"],
-        "21": ["review-checkout"],
-        "22": ["review-checkout"],
-        "23": ["review-checkout"],
-        "26": ["review-checkout"],
-        "27": ["review-checkout"]
+        "17": ["review-checkout", "m3a-harvest-e-pullreq-checkout"],
+        "21": ["review-checkout", "m3a-harvest-e-pullreq-checkout"],
+        "22": ["review-checkout", "m3a-harvest-e-pullreq-checkout"],
+        "23": ["review-checkout", "m3a-harvest-e-pullreq-checkout"],
+        "26": ["review-checkout", "m3a-harvest-e-pullreq-checkout"],
+        "27": ["review-checkout", "m3a-harvest-e-pullreq-checkout"]
       },
-      "verifiedCases": 0,
+      "verifiedCases": 14,
       "status": "partial"
     },
     {

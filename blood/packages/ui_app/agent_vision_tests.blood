@@ -1,0 +1,74 @@
+namespace ui_app
+
+priv fn av_watch_id(body: str) -> str fails { std.json.Bad, protocol.Rejection } {
+    protocol.required(std.json.Cursor.new(body), "watchId")?
+}
+
+priv fn av_frame(watch_id: str, vision: str) -> str {
+    "{\"type\":\"agent-vision-frame\",\"watchId\":${std.json.encode(watch_id)},\"vision\":$vision}"
+}
+
+test "agent vision bridges live websocket frames, clears on grace expiry, and unsubscribes on hide or thread switch" {
+    let m = provide { std.sys.Host } { dh_model(.Desktop, DH_PLAIN_CAPS)? }
+    m.connection.socket = 11
+    m.open_thread_info_panel()
+    // Subscribes on visible without issuing an HTTP poll.
+    let .Some(watch) = m.connection.take() else { assert false; return }
+    assert watch.operation == "send" && watch.method == "SEND" && watch.serial == 11
+    assert protocol.required(std.json.Cursor.new(watch.body), "type")? == "agent-vision-watch"
+    assert protocol.required(std.json.Cursor.new(watch.body), "threadId")? == "thread-fixture-001"
+    let watch_id = av_watch_id(watch.body)?
+    assert m.connection.take().is_none()
+    assert m.vision.stream_token != 0 && m.vision.state.stream_active
+    // Pushed frame updates DeviceVisionState directly without HTTP polling.
+    m.connection.message(m.connection.epoch, m.connection.socket,
+        av_frame(watch_id, dh_vision("browser", "press", "running", true)))?
+    m.reconcile_vision()
+    assert m.connection.take().is_none()
+    assert m.vision.state.vision is .Some(first) &&
+        first.source == "browser" && first.tool_name == "press" &&
+        first.image == .Some("data:image/jpeg;base64,aGVsbG8=")
+    assert m.vision.status_text == "Browser: Press key"
+    // A second pushed frame updates cleanly with no HTTP fallback.
+    let second_json = dh_vision("computer", "click", "running", true).replace("aGVsbG8=", "bmV3")
+    m.connection.message(m.connection.epoch, m.connection.socket, av_frame(watch_id, second_json))?
+    m.reconcile_vision()
+    assert m.connection.take().is_none()
+    assert m.vision.state.vision is .Some(second) &&
+        second.source == "computer" && second.image == .Some("data:image/jpeg;base64,bmV3")
+    assert m.vision.status_text == "Computer use: Click"
+    // Sender detach starts the grace timer; expiry clears the dock even while unattached.
+    state.vision_stream_detach(mut m.connection.vision, m.connection.host_id, 0)
+    assert m.connection.vision_deadline() == state.VISION_STREAM_GRACE_MS
+    assert m.deadline() > 0 && m.deadline() <= state.VISION_STREAM_GRACE_MS
+    m.connection.advance(state.VISION_STREAM_GRACE_MS - 1)
+    m.reconcile_vision()
+    assert m.vision.state.vision.is_some()
+    m.tick_reads(state.VISION_STREAM_GRACE_MS)
+    assert m.vision.state.vision.is_none() && m.vision.status_text.is_empty()
+    assert m.connection.vision_deadline() == 0
+    while m.connection.take().is_some() {}
+    // Re-attach, switch threads: old watch unwatches and new thread watches.
+    let vh = std.mem.replace(mut m.connection.vision, state.VisionStreamHub.new())
+    let vhost = m.connection.host_id.clone()
+    state.vision_stream_attach(mut vh, vhost, mut m.connection)
+    m.connection.vision = move vh
+    while m.connection.take().is_some() {}
+    m.connection.timeline = state.Timeline.new("thread-fixture-002", "seed")
+    m.reconcile_vision()
+    let .Some(unwatch_old) = m.connection.take() else { assert false; return }
+    assert protocol.required(std.json.Cursor.new(unwatch_old.body), "type")? == "agent-vision-unwatch"
+    assert av_watch_id(unwatch_old.body)? == watch_id
+    let .Some(watch_new) = m.connection.take() else { assert false; return }
+    assert protocol.required(std.json.Cursor.new(watch_new.body), "type")? == "agent-vision-watch"
+    assert protocol.required(std.json.Cursor.new(watch_new.body), "threadId")? == "thread-fixture-002"
+    let new_watch_id = av_watch_id(watch_new.body)?
+    assert m.vision.stream_thread == "thread-fixture-002"
+    // Hiding unsubscribes and sends agent-vision-unwatch.
+    m.page = .Home
+    m.reconcile_vision()
+    let .Some(unwatch_hide) = m.connection.take() else { assert false; return }
+    assert protocol.required(std.json.Cursor.new(unwatch_hide.body), "type")? == "agent-vision-unwatch"
+    assert av_watch_id(unwatch_hide.body)? == new_watch_id
+    assert m.vision.stream_token == 0 && m.vision.stream_thread.is_empty()
+}

@@ -9,7 +9,10 @@ test "only browser widths under 768 enter compact presentation" {
     assert h.find("page/pair/link/url/edit").is_none()
     assert h.click("page/pair/manual/action")
     h.redraw()
-    assert h.find("page/pair/link/url/edit").is_some()
+    assert h.find("page/pair/link/url/edit").is_none()
+    assert h.find("page/manual/place/panel/body/link/url/edit").is_some()
+    assert h.find("page/manual/place/panel/body/server/edit").is_some()
+    assert h.find("page/manual/place/panel/body/token").is_some()
 }
 
 test "desktop link paste validates, clears transient credentials and queues only once" {

@@ -196,14 +196,18 @@ fn dialog_control_height(s:Model,mut v:ui.View<Msg>,size:hero.core.Size) -> f32 
     shared_button_height(s,v.width(),size)
 }
 
-fn dialog_control_size(s:Model,mut v:ui.View<Msg>,key:str,leaf:str,size:hero.core.Size) {
-    if v.width()>=768.0 {return}
-    let height=dialog_control_height(s,mut v,size)
+fn control_height(mut v:ui.View<Msg>,key:str,leaf:str,height:f32) {
 // UPSTREAM(bloodheroui/control-sizing): control_height adjusts both wrapper and interactive child minimum heights.
     let id=v.scope_id().child(key)
     for target in [id,id.child(leaf)] {
         if v.decl.find(target) is .Some(i) {v.decl.min_h[i.to_u64()]=height}
     }
+}
+
+fn dialog_control_size(s:Model,mut v:ui.View<Msg>,key:str,leaf:str,size:hero.core.Size) {
+    if v.width()>=768.0 {return}
+    let height=dialog_control_height(s,mut v,size)
+    control_height(mut v,key,leaf,height)
 }
 
 /// Keep HeroUI's pending, disabled, focus and press behavior. Only

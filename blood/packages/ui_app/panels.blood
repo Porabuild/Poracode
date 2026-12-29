@@ -185,16 +185,24 @@ pub fn compact_layer(s: Model, mut v: ui.View<Msg>, key: str, title: view str, t
     compact_panel(s,mut v,key,title,"",t,spec,sheet,.Default,false,move dismiss,body)
 }
 
+pub fn media_layer(s:Model,mut v:ui.View<Msg>,key:str,title:view str,t:hero.theme.Theme,
+    move dismiss:Msg,body:(mut ui.View<Msg>)->()) {
+    let spec=hero.Panel {gap:0.0,padding:0.0,dismiss_outside:false,close_button:false}
+    compact_panel(s,mut v,key,title,"",t,spec,false,.Default,false,move dismiss,body,true)
+}
+
 // UPSTREAM(bloodheroui/panel-geometry): compact_panel implements the common compact dialog, media and bottom-sheet policies.
 priv fn compact_panel(s:Model,mut v:ui.View<Msg>,key:str,title:view str,description:view str,t:hero.theme.Theme,
-    spec:hero.Panel,sheet:bool,tone:hero.core.Color,locked:bool,move dismiss:Msg,body:(mut ui.View<Msg>)->()) {
+    spec:hero.Panel,sheet:bool,tone:hero.core.Color,locked:bool,move dismiss:Msg,body:(mut ui.View<Msg>)->(),
+    media:bool=false) {
     let m=control_metrics(s,v.width())
     let p=s.appearance_ui.css.view().paint
+    let drawer=sheet && spec.backdrop==.Blur
     let edge=if sheet {m.sheet_px} else {0.0}
-    let backdrop=if sheet {hero.core.rgba32(p.sheet_backdrop)} else {t.backdrop}
-    let fill=if sheet {hero.core.rgba32(p.m_sheet_surface)} else {t.overlay}
+    let backdrop=if sheet && !drawer {hero.core.rgba32(p.sheet_backdrop)} else {t.backdrop}
+    let fill=if sheet {if drawer {t.overlay} else {hero.core.rgba32(p.m_sheet_surface)}} else {t.overlay}
     let h = std.f32.max(1.0, std.f32.min(v.height() - edge, if sheet { spec.height } else { v.height() }))
-    let scrim = ui.Style { overlay: true, blocks_input: true, bg: .Some(hero.ink(backdrop)) }
+    let scrim = ui.Style { overlay: true, blocks_input: true, bg: .Some(hero.ink(backdrop)), frost: if drawer { 1.0 } else { 0.0 } }
     let motion = ui.Style {
         overlay: true, fade_enter: true, fade_exit: true, enter_dy: if sheet { 24.0 } else { 0.0 }
         transition: .Curve(motion.MORPH.enter)
@@ -219,6 +227,16 @@ priv fn compact_panel(s:Model,mut v:ui.View<Msg>,key:str,title:view str,descript
     }
     v.stack(key, ui.Box { h: .Fill, style: v.style(motion) }) { mut v =>
         v.col("place", ui.Box { h: .Fill, justify: .End }) { mut v =>
+            if media {
+                v.stack("panel",ui.Box {h:.Fill,style:v.style(box)}) {mut v=>
+                    v.describe_dialog()
+                    let id=v.scope_id()
+                    label_control(mut v,id,title)
+                    v.key(.Escape,ui.Mods {},dismiss.clone())
+                    body(mut v)
+                }
+                return
+            }
             let pad = if sheet {ui.Insets {left:m.sheet_px,right:m.sheet_px,top:m.sheet_py+m.sheet_border,bottom:m.sheet_bottom}}
                 else {ui.Insets.xy(m.modal_px,m.modal_py)}
             v.col("panel", ui.Box { h: .Fixed(h), pad, gap: spec.gap, style: v.style(box) }) { mut v =>

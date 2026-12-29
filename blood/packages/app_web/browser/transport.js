@@ -10,6 +10,7 @@ import { sidebarMemory } from "./sidebar-memory.js";
 import { workspaceWindow } from "./workspace-window.js";
 import { terminalMetrics } from "./terminal-measure.js";
 import { pushBridge } from "./push-bridge.js";
+import { pairingDevice } from "./pairing.js";
 import { installedFonts } from "./font-access.js";
 import { releases } from "./releases.js";
 import { newsLine } from "./news.js";
@@ -643,6 +644,40 @@ export function bridge(exports, handle, guard, reserve) {
         }
       });
     },
+    pairDevice(paste, install, ios) {
+      return guard(() =>
+        exports.poracode_pair_device(handle, (paste ? 1 : 0) | (install ? 2 : 0) | (ios ? 4 : 0)),
+      );
+    },
+    pairControls() {
+      return guard(() => exports.poracode_pair_controls(handle));
+    },
+    pairPhoto() {
+      return guard(() => exports.poracode_pair_photo(handle));
+    },
+    pairLabel(which) {
+      return readText((id, ptr, len) => exports.poracode_pair_label(id, which, ptr, len), 512);
+    },
+    pairAction() {
+      return guard(() => exports.poracode_pair_action(handle));
+    },
+    pairResult(serial, kind, text) {
+      const bytes = encoder.encode(text);
+      try {
+        return transfer(bytes, (ptr, n) =>
+          exports.poracode_pair_result(handle, serial, kind, ptr, n),
+        );
+      } finally {
+        bytes.fill(0);
+      }
+    },
+    pairVideo() {
+      return guard(() => {
+        const ptr = reserve(16);
+        if (!exports.poracode_pair_video(handle, ptr, 4)) return null;
+        return [...new Float32Array(exports.memory.buffer, ptr, 4)];
+      });
+    },
     pair(link) {
       return transfer(encoder.encode(link), (ptr, n) => exports.poracode_pair(handle, ptr, n));
     },
@@ -1184,6 +1219,7 @@ export async function transport(port, redraw, options) {
   let checkingThread = !!target && !!port.notificationTarget(target.threadId);
   const navigation = compactHistory(port, redraw);
   const push = pushBridge(port, redraw);
+  const pairing = pairingDevice(port, redraw);
   let pendingRead = 0;
   let wake;
   function scheduleRead() {
@@ -1239,6 +1275,7 @@ export async function transport(port, redraw, options) {
         watchFonts = true;
         document.fonts?.addEventListener?.("loadingdone", remeasure);
       }
+      pairing.frame();
       push.frame();
       fonts.frame();
       localFiles.frame(frame);
@@ -1306,6 +1343,7 @@ export async function transport(port, redraw, options) {
       notices.close();
       navigation.close();
       push.close();
+      pairing.close();
       voice.close();
       localFiles.close();
       pictures.close();

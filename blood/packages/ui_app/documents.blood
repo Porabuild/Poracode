@@ -4,6 +4,7 @@ namespace ui_app
 /// selection revision, disabled state and the live field route are checked
 /// by the surface before this call. Unrecognized fields cannot edit a draft.
 pub fn Model.edit_document(mut s:Model,id:ui.Id,change:ui.FieldChange) -> bool {
+    if id==pair_token_id() {return s.edit_pair_token(change)}
     if s.requests.panel.visible() && s.request_edit_id(id) is .Some(which) {
         return s.edit_request(s.requests.generation,which,change)
     }

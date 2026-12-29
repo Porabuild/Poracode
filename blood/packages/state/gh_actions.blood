@@ -281,6 +281,32 @@ pub fn GhActions.toggle_pin(mut a: GhActions, workflow: u64) {
     a.pins.push(GhPins { project: move project, ids: [workflow] })
 }
 
+pub fn GhActions.pins_map(a: GhActions) -> std.OrderedMap<str, Vec<u64>> {
+    let map = std.OrderedMap.new<str, Vec<u64>>()
+    for row in a.pins {
+        if row.project.is_empty() { continue }
+        map.insert(row.project.clone(), row.ids.clone())
+    }
+    move map
+}
+
+pub fn GhActions.set_pins_map(mut a: GhActions, map: std.OrderedMap<str, Vec<u64>>) {
+    let next: Vec<GhPins> = []
+    for project in map.keys() {
+        if next.len() >= 64 { break }
+        if project.is_empty() { continue }
+        let raw_ids: Vec<u64> = map.get_cloned(project.clone()) ?? []
+        let ids: Vec<u64> = []
+        for id in raw_ids {
+            if id == 0 || ids.contains(id) { continue }
+            if ids.len() >= 10000 { break }
+            ids.push(id)
+        }
+        next.push(GhPins { project: project.clone(), ids: move ids })
+    }
+    a.pins = move next
+}
+
 pub fn GhActions.set_account_override(mut a: GhActions, project: str, move account: protocol.AccountRef) {
     if project.is_empty() || account.host.is_empty() || account.login.is_empty() { return }
     for i in 0..a.account_overrides.len() {

@@ -11,6 +11,7 @@ priv const DOCUMENT:u16=256
 priv const COLLAPSED:u16=512
 priv const SECONDARY:u16=1024
 priv const PLACEHOLDER:u16=2048
+priv const PRIVATE_FIELD:u16=4096
 priv const REQUEST:u16=8192
 priv const COMPOSER:u16=32768
 
@@ -131,10 +132,11 @@ priv fn mount_field(mut s: State, mut frame: ui.web.FrameHeader) {
             // A composer or secondary field may use a visible placeholder
             // distinct from its accessible name. The text plane is used
             // only while the committed document is empty.
+            if entry.id==ui_app.pair_token_id() {control.reserved=control.reserved|REQUEST|PRIVATE_FIELD}
             if s.model.requests.panel.visible() && entry.id==s.model.request_answer_id() {
                 control.reserved=control.reserved|REQUEST
                 if s.model.requests.panel.view.custom_entry {control.reserved=control.reserved|SECONDARY}
-                if s.model.request_private_input(entry.id) {control.reserved=control.reserved|4096u16}
+                if s.model.request_private_input(entry.id) {control.reserved=control.reserved|PRIVATE_FIELD}
             }
             if s.model.git.is_note_field(entry.id) || (s.model.requests.panel.plan.open &&
                 s.model.request_edit_id(entry.id)==.Some(.Overall)) {control.reserved=control.reserved | SECONDARY}

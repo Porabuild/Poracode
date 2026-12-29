@@ -66,7 +66,7 @@ pub fn Model.deadline(s:Model) -> u64 {
 priv fn Model.live_deadline(s:Model) -> u64 {
     if s.connection.phase != .Live { return 0 }
     let run=s.workflow.deadline()
-    for due in [s.notes_deadline(),devices_deadline(s),s.vision_deadline(),s.dock_items_deadline()] {
+    for due in [s.notes_deadline(),devices_deadline(s),s.vision_deadline(),s.connection.vision_deadline(),s.dock_items_deadline()] {
         if due!=0 && (run==0 || due<run) {run=due}
     }
     let terminal=s.connection.terminal_deadline()

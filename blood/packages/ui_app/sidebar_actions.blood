@@ -26,6 +26,17 @@ pub fn link_count(s:Model) -> u64 {
     count
 }
 
+pub fn has_pinned_link(s:Model,id:str) -> bool {
+    for i in s.links.visible {
+        if s.links.all[i].id==id {return true}
+    }
+    false
+}
+
+pub fn show_remote_access(s:Model) -> bool {
+    s.directory.index("remoteAccess").is_some() && !has_pinned_link(s,"settings:remoteAccess")
+}
+
 priv fn link_style(s:Model,entry:state.SidebarLink,options:ActionStyle) -> ActionStyle {
     if entry.id=="pullRequests" {return ActionStyle {icon:.Some(.GitPullRequest),..options}}
     if entry.id=="schedules" {return ActionStyle {extra:.Some(.CalendarClock),..options}}

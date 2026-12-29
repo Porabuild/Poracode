@@ -65,14 +65,16 @@ priv fn gh_clear_project_view(mut a: GhActions) {
 }
 
 priv fn gh_reset_all(mut a: GhActions, hidden: bool) {
-    a = GhActions { hidden }
+    let pins = std.mem.replace(mut a.pins, [])
+    a = GhActions { hidden, pins: move pins }
 }
 
 priv fn gh_reset_for_host(mut a: GhActions, mut s: Connection) {
     gh_release_all_requests(mut a, mut s)
     let open = a.open
     let hidden = a.hidden
-    a = GhActions { host: s.host_id.clone(), epoch: s.epoch, open, hidden }
+    let pins = std.mem.replace(mut a.pins, [])
+    a = GhActions { host: s.host_id.clone(), epoch: s.epoch, open, hidden, pins: move pins }
 }
 
 priv fn gh_assign_definition(mut a: GhActions, value: Option<protocol.Definition>) {

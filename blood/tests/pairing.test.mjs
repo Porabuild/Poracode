@@ -33,7 +33,9 @@ await test("the compiled browser uses the shared portable Blood view with no hos
     await manual.waitFor();
     await manual.focus();
     await page.keyboard.press("Enter");
-    await page.getByRole("textbox").waitFor();
+    await page.getByRole("textbox", { name: "Pairing URL", exact: true }).waitFor();
+    await page.getByRole("textbox", { name: "Server base URL", exact: true }).waitFor();
+    await page.locator('input[type="password"]').waitFor();
     await page.evaluate(() => navigator.serviceWorker.ready);
     await page.context().setOffline(true);
     await page.reload();

@@ -1,0 +1,167 @@
+namespace state
+
+/// The pairing screen owns an explicit device gesture. Credentials exist
+/// only until handoff to the normal grant exchange, never in preferences.
+@derive(Copy,Eq)
+pub enum PairingPanel { Start, Manual, Scanner }
+@derive(Copy,Eq)
+pub enum CameraStatus { Off, Starting, Running, Insecure, Blocked, Absent, Failed }
+@derive(Copy,Eq)
+pub enum PairingEffect { None, Start, Stop, Paste, Photo, Install }
+@derive(Copy,Eq)
+pub enum PairingCallback { Playing, Insecure, Blocked, Absent, Failed, Scanned, Pasted, Image, ImageError, ImageCancelled, Closed }
+@derive(Copy,Eq)
+pub enum PairingError { None, Invalid, Unrelated, NoCode, Image }
+
+pub struct BrowserPairing {
+    pub panel:PairingPanel=.Start
+    pub camera:CameraStatus=.Off
+    pub issue:PairingError=.None
+    pub endpoint:str=""
+    pub token:str=""
+    pub paste_available:bool=false
+    pub install_available:bool=false
+    pub safari_recipe:bool=false
+    pub generation:u32=0
+    pub file_open:bool=false
+    pub pasting:bool=false
+    priv effect:PairingEffect=.None
+}
+
+pub fn BrowserPairing.new() -> BrowserPairing {BrowserPairing {}}
+
+pub fn pairing_available(c:Connection) -> bool {
+    c.revision==0 && (c.phase==.Disconnected || c.phase==.Refused)
+}
+
+pub fn BrowserPairing.available(p:BrowserPairing,link:str) -> bool {
+    !link.trim_view().is_empty() || (p.panel==.Manual && !p.endpoint.trim_view().is_empty() &&
+        !p.token.trim_view().is_empty())
+}
+
+priv fn BrowserPairing.set_effect(mut p:BrowserPairing,next:PairingEffect) {
+    p.generation=if p.generation==std.u32.MAX {1} else {p.generation+1}
+    p.effect=next
+    p.pasting=next==.Paste
+    p.file_open=next==.Photo
+}
+
+pub fn BrowserPairing.select(mut p:BrowserPairing,mode:PairingPanel) {
+    if mode==p.panel {return}
+    let previous=p.panel
+    p.panel=mode
+    p.issue=.None
+    p.camera=if mode==.Scanner {.Starting} else {.Off}
+    if mode==.Scanner {p.set_effect(.Start)}
+    else if previous==.Scanner {p.set_effect(.Stop)}
+    else {p.set_effect(.None)}
+    if mode!=.Manual {
+        p.endpoint=""
+        p.token=""
+    }
+}
+
+pub fn BrowserPairing.ask(mut p:BrowserPairing,action:PairingEffect) -> bool {
+    if p.effect!=.None || p.file_open || p.pasting {return false}
+    match action {
+        .Photo=>{
+            if p.panel!=.Scanner {return false}
+            // The camera is retired before the browser opens its file
+            // picker. A cancelled pick returns to the compact start page.
+            p.panel=.Start
+            p.camera=.Off
+            p.issue=.None
+        }
+        .Paste=>if p.panel!=.Manual || !p.paste_available {return false}
+        .Install=>if p.panel!=.Start || !p.install_available {return false}
+        _=>return false
+    }
+    p.set_effect(action)
+    true
+}
+
+/// A user may choose a photo via the compact page's accessible file input
+/// without starting the live camera. The browser has already selected it.
+pub fn BrowserPairing.photo(mut p:BrowserPairing) -> u32 {
+    if p.panel!=.Start || p.effect!=.None || p.file_open {return 0}
+    p.set_effect(.None)
+    p.file_open=true
+    p.generation
+}
+
+pub fn BrowserPairing.take(mut p:BrowserPairing) -> PairingEffect {
+    std.mem.replace(mut p.effect,.None)
+}
+
+/// A paste is an edit, never a request to connect automatically. A camera
+/// may see several unrelated symbols before it sees the intended one.
+pub fn BrowserPairing.receive(mut p:BrowserPairing,c:Connection,serial:u32,kind:PairingCallback,
+    input:str,mut link:str) -> bool {
+    if p.generation!=serial || serial==0 || !pairing_available(c) {return false}
+    if kind==.Pasted {
+        if p.panel!=.Manual || !p.pasting {return false}
+        p.pasting=false
+        if input.len()<=16384 && !input.is_empty() {link=input.clone();p.issue=.None}
+        return false
+    }
+    if p.panel!=.Scanner && !p.file_open {return false}
+    if kind==.Closed {
+        if p.panel==.Start {p.set_effect(.None)} else {p.select(.Start)}
+        return false
+    }
+    if p.file_open {
+        if kind!=.Image && kind!=.ImageCancelled && kind!=.ImageError {return false}
+        p.file_open=false
+        if kind==.ImageError {p.issue=.Image;return false}
+        if kind==.ImageCancelled {return false}
+    } else {
+        if p.camera!=.Starting && p.camera!=.Running {return false}
+        match kind {
+            .Playing=>p.camera=.Running
+            .Insecure=>p.camera=.Insecure
+            .Blocked=>p.camera=.Blocked
+            .Absent=>p.camera=.Absent
+            .Failed=>p.camera=.Failed
+            .Scanned=>if p.camera!=.Running {return false}
+            _=>return false
+        }
+        if kind!=.Scanned {return false}
+    }
+    if input.len()>16384 || (try protocol.parse_pairing(input)).is_err() {
+        p.issue=if kind==.Image {.NoCode} else {.Unrelated}
+        return false
+    }
+    link=input.clone()
+    p.select(.Start)
+    true
+}
+
+pub fn BrowserPairing.edited(mut p:BrowserPairing) {
+    p.issue=.None
+    if p.pasting {p.set_effect(.None)}
+}
+
+/// The explicit link wins when both input methods are filled. Validation
+/// runs before the first network effect and a double submit cannot reuse it.
+pub fn BrowserPairing.connect(mut p:BrowserPairing,mut c:Connection,mut link:str,device:str) -> bool {
+    if !pairing_available(c) {return false}
+    let candidate:Option<protocol.Pairing> =.None
+    let text=protocol.trim_js(link)
+    if !text.is_empty() && text.len()<=16384 {
+        candidate=try protocol.parse_pairing(text)
+    } else if text.is_empty() && p.panel==.Manual && p.endpoint.len()<=16384 && p.token.len()<=16384 {
+        let address:Option<str> =try protocol.normalize_endpoint(protocol.trim_js(p.endpoint))
+        let token=protocol.trim_js(p.token)
+        if address is .Some(endpoint) && !token.is_empty() {
+            candidate=.Some(protocol.Pairing {endpoint:endpoint.clone(),token:move token,host:.None,pin:.None})
+        }
+    }
+    let .Some(grant)=candidate else {p.issue=.Invalid;return false}
+    if (try c.start(move grant,device)).is_err() {p.issue=.Invalid;return false}
+    link=""
+    p.select(.Start)
+    p.issue=.None
+    p.token=""
+    p.endpoint=""
+    true
+}

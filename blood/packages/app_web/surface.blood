@@ -55,6 +55,10 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
     // An unchanged header already contains the application labels. Never
     // append them twice, and still forward the revised wakeup deadline.
     if !changed || h.quit {return ui.web.write_header(h, mut header)}
+    if s.model.pair_width(s.surface.win.slab.v.vw) {
+        invalidate_frame(mut s)
+        h=relayout(mut s,now_ns)
+    }
     if s.model.sync_news(s.surface.win.slab.v.vw,now_ns/1000000) {
         invalidate_frame(mut s)
         h=relayout(mut s,now_ns)

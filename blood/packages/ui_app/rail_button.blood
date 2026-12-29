@@ -5,7 +5,7 @@ namespace ui_app
 @derive(Copy,Eq)
 pub enum RailItem {
     Home, Search, Browser, Git, Terminal, OpenTerminal, NewThread, AddProject,
-    Settings, ShowSidebar, Feedback, CollapseFooter, ExpandFooter
+    Settings, RemoteAccess, ShowSidebar, Feedback, CollapseFooter, ExpandFooter
 }
 
 priv fn rail_caption(item:RailItem) -> str {
@@ -13,7 +13,7 @@ priv fn rail_caption(item:RailItem) -> str {
         .Home=>"Home", .Search=>"Search", .Browser=>"Browser", .Git=>"Git"
         .Terminal=>"Terminal", .OpenTerminal=>"Open terminal"
         .NewThread=>"New thread", .AddProject=>"Add Project"
-        .Settings=>"Settings", .ShowSidebar=>"Show sidebar"
+        .Settings=>"Settings", .RemoteAccess=>"Remote Access", .ShowSidebar=>"Show sidebar"
         .Feedback=>"Send feedback", .CollapseFooter=>"Collapse footer", .ExpandFooter=>"Expand footer"
     }
 }
@@ -28,6 +28,7 @@ priv fn rail_mark(item:RailItem) -> ActionStyle {
         .NewThread=>ActionStyle {icon:.Some(.Plus)}
         .AddProject=>ActionStyle {icon:.Some(.FolderPlus)}
         .Settings=>ActionStyle {icon:.Some(.Settings2)}
+        .RemoteAccess=>ActionStyle {extra:.Some(.Smartphone)}
         // The collapsed rail uses the plain split panel. The separate
         // changes toolbar uses the directional open/close icons.
         .ShowSidebar=>ActionStyle {icon:.Some(.PanelLeft)}
@@ -103,7 +104,7 @@ fn rail_button(s:Model,mut v:ui.View<Msg>,key:str,item:RailItem,t:hero.theme.The
     let active=visual.active
     let disabled=visual.disabled
     let owner=v.scope_id().child(key).child("action")
-    let footer=item is .Settings | .ShowSidebar | .Feedback | .CollapseFooter | .ExpandFooter | .AddProject
+    let footer=item is .Settings | .RemoteAccess | .ShowSidebar | .Feedback | .CollapseFooter | .ExpandFooter | .AddProject
     let name=rail_caption(item)
     let mark=rail_mark(item)
     let hint:Option<RailTrigger> = if disabled || s.appearance_ui.phone {.None} else {

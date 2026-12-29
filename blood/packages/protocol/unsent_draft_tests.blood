@@ -8,15 +8,15 @@ test "a saved draft keeps text, references, notes and host files" {
         files: [AttachedFile { path: "/tmp/shot.png", mime: "image/png", prompt: "the button", source: "https://example.test" }]
     } }
     let again = unsent_draft_open(unsent_draft_content(draft))
-    assert(again.prompt.text == "look at @src/app.ts, please")
-    assert(again.prompt.links.len() == 1)
-    assert(again.prompt.links[0].path == "src/app.ts")
-    assert(again.prompt.notes.len() == 1)
-    assert(again.prompt.notes[0].body == "why?")
-    assert(again.prompt.files.len() == 1)
-    assert(again.prompt.files[0].prompt == "the button")
-    assert(again.prompt.files[0].source == "https://example.test")
-    assert(again.held.is_empty())
+    assert (again.prompt.text == "look at @src/app.ts, please")
+    assert (again.prompt.links.len() == 1)
+    assert (again.prompt.links[0].path == "src/app.ts")
+    assert (again.prompt.notes.len() == 1)
+    assert (again.prompt.notes[0].body == "why?")
+    assert (again.prompt.files.len() == 1)
+    assert (again.prompt.files[0].prompt == "the button")
+    assert (again.prompt.files[0].source == "https://example.test")
+    assert (again.held.is_empty())
 }
 
 test "a file only the saving client can read is held and saved again unchanged" {
@@ -24,13 +24,13 @@ test "a file only the saving client can read is held and saved again unchanged" 
         id: "a1", path: "${DRAFT_DELIVERY_ASSET_PREFIX}a1/photo.png", name: "photo.png", is_image: true, mime_type: "image/png", has_mime: true
     }] }
     let draft = unsent_draft_open(content)
-    assert(!draft.empty())
-    assert(draft.prompt.files.is_empty())
-    assert(draft_delivery_content_json(unsent_draft_content(draft)) == draft_delivery_content_json(content))
+    assert (!draft.empty())
+    assert (draft.prompt.files.is_empty())
+    assert (draft_delivery_content_json(unsent_draft_content(draft)) == draft_delivery_content_json(content))
 }
 
 test "chips saved without spaces around them open as separate words" {
     let content = DraftDeliveryContent { segments: [prompt_text("see"), PromptSegment { kind: "file", path: "a.ts" }, prompt_text("now")] }
     let draft = unsent_draft_open(content)
-    assert(draft.prompt.text == "see @a.ts now")
+    assert (draft.prompt.text == "see @a.ts now")
 }

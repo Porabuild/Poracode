@@ -1,0 +1,116 @@
+namespace app_web
+
+/// Browser support may change after the app has mounted. No granted
+/// permission is inferred from the presence of a browser API.
+@export("poracode_pair_device")
+pub fn pair_device(handle:u64,flags:u32) -> bool {
+    let can_paste=(flags&1u32)!=0
+    let can_install=(flags&2u32)!=0
+    let ios=(flags&4u32)!=0
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return false}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if s.model.surface!=.Browser {return false}
+    let current=s.model.pairing
+    if current.paste_available==can_paste && current.install_available==can_install && current.safari_recipe==ios {return false}
+    s.model.pairing.paste_available=can_paste
+    s.model.pairing.install_available=can_install
+    s.model.pairing.safari_recipe=ios
+    invalidate_frame(mut s)
+    true
+}
+
+@export("poracode_pair_action")
+pub fn pair_action(handle:u64) -> u64 {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return 0}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if s.model.surface!=.Browser {return 0}
+    let action=s.model.pairing.take()
+    if action!=.Stop && !state.pairing_available(s.model.connection) {return 0}
+    let code:u64=match action {
+        .None=>return 0
+        .Start=>1
+        .Stop=>2
+        .Paste=>3
+        .Photo=>4
+        .Install=>5
+    }
+    s.model.pairing.generation.to_u64()*8+code
+}
+
+@export("poracode_pair_result")
+pub fn pair_result(handle:u64,serial:u32,code:u32,data:[u8]) -> bool {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return false}
+    defer {std.hot.box_put<State>(handle,move s)}
+    let result:state.PairingCallback=match code {
+        1=>.Playing
+        2=>.Insecure
+        3=>.Blocked
+        4=>.Absent
+        5=>.Failed
+        6=>.Scanned
+        7=>.Pasted
+        8=>.Image
+        9=>.ImageError
+        10=>.ImageCancelled
+        11=>.Closed
+        _=>return false
+    }
+    if data.len()>65536 || serial!=s.model.pairing.generation {return false}
+    let text=std.text.from_utf8_slice(data)??""
+    let accepted=s.model.pair_result(serial,result,text)
+    invalidate_frame(mut s)
+    accepted
+}
+
+/// The actual HTML video follows the committed, clipped preview slot.
+/// It has no pointer or keyboard role. Buttons and permission errors are
+/// all part of the shared view.
+@export("poracode_pair_video")
+pub fn pair_video(handle:u64,mut values:[f32]) -> bool {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return false}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if values.len()!=4 || s.model.pairing.panel!=.Scanner || s.model.pairing.camera!=.Running ||
+        !state.pairing_available(s.model.connection) {return false}
+    let .Some(rect)=s.surface.win.rect_of(ui_app.pair_video_id()) else {return false}
+    if rect.w<=6.0 || rect.h<=6.0 {return false}
+    values[0]=rect.x+3.0
+    values[1]=rect.y+3.0
+    values[2]=rect.w-6.0
+    values[3]=rect.h-6.0
+    true
+}
+
+@export("poracode_pair_controls")
+pub fn pair_controls(handle:u64) -> u32 {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return 0}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if s.model.surface!=.Browser || !state.pairing_available(s.model.connection) {return 0}
+    if !ui_app.compact(s.model.surface,s.surface.win.slab.v.vw) {return 1}
+    if s.model.pairing.panel==.Start {2} else {3}
+}
+
+@export("poracode_pair_photo")
+pub fn pair_photo(handle:u64) -> u32 {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return 0}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if !ui_app.compact(s.model.surface,s.surface.win.slab.v.vw) || !state.pairing_available(s.model.connection) {return 0}
+    s.model.pairing.photo()
+}
+
+@export("poracode_pair_label")
+pub fn pair_label(handle:u64,which:u32,mut out:[u8]) -> u32 {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return 0}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if s.model.surface!=.Browser || !state.pairing_available(s.model.connection) {return 0}
+    let id=match which {
+        1=>"QR Code"
+        2=>"Pairing URL"
+        3=>"Paste pairing URL…"
+        4=>"Other ways to connect"
+        _=>return 0
+    }
+    let text=s.model.catalog.text(id)
+    if text.len()>out.len() {return 0}
+    for i in 0..text.len() {out[i]=text.byte(i)}
+    text.len().to_u32()
+}
