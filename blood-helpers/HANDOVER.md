@@ -1,6 +1,6 @@
 # Blood native helper handover
 
-**With Blood 0.0.25, all 1,186 mapped obligations of the twelve helpers below passed in 18,054 paired comparisons on commit `8df08af4e09`.** Later changes [must be compared again](#blood-0025-upgrade). The [ledger](parity/ledger.json) includes all 686 discovered Rust tests. The counts apply to the measured contracts and platforms. The comparison found [four Rust bugs](#rust-bugs-found-by-the-comparison-and-fixed), which are fixed. The additional hardening cases explain intentional differences.
+**With Blood 0.0.25, all 1,186 mapped obligations of the twelve helpers below passed in 18,054 paired comparisons on commit `8df08af4e09`.** The 4,592 comparisons and 273 macOS obligations of `poracode-cli` [are newer](#wave-2b-poracode-cli). Later changes [must be compared again](#blood-0025-upgrade). The [ledger](parity/ledger.json) includes all 858 discovered Rust tests. The counts apply to the measured contracts and platforms. The comparison found [four Rust bugs](#rust-bugs-found-by-the-comparison-and-fixed), which are fixed. The additional hardening cases explain intentional differences.
 
 The Windows images are x86-64 PE32+. The available SwiftVM image is Windows 11 Pro on ARM64, which ran these executables under x64 emulation. Native x86-64 Windows hardware and an x86-64 Windows kernel were unavailable on this Apple Silicon host. The WSL pipe tests ran under WSL 1 in an isolated copy. The macOS host and Ubuntu VM ran native arm64 executables. The Intel macOS slices were exercised under Rosetta.
 
@@ -21,7 +21,7 @@ The workspace moved from Blood 0.0.23 to 0.0.25. Remaining compiler and linker w
 - On Windows the `pty.detached` case first failed twice in the Rust program. Windows ends a killed child shortly after its owner exits: in 12 of 257 runs the child was still there, for up to 3.1 ms. Blood had none in 257 runs. The case now waits for up to one second on Windows.
 - `hardening.py` first failed on Windows while it deleted its build folder, because Blood 0.0.25 marks cached objects read-only. All checks had passed by then.
 
-**What must be repeated.** These receipts describe commit `8df08af4e09`. The storage writer and #1920 changed shared scripts and sources afterwards, so `check_parity.py --recorded` and `test_check_parity.py` report the receipts as stale. They are recorded again once, after the pull requests that change the same files are merged. CI builds all four targets with 0.0.25 and compares their handshakes, linkage and image formats. It does not run the guarded tests or the paired comparisons of these helpers.
+**What must be repeated.** Except for `poracode-cli`, these receipts describe commit `8df08af4e09`. The storage writer and #1920 changed shared scripts and sources afterwards, so `check_parity.py --recorded` and `test_check_parity.py` report the receipts as stale. They are recorded again once, after the pull requests that change the same files are merged. CI builds all four targets with 0.0.25 and compares their handshakes, linkage and image formats. `poracode-cli` and `hostdb-writer` also run their paired comparisons there, and `poracode-cli` its guarded tests. The other helpers do not.
 
 **What changed in the sources.**
 
@@ -49,6 +49,111 @@ The workspace moved from Blood 0.0.23 to 0.0.25. Remaining compiler and linker w
 
 The size of a single program changed between 0% and -3.2%. "Level" means that the ranges of the samples overlap. The comparison with Rust [below](#macos-arm64-release-benchmarks) was not repeated and still describes Blood 0.0.23.
 
+## Wave 2B: `poracode-cli`
+
+[`poracode-cli/`](poracode-cli/) is the only `poracode` CLI. It replaces the [Rust CLI](../native/poracode-cli/) and the server CLI in Node on every channel: as `bin/poracode` in the standalone archives and the container, and as the command of the desktop app. It never starts Node. The Rust source stays as the reference that CI compares with, and no package contains it. The commands in Node are gone from `src/server`. What is left of `lib/server.cjs` starts the host for the SSH runtime and for services and upgraders of earlier releases, answers `pair --json` and `status --json`, adds the migrations to `doctor --json` and hands every other command to this program.
+
+| Part                                                       | Modules                                                                                                                        |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Command line and text                                      | `args`, `usage`, `help`, `help_own`, `help_text`, `which_profile`, `json`, `paths`, `urls`, `idna`, `idna_data`, `versions`    |
+| Reading a profile                                          | `status`, `owner_details`, `logs`, `backup`, `doctor`, `checks`, `settings`, `server_config`                                   |
+| Starting other programs                                    | `resolve`, `desktop`, `backend`, `serve_options`, `delegate`, `children`                                                       |
+| `up`                                                       | `up`, `reachability`, `certificate`                                                                                            |
+| Upgrades and updates                                       | `prefix_lock`, `journal`, `release`, `archive`, `candidate`, `recovery`, `upgrade`, `owner`, `update`, `uninstall`             |
+| Services                                                   | `service`, `service_commands`, `service_files`, `launchd_job`, `launchd`, `launchd_agent`, `systemd`, `scheduler`, `windows_*` |
+| System boundary, returns the error numbers that Rust shows | `system`, `system.h`, `files_*.c`, `children_*.c`, `native_*.c`, `leftovers.c`, `session.c`, `wait_macos.c`                    |
+
+**How it was compared.** [verify_poracode_cli.py](scripts/verify_poracode_cli.py) runs every command of both programs at the same paths and compares output, exit code, files, permissions and the arguments of each started program. A small fixture host answers for `poracode-hostd`. The systemd and launchd modules of both programs also run against a scripted service manager. Behavior that no command shows, such as a failure between two writes, is covered by pairs: the unmodified Rust unit test and the Blood test of the same scenario must both pass.
+
+| System      | Contract suite, both arms | Comparisons | Where                                                                              |
+| ----------- | ------------------------: | ----------: | ---------------------------------------------------------------------------------- |
+| macOS arm64 |                        33 |       4,592 | Archived [receipt](parity/evidence/darwin/poracode-cli.json), with a release build |
+| macOS arm64 |                        36 |       2,709 | CI                                                                                 |
+| Linux x64   |                        36 |       2,705 | CI, against the musl build that ships                                              |
+| Linux arm64 |                        36 |       2,705 | CI, against the musl build that ships                                              |
+| Windows x64 |                        21 |       1,978 | CI. The other 15 tests of the suite are for POSIX                                  |
+
+`python scripts/build-blood-helpers.py --verify-cli` builds the Rust reference and runs the suite and the comparison. The Blood workflow does this on all four targets for every pull request that changes these files.
+
+### Commands for the running host
+
+The Rust CLI never had these commands and handed them to the server CLI in Node. The Blood CLI has them itself: `sessions`, `projects`, `providers`, `auth`, `clients`, `pairings`, `plugins`, `mcp`, `run`, `-p`, `completion`, `configure`, `init-tls`, `tui`, `setup` and `service install|start|stop|restart`.
+
+| Part                                       | Modules                                                                                                                                                                                                                                       |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Signed connection to the host              | `owner_link`, `exchange.c`                                                                                                                                                                                                                    |
+| Options, forms of a reply, text, questions | `node_args`, `shapes`, `script_text`, `prompts`, `terminal.c`, `help`, `help_text`                                                                                                                                                            |
+| Administration                             | `admin`, `admin_args`, `admin_output`, `definitions`, `profile_setup`, `provider_login`, `custom_agents`, `integration_accounts`, `plugin_catalog`, `projects`, `session_export`, `qr`, `configure`, `certificate`, `signing.c`, `completion` |
+| Terminal UI, first start                   | `tui`, `tui_files`, `pairing_link`, `setup`                                                                                                                                                                                                   |
+| Tasks                                      | `run`, `run_args`, `run_choices`, `run_questions`, `provider_runtimes`, `own_host`                                                                                                                                                            |
+
+**How it was compared.** [verify_admin_cli.py](scripts/verify_admin_cli.py) runs a scripted host that checks every signature. It compares output, exit code, written files and the exact requests with the server CLI: 1,900 comparisons on macOS, with random command lines, questions at a terminal, interrupted logins and damaged replies. The answers of Node are recorded in [admin_cli.json](scripts/fixtures/admin_cli.json), so CI needs no Node bundle and the reference outlives the Node CLI. `--node <lib/server.cjs> --record` can record them again from a release that still had the commands. On Windows, cases with a terminal or with POSIX paths are left out.
+
+[cli-host-qualification.mjs](../scripts/cli-host-qualification.mjs) runs 78 administration and task commands against the real host of the same archive, with a scripted agent, on every system of the server qualification.
+
+Both CLIs also administered one real host. Tasks ran there against a small ACP agent: a new task, a resumed one, a stopped one, a permission question, a private host and one that `-p` started in the background. No test used a real provider account or a real OAuth login.
+
+The real terminal UI of a published Nightly was downloaded by the CLI, checked, opened on that host and opened again with its saved session. `setup` started the host, asked for a login and ended it with Ctrl+C.
+
+**Known differences from the server CLI.**
+
+- `service install` also starts the service. The other actions work without `--prefix`, on the installation that the program belongs to.
+- A service that the server CLI registered is not taken over. `doctor` says how to remove it.
+- After a plain `poracode serve`, without `PORACODE_BASE_DIR`, the server CLI finds no host: the host calls its profile `default`. The Blood CLI goes by the data folder.
+- Where the server CLI prints the raw report of its validator, the Blood CLI prints a sentence.
+- `--env-file` with a missing file ends the server CLI with code 9, because the Node runtime takes the option for itself.
+- `configure --effective` describes the start of this program and of its Rust host, which also read `remoteAccess` in the settings of the profile. The server CLI leaves those out. The output has format 2 and names the source `settings`. A comparison checks every value against the arguments that `serve` then gives to its host.
+- A certificate of `init-tls` has no parameters after its signature algorithm, as RFC 5758 wants. Node adds an empty one. On Windows the key is restricted to its owner before it is written.
+- There is no `activate` and no `migrate-install`. `activate` finished an offline import that no command prepares any more.
+- `backup --to` needs a stopped server. The server CLI also copied from a running one.
+- A key press edits a question only at its end. There are no arrow keys.
+
+**On real machines.** [service-qualification.mjs](../scripts/service-qualification.mjs) runs the whole life of the background service with the launchd, systemd and Task Scheduler of CI. On Windows a new ordinary user does this, since administrators are refused. [server-n1-qualification.mjs](../scripts/server-n1-qualification.mjs) fills the newest published release with a project, a terminal, a goal and a receipt, upgrades it to the candidate and looks for all of it. `update` also replaced a running installation with a Nightly from GitHub.
+
+**What was not tested.**
+
+- On Windows, the comparison leaves out the cases that need a shell script as a helper: signals and exit codes of a child, the choice of the backend, the terminal UI and `up` with questions. `check_parity.py` lists the flags and commands without a comparison.
+- No Mac with macOS 13 or 14 started the program, and GitHub no longer has any. The oldest one of CI is macOS 15. The program is stamped 13.0 and needs no function that is newer.
+- No test used a real provider account.
+
+**Domain names.** A relay host follows the rules of the `idna` crate, with tables that [idna_tables.py](scripts/idna_tables.py) takes from the Unicode crates in `native/Cargo.lock`. The comparison covers every character in six positions and more than 20,000 other names, and fails when a new crate version needs new tables. The tables add 82 KB.
+
+**Known differences from the Rust CLI.**
+
+- Without a choice, a Nightly uses `~/.poracode-nightly`, or the profile that its own service serves. The Rust CLI used the profile of Stable for `serve` and `up`, and the one of Nightly for `run`.
+- `stop` waits until the host has ended. The Rust CLI says "stopped" about a second earlier, so a start right after it could fail.
+- `serve` tells the host the version of the release. With the Rust CLI, clients saw the version of the host program, 0.2.0.
+- `doctor` draws conclusions and ends with 1 for an error. `logs` and `doctor` hide what looks like a secret.
+- `backup --to` copies the whole profile through the host, with the key of the credentials and the attachments. The copy of the Rust CLI, which `--out` still makes, has neither.
+- Both programs end with code 101 for an argument that is not valid UTF-8. Blood names the reason in one line. A command that uses such a `HOME` or another path variable is refused as well, while Rust goes on with it.
+- When nobody reads the messages any more, both programs end with code 101 and remove their work folder and their lock. Blood prints no panic message.
+- On Windows a child gets only its three standard streams, never another inheritable handle.
+- While it waits for a host, Blood also looks four times a second, for file systems without notifications.
+
+**Benchmarks.** Medians of seven alternating samples on the machine [below](#macos-arm64-release-benchmarks), with Blood 0.0.25. The workload is a status, the last 500 lines of a log with 100,000 lines and a backup of 8 MiB with digests.
+
+| Measurement                      |      Rust |     Blood | Change |
+| -------------------------------- | --------: | --------: | -----: |
+| Stripped size, bytes             | 1,892,264 | 1,399,064 |   -26% |
+| Start with `--hello`, ms         |      5.67 |      3.38 |   -40% |
+| Peak memory of `--hello`, MiB    |      6.19 |      2.53 |   -59% |
+| Commands per second              |     122.6 |     162.3 |   +32% |
+| CPU time of the workload, ms     |     188.9 |     135.2 |   -28% |
+| Peak memory of the workload, MiB |      6.44 |      3.02 |   -53% |
+| Clean release build, s           |      8.77 |      2.08 |   -76% |
+| Repeated check, ms               |     148.1 |      48.0 |   -68% |
+
+The raw samples are in [benchmarks.json](parity/benchmarks.json). They were taken before the [commands for the running host](#commands-for-the-running-host), which the Rust CLI does not have. The program is now built with `--opt s`. With all commands it has 1,770,832 bytes stripped, 6% less than Rust. `--opt z` saves another 176 KB, but printed long logs 40% slower. Four changes followed, each measured before and after on the same machine:
+
+| Medians                                         |            Before |             After | Reason                                                                          |
+| ----------------------------------------------- | ----------------: | ----------------: | ------------------------------------------------------------------------------- |
+| `--version` on macOS (an empty C program: 4 ms) |            8.2 ms |            5.0 ms | Security and CoreFoundation are loaded by `init-tls` only                       |
+| `logs --lines 20000`                            |            191 ms |             12 ms | Lines without a secret take one pass and no copies; many lines share a write    |
+| `doctor` with nine helpers on macOS / Windows   |       46 / 145 ms |        19 / 35 ms | The helpers are asked at the same time                                          |
+| `service restart` / `start` / `stop` on Windows | 4.6 / 3.3 / 1.6 s | 2.5 / 1.6 / 1.0 s | One PowerShell process answers all requests of a command, see `scheduler.blood` |
+
+Commands that ask a running host take 5.5 ms. What is left of a Windows service command is mostly the start of PowerShell. The task script is still the one of Rust, word for word, because it holds the checks of ownership. The server CLI in Node took 150 ms and 94 MiB for `--version`. The universal macOS program is `dcbb00d86f1e9f3b4a9d5697bbf9f027e7d9b28f5d85eacfaeb8c487971b286d`.
+
 ## Verified ledger and paired comparisons
 
 | Helper             | Protocol        | Helper version | Rust tests | Mapped | macOS |  Linux | Windows |
@@ -65,9 +170,10 @@ The size of a single program changed between 0% and -3.2%. "Level" means that th
 | wslexec            | 1, continuity 2 | 0.1.0          |        110 |    177 |     - |  8,046 |       - |
 | service-launcher   | 2               | 1.0.0          |          0 |     12 |     - |      - |     225 |
 | pty-job-owner      |                 | 1.0.0          |          0 |     24 |     - |      - |     284 |
-| **Total**          |                 |                |        686 |  1,186 | 2,182 | 13,133 |   2,739 |
+| poracode-cli       | 1               | 0.1.0          |        172 |    289 | 4,592 |      - |       - |
+| **Total**          |                 |                |        858 |  1,475 | 6,774 | 13,133 |   2,739 |
 
-The mapped column counts individual obligations, including each discovered Rust test. The platform columns count paired workloads. A workload can exercise several envelopes or error codes. The ledger requires the original binary tests by name and reports library-only cases through matching external scenarios. The credential operations are `seal`, `unseal`, `delete`, `status` and the restricted macOS `write_generic_password`.
+The Linux and Windows comparisons of `poracode-cli` run [in CI](#wave-2b-poracode-cli) and leave no receipt. The mapped column counts individual obligations, including each discovered Rust test. The platform columns count paired workloads. A workload can exercise several envelopes or error codes. The ledger requires the original binary tests by name and reports library-only cases through matching external scenarios. The credential operations are `seal`, `unseal`, `delete`, `status` and the restricted macOS `write_generic_password`.
 
 `poracode-computer-use` is not part of these totals. It has its own [ledger](computer-use-helper/evidence/ledger.json), receipts and benchmarks, described in [its evidence summary](computer-use-helper/evidence/README.md). That ledger maps all 268 Rust tests, 7 flags and 20 actions of protocol 4 to 385 mutation checks. CI qualifies the macOS universal, Linux x64, Linux arm64 and Windows x64 images on every relevant change.
 
@@ -117,6 +223,7 @@ The hashes below identify the qualified release executables before application s
 | Windows x64     | chrome-native-host | `d91fd97d3f9f9785dccf33b0d89d1181334418181dfca49753e47b563ad01f84` |
 | macOS x64       | chrome-native-host | `362d4703efd90ba0bad0828cab89c6e826496fb60371ec15d7c8d1b92fa60ccf` |
 | macOS universal | chrome-native-host | `199b63c77711edf3e468e7071ef7609caeaca5693056d3661f1268f5c2522539` |
+| macOS arm64     | poracode-cli       | `7b12c1b4ccf58bdca68dccc868297b2bf7a1e668a78dadb8638286a7380e1080` |
 | Linux arm64     | wslfs              | `1c20a1c7a9df44d6313ff977ed63292572c3f53f129ab33a98dec45b4b19a5d8` |
 | Linux arm64     | wslexec            | `d45d669dcd889c80f8480ce67321098d1e75d11d415c77878a584aec3ae6605f` |
 | Windows x64     | service-launcher   | `cc8b4857363f453f4c1aea56f4c6956137949d8f804b984cab3397402af4181d` |
@@ -281,7 +388,7 @@ if [ "$(uname -s)" = Darwin ]; then export MACOSX_DEPLOYMENT_TARGET=15.0; fi
   node ../scripts/heavy-run-gate.mjs -- cargo build --locked --release \
     -p poracode-credstore -p poracode-usage-scanner -p poracode-relay \
     -p poracode-git-helper -p poracode-mcp-relay -p poracode-execd \
-    -p poracode-hook -p poracode-chrome-native-host \
+    -p poracode-hook -p poracode-chrome-native-host -p poracode-cli \
     -p poracode-hostd -p poracode-hostdb-writer
 )
 export RUST_BIN_DIR="$CARGO_TARGET_DIR/release"
@@ -300,7 +407,7 @@ The build driver runs `blood check`, `blood lint`, `blood test --guard`, `blood 
 
 ### Linux static helpers and GNU executor
 
-Poracode ships nine static musl helpers. The executor uses the GNU/Linux target. The Rust references of `wslfs` and `wslexec` are built for the musl target as well, the way they are released: `cargo build --locked --release --target "$triple" -p poracode-wslfs -p poracode-wslexec`, copied next to the other references. Run the initial Cargo build above first for the GNU executables and SQLite. Use `--linux-musl-prefix` for the portable releases. The staging gate inspects the ELF headers, checks the architecture against the live handshake, and rejects an interpreter or dynamic segment in any portable helper.
+Poracode ships ten static musl helpers. The executor uses the GNU/Linux target. The Rust references of `wslfs` and `wslexec` are built for the musl target as well, the way they are released: `cargo build --locked --release --target "$triple" -p poracode-wslfs -p poracode-wslexec`, copied next to the other references. Run the initial Cargo build above first for the GNU executables and SQLite. Use `--linux-musl-prefix` for the portable releases. The staging gate inspects the ELF headers, checks the architecture against the live handshake, and rejects an interpreter or dynamic segment in any portable helper.
 
 The Ubuntu arm64 run used `musl-gcc`, the installed kernel headers, a temporary Rust 1.101.0 toolchain with the matching musl target and a private copy of Clang 18. The compiler wrapper selected that toolchain's `ld.lld`. If the native compiler wrapper injects GNU library directories, set `BLOOD_MUSL_CC` to a separate Clang driver with no such overrides. The Blood build passes the musl prefix explicitly for header scans, compilation and linking.
 
@@ -490,12 +597,13 @@ Run from `blood-helpers/` unless a command explicitly changes directory. The def
 | `poracode-execd`              | `--execd PATH` and `PORACODE_EXECD_PATH=PATH` or `PORACODE_EXECD_BIN=PATH`                                                                               | `execd/<target>/execd-v1`                                   |
 | `poracode-hook`               | The active backend, for each launch and for the copies that user hook files run                                                                          | `wsl-helpers/hook/<target>/poracode-hook`                   |
 | `poracode-chrome-native-host` | The desktop registers the active program with Chromium browsers at startup. `PORACODE_CHROME_NATIVE_HOST_BIN=PATH` for a Rust host                       | `chrome-native-host/<target>/poracode-chrome-native-host`   |
+| `poracode-cli`                | Not part of a set. Every package has it and starts it as `poracode`                                                                                      | `../cli/<target>/poracode-cli`                              |
 | `poracode-wslexec`            | The active backend, for the file watch and the Git commands of a Windows host in a WSL distribution                                                      | `wsl-helpers/wslexec/<target>/poracode-wslexec`             |
 | `poracode-wslfs`              | No caller in the Rust host yet                                                                                                                           | `wsl-helpers/wslfs/<target>/poracode-wslfs`                 |
 | `poracode-service-launcher`   | A new installation of the Windows service. An installed service keeps the launcher recorded in its registration                                          | `service-launcher/<target>/service-launcher-v1.exe`         |
 | `poracode-pty-job-owner`      | The desktop, before each assignment. A failure before the assignment returns to Rust                                                                     | `pty-job-owner/<target>/poracode-pty-job-owner.exe`         |
 
-A set is used only as a whole. macOS needs 8 programs in 9 files, Linux 10, and Windows 10. A Windows package also carries the Linux images of `hook`, `wslfs` and `wslexec` for both WSL architectures. They are verified by digest, because Windows cannot run them. If any file is missing, damaged or silent, the host starts every Rust helper instead.
+A set is used only as a whole. `poracode-cli` is separate: it comes with every package, also without a set. macOS needs 8 programs in 9 files, Linux 10, and Windows 10. A Windows package also carries the Linux images of `hook`, `wslfs` and `wslexec` for both WSL architectures. They are verified by digest, because Windows cannot run them. If any file is missing, damaged or silent, the host starts every Rust helper instead.
 
 `poracode-computer-use` is outside this set. Nightly carries it at `blood-helpers/computer-use-helper/<target>/poracode-computer-use`, and the host always starts the Rust helper unless `PORACODE_COMPUTER_USE_HELPER_PATH=PATH` selects another program.
 
@@ -513,7 +621,7 @@ On a Windows computer without a network connection, Defender can hold the first 
 
 ## Staging a drop-in candidate
 
-The checked-in Rust build scripts still own the default resources. Use the paths above for a runtime swap. To assemble candidates before application signing, first build and run the differential suite separately on each target. Keep the eight local arm64 images directly in `bin/`. Copy the matching Linux and Windows images into `bin/linux-arm64/` and `bin/win32-x64/`. Copy fresh per-platform JSON receipts into `tmp/evidence/<platform>/` only after successful runs. Do not mix receipts from different source trees.
+The checked-in Rust build scripts still own the default resources. Use the paths above for a runtime swap. To assemble candidates before application signing, first build and run the differential suite separately on each target. Keep the nine local arm64 images directly in `bin/`. Copy the matching Linux and Windows images into `bin/linux-arm64/` and `bin/win32-x64/`. Copy fresh per-platform JSON receipts into `tmp/evidence/<platform>/` only after successful runs. Do not mix receipts from different source trees.
 
 For macOS, use the same deployment target and x86-64 SDK, compiler target and Rust standard library as the reference programs. Run from `blood-helpers/` after the arm64 build above.
 
@@ -525,7 +633,7 @@ For macOS, use the same deployment target and x86-64 SDK, compiler target and Ru
   node ../scripts/heavy-run-gate.mjs -- cargo build --locked --release \
     --target x86_64-apple-darwin -p poracode-credstore -p poracode-usage-scanner \
     -p poracode-relay -p poracode-git-helper -p poracode-mcp-relay -p poracode-execd \
-    -p poracode-hook -p poracode-chrome-native-host
+    -p poracode-hook -p poracode-chrome-native-host -p poracode-cli
 )
 node ../scripts/heavy-run-gate.mjs -- python3 scripts/macos_universal.py \
   "$scratch/portable-x64/x86_64-apple-darwin/release"
@@ -533,7 +641,7 @@ stage="$(bun scripts/stage.mjs)"
 node ../scripts/heavy-run-gate.mjs -- python3 scripts/host_stack.py --stage "$stage"
 ```
 
-The staging command prints a fresh directory under `bin/`. It also accepts `darwin`, `linux` or `windows` to stage one platform. It checks the source-bound results and the executable hashes, builds the manifests from the same layout as the Nightly packages (`build/blood-helpers.cjs`) and applies the same final check (`checkBlood`). A macOS candidate has universal binaries for seven helpers, with separate `darwin-arm64` and `darwin-x64` executors. The Intel executor must match both hello versions.
+The staging command prints a fresh directory under `bin/`. It also accepts `darwin`, `linux` or `windows` to stage one platform. It checks the source-bound results and the executable hashes, builds the manifests from the same layout as the Nightly packages (`build/blood-helpers.cjs`) and applies the same final check (`checkBlood`). A macOS candidate has universal binaries for eight helpers, with separate `darwin-arm64` and `darwin-x64` executors. The Intel executor must match both hello versions.
 
 Each target contains `resources/relay/manifest.json` and a standalone relay beside `resources/`. The staged host test starts the resource copy and checks that its digest matches the standalone copy.
 

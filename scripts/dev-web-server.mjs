@@ -13,4 +13,4 @@ process.env.PORACODE_REMOTE_ACCESS_PAIRING_APP_URL ||= `http://127.0.0.1:${webPo
 const serverModule = await import(
   pathToFileURL(resolve(process.cwd(), "dist", "main", "server.cjs")).href
 );
-serverModule.runCli();
+serverModule.runServer();

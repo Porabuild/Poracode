@@ -22,15 +22,14 @@ NATIVE = ROOT.parent / "native"
 STACK = ("credstore", "usage-scanner", "relay-server", "git-helper", "mcp-relay", "execd")
 # The remaining helpers are leaves. A host never starts them as one group, and
 # four of them exist on some systems only.
-TARGETS = {**dict.fromkeys((*STACK, "hook", "chrome-native-host"), ("darwin", "linux", "windows")),
-           "hostdb-writer": ("darwin", "linux", "windows"),
+TARGETS = {**dict.fromkeys((*STACK, "hook", "chrome-native-host", "poracode-cli", "hostdb-writer"), ("darwin", "linux", "windows")),
            "wslfs": ("linux",), "wslexec": ("linux",),
            "service-launcher": ("windows",), "pty-job-owner": ("windows",)}
 HELPERS = tuple(TARGETS)
 CRATES = {"hook": "poracode-hook", "service-launcher": "server-service-launcher"}
 GUI = ("usage-scanner", "git-helper", "execd", "hook", "service-launcher", "pty-job-owner")
 VERSIONED = ("service-launcher", "pty-job-owner")
-NAMES = {h: "poracode-" + ("relay" if h == "relay-server" else h) for h in HELPERS}
+NAMES = {h: "poracode-" + ("relay" if h == "relay-server" else h.removeprefix("poracode-")) for h in HELPERS}
 ENTRIES = {h: h.replace("-", "_") + ".main" for h in HELPERS}
 ENTRIES["hostdb-writer"] = "hostdb.main"
 BIN = ROOT / "bin"
@@ -38,6 +37,11 @@ RUST = Path(os.environ.get("RUST_BIN_DIR", NATIVE / "target/release")).resolve()
 WINDOWS = os.name == "nt"
 EXT = ".exe" if WINDOWS else ""
 SYSTEM = platform.system().lower()
+
+
+def release_flags(helper):
+    # The CLI waits for people, files and the host: a small program starts and works as fast as a large one.
+    return ["--release", *(["--opt", "s"] if helper == "poracode-cli" else [])]
 
 
 def supported(system=SYSTEM):
@@ -100,6 +104,7 @@ DRIVERS = {
     "wslexec": ("wsl_commands.py", "wsl_daemon.py", "wsl_watch.py", "wsl_bridge.py"),
     "service-launcher": (),
     "pty-job-owner": (),
+    "poracode-cli": ("idna_tables.py", "fixtures/idna_dump.rs", "cli_lab.py", "cli_units.py", "cli_upgrades.py", "fixtures/cli_host.c", "fixtures/cli_signals.c", "fixtures/cli_services.rs", "fixtures/cli_services.blood", "verify_admin_cli.py", "admin_host.py", "fixtures/admin_cli.json"),
 }
 # Provider mappings are part of the forwarder's contract.
 HOOK_INPUTS = "src/supervisor/agents/*/plugin/hook-spec.json"
@@ -131,7 +136,7 @@ def source_paths(helper, rust=False):
             paths.update(NATIVE.parent.glob(HOOK_INPUTS))
         for folder in folders:
             paths.update(p for p in (NATIVE / folder).rglob("*") if p.is_file() and
-                         p.suffix in {".rs", ".toml", ".c", ".h", ".sh", ".json", ".ico", ".mjs"})
+                         p.suffix in {".rs", ".toml", ".c", ".h", ".sh", ".json", ".ico", ".mjs", ".ps1"})
         return paths
     paths = {ROOT / "package.lock", ROOT / "workspace.blood", ROOT / "blood-lint.json"}
     scripts = {"lab.py", "hostd.py", "differential_verify.py", "build.py", "windows_release.py", "windows_clang.c", "rust_contracts.py",

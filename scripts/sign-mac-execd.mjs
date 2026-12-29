@@ -59,7 +59,7 @@ export function signMacBlood(root, sign) {
   const arches = ["arm64", "x64"];
   for (const path of blood.verifyBlood(root, "darwin", arches)) sign(path);
   blood.verifyBlood(root, "darwin", arches, { refresh: true });
-  execdResource(join(root, "execd"));
+  if (existsSync(join(root, "execd"))) execdResource(join(root, "execd"));
 }
 
 async function main() {

@@ -23,6 +23,7 @@ DEPS = {
     "hook": ("poracode_hook",),
     "chrome-native-host": ("poracode_chrome_native_host", "tempfile"),
     "wslexec": ("base64", "libc"),
+    "poracode-cli": ("poracode_cli", "tempfile", "sha2") if WINDOWS else ("poracode_cli", "tempfile", "sha2", "libc"),
     "execd": ("base64", "uuid", "windows", "rusqlite") if WINDOWS else ("base64", "libc", "rusqlite"),
 }
 
@@ -121,6 +122,16 @@ def run_tests(argv, root, env):
             raise c.WinError(c.get_last_error())
 
 
+# Tests of what only the Rust program does. They run against Rust alone, and the
+# named comparison covers the same command. Rust hands commands to the server CLI,
+# starts its messages with another name, and ends `doctor` with 0 without a host program.
+SUPERSEDED = {"poracode-cli": {
+    "commands_the_binary_lacks_run_in_the_bundled_server_cli": "administration",
+    "unknown_and_empty_commands_exit_two": "arguments",
+    "doctor_json_reports_checks_and_host_services_capabilities": "doctor-discovery",
+}}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("helper", choices=DEPS)
@@ -133,6 +144,8 @@ def main():
     helper = args.helper
     crate = crate_path(helper)
     version = tomllib.loads((crate / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
+    if isinstance(version, dict):
+        version = tomllib.loads((NATIVE / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
     with disposable(None if WINDOWS else "/tmp", "bh-") as scratch:
         deps = link_dir(scratch)
         modules = sorted((crate / "tests").glob("*.rs"))
@@ -169,6 +182,9 @@ def main():
                         stack.enter_context(local_keychain(env))
                         env["PORACODE_CREDSTORE_REAL_KEYCHAIN_TEST"] = "1"
                     tests = [runner, "--test-threads=2"]
+                    if arm == "blood":
+                        for name in SUPERSEDED.get(helper, ()):
+                            tests += ["--skip", name]
                     if args.ignored:
                         tests.append("--ignored")
                     tests.extend(args.filter or [])

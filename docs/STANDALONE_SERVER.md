@@ -2,12 +2,12 @@
 
 The standalone server is the native `poracode` CLI and the Rust host
 (`poracode-hostd`). It owns one Poracode profile outside any Electron checkout,
-and serves the remote API and the bundled web client. `dist/main/server.cjs`
-(built from `src/server/cli.ts`) holds the commands the native CLI does not
-implement. This runbook is the contract for **choosing a mode, installing the
-release artifact, running it as a service, and operating it**: configuration,
-service units, stop semantics, diagnostics, backup, and upgrades. Platform
-support and qualification status are in §10.
+and serves the remote API and the bundled web client. The CLI needs no Node.js.
+Only agents that are JavaScript need it on the machine (§2). This runbook is the
+contract for **choosing a mode, installing the release artifact, running it as a
+service, and operating it**: configuration, services, stop semantics,
+diagnostics, backup, and upgrades. Platform support and qualification status are
+in §10.
 
 Ownership foundations (lease, data-root layout, credential custody) are
 described in [HOST_OWNERSHIP.md](./HOST_OWNERSHIP.md); the remote/relay client
@@ -15,13 +15,13 @@ story is in [REMOTE_ARCHITECTURE.md](./REMOTE_ARCHITECTURE.md).
 
 ## 1. Ways to run it
 
-| Mode                            | Use it for                                                                         | Section |
-| ------------------------------- | ---------------------------------------------------------------------------------- | ------- |
-| One-line installer              | quickest install; self-contained archive with the native CLI, no npm or compiler   | §2.1    |
-| `npx` launcher (`poracode`)     | try without installing; version-pinned self-contained runtime                      | §2.2    |
-| Release artifact service prefix | supported production deployment; immutable release directories, verified upgrades  | §3–§4   |
-| Container image                 | container hosts; built from the Linux tarball, no compiler                         | §5      |
-| Development checkout            | working on the server source inside the repository; **not** a supported deployment | §6      |
+| Mode                        | Use it for                                                                         | Section |
+| --------------------------- | ---------------------------------------------------------------------------------- | ------- |
+| One-line installer          | quickest install; self-contained archive with the native CLI, no npm or compiler   | §2.1    |
+| `npx` launcher (`poracode`) | try without installing; version-pinned self-contained runtime                      | §2.2    |
+| Service on an install       | supported production deployment; immutable release directories, verified upgrades  | §3–§4   |
+| Container image             | container hosts; built from the Linux tarball, no compiler                         | §5      |
+| Development checkout        | working on the server source inside the repository; **not** a supported deployment | §6      |
 
 Every mode binds the remote listener to `127.0.0.1` unless you explicitly
 configure a wider bind **and** satisfy its security gate (§4.3). Writable state
@@ -41,12 +41,13 @@ then qualifies it with no host Node on `PATH`, and `standalone-<target>.json`
 records its provenance. Installing it needs no Node, npm, registry access or
 compiler. musl Linux is not published.
 
-`serve`, `relay`, `service`, `stop`, `up`, `update`, `uninstall` and `upgrade`
-always run natively. Commands the native CLI does not implement, such as `run`,
-`-p`, `tui`, `sessions`, `projects`, `providers`, `auth`, `mcp`, `plugins`,
-`clients`, `pairings`, `configure` and `init-tls`, run in the bundled
-`lib/server.cjs`. They need Node.js at or above `engines.node` on `PATH`, or the
-one named by `PORACODE_NODE_PATH`.
+The CLI runs on macOS 13 or later, on Linux x64 and arm64, and on Windows x64.
+On Windows for ARM the x64 program runs emulated.
+
+Every command runs in `bin/poracode`. Node.js 24.10 or later is needed only on a
+machine that runs agents through a Node SDK, such as Claude. The server uses
+`node` from its `PATH`, or the program named by `PORACODE_NODE_PATH`. That
+variable has no effect on the CLI.
 
 ### 2.1 One-line installer
 
@@ -55,8 +56,8 @@ curl -fsSL https://poracode.com/install.sh | sh   # macOS, Linux (glibc)
 irm https://poracode.com/install.ps1 | iex        # Windows PowerShell 5.1+
 ```
 
-Linux archives need glibc. The installer names a missing library in its failure
-message.
+The CLI is a static program on Linux, but the program that runs terminals needs
+glibc, so the installer refuses musl systems.
 
 Stable releases before 2.0.0 do not include these archives; until a 2.x stable
 release is out, install the nightly train:
@@ -76,18 +77,18 @@ prefix layout, so `poracode service` (§7.2) and `poracode upgrade` (§9) manage
 it: `<prefix>/releases/<version>` with `<prefix>/current` (a junction on
 Windows) pointing at the active one. The default prefix is `~/.local/share/poracode/server`
 (`%LOCALAPPDATA%\Poracode\server` on Windows). Re-running the installer
-switches versions; earlier releases are kept.
+switches versions; earlier releases are kept. With a background service, use
+`poracode update` instead: the installer does not move a running server.
 
-| Variable                     | Meaning                                                           |
-| ---------------------------- | ----------------------------------------------------------------- |
-| `PORACODE_CHANNEL`           | `stable` (default) or `nightly`                                   |
-| `PORACODE_VERSION`           | exact version to install (overrides the channel)                  |
-| `PORACODE_INSTALL_DIR`       | install prefix                                                    |
-| `PORACODE_BIN_DIR`           | command directory (`~/.local/bin`; `%LOCALAPPDATA%\Poracode\bin`) |
-| `PORACODE_RELEASE_BASE_URL`  | mirror for `releases/download`                                    |
-| `PORACODE_NO_MODIFY_PATH=1`  | never edit shell startup files or the user `PATH`                 |
-| `PORACODE_NO_TUI=1`          | skip the terminal UI download; the first `poracode` downloads it  |
-| `PORACODE_MIGRATE_SERVICE=1` | allow the installer to stop a running service during migration    |
+| Variable                    | Meaning                                                           |
+| --------------------------- | ----------------------------------------------------------------- |
+| `PORACODE_CHANNEL`          | `stable` (default) or `nightly`                                   |
+| `PORACODE_VERSION`          | exact version to install (overrides the channel)                  |
+| `PORACODE_INSTALL_DIR`      | install prefix                                                    |
+| `PORACODE_BIN_DIR`          | command directory (`~/.local/bin`; `%LOCALAPPDATA%\Poracode\bin`) |
+| `PORACODE_RELEASE_BASE_URL` | mirror for `releases/download`                                    |
+| `PORACODE_NO_MODIFY_PATH=1` | never edit shell startup files or the user `PATH`                 |
+| `PORACODE_NO_TUI=1`         | skip the terminal UI download; the first `poracode` downloads it  |
 
 On macOS and Linux the command is a link to `<prefix>/current/bin/poracode`; on
 Windows a `poracode.cmd` shim calls `<prefix>\current\bin\poracode.cmd`. An
@@ -103,70 +104,50 @@ never touched. An x64 shell under Rosetta still installs the Apple silicon build
 it resolves the release (the channel defaults to the installed train), verifies
 the archive against `SHA256SUMS`, and either installs it beside the previous
 release and moves `current` (nothing running), or hands it to `upgrade` (§9)
-when a server owns the profile or a managed service is registered, so the
+when a server owns the profile or a background service is registered, so the
 drain, candidate admission and rollback rules apply. The side-by-side path
 keeps the previous release for a manual rollback and removes older
 self-contained releases (a release still in use is left in place); the
-`upgrade` path keeps every release, because a registered service may still
-launch an earlier release.
+`upgrade` path keeps every release. `update` never changes the channel of an
+install: install the other channel in a separate prefix.
 
 `poracode up [--tailnet | --lan | --local-only] [--relay-url URL]` makes such an
 install reachable from other devices in one step and keeps its server running
 as a background service. Without a choice it asks how other devices should
 reach this machine — Tailscale (`--tailnet`), the local network over HTTPS
-with a self-signed certificate (`--lan`; never plaintext), or this machine
-only (`--local-only`) — and a script that names nothing when nothing is saved
-fails with the flag list. Later runs keep the saved choice; `--relay-url`
-also registers a relay. It then installs and starts the managed user service
-(§7.2), restarting it only when a setting changed — asking first in a
-terminal, because a restart stops running agent turns. On Linux it explains,
-but never enables, lingering. In an interactive terminal it waits for the
-service and shows a pairing QR code and link, exactly as
-`poracode pairings create --qr` does, unless only this machine can connect;
-`--no-pair` skips that, and non-interactive runs never create a grant.
-`--no-service` only saves the settings. From an npm (`npx`) or
+with a self-signed certificate that it creates itself (`--lan`; never
+plaintext), or this machine only (`--local-only`) — and a script that names
+nothing when nothing is saved fails with the flag list. Later runs keep the
+saved choice; `--relay-url` also registers a relay. It then installs and starts
+the background service (§7.2), restarting it only when a setting changed —
+asking first in a terminal, because a restart stops running agent turns. In an
+interactive terminal it waits for the service and shows a pairing QR code and
+link, exactly as `poracode pairings create --qr` does, unless only this machine
+can connect; `--no-pair` skips that, and non-interactive runs never create a
+grant. `--no-service` only saves the settings. From an npm (`npx`) or
 package-manager install, `up` uses the shared install prefix. If it does not
 yet contain a release, `up` downloads and verifies the running version before
-registering the service. A newer installed service is never downgraded. A bare
-interactive `npx poracode` also offers to install the command; it never replaces
-an existing command owned by another installation.
+registering the service. A newer installed release is never downgraded.
 
-Nightly releases use `~/.poracode-nightly` by default; stable releases use
-`~/.poracode`. An existing nightly service using the stable default is moved to
-the nightly profile. Its old profile data stays untouched; an existing nightly
-profile is used without copying the stable profile into it. Explicit custom
-profiles remain explicit. `PORACODE_BASE_DIR` or `--base-dir` selects a profile.
-Remote-access settings and pairing grants stay with their original profile; run
-`poracode up` for the nightly profile to configure access and pair devices.
-On macOS and Linux, rerunning the installer moves the active command and an
-existing default-prefix service to the new install prefix. The migration can be
-retried after an interruption. Once no process
-is using the old installation or npm cache, their directories move intact under
-the shared storage root's `legacy` directory. If a process still uses them, a
-service config points inside them, or usage cannot be determined, they stay in
-place and the CLI reports their paths. An import of the old profile will copy
-any directories still there.
-If the existing service is running, stop it first or set
-`PORACODE_MIGRATE_SERVICE=1` when rerunning the installer; migration stops its
-running agent turns. On Windows, stop the existing task explicitly before a
-profile change even when that flag is set: Task Scheduler's environment cannot
-be verified from the invoking shell. An installer migration leaves the replacement
-stopped; check the Windows account environment, then start it and check service
-status. Running `poracode up` after stopping the old task starts the replacement.
-The
-automatic move refuses an existing destination with an environment-supplied
-credential key because the task's key cannot be qualified from the shell; after
-checking the account environment, install that destination service explicitly.
-`poracode update` already performs a service restart.
-An old CLI's first `update` installs a newer CLI in its old prefix; the next
-`update` can perform the migration using the newer CLI.
+`--base-dir PATH` or `PORACODE_BASE_DIR` selects the profile for every command.
+Without either, a command uses the profile that this install's background
+service serves, else `~/.poracode` for Stable and `~/.poracode-nightly` for
+Nightly. A command that changes something refuses the default profile of the
+other channel. Nightly never copies the stable profile. Remote-access settings
+and pairing grants belong to one profile; run `poracode up` for each profile
+that other devices should reach.
 
-`poracode uninstall [--yes]` removes the background service registered for the
-install (its owner is stopped first), the prefix, the command link the
-installer created and the terminal UI cache of the installed versions; it
-keeps profile data and `PATH` entries, and refuses while another server for
-the profile runs. Update and uninstall refuse in the desktop app's bundled
-CLI, which updates with the desktop app.
+The CLI does not take over a service that an older CLI registered
+(`service-registration.json` in the prefix), nor an old install in
+`~/.poracode/server`. Remove the service with the release that registered it
+first. Then install this release and run `poracode up` or
+`poracode service install`. The profile is kept.
+
+`poracode uninstall --yes` removes the prefix and the command link the
+installer created. It keeps profile data and `PATH` entries. Stop and remove the
+background service first (§7.2); `uninstall` refuses while it is registered or
+while a server for the profile runs. Update and uninstall refuse in the desktop
+app's bundled CLI, which updates with the desktop app.
 
 ### 2.2 npx launcher (`poracode`)
 
@@ -175,29 +156,25 @@ contains no server code and no native modules: it resolves the self-contained
 archive pinned to its own version in `runtime-manifest.json` (format 2), downloads
 it from the matching GitHub release, verifies its sha256, installs it atomically
 into a versioned cache through the archive's own installer, and then hands the
-terminal to the archive's `bin/poracode`. The launcher itself only needs Node.js
-20.11 or newer; the commands listed in §2 that run in `lib/server.cjs` need the
-newer Node. A format-1 manifest (the npm-installed tarball, run on the host
+terminal to the archive's `bin/poracode`. Only the launcher itself needs Node.js
+(20.11 or newer). A format-1 manifest (the npm-installed tarball, run on the host
 Node) is still read.
 
 ```sh
-npx poracode@<version>                 # TUI in a terminal; serve without opening when non-interactive
+npx poracode@<version>                 # TUI in a terminal
 npx poracode@<version> tui [DIRECTORY] # explicitly open the TUI
 npx poracode@<version> -p "PROMPT"     # one-shot prompt
 npx poracode@<version> serve           # server only; no browser opening
 npx poracode@<version> serve --open    # server + explicitly open the web app
-npx poracode@<version> --open          # retain the web-app shortcut
 npx poracode@<version> pair --json     # request a pairing URL
 npx poracode@<version> doctor --json   # read-only diagnostics
 npx poracode@<version> --version
 ```
 
 To keep the command installed, use `npm install --global poracode@<version>`,
-then `poracode` opens the TUI when both stdin and stdout are terminals; a
-non-interactive invocation retains the foreground server behavior and does not
-open a browser. Use `poracode serve --open` (or `poracode --open`) for the web
-app. `--no-open` means server only. This does not install the Electron desktop
-app or a managed service.
+then `poracode` opens the TUI when both stdin and stdout are terminals. Scripts
+name a command, such as `poracode serve`. Use `poracode serve --open` for the web
+app. This does not install the Electron desktop app or a background service.
 
 The TUI and `-p`/`--print` use the existing profile and provider runtime. If no
 owner is running, they start a detached `serve` process and wait for its local
@@ -209,11 +186,10 @@ NDJSON. Provider, model, and effort default from the matching TUI selection in
 first model from run options is used. Approval and sandbox values use a matching
 saved TUI selection; if absent, `-p` lists the advertised choices and requires
 explicit flags. It never chooses the first approval or sandbox option, and no
-permission is automatically approved. A checkout requires `bun run tui:install`;
-packaged builds download the TUI binary for their platform on first use,
-verify its size and SHA-256 against the manifest staged in the install, and
-cache it in the user cache; `PORACODE_TUI_BIN` overrides. When no TUI binary is
-available a bare `poracode` falls back to the server + web app, while
+permission is automatically approved. Packaged builds download the TUI binary for
+their platform on first use, verify its size and SHA-256 against the manifest
+staged in the install, and cache it in the user cache; `PORACODE_TUI_BIN`
+overrides. When no TUI binary is available a bare `poracode` falls back to the server + web app, while
 `poracode tui` reports the error.
 
 The TUI saves one session per profile in `<profile>/tui/session.json` and
@@ -257,25 +233,21 @@ parent npm job to recheck the successful publisher's result.
 ### 2.3 Desktop-bundled entry
 
 Windows, macOS, and Linux packaging also stages a command under
-`<desktop-resources>/desktop-cli/`: `poracode.cmd` on Windows, `poracode` on macOS,
-and `poracode-next[.cmd]` for Nightly. This command uses that installation's
-Electron runtime in Node mode, without a separate Node/npm installation or a
-runtime download. Its default foreground/server-only modes and administration
-commands use the same server entry and credential stores described here.
+`<desktop-resources>/desktop-cli/`: `poracode.cmd` on Windows, `poracode` on macOS
+and Linux, and `poracode-next[.cmd]` for Nightly. It is a small launcher for the
+same native CLI at `<desktop-resources>/cli/<target>/`, so it needs no Node/npm
+installation and no runtime download. It uses the web client and the resources
+of the app. Agents that are JavaScript run in the app's Electron runtime in Node
+mode.
 
-The packaged bootstrap checks the exact channel, executable, Electron/app
-versions and first-party file hashes, then retains that verified code and build
-identity for the process lifetime. An incomplete, tampered or future
-bundle refuses; it never selects another installed runtime. `--base-dir` and
-explicit resource overrides retain their existing meaning, and a running owner
-is never stopped or replaced implicitly. Background owner startup re-invokes
-the same `desktop-cli/bootstrap.mjs` with `ELECTRON_RUN_AS_NODE=1`, so the
-captured bundle is revalidated. If the invocation is not through that verified
-bootstrap, auto-start refuses with guidance to open the desktop app or run
-`poracode serve` explicitly. Managed-service installation still
-requires supported native Node and an explicitly selected service prefix.
-Standalone `upgrade` also requires the native Node CLI: the desktop command
-refuses it before effects. Update the desktop through its own updater.
+`desktop-cli/manifest.json` (format 2) names the channel, the app version, the
+app's executable and the program. Registration checks it, the launcher bytes and
+the selected executable, and refuses a package that is incomplete, changed or
+from the future. `--base-dir` and explicit resource overrides keep their usual
+meaning, and a running owner is never stopped or replaced implicitly. `up`,
+`update`, `upgrade`, `uninstall` and the `service` commands other than
+`service status` refuse: the app runs its own server and updates itself. Install
+the standalone CLI for a separate background service.
 
 The macOS and Linux apps attempt command registration after successful packaged startup,
 including attached mode. It reads the user's interactive login shell `PATH`,
@@ -310,11 +282,9 @@ server with its exact profile, then retry. This check is not an atomic admission
 fence against a concurrent new launch; update/launch races and older installer
 interactions still require qualification and containment before release.
 
-This packaging/registration path is source-prepared. Native ASAR/stdio and
-update-lifetime qualification, Windows installer compilation/native qualification,
-and a desktop registration status/repair surface are incomplete. This is not a claim that the
-currently installed desktop app provides the command. No installer, shell
-profile or PATH has been changed by this preparation.
+This packaging/registration path is source-prepared. Windows installer
+compilation/native qualification, update-lifetime qualification and a desktop
+registration status/repair surface are incomplete.
 
 ### 2.4 SSH machines
 
@@ -338,28 +308,36 @@ in the release's `SHA256SUMS`, which the host reads over its own connection.
 
 ## 3. Release artifact service prefix
 
-Each release artifact is a tarball assembled once by the release workflow for
-its machine family. The same bytes are installed, qualified, and promoted;
-installs never rebuild or patch the artifact by hand.
+Each server artifact is a tarball (`poracode-server-<v>-<target>.tar.gz`)
+assembled once by the release workflow for its machine family. The same bytes
+are qualified and promoted, and the self-contained archive (§2), the container
+image (§5) and the runtime that Poracode installs on SSH machines (§2.4) come
+from it. Installs never rebuild or patch the artifact by hand.
 
 ### 3.1 Artifact layout contract (v1)
 
-`SERVER_INSTALL_LAYOUT_VERSION = 1` (resolved by `src/server/serverInstallLayout.ts`).
+`SERVER_INSTALL_LAYOUT_VERSION = 1` (`src/server/serverInstallLayout.ts`).
 An install prefix separates **code**, **read-only resources**, and **data**, and
 holds one immutable release directory per version plus a `current` symlink:
 
 ```
 <prefix>/                          install prefix (e.g. /opt/poracode)
 ├── releases/<id>/                 one immutable installed release
+│   ├── bin/poracode               the native CLI (self-contained archive);
+│   │                              bin/poracode.exe and poracode.cmd on Windows
+│   ├── standalone.json            format-2 marker (self-contained archive)
 │   ├── package.json               "poracode-server", private, engines node>=26.13,
 │   │                              dependencies pinned to the exact runtime closure
 │   ├── npm-shrinkwrap.json        frozen transitive dependency closure
 │   ├── lib/                       built CommonJS bundles for the release (immutable)
-│   │   ├── server.cjs             the server entry (CLI + headless host)
-│   │   ├── *.cjs / *.mjs          shared chunks, Node sidecar and worker entries
+│   │   ├── sidecarEntry.cjs       runs the agents that are JavaScript
+│   │   ├── server.cjs             starts the host for SSH and older releases; not a command
+│   │   ├── *.cjs / *.mjs          shared chunks and worker entries
 │   │   ├── node_modules/          the SDK files the Node sidecar loads at run time
 │   │   └── *.ssh-runtime-manifest.json   build declarations the assembly unions
 │   ├── resources/                 native binaries and read-only assets
+│   │   ├── hostd/ and other helpers      one directory per target
+│   │   ├── cli/                   the CLI per target (server tarball only)
 │   │   ├── wsl-helpers/           required (SSH capability)
 │   │   ├── agent-plugins/         required (SSH capability)
 │   │   ├── computer-use-helper/   required (computer-use capability)
@@ -368,12 +346,13 @@ holds one immutable release directory per version plus a `current` symlink:
 │   ├── renderer/                  bundled web client served at the same origin
 │   ├── native-overlay/            verified overlay manifest (§3.4)
 │   ├── scripts/                   install-server-prefix.mjs, server-release-install.mjs,
-│   │                              server-native-overlay.mjs
+│   │                              server-native-overlay.mjs, server-host-tools.mjs
 │   ├── packaging/systemd/         poracode-server.service (shipped unit, §4.1)
 │   ├── Dockerfile                 container recipe built from this layout
 │   └── LICENSE
 ├── current -> releases/<id>       what services and upgrades target
-└── upgrade-journal.json           only while an upgrade is in flight (§9)
+├── backups/                       copies made before a data migration (§9)
+└── upgrade-journal.json           state of the last upgrade (§9)
 ```
 
 `lib/` contents are exactly the files declared by the
@@ -389,39 +368,28 @@ compare against.
 **Data never lives in the prefix.** All writable state is under the profile
 namespace selected by `PORACODE_BASE_DIR` — the owned `<namespace>.host-v1`
 root, the sibling `.host-owner.sqlite` lease, and `.client-v1` device state (see
-HOST_OWNERSHIP.md for the versioned sibling layout). The prefix should be
-treated as read-only after install.
+HOST_OWNERSHIP.md for the versioned sibling layout). Treat the release
+directories as read-only after install.
 
 #### Resource resolution
 
-The running bundle resolves its resources in this order:
+The CLI looks for its helper programs in `resources/<helper>/<target>/` of its own
+release. `PORACODE_<HELPER>_BIN` names another file for one helper; `doctor` lists
+the helpers and their paths. It serves the web client from `renderer/`, or from
+`PORACODE_WEB_ROOT`.
 
-1. Explicit declarations win: `PORACODE_WSL_HELPERS_DIR`,
-   `PORACODE_AGENT_PLUGINS_DIR`, `PORACODE_COMPUTER_USE_HELPER_ROOT`,
-   `PORACODE_BUNDLED_SKILLS_DIR`, `PORACODE_BUNDLED_PLUGINS_DIR`. Each must point
-   at an existing absolute directory or startup fails.
-2. Otherwise the layout is inferred from the running bundle's directory:
-   - **prefix shape** — `<prefix>/lib/server.cjs` with `<prefix>/resources/`
-     and `<prefix>/package.json`; or
-   - **checkout shape** — `<repo>/dist/main/server.cjs` with `<repo>/resources/`
-     (development inside the repository).
-
-Any other arrangement is a loud startup failure (`ServerLayoutError` naming the
-supported shapes) — the server never silently boots with misresolved resources.
-`wsl-helpers` is required in every resolution; `skills` and `plugins` are
-optional. A layout without `agent-plugins` declares `ssh: false`; without
-`computer-use-helper` it declares `computerUse: false`.
-
-One operational consequence: a shell spawned from inside a Poracode desktop app
-can inherit the declaration variables pointing at that app's resources —
-explicit declarations win, so a hand-run `server.cjs` would silently use another
-installation's assets. Unset the five `PORACODE_*_DIR` / root variables before
-manual runs; service units have isolated environments and are unaffected.
+`PORACODE_WSL_HELPERS_DIR`, `PORACODE_COMPUTER_USE_HELPER_ROOT`,
+`PORACODE_BUNDLED_SKILLS_DIR` and `PORACODE_BUNDLED_PLUGINS_DIR` name another
+directory for a resource and win over the release. A shell spawned from inside a
+Poracode desktop app can inherit them, and a server started by hand would then
+use the assets of that app. Unset them before manual runs; services have their
+own environment and are unaffected.
 
 ### 3.2 Build and assemble (release machine, inside the checkout)
 
-The release workflow (`.github/workflows/_server-artifact.yml`) runs exactly
-this recipe per machine family:
+The release workflow (`.github/workflows/_server-artifact.yml`) follows this recipe
+per machine family. It does not build the CLI there: it takes the signed programs of
+the same run with `prepare-cli.mjs --from-archives <dir>`.
 
 ```sh
 bun install --frozen-lockfile --ignore-scripts && node node_modules/bun/install.js
@@ -430,7 +398,7 @@ bun run build:web                          # builds the web client and dist/main
 node scripts/prepare-server-native.mjs --require-target <target>  # repeat per target
 bun run prepare:package-assets             # wsl-helpers + agent-plugins + native helpers
 bun run prepare:computer-use-helper
-node scripts/prepare-cli.mjs --host-only --require
+node scripts/prepare-cli.mjs               # builds the CLI; needs the Blood toolchain
 node scripts/prepare-relay.mjs --host-only --require
 node scripts/assemble-server-tarball.mjs --target <target>
 ls -lh dist/poracode-server-*.tar.gz dist/server-artifact.json
@@ -445,54 +413,36 @@ its matching PTY owner; the assembler does not substitute another architecture.
 
 `--require-target` fails the build when the overlay manifest does not cover an
 advertised target. Linux arm64 helpers are cross-built in CI. The tarball
-contains **no `node_modules`**: the frozen `npm-shrinkwrap.json` makes a
-target-side install compiler-free. The staged tree also ships the thin prefix
-installer (`scripts/install-server-prefix.mjs` plus its two imports) and the
-unit at `packaging/systemd/poracode-server.service`, so §3.3 and §4 run from
-the verified artifact alone. `--api-only` assembles without `renderer/`
-for an explicit API-only deployment; the entry page is then the pairing page
-rather than the web client, and the default artifact serves the bundled client.
+contains **no `node_modules`** besides the SDK files of the sidecar in `lib/`: the
+frozen `npm-shrinkwrap.json` makes a target-side install compiler-free. The staged
+tree also ships the thin prefix installer (`scripts/install-server-prefix.mjs`
+plus its imports) and the unit at `packaging/systemd/poracode-server.service`.
+`--api-only` assembles without `renderer/` for an explicit API-only deployment;
+the entry page is then the pairing page rather than the web client, and the
+default artifact serves the bundled client.
 
 ### 3.3 Install on the target host
 
-Requirements: Node.js >= 26.13 on PATH (or a known absolute path), `npm`, and
-`tar`. No C/C++ toolchain, Python, or `node-gyp` is needed — the artifact ships
-verified native binaries — and no repository checkout is needed: the artifact
-ships the installer and its imports under `scripts/`, and the unit under
-`packaging/systemd/`. The host needs access to the npm registry (or a mirror)
-for the frozen dependency closure.
-
-Linux hosts also need `libatomic` for the official Node.js 26 binaries.
+Use the one-line installer (§2.1). It needs `tar`, `curl` or `wget`, and
+`sha256sum` or `shasum`. It needs no Node, npm, compiler or checkout. For a
+system-wide prefix:
 
 ```sh
-set -eu
-# 1. Obtain the versioned tarball and its published checksum, then verify the
-#    bytes before extracting anything. A failed check stops this script.
-TARBALL="$(pwd)/poracode-server-<v>-<platform>-<arch>.tar.gz"
-case "$(uname -s)" in
-  Darwin) shasum -a 256 -c "$TARBALL.sha256" ;;
-  *) sha256sum -c "$TARBALL.sha256" ;;
-esac
-
-# 2. Bootstrap the shipped installer out of the verified artifact into an empty
-#    directory outside any checkout. Read each member to stdout and write it
-#    to a fixed regular-file path, without extracting archive paths or links.
-#    The installer then
-#    validates every archive entry (relative, no `..`, no links) before it
-#    extracts the release, so no unvalidated path is ever written.
-BOOTSTRAP="$(mktemp -d)"
-mkdir "$BOOTSTRAP/scripts"
-for script in install-server-prefix.mjs server-release-install.mjs server-native-overlay.mjs server-host-tools.mjs; do
-  tar -xOzf "$TARBALL" "./scripts/$script" > "$BOOTSTRAP/scripts/$script"
-done
-
-# 3. Install through the shipped installer; it may run from that empty directory.
-node "$BOOTSTRAP/scripts/install-server-prefix.mjs" --tarball "$TARBALL" --prefix /opt/poracode
-rm -rf "$BOOTSTRAP"
+curl -fsSL https://poracode.com/install.sh |
+  sudo env PORACODE_INSTALL_DIR=/opt/poracode PORACODE_BIN_DIR=/usr/local/bin PORACODE_NO_TUI=1 sh
+poracode doctor
 ```
 
-The installer is the same `scripts/server-release-install.mjs` contract used by
-the upgrade path, the qualification script, and the Dockerfile:
+Without access to GitHub, serve the release files from a mirror and set
+`PORACODE_RELEASE_BASE_URL` and `PORACODE_VERSION`. The mirror needs
+`v<version>/SHA256SUMS` and the archive beside it.
+
+`doctor` exits non-zero on any `error` check and names the problem.
+
+The server tarball itself is not an install for users. Qualification installs it
+with the shipped `scripts/install-server-prefix.mjs`, and the container image
+repeats its steps. They need Node.js >= 26.13, `npm` and `tar`
+(`scripts/server-release-install.mjs`):
 
 1. validate every archive entry (relative, no `..`, no links) and extract
    safely;
@@ -501,79 +451,21 @@ the upgrade path, the qualification script, and the Dockerfile:
 3. apply the verified `native-overlay/` manifest for this host's platform-arch;
 4. point `<prefix>/current` at the new `<prefix>/releases/<id>`.
 
-Verify the install without a checkout or ancestor `node_modules`:
-
-```sh
-node /opt/poracode/current/lib/server.cjs doctor --json
-```
-
-`doctor` exits non-zero on any `error` check. If a layout is wrong, the server
-refuses to start with a `ServerLayoutError` naming the problem.
+A self-contained archive has nothing left to install, so steps 2 and 3 are
+skipped for it.
 
 #### Windows (win32-x64)
 
-Requirements: Node.js >= 26.13 (with the `npm` it ships), and `tar.exe` from
-`%SystemRoot%\System32` (bsdtar, present on Windows 10 1803+ and Windows 11).
-Git for Windows' GNU tar is not used: it reads `C:\x.tar.gz` as `host:file`.
-No compiler, Python or Visual Studio is needed; the artifact ships the
-`win32-x64` ConPTY prebuilds. The artifact is the same `.tar.gz`
-(`poracode-server-<v>-win32-x64.tar.gz`), and the installer is the same
-shipped `scripts/install-server-prefix.mjs`. In PowerShell:
+Use the PowerShell installer (§2.1), then `poracode up` or
+`poracode service install`. `<prefix>\current` is a directory junction (no
+elevation or Developer Mode needed). Extraction uses `tar.exe` from
+`%SystemRoot%\System32` (bsdtar, present on Windows 10 1803+ and Windows 11). Git
+for Windows' GNU tar is not used: it reads `C:\x.tar.gz` as `host:file`.
 
-```powershell
-$ErrorActionPreference = "Stop"
-# 1. Verify the bytes before extracting anything. The .sha256 file holds the
-#    lowercase hex digest (optionally followed by the file name).
-$Tarball = Join-Path (Get-Location) "poracode-server-<v>-win32-x64.tar.gz"
-$Expected = ((Get-Content "$Tarball.sha256" -Raw).Trim() -split "\s+")[0]
-$Actual = (Get-FileHash -Algorithm SHA256 $Tarball).Hash.ToLowerInvariant()
-if ($Actual -ne $Expected.ToLowerInvariant()) { throw "checksum mismatch" }
-
-# 2. Bootstrap the shipped installer with bsdtar into an empty directory.
-$Bootstrap = Join-Path $env:TEMP "poracode-bootstrap"
-New-Item -ItemType Directory -Force "$Bootstrap\scripts" | Out-Null
-$Tar = Join-Path $env:SystemRoot "System32\tar.exe"
-foreach ($script in "install-server-prefix.mjs", "server-release-install.mjs",
-  "server-native-overlay.mjs", "server-host-tools.mjs") {
-  & $Tar -xOzf $Tarball "./scripts/$script" | Set-Content -Encoding utf8NoBOM "$Bootstrap\scripts\$script"
-}
-
-# 3. Install. Omitting --prefix uses %LOCALAPPDATA%\Poracode\server.
-node "$Bootstrap\scripts\install-server-prefix.mjs" --tarball $Tarball
-Remove-Item -Recurse -Force $Bootstrap
-node "$env:LOCALAPPDATA\Poracode\server\current\lib\server.cjs" doctor --json
-```
-
-`<prefix>\current` is a directory junction (no elevation or Developer Mode
-needed). Run the server in the foreground with
-`node "$env:LOCALAPPDATA\Poracode\server\current\lib\server.cjs"`, or through
-the launcher (`npx poracode`), which resolves the `win32-x64` runtime.
-
-Stop a running server with `node ...\server.cjs stop` (or `poracode stop`):
-Windows has no graceful process signal, so this authenticated host-control
-request is the supported stop (see §4.4). Do not use `taskkill` or
-`Stop-Process`, which terminate without draining or releasing the owner lease.
-
-Start at logon with Task Scheduler (foreground, not a Windows service). Set
-`PORACODE_BASE_DIR` explicitly so the task and your interactive shell share one
-profile:
-
-```powershell
-$Node = (Get-Command node).Source
-$Server = "$env:LOCALAPPDATA\Poracode\server\current\lib\server.cjs"
-$Action = New-ScheduledTaskAction -Execute $Node -Argument "`"$Server`"" `
-  -WorkingDirectory $env:USERPROFILE
-$Trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-$Settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) `
-  -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
-Register-ScheduledTask -TaskName "Poracode server" -Action $Action `
-  -Trigger $Trigger -Settings $Settings
-# Task Scheduler passes no environment: set PORACODE_BASE_DIR for the account
-# (persistent, and read by the task at logon), then sign out and in.
-[Environment]::SetEnvironmentVariable("PORACODE_BASE_DIR", "$env:USERPROFILE\.poracode", "User")
-```
-
-To stop the task's server, run `stop` (above) rather than ending the task.
+Stop a running server with `poracode stop`: Windows has no graceful process
+signal, so this authenticated host-control request is the supported stop (see
+§4.4). Do not use `taskkill` or `Stop-Process`, which terminate without draining
+or releasing the owner lease.
 
 Notes:
 
@@ -585,11 +477,10 @@ Notes:
   started inside WSL. With WSL mirrored networking, or a WSL server forwarded to
   localhost, two servers cannot bind the same port; set
   `PORACODE_REMOTE_ACCESS_PORT` on one of them.
-- **Path length.** Keep the prefix short; `doctor` warns when the prefix plus
-  the longest release member approaches the 260-character limit without
-  `LongPathsEnabled`.
-- The owner-only permission model on Windows is enforced with ACLs (`icacls`)
-  on secret and state files.
+- **Path length.** Keep the prefix short; release members can approach the
+  260-character limit without `LongPathsEnabled`.
+- The owner-only permission model on Windows is enforced with ACLs on secret and
+  state files.
 
 ### 3.4 Native closure
 
@@ -600,11 +491,16 @@ Linux are distinct target keys (`linux-*` vs `linuxmusl-*`).
 
 ## 4. systemd / launchd service
 
+`poracode service install` registers and starts a background service for your own
+account on macOS, Linux and Windows (§7.2). Prefer it. It writes its own
+definition, so there is no unit or plist to maintain, and `update` and `upgrade`
+know it. Use the unit below only for a server that runs under its own Linux
+account and starts at boot, without a login.
+
 ### 4.1 Shipped systemd unit
 
-The release artifact ships the unit at `packaging/systemd/poracode-server.service`.
-It binds loopback by default and launches the `current` release so a symlink
-swap is the restart boundary:
+The release ships the unit at `packaging/systemd/poracode-server.service`.
+It binds loopback by default and starts the `current` release:
 
 ```ini
 # /etc/systemd/system/poracode-server.service
@@ -618,12 +514,11 @@ Wants=network-online.target
 Type=simple
 User=poracode
 Group=poracode
-Environment=PORACODE_APP_VERSION=dev
 Environment=PORACODE_BASE_DIR=/var/lib/poracode/profile
 Environment=PORACODE_REMOTE_ACCESS_HOST=127.0.0.1
 Environment=PORACODE_REMOTE_ACCESS_PORT=49152
 EnvironmentFile=-/etc/poracode/server.env
-ExecStart=/usr/bin/node /opt/poracode/current/lib/server.cjs
+ExecStart=/opt/poracode/current/bin/poracode serve
 Restart=on-failure
 RestartSec=5
 KillSignal=SIGTERM
@@ -637,8 +532,7 @@ WantedBy=multi-user.target
 ```
 
 Install it as a dedicated service user (CI verifies the unit with
-`systemd-analyze verify`; the prepared qualification image starts the shipped
-file unmodified):
+`systemd-analyze verify`):
 
 ```sh
 useradd --system --home-dir /var/lib/poracode --create-home --shell /usr/sbin/nologin poracode
@@ -650,66 +544,40 @@ systemctl enable --now poracode-server.service
 systemctl --no-pager status poracode-server.service
 ```
 
-Use the installed release copy as the source outside a checkout; it is
-byte-identical to the source tree's `packaging/systemd/poracode-server.service`.
-
 Keep secrets out of the unit. `/etc/poracode/server.env` (mode 0600,
 root-owned) is read via `EnvironmentFile` and is the place for
 `PORACODE_SECRET_STORAGE_KEY=...` or a wider-bind TLS pair; omit it to use the
 file-backed key inside the owned root. The reported version comes from the
-installed artifact's `package.json`; `PORACODE_APP_VERSION` is only a fallback
-for layouts whose metadata cannot be read (the unit's `dev` value is treated as
-unset).
+installed release.
+
+`update` and `upgrade` do not know this unit: with a running server they would
+start the new release outside systemd. Stop the unit first, and make a backup
+(§8.2), because this path makes no copy before a data migration:
+
+```sh
+systemctl stop poracode-server.service
+PORACODE_BASE_DIR=/var/lib/poracode/profile /opt/poracode/current/bin/poracode update
+systemctl start poracode-server.service
+```
 
 ### 4.2 launchd (macOS)
 
-No service file is shipped for macOS; this example binds loopback and uses the
-`current` release path, matching the systemd contract:
-
-```xml
-<!-- /Library/LaunchDaemons/dev.poracode.server.plist -->
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
-  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>dev.poracode.server</string>
-  <key>ProgramArguments</key>
-  <array>
-    <!-- absolute node path on this host, >= 26.13 -->
-    <string>/opt/homebrew/bin/node</string>
-    <string>/opt/poracode/current/lib/server.cjs</string>
-  </array>
-  <key>EnvironmentVariables</key>
-  <dict>
-    <key>PORACODE_BASE_DIR</key><string>/var/lib/poracode/profile</string>
-    <key>PORACODE_REMOTE_ACCESS_HOST</key><string>127.0.0.1</string>
-    <key>PORACODE_REMOTE_ACCESS_PORT</key><string>49152</string>
-  </dict>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
-  <key>StandardOutPath</key><string>/var/log/poracode-server.log</string>
-  <key>StandardErrorPath</key><string>/var/log/poracode-server.log</string>
-</dict>
-</plist>
-```
-
-`launchctl stop dev.poracode.server` sends SIGTERM — the supported stop path.
-The `StandardErrorPath` log is the file to pass to `doctor --log-file` for the
-redacted recent-errors tail (systemd units can equivalently
-`journalctl -u poracode-server > recent.log`).
+Use `poracode service install` (§7.2). It registers a login agent of your
+account. No system daemon is shipped or supported. launchd's stop sends SIGTERM,
+which is a supported stop path.
 
 ### 4.3 Beyond loopback (TLS or an explicit acknowledgement)
 
 The default bind is loopback. A non-loopback bind is refused at startup unless
-the surface is encrypted or the exposure is explicitly acknowledged — the same
-rule applies to config resolution, `RemoteAccessServer` startup, and `doctor`
-(`src/shared/host/remote/config.ts`). To serve LAN clients, configure TLS:
+the surface is encrypted or the exposure is explicitly acknowledged. `up`,
+`serve`, `service` and `doctor` apply the same rule. For your own machines,
+`poracode up --lan` creates the certificate and saves the settings in one step.
+For the systemd unit, configure TLS by hand:
 
 ```sh
 # Generate self-signed material under the owned profile (key 0600).
 runuser -u poracode -- env PORACODE_BASE_DIR=/var/lib/poracode/profile \
-  /usr/bin/node /opt/poracode/current/lib/server.cjs init-tls --json
+  /opt/poracode/current/bin/poracode init-tls --json
 
 # /etc/poracode/server.env
 PORACODE_REMOTE_ACCESS_HOST=0.0.0.0
@@ -731,28 +599,21 @@ plaintext all-interfaces listener without understanding that acknowledgement.
 
 **Stop is the signal path.** SIGTERM (or SIGINT) initiates the documented drain:
 startup admission closes, owned work joins, the supervisor and database close,
-and the process exits 0 with the owner lease released. A failed or unconfirmed
-drain does not disarm the bound: the failure is reported and the process
-force-exits 1 at the declared deadline (`shutdownDrainDeadlineMs`, default 10s),
-which releases the owner lease and lets the service manager restart. The
-deadline is an in-process timer, so it cannot fire while the event loop is
-blocked; the service manager's stop timeout (`TimeoutStopSec=90` above,
-launchd's stop) is the external bound for that case, and a direct foreground
-`node …/server.cjs` run has no such watchdog. Connected remote clients receive
-a WebSocket going-away close (RFC 6455 1001) before the connection grace ends; a
+and the process exits 0 with the owner lease released. The host also watches the
+clock: past the declared deadline (`shutdownDrainDeadlineMs`, default 10s) it
+saves queued writes, for at most 5 more seconds, and exits 1. That releases the
+owner lease. The service manager's stop timeout (`TimeoutStopSec=90` above,
+launchd's stop) is the external bound. Connected remote clients receive a
+WebSocket going-away close (RFC 6455 1001) before the connection grace ends; a
 socket that ignores it is terminated at that grace, so the announcement never
-extends the stop budget. The drain deadline belongs to the `server.cjs` entry.
-Gap: native `poracode serve` has no in-process deadline, so only the service
-manager bounds it.
+extends the stop budget.
 
-**Stop by command.** `poracode-server stop` (`node lib/server.cjs stop`, or
-`poracode stop` through the launcher) finds the authenticated owner of the
-selected profile, asks it over host control to run the same drain, and waits for
-the owner record to report `phase: "stopped"`. It exits 0 when the server is
-stopped or was not running, and non-zero on refusal, an owner too old to support
-`shutdown` (stop that one with its service manager), or a missed deadline. It
-never signals a PID. This is the only graceful stop on Windows, where a process
-signal is a hard kill; on POSIX service managers keep using SIGTERM.
+**Stop by command.** `poracode stop` finds the authenticated owner of the
+selected profile and asks it over host control to run the same drain. It exits
+non-zero when no server answers or the server refuses. It prints `stopped` when
+the server has ended, so a command after it can start another one. It never
+signals a PID. This is the only graceful stop on Windows, where a
+process signal is a hard kill; on POSIX service managers keep using SIGTERM.
 
 ## 5. Container image
 
@@ -780,82 +641,96 @@ architecture; a macOS tarball cannot supply Linux helpers or bindings.
 
 ## 6. Development (not a deployment)
 
-Inside a repository checkout the server runs from the checkout shape
-(`dist/main/server.cjs` with `<repo>/resources/`). This is for development and
-source qualification only; it has no release directory, `current` symlink,
-immutable artifact metadata, or service unit, and `upgrade` does not apply to
-it.
+Inside a repository checkout the server runs from `dist/main/server.cjs`, with
+Node.js and `<repo>/resources/`. This is for development and source qualification
+only; it has no release directory, `current` symlink, immutable artifact metadata,
+or service unit, and `upgrade` does not apply to it.
 
 ```sh
 bun run build:web                 # builds dist/main + dist/web + resources
-bun run server                    # node dist/main/server.cjs (foreground)
+bun run server                    # the server of this checkout (foreground)
 bun run dev                       # full desktop app (Electron + renderer)
+node scripts/prepare-cli.mjs      # build the native CLI into resources/cli
 ```
 
-Unset any inherited `PORACODE_*_DIR` resource declarations before a manual run
-(§3.1).
+This server infers its layout from the directory of the bundle and requires
+`wsl-helpers`; `skills` and `plugins` are optional. A layout without
+`agent-plugins` declares `ssh: false`; without `computer-use-helper` it declares
+`computerUse: false`. Any other arrangement fails with a `ServerLayoutError` that
+names the supported shapes. The five declaration variables
+(`PORACODE_WSL_HELPERS_DIR`, `PORACODE_AGENT_PLUGINS_DIR`,
+`PORACODE_COMPUTER_USE_HELPER_ROOT`, `PORACODE_BUNDLED_SKILLS_DIR`,
+`PORACODE_BUNDLED_PLUGINS_DIR`) win, and each must name an existing absolute
+directory. Unset inherited ones before a manual run (§3.1). The TUI of a checkout
+needs `bun run tui:install` and `bun run prepare:cli`.
+
+The Rust CLI in `native/poracode-cli` is the reference that the shipped CLI
+(`blood-helpers/poracode-cli`) is compared with. It is never packaged.
 
 ## 7. Running and configuration
 
 The remote-listener and service contract is environment-first, with an optional
-JSON config file whose fields map onto the same names (precedence per field:
-CLI flag > environment > config file > built-in default; `src/server/serverConfig.ts`).
+JSON config file whose fields map onto the same names. Per field a CLI flag wins
+over the environment, which wins over the config file, which wins over the saved
+settings of the profile (`remoteAccess`), which win over the built-in default.
 
 | Variable                                               | Meaning                                                                                                         |
 | ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- |
-| `PORACODE_BASE_DIR`                                    | Profile namespace (required for a dedicated service profile). The server owns `<dir>.host-v1`.                  |
+| `PORACODE_BASE_DIR`                                    | Profile namespace; `--base-dir` does the same (§2.1). The server owns `<dir>.host-v1`.                          |
 | `PORACODE_REMOTE_ACCESS_HOST`                          | Bind host for the remote listener (default `127.0.0.1`, loopback only).                                         |
-| `PORACODE_REMOTE_ACCESS_PORT`                          | Bind port; unset picks the first free port from 49152.                                                          |
+| `PORACODE_REMOTE_ACCESS_PORT`                          | Bind port; unset returns to the last used port, or takes a free one from 49152.                                 |
 | `PORACODE_REMOTE_BIND_MODE`                            | Named bind: `loopback` (default), `tailnet`, `lan`.                                                             |
 | `PORACODE_REMOTE_TLS_CERT` / `_KEY`                    | PEM pair; both together or startup fails. Required for unacknowledged wide binds.                               |
 | `PORACODE_ALLOW_PLAINTEXT_LAN`                         | Exactly `1` acknowledges a plaintext LAN/all-interfaces bind. Never file-configurable.                          |
 | `PORACODE_SECRET_STORAGE_KEY`                          | Explicit base64 32-byte credential key. Absent → file-backed `headless-file` key inside the owned root.         |
 | `PORACODE_REMOTE_RELAY_URL` / `_SECRET`                | Register with a relay for cross-network access.                                                                 |
-| `PORACODE_APP_VERSION`                                 | Fallback version when the artifact's `package.json` cannot be read; `dev` is ignored.                           |
+| `PORACODE_APP_VERSION`                                 | Version that the CLI reports in place of its release's own. The npx launcher sets it; leave it unset otherwise. |
 | `PORACODE_LOG_LEVEL`                                   | `debug` / `info` / `warn` / `error` (default `info`).                                                           |
 | `PORACODE_SHUTDOWN_DRAIN_DEADLINE_MS`                  | SIGTERM drain deadline in ms (default 10000).                                                                   |
 | `PORACODE_REMOTE_TRUSTED_PROXIES`                      | Addresses/CIDRs whose `X-Forwarded-For` the rate limiter may honor; dials from them are never treated as local. |
-| `PORACODE_*_DIR` / `PORACODE_COMPUTER_USE_HELPER_ROOT` | Explicit resource declarations (§3.1), validated absolute directories.                                          |
+| `PORACODE_NODE_PATH`                                   | Node.js for agents that are JavaScript (default: `node` on `PATH`). The CLI itself needs none.                  |
+| `PORACODE_*_DIR` / `PORACODE_COMPUTER_USE_HELPER_ROOT` | Explicit resource directories (§3.1).                                                                           |
 
-`serve` (the default when no command is given) reads the path given with
-`--config`, otherwise an existing `<PORACODE_BASE_DIR>/poracode-server.json`,
-otherwise the adjacent `<PORACODE_BASE_DIR>.server.json`. Fresh `configure`
-writes the adjacent file so setup does not create a legacy profile directory.
-Fields: `host`, `port`, `bindMode`, `relayUrl`, `tlsCert`,
-`tlsKey`, `trustedProxies`, `logLevel`, `logMaxBytes`, `logMaxFiles`,
-`shutdownDrainDeadlineMs`. The file is strict — an unknown field or invalid
-value fails startup loudly rather than silently using a default.
+`serve` reads the path given with `--config`, otherwise an existing
+`<PORACODE_BASE_DIR>/poracode-server.json`, otherwise the adjacent
+`<PORACODE_BASE_DIR>.server.json`. Fresh `configure` writes the adjacent file so
+setup does not create a legacy profile directory. Fields: `host`, `port`,
+`bindMode`, `relayUrl`, `tlsCert`, `tlsKey`, `trustedProxies`, `logLevel`,
+`logMaxBytes`, `logMaxFiles`, `shutdownDrainDeadlineMs`. The file is strict — an
+unknown field or invalid value fails startup loudly rather than silently using a
+default.
 
 ```sh
-poracode-server [serve] [--config <path>] [--host <host>] [--port <port>] [--trusted-proxies <list>]
-poracode-server pair --json [--scope viewer|operator]     # request a pairing URL
-poracode-server status --json                             # authenticated describe
-poracode-server status --details [--json]                 # running build and admission
-poracode-server doctor [--json] [--log-file <path>]       # diagnostics (§8)
-poracode-server backup --to <dir> [--json]                # verified backup (§8)
-poracode-server init-tls [--json] [--cert <path>] [--key <path>]
-poracode-server activate [--json] [--sign-in-again]       # staged import activation
-poracode-server upgrade --from <tarball> [--prefix <path>] [--json]   # §9
-poracode-server --version | --help
+poracode serve [--open] [--config <path>] [--host <host>] [--port <port>] [--trusted-proxies <list>]
+poracode pair [--json] [--scope viewer|operator]     # request a pairing URL
+poracode status [--json]                             # whether a server runs (files only)
+poracode status --details [--json]                   # ask the running server
+poracode stop                                        # §4.4
+poracode doctor [--json] [--log-file <path>]         # diagnostics (§8)
+poracode backup --to <dir> [--json]                  # verified copy (§8)
+poracode init-tls [--json] [--cert <path>] [--key <path>]
+poracode upgrade --from <archive> [--prefix <path>] [--json]   # §9
+poracode --version | --help
 ```
 
+`poracode COMMAND --help` describes one command. A bare `poracode` opens the TUI
+in a terminal; a script must name a command.
+
+`status` reads the owner record of the profile and contacts no server.
 `status --details` reads the running owner's version, bundle path, source/hash
 identity and admission state through authenticated local control, pinned to the
 same owner generation as its description. Its JSON view has `formatVersion: 1`
-and `view: "running-owner"`; basic `status --json` keeps its existing shape.
-An older owner without detailed status refuses with guidance to use basic status
-or doctor. Neither command starts, stops or upgrades an owner. The reported
-endpoint and advertised capabilities are owner metadata, not a remote health
-probe or proof that an external client can connect.
+and `view: "running-owner"`. An owner that does not answer refuses with guidance.
+Neither command starts, stops or upgrades an owner. The reported endpoint and
+advertised capabilities are owner metadata, not a remote health probe or proof
+that an external client can connect.
 
-`--version` prints the immutable artifact version and fails when the metadata
-cannot be read; it never invents a version. Startup prints the canonical
-namespace, the actual data root, and the listener URLs. The health endpoint is
+`--version` prints the release version. Startup prints the canonical namespace,
+the actual data root, and the listener URLs. The health endpoint is
 `GET /.well-known/poracode/environment` and answers JSON with `protocolVersion`,
-`hostMode: "helper"`, and `appVersion`. `activate` completes a staged offline
-import of a desktop profile (adopting its sealed credentials, or starting fresh
-with `--sign-in-again`). Pairing credentials are printed only by explicit
-`pair`/`connect` or `pairings create` commands.
+`hostMode: "helper"`, and `appVersion`. Pairing credentials are printed only by
+explicit `pair`/`connect` or `pairings create` commands, and by `up` in a
+terminal.
 
 ### 7.1 Local administration
 
@@ -864,7 +739,7 @@ administration target that profile's authenticated running owner; `configure`
 edits local saved configuration without starting or connecting to an owner.
 Run them on the host, including through SSH. They never replace or
 upgrade an older owner implicitly. Existing controls use closed inner admin v1;
-additional controls use the specific inner version noted below (v2 through v21).
+additional controls use the specific inner version noted below (v2 through v25).
 Every version echoes the requested version; unsupported versions refuse before effects. Outer host-control capabilities
 and public remote routes are unchanged.
 
@@ -949,15 +824,13 @@ by this controlled command. Prompt limits, output format, permission refusal,
 caller cancellation and confirmed retirement match a new `run`.
 
 Add `--standalone` to a new run, `--options` or exact `--session` continuation to
-own the selected profile for that command, then join its shutdown. The same
+start a private server for that command and end it with the command. The same
 saved projects, provider profiles, sealed credentials and history are used.
 An existing desktop or server owner refuses; the command never adopts, stops or
 upgrades it. By default, `run` continues to use the running owner.
 
-Standalone execution starts provider ingress and local authenticated
-administration only. It opens no paired HTTP/WebSocket listener, relay or browser,
-does not register a browser native host, reconnect saved environments, or start
-schedules/PR watches. Listener/TLS/relay deployment configuration is not applied.
+The private server listens on a free port of this machine only. It uses no relay
+and opens no browser.
 Text output is unchanged. JSON uses format 2 with opt-in tool records when the
 owner supports local-admin v24; an older owner retains format-1 NDJSON.
 Diagnostics remain on stderr. Success requires task/history/runtime retirement and host shutdown;
@@ -1095,9 +968,9 @@ installations do not automatically become saved profiles.
 For explicit first-time profile creation, use `--new-profile <id> --driver <driver>`
 with at least one `--prompt-env NAME`. Supply `--profile-config-file JSON` when
 the driver requires configuration. This is separate from the server's `--config`:
-setup reads the profile file and runs the selected CLI's declared driver validator
-before any setup prompt, configuration write or start. It does not guess credential
-roots or convert native/WSL paths. A driver unknown to that CLI refuses explicitly.
+the started host checks the profile file with the declared driver before any
+hidden value is asked for. It does not guess credential roots or convert
+native/WSL paths. An unknown driver is refused.
 Use `providers add` directly for a profile without environment values.
 `--profile` and `--new-profile` are mutually exclusive; `--driver` and
 `--profile-config-file` cannot retarget an existing profile.
@@ -1182,8 +1055,8 @@ Human inventory commands display summaries; `--json` preserves their
 structured results. Run a command group with `--help` for its supported flags,
 or append `--help`/`-h` to an individual operation such as
 `providers configure`, `auth login`, `clients revoke`, `pairings create` or
-`service install` for its exact arguments and identity/revocation limits.
-`serve`, `stop`, `status`, `doctor`, `activate`, `backup`, `init-tls` and `upgrade`
+`service` for its exact arguments and identity/revocation limits.
+`serve`, `stop`, `status`, `doctor`, `backup`, `init-tls` and `upgrade`
 also have focused help; required operation flags are not needed to read it.
 
 Use `plugins list` or `plugins refresh` (`--json` optional) to discover or rescan
@@ -1410,9 +1283,10 @@ configuration keep the precedence described above.
 `--log-level`, `--log-max-bytes`, `--log-max-files`, and
 `--shutdown-drain-deadline-ms`, in addition to `--host`/`--port`.
 `--show` reads only saved values. `--effective` returns the independently versioned
-`formatVersion: 1` view and resolves the next start using this
-invocation's environment and working directory and reports each field's source,
-bind warnings/refusal and the requested port. A service may use a different
+`formatVersion: 2` view and resolves the next start using this
+invocation's environment and working directory and reports each field's source
+(`settings` for a value saved in the profile), a bind refusal and the requested
+port. A service may use a different
 environment or working directory. Both views hide relay URL credentials, query
 values and fragments; inspection output is not a configuration export. Invalid
 or non-hierarchical relay URLs are hidden completely. The actual port is chosen when the listener
@@ -1476,8 +1350,8 @@ shutdown joins both pending startup and worker/process pipes before releasing
 host ownership. A nonzero exit or truncated stdout means the export is
 incomplete; use `--output` when a partial stdout stream would be unsuitable.
 
-Shell completion is available through both the npm launcher and the bundled
-server CLI, without installing a runtime or contacting a running owner. Print
+Shell completion is available through both the npm launcher and the native
+CLI, without installing a runtime or contacting a running owner. Print
 the script for your shell and source the saved file explicitly:
 
 ```sh
@@ -1515,146 +1389,83 @@ and never evaluate query responses as code.
 
 ### 7.2 Explicit managed user service
 
-These commands are the `server.cjs` ones (`node lib/server.cjs service …`). The
-native `poracode service` has only `status` (`--root` or `--prefix`, `--json`)
-and `uninstall` (`--root`, `--json`);
-`poracode up` installs and starts the native service.
-
 ```sh
-poracode --base-dir /absolute/profile service install --prefix /absolute/installed-prefix
-poracode --base-dir /absolute/profile service status --prefix /absolute/installed-prefix --json
-poracode --base-dir /absolute/profile service start --prefix /absolute/installed-prefix
-poracode --base-dir /absolute/profile service restart --prefix /absolute/installed-prefix
-poracode --base-dir /absolute/profile service stop --prefix /absolute/installed-prefix
-poracode --base-dir /absolute/profile service uninstall --prefix /absolute/installed-prefix
+poracode service install      # register and start
+poracode service status
+poracode service restart
+poracode service stop         # until the next login, or service start
+poracode service start
+poracode service uninstall    # stop it first
 ```
 
-One managed registration is allowed per explicitly selected installed prefix and
-is bound to one OS account and profile. Another profile/account refuses; use
-explicit separate prefixes for additional profiles. The selected prefix must have
-`current` pointing directly into its installed `releases/<releaseId>` directory.
-A checkout or the launcher's npm runtime cache is not a managed-service prefix.
+These commands act on the installation that the program belongs to (§2.1).
+`--prefix PATH` is optional and must name that same installation. An npm cache, a
+package-manager install or a checkout has no service prefix; `poracode up` sets
+one up. `--base-dir PATH` selects the profile for `install`; the other commands
+find it in the registration. One prefix has one service, for one account and one
+profile. Use separate prefixes for more profiles.
 
-Linux uses `systemd --user`. Installation enables the exact generated unit for
-user-manager startup without starting it. Availability follows that user's
-manager/session; no lingering, elevation or system-wide registration is configured.
-The standard `/run/user/<uid>/bus` must be owned by the actual current uid. An
-inherited alternate bus address is not selected.
+The service starts at your login, without a password or more rights. A crash or a
+failed start does not restart it. A server that was started another way is never
+taken over: `install`, `start` and `restart` refuse until you stop it. `install`
+checks the saved settings first, so a refusal leaves nothing behind. `uninstall`
+keeps the profile, the history and the installed releases.
 
-Windows uses a same-user Task Scheduler task with an at-logon trigger and a
-versioned, windowless native launcher. Installation enables it without starting
-it. It requires an existing interactive user session; this is not an unattended
-boot service. Run commands as the selected unelevated user. No password, S4U,
-elevation, automatic restart or forced termination is configured. The launcher
-joins the native Node host and retains output in `<prefix>/service-startup.log`.
-The installed release must contain the matching native launcher artifact;
-installation never downloads a helper or substitutes another architecture.
+- **Linux** uses `systemd --user` and writes
+  `~/.config/systemd/user/poracode-<id>.service`. The service follows your user
+  manager: without a login it runs only when you enable lingering yourself
+  (`loginctl enable-linger`).
+- **macOS** uses a launchd login agent,
+  `~/Library/LaunchAgents/poracode-<id>.plist`, in the GUI session of the account.
+  SSH administration works while that session exists. The agent starts with an
+  empty environment: only the home, the profile and a fixed `PATH` (system
+  directories, `/usr/local/bin`, `/opt/homebrew/bin`). Configure provider paths
+  explicitly when a version manager uses other directories.
+- **Windows** uses a Task Scheduler task with a logon trigger and a small
+  windowless launcher, which appends to `<prefix>\service-startup.log`. Run the
+  commands as the same unelevated user. It is not an unattended boot service.
 
-macOS uses a same-user launchd login agent and requires that account's active GUI
-session. Installation writes and enables the agent without loading it; explicit
-start bootstraps it now, and subsequent GUI logins load it automatically. SSH
-administration works while that same user's GUI session exists; without one,
-use foreground `serve`. No root boot daemon or background-item approval bypass
-is configured. The native job API qualifies its executable, full argument vector,
-on-demand policy, session type and PID. Unsupported responses refuse before
-effects; the CLI does not parse `launchctl print`. Native enablement overrides
-are reported as unknown, rather than inferred from the saved plist. The existing
-manual service recipes in section 4 are separate from this registration.
+The service runs `<prefix>/current/bin/poracode serve`, so each start uses the
+`current` release and evaluates the configuration again (§7). Values and
+credentials of your shell are not copied into the registration. On Linux and
+Windows the user manager's environment still applies. Change settings with
+`poracode configure` or `poracode up`, then restart the service.
 
-The service runs the Node.js recorded at installation with `server.cjs` from
-the release selected by `current`, with an explicit profile selection, and an optional absolute `--config` path supplied
-at installation. Run installation using native Node.js; an Electron-hosted CLI is
-refused before registration because its run-as-node mode is not persisted.
-With no explicit config, the usual namespace configuration
-precedence is evaluated on each start. Shell environment values and credentials
-are not copied into the registration or unit. Provider accounts remain in their
-existing stores. On Linux and Windows the user manager's environment still applies;
-configure saved server settings deliberately. The macOS command clears inherited
-environment values, selects the registered profile and native account home, and
-uses the standard system, `/usr/local/bin` and `/opt/homebrew/bin` search paths.
-Configure provider paths explicitly when a version manager uses other directories.
-Start/restart never download, install or update a
-release. Automatic crash restart is disabled so an authenticated stop or failed
-startup remains stopped until an explicit start.
+`.native-service-v1.json` in the profile root and
+`.native-service-profile-v1.json` in the prefix record the service. Every command
+compares them with the definition that the service manager has loaded and with the
+running process. An edited definition, a foreign service or an unclear process is
+refused and left unchanged. Stop, restart and upgrade ask the authenticated owner
+to drain; there is no PID kill. Service changes, updates and upgrades of one
+prefix exclude each other with one lock. After an interrupted installation, look
+at `service status` and run `service install` again.
 
-`service-registration.json` preserves closed format 1 for Linux/macOS and uses a separate
-closed format 2 for the Windows launcher's protocol, length and SHA256. Both bind
-the selected prefix/profile/account, a non-secret nonce, and
-`prepared`/`installed`/`removing` states. Install flushes prepared evidence before
-native registration. Loaded source, drop-ins, account and launch policy are
-qualified before effects. Future/invalid formats and edited/unowned definitions
-are preserved and refused. After an interrupted operation, inspect `service status`
-and use `service install --recover --prefix ...` for a matching prepared install,
-or `service uninstall --recover --prefix ...` to finish owned removal. Recovery
-does not change the saved profile/config target. Uninstall preserves profile data,
-history and installed releases.
-
-Windows keeps its registered launcher at a stable prefix-relative path, pinned by
-the registration. Normal server upgrades do not replace it. Changing launcher
-bytes requires explicit retirement and re-registration; edited or missing bytes
-refuse native start/removal rather than being repaired or silently adopted. A
-prepared install that never registered a task can be removed with explicit
-`uninstall --recover` without manufacturing a running service.
-
-Stop/restart/uninstall require the exact authenticated headless owner, generation,
-installed build, free owner lease after retirement, and native process retirement.
-On Windows this includes the exact task instance, launcher and native Node child;
-an engine PID or friendly task name alone is insufficient. Orphaned or ambiguous
-process topology refuses automatic adoption or cleanup.
-They refuse desktop owners and standalone processes outside the registration;
-there is no PID kill or manager-stop fallback. A missed join prevents restart or
-removal and leaves evidence for inspection.
-
-These service mutations and upgrades share the existing fenced atomic prefix lock
-format 1, with no additional registration lock or host-lease replacement. Explicit
-upgrade/recovery selects the registered stable current target instead of direct
-spawning and retains the existing candidate admission/build checks. With no
-registration the previous shipped-systemd/direct upgrade path is unchanged.
-Use a CLI containing these registration controls to manage or upgrade this prefix:
-older CLIs do not read this optional registration and cannot qualify its service
-or profile. Registration support does not retroactively make older tools safe for
-this workflow; do not use them to mutate a registered prefix.
+`service-registration.json` in the prefix belongs to the older Node CLI. This CLI
+refuses to install a service beside it; remove it with the release that
+registered it (§2.1).
 
 ## 8. Diagnostics and backup
 
-This section describes the `server.cjs` commands (`node lib/server.cjs doctor`,
-`backup`). The native `poracode doctor` and `poracode backup` are separate and
-smaller: native `backup` takes `--root`/`--out`, copies the state files byte for
-byte, and refuses a live owner without `--allow-live`
-(`native/poracode-cli/src/backup.rs`).
-
 ### 8.1 `doctor` (read-only)
 
-`doctor` never acquires the owner lease, never writes, and never opens the
-leased SQLite inode from inside an owning process (HOST_OWNERSHIP.md
-invariant). The report (`formatVersion` 1) covers:
+`doctor` never acquires the owner lease and never writes. It prints the data root,
+the helper programs with their versions and paths, and these checks, each with
+`ok`, `warn` or `error` and what to do:
 
-- **install layout** — resolved shape and root, plus ssh and computer-use
-  capability checks against the resolved resources;
-- **root** — canonical namespace, owned root, lease/fence paths, root manifest
-  (`source`/`activation`), database presence;
-- **lease state** — the recorded owner record (kind/phase/generation/pid +
-  liveness) and a kernel-lock probe (`locked` / `free` /
-  `skipped-same-process` / `unavailable`) that distinguishes a live owner from
-  a stale record;
-- **credentials** — mode, stored key-file name, fingerprint prefix (8 hex),
-  whether an environment key is configured (never its value);
-- **remote access** — the resolved bind (mode, effective host, refusal reason
-  when the bind would be refused), published control discovery (port +
-  generation), env-configured host/port, and a live authenticated `describe`
-  when the owner answers;
-- **versions** — app version, remote protocol version, host-control protocol
-  version, runtime build source hash, Node/platform, and the resolved install
-  layout;
-- **migrations / upgrade journal** — schema policy and any pending or
-  interrupted upgrade;
-- **recent errors** — bounded (64 KiB / 200 lines) tail of a `--log-file` if
-  given, passed through redaction (pairing URLs, bearer/authorization values,
-  key material, ≥43-char token runs).
+- **profile** — the data root and its owner record exist;
+- **server** — whether a server runs, answers over authenticated control, waits
+  for an upgrade, or ended without a clean stop;
+- **settings** — the settings of the next start are valid, and who can reach the
+  server with them; **certificate** — a configured TLS file is missing;
+- **programs** — every helper program answers;
+- **service** — the background service belongs to this installation;
+- **upgrade** — the last upgrade ended or was interrupted.
 
-Every section also produces a named `ok`/`warn`/`error` check; the CLI exits
-non-zero when any check is `error`. `--json` emits the full machine-readable
-report.
+`--log-file PATH` adds the last 40 lines of a log. Recognized secrets (pairing
+URLs, bearer/authorization values, key material, token runs of 43 or more
+characters) are hidden. `doctor` exits 1 when any check is `error`. `--json` prints
+`root`, `versions`, `profile`, `helpers`, `checks`, `hostServices` and, with a log
+file, `recentErrors`.
 
 For live local diagnostics, run `poracode logs --follow` with the same
 `--base-dir` as the server. `--lines N` selects the initial tail (default
@@ -1666,15 +1477,12 @@ Ctrl+C/SIGTERM. While waiting for a missing file it does not start a server.
 
 `logs --json` emits newline-delimited objects with `formatVersion: 1`,
 `view: "local-log"`, `kind: "line" | "notice"`, and `text`. The server redacts
-pairing links, tokens and key material as it writes; arbitrary secrets in
-application prose may remain, so review before sharing. A partial leading tail
-fragment is omitted, and a followed line larger than 64 KiB arrives in pieces.
-This bounded diagnostic view is not a complete log export and does not recover
-missed rotated files. Reading/output failures exit nonzero.
-
-The server writes `<root>/logs/server.log` and rotates it by size
-(`logMaxBytes`, default 10 MiB; `logMaxFiles`, default 5). Without one, `logs`
-reads the `host.log` an earlier release wrote.
+pairing links, tokens and key material as it writes, and `logs` hides what it
+recognizes again; arbitrary secrets in application prose may remain, so review
+before sharing. A partial leading tail fragment is omitted, and a followed line
+larger than 64 KiB arrives in pieces. This bounded diagnostic view is not a
+complete log export and does not recover missed rotated files. Reading/output
+failures exit nonzero.
 
 Local administration also works with a running desktop owner. Select the
 app's exact profile namespace using `--base-dir`; provider configuration/auth,
@@ -1692,99 +1500,73 @@ configuration and a reachable route.
 
 ### 8.2 `backup`
 
-`backup --to <directory>` captures one owned data root:
+`poracode backup --to <directory>` copies one owned data root into a new folder
+outside it and then verifies the copy. It holds a snapshot of the databases, the
+settings, the attachments, the logs and, on a system without a keychain, the key of
+the saved credentials (`secret-key.headless`). Only you can read it. Keep it private.
+Worktrees are not part of it, because Git owns them. `poracode-backup.json` records
+the source, the schema version, where the credential key is, and the digests.
 
-- **database** — SQLite's own backup API from a read-only connection with a
-  busy timeout: a consistent snapshot that tolerates a live owner (WAL readers
-  never block the writer). The delivered `state.sqlite` is checkpointed
-  (self-contained), owner-private (0600), and has its schema version validated.
-- **files** — every other regular file of the owned root copied through the
-  import-staging primitives (`inventoryImportFiles` / `copyImportFiles`):
-  symlinks, special files and multiply-linked files are refused instead of
-  followed; the copy is re-inventoried and hash-verified. SQLite journals and
-  the ephemeral `host-control.json` are excluded (mirroring the import
-  exclusion list).
-- **receipt** — `<destination>/poracode-backup.json` (`formatVersion` 1)
-  written last: source root, owner record at capture time, credential mode,
-  schema version, both sha256 digests, file count/bytes, and the explicit
-  `databaseSource: "sqlite-backup-api-online-snapshot"`.
+Stop the server first; a running owner is refused.
 
-Refusals (loud, before anything is written): destination already exists;
-destination inside or enclosing the profile's owned paths; owned root or
-database missing; a source root containing symlinks/hard links; a pre-aborted
-signal. A restore path imports a produced backup through the existing staged
-import + `activate` flow; a backup of a root from a **newer** schema cannot be
-imported by an older build (future-format refusal).
+**Restore.** Stop the server, move `<namespace>.host-v1` away, put the backup in its
+place and start the server. The copy works only at the path that it came from.
 
-Manual stop-state alternative: while the owner is stopped,
-`tar -czf backup.tar.gz <namespace>.host-v1` plus the lease/record siblings is a
-byte-level fallback; it is **not** consistent if any owner is live — prefer
-`backup`.
+`poracode backup --out <directory>` copies only the database, the fencing epoch and
+the settings, with their digests in `backup-manifest.json`. With `--allow-live` it
+copies while the server runs and can miss the latest changes.
 
 ## 9. Upgrade / rollback
 
-`poracode-server upgrade --from <tarball> [--prefix <path>]` stages a distinct
-release under `<prefix>/releases/<id>` through the shared release installer,
-classifies the candidate's pending migrations from the candidate's own
-`doctor --json` registry, drains the single authenticated owner, captures a
-consistent pre-migration backup (without `worktrees/`, which no migration
-touches) when a forward-only migration is pending, swaps
-`<prefix>/current`, then starts the candidate with admission held. Admission is
-released only after the candidate proves the exact expected build (version,
-entrypoint SHA-256, prefix root, profile/data root, owner generation) over the
-mutually authenticated control surface and the upgrader issues the small
-`admit` operation. Readiness is re-proven through the same authenticated
-surface; `/healthz` never qualifies an upgrade, and the owned data root is
-untouched by the swap.
+`poracode upgrade --from <archive> [--prefix <path>]` installs a self-contained
+archive that you downloaded. `poracode update` (§2.1) downloads and verifies one,
+and uses the same steps when a server runs or a service is registered:
 
-Service units must `ExecStart` `…/current/lib/server.cjs` so a symlink swap is
-the restart boundary (SIGTERM remains the stop path). The upgrader verifies the
-installed unit's `ExecStart` actually launches this prefix's entrypoint
-(quote-aware; a path that merely appears as an argument does not match) and
-refuses a unit pointing elsewhere.
+1. validate and extract the archive into `<prefix>/releases/<id>`;
+2. ask the candidate host which migrations the profile needs;
+3. drain the authenticated owner. It must belong to the `current` release and, with
+   a service, to that service;
+4. when a forward-only migration is pending, write a consistent copy of the
+   profile (without `worktrees/`) to `<prefix>/backups/<id>-pre-migration`;
+5. swap `<prefix>/current` and start the candidate with admission held, through the
+   service manager when a service is registered;
+6. admit it only after it proves the exact expected build (version, host SHA-256,
+   release directory, data root, owner generation) over the mutually authenticated
+   control surface.
 
-Data compatibility: the upgrader reads the candidate's compiled migration
-registry. Pending `forward-only` migrations require the consistent backup
-before the candidate runs; a backup is never restored automatically over
-accepted newer writes. A failure before admission rolls the code symlink back
-only when the pending migrations are rollback-compatible and the post-failure
-schema is readable; a forward-only migration that ran, a schema that cannot be
-read after a potentially forward-only migration, an uncertain admission, or a
-failed rollback yields `outcome: "recovery-required"` with the backup path, and
-both releases plus the data are preserved.
+`/healthz` never qualifies an upgrade, and the owned data root is untouched by the
+swap. A server that runs under your own systemd unit needs the steps in §4.1.
+
+A failure after the drain and before the swap starts the previous host again and
+verifies it. After the swap nothing is rolled back automatically, because the new
+host may already have changed the data: the journal keeps its phase, both releases
+and the data stay, and you finish with `upgrade --resume`. A backup is never
+restored automatically over accepted newer writes.
 
 Crash recovery: every phase is journalled in `<prefix>/upgrade-journal.json`
-before it runs with the atomic-write helper (temporary file + rename), so a
-reader sees the old or the new complete journal and never a torn write. This is
-process-crash atomicity, not fsync power-loss durability: a power loss can lose
-the newest phase write and leave an older complete phase behind. The journal
-contains no secrets (prefix, release paths, phase, expected version/SHA, backup
-path) and is written mode 0644 so the service user that starts the staged
-candidate can read it. A journal that is present but unusable — unreadable, not
-a regular file (a directory or a symlink, including a dangling one), not format
-1, or carrying a phase this build does not know — fails closed: releases under
-the prefix hold admission and `upgrade` refuses with explicit guidance.
+before it runs. The file is written beside the old one, synced and renamed, so a
+reader sees the old or the new complete journal and never a torn write. The
+journal contains no secrets (prefix, release paths, phase, expected version/SHA,
+backup path) and has mode 0644 so that the service user can read it. While an
+upgrade is unfinished, a release under the prefix starts only when the journal
+allows it. A journal that is unreadable, not a regular file, not format 1, or
+carries an unknown phase refuses every upgrade; inspect the installation yourself.
 Recovery is explicit, never automatic:
 
 ```sh
-poracode-server doctor --json                      # phase, release, expected version, guidance
-poracode-server upgrade --resume --from <tarball>  # pre-drain phases: safe restage
-poracode-server upgrade --resume --confirm         # past drain: re-verify owner/build, finish
-poracode-server upgrade --abandon-journal --confirm
+poracode doctor                              # phase, release and what to do
+poracode upgrade --resume --from <archive>   # before the drain: safe restage
+poracode upgrade --resume --confirm          # after the swap: re-verify, finish
+poracode upgrade --abandon-journal --confirm
 ```
 
-Both entry points re-read and re-validate the journal under the prefix lock
-before acting, so a record replaced while recovery was preparing is refused
-rather than acted on. `--resume` re-probes the authenticated owner and
-re-verifies the staged release's version/entrypoint hash before continuing.
-`--abandon-journal` removes only the journal (never `current`, releases, or
-data). For a readable journal it refuses while the interrupted release is the
-active `current` and was not admitted. For an unusable journal the interrupted
-release cannot be identified: a live owner that answers must still prove it is
-the admitted, ready server for the current release, and with no live owner the
-removal rests on `--confirm` alone. `--confirm` is an explicit operator
-override, not an authentication and not evidence that no server process is
-running — inspect `doctor --json` and the release `current` points at yourself.
+An upgrade that stopped between drain and swap needs both `--from` and
+`--confirm`. Recovery takes the prefix lock and checks the journal, the releases,
+the backup and the running owner again before it acts; a changed record is refused.
+`--abandon-journal` removes only the journal (never `current`, releases, or data).
+When the interrupted release is already `current`, it needs a live owner that
+proves it is the admitted, ready server of that release. `--confirm` is an explicit
+operator override, not evidence that no server process is running.
 
 Once a newer release has migrated the data (schema/custody), an older release
 refuses future formats — downgrade across a data migration is unsupported.
@@ -1796,20 +1578,20 @@ The standalone server is built for **macOS (darwin-arm64, darwin-x64)**,
 target keys (`linuxmusl-*`) resolved at runtime by glibc detection; a target is
 published only when its release-matrix leg produced and qualified it. Windows
 x64 is built and qualified natively on a Windows runner (win32-arm64 is not
-advertised). Node.js >= 26.13 is the floor. The Windows install path and
-service recipe are in §3.3; WSL projects are reached through the Windows host
-(`wsl.exe`), not by running this server inside a distro. Unsupported targets
-fail closed.
+advertised). The minimum systems are in §2 and the Windows install path is in §3.3.
+WSL projects are reached through the Windows host (`wsl.exe`), not by running this
+server inside a distro. Unsupported targets fail closed.
 
-Qualification is per frozen artifact. The target install itself is the §3.3
-recipe (the artifact's own shipped installer, no checkout); the source checkout
-only supplies the harness that exercises that installed prefix:
+Qualification is per frozen artifact. The install uses the artifact's own shipped
+installer (§3.3, Node.js >= 26.13, no checkout); the source checkout only supplies
+the harness that exercises that installed prefix. The self-contained archive runs
+through the same harness with `--standalone` and no Node on `PATH`:
 
 ```sh
 # 1. Install the frozen bytes with the artifact's own shipped installer per
 #    §3.3, then run the end-to-end loop from the checkout (doctor, boot, health,
-#    pair, one PTY thread turn, SIGTERM drain with lease release, then an
-#    upgrade of the same prefix and second drain). On Windows the drain is
+#    pair, one PTY thread turn, SIGTERM drain with lease release; with
+#    --standalone also an upgrade of the same prefix). On Windows the drain is
 #    the authenticated `stop` command and the turn runs in ConPTY.
 node scripts/server-install-qualification.mjs --tarball <tarball> \
   --prefix <prefix> --artifact <server-artifact.json>
@@ -1818,9 +1600,11 @@ node scripts/server-install-qualification.mjs --tarball <tarball> \
 #    empty external cwd, verified cache install, doctor through the bin).
 node scripts/poracode-cli-qualification.mjs --runtime-tarball <tarball>
 
-# 3. Required-mode real-artifact upgrade integration (fails instead of skipping).
-PORACODE_REQUIRE_SERVER_IT=1 bun run vitest run --configLoader runner \
-  src/server/serverUpgrade.integration.test.ts
+# 3. On the self-contained archive: every administration and task command
+#    against the real host with a scripted agent, then the background service
+#    of a disposable machine.
+node scripts/cli-host-qualification.mjs --prefix <prefix>
+node scripts/service-qualification.mjs --prefix <prefix> --disposable
 ```
 
 The harness verifies the installed prefix against the artifact's own

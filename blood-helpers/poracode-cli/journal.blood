@@ -1,0 +1,65 @@
+namespace poracode_cli
+
+// The upgrade journal that this program shares with the Node installer.
+priv const JOURNAL: str = "upgrade-journal.json"
+
+priv fn known_phase(phase: str) -> bool {
+    match phase {
+        "staging" | "staged" | "draining" | "drained" | "backup-captured" | "swapped" | "candidate-started" | "qualified" | "complete" | "failed" | "recovery-required" => true,
+        _ => false
+    }
+}
+
+pub fn read_upgrade_journal(prefix: str) -> Option<Json> needs { Os } fails { Failure } {
+    let text = read_metadata(join(prefix, JOURNAL), 262144) catch {
+        e => { if e.missing() { return .None }; fail Failure { text: "Cannot read upgrade journal: ${e.show()}" } }
+    }
+    let invalid = Failure { text: "Invalid or unsupported upgrade journal; inspect the installation." }
+    let journal = parse(text) catch { Failure { .. } => fail invalid }
+    let valid = journal.counts("formatVersion", 1) && known_phase(journal.text("phase") ?? "") && journal.at("forwardOnlyMigration").as_bool().is_some()
+    for key in ["prefix", "releaseId", "releaseDir", "updatedAt"] { if journal.text(key).is_none() { valid = false } }
+    for key in ["previousTarget", "detail", "backupPath", "expectedVersion", "expectedEntrypointSha256"] {
+        if !journal.has(key) || !(journal.at(key).is_null() || journal.text(key).is_some()) { valid = false }
+    }
+    if !valid { fail invalid }
+    .Some(journal)
+}
+
+pub fn new_journal(prefix: str, id: str, release: str, previous: Option<str>) -> Json {
+    // A migration counts as final until the staged host has looked at the profile.
+    object([("formatVersion", number(1)), ("prefix", quoted(prefix)), ("releaseId", quoted(id)), ("releaseDir", quoted(release)), ("previousTarget", maybe(previous)),
+        ("backupPath", .Null), ("expectedVersion", .Null), ("expectedEntrypointSha256", .Null), ("forwardOnlyMigration", .Bool(true))])
+}
+
+pub fn journal_phase(journal: Json) -> str { journal.text("phase") ?? "" }
+pub fn journal_ended(journal: Json) -> bool { let phase = journal_phase(journal); phase == "complete" || phase == "failed" }
+
+// Replaces the journal at once. On success, and also when only the folder
+// could not be written through, `journal` is what the disk holds.
+pub fn write_journal(lock: PrefixLock, prefix: str, mut journal: Json, phase: str, detail: Option<str>) needs { Sys } fails { Failure } {
+    lock.check()?
+    let next = journal.clone()
+    next.put("phase", quoted(phase))
+    next.put("updatedAt", .Str(now_iso8601()))
+    next.put("detail", maybe(detail))
+    let temporary = join(prefix, ".upgrade-journal-${uuid()}.tmp")
+    let failure = "Could not checkpoint upgrade journal"
+    let written = try publish_journal(temporary, join(prefix, JOURNAL), next)
+    if written is .Err(_) { drop_file(temporary) }
+    told_as(move written, failure)?
+    journal = next
+    told_as(try sync_folder(prefix), failure)?
+}
+
+priv fn publish_journal(temporary: str, path: str, journal: Json) needs { Os } fails { Fault } {
+    let file = open(temporary, .Create, 0o600)?
+    let result = try {
+        // A service of another user must be able to read the state of admission.
+        set_mode(temporary, 0o644)?
+        write_all(file, "${journal.compact()}\n")?
+        sync(file)?
+    }
+    close(file)
+    if result is .Err(e) { fail e.clone() }
+    rename(temporary, path)?
+}

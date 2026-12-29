@@ -1,0 +1,251 @@
+namespace poracode_cli
+
+// The programs that a scheduled service pins by their digests. While an
+// `Images` is held, neither the files nor the folders above them can change.
+pub const TASK_LAUNCHER: str = "service-launcher-v2.exe"
+
+pub struct Launcher { file: i64, pub hash: str }
+
+pub struct Images {
+    pub cli: str,
+    pub hostd: str,
+    pub hashes: Vec<str>,
+    pub launcher: Launcher,
+    prefix: str,
+    // The Blood build of the launcher, when this release has a valid one.
+    blood: Option<Launcher>,
+    guards: Vec<i64>
+}
+
+pub fn Images.release(images: Images) needs { Os } {
+    for guard in images.guards { close(guard) }
+    close(images.launcher.file)
+    if images.blood is .Some(launcher) { close(launcher.file) }
+}
+
+priv fn usual(path: str) -> str { plain_path(path.replace("/", "\\")) }
+
+priv fn physical(path: str) -> str needs { Os } fails { Failure } { usual(told_as(try canonical(path), path)?) }
+
+priv fn check_service_path(path: str) needs { Os } fails { Failure } {
+    let refusal = "Aliased or invalid service path: $path"
+    if !absolute(path) || !control_free(path) { fail Failure { text: refusal } }
+    if !std.text.eq_ignore_ascii_case(physical(path)?, usual(path)) { fail Failure { text: refusal } }
+}
+
+priv fn pin_file(path: str) -> i64 needs { Os } fails { Failure } {
+    let file = told_as(try open(path, .Pinned, 0), path)?
+    let result = try {
+        let facts = told(try file_facts(file))?
+        if facts.links != 1 || facts.attributes & 0x400 != 0 || facts.kind != .File { fail Failure { text: "Expected a single regular file: $path" } }
+        check_service_path(path)?
+    }
+    if result is .Err(e) { close(file); fail e.clone() }
+    file
+}
+
+priv fn pin_folder(path: str) -> i64 needs { Os } fails { Failure } {
+    let folder = told_as(try open(path, .PinnedFolder, 0), path)?
+    let result = try {
+        let facts = told(try file_facts(folder))?
+        if facts.kind != .Folder || facts.attributes & 0x400 != 0 { fail Failure { text: "Expected an owned directory: $path" } }
+        check_service_path(path)?
+    }
+    if result is .Err(e) { close(folder); fail e.clone() }
+    folder
+}
+
+priv fn pinned_digest(file: i64) -> str needs { Os, oscrypto.Native } fails { Failure } {
+    told(try seek(file, 0))?
+    let digest = told(try hash_open(file))?
+    told(try seek(file, 0))?
+    digest
+}
+
+pub fn read_pinned(path: str) -> std.bytes.Bytes needs { Os } fails { Failure } {
+    let file = pin_file(path)?
+    defer close(file)
+    if told(try file_facts(file))?.size > 65536 { fail Failure { text: "Service record exceeds the size limit." } }
+    let bytes = told(try read_up_to(file, 65537))?
+    if bytes.len() > 65536 { fail Failure { text: "Service record exceeds the size limit." } }
+    bytes
+}
+
+pub fn inspect_images(given: str) -> Images needs { Os, oscrypto.Native } fails { Failure } {
+    let prefix = usual(given)
+    let current = join(prefix, "current")
+    if !junction(told(try entry(current))?) { fail Failure { text: "The current release is not a junction." } }
+    let release = physical(current)?
+    let images = inspect_release_images(prefix, release)?
+    let after = physical(current) catch { e => { images.release(); fail e } }
+    if !same_path(after, release) { images.release(); fail Failure { text: "The current release changed during inspection." } }
+    images
+}
+
+pub fn inspect_release_images(given: str, folder: str) -> Images needs { Os, oscrypto.Native } fails { Failure } {
+    let guards: Vec<i64> = []
+    let result = try pin_release(usual(given), usual(folder), mut guards)
+    if result is .Err(e) { for guard in guards { close(guard) }; fail e.clone() }
+    let images = result?
+    images.guards = guards
+    // An installed launcher stays the one that it was.
+    if images.blood.is_some() && (try pin_file(join(images.prefix, TASK_LAUNCHER))) is .Ok(installed) {
+        let hash = pinned_digest(installed) ?? ""
+        close(installed)
+        images.select_launcher(hash)
+    }
+    images
+}
+
+priv fn pin_release(prefix: str, release: str, mut guards: Vec<i64>) -> Images needs { Os, oscrypto.Native } fails { Failure } {
+    guards.push(pin_folder(prefix)?)
+    guards.push(pin_folder(join(prefix, "releases"))?)
+    if !release_in(prefix, release) { fail Failure { text: "The release is outside this prefix." } }
+    let arch = "win32-${wire.arch()}"
+    let resources = join(release, "resources")
+    for name in ["bin", "resources", "resources\\hostd", "resources\\hostdb-writer", "resources\\execd", "resources\\wsl-helpers", "resources\\wsl-helpers\\mcp-relay", "resources\\service-launcher"] {
+        guards.push(pin_folder(join(release, name))?)
+    }
+    guards.push(pin_folder(release)?)
+    for name in ["hostd", "hostdb-writer", "execd", "wsl-helpers\\mcp-relay", "service-launcher"] { guards.push(pin_folder(join_all(resources, [name.clone(), arch.clone()]))?) }
+    let cli = join_all(release, ["bin", "poracode.exe"])
+    let hostd = join_all(resources, ["hostd", arch.clone(), "poracode-hostd.exe"])
+    let hashes: Vec<str> = []
+    for path in [cli.clone(), hostd.clone(), join_all(resources, ["hostdb-writer", arch.clone(), "poracode-hostdb-writer.exe"]), join_all(resources, ["execd", arch.clone(), "execd-v1.exe"]),
+        join_all(resources, ["wsl-helpers", "mcp-relay", arch.clone(), "poracode-mcp-relay.exe"])] {
+        let file = pin_file(path)?
+        guards.push(file)
+        hashes.push(pinned_digest(file)?)
+    }
+    let launcher = staged_task_launcher(resources, arch)?
+    // Whatever is wrong with an experimental build, the default one stays.
+    let blood: Option<Launcher> = try pin_blood_launcher(join(resources, "blood-helpers"), arch, mut guards)
+    Images { cli, hostd, hashes, launcher, prefix: prefix.clone(), blood, guards: [] }
+}
+
+priv fn pin_blood_launcher(tree: str, arch: str, mut guards: Vec<i64>) -> Launcher needs { Os, oscrypto.Native } fails { Failure } {
+    guards.push(pin_folder(tree)?)
+    guards.push(pin_folder(join(tree, "service-launcher"))?)
+    guards.push(pin_folder(join_all(tree, ["service-launcher", arch.clone()]))?)
+    staged_task_launcher(tree, arch)?
+}
+
+priv fn digest_text(text: str) -> bool { text.len() == 64 && std.enc.is_lower_hex(text) }
+
+priv struct LauncherImage { path: str, bytes: u64, sha256: str }
+
+// Every artifact in the manifest must be valid, not only the one in use.
+pub fn launcher_image(manifest: Json, arch: str) -> LauncherImage fails { Failure } {
+    let invalid = "Invalid service launcher manifest."
+    let head = need(strict_record(manifest, ["formatVersion", "protocolVersion", "helperVersion", "sourceSha256", "targets"]), invalid)?
+    if head.count("formatVersion").is_none() || head.count("protocolVersion").is_none() || head.text("helperVersion").is_none() || head.text("sourceSha256").is_none() ||
+        !head.at("targets").is_object() { fail Failure { text: invalid } }
+    let artifacts: Vec<(str, LauncherImage)> = []
+    for member in head.at("targets").members() {
+        let entry = need(strict_record(member.value, ["relativePath", "bytes", "sha256"]), invalid)?
+        artifacts.push((member.key.clone(), LauncherImage { path: need(entry.text("relativePath"), invalid)?, bytes: need(entry.count("bytes"), invalid)?, sha256: need(entry.text("sha256"), invalid)? }))
+    }
+    if !head.counts("formatVersion", 1) || !head.counts("protocolVersion", 1) || !head.is("helperVersion", "1.0.0") || !digest_text(head.text("sourceSha256") ?? "") || artifacts.is_empty() {
+        fail Failure { text: "Unsupported service launcher manifest." }
+    }
+    let found: Option<LauncherImage> = .None
+    for (name, image) in artifacts {
+        if (name != "win32-x64" && name != "win32-arm64") || image.path != "$name/service-launcher-v1.exe" || image.bytes == 0 || image.bytes > 8388608 || !digest_text(image.sha256) {
+            fail Failure { text: "Invalid service launcher artifact." }
+        }
+        if name == arch { found = .Some(image.clone()) }
+    }
+    need(found, "Missing service launcher for this architecture.")?
+}
+
+priv fn staged_task_launcher(resources: str, arch: str) -> Launcher needs { Os, oscrypto.Native } fails { Failure } {
+    let folder = join(resources, "service-launcher")
+    let manifest = need(parse_record(read_pinned(join(folder, "manifest.json"))?), "Invalid service launcher manifest.")?
+    let image = launcher_image(manifest, arch)?
+    let file = pin_file(join(folder, image.path))?
+    let result = try {
+        let size = told(try file_facts(file))?.size
+        let hash = pinned_digest(file)?
+        if size != image.bytes || hash != image.sha256 { fail Failure { text: "Service launcher digest differs from its manifest." } }
+        let head = told(try read_up_to(file, 65536))?
+        if !gui_image(head, size, if arch == "win32-x64" { 0x8664 } else { 0xaa64 }) { fail Failure { text: "Invalid native GUI service launcher." } }
+        told(try seek(file, 0))?
+        hash
+    }
+    match move result { .Ok(hash) => Launcher { file, hash }, .Err(e) => { close(file); fail e } }
+}
+
+// A program for this machine that starts without a console.
+pub fn gui_image(head: [u8], size: u64, machine: u16) -> bool {
+    if size < 64 || size > 8388608 || head.len() < 64 || head[0] != 77 || head[1] != 90 { return false }
+    let pe = std.bytes.load_u32_le(head, 60).to_u64()
+    if pe < 64 || pe + 94 > size || pe + 94 > head.len() { return false }
+    let optional = std.bytes.load_u16_le(head, pe + 20).to_u64()
+    std.bytes.load_u32_le(head, pe) == 0x4550 && std.bytes.load_u16_le(head, pe + 4) == machine && optional >= 70 && pe + 24 + optional <= size &&
+        std.bytes.load_u16_le(head, pe + 24) == 0x20b && std.bytes.load_u16_le(head, pe + 92) == 2
+}
+
+// Use the staged launcher with this digest. Any other digest keeps the
+// choice, and the usual checks then refuse the difference.
+pub fn Images.select_launcher(mut images: Images, hash: str) needs { Os } {
+    let .Some(blood) = images.blood.clone() else { return }
+    if blood.hash != hash { return }
+    close(images.launcher.file)
+    images.launcher = blood
+    images.blood = .None
+}
+
+// For a new installation only. The programs that the service pins stay the
+// Rust ones, because the launcher itself has no other choice of host.
+pub fn Images.prefer_blood_launcher(mut images: Images, root: str) needs { Sys } {
+    if !(backend_override() ?? saved_blood(root)) { return }
+    let .Some(blood) = images.blood.clone() else { return }
+    let .Some(resources) = above(images.hostd, 3) else { return }
+    if select(.Some(resources), true).active() { images.select_launcher(blood.hash) }
+}
+
+pub fn Images.install_launcher(images: Images, prefix: str) needs { Os, oscrypto.Native } fails { Failure } {
+    if !same_path(usual(prefix), images.prefix) { fail Failure { text: "Service prefix changed." } }
+    let installed = join(images.prefix, TASK_LAUNCHER)
+    let temporary = temporary_path(installed)
+    told(try seek(images.launcher.file, 0))?
+    let destination = told(try open(temporary, .CreatePinned, 0o600))?
+    let copied = try {
+        write_all(destination, read_up_to(images.launcher.file, 8388609)?)?
+        sync(destination)?
+    }
+    close(destination)
+    if copied is .Err(_) { drop_file(temporary) }
+    told(move copied)?
+    publish_new(temporary, installed)?
+    close(images.verify_launcher(prefix)?)
+}
+
+// Whether a launcher is installed, which must then be the staged one.
+pub fn Images.check_installed(images: Images, prefix: str) -> bool needs { Os, oscrypto.Native } fails { Failure } {
+    if !present(join(prefix, TASK_LAUNCHER))? { return false }
+    close(images.verify_launcher(prefix)?)
+    true
+}
+
+// The installed launcher, held open.
+pub fn Images.verify_launcher(images: Images, prefix: str) -> i64 needs { Os, oscrypto.Native } fails { Failure } {
+    if !same_path(usual(prefix), images.prefix) { fail Failure { text: "Service prefix changed." } }
+    let file = pin_file(join(images.prefix, TASK_LAUNCHER))?
+    if (pinned_digest(file) ?? "") != images.launcher.hash { close(file); fail Failure { text: "Installed service launcher differs from the staged image." } }
+    file
+}
+
+priv fn temporary_path(path: str) -> str needs { Os, oscrypto.Native } {
+    let name = file_name(path) ?? ""
+    let suffix = extension(path) ?? ""
+    let stem = if suffix.is_empty() { name } else { name[0..name.len() - suffix.len() - 1].clone() }
+    beside(path, "$stem.${plain_uuid()}.tmp")
+}
+
+// Never replaces a file that is already there.
+priv fn publish_new(temporary: str, path: str) needs { Os } fails { Failure } {
+    let moved = try publish(temporary, path)
+    if moved is .Err(_) { drop_file(temporary) }
+    told(move moved)?
+}

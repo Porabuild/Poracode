@@ -6,7 +6,7 @@
  * release without losing persisted payloads:
  *
  *  1. Resolve the newest stable published GitHub release strictly below the
- *     candidate version that publishes a `server-artifact-<platform>-<arch>.json`
+ *     candidate version that publishes a `standalone-<platform>-<arch>.json`
  *     metadata file for the running target. For 2.0.0 only, use a published
  *     2.0.0 nightly if no stable server artifact exists.
  *  2. Download that release's metadata + tarball, validate the metadata, and
@@ -53,24 +53,24 @@ import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { installServerPrefix } from "./install-server-prefix.mjs";
-import { readServerArtifactMetadata } from "./server-artifact-metadata.mjs";
+import { readStandaloneArchiveMetadata, standaloneArchiveName } from "./standalone-runtime.mjs";
 import {
   NoPublishedServerN1Error,
   TYPED_EXIT_CODES,
 } from "./server-n1-qualification/typed-failures.mjs";
 import {
   assertTarballChecksum,
-  n1TarballAssetName,
   parsePlainSemver,
   parseTarget,
   selectN1Release,
 } from "./server-n1-qualification/selection.mjs";
 import { redactSecrets } from "./server-n1-qualification/redaction.mjs";
-import { serverBundleSupportsD4 } from "./server-n1-qualification/server-bundle.mjs";
 import { classifyDowngradeRefusalPlan } from "./server-n1-qualification/downgrade-plan.mjs";
 import { downloadAsset, fetchAllReleases } from "./server-n1-qualification/github-releases.mjs";
 import {
+  activeProgram,
   allocateLoopbackPort,
+  latestSchemaVersion,
   parseLastJsonLine,
   runServerCli,
   serverEnv,
@@ -112,14 +112,13 @@ export {
   TYPED_EXIT_CODES,
   parsePlainSemver,
   parseTarget,
-  n1TarballAssetName,
   selectN1Release,
   assertTarballChecksum,
   redactSecrets,
   classifyDowngradeRefusalPlan,
   readRunningStatus,
 };
-export { compareSemver, serverArtifactAssetName } from "./server-n1-qualification/selection.mjs";
+export { compareSemver } from "./server-n1-qualification/selection.mjs";
 export { pairingCredentialFromCliOutput } from "./server-n1-qualification/server-process.mjs";
 export { fingerprintPayloads } from "./server-n1-qualification/sqlite-payloads.mjs";
 
@@ -268,7 +267,9 @@ async function runN1QualificationInner(options, evidence, cleanup) {
   evidence.workRoot = workRoot;
   const note = (message) => evidence.warnings.push(redactSecrets(String(message)));
 
-  // 1. Candidate tarball + version.
+  // 1. Candidate archive + version.
+  const target = options.target ?? `${process.platform}-${process.arch}`;
+  parseTarget(target);
   const candidateSource = resolve(options.candidateTarball);
   if (!existsSync(candidateSource)) {
     const failure = new Error(`candidate tarball does not exist: ${candidateSource}`);
@@ -279,7 +280,7 @@ async function runN1QualificationInner(options, evidence, cleanup) {
   copyFileSync(candidateSource, candidateTarball);
   let candidateArtifact;
   try {
-    candidateArtifact = await readCandidateArtifact(candidateTarball, workRoot);
+    candidateArtifact = await readCandidateArtifact(candidateTarball, workRoot, target);
   } catch (error) {
     error.code = "CANDIDATE_INVALID";
     throw error;
@@ -305,8 +306,6 @@ async function runN1QualificationInner(options, evidence, cleanup) {
 
   // 2. Resolve the newest published compatible N-1.
   const repo = resolveRepo(options);
-  const target = options.target ?? `${process.platform}-${process.arch}`;
-  parseTarget(target);
   evidence.repo = repo;
   evidence.target = target;
   const token = process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN;
@@ -331,7 +330,7 @@ async function runN1QualificationInner(options, evidence, cleanup) {
     ?.assets?.find((asset) => asset.name === selection.metadataAssetName);
   const tarballAsset = releases
     .find((release) => release.tag_name === selection.tag)
-    ?.assets?.find((asset) => asset.name === n1TarballAssetName(selection.version, target));
+    ?.assets?.find((asset) => asset.name === standaloneArchiveName(selection.version, target));
   if (!metadataAsset || !tarballAsset) {
     const failure = new Error(
       `selected release ${selection.tag} is missing the metadata or tarball asset for ${target}`,
@@ -351,9 +350,8 @@ async function runN1QualificationInner(options, evidence, cleanup) {
     join(downloadDir, tarballAsset.name),
     token,
   );
-  const metadata = readServerArtifactMetadata(metadataPath);
-  const expectedTarball = n1TarballAssetName(selection.version, target);
-  const { platform, arch } = parseTarget(target);
+  const metadata = readStandaloneArchiveMetadata(metadataPath);
+  const expectedTarball = standaloneArchiveName(selection.version, target);
   if (metadata.version !== selection.version) {
     const failure = new Error(
       `published metadata version ${metadata.version} does not match release tag ${selection.version}`,
@@ -361,31 +359,24 @@ async function runN1QualificationInner(options, evidence, cleanup) {
     failure.code = "N1_ARTIFACT_INVALID";
     throw failure;
   }
-  if (metadata.platform !== platform || metadata.arch !== arch) {
+  if (metadata.target !== target) {
+    const failure = new Error(`published metadata targets ${metadata.target}, not ${target}`);
+    failure.code = "N1_ARTIFACT_INVALID";
+    throw failure;
+  }
+  if (metadata.archive.name !== expectedTarball) {
     const failure = new Error(
-      `published metadata targets ${metadata.platform}-${metadata.arch}, not ${target}`,
+      `published metadata tarball ${metadata.archive.name} does not match ${expectedTarball}`,
     );
     failure.code = "N1_ARTIFACT_INVALID";
     throw failure;
   }
-  if (metadata.tarball.name !== expectedTarball) {
-    const failure = new Error(
-      `published metadata tarball ${metadata.tarball.name} does not match ${expectedTarball}`,
-    );
-    failure.code = "N1_ARTIFACT_INVALID";
-    throw failure;
-  }
-  if (!metadata.targets.includes(target)) {
-    const failure = new Error(`published metadata does not advertise target ${target}`);
-    failure.code = "N1_ARTIFACT_INVALID";
-    throw failure;
-  }
-  assertTarballChecksum({ tarballPath: n1Tarball, expectedSha256: metadata.tarball.sha256 });
+  assertTarballChecksum({ tarballPath: n1Tarball, expectedSha256: metadata.archive.sha256 });
   evidence.n1Artifact = {
     tag: selection.tag,
     version: selection.version,
     tarball: tarballAsset.name,
-    sha256: metadata.tarball.sha256,
+    sha256: metadata.archive.sha256,
   };
   evidence.steps.n1Download = "ok";
   // eslint-disable-next-line no-console
@@ -409,36 +400,16 @@ async function runN1QualificationInner(options, evidence, cleanup) {
   const fixtureProviderEnv = prepareN1FixtureProvider(fixtureHome);
   const envFor = (port) => ({ ...serverEnv(profile, port), ...fixtureProviderEnv });
   installServerPrefix({ tarball: n1Tarball, prefix });
-  const n1Entry = join(prefix, "current", "lib", "server.cjs");
+  const n1Entry = activeProgram(prefix);
   if (!existsSync(n1Entry)) {
     const failure = new Error(`installed N-1 server is missing: ${n1Entry}`);
     failure.code = "N1_ARTIFACT_INVALID";
     throw failure;
   }
-  if (!serverBundleSupportsD4(dirname(n1Entry))) {
-    throw new NoPublishedServerN1Error(
-      `The newest published release compatible with ${target} (${selection.tag}) predates the ` +
-        "D4 upgrade contract (its server bundle lacks the staging/identity markers), so there is " +
-        "no published server N-1 this gate can upgrade from.",
-      {
-        candidateVersion,
-        target,
-        newestCompatibleTag: selection.tag,
-        reason: "predates the D4 upgrade contract",
-      },
-    );
-  }
   const n1Doctor = assertDoctorOk(runServerCli, n1Entry, envFor(null), "n1-install");
-  const n1LatestSchema = n1Doctor.migrations?.latestSchemaVersion ?? null;
-  if (!Number.isSafeInteger(n1LatestSchema)) {
-    const failure = new Error("published N-1 doctor returned no valid latest schema version");
-    failure.code = "N1_ARTIFACT_INVALID";
-    throw failure;
-  }
   evidence.n1Install = {
     prefix,
     entry: n1Entry,
-    latestSchemaVersion: n1LatestSchema,
   };
   evidence.steps.n1Install = "ok";
 
@@ -446,7 +417,7 @@ async function runN1QualificationInner(options, evidence, cleanup) {
   const httpBase = `http://127.0.0.1:${port}`;
   const runCli = (entry, args, env, opts) => runServerCli(entry, args, env, opts);
   cleanup.safe = false;
-  const daemon = spawn(process.execPath, [n1Entry], {
+  const daemon = spawn(n1Entry, ["serve", "--no-open"], {
     cwd: fixtureHome,
     env: envFor(port),
     stdio: ["ignore", "pipe", "pipe"],
@@ -456,10 +427,11 @@ async function runN1QualificationInner(options, evidence, cleanup) {
     await waitForDaemonReady(daemon, port, 90_000);
 
     const n1Status = readRunningStatus(runCli, n1Entry, envFor(null));
-    if (n1Status.build.version !== selection.version) {
-      throw new Error(
-        `running N-1 identity ${n1Status.build.version} does not match release ${selection.version}`,
-      );
+    // A host that the nightlies of 2.0.0 start directly names the version of
+    // its own program (0.2.0), so the installed program is the one to ask.
+    const n1Version = runCli(n1Entry, ["--version"], envFor(null)).stdout.trim();
+    if (n1Version !== selection.version) {
+      throw new Error(`installed N-1 ${n1Version} does not match release ${selection.version}`);
     }
     const dataRoot = n1Status.dataRoot;
     evidence.n1Install.build = buildIdentityEvidence(n1Status.build);
@@ -614,6 +586,13 @@ async function runN1QualificationInner(options, evidence, cleanup) {
     await waitForOwnerPhase(profile, "stopped", 30_000);
 
     const { database, path: databasePath } = openProfileDatabase(dataRoot);
+    const n1LatestSchema = latestSchemaVersion(prefix, databasePath);
+    if (n1LatestSchema === null) {
+      const failure = new Error("the host of the published N-1 reported no latest schema version");
+      failure.code = "N1_ARTIFACT_INVALID";
+      throw failure;
+    }
+    evidence.n1Install.latestSchemaVersion = n1LatestSchema;
     let preFingerprint;
     try {
       const seeding = seedReceipt({ database, shellId: SHELL_ID, receiptId: RECEIPT_ID });
@@ -657,7 +636,7 @@ async function runN1QualificationInner(options, evidence, cleanup) {
     console.log("[n1-qual] payloads seeded and fingerprinted on the N-1 install");
 
     // 7. Upgrade the same prefix to the candidate with the server's own CLI.
-    // The CLI respawns the daemon detached, so this needs the longer timeout.
+    // The program starts the new host detached, so this needs the longer timeout.
     const currentBefore = readlinkSync(join(prefix, "current"));
     const upgrade = runServerCli(
       n1Entry,
@@ -676,7 +655,6 @@ async function runN1QualificationInner(options, evidence, cleanup) {
     evidence.upgrade = {
       ok: upgradeResult.ok,
       rolledBack: upgradeResult.rolledBack,
-      latestSchemaVersion: upgradeResult.migration?.latestSchemaVersion ?? null,
       backupPath: upgradeResult.backupPath ?? null,
     };
     evidence.steps.upgrade = "ok";
@@ -684,19 +662,16 @@ async function runN1QualificationInner(options, evidence, cleanup) {
     console.log(`[n1-qual] upgraded to candidate ${candidateVersion}`);
 
     // 8. Reopen and assert: payloads, build identity, schema identity.
-    const candidateEntry = join(prefix, "current", "lib", "server.cjs");
+    const candidateEntry = activeProgram(prefix);
     const candidateDoctor = assertDoctorOk(
       runCli,
       candidateEntry,
       envFor(null),
       "candidate-install",
     );
-    const candidateLatestSchema =
-      upgradeResult.migration?.latestSchemaVersion ??
-      candidateDoctor.migrations?.latestSchemaVersion ??
-      null;
-    if (!Number.isSafeInteger(candidateLatestSchema)) {
-      const failure = new Error("candidate doctor returned no valid latest schema version");
+    const candidateLatestSchema = latestSchemaVersion(prefix, databasePath);
+    if (candidateLatestSchema === null) {
+      const failure = new Error("the host of the candidate reported no latest schema version");
       failure.code = "CANDIDATE_INVALID";
       throw failure;
     }
@@ -831,8 +806,8 @@ async function runN1QualificationInner(options, evidence, cleanup) {
       if (plan.assertRefusal) {
         const currentBeforeDowngrade = readlinkSync(join(prefix, "current"));
         const downgradeRun = spawnSync(
-          process.execPath,
-          [candidateEntry, "upgrade", "--from", n1Tarball, "--prefix", prefix, "--json"],
+          candidateEntry,
+          ["upgrade", "--from", n1Tarball, "--prefix", prefix, "--json"],
           {
             encoding: "utf8",
             cwd: fixtureHome,
@@ -854,8 +829,8 @@ async function runN1QualificationInner(options, evidence, cleanup) {
         const refusedAsExpected =
           refusal !== null &&
           refusal.ok === false &&
-          refusal.outcome === "unchanged" &&
-          /newer|downgrade|unsupported/iu.test(String(refusal.detail));
+          downgradeRun.status === 1 &&
+          /cannot migrate this database/iu.test(String(refusal.detail));
         evidence.downgradeRefusal.outcome = {
           refused: refusedAsExpected,
           exitCode: downgradeRun.status,

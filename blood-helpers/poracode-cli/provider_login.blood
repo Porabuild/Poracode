@@ -1,0 +1,80 @@
+namespace poracode_cli
+
+// The terminal of a provider login runs on the host. This shows its output on
+// the error stream and sends the keys back, until it ends or the user stops it.
+priv const PART: u64 = 4096
+
+// The bytes that form whole characters. The rest waits for the next keys.
+priv fn whole_text(mut kept: std.bytes.Bytes) -> str {
+    let end = kept.len()
+    for back in 1..4 {
+        if back > kept.len() { break }
+        let c = kept.byte(kept.len() - back)
+        if c & 0xc0 == 0x80 { continue }
+        let size: u64 = if c >= 0xf0 { 4 } else if c >= 0xe0 { 3 } else if c >= 0xc0 { 2 } else { 1 }
+        if size > back { end = kept.len() - back }
+        break
+    }
+    let text = std.text.from_utf8_lossy(kept.view_of()[0..end])
+    let rest = std.bytes.Bytes.new()
+    rest.push_bytes(kept.view_of()[end..kept.len()])
+    kept = rest
+    text
+}
+
+priv fn request(action: str, session: str, move more: Vec<(str, Json)>) -> Json {
+    let members: Vec<(str, Json)> = [("action", quoted(action)), ("sessionId", quoted(session))]
+    members.append_move(move more)
+    object(members)
+}
+
+priv fn send_keys(link: Link, session: str, text: str) needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } {
+    let at: u64 = 0
+    while at < text.len() {
+        let end = std.text.floor_char_boundary(text, std.num.min(at + PART, text.len()))
+        let _ = link.ask(request("auth-write", session, [("data", .Str(text[at..end].clone()))]))?
+        at = end
+    }
+}
+
+priv fn relay(link: Link, session: str) needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } {
+    let shape = Shape.Open([part("data", any_text()), part("cursor", .Count(0, 9007199254740991)), part("finished", .Flag), optional("exitCode", .Amount)])
+    let keys = Vec.filled<u8>(PART, 0)
+    let kept = std.bytes.Bytes.new()
+    let cursor: u64 = 0
+    let open_input = true
+    loop {
+        let found = expect(shape, link.ask(request("auth-read", session, [("cursor", number(cursor))]))?)?
+        if Os.print(2, found.text("data") ?? "") < 0 { fail Failure { text: "The login output could not be written." } }
+        cursor = found.count("cursor") ?? cursor
+        if found.is_true("finished") {
+            if found.count("exitCode") == Option.Some(0) { return }
+            let code = if found.has("exitCode") { found.at("exitCode").compact() } else { "undefined" }
+            fail Failure { text: "Provider login exited with code $code. Run auth methods to check supported methods." }
+        }
+        if !open_input { sleep_ms(100); if Os.stop_requested() == 1 { fail Failure { text: "Provider login cancelled." } }; continue }
+        let count = Os.keys(mut keys.slice_mut(0, PART), 100)
+        if count == -3 { fail Failure { text: "Provider login cancelled." } }
+        if count == -1 { open_input = false; continue }
+        if count < 0 { fail Failure { text: "Provider login input failed." } }
+        if count == 0 { continue }
+        let typed = keys[0..count.to_u64()]
+        if std.bytes.find_byte(typed, 0, typed.len(), 3) < typed.len() { fail Failure { text: "Provider login cancelled." } }
+        kept.push_bytes(typed)
+        send_keys(link, session, whole_text(mut kept))?
+    }
+}
+
+pub fn relay_login(link: Link, session: str) needs { Sys } fails { Failure } {
+    let _ = Os.watch_stop(1)
+    let raw = terminal(0) && Os.raw(1) == 0
+    let outcome = try relay(link, session)
+    let restored = !raw || Os.raw(0) == 0
+    // The host closes the login even when the user stopped it.
+    Os.clear_stop()
+    let closed = try link.ask(request("auth-close", session, []))
+    let _ = Os.watch_stop(0)
+    let reason = if outcome is .Err(Failure { text }) { text.clone() } else { "" }
+    if closed.is_err() || !restored { fail Failure { text: "${if reason.is_empty() { "" } else { "$reason " }}Provider login cleanup was not confirmed." } }
+    if !reason.is_empty() { fail Failure { text: if reason.contains("was cancelled") { "Provider login cancelled." } else { reason } } }
+}

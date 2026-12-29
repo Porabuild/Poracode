@@ -20,7 +20,9 @@ Honor a lower deployment target, or document 15.0 as the minimum.
 ## Workaround
 
 - `native/crates/poracode-hello/src/backend.rs`: `supported` requires Darwin 24.
-- `scripts/build-blood-helpers.py`: `build` sets the same target for Rust and C.
+- `blood-helpers/poracode-cli/native_posix.c`: `pc_cli_supported` has the same requirement.
+- `blood-helpers/scripts/macos_release.py`: `finish` writes 13.0 into the CLI, which is the only one for every supported system. The other helpers keep 15.0 and have a Rust fallback.
+- `scripts/build-blood-helpers.py`: `build` and `verify_cli` set the same target for Rust and C.
 
 ## Removal
 

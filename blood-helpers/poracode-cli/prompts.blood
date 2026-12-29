@@ -1,0 +1,60 @@
+namespace poracode_cli
+
+// Questions on the error stream, so that the output stays clean for a pipe.
+pub fn interactive(json: bool) -> bool needs { Os } { terminal(0) && !json }
+
+// A question that waits for its answer. It can end early, when the answer is
+// not needed any more.
+pub struct Prompt { bytes: Vec<u8>, hidden: bool, watched: bool }
+
+pub fn Prompt.open(question: str, hidden: bool) -> Prompt needs { Os } fails { Failure } {
+    if !terminal(0) { fail Failure { text: "This prompt requires an interactive terminal. Use explicit flags for scripts." } }
+    let watched = Os.watch_stop(1) == 0
+    if Os.answer_open(if hidden { 1 } else { 0 }) != 0 {
+        if watched { let _ = Os.watch_stop(0) }
+        fail Failure { text: if hidden { "Hidden input could not disable terminal echo; nothing was saved." } else { "The terminal could not be read; nothing was saved." } }
+    }
+    warn_text(question)
+    Prompt { bytes: Vec.filled<u8>(REQUEST_LIMIT, 0), hidden, watched }
+}
+
+pub fn Prompt.close(q: Prompt) needs { Os } {
+    let _ = Os.answer_close()
+    if q.watched { let _ = Os.watch_stop(0) }
+}
+
+// The answer, once it is complete.
+pub fn Prompt.wait(mut q: Prompt, wait_ms: u32) -> Option<str> needs { Os } fails { Failure } {
+    let size = q.bytes.len()
+    let count = Os.answer_wait(mut q.bytes.slice_mut(0, size), wait_ms)
+    if count == -6 { return .None }
+    if count < 0 {
+        fail Failure { text: match count {
+            -1 => "Input closed before the prompt completed; nothing was saved.",
+            -3 => "Input cancelled; nothing was saved.",
+            -5 => "Input exceeds the local request limit; nothing was saved.",
+            _ => "The terminal could not be read; nothing was saved."
+        } }
+    }
+    .Some(std.text.from_utf8_slice(q.bytes[0..count.to_u64()]) catch { std.Malformed { .. } => fail Failure { text: "Input is not valid UTF-8; nothing was saved." } })
+}
+
+priv fn answer(question: str, hidden: bool) -> str needs { Os } fails { Failure } {
+    let q = Prompt.open(question, hidden)?
+    defer q.close()
+    loop { if q.wait(1000)? is .Some(text) { return text } }
+}
+
+pub fn ask(question: str) -> str needs { Os } fails { Failure } { answer(question, false)? }
+pub fn ask_hidden(question: str) -> str needs { Os } fails { Failure } { answer(question, true)? }
+
+// A change that cannot be undone needs the exact name of its target.
+pub fn confirm_exact(question: str, target_name: str, refusal: str) needs { Os } fails { Failure } {
+    if ask(question)? != target_name { fail Failure { text: refusal.clone() } }
+}
+
+// The place that the user chose from a printed list.
+pub fn chosen(text: str, count: u64) -> Option<u64> {
+    let picked = unsigned(script_trim(text), count)?
+    if picked == 0 { .None } else { .Some(picked - 1) }
+}

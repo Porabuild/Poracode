@@ -1,0 +1,93 @@
+namespace poracode_cli
+
+// The questions of a running task. Each belongs to one request of the host and
+// ends when that request is answered elsewhere or replaced.
+pub struct Asking { token: str, choices: Vec<Json>, many: bool, context: str, error: str, open: Vec<Prompt>, reply: bool }
+
+pub fn nobody() -> Asking { Asking { token: "", choices: [], many: false, context: "", error: "", open: [], reply: false } }
+
+priv fn open_request_shape() -> Shape {
+    let option = Shape.Open([part("optionId", any_text()), part("label", any_text()), optional("description", any_text())])
+    let payload = Shape.Fields([part("summary", any_text()), optional("details", .Any), optional("options", list_of(option)), optional("multiSelect", .Flag)])
+    let kinds = ["command_execution_approval", "file_read_approval", "file_change_approval", "apply_patch_approval", "tool_call_approval", "tool_user_input", "auth_refresh"]
+    .Fields([part("requestToken", .Matches(.Uuid)), part("requestType", .OneOf(kinds.to_vec())), part("payload", payload)])
+}
+
+priv fn Asking.start(mut a: Asking, request: Json) {
+    let payload = request.at("payload")
+    let kind = request.text("requestType") ?? ""
+    let choices = payload.at("options").items()
+    if !payload.has("options") && kind != "tool_user_input" { choices = [object([("optionId", quoted("allow")), ("label", quoted("Allow"))]), object([("optionId", quoted("deny")), ("label", quoted("Deny"))])] }
+    let context = "\n${terminal_text(kind)}: ${terminal_text(payload.text("summary") ?? "")}\n"
+    if payload.has("details") { context.push("Details: ${terminal_text(payload.at("details").pretty())}\n") }
+    for i in 0..choices.len() {
+        let more = if choices[i].text("description") is .Some(text) && !text.is_empty() { " — ${terminal_text(text)}" } else { "" }
+        context.push("${i + 1}. ${terminal_text(choices[i].text("label") ?? "")}$more\n")
+    }
+    a = Asking { token: request.text("requestToken") ?? "", choices, many: payload.is_true("multiSelect"), context, error: "", open: [], reply: false }
+}
+
+pub fn Asking.stop(mut a: Asking) needs { Os } {
+    if !a.open.is_empty() { a.open[0].close() }
+    a = nobody()
+}
+
+// The answer in the form of the host, or nothing when the text is no answer.
+priv fn picked(a: Asking, text: str) -> Option<Json> {
+    let ids: Vec<Json> = []
+    let seen: Vec<u64> = []
+    for number_text in script_trim(text).split(",") {
+        let digits = script_trim(number_text)
+        if digits.starts_with("0") || digits.starts_with("+") { return .None }
+        let at = chosen(digits, a.choices.len())?
+        if seen.contains(at) { return .None }
+        seen.push(at)
+        ids.push(a.choices[at].at("optionId"))
+    }
+    if ids.len() > 1 && !a.many { return .None }
+    let out: Vec<(str, Json)> = [("optionId", ids[0].clone())]
+    if ids.len() > 1 { out.push(("optionIds", .List(ids))) }
+    .Some(object(out))
+}
+
+priv fn Asking.read(mut a: Asking, text: str) -> Option<Json> {
+    if a.reply {
+        a.reply = false
+        if text.len() > 24576 { a.error = "The response exceeds 24 KiB. Nothing was submitted.\n"; return .None }
+        let value: Option<Json> = try parse(text)
+        if value.is_none() { a.error = "Invalid JSON. Nothing was submitted.\n" }
+        return value
+    }
+    let word = script_trim(text)
+    if word == "j" || word == "J" { a.reply = true; a.error = ""; return .None }
+    let found = picked(a, text)
+    if found.is_none() { a.error = "Choose an advertised option or j; empty input does not approve.\n" }
+    found
+}
+
+priv fn Asking.question(a: Asking) -> str {
+    if a.reply { return "Response JSON (hidden; maximum 24 KiB): " }
+    let how = if a.choices.is_empty() { "Enter j to provide a JSON response, or Ctrl+C to cancel: " } else { "Choose ${if a.many { "numbers separated by commas" } else { "a number" }}, or j for a JSON response (Ctrl+C cancels): " }
+    "${a.context}${a.error}$how"
+}
+
+// Looks at the open request of the host, and waits a moment for the user.
+pub fn Asking.poll(mut a: Asking, link: Link, run: RunIdentity) needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } {
+    let page = expect(run.shape([part("request", maybe_of(open_request_shape()))]), link.ask(object([("action", quoted("run-request-read")), ("runId", quoted(run.id))]))?)?
+    run.check(page, "The owner returned a different interactive run. No answer was submitted.")?
+    let request = page.at("request")
+    let token = request.text("requestToken") ?? ""
+    if token != a.token { a.stop() }
+    if token.is_empty() { sleep_ms(50); return }
+    if a.token.is_empty() { a.start(request) }
+    if a.open.is_empty() { a.open.push(Prompt.open(a.question(), a.reply)?) }
+    let .Some(text) = a.open[0].wait(50)? else { return }
+    a.open[0].close()
+    a.open.clear()
+    let .Some(answer) = a.read(text) else { return }
+    let sent = link.ask(object([("action", quoted("run-request-respond")), ("runId", quoted(run.id)), ("requestToken", quoted(token)), ("response", answer)]))?
+    let done = expect(run.shape([part("requestToken", .Matches(.Uuid)), part("responded", .True)]), sent)?
+    run.check(done, "The owner returned a different interactive run. No answer was submitted.")?
+    if !done.is("requestToken", token) { fail Failure { text: "The owner confirmed a different request response." } }
+    a.stop()
+}

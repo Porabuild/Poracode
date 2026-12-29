@@ -189,7 +189,7 @@
   if ($pendingProfileMigration -or $serviceRegistered) {
     $candidateCommand = Join-Path $releaseDir "bin\poracode.cmd"
     $supported = Invoke-ProfileMigration $candidateCommand
-    if ($pendingProfileMigration -and -not $supported) { Fail "the pending service migration needs a newer CLI; the existing service was not changed" }
+    if ($pendingProfileMigration -and -not $supported) { Fail "an older Poracode left an unfinished service migration, which this release cannot take over; the existing service was not changed. Run $launcher doctor to see how to remove it" }
     if ($pendingProfileMigration) {
       $serviceRegistered = Test-Path (Join-Path $prefix "service-registration.json")
       $priorVersion = Get-InstalledVersion $current

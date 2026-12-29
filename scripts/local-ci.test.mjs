@@ -11,7 +11,7 @@ import { release, tryAcquire } from "./heavy-run-gate.mjs";
 void test("PR plan carries workflow commands, all six shards, and platform conditions", () => {
   const hosted = [];
   const jobs = plan(["package.json", ".github/workflows/ci.yml"], hosted, "darwin");
-  assert.deepEqual(hosted, ["blood_helpers", "server_install_qualification"]);
+  assert.deepEqual(hosted, ["blood_helpers", "server_cli", "server_install_qualification"]);
   const android = jobs.filter((job) => job.id.startsWith("android"));
   assert.deepEqual(
     android.map((job) => job.id),

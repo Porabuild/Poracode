@@ -6,6 +6,7 @@ import sys
 import tempfile
 
 from lab import ROOT, TMP, identical, require
+from rust_contracts import SUPERSEDED
 
 
 # These integration files also contain library-only tests. Running them in
@@ -22,6 +23,8 @@ def executable_case(helper, rust_test):
     if not rust_test.startswith("tests/") or helper == "relay-server":
         return None
     case = rust_test.removeprefix("tests/").replace(".rs::", ".")
+    if case.rsplit(".", 1)[1] in SUPERSEDED.get(helper, ()):
+        return SUPERSEDED[helper][case.rsplit(".", 1)[1]]
     # Most forwarder tests call the library that the Rust image is made of.
     if helper == "hook" and not case.startswith("forwarder.binary_"):
         return None
@@ -53,6 +56,8 @@ def paired(pair):
             identical("test runner", pair.helper, helper)
         elif suite and (match := re.search(r"\btest (\w+) \.\.\. ok\b", line)):
             tests[arm].add(f"upstream.{suite}.{match.group(1)}")
+    superseded = {test for test in tests["rust"] if test.rsplit(".", 1)[1] in SUPERSEDED.get(pair.helper, ())}
+    tests["rust"] -= superseded
     identical("upstream executable test inventories", tests["rust"], tests["blood"])
     require(tests["rust"], "no upstream cases captured")
     matched = 0

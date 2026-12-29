@@ -1,0 +1,135 @@
+namespace poracode_cli
+
+// The host writes this record for operators. Its database lease decides who
+// owns the root, so a record alone never proves an owner.
+pub const OWNER_FILE: str = ".host-owner.json"
+priv const EPOCH_FILE: str = ".host-fencing-epoch"
+priv const MAX_OWNER_BYTES: u64 = 65536
+
+@derive(Copy, Eq)
+pub enum OwnerState { Live, Stale, Stopped }
+
+pub struct OwnerStatus {
+    pub root: str,
+    pub root_id: str,
+    pub owner: OwnerState = .Stopped,
+    pub pid: Option<u32> = .None,
+    pub epoch: Option<u64> = .None,
+    pub url: Option<str> = .None,
+    pub error: Option<str> = .None
+}
+
+pub fn known_home() -> Option<str> needs { Os, std.sys.Env } {
+    let home = path_variable("HOME")
+    if home.is_some() { home } else { path_variable("USERPROFILE") }
+}
+pub fn home_folder() -> str needs { Os, std.sys.Env } { known_home() ?? "." }
+
+// The folder for local data of a Windows account.
+pub fn local_app_data(home: Option<str>) -> Option<str> needs { std.sys.Env } {
+    let given = setting("LOCALAPPDATA")
+    if given.is_some() { given } else { .Some(join_all(home.clone()?, ["AppData", "Local"])) }
+}
+
+// The profile that a host root belongs to.
+pub fn profile_namespace(root: str) -> str { if root.ends_with(".host-v1") { root[0..root.len() - 8].clone() } else { root.clone() } }
+
+pub fn default_host_root() -> str needs { Os, std.sys.Env } {
+    if setting("PORACODE_BASE_DIR") is .Some(base) { return if base.ends_with(".host-v1") { base } else { "$base.host-v1" } }
+    join(home_folder(), ".poracode.host-v1")
+}
+
+// A small regular file. A link or a larger file is refused.
+pub fn read_metadata(path: str, limit: u64) -> str needs { Os } fails { Fault } {
+    let found = entry(path)?
+    if found.kind != .File || found.size > limit { fail Fault { code: 0, note: "expected a bounded regular file" } }
+    let file = open(path, .Read, 0)?
+    defer close(file)
+    let bytes = read_up_to(file, limit + 1)?
+    let text = bytes.to_str() catch { std.Malformed { .. } => fail Fault { code: 0, note: "stream did not contain valid UTF-8" } }
+    if text.len() > limit { fail Fault { code: 0, note: "metadata exceeds size limit" } }
+    text
+}
+
+pub fn owner_generation(root: str, pid: u32) -> str needs { Os } fails { Failure } {
+    let record = parse(told(try read_metadata(join(root, OWNER_FILE), MAX_OWNER_BYTES))?)?
+    if !record.counts("formatVersion", 1) || !record.counts("pid", pid.to_u64()) { fail Failure { text: "host owner changed before shutdown" } }
+    let generation = record.text("ownerGeneration") ?? ""
+    if generation.is_empty() || generation.len() > 64 { fail Failure { text: "host owner generation is missing" } }
+    generation
+}
+
+// Whether a process exists. Tests answer without one.
+pub service Liveness { fn alive(pid: u32) -> bool }
+pub layer SystemLiveness: Liveness needs { Os } { fn alive(pid: u32) -> bool { pid_is_alive(pid) } }
+
+pub fn inspect(root: str) -> OwnerStatus needs { Os, oscrypto.Native } {
+    provide { SystemLiveness } { inspect_with(root) }
+}
+
+pub fn inspect_with(root: str) -> OwnerStatus needs { Os, oscrypto.Native, Liveness } {
+    let status = OwnerStatus { root: root.clone(), root_id: host_root_id(root) }
+    read_epoch(mut status)
+    let text = read_metadata(join(root, OWNER_FILE), MAX_OWNER_BYTES) catch {
+        e => {
+            if !e.missing() { stale(mut status, "owner record could not be read: ${e.show()}") }
+            return status
+        }
+    }
+    let record = parse(text) catch { Failure { text: reason } => { stale(mut status, "owner record is not valid JSON: $reason"); return status } }
+    let .Some(version) = record.count("formatVersion") else { stale(mut status, "owner record is missing formatVersion"); return status }
+    if version != 1 { stale(mut status, "unsupported owner record formatVersion $version; expected 1"); return status }
+    if record.count("pid") is .Some(pid) && pid <= 4294967295 { status.pid = .Some(pid.to_u32()) }
+    if record.count("fencingEpoch") is .Some(epoch) { status.epoch = .Some(epoch); status.error = .None }
+    if record.text("url") is .Some(url) && !url.is_empty() { status.url = .Some(url) }
+    let .Some(pid) = status.pid else { stale(mut status, "owner record has no valid pid"); return status }
+    status.owner = if pid != 0 && Liveness.alive(pid) { .Live } else { .Stale }
+    status
+}
+
+priv fn stale(mut status: OwnerStatus, error: str) { status.owner = .Stale; status.error = .Some(error.clone()) }
+
+priv fn read_epoch(mut status: OwnerStatus) needs { Os } {
+    let path = join(status.root, EPOCH_FILE)
+    let text = read_metadata(path, 64) catch {
+        e => { if !e.missing() { status.error = .Some("fencing epoch counter $path could not be read: ${e.show()}") }; return }
+    }
+    status.epoch = unsigned(wire.trim(text), std.u64.MAX)
+    if status.epoch.is_none() { status.error = .Some("fencing epoch counter $path is not a number") }
+}
+
+// The identity of a root, as the host derives it.
+pub fn host_root_id(root: str) -> str needs { Os, oscrypto.Native } { hash(canonical(root) ?? root) }
+
+pub fn pid_is_alive(pid: u32) -> bool needs { Os } { Os.alive(pid) == 1 }
+
+pub fn parent_pid(pid: u32) -> Option<u32> needs { Os } {
+    let found = Os.parent(pid)
+    if found < 0 { .None } else { .Some(found.to_u32()) }
+}
+
+pub fn OwnerState.name(state: OwnerState) -> str { match state { .Live => "live", .Stale => "stale", .Stopped => "stopped" } }
+
+pub fn OwnerStatus.fields(status: OwnerStatus) -> Vec<(str, Json)> {
+    let fields: Vec<(str, Json)> = [("root", quoted(status.root)), ("hostRootId", quoted(status.root_id)), ("owner", .Str(status.owner.name())),
+        ("pid", if status.pid is .Some(pid) { number(pid.to_u64()) } else { .Null }),
+        ("fencingEpoch", if status.epoch is .Some(epoch) { number(epoch) } else { .Null })]
+    if status.url is .Some(url) { fields.push(("url", quoted(url))) }
+    if status.error is .Some(error) { fields.push(("error", quoted(error))) }
+    fields
+}
+
+pub fn OwnerStatus.show(status: OwnerStatus) -> str {
+    let text = "root: ${status.root}\nhostRootId: ${status.root_id}\nowner: ${status.owner.name()}\n"
+    text.push(if status.pid is .Some(pid) { "pid: $pid\n" } else { "pid: none\n" })
+    text.push(if status.epoch is .Some(epoch) { "fencingEpoch: $epoch\n" } else { "fencingEpoch: none\n" })
+    if status.url is .Some(url) { text.push("url: $url\n") }
+    if status.error is .Some(error) { text.push("error: $error\n") }
+    text
+}
+
+pub fn run_status(options: StatusOptions) -> i64 needs { Sys } {
+    let status = inspect(options.root ?? default_host_root())
+    if options.json { say_line(object(status.fields()).pretty()) } else { say(status.show()) }
+    0
+}

@@ -1,0 +1,241 @@
+namespace poracode_cli
+
+// What is known of the previous host before a switch, to bring it back.
+pub struct Previous {
+    release: str,
+    host: Candidate,
+    launcher: str,
+    schema: Option<u64>,
+    pid: u32,
+    generation: str,
+    service: Option<Service>,
+    root: str,
+    database: (i64, i64)
+}
+
+// The file stays open, so that no other file can take over its identity
+// while this process remembers it.
+priv fn database_identity(root: str) -> (i64, i64) needs { Os } fails { Failure } {
+    let file = told(try open(join(root, "state.sqlite"), .Read, 0))?
+    let facts = told(try file_facts(file))?
+    (facts.device, facts.inode)
+}
+
+priv fn database_file(root: str) -> (i64, i64) needs { Os } fails { Fault } {
+    let facts = target(join(root, "state.sqlite"))?
+    (facts.device, facts.inode)
+}
+
+priv fn profile_schema(c: Candidate, root: str) -> Option<u64> needs { Os, std.sys.Env, std.sys.Clock } fails { Failure } {
+    let database = join(root, "state.sqlite")
+    if !present(database)? { return .None }
+    let output = c.ask(["--upgrade-plan", database])?
+    if !output.exit.ok() { fail Failure { text: "Cannot verify the profile schema for recovery." } }
+    let plan = parse(output.out) catch { Failure { .. } => fail Failure { text: "Cannot read the profile schema for recovery." } }
+    .Some(need(plan.count("schemaVersion"), "Missing profile schema.")?)
+}
+
+// Services and direct launches report the folder of the host. Only a staged
+// launch names its prefix, so the process image is always checked as well.
+priv fn direct_build(build: Json, hostd: str) -> bool needs { Os } {
+    if !build.is("layoutKind", "checkout") || !build.has("entrypointSha256") || !build.at("entrypointSha256").is_null() { return false }
+    let root = build.text("root") ?? ""
+    if !absolute(root) { return false }
+    let physical = canonical_plain(root) catch { Fault { .. } => return false }
+    same_path(physical, parent(hostd) ?? "")
+}
+
+pub fn Previous.capture(prefix: str, previous: str, c: Candidate, staged: str, root: str) -> Option<Previous> needs { Sys } fails { Failure } {
+    let service = upgrade_service(prefix, staged, root)?
+    let owner = inspect(root)
+    if owner.owner == .Stopped && owner.error.is_none() { return .None }
+    let uncertain = "Host owner state is uncertain; upgrade was not activated."
+    if owner.owner != .Live || owner.error.is_some() { fail Failure { text: uncertain } }
+    let pid = need(owner.pid, uncertain)?
+    let hostd = release_hostd(previous)?
+    let foreign = "The previous owner does not match the current release."
+    if !owner_runs(pid, hostd) { fail Failure { text: foreign } }
+    if service is .Some(s) { service_qualify_running(s, pid)? }
+    let generation = owner_generation(root, pid)?
+    // The staged host asks, so that an older release need not know the question.
+    let status = c.control(root, generation, false)?
+    let build = status.at("build")
+    let digest = file_digest(hostd)?
+    let version = build.text("version") ?? ""
+    if !printable(version) { fail Failure { text: "The previous host version is invalid." } }
+    let own = version_in(previous)
+    if !direct_build(build, hostd) && (!build.is("root", previous) || !build.is("layoutKind", "prefix") || !build.is("entrypointSha256", digest) || (own ?? version) != version) {
+        fail Failure { text: foreign }
+    }
+    if !status.is("state", "ready") || !status.is("admission", "open") { fail Failure { text: "The previous owner is not ready." } }
+    let launcher = file_digest(staged_launcher(previous)?)?
+    .Some(Previous { release: previous.clone(), launcher, schema: profile_schema(c, root)?, pid, generation, root: root.clone(),
+        database: database_identity(root)?, host: Candidate { hostd, version: own ?? version, digest }, service })
+}
+
+pub fn Previous.check_evidence(p: Previous, lock: PrefixLock, prefix: str, journal: Json, schema: Option<u64>) needs { Sys } fails { Failure } {
+    check_recovery_state(lock, prefix, .Some(p.release.clone()), journal)?
+    if !confirmed_stopped(p.root) { fail Failure { text: "The previous owner is not confirmed stopped." } }
+    if !same_path(canonical_install_path(p.root)?, p.root) || told(try database_file(p.root))? != p.database || file_digest(p.host.hostd)? != p.host.digest ||
+        file_digest(staged_launcher(p.release)?)? != p.launcher || schema != p.schema { fail Failure { text: "The previous release or profile schema changed." } }
+}
+
+// Start the previous host again after its shutdown, while the switch has not
+// happened yet.
+pub fn Previous.restart(p: Previous, lock: PrefixLock, prefix: str, mut journal: Json, c: Candidate) needs { Sys } fails { Failure } {
+    let current: Option<str> = .Some(p.release.clone())
+    check_recovery_state(lock, prefix, current, journal)?
+    p.check_evidence(lock, prefix, journal, profile_schema(c, p.root)?)?
+    let service = upgrade_service(prefix, p.release, p.root)?
+    let unchanged = match (service, p.service) { (.Some(a), .Some(b)) => a.same(b), (.None, .None) => true, _ => false }
+    if !same_path(upgrade_profile(prefix)?, p.root) || !unchanged { fail Failure { text: "The previous host registration changed." } }
+    if p.service is .Some(s) { service_wait_stopped(s)? }
+    else if p.host.required_backup(p.root)?.is_some() { fail Failure { text: "Restarting the previous host would require a migration backup." } }
+    let (args, digest) = c.saved_launch(p.root)?
+    if !journal.is("nativeLaunchSha256", digest) { fail Failure { text: "The saved launch configuration changed." } }
+    p.check_evidence(lock, prefix, journal, profile_schema(c, p.root)?)?
+    // The old launcher starts only when the journal has ended.
+    write_journal(lock, prefix, mut journal, "failed", .Some("Restoring the previous host before the release switch."))?
+    check_recovery_state(lock, prefix, current, journal)?
+    let spawned: Option<u32> = .None
+    if p.service is .Some(s) { service_start_existing(s, lock)? }
+    else {
+        let pid = p.host.spawn(p.release, args, false)?
+        write_pid(prefix, pid)?
+        spawned = .Some(pid)
+    }
+    let owner = need(wait_for_owner(p.root, 15000, true), "The previous host did not start.")?
+    let pid = need(owner.pid, "Missing restored host PID.")?
+    if (spawned ?? pid) != pid || !owner_runs(pid, p.host.hostd) { fail Failure { text: "The restored host is outside the previous release." } }
+    if p.service is .Some(s) { service_qualify_running(s, pid)? }
+    let generation = owner_generation(p.root, pid)?
+    if generation == p.generation { fail Failure { text: "The previous owner generation was not retired." } }
+    let status = c.control(p.root, generation, false)?
+    let build = status.at("build")
+    if !status.is("state", "ready") || !status.is("admission", "open") || !status.at("launchSha256").same(journal.at("nativeLaunchSha256")) ||
+        file_digest(p.host.hostd)? != p.host.digest || !((p.service.is_some() && direct_build(build, p.host.hostd)) || p.host.built(build, p.release)) {
+        fail Failure { text: "The previous host did not become ready." }
+    }
+    check_recovery_state(lock, prefix, current, journal)?
+}
+
+// The profile that an upgrade of this prefix concerns.
+pub fn upgrade_profile(prefix: str) -> str needs { Os, std.sys.Env } fails { Failure } {
+    let usual = canonical_install_path(default_host_root())?
+    if !present(join(prefix, SERVICE_MARKER))? { return usual }
+    let root = service_registered_root(prefix)?
+    if setting("PORACODE_BASE_DIR").is_some() && !same_path(root, usual) { fail Failure { text: "The selected profile conflicts with the registered service." } }
+    root
+}
+
+pub fn upgrade_service(prefix: str, staged: str, root: str) -> Option<Service> needs { Sys } fails { Failure } {
+    if !service_registered(prefix, root)? { return .None }
+    let service = service_prepare(root)?
+    if !same_path(above(service.executable, 3) ?? "", prefix) { fail Failure { text: "The registered service belongs to another prefix." } }
+    service_qualify_existing(service)?
+    if !is_file(join(join(staged, "bin"), binary_name("poracode"))) { fail Failure { text: "The staged release has no native CLI for the registered service." } }
+    let _ = release_hostd(staged)?
+    .Some(service)
+}
+
+priv fn release_id(journal: Json) -> str fails { Failure } {
+    let id = journal.text("releaseId") ?? ""
+    let valid = !id.is_empty() && id != "." && id != ".."
+    for i in 0..id.len() { let c = id.byte(i); if !std.text.is_ascii_alnum(c) && c != 45 && c != 95 && c != 46 { valid = false } }
+    if !valid { fail Failure { text: "Invalid interrupted release identifier." } }
+    id
+}
+
+// Finish or forget an interrupted upgrade. None asks for a new staging of
+// the archive, with the lock and the old journal still in place.
+pub fn recover_upgrade(o: UpgradeOptions, prefix: str, lock: PrefixLock, found: Option<str>, original: Json) -> Option<Json> needs { Sys } fails { Failure } {
+    let phase = journal_phase(original)
+    if phase == "complete" || phase == "failed" || phase == "recovery-required" { fail Failure { text: "The upgrade journal is terminal. There is nothing to resume." } }
+    if !o.confirm && (o.abandon_journal || !(phase == "staging" || phase == "staged")) { fail Failure { text: "Recovery after drain or abandoning a journal requires --confirm." } }
+    let root = upgrade_profile(prefix)?
+    if !original.is("prefix", prefix) || !original.is("nativeProfileRoot", root) { fail Failure { text: "The upgrade journal does not identify this native prefix and profile." } }
+    let id = release_id(original)?
+    let release = join(join(prefix, "releases"), id)
+    let physical = if present(release)? { canonical_plain(release) ?? "" } else { release.clone() }
+    if !original.is("releaseDir", release) || !same_path(physical, release) { fail Failure { text: "The interrupted release is not a direct release of this prefix." } }
+    let owner = inspect(root)
+    if owner.error.is_some() || owner.owner == .Stale { fail Failure { text: "The host owner is uncertain; recovery refused." } }
+    let current = found.clone()
+    if windows() && current.is_none() && (phase == "drained" || phase == "backup-captured") && owner.owner == .Stopped && (o.abandon_journal || o.from.is_some()) &&
+        original.text("previousTarget") is .Some(previous) {
+        repair_interrupted_junction(lock, prefix, id, original, previous, release)?
+        current = .Some(previous)
+    }
+    if !same_release(current, .Some(release.clone())) {
+        if phase == "swapped" || phase == "candidate-started" || phase == "qualified" || !original.at("previousTarget").same(maybe(current)) {
+            fail Failure { text: "The current release changed since the upgrade was interrupted." }
+        }
+        if owner.owner == .Live { wait_for_started_host(root, release_hostd(need(current.clone(), "Cannot identify the previous live release.")?)?)? }
+        if !o.abandon_journal {
+            if o.from.is_none() { fail Failure { text: "Resuming before the switch requires --from <tarball>." } }
+            // A journal alone never permits a removal.
+            return .None
+        }
+    } else {
+        if phase == "staging" || phase == "staged" || phase == "draining" || original.is("previousTarget", release) { fail Failure { text: "The interrupted phase does not match the current release." } }
+        let c = Candidate.inspect(release, .Some(original.clone()))?
+        if !original.is("expectedEntrypointSha256", file_digest(staged_launcher(release)?)?) { fail Failure { text: "The staged entrypoint changed after the interruption." } }
+        c.verify_backup(root, prefix, original)?
+        let service = upgrade_service(prefix, release, root)?
+        let journal = original.clone()
+        if owner.owner == .Stopped {
+            if o.abandon_journal || phase == "qualified" { fail Failure { text: "Cannot verify admission of the current release without a live owner." } }
+            if service is .Some(s) { service_wait_stopped(s)? }
+            check_recovery_state(lock, prefix, current, original)?
+            write_journal(lock, prefix, mut journal, "candidate-started", .Some("Resuming the staged host."))?
+            start_candidate(prefix, release, c, service, lock)?
+        }
+        c.qualify(lock, prefix, journal, service, !o.abandon_journal && phase != "qualified")?
+        if !o.abandon_journal {
+            write_journal(lock, prefix, mut journal, "complete", .None)?
+            return .Some(recovered(prefix, id, release, true))
+        }
+    }
+    check_recovery_state(lock, prefix, current, original)?
+    told(try remove_file(join(prefix, "upgrade-journal.json")))?
+    told(try sync_folder(prefix))?
+    let answer = recovered(prefix, id, release, false)
+    answer.put("detail", .Str("Removed the interrupted upgrade journal. Releases and profile data are unchanged."))
+    .Some(answer)
+}
+
+priv fn recovered(prefix: str, id: str, release: str, upgraded: bool) -> Json {
+    object([("ok", .Bool(true)), ("prefix", quoted(prefix)), ("current", .Str(join(prefix, "current"))), ("releaseId", quoted(id)), ("releaseDir", quoted(release)),
+        ("resumed", .Bool(true)), ("outcome", .Str(if upgraded { "upgraded" } else { "unchanged" })), ("rolledBack", .Bool(false))])
+}
+
+// The arguments that hold the host of an unfinished upgrade back, so that a
+// service start cannot finish it. Empty for every other release.
+pub fn installed_staging_args(release: str, root: str) -> Vec<str> needs { Sys } fails { Failure } {
+    let .Some(prefix) = installed_prefix(release) else { return [] }
+    let .Some(journal) = read_upgrade_journal(prefix)? else { return [] }
+    if journal_ended(journal) { return [] }
+    let phase = journal_phase(journal)
+    if !journal.is("releaseDir", release) {
+        if (phase == "staging" || phase == "staged") && journal.is("previousTarget", release) { return [] }
+        fail Failure { text: "Another release is awaiting upgrade recovery." }
+    }
+    let physical = canonical_install_path(root)?
+    if !journal.is("prefix", prefix) || !journal.is("nativeProfileRoot", physical) || !same_release(current_release(prefix)?, .Some(release.clone())) ||
+        !(phase == "swapped" || phase == "candidate-started") { fail Failure { text: "The interrupted upgrade does not authorize this release and profile." } }
+    let c = Candidate.inspect(release, .Some(journal.clone()))?
+    if !journal.is("expectedEntrypointSha256", file_digest(staged_launcher(release)?)?) { fail Failure { text: "The staged service launcher changed after the interruption." } }
+    c.verify_backup(physical, prefix, journal)?
+    let resolved = need(resolve_helper(hostd_spec(), resource_roots(.None)), "Missing host helper.")?
+    if !same_path(resolved, c.hostd) { fail Failure { text: "A different host helper cannot serve the staged release." } }
+    let args: Vec<str> = ["--staging"]
+    for arg in c.build_args(release) { args.push(arg.clone()) }
+    args
+}
+
+pub fn start_candidate(prefix: str, release: str, c: Candidate, service: Option<Service>, lock: PrefixLock) needs { Sys } fails { Failure } {
+    if service is .Some(s) { service_start_existing(s, lock)?; return }
+    let root = canonical_install_path(default_host_root())?
+    let args = serve_arguments(saved_serve_options(ServeOptions {}, root)?, root)
+    write_pid(prefix, c.spawn(release, args, true)?)?
+}

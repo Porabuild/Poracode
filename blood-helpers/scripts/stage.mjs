@@ -58,10 +58,7 @@ function targetOf(platform) {
 
 function artifact(platform, helper, target) {
   const run = receipt(platform, helper);
-  const filename =
-    "poracode-" +
-    (helper === "relay-server" ? "relay" : helper) +
-    (platform === "windows" ? ".exe" : "");
+  const filename = run.hello.helper + (platform === "windows" ? ".exe" : "");
   const path = join(bin, process.platform === run.hello.platform ? "" : target, filename);
   const bytes = readFileSync(path);
   assert.equal(hash(bytes), run.blood, "binary differs from the verified release");
@@ -111,7 +108,7 @@ function assemble(base, platform) {
   const resources = join(base, target, "resources");
   for (const entry of blood.layout(name, arches)) {
     const { slot, dir, pinned, files } = entry;
-    const helper = slot === "relay" ? "relay-server" : slot;
+    const helper = { relay: "relay-server", cli: "poracode-cli" }[slot] ?? slot;
     const { path, run, filename: built } = artifact(platform, helper, target);
     const pathOf = (image, filename) => join(resources, dir, image, filename);
     for (const { target: image, filename } of files) {

@@ -251,7 +251,7 @@ void test("PRs scope fast feedback while integration runs cover the combined tre
     assert.equal(pullRequestScope([path], true).nativeIos, false, path);
   }
   assert.equal(
-    pullRequestScope(["src/server/cli.ts", "src/renderer/App.tsx"], true).testProjects,
+    pullRequestScope(["src/server/server.ts", "src/renderer/App.tsx"], true).testProjects,
     "all",
   );
   assert.equal(pullRequestScope(["src/shared/settings.ts"], true).testProjects, "all");
@@ -260,10 +260,7 @@ void test("PRs scope fast feedback while integration runs cover the combined tre
     pullRequestScope(["src/shared/host/attachments/attachmentStorage.test.ts"]).nativeServerInstall,
     false,
   );
-  assert.equal(
-    pullRequestScope(["src/server/serverUpgrade.integration.test.ts"]).nativeServerInstall,
-    true,
-  );
+  assert.equal(pullRequestScope(["src/server/server.ts"]).nativeServerInstall, true);
 });
 
 void test("packaging PRs exercise the release recipe without starting unrelated simulators", () => {

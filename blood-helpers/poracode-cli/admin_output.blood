@@ -1,0 +1,248 @@
+namespace poracode_cli
+
+// The replies of the host: the form that each must have, and its text.
+priv fn digits() -> Shape { .Count(0, 9007199254740991) }
+priv fn positive() -> Shape { .Count(1, 9007199254740991) }
+priv fn version_one() -> Part { part("formatVersion", .Number(1)) }
+
+priv fn session_shape() -> Shape {
+    .Fields([part("id", .Text(1, 200)), part("projectId", .Text(1, 200)), part("title", some_text()), part("agentKind", some_text()), part("presentationMode", .OneOf(["gui", "terminal"])),
+        part("storedStatus", some_text()), part("archived", .Flag), part("done", .Flag), part("createdAt", some_text()), part("updatedAt", some_text())])
+}
+
+priv fn server_parts() -> Vec<Part> {
+    [part("id", some_text()), part("name", some_text()), part("enabled", .Flag), part("transport", .OneOf(["stdio", "http", "sse"])), part("timeoutMs", positive()), part("disabledToolCount", digits())]
+}
+
+pub fn prepared_server_shape() -> Shape {
+    let parts = server_parts()
+    parts.push(part("serverRevision", .Matches(.Digest)))
+    .Fields(parts)
+}
+
+priv fn change_shape() -> Shape {
+    .Either("kind", [("rename", .Fields([part("kind", exactly("rename")), part("title", .Trimmed(1, 500))])), ("archive", .Fields([part("kind", exactly("archive"))])),
+        ("unarchive", .Fields([part("kind", exactly("unarchive"))])), ("done", .Fields([part("kind", exactly("done"))])), ("reopen", .Fields([part("kind", exactly("reopen"))]))])
+}
+
+priv fn metadata_shape() -> Shape {
+    let account = Shape.Open([part("label", some_text()), optional("detail", some_text()), optional("id", some_text())])
+    .Open([optional("authenticatedAs", some_text()), optional("organization", some_text()), optional("plan", some_text()), optional("authMethod", some_text()), optional("connectedProviders", list_of(account))])
+}
+
+priv fn login_state() -> Shape { .OneOf(["authenticated", "missing", "unknown"]) }
+
+priv fn profile_shape() -> Shape { .Fields([part("id", any_text()), part("driver", any_text()), part("displayName", any_text()), part("enabled", .Flag), part("environmentNames", list_of(any_text()))]) }
+
+priv fn inventory_shape() -> Shape {
+    let provider = Shape.Fields([part("kind", some_text()), part("label", some_text()), part("installed", .Flag), optional("version", any_text()), optional("envKind", .OneOf(["windows", "wsl", "posix"])), optional("envDistro", any_text()), part("authState", login_state()),
+        optional("presentationAuthStates", .Open([optional("terminal", login_state()), optional("gui", login_state())])), optional("providerMetadata", metadata_shape()),
+        part("runtimes", list_of(any_text()))])
+    let saved = Shape.Fields([part("source", exactly("saved-cache")), part("state", .OneOf(["available", "missing", "invalid", "incompatible", "unavailable"])), part("version", maybe_of(positive()))])
+    .Fields([version_one(), part("environment", .Either("kind", [("native", .Fields([part("kind", exactly("native"))])), ("wsl", .Fields([part("kind", exactly("wsl")), part("distro", .Text(1, 200))]))])),
+        part("observation", .Either("source", [("saved-cache", saved), ("refresh", .Fields([part("source", exactly("refresh"))]))])),
+        part("providers", list_of(provider)), part("configurationScope", exactly("host")), part("profiles", list_of(profile_shape()))])
+}
+
+// The form of a reply that a script reads. Other replies print as they came.
+priv fn reply_shape(action: str) -> Option<Shape> {
+    let saved = part("scope", exactly("saved-user"))
+    let kept = part("scope", exactly("persisted-profile"))
+    let shape: Shape = match action {
+        "sessions-list" => .Fields([version_one(), kept, part("sessions", few_of(session_shape(), 100)), part("nextCursor", maybe_of(.Text(1, 256)))]),
+        "sessions-inspect" => .Fields([version_one(), kept, part("session", session_shape())]),
+        "sessions-stop" => .Fields([version_one(), kept, part("threadId", .Text(1, 200)), part("retired", .True)]),
+        "sessions-update" => .Fields([version_one(), kept, part("change", change_shape()), part("session", session_shape()), part("runtime", .OneOf(["retired", "unchanged"]))]),
+        "plugins-list" | "plugins-refresh" => .Fields([version_one(), part("scope", exactly("global")), part("plugins", list_of(.Fields([part("name", some_text()), part("version", maybe_of(some_text())),
+            part("source", .OneOf(["bundled", "user", "project"])), part("installed", .Flag), part("enabled", .Flag), part("hostSupported", .Flag), part("skillCount", digits()), part("mcpServerNames", list_of(any_text())),
+            part("errorCount", digits()), part("warningCount", digits())])))]),
+        "providers-drivers" => .Fields([version_one(), part("scope", exactly("saved-profile-drivers")), part("drivers", list_of(.Fields([part("id", .Matches(.Driver)), part("credentialEnvironmentName", maybe_of(some_text()))])))]),
+        "providers-inventory" => inventory_shape(),
+        "mcp-list" => .Fields([version_one(), saved, part("servers", list_of(.Fields(server_parts())))]),
+        "mcp-inspect" => {
+            let parts = server_parts()
+            for name in ["environmentNames", "headerNames", "disabledTools"] { parts.push(part(name, list_of(any_text()))) }
+            Shape.Fields([version_one(), saved, part("server", .Fields(parts))])
+        },
+        "mcp-set-enabled" => .Fields([version_one(), saved, part("serverId", some_text()), part("change", exactly("set-enabled")), part("enabled", .Flag)]),
+        "mcp-remove" => .Fields([version_one(), saved, part("serverId", some_text()), part("change", exactly("remove"))]),
+        "mcp-add" | "mcp-configure-checked" => .Fields([part("formatVersion", .Number(2)), saved, part("change", .OneOf(["add", "configure"])), part("serverId", some_text())]),
+        _ => return .None
+    }
+    .Some(shape)
+}
+
+priv fn refuse(good: bool, text: str) fails { Failure } { if !good { fail Failure { text: text.clone() } } }
+
+// The reply in its form, and about the target of the request.
+pub fn checked_reply(command: Json, reply: Json) -> Json fails { Failure } {
+    let action = command.text("action") ?? ""
+    let .Some(shape) = reply_shape(action) else { return reply.clone() }
+    if action.starts_with("mcp-") && (action == "mcp-set-enabled" || action == "mcp-remove") && !(reply.is("serverId", command.text("serverId") ?? "") && reply.is("change", if action == "mcp-remove" { "remove" } else { "set-enabled" })) {
+        fail Failure { text: "The owner response did not match the requested MCP configuration change. Inspect mcp list before retrying." }
+    }
+    let result = expect(shape, reply)?
+    let thread = command.text("threadId") ?? ""
+    match action {
+        "providers-inventory" => {
+            let place = result.at("environment")
+            let right = if command.text("wslDistro") is .Some(distro) { place.is("distro", distro) } else { place.is("kind", "native") }
+            refuse(right && result.at("observation").is("source", if command.is_true("refresh") { "refresh" } else { "saved-cache" }), "The owner returned a different provider observation scope; no inventory was printed.")?
+        },
+        "sessions-list" => {
+            let sessions = result.at("sessions").items()
+            let right = sessions.len() <= (command.count("limit") ?? 0)
+            if command.text("projectId") is .Some(project) { for session in sessions { right = right && session.is("projectId", project) } }
+            refuse(right, "The owner returned a different session page; no metadata was printed.")?
+        },
+        "sessions-inspect" => refuse(result.at("session").is("id", thread), "The owner returned a different session; no session metadata was printed.")?,
+        "sessions-stop" => refuse(result.is("threadId", thread), "The owner returned a different session; retirement was not confirmed for the requested thread.")?,
+        "sessions-update" => {
+            let change = command.at("change")
+            let kind = change.text("kind") ?? ""
+            let session = result.at("session")
+            let right = session.is("id", thread) && result.at("change").same(change) && result.is("runtime", if kind == "archive" || kind == "done" { "retired" } else { "unchanged" })
+            let applied = match kind { "rename" => session.is("title", change.text("title") ?? ""), "archive" => session.is_true("archived"), "unarchive" => !session.is_true("archived"), "done" => session.is_true("done"), _ => !session.is_true("done") }
+            refuse(right && applied, "The owner returned a different session change. Inspect sessions inspect before retrying; no success was printed.")?
+        },
+        "mcp-set-enabled" => refuse(result.at("enabled").same(command.at("enabled")), "The owner response did not match the requested MCP configuration change. Inspect mcp list before retrying.")?,
+        "mcp-add" | "mcp-configure-checked" => refuse(result.is("serverId", command.at("server").text("id") ?? "") && result.is("change", if action == "mcp-add" { "add" } else { "configure" }),
+            "The owner response did not match the requested MCP definition change. Inspect mcp list before retrying.")?,
+        _ => {}
+    }
+    result
+}
+
+priv fn cell(row: Json, key: str) -> str { row.text(key) ?? "" }
+priv fn amount(row: Json, key: str) -> str { if row.count(key) is .Some(n) { "$n" } else { "" } }
+priv fn choice(row: Json, key: str) -> str { yes_no(row.is_true(key)) }
+pub fn names_in(row: Json, key: str) -> Vec<str> { row.at(key).items().map(|item| item.as_str() ?? "") }
+// The names of a list for a table, which escapes a whole cell at once.
+priv fn plain_names(row: Json, key: str, empty: str) -> str { let names = names_in(row, key); if names.is_empty() { empty.clone() } else { std.text.join(names, ", ") } }
+
+priv fn text_in(row: Json, keys: [str]) -> bool { for key in keys { if row.text(key).is_none() { return false } }; true }
+priv fn flags_in(row: Json, keys: [str]) -> bool { for key in keys { if row.at(key).as_bool().is_none() { return false } }; true }
+
+// Replies without a version are checked only for what is shown of them.
+priv fn rows_of(result: Json, key: str, good: fn(Json) -> bool) -> Vec<Json> fails { Failure } {
+    let rows = need(if result.at(key) is .List(items) { .Some(items.clone()) } else { .None }, UNEXPECTED)?
+    for row in rows { if !good(row) { fail Failure { text: UNEXPECTED } } }
+    rows
+}
+pub const UNEXPECTED: str = "The owner returned an unexpected reply. Check that this CLI and the running server have the same version."
+
+priv fn good_provider(row: Json) -> bool { text_in(row, ["kind", "label", "authState"]) && flags_in(row, ["installed"]) && row.at("runtimes") is .List(_) }
+priv fn good_profile(row: Json) -> bool { text_in(row, ["id", "driver", "displayName"]) && flags_in(row, ["enabled"]) && row.at("environmentNames") is .List(_) }
+priv fn good_agent(row: Json) -> bool { text_in(row, ["id", "name", "description"]) }
+priv fn good_method(row: Json) -> bool { text_in(row, ["id", "name", "type"]) }
+priv fn good_account(row: Json) -> bool { text_in(row, ["label"]) }
+priv fn good_client(row: Json) -> bool { text_in(row, ["id", "issuedAt", "expiresAt"]) && row.at("scopes") is .List(_) }
+priv fn good_pairing(row: Json) -> bool { text_in(row, ["id", "expiresAt"]) && row.at("scopes") is .List(_) }
+
+priv fn providers_text(result: Json) -> str fails { Failure } {
+    let rows: Vec<Vec<str>> = []
+    for p in rows_of(result, "providers", good_provider)? {
+        let place = if p.text("envDistro") is .Some(distro) && !distro.is_empty() { "WSL:$distro" } else { "native" }
+        rows.push([cell(p, "kind"), cell(p, "label"), place, if p.is_true("installed") { p.text("version") ?? "yes" } else { "no" }, cell(p, "authState"),
+            p.at("providerMetadata").text("authenticatedAs") ?? "—", plain_names(p, "runtimes", "default")])
+    }
+    let saved: Vec<Vec<str>> = []
+    for p in rows_of(result, "profiles", good_profile)? { saved.push([cell(p, "id"), cell(p, "driver"), cell(p, "displayName"), choice(p, "enabled"), plain_names(p, "environmentNames", "—")]) }
+    "Providers\n${table(["ID", "NAME", "ENVIRONMENT", "INSTALLED", "AUTH", "ACCOUNT", "RUNTIMES"], rows)}\nSaved profiles\n${table(["ID", "DRIVER", "NAME", "ENABLED", "ENVIRONMENT NAMES"], saved)}\nUse auth methods <provider> for login choices, or providers catalog for installable providers.\n"
+}
+
+priv fn inventory_text(result: Json) -> str fails { Failure } {
+    let seen = result.at("observation")
+    let fresh = seen.is("source", "refresh")
+    let state = cell(seen, "state")
+    let out = if fresh { "Refreshed provider observations for the selected environment.\n" }
+        else if state == "available" { "Saved provider observations; installation and authentication may have changed. No discovery was started.\n" }
+        else { "Saved provider observations: $state${if seen.count("version") is .Some(v) { " (cache v$v)" } else { "" }}. No discovery was started.\n" }
+    out.push(providers_text(result)?)
+    out.push("Saved profiles apply to this host, independently of the selected environment.\n")
+    if !fresh { out.push("Discover current status: poracode providers list --refresh (repeat the same --base-dir and --wsl selection). Incompatible caches require a compatible host.\n") }
+    out
+}
+
+priv fn session_text(result: Json) -> str {
+    let out = ""
+    for member in result.at("session").members() {
+        out.push("${member.key}: ${terminal_text(member.value.as_str() ?? if member.value.as_bool() == Option.Some(true) { "true" } else { "false" })}\n")
+    }
+    out.push("Persisted metadata only; saved status is not a live runtime probe. Configuration, credentials and transcript are omitted.\n")
+    out
+}
+
+pub const SAVED_LATER: str = "Providers apply saved configuration when they next resolve it. Running sessions, native-provider copies and OAuth credentials have separate lifecycles.\n"
+
+pub fn reply_text(command: Json, result: Json) -> str fails { Failure } {
+    let rows: Vec<Vec<str>> = []
+    match command.text("action") ?? "" {
+        "sessions-list" => {
+            for s in result.at("sessions").items() { rows.push([cell(s, "id"), cell(s, "projectId"), cell(s, "title"), cell(s, "agentKind"), cell(s, "presentationMode"), cell(s, "storedStatus"), choice(s, "archived"), choice(s, "done")]) }
+            let next = if result.text("nextCursor") is .Some(cursor) { "Next cursor: ${terminal_text(cursor)} (pass --cursor with the same --project filter).\n" } else { "" }
+            "${table(["THREAD ID", "PROJECT", "TITLE", "PROVIDER", "MODE", "SAVED STATUS", "ARCHIVED", "DONE"], rows)}Persisted thread metadata for this profile; saved status is not a live runtime probe. Archived/done threads are included.\n$next"
+        },
+        "sessions-inspect" => session_text(result),
+        "sessions-stop" => "Session runtime retired: ${terminal_text(cell(result, "threadId"))}. Persisted history was preserved.\n",
+        "sessions-update" => {
+            let s = result.at("session")
+            "Session ${terminal_text(cell(s, "id"))}: ${cell(result.at("change"), "kind")}.\nTitle: ${terminal_text(cell(s, "title"))}\nArchived: ${choice(s, "archived")}; done: ${choice(s, "done")}.\n${if result.is("runtime", "retired") { "Runtime retirement confirmed. " } else { "Runtime unchanged. " }}No history was deleted by this command; existing retention settings still apply.\n"
+        },
+        "mcp-add" | "mcp-configure-checked" => "${if result.is("change", "add") { "Added" } else { "Replaced" }} saved user MCP definition: ${terminal_text(cell(result, "serverId"))}.\nProviders apply saved configuration when they next resolve it. OAuth credentials, native-provider copies and running sessions have separate lifecycles.\n",
+        "mcp-remove" => "Removed saved user MCP configuration: ${terminal_text(cell(result, "serverId"))}.\n$SAVED_LATER",
+        "mcp-set-enabled" => "Saved user MCP server ${terminal_text(cell(result, "serverId"))}: ${if result.is_true("enabled") { "enabled" } else { "disabled" }}.\n$SAVED_LATER",
+        "providers-drivers" => {
+            for d in result.at("drivers").items() { rows.push([cell(d, "id"), d.text("credentialEnvironmentName") ?? "not declared"]) }
+            "${table(["DRIVER ID", "DECLARED KEY VARIABLE"], rows)}Supported profile definitions from this owner, not installation or account status. Driver configuration uses providers add --config-file; secret values use the sealed environment path.\n"
+        },
+        "plugins-list" | "plugins-refresh" => {
+            for p in result.at("plugins").items() {
+                rows.push([cell(p, "name"), p.text("version") ?? "unknown", cell(p, "source"), choice(p, "installed"), choice(p, "enabled"), if p.is_true("hostSupported") { "supported" } else { "unsupported" },
+                    amount(p, "skillCount"), plain_names(p, "mcpServerNames", "—"), "errors: ${amount(p, "errorCount")}; warnings: ${amount(p, "warningCount")}"])
+            }
+            "${table(["NAME", "VERSION", "SOURCE", "INSTALLED", "ENABLED", "HOST OS", "SKILLS", "MCP SERVERS", "DIAGNOSTICS"], rows)}Global bundled/user roots only. Enabled is saved policy; HOST OS is declared OS compatibility. This is not runtime capability, connection health or authentication status.\n"
+        },
+        "mcp-list" => {
+            for s in result.at("servers").items() { rows.push([cell(s, "id"), cell(s, "name"), choice(s, "enabled"), cell(s, "transport"), amount(s, "timeoutMs"), amount(s, "disabledToolCount")]) }
+            "${table(["SERVER ID", "NAME", "ENABLED", "TRANSPORT", "TIMEOUT MS", "DISABLED TOOLS"], rows)}Saved user configuration only; plugin/built-in MCPs are separate. This does not probe a server or report authentication. Inspect: poracode mcp inspect <server-id>.\n"
+        },
+        "mcp-inspect" => {
+            let s = result.at("server")
+            rows.push([cell(s, "id"), cell(s, "name"), choice(s, "enabled"), cell(s, "transport"), amount(s, "timeoutMs")])
+            "${table(["SERVER ID", "NAME", "ENABLED", "TRANSPORT", "TIMEOUT MS"], rows)}Environment names: ${comma_list(names_in(s, "environmentNames"), "—")}\nHeader names: ${comma_list(names_in(s, "headerNames"), "—")}\nDisabled tools: ${comma_list(names_in(s, "disabledTools"), "—")}\nConfiguration metadata only. Commands, arguments, paths, URLs and environment/header values are omitted; no probe or authentication was attempted.\n"
+        },
+        "providers-inventory" => inventory_text(result)?,
+        "providers-list" => providers_text(result)?,
+        "providers-catalog" => {
+            for a in rows_of(result, "agents", good_agent)? { rows.push([cell(a, "id"), cell(a, "name"), cell(a, "description")]) }
+            "${table(["ID", "NAME", "DESCRIPTION"], rows)}Install: poracode providers install <id> (use --wsl DISTRO to select WSL).\n"
+        },
+        "auth-methods" => {
+            for m in rows_of(result, "methods", good_method)? {
+                let names = m.at("variables").items().map(|variable| variable.text("name") ?? "")
+                rows.push([cell(m, "id"), cell(m, "name"), cell(m, "type"), if names.is_empty() { "—" } else { std.text.join(names, ", ") }])
+            }
+            if !flags_in(result, ["terminalLogin", "logout"]) { fail Failure { text: UNEXPECTED } }
+            "${table(["METHOD", "NAME", "TYPE", "ENVIRONMENT NAMES"], rows)}Terminal login: ${if result.is_true("terminalLogin") { "available" } else { "unavailable" }}\nProvider logout: ${if result.is_true("logout") { "supported" } else { "use an explicitly supported account control" }}\nUse auth login <provider> --method <id>; environment values use providers configure <profile-id> --prompt-env NAME.\n"
+        },
+        "auth-accounts" => {
+            for a in rows_of(result, "providers", good_account)? { rows.push([a.text("id") ?? "unavailable", cell(a, "label"), a.text("detail") ?? "—"]) }
+            let place = result.at("environment")
+            if !text_in(result, ["agentKind"]) || !text_in(place, ["kind"]) { fail Failure { text: UNEXPECTED } }
+            let shown = if place.text("distro") is .Some(distro) && !distro.is_empty() { "WSL:$distro" } else { cell(place, "kind") }
+            "Provider: ${terminal_text(cell(result, "agentKind"))}\nEnvironment: ${terminal_text(shown)}\n${table(["CREDENTIAL ID", "ACCOUNT", "DETAIL"], rows)}Use auth logout <provider> --credential <id> with the same environment to remove a supported saved credential.\n"
+        },
+        "clients-list" => {
+            for c in rows_of(result, "clients", good_client)? {
+                rows.push([cell(c, "id"), c.at("client").text("label") ?? "unlabelled", if c.has("connected") { choice(c, "connected") } else { "unknown" }, cell(c, "expiresAt"), plain_names(c, "scopes", "")])
+            }
+            "${table(["SESSION ID", "CLIENT", "CONNECTED", "EXPIRES", "SCOPES"], rows)}Revoke: poracode clients revoke <session-id> (use the same --base-dir).\n"
+        },
+        "pairings-list" => {
+            for p in rows_of(result, "pairings", good_pairing)? { rows.push([cell(p, "id"), p.text("label") ?? "unlabelled", cell(p, "expiresAt"), plain_names(p, "scopes", "")]) }
+            "${table(["PAIRING ID", "LABEL", "EXPIRES", "SCOPES"], rows)}Revoke: poracode pairings revoke <pairing-id> (use the same --base-dir).\n"
+        },
+        _ => "${result.pretty()}\n"
+    }
+}

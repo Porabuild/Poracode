@@ -1,0 +1,60 @@
+namespace poracode_cli
+
+// The command that a desktop package brings along. The package names itself in
+// `desktop-cli/manifest.json`, beside the folder with this program.
+pub const DESKTOP_MANIFEST: u64 = 2
+
+pub const RESOURCE_FOLDERS: [(str, str); 5] = [("PORACODE_WSL_HELPERS_DIR", "wsl-helpers"), ("PORACODE_BUNDLED_SKILLS_DIR", "skills"), ("PORACODE_BUNDLED_PLUGINS_DIR", "plugins"), ("PORACODE_AGENT_PLUGINS_DIR", "agent-plugins"), ("PORACODE_COMPUTER_USE_HELPER_ROOT", "computer-use-helper")]
+
+pub struct DesktopApp { pub resources: str, pub version: str, pub executable: str }
+
+pub fn desktop_app() -> Option<DesktopApp> needs { Os } { desktop_above(program_folder()?) }
+
+// `<resources>/cli/<target>` holds this program.
+pub fn desktop_above(folder: str) -> Option<DesktopApp> needs { Os } {
+    let cli = parent(folder)?
+    if !named(cli, "cli") { return .None }
+    let resources = parent(cli)?
+    let manifest = json_file(join_all(resources, ["desktop-cli", "manifest.json"]))?
+    if !manifest.counts("formatVersion", DESKTOP_MANIFEST) || !manifest.is("runtime", "native") { return .None }
+    let version = manifest.text("appVersion")?
+    let name = manifest.text("executableName")?
+    if !is_version(version) || name.is_empty() || name == ".." || name.contains("/") || name.contains("\\") { return .None }
+    let top = parent(resources)?
+    .Some(DesktopApp { version, executable: if macos() { join_all(top, ["MacOS", name]) } else { join(top, name) }, resources })
+}
+
+// What the host needs from the package: its web client, and the runtime of the
+// app for agents that are JavaScript.
+pub fn DesktopApp.arguments(app: DesktopApp, given: Vec<str>) -> Vec<str> needs { Os, std.sys.Env } {
+    let args: Vec<str> = []
+    let unpacked = join_all(app.resources, ["app.asar.unpacked", "dist"])
+    let web = join(unpacked, "renderer")
+    if !has_flag(given, "--web-root") && setting("PORACODE_WEB_ROOT").is_none() && is_file(join(web, "index.html")) { add(mut args, "--web-root", .Some(web)) }
+    let entry = join_all(unpacked, ["main", "sidecarEntry.cjs"])
+    if !has_flag(given, "--supervisor-entry") && is_file(entry) && is_file(app.executable) {
+        for word in ["--supervisor-executable", app.executable.clone(), "--supervisor-entry", entry.clone(), "--electron-run-as-node"] { args.push(word.clone()) }
+    }
+    if !has_flag(given, "--build-version") { add(mut args, "--build-version", .Some(app.version.clone())) }
+    args
+}
+
+pub fn DesktopApp.settings(app: DesktopApp) -> Vec<str> needs { Os, std.sys.Env } {
+    let env: Vec<str> = []
+    for (name, folder) in RESOURCE_FOLDERS {
+        let path = join(app.resources, folder)
+        if setting(name).is_none() && is_folder(path) { env.push("$name=$path") }
+    }
+    env
+}
+
+// Why the command of a desktop package does not do this. None when it does.
+pub fn desktop_refusal(args: Vec<str>) -> Option<str> {
+    if args.is_empty() { return .None }
+    match args[0] {
+        "up" => .Some("The desktop app manages remote access itself. Open Settings → Remote access to configure it, or install the standalone CLI for a separate background service."),
+        "update" | "uninstall" | "upgrade" | "install-command" => .Some("This command belongs to the standalone CLI. The command of the desktop app updates and leaves with the app."),
+        "service" => if args.len() > 1 && args[1] == "status" { .None } else { .Some("The desktop app runs its own server. Install the standalone CLI for a background service.") },
+        _ => .None
+    }
+}

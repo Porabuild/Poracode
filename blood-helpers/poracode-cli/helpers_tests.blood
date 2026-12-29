@@ -1,0 +1,87 @@
+namespace poracode_cli
+
+priv fn spoken(text: str, exit: i64) -> Output {
+    let out = std.bytes.Bytes.new()
+    out.push_str(text)
+    Output { exit: Exit { code: exit }, out, err: std.bytes.Bytes.new() }
+}
+
+test "a helper introduces itself on its first line" {
+    let hello = hello_of(spoken("\n  \n{\"helper\":\"x\",\"helperVersion\":\"1\",\"protocolVersion\":4}\nmore\n", 0))?
+    assert hello.is("helper", "x") && hello.counts("protocolVersion", 4)
+    for (text, exit, reason) in [("", 0i64, "printed no payload"), ("{}", 3, "exited with"), ("{x", 0, "invalid JSON"), ("[]", 0, "has no helper"), ("{\"helper\":\"x\",\"helperVersion\":1}", 0, "has no helperVersion")] {
+        assert refusal(try hello_of(spoken(text, exit))).contains(reason)
+    }
+    let missing = Report { name: "n", error: .Some("gone") }
+    assert missing.json().compact() == "{\"name\":\"n\",\"available\":false,\"error\":\"gone\"}"
+    assert Report { name: "n", available: true, path: .Some("/p"), version: .Some("1"), protocol: .Some(2) }.json().compact() == "{\"name\":\"n\",\"available\":true,\"path\":\"/p\",\"version\":\"1\",\"protocolVersion\":2}"
+}
+
+priv fn spec_of(slot: str) -> Spec {
+    for spec in all_specs() { if spec.slot == slot { return spec.clone() } }
+    Spec { slot: "none", folder: "", version: "", protocol: 0 }
+}
+
+priv fn hello_for(spec: Spec) -> Json {
+    object([("helper", .Str("poracode-${spec.slot}")), ("helperVersion", quoted(spec.version)), ("protocolVersion", number(spec.protocol)), ("platform", .Str(wire.platform())), ("arch", .Str(wire.arch()))])
+}
+
+test "a Blood helper must match its slot in every field" {
+    let hook = spec_of("hook")
+    assert hook.valid_hello(hello_for(hook), false)
+    for (key, value) in [("helper", quoted("poracode-relay")), ("helperVersion", quoted("9")), ("protocolVersion", number(2)), ("platform", quoted("other")), ("arch", quoted("other")), ("capabilities", quoted("x")), ("capabilities", Json.List([number(1)]))] {
+        let hello = hello_for(hook)
+        hello.put(key, value.clone())
+        assert !hook.valid_hello(hello, false)
+    }
+    // Some helpers must also name what they can do.
+    for slot in ["credstore", "mcp-relay", "execd"] { let spec = spec_of(slot); assert !spec.valid_hello(hello_for(spec), false) }
+    let relay = spec_of("mcp-relay")
+    let hello = hello_for(relay)
+    hello.remove("protocolVersion")
+    for key in ["relayConfigVersion", "probe", "httpRelay", "scopedLaunch"] { hello.put(key, if key == "relayConfigVersion" { number(1) } else { .Bool(true) }) }
+    assert relay.valid_hello(hello, false)
+}
+
+test "a manifest vouches for exactly one file" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let root = sandbox()?
+        defer discard(root)
+        let image = Image { spec: spec_of("hook") }
+        let path = image.path(root)
+        store(path, "program")?
+        let good = object([("helper", quoted("poracode-hook")), ("helperVersion", quoted("0.1.0")), ("protocolVersion", number(1)), ("targets", .List([.Str(image.target())])),
+            ("artifacts", object([(image.target(), object([("bytes", number(7)), ("sha256", .Str(hash("program")))]))]))])
+        let manifest = image.spec.manifest(root)
+        store(manifest, good.compact())?
+        assert image.complete(root) && image.valid_bytes(root)
+        for (key, value) in [("helper", quoted("x")), ("helperVersion", quoted("2")), ("protocolVersion", number(2)), ("targets", Json.List([])), ("artifacts", object([]))] {
+            let changed = good.clone()
+            changed.put(key, value.clone())
+            store(manifest, changed.compact())?
+            assert !image.valid_bytes(root)
+        }
+        store(manifest, good.compact())?
+        store(path, "Program")?
+        assert image.complete(root) && !image.valid_bytes(root)
+        remove_file(path)?
+        assert !image.complete(root) && !select(.Some(parent(root) ?? ""), true).active() && !select(.None, true).active() && select(.None, false).failure.is_none()
+    }
+}
+
+test "a prefix names its profile in one valid registration" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let prefix = sandbox()?
+        defer discard(prefix)
+        assert refusal(try root_for_prefix(prefix)) == "No service is registered for this prefix."
+        let profile = if windows() { "C:\\profile" } else { "/profile" }
+        for (format, root, good) in [(1u64, profile.clone(), true), (2, profile.clone(), true), (3, profile.clone(), false), (1, "relative", false)] {
+            store(join(prefix, NODE_REGISTRATION), object([("formatVersion", number(format)), ("profileNamespace", quoted(root))]).compact())?
+            let shown = match try root_for_prefix(prefix) { .Ok(root) => root, .Err(e) => e.text }
+            assert shown == (if good { profile } else { "The service registration at this prefix is unusable." })
+        }
+        store(join(prefix, NODE_REGISTRATION), std.text.repeat(" ", 16385))?
+        assert refusal(try root_for_prefix(prefix)).contains("unusable")
+        assert service_registered(prefix, prefix)? && registration_nonce().len() == 48
+    }
+}

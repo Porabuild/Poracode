@@ -1,0 +1,210 @@
+namespace poracode_cli
+
+// `mcp auth` and `plugins accounts`: the sign-ins of integrations.
+priv const PLUGIN_USAGE: str = "Usage: poracode plugins accounts list|select|logout PLUGIN [--server NAME --account UUID] [--yes (logout)] [--json]."
+priv const MCP_AUTH_USAGE: str = "Usage: poracode mcp auth status|logout SERVER_ID [--yes (logout)] [--json]."
+priv const PLUGIN_LOGIN_USAGE: str = "Usage: poracode plugins accounts login PLUGIN --server NAME --label TEXT [--account UUID] [--json]."
+priv const MCP_LOGIN_USAGE: str = "Usage: poracode mcp auth login SERVER_ID [--json]."
+
+pub fn is_account_command(args: Vec<str>) -> bool { args.len() > 1 && ((args[0] == "plugins" && args[1] == "accounts") || (args[0] == "mcp" && args[1] == "auth")) }
+
+priv fn account_shape() -> Shape {
+    .Fields([part("id", .Matches(.Uuid)), part("pluginName", .Matches(.Plugin)), part("serverName", some_text()), part("label", .Trimmed(1, 120)), part("scopes", list_of(any_text())),
+        part("status", .OneOf(["connected", "expired", "disconnected"])), part("selected", .Flag)])
+}
+
+priv fn unique(items: Vec<Json>) -> bool { for i in 0..items.len() { for j in 0..i { if items[i].same(items[j]) { return false } } }; true }
+
+priv fn status_shape() -> Shape {
+    let server = Shape.Fields([part("id", some_text()), part("name", some_text()), part("enabled", .Flag), part("transport", .OneOf(["http", "sse"])), part("timeoutMs", .Count(1, 9007199254740991)), part("disabledToolCount", .Count(0, 9007199254740991))])
+    .Fields([part("formatVersion", .Number(1)), part("scope", exactly("saved-user-oauth")), part("server", server), part("usableCredentials", .Flag), part("headerAuthorization", .Flag), part("sharedServerIds", list_of(some_text())), part("serverRevision", .Matches(.Digest))])
+}
+
+priv fn shares(result: Json, id: str) -> bool { result.lists("sharedServerIds", id) && unique(result.at("sharedServerIds").items()) }
+
+priv fn oauth_status(link: Link, id: str) -> Json needs { Sys } fails { Failure } {
+    let found = expect(status_shape(), link.ask(object([("action", quoted("mcp-auth-status")), ("serverId", quoted(id))]))?)?
+    if !found.at("server").is("id", id) || !shares(found, id) { fail Failure { text: "The owner returned a different MCP authentication target; no metadata was printed." } }
+    found
+}
+
+priv fn status_text(found: Json) -> str {
+    let server = found.at("server")
+    "Saved user MCP OAuth: ${terminal_text(server.text("id") ?? "")} (${terminal_text(server.text("name") ?? "")})\nStored credentials: ${if found.is_true("usableCredentials") { "usable or refreshable" } else { "none reported usable" }}. No connection probe.\nConfigured Authorization header: ${if found.is_true("headerAuthorization") { "present; takes precedence" } else { "absent" }}.\nShared credential slot: ${comma_list(names_in(found, "sharedServerIds"), "")}.\n"
+}
+
+priv fn accounts_text(found: Json) -> str {
+    let out = "Plugin service accounts: ${terminal_text(found.text("pluginName") ?? "")}\n"
+    for a in found.at("accounts").items() {
+        out.push("${terminal_text(a.text("id") ?? "")}  ${terminal_text(a.text("serverName") ?? "")}  ${a.text("status") ?? ""}${if a.is_true("selected") { " (selected)" } else { "" }}  ${terminal_text(a.text("label") ?? "")}\n  Scopes: ${comma_list(names_in(a, "scopes"), "none reported")}\n")
+    }
+    if found.at("accounts").items().is_empty() { out.push("None.\n") }
+    out.push("Local service-account metadata; upstream identity is not inferred from the label. Provider accounts are separate.\n")
+    out
+}
+
+priv fn plugin_accounts(link: Link, command: Json, operation: str) -> Json needs { Sys } fails { Failure } {
+    let shape = Shape.Fields([part("formatVersion", .Number(1)), part("scope", exactly("plugin-service-accounts")), part("pluginName", .Matches(.Plugin)), part("operation", .OneOf(["list", "select", "logout"])), part("accounts", list_of(account_shape()))])
+    let found = expect(shape, link.ask(command)?)?
+    let plugin = command.text("pluginName") ?? ""
+    let accounts = found.at("accounts").items()
+    let right = found.is("pluginName", plugin) && found.is("operation", operation) && unique(accounts.map(|a| a.at("id")))
+    for a in accounts { right = right && a.is("pluginName", plugin) }
+    if !right { fail Failure { text: "The owner returned a different plugin account inventory; no accounts were printed." } }
+    if operation == "list" { return found }
+    for a in accounts {
+        if a.at("id").same(command.at("accountId")) && a.at("serverName").same(command.at("serverName")) && (if operation == "select" { a.is_true("selected") && a.is("status", "connected") } else { a.is("status", "disconnected") }) { return found }
+    }
+    fail Failure { text: "The owner did not confirm the requested account change. Inspect plugins accounts list before retrying." }
+}
+
+priv fn mcp_logout(link: Link, id: str, yes: bool) -> Json needs { Sys } fails { Failure } {
+    let status = oauth_status(link, id)?
+    if !yes {
+        warn_text(status_text(status))
+        confirm_exact("Type ${terminal_text(id)} to clear this shared OAuth slot: ", id, "MCP logout cancelled; no credentials were cleared.")?
+    }
+    let shape = Shape.Fields([part("formatVersion", .Number(1)), part("scope", exactly("saved-user-oauth")), part("serverId", some_text()), part("loggedOut", .True), part("headerAuthorization", .Flag), part("sharedServerIds", list_of(some_text()))])
+    let found = expect(shape, link.ask(object([("action", quoted("mcp-auth-logout")), ("serverId", quoted(id)), ("expectedServerRevision", status.at("serverRevision"))]))?)?
+    if !found.is("serverId", id) || !shares(found, id) { fail Failure { text: "The owner returned a different MCP logout target. Inspect mcp auth status before retrying." } }
+    found
+}
+
+pub fn run_accounts(args: Vec<str>, profile: str) needs { Sys } fails { Failure } {
+    let plugin = args[0] == "plugins"
+    let operation = if args.len() > 2 { args[2].clone() } else { "" }
+    if operation == "login" { run_integration_login(args, profile)?; return }
+    let usage = if plugin { PLUGIN_USAGE } else { MCP_AUTH_USAGE }
+    if operation != "logout" && !(if plugin { operation == "list" || operation == "select" } else { operation == "status" }) { fail Failure { text: usage } }
+    let flags: Vec<Flag> = [switch("json")]
+    if operation == "logout" { flags.push(switch("yes")) }
+    if plugin && operation != "list" { flags.push(takes_text("server")); flags.push(takes_text("account")) }
+    let given = node_args(args.slice(3, args.len()), flags)?
+    if given.plain.len() != 1 { fail Failure { text: usage } }
+    let id = given.plain[0].clone()
+    let account = given.text("account") ?? ""
+    let command: Vec<(str, Json)> = [("action", .Str(if operation == "list" { "plugin-accounts-list" } else { "plugin-account-$operation" })), ("pluginName", quoted(id))]
+    if plugin {
+        let server = given.text("server") ?? ""
+        if !matches(.Plugin, id) || (operation != "list" && (server.is_empty() || !matches(.Uuid, account))) { fail Failure { text: usage } }
+        if operation != "list" { command.push(("serverName", quoted(server))); command.push(("accountId", quoted(account))) }
+    } else if id.is_empty() { fail Failure { text: usage } }
+    let json = given.on("json")
+    let yes = given.on("yes")
+    if operation == "logout" && !yes && !interactive(json) { fail Failure { text: "Logout clears locally stored credentials. Pass --yes with the exact target for scripts or --json." } }
+    let link = connect(profile)?
+    if plugin && operation == "logout" && !yes {
+        confirm_exact("Type ${terminal_text(account)} to sign out ${terminal_text(id)}/${terminal_text(given.text("server") ?? "")} locally: ", account, "Plugin logout cancelled; no credentials were cleared.")?
+    }
+    let result = if plugin { plugin_accounts(link, object(command), operation)? } else if operation == "status" { oauth_status(link, id)? } else { mcp_logout(link, id, yes)? }
+    if json { print_reply(result, true); return }
+    if plugin { say(accounts_text(result)); return }
+    if operation == "status" { say(status_text(result)); return }
+    let header = if result.is_true("headerAuthorization") { "The configured Authorization header remains active; change it with mcp configure if needed.\n" } else { "" }
+    say("Cleared saved user MCP OAuth credentials for ${terminal_text(id)}.\nShared slot: ${comma_list(names_in(result, "sharedServerIds"), "")}. Configuration, plugin/provider accounts and running sessions were retained.\n$header")
+}
+
+// A login in the browser. The host waits for its callback; the user can stop it here.
+priv struct LoginCall { target: Json, label: str, json: bool }
+
+priv fn login_call(args: Vec<str>) -> LoginCall fails { Failure } {
+    let plugin = args[0] == "plugins"
+    let flags: Vec<Flag> = [switch("json")]
+    if plugin { for name in ["server", "label", "account"] { flags.push(takes_text(name)) } }
+    let given = node_args(args.slice(3, args.len()), flags)?
+    let usage = if plugin { PLUGIN_LOGIN_USAGE } else { MCP_LOGIN_USAGE }
+    if given.plain.len() != 1 { fail Failure { text: usage } }
+    let id = given.plain[0].clone()
+    let json = given.on("json")
+    if !plugin {
+        if id.is_empty() { fail Failure { text: usage } }
+        return LoginCall { target: object([("scope", quoted("saved-user")), ("serverId", quoted(id))]), label: "", json }
+    }
+    let target: Vec<(str, Json)> = [("scope", quoted("plugin-service")), ("pluginName", quoted(id)), ("serverName", .Str(given.text("server") ?? ""))]
+    if given.text("account") is .Some(account) { target.push(("accountId", .Str(account))) }
+    let label = script_trim(given.text("label") ?? "")
+    let checked = need(fit(identity_shape(), object(target)), usage)?
+    if label.is_empty() || units(label) > 120 { fail Failure { text: usage } }
+    LoginCall { target: checked, label, json }
+}
+
+priv fn identity_shape() -> Shape {
+    .Either("scope", [("saved-user", .Fields([part("scope", any_text()), part("serverId", some_text())])), ("plugin-service", .Fields([part("scope", any_text()), part("pluginName", .Matches(.Plugin)), part("serverName", some_text()), optional("accountId", .Matches(.Uuid))]))])
+}
+
+priv fn login_step(link: Link, command: Json, step: str, target: Json, id: str) -> Json needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } {
+    let refused = Shape.Fields([part("status", any_text()), part("message", .Text(1, 200))])
+    let states: Vec<(str, Shape)> = [("authorized", .Fields([part("status", any_text())])), ("error", refused)]
+    if step == "start" { states.push(("redirect", .Fields([part("status", any_text()), part("flowId", .Matches(.Uuid)), part("authorizationUrl", .Text(1, 65536))]))) }
+    let reply = link.ask(command)?
+    let shape = Shape.Fields([part("version", .Number(1)), part("operationId", .Matches(.Uuid)), part("action", exactly(step)), part("target", identity_shape()), part("authorization", .Either("status", states))])
+    if fit(.Open([part("operationId", .Matches(.Uuid)), part("action", .OneOf(["start", "wait", "cancel"]))]), reply).is_some() && (!reply.is("operationId", id) || !reply.is("action", step)) { fail Failure { text: "The owner returned a different integration login operation." } }
+    let found = expect(shape, reply)?
+    let given = found.at("target")
+    let opened = found.at("authorization")
+    // A new account gets its ID from the host.
+    let fresh = target.is("scope", "plugin-service") && !target.has("accountId")
+    let same = if fresh { given.at("pluginName").same(target.at("pluginName")) && given.at("serverName").same(target.at("serverName")) && (opened.is("status", "error") || given.has("accountId")) } else { given.same(target) }
+    if !same { fail Failure { text: "The owner returned a different integration login account; no authorization URL was printed." } }
+    if opened.text("authorizationUrl") is .Some(url) && !valid_server_url(url) { fail Failure { text: UNEXPECTED } }
+    if opened.is("status", "error") { fail Failure { text: opened.text("message") ?? "" } }
+    found
+}
+
+// The request that starts the login. Nothing has started before it is sent.
+priv fn login_start(call: LoginCall, link: Link, id: str) -> Json needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } {
+    let server = call.target.text("serverId") ?? ""
+    let out: Vec<(str, Json)> = [("operationId", quoted(id))]
+    if !server.is_empty() {
+        let revision = login_revision(link, server)?
+        return object([("action", quoted("mcp-auth-start")), ("operationId", quoted(id)), ("serverId", quoted(server)), ("expectedServerRevision", revision)])
+    }
+    out.push(("action", quoted("plugin-account-start")))
+    out.push(("pluginName", call.target.at("pluginName")))
+    out.push(("serverName", call.target.at("serverName")))
+    if call.target.has("accountId") { out.push(("accountId", call.target.at("accountId"))) }
+    out.push(("label", quoted(call.label)))
+    object(out)
+}
+
+priv fn sign_in(call: LoginCall, link: Link, start: Json, id: str) needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } {
+    let plugin = call.target.is("scope", "plugin-service")
+    let begun = login_step(link, start, "start", call.target, id)?
+    if call.json { print_reply(begun, true) }
+    if begun.at("authorization").text("authorizationUrl") is .Some(url) {
+        if !call.json {
+            warn_text("Open this authorization URL:\n${terminal_text(url)}\nKeep this terminal open; Ctrl+C cancels login. For SSH, forward the callback's loopback port to this server before opening the URL on your own machine. No tunnel was created.\n")
+        }
+        let wait = start.clone()
+        wait.remove("label")
+        wait.put("action", .Str(if plugin { "plugin-account-wait" } else { "mcp-auth-wait" }))
+        if plugin { wait.put("accountId", begun.at("target").at("accountId")) }
+        let done = login_step(link, wait, "wait", begun.at("target"), id)?
+        if call.json { print_reply(done, true) }
+    }
+    if !call.json { say("Integration authentication completed. Use plugins accounts list or mcp auth status to inspect the local credential state.\n") }
+}
+
+priv fn login_revision(link: Link, server: str) -> Json needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } {
+    let status = expect(status_shape(), link.ask(object([("action", quoted("mcp-auth-status")), ("serverId", quoted(server))]))?)?
+    if !status.at("server").is("id", server) || !shares(status, server) { fail Failure { text: "The owner returned a different saved MCP target." } }
+    if status.is_true("headerAuthorization") { fail Failure { text: "A configured Authorization header takes precedence. Change it with mcp configure before OAuth login." } }
+    status.at("serverRevision")
+}
+
+pub fn run_integration_login(args: Vec<str>, profile: str) needs { Sys } fails { Failure } {
+    let call = login_call(args)?
+    let link = connect(profile)?
+    let id = uuid()
+    let start = login_start(call, link, id)?
+    let _ = Os.watch_stop(1)
+    let outcome = try sign_in(call, link, start, id)
+    let .Err(Failure { text: reason }) = outcome else { let _ = Os.watch_stop(0); return }
+    // The host must not wait for a login that nobody follows any more.
+    Os.clear_stop()
+    let closed: Option<Json> = try link.ask(object([("action", quoted("integration-auth-cancel")), ("operationId", quoted(id))]))
+    let _ = Os.watch_stop(0)
+    let text = reason.replace("Host control request was cancelled.", "Integration login canceled.")
+    let right = if closed is .Some(reply) { reply.counts("version", 1) && reply.is("action", "cancel") && reply.is("operationId", id) && reply.is_true("cancelled") } else { false }
+    fail Failure { text: if right { text } else { "$text Integration login cleanup was not confirmed." } }
+}

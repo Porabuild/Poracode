@@ -1,0 +1,22 @@
+namespace poracode_cli
+
+priv const BASE_DIR_HELP: str = "  --base-dir PATH selects the same profile for every command.\n"
+priv const OWNER_HELP: str = "  Requires the running owner of this profile. Start it with serve or inspect doctor using the same --base-dir.\n"
+
+pub fn asks_for_help(args: Vec<str>) -> bool {
+    if args.is_empty() { return false }
+    let last = args[args.len() - 1].clone()
+    args[0] == "help" || ((last == "--help" || last == "-h") && !args.contains("--"))
+}
+
+// Help for `sessions --help`, `sessions list --help` or `help sessions list`. It needs no profile.
+pub fn show_help(args: Vec<str>) needs { Os } fails { Failure } {
+    let words = args.filter(|word| !word.starts_with("-") || word == "-p" || word == "--print")
+    if !words.is_empty() && words[0] == "help" { words = words.slice(1, words.len()) }
+    if words.is_empty() { say(overview()); return }
+    let group = if words[0] == "--print" { "-p" } else { words[0].clone() }
+    if own_help(group) is .Some(text) { say("$text${if group == "version" || group == "relay" { "" } else { BASE_DIR_HELP }}"); return }
+    let topic = need(help_topic(group), "Unknown command: ${terminal_text(group)}. Run poracode --help.")?
+    if words.len() < 2 || help_topic("$group list").is_none() { say("$topic${if group == "completion" { "" } else { BASE_DIR_HELP }}"); return }
+    say("${need(help_topic("$group ${words[1]}"), "Unknown subcommand. Run poracode $group --help.")?}$OWNER_HELP$BASE_DIR_HELP")
+}

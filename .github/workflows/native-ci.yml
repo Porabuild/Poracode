@@ -16,6 +16,11 @@ on:
   push:
     branches: [master]
   workflow_dispatch:
+    inputs:
+      desktop_version:
+        description: Also build, start and use the desktop packages as this version (empty for none)
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -984,9 +989,19 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  server_cli:
+    name: Build the CLI of the server artifact
+    needs: changes
+    if: ${{ needs.changes.outputs.server_install == 'true' }}
+    uses: ./.github/workflows/_blood-helpers.yml
+    with:
+      ref: ${{ github.sha }}
+      cli_only: true
+      upload: true
+      without_linux_arm64: ${{ github.event_name == 'merge_group' || github.event_name == 'pull_request' }}
   server_install_qualification:
     name: Server install qualification
-    needs: changes
+    needs: [changes, server_cli]
     if: ${{ needs.changes.outputs.server_install == 'true' }}
     # Plan D3: qualification runs the one reusable artifact workflow, on the
     # exact bytes the release job promotes (release.yml calls the same file).
@@ -1000,6 +1015,21 @@ jobs:
       ref: ${{ github.sha }}
       artifact_name: poracode-server-artifact
       qualification_mode: ${{ (github.event_name == 'merge_group' || github.event_name == 'pull_request') && 'fast' || 'full' }}
+  # The Windows and Linux packages a release would publish, only on request. macOS
+  # needs the signing secrets of a release. Steps wait for jobs named "build / ...".
+  desktop_packages:
+    name: build
+    needs: server_cli
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.desktop_version != '' }}
+    uses: ./.github/workflows/_build.yml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      ref: ${{ github.sha }}
+      version: ${{ inputs.desktop_version }}
+      macos: false
+      channel: stable
   native_gate:
     name: Native required gate
     if: ${{ always() }}

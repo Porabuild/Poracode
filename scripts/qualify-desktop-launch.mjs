@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -210,6 +211,19 @@ export async function seedUpgrade(dataRoot, host, port) {
   );
 }
 
+/** Run the packaged terminal command. It starts the native program, not Electron. */
+export function checkCommand(resources, manifest) {
+  const launcher = join(resources, ...manifest.files[0].path.split("/"));
+  const windows = manifest.platform === "win32";
+  // Windows needs cmd.exe for a .cmd file, and the quotes for its path.
+  const result = windows
+    ? spawnSync(`"${launcher}" --version`, { shell: true, encoding: "utf8", timeout: 30_000 })
+    : spawnSync(launcher, ["--version"], { encoding: "utf8", timeout: 30_000 });
+  assert.equal(result.error, undefined);
+  assert.equal(result.status, 0, `Packaged command failed: ${result.stderr}`);
+  assert.equal(result.stdout.trim(), manifest.appVersion, "Packaged command has another version");
+}
+
 async function main(bundle, channel, version, reservedPort) {
   const mac = process.platform === "darwin";
   const resources = resolve(bundle, mac ? "Contents/Resources" : "resources");
@@ -218,6 +232,7 @@ async function main(bundle, channel, version, reservedPort) {
   assert.equal(manifest.platform, process.platform);
   assert.equal(manifest.channel, channel);
   assert.equal(manifest.appVersion, version);
+  checkCommand(resources, manifest);
   const executablePath = resolve(bundle, mac ? "Contents/MacOS" : ".", manifest.executableName);
   const parent = join(homedir(), ".poracode-smoke");
   await mkdir(parent, { recursive: true });

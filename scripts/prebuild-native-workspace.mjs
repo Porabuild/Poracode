@@ -89,13 +89,6 @@ export const PREBUILD_HELPER_SPECS = {
     resourcesRelDir: "resources/wsl-helpers/git-helper",
     crtStaticOnWinMsvc: true,
   },
-  "poracode-cli": {
-    packageName: "poracode-cli",
-    binaryName: "poracode-cli",
-    scriptName: "prepare-cli",
-    resourcesRelDir: "resources/cli",
-    crtStaticOnWinMsvc: true,
-  },
   "poracode-relay": {
     packageName: "poracode-relay",
     binaryName: "poracode-relay",
@@ -128,7 +121,6 @@ const SERVER_LINUX_ARM64_HELPERS = [
   "poracode-credstore",
   "poracode-hostdb-writer",
   "poracode-hostd",
-  "poracode-cli",
   "poracode-relay",
   "poracode-usage-scanner",
   "poracode-hook",

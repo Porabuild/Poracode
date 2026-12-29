@@ -163,7 +163,7 @@ During coexistence leave `host-credentials.json` at its existing v1
 `os-sealed` mode and retain `secret-key.safe` unchanged. Old
 [`ownedSecretKey.ts`](../../src/shared/hostOwnership/ownedSecretKey.ts),
 [`stageHostImport.ts`](../../src/shared/hostOwnership/stageHostImport.ts), and
-[`serverBackup.ts`](../../src/server/serverBackup.ts) scan `secret-key.*` and
+the backups of earlier releases scan `secret-key.*` and
 reject or misclassify additional filenames. A sidecar avoids that particular
 collision, but old backup/import code does not understand native custody and
 must not be treated as a native backup protocol. Update and version the native

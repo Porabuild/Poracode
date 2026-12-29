@@ -737,7 +737,7 @@ await test("test configuration, runtime entries, and test infrastructure force t
     "src/build/durationShardSequencer.ts",
     "src/build/flakyTestReporter.ts",
     "src/main/main.ts",
-    "src/server/cli.ts",
+    "src/server/server.ts",
     "src/supervisor/sidecar/main.ts",
   ];
   for (const path of full) write(root, path, "// configuration\n");

@@ -15,6 +15,11 @@ on:
         description: "Poracode release channel (stable | nightly)"
         required: true
         type: string
+      macos:
+        description: "Also build macOS, which needs the signing secrets"
+        required: false
+        type: boolean
+        default: true
       sentry_environment:
         description: "Value to send as SENTRY_ENVIRONMENT"
         required: false
@@ -469,14 +474,17 @@ jobs:
           node scripts/prepare-usage-scanner.mjs --platform win --require
         shell: bash
 
-      - name: Download verified Blood helpers
-        if: inputs.channel == 'nightly'
+      - name: Download the CLI and the Blood helpers
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          # A Windows package also carries the Linux programs for WSL.
+          # A Windows package also carries the Linux programs for WSL. Windows for ARM runs the x64 CLI.
           pattern: blood-helpers-${{ matrix.platform == 'win' && '{win32-x64,linux-x64,linux-arm64}' || format('linux-{0}', matrix.arch) }}
           merge-multiple: true
           path: tmp/blood-archives
+      # The CLI is written in Blood on every channel. Nightly also takes the other helpers.
+      - name: Stage the CLI
+        shell: bash
+        run: node scripts/prepare-cli.mjs --from-archives tmp/blood-archives
       - name: Stage Blood alongside Rust
         if: inputs.channel == 'nightly'
         shell: bash
@@ -583,6 +591,25 @@ jobs:
           RELEASE_VERSION: ${{ inputs.version }}
         run: xvfb-run -a node scripts/qualify-desktop-launch.mjs release/linux*-unpacked "$PORACODE_CHANNEL" "$RELEASE_VERSION"
 
+      # The launch above uses the unpacked folder. An installed AppImage is one file.
+      - name: Use the command of the AppImage
+        if: matrix.platform == 'linux'
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          PORACODE_APPIMAGE_CLI: "1"
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          PORACODE_BASE_DIR: ${{ runner.temp }}/appimage-profile
+        run: |
+          set -euo pipefail
+          images=(release/Poracode-*.AppImage)
+          chmod +x "${images[0]}"
+          test "$("${images[0]}" --version)" = "$RELEASE_VERSION"
+          "${images[0]}" doctor --json | node -e '
+            const { helpers } = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+            const host = helpers.find((helper) => helper.name === "poracode-hostd");
+            if (!host?.available) throw new Error(JSON.stringify(helpers));'
+
       - name: Upload desktop launch diagnostics
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -619,6 +646,7 @@ jobs:
   # packaging and Apple notarization across four parallel runners.
   mac_prepare:
     name: Prepare macOS build
+    if: ${{ inputs.macos }}
     # Pinned off macos-latest (macos-26): image 20260831.0337 breaks
     # electron-builder 26 code signing (`security set-key-partition-list`
     # fails with SecKeychainUnlock). Stay on macos-15 until upstream fixes it.
@@ -714,13 +742,16 @@ jobs:
 
       # Keep signing credentials out of Cargo. Publish signed bytes before
       # tsdown, the SSH archive and desktop packaging share their hashes.
-      - name: Download verified Blood helpers
-        if: inputs.channel == 'nightly'
+      - name: Download the CLI and the Blood helpers
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: blood-helpers-darwin-universal
           merge-multiple: true
           path: tmp/blood-archives
+      # The CLI is written in Blood on every channel. Nightly also takes the other helpers.
+      - name: Stage the CLI
+        shell: bash
+        run: node scripts/prepare-cli.mjs --from-archives tmp/blood-archives
       - name: Stage Blood alongside Rust
         if: inputs.channel == 'nightly'
         shell: bash

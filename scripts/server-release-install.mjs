@@ -3,8 +3,7 @@
  * Shared release-directory install for the standalone server artifact.
  *
  * One implementation is used by the prefix installer
- * (`scripts/install-server-prefix.mjs`), the in-place upgrade path
- * (`src/server/serverUpgrade.ts`), the out-of-checkout qualification
+ * (`scripts/install-server-prefix.mjs`), the out-of-checkout qualification
  * (`scripts/server-install-qualification.mjs`) and the Dockerfile flow:
  * extract safely → `npm install --omit=dev --ignore-scripts` → apply the
  * verified native overlay (the same order the Dockerfile uses, and the only

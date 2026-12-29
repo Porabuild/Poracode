@@ -245,7 +245,7 @@ back to local probes or deterministic tinted monograms when absent.
   - Old artifacts: Absent marker is legacy; malformed or future markers are refused without rewrite; unknown fields are preserved. The authority stamps V6 only when `threadDocksOrder` places `changes` outside its default slot right before `info`, V5 when `crossagents` or `workflows` are outside their default slots right after `agents`, V4 when saved crews exceed the pre-v16 limits (24 crews per list, 6 roles, parallel 4), and V3 otherwise; V3/V4 documents omit `crossagents`, `workflows`, and `changes` on disk, V5 omits `changes` on disk, and `normalize_thread_docks_order` restores them on read so downgrades keep working for every other document. The default order must keep those slots so it stays V3. `migrateThreadDocksOrder` moves an untouched retired default to the current one on load; the additive `threadDocksOrderCustomized` flag (absent means false, ignored and preserved by older readers) marks an order the user arranged, which is always kept. Profiles saved under a former driver name are still accepted. Gap: the Rust authority does not rewrite old driver names on write. Profile IDs and ciphertext remain stable.
 - **TUI run-selection preference**
   - Version constant: `src/shared/tuiBootstrap.ts` `TUI_LAST_MODEL_VERSION` (2)
-  - Mirrored copies / consumers: `tui/src/adapter/router/catalog.ts` reads and writes V1 and V2; `src/server/cliRun.ts` reads V1 and V2
+  - Mirrored copies / consumers: `tui/src/adapter/router/catalog.ts` reads and writes V1 and V2; `blood-helpers/poracode-cli/run_args.blood` reads V1 and V2
   - Old artifacts: V1 remains valid and is written for selections without a named runtime. V2 pins a runtime and requires a reader that carries it through launch. Legacy SDK preferences resolve to the original profile and SDK runtime. Unknown versions are not overwritten. Controlled CLI preserves existing local admin versions. Older strict options or prepare request shapes reject explicit runtime fields before dispatch.
 - **Crew bindings**
   - Version constant: `src/shared/crew.ts` `CREW_BINDING_VERSION` (3), `MAX_CREW_ROLES` (64), `MAX_CREW_ROLE_PARALLEL` (64)
@@ -368,20 +368,20 @@ back to local probes or deterministic tinted monograms when absent.
   - Mirrored copies / consumers: Excluded from import inventory by `hostImportFiles.ts`; `native/hostd/src/upgrade_backup.rs`
   - Old artifacts: New kinds are additive only if readers treat unknown kinds as absent; semantic changes bump.
 - **Server lifecycle files**
-  - Version constant: `src/server/` `SERVER_BACKUP_RECEIPT_VERSION`, `SERVER_UPGRADE_JOURNAL_VERSION`, `SERVER_UPGRADE_LOCK_VERSION` (all 1)
-  - Mirrored copies / consumers: `serverBackup.ts`, `serverUpgradeJournal.ts`, `serverUpgradeLock.ts`; `native/poracode-cli/src/standalone.rs` (`upgrade-journal.json`, `upgrade.lock`)
+  - Version constant: `formatVersion` (1) of `upgrade-journal.json`, `upgrade.lock` and `poracode-backup.json`; reader constant `SERVER_UPGRADE_JOURNAL_VERSION` in `src/server/serverUpgradeJournal.ts`
+  - Mirrored copies / consumers: Writers: `journal.blood` and `prefix_lock.blood` in `blood-helpers/poracode-cli/`, `native/hostd/src/upgrade_backup.rs`; `lib/server.cjs` reads the journal to hold admission; `native/poracode-cli/src/standalone.rs` is the reference
   - Old artifacts: Unusable or future journals fail closed; adding a journal phase requires a bump.
 - **Server install layout and doctor**
-  - Version constant: `src/server/serverInstallLayout.ts` `SERVER_INSTALL_LAYOUT_VERSION` (1); `serverDoctorTypes.ts` `SERVER_DOCTOR_REPORT_VERSION` (1)
-  - Mirrored copies / consumers: Not persisted
-  - Old artifacts: Unsupported layouts refuse startup; report consumers refuse unknown formats.
+  - Version constant: `src/server/serverInstallLayout.ts` `SERVER_INSTALL_LAYOUT_VERSION` (1)
+  - Mirrored copies / consumers: Not persisted. Upgraders of releases before 2.0.0 start `lib/server.cjs doctor --json` of the new release and refuse it unless `migrations` lists every migration of `databaseRegistry.ts` (`releaseMigrations` in `src/server/server.ts`)
+  - Old artifacts: Unsupported layouts refuse startup.
 - **Managed standalone service**
-  - Version constant: `src/server/serverServiceRegistration.ts` `SERVER_SERVICE_REGISTRATION_VERSION` (1), `SERVER_SERVICE_LAUNCHER_REGISTRATION_VERSION` (2); the native CLI's own `.native-service-v1.json` `version` (1) in `native/poracode-cli/src/service_native.rs`
-  - Mirrored copies / consumers: `serverService.ts`, `serverServiceUpgrade.ts`; normal upgrade and recovery; `native/poracode-cli/src/` service modules
+  - Version constant: `.native-service-v1.json` `version` (1) in `blood-helpers/poracode-cli/service_files.blood`; `service-registration.json` (1, 2) of the retired Node CLI
+  - Mirrored copies / consumers: Normal upgrade and recovery; the service modules of `blood-helpers/poracode-cli/`; `native/poracode-cli/src/` is the reference
   - Old artifacts: Absent retains legacy IO; closed format 1 remains unchanged; closed format 2 adds Windows launcher protocol/length/hash custody. Both bind prefix/account/profile/nonce and prepared/installed/removing state. Future bytes refuse without rewrite. Older CLIs cannot qualify registrations. The systemd definition changed (WorkingDirectory unquoted): new registrations carry the new hash, which an older CLI refuses; a prepared registration written with the quoted form stays removable via `service uninstall --recover`. Existing fenced atomic prefix lock format 1/API is reused unchanged, separate from the host kernel lease. The native CLI accepts only its own version-1 registration and refuses changed definitions.
 - **CLI install migration**
-  - Version constant: `src/server/cliInstallMigrationJournal.ts` `CLI_INSTALL_MIGRATION_VERSION` (2)
-  - Mirrored copies / consumers: Legacy and current CLI installers, service registration and profile selection
+  - Version constant: `formatVersion` (2) of the migration journal, written by the retired Node CLI
+  - Mirrored copies / consumers: `refuse_pending_migration` in `blood-helpers/poracode-cli/release.blood` refuses to change a prefix with an open one
   - Old artifacts: Format 2 pins source and destination profiles and builds. Completed format 1 remains readable; interrupted format 1, unknown and malformed records are preserved and refused. Service registration formats remain unchanged.
 - **Host review viewed marks**
   - Version constant: `native/hostd/src/native_supervisor/forges/review_store.rs` `DOCUMENT_VERSION` (1), `review-viewed-files.json`
@@ -495,8 +495,8 @@ back to local probes or deterministic tinted monograms when absent.
   - Mirrored copies / consumers: `image_store.rs`, legacy `host.imageVariant` operation
   - Old artifacts: Derived and disposable: unknown/corrupt envelopes are deleted and regenerated on demand; a format change bumps the header magic and directory name. Gap: the native `?variant=card` routes re-encode per request and do not read or write it.
 - **TUI binary download cache**
-  - Version constant: `src/shared/tuiManifest.ts` `TUI_CACHE_MARKER_VERSION` (1; `.poracode-tui.json` under `<user cache>/poracode/tui/<appVersion>/<target>/`)
-  - Mirrored copies / consumers: `src/server/cliTuiDownload.ts` reads/writes the marker after sha256-verified install
+  - Version constant: `formatVersion` in `blood-helpers/poracode-cli/tui.blood` (1; `.poracode-tui.json` under `<user cache>/poracode/tui/<appVersion>/<target>/`)
+  - Mirrored copies / consumers: The same file reads and writes the marker after sha256-verified install
   - Old artifacts: Unknown or mismatched markers and wrong-size binaries are ignored and reinstalled; the directory version scope is the app version.
 - **Browser IndexedDB caches**
   - Version constant: `src/renderer/browser/offlineThreadCache.ts` (DB version 2), `recentHistoryCache.ts` (1), `src/renderer/state/browserMetadataCacheRecords.ts` (1)
@@ -627,7 +627,7 @@ The PWA's separate localStorage cache and the publisher's feed shape are unchang
   - Old artifacts: A record pinned to a release keeps running that release after the app updates, until the environment is upgraded. Records pinned to a sent runtime (older apps, development builds) ask for an upgrade first. Machines keep older runtime folders. Change the prefix only when the installed layout changes for the same release version.
 - **Server native overlay**
   - Version constant: `scripts/prepare-server-native.mjs` `overlay.json` `formatVersion` (1)
-  - Mirrored copies / consumers: Reader `scripts/server-native-overlay.mjs`, used by `src/server/serverNativeOverlay.ts`
+  - Mirrored copies / consumers: Reader `scripts/server-native-overlay.mjs`
   - Old artifacts: The reader accepts a `targets` list or the older single-target shape.
 - **Standalone server artifact metadata**
   - Version constant: `scripts/server-artifact-metadata.mjs` `SERVER_ARTIFACT_METADATA_VERSION` (1)
@@ -638,28 +638,28 @@ The PWA's separate localStorage cache and the publisher's feed shape are unchang
   - Mirrored copies / consumers: `scripts/generate-runtime-manifest.mjs` (same constants), `packages/poracode-cli/runtime-manifest.json`, release asset `poracode-runtime-manifest.json`
   - Old artifacts: Format 2 pins one self-contained archive per target (`kind: standalone`); releases emit it from the standalone sidecars. The launcher still reads format 1 (host-Node tarball). Each launcher embeds only its own version's manifest. Future formats refuse.
 - **TUI binary distribution manifest**
-  - Version constant: `src/shared/tuiManifest.ts` `TUI_MANIFEST_FORMAT_VERSION` (1; `resources/tui/manifest.json`, `dist/tui/manifest.json`)
-  - Mirrored copies / consumers: `scripts/build-tui.mjs` generates; `assemble-server-tarball.mjs`/`prepare-desktop-cli.mjs` stage it; `src/server/cliTuiDownload.ts` reads it
+  - Version constant: `formatVersion` in `scripts/build-tui.mjs` (1; `resources/tui/manifest.json`, `dist/tui/manifest.json`)
+  - Mirrored copies / consumers: `scripts/build-tui.mjs` generates; `assemble-server-tarball.mjs`/`prepare-desktop-cli.mjs` stage it; `blood-helpers/poracode-cli/tui.blood` reads it
   - Old artifacts: The staged manifest is the download trust root; unknown formats are refused as "TUI not available" before any download. A bump needs every stager and the reader updated together.
 - **TUI launch bootstrap**
   - Version constant: `src/shared/tuiBootstrap.ts` `TUI_BOOTSTRAP_VERSION` (3; v2 adds the `auth` discriminator: `pairing` vs `session`; v3 adds optional `server` for a paired remote host)
-  - Mirrored copies / consumers: Writer `src/server/cliTui.ts` `createTuiBootstrap`; reader `tui/src/bootstrap.ts` `readTuiBootstrap`
-  - Old artifacts: CLI and TUI ship together; either side parsing the wrong version refuses (`UnsupportedTuiBootstrapVersionError`), never degrades — an unknown or future bootstrap exits code 2 before the TUI starts. `args.repositories` (`--repo`) is optional within v3: the schema is strict, so a TUI without it refuses the launch. Pre-upgrade refusal covered in `cliTui.test.ts`/`bootstrap.test.ts`.
+  - Mirrored copies / consumers: Writer `TUI_BOOTSTRAP` in `blood-helpers/poracode-cli/tui.blood`; reader `tui/src/bootstrap.ts` `readTuiBootstrap`
+  - Old artifacts: CLI and TUI ship together; either side parsing the wrong version refuses (`UnsupportedTuiBootstrapVersionError`), never degrades — an unknown or future bootstrap exits code 2 before the TUI starts. `args.repositories` (`--repo`) is optional within v3: the schema is strict, so a TUI without it refuses the launch. Pre-upgrade refusal covered in `bootstrap.test.ts`; `scripts/prepare-blood-helpers.test.mjs` compares the two constants.
 - **TUI persisted owner session**
   - Version constant: `src/shared/tuiSession.ts` `TUI_SESSION_VERSION` (1; `<profile>/tui/session.json` for the local host, `<profile>/tui/servers/<id>/session.json` per paired host; 0600; `session.lock` mutex beside each)
-  - Mirrored copies / consumers: Writer/reader `tui/src/adapter/connection.ts`; freshness reader `src/server/cliTui.ts`
-  - Old artifacts: Unknown or expired payloads are ignored → CLI falls back to a fresh pairing; never silently rewritten. Exit 77 (`TUI_REPAIR_EXIT_CODE`) triggers one re-pair + relaunch. `sessionId` mirrors the additive optional `remoteAccessTokenResultSchema.sessionId` (remote-v3 exchange response): old clients ignore it, old hosts omit it → the CLI skips the exact-id `clients-revoke`; pre-upgrade covered in `cliTui.test.ts`.
+  - Mirrored copies / consumers: Writer/reader `tui/src/adapter/connection.ts`; freshness reader `blood-helpers/poracode-cli/tui_files.blood`
+  - Old artifacts: Unknown or expired payloads are ignored → CLI falls back to a fresh pairing; never silently rewritten. Exit 77 (`TUI_REPAIR_EXIT_CODE`) triggers one re-pair + relaunch. `sessionId` mirrors the additive optional `remoteAccessTokenResultSchema.sessionId` (remote-v3 exchange response): old clients ignore it, old hosts omit it → the CLI skips the exact-id `clients-revoke`; pre-upgrade covered by the TUI comparisons of `verify_admin_cli.py`.
 - **TUI saved servers / server switch**
   - Version constant: `src/shared/tuiServers.ts` `TUI_SERVERS_VERSION` (1; `<profile>/tui/servers.json`, 0600) and `TUI_SERVER_SWITCH_VERSION` (1; `<profile>/tui/server-switch.json`, 0600)
-  - Mirrored copies / consumers: Writers: `src/server/cliTui.ts` (`--pair` saves a server) and the TUI plugin (`tui/src/plugin/servers.ts` writes a switch, exit 78 `TUI_SWITCH_SERVER_EXIT_CODE`); readers: `src/server/cliTui.ts`, `tui/src/adapter/index.ts`
-  - Old artifacts: An unknown servers version reads as empty and is never overwritten (`saveTuiServer` refuses); the switch file is consumed and deleted on read, and an invalid one ends the relaunch loop. Server ids derive from the normalized endpoint, so re-pairing replaces a slot. Covered in `tuiServers.test.ts`/`cliTui.test.ts`.
+  - Mirrored copies / consumers: Writers: `blood-helpers/poracode-cli/tui_files.blood` (`--pair` saves a server) and the TUI plugin (`tui/src/plugin/servers.ts` writes a switch, exit 78 `TUI_SWITCH_SERVER_EXIT_CODE`); readers: `tui_files.blood`, `tui/src/adapter/index.ts`
+  - Old artifacts: An unknown servers version reads as empty and is never overwritten (`saveTuiServer` refuses); the switch file is consumed and deleted on read, and an invalid one ends the relaunch loop. Server ids derive from the normalized endpoint, so re-pairing replaces a slot. Covered in `tuiServers.test.ts`.
 - **Launcher cache marker and lock**
   - Version constant: `packages/poracode-cli/lib/cache.mjs` (`.poracode-runtime.json` and lock `formatVersion` 1)
   - Mirrored copies / consumers: —
   - Old artifacts: Unknown or mismatched entries are never replaced; foreign locks are never reclaimed.
 - **Standalone runtime archive**
   - Version constant: `scripts/server-release-install.mjs` `STANDALONE_RUNTIME_FORMAT_VERSION` (2; `STANDALONE_RUNTIME_LEGACY_FORMAT_VERSION` = 1, in-archive `standalone.json`); `scripts/standalone-runtime.mjs` `STANDALONE_ARCHIVE_METADATA_VERSION` (`standalone-<target>.json` sidecar, format 1)
-  - Mirrored copies / consumers: Shipped installer, launcher `packages/poracode-cli/lib/standalone.mjs`, `src/server/serverStandaloneRuntime.ts`, `scripts/build-standalone-archive.mjs`, `scripts/verify-server-tarball-contents.mjs`, `native/poracode-cli/src/standalone.rs`, `website/public/install.sh`/`install.ps1`, release workflows
+  - Mirrored copies / consumers: Shipped installer, launcher `packages/poracode-cli/lib/standalone.mjs`, `scripts/build-standalone-archive.mjs`, `scripts/verify-server-tarball-contents.mjs`, `native/poracode-cli/src/standalone.rs`, `website/public/install.sh`/`install.ps1`, release workflows
   - Old artifacts: Additive to the prefix layout: no marker means an npm-installed release. Format 2 carries the native `poracode-cli` binary (`bin/poracode` / `bin/poracode.exe` + `bin/poracode.cmd`) with `runtime: { kind: "native", executable, sha256 }` and zero bundled Node or `node_modules/`. Format-2 readers (`server-release-install.mjs`, `packages/poracode-cli/lib/standalone.mjs`) retain pre-upgrade compatibility for valid legacy format-1 markers (`node: { version, executable: "runtime/..." }`), while unknown/future markers (`>= 3`), escaping paths, missing executables, or mismatched targets fail closed before effects. Sidecar metadata stays format 1 and accepts both format-2 `runtime.runtime.kind === "native"` and legacy format-1 `runtime.node.version`. Launcher cache markers stay format 1.
 - **Frozen stage install closure**
   - Version constant: `scripts/runtime-closure.mjs` (`pinInstalledVersions`, `generateNpmShrinkwrap`)
@@ -838,15 +838,15 @@ Custom native ACP registration uses closed local admin v16 (HOST_ADMIN_V16_VERSI
   - Old artifacts: Closed prepare/start/cancel with supervisor-minted operation IDs. Reservations exclude conflicting input/replacement until confirmed startup and runtime retirement are joined. Old supervisors reject the distinct name before effects; legacy thread schemas, hop 18, local admin v1–v13 and public routes remain unchanged. Distinct supervisor-local reserveThreadExecution uses closed THREAD_EXECUTION_RESERVATION_VERSION1 with a caller UUID and exact thread ID. Prepare/cancel reuse the execution registry and bounded completed receipts; cancel-before-prepare blocks a late duplicate within retained custody. Legacy control1 requests/results remain unchanged. Old peers reject the new name before effects; it stays outside the remote allowlist and hop18 remains compatible.
 - **Local host administration**
   - Version constant: `src/shared/hostAdminProtocol.ts` `HOST_ADMIN_VERSION` (1) and `HOST_ADMIN_V2_VERSION` to `HOST_ADMIN_V25_VERSION`; `native/hostd/src/host_admin.rs` accepts 1-25
-  - Mirrored copies / consumers: Local authenticated owner control, CLI and headless administration
+  - Mirrored copies / consumers: Local authenticated owner control, CLI and headless administration; `admin_version` in `blood-helpers/poracode-cli/owner_link.blood`, which picks the version of each command for the Blood CLI
   - Old artifacts: Closed v1–v8 schemas remain accepted unchanged. V3 guards interactive profile edits; v4 provides public inventories; v5 checks profile creation before hidden input; v6 changes saved MCP enabled state/removal; v7 adds full saved-user MCP definitions and host-revision-checked replacement; v8 adds persisted-thread metadata and confirmed runtime closure. Separate closed v9 checks MCP creation metadata/storage before hidden input; final definition writes remain v7 and recheck current state. Closed v10 adds plugin account metadata/selection/logout and saved-user MCP OAuth status/revision-checked logout; prior versions remain unchanged. Closed v11 adds controlled integration start/wait/cancel. Closed v12 adds catalog/package operations and plugin enable policy, with reviewed digest checks and public metadata format 1; earlier command schemas stay closed. Closed v13 adds bounded persisted-session snapshot start/read/cancel; v1–v12 stay closed unchanged. Replies echo the requested inner version; old/future versions refuse before effects. Outer operations/capabilities remain unchanged. Closed v14 registers/inspects local projects; v15 owns held CLI runs; v16 manages custom native ACP registration; v17 reads passive provider observations or explicitly refreshes the selected environment; v18 changes saved session metadata using confirmed closure and a fresh owner-guarded narrow write. Closed v19 prepares exact saved-session continuation; earlier v1-v18 schemas/results remain accepted unchanged and echoed by requested version. Closed v20 registers an explicit native directory and prepares run options or a task through the same owner; v1-v19 stay unchanged. Its format-1 directory selection wraps the existing project metadata and options/run result. Closed v21 opts into native run file custody with distinct project/directory/resume preparation actions; older schemas stay closed and reject before effects. Metadata-only preparation and bounded descriptor reads/copies use the existing attachment storage and prompt/history segments; output/directory formats remain 1. No public route, outer capability, settings/DB or credential-store change.
 - **Controlled CLI run output**
   - Version constant: `src/shared/contracts/hostRun.ts` `HOST_RUN_FORMAT_VERSION` (1), `HOST_RUN_TOOL_EVENT_FORMAT_VERSION` (2)
-  - Mirrored copies / consumers: Local owner, CLI stdout/automation
+  - Mirrored copies / consumers: Local owner, CLI stdout/automation; `blood-helpers/poracode-cli/run.blood`
   - Old artifacts: Closed local-admin v15 prepare/start/read/cancel; a held start request owns cancellation and joined retirement. Printed format 1 uses bounded cursor chunks and explicit replacement/completion records. Earlier admin versions, outer capabilities, public routes and credential domains remain unchanged. Exact saved-session preparation uses distinct closed admin19; start/read/cancel and printed output format1 remain admin15-compatible. It preserves the stored provider-owned session reference, configuration and metadata; unknown/future data, busy or changed selections refuse without fallback.
 - **CLI session export**
   - Version constant: `src/shared/contracts/sessionExport.ts` `SESSION_EXPORT_FORMAT_VERSION` (1)
-  - Mirrored copies / consumers: `native/hostdb-writer/src/export_session.rs` (`--export-session`), `src/server/sessionExportProtocol.ts`, local admin v13 and exported JSON
+  - Mirrored copies / consumers: `native/hostdb-writer/src/export_session.rs` (`--export-session`), `blood-helpers/poracode-cli/session_export.blood`, local admin v13 and exported JSON
   - Old artifacts: Exported JSON format 1 contains one committed persisted-thread snapshot. The export child reports progress as unversioned JSON lines. CLI verifies bounded chunk identities, offsets and SHA256 before exclusive file publication. No import, DB/settings or public remote change.
 - **CLI guided MCP creation preflight**
   - Version constant: `src/shared/hostAdminProtocol.ts` `HOST_ADMIN_INVENTORY_FORMAT_VERSION` (1), `hostAdminMcpCreationCheckSchema`
@@ -857,25 +857,29 @@ Custom native ACP registration uses closed local admin v16 (HOST_ADMIN_V16_VERSI
   - Mirrored copies / consumers: Local admin v8, `sessions list/inspect/stop --json`
   - Old artifacts: Format 1 bodies use persisted-profile scope, curated metadata, opaque existing database cursors and explicit confirmed retirement. Private configuration/provider session identities, future bodies and mismatched selected IDs refuse rather than being printed. History and database schemas remain unchanged.
 - **CLI resolved launch configuration**
-  - Version constant: `src/server/cliConfigure.ts` `CLI_EFFECTIVE_CONFIG_VERSION` (1)
+  - Version constant: `formatVersion` in `blood-helpers/poracode-cli/configure.blood` (2; the retired Node CLI printed 1, without the source `settings`)
   - Mirrored copies / consumers: `configure --effective --json`, operator scripts
   - Old artifacts: New format 1 view; scripts check its formatVersion. Saved configuration, existing --show and local-admin request versions remain unchanged.
 - **CLI detailed running-owner status**
-  - Version constant: `src/server/cliStatus.ts` `CLI_STATUS_DETAILS_FORMAT_VERSION` (1)
+  - Version constant: `formatVersion` in `blood-helpers/poracode-cli/owner_details.blood` (1)
   - Mirrored copies / consumers: `status --details --json`, operator scripts
   - Old artifacts: New format 1 / running-owner view uses existing authenticated describe/status with captured expectedGeneration. Basic status JSON stays unchanged; unsupported owners refuse the detailed operation. No host-control operation, capability or wire version changes.
 - **CLI shell completion**
   - Version constant: `packages/poracode-cli/lib/completion.mjs` `CLI_COMPLETION_VERSION` (1)
   - Mirrored copies / consumers: Launcher and bundled server, generated Bash/Zsh/Fish/PowerShell scripts, `completion --json`
   - Old artifacts: Closed query/catalog version 1 is independent of host administration. Scripts validate the response header; unknown query versions refuse before runtime/profile/owner effects. Query words are data, not CLI operations. Both entrypoints use the same source; script versions derive from the constant.
-- **Desktop CLI bootstrap**
-  - Version constant: `packages/poracode-cli/lib/desktopBundle.mjs` `DESKTOP_CLI_BOOTSTRAP_VERSION` (1), mirrored by `src/server/cli.ts` `DESKTOP_CLI_INTEGRATION_VERSION` (1) and `desktopBundle.d.mts`
-  - Mirrored copies / consumers: `scripts/prepare-desktop-cli.mjs`, packaged `desktop-cli/manifest.json`, generated command and bootstrap, private in-process `runDesktopCli` entry
-  - Old artifacts: New closed format 1 binds channel, command, app/Electron versions, selected executable and hashed first-party files. Its prospective command policy is poracode for Stable and poracode-next for Nightly; mismatched names refuse without rewriting old metadata. Profile namespaces stay unchanged. Unsupported/mixed/future metadata or entry versions refuse before delegation; no runtime download fallback. Verified code is retained through an in-process Node loader for lazy imports; the entry retains the verified build identity without serializing it into env or IPC. Existing prefix layout 1, host-control/admin protocols and native-service registration remain unchanged. PATH registration is separate.
+- **Desktop CLI package manifest**
+  - Version constant: `packages/poracode-cli/lib/desktopBundle.mjs` `DESKTOP_CLI_MANIFEST_VERSION` (2), mirrored by `blood-helpers/poracode-cli/desktop.blood` `DESKTOP_MANIFEST` and `desktopBundle.d.mts`
+  - Mirrored copies / consumers: Writer `scripts/prepare-desktop-cli.mjs` (packaged `desktop-cli/manifest.json` and launcher, marker `poracode-desktop-cli-v2`); readers are the native program, `src/main/desktopCliRegistration.ts`, `build/after-pack.cjs`, `build/linux-cli.cjs` and `scripts/qualify-desktop-launch.mjs`
+  - Old artifacts: Format 2 starts the native program `cli/<target>/poracode-cli[.exe]` (`runtime: "native"`). Format 1 started Electron as Node with `bootstrap.mjs` and `app.asar/dist/cli-runtime`; packages no longer contain these. The manifest, the launcher and the program ship in one package and are replaced together, so there is no migration: the native program, registration and qualification refuse another format. `files` lists only the launcher, because signing changes the program after staging. Command names and profiles are unchanged. Pre-upgrade refusal covered in `prepare-desktop-cli.test.mjs`.
+- **AppImage command entry**
+  - Version constant: Markers `poracode-appimage-cli-v2` (`src/main/desktopCliAppImage.ts`) and `poracode-appimage-cli-entry-v2` (`build/linux-cli.cjs`)
+  - Mirrored copies / consumers: The registered shim sets `PORACODE_APPIMAGE_CLI=1`; AppRun removes it and starts the native program of the fresh mount
+  - Old artifacts: AppRun has no general `ELECTRON_RUN_AS_NODE` entry any more. It still accepts the exact shape of the v1 shim (`-e <bootstrap> -- poracode ...`), because the image can be updated before the desktop app starts and replaces that shim. A v2 shim with an older image (a downgrade) opens the desktop app instead of the command. Covered in `desktopCliAppImage.test.ts`.
 - **Desktop CLI command registration**
   - Version constant: `src/main/desktopCliRegistration.ts` `DESKTOP_CLI_REGISTRATION_VERSION` (1), `build/desktop-cli.nsh` `PORACODE_CLI_REGISTRATION_VERSION` (1)
-  - Mirrored copies / consumers: macOS OS-local JSON under appData; Windows registry32 `HKCU\Software\Poracode\DesktopCli\<channel>\Registration`; staged NSIS channel/command/hash constants
-  - Old artifacts: Separate closed OS format 1 readers record binding custody, installation UUID and native account. macOS records uid, selected executable, launcher path/hash and symlink. Windows records SID, prepared/installed/removing state, selected prefix/command/hash, whether the PATH entry was added and the original value kind/presence. Future/foreign/partial layouts refuse; removals preserve unrelated bytes. No host-profile/service/credential format changes.
+  - Mirrored copies / consumers: macOS/Linux OS-local JSON under appData; Windows registry32 `HKCU\Software\Poracode\DesktopCli\<channel>\Registration`; staged NSIS channel/command/hash constants
+  - Old artifacts: Separate closed OS format 1 readers record binding custody, installation UUID and native account. macOS and Linux record uid, selected executable, launcher path/hash and symlink. Windows records SID, prepared/installed/removing state, selected prefix/command/hash, whether the PATH entry was added and the original value kind/presence. Future/foreign/partial layouts refuse; removals preserve unrelated bytes. No host-profile/service/credential format changes. Launcher v2 keeps format 1: ownership is the record, never the marker in the launcher. The link (macOS, deb, pacman) and the PATH entry (Windows) point at the same path as before, and the recorded digest is refreshed. An AppImage shim is replaced when its bytes match the record; edited bytes are preserved. Pre-upgrade cases are in `desktopCliRegistration.test.ts` and `scripts/fixtures/desktop-cli-registration.nsi`.
 - **CLI public inventories**
   - Version constant: `src/shared/hostAdminProtocol.ts` `HOST_ADMIN_INVENTORY_FORMAT_VERSION` (1)
   - Mirrored copies / consumers: Local admin projections, `plugins list/refresh --json`, `mcp list/inspect --json`, `providers drivers --json`
@@ -979,10 +983,6 @@ Custom native ACP registration uses closed local admin v16 (HOST_ADMIN_V16_VERSI
   - Version constant: `patches/*.patch`
   - Mirrored copies / consumers: Every bundle that inlines the dependency
   - Old artifacts: Requalify patches on upgrade; check capability markers before relying on patched behavior.
-- **macOS service query**
-  - Version constant: `src/server/macosServiceManager.ts` `MACOS_SERVICE_QUERY_VERSION` (1)
-  - Mirrored copies / consumers: Bundled scripting-bridge query and strict local reader
-  - Old artifacts: Closed reply version 1; unsupported API responses refuse before effects. No independent helper is deployed. Existing registration-v1 launchd fields remain unchanged; older CLIs refuse darwin before effects.
 - **Windows server launcher**
   - Version constant: `src/shared/contracts/serverServiceLauncher.ts` `SERVICE_LAUNCHER_VERSION`, `SERVICE_LAUNCHER_PROTOCOL_VERSION` (1), `SERVICE_LAUNCHER_MANIFEST_VERSION` (1)
   - Mirrored copies / consumers: `native/server-service-launcher/main.rs` `HELPER_VERSION` (`1.0.0`) and `--run-v1`; builder, tarball staging and local service artifact reader
@@ -1011,10 +1011,10 @@ Custom native ACP registration uses closed local admin v16 (HOST_ADMIN_V16_VERSI
   - Version constant: `native/relay-server/src/protocol.rs` `PROTOCOL_VERSION` (`3`), `src/shared/remote/relayProtocol.ts` `PORACODE_RELAY_PROTOCOL_VERSION` (`3`), crate `0.1.0`
   - Mirrored copies / consumers: `scripts/prepare-relay.mjs`, `resources/relay/<target>/poracode-relay`
   - Old artifacts: `PORACODE_RELAY_USE_NODE` and `relay.cjs` are deleted; relay startup requires `poracode-relay --serve` and refuses mismatched versions.
-- **Native CLI (`poracode-cli`)**
-  - Version constant: `native/poracode-cli/src/hello.rs` `PROTOCOL_VERSION` (1), `backup.rs` `BACKUP_MANIFEST_VERSION` (1), `status.rs` `OWNER_JSON_FORMAT_VERSION` (1), workspace `0.1.0`
-  - Mirrored copies / consumers: `scripts/prepare-cli.mjs`, `resources/cli/<target>/poracode-cli`, `packages/poracode-cli`
-  - Old artifacts: Staging checks `--hello` (`protocolVersion` 1, workspace version). Unknown backup/owner manifest versions refuse before effects.
+- **CLI (`poracode-cli`)**
+  - Version constant: `blood-helpers/poracode-cli/usage.blood` `PROTOCOL_VERSION` (1) and `HELPER_VERSION` (0.1.0); `backup.blood` writes manifest version 1; `status.blood` reads owner format 1
+  - Mirrored copies / consumers: `scripts/prepare-cli.mjs`, `resources/cli/<target>/poracode-cli`, `packages/poracode-cli`; `native/poracode-cli/src/hello.rs`, the Rust reference that is not packaged. It reads and writes the same upgrade journal, install lock, service records and settings as earlier Rust releases, so a change of one of those formats needs a plan for both directions of an upgrade.
+  - Old artifacts: Staging checks `--hello` (`protocolVersion` 1, workspace version). Unknown backup/owner manifest versions refuse before effects. A Rust release updates to a Blood one with its own updater. `serve` passes `--build-version` alone, because earlier releases recognize a directly started owner by its other build fields. A service that the server CLI in Node registered (`service-registration.json`) is not taken over; `doctor` says how to remove it.
 
 ### Test and QA formats
 
@@ -1027,8 +1027,8 @@ Older initialize payloads without the grant retain their previous behavior.
 This additive opt-in does not change the hop envelope, existing local-admin
 unions, host-control/discovery versions, capabilities, or public remote routes.
 
-The local `logs --json` diagnostic stream uses `CLI_LOGS_FORMAT_VERSION = 1`
-in `src/server/cliLogs.ts`: NDJSON `{formatVersion, view:"local-log", kind,
+The local `logs --json` diagnostic stream uses `formatVersion` 1
+in `blood-helpers/poracode-cli/logs.blood`: NDJSON `{formatVersion, view:"local-log", kind,
 text}`. It does not alter log-file storage, local host administration, or any
 public transport. Completion query v1 retains its existing shape; the new
 static command/flag candidates are valid for existing consumers.
@@ -1046,7 +1046,7 @@ static command/flag candidates are valid for existing consumers.
   - Mirrored copies / consumers: Evidence comparisons
   - Old artifacts: Compare evidence only within the same version.
 
-Passive provider inventory uses closed local admin v17 (HOST_ADMIN_V17_VERSION in src/shared/hostAdminProtocol.ts), with JSON formatVersion1 in src/shared/contracts/hostProviderInventory.ts. Prior admin1–16 requests/results remain unchanged, including v1 discovery; old/future versions refuse without fallback. The owner reads the saved-status cache (see Agent-status cache). Cached observations never authorize account operations; explicit refresh retains the existing supervisor path and refuses a known future cache before discovery. No outer operation/capability, public remote, supervisor IPC, DB/settings or credential-store change.
+Passive provider inventory uses closed local admin v17 (HOST_ADMIN_V17_VERSION in src/shared/hostAdminProtocol.ts), with JSON formatVersion1 in `native/hostd/src/host_admin/`. Prior admin1–16 requests/results remain unchanged, including v1 discovery; old/future versions refuse without fallback. The owner reads the saved-status cache (see Agent-status cache). Cached observations never authorize account operations; explicit refresh retains the existing supervisor path and refuses a known future cache before discovery. No outer operation/capability, public remote, supervisor IPC, DB/settings or credential-store change.
 
 ### Retired Phase 5 storage shadow and writer probe (history)
 

@@ -1,0 +1,156 @@
+namespace poracode_cli
+
+pub fn image_of(pid: u32) -> Option<str> needs { Os } {
+    let out = Vec.filled<u8>(98304, 0)
+    let count = Os.image(pid, mut out.slice_mut(0, 98304))
+    if count <= 0 { return .None }
+    let path = std.text.from_utf8_slice(out[0..count.to_u64()]) catch { std.Malformed { .. } => return .None }
+    try canonical(path)
+}
+
+// Whether a process runs this program, and on Linux whether it serves without
+// a desktop.
+pub fn owner_runs(pid: u32, expected: str) -> bool needs { Os } {
+    let own = image_of(pid)
+    let wanted: Option<str> = try canonical(expected)
+    if own.is_none() || own != wanted { return false }
+    if !(std.os.target() is .Linux) { return true }
+    let line = read_file("/proc/$pid/cmdline") catch { Fault { .. } => return false }
+    let serves = false
+    for arg in std.text.from_utf8_lossy(line).split("\0") {
+        if arg == "--desktop-ipc" { return false }
+        if arg == "--serve" { serves = true }
+    }
+    serves
+}
+
+// The record of an owner disappears before its database lease ends, so wait
+// for the process itself.
+pub fn wait_for_retirement(pid: u32, wait_ms: u64) needs { Os } fails { Failure } {
+    if macos() && (pid <= 1 || pid > 2147483647) { fail Failure { text: "Invalid host process ID." } }
+    match Os.retired(pid, wait_ms) {
+        0 => {},
+        2 => fail Failure { text: "Cannot observe host exit." },
+        _ => fail Failure { text: "Host exit was not confirmed." }
+    }
+}
+
+priv fn owner_ready(root: str, control: bool) -> Option<OwnerStatus> needs { Os, oscrypto.Native } {
+    let owner = inspect(root)
+    if owner.owner == .Live && (!control || is_file(join(root, "host-control.json"))) { .Some(owner) } else { .None }
+}
+
+// Wait for a live owner, and with `control` for its control endpoint. The
+// folder is watched before the first look, so that no change is missed. A
+// look four times a second covers file systems without notifications.
+pub fn wait_for_owner(root: str, wait_ms: u64, control: bool) -> Option<OwnerStatus> needs { Os, oscrypto.Native, std.sys.Clock } {
+    let deadline = wire.milliseconds() + wait_ms
+    let watch = Os.watch_open(root)
+    let found: Option<OwnerStatus> = .None
+    loop {
+        found = owner_ready(root, control)
+        let left = deadline.saturating_sub(wire.milliseconds())
+        if found.is_some() || left == 0 { break }
+        let pause = std.num.min(left, 250)
+        if watch >= 0 { let _ = Os.watch_wait(watch, pause.to_u32()) } else { sleep_ms(pause) }
+    }
+    if watch >= 0 { let _ = Os.watch_close(watch) }
+    found
+}
+
+// The process of a host that has just started, which must run this program.
+pub fn started_owner(root: str, hostd: str) -> u32 needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } {
+    let owner = need(wait_for_owner(root, 15000, true), "Upgraded host did not publish its control endpoint.")?
+    let pid = need(owner.pid, "Missing upgraded host PID.")?
+    if !owner_runs(pid, hostd) { fail Failure { text: "The replacement host is outside the staged release." } }
+    pid
+}
+
+pub fn wait_for_started_host(root: str, hostd: str) needs { Sys } fails { Failure } {
+    let deadline = wire.milliseconds() + 15000
+    let pid = started_owner(root, hostd)?
+    let generation = owner_generation(root, pid)?
+    // The endpoint is published just before it listens. Ask for this
+    // generation, and never try an arbitrary open port.
+    let pause: u64 = 50
+    loop {
+        let reply = told(try capture(background(hostd, ["--ssh-owner-status", "--root", root.clone()])))?
+        let same = false
+        let listens = false
+        for line in reply.text().lines() {
+            if line == "generation=$generation" { same = true }
+            if line.starts_with("port=") && (unsigned(line[5..line.len()].clone(), 65535) ?? 0) > 0 { listens = true }
+        }
+        if reply.exit.ok() && same && listens { return }
+        let now = owner_generation(root, pid) ?? ""
+        if now != generation { fail Failure { text: "The replacement host exited or changed during startup." } }
+        let left = deadline.saturating_sub(wire.milliseconds())
+        if left == 0 { fail Failure { text: "The upgraded host did not become ready." } }
+        sleep_ms(std.num.min(left, pause))
+        pause = std.num.min(pause * 2, 1000)
+    }
+}
+
+priv fn resolve_hostd() -> str needs { Os, std.sys.Env } fails { Failure } {
+    let spec = hostd_spec()
+    need(resolve_helper(spec, resource_roots(.None)), "hostd binary was not found; set ${spec.env} or stage resources/${spec.resource}/<target>/${spec.name}")?
+}
+
+// Ask the host program. A refusal shows its own words and ends with its code.
+priv fn ask_host(move args: Vec<str>, refusal: str) -> Result<Output, i64> needs { Os, std.sys.Env, std.sys.Clock } {
+    let hostd = resolve_hostd() catch { Failure { text } => { warn(text); return .Err(1) } }
+    let output = capture(background(hostd, args)) catch { e => { warn("could not run $hostd: ${e.show()}"); return .Err(1) } }
+    if output.exit.ok() { return .Ok(output) }
+    let reason = wire.trim(output.error_text()).to_owned()
+    if reason.is_empty() { warn(refusal) } else { warn_text("$reason\n") }
+    .Err(output.exit.code_or(1))
+}
+
+pub fn run_pair(options: PairOptions) -> i64 needs { Sys } {
+    let args: Vec<str> = ["--ssh-pair", "--root", (options.root ?? default_host_root()).clone()]
+    add(mut args, "--scope", options.scope)
+    let output = match move ask_host(args, "pairing request failed") { .Ok(output) => output, .Err(code) => return code }
+    let reply = parse(output.out) catch { Failure { text } => { warn("invalid pairing response: $text"); return 1 } }
+    if options.json { say_line(reply.compact()); return 0 }
+    let .Some(url) = reply.text("pairingUrl") else { warn("pairing response missing pairingUrl"); return 1 }
+    say_line(url)
+    0
+}
+
+// The generation of the owner, if this process is the owner or started it. A
+// launcher knows the `serve` process and not the host inside it.
+priv fn owner_started_by(root: str, pid: u32) -> str needs { Os, oscrypto.Native } fails { Failure } {
+    let refusal = "the running owner is not the expected child process; refusing to stop it"
+    let owner = need(inspect(root).pid, refusal)?
+    if owner != pid && parent_pid(owner) != Option.Some(pid) { fail Failure { text: refusal } }
+    owner_generation(root, owner)?
+}
+
+// The host may drain for two minutes, which is the longest that it can be told.
+priv const DRAIN_LIMIT: u64 = 130000
+
+priv fn stopped_in_time(root: str, pid: Option<u32>) -> bool needs { Os, oscrypto.Native, std.sys.Clock } {
+    let deadline = wire.milliseconds() + DRAIN_LIMIT
+    loop {
+        let now = inspect(root)
+        if now.owner != .Live || now.pid != pid { return true }
+        if wire.milliseconds() >= deadline { return false }
+        sleep_ms(20)
+    }
+}
+
+pub fn run_stop(options: StopOptions) -> i64 needs { Sys } {
+    let root = options.root ?? default_host_root()
+    let args: Vec<str> = ["--host-stop", "--root", root.clone()]
+    if options.if_pid is .Some(pid) {
+        let generation = owner_started_by(root, pid) catch { Failure { text } => { warn(text); return 1 } }
+        add(mut args, "--owner-generation", .Some(generation))
+    }
+    let before = inspect(root)
+    let output = match move ask_host(args, "stop request failed") { .Ok(output) => output, .Err(code) => return code }
+    // The host answers as soon as it accepts. It still has to finish its work.
+    if before.owner == .Live && !stopped_in_time(root, before.pid) { warn("the server accepted the request but still runs; check poracode status"); return 1 }
+    let reply = wire.trim(output.text()).to_owned()
+    say_line(if reply.is_empty() { "stopped" } else { reply })
+    0
+}

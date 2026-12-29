@@ -40,6 +40,7 @@ import { isWindowsGuiExecutable } from "../src/shared/windowsGuiExecutable.ts";
 import { gitSha, isMain } from "./lib/native-helper-prepare.mjs";
 import { hello as verifyExecdHello } from "./prepare-execd.mjs";
 import { spec as chrome } from "./prepare-chrome-native-host.mjs";
+import { spec as cli } from "./prepare-cli.mjs";
 import { spec as computerUse } from "./prepare-computer-use-helper.mjs";
 import { spec as credstore } from "./prepare-credstore.mjs";
 import { spec as git } from "./prepare-git-helper.mjs";
@@ -86,7 +87,7 @@ const specs = {
     ...computerUse,
     verifyManifest(manifest, version) {
       computerUse.verifyManifest(manifest, version);
-      assert.equal(manifest.helperVersion, readHelperCrateVersion(computerUse));
+      assert.equal(manifest.helperVersion, crateVersion(computerUse.crateRoot));
       assert.equal(manifest.minClientProtocolVersion, 1);
     },
     validateHello(hello, path, version) {
@@ -109,6 +110,7 @@ const specs = {
   "usage-scanner": usage,
   hook,
   "chrome-native-host": chrome,
+  cli,
   "hostdb-writer": hostdb,
   wslfs: wslSpec("wslfs", "WSLFS_PROTOCOL_VERSION"),
   wslexec: wslSpec("wslexec", "WSLEXEC_PROTOCOL_VERSION"),
@@ -133,9 +135,14 @@ export const pinnedManifests = {
 const hostArches = process.platform === "darwin" ? ["arm64", "x64"] : [process.arch];
 const destination = join(repoRoot, "resources/blood-helpers");
 
-function readHelperCrateVersion(spec) {
-  const crate = readFileSync(join(spec.crateRoot, "Cargo.toml"), "utf8");
-  return /^version\s*=\s*"([^"]+)"/mu.exec(crate)?.[1];
+/** The version of a crate, which can inherit the one of the workspace. */
+function crateVersion(crateRoot) {
+  const own = /^version(?:\s*=\s*"([^"]+)"|\.workspace\s*=\s*true$)/mu;
+  const found = own.exec(readFileSync(join(crateRoot, "Cargo.toml"), "utf8"));
+  if (found?.[1]) return found[1];
+  assert(found, "Missing version of " + crateRoot);
+  const workspace = readFileSync(join(repoRoot, "native/Cargo.toml"), "utf8");
+  return /^\[workspace\.package\]\r?\n(?:[^[]*\n)?version\s*=\s*"([^"]+)"/mu.exec(workspace)?.[1];
 }
 
 export function validateBloodHello(slot, hello, path, platform, arch) {
@@ -147,7 +154,7 @@ export function validateBloodHello(slot, hello, path, platform, arch) {
     assert.equal(hello.platform, platform);
     assert.equal(hello.arch, arch);
   }
-  assert.equal(hello.helperVersion, readHelperCrateVersion(spec));
+  assert.equal(hello.helperVersion, crateVersion(spec.crateRoot));
   return spec.manifestFields(hello, version);
 }
 
@@ -268,7 +275,7 @@ export function publishBlood(resources, stage) {
   }
 }
 
-function assemble(root) {
+function assembleBlood(root, entries) {
   const platform = process.platform;
   const mac = platform === "darwin";
   const bin = join(source, "bin", mac ? "darwin-universal" : "");
@@ -280,7 +287,7 @@ function assemble(root) {
       { cwd: join(source, "scripts"), encoding: "utf8" },
     ).trim();
   const stamp = { builtAt: new Date().toISOString(), gitSha: gitSha(repoRoot) };
-  for (const entry of blood.layout(platform, hostArches)) {
+  for (const entry of entries) {
     const { slot, dir, pinned, files } = entry;
     const original = join(bin, "poracode-" + slot + suffix);
     assert(lstatSync(original).isFile(), "Expected a regular Blood binary");
@@ -330,9 +337,8 @@ function assemble(root) {
 
 export function checkBlood(root, platform, arches) {
   const paths = blood.verifyBlood(root, platform, arches);
-  execdResource(join(root, "execd"));
-  const wsl = platform === "win32" && blood.hasWsl(root);
-  for (const { slot, dir, pinned, files } of blood.layout(platform, arches, wsl)) {
+  for (const { slot, dir, pinned, files } of blood.contents(root, platform, arches)) {
+    if (slot === "execd") execdResource(join(root, dir));
     // Both readers check the strict manifest, the digest and the GUI format.
     if (slot === "service-launcher") readServiceLauncherArtifact(join(root, dir), "win32-x64");
     if (slot === "pty-job-owner") readPtyJobOwnerArtifact(join(root, dir), "win32-x64");
@@ -376,6 +382,8 @@ if (isMain(import.meta.url)) {
     );
   } else if (args[0] === "--check-host") {
     checkHostSelection(resolve(args[1]));
+  } else if (args[0] === "--cli-to") {
+    assembleBlood(resolve(args[1]), blood.cliLayout(process.platform, hostArches));
   } else if (blood.includeBlood(process.env, process.platform, process.arch)) {
     if (!args.length) {
       execFileSync(
@@ -389,7 +397,12 @@ if (isMain(import.meta.url)) {
         { cwd: repoRoot, stdio: "inherit" },
       );
     } else assert.deepEqual(args, ["--from-bin"]);
-    publishBlood(join(repoRoot, "resources"), assemble);
+    publishBlood(join(repoRoot, "resources"), (root) =>
+      assembleBlood(root, [
+        ...blood.layout(process.platform, hostArches),
+        ...blood.cliLayout(process.platform, hostArches),
+      ]),
+    );
     console.log("Verified Blood helpers in " + destination);
   }
 }

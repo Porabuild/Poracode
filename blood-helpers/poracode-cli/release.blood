@@ -1,0 +1,141 @@
+namespace poracode_cli
+
+// The prefix above an installed release, `<prefix>/releases/<id>`.
+pub fn installed_prefix(release: str) -> Option<str> {
+    let releases = parent(release)?
+    if named(releases, "releases") { parent(releases) } else { .None }
+}
+
+// Whether a folder is directly among the releases of a prefix.
+pub fn release_in(prefix: str, release: str) -> bool { same_path(parent(release) ?? "", join(prefix, "releases")) }
+
+pub fn resolve_install_prefix(explicit: Option<str>) -> str needs { Os } fails { Failure } {
+    if explicit is .Some(prefix) { return against_current(prefix) }
+    if release_root() is .Some(release) { return installed_prefix(release) ?? release }
+    let folder = need(program_folder(), "Could not determine the install prefix; pass --prefix <dir>.")?
+    let release = need(parent(folder), "Could not determine the install prefix; pass --prefix <dir>.")?
+    if installed_prefix(release) is .Some(prefix) { return prefix }
+    if parent(release) is .Some(above) {
+        if exists(join(above, "current")) || is_folder(join(above, "releases")) { return above }
+    }
+    release
+}
+
+pub fn current_release(prefix: str) -> Option<str> needs { Os } fails { Failure } {
+    let link = join(prefix, "current")
+    let _ = entry(link) catch { e => { if e.missing() { return .None }; fail Failure { text: "Cannot inspect current release: ${e.show()}" } } }
+    let current = told(try canonical_plain(link))?
+    if !is_folder(current) || !release_in(prefix, current) { fail Failure { text: "The current release is outside the selected prefix." } }
+    .Some(current)
+}
+
+pub fn same_release(a: Option<str>, b: Option<str>) -> bool {
+    match (a, b) { (.Some(x), .Some(y)) => same_path(x, y), (.None, .None) => true, _ => false }
+}
+
+priv fn executable(facts: Facts) -> bool { windows() || facts.mode & 0o111 != 0 }
+
+pub fn release_hostd(release: str) -> str needs { Os } fails { Failure } {
+    let hostd = need(find_staged(hostd_spec(), [join(release, "resources")]), "The release has no hostd helper.")?
+    let outer = told(try canonical(release))?
+    let inner = told(try canonical(hostd))?
+    if !within(inner, outer) || told(try entry(hostd))?.kind == .Link { fail Failure { text: "The hostd helper is outside the release or aliased." } }
+    if !executable(told(try target(hostd))?) { fail Failure { text: "The hostd helper is not executable." } }
+    hostd
+}
+
+// The launcher that a release starts with: its CLI, or the host without one.
+pub fn staged_launcher(release: str) -> str needs { Os } fails { Failure } {
+    let launcher = join(join(release, "bin"), binary_name("poracode"))
+    if windows() && !is_file(launcher) { launcher = join(join(release, "bin"), "poracode.cmd") }
+    let facts = entry(launcher) catch { e => { if e.missing() { return release_hostd(release)? }; fail Failure { text: e.show() } } }
+    let outer = told(try canonical(release))?
+    let inner = told(try canonical(launcher))?
+    if facts.kind != .File || !within(inner, outer) { fail Failure { text: "The staged CLI launcher is not a regular file within the release." } }
+    if !executable(facts) { fail Failure { text: "The staged CLI launcher is not executable." } }
+    launcher
+}
+
+pub fn file_digest(path: str) -> str needs { Os, oscrypto.Native } fails { Failure } { told(try hash_file(path))? }
+
+pub fn refuse_pending_migration(prefix: str) needs { Os } fails { Failure } {
+    for name in ["legacy-install-migration.json", "service-profile-migration.json", ".legacy-migration"] {
+        if present(join(prefix, name))? { fail Failure { text: "Resolve the pending install migration before upgrading." } }
+    }
+}
+
+// Point `current` at another release. The old link stays valid until the new
+// one takes its place.
+pub fn swap_current_link(prefix: str, id: str, release: str) needs { Os } fails { Failure } {
+    if windows() { swap_junction(prefix, id, release)?; return }
+    let link = join(prefix, "current")
+    let temporary = join(prefix, ".current.tmp.${Os.own_pid()}")
+    told_as(try release_link(join("releases", id), temporary), "could not create current symlink")?
+    let renamed = try rename(temporary, link)
+    if renamed is .Err(_) { drop_file(temporary) }
+    told_as(move renamed, "could not replace $link")?
+}
+
+pub fn junction(facts: Facts) -> bool { facts.attributes & 0x400 != 0 }
+
+priv fn swap_junction(prefix: str, id: str, release: str) needs { Os } fails { Failure } {
+    let link = join(prefix, "current")
+    let had = false
+    match try entry(link) {
+        .Ok(facts) => { if !junction(facts) { fail Failure { text: "The current release is not a junction." } }; had = true },
+        .Err(e) => { if !e.missing() { fail Failure { text: e.show() } } }
+    }
+    let next = join(prefix, ".current.next-$id")
+    let previous = join(prefix, ".current.previous-$id")
+    told_as(try release_link(release, next), "could not create current junction")?
+    if had {
+        let kept = try rename(link, previous)
+        if kept is .Err(_) { drop_folder(next) }
+        told_as(move kept, "could not retain current junction")?
+    }
+    if (try rename(next, link)) is .Err(e) {
+        drop_folder(next)
+        if had && (try rename(previous, link)) is .Err(restore) { fail Failure { text: "could not switch release: ${e.show()}; could not restore $previous: ${restore.show()}" } }
+        fail Failure { text: "could not switch release: ${e.show()}" }
+    }
+    if had { drop_folder(previous) }
+}
+
+// Bring back a link that a failed switch left missing, without replacing
+// anything that appeared in its place.
+pub fn restore_previous_link(lock: PrefixLock, prefix: str, link: str, previous: Option<str>) needs { Os } fails { Failure } {
+    lock.check()?
+    let .Some(release) = previous else { return }
+    let found = try entry(link)
+    let gone = if found is .Err(e) { e.missing() } else { false }
+    if !gone { return }
+    let physical = try canonical_plain(release)
+    let kept = if physical is .Ok(path) { same_path(path, release) } else { false }
+    if !kept || !release_in(prefix, release) { fail Failure { text: "The previous release is no longer within this prefix." } }
+    told(try release_link(release, link))?
+}
+
+// Repair the only state between the two renames of a switch on Windows. No
+// new release can have started through a link that did not exist.
+pub fn repair_interrupted_junction(lock: PrefixLock, prefix: str, id: str, journal: Json, previous: str, release: str) needs { Os } fails { Failure } {
+    let saved = join(prefix, ".current.previous-$id")
+    let next = join(prefix, ".current.next-$id")
+    if !release_in(prefix, previous) || same_path(previous, release) { fail Failure { text: "Invalid previous release in interrupted junction switch." } }
+    for (link, wanted) in [(saved.clone(), previous.clone()), (next.clone(), release.clone())] {
+        if !junction(told(try entry(link))?) || !is_folder(wanted) || !same_path(canonical_install_path(link)?, wanted) {
+            fail Failure { text: "The interrupted release junctions no longer match the journal." }
+        }
+    }
+    check_recovery_state(lock, prefix, .None, journal)?
+    restore_previous_link(lock, prefix, join(prefix, "current"), .Some(previous.clone()))?
+    check_recovery_state(lock, prefix, .Some(previous.clone()), journal)?
+    drop_folder(saved)
+    drop_folder(next)
+}
+
+pub fn check_recovery_state(lock: PrefixLock, prefix: str, current: Option<str>, journal: Json) needs { Os } fails { Failure } {
+    lock.check()?
+    let found = read_upgrade_journal(prefix)?
+    let unchanged = if found is .Some(now) { now.same(journal) } else { false }
+    if !same_release(current_release(prefix)?, current) || !unchanged { fail Failure { text: "The upgrade journal or current release changed during recovery." } }
+}

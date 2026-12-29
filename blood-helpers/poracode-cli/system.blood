@@ -1,0 +1,361 @@
+namespace poracode_cli
+
+// A call answers zero or more, or the negated error number of the system.
+pub extern service Os {
+    fn begin() -> i64 = "pc_cli_start"
+    fn error_text(code: i64, mut out: [u8]) -> i64 = "pc_cli_error_text"
+    fn stat(path: [u8], follow: u8, mut facts: [i64]) -> i64 = "pc_cli_stat"
+    fn file_stat(file: i64, mut facts: [i64]) -> i64 = "pc_cli_file_stat"
+    fn open(path: [u8], how: u32, mode: u32) -> i64 = "pc_cli_open"
+    fn read(file: i64, mut out: [u8]) -> i64 = "pc_cli_read"
+    fn write(file: i64, data: [u8]) -> i64 = "pc_cli_write"
+    fn seek(file: i64, at: u64) -> i64 = "pc_cli_seek"
+    fn sync(file: i64) -> i64 = "pc_cli_sync"
+    fn close(file: i64) -> i64 = "pc_cli_close"
+    fn canonical(path: [u8], mut out: [u8]) -> i64 = "pc_cli_canonical"
+    fn link_target(path: [u8], mut out: [u8]) -> i64 = "pc_cli_link_target"
+    fn current_folder(mut out: [u8]) -> i64 = "pc_cli_current_folder"
+    fn program(mut out: [u8]) -> i64 = "pc_cli_program"
+    fn make_folder(path: [u8], mode: u32) -> i64 = "pc_cli_make_folder"
+    fn remove(path: [u8], folder: u8) -> i64 = "pc_cli_remove"
+    fn remove_tree(path: [u8]) -> i64 = "pc_cli_remove_tree"
+    fn rename(from: [u8], to: [u8], replace: u8) -> i64 = "pc_cli_rename"
+    fn hard_link(from: [u8], to: [u8]) -> i64 = "pc_cli_hard_link"
+    fn release_link(target: [u8], link: [u8]) -> i64 = "pc_cli_release_link"
+    fn set_mode(path: [u8], mode: u32) -> i64 = "pc_cli_set_mode"
+    fn list_open(path: [u8]) -> i64 = "pc_cli_list_open"
+    fn list_next(list: i64, mut out: [u8]) -> i64 = "pc_cli_list_next"
+    fn list_close(list: i64) -> i64 = "pc_cli_list_close"
+    fn terminal(stream: u32) -> i64 = "pc_cli_terminal"
+    fn print(stream: u32, data: [u8]) -> i64 = "pc_cli_print"
+    fn read_line(mut out: [u8]) -> i64 = "pc_cli_read_line"
+    fn host_name(mut out: [u8]) -> i64 = "pc_cli_host_name"
+    fn set_variable(name: [u8], value: [u8]) -> i64 = "pc_cli_set_variable"
+    fn user() -> i64 = "pc_cli_user"
+    fn exit(code: u32) = "pc_cli_exit"
+    fn keep(path: [u8], record: [u8]) -> i64 = "pc_cli_keep"
+    fn forget(path: [u8]) = "pc_cli_forget"
+    fn abandon(code: u32) = "pc_cli_abandon"
+    fn spawn(program: [u8], args: [u8], env: [u8], clear: u8, folder: [u8], streams: [u8], group: u8, creation: u32, mut handles: [i64]) -> i64 = "pc_cli_spawn"
+    fn ready(files: [i64], wait_ms: u32) -> i64 = "pc_cli_ready"
+    fn wait(child: i64, wait_ms: i64, mut status: [i64]) -> i64 = "pc_cli_wait"
+    fn kill(child: i64) -> i64 = "pc_cli_kill"
+    fn forward_start() -> i64 = "pc_cli_forward_start"
+    fn forward_to(pid: u32) = "pc_cli_forward_to"
+    fn session(part: u32) -> i64 = "pc_cli_session"
+    fn session_set(handle: i64, input: i64, output: i64) = "pc_cli_session_set"
+    fn own_pid() -> i64 = "pc_cli_own_pid"
+    fn alive(pid: u32) -> i64 = "pc_cli_alive"
+    fn parent(pid: u32) -> i64 = "pc_cli_parent"
+    fn image(pid: u32, mut out: [u8]) -> i64 = "pc_cli_image"
+    fn process(pid: u32, mut facts: [i64]) -> i64 = "pc_cli_process"
+    fn retired(pid: u32, wait_ms: u64) -> i64 = "pc_cli_retired"
+    fn account(mut out: [u8]) -> i64 = "pc_cli_account"
+    fn route(address: u32, port: u16, mut out: [u8]) -> i64 = "pc_cli_route"
+    fn watch_open(path: [u8]) -> i64 = "pc_cli_watch_open"
+    fn watch_wait(watch: i64, wait_ms: u32) -> i64 = "pc_cli_watch_wait"
+    fn watch_close(watch: i64) -> i64 = "pc_cli_watch_close"
+    fn system_folder(mut out: [u8]) -> i64 = "pc_cli_system_folder"
+    fn supported() -> i64 = "pc_cli_supported"
+    fn emulated() -> i64 = "pc_cli_emulated"
+    fn elevated() -> i64 = "pc_cli_elevated"
+    fn exchange(port: u16, request: [u8], mut out: [u8], wait_ms: u32) -> i64 = "pc_cli_exchange"
+    fn watch_stop(on: u8) -> i64 = "pc_cli_watch_stop"
+    fn stop_requested() -> i64 = "pc_cli_stop_requested"
+    fn answer_open(hidden: u8) -> i64 = "pc_cli_answer_open"
+    fn answer_wait(mut out: [u8], wait_ms: u32) -> i64 = "pc_cli_answer_wait"
+    fn answer_close() -> i64 = "pc_cli_answer_close"
+    fn restrict(path: [u8], folder: u8) -> i64 = "pc_cli_restrict"
+    fn key_new(mut out: [u8]) -> i64 = "pc_cli_key_new"
+    fn key_sign(key: [u8], data: [u8], mut out: [u8]) -> i64 = "pc_cli_key_sign"
+    fn digest_open() -> i64 = "pc_cli_digest_open"
+    fn digest_add(run: i64, data: [u8]) -> i32 = "pc_cli_digest_add"
+    fn digest_end(run: i64, mut out: [u8]) -> i32 = "pc_cli_digest_end"
+    fn emit(data: [u8]) -> i64 = "pc_cli_emit"
+    fn job_start(port: u16, request: [u8], most: u64, wait_ms: u32) -> i64 = "pc_cli_job_start"
+    fn job_finished(job: i64) -> i64 = "pc_cli_job_finished"
+    fn job_collect(job: i64, mut out: [u8], drop: u8) -> i64 = "pc_cli_job_collect"
+    fn clear_stop() = "pc_cli_clear_stop"
+    fn input() -> i64 = "pc_cli_input"
+    fn raw(on: u8) -> i64 = "pc_cli_raw"
+    fn keys(mut out: [u8], wait_ms: u32) -> i64 = "pc_cli_keys"
+}
+
+pub bundle Sys = { Os, oscrypto.Native, std.sys.Env, std.sys.Clock }
+
+// A refusal in the words that the user sees.
+pub struct Failure { pub text: str }
+
+// A system error by its number, or a note of this program.
+pub struct Fault { pub code: i64, pub note: str = "" }
+
+pub fn windows() -> bool { std.os.target() is .Windows }
+pub fn macos() -> bool { std.os.target() is .MacOs }
+
+pub fn Fault.missing(f: Fault) -> bool {
+    if !windows() { return f.code == 2 }
+    f.code == 2 || f.code == 3 || f.code == 15 || f.code == 53 || f.code == 67
+}
+
+pub fn Fault.occupied(f: Fault) -> bool { if windows() { f.code == 80 || f.code == 183 } else { f.code == 17 } }
+
+// The display form of an error in the Rust standard library.
+pub fn Fault.show(f: Fault) -> str needs { Os } {
+    if f.code == 0 { return f.note.clone() }
+    let out = Vec.filled<u8>(8192, 0)
+    let count = Os.error_text(f.code, mut out.slice_mut(0, 8192))
+    let text = if count > 0 { std.text.from_utf8_lossy(out[0..count.to_u64()]) } else { "OS Error ${f.code}" }
+    "$text (os error ${f.code})"
+}
+
+priv fn checked(code: i64) -> i64 fails { Fault } {
+    // The answer of release_link for a folder that a junction cannot name.
+    if code == -1073741824 { fail Fault { code: 0, note: "expected a local drive path fitting a junction" } }
+    if code < 0 { fail Fault { code: 0 - code } }
+    code
+}
+
+// Give a system error the words of the caller.
+pub fn told<T>(move result: Result<T, Fault>) -> T needs { Os } fails { Failure } {
+    match move result { .Ok(v) => v, .Err(e) => fail Failure { text: e.show() } }
+}
+
+pub fn told_as<T>(move result: Result<T, Fault>, label: str) -> T needs { Os } fails { Failure } {
+    match move result { .Ok(v) => v, .Err(e) => fail Failure { text: "$label: ${e.show()}" } }
+}
+
+pub fn need<T>(move value: Option<T>, text: str) -> T fails { Failure } {
+    match move value { .Some(v) => v, .None => fail Failure { text: text.clone() } }
+}
+
+priv fn text_from(size: i64, bytes: Vec<u8>) -> str fails { Fault } {
+    let count = checked(size)?
+    std.text.from_utf8_slice(bytes[0..count.to_u64()]) catch { std.Malformed { .. } => fail Fault { code: 0, note: "path is not Unicode" } }
+}
+
+@derive(Copy, Eq)
+pub enum FileType { File, Folder, Link, Other }
+
+@derive(Copy, Eq)
+pub struct Facts { pub kind: FileType, pub size: u64, pub mode: u32, pub owner: u32, pub links: u64, pub device: i64, pub inode: i64, pub attributes: u32 }
+
+priv fn facts_of(raw: [i64; 8]) -> Facts {
+    let kind: FileType = match raw[0] { 0 => .File, 1 => .Folder, 2 => .Link, _ => .Other }
+    Facts { kind, size: raw[1].to_u64(), mode: raw[2].to_u32(), owner: raw[3].to_u32(), links: raw[4].to_u64(), device: raw[5], inode: raw[6], attributes: raw[7].to_u32() }
+}
+
+// The entry itself. A link is not followed.
+pub fn entry(path: str) -> Facts needs { Os } fails { Fault } {
+    let raw = [0i64; 8]
+    let _ = checked(Os.stat(path, 0, mut raw))?
+    facts_of(raw)
+}
+
+pub fn target(path: str) -> Facts needs { Os } fails { Fault } {
+    let raw = [0i64; 8]
+    let _ = checked(Os.stat(path, 1, mut raw))?
+    facts_of(raw)
+}
+
+pub fn file_facts(file: i64) -> Facts needs { Os } fails { Fault } {
+    let raw = [0i64; 8]
+    let _ = checked(Os.file_stat(file, mut raw))?
+    facts_of(raw)
+}
+
+pub fn exists(path: str) -> bool needs { Os } { (try target(path)).is_ok() }
+
+pub fn is_file(path: str) -> bool needs { Os } { let found = target(path) catch { Fault { .. } => return false }; found.kind == .File }
+
+pub fn is_folder(path: str) -> bool needs { Os } { let found = target(path) catch { Fault { .. } => return false }; found.kind == .Folder }
+
+// Pinned files cannot be written or removed on Windows while they are open.
+@derive(Copy)
+pub enum Access { Read, ReadOwn, Create, Pinned, PinnedFolder, CreatePinned }
+
+pub fn open(path: str, access: Access, mode: u32) -> i64 needs { Os } fails { Fault } {
+    let how: u32 = match access { .Read => 0, .ReadOwn => 1, .Create => 2, .Pinned => 3, .PinnedFolder => 4, .CreatePinned => 5 }
+    checked(Os.open(path, how, mode))?
+}
+
+pub fn close(file: i64) needs { Os } { let _ = Os.close(file) }
+
+pub fn read_some(file: i64, mut into: Vec<u8>) -> u64 needs { Os } fails { Fault } {
+    checked(Os.read(file, mut into.slice_mut(0, into.len())))?.to_u64()
+}
+
+// Up to `limit` bytes from where the file stands.
+pub fn read_up_to(file: i64, limit: u64) -> std.bytes.Bytes needs { Os } fails { Fault } {
+    let bytes = std.bytes.Bytes.new()
+    let chunk = Vec.filled<u8>(65536, 0)
+    while bytes.len() < limit {
+        let count = std.num.min(read_some(file, mut chunk)?, limit - bytes.len())
+        if count == 0 { break }
+        bytes.push_bytes(chunk[0..count])
+    }
+    bytes
+}
+
+pub fn read_file(path: str) -> std.bytes.Bytes needs { Os } fails { Fault } {
+    let file = open(path, .Read, 0)?
+    defer close(file)
+    read_up_to(file, std.u64.MAX)?
+}
+
+pub fn write_all(file: i64, data: [u8]) needs { Os } fails { Fault } { let _ = checked(Os.write(file, data))? }
+pub fn sync(file: i64) needs { Os } fails { Fault } { let _ = checked(Os.sync(file))? }
+pub fn seek(file: i64, at: u64) needs { Os } fails { Fault } { let _ = checked(Os.seek(file, at))? }
+
+pub fn canonical(path: str) -> str needs { Os } fails { Fault } {
+    let out = Vec.filled<u8>(98304, 0)
+    text_from(Os.canonical(path, mut out.slice_mut(0, 98304)), out)?
+}
+
+pub fn link_target(path: str) -> str needs { Os } fails { Fault } {
+    let out = Vec.filled<u8>(98304, 0)
+    text_from(Os.link_target(path, mut out.slice_mut(0, 98304)), out)?
+}
+
+pub fn current_folder() -> str needs { Os } fails { Fault } {
+    let out = Vec.filled<u8>(98304, 0)
+    text_from(Os.current_folder(mut out.slice_mut(0, 98304)), out)?
+}
+
+pub fn program_path() -> str needs { Os } fails { Fault } {
+    let out = Vec.filled<u8>(98304, 0)
+    text_from(Os.program(mut out.slice_mut(0, 98304)), out)?
+}
+
+pub fn make_folder(path: str) needs { Os } fails { Fault } { let _ = checked(Os.make_folder(path, 0o777))? }
+
+pub fn make_folders(path: str, mode: u32) needs { Os } fails { Fault } {
+    if path.is_empty() { return }
+    try { let _ = checked(Os.make_folder(path, mode))?; return } catch {
+        e => {
+            if !e.missing() { if is_folder(path) { return }; fail e }
+            let .Some(above) = parent(path) else { fail e }
+            make_folders(above, mode)?
+        }
+    }
+    try { let _ = checked(Os.make_folder(path, mode))? } catch { e => { if !is_folder(path) { fail e } } }
+}
+
+pub fn remove_file(path: str) needs { Os } fails { Fault } { let _ = checked(Os.remove(path, 0))? }
+pub fn remove_folder(path: str) needs { Os } fails { Fault } { let _ = checked(Os.remove(path, 1))? }
+pub fn remove_tree(path: str) needs { Os } fails { Fault } { let _ = checked(Os.remove_tree(path))? }
+
+// Best effort, for leftovers that no later step depends on.
+pub fn drop_file(path: str) needs { Os } { remove_file(path) catch { Fault { .. } => return } }
+pub fn drop_folder(path: str) needs { Os } { remove_folder(path) catch { Fault { .. } => return } }
+pub fn drop_tree(path: str) needs { Os } { remove_tree(path) catch { Fault { .. } => return } }
+
+// A folder for the steps of one operation, which never outlives it.
+pub fn make_work_folder(path: str) needs { Os } fails { Failure } {
+    told_as(try make_folder(path), "could not create $path")?
+    let _ = Os.keep(path, "")
+}
+pub fn drop_work_folder(path: str) needs { Os } { drop_tree(path); Os.forget(path) }
+
+pub fn rename(from: str, to: str) needs { Os } fails { Fault } { let _ = checked(Os.rename(from, to, 1))? }
+// Fails when the target exists, unlike rename.
+pub fn publish(from: str, to: str) needs { Os } fails { Fault } { let _ = checked(Os.rename(from, to, 0))? }
+pub fn hard_link(from: str, to: str) needs { Os } fails { Fault } { let _ = checked(Os.hard_link(from, to))? }
+// Nobody but this account can use it, also on Windows, where a mode has no effect.
+pub fn restrict(path: str, folder: bool) needs { Os } fails { Fault } { let _ = checked(Os.restrict(path, if folder { 1 } else { 0 }))? }
+pub fn set_mode(path: str, mode: u32) needs { Os } fails { Fault } { let _ = checked(Os.set_mode(path, mode))? }
+
+// A symbolic link, or a junction on Windows.
+pub fn release_link(target_path: str, link: str) needs { Os } fails { Fault } {
+    let to = if windows() { plain_path(canonical(target_path)?) } else { target_path.clone() }
+    let _ = checked(Os.release_link(to, link))?
+}
+
+// The names in a folder, in the order of the system.
+pub fn list(path: str) -> Vec<str> needs { Os } fails { Fault } {
+    let handle = checked(Os.list_open(path))?
+    defer close_list(handle)
+    let names: Vec<str> = []
+    let out = Vec.filled<u8>(4096, 0)
+    loop {
+        let count = checked(Os.list_next(handle, mut out.slice_mut(0, 4096)))?
+        if count == 0 { return names }
+        names.push(std.text.from_utf8_lossy(out[0..count.to_u64()]))
+    }
+}
+
+priv fn close_list(handle: i64) needs { Os } { let _ = Os.list_close(handle) }
+
+pub fn sync_folder(path: str) needs { Os } fails { Fault } {
+    if windows() { return }
+    let folder = open(path, .Read, 0)?
+    defer close(folder)
+    sync(folder)?
+}
+
+// Text for the user. The reference panics when nobody reads its output any
+// more. End with the same code and the same cleanup.
+pub fn say(text: str) needs { Os } { if Os.print(1, text) < 0 { Os.abandon(101) } }
+pub fn say_line(text: str) needs { Os } { say("$text\n") }
+pub fn warn_text(text: str) needs { Os } { if Os.print(2, text) < 0 { Os.abandon(101) } }
+pub fn warn(text: str) needs { Os } { warn_text("[poracode] $text\n") }
+
+pub fn terminal(stream: u32) -> bool needs { Os } { Os.terminal(stream) == 1 }
+
+pub fn read_line() -> str needs { Os } fails { Fault } {
+    let out = Vec.filled<u8>(65536, 0)
+    let count = checked(Os.read_line(mut out.slice_mut(0, 65536)))?
+    std.text.from_utf8_slice(out[0..count.to_u64()]) catch { std.Malformed { .. } => fail Fault { code: 0, note: "stream did not contain valid UTF-8" } }
+}
+
+// A set environment variable without surrounding spaces, unless it is empty.
+pub fn setting(name: str) -> Option<str> needs { std.sys.Env } {
+    let value = std.sys.Env.var(name)?
+    let trimmed = wire.trim(value).to_owned()
+    if trimmed.is_empty() { .None } else { .Some(trimmed) }
+}
+
+// A variable that names a path, as it is. One that is not Unicode would
+// silently count as unset, and the command would use another path.
+pub fn path_variable(name: str) -> Option<str> needs { Os, std.sys.Env } {
+    if std.os.env_bytes(name) is .Some(value) && (try value.to_str()).is_err() {
+        warn("$name is not valid UTF-8")
+        Os.abandon(101)
+    }
+    std.sys.Env.var(name)
+}
+
+// The same, where an empty one counts as unset.
+pub fn raw_setting(name: str) -> Option<str> needs { Os, std.sys.Env } {
+    let value = path_variable(name)?
+    if value.is_empty() { .None } else { .Some(value) }
+}
+
+pub fn sleep_ms(count: u64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(count.to_i64())) }
+
+pub fn wall_ns() -> i64 needs { std.sys.Clock } { std.num.max(std.sys.Clock.wall().ns, 0) }
+
+pub fn uuid() -> str needs { Os, oscrypto.Native } {
+    let .Some(id) = oscrypto.uuid() else {
+        // Without randomness no name is certain to be new.
+        Os.abandon(101)
+        return ""
+    }
+    id
+}
+
+pub fn plain_uuid() -> str needs { Os, oscrypto.Native } { uuid().replace("-", "") }
+
+pub fn hash(data: [u8]) -> str needs { oscrypto.Native } { std.enc.hex_str(oscrypto.sha256(data) ?? []) }
+
+// The digest of the rest of an open file.
+pub fn hash_open(file: i64) -> str needs { oscrypto.Native } fails { Fault } {
+    let .Some(bytes) = oscrypto.sha256_file(file) else { fail Fault { code: 0, note: "could not read the file" } }
+    std.enc.hex_str(bytes)
+}
+
+pub fn hash_file(path: str) -> str needs { Os, oscrypto.Native } fails { Fault } {
+    let file = open(path, .Read, 0)?
+    defer close(file)
+    if file_facts(file)?.kind == .Folder { fail Fault { code: if windows() { 1 } else { 21 } } }
+    hash_open(file)?
+}

@@ -30,7 +30,6 @@ describe.skipIf(process.platform === "win32")("desktop CLI shell setup", () => {
       resourcesDir: join(root, "Resources"),
       executablePath: join(root, "Poracode"),
       appVersion: "2.0.0",
-      electronVersion: "44.4.4",
       channel: "stable",
       appDataDir: root,
       homeDirectory: root,

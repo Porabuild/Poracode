@@ -150,14 +150,7 @@ async function fixture(root: string, kind: string) {
     "src/shared/readBoundedRuntimeFile.ts",
     "src/shared/runtimeResourceInventory.ts",
     "src/shared/windowsGuiExecutable.ts",
-    "scripts/server-native-overlay.mjs",
-    "scripts/server-release-install.mjs",
-    "scripts/server-host-tools.mjs",
-    "packages/poracode-cli/lib/completion.mjs",
     "packages/poracode-cli/lib/desktopBundle.mjs",
-    "packages/poracode-cli/lib/installPaths.mjs",
-    "packages/poracode-cli/lib/artifact.mjs",
-    "packages/poracode-cli/lib/errors.mjs",
   ])
     await writeFile(join(root, path), "{}");
   await mkdir(join(sourceAgentsDir, "fixture/plugin"), { recursive: true });

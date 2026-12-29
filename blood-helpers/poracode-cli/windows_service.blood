@@ -1,0 +1,314 @@
+namespace poracode_cli
+
+// The background service of Windows, a scheduled task that starts the launcher.
+priv fn task_id(root: str) -> str needs { Os, oscrypto.Native } { "poracode-${host_root_id(root)[0..32]}" }
+
+pub fn task_request(operation: str, id: Json, definition: Json, previous: Json) -> Json {
+    object([("version", number(2)), ("operation", quoted(operation)), ("id", id.clone()), ("definition", definition.clone()), ("previous", previous.clone())])
+}
+
+pub fn TaskRecord.call(r: TaskRecord, operation: str, previous: Option<TaskRecord>) -> Option<Task> needs { Os, oscrypto.Native, Scheduler } fails { Failure } {
+    let before: Json = .Null
+    let definition = r.definition()?
+    if previous is .Some(old) { before = old.definition()? }
+    let answer = Scheduler.run(task_request(operation, .Str(task_id(r.root)), definition, before))?
+    if answer.account != r.account { fail Failure { text: "Service account changed." } }
+    answer.task
+}
+
+priv fn enabled(task: Option<Task>, refusal: str) -> Task fails { Failure } {
+    let found = need(task, refusal)?
+    if !found.enabled { fail Failure { text: refusal.clone() } }
+    found
+}
+
+priv fn TaskRecord.task(r: TaskRecord) -> Task needs { Os, oscrypto.Native, Scheduler } fails { Failure } { enabled(r.call("inspect", .None)?, "Windows task missing or disabled.")? }
+
+// The launcher of the task that runs this host.
+pub fn TaskRecord.running(r: TaskRecord, pid: u32) -> u32 needs { Os, oscrypto.Native, Scheduler } fails { Failure } {
+    let task = r.task()?
+    if task.instances != 1 || task.wrapper == 0 || pid == 0 || task.host != pid { fail Failure { text: "The task does not own the active host." } }
+    task.wrapper
+}
+
+pub fn TaskRecord.start(r: TaskRecord) needs { Os, oscrypto.Native, Scheduler } fails { Failure } {
+    task_stopped(r.root)?
+    let _ = enabled(r.call("start", .None)?, "Windows task did not start.")?
+}
+
+priv fn TaskRecord.start_and_verify(r: TaskRecord) needs { Sys, Scheduler } fails { Failure } {
+    r.start()?
+    wait_for_started_host(r.root, r.binding.hostd)?
+    let _ = r.running(need(inspect(r.root).pid, "Missing service owner.")?)?
+}
+
+priv fn task_stopped(root: str) needs { Os, oscrypto.Native } fails { Failure } { if !confirmed_stopped(root) { fail Failure { text: "Cannot confirm Windows service shutdown." } } }
+
+pub fn task_prepare(given: str) -> Service needs { Sys } fails { Failure } {
+    let prefix = service_prefix()?
+    let root = canonical_install_path(given)?
+    let _ = checked_task_path(prefix)?
+    let _ = checked_task_path(root)?
+    if within(root, prefix) || within(prefix, root) { fail Failure { text: "Service prefix and profile overlap." } }
+    for name in [NODE_REGISTRATION, "service-definition-v1.json", "service-launcher-v1.exe"] {
+        if present(join(prefix, name))? { fail Failure { text: "Resolve the legacy Windows service before installing." } }
+    }
+    let executable = join_all(prefix, ["current", "bin", "poracode.exe"])
+    if !runs_from(executable)? { fail Failure { text: "The CLI is outside the current service release." } }
+    if present(join(root, SERVICE_RECORD))? { let _ = pending_record(root, prefix)? }
+    else if present(join(prefix, SERVICE_MARKER))? { check_task_marker(root, prefix)? }
+    else if present(join(prefix, TASK_LAUNCHER))? { fail Failure { text: "Unowned Windows service launcher." } }
+    Service { root, executable, definitions: prefix }
+}
+
+priv fn task_marker(prefix: str) -> str needs { Os } fails { Failure } {
+    let bytes = read_pinned(join(prefix, SERVICE_MARKER))?
+    let marker = parse(bytes) ?? .Null
+    need(marker.as_str(), "Invalid service marker.")?
+}
+
+pub fn task_registered_root(prefix: str) -> str needs { Os } fails { Failure } {
+    let root = task_marker(prefix)?
+    let _ = checked_task_path(root)?
+    if !same_path(canonical_install_path(root)?, root) { fail Failure { text: "Service root changed." } }
+    let _ = task_record(root, prefix)?
+    root
+}
+
+// The record of a profile. The marker at the prefix can still be missing
+// after an interrupted installation, but must not name another profile.
+priv fn pending_record(root: str, prefix: str) -> TaskRecord needs { Os } fails { Failure } {
+    let bytes = read_pinned(join(root, SERVICE_RECORD))?
+    let value = parse_record(bytes) ?? .Null
+    let r = need(TaskRecord.from_json(value), "Invalid Windows service record.")?
+    let hex = r.nonce.len() == 48
+    for i in 0..r.nonce.len() { if !std.text.is_ascii_hexdigit(r.nonce.byte(i)) { hex = false } }
+    if r.version != 2 || !same_path(r.root, root) || !same_path(r.prefix, prefix) || !hex { fail Failure { text: "Windows service registration differs from this profile." } }
+    if present(join(prefix, SERVICE_MARKER))? { check_task_marker(root, prefix)? }
+    r
+}
+
+priv fn check_task_marker(root: str, prefix: str) needs { Os } fails { Failure } {
+    if !same_path(task_marker(prefix)?, root) { fail Failure { text: "Service marker belongs to another profile." } }
+}
+
+pub fn task_record(root: str, prefix: str) -> TaskRecord needs { Os } fails { Failure } {
+    let _ = read_pinned(join(prefix, SERVICE_MARKER))?
+    pending_record(root, prefix)?
+}
+
+priv fn create_task_file(path: str, value: Json) needs { Os, oscrypto.Native } fails { Failure } {
+    let temporary = temporary_path(path)
+    let written = try write_new(temporary, value.compact(), 0o600)
+    if written is .Err(e) && !e.occupied() { drop_file(temporary) }
+    told(move written)?
+    publish_new(temporary, path)?
+}
+
+// A registered service with its programs held in place.
+pub struct TaskService { pub record: TaskRecord, pub images: Images, launcher: i64 }
+
+pub fn TaskService.release(s: TaskService) needs { Os } { close(s.launcher); s.images.release() }
+
+priv fn TaskService.current(s: TaskService) -> TaskRecord { TaskRecord { binding: s.images.binding(), ..s.record.clone() } }
+
+priv fn open_task(root: str, prefix: str, upgrading: bool) -> TaskService needs { Sys } fails { Failure } {
+    let record = task_record(root, prefix)?
+    warm_scheduler()
+    let images = inspect_images(prefix)?
+    let launcher = images.verify_launcher(prefix) catch { e => { images.release(); fail e } }
+    let s = TaskService { record, images, launcher }
+    let checked_release = try s.check_release(upgrading)
+    if checked_release is .Err(e) { s.release(); fail e.clone() }
+    s
+}
+
+priv fn TaskService.check_release(s: TaskService, upgrading: bool) needs { Os, oscrypto.Native } fails { Failure } {
+    if s.record.launcher != s.images.launcher.hash { fail Failure { text: "Windows service launcher changed." } }
+    let current = s.current()
+    if !s.record.same(current) && (!upgrading || !previous_record(current)?.same(s.record)) { fail Failure { text: "Windows service release changed." } }
+}
+
+// The binding that the task has now. An interruption after its replacement
+// can leave the task ahead of the record.
+priv fn TaskService.selected(s: TaskService) -> (TaskRecord, Task) needs { Os, oscrypto.Native, Scheduler } fails { Failure } {
+    let current = s.current()
+    match try s.record.task() {
+        .Ok(task) => (s.record.clone(), task),
+        .Err(e) => { if current.same(s.record) { fail e.clone() }; let task = current.task()?; (current, task) }
+    }
+}
+
+pub fn TaskService.activate(s: TaskService) needs { Sys, Scheduler } fails { Failure } {
+    let (selected, task) = s.selected()?
+    if task.instances != 0 { fail Failure { text: "Service task is still running." } }
+    task_stopped(selected.root)?
+    let current = s.current()
+    if !current.same(selected) {
+        let replaced = enabled(current.call("replace", .Some(selected))?, "Task replacement failed.")?
+        if replaced.instances != 0 { fail Failure { text: "Task replacement failed." } }
+    }
+    if !current.same(s.record) {
+        if !task_record(current.root, current.prefix)?.same(s.record) { fail Failure { text: "Service record changed." } }
+        write_private_atomic(join(current.root, SERVICE_RECORD), current.json().compact())?
+    }
+    current.start()?
+}
+
+pub fn task_inspect(given: str) -> bool needs { Sys } fails { Failure } {
+    let service = task_prepare(given)?
+    let s = open_task(service.root, service.definitions, false)?
+    defer s.release()
+    let task = provide { SystemScheduler } { s.record.call("inspect", .None)? }
+    if task is .Some(found) { found.enabled } else { false }
+}
+
+pub fn task_qualify_existing(service: Service) needs { Sys } fails { Failure } {
+    let s = open_task(service.root, service.definitions, true)?
+    defer s.release()
+    provide { SystemScheduler } { let _ = s.selected()? }
+}
+
+pub fn task_qualify_running(service: Service, pid: u32) needs { Sys } fails { Failure } {
+    let s = open_task(service.root, service.definitions, false)?
+    defer s.release()
+    provide { SystemScheduler } { let _ = s.record.running(pid)? }
+}
+
+pub fn task_restart(service: Service, pid: u32) needs { Sys } fails { Failure } {
+    let s = open_task(service.root, service.definitions, false)?
+    defer s.release()
+    provide { SystemScheduler } {
+        let wrapper = s.record.running(pid)?
+        request_shutdown(service.root, pid)?
+        wait_for_retirement(wrapper, 10000)?
+        s.record.start_and_verify()?
+    }
+}
+
+pub fn task_wait_stopped(service: Service) needs { Sys } fails { Failure } {
+    let s = open_task(service.root, service.definitions, true)?
+    defer s.release()
+    provide { SystemScheduler } {
+        let (selected, task) = s.selected()?
+        if task.wrapper != 0 { wait_for_retirement(task.wrapper, 10000)? }
+        if task.instances != 0 {
+            let retired = selected.task()?
+            if retired.instances != 0 && (retired.wrapper != 0 || selected.task()?.instances != 0) { fail Failure { text: "Service task did not exit." } }
+        }
+    }
+    task_stopped(service.root)?
+}
+
+pub fn task_start_existing(service: Service) needs { Sys } fails { Failure } {
+    let s = open_task(service.root, service.definitions, true)?
+    defer s.release()
+    provide { SystemScheduler } { s.activate()? }
+}
+
+pub fn install_task(root: str, prefix: str, images: Images) -> TaskRecord needs { Os, oscrypto.Native, Scheduler } fails { Failure } {
+    if present(join(root, SERVICE_RECORD))? { fail Failure { text: "Windows service registration already exists." } }
+    if present(join(prefix, SERVICE_MARKER))? {
+        check_task_marker(root, prefix)?
+        let _ = images.check_installed(prefix)?
+    } else if present(join(prefix, TASK_LAUNCHER))? { fail Failure { text: "Unowned Windows service launcher." } }
+    let account = Scheduler.run(task_request("context", .Null, .Null, .Null))?.account
+    let answer = Scheduler.run(task_request("inspect", .Str(task_id(root)), .Null, .Null))?
+    if answer.account != account || answer.task.is_some() { fail Failure { text: "The Windows service task is already owned." } }
+    let record = TaskRecord { account, nonce: registration_nonce(), root: root.clone(), prefix: prefix.clone(), launcher: images.launcher.hash.clone(), binding: images.binding() }
+    let _ = record.definition()?
+    create_task_file(join(root, SERVICE_RECORD), record.json())?
+    complete_task(record, images)?
+    record
+}
+
+pub fn complete_task(r: TaskRecord, images: Images) needs { Os, oscrypto.Native, Scheduler } fails { Failure } {
+    if !pending_record(r.root, r.prefix)?.same(r) || !r.matches(images) { fail Failure { text: "Service installation ownership changed." } }
+    // An existing task is checked against exactly this registration.
+    if r.call("inspect", .None)? is .Some(task) && task.instances != 0 { fail Failure { text: "Service task is still running." } }
+    if !images.check_installed(r.prefix)? { images.install_launcher(r.prefix)? }
+    if !present(join(r.prefix, SERVICE_MARKER))? { create_task_file(join(r.prefix, SERVICE_MARKER), quoted(r.root))? }
+    if !task_record(r.root, r.prefix)?.same(r) { fail Failure { text: "Service registration changed during installation." } }
+}
+
+// The registration of a new or an interrupted installation, with its programs
+// held in place from the first check to the start.
+priv fn installed_task(root: str, prefix: str) -> TaskService needs { Sys, Scheduler } fails { Failure } {
+    warm_scheduler()
+    let images = inspect_images(prefix)?
+    let pending = present(join(root, SERVICE_RECORD)) catch { e => { images.release(); fail e } }
+    if pending {
+        let completed = try {
+            let record = pending_record(root, prefix)?
+            images.select_launcher(record.launcher)
+            complete_task(record, images)?
+        }
+        images.release()
+        completed?
+        return open_task(root, prefix, false)?
+    }
+    let opened = try {
+        images.prefer_blood_launcher(root)
+        let record = install_task(root, prefix, images)?
+        (record, images.verify_launcher(prefix)?)
+    }
+    match move opened { .Ok((record, launcher)) => TaskService { record, images, launcher }, .Err(e) => { images.release(); fail e } }
+}
+
+pub fn task_install_and_start(service: Service) needs { Sys } fails { Failure } {
+    task_stopped(service.root)?
+    provide { SystemScheduler } {
+        let s = installed_task(service.root, service.definitions)?
+        defer s.release()
+        let task = enabled(s.record.call("register", .None)?, "Windows task is unavailable.")?
+        if task.instances != 0 { fail Failure { text: "Windows task is unavailable." } }
+        s.record.start_and_verify()?
+    }
+}
+
+pub fn verify_startup_log(path: str) needs { Os } fails { Failure } {
+    for line in std.text.from_utf8_lossy(read_pinned(path)?).split("\n") {
+        if !line.is_empty() && !line.starts_with("[service-launcher-v2] host ") { fail Failure { text: "Unrecognized service startup log." } }
+    }
+}
+
+pub fn task_uninstall(given: str, lock: PrefixLock) needs { Sys } fails { Failure } {
+    let service = task_prepare(given)?
+    task_stopped(service.root)?
+    warm_scheduler()
+    let images = inspect_images(service.definitions)?
+    defer images.release()
+    provide { SystemScheduler } {
+        if present(join(service.root, SERVICE_RECORD))? { remove_registered_task(service.root, service.definitions, mut images, lock)? }
+        else { remove_unfinished_task(service.root, service.definitions, images, lock)? }
+    }
+}
+
+// An installation that ended before its record was written.
+priv fn remove_unfinished_task(root: str, prefix: str, images: Images, lock: PrefixLock) needs { Os, oscrypto.Native, Scheduler } fails { Failure } {
+    check_task_marker(root, prefix)?
+    if Scheduler.run(task_request("inspect", .Str(task_id(root)), .Null, .Null))?.task.is_some() { fail Failure { text: "The Windows service task is already owned." } }
+    let launcher = join(prefix, TASK_LAUNCHER)
+    let _ = images.check_installed(prefix)?
+    lock.check()?
+    task_stopped(root)?
+    check_task_marker(root, prefix)?
+    if images.check_installed(prefix)? { told(try remove_file(launcher))? }
+    told(try remove_file(join(prefix, SERVICE_MARKER)))?
+}
+
+pub fn remove_registered_task(root: str, prefix: str, mut images: Images, lock: PrefixLock) needs { Os, oscrypto.Native, Scheduler } fails { Failure } {
+    let record = pending_record(root, prefix)?
+    images.select_launcher(record.launcher)
+    if !record.matches(images) { fail Failure { text: "Windows service release changed." } }
+    let _ = images.check_installed(prefix)?
+    lock.check()?
+    if record.call("remove", .None)?.is_some() || record.call("inspect", .None)?.is_some() { fail Failure { text: "Windows task removal was not confirmed." } }
+    lock.check()?
+    task_stopped(root)?
+    if !pending_record(root, prefix)?.same(record) { fail Failure { text: "Service registration changed." } }
+    let _ = images.check_installed(prefix)?
+    // The record that proves the ownership goes last.
+    for path in [join(prefix, SERVICE_MARKER), join(prefix, TASK_LAUNCHER)] { if present(path)? { told(try remove_file(path))? } }
+    told(try remove_file(join(root, SERVICE_RECORD)))?
+}

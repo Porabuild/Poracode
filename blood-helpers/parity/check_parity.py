@@ -87,10 +87,12 @@ WIRE = {
     "service-launcher": "PORACODE_PINNED_SERVICE_V2 PORACODE_BASE_DIR service-startup.log",
     "pty-job-owner": ("bind-v1 prepare-v1 assign-v1 cancel-prepared-v1 close-v1 ready-v1 bound-v1 prepared-v1 assigned-v1 "
                       "cancelled-v1 retired-v1 error-v1"),
+    "poracode-cli": "version help status logs backup doctor serve relay pair stop up update uninstall upgrade",
 }
 # The handshake of the storage writer does not say for which system it was built.
 UNNAMED_SYSTEM = {"hostdb-writer"}
 QUALIFIED = {
+    "poracode-cli": {"service status", "service uninstall", "bundled server commands", "launchd job", "systemd unit", "scheduled task"},
     "execd": {"v5 barrier", "v5 open", "v5 opened", "v6 inventory-commit", "v6 inventory-fenced", "v6 open", "v6 opened",
               "bridge started", "bridge data", "bridge input", "bridge resize", "bridge kill", "bridge exit"},
     "relay-server": {"v3 binary", "forwarded authority"},
@@ -276,6 +278,7 @@ def check(helper, spec, platforms, evidence, *, live=True):
         receipts[platform] = receipt["cases"]
 
     total = wired = verified = 0
+    elsewhere = {}
     used = set()
     for group in ("modes", "commands", "errors", "edges", "rustTests"):
         # Two small programs have no test of their own upstream.
@@ -292,6 +295,8 @@ def check(helper, spec, platforms, evidence, *, live=True):
             targets = [(p, c) for c in cases for p in platforms
                        if p in spec["platforms"].get(c, own)]
             if not targets:
+                if group in ("modes", "commands"):
+                    elsewhere.setdefault(group, []).append(label)
                 continue
             total += 1
             wired += 1
@@ -316,6 +321,8 @@ def check(helper, spec, platforms, evidence, *, live=True):
             missing.append(f"{p} has cases excluded by the ledger {wrong}")
     print(f"{helper}: {len(tests)} Rust tests, {wired}/{total} wired, "
           f"{verified}/{total} differentially verified on applicable targets")
+    for group, labels in elsewhere.items():
+        print(f"  not compared on {', '.join(platforms)}, {group}: {' '.join(labels) if group == 'modes' else ', '.join(labels)}")
     for problem in missing[:8]:
         print("  " + problem)
     return not missing and total == wired == verified

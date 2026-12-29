@@ -1,0 +1,38 @@
+namespace poracode_cli
+
+// `status --details`: what the running host says about itself.
+priv fn plain_or(value: Option<str>, otherwise: str) -> str { terminal_text(value ?? otherwise) }
+
+priv fn detail_lines(described: Json, found: Json, generation: str) -> str {
+    let build = found.at("build")
+    let services: Vec<str> = []
+    if described.at("capabilities") is .Object(items) { for item in items { if item.value.as_bool() == Option.Some(true) { services.push(item.key.clone()) } } }
+    let state = found.text("state") ?? ""
+    let held = found.is("admission", "held")
+    let next = if state == "stopping" { "The owner is draining. Wait for retirement; run doctor if it does not finish." }
+        else if held { "Admission is held for staged upgrade/recovery. Inspect upgrade recovery and doctor before connecting clients." }
+        else if state == "starting" { "The owner is starting. Retry status; run doctor if startup does not finish." }
+        else if found.text("endpoint").is_some() { "Use pair with the same --base-dir to connect a client; doctor provides diagnostics." }
+        else { "No client pairing endpoint was reported. Run doctor with the same --base-dir." }
+    let lines: Vec<str> = ["State: ${terminal_text(state)} (${plain_or(described.text("mode"), "unknown")})", "Profile: ${plain_or(described.text("profileNamespace"), "unknown")}", "Data: ${plain_or(described.text("dataRoot"), "unknown")}",
+        "Endpoint (reported): ${plain_or(found.text("endpoint"), "not listening")}", "Owner generation: $generation", "Admission: ${plain_or(found.text("admission"), "unknown")}",
+        "Version: ${plain_or(build.text("version"), "unknown")}", "Layout: ${plain_or(build.text("layoutKind"), "unknown")}", "Running bundle: ${plain_or(build.text("root"), "unknown")}",
+        "Source revision: ${plain_or(build.text("sourceRevision"), "unavailable")}", "Entrypoint SHA256: ${plain_or(build.text("entrypointSha256"), "unavailable")}",
+        "Remote protocol: ${described.count("remoteProtocolVersion") ?? 0}", "Advertised services: ${if services.is_empty() { "none" } else { std.text.join(services, ", ") }}", next]
+    "${std.text.join(lines, "\n")}\n"
+}
+
+priv fn show_details(root: str, json: bool) needs { Sys } fails { Failure } {
+    let link = connect(profile_folder(root))?
+    let described = link.describe()?
+    let found = link.status()?
+    if found.text("mode") != described.text("mode") { fail Failure { text: "The owner returned a different mode; detailed status was not confirmed." } }
+    if json {
+        say_line(object([("formatVersion", number(1)), ("view", quoted("running-owner")), ("ownerGeneration", quoted(link.generation)), ("status", found), ("capabilities", described.at("capabilities")), ("remoteProtocolVersion", described.at("remoteProtocolVersion"))]).compact())
+    } else { say(detail_lines(described, found, link.generation)) }
+}
+
+pub fn run_details(o: StatusOptions) -> i64 needs { Sys } {
+    show_details(o.root ?? default_host_root(), o.json) catch { Failure { text } => return report(text, o.json) }
+    0
+}

@@ -1,0 +1,287 @@
+namespace poracode_cli
+
+// The signed connection to the host that owns a profile. The host publishes
+// its port and a secret in a private file. The secret never crosses the
+// socket: both sides sign, so another program on that port learns nothing
+// and cannot answer.
+priv const CONTROL_FILE: str = "host-control.json"
+priv const CONTROL_LIMIT: u64 = 16384
+priv const REPLY_LIMIT: u64 = 1048576
+pub const REQUEST_LIMIT: u64 = 65536
+priv const NO_CONTROL: str = "Current Poracode host control is unavailable for this profile."
+// A host that was started without PORACODE_BASE_DIR gives this name to its
+// profile. The folder of its data identifies it.
+priv const UNNAMED: str = "default"
+priv const BAD_REPLY: str = "Invalid or unavailable host control response."
+priv const TOO_OLD: str = "This running owner does not support CLI administration. Upgrade it explicitly, then retry; it has been left running."
+
+pub struct ProfilePaths { pub profile: str, pub root: str, pub lease: str, pub record: str }
+priv struct Control { generation: str, port: u16, token: str }
+
+// An absolute path without `.` and `..`, as Node resolves it.
+pub fn resolved_path(path: str) -> str needs { Os } fails { Failure } {
+    let whole = if path.is_empty() { told(try current_folder())? } else { told(try absolute_path(path))? }
+    let out = whole[0..whole.len()].clone()
+    if !windows() {
+        out = "/"
+        for name in parts(whole).names { if name == ".." { out = parent(out) ?? "/" } else if name != "." { out = join(out, name) } }
+        return out
+    }
+    while out.len() > 3 && out.ends_with("\\") { out = out[0..out.len() - 1].clone() }
+    out
+}
+
+priv fn physical_profile(profile: str) -> str needs { Os } fails { Failure } {
+    if !absolute(profile) { fail Failure { text: "Poracode profile namespaces must be absolute paths." } }
+    let place = resolved_path(profile)?
+    let tail: Vec<str> = []
+    while !exists(place) {
+        tail.push(need(file_name(place), "The profile namespace has no existing ancestor.")?)
+        place = need(parent(place), "The profile namespace has no existing ancestor.")?
+    }
+    if !is_folder(place) { fail Failure { text: "The Poracode profile namespace must resolve to a directory." } }
+    let out = told(try canonical_plain(place))?
+    while !tail.is_empty() { out = join(out, tail.pop() ?? "") }
+    out
+}
+
+priv fn refuse_redirect(path: str, name: str) needs { Os } fails { Failure } {
+    let found = try entry(path)
+    match found {
+        .Ok(facts) => {
+            if facts.kind == .Link { fail Failure { text: "The Poracode $name cannot be a symbolic link." } }
+            if facts.kind != .Folder { fail Failure { text: "The Poracode $name must be a directory." } }
+        },
+        .Err(e) => if !e.missing() { fail Failure { text: e.show() } }
+    }
+}
+
+pub fn profile_paths(profile: str) -> ProfilePaths needs { Os } fails { Failure } {
+    let place = physical_profile(profile)?
+    if parent(place).is_none() { fail Failure { text: "A filesystem root cannot be a Poracode profile namespace." } }
+    if place.ends_with(".host-v1") || exists(join(place, "host-root.json")) {
+        fail Failure { text: "PORACODE_BASE_DIR selects the original profile namespace, not an owned .host-v1 root. Use the namespace recorded in host-root.json to avoid nesting data roots." }
+    }
+    refuse_redirect("$place.host-v1", "owned root")?
+    refuse_redirect("$place.client-v1", "client root")?
+    ProfilePaths { root: "$place.host-v1", lease: "$place.host-owner.sqlite", record: "$place.host-owner.json", profile: place }
+}
+
+// A file that only this account can read, and that no other name reaches.
+priv fn read_private(path: str, lease: str, limit: u64) -> Option<std.bytes.Bytes> needs { Os } {
+    let named: Option<Facts> = try entry(path)
+    let before = named?
+    let owner: Option<Facts> = try entry(lease)
+    let lock = owner?
+    if before.kind != .File || before.links != 1 || (before.device == lock.device && before.inode == lock.inode) { return .None }
+    let opened: Option<i64> = try open(path, .ReadOwn, 0)
+    let file = opened?
+    defer close(file)
+    let facts: Option<Facts> = try file_facts(file)
+    let now = facts?
+    if now.kind != .File || now.links != 1 || now.device != before.device || now.inode != before.inode || now.size > limit { return .None }
+    if !windows() && (now.owner.to_i64() != Os.user() || now.mode & 0o077 != 0) { return .None }
+    let bytes: Option<std.bytes.Bytes> = try read_up_to(file, limit + 1)
+    let data = bytes?
+    if data.len() > limit { .None } else { .Some(data) }
+}
+
+priv fn live_generation(paths: ProfilePaths) -> Option<str> needs { Os } {
+    let text: Option<str> = try read_metadata(paths.record, 65536)
+    let record: Option<Json> = try parse(text?)
+    let owner = record?
+    if !owner.counts("formatVersion", 1) || !owner.is("profileNamespace", paths.profile) || !owner.is("dataRoot", paths.root) || (owner.count("pid") ?? 0) == 0 { return .None }
+    let kind = owner.text("kind")?
+    let phase = owner.text("phase")?
+    let active = phase == "preparing" || phase == "ready" || phase == "staging-import"
+    if (kind != "desktop" && kind != "headless") || !active || owner.text("startedAt").is_none() { return .None }
+    owner.text("generation")
+}
+
+priv fn control_of(paths: ProfilePaths) -> Option<Control> needs { Os } {
+    let shape = Shape.Fields([part("formatVersion", .Number(1)), part("profileNamespace", .OneOf([paths.profile.clone(), UNNAMED])), part("dataRoot", exactly(paths.root)),
+        part("ownerGeneration", .Matches(.Uuid)), part("token", .Matches(.Token)),
+        part("transport", .Fields([part("kind", exactly("http-loopback")), part("port", .Count(1, 65535))]))])
+    let record = fit(shape, parse_record(read_private(join(paths.root, CONTROL_FILE), paths.lease, CONTROL_LIMIT)?)?)?
+    let generation = record.text("ownerGeneration")?
+    if live_generation(paths) != Option.Some(generation.clone()) { return .None }
+    .Some(Control { generation, port: record.at("transport").count("port")?.to_u16(), token: record.text("token")? })
+}
+
+priv fn signature(token: str, direction: str, fields: Json, body: [u8]) -> str needs { oscrypto.Native } fails { Failure } {
+    let key = std.enc.base64_decode_vec(token, .UrlNoPad) catch { std.Malformed { .. } => fail Failure { text: "Invalid host control credential." } }
+    let text = std.bytes.Bytes.new()
+    text.push_str("poracode-control-$direction:2")
+    text.push_byte(0)
+    text.push_str(fields.compact())
+    text.push_byte(0)
+    text.push_bytes(body)
+    let code = need(oscrypto.hmac(key, text), "Invalid host control credential.")?
+    std.enc.base64_str(code, .UrlNoPad)
+}
+
+priv struct Answer { status: u64, proof: str, body: std.bytes.Bytes }
+
+priv fn answer_of(raw: [u8]) -> Option<Answer> {
+    let end = std.bytes.find(raw, 0, raw.len(), "\r\n\r\n")
+    if end >= raw.len() { return .None }
+    let lines = std.text.from_utf8_lossy(raw[0..end]).split("\r\n")
+    let first = wire.words(lines[0])
+    if first.len() < 2 || !first[0].starts_with("HTTP/1.") { return .None }
+    let body = std.bytes.Bytes.new()
+    body.push_bytes(raw[end + 4..raw.len()])
+    let answer = Answer { status: unsigned(first[1], 999)?, proof: "", body }
+    let size: Option<u64> = .None
+    for line in lines {
+        let mark = std.bytes.find_byte(line, 0, line.len(), 58)
+        if mark == line.len() { continue }
+        let name = std.text.ascii_lower_str(line[0..mark].clone())
+        let value = wire.trim(line[mark + 1..line.len()]).to_owned()
+        if name == "x-poracode-control-proof" { answer.proof = value } else if name == "content-length" { size = unsigned(value, REPLY_LIMIT) } else if name == "transfer-encoding" { return .None }
+    }
+    if size != Option.Some(answer.body.len()) { return .None }
+    .Some(answer)
+}
+
+// One signed request to one owner. It is never sent again and never to another owner.
+priv struct Sent { id: str, pass: str, admin: bool, generation: str, port: u16, token: str, text: str }
+
+priv fn Sent.limit(sent: Sent) -> u64 { if sent.admin { REPLY_LIMIT } else { CONTROL_LIMIT } }
+priv fn Sent.wait_ms(sent: Sent) -> u32 { if sent.admin { 600000 } else { 5000 } }
+
+priv fn signed(paths: ProfilePaths, operation: str, payload: Json, expected: Option<str>) -> Sent needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } {
+    let control = need(control_of(paths), NO_CONTROL)?
+    if expected is .Some(generation) && generation != control.generation { fail Failure { text: "Host owner changed; retry the command explicitly." } }
+    let id = uuid()
+    let body = object([("version", number(2)), ("requestId", quoted(id)), ("ownerGeneration", quoted(control.generation)), ("operation", quoted(operation)), ("payload", payload.clone())]).compact()
+    if body.len() > REQUEST_LIMIT { fail Failure { text: "Host control request too large." } }
+    let place = "127.0.0.1:${control.port}"
+    let issued = wall_ns() / 1000000
+    let random = need(oscrypto.random(32), "Invalid host control proof parameters.")?
+    let nonce = std.enc.base64_str(random, .UrlNoPad)
+    let proof = signature(control.token, "request", .List([quoted("POST"), quoted("/control"), quoted(place), .Num("$issued"), quoted(nonce)]), body)?
+    let pass = "Poracode-Control $issued.$nonce.$proof"
+    let text = "POST /control HTTP/1.1\r\nhost: $place\r\nauthorization: $pass\r\ncontent-type: application/json\r\ncontent-length: ${body.len()}\r\nconnection: close\r\n\r\n$body"
+    Sent { id, pass, admin: operation == "admin", generation: control.generation, port: control.port, token: control.token, text }
+}
+
+// The result of the answer, after its signature and its owner are checked.
+priv fn Sent.accept(sent: Sent, out: Vec<u8>, count: i64) -> Json needs { oscrypto.Native } fails { Failure } {
+    if count < 0 {
+        fail Failure { text: match count { -2 => "Timed out waiting for the current host control response.", -3 => "Host control request was cancelled.", _ => "Current host control could not be reached." } }
+    }
+    let answer = need(answer_of(out[0..count.to_u64()]), BAD_REPLY)?
+    if answer.body.len() > sent.limit() { fail Failure { text: BAD_REPLY } }
+    let right = signature(sent.token, "response", .List([quoted(sent.pass), number(answer.status)]), answer.body)?
+    if !oscrypto.same(std.bytes.of_str(right), std.bytes.of_str(answer.proof)) {
+        // An older owner accepts the signature and then refuses an unknown operation before it can sign.
+        if answer.body.is_empty() && (answer.status == 400 || answer.status == 404 || answer.status == 405) { fail Failure { text: if sent.admin { TOO_OLD } else { "Host control operation is not supported by this owner (HTTP ${answer.status})." } } }
+        fail Failure { text: BAD_REPLY }
+    }
+    let reply = need(parse_record(answer.body), BAD_REPLY)?
+    if !reply.counts("version", 2) || !reply.is("requestId", sent.id) || !reply.is("ownerGeneration", sent.generation) { fail Failure { text: BAD_REPLY } }
+    if reply.at("ok").as_bool() == Option.Some(false) {
+        let code = need(reply.at("error").text("code"), BAD_REPLY)?
+        // Nothing was changed: the host remembers each change for a minute.
+        fail Failure { text: if code == "capacity" { "The server takes 64 changes a minute. Try again in a minute." } else { "Host control request refused: $code." } }
+    }
+    if !reply.is_true("ok") || answer.status != 200 { fail Failure { text: BAD_REPLY } }
+    reply.at("result")
+}
+
+priv fn call(paths: ProfilePaths, operation: str, payload: Json, expected: Option<str>) -> Json needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } {
+    let sent = signed(paths, operation, payload, expected)?
+    let out = Vec.filled<u8>(sent.limit() + 4097, 0)
+    let size = out.len()
+    let count = Os.exchange(sent.port, sent.text, mut out.slice_mut(0, size), sent.wait_ms())
+    sent.accept(out, count)?
+}
+
+// The version of the envelope for each command. An owner that lacks it refuses
+// the command before it has any effect.
+pub fn admin_version(action: str) -> u64 {
+    match action {
+        "providers-list" | "providers-catalog" | "providers-install" | "providers-add" | "providers-configure" | "auth-methods" | "auth-login" | "auth-logout" | "auth-read" | "auth-write" | "auth-close"
+            | "clients-list" | "clients-revoke" | "pairings-list" | "pairings-revoke" => 1,
+        "auth-accounts" | "providers-remove" | "providers-unset-environment" | "pairings-create" => 2,
+        "providers-prepare-configuration" | "providers-configure-checked" => 3,
+        "plugins-list" | "plugins-refresh" | "mcp-list" | "mcp-inspect" => 4,
+        "providers-drivers" | "providers-check-add" => 5,
+        "mcp-set-enabled" | "mcp-remove" => 6,
+        "mcp-add" | "mcp-prepare-configuration" | "mcp-configure-checked" => 7,
+        "sessions-list" | "sessions-inspect" | "sessions-stop" => 8,
+        "mcp-check-add" => 9,
+        "plugin-accounts-list" | "plugin-account-select" | "plugin-account-logout" | "mcp-auth-status" | "mcp-auth-logout" => 10,
+        "mcp-auth-start" | "mcp-auth-wait" | "plugin-account-start" | "plugin-account-wait" | "integration-auth-cancel" => 11,
+        "sessions-export-start" | "sessions-export-read" | "sessions-export-cancel" => 13,
+        "projects-list" | "projects-add" | "projects-inspect" => 14,
+        "run-options" | "run-prepare" | "run-start" | "run-read" | "run-cancel" => 15,
+        "custom-providers" => 16,
+        "providers-inventory" => 17,
+        "sessions-update" => 18,
+        "run-resume-prepare" => 19,
+        "run-directory-prepare" | "run-directory-options" => 20,
+        "run-files-prepare" | "run-resume-files-prepare" | "run-directory-files-prepare" => 21,
+        "run-interactive-prepare" | "run-request-read" | "run-request-respond" => 23,
+        "run-tool-events-prepare" => 24,
+        "run-repositories" | "run-repositories-prepare" => 25,
+        _ => 12
+    }
+}
+
+// One owner for a whole command, including its questions and its cleanup.
+pub struct Link { pub paths: ProfilePaths, pub generation: str }
+
+pub fn connect(profile: str) -> Link needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } {
+    let paths = profile_paths(profile)?
+    let generation = need(control_of(paths), NO_CONTROL)?.generation
+    let found = call(paths, "describe", object([]), .Some(generation.clone()))?
+    if !found.is("dataRoot", paths.root) || !(found.is("profileNamespace", paths.profile) || found.is("profileNamespace", UNNAMED)) || found.text("state").is_none() { fail Failure { text: BAD_REPLY } }
+    Link { paths, generation }
+}
+
+priv fn envelope(command: Json) -> Json { object([("adminVersion", number(admin_version(command.text("action") ?? ""))), ("command", command.clone())]) }
+
+priv fn data_of(command: Json, result: Json) -> Json fails { Failure } {
+    let outcome = result.at("outcome")
+    if !result.counts("adminVersion", admin_version(command.text("action") ?? "")) || !outcome.is_object() { fail Failure { text: BAD_REPLY } }
+    if outcome.is_true("ok") && outcome.has("data") { return outcome.at("data") }
+    let reason = outcome.text("error") ?? ""
+    fail Failure { text: if outcome.is_true("ok") || reason.is_empty() { BAD_REPLY } else { reason } }
+}
+
+pub fn Link.ask(link: Link, command: Json) -> Json needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } {
+    data_of(command, call(link.paths, "admin", envelope(command), .Some(link.generation.clone()))?)?
+}
+
+// A request whose answer comes later, while others are asked. It must be collected or dropped.
+pub struct Later { sent: Sent, command: Json, job: i64 }
+
+pub fn Link.begin(link: Link, command: Json) -> Later needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } {
+    let sent = signed(link.paths, "admin", envelope(command), .Some(link.generation.clone()))?
+    let job = Os.job_start(sent.port, sent.text, REPLY_LIMIT + 4097, sent.wait_ms())
+    if job == 0 { fail Failure { text: "Current host control could not be reached." } }
+    Later { sent, command: command.clone(), job }
+}
+
+pub fn Later.ready(later: Later) -> bool needs { Os } { Os.job_finished(later.job) == 1 }
+
+pub fn Later.collect(later: Later) -> Json needs { Os, oscrypto.Native } fails { Failure } {
+    let out = Vec.filled<u8>(REPLY_LIMIT + 4097, 0)
+    let size = out.len()
+    let count = Os.job_collect(later.job, mut out.slice_mut(0, size), 0)
+    data_of(later.command, later.sent.accept(out, count)?)?
+}
+
+pub fn Later.drop_answer(later: Later) needs { Os } { let none = Vec.filled<u8>(1, 0); let _ = Os.job_collect(later.job, mut none.slice_mut(0, 1), 1) }
+
+// Whether the refusal means that the owner is too old for a command.
+pub fn too_old(reason: str) -> bool { reason == TOO_OLD }
+
+// Asks the owner to end, as `stop` does.
+pub fn Link.shut_down(link: Link) needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } { let _ = call(link.paths, "shutdown", object([]), .Some(link.generation.clone()))? }
+
+// What the host says about itself, to anyone and to its administrator.
+pub fn Link.describe(link: Link) -> Json needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } { call(link.paths, "describe", object([]), .Some(link.generation.clone()))? }
+
+pub fn Link.status(link: Link) -> Json needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } { call(link.paths, "status", object([]), .Some(link.generation.clone()))? }

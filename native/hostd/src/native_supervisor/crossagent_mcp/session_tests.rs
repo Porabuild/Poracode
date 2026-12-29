@@ -543,6 +543,31 @@ fn a_saved_route_is_stored_listed_ranked_and_removed() {
 }
 
 #[test]
+fn a_parent_that_stops_while_a_task_starts_cancels_the_workflow() {
+    let fixture = Fixture::new();
+    let args = json!({"provider":"codex",
+        "tasks":[{"id":"a","prompt":"never runs","write_scope":["src"]}]});
+    let stages =
+        crossagent_workflow::plan(args.as_object().expect("args"), &catalog, None).expect("plan");
+    let revoked = Arc::new(AtomicBool::new(false));
+    let parent = Arc::clone(&revoked);
+    let launch: Launch = Box::new(move |_| {
+        parent.store(true, Ordering::Release);
+        Err("Delegation is revoked or at capacity.".into())
+    });
+    let id = fixture
+        .workflows
+        .start("lead", stages, revoked, launch)
+        .expect("start");
+    let done = fixture
+        .workflows
+        .wait("lead", &id, std::time::Duration::from_secs(20))
+        .expect("wait");
+    assert_eq!(done["status"], "cancelled", "{done}");
+    assert_eq!(task(&done, "a")["status"], "cancelled");
+}
+
+#[test]
 fn a_cancelled_workflow_keeps_its_files_until_its_worker_has_stopped() {
     use std::sync::mpsc;
 

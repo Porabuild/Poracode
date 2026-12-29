@@ -1,0 +1,138 @@
+namespace poracode_cli
+
+// The background service of this system. Each implementation proves from its
+// own records and from the service manager that a service belongs to this
+// installation before it changes anything.
+pub fn service_manager() -> str {
+    match std.os.target() { .MacOs => "launchd-agent", .Linux => "systemd", .Windows => "windows-task", .Wasm => "unknown" }
+}
+
+// The prefix of the installed release that this program belongs to.
+pub fn service_prefix() -> str needs { Os } fails { Failure } {
+    let texts = match std.os.target() {
+        .MacOs => ("Missing installed release.", "Expected an installer-managed release.", "Missing service prefix."),
+        .Windows => ("Service requires a packaged release.", "Expected an installed release.", "Missing Windows service prefix."),
+        _ => ("service installation requires a packaged release", "service installation requires an installer-managed release", "invalid install prefix")
+    }
+    let release = need(release_root(), texts.0)?
+    let releases = parent(release) ?? ""
+    if !named(releases, "releases") { fail Failure { text: texts.1.clone() } }
+    let prefix = need(parent(releases), texts.2)?
+    if std.os.target() is .Linux { prefix } else { canonical_install_path(prefix)? }
+}
+
+// Whether this program is the one behind a launcher.
+pub fn runs_from(executable: str) -> bool needs { Os } fails { Failure } { same_path(told(try canonical(executable))?, told(try canonical(told(try program_path())?))?) }
+
+pub fn service_prepare(root: str) -> Service needs { Sys } fails { Failure } {
+    match std.os.target() { .MacOs => agent_prepare(root)?, .Windows => task_prepare(root)?, _ => unit_prepare(root)? }
+}
+
+pub fn service_registered_root(prefix: str) -> str needs { Os } fails { Failure } {
+    match std.os.target() { .MacOs => agent_registered_root(prefix)?, .Windows => task_registered_root(prefix)?, _ => unit_registered_root(prefix)? }
+}
+
+pub fn service_inspect(root: str) -> bool needs { Sys } fails { Failure } {
+    match std.os.target() { .MacOs => agent_inspect(root)?, .Windows => task_inspect(root)?, _ => unit_inspect(root)? }
+}
+
+pub fn service_qualify_existing(s: Service) needs { Sys } fails { Failure } {
+    match std.os.target() { .MacOs => agent_qualify_existing(s)?, .Windows => task_qualify_existing(s)?, _ => unit_qualify_existing(s)? }
+}
+
+pub fn service_qualify_running(s: Service, pid: u32) needs { Sys } fails { Failure } {
+    match std.os.target() { .MacOs => agent_qualify_running(s, pid)?, .Windows => task_qualify_running(s, pid)?, _ => unit_qualify_running(s, pid)? }
+}
+
+pub fn service_wait_stopped(s: Service) needs { Sys } fails { Failure } {
+    match std.os.target() { .MacOs => agent_wait_stopped(s)?, .Windows => task_wait_stopped(s)?, _ => unit_wait_stopped(s)? }
+}
+
+pub fn service_start_existing(s: Service, lock: PrefixLock) needs { Sys } fails { Failure } {
+    match std.os.target() { .MacOs => agent_start_existing(s, lock)?, .Windows => task_start_existing(s)?, _ => unit_start_existing(s)? }
+}
+
+pub fn service_restart(s: Service, pid: u32, lock: PrefixLock) needs { Sys } fails { Failure } {
+    match std.os.target() { .MacOs => agent_restart(s, pid, lock)?, .Windows => task_restart(s, pid)?, _ => unit_restart(s, pid)? }
+}
+
+pub fn service_install_and_start(s: Service, lock: PrefixLock) needs { Sys } fails { Failure } {
+    match std.os.target() { .MacOs => agent_install_and_start(s, lock)?, .Windows => task_install_and_start(s)?, _ => unit_install_and_start(s)? }
+}
+
+pub fn service_uninstall(root: str) needs { Sys } fails { Failure } {
+    let lock = PrefixLock.acquire(service_prefix()?, "service-uninstall")?
+    defer lock.release()
+    match std.os.target() { .MacOs => agent_uninstall(root, lock)?, .Windows => task_uninstall(root, lock)?, _ => unit_uninstall(root)? }
+}
+
+// The root of the service at an install prefix. The Node CLI, which the
+// installers still find, saved a registration of its own there.
+pub fn root_for_prefix(given: str) -> str needs { Os } fails { Failure } {
+    let unusable = "The service registration at this prefix is unusable."
+    let prefix = canonical_install_path(given)?
+    if present(join(prefix, SERVICE_MARKER))? { return service_registered_root(prefix)? }
+    let path = join(prefix, NODE_REGISTRATION)
+    let facts = entry(path) catch { Fault { .. } => fail Failure { text: "No service is registered for this prefix." } }
+    if facts.kind != .File || facts.size > 16384 { fail Failure { text: unusable } }
+    let record = need(json_file(path), unusable)?
+    // A newer format may give these fields another meaning.
+    let format = record.count("formatVersion") ?? 0
+    let root = record.text("profileNamespace") ?? ""
+    if (format != 1 && format != 2) || !absolute(root) { fail Failure { text: unusable } }
+    root
+}
+
+pub fn run_service_status(o: StatusOptions) -> i64 needs { Sys } {
+    let root = if o.prefix is .Some(prefix) { root_for_prefix(prefix) catch { Failure { text } => { warn(text); return 1 } } } else { o.root ?? default_host_root() }
+    let registration: Option<str> = .None
+    if present(join(root, SERVICE_RECORD)) ?? true {
+        let found = try service_inspect(root)
+        registration = .Some(match found { .Ok(true) => "installed", .Ok(false) => "absent", .Err(_) => "unusable" })
+    }
+    let owner = inspect(root)
+    if o.json {
+        let fields: Vec<(str, Json)> = [("serviceManager", .Str(service_manager()))]
+        if registration is .Some(state) { fields.push(("nativeRegistration", quoted(state))) }
+        for (key, value) in owner.fields() { fields.push((key.clone(), value.clone())) }
+        say_line(object(fields).pretty())
+        return 0
+    }
+    say_line("serviceManager: ${service_manager()}")
+    if registration is .Some(state) { say_line("nativeRegistration: $state") }
+    say(owner.show())
+    0
+}
+
+priv fn uninstall_service_at(o: StatusOptions) needs { Sys } fails { Failure } {
+    let .Some(prefix) = o.prefix else { service_uninstall(o.root ?? default_host_root())?; return }
+    same_installation(prefix, service_prefix()?)?
+    service_uninstall(root_for_prefix(prefix)?)?
+}
+
+// A prefix can only name the installation that this program belongs to.
+pub fn same_installation(given: str, own: str) needs { Os } fails { Failure } {
+    if !same_path(canonical_install_path(given)?, own) { fail Failure { text: "This program belongs to another installation. Run the poracode of $given." } }
+}
+
+pub fn run_service_uninstall(o: StatusOptions) -> i64 needs { Sys } {
+    uninstall_service_at(o) catch { Failure { text } => { warn(text); return 1 } }
+    say_line(if o.json { "{\"removed\":true}" } else { "Native service removed." })
+    0
+}
+
+// Ask the running owner to stop. Its own release does the asking, and only
+// for the generation that was seen.
+pub service Shutdown { fn request() fails { Failure } }
+pub layer OwnerShutdown(move root: str, pid: u32): Shutdown needs { Sys } {
+    fn request() fails { Failure } { request_shutdown(root, pid)? }
+}
+
+pub fn request_shutdown(root: str, pid: u32) needs { Sys } fails { Failure } {
+    if inspect(root).pid != Option.Some(pid) { fail Failure { text: "host owner changed before shutdown" } }
+    let generation = owner_generation(root, pid)?
+    let hostd = release_hostd(need(release_root(), "Missing service release.")?)?
+    if !owner_runs(pid, hostd) { fail Failure { text: "The service owner is outside the installed release." } }
+    let output = told(try capture(background(hostd, ["--host-stop", "--root", root.clone(), "--owner-generation", generation])))?
+    if !output.exit.ok() { fail Failure { text: "authenticated host shutdown failed" } }
+}

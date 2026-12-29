@@ -24,6 +24,7 @@ HOT_PATHS = {
     "execd": ("pty_mib_per_s", "MiB/s PTY"),
     "hook": ("forward_ms", "ms/event"),
     "chrome-native-host": ("exchange_ms", "ms/exchange"),
+    "poracode-cli": ("commands_per_s", "commands/s"),
     "hostdb-writer": ("events_per_s", "events/s"),
 }
 # These run on Linux alone and were measured in the arm64 guest.

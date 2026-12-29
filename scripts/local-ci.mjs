@@ -80,10 +80,12 @@ export function plan(paths, hosted = [], platform = process.platform) {
         if (flags.blood_helpers) hosted.push(id);
         continue;
       }
-      if (id === "server_install_qualification") {
+      if (id === "server_cli" || id === "server_install_qualification") {
         if (flags.server_install) hosted.push(id);
         continue;
       }
+      // Only a manual run asks for the desktop packages.
+      if (id === "desktop_packages") continue;
       const matrix = job.strategy?.matrix;
       const systems = matrix?.os
         ? matrices[id].map(

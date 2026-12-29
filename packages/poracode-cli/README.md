@@ -8,15 +8,14 @@ already-running desktop owner: select its exact profile with `--base-dir`.
 These commands use the app's backend, settings and credential stores. They do
 not start a second writer or stop/adopt the app. Use `pairings create` for an
 independent client grant; legacy `pair`/`connect` desktop attach remains refused.
-Server start/stop/upgrade and service commands retain their standalone scope.
+Server start/stop/upgrade and service commands are for the standalone server.
 
 ```sh
-npx poracode@<version>                 # TUI in a terminal; serve without opening when non-interactive
+npx poracode@<version>                 # TUI in a terminal
 npx poracode@<version> tui [DIRECTORY] # explicitly open the TUI
 npx poracode@<version> -p "PROMPT"     # one-shot prompt
 npx poracode@<version> serve           # server only, without opening a browser
 npx poracode@<version> serve --open    # server + explicitly open the web app
-npx poracode@<version> --open          # retain the web-app shortcut
 npx poracode@<version> setup --start --open # guided configuration, server + web app, provider setup
 npx poracode@<version> pair --json     # request a pairing URL from the running owner
 npx poracode@<version> doctor --json   # read-only diagnostics
@@ -28,10 +27,9 @@ npx poracode@<version> --version
 
 For a persistent command, install the same version with
 `npm install --global poracode@<version>`, then run `poracode` or `poracode serve`.
-Bare invocation opens the TUI when both stdin and stdout are terminals; otherwise
-it retains the foreground-server behavior and does not open a browser. Use
-`poracode serve --open` (or `poracode --open`) for the web app; `--no-open` means
-server only. This does not install the Electron desktop app or a managed service.
+Bare invocation opens the TUI when both stdin and stdout are terminals; scripts
+name a command, such as `poracode serve`. Use `poracode serve --open` for the web
+app. This does not install the Electron desktop app or a background service.
 
 The TUI and `-p`/`--print` use the existing profile and provider runtime. If no
 owner is running, they start a detached `serve` process and wait for its local
@@ -52,8 +50,8 @@ running; use `pair --json` with the same profile for a fresh link.
 
 `run --directory` registers an existing native folder or retains its saved project
 identity/settings (local-admin v20); `--options` can register it too. The provider
-must already be installed and configured. `--standalone` owns the selected profile
-only for this task and joins shutdown; an existing owner refuses. Omit that flag
+must already be installed and configured. `--standalone` starts a private server
+for this task and ends it afterwards; an existing owner refuses. Omit that flag
 to use the running owner. A registration can remain if the subsequent task fails;
 inspect `projects list` before retrying. No WSL fallback is selected.
 
@@ -89,9 +87,9 @@ download path.
   `runtime-manifest.json`, downloads it from the matching GitHub release,
   verifies its sha256, installs it atomically into a versioned cache through
   the archive's own installer (no npm install), and then executes the
-  archive's native `bin/poracode`. The launcher itself needs Node.js 20.11 or
-  newer. The archive ships no Node.js: commands the native CLI does not
-  implement need a newer Node.js (`engines.node`) on the host.
+  archive's native `bin/poracode`. Only the launcher needs Node.js (20.11 or
+  newer); the archive ships none. Agents that run through a Node SDK, such as
+  Claude, need Node.js 24.10 or later on the host.
 - Without installing anything permanent, `npx poracode@latest` runs the newest
   release and `npx poracode@nightly` the nightly train. For a permanent command,
   use `curl -fsSL https://poracode.com/install.sh | sh`
@@ -100,9 +98,8 @@ download path.
 - The cache lives beside the install prefix at `<storage root>/runtime-cache/<version>/<target>`,
   separate from all profiles. A verified install is reused without network
   access. `PORACODE_RUNTIME_CACHE_DIR` overrides the cache root.
-- `poracode up` can register a background service using the shared prefix;
-  the service runs a verified release independent of the npm cache. A bare
-  interactive invocation offers to install a persistent command.
+- `poracode up` installs and starts a background service from the shared prefix;
+  the service runs a verified release independent of the npm cache.
 - A missing target, a checksum mismatch, or an unreachable release fails with
   an actionable error. The manifest in a published version lists exactly the
   target keys its release matrix qualified — the defined standalone machine
@@ -116,7 +113,7 @@ download path.
 
 All arguments after the executable are forwarded to the pinned runtime, so the
 commands - `serve`, `tui`, `-p`, `pair`, `status`, `doctor`, `backup`, `init-tls`,
-`activate`, `stop`, and `upgrade` - behave exactly as documented for the
+`stop`, and `upgrade` - behave exactly as documented for the
 standalone server. `poracode --help` lists them. `poracode stop` asks the
 running server of the selected profile to drain and exit; on Windows it is the
 only graceful stop, and the npm-installed `poracode.cmd` shim runs the launcher.
@@ -193,5 +190,5 @@ The release workflow publishes this package only when npm publishing is enabled
 for the repository. Nightly releases are already on the registry under the
 `nightly` dist-tag (`npx poracode@nightly`); `latest` remains a placeholder
 until a 2.x stable release is out. The operator runbook (artifact layout,
-service units, TLS binds, backup, upgrades, qualification) is
+background service, TLS binds, backup, upgrades, qualification) is
 [docs/STANDALONE_SERVER.md](https://github.com/Porabuild/Poracode/blob/main/docs/STANDALONE_SERVER.md).

@@ -1,0 +1,60 @@
+namespace poracode_cli
+
+priv fn run_command(command: Command) -> i64 needs { Sys } {
+    match command {
+        .Hello => { say_line(wire.hello(HELPER_NAME, HELPER_VERSION, PROTOCOL_VERSION)); 0 },
+        .Version(json) => { say_line(if json { version_json().pretty() } else { release_version() ?? "$HELPER_NAME $HELPER_VERSION" }); 0 },
+        .Help => { say(overview()); 0 },
+        .Status(o) => if o.details { run_details(o) } else { run_status(o) },
+        .ServiceStatus(o) => run_service_status(o),
+        .ServiceUninstall(o) => run_service_uninstall(o),
+        .ServiceChange(action, o) => run_service_change(action, o),
+        .Backup(o) => run_backup(o),
+        .Doctor(o) => run_doctor(o),
+        .Logs(o) => run_logs(o),
+        .Serve(o) => run_serve(o),
+        .Relay(o) => run_relay(o),
+        .Pair(o) => run_pair(o),
+        .Stop(o) => run_stop(o),
+        .Up(o) => run_up(o),
+        .InstallCommand => run_install_command(),
+        .Update(o) => run_update(o),
+        .Uninstall(o) => run_uninstall(o),
+        .Upgrade(o) => run_upgrade(o)
+    }
+}
+
+pub fn run(line: Vec<str>) -> i64 needs { Sys } {
+    let json = line.contains("--json")
+    // The words after it are data, also a --base-dir that is being completed.
+    if !line.is_empty() && line[0] == "completion" && !asks_for_help(line) { return print_completion(line, json) }
+    let given = take_base_dir(line) catch { Failure { text } => return report(text, json) }
+    let args = given.args.clone()
+    // The options of `serve` alone also start it.
+    if !args.is_empty() && (args[0] == "--open" || args[0] == "--no-open") { args = ["serve"]; args.append_cloned(given.args); given.args = args.clone() }
+    if asks_for_help(args) { show_help(args) catch { Failure { text } => return report(text, json) }; return 0 }
+    if !args.is_empty() && args[0] == "completion" { return print_completion(args, json) }
+    if args.is_empty() && terminal(0) && terminal(1) { return run_bare(given.path) }
+    if desktop_refusal(args) is .Some(text) && desktop_app().is_some() { return report(text, json) }
+    if !args.is_empty() && administers(args[0]) { return run_for_profile(given) catch { Failure { text } => report(text, json) } }
+    let command = parse_args(args.clone(), setting("PORACODE_HEADLESS_SERVER") == Option.Some("1")) catch {
+        Failure { text } => { warn(text); warn_text("Run poracode ${if args.is_empty() || own_help(args[0]).is_none() { "" } else { "${args[0]} " }}--help.\n"); return 2 }
+    }
+    settle_profile(given) catch { Failure { text } => return report(text, json) }
+    run_command(command)
+}
+
+// An argument that is not Unicode would silently become another one.
+priv fn undecodable() -> bool needs { std.sys.Env } {
+    for arg in std.os.args_bytes() { if (try arg.to_str()).is_err() { return true } }
+    false
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Clock } {
+    provide { Os, oscrypto.Native } {
+        let _ = Os.begin()
+        if undecodable() { warn("an argument is not valid UTF-8"); Os.exit(101) }
+        // The code of a Windows program can be larger than one byte.
+        Os.exit(run(std.os.args()).to_u32())
+    }
+}

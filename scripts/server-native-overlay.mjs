@@ -5,10 +5,9 @@ import { join } from "node:path";
  * Apply the `prepare-server-native.mjs` overlay (V6 D.2).
  *
  * This file is the single overlay implementation. It ships inside the server
- * tarball (`scripts/server-native-overlay.mjs`), the TypeScript reader
- * (`src/server/serverNativeOverlay.ts`) re-exports it, the prefix installer
- * imports it, and the D1 launcher invokes the copy extracted from the very
- * tarball it verified. Do not create a second copy.
+ * tarball (`scripts/server-native-overlay.mjs`), the prefix installer imports
+ * it, and the D1 launcher invokes the copy extracted from the very tarball it
+ * verified. Do not create a second copy.
  */
 
 /**

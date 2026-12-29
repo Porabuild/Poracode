@@ -31,21 +31,8 @@ export const runtimeConfigurationFiles = [
   "scripts/prepare-agent-plugins.mjs",
   "scripts/prepare-pty-job-owner.mjs",
   "native/pty-job-owner/main.rs",
-  // The one native-overlay implementation and the shared release-install
-  // contract it imports are bundled into the server entry
-  // (`src/server/serverNativeOverlay.ts` re-exports both), so both are real
-  // first-party build inputs and must be declared.
-  "scripts/server-native-overlay.mjs",
-  "scripts/server-release-install.mjs",
-  // server-release-install.mjs resolves tar/npm and links through the shared
-  // host tools, so they are bundled with it.
-  "scripts/server-host-tools.mjs",
-  // These shared CLI modules are bundled by the server and desktop entries.
-  "packages/poracode-cli/lib/completion.mjs",
+  // The desktop entry bundles this module of the CLI package.
   "packages/poracode-cli/lib/desktopBundle.mjs",
-  "packages/poracode-cli/lib/installPaths.mjs",
-  "packages/poracode-cli/lib/artifact.mjs",
-  "packages/poracode-cli/lib/errors.mjs",
 ];
 const MAX_RUNTIME_INPUT_BYTES = 8 * 1024 * 1024;
 

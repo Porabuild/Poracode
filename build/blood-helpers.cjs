@@ -23,6 +23,9 @@ const slots = [
   { slot: "service-launcher", dir: "service-launcher", platforms: ["win32"] },
   { slot: "pty-job-owner", dir: "pty-job-owner", platforms: ["win32"] },
 ];
+// The only CLI. Every package takes it from the same archives, also without the
+// helpers above, and keeps it in resources/cli.
+const cliSlot = { slot: "cli", dir: "cli", platforms: everywhere };
 // Started without a console. The others are run by a hidden parent.
 const windowsGui = new Set([
   "usage-scanner",
@@ -52,7 +55,13 @@ function layout(platform, arches, wsl = false) {
   // A native Windows ARM build must not run a helper reporting x64.
   if (platform === "win32") assert.deepEqual(arches, ["x64"]);
   else assert(!wsl, "Only a Windows package carries programs for WSL");
-  return slots
+  return entries(slots, platform, arches, wsl);
+}
+
+const cliLayout = (platform, arches) => entries([cliSlot], platform, arches, false);
+
+function entries(list, platform, arches, wsl) {
+  return list
     .filter((entry) => entry.platforms.includes(platform) || (wsl && entry.wsl))
     .map((entry) => {
       const stem = stems[entry.slot] ?? "poracode-" + entry.slot;
@@ -88,12 +97,23 @@ function hasWsl(root) {
   return existsSync(join(root, "wsl-helpers/wslexec"));
 }
 
+// What a tree holds: the helpers, the CLI or both.
+function contents(root, platform, arches) {
+  const names = readdirSync(root);
+  const cli = names.includes("cli");
+  const helpers = !cli || names.length > 1;
+  const wsl = platform === "win32" && hasWsl(root);
+  return [
+    ...(helpers ? layout(platform, arches, wsl) : []),
+    ...(cli ? cliLayout(platform, arches) : []),
+  ];
+}
+
 function verifyBlood(root, platform, arches, { refresh = false } = {}) {
   assert(lstatSync(root).isDirectory(), "Invalid Blood resource directory");
   const expected = [];
   const binaries = [];
-  const wsl = platform === "win32" && hasWsl(root);
-  for (const { slot, dir, pinned, files } of layout(platform, arches, wsl)) {
+  for (const { slot, dir, pinned, files } of contents(root, platform, arches)) {
     const targets = files.map(({ target }) => target);
     const manifestPath = join(root, dir, "manifest.json");
     expected.push(join(dir, "manifest.json"));
@@ -117,11 +137,11 @@ function verifyBlood(root, platform, arches, { refresh = false } = {}) {
       expected.push(join(dir, target, filename));
       const path = join(root, dir, target, filename);
       const record = records[target];
-      const contents = fingerprint(path);
+      const current = fingerprint(path);
       if (pinned) assert.equal(record.relativePath, target + "/" + filename);
-      if (refresh) Object.assign(record, contents);
-      assert.equal(record.bytes, contents.bytes, "Wrong Blood size: " + path);
-      assert.equal(record.sha256, contents.sha256, "Wrong Blood digest: " + path);
+      if (refresh) Object.assign(record, current);
+      assert.equal(record.bytes, current.bytes, "Wrong Blood size: " + path);
+      assert.equal(record.sha256, current.sha256, "Wrong Blood digest: " + path);
       binaries.push(path);
     }
     if (refresh) writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
@@ -134,4 +154,13 @@ function verifyBlood(root, platform, arches, { refresh = false } = {}) {
   assert.deepEqual(actual.sort(), expected.sort(), "Unexpected Blood resources");
   return binaries;
 }
-module.exports = { includeBlood, layout, windowsGui, fingerprint, hasWsl, verifyBlood };
+module.exports = {
+  includeBlood,
+  layout,
+  cliLayout,
+  contents,
+  windowsGui,
+  fingerprint,
+  hasWsl,
+  verifyBlood,
+};

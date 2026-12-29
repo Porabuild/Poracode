@@ -155,6 +155,53 @@ def linux_linker():
         yield str(clang)
 
 
+def verify_cli():
+    """Compare the CLI that was just built with the Rust one of this system, command by command."""
+    triple, env = {
+        "darwin": ("aarch64-apple-darwin", {"MACOSX_DEPLOYMENT_TARGET": "15.0"}),
+        # The released program of Linux uses musl, whose error texts differ from the ones of glibc.
+        "linux": (CPU + "-unknown-linux-musl", {f"CC_{CPU}_unknown_linux_musl": "musl-gcc", "BLOOD_MUSL_PREFIX": str(CACHE / "musl"), "BLOOD_MUSL_CC": "clang"}),
+        "win32": ("x86_64-pc-windows-msvc", {"CARGO_ENCODED_RUSTFLAGS": "-C\x1ftarget-feature=+crt-static"}),
+    }[sys.platform]
+    # The MCP relay turns on `preserve_order` of serde_json, as the host does for the released CLI.
+    # A target folder of its own holds exactly one copy of each library.
+    target = TARGET.with_name("blood-cli")
+    env |= dict(CARGO_TARGET_DIR=str(target), CARGO_BUILD_BUILD_DIR=str(target))
+    group = ("--locked", "--profile", "ci-release", "--target", triple, "-p", "poracode-cli", "-p", "poracode-mcp-relay")
+    run("cargo", "build", *group, cwd=NATIVE, **env)
+    run("cargo", "test", *group, "--test", "cli", "--no-run", cwd=NATIVE, **env)
+    env["RUST_BIN_DIR"] = str(target / triple / "ci-release")
+    with linux_linker() if sys.platform == "linux" else contextlib.nullcontext() as linker:
+        env["BLOOD_CC"] = linker or shutil.which("clang") or "clang"
+        run(sys.executable, "scripts/rust_contracts.py", "poracode-cli", **env)
+        run(sys.executable, "scripts/verify_poracode_cli.py", **env)
+
+
+def linux_prefix():
+    prefix = CACHE / "musl"
+    CACHE.mkdir(parents=True, exist_ok=True)
+    if not prefix.exists():
+        with tempfile.TemporaryDirectory(dir=CACHE) as directory:
+            work = Path(directory)
+            musl(work / "prefix", work)
+            (work / "prefix").rename(prefix)
+    return prefix
+
+
+def build_cli():
+    """The CLI alone, for a package without the opt-in helpers."""
+    if sys.platform == "linux":
+        prefix = linux_prefix()
+        with linux_linker() as clang:
+            run(sys.executable, "scripts/build.py", "--linux-musl-prefix", prefix, "poracode-cli", BLOOD_CC=clang, BLOOD_MUSL_CC="clang")
+        return
+    if sys.platform == "win32":
+        run(sys.executable, "scripts/build.py", "poracode-cli", BLOOD_CC=shutil.which("clang.exe") or "clang.exe")
+        return
+    run(sys.executable, "scripts/build.py", "poracode-cli")
+    run(sys.executable, "scripts/macos_universal.py", "--cli")
+
+
 def verify_hostdb():
     """Compare the storage writer that was just built with the Rust one of this system."""
     triple, env = {
@@ -183,24 +230,24 @@ def build():
         os.environ["MACOSX_DEPLOYMENT_TARGET"] = "15.0"
         native = cargo("aarch64-apple-darwin", "git-helper", "execd")
         intel = cargo("x86_64-apple-darwin", "credstore", "usage-scanner", "relay", "git-helper", "mcp-relay", "execd",
-                      "hook", "chrome-native-host", "hostdb-writer")
+                      "hook", "chrome-native-host", "hostdb-writer", "cli")
         run(sys.executable, "scripts/build.py", RUST_BIN_DIR=str(native))
         run(sys.executable, "scripts/macos_universal.py", intel)
         return
-    linux = sys.platform == "linux"
-    prefix = CACHE / ("musl" if linux else "schannel")
-    CACHE.mkdir(parents=True, exist_ok=True)
-    if not prefix.exists():
-        with tempfile.TemporaryDirectory(dir=CACHE) as directory:
-            work = Path(directory)
-            (musl if linux else schannel)(work / "prefix", work)
-            (work / "prefix").rename(prefix)
-    if linux:
+    if sys.platform == "linux":
+        prefix = linux_prefix()
         native = cargo(CPU + "-unknown-linux-gnu", "git-helper", "execd")
         with linux_linker() as clang:
             run(sys.executable, "scripts/build.py", "--linux-musl-prefix", prefix, RUST_BIN_DIR=str(native),
                 BLOOD_CC=clang, BLOOD_MUSL_CC="clang")
     else:
+        prefix = CACHE / "schannel"
+        CACHE.mkdir(parents=True, exist_ok=True)
+        if not prefix.exists():
+            with tempfile.TemporaryDirectory(dir=CACHE) as directory:
+                work = Path(directory)
+                schannel(work / "prefix", work)
+                (work / "prefix").rename(prefix)
         native = cargo("x86_64-pc-windows-msvc", "git-helper", "execd",
                        CARGO_ENCODED_RUSTFLAGS="-C\x1ftarget-feature=+crt-static", LIBZ_SYS_STATIC="1")
         run(sys.executable, "scripts/build.py", RUST_BIN_DIR=str(native), CURL_PREFIX=str(prefix),
@@ -210,7 +257,9 @@ def build():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
+    parser.add_argument("--cli", action="store_true", help="Build only the CLI")
     mode.add_argument("--install", action="store_true", help="Install the checksum-pinned compiler into the CI scratch directory")
+    mode.add_argument("--verify-cli", action="store_true", help="Compare the built CLI with the Rust one on this system")
     mode.add_argument("--verify-hostdb", action="store_true", help="Compare the built storage writer with the Rust one on this system")
     mode.add_argument("--verify-staged", action="store_true", help="Run the real host resolver against the finished package")
     args = parser.parse_args()
@@ -219,9 +268,14 @@ if __name__ == "__main__":
     if args.verify_staged:
         run("cargo", "test", "--locked", "--profile", "ci-release", "-p", "poracode-hello", "--lib",
             "backend::tests::staged_bundle_matches_host_contract", "--", "--ignored", "--exact", cwd=NATIVE)
+    elif args.verify_cli:
+        compiler(False)
+        verify_cli()
     elif args.verify_hostdb:
         compiler(False)
         verify_hostdb()
     else:
-        compiler(args.install)
-        build()
+        # A developer machine without the compiler gets the same pinned one as CI.
+        known = os.environ.get("BLOOD") or shutil.which("blood") or (Path.home() / ".blood/bin/blood").is_file() or (ROOT / "tmp/blood-toolchain").is_dir()
+        compiler(args.install or (args.cli and not known))
+        build_cli() if args.cli else build()

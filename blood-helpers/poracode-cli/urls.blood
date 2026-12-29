@@ -1,0 +1,248 @@
+namespace poracode_cli
+
+// The parts of a URL that decide where a relay or a host is. The rules are
+// those of the WHATWG URL standard, which the reference follows.
+pub struct Address {
+    pub scheme: str,
+    pub credentials: bool,
+    pub host: Option<str>,
+    pub port: Option<u16>,
+    pub query: bool,
+    pub fragment: bool, pub path: str = "" }
+
+priv fn default_port(scheme: str) -> Option<u16> {
+    match scheme { "https" | "wss" => .Some(443), "http" | "ws" => .Some(80), "ftp" => .Some(21), _ => .None }
+}
+
+// Spaces and controls around the text and line breaks inside it do not count.
+priv fn cleaned(text: str) -> str {
+    let first: u64 = 0
+    let end = text.len()
+    while first < end && text.byte(first) <= 32 { first += 1 }
+    while end > first && text.byte(end - 1) <= 32 { end -= 1 }
+    text[first..end].clone().replace("\t", "").replace("\n", "").replace("\r", "")
+}
+
+priv fn scheme_end(text: str) -> Option<u64> {
+    if text.is_empty() || !std.text.is_ascii_alpha(text.byte(0)) { return .None }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c == 58 { return .Some(i) }
+        if !std.text.is_ascii_alnum(c) && c != 43 && c != 45 && c != 46 { return .None }
+    }
+    .None
+}
+
+pub fn parse_url(source: str) -> Option<Address> {
+    let text = cleaned(source)
+    let colon = scheme_end(text)?
+    let scheme = std.text.ascii_lower_str(text[0..colon].clone())
+    let special = default_port(scheme).is_some()
+    let at = colon + 1
+    if special { while at < text.len() && (text.byte(at) == 47 || text.byte(at) == 92) { at += 1 } }
+    else if text[at..text.len()].starts_with("//") { at += 2 }
+    else { return .Some(Address { scheme, credentials: false, host: .None, port: .None, query: text.contains("?"), fragment: text.contains("#") }) }
+    let end = at
+    while end < text.len() {
+        let c = text.byte(end)
+        if c == 47 || c == 63 || c == 35 || (special && c == 92) { break }
+        end += 1
+    }
+    let hash = std.bytes.find_byte(text, end, text.len(), 35)
+    let query = std.bytes.find_byte(text, end, hash, 63) < hash
+    let authority = text[at..end].clone()
+    let credentials = false
+    let mark: Option<u64> = try authority.rfind("@")
+    if mark is .Some(mark) {
+        if mark + 1 == authority.len() { return .None }
+        let user = authority[0..mark].clone()
+        credentials = !user.is_empty() && user != ":"
+        authority = authority[mark + 1..authority.len()].clone()
+    }
+    let split = authority.len()
+    let nested = false
+    for i in 0..authority.len() {
+        let c = authority.byte(i)
+        if c == 91 { nested = true } else if c == 93 { nested = false } else if c == 58 && !nested { split = i; break }
+    }
+    let host = host_of(authority[0..split].clone(), special)?
+    if special && host.is_empty() { return .None }
+    let port: Option<u16> = .None
+    if split < authority.len() {
+        let digits = authority[split + 1..authority.len()].clone()
+        if host.is_empty() { return .None }
+        if !digits.is_empty() {
+            let value: u64 = 0
+            for i in 0..digits.len() {
+                if !std.text.is_ascii_digit(digits.byte(i)) { return .None }
+                value = value * 10 + (digits.byte(i) - 48).to_u64()
+                if value > 65535 { return .None }
+            }
+            if default_port(scheme) != Option.Some(value.to_u16()) { port = .Some(value.to_u16()) }
+        }
+    }
+    .Some(Address { scheme, credentials, host: if host.is_empty() { .None } else { .Some(host) }, port, query, fragment: hash < text.len(), path: text[end..std.bytes.find_byte(text, end, hash, 63)].clone() })
+}
+
+priv fn host_of(text: str, special: bool) -> Option<str> {
+    if text.starts_with("[") {
+        if !text.ends_with("]") { return .None }
+        let address = std.sys.Ipv6Addr.parse(text[1..text.len() - 1]) catch { std.Malformed { .. } => return .None }
+        return .Some("[${ipv6_text(address)}]")
+    }
+    if !special {
+        for i in 0..text.len() { if forbidden(text.byte(i)) && text.byte(i) != 37 { return .None } }
+        return .Some(text.clone())
+    }
+    let decoded = std.text.from_utf8_lossy(percent_decoded(text))
+    let name = ascii_domain(decoded)?
+    if name.is_empty() { return .None }
+    if ends_in_number(name) { ipv4_text(name) } else { .Some(name) }
+}
+
+// A percent sign without two digits stays as it is.
+priv fn percent_decoded(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    while at < text.len() {
+        if text.byte(at) == 37 && at + 2 < text.len() {
+            if std.enc.hex_nibble(text.byte(at + 1)) is .Some(high) && std.enc.hex_nibble(text.byte(at + 2)) is .Some(low) {
+                out.push(high * 16 + low)
+                at += 3
+                continue
+            }
+        }
+        out.push(text.byte(at))
+        at += 1
+    }
+    out
+}
+
+pub fn forbidden(c: u8) -> bool {
+    if c <= 32 || c == 127 { return true }
+    match c { 35 | 37 | 47 | 58 | 60 | 62 | 63 | 64 | 91 | 92 | 93 | 94 | 124 => true, _ => false }
+}
+
+// The labels of a name. The dot after the last one is optional.
+priv fn labels_of(name: str) -> Vec<str> {
+    let labels: Vec<str> = []
+    for label in name.split(".") { labels.push(label.clone()) }
+    if labels.len() > 1 && labels[labels.len() - 1].is_empty() { labels.truncate(labels.len() - 1) }
+    labels
+}
+
+priv fn ends_in_number(name: str) -> bool {
+    let labels = labels_of(name)
+    if labels.is_empty() { return false }
+    let last = labels[labels.len() - 1].clone()
+    if !last.is_empty() && digits_only(last) { return true }
+    ipv4_number(last).is_some()
+}
+
+pub fn digits_only(text: str) -> bool {
+    for i in 0..text.len() { if !std.text.is_ascii_digit(text.byte(i)) { return false } }
+    !text.is_empty()
+}
+
+priv fn ipv4_number(text: str) -> Option<u64> {
+    if text.is_empty() { return .None }
+    let base: u64 = 10
+    let digits = text.clone()
+    if text.starts_with("0x") || text.starts_with("0X") { base = 16; digits = text[2..text.len()].clone() }
+    else if text.len() > 1 && text.starts_with("0") { base = 8; digits = text[1..text.len()].clone() }
+    let value: u64 = 0
+    for i in 0..digits.len() {
+        let digit = std.enc.hex_nibble(digits.byte(i))?
+        if digit.to_u64() >= base { return .None }
+        value = std.num.min(value * base + digit.to_u64(), 1099511627776)
+    }
+    .Some(value)
+}
+
+priv fn ipv4_text(name: str) -> Option<str> {
+    let labels = labels_of(name)
+    if labels.len() > 4 { return .None }
+    let address: u64 = 0
+    for i in 0..labels.len() {
+        let value = ipv4_number(labels[i])?
+        let last = i + 1 == labels.len()
+        if last { if value >= 1u64 << (8 * (5 - labels.len())) { return .None }; address += value }
+        else { if value > 255 { return .None }; address += value << (8 * (3 - i)) }
+    }
+    .Some("${address >> 24}.${(address >> 16) & 255}.${(address >> 8) & 255}.${address & 255}")
+}
+
+// Without the longest run of two or more zero groups.
+priv fn ipv6_text(address: std.sys.Ipv6Addr) -> str {
+    let bytes = address.octets()
+    let groups: Vec<u64> = []
+    for i in 0..8u64 { groups.push(bytes[2 * i].to_u64() * 256 + bytes[2 * i + 1].to_u64()) }
+    let best: u64 = 8
+    let longest: u64 = 1
+    let at: u64 = 0
+    while at < 8 {
+        let end = at
+        while end < 8 && groups[end] == 0 { end += 1 }
+        if end - at > longest { best = at; longest = end - at }
+        at = end + 1
+    }
+    let out = ""
+    let i: u64 = 0
+    while i < 8 {
+        if i == best { out.push("::"); i += longest; continue }
+        if i > 0 && !out.ends_with("::") { out.push(":") }
+        let hex = std.enc.hex_str([(groups[i] / 256).to_u8(), (groups[i] % 256).to_u8()])
+        while hex.len() > 1 && hex.starts_with("0") { hex = hex[1..hex.len()].clone() }
+        out.push(hex)
+        i += 1
+    }
+    out
+}
+
+priv fn Address.secure(url: Address) -> bool { (url.scheme == "wss" || url.scheme == "https") && url.host.is_some() }
+
+// A relay must be reached over an encrypted connection.
+pub fn secure_url(text: str) -> bool {
+    let .Some(url) = parse_url(text) else { return false }
+    url.secure()
+}
+
+pub fn valid_relay_url(text: str) -> bool {
+    let .Some(url) = parse_url(text) else { return false }
+    url.secure() && !url.credentials && !url.query && !url.fragment
+}
+
+pub fn valid_endpoint(text: str) -> bool {
+    let .Some(url) = parse_url(text) else { return false }
+    (url.scheme == "http" || url.scheme == "https") && (url.port ?? 1) > 0
+}
+
+priv fn dots(part: str) -> u64 {
+    let text = std.text.ascii_lower_str(part).replace("%2e", ".")
+    if text == "." { 1 } else if text == ".." { 2 } else { 0 }
+}
+
+// The path of a web address in its one normal form.
+pub fn normal_path(raw: str) -> str {
+    let kept: Vec<str> = []
+    let names = raw.replace("\\", "/").split("/")
+    for i in 1..names.len() {
+        let step = dots(names[i])
+        let last = i + 1 == names.len()
+        if step == 2 && !kept.is_empty() { let _ = kept.pop() ?? "" }
+        if step == 0 { kept.push(names[i].clone()) } else if last { kept.push("") }
+    }
+    let out = "/"
+    for c in std.bytes.of_str(std.text.join(kept, "/")) {
+        if c <= 32 || c >= 127 || c == 34 || c == 60 || c == 62 || c == 94 || c == 96 || c == 123 || c == 125 { out.push("%"); out.push(std.text.ascii_upper_str(std.enc.hex_str([c]))) } else { out.push(std.text.from_scalar(c.to_u32())) }
+    }
+    out
+}
+
+// The address of a public repository: HTTPS without credentials, query or fragment.
+pub fn repository_url(text: str) -> str fails { Failure } {
+    let url = need(parse_url(text), "Invalid URL")?
+    let .Some(host) = url.host else { fail Failure { text: "Invalid URL" } }
+    if url.scheme != "https" || url.credentials || url.query || url.fragment { fail Failure { text: "Plugin repositories require an HTTPS URL without credentials, query, or fragment." } }
+    "https://$host${if url.port is .Some(port) { ":$port" } else { "" }}${normal_path(url.path)}"
+}

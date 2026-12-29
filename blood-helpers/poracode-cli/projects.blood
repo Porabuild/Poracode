@@ -1,0 +1,75 @@
+namespace poracode_cli
+
+// `projects`: the directories that the running host works in.
+pub fn project_shape() -> Shape {
+    let place = Shape.Either("kind", [("windows", .Open([part("kind", any_text()), part("path", some_text()), optional("remoteServerId", some_text())])), ("posix", .Open([part("kind", any_text()), part("path", some_text()), optional("remoteServerId", some_text())])),
+        ("wsl", .Open([part("kind", any_text()), part("distro", some_text()), part("linuxPath", some_text()), part("uncPath", some_text()), optional("remoteServerId", some_text())]))])
+    .Fields([part("id", some_text()), part("name", some_text()), part("location", place), part("disabled", .Flag), part("createdAt", some_text())])
+}
+
+priv fn project_reply(action: str) -> Shape {
+    let parts: Vec<Part> = [part("formatVersion", .Number(1)), part("scope", exactly("persisted-profile"))]
+    if action == "projects-list" { parts.push(part("projects", few_of(project_shape(), 100))); parts.push(part("nextCursor", maybe_of(any_text()))) } else { parts.push(part("project", project_shape())) }
+    if action == "projects-add" { parts.push(part("created", .Flag)) }
+    .Fields(parts)
+}
+
+pub fn project_request(args: Vec<str>) -> (Json, bool) needs { Os } fails { Failure } {
+    let action = if args.len() > 1 { args[1].clone() } else { "" }
+    if action != "list" && action != "inspect" && action != "add" { fail Failure { text: "Usage: poracode projects list|inspect|add. Run projects --help." } }
+    let flags: Vec<Flag> = [switch("json")]
+    if action == "list" { flags.push(takes_text("limit")); flags.push(takes_text("cursor")) }
+    if action == "add" { flags.push(takes_text("name")) }
+    let given = node_args(args.slice(2, args.len()), flags)?
+    if given.plain.len() != (if action == "list" { 0 } else { 1 }) || (!given.plain.is_empty() && script_trim(given.plain[0]).is_empty()) {
+        fail Failure { text: "Specify one project ID for inspect, or an existing directory for add. Run projects --help." }
+    }
+    let out: Vec<(str, Json)> = [("action", quoted("projects-$action"))]
+    let right = true
+    match action {
+        "list" => {
+            let limit = given.text("limit") ?? "50"
+            if !digits_only(limit) || limit.starts_with("0") { fail Failure { text: "Project page limit must be an integer from 1 to 100." } }
+            let count = unsigned(limit, 100) ?? 0
+            right = count > 0
+            out.push(("limit", number(count)))
+            if given.text("cursor") is .Some(cursor) { right = right && !cursor.is_empty() && units(cursor) <= 4096; out.push(("cursor", .Str(cursor))) }
+            if !right { fail Failure { text: "Use projects list [--limit 1..100] [--cursor CURSOR]. Run projects list --help." } }
+        },
+        "inspect" => { right = units(given.plain[0]) <= 512; out.push(("projectId", quoted(given.plain[0]))) },
+        _ => {
+            out.push(("path", .Str(resolved_path(given.plain[0])?)))
+            if given.text("name") is .Some(name) { let short = script_trim(name); right = !short.is_empty() && units(short) <= 255; out.push(("name", .Str(short))) }
+        }
+    }
+    if !right { fail Failure { text: "Use an exact project ID, and a project name of 1..255 characters. Run projects --help." } }
+    (object(out), given.on("json"))
+}
+
+priv fn place_of(project: Json, wsl: str) -> str { let place = project.at("location"); place.text(if place.is("kind", "wsl") { wsl } else { "path" }) ?? "" }
+
+priv fn project_text(action: str, result: Json, limit: u64) -> str {
+    if action != "projects-list" {
+        let p = result.at("project")
+        let title = if action == "projects-inspect" { "Project" } else if result.is_true("created") { "Registered" } else { "Existing" }
+        return "$title: ${terminal_text(p.text("name") ?? "")}\nID: ${terminal_text(p.text("id") ?? "")}\nDirectory: ${terminal_text(place_of(p, "uncPath"))}\n"
+    }
+    let rows: Vec<Vec<str>> = []
+    for p in result.at("projects").items() {
+        let place = p.at("location")
+        let kind = if place.is("kind", "wsl") { "WSL: ${place.text("distro") ?? ""}" } else { place.text("kind") ?? "" }
+        rows.push([p.text("id") ?? "", p.text("name") ?? "", kind, place_of(p, "linuxPath"), if p.is_true("disabled") { "true" } else { "false" }])
+    }
+    let next = if result.text("nextCursor") is .Some(cursor) && !cursor.is_empty() { "Next page: projects list --limit $limit --cursor ${terminal_text(cursor)} (same --base-dir).\n" } else { "" }
+    "${table(["PROJECT ID", "NAME", "ENVIRONMENT", "DIRECTORY", "DISABLED"], rows)}$next"
+}
+
+pub fn run_projects(args: Vec<str>, profile: str) needs { Sys } fails { Failure } {
+    let (command, json) = project_request(args)?
+    let action = command.text("action") ?? ""
+    let result = expect(project_reply(action), connect(profile)?.ask(command)?)?
+    if action == "projects-inspect" && !result.at("project").at("id").same(command.at("projectId")) { fail Failure { text: "The owner returned a different project. No metadata was printed." } }
+    let limit = command.count("limit") ?? 0
+    if action == "projects-list" && result.at("projects").items().len() > limit { fail Failure { text: "The owner returned more projects than requested. No metadata was printed." } }
+    if json { print_reply(result, true) } else { say(project_text(action, result, limit)) }
+}

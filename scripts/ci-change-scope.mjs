@@ -57,16 +57,18 @@ const BLOOD_PACKAGING_PATHS = [
   /^build\/(?:blood-helpers\.cjs|after-pack\.cjs)$/u,
   /^scripts\/(?:build-blood-helpers|prepare-blood-helpers|install-blood-helpers|sign-mac-execd|mac-notarization-dependency)\./u,
   /^scripts\/(?:build-desktop-artifact|assemble-server-tarball|verify-server-tarball-contents|lib\/native-helper-prepare)\.mjs$/u,
-  /^scripts\/prepare-(?:execd|relay|mcp-relay|git-helper|usage-scanner|credstore|hook|chrome-native-host)\.mjs$/u,
+  /^scripts\/prepare-(?:execd|relay|mcp-relay|git-helper|usage-scanner|credstore|hook|chrome-native-host|cli)\.mjs$/u,
   /^native\/(?:crates\/poracode-hello\/|hostd\/src\/helper_backend\.rs$)/u,
   /^src\/shared\/contracts\/(?:execd(?:Artifact)?|ptyJobOwner|serverServiceLauncher)\.ts$/u,
   /^src\/shared\/(?:runtimeResourceInventory|windowsGuiExecutable|ptyJobOwnerArtifact|serverServiceLauncherArtifact)\.ts$/u,
   /^native\/(?:wslfs|wslexec)\/src\/protocol\.rs$/u,
+  // The Blood job compares both CLIs, so a change of the Rust one needs it as well.
+  /^native\/poracode-cli\//u,
   // The Blood job compares both storage writers, so a change of the Rust one needs it as well.
   /^(?:native\/hostdb-writer\/|scripts\/prepare-hostdb-writer\.mjs$)/u,
   // Its generated tables and C libraries come from the locked crates and the Rust toolchain.
   /^native\/(?:Cargo\.(?:lock|toml)|rust-toolchain\.toml)$/u,
-  /^\.github\/workflows\/(?:ci|_blood-helpers|_build|_server-artifact|release-nightly)\.yml$/u,
+  /^\.github\/workflows\/(?:ci|_blood-helpers|_build|_server-artifact|release|release-nightly)\.yml$/u,
 ];
 
 export function affectsBloodHelpers(paths) {
@@ -298,11 +300,11 @@ const ANDROID_PEER_PATH =
 // or bundled Windows execd/service launcher — the narrower set that full
 // pre-merge runs qualify.
 const SERVER_PACKAGING_PATH =
-  /^(?:src\/(?:server|build)\/|src\/shared\/(?:execdArtifact|ptyJobOwnerArtifact|serverServiceLauncherArtifact|runtimeResourceInventory|contracts\/(?:execd(?:Artifact)?|serverServiceLauncher))\.ts$|native\/(?:execd|pty-job-owner|server-service-launcher)\/|native\/(?:Cargo\.(?:toml|lock)|rust-toolchain\.toml|\.cargo\/)|packages\/poracode-cli\/|packaging\/|resources\/|build\/|scripts\/(?:.*(?:server|standalone|install|qualif|runtime|artifact)|prepare-|lib\/|setup-bun)|\.github\/workflows\/(?:native-ci|_server-artifact)\.yml$|tsdown\.config\.ts$)/u;
+  /^(?:blood-helpers\/poracode-cli\/|src\/(?:server|build)\/|src\/shared\/(?:execdArtifact|ptyJobOwnerArtifact|serverServiceLauncherArtifact|runtimeResourceInventory|contracts\/(?:execd(?:Artifact)?|serverServiceLauncher))\.ts$|native\/(?:execd|pty-job-owner|server-service-launcher)\/|native\/(?:Cargo\.(?:toml|lock)|rust-toolchain\.toml|\.cargo\/)|packages\/poracode-cli\/|packaging\/|resources\/|build\/|scripts\/(?:.*(?:server|standalone|install|qualif|runtime|artifact)|prepare-|lib\/|setup-bun)|\.github\/workflows\/(?:native-ci|_server-artifact)\.yml$|tsdown\.config\.ts$)/u;
 // Broader host/supervisor/helper surfaces that also run full 5-target server
 // artifact qualification asynchronously on master pushes and releases.
 const SERVER_INSTALL_PATH =
-  /^(?:src\/(?:server|build|backend|host|supervisor|shared)\/|native\/(?!locked-computer-use\/)|packages\/|packaging\/|resources\/|build\/|scripts\/(?:.*(?:server|standalone|install|qualif|runtime|artifact)|prepare-|lib\/|setup-bun)|\.github\/workflows\/(?:native-ci|_server-artifact)\.yml$|tsdown\.config\.ts$)/u;
+  /^(?:blood-helpers\/poracode-cli\/|src\/(?:server|build|backend|host|supervisor|shared)\/|native\/(?!locked-computer-use\/)|packages\/|packaging\/|resources\/|build\/|scripts\/(?:.*(?:server|standalone|install|qualif|runtime|artifact)|prepare-|lib\/|setup-bun)|\.github\/workflows\/(?:native-ci|_server-artifact)\.yml$|tsdown\.config\.ts$)/u;
 
 function affectsServerPackaging(path) {
   if (SHARED_RENDERER_ONLY_PATH.has(path)) return false;
