@@ -1,0 +1,99 @@
+namespace miramath
+
+/// TeX rules 13 and 18. The tall operator's baseline shift belongs to its
+/// child, leaving the operator group centered on the axis.
+priv fn operator_box(mut p: Parser, mut t: [Node], s: Style, sym: Symbol) -> u64 fails { Error } {
+    let g = glyph(s, sym)
+    let shift = (g.ascent - g.descent) * 0.5 - 0.25 * g.em
+    let child = alloc(mut p, mut t, Node { y: shift, ..g })?
+    alloc(mut p, mut t, Node {
+        kind: OPERATOR, first: child, atom: OP, code: sym.code, em: g.em,
+        width: g.width, ascent: g.ascent - shift, descent: g.descent + shift,
+        italic: g.italic
+    })?
+}
+
+priv fn uses_limits(n: Node, s: Style) -> bool {
+    if n.atom != OP || s.step != 0 { return false }
+    if n.kind == OPERATOR {
+        return n.code < 0x222b || n.code > 0x2230
+    }
+    n.code == 1
+}
+
+priv fn stack_limits(mut t: [Node], base: u64, sup: u64, sub: u64, s: Style) -> Node {
+    let b = t[base]
+    let em = scale(s)
+    let width = std.f32.max(b.width, std.f32.max(t[sup].width, t[sub].width))
+    let n = Node { kind: LIMITS, first: base, atom: OP, em, width, ascent: b.ascent, descent: b.descent }
+    t[base].x = (width - b.width) * 0.5
+    if sup != 0 {
+        let u = t[sup]
+        let gap = std.f32.max(0.111 * em, 0.2 * em - u.descent)
+        t[sup].x = (width - u.width + b.italic) * 0.5
+        t[sup].y = -b.ascent - gap - u.descent
+        n.ascent += gap + u.ascent + u.descent + 0.1 * em
+    }
+    if sub != 0 {
+        let d = t[sub]
+        let gap = std.f32.max(0.166 * em, sigma(s, 0.6, 0.611, 0.611) - d.ascent)
+        t[sub].x = (width - d.width - b.italic) * 0.5
+        t[sub].y = b.descent + gap + d.ascent
+        n.descent += gap + d.ascent + d.descent + 0.1 * em
+    }
+    n
+}
+
+priv fn script_box(mut t: [Node], base: u64, sup: u64, sub: u64, s: Style, limits: bool) -> Node {
+    let b = t[base]
+    let u = t[sup]
+    let d = t[sub]
+    if sup != 0 {
+        t[base].next = sup
+        t[sup].next = sub
+    } else { t[base].next = sub }
+    if limits { return stack_limits(mut t, base, sup, sub, s) }
+    let next = smaller(s, false)
+    let em = scale(s)
+    let x = 0.431f32 * em
+    let n = Node { kind: SCRIPTS, first: base, atom: b.atom, em }
+    let up = 0.0f32
+    let down = 0.0f32
+    let single = b.kind == ROW && b.first != 0 && t[b.first].kind == GLYPH && t[b.first].next == 0
+    if b.kind != GLYPH && b.kind != ACCENT && !single {
+        up = b.ascent - sigma(next, 0.386, 0.353, 0.494)
+        down = b.descent + sigma(next, 0.05, 0.071, 0.1)
+    }
+    if sup != 0 {
+        let minimum = if s.cramped { sigma(s, 0.289, 0.286, 0.294) }
+            else if s.step == 0 { 0.413f32 } else { sigma(s, 0.363, 0.431, 0.404) }
+        up = std.f32.max(up, std.f32.max(minimum, u.descent + x * 0.25))
+    }
+    if sub != 0 {
+        if sup == 0 {
+            down = std.f32.max(down, std.f32.max(sigma(s, 0.15, 0.143, 0.2), d.ascent - 0.8 * x))
+        } else {
+            down = std.f32.max(down, sigma(s, 0.247, 0.286, 0.4))
+            let gap = 4.0f32 * sigma(s, 0.04, 0.049, 0.049)
+            if up + down - d.ascent - u.descent < gap {
+                down = gap - up + u.descent + d.ascent
+                let extra = std.f32.max(0.0, 0.8 * x - (up - u.descent))
+                up += extra
+                down -= extra
+            }
+        }
+    }
+    place(mut n, b)
+    if sup != 0 {
+        t[sup].x = b.width
+        t[sup].y = -up
+        place(mut n, t[sup])
+    }
+    if sub != 0 {
+        t[sub].x = b.width - b.italic
+        t[sub].y = down
+        place(mut n, t[sub])
+    }
+    n.width += 0.05
+    n
+}

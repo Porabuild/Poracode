@@ -1,0 +1,11 @@
+Package {
+    name: "miramath"
+    version: "0.1.0"
+    caps: []
+    ffi: Ffi {
+        symbols: [
+            "miramath_abi_version", "miramath_allocs", "miramath_node_bytes",
+            "miramath_command_bytes", "miramath_capacity", "miramath_layout"
+        ]
+    }
+}
