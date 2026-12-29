@@ -1989,7 +1989,10 @@ fn op_get_state(conn: &Connection, params: &Value) -> OpResult<Value> {
         .query_row("SELECT value FROM app_state WHERE key = ?", [&key], |row| {
             row.get(0)
         })
-        .ok();
+        // Null means that nothing is stored. A caller that took a failed read
+        // for that would replace the state with an older copy.
+        .optional()
+        .map_err(sql_failed)?;
     Ok(match value {
         Some(value) => serde_json::json!({"key": key, "value": value}),
         None => Value::Null,
@@ -2207,6 +2210,19 @@ mod tests {
             .map_err(|e| e.to_string())?;
         run_database_migrations(&conn, 0)?;
         Ok(conn)
+    }
+
+    #[test]
+    fn get_state_reports_a_failed_read() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        conn.execute("INSERT INTO app_state(key,value) VALUES('k',x'00ff')", [])
+            .map_err(|e| e.to_string())?;
+        assert!(op(&conn, "get_state", serde_json::json!({"key": "k"})).is_err());
+        assert_eq!(
+            op(&conn, "get_state", serde_json::json!({"key": "other"}))?,
+            Value::Null
+        );
+        Ok(())
     }
 
     fn op(conn: &Connection, name: &str, params: Value) -> Result<Value, String> {

@@ -209,7 +209,8 @@ pub(in super::super) fn capture_hints(db: &Connection, input: &Value) -> OpResul
         if clean.is_empty() {
             continue;
         }
-        let line = format!("- [{}/{}] {}", entry.category, entry.scope, clean);
+        let category = super::transcript::sanitize_memory_summary(&entry.category);
+        let line = format!("- [{category}/{}] {clean}", entry.scope);
         let len = line.encode_utf16().count();
         if used + len + 1 > MAX_CHARS {
             break;
