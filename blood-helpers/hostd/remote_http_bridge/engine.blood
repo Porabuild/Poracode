@@ -14,11 +14,17 @@ pub struct BridgeEngine {
     pub requests: Vec<ActiveReq> = []
     pub stats: BridgeStats = BridgeStats {}
     pub pool_clear_requested: bool = false
-    pub credit_wake_extra: u64 = 0
+    pub credit_wake_ids: Vec<u64> = []
 }
 
 pub fn BridgeEngine.new(config: BridgeConfig) -> BridgeEngine {
     BridgeEngine { config }
+}
+
+priv fn BridgeEngine.queue_wake(mut e: BridgeEngine, worker_id: Option<u64>) {
+    if worker_id is .Some(wid) {
+        if !e.credit_wake_ids.contains(wid) { e.credit_wake_ids.push(wid) }
+    }
 }
 
 priv fn BridgeEngine.find_idx(e: BridgeEngine, id: str) -> Option<u64> {
@@ -63,13 +69,14 @@ priv fn BridgeEngine.retire(
     let gen = req.descriptor.generation
     let received: u64 = 0
     let sent: u64 = 0
+    let wake_wid: Option<u64> = .None
     signals.with_mutex { mut list => {
         let kept: Vec<SignalEntry> = []
         for s in list {
             if s.request_id == rid && s.generation == gen {
                 // Shutdown inside the signals lock so active_fd cannot be closed and reused first.
                 if s.active_fd >= 0 { hostd_transport.NetNative.tcp_shutdown(s.active_fd) }
-                if s.waiting_credit { e.credit_wake_extra += 1 }
+                if s.worker_id is .Some(wid) { wake_wid = .Some(wid) }
                 received = s.received_bytes
                 sent = s.sent_bytes
             } else {
@@ -78,6 +85,7 @@ priv fn BridgeEngine.retire(
         }
         list = kept
     } }
+    e.queue_wake(wake_wid)
     if req.accounted_bytes > 0 {
         e.stats.upload_accounted_bytes = e.stats.upload_accounted_bytes.saturating_sub(req.accounted_bytes)
         e.stats.reserved_upload_bytes = e.stats.reserved_upload_bytes.saturating_sub(req.reserved_bytes)
@@ -238,18 +246,18 @@ pub fn BridgeEngine.handle_line(
         .Credit { request_id, bytes } => {
             if e.find_idx(request_id) is .Some(idx) {
                 let gen = e.requests[idx].descriptor.generation
-                let woke = signals.with_mutex { mut list => {
-                    let hit = false
+                let woke_wid: Option<u64> = signals.with_mutex { mut list => {
+                    let hit: Option<u64> = .None
                     for i in 0..list.len() {
                         if list[i].request_id == request_id && list[i].generation == gen && (list[i].phase == 1 || list[i].phase == 2) {
                             list[i].credit = std.num.min(list[i].credit.saturating_add(bytes), RESPONSE_CREDIT_BYTES)
-                            hit = list[i].waiting_credit
+                            if list[i].waiting_credit { hit = list[i].worker_id }
                             break
                         }
                     }
                     hit
                 } }
-                if woke { e.credit_wake_extra += 1 }
+                e.queue_wake(woke_wid)
             }
         },
         .Cancel { generation, request_id } => {

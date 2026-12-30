@@ -132,7 +132,7 @@ test "bridge executes loopback GET and deflate decompression with credit gating"
             },
             body: .None, max_response_body_bytes: 1024,
         }
-        let res = execute_http_request(item, signals, pool, credit_wake, out_ch)
+        let res = execute_http_request(item, signals, pool, 0, credit_wake, out_ch)
         std.tasks.Task.join_ok(move srv)
         assert res is .Ok(())
         let received = signals.with_mutex { mut list => { if list.is_empty() { 0u64 } else { list[0].received_bytes } } }
@@ -197,7 +197,7 @@ test "bridge executes loopback brotli decompression and strips headers" {
             },
             body: .None, max_response_body_bytes: 1024,
         }
-        let res = execute_http_request(item, signals, pool, credit_wake, out_ch)
+        let res = execute_http_request(item, signals, pool, 0, credit_wake, out_ch)
         std.tasks.Task.join_ok(move srv)
         assert res is .Ok(())
         let m1 = out_ch.recv()?
@@ -252,7 +252,7 @@ test "bridge enforces per-request deadline timeout against stalled socket" {
             },
             body: .None, max_response_body_bytes: 1024, timeout_ms: 80, deadline_ms: start_ms + 80,
         }
-        let res = execute_http_request(item, signals, pool, credit_wake, out_ch)
+        let res = execute_http_request(item, signals, pool, 0, credit_wake, out_ch)
         let elapsed = hostd_core.now_unix_ms() - start_ms
         match res {
             .Err(BridgeErr { code, .. }) => assert code == "timeout",
@@ -342,21 +342,21 @@ test "bridge keep-alive pool retries stale GET once and never retries stale POST
             descriptor: OpenDescriptor { generation: 1, sender_id: 1, request_id: r1, url: "http://127.0.0.1:$port/1", method: "GET", headers: [], has_body: false, body_bytes: 0 },
             body: .None, max_response_body_bytes: 1024, timeout_ms: 2000, deadline_ms: now + 2000,
         }
-        assert execute_http_request(i1, signals, pool, credit_wake, out_ch) is .Ok(())
+        assert execute_http_request(i1, signals, pool, 0, credit_wake, out_ch) is .Ok(())
         assert (pool.with_mutex { mut p => p.idle.len() }) == 1
 
         let i2 = WorkItem {
             descriptor: OpenDescriptor { generation: 1, sender_id: 1, request_id: r2, url: "http://127.0.0.1:$port/2", method: "GET", headers: [], has_body: false, body_bytes: 0 },
             body: .None, max_response_body_bytes: 1024, timeout_ms: 2000, deadline_ms: now + 2000,
         }
-        assert execute_http_request(i2, signals, pool, credit_wake, out_ch) is .Ok(())
+        assert execute_http_request(i2, signals, pool, 0, credit_wake, out_ch) is .Ok(())
         assert (pool.with_mutex { mut p => p.idle.len() }) == 1
 
         let i3 = WorkItem {
             descriptor: OpenDescriptor { generation: 1, sender_id: 1, request_id: r3, url: "http://127.0.0.1:$port/3", method: "POST", headers: [], has_body: true, body_bytes: 2 },
             body: .Some(std.bytes.of_str("hi")), max_response_body_bytes: 1024, timeout_ms: 2000, deadline_ms: now + 2000,
         }
-        assert execute_http_request(i3, signals, pool, credit_wake, out_ch) is .Err(_)
+        assert execute_http_request(i3, signals, pool, 0, credit_wake, out_ch) is .Err(_)
         std.tasks.Task.join_ok(move srv)
         assert (accepts.with_mutex { mut n => n }) == 2
         assert (drops.with_mutex { mut n => n }) == 2
@@ -367,10 +367,10 @@ test "bridge keep-alive pool retries stale GET once and never retries stale POST
 test "bridge credit wakeup signals waiting emitter without 10ms polling stalls" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
         let signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>> = std.sync.Shared.new_mutex([])
-        let credit_wake: std.sync.Channel<bool> = std.sync.Channel.new(64)
+        let wk0: std.sync.Channel<bool> = std.sync.Channel.new(1)
         let out_ch: std.sync.Channel<EngineMsg> = std.sync.Channel.new(64)
         defer std.sync.Shared.release_mutex(move signals)
-        defer std.sync.Channel.release(move credit_wake)
+        defer std.sync.Channel.release(move wk0)
         defer std.sync.Channel.release(move out_ch)
 
         let rid = "88888888-8888-4888-8888-888888888888"
@@ -388,11 +388,11 @@ test "bridge credit wakeup signals waiting emitter without 10ms polling stalls" 
             let emitter = fork {
                 let s_ref = signals.share()
                 defer std.sync.Shared.release_mutex(move s_ref)
-                let _ = emit_credit_gated(payload, desc, s_ref, credit_wake, out_ch)
+                let _ = emit_credit_gated(payload, desc, s_ref, 0, wk0, out_ch)
             }
             for _ in 0..20 {
                 signals.with_mutex { mut list => { list[0].credit += 10 } }
-                wake_credit_waiters(signals, credit_wake, 1)
+                let _ = wk0.try_send(true)
                 let msg = out_ch.recv() catch { std.sync.ChannelClosed { .. } => { all_ok = false; break } }
                 match msg {
                     .OutLine(s) => {
@@ -404,7 +404,7 @@ test "bridge credit wakeup signals waiting emitter without 10ms polling stalls" 
                     _ => { all_ok = false; break },
                 }
             }
-            if !all_ok { credit_wake.close() }
+            if !all_ok { wk0.close() }
             std.tasks.Task.join_ok(move emitter)
         }
         assert all_ok

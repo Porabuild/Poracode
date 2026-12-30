@@ -1,0 +1,170 @@
+namespace hostd_remote_http_bridge
+
+test "bridge outbound request always strips caller Content-Length and derives from body" {
+    let .Ok(u) = parse_http_url("http://127.0.0.1:8080/upload") else { assert false; return }
+    let post_wire = std.text.from_utf8_lossy(build_http_request_bytes(
+        u,
+        "POST",
+        [("Content-Length", "9999"), ("content-length", "0"), ("X-Ok", "1")],
+        .Some(std.bytes.of_str("hello"))
+    ))
+    assert post_wire.contains("Content-Length: 5\r\n")
+    assert !post_wire.contains("Content-Length: 9999")
+    assert !post_wire.contains("content-length: 0")
+    assert post_wire.contains("X-Ok: 1\r\n")
+
+    let get_wire = std.text.from_utf8_lossy(build_http_request_bytes(
+        u,
+        "GET",
+        [("Content-Length", "42")],
+        .None
+    ))
+    assert !std.text.ascii_lower_str(get_wire).contains("content-length:")
+}
+
+priv fn run_bad_framing_response(raw_response: str) -> (bool, u64)
+    needs { std.sys.Clock, hostd_transport.NetNative, hostdb.Zlib, BrotliNative, std.tasks.Tasks } {
+    let lfd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
+    if lfd < 0 { return (false, 99) }
+    let port = hostd_transport.NetNative.tcp_port(lfd).to_u16()
+    let signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>> = std.sync.Shared.new_mutex([])
+    let pool: std.sync.Shared<std.sync.Mutex<HttpPool>> = std.sync.Shared.new_mutex(HttpPool.new())
+    let wk0: std.sync.Channel<bool> = std.sync.Channel.new(1)
+    let out_ch: std.sync.Channel<EngineMsg> = std.sync.Channel.new(16)
+    defer {
+        pool.with_mutex { mut p => p.clear_all() }
+        std.sync.Shared.release_mutex(move pool)
+    }
+    defer std.sync.Shared.release_mutex(move signals)
+    defer std.sync.Channel.release(move wk0)
+    defer std.sync.Channel.release(move out_ch)
+
+    let rid = "99999999-9999-4999-8999-999999999991"
+    signals.with_mutex { mut list => {
+        list.push(SignalEntry { request_id: rid.clone(), generation: 1, credit: 4096 })
+    } }
+    let failed = false
+    scope {
+        let srv = fork {
+            let cfd = hostd_transport.NetNative.tcp_accept(lfd, 3000)
+            hostd_transport.NetNative.tcp_close(lfd)
+            if cfd >= 0 {
+                let c = hostd_transport.Conn { fd: cfd }
+                let left = std.bytes.Bytes.new()
+                let _ = hostd_transport.read_http_request(c, mut left)
+                let _ = c.write_all(std.bytes.of_str(raw_response))
+                c.close()
+            }
+        }
+        let now = hostd_core.now_unix_ms()
+        let item = WorkItem {
+            descriptor: OpenDescriptor {
+                generation: 1, sender_id: 1, request_id: rid,
+                url: "http://127.0.0.1:$port/bad", method: "GET", headers: [], has_body: false, body_bytes: 0,
+            },
+            body: .None, max_response_body_bytes: 1024, timeout_ms: 2000, deadline_ms: now + 2000,
+        }
+        let res = execute_http_request(item, signals, pool, 0, wk0, out_ch)
+        std.tasks.Task.join_ok(move srv)
+        failed = res is .Err(_)
+    }
+    let idle = pool.with_mutex { mut p => p.idle.len() }
+    (failed, idle)
+}
+
+test "bridge rejects conflicting or malformed response framing and never pools socket" {
+    provide { std.sys.Clock.Live, hostd_transport.NetNative, hostdb.Zlib, BrotliNative, std.tasks.PoolTasks } {
+        let (f1, p1) = run_bad_framing_response("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 5\r\n\r\nhello")
+        assert f1 && p1 == 0
+        let (f2, p2) = run_bad_framing_response("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n5\r\nhello\r\n0\r\n\r\n")
+        assert f2 && p2 == 0
+        let (f3, p3) = run_bad_framing_response("HTTP/1.1 200 OK\r\nContent-Length: nope\r\n\r\nhello")
+        assert f3 && p3 == 0
+        let (f4, p4) = run_bad_framing_response("HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n\r\nhello")
+        assert f4 && p4 == 0
+    }
+}
+
+test "bridge per-worker credit wakeup isolates stalled peer from credited and cancelled peer" {
+    provide { std.sys.Clock.Live, hostd_transport.NetNative, std.tasks.PoolTasks } {
+        let signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>> = std.sync.Shared.new_mutex([])
+        let wk0: std.sync.Channel<bool> = std.sync.Channel.new(1)
+        let wk1: std.sync.Channel<bool> = std.sync.Channel.new(1)
+        let work_ch: std.sync.Channel<WorkItem> = std.sync.Channel.new(8)
+        let out_ch: std.sync.Channel<EngineMsg> = std.sync.Channel.new(64)
+        defer std.sync.Shared.release_mutex(move signals)
+        defer std.sync.Channel.release(move wk0)
+        defer std.sync.Channel.release(move wk1)
+        defer std.sync.Channel.release(move work_ch)
+        defer std.sync.Channel.release(move out_ch)
+
+        let eng = BridgeEngine.new(BridgeConfig {})
+        let r_a = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        let r_b = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        let _ = eng.handle_line(std.bytes.of_str("{\"v\":3,\"kind\":\"open\",\"generation\":1,\"senderId\":1,\"requestId\":\"$r_a\",\"url\":\"http://127.0.0.1:9/a\",\"method\":\"GET\",\"headers\":{},\"hasBody\":false,\"bodyBytes\":0}"), 1000, signals, work_ch)
+        let _ = eng.handle_line(std.bytes.of_str("{\"v\":3,\"kind\":\"open\",\"generation\":1,\"senderId\":1,\"requestId\":\"$r_b\",\"url\":\"http://127.0.0.1:9/b\",\"method\":\"GET\",\"headers\":{},\"hasBody\":false,\"bodyBytes\":0}"), 1001, signals, work_ch)
+        let desc_a = OpenDescriptor { generation: 1, sender_id: 1, request_id: r_a.clone(), url: "http://127.0.0.1:9/a", method: "GET", headers: [], has_body: false, body_bytes: 0 }
+        let desc_b = OpenDescriptor { generation: 1, sender_id: 1, request_id: r_b.clone(), url: "http://127.0.0.1:9/b", method: "GET", headers: [], has_body: false, body_bytes: 0 }
+        let payload_a = Vec.filled<u8>(64, 65)
+        let payload_b = Vec.filled<u8>(160, 66)
+        let ok = true
+        let t0 = hostd_core.now_unix_ms()
+        scope {
+            // Worker 0 stays stalled at 0 credit until cancelled at the end.
+            let emitter_a = fork {
+                let s_ref = signals.share()
+                defer std.sync.Shared.release_mutex(move s_ref)
+                let _ = emit_credit_gated(payload_a, desc_a, s_ref, 0, wk0, out_ch)
+            }
+            // Worker 1 receives small credit bursts then is cancelled before completion.
+            let emitter_b = fork {
+                let s_ref = signals.share()
+                defer std.sync.Shared.release_mutex(move s_ref)
+                let _ = emit_credit_gated(payload_b, desc_b, s_ref, 1, wk1, out_ch)
+            }
+            // Wait until both workers have recorded worker_id & waiting_credit.
+            let spins: u64 = 0
+            while spins < 200 {
+                let both = signals.with_mutex { mut list => {
+                    let ready: u64 = 0
+                    for s in list {
+                        if s.waiting_credit && s.worker_id.is_some() { ready += 1 }
+                    }
+                    ready == 2
+                } }
+                if both { break }
+                let _ = hostd_transport.NetNative.tcp_poll2(-1, -1, 1)
+                spins += 1
+            }
+            // Grant 10 small credits to B while A sits at 0 credit: A must never steal B's wakeups.
+            for _ in 0..10 {
+                let _ = eng.handle_line(std.bytes.of_str("{\"v\":3,\"kind\":\"credit\",\"requestId\":\"$r_b\",\"bytes\":10}"), 1002, signals, work_ch)
+                let ids = std.mem.replace(mut eng.credit_wake_ids, [])
+                for wid in ids {
+                    assert wid == 1
+                    let _ = wk1.try_send(true)
+                }
+                let msg = out_ch.recv() catch { std.sync.ChannelClosed { .. } => { ok = false; break } }
+                match msg {
+                    .OutLine(s) => {
+                        if !s.contains(r_b) { ok = false; break }
+                    },
+                    _ => { ok = false; break },
+                }
+            }
+            // Cancel B first while A is still stalled, then cancel A; both workers must exit promptly.
+            let _ = eng.handle_line(std.bytes.of_str("{\"v\":3,\"kind\":\"cancel\",\"generation\":1,\"requestId\":\"$r_b\"}"), 1003, signals, work_ch)
+            let b_ids = std.mem.replace(mut eng.credit_wake_ids, [])
+            assert b_ids.len() == 1 && b_ids[0] == 1
+            let _ = wk1.try_send(true)
+            std.tasks.Task.join_ok(move emitter_b)
+            let _ = eng.handle_line(std.bytes.of_str("{\"v\":3,\"kind\":\"cancel\",\"generation\":1,\"requestId\":\"$r_a\"}"), 1004, signals, work_ch)
+            let a_ids = std.mem.replace(mut eng.credit_wake_ids, [])
+            assert a_ids.len() == 1 && a_ids[0] == 0
+            let _ = wk0.try_send(true)
+            std.tasks.Task.join_ok(move emitter_a)
+        }
+        assert ok
+        assert hostd_core.now_unix_ms() - t0 < 500
+    }
+}

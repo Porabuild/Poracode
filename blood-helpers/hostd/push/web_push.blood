@@ -14,26 +14,7 @@ priv fn is_private_domain(domain: str) -> bool {
     d == "localhost" || d.ends_with(".localhost") || d.ends_with(".local") || d.ends_with(".internal")
 }
 
-priv fn is_literal_private_ip(host: str) -> bool {
-    if host.starts_with("[") && host.ends_with("]") {
-        let inner = std.text.ascii_lower_str(host[1..host.len() - 1].clone())
-        if inner == "::" || inner == "::1" || inner.starts_with("fc") || inner.starts_with("fd")
-            || inner.starts_with("fe8") || inner.starts_with("fe9") || inner.starts_with("fea")
-            || inner.starts_with("feb") || inner.starts_with("ff") || inner.starts_with("2001:db8:")
-            || inner.starts_with("::ffff:") {
-            return true
-        }
-        return false
-    }
-    let parts = host.split(".")
-    if parts.len() != 4 { return false }
-    let octs: Vec<u64> = []
-    for p in parts {
-        let .Some(n) = (try std.num.parse_u64(p)).ok() else { return false }
-        if n > 255 { return false }
-        octs.push(n)
-    }
-    let a = octs[0]; let b = octs[1]; let c = octs[2]
+priv fn is_private_ipv4_octets(a: u64, b: u64, c: u64) -> bool {
     a == 0 || a == 10 || a == 127 || a >= 224
         || (a == 100 && b >= 64 && b <= 127)
         || (a == 169 && b == 254)
@@ -43,6 +24,137 @@ priv fn is_literal_private_ip(host: str) -> bool {
         || (a == 198 && (b == 18 || b == 19))
         || (a == 198 && b == 51 && c == 100)
         || (a == 203 && b == 0 && c == 113)
+}
+
+priv fn parse_canonical_ipv4_octets(s: str) -> Option<(u64, u64, u64, u64)> {
+    let parts = s.split(".")
+    if parts.len() != 4 { return .None }
+    let octs: Vec<u64> = []
+    for p in parts {
+        if p.is_empty() || (p.len() > 1 && p.byte(0) == 48) { return .None }
+        for i in 0..p.len() {
+            let b = p.byte(i)
+            if b < 48 || b > 57 { return .None }
+        }
+        let n = (try std.num.parse_u64(p)).ok()?
+        if n > 255 { return .None }
+        octs.push(n)
+    }
+    .Some((octs[0], octs[1], octs[2], octs[3]))
+}
+
+priv fn is_numeric_ipv4_label(label: str) -> bool {
+    if label.is_empty() { return false }
+    if label.len() > 2 && label.byte(0) == 48 && (label.byte(1) == 120 || label.byte(1) == 88) {
+        for i in 2..label.len() {
+            if std.enc.hex_nibble(label.byte(i)).is_none() { return false }
+        }
+        return true
+    }
+    for i in 0..label.len() {
+        let b = label.byte(i)
+        if b < 48 || b > 57 { return false }
+    }
+    true
+}
+
+priv fn parse_ipv6_hextet(seg: str) -> Option<u16> {
+    if seg.is_empty() || seg.len() > 4 { return .None }
+    let val: u64 = 0
+    for i in 0..seg.len() {
+        let d = std.enc.hex_nibble(seg.byte(i))?
+        val = (val << 4) | d.to_u64()
+    }
+    .Some(val.to_u16())
+}
+
+priv fn parse_ipv6_side(raw: str, allow_ipv4_tail: bool) -> Option<Vec<u16>> {
+    let out: Vec<u16> = []
+    if raw.is_empty() { return .Some(out) }
+    let parts = raw.split(":")
+    for i in 0..parts.len() {
+        let seg = parts[i]
+        if seg.is_empty() { return .None }
+        if allow_ipv4_tail && i + 1 == parts.len() && seg.contains(".") {
+            let (a, b, c, d) = parse_canonical_ipv4_octets(seg)?
+            out.push(((a << 8) | b).to_u16())
+            out.push(((c << 8) | d).to_u16())
+        } else {
+            out.push(parse_ipv6_hextet(seg)?)
+        }
+    }
+    .Some(out)
+}
+
+priv fn parse_ipv6_hextets(inner: str) -> Option<Vec<u16>> {
+    if inner.is_empty() || inner.contains("%") { return .None }
+    let first_dc = (try inner.find("::")).ok()
+    if first_dc is .Some(pos) {
+        let left_raw = inner[0..pos].clone()
+        let right_raw = inner[pos + 2..inner.len()].clone()
+        if right_raw.contains("::") { return .None }
+        let left = parse_ipv6_side(left_raw, false)?
+        let right = parse_ipv6_side(right_raw, true)?
+        if left.len() + right.len() >= 8 { return .None }
+        let zeros = 8 - (left.len() + right.len())
+        let out: Vec<u16> = []
+        for v in left { out.push(v) }
+        for _ in 0..zeros { out.push(0) }
+        for v in right { out.push(v) }
+        return .Some(out)
+    }
+    let full = parse_ipv6_side(inner, true)?
+    if full.len() != 8 { return .None }
+    .Some(full)
+}
+
+priv fn is_private_ipv6_hextets(h: [u16]) -> bool {
+    if h.len() != 8 { return true }
+    let h0 = h[0]; let h1 = h[1]; let h2 = h[2]; let h3 = h[3]
+    let h4 = h[4]; let h5 = h[5]; let h6 = h[6]; let h7 = h[7]
+    // ::/96 (unspecified ::, loopback ::1, deprecated IPv4-compatible)
+    if h0 == 0 && h1 == 0 && h2 == 0 && h3 == 0 && h4 == 0 && h5 == 0 { return true }
+    // ::ffff:0:0/96 (IPv4-mapped) and ::ffff:0:0:0/96 (IPv4-translated)
+    if h0 == 0 && h1 == 0 && h2 == 0 && h3 == 0 && ((h4 == 0 && h5 == 0xffff) || (h4 == 0xffff && h5 == 0)) {
+        return true
+    }
+    // 64:ff9b::/96 and 64:ff9b:1::/48 (NAT64)
+    if h0 == 0x0064 && h1 == 0xff9b && ((h2 == 0 && h3 == 0 && h4 == 0 && h5 == 0) || h2 == 0x0001) {
+        return true
+    }
+    // 100::/64 (discard-only)
+    if h0 == 0x0100 && h1 == 0 && h2 == 0 && h3 == 0 { return true }
+    // fc00::/7 (ULA), fe80::/10 (link-local), fec0::/10 (site-local), ff00::/8 (multicast)
+    if (h0 & 0xfe00) == 0xfc00 || (h0 & 0xffc0) == 0xfe80 || (h0 & 0xffc0) == 0xfec0 || (h0 & 0xff00) == 0xff00 {
+        return true
+    }
+    // 2001:db8::/32 (documentation) and 2001:2::/48 (benchmarking)
+    if h0 == 0x2001 && (h1 == 0x0db8 || (h1 == 0x0002 && h2 == 0)) { return true }
+    let _ = h6; let _ = h7
+    false
+}
+
+priv fn is_literal_private_ip(host: str) -> bool {
+    if host.starts_with("[") || host.ends_with("]") || host.contains(":") {
+        let inner = if host.starts_with("[") && host.ends_with("]") && host.len() >= 2 {
+            host[1..host.len() - 1].clone()
+        } else {
+            host.clone()
+        }
+        let .Some(hextets) = parse_ipv6_hextets(inner) else { return true }
+        return is_private_ipv6_hextets(hextets)
+    }
+    if parse_canonical_ipv4_octets(host) is .Some((a, b, c, _)) {
+        return is_private_ipv4_octets(a, b, c)
+    }
+    let parts = host.split(".")
+    if !parts.is_empty() && parts.len() <= 4 {
+        let all_numeric = for p in parts {
+            if !is_numeric_ipv4_label(p) { break false }
+        } else { true }
+        if all_numeric { return true }
+    }
+    false
 }
 
 @derive(Copy, Eq)

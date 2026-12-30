@@ -10,6 +10,7 @@ pub struct SignalEntry {
     pub generation: u64
     pub cancelled: bool = false
     pub waiting_credit: bool = false
+    pub worker_id: Option<u64> = .None
     pub credit: u64 = 0
     pub active_fd: i64 = -1
     pub received_bytes: u64 = 0
@@ -71,26 +72,9 @@ pub fn signal_add_received(signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEnt
     } }
 }
 
-pub fn wake_credit_waiters(
-    signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>>,
-    credit_wake: std.sync.Channel<bool>,
-    extra: u64
-) {
-    let waiters: u64 = signals.with_mutex { mut list => {
-        let n: u64 = 0
-        for s in list {
-            if s.waiting_credit { n += 1 }
-        }
-        n
-    } }
-    let total = std.num.min(waiters + extra, 32u64)
-    for _ in 0..total {
-        let _ = credit_wake.try_send(true)
-    }
-}
-
 priv fn take_credit(
     signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>>,
+    worker_id: u64,
     credit_wake: std.sync.Channel<bool>,
     rid: str,
     gen: u64,
@@ -101,6 +85,7 @@ priv fn take_credit(
             let res: i64 = -1
             for i in 0..list.len() {
                 if list[i].request_id == rid && list[i].generation == gen {
+                    list[i].worker_id = .Some(worker_id)
                     if list[i].cancelled {
                         list[i].waiting_credit = false
                         res = -1
@@ -129,13 +114,14 @@ pub fn emit_credit_gated(
     bytes: [u8],
     desc: OpenDescriptor,
     signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>>,
+    worker_id: u64,
     credit_wake: std.sync.Channel<bool>,
     out_ch: std.sync.Channel<EngineMsg>
 ) -> Result<(), BridgeErr> {
     let off: u64 = 0
     while off < bytes.len() {
         let want = std.num.min(bytes.len() - off, STREAM_CHUNK_EMIT_CAP)
-        let .Some(allowed) = take_credit(signals, credit_wake, desc.request_id, desc.generation, want) else { return .Ok(()) }
+        let .Some(allowed) = take_credit(signals, worker_id, credit_wake, desc.request_id, desc.generation, want) else { return .Ok(()) }
         let line = fmt_chunk(desc.request_id, desc.generation, bytes[off..off + allowed])
         let _ = out_ch.send(.OutLine(line))
         off += allowed

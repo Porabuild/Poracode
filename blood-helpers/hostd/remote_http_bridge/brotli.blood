@@ -77,6 +77,7 @@ pub fn decode_push(
     max_bytes: u64,
     mut out_buf: Vec<u8>,
     signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>>,
+    worker_id: u64,
     credit_wake: std.sync.Channel<bool>,
     desc: OpenDescriptor,
     out_ch: std.sync.Channel<EngineMsg>
@@ -92,7 +93,7 @@ pub fn decode_push(
             if signal_add_received(signals, desc.request_id, desc.generation, made, max_bytes) {
                 return .Err(BridgeErr { code: "too-large", message: "response body too large" })
             }
-            emit_credit_gated(out_buf.view_of()[0..made], desc, signals, credit_wake, out_ch)?
+            emit_credit_gated(out_buf.view_of()[0..made], desc, signals, worker_id, credit_wake, out_ch)?
         }
         if is_ended { ended = true; break }
         if pos >= input.len() && made == 0 { break }

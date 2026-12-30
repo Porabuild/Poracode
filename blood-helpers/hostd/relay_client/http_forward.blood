@@ -61,10 +61,30 @@ priv fn reject_relay_request(
     .None
 }
 
+pub fn relay_visitor(client_id: Option<str>) -> str {
+    let .Some(id) = client_id else { return "legacy" }
+    if id.is_empty() || id.len() > 128 { return "legacy" }
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b == 45
+        if !ok { return "legacy" }
+    }
+    id.clone()
+}
+
 pub fn forward_to_local_http(
     target: RelayLocalTarget,
     req: RelayRequest,
     forwards: std.sync.Shared<std.sync.Mutex<hostd_environment_proxy.ForwardRegistryState>>
+) -> RelayResponse needs { hostd_transport.NetNative } {
+    forward_to_local_http_streaming(target, req, forwards, false)
+}
+
+pub fn forward_to_local_http_streaming(
+    target: RelayLocalTarget,
+    req: RelayRequest,
+    forwards: std.sync.Shared<std.sync.Mutex<hostd_environment_proxy.ForwardRegistryState>>,
+    http_streaming: bool
 ) -> RelayResponse needs { hostd_transport.NetNative } {
     if reject_relay_request(req, forwards) is .Some(rej) { return rej }
     let conn = match hostd_transport.connect_client(hostd_transport.ClientConnectOpts {
@@ -94,9 +114,14 @@ pub fn forward_to_local_http(
         out.push_str("$name: $val\r\n")
     }
     out.push_str("X-Poracode-Relay-Request: ${target.hop}\r\n")
+    out.push_str("X-Forwarded-For: relay:${relay_visitor(req.client_id)}\r\n")
+    out.push_str("Accept-Encoding: identity\r\n")
     if req.forward is .Some(fwd) {
         out.push_str("X-Poracode-Forward-Id: ${fwd.forward_id}\r\n")
         out.push_str("X-Poracode-Forward-Origin: ${fwd.origin}\r\n")
+        if http_streaming {
+            out.push_str("X-Poracode-Forward-Stream: 1\r\n")
+        }
     }
     if !req.body.is_empty() {
         out.push_str("Content-Length: ${req.body.len()}\r\n")
@@ -135,7 +160,7 @@ pub fn relay_req_worker(
     loop {
         let job = req_ch.recv() catch { std.sync.ChannelClosed { .. } => return }
         let rid = job.req.id.clone()
-        let resp = forward_to_local_http(target, job.req, forwards)
+        let resp = forward_to_local_http_streaming(target, job.req, forwards, job.http_streaming)
         if job.http_streaming && resp.status >= 200 && resp.status <= 599 {
             if tx_ch.send(.Frame(res_open_json(rid, resp))) is .Err(_) { return }
             let off: u64 = 0

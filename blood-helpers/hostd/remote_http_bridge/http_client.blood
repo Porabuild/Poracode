@@ -12,6 +12,7 @@ priv fn stream_response_body(
     enc: u8,
     item: WorkItem,
     signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>>,
+    worker_id: u64,
     credit_wake: std.sync.Channel<bool>,
     out_ch: std.sync.Channel<EngineMsg>
 ) -> Result<bool, BridgeErr> needs { std.sys.Clock, hostdb.Zlib, BrotliNative, hostd_transport.NetNative } {
@@ -86,7 +87,7 @@ priv fn stream_response_body(
                 }
                 let take = std.num.min(left, buf.len() - pos)
                 wire_bytes += take
-                emit_wire_chunk(dec_opt, buf.view_range(pos, pos + take), mut out_buf, item, signals, credit_wake, out_ch)?
+                emit_wire_chunk(dec_opt, buf.view_range(pos, pos + take), mut out_buf, item, signals, worker_id, credit_wake, out_ch)?
                 pos += take
                 left -= take
             }
@@ -109,7 +110,7 @@ priv fn stream_response_body(
                 std.num.min(initial_avail, cl)
             } else { initial_avail }
             wire_bytes += take
-            emit_wire_chunk(dec_opt, buf.view_range(pos, pos + take), mut out_buf, item, signals, credit_wake, out_ch)?
+            emit_wire_chunk(dec_opt, buf.view_range(pos, pos + take), mut out_buf, item, signals, worker_id, credit_wake, out_ch)?
             read_total += take
         }
         loop {
@@ -138,13 +139,13 @@ priv fn stream_response_body(
                 filled += m.to_u64()
             }
             wire_bytes += filled
-            emit_wire_chunk(dec_opt, scratch.view_of()[0..filled], mut out_buf, item, signals, credit_wake, out_ch)?
+            emit_wire_chunk(dec_opt, scratch.view_of()[0..filled], mut out_buf, item, signals, worker_id, credit_wake, out_ch)?
             read_total += filled
         }
     }
     if wire_bytes > 0 && !signal_is_cancelled(signals, rid, gen) {
         if dec_opt is .Some(d) {
-            decode_push(d, [], true, item.max_response_body_bytes, mut out_buf, signals, credit_wake, item.descriptor, out_ch)?
+            decode_push(d, [], true, item.max_response_body_bytes, mut out_buf, signals, worker_id, credit_wake, item.descriptor, out_ch)?
         }
     }
     .Ok(reusable && !signal_is_cancelled(signals, rid, gen))
@@ -251,6 +252,7 @@ pub fn execute_http_request(
     item: WorkItem,
     signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>>,
     pool: std.sync.Shared<std.sync.Mutex<HttpPool>>,
+    worker_id: u64,
     credit_wake: std.sync.Channel<bool>,
     out_ch: std.sync.Channel<EngineMsg>
 ) -> Result<(), BridgeErr> needs { std.sys.Clock, hostdb.Zlib, BrotliNative, hostd_transport.NetNative } {
@@ -284,12 +286,37 @@ pub fn execute_http_request(
         let location: Option<str> = .None
         let content_encoding = ""
         let content_len: Option<u64> = .None
+        let seen_te = false
         let chunked = false
+        let framing_err: Option<str> = .None
         for (k, v) in head.headers {
             if k == "location" { location = .Some(v.clone()) }
             else if k == "content-encoding" { content_encoding = std.text.ascii_lower_str(v.trim()) }
-            else if k == "content-length" { content_len = (try std.num.parse_u64(v.trim())).ok() }
-            else if k == "transfer-encoding" && std.text.ascii_lower_str(v).contains("chunked") { chunked = true }
+            else if k == "content-length" {
+                let .Some(parsed) = (try std.num.parse_u64(v.trim())).ok() else {
+                    framing_err = .Some("Invalid HTTP response Content-Length.")
+                    break
+                }
+                if content_len is .Some(prev) && prev != parsed {
+                    framing_err = .Some("Conflicting HTTP response Content-Length.")
+                    break
+                }
+                content_len = .Some(parsed)
+            } else if k == "transfer-encoding" {
+                if seen_te || std.text.ascii_lower_str(v.trim()) != "chunked" {
+                    framing_err = .Some("Unsupported HTTP response Transfer-Encoding.")
+                    break
+                }
+                seen_te = true
+                chunked = true
+            }
+        }
+        if framing_err.is_none() && chunked && content_len.is_some() {
+            framing_err = .Some("Conflicting Transfer-Encoding and Content-Length.")
+        }
+        if framing_err is .Some(msg) {
+            signal_set_fd(signals, rid, gen, -1); conn.close()
+            return .Err(BridgeErr { code: "network", message: msg })
         }
         let is_redir = head.status == 301 || head.status == 302 || head.status == 303 || head.status == 307 || head.status == 308
         if pinned_fp.is_none() && is_redir && location is .Some(loc) {
@@ -329,7 +356,7 @@ pub fn execute_http_request(
         let body_pos = head.body_pos
         if !null_body {
             signal_set_phase(signals, rid, gen, 2)
-            let body_res = stream_response_body(conn, mut buf, mut body_pos, chunked, content_len, enc, item, signals, credit_wake, out_ch)
+            let body_res = stream_response_body(conn, mut buf, mut body_pos, chunked, content_len, enc, item, signals, worker_id, credit_wake, out_ch)
             signal_set_fd(signals, rid, gen, -1)
             match body_res {
                 .Ok(clean) => {

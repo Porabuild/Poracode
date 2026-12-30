@@ -24,6 +24,7 @@ priv fn stdin_reader_task(event_ch: std.sync.Channel<EngineMsg>) needs { hostd_t
 }
 
 priv fn bridge_worker(
+    worker_id: u64,
     work_ch: std.sync.Channel<WorkItem>,
     move signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>>,
     move pool: std.sync.Shared<std.sync.Mutex<HttpPool>>,
@@ -36,7 +37,7 @@ priv fn bridge_worker(
         let item = work_ch.recv() catch { std.sync.ChannelClosed { .. } => return }
         let rid = item.descriptor.request_id.clone()
         let gen = item.descriptor.generation
-        let res = execute_http_request(item, signals, pool, credit_wake, event_ch)
+        let res = execute_http_request(item, signals, pool, worker_id, credit_wake, event_ch)
         let err_opt: Option<BridgeErr> = match res {
             .Ok(()) => .None,
             .Err(be) => .Some(be)
@@ -47,15 +48,31 @@ priv fn bridge_worker(
     }
 }
 
-priv fn flush_credit_wake(
-    mut engine: BridgeEngine,
-    signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>>,
-    credit_wake: std.sync.Channel<bool>
+priv fn wake_credit_slot(
+    wid: u64,
+    wk0: std.sync.Channel<bool>, wk1: std.sync.Channel<bool>, wk2: std.sync.Channel<bool>, wk3: std.sync.Channel<bool>,
+    wk4: std.sync.Channel<bool>, wk5: std.sync.Channel<bool>, wk6: std.sync.Channel<bool>, wk7: std.sync.Channel<bool>,
+    wk8: std.sync.Channel<bool>, wk9: std.sync.Channel<bool>, wk10: std.sync.Channel<bool>, wk11: std.sync.Channel<bool>,
+    wk12: std.sync.Channel<bool>, wk13: std.sync.Channel<bool>, wk14: std.sync.Channel<bool>, wk15: std.sync.Channel<bool>
 ) {
-    if engine.credit_wake_extra > 0 {
-        let extra = engine.credit_wake_extra
-        engine.credit_wake_extra = 0
-        wake_credit_waiters(signals, credit_wake, extra)
+    match wid {
+        0 => { let _ = wk0.try_send(true) },
+        1 => { let _ = wk1.try_send(true) },
+        2 => { let _ = wk2.try_send(true) },
+        3 => { let _ = wk3.try_send(true) },
+        4 => { let _ = wk4.try_send(true) },
+        5 => { let _ = wk5.try_send(true) },
+        6 => { let _ = wk6.try_send(true) },
+        7 => { let _ = wk7.try_send(true) },
+        8 => { let _ = wk8.try_send(true) },
+        9 => { let _ = wk9.try_send(true) },
+        10 => { let _ = wk10.try_send(true) },
+        11 => { let _ = wk11.try_send(true) },
+        12 => { let _ = wk12.try_send(true) },
+        13 => { let _ = wk13.try_send(true) },
+        14 => { let _ = wk14.try_send(true) },
+        15 => { let _ = wk15.try_send(true) },
+        _ => (),
     }
 }
 
@@ -70,7 +87,22 @@ pub fn serve_stdio(timeout_ms: u64) -> u8
 
     let work_ch: std.sync.Channel<WorkItem> = std.sync.Channel.new(512)
     let event_ch: std.sync.Channel<EngineMsg> = std.sync.Channel.new(1024)
-    let credit_wake: std.sync.Channel<bool> = std.sync.Channel.new(64)
+    let wk0: std.sync.Channel<bool> = std.sync.Channel.new(1)
+    let wk1: std.sync.Channel<bool> = std.sync.Channel.new(1)
+    let wk2: std.sync.Channel<bool> = std.sync.Channel.new(1)
+    let wk3: std.sync.Channel<bool> = std.sync.Channel.new(1)
+    let wk4: std.sync.Channel<bool> = std.sync.Channel.new(1)
+    let wk5: std.sync.Channel<bool> = std.sync.Channel.new(1)
+    let wk6: std.sync.Channel<bool> = std.sync.Channel.new(1)
+    let wk7: std.sync.Channel<bool> = std.sync.Channel.new(1)
+    let wk8: std.sync.Channel<bool> = std.sync.Channel.new(1)
+    let wk9: std.sync.Channel<bool> = std.sync.Channel.new(1)
+    let wk10: std.sync.Channel<bool> = std.sync.Channel.new(1)
+    let wk11: std.sync.Channel<bool> = std.sync.Channel.new(1)
+    let wk12: std.sync.Channel<bool> = std.sync.Channel.new(1)
+    let wk13: std.sync.Channel<bool> = std.sync.Channel.new(1)
+    let wk14: std.sync.Channel<bool> = std.sync.Channel.new(1)
+    let wk15: std.sync.Channel<bool> = std.sync.Channel.new(1)
     let signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>> = std.sync.Shared.new_mutex([])
     let pool: std.sync.Shared<std.sync.Mutex<HttpPool>> = std.sync.Shared.new_mutex(HttpPool.new())
     let stop_tick = std.sync.Shared.new_mutex<bool>(false)
@@ -86,22 +118,22 @@ pub fn serve_stdio(timeout_ms: u64) -> u8
                 let _ = event_ch.try_send(.Tick)
             }
         }
-        let w1 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), credit_wake, event_ch) }
-        let w2 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), credit_wake, event_ch) }
-        let w3 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), credit_wake, event_ch) }
-        let w4 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), credit_wake, event_ch) }
-        let w5 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), credit_wake, event_ch) }
-        let w6 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), credit_wake, event_ch) }
-        let w7 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), credit_wake, event_ch) }
-        let w8 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), credit_wake, event_ch) }
-        let w9 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), credit_wake, event_ch) }
-        let w10 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), credit_wake, event_ch) }
-        let w11 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), credit_wake, event_ch) }
-        let w12 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), credit_wake, event_ch) }
-        let w13 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), credit_wake, event_ch) }
-        let w14 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), credit_wake, event_ch) }
-        let w15 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), credit_wake, event_ch) }
-        let w16 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), credit_wake, event_ch) }
+        let w1 = fork { bridge_worker(0, work_ch, move signals.share(), move pool.share(), wk0, event_ch) }
+        let w2 = fork { bridge_worker(1, work_ch, move signals.share(), move pool.share(), wk1, event_ch) }
+        let w3 = fork { bridge_worker(2, work_ch, move signals.share(), move pool.share(), wk2, event_ch) }
+        let w4 = fork { bridge_worker(3, work_ch, move signals.share(), move pool.share(), wk3, event_ch) }
+        let w5 = fork { bridge_worker(4, work_ch, move signals.share(), move pool.share(), wk4, event_ch) }
+        let w6 = fork { bridge_worker(5, work_ch, move signals.share(), move pool.share(), wk5, event_ch) }
+        let w7 = fork { bridge_worker(6, work_ch, move signals.share(), move pool.share(), wk6, event_ch) }
+        let w8 = fork { bridge_worker(7, work_ch, move signals.share(), move pool.share(), wk7, event_ch) }
+        let w9 = fork { bridge_worker(8, work_ch, move signals.share(), move pool.share(), wk8, event_ch) }
+        let w10 = fork { bridge_worker(9, work_ch, move signals.share(), move pool.share(), wk9, event_ch) }
+        let w11 = fork { bridge_worker(10, work_ch, move signals.share(), move pool.share(), wk10, event_ch) }
+        let w12 = fork { bridge_worker(11, work_ch, move signals.share(), move pool.share(), wk11, event_ch) }
+        let w13 = fork { bridge_worker(12, work_ch, move signals.share(), move pool.share(), wk12, event_ch) }
+        let w14 = fork { bridge_worker(13, work_ch, move signals.share(), move pool.share(), wk13, event_ch) }
+        let w15 = fork { bridge_worker(14, work_ch, move signals.share(), move pool.share(), wk14, event_ch) }
+        let w16 = fork { bridge_worker(15, work_ch, move signals.share(), move pool.share(), wk15, event_ch) }
 
         loop {
             let msg = event_ch.recv() catch { std.sync.ChannelClosed { .. } => break }
@@ -111,7 +143,6 @@ pub fn serve_stdio(timeout_ms: u64) -> u8
                     for line in engine.handle_line(bytes, now_ms, signals, work_ch) {
                         let _ = write_line_stdout(line)
                     }
-                    flush_credit_wake(mut engine, signals, credit_wake)
                     if engine.pool_clear_requested {
                         engine.pool_clear_requested = false
                         pool.with_mutex { mut p => p.clear_all() }
@@ -128,13 +159,17 @@ pub fn serve_stdio(timeout_ms: u64) -> u8
                     for line in engine.handle_finished(request_id, generation, err, signals) {
                         let _ = write_line_stdout(line)
                     }
-                    flush_credit_wake(mut engine, signals, credit_wake)
                 },
                 .Tick => {
                     for line in engine.check_timeouts(now_ms, signals) {
                         let _ = write_line_stdout(line)
                     }
-                    flush_credit_wake(mut engine, signals, credit_wake)
+                }
+            }
+            if !engine.credit_wake_ids.is_empty() {
+                let ids = std.mem.replace(mut engine.credit_wake_ids, [])
+                for wid in ids {
+                    wake_credit_slot(wid, wk0, wk1, wk2, wk3, wk4, wk5, wk6, wk7, wk8, wk9, wk10, wk11, wk12, wk13, wk14, wk15)
                 }
             }
         }
@@ -143,7 +178,10 @@ pub fn serve_stdio(timeout_ms: u64) -> u8
             let _ = write_line_stdout(line)
         }
         stop_tick.with_mutex { mut b => { b = true } }
-        credit_wake.close()
+        wk0.close(); wk1.close(); wk2.close(); wk3.close()
+        wk4.close(); wk5.close(); wk6.close(); wk7.close()
+        wk8.close(); wk9.close(); wk10.close(); wk11.close()
+        wk12.close(); wk13.close(); wk14.close(); wk15.close()
         work_ch.close()
         event_ch.close()
         std.tasks.Task.join_ok(move w1)
@@ -169,7 +207,14 @@ pub fn serve_stdio(timeout_ms: u64) -> u8
     std.sync.Shared.release_mutex(move pool)
     std.sync.Shared.release_mutex(move signals)
     std.sync.Shared.release_mutex(move stop_tick)
-    std.sync.Channel.release(move credit_wake)
+    std.sync.Channel.release(move wk0); std.sync.Channel.release(move wk1)
+    std.sync.Channel.release(move wk2); std.sync.Channel.release(move wk3)
+    std.sync.Channel.release(move wk4); std.sync.Channel.release(move wk5)
+    std.sync.Channel.release(move wk6); std.sync.Channel.release(move wk7)
+    std.sync.Channel.release(move wk8); std.sync.Channel.release(move wk9)
+    std.sync.Channel.release(move wk10); std.sync.Channel.release(move wk11)
+    std.sync.Channel.release(move wk12); std.sync.Channel.release(move wk13)
+    std.sync.Channel.release(move wk14); std.sync.Channel.release(move wk15)
     std.sync.Channel.release(move work_ch)
     std.sync.Channel.release(move event_ch)
     0
