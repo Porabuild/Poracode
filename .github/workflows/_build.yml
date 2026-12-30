@@ -491,6 +491,10 @@ jobs:
         run: |
           node scripts/prepare-relay.mjs --platform "${{ matrix.platform }}" --require
           node scripts/install-blood-helpers.mjs
+      - name: Stage optional Blood frontend
+        if: inputs.channel == 'nightly'
+        shell: bash
+        run: node scripts/prepare-blood-frontend.mjs
 
       - name: Prepare package assets
         env:
@@ -758,6 +762,10 @@ jobs:
         run: |
           node scripts/prepare-relay.mjs --platform mac --require
           node scripts/install-blood-helpers.mjs
+      - name: Stage optional Blood frontend
+        if: inputs.channel == 'nightly'
+        shell: bash
+        run: node scripts/prepare-blood-frontend.mjs
 
       - name: Compile macOS execd slices
         run: node scripts/prepare-execd.mjs --out-dir tmp/release-execd

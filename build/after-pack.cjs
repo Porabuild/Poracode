@@ -3,6 +3,7 @@
 
 const {
   existsSync,
+  lstatSync,
   statSync,
   chmodSync,
   readFileSync,
@@ -12,6 +13,7 @@ const {
   rmSync,
 } = require("node:fs");
 const blood = require("./blood-helpers.cjs");
+const bloodFrontend = require("./blood-frontend.cjs");
 const childProcess = require("node:child_process");
 const { join } = require("node:path");
 
@@ -258,6 +260,31 @@ module.exports = async function afterPack(context) {
     if (platform !== "win32") for (const path of paths) ensureExecutable(path);
   } else if (existsSync(bloodDir)) {
     throw new Error("Unexpected Blood helpers in a Rust-only package");
+  }
+  const bloodFrontendDir = join(resourcesDir, "blood-frontend");
+  if (lstatSync(bloodFrontendDir, { throwIfNoEntry: false })) {
+    const platform =
+      context.electronPlatformName === "mas" ? "darwin" : context.electronPlatformName;
+    if (platform === "win32" && archName === "arm64") {
+      // The Windows job builds both apps from one stage. Only x64 has a Blood toolchain.
+      rmSync(bloodFrontendDir, { recursive: true, force: true });
+    } else {
+      const removedFrontend = bloodFrontend.pruneForeignBloodFrontend(
+        bloodFrontendDir,
+        platform,
+        archName,
+      );
+      for (const path of removedFrontend) {
+        console.log(`[afterPack] pruned foreign Blood frontend target ${path}`);
+      }
+      const frontendPaths = bloodFrontend.verifyBloodFrontend(
+        bloodFrontendDir,
+        platform,
+        archName === "universal" ? ["arm64", "x64"] : [archName],
+      );
+      if (platform !== "win32") for (const path of frontendPaths) ensureExecutable(path);
+      console.log(`[afterPack] verified Blood frontend for ${platform}-${archName}`);
+    }
   }
   // Throws if a required native binary is missing or mis-packed, so a broken
   // app can never be packaged or published.

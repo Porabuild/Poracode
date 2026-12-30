@@ -7,6 +7,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
@@ -256,4 +257,124 @@ describe("native N-API packaging", () => {
       ]);
     },
   );
+
+  function stageBloodFrontendFixture(
+    platform: string,
+    stagedTargets: string[],
+    override?: (root: string) => void,
+  ) {
+    const resources =
+      platform === "darwin"
+        ? join(fixture, "Poracode.app", "Contents", "Resources")
+        : join(fixture, "resources");
+    const root = join(resources, "blood-frontend");
+    const artifacts: Record<string, { relativePath: string; bytes: number; sha256: string }> = {};
+    for (const target of stagedTargets) {
+      const filename = target.startsWith("win32-")
+        ? "poracode-blood-frontend.exe"
+        : "poracode-blood-frontend";
+      const relativePath = `${target}/${filename}`;
+      mkdirSync(join(root, target), { recursive: true });
+      const data = Buffer.from(`blood-frontend-${target}`);
+      writeFileSync(join(root, relativePath), data, { mode: 0o644 });
+      artifacts[target] = {
+        relativePath,
+        bytes: data.length,
+        sha256: createHash("sha256").update(data).digest("hex"),
+      };
+    }
+    writeFileSync(
+      join(root, "manifest.json"),
+      JSON.stringify({
+        formatVersion: 1,
+        frontend: "poracode-blood-frontend",
+        frontendVersion: "0.1.0",
+        protocolVersion: 1,
+        targets: stagedTargets,
+        artifacts,
+      }),
+    );
+    override?.(root);
+    return root;
+  }
+
+  it.each([
+    { arch: 3, target: "darwin-arm64", foreign: "darwin-x64" },
+    { arch: 1, target: "darwin-x64", foreign: "darwin-arm64" },
+  ])(
+    "prunes foreign macOS Blood frontend targets and verifies $target",
+    async ({ arch, target, foreign }) => {
+      prepare("darwin");
+      const root = stageBloodFrontendFixture("darwin", ["darwin-arm64", "darwin-x64"]);
+      await pack("darwin", arch);
+      expect(existsSync(join(root, target, "poracode-blood-frontend"))).toBe(true);
+      expect(existsSync(join(root, foreign))).toBe(false);
+      const manifest = JSON.parse(readFileSync(join(root, "manifest.json"), "utf8"));
+      expect(manifest.targets).toEqual([target]);
+      expect(Object.keys(manifest.artifacts)).toEqual([target]);
+      expect(
+        process.platform === "win32" ||
+          (statSync(join(root, target, "poracode-blood-frontend")).mode & 0o111) === 0o111,
+      ).toBe(true);
+    },
+  );
+
+  it("accepts a universal macOS Blood frontend for both arm64 and x64 packages", async () => {
+    for (const arch of [3, 1]) {
+      prepare("darwin");
+      const root = stageBloodFrontendFixture("darwin", ["darwin-universal"]);
+      await pack("darwin", arch);
+      expect(existsSync(join(root, "darwin-universal", "poracode-blood-frontend"))).toBe(true);
+      rmSync(fixture, { recursive: true, force: true });
+    }
+  });
+
+  it("prunes foreign Linux Blood frontend targets and rejects tampered bytes", async () => {
+    prepare("linux");
+    const root = stageBloodFrontendFixture("linux", ["linux-x64", "linux-arm64"]);
+    await pack("linux", 1);
+    expect(existsSync(join(root, "linux-x64", "poracode-blood-frontend"))).toBe(true);
+    expect(existsSync(join(root, "linux-arm64"))).toBe(false);
+
+    writeFileSync(join(root, "linux-x64", "poracode-blood-frontend"), "tampered");
+    await expect(pack("linux", 1)).rejects.toThrow(/Wrong Blood frontend/u);
+  });
+
+  it("removes staged Blood frontend on Windows arm64 and verifies Windows x64", async () => {
+    prepare("win32");
+    const x64Root = stageBloodFrontendFixture("win32", ["win32-x64"]);
+    await pack("win32", 1);
+    expect(existsSync(join(x64Root, "win32-x64", "poracode-blood-frontend.exe"))).toBe(true);
+
+    rmSync(fixture, { recursive: true, force: true });
+    prepare("win32");
+    const arm64Root = stageBloodFrontendFixture("win32", ["win32-x64"]);
+    await pack("win32", 3);
+    expect(existsSync(arm64Root)).toBe(false);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "rejects symlinked Blood frontend resources during afterPack",
+    async () => {
+      prepare("linux");
+      stageBloodFrontendFixture("linux", ["linux-x64"], (root) => {
+        const external = join(fixture, "outside-binary");
+        writeFileSync(external, "outside");
+        rmSync(join(root, "linux-x64", "poracode-blood-frontend"));
+        symlinkSync(external, join(root, "linux-x64", "poracode-blood-frontend"));
+      });
+      await expect(pack("linux", 1)).rejects.toThrow(/Invalid Blood frontend binary/u);
+    },
+  );
+
+  it("rejects path traversal in Blood frontend manifest relativePath", async () => {
+    prepare("linux");
+    stageBloodFrontendFixture("linux", ["linux-x64"], (root) => {
+      const manifestPath = join(root, "manifest.json");
+      const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+      manifest.artifacts["linux-x64"].relativePath = "../escape/poracode-blood-frontend";
+      writeFileSync(manifestPath, JSON.stringify(manifest));
+    });
+    await expect(pack("linux", 1)).rejects.toThrow(/Unsafe Blood frontend relativePath/u);
+  });
 });

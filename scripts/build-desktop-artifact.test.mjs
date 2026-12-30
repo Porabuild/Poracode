@@ -611,3 +611,49 @@ void test("unifies versioned installer artifact names across channels while keep
     else process.env.PORACODE_CHANNEL = original;
   }
 });
+
+void test("includes optional Blood frontend extraResources and signing exclusions only when staged", () => {
+  for (const platform of ["mac", "linux", "win"]) {
+    const withoutFrontend = parse(
+      buildElectronBuilderConfig("branded", platform, platform === "win", undefined, true, {
+        includeBloodFrontend: false,
+      }),
+    );
+    assert.equal(
+      withoutFrontend.extraResources.some((entry) => entry.to === "blood-frontend"),
+      false,
+      platform,
+    );
+
+    const withFrontend = parse(
+      buildElectronBuilderConfig("branded", platform, platform === "win", undefined, true, {
+        includeBloodFrontend: true,
+      }),
+    );
+    assert.ok(
+      withFrontend.extraResources.some(
+        (entry) => entry.from === "resources/blood-frontend" && entry.to === "blood-frontend",
+      ),
+      platform,
+    );
+    if (platform === "mac") {
+      assert.ok(withFrontend.mac.signIgnore.includes("Contents/Resources/blood-frontend/"));
+    }
+    if (platform === "win") {
+      assert.ok(
+        withFrontend.win.signExts.includes(
+          "!blood-frontend\\win32-x64\\poracode-blood-frontend.exe",
+        ),
+      );
+      const winArm64 = parse(
+        buildElectronBuilderConfig("branded", "win", true, "arm64", true, {
+          includeBloodFrontend: true,
+        }),
+      );
+      assert.equal(
+        winArm64.extraResources.some((entry) => entry.to === "blood-frontend"),
+        false,
+      );
+    }
+  }
+});

@@ -1,0 +1,317 @@
+#!/usr/bin/env node
+// Optional side-by-side Blood frontend binary preparer.
+// Stages a verified binary into resources/blood-frontend/<target>/ with a
+// digest-pinned manifest.json. Exits 0 cleanly without creating the directory
+// when no binary source is supplied and --require is not set.
+
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import bloodFrontend from "../build/blood-frontend.cjs";
+import { gitSha, isMain } from "./lib/native-helper-prepare.mjs";
+
+const repoRoot = fileURLToPath(new URL("../", import.meta.url));
+const defaultOutDir = join(repoRoot, "resources", "blood-frontend");
+const SEMVER_RE = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/u;
+
+export function parseArgs(argv) {
+  const options = {
+    bin: null,
+    out: null,
+    target: null,
+    check: null,
+    checkRequested: false,
+    require: false,
+  };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--require") {
+      options.require = true;
+    } else if (arg === "--check") {
+      options.checkRequested = true;
+      const next = argv[i + 1];
+      if (next && !next.startsWith("--")) {
+        options.check = next;
+        i += 1;
+      }
+    } else if (arg.startsWith("--check=")) {
+      options.checkRequested = true;
+      options.check = arg.slice("--check=".length);
+    } else if (arg === "--bin" || arg === "--out" || arg === "--target") {
+      const next = argv[i + 1];
+      if (!next || next.startsWith("--")) {
+        throw new Error(`${arg} requires a value`);
+      }
+      options[arg.slice(2)] = next;
+      i += 1;
+    } else if (arg.startsWith("--bin=")) {
+      options.bin = arg.slice("--bin=".length);
+    } else if (arg.startsWith("--out=")) {
+      options.out = arg.slice("--out=".length);
+    } else if (arg.startsWith("--target=")) {
+      options.target = arg.slice("--target=".length);
+    } else {
+      throw new Error(`Unknown argument: ${arg}`);
+    }
+  }
+  return options;
+}
+
+export function resolveSourcePath(options, env = process.env) {
+  const raw =
+    options.bin ??
+    env.PORACODE_BLOOD_FRONTEND_BIN?.trim() ??
+    env.PORACODE_BLOOD_FRONTEND_SOURCE?.trim() ??
+    "";
+  return raw ? resolve(raw) : null;
+}
+
+export function defaultTargetForHost(platform = process.platform, arch = process.arch) {
+  const candidate = `${platform}-${arch}`;
+  if (!bloodFrontend.VALID_TARGETS.includes(candidate)) {
+    throw new Error(`Unsupported host target for Blood frontend: ${candidate}`);
+  }
+  return candidate;
+}
+
+export function validateFrontendHello(hello, expectedPlatform, expectedArch) {
+  assert(
+    hello && typeof hello === "object" && !Array.isArray(hello),
+    "Blood frontend --hello must return a JSON object",
+  );
+  assert.equal(
+    hello.frontend,
+    bloodFrontend.FRONTEND_NAME,
+    `Unexpected Blood frontend identity: ${hello.frontend}`,
+  );
+  assert(
+    typeof hello.frontendVersion === "string" && SEMVER_RE.test(hello.frontendVersion),
+    `Invalid Blood frontend version: ${hello.frontendVersion}`,
+  );
+  assert.equal(
+    hello.protocolVersion,
+    bloodFrontend.PROTOCOL_VERSION,
+    `Unsupported Blood frontend protocolVersion: ${hello.protocolVersion}`,
+  );
+  assert.equal(
+    hello.platform,
+    expectedPlatform,
+    `Blood frontend platform mismatch: expected ${expectedPlatform}, got ${hello.platform}`,
+  );
+  assert.equal(
+    hello.arch,
+    expectedArch,
+    `Blood frontend arch mismatch: expected ${expectedArch}, got ${hello.arch}`,
+  );
+  return {
+    frontend: hello.frontend,
+    frontendVersion: hello.frontendVersion,
+    protocolVersion: hello.protocolVersion,
+    platform: hello.platform,
+    arch: hello.arch,
+  };
+}
+
+export function probeFrontendHello(binaryPath, target, { run = execFileSync } = {}) {
+  const { platform, arch } = bloodFrontend.parseTarget(target);
+  let stdout;
+  try {
+    stdout = run(binaryPath, ["--hello"], {
+      encoding: "utf8",
+      timeout: 5000,
+      maxBuffer: 64 * 1024,
+      windowsHide: true,
+    });
+  } catch (error) {
+    throw new Error(
+      `Blood frontend --hello failed for ${binaryPath}: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch (error) {
+    throw new Error(
+      `Blood frontend --hello returned invalid JSON for ${binaryPath}: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
+  return validateFrontendHello(parsed, platform, arch);
+}
+
+function resolveBinaryFromSource(sourcePath, target) {
+  const stat = statSync(sourcePath, { throwIfNoEntry: false });
+  if (!stat) {
+    throw new Error(`Blood frontend source not found: ${sourcePath}`);
+  }
+  const filename = bloodFrontend.binaryFilename(target);
+  if (stat.isFile()) return sourcePath;
+  if (stat.isDirectory()) {
+    const nested = join(sourcePath, target, filename);
+    if (existsSync(nested)) return nested;
+    const flat = join(sourcePath, filename);
+    if (existsSync(flat)) return flat;
+    throw new Error(`Blood frontend binary for ${target} not found in directory: ${sourcePath}`);
+  }
+  throw new Error(`Blood frontend source must be a regular file or directory: ${sourcePath}`);
+}
+
+export function publishBloodFrontend(outDir, stage) {
+  const dest = resolve(outDir);
+  const parent = dirname(dest);
+  mkdirSync(parent, { recursive: true });
+  const scratch = mkdtempSync(join(parent, ".blood-frontend-stage-"));
+  const old = join(scratch, "previous");
+  const next = join(scratch, "next");
+  try {
+    mkdirSync(next);
+    stage(next);
+    if (existsSync(dest)) {
+      assert(
+        lstatSync(dest).isDirectory(),
+        `Refusing to replace linked Blood frontend dir: ${dest}`,
+      );
+      renameSync(dest, old);
+    }
+    try {
+      renameSync(next, dest);
+    } catch (error) {
+      if (existsSync(old)) renameSync(old, dest);
+      throw error;
+    }
+  } finally {
+    if (!existsSync(old) || existsSync(dest)) {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }
+}
+
+export function stageBloodFrontend({
+  sourcePath,
+  outDir = defaultOutDir,
+  target = defaultTargetForHost(),
+  run = execFileSync,
+  sha = gitSha(repoRoot),
+  now = () => new Date().toISOString(),
+}) {
+  const { platform, arch } = bloodFrontend.parseTarget(target);
+  const binarySource = resolveBinaryFromSource(sourcePath, target);
+  const sourceStat = lstatSync(binarySource);
+  assert(
+    !sourceStat.isSymbolicLink() && sourceStat.isFile(),
+    `Expected a regular Blood frontend binary: ${binarySource}`,
+  );
+
+  const filename = bloodFrontend.binaryFilename(target);
+  const relativePath = `${target}/${filename}`;
+  let manifest;
+
+  publishBloodFrontend(outDir, (nextDir) => {
+    const targetDir = join(nextDir, target);
+    mkdirSync(targetDir, { recursive: true });
+    const stagedBin = join(targetDir, filename);
+    copyFileSync(binarySource, stagedBin);
+    if (platform !== "win32") chmodSync(stagedBin, 0o755);
+
+    const hello = probeFrontendHello(stagedBin, target, { run });
+    const digest = bloodFrontend.fingerprint(stagedBin);
+    manifest = {
+      formatVersion: bloodFrontend.MANIFEST_FORMAT_VERSION,
+      frontend: hello.frontend,
+      frontendVersion: hello.frontendVersion,
+      protocolVersion: hello.protocolVersion,
+      targets: [target],
+      artifacts: {
+        [target]: {
+          relativePath,
+          bytes: digest.bytes,
+          sha256: digest.sha256,
+        },
+      },
+      builtAt: now(),
+      ...(sha ? { gitSha: sha } : {}),
+    };
+    writeFileSync(join(nextDir, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
+    bloodFrontend.verifyBloodFrontend(nextDir, platform, [arch]);
+  });
+
+  bloodFrontend.verifyBloodFrontend(resolve(outDir), platform, [arch]);
+  return manifest;
+}
+
+export function checkBloodFrontend(dir = defaultOutDir, target = null) {
+  const resolved = resolve(dir);
+  if (target) {
+    const { platform, arch } = bloodFrontend.parseTarget(target);
+    return bloodFrontend.verifyBloodFrontend(resolved, platform, [arch]);
+  }
+  const manifestPath = join(resolved, "manifest.json");
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  assert(
+    Array.isArray(manifest?.targets) && manifest.targets.length > 0,
+    `Blood frontend manifest has no targets: ${manifestPath}`,
+  );
+  const parsed = manifest.targets.map((entry) => bloodFrontend.parseTarget(entry));
+  const platforms = new Set(parsed.map((item) => item.platform));
+  assert.equal(
+    platforms.size,
+    1,
+    `Mixed platforms in Blood frontend manifest require --target: ${[...platforms].join(", ")}`,
+  );
+  const [platform] = platforms;
+  const arches = parsed.map((item) => item.arch);
+  return bloodFrontend.verifyBloodFrontend(resolved, platform, arches);
+}
+
+export function main(argv = process.argv.slice(2), env = process.env) {
+  const options = parseArgs(argv);
+  if (options.checkRequested) {
+    const checkDir = resolve(options.check ?? options.out ?? defaultOutDir);
+    const verified = checkBloodFrontend(checkDir, options.target);
+    console.log(`[prepare-blood-frontend] verified ${verified.length} binary(ies) in ${checkDir}`);
+    return { status: "checked", binaries: verified };
+  }
+
+  const sourcePath = resolveSourcePath(options, env);
+  if (!sourcePath) {
+    if (options.require) {
+      throw new Error(
+        "Blood frontend binary source is required (--bin <path> or PORACODE_BLOOD_FRONTEND_BIN / PORACODE_BLOOD_FRONTEND_SOURCE).",
+      );
+    }
+    console.log("[prepare-blood-frontend] no Blood frontend source configured; skipping");
+    return { status: "skipped" };
+  }
+
+  const target = options.target ?? defaultTargetForHost();
+  const outDir = resolve(options.out ?? defaultOutDir);
+  const manifest = stageBloodFrontend({ sourcePath, outDir, target });
+  console.log(
+    `[prepare-blood-frontend] staged ${manifest.frontend} ${manifest.frontendVersion} (${target}) -> ${outDir}`,
+  );
+  return { status: "staged", manifest };
+}
+
+if (isMain(import.meta.url)) {
+  try {
+    main();
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  }
+}
