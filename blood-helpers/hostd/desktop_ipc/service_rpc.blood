@@ -126,7 +126,7 @@ pub fn validate_cu_thread_ids(payload: hostdb.J) -> Result<Vec<str>, str> {
     }
 }
 
-priv fn settings_write_err_msg(e: hostd_db.SettingsWriteErr) -> str {
+pub fn settings_write_err_msg(e: hostd_db.SettingsWriteErr) -> str {
     match e {
         .Conflict(v) => "Settings revision conflict (current version: $v).",
         .PrivacyForbidden => "Privacy settings cannot be modified here.",
@@ -202,22 +202,7 @@ pub fn dispatch_service_rpc(
                 .Err(e) => .Err(settings_write_err_msg(e)),
             }
         },
-        "setAgentSecretSetting" => {
-            let key = payload.owned_at("key") ?? (payload.owned_at("field") ?? "")
-            if key.is_empty() { return .Err("setAgentSecretSetting requires key.") }
-            match payload.get("value") {
-                .Some(.Null) => .Ok("{\"storedValue\":null}"),
-                .Some(.Str(_)) => {
-                    let plaintext = payload.owned_at("value") ?? ""
-                    let kr = hostd_agent_profiles.SecretKeyring.load_with_policy(
-                        ctx.root, ctx.secret_storage_key, ctx.host_mode == "desktop"
-                    )?
-                    let sealed = kr.seal(plaintext)?
-                    .Ok("{\"storedValue\":${hostd_core.json_escape(sealed)}}")
-                },
-                _ => .Err("setAgentSecretSetting value must be a string or null."),
-            }
-        },
+        "setAgentSecretSetting" => handle_set_agent_secret_setting(ctx, payload),
         "removeCrossagentRoutingOverride" => {
             let .Some(tags) = payload.array_at("tags") else { return .Err("tags array is required.") }
             if tags.is_empty() { return .Err("tags array must not be empty.") }
@@ -252,7 +237,11 @@ pub fn dispatch_service_rpc(
                         ctx.db.with_mutex { mut db => sa.write_full(mut db, next_doc, .Some(ver), true) }
                     } }
                     match wres {
-                        .Ok(_) => .Ok(reply_json),
+                        .Ok((saved, next_ver)) => {
+                            let filtered = hostd_http_v3.filter_settings_view(saved)
+                            let _ = ctx.bus.with_mutex { mut b => b.publish("settings-changed", "{\"sequence\":$next_ver,\"settings\":$filtered}") }
+                            .Ok(reply_json)
+                        },
                         .Err(e) => .Err(settings_write_err_msg(e)),
                     }
                 },
@@ -274,10 +263,17 @@ pub fn dispatch_service_rpc(
         "refreshRemoteAccessPairing" => {
             let preset = payload.owned_at("preset") ?? "operator"
             let scopes = if preset == "viewer" { hostd_transport.viewer_scopes() } else { hostd_transport.operator_scopes() }
-            let tok = ctx.auth.with_mutex { mut a => a.mint_pairing(scopes, .Some("desktop-refresh"), now_ms, .None) }
-            match tok {
-                .Some(t) => {
-                    ra.set_pairing(t, now_ms + hostd_transport.PAIRING_TTL_MS)
+            let prev_id = ra.pairing_id.clone()
+            let minted = ctx.auth.with_mutex { mut a => {
+                let res = a.mint_pairing_with_ttl(scopes, .Some("desktop-refresh"), hostd_transport.PAIRING_TTL_MS, now_ms)
+                if res.is_some() {
+                    if prev_id is .Some(old_id) { let _ = a.revoke_pairing_by_id(old_id, now_ms) }
+                }
+                res
+            } }
+            match minted {
+                .Some((t, exp_iso, new_id)) => {
+                    ra.set_pairing_with_id(t, new_id, exp_iso)
                     let sessions = ctx.auth.with_mutex { mut a => a.list_sessions_json() }
                     let info = ra.pairing_json(sessions)
                     let _ = ctx.bus.with_mutex { mut b => b.publish("remote-access-pairing-changed", "{\"info\":$info}") }
@@ -346,12 +342,7 @@ pub fn dispatch_service_rpc(
             .Err("$name requires Phase 3 durable service hook.")
         },
         // --- PR Watch (6) ---
-        "getPrWatch" => {
-            let pid = payload.owned_at("projectId") ?? ""
-            let pr_num = payload.unsigned_at("prNumber") ?? 0
-            if pid.is_empty() || pr_num == 0 { return .Err("projectId and positive prNumber are required.") }
-            db_service_call(ctx, "read_pr_watch", payload.clone())
-        },
+        "getPrWatch" => handle_get_pr_watch(ctx, payload),
         "upsertPrWatch" => db_service_call(ctx, "upsert_pr_watch", payload.clone()),
         "deletePrWatch" => {
             let pid = payload.owned_at("projectId") ?? ""
@@ -386,13 +377,7 @@ pub fn dispatch_service_rpc(
             let res = ctx.managed_ssh.with_mutex { mut ssh => ssh.discover_hosts() }?
             .Ok(res.serde())
         },
-        "sshConnect" => {
-            let res = ctx.managed_ssh.with_mutex { mut ssh => ssh.connect_rpc(payload.clone()) }
-            match res {
-                .Ok(val) => .Ok(val.serde()),
-                .Err(err) => .Err(err.to_wire_json()),
-            }
-        },
+        "sshConnect" => handle_ssh_connect(ctx, payload),
         "sshDisconnect" => {
             let cid = (payload.owned_at("connectionId") ?? "").trim()
             if cid.is_empty() { return .Err("connectionId must be a non-empty string.") }

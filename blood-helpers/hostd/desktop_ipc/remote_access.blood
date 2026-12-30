@@ -15,6 +15,7 @@ pub struct DesktopRemoteAccessController {
     pub ws_base_url: str = "ws://127.0.0.1:0/ws"
     pub pairing_app_url: Option<str> = .None
     pub pairing_token: Option<str> = .None
+    pub pairing_id: Option<str> = .None
     pub pairing_expires_at: Option<str> = .None
     pub tls_fingerprint: Option<str> = .None
     pub status: str = "disabled"
@@ -58,7 +59,20 @@ pub fn DesktopRemoteAccessController.hydrate_settings(mut c: DesktopRemoteAccess
 
 pub fn DesktopRemoteAccessController.set_pairing(mut c: DesktopRemoteAccessController, token: str, expires_ms: u64) {
     c.pairing_token = .Some(token.clone())
+    c.pairing_id = .None
     c.pairing_expires_at = .Some(hostd_core.now_iso(expires_ms))
+    c.status = "ready"
+}
+
+pub fn DesktopRemoteAccessController.set_pairing_with_id(
+    mut c: DesktopRemoteAccessController,
+    token: str,
+    pairing_id: str,
+    expires_iso: str
+) {
+    c.pairing_token = .Some(token.clone())
+    c.pairing_id = .Some(pairing_id.clone())
+    c.pairing_expires_at = .Some(expires_iso.clone())
     c.status = "ready"
 }
 

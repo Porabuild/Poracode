@@ -80,20 +80,43 @@ pub fn ManagedSshService.disconnect(s: ManagedSshService, conn_id: str) -> Resul
     .Ok(())
 }
 
-pub fn ManagedSshService.connect_rpc(s: ManagedSshService, payload: hostdb.J) -> Result<hostdb.J, EnvError>
-    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.SignalNative, hostd_transport.NetNative, hostdb.Zlib, ProcNative, TunnelNative } {
+pub fn ManagedSshService.prepare_connect(
+    s: ManagedSshService,
+    payload: hostdb.J
+) -> Result<(EnvironmentConfig, std.sync.Shared<std.sync.Mutex<EnvWorkerState>>, str), EnvError>
+    needs { oscrypto.Native } {
     if s.closing { return .Err(.Plain { name: "Error", message: "The SSH utility is shutting down." }) }
-    let .Some(cfg) = s.config else {
+    let .Some(cfg) = s.config.clone() else {
         return .Err(.Plain { name: "Error", message: "SSH environment assets are not configured." })
     }
-    let req_id = oscrypto.uuid() ?? "conn-req"
-    if (s.state.with_mutex { mut st => st.admit_op(req_id, 1, .None) }) is .Err(m) {
+    let .Some(req_id) = oscrypto.uuid() else {
+        return .Err(.Plain { name: "Error", message: "Unable to allocate SSH request id." })
+    }
+    let conn_id: Option<str> = if payload.get("connection") is .Some(c) { c.owned_at("id") } else { .None }
+    if (s.state.with_mutex { mut st => st.admit_op(req_id, 1, conn_id) }) is .Err(m) {
         return .Err(.Plain { name: "Error", message: m })
     }
+    .Ok((cfg, s.state.share(), req_id))
+}
+
+pub fn run_prepared_connect(
+    cfg: EnvironmentConfig,
+    payload: hostdb.J,
+    move state: std.sync.Shared<std.sync.Mutex<EnvWorkerState>>,
+    req_id: str
+) -> Result<hostdb.J, EnvError>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.SignalNative, hostd_transport.NetNative, hostdb.Zlib, ProcNative, TunnelNative } {
+    defer std.sync.Shared.release_mutex(move state)
     let home_key = if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" }
-    let res = execute_connect_with_config(cfg, payload, s.state.share(), req_id, 1, std.sys.Env.var(home_key))
-    s.state.with_mutex { mut st => st.finish_op(req_id, 1) }
+    let res = execute_connect_with_config(cfg, payload, state.share(), req_id, 1, std.sys.Env.var(home_key))
+    state.with_mutex { mut st => st.finish_op(req_id, 1) }
     res
+}
+
+pub fn ManagedSshService.connect_rpc(s: ManagedSshService, payload: hostdb.J) -> Result<hostdb.J, EnvError>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.SignalNative, hostd_transport.NetNative, hostdb.Zlib, ProcNative, TunnelNative } {
+    let (cfg, state, req_id) = s.prepare_connect(payload)?
+    run_prepared_connect(cfg, payload, move state, req_id)
 }
 
 // OpenSSH strips trailing comments only when '#' is preceded by whitespace.
@@ -311,7 +334,14 @@ priv fn env_worker_loop(
             if cid.is_empty() {
                 emit_env_line_locked(out_mu, env_result_msg(job.gen, job.req_id, "connectionId must be a non-empty string."))
             } else {
-                let h = state.with_mutex { mut st => st.take_tunnel(cid) }
+                let h = state.with_mutex { mut st => {
+                    for i in 0..st.active_ops.len() {
+                        if st.active_ops[i].connection_id == .Some(cid.clone()) {
+                            st.active_ops[i].cancelled = true
+                        }
+                    }
+                    st.take_tunnel(cid)
+                } }
                 if h is .Some(handle) && handle != 0 && handle != -1 {
                     TunnelNative.kill(handle); TunnelNative.close(handle)
                 }

@@ -28,4 +28,5 @@ Package {
     ]
     caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process, .Tty, .Random]
     ffi: Ffi {}
+    test_caps: [.Env, .Fs, .Clock, .Net, .Scheduler, .Process]
 }

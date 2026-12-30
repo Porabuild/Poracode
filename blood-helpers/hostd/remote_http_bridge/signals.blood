@@ -20,6 +20,8 @@ pub struct WorkItem {
     pub descriptor: OpenDescriptor
     pub body: Option<Vec<u8>>
     pub max_response_body_bytes: u64
+    pub timeout_ms: u64 = REQUEST_TIMEOUT_MS
+    pub deadline_ms: u64 = 0
 }
 
 pub enum EngineMsg {

@@ -13,6 +13,7 @@ pub struct BridgeEngine {
     pub config: BridgeConfig
     pub requests: Vec<ActiveReq> = []
     pub stats: BridgeStats = BridgeStats {}
+    pub pool_clear_requested: bool = false
 }
 
 pub fn BridgeEngine.new(config: BridgeConfig) -> BridgeEngine {
@@ -130,6 +131,8 @@ priv fn BridgeEngine.dispatch_req(
         descriptor: e.requests[idx].descriptor.clone(),
         body: body_opt,
         max_response_body_bytes: e.config.max_response_body_bytes,
+        timeout_ms: e.config.timeout_ms,
+        deadline_ms: e.requests[idx].started_ms + e.config.timeout_ms,
     }) is .Err(_) {
         e.abort_by_id(rid, "overloaded", "Remote HTTP bridge worker queue is full.", true, signals, mut emit)
     }
@@ -261,6 +264,7 @@ pub fn BridgeEngine.handle_line(
             for id in ids { e.abort_by_id(id, "cancelled", "Remote request cancelled.", true, signals, mut emit) }
         },
         .AbortAll => {
+            e.pool_clear_requested = true
             let ids: Vec<str> = []
             for r in e.requests { ids.push(r.descriptor.request_id.clone()) }
             for id in ids { e.abort_by_id(id, "cancelled", "Remote request cancelled.", true, signals, mut emit) }

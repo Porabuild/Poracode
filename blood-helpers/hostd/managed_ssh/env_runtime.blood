@@ -300,11 +300,13 @@ pub fn open_ssh_tunnel(
     target: str,
     local_port: u16,
     remote_port: u16,
-    move cancel_flag: std.sync.Shared<std.sync.Mutex<bool>>
+    move state: std.sync.Shared<std.sync.Mutex<EnvWorkerState>>,
+    req_id: str,
+    generation: u64
 ) -> Result<i64, EnvError>
     needs { TunnelNative, hostd_transport.NetNative, std.sys.Clock } {
-    defer std.sync.Shared.release_mutex(move cancel_flag)
-    if (cancel_flag.with_mutex { mut c => c }) {
+    defer std.sync.Shared.release_mutex(move state)
+    if (state.with_mutex { mut st => st.is_op_cancelled(req_id, generation) }) {
         return .Err(.Plain { name: "AbortError", message: "The SSH operation was cancelled." })
     }
     let args = ssh_tunnel_argv(ssh_params, target, local_port, remote_port)?
@@ -318,7 +320,7 @@ pub fn open_ssh_tunnel(
     }
     let deadline = hostd_core.now_unix_ms() + SSH_TUNNEL_READY_MS
     loop {
-        if (cancel_flag.with_mutex { mut c => c }) {
+        if (state.with_mutex { mut st => st.is_op_cancelled(req_id, generation) }) {
             TunnelNative.kill(handle)
             TunnelNative.close(handle)
             return .Err(.Plain { name: "AbortError", message: "The SSH operation was cancelled." })
@@ -342,7 +344,7 @@ pub fn open_ssh_tunnel(
         }
         let step_end = std.num.min(deadline, hostd_core.now_unix_ms() + SSH_ENDPOINT_POLL_MS)
         while hostd_core.now_unix_ms() < step_end {
-            if (cancel_flag.with_mutex { mut c => c }) {
+            if (state.with_mutex { mut st => st.is_op_cancelled(req_id, generation) }) {
                 TunnelNative.kill(handle)
                 TunnelNative.close(handle)
                 return .Err(.Plain { name: "AbortError", message: "The SSH operation was cancelled." })

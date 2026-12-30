@@ -233,3 +233,75 @@ test "tunnel_proc spawns, polls, kills, and closes isolated process" {
         TunnelNative.close(h)
     }
 }
+
+priv struct OrderPair {
+    first_rel: str
+    first_src: str
+    second_rel: str
+    second_src: str
+    cdir: str
+}
+
+priv fn make_bundle_order_params(p: OrderPair) -> hostdb.J {
+    let out = hostdb.J.object()
+    out.set_text("cacheDir", p.cdir)
+    out.set_text("packageJson", "{\"name\":\"poracode-ssh-runtime\"}\n")
+    out.set_text("key", "[\"order-test\"]")
+    out.set_text("signature", "sig")
+    let arr = hostdb.J.array()
+    let e1 = hostdb.J.object(); e1.set_text("path", p.first_rel); e1.set_text("source", p.first_src); arr.push(move e1)
+    let e2 = hostdb.J.object(); e2.set_text("path", p.second_rel); e2.set_text("source", p.second_src); arr.push(move e2)
+    out.set("codeFiles", move arr)
+    out
+}
+
+test "bundle enforces UTF-16 sorting, validates paths in tar/build, and cancels disconnect ops" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.SignalNative, hostdb.Zlib, TunnelNative } {
+        // UTF-16 code units: U+1F600 (0xD83D 0xDE00) sorts BEFORE BMP U+E000 (0xE000).
+        assert cmp_utf16_order("\u{1F600}", "\u{E000}") < 0
+        assert cmp_utf16_order("\u{E000}", "\u{1F600}") > 0
+        assert cmp_utf16_order("a", "b") < 0
+        assert cmp_utf16_order("same", "same") == 0
+
+        assert safe_bundle_rel_path("dist/server.cjs")
+        assert !safe_bundle_rel_path("")
+        assert !safe_bundle_rel_path("/abs/path")
+        assert !safe_bundle_rel_path("../escape")
+        assert !safe_bundle_rel_path("a/./b")
+        assert !safe_bundle_rel_path("a\\b")
+        assert !safe_bundle_rel_path("node_modules/pkg")
+
+        assert encode_tar_ustar([TarEntry { path: "../escape", data: std.bytes.of_str("x"), mode: 420 }]) is .Err(_)
+        assert encode_tar_ustar([TarEntry { path: "/etc/passwd", data: std.bytes.of_str("x"), mode: 420 }]) is .Err(_)
+
+        let tmp = std.r#test.TempDir.with_prefix("hostd-ssh-order-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let f_a = std.path.join(tmp.path(), "a.txt")
+        let f_b = std.path.join(tmp.path(), "b.txt")
+        std.sys.Fs.write(f_a, std.bytes.of_str("alpha"))?
+        std.sys.Fs.write(f_b, std.bytes.of_str("beta"))?
+
+        let .Ok(r1) = build_bundle(make_bundle_order_params(OrderPair { first_rel: "z.txt", first_src: f_b.clone(), second_rel: "a.txt", second_src: f_a.clone(), cdir: std.path.join(tmp.path(), "c1") })) else { assert false; return }
+        let .Ok(r2) = build_bundle(make_bundle_order_params(OrderPair { first_rel: "a.txt", first_src: f_a.clone(), second_rel: "z.txt", second_src: f_b.clone(), cdir: std.path.join(tmp.path(), "c2") })) else { assert false; return }
+        assert r1.owned_at("hash") == r2.owned_at("hash")
+        assert r1.owned_at("archiveSha256") == r2.owned_at("archiveSha256")
+        assert build_bundle(make_bundle_order_params(OrderPair { first_rel: "../bad", first_src: f_a, second_rel: "ok.txt", second_src: f_b, cdir: std.path.join(tmp.path(), "c3") })) is .Err(_)
+
+        // ManagedSshService.prepare_connect records connection_id so disconnect cancels it.
+        let svc = ManagedSshService.new()
+        defer svc.release()
+        let assets = hostdb.parse_json("{\"mainBundleDir\":\"/a\",\"agentPluginsDir\":\"/b\",\"wslHelpersDir\":\"/c\",\"cacheDir\":\"/d\"}")?
+        assert svc.configure_from_assets(assets) is .Ok(())
+        let conn_payload = hostdb.parse_json("{\"connection\":{\"id\":\"11111111-1111-4111-8111-111111111111\",\"label\":\"Box\",\"target\":\"dev\"}}")?
+        match svc.prepare_connect(conn_payload) {
+            .Ok((_, st_handle, rid)) => {
+                defer std.sync.Shared.release_mutex(move st_handle)
+                assert !(st_handle.with_mutex { mut st => st.is_op_cancelled(rid, 1) })
+                assert svc.disconnect("11111111-1111-4111-8111-111111111111") is .Ok(())
+                assert (st_handle.with_mutex { mut st => st.is_op_cancelled(rid, 1) })
+                st_handle.with_mutex { mut st => st.finish_op(rid, 1) }
+            },
+            .Err(_) => assert false,
+        }
+    }
+}

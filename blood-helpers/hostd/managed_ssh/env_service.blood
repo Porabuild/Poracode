@@ -261,15 +261,16 @@ pub fn execute_connect_with_config(
     l_args.push(.Str("120000"))
     if payload.upgrade { l_args.push(.Str("30000")) }
     launch_params.set("args", move l_args)
+    if (state.with_mutex { mut st => st.is_op_cancelled(req_id, generation) }) {
+        return .Err(.Plain { name: "AbortError", message: "The SSH operation was cancelled." })
+    }
     let launch_out = match dispatch_ssh_op_with_home("host.ssh.execScript", launch_params, false, home_dir) {
         .Ok(r) => r.owned_at("stdout") ?? "",
         .Err(m) => return .Err(.Plain { name: "Error", message: m }),
     }
     let outcome = parse_remote_launch_outcome(launch_out)?
     let local_port = reserve_loopback_port()?
-    let cancelled_now = state.with_mutex { mut st => st.is_op_cancelled(req_id, generation) }
-    let cancel_box = std.sync.Shared.new_mutex<bool>(cancelled_now)
-    let handle = open_ssh_tunnel(cfg.ssh_command.clone() ?? default_ssh_cmd(), ssh_params, conn.target, local_port, outcome.remote_port, move cancel_box)?
+    let handle = open_ssh_tunnel(cfg.ssh_command.clone() ?? default_ssh_cmd(), ssh_params, conn.target, local_port, outcome.remote_port, state.share(), req_id, generation)?
     let stale_handle: Option<i64> = state.with_mutex { mut st => {
         if st.is_op_cancelled(req_id, generation) {
             Option.Some(handle)

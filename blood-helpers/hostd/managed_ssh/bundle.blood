@@ -54,7 +54,7 @@ priv fn push_tar_data_padded(mut out: Vec<u8>, data: [u8]) {
 pub fn encode_tar_ustar(entries: Vec<TarEntry>) -> Result<Vec<u8>, str> {
     let out: Vec<u8> = []
     for e in entries {
-        if e.path.is_empty() || e.path.len() > 4096 || e.path.contains("\0") {
+        if !safe_bundle_rel_path(e.path) {
             return .Err("Invalid archive entry path.")
         }
         let clean_name = e.path.clone()
@@ -251,7 +251,7 @@ pub fn build_bundle(params: hostdb.J) -> Result<hostdb.J, str>
             let src = f.owned_at("source") ?? return .Err("Invalid codeFile source.")
             let rel = f.owned_at("path") ?? return .Err("Invalid codeFile path.")
             let want_sha = f.owned_at("sha256") ?? ""
-            if rel.is_empty() || rel.contains("..") || rel.starts_with("/") {
+            if !safe_bundle_rel_path(rel) {
                 return .Err("Invalid codeFile path.")
             }
             let .Some(bytes) = hostd_core.read_regular_bounded(src, MAX_FILE_BYTES) else {
@@ -269,6 +269,18 @@ pub fn build_bundle(params: hostdb.J) -> Result<hostdb.J, str>
             }
             entries.push(TarEntry { path: rel, data: bytes, mode: archive_entry_mode(bytes) })
         }
+    }
+    // Sort entries by UTF-16 code unit order (matching Rust bundle.rs::utf16_cmp) before hashing/tarring.
+    let si: u64 = 1
+    while si < entries.len() {
+        let cur = entries[si].clone()
+        let sj = si
+        while sj > 0 && cmp_utf16_order(entries[sj - 1].path, cur.path) > 0 {
+            entries[sj] = entries[sj - 1].clone()
+            sj -= 1
+        }
+        entries[sj] = cur
+        si += 1
     }
     let hash = if valid_lower_hex_sha256(key) { key.clone() } else { hash_tar_entries(entries)? }
     let tar_bytes = encode_tar_ustar(entries)?

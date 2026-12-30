@@ -224,7 +224,7 @@ test "ios duo runtime, active display rotation, input args, and fold pose helper
 }
 
 test "native device_proc runs argv safely, enforces cap, cancels, and handles tmpdirs" {
-    provide { DeviceNative, std.sys.SystemFs } {
+    provide { DeviceNative, std.sys.SystemFs, std.sys.Clock.Live } {
         let ok_res = run_device_cmd("/bin/echo", ["hello;world"], DeviceCmdOpts { timeout_ms: 5000, max_stdout: 64 })
         assert ok_res is .Ok(_)
         if ok_res is .Ok(b) { assert std.text.from_utf8_lossy(b).trim() == "hello;world" }
@@ -250,10 +250,9 @@ test "native device_proc runs argv safely, enforces cap, cancels, and handles tm
             let pid = DeviceNative.spawn_detached(f)
             assert pid > 0
             let rc: i32 = -1
-            let tries: u64 = 0
-            while rc < 0 && tries < 200000 {
+            let deadline = std.sys.Clock.now().saturating_add(5000000000)
+            while rc < 0 && std.sys.Clock.now() < deadline {
                 rc = DeviceNative.poll_exit(pid)
-                tries += 1
             }
             assert rc == 0
         }

@@ -69,6 +69,14 @@ pub fn run_owner_loop(root: str, generation: str) -> Result<(), str>
     }
 }
 
+pub fn derive_profile_namespace(root: str) -> str {
+    if root.ends_with(hostd_db.HOST_V1_SUFFIX) {
+        root[0..root.len() - hostd_db.HOST_V1_SUFFIX.len()].clone()
+    } else {
+        root.clone()
+    }
+}
+
 pub fn run_with_args(args: Vec<str>) -> Result<(), str>
     needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostdb.Sqlite } {
     let _ = hostd_core.clear_host_environment()
@@ -77,8 +85,9 @@ pub fn run_with_args(args: Vec<str>) -> Result<(), str>
         return .Err("expected --own-desktop-v2, root, schema version and registry digest")
     }
     let root = args[1].clone()
+    let profile_ns = derive_profile_namespace(root)
     validate_registry(args[2], args[3])?
-    let lease = hostd_db.OwnerLease.acquire(root, root, hostd_core.now_unix_ms(), hostd_core.SignalNative.pid()) catch {
+    let lease = hostd_db.OwnerLease.acquire(root, profile_ns, hostd_core.now_unix_ms(), hostd_core.SignalNative.pid()) catch {
         e => {
             let msg = match e { .Busy { message } | .Io { message } | .Sqlite { message } => message }
             let code = classify_acquire_error(msg)
@@ -86,6 +95,9 @@ pub fn run_with_args(args: Vec<str>) -> Result<(), str>
             return .Err(msg)
         }
     }
+    // Release the exclusive data fence immediately (matching Rust profile.into_desktop_namespace())
+    // so --delegated-owner can open state.sqlite while this helper holds only the namespace lease.
+    lease.release_data_fence()
     let generation = lease.owner_generation.clone()
     let outcome = run_owner_loop(root, generation)
     lease.release()

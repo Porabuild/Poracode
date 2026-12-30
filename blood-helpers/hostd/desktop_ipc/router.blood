@@ -148,16 +148,28 @@ pub fn serve_desktop_v19_connection(
         let _ = hostd_transport.NetNative.tcp_set_write_timeout(conn.fd, 5000)
     }
     while true {
-        if (ctx.shutdown.with_mutex { mut s => s }) { return }
+        if (ctx.shutdown.with_mutex { mut s => s }) {
+            router.handle_dispose(ctx)
+            return
+        }
         let .Some(msg) = read_json_frame_polled(conn, .Some(ctx.shutdown.share()), FRAMED_IPC_MAX_FRAME_BYTES, .None) else {
             router.handle_dispose(ctx)
             return
         }
         let outcome = router.handle_v19_message(ctx, msg, hostd_core.now_unix_ms())
         for frame_json in outcome.frames {
-            let .Some(frame) = encode_json_frame(frame_json) else { return }
-            if !conn.write_all(frame) { return }
+            let .Some(frame) = encode_json_frame(frame_json) else {
+                router.handle_dispose(ctx)
+                return
+            }
+            if !conn.write_all(frame) {
+                router.handle_dispose(ctx)
+                return
+            }
         }
-        if outcome.close_conn { return }
+        if outcome.close_conn {
+            router.handle_dispose(ctx)
+            return
+        }
     }
 }

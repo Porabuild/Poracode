@@ -45,3 +45,31 @@ test "host_only_env matches controls and host secrets case-insensitively" {
     assert !hostd_core.host_only_env("PATH")
     assert !hostd_core.host_only_env("PORACODE_CHANNEL")
 }
+
+test "profile_owner strips .host-v1 namespace suffix and releases data fence for delegated owner" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostdb.Sqlite } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-prof-owner-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ns = std.path.join(tmp.path(), "profile")
+        let root = "$ns.host-v1"
+        assert derive_profile_namespace(root) == ns
+        assert derive_profile_namespace("/tmp/plain") == "/tmp/plain"
+
+        let lease = hostd_db.OwnerLease.acquire(root, ns, hostd_core.now_unix_ms(), hostd_core.SignalNative.pid()) catch {
+            _ => { assert false; return }
+        }
+        defer lease.release()
+        lease.release_data_fence()
+        let root_json_bytes = std.sys.Fs.read(std.path.join(root, "host-root.json"))?
+        let root_json = std.text.from_utf8_slice(root_json_bytes)?
+        let root_doc = hostdb.parse_json(root_json)?
+        assert root_doc.owned_at("profileNamespace") == .Some(ns.clone())
+        assert root_doc.owned_at("dataRoot") == .Some(root)
+        // Verify data fence is free for a delegated owner while owner namespace lease stays held.
+        let fence_path = "$ns.host-data.sqlite"
+        let fence_db = hostdb.Db.open(fence_path, SQLITE_OPEN_RW_NOFOLLOW)?
+        defer fence_db.close()
+        fence_db.batch("BEGIN IMMEDIATE;")?
+        fence_db.batch("ROLLBACK;")?
+    }
+}

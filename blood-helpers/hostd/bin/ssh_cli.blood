@@ -274,13 +274,20 @@ priv fn wait_staging_admission(
     handle: hostd_managed_ssh.HostControlHandle,
     shutdown: std.sync.Shared<std.sync.Mutex<bool>>,
     owner_gen: str,
-    schema_ver: i64
+    schema_ver: i64,
+    exit_on_stdin_eof: bool
 ) -> StagingOutcome needs { std.sys.Stdio, std.sys.Clock, hostd_core.SignalNative } {
     let _ = println_safe("{\"type\":\"staging\",\"ownerGeneration\":${hostd_core.json_escape(owner_gen)},\"schemaVersion\":$schema_ver}")
     let deadline = hostd_core.now_unix_ms() + 900000
     loop {
         if (shutdown.with_mutex { mut s => s }) { return .Shutdown }
-        if hostd_core.SignalNative.wait(50) == 1 {
+        let sig_or_eof = if exit_on_stdin_eof {
+            let st = hostd_core.SignalNative.stdin_poll_eof(50)
+            st == 1 || st == 2
+        } else {
+            hostd_core.SignalNative.wait(50) == 1
+        }
+        if sig_or_eof {
             shutdown.with_mutex { mut s => { s = true } }
             return .Shutdown
         }
@@ -290,7 +297,9 @@ priv fn wait_staging_admission(
             return .Shutdown
         }
         if open {
-            if (shutdown.with_mutex { mut s => s }) || hostd_core.SignalNative.wait(0) == 1 {
+            let late_stop = (shutdown.with_mutex { mut s => s })
+                || (if exit_on_stdin_eof { hostd_core.SignalNative.stdin_poll_eof(0) != 0 } else { hostd_core.SignalNative.wait(0) == 1 })
+            if late_stop {
                 shutdown.with_mutex { mut s => { s = true } }
                 return .Shutdown
             }

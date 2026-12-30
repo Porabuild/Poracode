@@ -62,6 +62,14 @@ typedef struct {
     int32_t exit_code;
 } TpProc;
 
+static pid_t tp_waitpid_retry(pid_t pid, int *st, int opts) {
+    pid_t r;
+    do {
+        r = waitpid(pid, st, opts);
+    } while (r < 0 && errno == EINTR);
+    return r;
+}
+
 static void tp_drain_err(TpProc *p) {
     if (!p->err_read) return;
     uint8_t tmp[4096];
@@ -179,7 +187,10 @@ int64_t pc_hd_tunnel_spawn(const uint8_t *buf, size_t len) {
         if (job) CloseHandle(job);
         return -1;
     }
-    if (job) AssignProcessToJobObject(job, pi.hProcess);
+    if (job && !AssignProcessToJobObject(job, pi.hProcess)) {
+        CloseHandle(job);
+        job = NULL;
+    }
     ResumeThread(pi.hThread);
     CloseHandle(pi.hThread);
     TpProc *p = (TpProc *)calloc(1, sizeof(TpProc));
@@ -259,6 +270,14 @@ typedef struct {
     int32_t exit_code;
 } TpProc;
 
+static pid_t tp_waitpid_retry(pid_t pid, int *st, int opts) {
+    pid_t r;
+    do {
+        r = waitpid(pid, st, opts);
+    } while (r < 0 && errno == EINTR);
+    return r;
+}
+
 static void tp_drain_err(TpProc *p) {
     if (p->err_fd < 0) return;
     uint8_t tmp[4096];
@@ -330,11 +349,14 @@ int64_t pc_hd_tunnel_spawn(const uint8_t *buf, size_t len) {
     for (uint32_t i = 0; i < argc; ++i) free(argv[i]);
     free(argv);
     int exec_err = 0;
-    ssize_t sn = read(sp[0], &exec_err, sizeof(exec_err));
+    ssize_t sn = 0;
+    do {
+        sn = read(sp[0], &exec_err, sizeof(exec_err));
+    } while (sn < 0 && errno == EINTR);
     close(sp[0]);
     if (sn == (ssize_t)sizeof(exec_err) && exec_err != 0) {
         int st = 0;
-        waitpid(pid, &st, 0);
+        tp_waitpid_retry(pid, &st, 0);
         close(ep[0]);
         return -1;
     }
@@ -342,7 +364,7 @@ int64_t pc_hd_tunnel_spawn(const uint8_t *buf, size_t len) {
     if (!p) {
         kill(-pid, SIGKILL);
         int st = 0;
-        waitpid(pid, &st, 0);
+        tp_waitpid_retry(pid, &st, 0);
         close(ep[0]);
         return -1;
     }
@@ -357,7 +379,7 @@ int32_t pc_hd_tunnel_try_wait(int64_t handle, int32_t *exit_code) {
     tp_drain_err(p);
     if (p->exited) { *exit_code = p->exit_code; return 1; }
     int st = 0;
-    pid_t r = waitpid(p->pid, &st, WNOHANG);
+    pid_t r = tp_waitpid_retry(p->pid, &st, WNOHANG);
     if (r == 0) return 0;
     if (r < 0) return -1;
     p->exited = 1;
@@ -384,7 +406,7 @@ void pc_hd_tunnel_kill(int64_t handle) {
     struct timespec ts = { 0, 10000000 };
     int st = 0;
     for (int i = 0; i < 25; ++i) {
-        pid_t r = waitpid(p->pid, &st, WNOHANG);
+        pid_t r = tp_waitpid_retry(p->pid, &st, WNOHANG);
         if (r == p->pid || r < 0) {
             p->exited = 1;
             p->exit_code = WIFEXITED(st) ? WEXITSTATUS(st) : (WIFSIGNALED(st) ? (128 + WTERMSIG(st)) : -1);
@@ -394,7 +416,7 @@ void pc_hd_tunnel_kill(int64_t handle) {
         nanosleep(&ts, NULL);
     }
     kill(-p->pid, SIGKILL);
-    waitpid(p->pid, &st, 0);
+    tp_waitpid_retry(p->pid, &st, 0);
     p->exited = 1;
     p->exit_code = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
     tp_drain_err(p);

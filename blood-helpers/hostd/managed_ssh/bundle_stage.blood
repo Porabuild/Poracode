@@ -41,7 +41,7 @@ pub fn read_preassembled_source_hash(main_bundle_dir: str) -> str needs { std.sy
     }
 }
 
-priv fn safe_bundle_rel_path(rel: str) -> bool {
+pub fn safe_bundle_rel_path(rel: str) -> bool {
     if rel.is_empty() || rel.len() > 512 || rel.starts_with("/") || rel.starts_with("\\") { return false }
     if rel.contains("\\") || rel.contains("\0") { return false }
     for seg in rel.split("/") {
@@ -170,15 +170,30 @@ pub fn verify_linux_elf_hostd(bytes: [u8], target: str) -> bool {
     }
 }
 
-priv fn cmp_utf16_order(a: str, b: str) -> i32 {
-    let lim = std.num.min(a.len(), b.len())
-    for i in 0..lim {
-        let ab = a.byte(i)
-        let bb = b.byte(i)
-        if ab < bb { return -1 }
-        if ab > bb { return 1 }
+priv fn str_to_utf16_units(s: str) -> Vec<u16> {
+    let units: Vec<u16> = []
+    for ch in s.chars() {
+        let cp = ch.to_u64()
+        if cp <= 65535 {
+            units.push(cp.to_u16())
+        } else {
+            let v = cp - 65536
+            units.push((55296 + (v >> 10)).to_u16())
+            units.push((56320 + (v & 1023)).to_u16())
+        }
     }
-    if a.len() < b.len() { -1 } else if a.len() > b.len() { 1 } else { 0 }
+    units
+}
+
+pub fn cmp_utf16_order(a: str, b: str) -> i32 {
+    let au = str_to_utf16_units(a)
+    let bu = str_to_utf16_units(b)
+    let lim = std.num.min(au.len(), bu.len())
+    for i in 0..lim {
+        if au[i] < bu[i] { return -1 }
+        if au[i] > bu[i] { return 1 }
+    }
+    if au.len() < bu.len() { -1 } else if au.len() > bu.len() { 1 } else { 0 }
 }
 
 priv fn collect_sorted_tree(

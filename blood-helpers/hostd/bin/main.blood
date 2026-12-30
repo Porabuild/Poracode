@@ -204,7 +204,7 @@ priv fn run_serve_body(
     let now_ms = hostd_core.now_unix_ms()
     if opts.staging {
         let outcome = if ctrl_opt is .Some(ch) {
-            wait_staging_admission(ch, shutdown, owner_gen, schema_ver)
+            wait_staging_admission(ch, shutdown, owner_gen, schema_ver, opts.exit_on_stdin_eof)
         } else { StagingOutcome.TimedOut }
         match outcome {
             .Admitted => (),
@@ -347,7 +347,9 @@ priv fn run_serve_body(
             return 1
         }
     }
-    let stop_now = (shutdown.with_mutex { mut s => s }) || (ctrl_opt is .Some(ch) && (ch.state.with_mutex { mut st => st.state == "stopping" }))
+    let stop_now = (shutdown.with_mutex { mut s => s })
+        || (ctrl_opt is .Some(ch) && (ch.state.with_mutex { mut st => st.state == "stopping" }))
+        || (opts.exit_on_stdin_eof && hostd_core.SignalNative.stdin_poll_eof(0) != 0)
     if stop_now {
         if relay_link_opt is .Some(link) { link.conn.close() }
         match move ctrl_opt { .Some(ch) => hostd_managed_ssh.HostControlHandle.release(move ch), .None => () }
