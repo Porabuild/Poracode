@@ -61,6 +61,9 @@ try {
   assert.equal(code.text, "x".repeat(256));
   assert.equal(code.aux, "js");
   compare(Buffer.concat([expected, m.snapshot(result)]));
+} catch (error) {
+  if (error instanceof WebAssembly.RuntimeError) m.retire();
+  throw error;
 } finally {
   m.close();
 }

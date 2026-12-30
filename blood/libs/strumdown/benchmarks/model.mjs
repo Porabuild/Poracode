@@ -28,7 +28,7 @@ export const types = [
 ];
 
 export function model(limit = 65536) {
-  const { api, allocate, close } = wasm();
+  const { api, allocate, retire, close } = wasm();
   const stride = api.strumdown_node_bytes();
   const stateSize = api.strumdown_stream_bytes();
   assert.equal(stride, 40);
@@ -113,6 +113,7 @@ export function model(limit = 65536) {
     cursor,
     snapshot,
     reset,
+    retire,
     close,
   };
 }

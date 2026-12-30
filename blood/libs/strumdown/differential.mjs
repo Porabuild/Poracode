@@ -201,6 +201,9 @@ try {
       prefixes +
       " streaming prefixes and five 50 KiB replays",
   );
+} catch (error) {
+  if (error instanceof WebAssembly.RuntimeError) m.retire();
+  throw error;
 } finally {
   m.close();
 }
