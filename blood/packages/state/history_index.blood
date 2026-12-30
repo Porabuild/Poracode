@@ -84,6 +84,10 @@ pub struct HistoryIndexState {
     priv merged_rows_caches: Vec<HistoryIndexMergedRowsCache> = []
 }
 
+pub fn HistoryIndexState.new() -> HistoryIndexState {
+    HistoryIndexState {}
+}
+
 priv fn hi_boundary_slot(state: HistoryIndexState, thread_id: str) -> Option<u64> {
     for i in 0..state.boundaries.len() {
         if state.boundaries[i].thread_id == thread_id { return .Some(i) }

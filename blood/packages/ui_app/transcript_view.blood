@@ -57,6 +57,11 @@ pub struct TranscriptView {
     before: str = ""
     glide_from: f32 = 0.0
     glide_at: u64 = 0
+    measurements: std.Box<state.RowWindowMeasurementCache> = std.Box.new(state.RowWindowMeasurementCache.new())
+    tool_shift: std.Box<state.ChatWindowToolShiftRig> = std.Box.new(state.ChatWindowToolShiftRig.new())
+    bounded: std.Box<TranscriptBoundedUi> = std.Box.new(transcript_bounded_new())
+    cached_revision: u64 = std.u64.MAX
+    cached_width: f32 = 0.0
 }
 
 /// One entry of the column: a row, or a run of calls behind one summary.
@@ -195,8 +200,14 @@ fn TranscriptView.resume(mut tv: TranscriptView) {
 
 priv fn TranscriptView.enter(mut tv: TranscriptView, thread: str) {
     let anchors = std.mem.replace(mut tv.anchors, [])
+    let measurements = std.mem.replace(mut tv.measurements, std.Box.new(state.RowWindowMeasurementCache.new()))
+    let tool_shift = std.mem.replace(mut tv.tool_shift, std.Box.new(state.ChatWindowToolShiftRig.new()))
+    let bounded = std.mem.replace(mut tv.bounded, std.Box.new(transcript_bounded_new()))
     let (height, width, head) = (tv.height, tv.width, tv.head)
-    tv = TranscriptView { thread: thread.clone(), anchors: move anchors, height, width, head, revision: std.u64.MAX }
+    tv = TranscriptView {
+        thread: thread.clone(), anchors: move anchors, height, width, head, revision: std.u64.MAX,
+        measurements: move measurements, tool_shift: move tool_shift, bounded: move bounded
+    }
 }
 
 /// Bring one row into view without knowing its drawn size yet.
@@ -249,8 +260,12 @@ fn TranscriptView.prepare(mut tv: TranscriptView, t: state.Timeline, grouped: bo
     let want: Option<f32> = .None
     if tv.following {
         if plan.reserve > 0.0 {
-            let (_total, start) = transcript_extent(t, grouped, tv.width, tv.anchor(t))
-            let target = tv.head + (start ?? 0.0)
+            let anchor_idx = tv.anchor(t)
+            let (_total, start) = transcript_extent(t, grouped, tv.width, anchor_idx)
+            let mounted_top: Option<f32> = if anchor_idx is .Some(ai) && ai < t.items.len() {
+                transcript_prompt_anchor_top(t, t.items[ai].id, scene, scroller, at)
+            } else { .None }
+            let target = mounted_top ?? (tv.head + (start ?? 0.0))
             if tv.glide_at != 0 {
                 let passed = scene.now_ns.saturating_sub(tv.glide_at)
                 let left = 1.0 - std.f32.min(1.0, passed.to_f32() / GLIDE_NS.to_f32())
@@ -271,8 +286,9 @@ fn TranscriptView.prepare(mut tv: TranscriptView, t: state.Timeline, grouped: bo
     }
     tv.revision = t.revision
     if want is .Some(to) {
-        let _ = scene.eph.scroll_by(scroller, to - at, PAST_END, scene.now_ns)
-        if !tv.pinned { tv.top = std.f32.max(0.0, to) }
+        let resolved = transcript_scroll_delta_top(at, to - at)
+        let _ = scene.eph.scroll_by(scroller, resolved - at, PAST_END, scene.now_ns)
+        if !tv.pinned { tv.top = std.f32.max(0.0, resolved) }
         scene.invalidate()
     }
     let next = tv.plan(t, grouped, tv.width, tv.height, tv.foot)
@@ -378,8 +394,21 @@ fn Model.prepare_transcript(mut s: Model, mut scene: ui.Scene<Msg>) {
 /// Shared work both hosts run after a frame was laid out. True asks for another.
 pub fn Model.track_transcript(mut s: Model, scene: ui.Scene<Msg>) -> bool {
     if s.page != .Conversation { return false }
+    let scroller = transcript_scroller()
+    if s.transcript.cached_revision == std.u64.MAX && s.transcript.width > 0.0 {
+        transcript_hydrate_measurements(mut s.transcript, mut s.connection.timeline, s.transcript.width, s.chat_size)
+    }
     s.transcript.foot = transcript_foot(compact(s.surface, scene.slab.v.vw))
-    let again = s.transcript.track(mut s.connection.timeline, true, scene, transcript_scroller())
+    let again = s.transcript.track(mut s.connection.timeline, true, scene, scroller)
+    if s.transcript.cached_revision != s.connection.timeline.revision || s.transcript.cached_width != s.transcript.width {
+        s.transcript.cached_revision = s.connection.timeline.revision
+        s.transcript.cached_width = s.transcript.width
+        transcript_record_measurements(
+            mut s.transcript, s.connection.timeline, true, scene, scroller,
+            s.transcript.width, s.chat_size, s.pixel_scale
+        )
+        transcript_bounded_sync(mut s.transcript, mut s.connection)
+    }
     let near_start = s.transcript.height > 0.0 && !s.connection.timeline.items.is_empty() &&
         s.transcript.thread == s.connection.timeline.thread && s.transcript.top <= s.transcript.height * 0.75
     let rail_again = s.track_prompt_rail(scene)
@@ -418,41 +447,4 @@ fn transcript_controls(s: Model, mut v: ui.View<Msg>, width: f32) {
             }
         }
     }
-}
-
-/// Build a cumulative unit-height layout matching the transcript column.
-pub fn transcript_virtual_layout(
-    t: state.Timeline,
-    grouped: bool,
-    width: f32,
-    start: f32,
-) -> state.RowWindowVirtualLayout {
-    let sizes: Vec<f64> = []
-    let i = 0u64
-    let gi = 0u64
-    while transcript_unit(t, grouped, mut i, mut gi) is .Some(unit) {
-        sizes.push((unit_height(t, unit, width) + TRANSCRIPT_GAP).to_f64())
-    }
-    state.RowWindowVirtualLayout { start: start.to_f64(), sizes }
-}
-
-/// Reconcile mounted sibling row positions following `anchor_unit` against
-/// the transcript's cumulative virtual layout without touching invalid inputs.
-pub fn transcript_sync_virtual_rows(
-    t: state.Timeline,
-    grouped: bool,
-    width: f32,
-    head: f32,
-    anchor_unit: Option<u64>,
-    anchor_top: Option<f64>,
-    rows: [state.RowWindowVirtualRow],
-) -> state.RowWindowVirtualSync {
-    let layout = transcript_virtual_layout(t, grouped, width, head)
-    let current: Option<state.RowWindowVirtualCurrent> = match anchor_unit {
-        .Some(index) => .Some(state.RowWindowVirtualCurrent {
-            index: .Some(index), container_top: anchor_top
-        })
-        .None => .None
-    }
-    state.row_window_sync_virtual_rows(rows, current, layout)
 }

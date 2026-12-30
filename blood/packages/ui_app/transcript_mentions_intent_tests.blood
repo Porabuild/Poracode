@@ -1,0 +1,137 @@
+/// Live UI-boundary integration tests for cross-host thread mentions,
+/// paint-first open-intent navigation/reopen/project resolution, and canvas
+/// annotation undo/redo history wired into `TranscriptView`.
+namespace ui_app
+
+test "transcript mentions ui builds bounded cross-host snapshots and resolves authority" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    let snap = m.transcript_build_mention_snapshot(protocol.MentionBridgeSnapshotInput {
+        label: "Deploy Notes"
+        mention_id: "thread-abc12345"
+        environment: "remote-box"
+        provider: "agent-a"
+        branch: "main"
+        same_host: false
+        has_transcript: true
+        transcript: "User: Ship it"
+        runtime_items: [protocol.MentionBridgeRuntimeItem {
+            id: "item-1"
+            kind: "user_message"
+            state: "completed"
+            payload: "{\"content\":[{\"kind\":\"text\",\"text\":\"Ship it\"}]}"
+            streams: "{}"
+        }]
+    })
+    assert snap.file_name.contains("deploy-notes")
+    assert snap.markdown.contains("Ship it")
+    let proj = m.transcript_project_cross_host_item(
+        protocol.MentionBridgeRuntimeItem {
+            id: "item-1"
+            kind: "user_message"
+            state: "completed"
+            payload: "{\"content\":[{\"kind\":\"text\",\"text\":\"Ship it\"}]}"
+            streams: "{}"
+        },
+        2000,
+    )
+    assert proj.item_id == "item-1"
+    assert proj.text.contains("Ship it")
+
+    let res = m.transcript_resolve_cross_host_mention(
+        state.MentionBridgeResolveInput {
+            segment_thread_id: "remote:desk-a:thread:t-1"
+            row_present: true
+            row_remote_server_id: "desk-a"
+            row_remote_id: "t-1"
+        },
+        [],
+        [],
+    )
+    assert !res.managed_target
+}
+
+test "transcript mentions ui registers relay and disposes cleanly" {
+    let m = provide { std.sys.Host } { prepared_composer_model(.Desktop, true)? }
+    m.connection.scopes = protocol.ALL_SCOPES
+    while m.connection.take().is_some() {}
+    let ref_obj = protocol.MentionBridgeThreadReference {
+        source_host_id: "11111111-1111-4111-8111-111111111111"
+        source_thread_id: "t-src"
+        grant_id: "22222222-2222-4222-8222-222222222222"
+    }
+    let encoded = protocol.mention_bridge_reference_encode_portable(ref_obj) ?? ""
+    assert !encoded.is_empty()
+    let started = m.transcript_register_cross_host_relay(
+        state.MentionBridgeRegistrationTarget {
+            target_thread_id: "t-recv"
+            source_host_id: "11111111-1111-4111-8111-111111111111"
+            source_thread_id: "t-src"
+            grant_id: "22222222-2222-4222-8222-222222222222"
+            responder: "managed"
+        },
+        ref_obj,
+        state.MentionBridgeReadSource {
+            host_id: "11111111-1111-4111-8111-111111111111"
+            connected: true
+            current: true
+            supports_conversation: true
+        },
+    )
+    assert started
+    let reg = m.transcript.bounded.view().mentions_intent.view().read_registry.clone()
+    assert state.mention_bridge_read_lookup(reg, "t-recv", encoded).is_some()
+    let _ = m.transcript_read_cross_host_thread(state.MentionBridgeReadRequest {
+        version: 1
+        thread_id: encoded
+        receiving_thread_id: "t-recv"
+    })
+    let _ = m.transcript_cancel_cross_host_read()
+    m.transcript_dispose_bounded()
+    assert !m.transcript.bounded.view().mentions_intent.view().reg_op.active
+    assert !m.transcript.bounded.view().mentions_intent.view().read_op.active
+    assert m.transcript.bounded.view().last_seq == 0
+}
+
+test "transcript open intent ui resolves new-thread project and tracks thread opens" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    let sidebar_ui = state.SidebarRowsUiState {}
+    let opened = m.transcript_open_new_thread_intent(
+        mut sidebar_ui,
+        state.OpenIntentProjectInput {
+            projects: [state.Project { id: "proj-1", name: "App", path: "/app", location: "/app", raw: "{}" }]
+            view_kind: "project"
+            view_project_id: "proj-1"
+        },
+        "{\"newThreadBehavior\":\"panel\"}",
+        "draft-1",
+    )
+    assert opened is .Some(pane) && pane.contains("proj-1")
+    {
+        let b = m.transcript.bounded.view_of_mut()
+        let mi = b[0].mentions_intent.view_of_mut()
+        mi[0].open_intent.threads = [state.Thread {
+            id: "t-1", project: "proj-1", title: "GUI Thread", provider: "agent-a",
+            presentation: "gui", status: "idle", attention: "none",
+            updated: "2026-12-30T00:00:00.000Z", raw: "{}"
+        }]
+    }
+    let reader_token = m.transcript_open_thread_intent("t-1", state.OpenIntentOptions {})
+    assert reader_token == 1
+    let cont = m.transcript_reopen_thread_intent("t-1")
+    assert cont.is_none()
+}
+
+test "transcript canvas history ui saves, undoes, and redoes annotation areas" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    assert m.transcript_canvas_save_area(state.CanvasArea {
+        id: "area-1"
+        prompt: "Inspect header"
+        x: 10.0
+        y: 20.0
+        width: 100.0
+        height: 40.0
+    })
+    assert m.transcript_canvas_undo()
+    assert !m.transcript_canvas_undo()
+    assert m.transcript_canvas_redo()
+}

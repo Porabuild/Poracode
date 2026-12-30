@@ -16,7 +16,7 @@ fn Model.side_chat_recover_failed_send(mut s: Model, fail: SideChatFailedSend) {
     }
     if !fail.sub_id.is_empty() {
         let comp = s.side_chat.composer.view_of_mut()
-        let _ = state.side_chat_outbox_update(mut comp[0].outbox, fail.sub_id, "failed")
+        let _ = state.side_chat_composer_settle_submission(mut comp[0], fail.sub_id, "failed")
     }
     s.side_chat.error = if fail.error.is_empty() { "Could not open this thread. Try again." } else { fail.error.clone() }
     if s.side_chat.doc.value().trim_view().is_empty() && !fail.prompt.is_empty() {
@@ -325,4 +325,23 @@ pub fn Model.reconcile_side_chat(mut s: Model) {
             s.side_chat_refresh_caption()
         }
     }
+    if s.side_chat.composer.view().pending.is_some() {
+        let comp = s.side_chat.composer.view_of_mut()
+        let _ = state.side_chat_composer_update(mut comp[0], mut s.connection)
+    }
+}
+
+/// Submit structured prompt segments through `state.SideChatComposer` (handling
+/// `/btw` side-chat routing, queued follow-ups, steers, and ordinary sends).
+pub fn Model.side_chat_submit_segments(mut s: Model, segments: Vec<protocol.PromptSegment>) -> bool {
+    let cap = s.side_chat_capability_json()
+    let comp = s.side_chat.composer.view_of_mut()
+    let act = s.side_chat.actions.view_of_mut()
+    state.side_chat_composer_submit(mut comp[0], mut act[0], mut s.connection, segments, cap)
+}
+
+/// Reset any in-flight `SideChatComposer` submission on disconnect or close.
+pub fn Model.side_chat_reset_composer(mut s: Model) {
+    let comp = s.side_chat.composer.view_of_mut()
+    state.side_chat_composer_reset(mut comp[0], mut s.connection)
 }

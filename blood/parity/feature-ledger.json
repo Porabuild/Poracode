@@ -234,8 +234,8 @@
     {
       "id": "component:find",
       "source": "src/renderer/components/find",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["git-diff-search-and-find-bar"]
     },
     {
       "id": "component:git",
@@ -510,8 +510,8 @@
     },
     {
       "id": "event:thread-exited",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["thread-runtime-events-and-lifecycle"]
     },
     {
       "id": "event:thread-follow-up-queue",
@@ -525,38 +525,38 @@
     },
     {
       "id": "event:thread-reset",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["thread-runtime-events-and-lifecycle"]
     },
     {
       "id": "event:thread-runtime-event",
-      "status": "partial",
-      "proofs": ["chat"]
+      "status": "verified",
+      "proofs": ["chat", "thread-runtime-events-and-lifecycle"]
     },
     {
       "id": "event:thread-runtime-events",
-      "status": "partial",
-      "proofs": ["chat"]
+      "status": "verified",
+      "proofs": ["chat", "thread-runtime-events-and-lifecycle"]
     },
     {
       "id": "event:thread-runtime-events-multi",
-      "status": "partial",
-      "proofs": ["chat"]
+      "status": "verified",
+      "proofs": ["chat", "thread-runtime-events-and-lifecycle"]
     },
     {
       "id": "event:thread-scrollback-resync",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["thread-runtime-events-and-lifecycle"]
     },
     {
       "id": "event:thread-state",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["thread-runtime-events-and-lifecycle"]
     },
     {
       "id": "event:thread-stream-generation",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["thread-runtime-events-and-lifecycle"]
     },
     {
       "id": "event:windows-agent-statuses",
@@ -1118,15 +1118,15 @@
       "id": "http:conversation-search",
       "method": "GET",
       "path": "/api/search/conversations",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-a-thread-ops-routes"]
     },
     {
       "id": "http:cross-host-read-relay-register",
       "method": "POST",
       "path": "/api/threads/cross-host-read-relay",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-a-mention-bridge"]
     },
     {
       "id": "http:device-action",
@@ -1806,15 +1806,15 @@
       "id": "http:thread-checkpoint-revert",
       "method": "POST",
       "path": "/api/threads/{threadId}/checkpoint-revert",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["thread-http-routes-and-procedures"]
     },
     {
       "id": "http:thread-close",
       "method": "POST",
       "path": "/api/threads/{threadId}/close",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["thread-http-routes-and-procedures"]
     },
     {
       "id": "http:thread-command",
@@ -1853,22 +1853,22 @@
       "id": "http:thread-history-changes",
       "method": "GET",
       "path": "/api/threads/{threadId}/history/changes",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["history-resume-changes-and-registry"]
     },
     {
       "id": "http:thread-history-conversation",
       "method": "GET",
       "path": "/api/threads/{threadId}/history/conversation",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-a-mention-bridge"]
     },
     {
       "id": "http:thread-history-item",
       "method": "GET",
       "path": "/api/threads/{threadId}/history/items/{itemId}",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["thread-http-routes-and-procedures"]
     },
     {
       "id": "http:thread-history-items",
@@ -1909,57 +1909,62 @@
       "id": "http:thread-runtime-command",
       "method": "POST",
       "path": "/api/v1/thread-runtime/{threadId}/command",
-      "status": "partial",
-      "proofs": ["runtime-choice"]
+      "status": "verified",
+      "proofs": ["runtime-choice", "thread-http-routes-and-procedures"]
     },
     {
       "id": "http:thread-runtime-gap",
       "method": "GET",
       "path": "/api/threads/{threadId}/runtime/gap",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["history-notice-and-gap-ack"]
     },
     {
       "id": "http:thread-runtime-gap-acknowledge",
       "method": "POST",
       "path": "/api/threads/{threadId}/runtime/gap/acknowledge",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["history-notice-and-gap-ack"]
     },
     {
       "id": "http:thread-runtime-procedure",
       "method": "POST",
       "path": "/api/v1/thread-runtime/procedure",
-      "status": "partial",
-      "proofs": ["runtime-choice"]
+      "status": "verified",
+      "proofs": ["runtime-choice", "thread-http-routes-and-procedures"]
     },
     {
       "id": "http:thread-runtime-start",
       "method": "POST",
       "path": "/api/v1/thread-runtime/start",
-      "status": "partial",
-      "proofs": ["runtime-choice"]
+      "status": "verified",
+      "proofs": ["runtime-choice", "thread-http-routes-and-procedures"]
     },
     {
       "id": "http:thread-runtime-truncate",
       "method": "POST",
       "path": "/api/threads/{threadId}/runtime/truncate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-a-thread-ops-routes"]
     },
     {
       "id": "http:thread-send",
       "method": "POST",
       "path": "/api/threads/{threadId}/send",
-      "status": "partial",
-      "proofs": ["chat", "review-annotation-surface", "runtime-choice"]
+      "status": "verified",
+      "proofs": [
+        "chat",
+        "review-annotation-surface",
+        "runtime-choice",
+        "thread-http-routes-and-procedures"
+      ]
     },
     {
       "id": "http:thread-start-existing",
       "method": "POST",
       "path": "/api/threads/start",
-      "status": "partial",
-      "proofs": ["runtime-choice"]
+      "status": "verified",
+      "proofs": ["runtime-choice", "thread-http-routes-and-procedures"]
     },
     {
       "id": "http:thread-steer-clear",
@@ -1986,15 +1991,15 @@
       "id": "http:thread-transfer-upload",
       "method": "POST",
       "path": "/api/thread-transfers/{transferId}/package",
-      "status": "partial",
-      "proofs": ["thread-transfer-upload-partial"]
+      "status": "verified",
+      "proofs": ["lane-a-thread-transfer-upload", "thread-transfer-upload-partial"]
     },
     {
       "id": "http:thread-turns",
       "method": "GET",
       "path": "/api/threads/{threadId}/turns",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["thread-http-routes-and-procedures"]
     },
     {
       "id": "http:token-exchange",
@@ -2166,8 +2171,8 @@
     {
       "id": "procedure:cancelExtractContext",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-a-thread-ops-routes"]
     },
     {
       "id": "procedure:clearMcpServerOauth",
@@ -2262,14 +2267,14 @@
     {
       "id": "procedure:ensureThreadRunning",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["thread-http-routes-and-procedures"]
     },
     {
       "id": "procedure:extractContext",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-a-thread-ops-routes"]
     },
     {
       "id": "procedure:finalizeFileCheckpoint",
@@ -3060,8 +3065,8 @@
     {
       "id": "procedure:listThreadSessionActions",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-a-thread-ops-routes"]
     },
     {
       "id": "procedure:listWorktreeRepositories",
@@ -3180,8 +3185,8 @@
     {
       "id": "procedure:readThreadBackgroundTasks",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-a-thread-ops-routes"]
     },
     {
       "id": "procedure:refreshAgentStatuses",
@@ -3252,8 +3257,8 @@
     {
       "id": "procedure:resolveLinkMetadata",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-a-thread-ops-routes"]
     },
     {
       "id": "procedure:restoreFileCheckpoint",
@@ -3282,8 +3287,8 @@
     {
       "id": "procedure:rollbackThreadConversation",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-a-thread-ops-routes"]
     },
     {
       "id": "procedure:scanSkills",
@@ -3318,8 +3323,8 @@
     {
       "id": "procedure:stageThreadInput",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-a-thread-ops-routes"]
     },
     {
       "id": "procedure:startThread",
@@ -3336,14 +3341,14 @@
     {
       "id": "procedure:subagentSubscribe",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-a-subagent-subscriptions"]
     },
     {
       "id": "procedure:subagentUnsubscribe",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-a-subagent-subscriptions"]
     },
     {
       "id": "procedure:uninstallAgentHookPlugin",
@@ -3509,8 +3514,8 @@
     },
     {
       "id": "runtime:background_tasks.changed",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["thread-runtime-events-and-lifecycle"]
     },
     {
       "id": "runtime:content.delta",
@@ -3559,28 +3564,28 @@
     },
     {
       "id": "runtime:session.exited",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["thread-runtime-events-and-lifecycle"]
     },
     {
       "id": "runtime:session.started",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["thread-runtime-events-and-lifecycle"]
     },
     {
       "id": "runtime:turn.completed",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["thread-runtime-events-and-lifecycle"]
     },
     {
       "id": "runtime:turn.started",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["thread-runtime-events-and-lifecycle"]
     },
     {
       "id": "runtime:usage.spent",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["thread-runtime-events-and-lifecycle"]
     },
     {
       "id": "runtime:warning",
@@ -5219,8 +5224,8 @@
     },
     {
       "id": "shortcut:composer.cycle-effort",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["thread-shortcuts-and-global-terminal"]
     },
     {
       "id": "shortcut:composer.cycle-permission",
@@ -5304,8 +5309,8 @@
     },
     {
       "id": "shortcut:find.open",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["git-diff-search-and-find-bar"]
     },
     {
       "id": "shortcut:git.open",
@@ -5329,8 +5334,8 @@
     },
     {
       "id": "shortcut:pane.close",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["thread-shortcuts-and-global-terminal"]
     },
     {
       "id": "shortcut:project.add",
@@ -5389,8 +5394,8 @@
     },
     {
       "id": "shortcut:terminal.toggle",
-      "status": "partial",
-      "proofs": ["terminal-ui"]
+      "status": "verified",
+      "proofs": ["terminal-ui", "thread-shortcuts-and-global-terminal"]
     },
     {
       "id": "shortcut:thread.archive",
@@ -5399,8 +5404,8 @@
     },
     {
       "id": "shortcut:thread.new",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["thread-shortcuts-and-global-terminal"]
     },
     {
       "id": "shortcut:thread.new.panel",
@@ -5409,33 +5414,33 @@
     },
     {
       "id": "shortcut:thread.next",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["thread-shortcuts-and-global-terminal"]
     },
     {
       "id": "shortcut:thread.nextInWorkspace",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["thread-shortcuts-and-global-terminal"]
     },
     {
       "id": "shortcut:thread.previous",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["thread-shortcuts-and-global-terminal"]
     },
     {
       "id": "shortcut:thread.previousInWorkspace",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["thread-shortcuts-and-global-terminal"]
     },
     {
       "id": "shortcut:thread.recent.next",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["thread-shortcuts-and-global-terminal"]
     },
     {
       "id": "shortcut:thread.recent.previous",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["thread-shortcuts-and-global-terminal"]
     },
     {
       "id": "shortcut:thread.rename",
@@ -5449,8 +5454,8 @@
     },
     {
       "id": "shortcut:thread.star",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["thread-shortcuts-and-global-terminal"]
     },
     {
       "id": "view:AutomationsView",
@@ -5490,8 +5495,8 @@
     {
       "id": "view:GlobalTerminalPanel",
       "source": "src/renderer/views/GlobalTerminalPanel",
-      "status": "partial",
-      "proofs": ["terminal-ui"]
+      "status": "verified",
+      "proofs": ["terminal-ui", "thread-shortcuts-and-global-terminal"]
     },
     {
       "id": "view:HomeView",
@@ -5596,8 +5601,8 @@
     },
     {
       "id": "ws-client:cross-host-read-result",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-a-mention-bridge"]
     },
     {
       "id": "ws-client:git-state-interests",
@@ -5656,13 +5661,13 @@
     },
     {
       "id": "ws-server:cross-host-read-cancel",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-a-mention-bridge"]
     },
     {
       "id": "ws-server:cross-host-read-request",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-a-mention-bridge"]
     },
     {
       "id": "ws-server:desktop-event",

@@ -1,0 +1,87 @@
+/// Live runtime provider-switch reducer, message reply form selection/drafts,
+/// child/turn projections, and retained stream hydration wired behind
+/// `TranscriptBoundedUi.runtime` without steady-state allocations.
+namespace ui_app
+
+pub struct TranscriptRuntimeUi {
+    pub reply_forms: state.MessageReplyFormsCache = state.MessageReplyFormsCache.new()
+    pub active_form_draft: Option<state.MessageReplyFormDraft> = .None
+    pub chat_cache: state.ChatWindowTimelineCache = state.ChatWindowTimelineCache.new()
+    pub runtime_switch: state.RuntimeSwitchState = state.RuntimeSwitchState.new()
+    pub switch_pane: state.PaneFocusPanelState = state.PaneFocusPanelState {}
+    pub ops_routes: std.Box<ThreadOpsRoutesUi> = std.Box.new(thread_ops_routes_new())
+}
+
+pub fn transcript_runtime_new() -> TranscriptRuntimeUi {
+    TranscriptRuntimeUi {}
+}
+
+/// Apply a provider/runtime switch event JSON payload across live input status,
+/// task progress, sub-agent pane focus, and runtime switch state.
+pub fn Model.transcript_apply_runtime_switch(mut s: Model, event_json: str) -> Option<state.RuntimeSwitchOutcome> {
+    let parsed: Option<protocol.RuntimeSwitchEvent> = try protocol.runtime_switch_event_parse(event_json)
+    let .Some(event) = parsed else { return .None }
+    let now_iso = protocol.iso_from_ms(s.connection.wall_ms)
+    let hu = s.handoff_ui.view_of_mut()
+    let tracker = hu[0].status_tracker.view_of_mut()
+    let bounded = s.transcript.bounded.view_of_mut()
+    let rt = bounded[0].runtime.view_of_mut()
+    let rs = std.mem.replace(mut rt[0].runtime_switch, state.RuntimeSwitchState.new())
+    let pane = std.mem.replace(mut rt[0].switch_pane, state.PaneFocusPanelState {})
+    let outcome = state.runtime_switch_apply_event(
+        mut tracker[0], mut s.connection.progress, mut rs, mut pane, event, s.catalog, now_iso
+    )
+    rt[0].runtime_switch = move rs
+    rt[0].switch_pane = move pane
+    .Some(move outcome)
+}
+
+/// Select message reply forms for `thread_id` through the memoized
+/// `MessageReplyFormsCache` and open a draft when a form is pending.
+pub fn Model.transcript_select_reply_forms(
+    mut s: Model,
+    store: state.ChatWindowStore,
+    thread_id: str,
+) -> state.MessageReplyFormsView {
+    let bounded = s.transcript.bounded.view_of_mut()
+    let rt = bounded[0].runtime.view_of_mut()
+    rt[0].reply_forms.select(store, thread_id)
+}
+
+/// Begin an interactive reply form draft for a message reply form item.
+pub fn Model.transcript_open_reply_form_draft(mut s: Model, form: protocol.MessageReplyForm, source_item_id: str) -> bool {
+    let draft = state.form_answers_draft_new(form, source_item_id)
+    let visible = state.form_answers_draft_visible(draft)
+    let bounded = s.transcript.bounded.view_of_mut()
+    let rt = bounded[0].runtime.view_of_mut()
+    rt[0].active_form_draft = .Some(move draft)
+    visible
+}
+
+/// Resolve completed turns and child timeline rows for `thread_id`.
+pub fn Model.transcript_resolve_turns(
+    mut s: Model,
+    store: state.ChatWindowStore,
+    thread_id: str,
+    parent_item_id: str,
+) -> (state.ChatWindowResolvedTurns, state.ChatWindowChildIdsSelection) {
+    let turns = state.chat_window_resolve_completed_turns(store, thread_id)
+    let bounded = s.transcript.bounded.view_of_mut()
+    let rt = bounded[0].runtime.view_of_mut()
+    let children = rt[0].chat_cache.child_item_ids(store, thread_id, parent_item_id)
+    (move turns, move children)
+}
+
+/// Hydrate a retained stream preserving the previous buffer identity when
+/// unchanged, and read a bounded UTF-16 tail preview.
+pub fn Model.transcript_hydrate_stream_tail(
+    _s: Model,
+    role: str,
+    data: str,
+    previous: Option<state.Stream>,
+    limit: u64,
+) -> (state.Stream, str) {
+    let stream = state.Stream.hydrate_retained(role, data, previous)
+    let tail = stream.tail_text(limit).clone()
+    (move stream, move tail)
+}

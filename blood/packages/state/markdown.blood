@@ -36,6 +36,7 @@ pub struct RichBlock {
     pub indent: u64 = 0
     pub marker: str = ""
     pub language: str = ""
+    pub resolved_language: str = ""
     pub source: str = ""
     pub wrap: bool = false
     pub left: u64 = 0
@@ -279,15 +280,36 @@ pub fn Item.typeset(mut item: Item, wrap: bool) {
     if item.typeset_at == .Some(item.revision) { return }
     item.typeset_at = .Some(item.revision)
     let value = item.body()
-    if value.is_empty() || (!value.contains("\n") && !value.contains("*") && !value.contains("\x60") &&
-        !value.contains("[") && !value.contains("_") && !value.starts_with("#") &&
-        !value.contains("~") && !value.contains("<") && !value.starts_with(">")) {
+    if value.is_empty() || prose_policy_is_ordinary_plain_prose(value) {
         item.rich = .None
         return
     }
     let source = value.to_owned()
-    let fresh = Markdown.parse(source)
-    for entry in mut fresh.blocks { if entry.kind == .Code { entry.wrap = wrap } }
+    if text_window_should_use_chunked_plain_text(source) {
+        let _ = text_window_inspect_plain_stream(source, .None, item.status == "started")
+        let slice = text_window_plain_text_window(source, protocol.utf16_len(source).to_i64())
+        let piece = RichPiece { text: slice.text }
+        let block = RichBlock { kind: .Paragraph, lines: [RichLine { parts: [move piece] }] }
+        item.rich = .Some(Markdown { raw: source, blocks: [move block] })
+        return
+    }
+    let fresh = prose_policy_parse_markdown(source)
+    for entry in mut fresh.blocks {
+        if entry.kind == .Code {
+            entry.wrap = wrap
+            let lang_arg: Option<str> = if entry.language.is_empty() { .None } else { .Some(entry.language.clone()) }
+            entry.resolved_language = prose_policy_normalize_highlight_language(lang_arg) ??
+                prose_policy_detect_language_from_path(.None)
+        }
+        for line in mut entry.lines {
+            for part in mut line.parts {
+                if !part.link.is_empty() && prose_policy_should_resolve_link_title(part.text, part.link) {
+                    let label = prose_policy_resolved_link_label(.None, part.link)
+                    if !label.is_empty() { part.text = move label }
+                }
+            }
+        }
+    }
     if item.rich is .Some(old) {
         let n = 0u64
         for block in mut fresh.blocks {

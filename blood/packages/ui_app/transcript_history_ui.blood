@@ -1,0 +1,89 @@
+/// Live bounded-history store, item search, match locator, and snapshot
+/// restoration wired into `TranscriptView` with zero steady-state allocations.
+namespace ui_app
+
+pub struct TranscriptBoundedUi {
+    pub store: state.BoundedHistoryStore = state.BoundedHistoryStore.new()
+    pub search: state.BoundedItemSearch = state.BoundedItemSearch {}
+    pub locator: state.BoundedMatchLocator = state.BoundedMatchLocator {}
+    pub runtime: std.Box<TranscriptRuntimeUi> = std.Box.new(transcript_runtime_new())
+    pub pages: std.Box<TranscriptHistoryPagesUi> = std.Box.new(transcript_history_pages_new())
+    pub mentions_intent: std.Box<TranscriptMentionsIntentUi> = std.Box.new(transcript_mentions_intent_new())
+    pub last_seq: u64 = 0
+}
+
+pub fn transcript_bounded_new() -> TranscriptBoundedUi {
+    TranscriptBoundedUi {}
+}
+
+/// Advance bounded-history sequence tracking and active open/search/locate
+/// state machines only when timeline revision or pending reads require work.
+fn transcript_bounded_sync(mut tv: TranscriptView, mut c: state.Connection) {
+    let b = tv.bounded.view_of_mut()
+    if !c.timeline.thread.is_empty() && c.timeline.seq != b[0].last_seq {
+        b[0].last_seq = c.timeline.seq
+        state.bounded_reads_note_applied_seq(mut b[0].store, c.timeline.thread, c.timeline.seq)
+    }
+    if !b[0].store.pending_opens.is_empty() {
+        let token = b[0].store.pending_opens[0].token
+        let _ = state.bounded_reads_open_update(mut b[0].store, mut c, token)
+    }
+    if b[0].search.state == .Loading {
+        let search = std.mem.replace(mut b[0].search, state.BoundedItemSearch {})
+        let _ = state.bounded_item_search_continue(mut search, mut b[0].store, mut c)
+        b[0].search = move search
+    }
+    if b[0].locator.state == .ReadingLocated || b[0].locator.state == .ReadingWindow {
+        let locator = std.mem.replace(mut b[0].locator, state.BoundedMatchLocator {})
+        let _ = state.bounded_match_update(mut locator, mut b[0].store, mut c)
+        b[0].locator = move locator
+    }
+    transcript_mentions_intent_sync(mut tv, mut c)
+    transcript_ops_routes_sync(mut tv, mut c)
+}
+
+/// Begin an authoritative bounded history open for `thread_id`.
+pub fn Model.transcript_open_bounded(mut s: Model, view_thread_id: str, thread_id: str) -> state.BoundedOpenResult {
+    let b = s.transcript.bounded.view_of_mut()
+    state.bounded_reads_open_begin(mut b[0].store, mut s.connection, view_thread_id, thread_id, state.BoundedOpenOptions {})
+}
+
+/// Search or locate a runtime item through bounded history when it is not yet
+/// resident in the active timeline window.
+pub fn Model.transcript_locate_bounded_item(mut s: Model, view_thread_id: str, host_thread_id: str, item_id: str) -> bool {
+    if state.bounded_history_item_loaded(s.connection, host_thread_id, item_id) {
+        return true
+    }
+    let b = s.transcript.bounded.view_of_mut()
+    let search = std.mem.replace(mut b[0].search, state.BoundedItemSearch {})
+    let started = state.bounded_item_search_start(mut search, mut b[0].store, mut s.connection, view_thread_id, host_thread_id, item_id)
+    b[0].search = move search
+    if started == .Found || started == .Loading { return true }
+    let locator = std.mem.replace(mut b[0].locator, state.BoundedMatchLocator {})
+    let located = state.bounded_match_begin(mut locator, mut s.connection, view_thread_id, host_thread_id, item_id)
+    b[0].locator = move locator
+    located != .Unavailable && located != .Idle
+}
+
+/// Restore a retained bounded snapshot JSON payload into the live store.
+pub fn Model.transcript_restore_bounded_snapshot(
+    mut s: Model,
+    view_thread_id: str,
+    host_thread_id: str,
+    data: str,
+) -> bool {
+    let b = s.transcript.bounded.view_of_mut()
+    state.bounded_reads_restore_snapshot(
+        mut b[0].store, mut s.connection, view_thread_id, host_thread_id, data
+    )
+}
+
+/// Dispose any pending bounded-history reads on thread teardown or disconnect.
+pub fn Model.transcript_dispose_bounded(mut s: Model) {
+    transcript_history_pages_dispose(mut s.transcript, mut s.connection)
+    transcript_mentions_intent_dispose(mut s.transcript, mut s.connection)
+    transcript_ops_routes_dispose(mut s.transcript, mut s.connection)
+    let b = s.transcript.bounded.view_of_mut()
+    state.bounded_reads_dispose(mut b[0].store, mut s.connection)
+    b[0].last_seq = 0
+}

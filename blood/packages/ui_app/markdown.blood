@@ -222,6 +222,9 @@ priv fn markdown_code(s: Model, mut v: ui.View<Msg>, index: u64, block: state.Ri
     let line_height = size*1.375
     let body = 0.0f32
     v.stack("code", ui.Box { style:v.style(bg) }) { mut v =>
+        if !block.resolved_language.is_empty() && block.resolved_language != "plain" {
+            v.describe(0u8, block.resolved_language)
+        }
         v.col("source",ui.Box { pad:ui.Insets.xy(1.0 + size * 0.5,1.0 + size * 0.375), min_h:corner,justify:.Center }) { mut v =>
             if limit > 0 && !block.wrap {
                 v.on_drag { drag =>

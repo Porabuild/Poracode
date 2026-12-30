@@ -316,3 +316,23 @@ pub fn dock_tasks_composer(s: Model, mut v: ui.View<Msg>, show_placement: bool) 
         dock_tasks_list(s, mut v, proj, false, t)
     }
 }
+
+/// Encode persisted background-task dock state for durable storage.
+pub fn Model.dock_tasks_encode_persisted(s: Model) -> str {
+    state.task_progress_encode_persisted(s.connection.progress)
+}
+
+/// Hydrate persisted finished background tasks into live `TaskProgress`
+/// without losing in-flight live updates.
+pub fn Model.dock_tasks_hydrate_persisted(mut s: Model, raw: str) -> bool {
+    let token = state.task_progress_hydration_begin(mut s.connection.progress)
+    let parsed = state.task_progress_parse_persisted(raw)
+    let _ = state.task_progress_hydration_merge(mut s.connection.progress, parsed)
+    state.task_progress_hydration_complete(mut s.connection.progress, token, true)
+}
+
+/// Flush pending background-task persistence writes when dirty.
+pub fn Model.dock_tasks_poll_persist(mut s: Model) -> Option<str> {
+    if !state.task_progress_persist_request(mut s.connection.progress) { return .None }
+    .Some(state.task_progress_encode_persisted(s.connection.progress))
+}

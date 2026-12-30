@@ -1,0 +1,147 @@
+namespace ui_app
+
+priv fn git_find_entry(raw_diff: str, too_large: bool) -> state.GitDiffSearchEntry {
+    state.GitDiffSearchEntry {
+        file_path: "file.ts"
+        staged: false
+        raw_diff: raw_diff.clone()
+        too_large
+        old_name: "file.ts"
+        deletions: 1
+    }
+}
+
+priv fn git_find_dispatch(mut h: hero.scene.Harness<Model, Msg>, action: FindAction) {
+    let cmds = ui.Cmds.new<Msg>()
+    h.model.find_action(action, mut cmds)
+}
+
+test "FindBar appends + only while a bounded result is capped" {
+    let model = provide { std.sys.Host } { patch_review(.Desktop)? }
+    model.keys = ShortcutMap.defaults("linux")
+    model.platform = "linux"
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    h.redraw()
+    h.model.track_controls(h.scene)
+
+    // Open Git Find via shortcut:find.open (Ctrl/Cmd+F).
+    h.input(.Key { key: .Char(102), mods: ui.Mods { cmd: true } })
+    h.redraw()
+    assert h.model.find_git_open()
+
+    h.model.find.chrome.git.cursor.set_query("needle")
+    h.model.find.chrome.git.cursor.set_match_count_capped(250, true)
+    h.redraw()
+    assert h.speak("surface/find-git/place/bar/counter").contains("250+")
+
+    h.model.find.chrome.git.cursor.set_match_count_capped(250, false)
+    h.redraw()
+    let uncapped = h.speak("surface/find-git/place/bar/counter")
+    assert uncapped.contains("250") && !uncapped.contains("250+")
+}
+
+test "GitFindBar shows a bounded hunk preview for a match in an oversized patch" {
+    let model = provide { std.sys.Host } { patch_review(.Desktop)? }
+    model.keys = ShortcutMap.defaults("linux")
+    model.platform = "linux"
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    h.redraw()
+    h.model.track_controls(h.scene)
+
+    h.input(.Key { key: .Char(102), mods: ui.Mods { cmd: true } })
+    h.redraw()
+    let entries: Vec<state.GitDiffSearchEntry> = [
+        git_find_entry("@@ -350,2 +350,2 @@\n context\n-ordinary\n+the needle fixture\n", true)
+    ]
+    git_find_dispatch(mut h, .GitRefresh { content_key: "project:0", entries: move entries, diff_mode: 4 })
+    h.input(.Commit { text: "needle" })
+    h.redraw()
+
+    assert h.model.find.chrome.git.cursor.match_count == 1
+    assert !h.model.find.chrome.git.cursor.match_count_capped
+    let counter = h.speak("surface/find-git/place/bar/counter")
+    assert counter.contains("1 of 1") && !counter.contains("+")
+    assert h.find("surface/find-git/place/preview").is_some()
+    assert h.speak("surface/find-git/place/preview/location").contains("file.ts, new line 351")
+    assert h.speak("surface/find-git/place/preview/excerpt").contains("the needle fixture")
+}
+
+test "GitFindBar discloses the 250 oversized-match cap while the bounded result is incomplete" {
+    let model = provide { std.sys.Host } { patch_review(.Desktop)? }
+    model.keys = ShortcutMap.defaults("linux")
+    model.platform = "linux"
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    h.redraw()
+    h.model.track_controls(h.scene)
+
+    h.input(.Key { key: .Char(102), mods: ui.Mods { cmd: true } })
+    h.redraw()
+    let raw = "@@ -1,0 +1,260 @@\n"
+    for i in 0..260u64 {
+        raw.push("+needle $i\n")
+    }
+    let entries: Vec<state.GitDiffSearchEntry> = [git_find_entry(raw, true)]
+    git_find_dispatch(mut h, .GitRefresh { content_key: "project:0", entries: move entries, diff_mode: 4 })
+    h.input(.Commit { text: "needle" })
+    h.redraw()
+
+    assert h.model.find.chrome.git.cursor.match_count == 250
+    assert h.model.find.chrome.git.cursor.match_count_capped
+    assert h.speak("surface/find-git/place/bar/counter").contains("250+")
+    assert h.speak("surface/find-git/place/preview/location").contains("file.ts, new line 1")
+}
+
+test "GitFindBar discards offscreen expanded-context matches on refresh even when patch is unchanged" {
+    let model = provide { std.sys.Host } { patch_review(.Desktop)? }
+    model.keys = ShortcutMap.defaults("linux")
+    model.platform = "linux"
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    h.redraw()
+    h.model.track_controls(h.scene)
+
+    h.input(.Key { key: .Char(102), mods: ui.Mods { cmd: true } })
+    h.redraw()
+    let raw = "@@ -1 +1 @@\n-before\n+needle\n"
+    let rev0 = "4\0project:0\0$raw"
+    let mounted = [state.GitDiffExpandedLine { side: "new", line: 20, split: false, text: "expanded context" }]
+    let _ = h.model.find.git_expanded_cache.read_or_cached("u:file.ts", "file.ts", .Some(mounted), .Some(rev0))
+
+    git_find_dispatch(mut h, .GitRefresh { content_key: "project:0", entries: [git_find_entry(raw, false)], diff_mode: 4 })
+    h.input(.Commit { text: "expanded" })
+    h.redraw()
+    assert h.model.find.chrome.git.cursor.match_count == 1
+
+    // Same patch, refreshed contentKey -> offscreen expanded-context snapshot is invalidated.
+    git_find_dispatch(mut h, .GitRefresh { content_key: "project:1", entries: [git_find_entry(raw, false)], diff_mode: 4 })
+    h.redraw()
+    assert h.model.find.chrome.git.cursor.match_count == 0
+}
+
+test "GitFindBar keeps a result in view through deferred layout changes until the user scrolls" {
+    let model = provide { std.sys.Host } { patch_review(.Desktop)? }
+    model.keys = ShortcutMap.defaults("linux")
+    model.platform = "linux"
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    h.redraw()
+    h.model.track_controls(h.scene)
+
+    h.input(.Key { key: .Char(102), mods: ui.Mods { cmd: true } })
+    h.redraw()
+    let raw = "@@ -1 +1 @@\n-before\n+needle\n"
+    git_find_dispatch(mut h, .GitRefresh { content_key: "project:0", entries: [git_find_entry(raw, false)], diff_mode: 4 })
+    h.input(.Commit { text: "needle" })
+    h.redraw()
+    assert h.model.find.chrome.git.cursor.match_count == 1
+
+    // Deferred layout shift pushes match to top=500 (outside 0..400 viewport) -> scrolls to bring into view.
+    let .Some(corrected) = h.model.find_git_layout_shift(0.0, 400.0, 500.0, 18.0, 0.0) else {
+        assert false; return
+    }
+    assert corrected > 0.0
+
+    // Once the user manually scrolls, subsequent deferred layout shifts must NOT override scrollTop.
+    git_find_dispatch(mut h, .UserScroll { surface: .Git })
+    let after_user_scroll = h.model.find_git_layout_shift(0.0, 400.0, 900.0, 18.0, corrected)
+    assert after_user_scroll.is_none()
+    assert h.model.find.last_scroll_top == corrected
+}

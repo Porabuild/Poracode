@@ -4,9 +4,10 @@ priv fn find_counter_label(s: Model, cursor: state.FindCursor) -> str {
     if cursor.query.is_empty() { return "" }
     if cursor.match_count == 0 { return s.catalog.text("No results").to_owned() }
     let shown = if cursor.current_index < 0 { 1i64 } else { cursor.current_index + 1 }
+    let total = if cursor.match_count_capped { "${cursor.match_count}+" } else { "${cursor.match_count}" }
     s.catalog.text("{0} of {1}").to_owned()
         .replace("{0}", "$shown")
-        .replace("{1}", "${cursor.match_count}")
+        .replace("{1}", total)
 }
 
 priv fn find_surface_key(surface: state.FindTarget) -> str {
@@ -107,8 +108,8 @@ priv fn draw_find_bar(
     let layer = ui.Style { overlay: true, blocks_input: false }
     v.stack(key, ui.Box { w: .Fill, h: .Fill, style: v.style(layer) }) { mut v =>
         v.key(.Escape, ui.Mods {}, .Find(.Close { surface }))
-        v.row("place", ui.Box {
-            w: .Fill, h: .Hug, justify: .End, align: .Start
+        v.col("place", ui.Box {
+            w: .Fill, h: .Hug, align: .End, gap: 6.0
             pad: ui.Insets { top: top_inset, right: right_inset, left: 8.0 }
         }) { mut v =>
             v.row("bar", ui.Box {
@@ -145,6 +146,17 @@ priv fn draw_find_bar(
                     t, .None, no_matches, .Find(.Next { surface }))
                 find_bar_button(s, mut v, "close", s.catalog.text("Close find"), .Some(.X), .None,
                     t, .None, false, .Find(.Close { surface }))
+            }
+            if surface == .Git && s.find.git_preview is .Some(preview) {
+                let loc = state.git_diff_match_location_label(s.catalog, preview.file_path, preview.side, preview.line)
+                v.col("preview", ui.Box {
+                    w: .Fixed(340.0), h: .Hug, gap: 2.0
+                    pad: ui.Insets.xy(10.0, 6.0)
+                    style: v.style(find_bar_style(s, t))
+                }) { mut v =>
+                    hero.text(mut v, "location", loc, t, hero.Text { size: 11.0, muted: true, width: .Fill })
+                    hero.text(mut v, "excerpt", preview.text, t, hero.Text { size: 12.0, face: ui.FACE_MONO, width: .Fill })
+                }
             }
         }
     }

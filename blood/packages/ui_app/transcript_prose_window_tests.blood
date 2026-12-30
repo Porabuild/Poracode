@@ -1,0 +1,87 @@
+namespace ui_app
+
+test "live transcript typeset wires ordinary plain prose, link labels, code language, and long-text windowing" {
+    let model = provide { std.sys.Host } { ready_model(.Desktop)? }
+    model.page = .Conversation
+    model.connection.timeline = state.Timeline.new("thread-prose", "seed")
+
+    // 1. Ordinary single-paragraph plain prose skips full markdown tree while rendering live.
+    let plain_item = state.Item {
+        id: "p1", kind: "assistant_message", status: "completed", text: "Simple plain reply without markdown"
+    }
+    plain_item.typeset(false)
+    assert plain_item.rich.is_none()
+    model.connection.timeline.append(move plain_item)?
+
+    // 2. Bare URL link resolves a readable fallback label and normalizes code fence language.
+    let rich_item = state.Item {
+        id: "p2", kind: "assistant_message", status: "completed",
+        text: "See [https://docs.example.test/guide/start](https://docs.example.test/guide/start)\n\n```ts\nconst x = 1\n```\n"
+    }
+    rich_item.typeset(false)
+    let .Some(doc) = rich_item.rich else { assert false; return }
+    assert doc.blocks.len() == 2
+    assert doc.blocks[1].resolved_language == "typescript"
+    model.connection.timeline.append(move rich_item)?
+
+    // 3. Long plain text (>= 8192 units) windows display slice while keeping full body intact.
+    let long_body = std.text.repeat("a", 9000)
+    let long_item = state.Item {
+        id: "p3", kind: "assistant_message", status: "completed", text: long_body.clone()
+    }
+    long_item.typeset(false)
+    let .Some(wdoc) = long_item.rich else { assert false; return }
+    assert wdoc.blocks.len() == 1
+    assert wdoc.blocks[0].lines[0].parts[0].text.len() == state.TEXT_WINDOW_PLAIN_TEXT_WINDOW_CHARS
+    assert long_item.body().len() == 9000
+    model.connection.timeline.append(move long_item)?
+
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    h.redraw()
+    h.redraw()
+    assert h.find("surface/workspace/body/timeline/transcript").is_some()
+}
+
+test "live transcript persists and hydrates row measurements, resolves prompt anchor, and syncs tool shift" {
+    let model = provide { std.sys.Host } { ready_model(.Desktop)? }
+    model.page = .Conversation
+    model.connection.timeline = state.Timeline.new("thread-win", "seed")
+    model.connection.timeline.append(sent_prompt("u-anchor", prompt_plain("First prompt"))?)?
+    model.connection.timeline.append(state.Item {
+        id: "a-1", kind: "assistant_message", status: "completed", text: "Answer body one"
+    })?
+    model.connection.timeline.append(state.Item {
+        id: "a-2", kind: "assistant_message", status: "completed", text: "Answer body two"
+    })?
+    model.reconcile()
+
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    h.redraw()
+    prepare_frame(mut h.model, mut h.scene)
+    let _ = h.model.track_transcript(h.scene)
+    h.redraw()
+    assert h.model.transcript.cached_revision == h.model.connection.timeline.revision
+
+    // Cached measurements survive thread switch and rehydrate unmeasured items.
+    let measured_h = h.model.connection.timeline.items[1].drawn_h
+    assert measured_h > 0.0
+    h.model.connection.timeline.items[1].drawn_h = 0.0
+    h.model.transcript.cached_revision = std.u64.MAX
+    let _ = h.model.track_transcript(h.scene)
+    assert h.model.connection.timeline.items[1].drawn_h > 0.0
+
+    // Prompt anchor placement and relative scroll delta conversion execute live.
+    h.model.transcript.set_anchor("thread-win", "u-anchor")
+    let top = transcript_prompt_anchor_top(
+        h.model.connection.timeline, "u-anchor", h.scene, transcript_scroller(), 0.0
+    )
+    assert top.is_some()
+    assert transcript_scroll_delta_top(40.0, 25.0) == 65.0
+    assert transcript_scroll_delta_top(40.0, 0.0) == 40.0
+
+    // Warm redraw after settle preserves zero steady-state allocations.
+    h.redraw()
+    let before = std.perf.heap_allocs()
+    h.redraw()
+    assert std.perf.heap_allocs() == before
+}

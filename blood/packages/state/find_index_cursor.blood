@@ -8,6 +8,8 @@ pub struct FindCursor {
     pub query: str = ""
     pub case_sensitive: bool = false
     pub match_count: u64 = 0
+    /// True while a bounded scan hit its cap so more matches may exist.
+    pub match_count_capped: bool = false
     /// Zero-based active match, or -1 when there are no matches.
     pub current_index: i64 = -1
     /// Bumped on each session open; never bumped by query/navigation edits.
@@ -16,11 +18,13 @@ pub struct FindCursor {
 
 pub fn FindCursor.set_query(mut c: FindCursor, query: str) {
     c.query = query.clone()
+    c.match_count_capped = false
     c.current_index = 0
 }
 
 pub fn FindCursor.toggle_case_sensitive(mut c: FindCursor) {
     c.case_sensitive = !c.case_sensitive
+    c.match_count_capped = false
     c.current_index = 0
 }
 
@@ -44,6 +48,12 @@ pub fn FindCursor.set_match_count(mut c: FindCursor, count: u64) {
     if c.match_count == count && c.current_index == next { return }
     c.match_count = count
     c.current_index = next
+}
+
+/// Reconcile the cursor with a bounded scan result and its cap flag.
+pub fn FindCursor.set_match_count_capped(mut c: FindCursor, count: u64, capped: bool) {
+    c.match_count_capped = count > 0 && capped
+    c.set_match_count(count)
 }
 
 /// In-chat Find session tied to the focused thread.
@@ -105,6 +115,7 @@ pub fn FindBrowserSession.open(mut s: FindBrowserSession, tab_id: str) {
     if !same {
         s.cursor.query = ""
         s.cursor.match_count = 0
+        s.cursor.match_count_capped = false
         s.cursor.current_index = -1
     }
     s.cursor.open_token += 1
@@ -115,6 +126,7 @@ pub fn FindBrowserSession.close(mut s: FindBrowserSession) {
     s.tab_id = .None
     s.cursor.query = ""
     s.cursor.match_count = 0
+    s.cursor.match_count_capped = false
     s.cursor.current_index = -1
 }
 

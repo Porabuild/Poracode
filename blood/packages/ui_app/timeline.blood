@@ -54,7 +54,7 @@ fn block(s: Model, mut v: ui.View<Msg>, position: u64, item: state.Item, max_wid
             } else if answer && !item.body().is_empty() && feed_of(position) == FEED_MAIN && s.find_chat_item_has_match(item.id) {
                 // Plain text has no lines to mark, so lay it out like Markdown while Find is open.
                 let source=item.body().to_owned()
-                let doc=state.Markdown.parse(source)
+                let doc=transcript_parse_prose_markdown(source)
                 let _=render_markdown(s,mut v,doc,position,std.f32.max(1.0,max_width - left - 24.0))
             } else if !item.body().is_empty() {
                 hero.text(mut v, "text", item.body(), t, hero.Text {

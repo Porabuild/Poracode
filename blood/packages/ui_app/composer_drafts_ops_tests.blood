@@ -1,0 +1,97 @@
+/// Live UI-boundary integration tests for client-draft assets/previews/windows,
+/// draft choice resolution, durable delivery admission/materialization/settlement,
+/// project draft moves/selection persistence, and multi-window reconciliation.
+namespace ui_app
+
+test "composer drafts ops stages asset, warms preview, and resolves choice patch" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    let staged = m.draft_stage_attachment(
+        state.DraftAssetsFile {
+            asset_id: "asset-1"
+            name: "shot.png"
+            blob: state.DraftAssetsInputBlob {
+                size: 4
+                mime_type: "image/png"
+                data: [137u8, 80u8, 78u8, 71u8]
+            }
+        },
+        [],
+    )
+    assert staged.ok
+    assert !staged.path.is_empty()
+    let warmed = m.draft_warm_asset_previews([staged.path.clone()])
+    assert warmed <= 1
+
+    let agent = state.Agent {
+        kind: "agent-a"
+        name: "Agent A"
+        installed: true
+        auth: "authenticated"
+        environment: "posix"
+        presentation: "gui"
+        capabilities: "{\"models\":[{\"id\":\"m1\",\"label\":\"M1\"}]}"
+        raw: "{}"
+    }
+    let defaults = m.draft_resolve_agent_defaults(agent, "{}", "{}")
+    assert !defaults.is_empty()
+    let patched = m.draft_apply_composer_choice_patch(
+        protocol.DraftChoiceComposerPatchInput {
+            previous: "{}"
+            effective: "{}"
+            patch: "{\"model\":\"m1\"}"
+            capabilities: "{\"models\":[{\"id\":\"m1\",\"label\":\"M1\"}]}"
+            owner: protocol.ModelChoiceBindingOwner { agent_kind: "agent-a", presentation_mode: "gui" }
+        },
+    )
+    assert !patched.config.is_empty()
+    assert !patched.refused
+}
+
+test "composer drafts ops preserves delivery, moves project draft, and reconciles startup" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    let op = m.draft_preserve_submission(
+        state.DraftDeliveryPreserveInput {
+            kind: "project"
+            owner_id: "proj-1"
+            submission_id: "sub-1"
+            content: protocol.DraftDeliveryContent {
+                segments: [protocol.PromptSegment { kind: "text", content: "Ship draft" }]
+            }
+        },
+        state.DraftDeliveryMaterializeInput {
+            attachment_thread_id: "t-1"
+        },
+    )
+    assert op > 0
+
+    m.connection.workspace.projects.push(state.Project {
+        id: "proj-1", name: "Source", path: "/repo/src", location: "/repo/src", raw: "{}"
+    })
+    m.connection.workspace.projects.push(state.Project {
+        id: "proj-2", name: "Target", path: "/repo/dst", location: "/repo/dst", raw: "{}"
+    })
+    let moved = m.draft_move_project(
+        "proj-1",
+        "proj-2",
+        .Some(protocol.DraftDeliveryContent {
+            segments: [protocol.PromptSegment { kind: "text", content: "Moved text" }]
+        }),
+        "{\"model\":\"m1\"}",
+    )
+    assert moved.applied
+    assert moved.target_id == "proj-2"
+    let cp = m.draft_reconcile_checkpoint(
+        "project",
+        "proj-2",
+        protocol.DraftDeliveryContent {
+            segments: [protocol.PromptSegment { kind: "text", content: "Reconciled text" }]
+        },
+        [],
+        [],
+    )
+    assert cp.ok
+    assert !cp.checkpoint.draft_id.is_empty()
+    let scan = m.draft_reconcile_startup_scan([])
+    assert scan.retired == ["sub-1"]
+    m.reset_handoff()
+}

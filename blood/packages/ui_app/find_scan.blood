@@ -1,5 +1,24 @@
 namespace ui_app
 
+@derive(Copy, Eq)
+pub struct FindGitMatch {
+    pub line_index: u64
+    pub row_index: u64
+    pub occurrence: u64
+    pub file_index: u64
+    pub staged: bool
+    pub is_path: bool
+    pub preview_index: Option<u64> = .None
+}
+
+pub struct FindGitPreview {
+    pub file_path: str
+    pub side: str
+    pub line: u64
+    pub hunk: str
+    pub text: str
+}
+
 priv fn build_chat_entries(timeline: state.Timeline) -> Vec<state.FindChatEntry> {
     let entries: Vec<state.FindChatEntry> = []
     let i = 0u64
@@ -76,13 +95,59 @@ fn Model.find_sync_highlights_chat(mut s: Model) {
     let _ = protocol.set_find_highlights(mut s.find.highlights, ranges, current)
 }
 
+pub fn Model.find_sync_git_preview(mut s: Model) {
+    let idx = s.find.chrome.git.cursor.current_index
+    if idx < 0 || idx.to_u64() >= s.find.git_matches.len() {
+        s.find.git_preview = .None
+        return
+    }
+    let matched = s.find.git_matches[idx.to_u64()]
+    if matched.preview_index is .Some(pi) && pi < s.find.git_oversized_previews.len() {
+        s.find.git_preview = .Some(s.find.git_oversized_previews[pi].clone())
+    } else {
+        s.find.git_preview = .None
+    }
+}
+
+pub fn Model.find_refresh_git_entries(
+    mut s: Model,
+    content_key: str,
+    move entries: Vec<state.GitDiffSearchEntry>,
+    diff_mode: u64,
+) {
+    s.find.git_content_key = content_key.clone()
+    s.find.git_oversized_entries = move entries
+    s.find.git_diff_mode = diff_mode
+    s.find.git_scan_query = ""
+    s.find_sync_git()
+}
+
+pub fn Model.find_git_layout_shift(
+    mut s: Model,
+    viewport_top: f64,
+    viewport_bottom: f64,
+    match_top: f64,
+    match_height: f64,
+    current_scroll_top: f64,
+) -> Option<f64> {
+    let next = s.find.git_reveal.on_layout_change(
+        viewport_top, viewport_bottom, match_top, match_height, current_scroll_top
+    )
+    if next is .Some(top) {
+        s.find.last_scroll_top = top
+        s.find.scroll_count += 1
+    }
+    next
+}
+
 pub fn Model.find_sync_git(mut s: Model) {
     if !s.find_git_open() { return }
     let revision = s.git.repo.revision
     let path = s.git.repo.patch.path
     let query = s.find.chrome.git.cursor.query
     let case_sensitive = s.find.chrome.git.cursor.case_sensitive
-    if s.find.git_scan_revision == revision && s.find.git_scan_path == path &&
+    let has_entries = !s.find.git_oversized_entries.is_empty()
+    if !has_entries && s.find.git_scan_revision == revision && s.find.git_scan_path == path &&
         s.find.git_scan_query == query && s.find.git_scan_case == case_sensitive {
         return
     }
@@ -91,9 +156,61 @@ pub fn Model.find_sync_git(mut s: Model) {
     s.find.git_scan_query = query.clone()
     s.find.git_scan_case = case_sensitive
     let matches: Vec<FindGitMatch> = []
+    let previews: Vec<FindGitPreview> = []
+    let capped = false
     if query.is_empty() {
         s.find.git_matches = move matches
-        s.find.chrome.git.cursor.set_match_count(0)
+        s.find.git_oversized_previews = move previews
+        s.find.git_preview = .None
+        s.find.chrome.git.cursor.set_match_count_capped(0, false)
+        return
+    }
+    if has_entries {
+        let mode = s.find.git_diff_mode
+        let content_key = s.find.git_content_key
+        for fi in 0..s.find.git_oversized_entries.len() {
+            let entry = s.find.git_oversized_entries[fi]
+            let section_key = "${if entry.staged { "s" } else { "u" }}:${entry.file_path}"
+            let rev_key = "$mode\0$content_key\0${entry.raw_diff}"
+            if entry.too_large && !entry.raw_diff.is_empty() {
+                let res = state.find_oversized_diff_matches(entry.raw_diff, query, case_sensitive, false)
+                if res.capped { capped = true }
+                for hit in res.matches {
+                    let pi = previews.len()
+                    previews.push(FindGitPreview {
+                        file_path: entry.file_path.clone()
+                        side: hit.side.clone()
+                        line: hit.line
+                        hunk: hit.hunk.clone()
+                        text: hit.text.clone()
+                    })
+                    matches.push(FindGitMatch {
+                        line_index: hit.line, row_index: pi, occurrence: 0,
+                        file_index: fi, staged: entry.staged, is_path: false,
+                        preview_index: .Some(pi)
+                    })
+                }
+            } else {
+                let lines = match s.find.git_expanded_cache.read_or_cached(section_key, entry.file_path, .None, .Some(rev_key)) {
+                    .Some(cached) => cached
+                    .None => state.git_diff_search_lines(entry, mode)
+                }
+                for li in 0..lines.len() {
+                    let count = protocol.count_occurrences(lines[li].text, query, case_sensitive)
+                    for occ in 0..count {
+                        matches.push(FindGitMatch {
+                            line_index: li, row_index: li, occurrence: occ,
+                            file_index: fi, staged: entry.staged, is_path: li == 0
+                        })
+                    }
+                }
+            }
+        }
+        let count = matches.len()
+        s.find.git_matches = move matches
+        s.find.git_oversized_previews = move previews
+        s.find.chrome.git.cursor.set_match_count_capped(count, capped)
+        s.find_sync_git_preview()
         return
     }
     let doc = s.git.repo.patch.doc
@@ -135,7 +252,9 @@ pub fn Model.find_sync_git(mut s: Model) {
     }
     let count = matches.len()
     s.find.git_matches = move matches
-    s.find.chrome.git.cursor.set_match_count(count)
+    s.find.git_oversized_previews = move previews
+    s.find.git_preview = .None
+    s.find.chrome.git.cursor.set_match_count_capped(count, false)
 }
 
 priv fn terminal_row_text(pane: state.Tape, row_index: u64) -> str {
@@ -275,6 +394,11 @@ pub fn Model.reveal_find(mut s: Model, mut scene: ui.Scene<Msg>) {
             scroller.child(group).index(matched.file_index)
         }
         let total_h = if scene.rect_of(scroller) is .Some(r) { r.h * 3.0 } else { 0.0 }
+        if scene.rect_of(scroller) is .Some(vr) && scene.rect_of(target) is .Some(tr) {
+            let _ = s.find_git_layout_shift(
+                vr.y.to_f64(), (vr.y + vr.h).to_f64(), tr.y.to_f64(), tr.h.to_f64(), scene.eph.scroll_of(scroller).to_f64()
+            )
+        }
         find_apply_scroll(mut s, mut scene, scroller, target, total_h)
     }
 }

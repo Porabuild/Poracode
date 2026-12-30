@@ -1,0 +1,168 @@
+/// Live transcript row-window, measurement cache, prompt-anchor placement,
+/// relative scroll write, and collapsed tool-call shift integration.
+namespace ui_app
+
+/// Build a cumulative unit-height layout matching the transcript column.
+pub fn transcript_virtual_layout(
+    t: state.Timeline,
+    grouped: bool,
+    width: f32,
+    start: f32,
+) -> state.RowWindowVirtualLayout {
+    let sizes: Vec<f64> = []
+    let i = 0u64
+    let gi = 0u64
+    while transcript_unit(t, grouped, mut i, mut gi) is .Some(unit) {
+        sizes.push((unit_height(t, unit, width) + TRANSCRIPT_GAP).to_f64())
+    }
+    state.RowWindowVirtualLayout { start: start.to_f64(), sizes }
+}
+
+/// Reconcile mounted sibling row positions following `anchor_unit` against
+/// the transcript's cumulative virtual layout without touching invalid inputs.
+pub fn transcript_sync_virtual_rows(
+    t: state.Timeline,
+    grouped: bool,
+    width: f32,
+    head: f32,
+    anchor_unit: Option<u64>,
+    anchor_top: Option<f64>,
+    rows: [state.RowWindowVirtualRow],
+) -> state.RowWindowVirtualSync {
+    let layout = transcript_virtual_layout(t, grouped, width, head)
+    let current: Option<state.RowWindowVirtualCurrent> = match anchor_unit {
+        .Some(index) => .Some(state.RowWindowVirtualCurrent {
+            index: .Some(index), container_top: anchor_top
+        })
+        .None => .None
+    }
+    state.row_window_sync_virtual_rows(rows, current, layout)
+}
+
+/// Resolve the scroll top at which the anchored prompt sits flush at the top
+/// of the transcript viewport using mounted scene rows when available.
+fn transcript_prompt_anchor_top(
+    t: state.Timeline,
+    anchor_id: str,
+    scene: ui.Scene<Msg>,
+    scroller: ui.Id,
+    scroll_top: f32,
+) -> Option<f32> {
+    let .Some(view_box) = scene.rect_of(scroller) else { return .None }
+    let column = scroller.child("transcript")
+    let rows: Vec<state.RowWindowAnchorRow> = []
+    for i in 0..t.items.len() {
+        if scene.rect_of(column.child("item").index(i)) is .Some(rect) {
+            rows.push(state.RowWindowAnchorRow {
+                item_id: t.items[i].id.clone()
+                top: rect.y.to_f64()
+            })
+        }
+    }
+    if rows.is_empty() { return .None }
+    let top = state.row_window_prompt_anchor_scroll_top(
+        .Some(anchor_id.clone()), rows.view_of(), view_box.y.to_f64(), scroll_top.to_f64()
+    )?
+    .Some(top.to_f32())
+}
+
+/// Convert a relative vertical scroll delta into an absolute target via
+/// `row_window_absolute_scroll_by` (eliding zero/NaN deltas cleanly).
+fn transcript_scroll_delta_top(current_top: f32, delta_top: f32) -> f32 {
+    let target = state.row_window_absolute_scroll_by(
+        state.RowWindowScrollPosition { left: 0.0, top: current_top.to_f64() },
+        state.RowWindowScrollDelta { top: .Some(delta_top.to_f64()) },
+    )
+    match target.top {
+        .Some(v) => v.to_f32()
+        .None => current_top
+    }
+}
+
+/// Compute the cache signature for a transcript width and chat font size.
+fn transcript_measurement_sig(width: f32, chat_size: f32) -> Option<str> {
+    if width <= 0.0 { return .None }
+    let size_px = "${chat_size}px"
+    state.row_window_measurement_signature(.Some(width.to_f64()), || { size_px.clone() }, "full")
+}
+
+/// Hydrate cached row measurements into unmeasured timeline items on thread
+/// reopen before the first measure pass.
+fn transcript_hydrate_measurements(
+    mut tv: TranscriptView,
+    mut t: state.Timeline,
+    width: f32,
+    chat_size: f32,
+) {
+    if t.thread.is_empty() || t.items.is_empty() || width <= 0.0 { return }
+    let sig = transcript_measurement_sig(width, chat_size)
+    let cache = tv.measurements.view_of_mut()
+    let cached = cache[0].read(t.thread, sig)
+    for m in cached {
+        if m.index < t.items.len() && t.items[m.index].id == m.key && t.items[m.index].drawn_h <= 0.0 && m.size > 0.0 {
+            t.items[m.index].drawn_h = m.size.to_f32()
+        }
+    }
+}
+
+/// Persist drawn row heights into the bounded measurement cache and sync
+/// mounted sibling virtual row offsets after a structural timeline change.
+fn transcript_record_measurements(
+    mut tv: TranscriptView,
+    t: state.Timeline,
+    grouped: bool,
+    scene: ui.Scene<Msg>,
+    scroller: ui.Id,
+    width: f32,
+    chat_size: f32,
+    pixel_scale: f32,
+) {
+    if t.thread.is_empty() || t.items.is_empty() || width <= 0.0 { return }
+    let sig = transcript_measurement_sig(width, chat_size)
+    let snapshot: Vec<state.RowWindowTimelineMeasurement> = []
+    let mounted: Vec<state.RowWindowVirtualRow> = []
+    let column = scroller.child("transcript")
+    let i = 0u64
+    let gi = 0u64
+    let unit_idx = 0u64
+    let anchor_unit: Option<u64> = .None
+    let anchor_top: Option<f64> = .None
+    while transcript_unit(t, grouped, mut i, mut gi) is .Some(unit) {
+        let item = t.items[unit.first]
+        if item.drawn_h > 0.0 {
+            snapshot.push(state.RowWindowTimelineMeasurement {
+                key: item.id.clone(), index: unit.first, size: item.drawn_h.to_f64()
+            })
+        }
+        let id = column.child(if unit.group.is_some() { "group" } else { "item" }).index(unit.first)
+        if scene.rect_of(id) is .Some(rect) {
+            if anchor_unit.is_none() {
+                anchor_unit = .Some(unit_idx)
+                anchor_top = .Some(rect.y.to_f64())
+            }
+            mounted.push(state.RowWindowVirtualRow {
+                index: .Some(unit_idx), top: .Some(rect.y.to_f64())
+            })
+        }
+        unit_idx += 1
+    }
+    if !snapshot.is_empty() {
+        let cache = tv.measurements.view_of_mut()
+        cache[0].write(t.thread, sig, move snapshot)
+    }
+    if mounted.len() > 1 {
+        let _ = transcript_sync_virtual_rows(
+            t, grouped, width, tv.head, anchor_unit, anchor_top, mounted.view_of()
+        )
+    }
+    // Sync the live collapsed tool-call shift rig for the newest active group.
+    if !t.groups.is_empty() {
+        let last = t.groups[t.groups.len() - 1]
+        let keys: Vec<str> = []
+        for idx in last.first..last.end {
+            if idx < t.items.len() { keys.push(t.items[idx].id.clone()) }
+        }
+        let rig = tv.tool_shift.view_of_mut()
+        let _ = tool_row_shift_sync(mut rig[0], keys.view_of(), chat_size.to_f64(), pixel_scale.to_f64(), !last.open, .Some(t.revision), false)
+    }
+}

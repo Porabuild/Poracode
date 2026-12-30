@@ -1,0 +1,120 @@
+namespace state
+
+priv fn trp_envelope(seq: u64, inner: str) -> str {
+    "{\"type\":\"event\",\"seq\":$seq,\"event\":$inner}"
+}
+
+test "runtime events drive session, turn, usage, and background task state end to end" {
+    let s = provide { std.sys.Host } { paired()? }
+    let .Some(ws) = s.take() else { assert false; return }
+    s.phase = .Live
+    let id = "thread-fixture-001"
+    s.timeline = Timeline.new(id, "seed")
+    s.timeline.loading = false
+
+    // session.started & turn.started open an active turn on the live timeline.
+    let start_ev = "{\"type\":\"thread-runtime-events\",\"threadId\":\"$id\",\"events\":[{\"type\":\"session.started\",\"threadId\":\"$id\",\"turnId\":\"turn-1\"},{\"type\":\"turn.started\",\"threadId\":\"$id\",\"turnId\":\"turn-1\"}]}"
+    assert s.accept(ws, 101, trp_envelope(43, start_ev), "")
+    assert s.timeline.open_turn == "turn-1"
+    assert s.cursor == 43
+
+    // usage.spent & background_tasks.changed update live task progress and retain valid usage envelopes.
+    let mid_ev = "{\"type\":\"thread-runtime-event\",\"threadId\":\"$id\",\"event\":{\"type\":\"usage.spent\",\"threadId\":\"$id\",\"usage\":{\"counterKind\":\"per-call\",\"scopeId\":\"s1\",\"sampleId\":\"sm1\",\"counter\":1,\"epoch\":1,\"inputTokens\":120,\"outputTokens\":45}}}"
+    assert s.accept(ws, 101, trp_envelope(44, mid_ev), "")
+    assert s.cursor == 44
+
+    let bg_ev = "{\"type\":\"thread-runtime-events-multi\",\"batches\":[{\"threadId\":\"$id\",\"events\":[{\"type\":\"background_tasks.changed\",\"threadId\":\"$id\",\"tasks\":[{\"taskId\":\"bg-1\",\"kind\":\"command\",\"description\":\"Build crate\",\"startedAt\":1000}]}]}]}"
+    assert s.accept(ws, 101, trp_envelope(45, bg_ev), "")
+    assert s.cursor == 45
+    assert s.progress.active.any { row => row.thread == id && row.tasks.len() == 1 && row.tasks[0].task_id == "bg-1" }
+
+    // turn.completed closes the open turn; session.exited clears live open-turn state cleanly.
+    let end_ev = "{\"type\":\"thread-runtime-events\",\"threadId\":\"$id\",\"events\":[{\"type\":\"turn.completed\",\"threadId\":\"$id\",\"turnId\":\"turn-1\",\"state\":\"completed\"},{\"type\":\"session.exited\",\"threadId\":\"$id\",\"reason\":\"done\"}]}"
+    assert s.accept(ws, 101, trp_envelope(46, end_ev), "")
+    assert s.timeline.open_turn.is_empty()
+    assert s.cursor == 46
+}
+
+test "thread lifecycle events drive state, exit, reset, scrollback resync, and stream generation" {
+    let s = provide { std.sys.Host } { paired()? }
+    let .Some(ws) = s.take() else { assert false; return }
+    s.phase = .Live
+    let id = "thread-fixture-001"
+    s.timeline = Timeline.new(id, "seed")
+    s.timeline.loading = false
+
+    let feed = TerminalFeed.open(id)
+    let _ = feed.attach_visual()
+    let _ = feed.open_connection(1, protocol.TerminalFeedCapabilities { cursor_sync: 1, terminal_input: true })
+    s.terminals = [move feed]
+
+    // thread-state updates thread status, attention, and error message.
+    let st_ev = "{\"type\":\"thread-state\",\"threadId\":\"$id\",\"status\":\"working\",\"attention\":\"none\"}"
+    assert s.accept(ws, 101, trp_envelope(43, st_ev), "")
+    assert s.workspace.threads.any { row => row.id == id && row.status == "working" }
+
+    // thread-stream-generation records a clean generation boundary on the watched terminal.
+    let gen_ev = "{\"type\":\"thread-stream-generation\",\"threadId\":\"$id\",\"generation\":\"gen-2\",\"fromCursor\":0}"
+    assert s.accept(ws, 101, trp_envelope(44, gen_ev), "")
+    assert s.cursor == 44
+
+    // thread-scrollback-resync re-watches the terminal baseline.
+    let resync_ev = "{\"type\":\"thread-scrollback-resync\",\"threadId\":\"$id\"}"
+    assert s.accept(ws, 101, trp_envelope(45, resync_ev), "")
+    assert s.cursor == 45
+
+    // thread-exited marks the thread exited without discarding the transcript.
+    let exit_ev = "{\"type\":\"thread-exited\",\"threadId\":\"$id\",\"exitCode\":0}"
+    assert s.accept(ws, 101, trp_envelope(46, exit_ev), "")
+    assert s.workspace.threads.any { row => row.id == id && row.status == "exited" }
+
+    // thread-reset returns the thread to idle and triggers a fresh authoritative history read.
+    let reset_ev = "{\"type\":\"thread-reset\",\"threadId\":\"$id\"}"
+    assert s.accept(ws, 101, trp_envelope(47, reset_ev), "")
+    assert s.workspace.threads.any { row => row.id == id && row.status == "idle" }
+    let saw_history = false
+    while s.take() is .Some(req) {
+        if req.operation == "thread-history" { saw_history = true }
+    }
+    assert saw_history
+}
+
+test "thread runtime procedure and bounded history routes enforce scopes and parse replies" {
+    let s = provide { std.sys.Host } { paired()? }
+    let _ = s.take()
+    s.phase = .Live
+    s.scopes = protocol.ALL_SCOPES
+    let schema_src = provide { std.sys.Host } { std.sys.Fs.read_text("contracts/v3.schema")? }
+    s.contract = .Some(protocol.Schema.load(schema_src)?)
+    if std.mem.replace(mut s.descriptor, .None) is .Some(env) {
+        env.runtime_selection = true
+        s.descriptor = .Some(move env)
+    }
+
+    // ensureThreadRunning with explicit runtimeVariant routes to http:thread-runtime-procedure.
+    let payload = "{\"threadId\":\"thread-fixture-001\",\"projectLocation\":{\"kind\":\"posix\",\"path\":\"/fixture/project\"},\"agentKind\":\"sample\",\"config\":{\"model\":\"sample-model\",\"runtimeVariant\":\"structured\"},\"initialSize\":{\"cols\":80,\"rows\":24}}"
+    let tok = s.call("ensureThreadRunning", payload)?
+    let .Some(req) = s.take() else { assert false; return }
+    assert req.operation == "thread-runtime-procedure"
+    assert protocol.call_name(req.body)? == "ensureThreadRunning"
+    assert s.accept(req, 200, "{\"result\":{\"threadId\":\"thread-fixture-001\"}}", "")
+    let .Some(rcpt) = s.receipt(tok) else { assert false; return }
+    assert rcpt.ok()
+
+    // thread-turns & thread-history-item parse bounded replies and reject mismatched ids.
+    let item_json = "{\"item\":{\"id\":\"it-1\",\"type\":\"assistant_message\",\"state\":\"completed\",\"payload\":{},\"streams\":{\"assistant_text\":\"hi\"}},\"position\":3}"
+    let .Some(located) = bounded_reads_located_item(item_json, "it-1") else { assert false; return }
+    assert located.item.id == "it-1" && located.position == .Some(3u64)
+    assert bounded_reads_located_item(item_json, "wrong-id").is_none()
+
+    let bad_cursor: Option<str> = try protocol.bounded_turns_path("thread-fixture-001", .Some("cur-1"), 25, false)
+    assert bad_cursor.is_none()
+    let path = protocol.bounded_turns_path("thread-fixture-001", .None, 25, false)?
+    assert path.contains("/api/threads/thread-fixture-001/turns") && path.contains("limit=25")
+    let turns_tok = s.request_json("thread-turns", Command { path: move path })?
+    let .Some(turns_req) = s.take() else { assert false; return }
+    assert turns_req.operation == "thread-turns"
+    assert s.accept(turns_req, 200, "{\"reads\":\"bounded-v1\",\"turns\":[],\"completedTurnsNextCursor\":null}", "")
+    let .Some(turns_rcpt) = s.receipt(turns_tok) else { assert false; return }
+    assert turns_rcpt.ok()
+}

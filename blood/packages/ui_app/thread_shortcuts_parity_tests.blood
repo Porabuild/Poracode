@@ -1,0 +1,91 @@
+namespace ui_app
+
+test "thread, composer, pane, and global terminal shortcuts dispatch live actions across workspace" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    m.connection.scopes = protocol.ALL_SCOPES
+    m.keys = ShortcutMap.defaults("linux")
+    m.platform = "linux"
+    m.connection.workspace.projects = [
+        state.project(std.json.Cursor.new(r#"{"id":"p1","name":"Alpha"}"#))?,
+        state.project(std.json.Cursor.new(r#"{"id":"p2","name":"Beta"}"#))?
+    ]
+    m.connection.workspace.threads = [
+        state.thread(std.json.Cursor.new(r#"{"id":"t1","projectId":"p1","title":"One","updatedAt":"2026-03-03"}"#))?,
+        state.thread(std.json.Cursor.new(r#"{"id":"t2","projectId":"p1","title":"Two","updatedAt":"2026-03-02"}"#))?,
+        state.thread(std.json.Cursor.new(r#"{"id":"t3","projectId":"p2","title":"Three","updatedAt":"2026-03-01"}"#))?
+    ]
+    m.connection.workspace.index_threads()
+    m.selected_project = "p1"
+    m.page = .Conversation
+    m.connection.timeline.thread = "t1"
+    m.update_workspaces()
+
+    let custom = protocol.shortcuts(r#"{"keybindings":[
+        {"command":"thread.new","key":"Ctrl+N","when":"hasProject"},
+        {"command":"thread.star","key":"Ctrl+S","when":"hasThread"},
+        {"command":"thread.next","key":"Ctrl+J","when":"hasThread"},
+        {"command":"thread.previous","key":"Ctrl+K","when":"hasThread"},
+        {"command":"thread.nextInWorkspace","key":"Ctrl+Shift+J","when":"hasThread"},
+        {"command":"thread.previousInWorkspace","key":"Ctrl+Shift+K","when":"hasThread"},
+        {"command":"thread.recent.next","key":"Ctrl+Tab","when":"hasThread"},
+        {"command":"thread.recent.previous","key":"Ctrl+Shift+Tab","when":"hasThread"},
+        {"command":"composer.cycle-effort","key":"Ctrl+E","when":"hasThread"},
+        {"command":"pane.close","key":"Ctrl+W","when":"hasThread"},
+        {"command":"terminal.toggle","key":"Ctrl+`","when":"hasProject"}
+    ]}"#)?
+    m.keys = ShortcutMap.compile("linux", move custom)
+
+    assert m.key_action("ctrl+n", ui.Id.none(), false) is .Some(.NewThread)
+    assert m.key_action("ctrl+s", ui.Id.none(), false) is .Some(.StarThread)
+    assert m.key_action("ctrl+j", ui.Id.none(), false) is .Some(.Thread(1))
+    assert m.key_action("ctrl+k", ui.Id.none(), false) is .Some(.Thread(1))
+    assert m.key_action("ctrl+shift+j", ui.Id.none(), false) is .Some(.Thread(1))
+    assert m.key_action("ctrl+shift+k", ui.Id.none(), false) is .Some(.Thread(2))
+    assert m.key_action("ctrl+tab", ui.Id.none(), false) is .Some(.RecentChat(true))
+    assert m.key_action("ctrl+shift+tab", ui.Id.none(), false) is .Some(.RecentChat(false))
+    assert m.key_action("ctrl+e", ui.Id.none(), false) is .Some(.CycleOption(.Effort))
+    assert m.key_action("ctrl+w", ui.Id.none(), false) is .Some(.Home)
+    assert m.key_action("ctrl+`", ui.Id.none(), false) is .Some(.ToggleTerminal)
+
+    // Star thread executes the real command lifecycle mutation.
+    m.star_active_thread()
+    assert !m.command_feedback.is_empty()
+}
+
+test "GlobalTerminalPanel opens via terminal.toggle shortcut and closes cleanly on last tab" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    m.connection.scopes = protocol.ALL_SCOPES
+    m.keys = ShortcutMap.defaults("linux")
+    m.platform = "linux"
+    m.selected_project = "project-fixture-001"
+    let h = hero.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    h.redraw()
+    h.model.terminal_hub.bind(h.model.connection)
+
+    assert !h.model.terminal_hub_open()
+    let cmds = ui.Cmds.new<Msg>()
+    h.model.terminal_hub_action(.ToggleGlobal, mut cmds)
+    h.redraw()
+    assert h.model.terminal_hub.tabs.dev.is_open && h.model.terminal_hub.tabs.dev.source == .Global
+
+    // Closing the global panel hides it cleanly without residual open state.
+    h.model.terminal_hub_action(.ToggleGlobal, mut cmds)
+    h.redraw()
+    assert !h.model.terminal_hub.tabs.dev.is_open
+}
+
+test "reconcile_thread_commands dispatches http:thread-close for completed close effects" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    m.connection.scopes = protocol.ALL_SCOPES
+    while m.connection.take().is_some() {}
+    m.thread_commands = state.command_lifecycle_attached(m.connection)
+    m.thread_commands.effects.push(state.CommandLifecycleEffect {
+        kind: "close-thread"
+        thread: "thread-fixture-001"
+        worktree: ""
+    })
+    m.reconcile_thread_commands()
+    let .Some(req) = m.connection.take() else { assert false; return }
+    assert req.operation == "thread-close"
+    assert req.path == "/api/threads/thread-fixture-001/close"
+}

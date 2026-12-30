@@ -45,6 +45,11 @@ pub struct HandoffUi {
     pub last_transcript_header: str = ""
     pub last_budget: u64 = 0
     pub last_error: str = ""
+    pub status_tracker: std.Box<state.InputStatusState> = std.Box.new(state.InputStatusState.new())
+    pub active_submission: Option<state.InputStatusSubmission> = .None
+    pub resume_cache: std.Box<state.ContextRowsResumeCache> = std.Box.new(state.ContextRowsResumeCache.new())
+    pub last_resume_plan: Option<state.ContextRowsResumePlan> = .None
+    pub drafts: std.Box<ComposerDraftsOpsUi> = std.Box.new(composer_drafts_ops_new())
 }
 
 pub fn handoff_ui_new() -> HandoffUi { HandoffUi {} }
@@ -148,12 +153,13 @@ priv fn handoff_prepare_submit(mut hu: HandoffUi) {
     handoff_clear_effect_logs(mut hu)
 }
 
-priv fn handoff_finish_submit(mut hu: HandoffUi, mut c: state.Connection, ok: bool) -> bool {
+priv fn handoff_finish_submit(mut hu: HandoffUi, mut c: state.Connection, ok: bool, now_iso: str) -> bool {
     if ok {
         hu.last_error = ""
     } else if !hu.input.error.is_empty() {
         hu.last_error = hu.input.error.clone()
     }
+    handoff_input_status_reconcile(mut hu, now_iso)
     let want_catalog_refresh = handoff_drain_effects_into(mut hu, mut c)
     if want_catalog_refresh && c.phase == .Live {
         let seq = c.cursor
@@ -166,6 +172,7 @@ pub fn Model.reset_handoff(mut s: Model) {
     let hu = s.handoff_ui.view_of_mut()
     state.handoff_outcome_input_reset(mut hu[0].input, mut s.connection)
     state.handoff_outcome_reconcile_dispose(mut hu[0].input.reconcile, mut s.connection)
+    composer_drafts_ops_reset(mut hu[0], mut s.connection)
     hu[0] = handoff_ui_new()
 }
 
@@ -179,7 +186,9 @@ pub fn Model.update_handoff(mut s: Model) {
             !hu.input.effects.connecting.is_empty() ||
             !hu.input.effects.warnings.is_empty() ||
             !hu.input.effects.checkpoints.is_empty() ||
-            !hu.input.effects.touched_threads.is_empty()
+            !hu.input.effects.touched_threads.is_empty() ||
+            hu.drafts.view().move_host.pending.is_some() ||
+            !hu.drafts.view().move_host.queue.is_empty()
     }
     if !has_work { return }
     let now_ms = handoff_now_ms(s)
@@ -196,6 +205,8 @@ pub fn Model.update_handoff(mut s: Model) {
         } else if hu[0].input.delivery == "accepted" {
             hu[0].last_error = ""
         }
+        handoff_input_status_reconcile(mut hu[0], protocol.iso_from_ms(s.connection.wall_ms))
+        composer_drafts_ops_sync(mut hu[0], mut s.connection)
     }
     if want_catalog_refresh && s.connection.phase == .Live {
         let seq = s.connection.cursor
@@ -208,33 +219,37 @@ pub fn Model.update_handoff(mut s: Model) {
 pub fn Model.handoff_action(mut s: Model, action: HandoffAction, mut cmds: ui.Cmds<Msg>) {
     let _ = cmds
     let now_ms = handoff_now_ms(s)
+    let now_iso = protocol.iso_from_ms(s.connection.wall_ms)
     match action {
         .SubmitThread { thread_id, prompt, segments, client_context } => {
             let hu = s.handoff_ui.view_of_mut()
             handoff_prepare_submit(mut hu[0])
+            handoff_input_status_begin(mut hu[0], s.connection, thread_id, prompt, now_iso)
             let ok = state.handoff_outcome_input_submit_thread(
                 mut hu[0].input, mut s.connection,
                 thread_id, prompt, segments, client_context
             )
-            let _ = handoff_finish_submit(mut hu[0], mut s.connection, ok)
+            let _ = handoff_finish_submit(mut hu[0], mut s.connection, ok, now_iso)
         }
         .SubmitThreadOptions { thread_id, prompt, segments, client_context, question_answer, optimistic_input } => {
             let hu = s.handoff_ui.view_of_mut()
             handoff_prepare_submit(mut hu[0])
+            handoff_input_status_begin(mut hu[0], s.connection, thread_id, prompt, now_iso)
             let ok = state.handoff_outcome_input_submit_thread_options(
                 mut hu[0].input, mut s.connection,
                 thread_id, prompt, segments,
                 client_context, question_answer, optimistic_input
             )
-            let _ = handoff_finish_submit(mut hu[0], mut s.connection, ok)
+            let _ = handoff_finish_submit(mut hu[0], mut s.connection, ok, now_iso)
         }
         .SubmitPerform { thread, options } => {
             let hu = s.handoff_ui.view_of_mut()
             handoff_prepare_submit(mut hu[0])
+            handoff_input_status_begin(mut hu[0], s.connection, thread.id, options.prompt, now_iso)
             let ok = state.handoff_outcome_input_submit_perform(
                 mut hu[0].input, mut s.connection, thread, options
             )
-            let _ = handoff_finish_submit(mut hu[0], mut s.connection, ok)
+            let _ = handoff_finish_submit(mut hu[0], mut s.connection, ok, now_iso)
         }
         .CompleteLocalSnapshots { request_id, snapshots_text } => {
             let hu = s.handoff_ui.view_of_mut()
@@ -257,6 +272,7 @@ pub fn Model.handoff_action(mut s: Model, action: HandoffAction, mut cmds: ui.Cm
             let header = protocol.handoff_outcome_header(source_label)
             let budget = handoff_resolve_budget(context_size)
             let built = handoff_build_transcript_for_thread(s, thread_id, source_label, context_size)
+            let _ = s.handoff_select_resume_plan(thread_id)
             let hu = s.handoff_ui.view_of_mut()
             hu[0].last_transcript_header = move header
             hu[0].last_budget = budget

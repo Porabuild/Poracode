@@ -7,16 +7,8 @@ pub enum FindAction {
     Next { surface: state.FindTarget }
     Prev { surface: state.FindTarget }
     Close { surface: state.FindTarget }
-}
-
-@derive(Copy, Eq)
-pub struct FindGitMatch {
-    pub line_index: u64
-    pub row_index: u64
-    pub occurrence: u64
-    pub file_index: u64
-    pub staged: bool
-    pub is_path: bool
+    UserScroll { surface: state.FindTarget }
+    GitRefresh { content_key: str, entries: Vec<state.GitDiffSearchEntry>, diff_mode: u64 }
 }
 
 @derive(Copy, Eq)
@@ -41,6 +33,14 @@ pub struct FindUi {
     pub chat_scan_query: str = ""
     pub chat_scan_case: bool = false
     pub git_matches: Vec<FindGitMatch> = []
+    pub git_oversized_entries: Vec<state.GitDiffSearchEntry> = []
+    pub git_oversized_previews: Vec<FindGitPreview> = []
+    pub git_expanded_cache: state.GitDiffExpandedCache = state.GitDiffExpandedCache.new()
+    pub git_reveal: state.GitDiffRevealTracker = state.GitDiffRevealTracker {}
+    pub git_preview: Option<FindGitPreview> = .None
+    pub git_content_key: str = ""
+    pub git_diff_mode: u64 = 4
+    pub git_scan_epoch: u64 = 0
     pub git_scan_revision: u64 = 0
     pub git_scan_path: str = ""
     pub git_scan_query: str = ""
@@ -227,6 +227,9 @@ pub fn Model.find_close_all(mut s: Model) {
     s.find.active_surface = .None
     s.find.chat_matches.clear()
     s.find.git_matches.clear()
+    s.find.git_oversized_previews.clear()
+    s.find.git_preview = .None
+    s.find.git_reveal.reset()
     s.find.terminal_matches.clear()
     s.find.chat_scan_query = ""
     s.find.git_scan_query = ""
@@ -259,6 +262,7 @@ pub fn Model.find_action(mut s: Model, action: FindAction, mut cmds: ui.Cmds<Msg
                         s.find.terminal_open = false
                         s.find.active_surface = .Some(.Git)
                         s.find.git_scan_query = ""
+                        s.find.git_reveal.request()
                         s.find_sync_git()
                         if !s.find.git_matches.is_empty() { s.find.reveal_pending = true }
                         cmds.focus(find_input_id(.Git))
@@ -310,7 +314,9 @@ pub fn Model.find_action(mut s: Model, action: FindAction, mut cmds: ui.Cmds<Msg
                     s.find.reveal_pending = !s.find.chat_matches.is_empty()
                 }
                 .Git => {
+                    s.find.git_scan_epoch += 1
                     s.find.chrome.git.cursor.set_query(value)
+                    s.find.git_reveal.request()
                     s.find_sync_git()
                     s.find.reveal_pending = !s.find.git_matches.is_empty()
                 }
@@ -331,7 +337,9 @@ pub fn Model.find_action(mut s: Model, action: FindAction, mut cmds: ui.Cmds<Msg
                     s.find.reveal_pending = !s.find.chat_matches.is_empty()
                 }
                 .Git => {
+                    s.find.git_scan_epoch += 1
                     s.find.chrome.git.cursor.toggle_case_sensitive()
+                    s.find.git_reveal.request()
                     s.find_sync_git()
                     s.find.reveal_pending = !s.find.git_matches.is_empty()
                 }
@@ -355,6 +363,8 @@ pub fn Model.find_action(mut s: Model, action: FindAction, mut cmds: ui.Cmds<Msg
                 .Git => {
                     s.find_sync_git()
                     s.find.chrome.git.cursor.next()
+                    s.find.git_reveal.request()
+                    s.find_sync_git_preview()
                     s.find.reveal_pending = !s.find.git_matches.is_empty()
                 }
                 .Terminal => {
@@ -376,6 +386,8 @@ pub fn Model.find_action(mut s: Model, action: FindAction, mut cmds: ui.Cmds<Msg
                 .Git => {
                     s.find_sync_git()
                     s.find.chrome.git.cursor.prev()
+                    s.find.git_reveal.request()
+                    s.find_sync_git_preview()
                     s.find.reveal_pending = !s.find.git_matches.is_empty()
                 }
                 .Terminal => {
@@ -396,7 +408,11 @@ pub fn Model.find_action(mut s: Model, action: FindAction, mut cmds: ui.Cmds<Msg
                 }
                 .Git => {
                     s.find.chrome.git.close()
+                    s.find.chrome.git.cursor.match_count_capped = false
                     s.find.git_matches.clear()
+                    s.find.git_oversized_previews.clear()
+                    s.find.git_preview = .None
+                    s.find.git_reveal.reset()
                     s.find.git_scan_query = ""
                 }
                 .Terminal => {
@@ -419,6 +435,12 @@ pub fn Model.find_action(mut s: Model, action: FindAction, mut cmds: ui.Cmds<Msg
             } else {
                 cmds.focus(ui.Id.none())
             }
+        }
+        .UserScroll { surface } => {
+            if surface == .Git { s.find.git_reveal.note_user_scroll() }
+        }
+        .GitRefresh { content_key, entries, diff_mode } => {
+            s.find_refresh_git_entries(content_key, entries.clone(), diff_mode)
         }
     }
 }

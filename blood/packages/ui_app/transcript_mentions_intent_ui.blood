@@ -1,0 +1,205 @@
+/// Live cross-host thread mention bridge (relay registration, scoped reads,
+/// snapshot materialization), paint-first open-intent navigation/reopen/project
+/// resolution, and canvas annotation history wired behind
+/// `TranscriptBoundedUi.mentions_intent` with zero steady-state allocations.
+namespace ui_app
+
+pub struct TranscriptMentionsIntentUi {
+    pub world: state.MentionBridgeWorld = state.mention_bridge_world_new()
+    pub originals: state.MentionBridgeOriginalMentions = state.mention_bridge_original_new()
+    pub reg_op: state.MentionBridgeRegistrationOp = state.MentionBridgeRegistrationOp {}
+    pub history_op: state.MentionBridgeHistoryOp = state.MentionBridgeHistoryOp {}
+    pub read_registry: state.MentionBridgeReadRegistry = state.mention_bridge_read_registry_new()
+    pub read_op: state.MentionBridgeReadOp = state.MentionBridgeReadOp {}
+    pub last_snapshot_rewrite: state.MentionBridgeForceSnapshotResult = state.MentionBridgeForceSnapshotResult {}
+    pub last_cached_transcript: Option<str> = .None
+    pub open_intent: state.OpenIntentState = state.open_intent_state_new()
+    pub canvas_history: state.CanvasHistory = state.empty_canvas_history()
+}
+
+pub fn transcript_mentions_intent_new() -> TranscriptMentionsIntentUi {
+    TranscriptMentionsIntentUi {}
+}
+
+/// Zero-alloc steady-state poll for active cross-host reads/history ops.
+fn transcript_mentions_intent_sync(mut tv: TranscriptView, mut c: state.Connection) {
+    let b = tv.bounded.view_of_mut()
+    let m = b[0].mentions_intent.view_of_mut()
+    if m[0].history_op.active {
+        let op = std.mem.replace(mut m[0].history_op, state.MentionBridgeHistoryOp {})
+        let _ = state.mention_bridge_history_poll(mut op, mut c, true)
+        m[0].history_op = move op
+    }
+    if m[0].read_op.active {
+        let op = std.mem.replace(mut m[0].read_op, state.MentionBridgeReadOp {})
+        let reg = m[0].read_registry.clone()
+        let _ = state.mention_bridge_read_poll_registered(mut op, mut c, reg)
+        m[0].read_op = move op
+    }
+}
+
+/// Dispose in-flight cross-host relay/read operations on disconnect or teardown.
+fn transcript_mentions_intent_dispose(mut tv: TranscriptView, mut c: state.Connection) {
+    let b = tv.bounded.view_of_mut()
+    let m = b[0].mentions_intent.view_of_mut()
+    state.mention_bridge_registration_cancel(mut m[0].reg_op, mut c)
+    state.mention_bridge_registration_dispose(mut m[0].reg_op)
+    state.mention_bridge_history_cancel(mut m[0].history_op, mut c)
+    state.mention_bridge_history_dispose(mut m[0].history_op)
+    state.mention_bridge_read_cancel(mut m[0].read_op, mut c)
+    state.open_intent_unbind_connection(mut m[0].open_intent)
+}
+
+/// Resolve cross-host mention authority, snapshot rewrite fallback, and cached
+/// transcript availability for one segment.
+pub fn Model.transcript_resolve_cross_host_mention(
+    mut s: Model,
+    input: state.MentionBridgeResolveInput,
+    segments: Vec<protocol.PromptSegment>,
+    local_ids: Vec<str>,
+) -> state.MentionBridgeResolveOutput {
+    let b = s.transcript.bounded.view_of_mut()
+    let m = b[0].mentions_intent.view_of_mut()
+    let out = state.mention_bridge_resolve_mention(input)
+    m[0].last_snapshot_rewrite = state.mention_bridge_force_snapshot_rewrite(
+        segments, m[0].originals.clone(), local_ids
+    )
+    m[0].last_cached_transcript = state.mention_bridge_cached_transcript(
+        m[0].world.clone(), input.segment_thread_id
+    )
+    out
+}
+
+/// Begin managed relay registration (`http:cross-host-read-relay-register`) and
+/// remember the authorized read source for scoped cross-host reads.
+pub fn Model.transcript_register_cross_host_relay(
+    mut s: Model,
+    target: state.MentionBridgeRegistrationTarget,
+    reference: protocol.MentionBridgeThreadReference,
+    source: state.MentionBridgeReadSource,
+) -> bool {
+    let b = s.transcript.bounded.view_of_mut()
+    let m = b[0].mentions_intent.view_of_mut()
+    if protocol.mention_bridge_reference_encode_portable(reference) is .Some(encoded) {
+        state.mention_bridge_original_remember(mut m[0].originals, encoded, target.source_thread_id)
+        state.mention_bridge_read_remember(mut m[0].read_registry, encoded, target.target_thread_id, source)
+    }
+    let op = std.mem.replace(mut m[0].reg_op, state.MentionBridgeRegistrationOp {})
+    let started = state.mention_bridge_registration_begin(mut op, mut s.connection, target)
+    m[0].reg_op = move op
+    started
+}
+
+/// Begin a scoped cross-host conversation read (`http:thread-history-conversation`,
+/// `ws-server:cross-host-read-request`, `ws-client:cross-host-read-result`).
+pub fn Model.transcript_read_cross_host_thread(
+    mut s: Model,
+    request: state.MentionBridgeReadRequest,
+) -> bool {
+    let b = s.transcript.bounded.view_of_mut()
+    let m = b[0].mentions_intent.view_of_mut()
+    let op = std.mem.replace(mut m[0].read_op, state.MentionBridgeReadOp {})
+    let reg = m[0].read_registry.clone()
+    let started = state.mention_bridge_read_begin_registered(mut op, mut s.connection, reg, request)
+    if started {
+        let _ = state.mention_bridge_read_poll_registered(mut op, mut s.connection, m[0].read_registry.clone())
+    }
+    m[0].read_op = move op
+    started
+}
+
+/// Cancel an in-flight cross-host thread read (`ws-server:cross-host-read-cancel`).
+pub fn Model.transcript_cancel_cross_host_read(mut s: Model) -> Option<state.MentionBridgeReadOwnerEffect> {
+    let b = s.transcript.bounded.view_of_mut()
+    let m = b[0].mentions_intent.view_of_mut()
+    let op = std.mem.replace(mut m[0].read_op, state.MentionBridgeReadOp {})
+    state.mention_bridge_read_cancel(mut op, mut s.connection)
+    let eff = state.mention_bridge_read_take_owner_effect(mut op)
+    m[0].read_op = move op
+    eff
+}
+
+/// Project one conversation item for scoped cross-host reads.
+pub fn Model.transcript_project_cross_host_item(
+    s: Model,
+    item: protocol.MentionBridgeRuntimeItem,
+    max_chars: u64,
+) -> protocol.MentionBridgeConversationProjection {
+    let _ = s.connection.epoch
+    protocol.mention_bridge_project_conversation_item(item, max_chars)
+}
+
+/// Build a bounded Markdown snapshot attachment for cross-host mention fallback.
+pub fn Model.transcript_build_mention_snapshot(
+    s: Model,
+    input: protocol.MentionBridgeSnapshotInput,
+) -> protocol.MentionBridgeSnapshotFile {
+    let _ = s.connection.epoch
+    protocol.mention_bridge_snapshot_build(input)
+}
+
+/// Start a paint-first thread open and advance its frame/history handoff.
+pub fn Model.transcript_open_thread_intent(
+    mut s: Model,
+    thread_id: str,
+    options: state.OpenIntentOptions,
+) -> u64 {
+    let b = s.transcript.bounded.view_of_mut()
+    let m = b[0].mentions_intent.view_of_mut()
+    let bound = state.open_intent_bind_connection(mut m[0].open_intent, s.connection)
+    let serial = state.open_intent_open_thread(mut m[0].open_intent, thread_id, options)
+    if bound {
+        let _ = state.open_intent_frame_due_authorized(mut m[0].open_intent, s.connection)
+    }
+    serial
+}
+
+/// Resolve the target project and open a new-thread draft pane through
+/// `open_intent_project` + `open_intent_new_thread`.
+pub fn Model.transcript_open_new_thread_intent(
+    mut s: Model,
+    mut sidebar_ui: state.SidebarRowsUiState,
+    input: state.OpenIntentProjectInput,
+    settings_json: str,
+    suffix: str,
+) -> Option<str> {
+    let _ = s.connection.epoch
+    let mode = protocol.open_intent_new_thread_mode(settings_json)
+    let .Some(project_id) = state.open_intent_resolve_new_thread_project(input) else { return .None }
+    let pane_id = state.open_intent_draft_pane_id(project_id, suffix)
+    if state.open_intent_new_thread_open(mut sidebar_ui, project_id, mode, pane_id) {
+        return .Some(pane_id)
+    }
+    .None
+}
+
+/// Reopen an inactive thread under connection authority through `open_intent_reopen`.
+pub fn Model.transcript_reopen_thread_intent(
+    mut s: Model,
+    thread_id: str,
+) -> Option<state.OpenIntentContinuation> {
+    let b = s.transcript.bounded.view_of_mut()
+    let m = b[0].mentions_intent.view_of_mut()
+    if !state.open_intent_bind_connection(mut m[0].open_intent, s.connection) { return .None }
+    state.open_intent_reopen_thread_authorized(mut m[0].open_intent, thread_id, s.connection)
+}
+
+/// Save a canvas area edit into the live undo/redo history.
+pub fn Model.transcript_canvas_save_area(mut s: Model, move area: state.CanvasArea) -> bool {
+    let b = s.transcript.bounded.view_of_mut()
+    let m = b[0].mentions_intent.view_of_mut()
+    state.canvas_history_save_area(mut m[0].canvas_history, move area)
+}
+
+/// Undo or redo the latest canvas annotation edit.
+pub fn Model.transcript_canvas_undo(mut s: Model) -> bool {
+    let b = s.transcript.bounded.view_of_mut()
+    let m = b[0].mentions_intent.view_of_mut()
+    state.canvas_history_undo(mut m[0].canvas_history)
+}
+
+pub fn Model.transcript_canvas_redo(mut s: Model) -> bool {
+    let b = s.transcript.bounded.view_of_mut()
+    let m = b[0].mentions_intent.view_of_mut()
+    state.canvas_history_redo(mut m[0].canvas_history)
+}

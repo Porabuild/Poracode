@@ -1,0 +1,51 @@
+namespace ui_app
+
+test "live terminal feed runtime wires console_text, queue, replay suppression, notices, and handshake" {
+    let model = provide { std.sys.Host } { ready_model(.Desktop)? }
+    assert !model.terminal_feed_handshake_ready()
+    assert !model.terminal_feed_replay_suppressing()
+
+    let normalized = model.terminal_feed_prepare_script("echo hi\r\necho ok\r\n", "posix", false)
+    assert normalized == "echo hi && echo ok"
+    let exiting = model.terminal_feed_prepare_script("bun test", "posix", true)
+    assert exiting.contains("bun test") && exiting.contains("exit")
+
+    assert model.terminal_feed_enqueue_output("hello terminal\r\n")
+    let notices = model.terminal_feed_record_notice("thread-fixture-001", "Terminal warning")
+    assert notices.len() == 1 && notices[0].message == "Terminal warning"
+}
+
+test "live transcript runtime wires runtime_switch, reply forms, turns, child ids, and stream tail hydration" {
+    let model = provide { std.sys.Host } { ready_model(.Desktop)? }
+    model.connection.wall_ms = 1700000000000
+    {
+        let hu = model.handoff_ui.view_of_mut()
+        let tracker = hu[0].status_tracker.view_of_mut()
+        state.input_status_add_thread(mut tracker[0], state.InputStatusThread {
+            id: "t-sw", project: "p1", provider: "alpha", presentation: "gui", status: "working"
+        })
+    }
+    let ev_json = r#"{"type":"thread-provider-switch","schemaVersion":1,"threadId":"t-sw","agentKind":"beta","config":{"model":"model-b"},"presentationMode":"gui","providerSwitch":{"fromAgentKind":"alpha","contextStrategy":"thread-transcript","previousStatus":"working"}}"#
+    let outcome = model.transcript_apply_runtime_switch(ev_json)
+    assert outcome.is_some()
+
+    let store = state.ChatWindowStore {}
+    let forms = model.transcript_select_reply_forms(store, "t-sw")
+    assert forms.reply_states.is_empty()
+    let (turns, children) = model.transcript_resolve_turns(store, "t-sw", "p-1")
+    assert turns.by_anchor.is_empty() && children.ids.is_empty()
+
+    let (s1, tail1) = model.transcript_hydrate_stream_tail("assistant_text", "hello world", .None, 5)
+    assert tail1 == "world"
+    let (s2, tail2) = model.transcript_hydrate_stream_tail("assistant_text", "hello world", .Some(s1), 11)
+    assert tail2 == "hello world" && s2.role == "assistant_text"
+}
+
+test "live dock tasks wires task_progress_hydrate persistence and async hydration merge" {
+    let model = provide { std.sys.Host } { ready_model(.Desktop)? }
+    let encoded = model.dock_tasks_encode_persisted()
+    assert !encoded.is_empty()
+    assert !model.dock_tasks_hydrate_persisted(encoded)
+    assert !model.connection.progress.hydrating
+    let _ = model.dock_tasks_poll_persist()
+}

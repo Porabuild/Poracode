@@ -1,0 +1,359 @@
+/// Live typed HTTP and procedure route controllers for thread conversation
+/// search, runtime truncation, context extraction/cancellation, session actions,
+/// background task reads, link metadata resolution, conversation rollback, and
+/// staged thread input wired behind `TranscriptRuntimeUi.ops_routes` with zero
+/// steady-state allocations.
+namespace ui_app
+
+pub struct ConversationSearchEntry {
+    pub thread_id: str = ""
+    pub item_id: str = ""
+    pub project_id: str = ""
+    pub project_name: str = ""
+    pub title: str = ""
+    pub excerpt: str = ""
+    pub role: str = ""
+    pub archived: bool = false
+}
+
+pub struct ExtractedContextSummary {
+    pub summary: str = ""
+    pub source_provider: str = ""
+    pub source_session_id: str = ""
+    pub extracted_at: str = ""
+    pub content_kind: str = ""
+}
+
+pub struct ResolvedLinkMetadata {
+    pub url: str = ""
+    pub title: str = ""
+    pub description: str = ""
+}
+
+pub struct ExtractContextInput {
+    pub thread_id: str = ""
+    pub agent_kind: str = ""
+    pub project_path: str = ""
+    pub project_kind: str = "posix"
+    pub provider_session_id: str = ""
+    pub discovered_at: str = ""
+}
+
+pub struct ThreadOpsRoutesUi {
+    pub search_token: u64 = 0
+    pub truncate_token: u64 = 0
+    pub extract_token: u64 = 0
+    pub cancel_extract_token: u64 = 0
+    pub session_actions_token: u64 = 0
+    pub bg_tasks_token: u64 = 0
+    pub link_meta_token: u64 = 0
+    pub rollback_token: u64 = 0
+    pub stage_input_token: u64 = 0
+    pub search_entries: Vec<ConversationSearchEntry> = []
+    pub search_indexing: bool = false
+    pub search_next_cursor: Option<str> = .None
+    pub last_truncate_ok: bool = false
+    pub extracted_context: Option<ExtractedContextSummary> = .None
+    pub session_action_ids: Vec<str> = []
+    pub background_task_ids: Vec<str> = []
+    pub resolved_link: Option<ResolvedLinkMetadata> = .None
+    pub last_link_url: str = ""
+    pub last_rollback_ok: bool = false
+    pub last_stage_input_ok: bool = false
+    pub last_error: str = ""
+}
+
+pub fn thread_ops_routes_new() -> ThreadOpsRoutesUi {
+    ThreadOpsRoutesUi {}
+}
+
+priv fn ops_has_pending(o: ThreadOpsRoutesUi) -> bool {
+    o.search_token != 0 || o.truncate_token != 0 || o.extract_token != 0 ||
+        o.cancel_extract_token != 0 || o.session_actions_token != 0 ||
+        o.bg_tasks_token != 0 || o.link_meta_token != 0 ||
+        o.rollback_token != 0 || o.stage_input_token != 0
+}
+
+priv fn ops_parse_search(data: str) -> (Vec<ConversationSearchEntry>, bool, Option<str>) fails { std.json.Bad } {
+    let root = std.json.Cursor.new(data)
+    let entries: Vec<ConversationSearchEntry> = []
+    if root.get_field("entries")? is .Some(arr) {
+        let cur = arr
+        while cur.next_elem()? is .Some(row) {
+            entries.push(ConversationSearchEntry {
+                thread_id: row.str_or("threadId", "")?
+                item_id: row.str_or("itemId", "")?
+                project_id: row.str_or("projectId", "")?
+                project_name: row.str_or("projectName", "")?
+                title: row.str_or("title", "")?
+                excerpt: row.str_or("excerpt", "")?
+                role: row.str_or("role", "")?
+                archived: row.bool_or("archived", false)?
+            })
+        }
+    }
+    let indexing = root.bool_or("indexing", false)?
+    let next_cursor: Option<str> = if root.get_field("nextCursor")? is .Some(c) && c.kind()? is .Str {
+        .Some(c.as_str()?)
+    } else {
+        .None
+    }
+    (move entries, indexing, move next_cursor)
+}
+
+priv fn ops_parse_extract(data: str) -> ExtractedContextSummary fails { std.json.Bad } {
+    let root = std.json.Cursor.new(data)
+    ExtractedContextSummary {
+        summary: root.str_or("summary", "")?
+        source_provider: root.str_or("sourceProvider", "")?
+        source_session_id: root.str_or("sourceSessionId", "")?
+        extracted_at: root.str_or("extractedAt", "")?
+        content_kind: root.str_or("contentKind", "")?
+    }
+}
+
+priv fn ops_parse_action_ids(data: str) -> Vec<str> fails { std.json.Bad } {
+    let root = std.json.Cursor.new(data)
+    let ids: Vec<str> = []
+    if root.get_field("actions")? is .Some(arr) {
+        let cur = arr
+        while cur.next_elem()? is .Some(row) {
+            let id = row.str_or("id", "")?
+            if !id.is_empty() { ids.push(move id) }
+        }
+    }
+    move ids
+}
+
+priv fn ops_parse_bg_task_ids(data: str) -> Vec<str> fails { std.json.Bad } {
+    let cur = std.json.Cursor.new(data)
+    let ids: Vec<str> = []
+    while cur.next_elem()? is .Some(row) {
+        let id = row.str_or("taskId", "")?
+        if !id.is_empty() { ids.push(move id) }
+    }
+    move ids
+}
+
+priv fn ops_parse_link_meta(url: str, data: str) -> ResolvedLinkMetadata fails { std.json.Bad } {
+    let root = std.json.Cursor.new(data)
+    let title = if root.get_field("title")? is .Some(v) && v.kind()? is .Str { v.as_str()? } else { "" }
+    let description = if root.get_field("description")? is .Some(v) && v.kind()? is .Str { v.as_str()? } else { "" }
+    ResolvedLinkMetadata { url: url.clone(), title: move title, description: move description }
+}
+
+/// Zero-alloc steady-state poll for pending thread HTTP/procedure receipts.
+fn transcript_ops_routes_sync(mut tv: TranscriptView, mut c: state.Connection) {
+    let b = tv.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let o = rt[0].ops_routes.view_of_mut()
+    if !ops_has_pending(o[0]) { return }
+    if o[0].search_token != 0 && c.receipt(o[0].search_token) is .Some(r) {
+        o[0].search_token = 0
+        if r.ok() {
+            let parsed: Option<(Vec<ConversationSearchEntry>, bool, Option<str>)> = try ops_parse_search(r.data)
+            if parsed is .Some((entries, indexing, cursor)) {
+                o[0].search_entries = move entries
+                o[0].search_indexing = indexing
+                o[0].search_next_cursor = move cursor
+                o[0].last_error = ""
+            }
+        } else { o[0].last_error = r.error.clone() }
+    }
+    if o[0].truncate_token != 0 && c.receipt(o[0].truncate_token) is .Some(r) {
+        o[0].truncate_token = 0
+        let ok: Option<bool> = try std.json.Cursor.new(r.data).bool_or("ok", false)
+        o[0].last_truncate_ok = r.ok() && (ok ?? false)
+    }
+    if o[0].extract_token != 0 && c.receipt(o[0].extract_token) is .Some(r) {
+        o[0].extract_token = 0
+        if r.ok() { o[0].extracted_context = try ops_parse_extract(r.data) }
+        else { o[0].last_error = r.error.clone() }
+    }
+    if o[0].cancel_extract_token != 0 && c.receipt(o[0].cancel_extract_token) is .Some(_) {
+        o[0].cancel_extract_token = 0
+    }
+    if o[0].session_actions_token != 0 && c.receipt(o[0].session_actions_token) is .Some(r) {
+        o[0].session_actions_token = 0
+        if r.ok() {
+            let ids: Option<Vec<str>> = try ops_parse_action_ids(r.data)
+            o[0].session_action_ids = ids ?? []
+        }
+    }
+    if o[0].bg_tasks_token != 0 && c.receipt(o[0].bg_tasks_token) is .Some(r) {
+        o[0].bg_tasks_token = 0
+        if r.ok() {
+            let ids: Option<Vec<str>> = try ops_parse_bg_task_ids(r.data)
+            o[0].background_task_ids = ids ?? []
+        }
+    }
+    if o[0].link_meta_token != 0 && c.receipt(o[0].link_meta_token) is .Some(r) {
+        o[0].link_meta_token = 0
+        if r.ok() { o[0].resolved_link = try ops_parse_link_meta(o[0].last_link_url, r.data) }
+    }
+    if o[0].rollback_token != 0 && c.receipt(o[0].rollback_token) is .Some(r) {
+        o[0].rollback_token = 0
+        o[0].last_rollback_ok = r.ok()
+    }
+    if o[0].stage_input_token != 0 && c.receipt(o[0].stage_input_token) is .Some(r) {
+        o[0].stage_input_token = 0
+        o[0].last_stage_input_ok = r.ok()
+    }
+}
+
+/// Retract all in-flight thread route requests on teardown or disconnect.
+fn transcript_ops_routes_dispose(mut tv: TranscriptView, mut c: state.Connection) {
+    let b = tv.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let o = rt[0].ops_routes.view_of_mut()
+    for tok in [
+        o[0].search_token, o[0].truncate_token, o[0].extract_token,
+        o[0].cancel_extract_token, o[0].session_actions_token,
+        o[0].bg_tasks_token, o[0].link_meta_token,
+        o[0].rollback_token, o[0].stage_input_token
+    ] {
+        if tok != 0 { let _ = c.retract(tok) }
+    }
+    o[0] = thread_ops_routes_new()
+}
+
+/// Search persisted conversations (`http:conversation-search`).
+pub fn Model.transcript_search_conversations(
+    mut s: Model,
+    query: str,
+    project_id: str,
+    include_archived: bool,
+    limit: u64,
+    cursor: str,
+) -> u64 {
+    if query.is_empty() || s.connection.phase != .Live || !s.connection.permits("conversation-search") {
+        return 0
+    }
+    let path = "/api/search/conversations?version=1&query=${protocol.encode_param(query)}"
+    if !project_id.is_empty() { path.push("&projectId=${protocol.encode_param(project_id)}") }
+    if include_archived { path.push("&includeArchived=true") }
+    if limit > 0 { path.push("&limit=$limit") }
+    if !cursor.is_empty() { path.push("&cursor=${protocol.encode_param(cursor)}") }
+    let issued: Option<u64> = try s.connection.request_json("conversation-search", state.Command { path: move path })
+    let tok = issued ?? 0
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let o = rt[0].ops_routes.view_of_mut()
+    o[0].search_token = tok
+    tok
+}
+
+/// Truncate thread runtime items after `item_id` (`http:thread-runtime-truncate`).
+pub fn Model.transcript_truncate_runtime(mut s: Model, thread_id: str, item_id: str) -> u64 {
+    if thread_id.is_empty() || item_id.is_empty() || s.connection.phase != .Live ||
+        !s.connection.permits("thread-runtime-truncate") {
+        return 0
+    }
+    let path = "/api/threads/${protocol.encode_param(thread_id)}/runtime/truncate"
+    let body = "{\"itemId\":${std.json.encode(item_id)}}"
+    let issued: Option<u64> = try s.connection.request_json(
+        "thread-runtime-truncate", state.Command { path: move path, body: move body }
+    )
+    let tok = issued ?? 0
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let o = rt[0].ops_routes.view_of_mut()
+    o[0].truncate_token = tok
+    tok
+}
+
+/// Request handoff context extraction (`procedure:extractContext`).
+pub fn Model.transcript_extract_context(mut s: Model, input: ExtractContextInput) -> u64 {
+    if input.thread_id.is_empty() || input.agent_kind.is_empty() || input.project_path.is_empty() ||
+        input.provider_session_id.is_empty() || input.discovered_at.is_empty() {
+        return 0
+    }
+    let body = "{\"threadId\":${std.json.encode(input.thread_id)},\"agentKind\":${std.json.encode(input.agent_kind)},\"projectLocation\":{\"kind\":${std.json.encode(input.project_kind)},\"path\":${std.json.encode(input.project_path)}},\"sessionRef\":{\"providerSessionId\":${std.json.encode(input.provider_session_id)},\"discoveredAt\":${std.json.encode(input.discovered_at)}}}"
+    let issued: Option<u64> = try s.connection.call("extractContext", body)
+    let tok = issued ?? 0
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let o = rt[0].ops_routes.view_of_mut()
+    o[0].extract_token = tok
+    tok
+}
+
+/// Cancel an in-flight handoff context extraction (`procedure:cancelExtractContext`).
+pub fn Model.transcript_cancel_extract_context(mut s: Model, thread_id: str) -> u64 {
+    if thread_id.is_empty() { return 0 }
+    let issued: Option<u64> = try s.connection.call("cancelExtractContext", "{\"threadId\":${std.json.encode(thread_id)}}")
+    let tok = issued ?? 0
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let o = rt[0].ops_routes.view_of_mut()
+    o[0].cancel_extract_token = tok
+    tok
+}
+
+/// List available thread session actions (`procedure:listThreadSessionActions`).
+pub fn Model.transcript_list_session_actions(mut s: Model, thread_id: str) -> u64 {
+    if thread_id.is_empty() { return 0 }
+    let issued: Option<u64> = try s.connection.call("listThreadSessionActions", "{\"threadId\":${std.json.encode(thread_id)}}")
+    let tok = issued ?? 0
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let o = rt[0].ops_routes.view_of_mut()
+    o[0].session_actions_token = tok
+    tok
+}
+
+/// Read live background tasks for a thread (`procedure:readThreadBackgroundTasks`).
+pub fn Model.transcript_read_background_tasks(mut s: Model, thread_id: str) -> u64 {
+    if thread_id.is_empty() { return 0 }
+    let issued: Option<u64> = try s.connection.call("readThreadBackgroundTasks", "{\"threadId\":${std.json.encode(thread_id)}}")
+    let tok = issued ?? 0
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let o = rt[0].ops_routes.view_of_mut()
+    o[0].bg_tasks_token = tok
+    tok
+}
+
+/// Resolve title/description metadata for a chat link (`procedure:resolveLinkMetadata`).
+pub fn Model.transcript_resolve_link_metadata(mut s: Model, url: str) -> u64 {
+    if url.is_empty() { return 0 }
+    let issued: Option<u64> = try s.connection.call("resolveLinkMetadata", "{\"url\":${std.json.encode(url)}}")
+    let tok = issued ?? 0
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let o = rt[0].ops_routes.view_of_mut()
+    o[0].link_meta_token = tok
+    o[0].last_link_url = url.clone()
+    tok
+}
+
+/// Roll back `num_turns` turns on a thread conversation (`procedure:rollbackThreadConversation`).
+pub fn Model.transcript_rollback_conversation(mut s: Model, thread_id: str, num_turns: u64) -> u64 {
+    if thread_id.is_empty() || num_turns == 0 { return 0 }
+    let body = "{\"threadId\":${std.json.encode(thread_id)},\"numTurns\":$num_turns}"
+    let issued: Option<u64> = try s.connection.call("rollbackThreadConversation", body)
+    let tok = issued ?? 0
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let o = rt[0].ops_routes.view_of_mut()
+    o[0].rollback_token = tok
+    tok
+}
+
+/// Stage prompt input on a thread before launch (`procedure:stageThreadInput`).
+pub fn Model.transcript_stage_thread_input(mut s: Model, thread_id: str, prompt: str) -> u64 {
+    if thread_id.is_empty() { return 0 }
+    let body = "{\"threadId\":${std.json.encode(thread_id)},\"prompt\":${std.json.encode(prompt)}}"
+    let issued: Option<u64> = try s.connection.call("stageThreadInput", body)
+    let tok = issued ?? 0
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let o = rt[0].ops_routes.view_of_mut()
+    o[0].stage_input_token = tok
+    tok
+}
+
+/// Poll settled thread HTTP/procedure route receipts into `ThreadOpsRoutesUi`.
+pub fn Model.transcript_poll_ops_routes(mut s: Model) {
+    transcript_ops_routes_sync(mut s.transcript, mut s.connection)
+}

@@ -1,0 +1,53 @@
+/// Live terminal feed handshake, replay gate, bounded write queue, notices,
+/// and console script normalization wired behind `TerminalUi.feed_runtime`.
+namespace ui_app
+
+pub struct TerminalFeedRuntimeUi {
+    pub handshake: state.TerminalFeedHandshake = state.terminal_feed_handshake(
+        false, protocol.TerminalFeedCapabilities {}
+    )
+    pub notices: state.TerminalFeedNotices = state.TerminalFeedNotices.new()
+    pub queue: state.TerminalFeedQueue = state.TerminalFeedQueue.new()
+    pub replay: state.TerminalFeedReplay = state.TerminalFeedReplay.new()
+}
+
+pub fn terminal_feed_runtime_new() -> TerminalFeedRuntimeUi {
+    TerminalFeedRuntimeUi {}
+}
+
+/// Normalize a user-supplied terminal script and append exit-on-success for
+/// the selected host location kind (`posix` vs `windows`).
+pub fn Model.terminal_feed_prepare_script(_s: Model, script: str, location_kind: str, exit_on_success: bool) -> str {
+    if exit_on_success {
+        return state.console_text_build_script_with_exit_on_success(script, location_kind)
+    }
+    state.console_text_normalize_script(script)
+}
+
+/// Queue PTY output through the bounded write queue while reporting whether
+/// historical replay query suppression is currently active.
+pub fn Model.terminal_feed_enqueue_output(mut s: Model, data: str) -> bool {
+    let rt = s.terminal_ui.feed_runtime.view_of_mut()
+    let queued = rt[0].queue.write(data)
+    if queued && !rt[0].replay.suppressing() {
+        rt[0].queue.flush()
+    }
+    queued
+}
+
+/// Record a warning notice on a terminal thread and return visible notices.
+pub fn Model.terminal_feed_record_notice(mut s: Model, thread_id: str, message: str) -> Vec<state.TerminalFeedNotice> {
+    let rt = s.terminal_ui.feed_runtime.view_of_mut()
+    let _ = rt[0].notices.apply_warning(thread_id, message, "notice")
+    rt[0].notices.visible(thread_id)
+}
+
+/// True when the terminal feed handshake has negotiated capabilities.
+pub fn Model.terminal_feed_handshake_ready(s: Model) -> bool {
+    s.terminal_ui.feed_runtime.view().handshake.ready()
+}
+
+/// True when the terminal replay gate is currently suppressing VT query replies.
+pub fn Model.terminal_feed_replay_suppressing(s: Model) -> bool {
+    s.terminal_ui.feed_runtime.view().replay.suppressing()
+}

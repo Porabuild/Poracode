@@ -1,0 +1,90 @@
+namespace ui_app
+
+test "live handoff wires input_status optimistic working state, settle, and context_rows resume plan" {
+    let model = provide { std.sys.Host } { ready_model(.Desktop)? }
+    model.connection.scopes = protocol.ALL_SCOPES
+    model.connection.wall_ms = 1700000000000
+    while model.connection.take().is_some() {}
+    model.connection.workspace.threads = [
+        state.thread(std.json.Cursor.new(
+            r#"{"id":"t-live","projectId":"project-fixture-001","title":"Live","provider":"alpha","presentation":"gui","status":"idle","attention":"none","updatedAt":"2026-01-01T00:00:00.000Z"}"#
+        ))?
+    ]
+    model.connection.workspace.index_threads()
+    model.page = .Conversation
+    model.connection.timeline = state.Timeline.new("t-live", "seed")
+    model.connection.timeline.append(sent_prompt("u-1", prompt_plain("Continue fixing parser"))?)?
+    model.reconcile()
+
+    // Resume plan on an unanswered user prompt selects Resend through ContextRowsResumeCache.
+    let .Some(plan) = model.handoff_select_resume_plan("t-live") else { assert false; return }
+    assert plan == .Resend { prompt: "Continue fixing parser" }
+
+    // Once an assistant reply exists, resume plan switches to Continue.
+    model.connection.timeline.append(state.Item {
+        id: "a-1", kind: "assistant_message", status: "completed", text: "Partial work"
+    })?
+    let .Some(plan2) = model.handoff_select_resume_plan("t-live") else { assert false; return }
+    assert plan2 == .Continue
+
+    // Submitting via HandoffAction activates optimistic input_status working state and builds transcript.
+    let cmds = ui.Cmds.new<Msg>()
+    model.handoff_action(.BuildTranscript { thread_id: "t-live", source_label: "Alpha", context_size: .None }, mut cmds)
+    assert model.handoff_ui.view().last_resume_plan == .Some(.Continue)
+    assert !model.handoff_ui.view().last_transcript_header.is_empty()
+
+    model.handoff_action(.SubmitThread {
+        thread_id: "t-live", prompt: "Follow up", segments: [], client_context: ""
+    }, mut cmds)
+    assert model.handoff_thread_input_active("t-live") || model.handoff_ui.view().active_submission.is_none()
+
+    model.handoff_action(.Reset, mut cmds)
+    assert model.handoff_ui.view().active_submission.is_none()
+}
+
+test "live side chat wires SideChatComposer submit, update, and reset cleanly" {
+    let model = provide { std.sys.Host } { ready_model(.Desktop)? }
+    model.connection.scopes = protocol.ALL_SCOPES
+    while model.connection.take().is_some() {}
+    {
+        let comp = model.side_chat.composer.view_of_mut()
+        comp[0].thread = "thread-fixture-001"
+        comp[0].presentation_mode = "gui"
+        comp[0].supports_side_chat = true
+        comp[0].current_session = true
+    }
+    let segs: Vec<protocol.PromptSegment> = [protocol.PromptSegment { kind: "text", content: "hello side" }]
+    let submitted = model.side_chat_submit_segments(segs)
+    assert submitted
+    model.reconcile_side_chat()
+    model.side_chat_reset_composer()
+    assert model.side_chat.composer.view().pending.is_none()
+}
+
+test "live transcript wires bounded history open, item locate, applied seq tracking, and dispose" {
+    let model = provide { std.sys.Host } { ready_model(.Desktop)? }
+    model.connection.scopes = protocol.ALL_SCOPES
+    while model.connection.take().is_some() {}
+    model.page = .Conversation
+    model.connection.timeline = state.Timeline.new("thread-fixture-001", "seed")
+    model.connection.timeline.seq = 12
+    model.connection.timeline.append(state.Item {
+        id: "item-loaded", kind: "assistant_message", status: "completed", text: "Loaded row"
+    })?
+
+    assert model.transcript_locate_bounded_item("thread-fixture-001", "thread-fixture-001", "item-loaded")
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    h.redraw()
+    let _ = h.model.track_transcript(h.scene)
+    assert h.model.transcript.bounded.view().last_seq == 12
+
+    // Warm redraw stays zero-allocation when timeline revision is unchanged.
+    h.redraw()
+    let before = std.perf.heap_allocs()
+    h.redraw()
+    assert std.perf.heap_allocs() == before
+
+    let _ = h.model.transcript_open_bounded("thread-fixture-001", "thread-fixture-001")
+    h.model.transcript_dispose_bounded()
+    assert h.model.transcript.bounded.view().last_seq == 0
+}

@@ -134,6 +134,10 @@ pub struct BoundedHistoryStore {
     priv next_tail: u64 = 0
 }
 
+pub fn BoundedHistoryStore.new() -> BoundedHistoryStore {
+    BoundedHistoryStore {}
+}
+
 @derive(Copy, Eq)
 pub enum BoundedContinuation { Pending, More, Done, Rejected, Failed }
 

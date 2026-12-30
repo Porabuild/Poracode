@@ -3149,11 +3149,26 @@
         "admits uploaded image bytes into browser bridge cache and skips stale targets"
       ],
       "mapped": {
-        "1": ["composer-attachment-workflow"],
-        "11": ["composer-attachment-workflow"]
+        "1": ["composer-attachment-workflow", "lane-a-draft-delivery"],
+        "11": ["composer-attachment-workflow", "lane-a-draft-delivery"],
+        "2": ["lane-a-draft-delivery"],
+        "3": ["lane-a-draft-delivery"],
+        "4": ["lane-a-draft-delivery"],
+        "5": ["lane-a-draft-delivery"],
+        "6": ["lane-a-draft-delivery"],
+        "7": ["lane-a-draft-delivery"],
+        "8": ["lane-a-draft-delivery"],
+        "9": ["lane-a-draft-delivery"],
+        "10": ["lane-a-draft-delivery"],
+        "12": ["lane-a-draft-delivery"],
+        "13": ["lane-a-draft-delivery"],
+        "14": ["lane-a-draft-delivery"],
+        "15": ["lane-a-draft-delivery"],
+        "16": ["lane-a-draft-delivery"],
+        "17": ["lane-a-draft-delivery"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 17,
+      "status": "verified"
     },
     {
       "source": "src/renderer/actions/clientDraftSubmission.wait.test.ts",
@@ -3270,9 +3285,33 @@
         "falls back to resident cached items when offline and throws when unreachable without cache",
         "degrades projected mention segments for local/browser targets while keeping projected targets intact"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-a-mention-bridge"],
+        "2": ["lane-a-mention-bridge"],
+        "3": ["lane-a-mention-bridge"],
+        "4": ["lane-a-mention-bridge"],
+        "5": ["lane-a-mention-bridge"],
+        "6": ["lane-a-mention-bridge"],
+        "7": ["lane-a-mention-bridge"],
+        "8": ["lane-a-mention-bridge"],
+        "9": ["lane-a-mention-bridge"],
+        "10": ["lane-a-mention-bridge"],
+        "11": ["lane-a-mention-bridge"],
+        "12": ["lane-a-mention-bridge"],
+        "13": ["lane-a-mention-bridge"],
+        "14": ["lane-a-mention-bridge"],
+        "15": ["lane-a-mention-bridge"],
+        "16": ["lane-a-mention-bridge"],
+        "17": ["lane-a-mention-bridge"],
+        "18": ["lane-a-mention-bridge"],
+        "19": ["lane-a-mention-bridge"],
+        "20": ["lane-a-mention-bridge"],
+        "21": ["lane-a-mention-bridge"],
+        "22": ["lane-a-mention-bridge"],
+        "23": ["lane-a-mention-bridge"]
+      },
+      "verifiedCases": 23,
+      "status": "verified"
     },
     {
       "source": "src/renderer/actions/crossHostThreadRead.test.ts",
@@ -3290,9 +3329,20 @@
         "propagates a refused cursor and detects a host that disconnects during a read",
         "aborts the source HTTP read when the relay is cancelled"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-a-mention-bridge"],
+        "2": ["lane-a-mention-bridge"],
+        "3": ["lane-a-mention-bridge"],
+        "4": ["lane-a-mention-bridge"],
+        "5": ["lane-a-mention-bridge"],
+        "6": ["lane-a-mention-bridge"],
+        "7": ["lane-a-mention-bridge"],
+        "8": ["lane-a-mention-bridge"],
+        "9": ["lane-a-mention-bridge"],
+        "10": ["lane-a-mention-bridge"]
+      },
+      "verifiedCases": 10,
+      "status": "verified"
     },
     {
       "source": "src/renderer/actions/experimentActions.test.ts",
@@ -3444,8 +3494,8 @@
         "17": ["handoff-outcome-handoffTranscript-2-covered"],
         "18": ["handoff-outcome-handoffTranscript-2-covered"]
       },
-      "verifiedCases": 11,
-      "status": "partial"
+      "verifiedCases": 18,
+      "status": "verified"
     },
     {
       "source": "src/renderer/actions/moveThreadRepositoriesActions.test.ts",
@@ -4062,9 +4112,49 @@
         "77": ["m3a-harvest-d-command-lifecycle-nav"],
         "78": ["m3a-harvest-d-command-lifecycle-nav"],
         "79": ["m3a-harvest-d-command-lifecycle-nav"],
-        "80": ["m3a-harvest-d-command-lifecycle-nav"]
+        "80": ["m3a-harvest-d-command-lifecycle-nav"],
+        "1": ["lane-a-open-intent"],
+        "2": ["lane-a-open-intent"],
+        "3": ["lane-a-open-intent"],
+        "4": ["lane-a-open-intent"],
+        "5": ["lane-a-open-intent"],
+        "6": ["lane-a-open-intent"],
+        "7": ["lane-a-open-intent"],
+        "8": ["lane-a-open-intent"],
+        "9": ["lane-a-open-intent"],
+        "10": ["lane-a-open-intent"],
+        "11": ["lane-a-open-intent"],
+        "12": ["lane-a-open-intent"],
+        "13": ["lane-a-open-intent"],
+        "14": ["lane-a-open-intent"],
+        "15": ["lane-a-open-intent"],
+        "16": ["lane-a-open-intent"],
+        "17": ["lane-a-open-intent"],
+        "18": ["lane-a-open-intent"],
+        "19": ["lane-a-open-intent"],
+        "20": ["lane-a-open-intent"],
+        "21": ["lane-a-open-intent"],
+        "22": ["lane-a-open-intent"],
+        "23": ["lane-a-open-intent"],
+        "24": ["lane-a-open-intent"],
+        "25": ["lane-a-open-intent"],
+        "26": ["lane-a-open-intent"],
+        "27": ["lane-a-open-intent"],
+        "28": ["lane-a-open-intent"],
+        "29": ["lane-a-open-intent"],
+        "30": ["lane-a-open-intent"],
+        "31": ["lane-a-open-intent"],
+        "32": ["lane-a-open-intent"],
+        "33": ["lane-a-open-intent"],
+        "34": ["lane-a-open-intent"],
+        "35": ["lane-a-open-intent"],
+        "36": ["lane-a-open-intent"],
+        "37": ["lane-a-open-intent"],
+        "38": ["lane-a-open-intent"],
+        "39": ["lane-a-open-intent"],
+        "40": ["lane-a-open-intent"]
       },
-      "verifiedCases": 16,
+      "verifiedCases": 56,
       "status": "partial"
     },
     {
@@ -4103,8 +4193,8 @@
         "13": ["handoff-outcome-threadCommandOutcomeActions-4-integration"],
         "14": ["handoff-outcome-threadCommandOutcomeActions-4-integration"]
       },
-      "verifiedCases": 7,
-      "status": "partial"
+      "verifiedCases": 14,
+      "status": "verified"
     },
     {
       "source": "src/renderer/actions/threadConfigDispatch.integration.test.ts",
@@ -4201,8 +4291,8 @@
         "33": ["input-status-threadInputWorkingState-33-integration"],
         "34": ["input-status-threadInputWorkingState-34-covered"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 34,
+      "status": "verified"
     },
     {
       "source": "src/renderer/actions/threadLaunchActions.test.ts",
@@ -4446,8 +4536,8 @@
         "13": ["handoff-outcome-threadRuntimeActions-6-integration"],
         "14": ["handoff-outcome-threadRuntimeActions-6-integration"]
       },
-      "verifiedCases": 8,
-      "status": "partial"
+      "verifiedCases": 14,
+      "status": "verified"
     },
     {
       "source": "src/renderer/actions/threadRuntimeActions.uncertain.test.ts",
@@ -8326,9 +8416,11 @@
       "domain": "src/renderer/components/find",
       "digest": "7315eb79153ebe40b269a5c07296b92b593523d74983d72ec9a5cf639ef72e02",
       "cases": ["appends + only while a bounded result is capped"],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["git-diff-search-and-find-bar"]
+      },
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/find/GitFindBar.test.tsx",
@@ -8340,9 +8432,14 @@
         "discards offscreen expanded-context matches on refresh even when the patch is unchanged",
         "keeps a result in view through deferred layout changes until the user scrolls"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["git-diff-search-and-find-bar"],
+        "2": ["git-diff-search-and-find-bar"],
+        "3": ["git-diff-search-and-find-bar"],
+        "4": ["git-diff-search-and-find-bar"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/find/editorFindBridge.test.ts",
@@ -8457,9 +8554,16 @@
         "retains expanded text after a body unmounts and invalidates it for a new revision",
         "uses unified selectors for new files and only the filename for oversized files"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["git-diff-search-and-find-bar"],
+        "2": ["git-diff-search-and-find-bar"],
+        "3": ["git-diff-search-and-find-bar"],
+        "4": ["git-diff-search-and-find-bar"],
+        "5": ["git-diff-search-and-find-bar"],
+        "6": ["git-diff-search-and-find-bar"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/layout/MobilePageBottomActions.test.tsx",
@@ -11934,9 +12038,15 @@
         "still resolves when the WebGL addon is unavailable",
         "loads the bundled terminal font before opening the warm-up surface"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["terminal-feed-replay-queue-prewarm"],
+        "2": ["terminal-feed-replay-queue-prewarm"],
+        "3": ["terminal-feed-replay-queue-prewarm"],
+        "4": ["terminal-feed-replay-queue-prewarm"],
+        "5": ["terminal-feed-replay-queue-prewarm"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/terminal/terminalProjectFileLinks.test.ts",
@@ -12000,9 +12110,15 @@
         "clears the reply scope after the parse completes",
         "swallows OSC 52 clipboard reads and writes entirely during replay"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["terminal-feed-replay-queue-prewarm"],
+        "2": ["terminal-feed-replay-queue-prewarm"],
+        "3": ["terminal-feed-replay-queue-prewarm"],
+        "4": ["terminal-feed-replay-queue-prewarm"],
+        "5": ["terminal-feed-replay-queue-prewarm"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/terminal/terminalReplayGate.test.ts",
@@ -12037,9 +12153,37 @@
         "never answers an all-live segment replay cancelled after the barrier",
         "never answers a live suffix cancelled after the historical prefix released suppression"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["terminal-feed-replay-queue-prewarm"],
+        "2": ["terminal-feed-replay-queue-prewarm"],
+        "3": ["terminal-feed-replay-queue-prewarm"],
+        "4": ["terminal-feed-replay-queue-prewarm"],
+        "5": ["terminal-feed-replay-queue-prewarm"],
+        "6": ["terminal-feed-replay-queue-prewarm"],
+        "7": ["terminal-feed-replay-queue-prewarm"],
+        "8": ["terminal-feed-replay-queue-prewarm"],
+        "9": ["terminal-feed-replay-queue-prewarm"],
+        "10": ["terminal-feed-replay-queue-prewarm"],
+        "11": ["terminal-feed-replay-queue-prewarm"],
+        "12": ["terminal-feed-replay-queue-prewarm"],
+        "13": ["terminal-feed-replay-queue-prewarm"],
+        "14": ["terminal-feed-replay-queue-prewarm"],
+        "15": ["terminal-feed-replay-queue-prewarm"],
+        "16": ["terminal-feed-replay-queue-prewarm"],
+        "17": ["terminal-feed-replay-queue-prewarm"],
+        "18": ["terminal-feed-replay-queue-prewarm"],
+        "19": ["terminal-feed-replay-queue-prewarm"],
+        "20": ["terminal-feed-replay-queue-prewarm"],
+        "21": ["terminal-feed-replay-queue-prewarm"],
+        "22": ["terminal-feed-replay-queue-prewarm"],
+        "23": ["terminal-feed-replay-queue-prewarm"],
+        "24": ["terminal-feed-replay-queue-prewarm"],
+        "25": ["terminal-feed-replay-queue-prewarm"],
+        "26": ["terminal-feed-replay-queue-prewarm"],
+        "27": ["terminal-feed-replay-queue-prewarm"]
+      },
+      "verifiedCases": 27,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/terminal/terminalWriteQueue.test.ts",
@@ -12054,9 +12198,17 @@
         "stops pending work on disposal, including an already scheduled drain",
         "preserves split Unicode and escape sequences with the installed parser"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["terminal-feed-replay-queue-prewarm"],
+        "2": ["terminal-feed-replay-queue-prewarm"],
+        "3": ["terminal-feed-replay-queue-prewarm"],
+        "4": ["terminal-feed-replay-queue-prewarm"],
+        "5": ["terminal-feed-replay-queue-prewarm"],
+        "6": ["terminal-feed-replay-queue-prewarm"],
+        "7": ["terminal-feed-replay-queue-prewarm"]
+      },
+      "verifiedCases": 7,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/terminal/xtermInstanceCache.test.ts",
@@ -12877,8 +13029,8 @@
         "12": ["bounded-reads-loadRuntimeItemThroughHistory-4-covered"],
         "6": ["bounded-reads-loadRuntimeItemThroughHistory-4-integration"]
       },
-      "verifiedCases": 11,
-      "status": "partial"
+      "verifiedCases": 12,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/markdownLocalImageAuthority.test.ts",
@@ -12997,8 +13149,8 @@
         "1": ["row-window-absolutescrollby-1"],
         "2": ["row-window-absolutescrollby-1"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/checkpointRevertIdentity.test.ts",
@@ -13412,8 +13564,8 @@
         "13": ["prose-policy-ItemMarkdown-23-covered"],
         "14": ["prose-policy-ItemMarkdown-23-covered"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 15,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.chromium.test.tsx",
@@ -14263,8 +14415,8 @@
         "12": ["prose-policy-chatLinkLabel-7-covered"],
         "13": ["prose-policy-chatLinkLabel-8-covered"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 13,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/items/chatMathRendering.test.tsx",
@@ -14729,8 +14881,8 @@
         "11": ["prose-policy-languageDetect-26-covered"],
         "12": ["prose-policy-languageDetect-26-covered"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 12,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/items/longPlainText.test.ts",
@@ -14816,8 +14968,8 @@
         "37": ["text-window-longPlainText-37-covered"],
         "38": ["text-window-longPlainText-38-integration"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 38,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/items/markdownPathRefRendering.test.tsx",
@@ -14915,8 +15067,8 @@
         "12": ["prose-policy-ordinaryPlainProse-18-covered"],
         "13": ["prose-policy-ordinaryPlainProse-19-covered"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 13,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/items/parseProjectPathRef.test.ts",
@@ -15461,8 +15613,8 @@
         "9": ["chat-window-toolCallWindowShift-3-integration"],
         "10": ["chat-window-toolCallWindowShift-3-integration"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 20,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/items/toolDisplay.test.ts",
@@ -15728,8 +15880,8 @@
         "2": ["row-window-timelinemeasurementcache-1"],
         "3": ["row-window-timelinemeasurementcache-1"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/underfilledHistory.test.ts",
@@ -15891,8 +16043,8 @@
         "12": ["row-window-virtualrowlayout-1"],
         "13": ["row-window-virtualrowlayout-1"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 13,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/promptAnchorScrollTop.test.ts",
@@ -15908,8 +16060,8 @@
         "2": ["row-window-promptanchorscrolltop-1"],
         "3": ["row-window-promptanchorscrolltop-1"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/promptRailTarget.test.ts",
@@ -17787,9 +17939,16 @@
         "does not offer review for a thread no host owns",
         "hides when the thread has no notice"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["history-notice-and-gap-ack"],
+        "2": ["history-notice-and-gap-ack"],
+        "3": ["history-notice-and-gap-ack"],
+        "4": ["history-notice-and-gap-ack"],
+        "5": ["history-notice-and-gap-ack"],
+        "6": ["history-notice-and-gap-ack"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ThreadHostOfflineDock.test.tsx",
@@ -18780,10 +18939,21 @@
         "keeps pending and failed delivery retryable, then retires the form after acceptance"
       ],
       "mapped": {
-        "1": ["m2c2-harvest-c-form-answers"]
+        "1": ["m2c2-harvest-c-form-answers"],
+        "2": ["form-answers-and-reply-forms"],
+        "3": ["form-answers-and-reply-forms"],
+        "4": ["form-answers-and-reply-forms"],
+        "5": ["form-answers-and-reply-forms"],
+        "6": ["form-answers-and-reply-forms"],
+        "7": ["form-answers-and-reply-forms"],
+        "8": ["form-answers-and-reply-forms"],
+        "9": ["form-answers-and-reply-forms"],
+        "10": ["form-answers-and-reply-forms"],
+        "11": ["form-answers-and-reply-forms"],
+        "12": ["form-answers-and-reply-forms"]
       },
-      "verifiedCases": 1,
-      "status": "partial"
+      "verifiedCases": 12,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/moveCrewAvailability.test.ts",
@@ -19053,8 +19223,8 @@
         "11": ["side-chat-threadcomposersubmit-sidechat-11"],
         "12": ["side-chat-threadcomposersubmit-sidechat-12"]
       },
-      "verifiedCases": 8,
-      "status": "partial"
+      "verifiedCases": 12,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/threadContextUsage.test.ts",
@@ -19463,8 +19633,8 @@
         "13": ["context-rows-threadResumeState-35-covered"],
         "14": ["context-rows-threadResumeState-36-covered"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 14,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/threadSlashCommands.sideChat.test.ts",
@@ -20390,9 +20560,21 @@
         "never loads a visible but unfocused thread when its data arrives",
         "does not retry a failed load until it is asked again"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["history-index-priming-and-walk"],
+        "2": ["history-index-priming-and-walk"],
+        "3": ["history-index-priming-and-walk"],
+        "4": ["history-index-priming-and-walk"],
+        "5": ["history-index-priming-and-walk"],
+        "6": ["history-index-priming-and-walk"],
+        "7": ["history-index-priming-and-walk"],
+        "8": ["history-index-priming-and-walk"],
+        "9": ["history-index-priming-and-walk"],
+        "10": ["history-index-priming-and-walk"],
+        "11": ["history-index-priming-and-walk"]
+      },
+      "verifiedCases": 11,
+      "status": "verified"
     },
     {
       "source": "src/renderer/hooks/usePrimeThreadHistoryIndex.test.tsx",
@@ -20403,9 +20585,13 @@
         "primes each newly focused thread but never background panes",
         "does not fire outside a thread view"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["history-index-priming-and-walk"],
+        "2": ["history-index-priming-and-walk"],
+        "3": ["history-index-priming-and-walk"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/hooks/useRemoteServerConnection.test.tsx",
@@ -22248,9 +22434,30 @@
         "continues over duplicate-only canonical pages without reporting an invisible success",
         "keeps canonical scan progress retryable after rejection without installing partial pages"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["history-pages-window-retention-compaction"],
+        "2": ["history-pages-window-retention-compaction"],
+        "3": ["history-pages-window-retention-compaction"],
+        "4": ["history-pages-window-retention-compaction"],
+        "5": ["history-pages-window-retention-compaction"],
+        "6": ["history-pages-window-retention-compaction"],
+        "7": ["history-pages-window-retention-compaction"],
+        "8": ["history-pages-window-retention-compaction"],
+        "9": ["history-pages-window-retention-compaction"],
+        "10": ["history-pages-window-retention-compaction"],
+        "11": ["history-pages-window-retention-compaction"],
+        "12": ["history-pages-window-retention-compaction"],
+        "13": ["history-pages-window-retention-compaction"],
+        "14": ["history-pages-window-retention-compaction"],
+        "15": ["history-pages-window-retention-compaction"],
+        "16": ["history-pages-window-retention-compaction"],
+        "17": ["history-pages-window-retention-compaction"],
+        "18": ["history-pages-window-retention-compaction"],
+        "19": ["history-pages-window-retention-compaction"],
+        "20": ["history-pages-window-retention-compaction"]
+      },
+      "verifiedCases": 20,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/chatRuntimePersister.browser.test.ts",
@@ -22286,9 +22493,17 @@
         "preserves an unresolved approval when its inactive transcript is evicted",
         "checks partial hydration after release without evicting a retained reader=%s"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["history-pages-window-retention-compaction"],
+        "2": ["history-pages-window-retention-compaction"],
+        "3": ["history-pages-window-retention-compaction"],
+        "4": ["history-pages-window-retention-compaction"],
+        "5": ["history-pages-window-retention-compaction"],
+        "6": ["history-pages-window-retention-compaction"],
+        "7": ["history-pages-window-retention-compaction"]
+      },
+      "verifiedCases": 7,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/chatRuntimePersister.test.ts",
@@ -22359,9 +22574,24 @@
         "retains persistent plans sparsely without pinning completed history and relocates them on older paging",
         "does not let hydrated or closed-turn unsettled ordinary items pin >6 MiB of history"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["history-pages-window-retention-compaction"],
+        "2": ["history-pages-window-retention-compaction"],
+        "3": ["history-pages-window-retention-compaction"],
+        "4": ["history-pages-window-retention-compaction"],
+        "5": ["history-pages-window-retention-compaction"],
+        "6": ["history-pages-window-retention-compaction"],
+        "7": ["history-pages-window-retention-compaction"],
+        "8": ["history-pages-window-retention-compaction"],
+        "9": ["history-pages-window-retention-compaction"],
+        "10": ["history-pages-window-retention-compaction"],
+        "11": ["history-pages-window-retention-compaction"],
+        "12": ["history-pages-window-retention-compaction"],
+        "13": ["history-pages-window-retention-compaction"],
+        "14": ["history-pages-window-retention-compaction"]
+      },
+      "verifiedCases": 14,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/composerDraftStorage.quota.test.ts",
@@ -22371,9 +22601,12 @@
         "makes room for the close-time journal and saves the draft",
         "reports once when nothing disposable can be freed"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-a-draft-reconcile"],
+        "2": ["lane-a-draft-reconcile"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/composerDraftStorage.test.ts",
@@ -22403,10 +22636,14 @@
         "6": ["reviewed-draft-journal"],
         "7": ["reviewed-draft-journal"],
         "8": ["reviewed-draft-journal"],
-        "11": ["reviewed-draft-journal"]
+        "11": ["reviewed-draft-journal"],
+        "9": ["lane-a-draft-reconcile"],
+        "10": ["lane-a-draft-reconcile"],
+        "12": ["lane-a-draft-reconcile"],
+        "13": ["lane-a-draft-reconcile"]
       },
-      "verifiedCases": 9,
-      "status": "partial"
+      "verifiedCases": 13,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/composerDrafts/clientDraftAssetPreviews.test.ts",
@@ -22422,9 +22659,18 @@
         "does not evict a newly warmed preview when all MAX_CLIENT_DRAFT_PREVIEWS slots are active",
         "does not churn subscriptions or grace timers when rerendering with the same path"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-a-draft-assets"],
+        "2": ["lane-a-draft-assets"],
+        "3": ["lane-a-draft-assets"],
+        "4": ["lane-a-draft-assets"],
+        "5": ["lane-a-draft-assets"],
+        "6": ["lane-a-draft-assets"],
+        "7": ["lane-a-draft-assets"],
+        "8": ["lane-a-draft-assets"]
+      },
+      "verifiedCases": 8,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/composerDrafts/clientDraftAssets.test.ts",
@@ -22440,9 +22686,18 @@
         "gives the asset write a size-scaled deadline instead of the fixed 10 s",
         "reads small stored bytes back without changing them"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-a-draft-assets"],
+        "2": ["lane-a-draft-assets"],
+        "3": ["lane-a-draft-assets"],
+        "4": ["lane-a-draft-assets"],
+        "5": ["lane-a-draft-assets"],
+        "6": ["lane-a-draft-assets"],
+        "7": ["lane-a-draft-assets"],
+        "8": ["lane-a-draft-assets"]
+      },
+      "verifiedCases": 8,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/composerDrafts/clientDraftDatabase.test.ts",
@@ -22482,9 +22737,13 @@
         "keeps newly saved bytes under custody while a second window waits for its lock",
         "journals and retires custody in one pagehide callback"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-a-draft-assets"],
+        "2": ["lane-a-draft-assets"],
+        "3": ["lane-a-draft-assets"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/composerDrafts/composerDraftRecovery.test.ts",
@@ -22510,9 +22769,28 @@
         "indexes close journals once per bulk load and write",
         "retains both attachment-bar and attachment-segment asset references"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-a-draft-reconcile"],
+        "2": ["lane-a-draft-reconcile"],
+        "3": ["lane-a-draft-reconcile"],
+        "4": ["lane-a-draft-reconcile"],
+        "5": ["lane-a-draft-reconcile"],
+        "6": ["lane-a-draft-reconcile"],
+        "7": ["lane-a-draft-reconcile"],
+        "8": ["lane-a-draft-reconcile"],
+        "9": ["lane-a-draft-reconcile"],
+        "10": ["lane-a-draft-reconcile"],
+        "11": ["lane-a-draft-reconcile"],
+        "12": ["lane-a-draft-reconcile"],
+        "13": ["lane-a-draft-reconcile"],
+        "14": ["lane-a-draft-reconcile"],
+        "15": ["lane-a-draft-reconcile"],
+        "16": ["lane-a-draft-reconcile"],
+        "17": ["lane-a-draft-reconcile"],
+        "18": ["lane-a-draft-reconcile"]
+      },
+      "verifiedCases": 18,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/composerDrafts/initializeRecovery.test.ts",
@@ -22525,9 +22803,15 @@
         "preserves uncertain thread submissions across startup even when the saved thread draft matches",
         "settles an accepted receipt without clearing newer typing saved after its checkpoint"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-a-draft-reconcile"],
+        "2": ["lane-a-draft-reconcile"],
+        "3": ["lane-a-draft-reconcile"],
+        "4": ["lane-a-draft-reconcile"],
+        "5": ["lane-a-draft-reconcile"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/composerInputInbox.test.ts",
@@ -22683,9 +22967,13 @@
         "commits binding-only project changes to IndexedDB without replacing equivalent configs",
         "persists provider and project draft changes that affect only the crew"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-a-draft-move-choice"],
+        "2": ["lane-a-draft-move-choice"],
+        "3": ["lane-a-draft-move-choice"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/editorTabLabels.test.ts",
@@ -23230,9 +23518,14 @@
         "keeps a snapshot read honest about controls delivered beyond its pinned prefix",
         "marks a paired thread's coverage gap when its host wire %s"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["history-resume-changes-and-registry"],
+        "2": ["history-resume-changes-and-registry"],
+        "3": ["history-resume-changes-and-registry"],
+        "4": ["history-resume-changes-and-registry"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/hostCatalogReorder.test.ts",
@@ -23356,9 +23649,27 @@
         "still refuses a snapshot an applied newer frame already supersedes, outside a held read",
         "settles requests open before the read, but keeps one opened while it was in flight"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["history-pages-window-retention-compaction"],
+        "2": ["history-pages-window-retention-compaction"],
+        "3": ["history-pages-window-retention-compaction"],
+        "4": ["history-pages-window-retention-compaction"],
+        "5": ["history-pages-window-retention-compaction"],
+        "6": ["history-pages-window-retention-compaction"],
+        "7": ["history-pages-window-retention-compaction"],
+        "8": ["history-pages-window-retention-compaction"],
+        "9": ["history-pages-window-retention-compaction"],
+        "10": ["history-pages-window-retention-compaction"],
+        "11": ["history-pages-window-retention-compaction"],
+        "12": ["history-pages-window-retention-compaction"],
+        "13": ["history-pages-window-retention-compaction"],
+        "14": ["history-pages-window-retention-compaction"],
+        "15": ["history-pages-window-retention-compaction"],
+        "16": ["history-pages-window-retention-compaction"],
+        "17": ["history-pages-window-retention-compaction"]
+      },
+      "verifiedCases": 17,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/hostThreadRowRemoval.test.ts",
@@ -24736,9 +25047,26 @@
         "returns unsupported for a gap read when the capability is absent, never asking the host",
         "ignores a plain provider error (no fabricated notice)"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["history-notice-and-gap-ack"],
+        "2": ["history-notice-and-gap-ack"],
+        "3": ["history-notice-and-gap-ack"],
+        "4": ["history-notice-and-gap-ack"],
+        "5": ["history-notice-and-gap-ack"],
+        "6": ["history-notice-and-gap-ack"],
+        "7": ["history-notice-and-gap-ack"],
+        "8": ["history-notice-and-gap-ack"],
+        "9": ["history-notice-and-gap-ack"],
+        "10": ["history-notice-and-gap-ack"],
+        "11": ["history-notice-and-gap-ack"],
+        "12": ["history-notice-and-gap-ack"],
+        "13": ["history-notice-and-gap-ack"],
+        "14": ["history-notice-and-gap-ack"],
+        "15": ["history-notice-and-gap-ack"],
+        "16": ["history-notice-and-gap-ack"]
+      },
+      "verifiedCases": 16,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/remote/reducers/supervisorEventReducer.retention.test.ts",
@@ -25012,7 +25340,7 @@
         "2": ["bounded-reads-boundedHistoryCatchup-2-integration"],
         "3": ["bounded-reads-boundedHistoryCatchup-2-integration"]
       },
-      "verifiedCases": 2,
+      "verifiedCases": 4,
       "status": "partial"
     },
     {
@@ -25227,8 +25555,8 @@
         "13": ["bounded-reads-boundedHistory-1-covered"],
         "1": ["bounded-reads-boundedHistory-1-integration"]
       },
-      "verifiedCases": 12,
-      "status": "partial"
+      "verifiedCases": 13,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/remoteServers/catalog/clientCatalogCommands.test.ts",
@@ -26249,7 +26577,7 @@
         "9": ["bounded-reads-snapshotProjection-3-integration"],
         "10": ["bounded-reads-snapshotProjection-3-integration"]
       },
-      "verifiedCases": 4,
+      "verifiedCases": 9,
       "status": "partial"
     },
     {
@@ -27083,9 +27411,28 @@
         "finalizes a live-observed Crossagent row on the provider switch force path",
         "records running background tasks as stopped on provider switch without duplicating on markThreadExited"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["runtime-switch-live-reducer"],
+        "2": ["runtime-switch-live-reducer"],
+        "3": ["runtime-switch-live-reducer"],
+        "4": ["runtime-switch-live-reducer"],
+        "5": ["runtime-switch-live-reducer"],
+        "6": ["runtime-switch-live-reducer"],
+        "7": ["runtime-switch-live-reducer"],
+        "8": ["runtime-switch-live-reducer"],
+        "9": ["runtime-switch-live-reducer"],
+        "10": ["runtime-switch-live-reducer"],
+        "11": ["runtime-switch-live-reducer"],
+        "12": ["runtime-switch-live-reducer"],
+        "13": ["runtime-switch-live-reducer"],
+        "14": ["runtime-switch-live-reducer"],
+        "15": ["runtime-switch-live-reducer"],
+        "16": ["runtime-switch-live-reducer"],
+        "17": ["runtime-switch-live-reducer"],
+        "18": ["runtime-switch-live-reducer"]
+      },
+      "verifiedCases": 18,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/slices/launchSlice.test.ts",
@@ -27424,10 +27771,13 @@
         "2": ["m2c1-proof80b-bg-tasks-store"],
         "3": ["m2c1-proof80b-bg-tasks-store"],
         "4": ["m2c1-proof80b-bg-tasks-store"],
-        "5": ["m2c1-proof80b-bg-tasks-store"]
+        "5": ["m2c1-proof80b-bg-tasks-store"],
+        "6": ["task-progress-hydrate-dock"],
+        "7": ["task-progress-hydrate-dock"],
+        "8": ["task-progress-hydrate-dock"]
       },
-      "verifiedCases": 5,
-      "status": "partial"
+      "verifiedCases": 8,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/threadCreation.test.ts",
@@ -27532,9 +27882,20 @@
         "bounds the merged cache to 8 threads and still returns correct views after eviction",
         "forgets the index entry when the older-page cursor is re-seeded"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["history-index-priming-and-walk"],
+        "2": ["history-index-priming-and-walk"],
+        "3": ["history-index-priming-and-walk"],
+        "4": ["history-index-priming-and-walk"],
+        "5": ["history-index-priming-and-walk"],
+        "6": ["history-index-priming-and-walk"],
+        "7": ["history-index-priming-and-walk"],
+        "8": ["history-index-priming-and-walk"],
+        "9": ["history-index-priming-and-walk"],
+        "10": ["history-index-priming-and-walk"]
+      },
+      "verifiedCases": 10,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/threadLiveWorkflowStore.test.ts",
