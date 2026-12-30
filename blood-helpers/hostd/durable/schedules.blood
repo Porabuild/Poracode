@@ -1,0 +1,251 @@
+namespace hostd_durable
+
+// Durable run creation & nextRunAt advance ALWAYS commit BEFORE supervisor dispatch.
+pub fn execute_schedule_attempt(
+    supervisor: SupervisorBridge,
+    mut db: hostd_db.EmbeddedDb,
+    mut bus: hostd_transport.EventBusData,
+    mut st: ScheduleLoopState,
+    schedule: hostdb.J,
+    trigger: str,
+    attempt_index: u64,
+    now_ms: u64,
+    is_busy_tick: bool
+) -> str needs { std.sys.Fs, oscrypto.Native, hostdb.Engine } {
+    let sid = schedule.owned_at("id") ?? ""
+    if sid.is_empty() || st.is_schedule_busy(sid) { return "skipped" }
+    let input = match parse_schedule_input(schedule, .None) {
+        .Ok(inp) => inp,
+        .Err(_) => {
+            disable_schedule(mut db, sid, now_ms)
+            return "failed"
+        },
+    }
+    let rec = match Recurrence.parse(input.recurrence) {
+        .Ok(r) => r,
+        .Err(_) => {
+            disable_schedule(mut db, sid, now_ms)
+            return "failed"
+        },
+    }
+    let last_run_ms: Option<i64> = match schedule.str_at("lastRunAt") {
+        .Some(ls) => parse_rfc3339_ms(ls),
+        .None => .None,
+    }
+    if rec.has_fired(last_run_ms) {
+        disable_schedule(mut db, sid, now_ms)
+        return "skipped"
+    }
+    let due_ms: i64 = match schedule.str_at("nextRunAt") {
+        .Some(ns) => parse_rfc3339_ms(ns) ?? now_ms.to_i64(),
+        .None => now_ms.to_i64(),
+    }
+    if input.automation.ends_at_ms is .Some(end_ms) && now_ms.to_i64() > end_ms {
+        disable_schedule(mut db, sid, now_ms)
+        return "skipped"
+    }
+    let is_scheduled = trigger == "scheduled"
+    if is_scheduled && is_missed_run(due_ms, now_ms.to_i64(), is_busy_tick) {
+        if input.automation.misfire_policy is .Skip {
+            record_skipped_run(mut db, mut bus, sid, due_ms, now_ms, "misfire-policy")
+            advance_schedule_next(mut db, schedule, rec, due_ms, now_ms.to_i64(), input.automation.ends_at_ms, false)
+            return "skipped"
+        }
+    }
+    let .Some(run_id) = oscrypto.uuid() else { return "failed" }
+    let .Some(alloc_tid) = oscrypto.uuid() else { return "failed" }
+    let thread_id = if input.automation.execution_mode is .Heartbeat {
+        input.target_thread_id.clone() ?? alloc_tid
+    } else {
+        alloc_tid
+    }
+    let now_iso = format_iso_ms(now_ms)
+    let run_rec = hostdb.J.object()
+    run_rec.set_text("id", run_id)
+    run_rec.set_text("scheduleId", sid)
+    run_rec.set_text("threadId", thread_id)
+    run_rec.set_text("trigger", trigger)
+    run_rec.set_text("status", "running")
+    run_rec.set_text("scheduledFor", format_iso_ms(if due_ms > 0 { due_ms.to_u64() } else { now_ms }))
+    run_rec.set_text("startedAt", now_iso)
+    let insert_p = hostdb.J.object()
+    insert_p.set("run", run_rec)
+    if db.exec_op_code("insert_schedule_run", move insert_p) is .Err(_) {
+        return "failed"
+    }
+    if is_scheduled {
+        let reanchor = input.automation.misfire_policy is .RunLatest && is_missed_run(due_ms, now_ms.to_i64(), is_busy_tick)
+        advance_schedule_next(mut db, schedule, rec, due_ms, now_ms.to_i64(), input.automation.ends_at_ms, reanchor)
+    }
+
+    let deadline_ms: Option<u64> = match input.automation.max_runtime_ms {
+        .Some(dur) => .Some(now_ms + dur),
+        .None => .None,
+    }
+    let active = ActiveScheduleRun {
+        run_id: run_id.clone(),
+        schedule_id: sid.clone(),
+        thread_id: thread_id.clone(),
+        deadline_ms,
+        attempt_index,
+        automation: input.automation.clone(),
+        progress: TurnProgress.new(),
+        started_at_ms: now_ms,
+    }
+    st.in_flight.push(active)
+    match launch_schedule_run(supervisor, schedule, run_id, thread_id, input, now_ms) {
+        .Ok(shell_opt) => {
+            for i in 0..st.in_flight.len() {
+                if st.in_flight[i].run_id == run_id {
+                    st.in_flight[i].shell_id = shell_opt.clone()
+                    if shell_opt is .Some(sh) {
+                        st.in_flight[i].shell_marker = shell_marker(sh)
+                    }
+                    break
+                }
+            }
+            "launched"
+        },
+        .Err(err) => {
+            if st.take_active_by_run(run_id) is .Some(taken) {
+                let outcome = build_run_settlement(taken, "failed", err.stop_reason, err.message, err.unanswered, now_ms)
+                let _ = save_schedule_settlement(mut db, mut bus, mut st, move outcome, run_id, sid, now_ms)
+            }
+            "failed"
+        },
+    }
+}
+
+priv fn advance_schedule_next(
+    mut db: hostd_db.EmbeddedDb,
+    schedule: hostdb.J,
+    rec: Recurrence,
+    due_ms: i64,
+    now_ms: i64,
+    ends_at_ms: Option<i64>,
+    reanchor: bool
+) needs { hostdb.Engine } {
+    let sid = schedule.owned_at("id") ?? ""
+    let next_res = if reanchor { rec.next_after(now_ms) } else { rec.advance(due_ms, now_ms) }
+    let patch_body = hostdb.J.object()
+    match next_res {
+        .Ok(.Some(next_ms)) => {
+            if ends_at_ms is .Some(ea) && next_ms > ea {
+                patch_body.set("enabled", .Bool(false))
+                patch_body.set("nextRunAt", .Null)
+            } else {
+                patch_body.set_text("nextRunAt", format_iso_ms(next_ms.to_u64()))
+            }
+        },
+        _ => {
+            patch_body.set("enabled", .Bool(false))
+            patch_body.set("nextRunAt", .Null)
+        },
+    }
+    patch_body.set_text("updatedAt", format_iso_ms(now_ms.to_u64()))
+    let patch = hostdb.J.object()
+    patch.set_text("id", sid)
+    let expected = hostdb.J.object()
+    if schedule.get("nextRunAt") is .Some(nr) { expected.set("nextRunAt", nr.to_owned()) } else { expected.set("nextRunAt", .Null) }
+    expected.set("enabled", .Bool(schedule.bool_at("enabled") ?? true))
+    if schedule.get("updatedAt") is .Some(ua) { expected.set("updatedAt", ua.to_owned()) }
+    patch.set("patch", move patch_body)
+    patch.set("expected", move expected)
+    let _ = db.exec_op_code("patch_schedule_runtime", move patch)
+}
+
+priv fn record_skipped_run(
+    mut db: hostd_db.EmbeddedDb,
+    mut bus: hostd_transport.EventBusData,
+    schedule_id: str,
+    due_ms: i64,
+    now_ms: u64,
+    reason: str
+) needs { oscrypto.Native, hostdb.Engine } {
+    let .Some(run_id) = oscrypto.uuid() else { return }
+    let now_iso = format_iso_ms(now_ms)
+    let rec = hostdb.J.object()
+    rec.set_text("id", run_id)
+    rec.set_text("scheduleId", schedule_id)
+    rec.set_text("threadId", "schedule:$schedule_id")
+    rec.set_text("trigger", "scheduled")
+    rec.set_text("status", "skipped")
+    rec.set_text("scheduledFor", format_iso_ms(if due_ms > 0 { due_ms.to_u64() } else { now_ms }))
+    rec.set_text("startedAt", now_iso)
+    rec.set_text("finishedAt", now_iso)
+    let res_obj = hostdb.J.object()
+    res_obj.set_text("stopReason", reason)
+    res_obj.set("unread", .Bool(false))
+    rec.set("result", move res_obj)
+    let p = hostdb.J.object()
+    p.set("run", rec)
+    if db.exec_op_code("insert_schedule_run", move p) is .Ok(saved) {
+        let ev = hostdb.J.object()
+        ev.set_text("type", "schedule-run-updated")
+        ev.set("run", saved)
+        let _ = bus.publish("schedule-run-updated", ev.serde())
+    }
+}
+
+pub fn disable_schedule(mut db: hostd_db.EmbeddedDb, schedule_id: str, now_ms: u64) needs { hostdb.Engine } {
+    let patch_body = hostdb.J.object()
+    patch_body.set("enabled", .Bool(false))
+    patch_body.set("nextRunAt", .Null)
+    patch_body.set_text("updatedAt", format_iso_ms(now_ms))
+    let p = hostdb.J.object()
+    p.set_text("id", schedule_id)
+    p.set("patch", move patch_body)
+    let _ = db.exec_op_code("patch_schedule_runtime", move p)
+}
+
+pub fn tick_schedules_once(
+    supervisor: SupervisorBridge,
+    mut db: hostd_db.EmbeddedDb,
+    mut bus: hostd_transport.EventBusData,
+    mut st: ScheduleLoopState,
+    now_ms: u64
+) -> ScheduleTickStats needs { std.sys.Fs, oscrypto.Native, hostdb.Engine } {
+    let stats = ScheduleTickStats {}
+    retry_unsaved_settlements(mut db, mut bus, mut st, now_ms)
+    let expired = take_expired_runs(mut st, now_ms)
+    for run in expired {
+        let summary = "Run exceeded maxRuntimeSeconds."
+        let ok_intr = if run.shell_id is .Some(sid) {
+            supervisor.call(.CloseShell { shell_id: sid.clone() }).is_ok()
+        } else {
+            supervisor.call(.InterruptThread { thread_id: run.thread_id.clone() }).is_ok()
+        }
+        let outcome = build_run_settlement(run, "failed", "time-limit", summary, !ok_intr, now_ms)
+        let _ = save_schedule_settlement(mut db, mut bus, mut st, move outcome, run.run_id, run.schedule_id, now_ms)
+        stats.failed += 1
+    }
+    let due_retries = take_due_retries(mut st, now_ms)
+    for pr in due_retries {
+        if find_schedule_by_id(mut db, pr.schedule_id) is .Ok(.Some(sched)) {
+            stats.evaluated += 1
+            match execute_schedule_attempt(supervisor, mut db, mut bus, mut st, sched, pr.trigger, pr.attempt_index, now_ms, false) {
+                "launched" => { stats.launched += 1 },
+                "failed" => { stats.failed += 1 },
+                _ => { stats.skipped += 1 },
+            }
+        }
+    }
+    let list_res = match db.exec_op_code("read_schedules", hostdb.J.object()) {
+        .Ok(v) => v,
+        .Err(_) => return stats,
+    }
+    let schedules = list_res.array_at("schedules") ?? (list_res.as_array() ?? [])
+    for sched in schedules {
+        if !(sched.bool_at("enabled") ?? false) { continue }
+        let .Some(ns) = sched.str_at("nextRunAt") else { continue }
+        let .Some(due_ms) = parse_rfc3339_ms(ns) else { continue }
+        if due_ms > now_ms.to_i64() { continue }
+        stats.evaluated += 1
+        match execute_schedule_attempt(supervisor, mut db, mut bus, mut st, sched, "scheduled", 0, now_ms, false) {
+            "launched" => { stats.launched += 1 },
+            "failed" => { stats.failed += 1 },
+            _ => { stats.skipped += 1 },
+        }
+    }
+    stats
+}

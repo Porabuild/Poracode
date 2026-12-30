@@ -1,0 +1,236 @@
+namespace hostd_execd_recovery
+
+priv struct WriterState {
+    pub root_id: str
+    pub epoch: i64
+    pub generation: str
+}
+
+priv fn read_writer_authority(writer_path: str) -> Result<WriterState, str>
+    needs { std.sys.Fs, hostdb.Sqlite } {
+    let reader = connect_nofollow(writer_path, .ReadOnly)?
+    defer reader.close()
+    let rows = reader.query(
+        "SELECT root_id,root_epoch,owner_generation FROM execution_authority WHERE id=1",
+        []
+    ) catch { _ => return .Err(CONFLICT) }
+    defer rows.end()
+    if !(rows.next() catch { _ => return .Err(CONFLICT) }) { return .Err(CONFLICT) }
+    let root_id = rows.text(0) catch { _ => return .Err(CONFLICT) }
+    let epoch = rows.int(1) catch { _ => return .Err(CONFLICT) }
+    let generation = rows.text(2) catch { _ => return .Err(CONFLICT) }
+    .Ok(WriterState { root_id, epoch, generation })
+}
+
+// Returns Ok(true) when a live executor holds an exclusive lock and reconnect is allowed.
+priv fn check_existing_store(
+    store_path: str,
+    writer_root: str,
+    writer_epoch: i64,
+    expected_store: Option<str>
+) -> Result<bool, str> needs { std.sys.Fs, hostdb.Sqlite } {
+    // Must pass zero_busy_timeout=true because sqlite.c defaults to 5000ms.
+    let executor = match connect_nofollow(store_path, .ReadOnlyNoWait) {
+        .Ok(c) => c,
+        .Err(_) => return .Err(CONFLICT),
+    }
+    defer executor.close()
+    let rows = executor.query(
+        "SELECT root_id,store_id,highest_epoch FROM state WHERE id=1",
+        []
+    ) catch {
+        // Handled via raw busy check below.
+        _ => return .Err(CONFLICT)
+    }
+    defer rows.end()
+    let step_res = try rows.next()
+    match step_res {
+        .Ok(true) => {
+            let store_root = rows.text(0) catch { _ => return .Err(CONFLICT) }
+            let store_id = rows.text(1) catch { _ => return .Err(CONFLICT) }
+            let highest = rows.int(2) catch { _ => return .Err(CONFLICT) }
+            let store_ok = match expected_store {
+                .Some(exp) => exp == store_id,
+                .None => true,
+            }
+            if store_root == writer_root && highest <= writer_epoch && store_ok {
+                .Ok(false)
+            } else {
+                .Err(CONFLICT)
+            }
+        },
+        .Ok(false) => .Err(CONFLICT),
+        .Err(f) => {
+            if is_sqlite_busy(f.code, f.message) && expected_store.is_some() {
+                .Ok(true)
+            } else {
+                .Err(CONFLICT)
+            }
+        }
+    }
+}
+
+pub struct ConfigureResult {
+    pub reconnect: bool
+    pub expected_store: Option<str>
+}
+
+pub fn configure(
+    mut cfg: ExecdClientConfig,
+    db_shared: std.sync.Shared<std.sync.Mutex<hostd_db.EmbeddedDb>>,
+    database_path: str,
+    root: str,
+    guard: hostd_db.CustodyGuard,
+    move permit: hostd_db.EnvironmentWritePermit,
+    temp_dir: Option<str>
+) -> Result<(), str>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative, hostdb.Engine, hostdb.custody.Files } {
+    if permit.root != root {
+        hostd_db.EnvironmentWritePermit.release(move permit)
+        return .Err(CONFLICT)
+    }
+    let canon_db = hostd_core.canonicalize_path(database_path) ?? ""
+    if canon_db.is_empty() {
+        hostd_db.EnvironmentWritePermit.release(move permit)
+        return .Err("failed to canonicalize database path")
+    }
+    let db_dir = std.path.parent_in(std.path.host_flavor(), canon_db) ?? root
+    let writer_path = std.path.join(db_dir, WRITER_FILE)
+    let binding_path = std.path.join(root, BINDING_FILE)
+    let store_path = std.path.join(cfg.state_dir, STORE_FILE)
+    let host_hex = guard.host_root_id_hex.clone()
+
+    let prep: Result<(BindingRow, bool, hostdb.J, hostdb.custody.ManagedSession), str> = permit.active.with_mutex { mut live => {
+        if !live { return .Err(CONFLICT) }
+        dir_or_missing(cfg.state_dir)?
+        let has_store = regular_file(store_path)?
+        let has_writer = regular_file(writer_path)?
+        if !regular_file(binding_path)? {
+            let legacy: Option<LegacyWitness> = if has_writer {
+                .Some(legacy_witness(writer_path, store_path)?)
+            } else {
+                .None
+            }
+            let archive_needed = has_store && match legacy {
+                .Some(lw) => lw.store_id.is_none(),
+                .None => true,
+            }
+            if archive_needed {
+                archive_unused_store(cfg.state_dir)?
+                has_store = false
+            }
+            let .Some(mig_id) = oscrypto.uuid() else { return .Err(CONFLICT) }
+            let .Some(own_id) = oscrypto.uuid() else { return .Err(CONFLICT) }
+            create_binding_db(NewBinding {
+                binding_path: binding_path.clone(), host_hex: host_hex.clone(),
+                writer_path: writer_path.clone(), migration: mig_id, owner: own_id, legacy,
+            })?
+        }
+        let binding = read_binding(binding_path, host_hex, writer_path)?
+        if (!has_writer && (has_store || binding.writer_root.is_some()))
+            || (!has_store && binding.store_id.is_some()) {
+            return .Err(CONFLICT)
+        }
+        let reconnect = false
+        if has_writer {
+            let ws = read_writer_authority(writer_path)?
+            let root_mismatch = match binding.writer_root {
+                .Some(exp) => exp != ws.root_id,
+                .None => false,
+            }
+            if ws.epoch < binding.epoch || root_mismatch
+                || (binding.writer_root.is_none() && (ws.generation != binding.owner || has_store)) {
+                return .Err(CONFLICT)
+            }
+            if has_store {
+                reconnect = check_existing_store(store_path, ws.root_id, ws.epoch, binding.store_id)?
+            }
+        }
+        let gen = if binding.writer_root.is_none() {
+            binding.owner.clone()
+        } else {
+            let .Some(u) = oscrypto.uuid() else { return .Err(CONFLICT) }
+            u
+        }
+        let .Some(writer_gen) = oscrypto.uuid() else { return .Err(CONFLICT) }
+        let open_params = hostdb.J.object()
+        open_params.set_text("path", writer_path)
+        open_params.set_text("ownerGeneration", gen)
+        open_params.set_text("writerGeneration", writer_gen)
+        let authority = db_shared.with_mutex { mut d => {
+            match d.exec_op_code("execution_custody_open", move open_params) {
+                .Ok(res) => Result<hostdb.J, str>.Ok(res),
+                .Err((_, msg)) => Result<hostdb.J, str>.Err(msg),
+            }
+        } }?
+        let .Some(id_v) = authority.str_at("rootId") else { return .Err(CONFLICT) }
+        let .Some(next_epoch) = authority.int_at("rootEpoch") else { return .Err(CONFLICT) }
+        let .Some(auth_inst) = authority.str_at("authorityInstanceId") else { return .Err(CONFLICT) }
+        let id = id_v.to_owned()
+        let _ = auth_inst
+        update_binding_authority(binding_path, binding.migration, id, next_epoch)?
+        let session = db_shared.with_mutex { mut d => {
+            try {
+                Result<hostdb.custody.ManagedSession, str>.Ok(d.managed_custody_session(writer_path)?)
+            } catch {
+                hostd_db.DbError { message } => Result<hostdb.custody.ManagedSession, str>.Err(message.clone())
+            }
+        } }?
+        .Ok((binding, reconnect, authority, session))
+    } }
+
+    let (binding, reconnect, authority, session) = match prep {
+        .Ok(tuple) => tuple,
+        .Err(msg) => {
+            hostd_db.EnvironmentWritePermit.release(move permit)
+            return .Err(msg)
+        }
+    }
+    let .Some(root_id) = authority.str_at("rootId") else {
+        hostdb.custody.ManagedSession.close(session)
+        hostd_db.EnvironmentWritePermit.release(move permit)
+        return .Err(CONFLICT)
+    }
+    let .Some(next_epoch) = authority.int_at("rootEpoch") else {
+        hostdb.custody.ManagedSession.close(session)
+        hostd_db.EnvironmentWritePermit.release(move permit)
+        return .Err(CONFLICT)
+    }
+    let .Some(auth_inst) = authority.str_at("authorityInstanceId") else {
+        hostdb.custody.ManagedSession.close(session)
+        hostd_db.EnvironmentWritePermit.release(move permit)
+        return .Err(CONFLICT)
+    }
+    if next_epoch < 0 {
+        hostdb.custody.ManagedSession.close(session)
+        hostd_db.EnvironmentWritePermit.release(move permit)
+        return .Err(CONFLICT)
+    }
+    cfg.root_id = root_id.to_owned()
+    cfg.root_epoch = next_epoch.to_u64()
+    cfg.authority_instance_id = auth_inst.to_owned()
+
+    let journal = Journal.new(move session, root, move permit, writer_path, binding_path, binding.migration, move authority)
+    if reconnect {
+        let req = hostdb.J.object()
+        req.set("authority", journal.authority.clone())
+        let saved = match journal.read("recoveryExecutorBinding", move req) {
+            .Ok(v) => v,
+            .Err(msg) => { Journal.release(move journal); return .Err(msg) }
+        }
+        let .Some(exp_store) = binding.store_id else {
+            Journal.release(move journal)
+            return .Err(CONFLICT)
+        }
+        if cfg.bind_reconnect(saved, exp_store, temp_dir) is .Err(msg) {
+            Journal.release(move journal)
+            return .Err(msg)
+        }
+    }
+    let old_rec = move cfg.recovery
+    cfg.recovery = .Some(journal)
+    if move old_rec is .Some(prev) {
+        Journal.release(move prev)
+    }
+    .Ok(())
+}

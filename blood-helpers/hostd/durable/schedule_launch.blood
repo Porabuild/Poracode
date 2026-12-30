@@ -1,0 +1,134 @@
+namespace hostd_durable
+
+pub const NO_SESSION_PREFIX: str = "Unknown thread session: "
+
+pub struct LaunchError {
+    pub stop_reason: str
+    pub message: str
+    pub unanswered: bool = false
+}
+
+pub struct SettlementPayloadArgs {
+    pub run_id: str
+    pub status: str
+    pub stop_reason: str
+    pub summary: str
+    pub now_iso: str
+    pub unread: bool
+}
+
+pub fn build_settlement_payload(args: SettlementPayloadArgs) -> hostdb.J {
+    let result = hostdb.J.object()
+    result.set_text("stopReason", args.stop_reason)
+    result.set_text("summary", args.summary)
+    result.set("unread", .Bool(args.unread))
+    let patch = hostdb.J.object()
+    patch.set_text("status", args.status)
+    patch.set_text("summary", args.summary)
+    patch.set_text("completedAt", args.now_iso)
+    patch.set("result", move result)
+    let p = hostdb.J.object()
+    p.set_text("id", args.run_id)
+    p.set("patch", move patch)
+    p
+}
+
+pub fn evaluate_completion_reply(
+    reply: SupervisorReply,
+    threshold: f64
+) -> Result<bool, str> {
+    match reply {
+        .Ok { data } => {
+            let matched = data.bool_at("stopMatched") ?? false
+            let conf = data.real_at("confidence") ?? 0.0
+            .Ok(matched && conf >= threshold)
+        },
+        .ReplyError { message } => .Err(message.clone()),
+        .Unanswered { message } => .Err(message.clone()),
+        .Unavailable => .Err("Completion evaluator unavailable."),
+    }
+}
+
+pub fn launch_schedule_run(
+    supervisor: SupervisorBridge,
+    schedule: hostdb.J,
+    run_id: str,
+    thread_id: str,
+    input: ScheduleInput,
+    now_ms: u64
+) -> Result<Option<str>, LaunchError> {
+    match input.automation.action {
+        .Shell => {
+            let sid = shell_id(run_id)
+            let marker = shell_marker(sid)
+            let req = hostdb.J.object()
+            req.set_text("id", sid)
+            req.set_text("threadId", thread_id)
+            req.set("cols", .Int(SHELL_COLUMNS.to_i64()))
+            req.set("rows", .Int(SHELL_ROWS.to_i64()))
+            if input.project_id is .Some(pid) { req.set_text("projectId", pid) }
+            match supervisor.call(.StartShell { request: req, command: input.prompt.clone(), marker }) {
+                .Ok(_) => .Ok(.Some(sid)),
+                .ReplyError { message } => .Err(LaunchError { stop_reason: "launch-failed", message, unanswered: false }),
+                .Unanswered { message } => .Err(LaunchError { stop_reason: "launch-unanswered", message, unanswered: true }),
+                .Unavailable => .Err(LaunchError { stop_reason: "supervisor-unavailable", message: "Supervisor unavailable.", unanswered: false }),
+            }
+        },
+        .Agent => {
+            let is_heartbeat = input.automation.execution_mode is .Heartbeat
+            if is_heartbeat {
+                if input.target_thread_id is .Some(target) {
+                    let payload = hostdb.J.object()
+                    payload.set_text("threadId", target)
+                    payload.set_text("prompt", input.prompt)
+                    payload.set_text("source", "schedule")
+                    payload.set_text("scheduleRunId", run_id)
+                    let reply = supervisor.call(.SendThreadInput { payload })
+                    return match reply {
+                        .Ok(_) => .Ok(.None),
+                        .ReplyError { message } => {
+                            if message.starts_with(NO_SESSION_PREFIX) {
+                                let start_p = hostdb.J.object()
+                                start_p.set_text("threadId", target)
+                                start_p.set_text("agentKind", input.agent_kind)
+                                start_p.set("config", input.config.clone())
+                                start_p.set_text("prompt", input.prompt)
+                                start_p.set("resume", .Bool(true))
+                                start_p.set("unattended", .Bool(true))
+                                start_p.set_text("scheduleId", schedule.owned_at("id") ?? "")
+                                start_p.set_text("scheduleRunId", run_id)
+                                match supervisor.call(.StartThread { payload: start_p }) {
+                                    .Ok(_) => .Ok(.None),
+                                    .ReplyError { message: m2 } => .Err(LaunchError { stop_reason: "launch-failed", message: m2, unanswered: false }),
+                                    .Unanswered { message: m2 } => .Err(LaunchError { stop_reason: "launch-unanswered", message: m2, unanswered: true }),
+                                    .Unavailable => .Err(LaunchError { stop_reason: "supervisor-unavailable", message: "Supervisor unavailable.", unanswered: false }),
+                                }
+                            } else {
+                                .Err(LaunchError { stop_reason: "launch-failed", message, unanswered: false })
+                            }
+                        },
+                        .Unanswered { message } => .Err(LaunchError { stop_reason: "launch-unanswered", message, unanswered: true }),
+                        .Unavailable => .Err(LaunchError { stop_reason: "supervisor-unavailable", message: "Supervisor unavailable.", unanswered: false }),
+                    }
+                }
+            }
+            let start_p = hostdb.J.object()
+            start_p.set_text("threadId", thread_id)
+            start_p.set_text("agentKind", input.agent_kind)
+            start_p.set("config", input.config.clone())
+            start_p.set_text("prompt", input.prompt)
+            start_p.set("unattended", .Bool(true))
+            start_p.set_text("scheduleId", schedule.owned_at("id") ?? "")
+            start_p.set_text("scheduleRunId", run_id)
+            start_p.set("startedAtMs", .Int(now_ms.to_i64()))
+            if input.project_id is .Some(pid) { start_p.set_text("projectId", pid) }
+            if input.repositories is .Some(repos) { start_p.set("repositories", repos.clone()) }
+            match supervisor.call(.StartThread { payload: start_p }) {
+                .Ok(_) => .Ok(.None),
+                .ReplyError { message } => .Err(LaunchError { stop_reason: "launch-failed", message, unanswered: false }),
+                .Unanswered { message } => .Err(LaunchError { stop_reason: "launch-unanswered", message, unanswered: true }),
+                .Unavailable => .Err(LaunchError { stop_reason: "supervisor-unavailable", message: "Supervisor unavailable.", unanswered: false }),
+            }
+        },
+    }
+}

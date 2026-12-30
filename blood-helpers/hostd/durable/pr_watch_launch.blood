@@ -1,0 +1,108 @@
+namespace hostd_durable
+
+pub fn block_pr_watch(
+    mut db: hostd_db.EmbeddedDb,
+    mut bus: hostd_transport.EventBusData,
+    project_id: str,
+    pr_number: i64,
+    reason: str,
+    message: str,
+    now_ms: u64
+) needs { hostdb.Engine } {
+    // Advance error status without overwriting lastCheckKey so next recovery retries.
+    let patch = hostdb.J.object()
+    patch.set_text("projectId", project_id)
+    patch.set("prNumber", .Int(pr_number))
+    patch.set_text("status", "blocked")
+    patch.set_text("lastError", message)
+    patch.set_text("stopReason", reason)
+    patch.set_text("updatedAt", format_iso_ms(now_ms))
+    let _ = db.exec_op_code("patch_pr_watch_runtime", move patch)
+    publish_pr_status(mut bus, project_id, pr_number, "blocked", message)
+}
+
+pub fn on_pr_merged(
+    supervisor: SupervisorBridge,
+    mut db: hostd_db.EmbeddedDb,
+    mut bus: hostd_transport.EventBusData,
+    mut st: PrWatchState,
+    project_id: str,
+    pr_number: i64,
+    base_branch: Option<str>,
+    auto_mark_done: bool,
+    now_ms: u64
+) needs { hostdb.Engine } {
+    let key = "$project_id#$pr_number"
+    if st.merged_bases.insert(key) {
+        if base_branch is .Some(br) && !br.is_empty() {
+            let pull_p = hostdb.J.object()
+            pull_p.set_text("projectId", project_id)
+            pull_p.set_text("branch", br)
+            pull_p.set("ffOnly", .Bool(true))
+            let _ = supervisor.call(.GitPull { payload: pull_p })
+        }
+    }
+    if auto_mark_done {
+        let q = hostdb.J.object()
+        q.set_text("projectId", project_id)
+        if db.exec_op_code("read_threads", move q) is .Ok(res) {
+            for t in res.array_at("threads") ?? [] {
+                let tid = t.owned_at("id") ?? ""
+                let pr_link = t.int_at("pullRequestNumber")
+                if tid.is_empty() || pr_link != .Some(pr_number) { continue }
+                let status = t.str_at("status") ?? ""
+                if status == "working" || status == "launching" || status == "needs_approval" || status == "needs_reply" {
+                    if !st.finishing.contains(tid) { st.finishing.push(tid) }
+                    continue
+                }
+                if t.bool_at("archived") ?? false { continue }
+                let edit = hostdb.J.object()
+                edit.set_text("id", tid)
+                edit.set_text("status", "finished")
+                edit.set_text("updatedAt", format_iso_ms(now_ms))
+                let _ = db.exec_op_code("catalog_thread_edit", move edit)
+            }
+        }
+    }
+    let del_p = hostdb.J.object()
+    del_p.set_text("projectId", project_id)
+    del_p.set("prNumber", .Int(pr_number))
+    let _ = db.exec_op_code("delete_pr_watch", move del_p)
+    let ev = hostdb.J.object()
+    ev.set_text("type", "pr-watch-merged")
+    ev.set_text("projectId", project_id)
+    ev.set("prNumber", .Int(pr_number))
+    let _ = bus.publish("pr-watch-merged", ev.serde())
+}
+
+pub fn launch_pr_fix(
+    supervisor: SupervisorBridge,
+    mut st: PrWatchState,
+    project_id: str,
+    pr_number: i64,
+    agent_kind: str,
+    config: hostdb.J,
+    prompt: str,
+    thread_id: str
+) -> Result<(), str> {
+    if st.has_active_fix(project_id, pr_number) {
+        return .Err("PR fix already active.")
+    }
+    let payload = hostdb.J.object()
+    payload.set_text("threadId", thread_id)
+    payload.set_text("projectId", project_id)
+    payload.set_text("agentKind", agent_kind)
+    payload.set("config", config.clone())
+    payload.set_text("prompt", prompt)
+    payload.set("createBranch", .Bool(false))
+    payload.set("prNumber", .Int(pr_number))
+    match supervisor.call(.StartThread { payload }) {
+        .Ok(_) => {
+            st.mark_fix_active(project_id, pr_number, thread_id)
+            .Ok(())
+        },
+        .ReplyError { message } => .Err(message),
+        .Unanswered { message } => .Err(message),
+        .Unavailable => .Err(AUTO_FIX_UNAVAILABLE),
+    }
+}

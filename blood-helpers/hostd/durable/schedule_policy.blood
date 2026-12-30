@@ -1,0 +1,40 @@
+namespace hostd_durable
+
+// Pure schedule retry, stop, and misfire policy decisions.
+pub fn retry_delay_ms(policy: RetryPolicy, attempt_index: u64, stop_reason: str, unanswered: bool) -> Option<u64> {
+    if unanswered { return .None }
+    if stop_reason == "completion-evaluation-error" || stop_reason == "result-unavailable" || stop_reason == "edited" || stop_reason == "shutdown" {
+        return .None
+    }
+    match policy {
+        .None => .None,
+        .Fixed { max_attempts, delay_ms } => {
+            if attempt_index + 1 >= max_attempts { .None } else { .Some(delay_ms) }
+        },
+        .Exponential { max_attempts, initial_delay_ms, max_delay_ms } => {
+            if attempt_index + 1 >= max_attempts { return .None }
+            let delay = initial_delay_ms
+            for _ in 0..attempt_index {
+                if delay >= max_delay_ms / 2 { delay = max_delay_ms; break }
+                delay = delay * 2
+            }
+            .Some(std.num.min(delay, max_delay_ms))
+        },
+    }
+}
+
+pub fn stops_schedule(auto: AutomationConfig, iteration: u64, status: str, stop_reason: str) -> bool {
+    if stop_reason == "completion-condition" || stop_reason == "completion-evaluation-error" {
+        return true
+    }
+    if auto.stop_on_error && status == "failed" { return true }
+    if auto.max_iterations is .Some(limit) {
+        if iteration >= limit { return true }
+    }
+    false
+}
+
+pub fn is_missed_run(due_ms: i64, now_ms: i64, is_busy_tick: bool) -> bool {
+    if is_busy_tick { return false }
+    now_ms > due_ms.saturating_add(MISFIRE_GRACE_MS.to_i64())
+}

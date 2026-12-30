@@ -137,7 +137,7 @@ priv fn assert_no_ts_sibling_lease(root: str) needs { std.sys.Fs, hostdb.Sqlite 
     }
 }
 
-priv fn normalize_lease_path(path: str) -> str {
+pub fn normalize_lease_path(path: str) -> str {
     if std.os.target() is .MacOs {
         if path.starts_with("/var/") {
             return "/private$path"

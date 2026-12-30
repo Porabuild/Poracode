@@ -423,3 +423,7 @@ pub fn EmbeddedDb.workspace_location_rows(db: EmbeddedDb) -> (Vec<(str, hostdb.J
 pub fn latest_schema_version() -> i64 {
     hostdb.migrations.LATEST_SCHEMA_VERSION
 }
+
+pub fn EmbeddedDb.conn_handle(db: EmbeddedDb) -> hostdb.Db {
+    db.conn
+}

@@ -29,7 +29,7 @@ UPSTREAM_TAG_RE = re.compile(r"UPSTREAM\(blood/([a-z0-9-]+)\)")
 
 SHARED_RENDERER_DIRS = {"common", "settings"}
 NON_PROVIDER_FIELD_RE = re.compile(
-    r'(?:unique_)?query_param\("fx"\)|query_param\("cursor"\)|set_text\("cursor"|set\("cursor"|unsigned_at\("cursor"|command\.get\("cursor"\)|str_at\("cursor"\)|opt_str\(command, "cursor"\)'
+    r'(?:unique_)?query_param\("fx"\)|query_param\("cursor"\)|set_text\("cursor"|set\("cursor"|(?:unsigned|int)_at\("cursor"|command\.get\("cursor"\)|str_at\("cursor"\)|opt_str\(command, "cursor"\)'
 )
 EXTERNAL_SOURCE_RE = re.compile(r"\bsource:\s*\.(Git|Blood)\b")
 
@@ -178,11 +178,11 @@ def check_ledger() -> dict:
                         raise ValueError(
                             f"entry {e['id']} mappedTest definition not found in {rel_clean}: {sym_clean!r}"
                         )
-                    if rel_clean.startswith("blood-helpers/hostd/scripts/diff_phase"):
+                    if rel_clean.startswith(("blood-helpers/hostd/scripts/diff_phase", "blood-helpers/hostd/scripts/diff_integration_")):
                         has_diff = True
                 if e.get("status") == "differential_verified" and not has_diff:
                     raise ValueError(
-                        f"entry {e['id']} claims differential_verified without a diff_phase*.py anchor: {mapped!r}"
+                        f"entry {e['id']} claims differential_verified without a diff_phase*.py or diff_integration_*.py anchor: {mapped!r}"
                     )
         counts[key] = {
             "total": len(entries),

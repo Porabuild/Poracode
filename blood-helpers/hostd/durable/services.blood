@@ -1,0 +1,138 @@
+namespace hostd_durable
+
+// DurableServices orchestrator preserving strict lock order:
+//   schedule_tick -> schedule_settle -> schedule_state
+// and releasing locks before supervisor/network calls where possible.
+pub struct DurableServices {
+    pub config: DurableConfig
+    pub custody: hostd_db.CustodyGuard
+    pub db: std.sync.Shared<std.sync.Mutex<hostd_db.EmbeddedDb>>
+    pub bus: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>
+    pub settings: std.sync.Shared<std.sync.Mutex<hostd_db.SettingsAuthority>>
+    pub supervisor: SupervisorBridge
+    pub schedule_tick: std.sync.Shared<std.sync.Mutex<u64>>
+    pub schedule_settle: std.sync.Shared<std.sync.Mutex<u64>>
+    pub schedule_state: std.sync.Shared<std.sync.Mutex<ScheduleLoopState>>
+    pub pr_watch_state: std.sync.Shared<std.sync.Mutex<PrWatchState>>
+    pub forge_state: std.sync.Shared<std.sync.Mutex<ForgeActivityState>>
+    pub memory_state: std.sync.Shared<std.sync.Mutex<MemoryLoopState>>
+    pub memory_dream: std.sync.Shared<std.sync.Mutex<DreamFlight>>
+    pub git_read_state: std.sync.Shared<std.sync.Mutex<GitReadState>>
+    pub shutdown: std.sync.Shared<std.sync.Mutex<bool>>
+}
+
+pub fn DurableServices.new(
+    move config: DurableConfig,
+    custody: hostd_db.CustodyGuard,
+    move db: std.sync.Shared<std.sync.Mutex<hostd_db.EmbeddedDb>>,
+    move bus: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>,
+    move settings: std.sync.Shared<std.sync.Mutex<hostd_db.SettingsAuthority>>,
+    move supervisor: SupervisorBridge
+) -> DurableServices {
+    DurableServices {
+        config,
+        custody: custody.clone(),
+        db,
+        bus,
+        settings,
+        supervisor,
+        schedule_tick: std.sync.Shared.new_mutex<u64>(0),
+        schedule_settle: std.sync.Shared.new_mutex<u64>(0),
+        schedule_state: std.sync.Shared.new_mutex(ScheduleLoopState.new()),
+        pr_watch_state: std.sync.Shared.new_mutex(PrWatchState.new()),
+        forge_state: std.sync.Shared.new_mutex(ForgeActivityState.new()),
+        memory_state: std.sync.Shared.new_mutex(MemoryLoopState.new()),
+        memory_dream: std.sync.Shared.new_mutex(DreamFlight.new()),
+        git_read_state: std.sync.Shared.new_mutex(GitReadState.new()),
+        shutdown: std.sync.Shared.new_mutex<bool>(false),
+    }
+}
+
+pub fn DurableServices.release(move svc: DurableServices) {
+    std.sync.Shared.release_mutex(move svc.db)
+    std.sync.Shared.release_mutex(move svc.bus)
+    std.sync.Shared.release_mutex(move svc.settings)
+    std.sync.Shared.release_mutex(move svc.schedule_tick)
+    std.sync.Shared.release_mutex(move svc.schedule_settle)
+    std.sync.Shared.release_mutex(move svc.schedule_state)
+    std.sync.Shared.release_mutex(move svc.pr_watch_state)
+    std.sync.Shared.release_mutex(move svc.forge_state)
+    std.sync.Shared.release_mutex(move svc.memory_state)
+    std.sync.Shared.release_mutex(move svc.memory_dream)
+    std.sync.Shared.release_mutex(move svc.git_read_state)
+    std.sync.Shared.release_mutex(move svc.shutdown)
+}
+
+pub fn DurableServices.startup_repairs(svc: DurableServices, now_ms: u64) -> Result<(), str>
+    needs { std.sys.Fs, hostdb.Engine } {
+    svc.db.with_mutex { mut d => {
+        if d.exec_op_code("normalize_schedule_ids", hostdb.J.object()) is .Err((_, msg)) {
+            return Result<(), str>.Err(msg)
+        }
+        if d.exec_op_code("repair_project_paths", hostdb.J.object()) is .Err((_, msg)) {
+            return Result<(), str>.Err(msg)
+        }
+        Result<(), str>.Ok(())
+    } }?
+    svc.schedule_tick.with_mutex { mut _t => {
+        svc.schedule_settle.with_mutex { mut _s => {
+            svc.db.with_mutex { mut d => recover_schedules(mut d, now_ms) }
+        } }
+    } }
+}
+
+pub fn DurableServices.tick_schedules(svc: DurableServices, now_ms: u64) -> ScheduleTickStats
+    needs { std.sys.Fs, oscrypto.Native, hostdb.Engine } {
+    svc.schedule_tick.with_mutex { mut _t => {
+        svc.schedule_settle.with_mutex { mut _s => {
+            svc.schedule_state.with_mutex { mut st => {
+                svc.db.with_mutex { mut d => {
+                    svc.bus.with_mutex { mut b => {
+                        tick_schedules_once(svc.supervisor, mut d, mut b, mut st, now_ms)
+                    } }
+                } }
+            } }
+        } }
+    } }
+}
+
+pub fn DurableServices.cancel_run(svc: DurableServices, run_id: str, now_ms: u64) -> bool
+    needs { hostdb.Engine } {
+    svc.schedule_settle.with_mutex { mut _s => {
+        svc.schedule_state.with_mutex { mut st => {
+            svc.db.with_mutex { mut d => {
+                svc.bus.with_mutex { mut b => {
+                    cancel_schedule_run(svc.supervisor, mut d, mut b, mut st, run_id, now_ms)
+                } }
+            } }
+        } }
+    } }
+}
+
+pub fn DurableServices.cancel_memory_models(svc: DurableServices) {
+    svc.memory_dream.with_mutex { mut f => {
+        f.cancel_epoch += 1
+    } }
+    let _ = svc.supervisor.call(.CancelMemoryText)
+}
+
+pub fn DurableServices.shutdown_now(svc: DurableServices, now_ms: u64) needs { hostdb.Engine } {
+    svc.shutdown.with_mutex { mut stop => { stop = true } }
+    svc.cancel_memory_models()
+    let _ = svc.supervisor.call(.StopGitBackground)
+    svc.schedule_settle.with_mutex { mut _s => {
+        svc.schedule_state.with_mutex { mut st => {
+            svc.db.with_mutex { mut d => {
+                svc.bus.with_mutex { mut b => {
+                    let active = st.in_flight
+                    st.in_flight = []
+                    for run in active {
+                        let outcome = build_run_settlement(run, "interrupted", "shutdown", "Host shutting down.", false, now_ms)
+                        let _ = save_schedule_settlement(mut d, mut b, mut st, move outcome, run.run_id, run.schedule_id, now_ms)
+                    }
+                    retry_unsaved_settlements(mut d, mut b, mut st, now_ms)
+                } }
+            } }
+        } }
+    } }
+}

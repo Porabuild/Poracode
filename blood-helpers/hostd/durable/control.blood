@@ -1,0 +1,47 @@
+namespace hostd_durable
+
+// Thin parity wrapper over hostd_managed_ssh's existing HostControlServer.
+// Reuses oscrypto HMAC-SHA256 proof verification and discovery file handling.
+pub fn validate_control_proof_window(issued_at_ms: u64, now_ms: u64) -> bool {
+    if issued_at_ms == 0 { return false }
+    if issued_at_ms > now_ms {
+        return issued_at_ms - now_ms <= MAX_CONTROL_FUTURE_SKEW_MS
+    }
+    now_ms - issued_at_ms <= MAX_CONTROL_PROOF_AGE_MS
+}
+
+pub fn check_admit_identity(
+    staging: bool,
+    actual_version: str,
+    actual_sha256: Option<str>,
+    expected_version: str,
+    expected_sha256: str
+) -> Result<(), str> {
+    if !staging { return .Err("not-staging") }
+    if expected_version.is_empty() || expected_version.len() > 128 { return .Err("invalid-request") }
+    if !hostd_core.is_valid_sha256_hex(expected_sha256) { return .Err("invalid-request") }
+    if actual_version != expected_version || actual_sha256 != .Some(expected_sha256.clone()) {
+        return .Err("identity-mismatch")
+    }
+    .Ok(())
+}
+
+pub fn format_pairing_link(base_url: str, raw_token: str) -> str {
+    let trimmed = base_url.clone()
+    while trimmed.ends_with("/") {
+        trimmed = trimmed[0..trimmed.len() - 1].clone()
+    }
+    let enc = hostd_managed_ssh.encode_pairing_token_component(raw_token)
+    "$trimmed/#token=$enc"
+}
+
+pub fn should_wait_for_upgrade_ready(admission: str, state: str) -> bool {
+    admission == "open" && state == "starting"
+}
+
+pub fn uses_default_database(base_dir: str, database_path: str) -> bool needs { hostd_core.FsNative } {
+    let def_db = std.path.join(base_dir, "state.sqlite")
+    let c_act = hostd_core.canonicalize_path(database_path)
+    let c_def = hostd_core.canonicalize_path(def_db)
+    c_act.is_some() && c_act == c_def
+}

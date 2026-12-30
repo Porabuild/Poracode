@@ -1,0 +1,140 @@
+namespace hostd_durable
+
+priv fn rec_ms(text: str) -> i64 {
+    parse_rfc3339_ms(text) ?? 0
+}
+
+priv fn rec_iso(at: Option<i64>) -> Option<str> {
+    match at {
+        .Some(ms) => .Some(format_iso_secs_opt(ms)),
+        .None => .None,
+    }
+}
+
+priv fn rec_next(json_s: str, after: str) -> Result<Option<str>, str> needs { std.sys.Fs } {
+    let val = hostdb.parse_json(json_s) catch { _ => return .Err("bad json") }
+    let r = Recurrence.parse_in(val, TimeZone.utc())?
+    let at = r.next_after(rec_ms(after))?
+    .Ok(rec_iso(at))
+}
+
+priv fn expect_next(json_s: str, after: str, wanted: str) needs { std.sys.Fs } {
+    let got = rec_next(json_s, after)
+    assert got == .Ok(.Some(wanted.clone()))
+}
+
+test "a_one_time_run_exists_only_while_it_is_ahead" {
+    provide { std.sys.SystemFs } {
+        let once = "{\"kind\":\"once\",\"runAt\":\"2026-01-02T09:00:00.000Z\"}"
+        expect_next(once, "2026-01-01T00:00:00Z", "2026-01-02T09:00:00Z")
+        assert rec_next(once, "2026-01-02T09:00:00Z") == .Ok(.None)
+        assert rec_next(once, "2026-02-01T00:00:00Z") == .Ok(.None)
+    }
+}
+
+test "intervals_count_from_now_and_advance_from_their_anchor" {
+    provide { std.sys.SystemFs } {
+        let every = "{\"kind\":\"interval\",\"every\":30,\"unit\":\"minutes\"}"
+        expect_next(every, "2026-01-01T12:47:00Z", "2026-01-01T13:17:00Z")
+        let val = hostdb.parse_json(every) catch { _ => { assert false; return } }
+        let .Ok(parsed) = Recurrence.parse_in(val, TimeZone.utc()) else { assert false; return }
+        let a1 = parsed.advance(rec_ms("2026-01-01T12:30:00Z"), rec_ms("2026-01-01T12:47:00Z"))
+        let a2 = parsed.advance(rec_ms("2026-01-01T12:30:00Z"), rec_ms("2026-01-01T13:05:00Z"))
+        let a3 = parsed.advance(rec_ms("2026-01-01T12:30:00Z"), rec_ms("2026-01-01T12:29:59Z"))
+        assert a1 == .Ok(.Some(rec_ms("2026-01-01T13:00:00Z")))
+        assert a2 == .Ok(.Some(rec_ms("2026-01-01T13:30:00Z")))
+        assert a3 == .Ok(.Some(rec_ms("2026-01-01T13:00:00Z")))
+        expect_next("{\"kind\":\"interval\",\"every\":2,\"unit\":\"days\"}", "2026-01-01T00:00:00Z", "2026-01-03T00:00:00Z")
+    }
+}
+
+test "zoned_weekly_runs_keep_their_wall_time_across_seasons" {
+    provide { std.sys.SystemFs } {
+        let weekly = "{\"kind\":\"weekly\",\"days\":[1],\"time\":\"09:00\",\"timeZone\":\"America/New_York\"}"
+        expect_next(weekly, "2026-01-04T12:00:00Z", "2026-01-05T14:00:00Z")
+        expect_next(weekly, "2026-07-05T12:00:00Z", "2026-07-06T13:00:00Z")
+    }
+}
+
+test "cron_follows_weekdays_in_its_zone" {
+    provide { std.sys.SystemFs } {
+        expect_next("{\"kind\":\"cron\",\"expression\":\"0 9 * * 1-5\",\"timeZone\":\"Europe/London\"}", "2026-07-03T09:00:00Z", "2026-07-06T08:00:00Z")
+    }
+}
+
+test "skipped_wall_times_never_fire" {
+    provide { std.sys.SystemFs } {
+        expect_next("{\"kind\":\"weekly\",\"days\":[0],\"time\":\"02:30\",\"timeZone\":\"America/New_York\"}", "2026-03-07T12:00:00Z", "2026-03-15T06:30:00Z")
+        expect_next("{\"kind\":\"cron\",\"expression\":\"* 2 * * *\",\"timeZone\":\"America/New_York\"}", "2026-03-07T12:00:00Z", "2026-03-09T06:00:00Z")
+    }
+}
+
+test "repeated_wall_times_fire_once" {
+    provide { std.sys.SystemFs } {
+        let weekly = "{\"kind\":\"weekly\",\"days\":[0],\"time\":\"01:30\",\"timeZone\":\"America/New_York\"}"
+        expect_next(weekly, "2026-10-31T12:00:00Z", "2026-11-01T05:30:00Z")
+        expect_next(weekly, "2026-11-01T06:00:00Z", "2026-11-08T06:30:00Z")
+        expect_next("{\"kind\":\"cron\",\"expression\":\"30 1 * * *\",\"timeZone\":\"America/New_York\"}", "2026-11-01T05:45:00Z", "2026-11-02T06:30:00Z")
+    }
+}
+
+test "sparse_and_day_of_month_or_weekday_expressions" {
+    provide { std.sys.SystemFs } {
+        expect_next("{\"kind\":\"cron\",\"expression\":\"0 9 29 2 *\",\"timeZone\":\"UTC\"}", "2096-03-01T00:00:00Z", "2104-02-29T09:00:00Z")
+        expect_next("{\"kind\":\"cron\",\"expression\":\"0 9 15 * 5\",\"timeZone\":\"UTC\"}", "2026-01-01T00:00:00Z", "2026-01-02T09:00:00Z")
+        expect_next("{\"kind\":\"cron\",\"expression\":\"0 9 15 * *\",\"timeZone\":\"UTC\"}", "2026-01-01T00:00:00Z", "2026-01-15T09:00:00Z")
+        expect_next("{\"kind\":\"cron\",\"expression\":\"0 9 * * 7\",\"timeZone\":\"utc\"}", "2026-01-01T00:00:00Z", "2026-01-04T09:00:00Z")
+        expect_next("{\"kind\":\"cron\",\"expression\":\"  5/20   *  * * * \",\"timeZone\":\"UTC\"}", "2026-01-01T00:06:00Z", "2026-01-01T00:25:00Z")
+        expect_next("{\"kind\":\"cron\",\"expression\":\"0 9 * * *\",\"timeZone\":\"+05:30\"}", "2026-01-01T00:00:00Z", "2026-01-01T03:30:00Z")
+    }
+}
+
+test "invalid_recurrences_are_refused" {
+    provide { std.sys.SystemFs } {
+        for bad in [
+            "{\"kind\":\"cron\",\"expression\":\"30 2 * 3 0#2\",\"timeZone\":\"UTC\"}",
+            "{\"kind\":\"cron\",\"expression\":\"0 9 * *\",\"timeZone\":\"UTC\"}",
+            "{\"kind\":\"cron\",\"expression\":\"61 * * * *\",\"timeZone\":\"UTC\"}",
+            "{\"kind\":\"cron\",\"expression\":\"0 9 * 2 1#5\",\"timeZone\":\"UTC\"}",
+            "{\"kind\":\"cron\",\"expression\":\"*/0 * * * *\",\"timeZone\":\"UTC\"}",
+            "{\"kind\":\"cron\",\"expression\":\"0 9 31 2 *\",\"timeZone\":\"UTC\"}",
+            "{\"kind\":\"cron\",\"expression\":\"0 9 * * *\",\"timeZone\":\"Mars/Olympus\"}",
+            "{\"kind\":\"interval\",\"every\":0,\"unit\":\"minutes\"}",
+            "{\"kind\":\"interval\",\"every\":1000,\"unit\":\"minutes\"}",
+            "{\"kind\":\"interval\",\"everyMinutes\":5}",
+            "{\"kind\":\"weekly\",\"days\":[],\"time\":\"09:00\"}",
+            "{\"kind\":\"weekly\",\"days\":[1],\"time\":\"24:00\"}",
+            "{\"kind\":\"once\",\"runAt\":\"soon\"}",
+            "{\"kind\":\"daily\",\"hour\":9}"
+        ] {
+            assert rec_next(bad, "2026-01-01T00:00:00Z").is_err()
+        }
+    }
+}
+
+test "every_vocabulary_zone_resolves" {
+    provide { std.sys.SystemFs } {
+        let keys = hostd_generated.all_schedule_time_zone_keys()
+        assert keys.len() > 500
+        for name in keys {
+            assert resolve_time_zone(name).is_ok()
+        }
+    }
+}
+
+test "hourly_and_zoneless_weekly_use_host_local_time" {
+    provide { std.sys.SystemFs } {
+        let hourly = hostdb.parse_json("{\"kind\":\"hourly\",\"minute\":15}") catch { _ => { assert false; return } }
+        let .Ok(ist) = resolve_time_zone("Asia/Kolkata") else { assert false; return }
+        let .Ok(ny) = resolve_time_zone("America/New_York") else { assert false; return }
+        let .Ok(h1) = Recurrence.parse_in(hourly, ist) else { assert false; return }
+        assert h1.next_after(rec_ms("2026-01-01T00:00:00Z")) == .Ok(.Some(rec_ms("2026-01-01T00:45:00Z")))
+        let .Ok(h2) = Recurrence.parse_in(hourly, ny) else { assert false; return }
+        assert h2.next_after(rec_ms("2026-11-01T05:20:00Z")) == .Ok(.Some(rec_ms("2026-11-01T07:15:00Z")))
+        let weekly = hostdb.parse_json("{\"kind\":\"weekly\",\"days\":[0],\"time\":\"02:30\"}") catch { _ => { assert false; return } }
+        let .Ok(ny2) = resolve_time_zone("America/New_York") else { assert false; return }
+        let .Ok(w1) = Recurrence.parse_in(weekly, ny2) else { assert false; return }
+        assert w1.next_after(rec_ms("2026-03-07T12:00:00Z")) == .Ok(.Some(rec_ms("2026-03-08T07:30:00Z")))
+        assert w1.next_after(rec_ms("2026-03-08T07:30:00Z")) == .Ok(.Some(rec_ms("2026-03-15T06:30:00Z")))
+    }
+}

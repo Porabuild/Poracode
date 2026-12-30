@@ -1,0 +1,155 @@
+namespace hostd_durable
+
+pub struct PendingRetry {
+    pub schedule_id: str
+    pub run_id: str
+    pub due_ms: u64
+    pub attempt_index: u64
+    pub trigger: str
+}
+
+pub struct ActiveScheduleRun {
+    pub run_id: str
+    pub schedule_id: str
+    pub thread_id: str
+    pub shell_id: Option<str> = .None
+    pub shell_marker: str = ""
+    pub from_cursor: u64 = 0
+    pub deadline_ms: Option<u64> = .None
+    pub iteration: u64 = 1
+    pub attempt_index: u64 = 0
+    pub automation: AutomationConfig
+    pub progress: TurnProgress
+    pub evaluating: bool = false
+    pub evaluation_id: Option<str> = .None
+    pub started_at_ms: u64 = 0
+}
+
+pub struct UnsavedSettlement {
+    pub run_id: str
+    pub schedule_id: str
+    pub payload: hostdb.J
+    pub schedule_patch: Option<hostdb.J> = .None
+    pub next_try_ms: u64 = 0
+}
+
+pub struct ScheduleLoopState {
+    pub in_flight: Vec<ActiveScheduleRun> = []
+    pub retries: Vec<PendingRetry> = []
+    pub unsaved: Vec<UnsavedSettlement> = []
+}
+
+pub fn ScheduleLoopState.new() -> ScheduleLoopState {
+    ScheduleLoopState {}
+}
+
+pub fn ScheduleLoopState.is_schedule_busy(st: ScheduleLoopState, schedule_id: str) -> bool {
+    for r in st.in_flight {
+        if r.schedule_id == schedule_id { return true }
+    }
+    for pr in st.retries {
+        if pr.schedule_id == schedule_id { return true }
+    }
+    false
+}
+
+pub fn ScheduleLoopState.has_unsaved_for(st: ScheduleLoopState, run_id: str) -> bool {
+    for u in st.unsaved {
+        if u.run_id == run_id { return true }
+    }
+    false
+}
+
+pub fn ScheduleLoopState.push_unsaved(mut st: ScheduleLoopState, move entry: UnsavedSettlement) {
+    let next: Vec<UnsavedSettlement> = []
+    for existing in st.unsaved {
+        if existing.run_id != entry.run_id { next.push(existing.clone()) }
+    }
+    if next.len() >= MAX_UNSAVED_SCHEDULE_RUNS {
+        let trimmed: Vec<UnsavedSettlement> = []
+        for i in 1..next.len() { trimmed.push(next[i].clone()) }
+        next = trimmed
+    }
+    next.push(entry)
+    st.unsaved = next
+}
+
+pub fn ScheduleLoopState.cancel_retry(mut st: ScheduleLoopState, schedule_id: str) -> bool {
+    let kept: Vec<PendingRetry> = []
+    let removed = false
+    for r in st.retries {
+        if r.schedule_id == schedule_id { removed = true } else { kept.push(r.clone()) }
+    }
+    st.retries = kept
+    removed
+}
+
+pub fn ScheduleLoopState.take_active_by_run(mut st: ScheduleLoopState, run_id: str) -> Option<ActiveScheduleRun> {
+    let kept: Vec<ActiveScheduleRun> = []
+    let found: Option<ActiveScheduleRun> = .None
+    for r in st.in_flight {
+        if found.is_none() && r.run_id == run_id { found = .Some(r.clone()) } else { kept.push(r.clone()) }
+    }
+    st.in_flight = kept
+    found
+}
+
+pub fn ScheduleLoopState.take_active_by_thread(mut st: ScheduleLoopState, thread_id: str) -> Option<ActiveScheduleRun> {
+    let kept: Vec<ActiveScheduleRun> = []
+    let found: Option<ActiveScheduleRun> = .None
+    for r in st.in_flight {
+        if found.is_none() && r.thread_id == thread_id { found = .Some(r.clone()) } else { kept.push(r.clone()) }
+    }
+    st.in_flight = kept
+    found
+}
+
+pub fn next_schedule_timer_ms(st: ScheduleLoopState, next_db_due_ms: Option<u64>) -> Option<u64> {
+    let best = next_db_due_ms
+    for r in st.in_flight {
+        if r.deadline_ms is .Some(d) {
+            best = match best { .Some(b) => .Some(std.num.min(b, d)), .None => .Some(d) }
+        }
+    }
+    for pr in st.retries {
+        best = match best { .Some(b) => .Some(std.num.min(b, pr.due_ms)), .None => .Some(pr.due_ms) }
+    }
+    for u in st.unsaved {
+        best = match best { .Some(b) => .Some(std.num.min(b, u.next_try_ms)), .None => .Some(u.next_try_ms) }
+    }
+    best
+}
+
+pub fn take_expired_runs(mut st: ScheduleLoopState, now_ms: u64) -> Vec<ActiveScheduleRun> {
+    let expired: Vec<ActiveScheduleRun> = []
+    let kept: Vec<ActiveScheduleRun> = []
+    for r in st.in_flight {
+        let is_due = match r.deadline_ms {
+            .Some(d) => d <= now_ms,
+            .None => false,
+        }
+        if is_due { expired.push(r.clone()) } else { kept.push(r.clone()) }
+    }
+    st.in_flight = kept
+    expired
+}
+
+pub fn take_due_retries(mut st: ScheduleLoopState, now_ms: u64) -> Vec<PendingRetry> {
+    let ready: Vec<PendingRetry> = []
+    let kept: Vec<PendingRetry> = []
+    for pr in st.retries {
+        if pr.due_ms <= now_ms {
+            if st.has_unsaved_for(pr.run_id) {
+                let deferred = pr.clone()
+                deferred.due_ms = now_ms + SCHEDULE_RETRY_MS
+                kept.push(deferred)
+            } else {
+                ready.push(pr.clone())
+            }
+        } else {
+            kept.push(pr.clone())
+        }
+    }
+    st.retries = kept
+    ready
+}

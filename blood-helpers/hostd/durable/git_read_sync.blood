@@ -1,0 +1,110 @@
+namespace hostd_durable
+
+pub fn redact_git_error(raw: str) -> str {
+    let out = raw.clone()
+    for marker in ["https://", "http://"] {
+        match try out.find(marker) {
+            .Ok(pos) => {
+                let start = pos + marker.len()
+                let at_pos: Option<u64> = .None
+                let slash_pos = out.len()
+                for i in start..out.len() {
+                    let b = out.byte(i)
+                    if b == 64 && at_pos.is_none() { at_pos = .Some(i) }
+                    if b == 47 || b == 32 || b == 10 || b == 13 { slash_pos = i; break }
+                }
+                if at_pos is .Some(ap) && ap < slash_pos {
+                    out = "${out[0..start]}***@${out[ap + 1..out.len()]}"
+                }
+            },
+            .Err(NotFound { .. }) => (),
+        }
+    }
+    out
+}
+
+// Merged PR state is monotonic: lagging non-merged reads MUST NOT reopen it.
+pub fn apply_observed_pull_request(
+    mut st: GitReadState,
+    key: str,
+    incoming: hostdb.J
+) -> bool {
+    let new_state = std.text.ascii_lower_str((incoming.str_at("state") ?? "").to_owned())
+    let idx_opt: Option<u64> = .None
+    for i in 0..st.pulls.len() {
+        if st.pulls[i].key == key { idx_opt = .Some(i); break }
+    }
+    match idx_opt {
+        .Some(idx) => {
+            if st.pulls[idx].state == "merged" && new_state != "merged" {
+                return false
+            }
+            let prev_state = st.pulls[idx].state.clone()
+            st.pulls[idx].state = new_state.clone()
+            st.pulls[idx].data = incoming.clone()
+            // Do not re-fire merge callback once already emitted.
+            if new_state == "merged" && prev_state != "merged" && !st.pulls[idx].merged_emitted {
+                st.pulls[idx].merged_emitted = true
+                return true
+            }
+            false
+        },
+        .None => {
+            // First-seen merged PR does NOT trigger finish_merged_pr.
+            st.pulls.push(PullRecord {
+                key: key.clone(),
+                state: new_state.clone(),
+                data: incoming.clone(),
+                merged_emitted: new_state == "merged",
+            })
+            false
+        },
+    }
+}
+
+pub fn release_review_bundles(mut st: GitReadState, active_keys: Set<str>) -> u64 {
+    let released: u64 = 0
+    for i in 0..st.pulls.len() {
+        if st.pulls[i].has_bundle && !active_keys.contains_str(st.pulls[i].key) {
+            st.pulls[i].data.set("files", .Null)
+            st.pulls[i].data.set("diff", .Null)
+            st.pulls[i].data.set("reviewThreads", .Null)
+            st.pulls[i].has_bundle = false
+            released += 1
+        }
+    }
+    released
+}
+
+pub fn is_owned_worktree(db_worktrees: Vec<(str, str)>, project_id: str, path: str) -> bool {
+    for (pid, wt) in db_worktrees {
+        if pid == project_id && wt == path { return true }
+    }
+    false
+}
+
+pub fn publish_due_git_summaries(
+    mut st: GitReadState,
+    mut db: hostd_db.EmbeddedDb,
+    mut bus: hostd_transport.EventBusData,
+    now_ms: u64
+) -> u64 needs { hostdb.Engine } {
+    let dirty = st.take_due_summaries(now_ms)
+    if dirty.is_empty() { return 0 }
+    let arr = hostdb.J.array()
+    for pid in dirty {
+        let q = hostdb.J.object()
+        q.set_text("projectId", pid)
+        if db.exec_op_code("read_threads", move q) is .Ok(res) {
+            let item = hostdb.J.object()
+            item.set_text("projectId", pid)
+            item.set("threadCount", .Int((res.array_at("threads") ?? []).len().to_i64()))
+            arr.push(move item)
+        }
+    }
+    let ev = hostdb.J.object()
+    ev.set_text("type", "remote-git-summaries")
+    ev.set("summaries", move arr)
+    let _ = bus.publish("remote-git-summaries", ev.serde())
+    dirty.len()
+}

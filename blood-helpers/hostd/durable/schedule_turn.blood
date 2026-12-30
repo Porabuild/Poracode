@@ -1,0 +1,135 @@
+namespace hostd_durable
+
+pub enum TurnSignal {
+    TurnStarted { turn_id: Option<str> }
+    TurnCompleted { turn_id: Option<str> }
+    Idle
+    NeedsApproval
+    NeedsReply
+    Working
+    Failed { message: str }
+    Exited
+    Reset
+}
+
+@derive(Copy)
+pub enum TurnWait {
+    Approval
+    Reply
+}
+
+pub enum TurnOutcome {
+    Succeeded
+    Failed { message: str }
+    Interrupted { message: str }
+}
+
+pub enum TurnStep {
+    Ignored
+    Waiting { wait: TurnWait }
+    Resumed
+    Finished { outcome: TurnOutcome }
+}
+
+pub struct TurnProgress {
+    pub active: bool = false
+    pub turn_id: Option<str> = .None
+    pub waiting: Option<TurnWait> = .None
+}
+
+pub fn TurnProgress.new() -> TurnProgress {
+    TurnProgress {}
+}
+
+pub fn TurnProgress.apply(mut p: TurnProgress, sig: TurnSignal) -> TurnStep {
+    match sig {
+        .TurnStarted { turn_id } => {
+            p.active = true
+            if turn_id.is_some() { p.turn_id = turn_id.clone() }
+            p.waiting = .None
+            .Ignored
+        },
+        .Working => {
+            let was_waiting = p.waiting.is_some()
+            p.active = true
+            p.waiting = .None
+            if was_waiting { .Resumed } else { .Ignored }
+        },
+        .NeedsApproval => {
+            if p.waiting is .Some(.Approval) { return .Ignored }
+            p.active = true
+            p.waiting = .Some(.Approval)
+            .Waiting { wait: .Approval }
+        },
+        .NeedsReply => {
+            if p.waiting is .Some(.Reply) { return .Ignored }
+            p.active = true
+            p.waiting = .Some(.Reply)
+            .Waiting { wait: .Reply }
+        },
+        .TurnCompleted { turn_id } => {
+            if !p.active { return .Ignored }
+            if p.turn_id is .Some(cur) && turn_id is .Some(got) && cur != got {
+                return .Ignored
+            }
+            p.active = false
+            p.waiting = .None
+            .Finished { outcome: .Succeeded }
+        },
+        .Idle => {
+            if !p.active { return .Ignored }
+            p.active = false
+            p.waiting = .None
+            .Finished { outcome: .Succeeded }
+        },
+        .Failed { message } => {
+            p.active = false
+            p.waiting = .None
+            .Finished { outcome: .Failed { message: message.clone() } }
+        },
+        .Exited => {
+            if !p.active {
+                return .Finished { outcome: .Interrupted { message: "Thread exited before turn completed." } }
+            }
+            p.active = false
+            p.waiting = .None
+            .Finished { outcome: .Interrupted { message: "Thread exited during scheduled run." } }
+        },
+        .Reset => {
+            p.active = false
+            p.waiting = .None
+            .Finished { outcome: .Interrupted { message: "Thread was reset during scheduled run." } }
+        },
+    }
+}
+
+pub fn thread_signals(event_type: str, payload: hostdb.J) -> Vec<TurnSignal> {
+    let out: Vec<TurnSignal> = []
+    match event_type {
+        "thread-state" => {
+            let status = payload.str_at("status") ?? ""
+            match status {
+                "working" => out.push(.Working),
+                "needs_approval" => out.push(.NeedsApproval),
+                "needs_reply" => out.push(.NeedsReply),
+                "idle" | "finished" | "inactive" => out.push(.Idle),
+                "error" => out.push(.Failed { message: payload.owned_at("errorMessage") ?? "Thread failed." }),
+                _ => (),
+            }
+        },
+        "thread-exited" => out.push(.Exited),
+        "thread-reset" => out.push(.Reset),
+        "thread-runtime-event" => {
+            let kind = payload.str_at("type") ?? (payload.copy_at("event").str_at("type") ?? "")
+            if kind == "turn.started" || kind == "turn_started" {
+                out.push(.TurnStarted { turn_id: payload.owned_at("turnId") })
+            } else if kind == "turn.completed" || kind == "turn_completed" {
+                out.push(.TurnCompleted { turn_id: payload.owned_at("turnId") })
+            } else if kind == "turn.failed" || kind == "turn_failed" {
+                out.push(.Failed { message: payload.owned_at("message") ?? "Turn failed." })
+            }
+        },
+        _ => (),
+    }
+    out
+}

@@ -1,0 +1,141 @@
+namespace hostd_durable
+
+priv fn mk_schedule_json(name: str, prompt: str, agent_kind: str, extra: str) -> hostdb.J {
+    let raw = "{\"name\":\"$name\",\"prompt\":\"$prompt\",\"agentKind\":\"$agent_kind\",\"enabled\":true,\"config\":{\"model\":\"m1\"},\"recurrence\":{\"kind\":\"interval\",\"every\":30,\"unit\":\"minutes\"}$extra}"
+    hostdb.parse_json(raw) catch { hostdb.Unreadable { .. } => hostdb.J.Null }
+}
+
+priv fn ok_supervisor() -> SupervisorBridge { .StubOk }
+priv fn fail_supervisor() -> SupervisorBridge { .StubReplyError { message: "launch refused" } }
+priv fn unanswered_supervisor() -> SupervisorBridge { .StubUnanswered { message: "ipc timeout" } }
+
+test "schedule_input rejects invalid bounds, unknown selectionBinding, and non-heartbeat ai eval" {
+    provide { std.sys.SystemFs } {
+        let ok = parse_schedule_input(mk_schedule_json("Daily", "Run check", "generic", ""), .None)
+        assert ok.is_ok()
+
+        let bad_sel = parse_schedule_input(hostdb.parse_json("{\"name\":\"A\",\"prompt\":\"P\",\"agentKind\":\"generic\",\"enabled\":true,\"config\":{\"model\":\"m\",\"selectionBinding\":\"nope\"},\"recurrence\":{\"kind\":\"interval\",\"every\":5,\"unit\":\"minutes\"}}") catch { hostdb.Unreadable { .. } => { assert false; return } }, .None)
+        assert bad_sel.is_err()
+
+        let bad_ai = parse_schedule_input(mk_schedule_json("AI", "Check", "generic", ",\"automation\":{\"version\":1,\"executionMode\":\"new-thread\",\"completionPolicy\":{\"kind\":\"ai-evaluated\",\"stopWhen\":\"done\",\"confidenceThreshold\":0.8}}"), .None)
+        assert bad_ai.is_err()
+
+        let ok_ai = parse_schedule_input(mk_schedule_json("AI", "Check", "generic", ",\"automation\":{\"version\":1,\"executionMode\":\"heartbeat\",\"completionPolicy\":{\"kind\":\"ai-evaluated\",\"stopWhen\":\"done\",\"confidenceThreshold\":0.8}}"), .None)
+        assert ok_ai.is_ok()
+
+        let shell_ok = parse_schedule_input(mk_schedule_json("SH", "echo hi", SHELL_AGENT_KIND, ",\"automation\":{\"version\":1,\"action\":\"shell\"}"), .None)
+        assert shell_ok.is_ok()
+    }
+}
+
+test "may_run_shell refuses Device without terminal permission and fails closed on invalid JSON" {
+    assert may_run_shell(.Host, .Some("{\"action\":\"shell\"}"), SHELL_AGENT_KIND)
+    assert may_run_shell(.Device { terminal: true }, .Some("{\"action\":\"shell\"}"), SHELL_AGENT_KIND)
+    assert !(may_run_shell(.Device { terminal: false }, .Some("{\"action\":\"shell\"}"), "generic"))
+    assert !(may_run_shell(.Device { terminal: false }, .None, SHELL_AGENT_KIND))
+    assert !(may_run_shell(.Device { terminal: false }, .Some("{bad-json"), "generic"))
+    assert may_run_shell(.Device { terminal: false }, .Some("{\"action\":\"agent\"}"), "generic")
+}
+
+test "schedule_permissions resolves unrestricted gui policy and rejects missing variant" {
+    let doc = hostdb.parse_json("{\"installed\":true,\"authStatus\":\"ready\",\"capabilities\":{\"approvalPolicies\":[\"on-request\",\"never\"],\"sandboxModes\":[\"workspace-write\",\"danger-full-access\"],\"presentationCapabilities\":{\"gui\":{\"approvalPolicies\":[\"bypassPermissions\",\"never\"]}}}}") catch { hostdb.Unreadable { .. } => { assert false; return } }
+    assert can_run_gui(doc)
+    let .Ok(perms) = unrestricted_permissions(doc, .None) else { assert false; return }
+    assert perms.str_at("approvalPolicy") == .Some("bypassPermissions")
+    assert perms.str_at("sandboxMode") == .Some("danger-full-access")
+    assert unrestricted_permissions(doc, .Some("nonexistent")).is_err()
+}
+
+test "schedule_policy retry_delay and stops_schedule enforce unanswered and completion rules" {
+    let exp = RetryPolicy.Exponential { max_attempts: 4, initial_delay_ms: 1000, max_delay_ms: 3000 }
+    assert retry_delay_ms(exp, 0, "launch-failed", false) == .Some(1000)
+    assert retry_delay_ms(exp, 1, "launch-failed", false) == .Some(2000)
+    assert retry_delay_ms(exp, 2, "launch-failed", false) == .Some(3000)
+    assert retry_delay_ms(exp, 3, "launch-failed", false) == .None
+    assert retry_delay_ms(exp, 0, "launch-unanswered", true) == .None
+    assert retry_delay_ms(exp, 0, "completion-evaluation-error", false) == .None
+    assert retry_delay_ms(exp, 0, "result-unavailable", false) == .None
+
+    let auto = AutomationConfig { max_iterations: .Some(2), stop_on_error: true }
+    assert !(stops_schedule(auto, 1, "succeeded", "completed"))
+    assert stops_schedule(auto, 2, "succeeded", "completed")
+    assert stops_schedule(auto, 1, "failed", "launch-failed")
+    assert stops_schedule(auto, 1, "succeeded", "completion-condition")
+}
+
+test "a_run_finishes_only_after_its_own_turn" {
+    let p = TurnProgress.new()
+    assert p.apply(.Idle) is .Ignored
+    assert p.apply(.TurnCompleted { turn_id: .Some("t1") }) is .Ignored
+    assert p.apply(.TurnStarted { turn_id: .Some("t2") }) is .Ignored
+    assert p.apply(.TurnCompleted { turn_id: .Some("t1") }) is .Ignored
+    assert p.apply(.NeedsApproval) is .Waiting { wait: .Approval }
+    assert p.apply(.NeedsApproval) is .Ignored
+    assert p.apply(.Working) is .Resumed
+    assert p.apply(.TurnCompleted { turn_id: .Some("t2") }) is .Finished { outcome: .Succeeded }
+}
+
+test "schedule_shell strips ANSI, collapses CR, slices after marker, and trims tail" {
+    let raw = "prefix marker-1\n\u{1b}[32mprogress 1\rprogress 2\u{1b}[0m\ndone"
+    let out = shell_outcome(.Some(0), raw, "marker-1", 0)
+    assert out.status == "succeeded" && out.stop_reason == "completed"
+    assert out.output == "progress 2\ndone"
+    let failed = shell_outcome(.Some(2), "boom", "marker-1", 10)
+    assert failed.status == "failed" && failed.stop_reason == "command-failed"
+    let stopped = shell_outcome(.None, "cut", "marker-1", 0)
+    assert stopped.status == "interrupted" && stopped.stop_reason == "command-stopped"
+}
+
+test "schedule_tick_creates_durable_run_before_supervisor_failure" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-sched-rec-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = hostd_db.EmbeddedDb.open(std.path.join(tmp.path(), "state.sqlite"))?
+        let bus = hostd_transport.EventBusData.new()
+        let st = ScheduleLoopState.new()
+        let now_ms: u64 = 1767225600000
+        let sched = hostdb.parse_json("{\"name\":\"Test\",\"prompt\":\"do work\",\"agentKind\":\"generic\",\"enabled\":true,\"config\":{\"model\":\"m1\"},\"recurrence\":{\"kind\":\"interval\",\"every\":30,\"unit\":\"minutes\"},\"automation\":{\"version\":1,\"retryPolicy\":{\"kind\":\"fixed\",\"maxAttempts\":3,\"delaySeconds\":10}}}")?
+        let .Ok(created) = create_schedule(mut db, mut bus, .Host, sched, now_ms) else { db.clean_shutdown(); assert false; return }
+        let sid = created.owned_at("id") ?? ""
+        let due = created.clone()
+        due.set_text("nextRunAt", format_iso_ms(now_ms))
+
+        // Failed reply creates durable run, advances nextRunAt BEFORE launch, and schedules retry.
+        let res = execute_schedule_attempt(fail_supervisor(), mut db, mut bus, mut st, due, "scheduled", 0, now_ms, false)
+        assert res == "failed"
+        assert st.retries.len() == 1
+
+        // Unanswered reply creates durable run and MUST NOT schedule retry.
+        st.retries = []
+        let res2 = execute_schedule_attempt(unanswered_supervisor(), mut db, mut bus, mut st, due, "scheduled", 0, now_ms + 1000, false)
+        assert res2 == "failed"
+        assert st.retries.is_empty()
+
+        let runs = db.exec_op("read_schedule_runs", hostdb.parse_json("{\"scheduleId\":\"$sid\"}")?)?
+        let arr = runs.array_at("runs") ?? (runs.as_array() ?? [])
+        assert arr.len() >= 2
+        db.clean_shutdown()
+    }
+}
+
+test "cancel_schedule_run interrupts active run and records cancelled settlement" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-sched-can-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = hostd_db.EmbeddedDb.open(std.path.join(tmp.path(), "state.sqlite"))?
+        let bus = hostd_transport.EventBusData.new()
+        let st = ScheduleLoopState.new()
+        let now_ms: u64 = 1767225600000
+        let sched = mk_schedule_json("CancelTest", "work", "generic", "")
+        let .Ok(created) = create_schedule(mut db, mut bus, .Host, sched, now_ms) else { db.clean_shutdown(); assert false; return }
+        let due = created.clone()
+        due.set_text("nextRunAt", format_iso_ms(now_ms))
+        assert execute_schedule_attempt(ok_supervisor(), mut db, mut bus, mut st, due, "scheduled", 0, now_ms, false) == "launched"
+        assert st.in_flight.len() == 1
+        let rid = st.in_flight[0].run_id.clone()
+        assert cancel_schedule_run(ok_supervisor(), mut db, mut bus, mut st, rid, now_ms + 500)
+        assert st.in_flight.is_empty()
+        assert !(cancel_schedule_run(ok_supervisor(), mut db, mut bus, mut st, rid, now_ms + 600))
+        db.clean_shutdown()
+    }
+}

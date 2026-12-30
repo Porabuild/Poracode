@@ -10915,9 +10915,9 @@
       "subsystem": "durable",
       "source": "native/hostd/src/durable/recurrence/tests.rs:46",
       "name": "intervals_count_from_now_and_advance_from_their_anchor",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "mutation_verified",
+      "mappedTest": "blood-helpers/hostd/durable/recurrence_tests.blood::intervals_count_from_now_and_advance_from_their_anchor",
+      "mutationVerified": true
     },
     {
       "id": "test:unit:src/durable/recurrence/tests.rs:zoned_weekly_runs_keep_their_wall_time_across_seasons",
@@ -10945,9 +10945,9 @@
       "subsystem": "durable",
       "source": "native/hostd/src/durable/recurrence/tests.rs:100",
       "name": "skipped_wall_times_never_fire",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "mutation_verified",
+      "mappedTest": "blood-helpers/hostd/durable/recurrence_tests.blood::skipped_wall_times_never_fire",
+      "mutationVerified": true
     },
     {
       "id": "test:unit:src/durable/recurrence/tests.rs:repeated_wall_times_fire_once",
@@ -11425,9 +11425,9 @@
       "subsystem": "durable",
       "source": "native/hostd/src/durable/schedule_turn.rs:233",
       "name": "a_run_finishes_only_after_its_own_turn",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "mutation_verified",
+      "mappedTest": "blood-helpers/hostd/durable/schedule_tests.blood::a_run_finishes_only_after_its_own_turn",
+      "mutationVerified": true
     },
     {
       "id": "test:unit:src/durable/schedule_turn.rs:an_unfinished_turn_is_not_a_success",
@@ -12815,9 +12815,9 @@
       "subsystem": "execd_recovery",
       "source": "native/hostd/src/execd_recovery.rs:628",
       "name": "managed_binding_fences_owners_and_detects_loss",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "mutation_verified",
+      "mappedTest": "blood-helpers/hostd/execd_recovery/recovery_tests.blood::managed_binding_fences_owners_and_detects_loss",
+      "mutationVerified": true
     },
     {
       "id": "test:unit:src/execd_recovery.rs:unbound_store_does_not_create_new_authority",

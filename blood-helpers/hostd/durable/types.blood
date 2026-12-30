@@ -1,0 +1,267 @@
+namespace hostd_durable
+
+pub const MEMORY_CAPTURE_MAX_ROWS_PER_PASS: u64 = 500
+pub const MEMORY_CAPTURE_MAX_BYTES_PER_PASS: u64 = 2097152
+pub const MEMORY_CAPTURE_MAX_BATCH: u64 = 5
+pub const MEMORY_TICK_INTERVAL_MS: u64 = 20000
+pub const MEMORY_RETRY_BACKOFF_MS: u64 = 600000
+
+pub const SCHEDULE_RETRY_MS: u64 = 15000
+pub const MAX_UNSAVED_SCHEDULE_RUNS: u64 = 256
+pub const PR_WATCH_TICK_INTERVAL_MS: u64 = 60000
+pub const MISFIRE_GRACE_MS: u64 = 1000
+pub const SHELL_AGENT_KIND: str = "shell"
+pub const SHELL_ID_PREFIX: str = "shell:automation-"
+
+pub const HOST_CONTROL_DISCOVERY_FILE: str = "host-control.json"
+pub const HOST_CONTROL_DISCOVERY_VERSION: u64 = 1
+pub const HOST_CONTROL_PROTOCOL_VERSION: u64 = 2
+pub const HOST_CONTROL_MAX_REQUEST_BYTES: u64 = 4096
+pub const HOST_ADMIN_MAX_REQUEST_BYTES: u64 = 65536
+pub const HOST_CONTROL_MAX_RESPONSE_BYTES: u64 = 16384
+pub const HOST_ADMIN_MAX_RESPONSE_BYTES: u64 = 1048576
+pub const MAX_CONTROL_PROOF_AGE_MS: u64 = 5000
+pub const MAX_CONTROL_FUTURE_SKEW_MS: u64 = 1000
+pub const MAX_CONTROL_REQUESTS: u64 = 16
+pub const MAX_CONTROL_RECEIPTS: u64 = 64
+pub const CONTROL_RECEIPT_WINDOW_MS: u64 = 60000
+
+pub struct DurableConfig {
+    pub base_dir: str
+    pub database_path: str
+    pub host_id: str
+    pub owner_generation: str
+    pub profile_namespace: str
+    pub mode: str
+    pub app_version: str
+    pub http_base_url: Option<str> = .None
+    pub ws_base_url: Option<str> = .None
+    pub staging: bool = false
+}
+
+@derive(Copy)
+pub struct MemoryCaptureStats {
+    pub captured: u64 = 0
+    pub spooled: u64 = 0
+    pub skipped_historical: u64 = 0
+    pub rows_inspected: u64 = 0
+    pub bytes_inspected: u64 = 0
+}
+
+@derive(Copy)
+pub struct ScheduleTickStats {
+    pub evaluated: u64 = 0
+    pub launched: u64 = 0
+    pub failed: u64 = 0
+    pub skipped: u64 = 0
+}
+
+@derive(Copy)
+pub struct PrWatchTickStats {
+    pub evaluated: u64 = 0
+    pub updated: u64 = 0
+    pub errors: u64 = 0
+}
+
+// Narrow supervisor dispatch contract so D1 (`supervisor_host`) plugs in cleanly.
+pub enum SupervisorCall {
+    GetAgentStatuses { wsl_distros: Vec<str> }
+    StartThread { payload: hostdb.J }
+    SendThreadInput { payload: hostdb.J }
+    InterruptThread { thread_id: str }
+    CloseThread { thread_id: str }
+    CloseThreadConfirmed { thread_id: str, wait_for_start: bool }
+    StartShell { request: hostdb.J, command: str, marker: str }
+    ReadTerminalSnapshot { shell_id: str }
+    CloseShell { shell_id: str }
+    GenerateTitle { payload: hostdb.J }
+    GenerateMemoryText { payload: hostdb.J }
+    CancelMemoryText
+    EvaluateScheduleCompletion { payload: hostdb.J }
+    CancelScheduleCompletionEvaluation { id: str }
+    GitStatus { payload: hostdb.J }
+    GitProjectSnapshot { payload: hostdb.J }
+    GitFetch { payload: hostdb.J }
+    GitPull { payload: hostdb.J }
+    GitListWorktrees { payload: hostdb.J }
+    GitAddWorktree { payload: hostdb.J }
+    GitRemoveWorktree { payload: hostdb.J }
+    GitWorktreeSourceBranch { payload: hostdb.J }
+    GitReconcileTrackingRef { payload: hostdb.J }
+    ForgeGetPrForBranch { payload: hostdb.J }
+    ForgeGetPrDetails { payload: hostdb.J }
+    ForgeGetPrReviewComments { payload: hostdb.J }
+    ForgeMergePrAtHead { payload: hostdb.J }
+    GhPollPullRequests { payload: hostdb.J }
+    GhGetPrDetails { payload: hostdb.J }
+    GhGetPrFiles { payload: hostdb.J }
+    GhGetPrDiff { payload: hostdb.J }
+    GhGetPrReviewComments { payload: hostdb.J }
+    MakeScheduledFolder { project_id: str, repositories: Option<hostdb.J>, thread_id: str }
+    RemoveThreadFolder { folder_path: str, reason: str }
+    CompleteWorktree { project_id: str, path: str }
+    StartRepositorySetups { project: hostdb.J, path: str }
+    RunWorktreeScript { location: hostdb.J, script: str }
+    FlushRuntimeEvents { thread_id: str }
+    StopGitBackground
+}
+
+pub enum SupervisorReply {
+    Ok { data: hostdb.J }
+    ReplyError { message: str }
+    Unanswered { message: str }
+    Unavailable
+}
+
+pub fn SupervisorReply.is_ok(r: SupervisorReply) -> bool { r is .Ok { .. } }
+
+// Narrow supervisor dispatch hook enum matching repositories/thread_commands.blood;
+// D1 (`supervisor_host`) extends this with its `Live(...)` variant.
+pub enum SupervisorBridge {
+    Unavailable
+    StubOk
+    StubReplyError { message: str }
+    StubUnanswered { message: str }
+}
+
+pub fn SupervisorBridge.call(b: SupervisorBridge, move req: SupervisorCall) -> SupervisorReply {
+    let _ = req
+    match b {
+        .Unavailable => .Unavailable,
+        .StubOk => .Ok { data: hostdb.J.object() },
+        .StubReplyError { message } => .ReplyError { message: message.clone() },
+        .StubUnanswered { message } => .Unanswered { message: message.clone() },
+    }
+}
+
+pub fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year }
+    let era = (if y >= 0 { y } else { y - 399 }) / 400
+    let yoe = y - era * 400
+    let mp = if month > 2 { month - 3 } else { month + 9 }
+    let doy = (153 * mp + 2) / 5 + day - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+// Returns (year, month 1..12, day 1..31, sunday-zero weekday 0..6).
+pub fn civil_from_days(days: i64) -> (i64, i64, i64, i64) {
+    let z = days + 719468
+    let era = (if z >= 0 { z } else { z - 146096 }) / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y0 = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    let y = if m <= 2 { y0 + 1 } else { y0 }
+    let dow_raw = (days + 4) % 7
+    let dow = if dow_raw < 0 { dow_raw + 7 } else { dow_raw }
+    (y, m, d, dow)
+}
+
+pub fn is_leap_year(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+}
+
+pub fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => if is_leap_year(year) { 29 } else { 28 },
+        _ => 0,
+    }
+}
+
+pub fn format_iso_ms(epoch_ms: u64) -> str {
+    let millis = epoch_ms % 1000
+    let total_secs = (epoch_ms / 1000).to_i64()
+    let days = total_secs / 86400
+    let secs_of_day = total_secs % 86400
+    let (year, month, day, _) = civil_from_days(days)
+    let hh = secs_of_day / 3600
+    let mm = (secs_of_day % 3600) / 60
+    let ss = secs_of_day % 60
+    "${pad4(year)}-${pad2(month)}-${pad2(day)}T${pad2(hh)}:${pad2(mm)}:${pad2(ss)}.${pad3(millis.to_i64())}Z"
+}
+
+pub fn format_iso_secs_opt(epoch_ms: i64) -> str {
+    let rem = epoch_ms % 1000
+    let secs = if rem < 0 { epoch_ms / 1000 - 1 } else { epoch_ms / 1000 }
+    let days_raw = secs / 86400
+    let sod_raw = secs % 86400
+    let days = if sod_raw < 0 { days_raw - 1 } else { days_raw }
+    let sod = if sod_raw < 0 { sod_raw + 86400 } else { sod_raw }
+    let (year, month, day, _) = civil_from_days(days)
+    "${pad4(year)}-${pad2(month)}-${pad2(day)}T${pad2(sod / 3600)}:${pad2((sod % 3600) / 60)}:${pad2(sod % 60)}Z"
+}
+
+priv fn pad2(v: i64) -> str { if v < 10 && v >= 0 { "0$v" } else { "$v" } }
+priv fn pad3(v: i64) -> str {
+    if v < 10 && v >= 0 { "00$v" } else if v < 100 && v >= 0 { "0$v" } else { "$v" }
+}
+priv fn pad4(v: i64) -> str {
+    if v < 10 && v >= 0 { "000$v" } else if v < 100 && v >= 0 { "00$v" } else if v < 1000 && v >= 0 { "0$v" } else { "$v" }
+}
+
+priv fn parse_digits_i64(text: str) -> Option<i64> {
+    if text.is_empty() { return .None }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b < 48 || b > 57 { return .None }
+    }
+    (try std.num.parse_i64(text)).ok()
+}
+
+pub fn parse_rfc3339_ms(raw: str) -> Option<i64> {
+    let s = raw.trim()
+    if s.len() < 20 || s.byte(10) != 84 || !s.ends_with("Z") { return .None }
+    if s.byte(4) != 45 || s.byte(7) != 45 || s.byte(13) != 58 || s.byte(16) != 58 { return .None }
+    let year = parse_digits_i64(s[0..4].clone())?
+    let month = parse_digits_i64(s[5..7].clone())?
+    let day = parse_digits_i64(s[8..10].clone())?
+    let hour = parse_digits_i64(s[11..13].clone())?
+    let minute = parse_digits_i64(s[14..16].clone())?
+    let second = parse_digits_i64(s[17..19].clone())?
+    if month < 1 || month > 12 || day < 1 || day > days_in_month(year, month) { return .None }
+    if hour > 23 || minute > 59 || second > 59 { return .None }
+    let ms: i64 = 0
+    if s.len() > 20 {
+        if s.byte(19) != 46 { return .None }
+        let frac = s[20..s.len() - 1].clone()
+        if frac.is_empty() || frac.len() > 9 { return .None }
+        for i in 0..frac.len() {
+            let b = frac.byte(i)
+            if b < 48 || b > 57 { return .None }
+        }
+        let d0 = frac.byte(0).to_i64() - 48
+        let d1 = if frac.len() > 1 { frac.byte(1).to_i64() - 48 } else { 0 }
+        let d2 = if frac.len() > 2 { frac.byte(2).to_i64() - 48 } else { 0 }
+        ms = d0 * 100 + d1 * 10 + d2
+    }
+    let days = days_from_civil(year, month, day)
+    .Some(days * 86400000 + hour * 3600000 + minute * 60000 + second * 1000 + ms)
+}
+
+pub fn parse_utc_timestamp_opt(raw: str) -> Option<i64> {
+    parse_rfc3339_ms(raw)
+}
+
+pub fn parse_iso_ms_u64(raw: str) -> Option<u64> {
+    let v = parse_rfc3339_ms(raw)?
+    if v < 0 { .None } else { .Some(v.to_u64()) }
+}
+
+pub fn is_valid_utc_iso(raw: str) -> bool {
+    parse_rfc3339_ms(raw).is_some()
+}
+
+pub fn join_strs(items: [str], sep: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..items.len() {
+        if i > 0 { out.push_str(sep) }
+        out.push_str(items[i])
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}

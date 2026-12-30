@@ -1,0 +1,103 @@
+namespace hostd_durable
+
+test "forge_classify parses git push, forge CLIs, and stops at MAX_WRAPPER_DEPTH" {
+    let g = classify_command("FOO=1 env git -C /repo push origin HEAD:refs/heads/feat/x")
+    assert g is .Some(a) && a.action == "git-push" && a.branch == .Some("feat/x")
+    let gh = classify_command("gh pr create --head my-branch --title hi")
+    assert gh is .Some(b) && b.action == "pr-create" && b.branch == .Some("my-branch")
+    let gl = classify_command("glab mr merge 12 --source-branch fix/a")
+    assert gl is .Some(c) && c.action == "pr-merge" && c.branch == .Some("fix/a")
+    let az = classify_command("az repos pr complete --id 4")
+    assert az is .Some(d) && d.action == "pr-complete"
+    // Nest 10 shells deep — must refuse at MAX_WRAPPER_DEPTH (8).
+    let deep = "git push origin main"
+    for _ in 0..10 {
+        let esc = deep.replace("\\", "\\\\").replace("\"", "\\\"")
+        deep = "sh -c \"$esc\""
+    }
+    assert classify_command(deep).is_none()
+}
+
+test "forge_activity debounces without extending window and ignores HOME_PROJECT_ID" {
+    let st = ForgeActivityState.new()
+    let p = hostdb.J.object()
+    p.set_text("kind", "command_execution")
+    p.set_text("command", "git push origin feat-1")
+    st.observe_item("t1", hostd_db.HOME_PROJECT_ID, "/wt", .None, "i1", "completed", p, 1000)
+    assert st.batches.is_empty()
+    st.observe_item("t1", "p1", "/wt", .None, "i2", "completed", p, 1000)
+    st.observe_item("t1", "p1", "/wt", .Some("other"), "i3", "completed", p, 1500)
+    assert st.batches.len() == 1
+    assert st.batches[0].due_ms == 1000 + FORGE_DEBOUNCE_MS
+    assert st.batches[0].branch == .Some("feat-1")
+    assert st.take_due_events(1749).is_empty()
+    assert st.take_due_events(1750).len() == 1
+}
+
+test "a_merge_queue_ejection_records_error_instead_of_re_enqueueing" {
+    let sha = "abcdef0123456789abcdef0123456789abcdef01"
+    let watch = hostdb.parse_json("{\"prNumber\":7,\"autoMerge\":true,\"lastCheckKey\":\"${merge_receipt(sha)}\"}") catch { hostdb.Unreadable { .. } => { assert false; return } }
+    let details = hostdb.parse_json("{\"state\":\"open\",\"headSha\":\"$sha\",\"checksPassing\":true,\"approved\":true,\"mergeQueueRemovalReason\":\"CI failed in queue\"}") catch { hostdb.Unreadable { .. } => { assert false; return } }
+    assert evaluate_pr_watch(watch, details, "squash") is .RecordQueueEjection { .. }
+}
+
+test "memory_capture respects opt-out and extracts only User lines" {
+    let off = hostdb.parse_json("{\"memory\":{\"enabled\":false,\"learning\":true}}") catch { hostdb.Unreadable { .. } => { assert false; return } }
+    let no_learn = hostdb.parse_json("{\"memory\":{\"enabled\":true,\"learning\":false}}") catch { hostdb.Unreadable { .. } => { assert false; return } }
+    let on = hostdb.parse_json("{\"memory\":{\"enabled\":true,\"learning\":true}}") catch { hostdb.Unreadable { .. } => { assert false; return } }
+    assert !(memory_capture_enabled(.Some(off)))
+    assert !(memory_capture_enabled(.Some(no_learn)))
+    assert memory_capture_enabled(.Some(on))
+    assert extract_user_lines("Assistant: secret\nUser: prefer bun\nUser:   \nUser: dark mode") == "prefer bun\ndark mode"
+}
+
+test "dream_model enforces 19800 budget, synthesis threshold, and safe_error_kind" {
+    assert safe_error_kind("HTTP 429 rate limit exceeded: api-key-secret") == "rate-limited"
+    assert safe_error_kind("secret prompt leaked on timeout") == "timeout"
+    assert safe_error_kind("totally unknown secret stack") == "model-error"
+    assert !(needs_cross_chunk_synthesis(1, 30))
+    assert !(needs_cross_chunk_synthesis(2, 25))
+    assert needs_cross_chunk_synthesis(2, 26)
+
+    let cands: Vec<hostdb.J> = []
+    for i in 0..100 {
+        let j = hostdb.J.object()
+        j.set_text("id", "c-$i")
+        j.set_text("text", "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx")
+        cands.push(j)
+    }
+    let (fitted, shown) = fit_dream_candidates(cands, DREAM_PROMPT_BUDGET)
+    assert fitted.len() > 80 && fitted.len() < 100
+    assert shown.len() == fitted.len()
+}
+
+test "a_merged_pull_request_stays_merged_and_redacts_git_urls" {
+    let st = GitReadState.new()
+    let merged = hostdb.parse_json("{\"state\":\"merged\"}") catch { hostdb.Unreadable { .. } => { assert false; return } }
+    let open = hostdb.parse_json("{\"state\":\"open\"}") catch { hostdb.Unreadable { .. } => { assert false; return } }
+    // First-seen merged PR does not emit transition.
+    assert !(apply_observed_pull_request(mut st, "p1#1", merged))
+    // Lagging open read must NOT overwrite merged state.
+    assert !(apply_observed_pull_request(mut st, "p1#1", open))
+    assert st.pulls[0].state == "merged"
+    // Open -> merged transitions exactly once.
+    assert !(apply_observed_pull_request(mut st, "p1#2", open))
+    assert apply_observed_pull_request(mut st, "p1#2", merged)
+    assert !(apply_observed_pull_request(mut st, "p1#2", merged))
+    assert redact_git_error("fatal: https://user:ghp_secret@github.com/org/repo.git failed") == "fatal: https://***@github.com/org/repo.git failed"
+}
+
+test "control proof window, admit identity check, and strip_title_command" {
+    assert validate_control_proof_window(10000, 12000)
+    assert validate_control_proof_window(10000, 15000)
+    assert !(validate_control_proof_window(10000, 15001))
+    assert validate_control_proof_window(11000, 10000)
+    assert !(validate_control_proof_window(11001, 10000))
+    assert !(validate_control_proof_window(0, 1000))
+
+    let sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    assert check_admit_identity(true, "1.0.0", .Some(sha.clone()), "1.0.0", sha).is_ok()
+    assert check_admit_identity(false, "1.0.0", .Some(sha.clone()), "1.0.0", sha) == .Err("not-staging")
+    assert check_admit_identity(true, "1.0.0", .Some(sha.clone()), "1.0.0", "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff") == .Err("identity-mismatch")
+    assert strip_title_command("/fix resolve login race") == "resolve login race"
+}

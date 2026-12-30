@@ -1,0 +1,169 @@
+namespace hostd_execd_recovery
+
+pub const CONFLICT: str = "Managed executor custody does not match the owned profile. Recovery required."
+pub const INVALID_BINDING: str = "Invalid managed executor binding."
+pub const BINDING_FILE: str = ".executor-binding.sqlite"
+pub const WRITER_FILE: str = "execution-custody.sqlite"
+pub const STORE_FILE: str = "custody.sqlite3"
+pub const LEGACY_APP_ID: i64 = 1346721860
+pub const LEGACY_USER_VERSION: i64 = 5
+pub const MAX_SAFE_INT_U64: u64 = 9007199254740991
+pub const NIL_UUID: str = "00000000-0000-0000-0000-000000000000"
+
+pub struct ExpectedExecdIdentity {
+    pub executor_store_id: str
+    pub pid: u32
+    pub creation_ticks: str
+    pub boot_id: str
+}
+
+// Shared contract plugged into D1's execd_client runtime.
+pub struct ExecdClientConfig {
+    pub state_dir: str
+    pub execd_binary: Option<str> = .None
+    pub root_id: str = ""
+    pub root_epoch: u64 = 0
+    pub authority_instance_id: str = ""
+    pub reconnect_endpoint: Option<str> = .None
+    pub control_key: Option<Vec<u8>> = .None
+    pub executor_instance_id: Option<str> = .None
+    pub expected_identity: Option<ExpectedExecdIdentity> = .None
+    pub recovery: Option<Journal> = .None
+}
+
+pub fn ExecdClientConfig.new(state_dir: str) -> ExecdClientConfig {
+    ExecdClientConfig { state_dir: state_dir.clone() }
+}
+
+pub fn ExecdClientConfig.protocol_version(cfg: ExecdClientConfig) -> u64 {
+    if cfg.recovery.is_some() { 6 } else { 5 }
+}
+
+pub fn ExecdClientConfig.release(move cfg: ExecdClientConfig) needs { hostdb.Sqlite } {
+    if move cfg.recovery is .Some(j) {
+        Journal.release(move j)
+    }
+}
+
+pub struct LegacyWitness {
+    pub root_id: str
+    pub root_epoch: i64
+    pub store_id: Option<str>
+}
+
+pub struct BindingRow {
+    pub migration: str
+    pub owner: str
+    pub writer_root: Option<str>
+    pub epoch: i64
+    pub store_id: Option<str>
+}
+
+// Lowercase canonical non-nil UUID string check matching uuid::Uuid::parse_str().to_string().
+pub fn is_canonical_non_nil_uuid(text: str) -> bool {
+    if text.len() != 36 || text == NIL_UUID { return false }
+    for i in 0..36 {
+        let b = text.byte(i)
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if b != 45 { return false }
+        } else {
+            let ok = (b >= 48 && b <= 57) || (b >= 97 && b <= 102)
+            if !ok { return false }
+        }
+    }
+    true
+}
+
+pub fn select_endpoint(state_dir: str, root_id: str, executor_instance_id: str, temp_dir: Option<str>) -> str {
+    if std.os.target() is .Windows {
+        return "\\\\.\\pipe\\poracode-execd-$root_id-$executor_instance_id"
+    }
+    let short_len = std.num.min(8u64, executor_instance_id.len())
+    let short = executor_instance_id[0..short_len].clone()
+    let candidate = std.path.join(state_dir, "execd-$short.sock")
+    if candidate.len() <= 100 && candidate.starts_with("/") {
+        return candidate
+    }
+    if temp_dir is .Some(td) {
+        let tmp_cand = std.path.join(td, "pc-ex-$short.sock")
+        if tmp_cand.len() <= 100 && tmp_cand.starts_with("/") {
+            return tmp_cand
+        }
+    }
+    "/tmp/pc-ex-$short.sock"
+}
+
+priv fn decode_lower_hex_32(text: str) -> Option<Vec<u8>> {
+    if text.len() != 64 || !std.enc.is_lower_hex(text) { return .None }
+    let out = Vec.with_capacity<u8>(32)
+    let any_nonzero = false
+    for i in 0..32 {
+        let hi = std.enc.hex_nibble(text.byte(i * 2))?
+        let lo = std.enc.hex_nibble(text.byte(i * 2 + 1))?
+        let byte = (hi << 4) | lo
+        if byte != 0 { any_nonzero = true }
+        out.push(byte)
+    }
+    if !any_nonzero { return .None }
+    .Some(out)
+}
+
+priv fn valid_creation_ticks(text: str) -> bool {
+    if text.is_empty() || text.len() > 20 || text.starts_with("0") { return false }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b < 48 || b > 57 { return false }
+    }
+    let parsed: Option<u64> = try std.num.parse_u64(text)
+    parsed.is_some()
+}
+
+pub fn ExecdClientConfig.bind_reconnect(
+    mut cfg: ExecdClientConfig,
+    binding: hostdb.J,
+    store_id: str,
+    temp_dir: Option<str>
+) -> Result<(), str> {
+    if !binding.is_object() || binding.keys().len() != 9 { return .Err(INVALID_BINDING) }
+    for k in [
+        "executorInstanceId", "rootId", "pipeEndpoint", "controlKey",
+        "highestMintedControllerIncarnation", "executorStoreId", "pid",
+        "bootId", "creationTicks"
+    ] {
+        if binding.get(k).is_none() { return .Err(INVALID_BINDING) }
+    }
+    let .Some(root_txt) = binding.str_at("rootId") else { return .Err(INVALID_BINDING) }
+    let .Some(store_txt) = binding.str_at("executorStoreId") else { return .Err(INVALID_BINDING) }
+    let .Some(exec_txt) = binding.str_at("executorInstanceId") else { return .Err(INVALID_BINDING) }
+    let .Some(boot_txt) = binding.str_at("bootId") else { return .Err(INVALID_BINDING) }
+    let .Some(ep_txt) = binding.str_at("pipeEndpoint") else { return .Err(INVALID_BINDING) }
+    let .Some(key_txt) = binding.str_at("controlKey") else { return .Err(INVALID_BINDING) }
+    let .Some(ticks_txt) = binding.str_at("creationTicks") else { return .Err(INVALID_BINDING) }
+
+    if root_txt != cfg.root_id || store_txt != store_id { return .Err(INVALID_BINDING) }
+    if !is_canonical_non_nil_uuid(root_txt) || !is_canonical_non_nil_uuid(store_txt)
+        || !is_canonical_non_nil_uuid(exec_txt) || !is_canonical_non_nil_uuid(boot_txt) {
+        return .Err(INVALID_BINDING)
+    }
+    let .Some(inc) = binding.unsigned_at("highestMintedControllerIncarnation") else { return .Err(INVALID_BINDING) }
+    if inc < 1 || inc > MAX_SAFE_INT_U64 { return .Err(INVALID_BINDING) }
+
+    let expected_ep = select_endpoint(cfg.state_dir, cfg.root_id, exec_txt, temp_dir)
+    if expected_ep.is_empty() || ep_txt != expected_ep { return .Err(INVALID_BINDING) }
+
+    let .Some(key_bytes) = decode_lower_hex_32(key_txt) else { return .Err(INVALID_BINDING) }
+    let .Some(pid_u64) = binding.unsigned_at("pid") else { return .Err(INVALID_BINDING) }
+    if pid_u64 == 0 || pid_u64 > 4294967295u64 { return .Err(INVALID_BINDING) }
+    if !valid_creation_ticks(ticks_txt) { return .Err(INVALID_BINDING) }
+
+    cfg.reconnect_endpoint = .Some(expected_ep)
+    cfg.control_key = .Some(key_bytes)
+    cfg.executor_instance_id = .Some(exec_txt.to_owned())
+    cfg.expected_identity = .Some(ExpectedExecdIdentity {
+        executor_store_id: store_txt.to_owned(),
+        pid: pid_u64.to_u32(),
+        creation_ticks: ticks_txt.to_owned(),
+        boot_id: boot_txt.to_owned(),
+    })
+    .Ok(())
+}
