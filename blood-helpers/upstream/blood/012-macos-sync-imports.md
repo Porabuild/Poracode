@@ -2,7 +2,8 @@
 
 - **Upstream:** `anomalyco/blood@v0.0.25`
 - **Platforms:** macOS
-- **State:** Reproduced on 0.0.25.
+- **State:** Reproduced on 0.0.25 and 0.0.28 (intentional per PR [#3683](https://github.com/anomalyco/blood/pull/3683); by design).
+- **Tracking:** [#10433](https://github.com/anomalyco/blood/issues/10433) (intentional per PR [#3683](https://github.com/anomalyco/blood/pull/3683); by design)
 - **Tag:** `UPSTREAM(blood/macos-sync-imports)`
 
 ## Cause

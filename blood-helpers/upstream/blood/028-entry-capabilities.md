@@ -2,7 +2,8 @@
 
 - **Upstream** `anomalyco/blood@v0.0.25`
 - **Platforms** All. The compiler refuses the build before code generation.
-- **State** Reproduced on 0.0.25 on macOS.
+- **State** Reproduced on 0.0.25 and 0.0.28 on macOS (diagnostic improved via [#5546](https://github.com/anomalyco/blood/issues/5546) in `0.0.28`).
+- **Tracking** [#2735](https://github.com/anomalyco/blood/issues/2735) (open duplicate; diagnostic improved via [#5546](https://github.com/anomalyco/blood/issues/5546) in `0.0.28`)
 - **Tag** `UPSTREAM(blood/entry-capabilities)`
 
 ## Reproduction

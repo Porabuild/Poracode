@@ -2,7 +2,8 @@
 
 - **Upstream:** `anomalyco/blood@v0.0.25`
 - **Platforms:** Linux (glibc)
-- **State:** Seen with 0.0.23 on Ubuntu 24.04. Not retested without LLD on 0.0.25.
+- **State:** Seen with 0.0.23 on Ubuntu 24.04; not retested without LLD on 0.0.25. Reproduced on 0.0.28.
+- **Tracking:** [#13189](https://github.com/anomalyco/blood/issues/13189) (filed under `SDSLeon`, reproduced on `0.0.28`)
 - **Tag:** `UPSTREAM(blood/packed-relocations-linker)`
 
 ## Cause

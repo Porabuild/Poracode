@@ -2,7 +2,8 @@
 
 - **Upstream:** `anomalyco/blood@v0.0.25`
 - **Platforms:** Windows
-- **State:** Not retested on 0.0.25. A documented link flag may replace it.
+- **State:** Not retested on 0.0.25. Fixed in Blood `0.0.28` — ready to drop in the `blood-helpers/` `0.0.28` upgrade PR (`-Wl,/SUBSYSTEM:WINDOWS` + auto `/ENTRY:mainCRTStartup`; keep while `blood-helpers/workspace.blood` is pinned to `0.0.25`, drop the `EDITBIN` step on `0.0.28` upgrade with Windows verification).
+- **Tracking:** Fixed in `0.0.28` via PR [#401](https://github.com/anomalyco/blood/pull/401) + PR [#6451](https://github.com/anomalyco/blood/pull/6451)
 - **Tag:** `UPSTREAM(blood/gui-subsystem)`
 
 ## Cause

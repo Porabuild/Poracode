@@ -1,5 +1,11 @@
 # A fallible mutex callback cannot share its enclosing state
 
+- **Upstream:** `anomalyco/blood@v0.0.25`
+- **Platforms:** macOS arm64
+- **State:** Reproduced on 0.0.25 and 0.0.28.
+- **Tracking:** [#13175](https://github.com/anomalyco/blood/issues/13175) (filed under `SDSLeon`, reproduced on `0.0.28`)
+- **Tag:** `UPSTREAM(blood/mutex-block-expand)`
+
 Blood 0.0.25 rejects [the repro](203-mutex-block-expand.blood) on macOS arm64 with `block_expand`. A fallible clock operation takes a host with two different mutexes. The caller holds the first one while the operation briefly updates the second. The simpler callback with no captured host passes.
 
 ## Reproduction
