@@ -259,10 +259,10 @@ def darwin_hostd_deps(arch, prefix, work):
 def patch_openssl_win_makefile(text):
     pat = re.compile(r'(?P<pre>^|[\s="])/MDd?(?=$|[\s"])', re.MULTILINE)
     patched = pat.sub(r"\g<pre>/MT", text)
-    if patched == text:
-        raise RuntimeError("OpenSSL Windows makefile did not contain /MD flags to patch")
     if pat.search(patched):
         raise RuntimeError("OpenSSL Windows makefile still references dynamic CRT (/MD)")
+    if not re.search(r'(?:^|[\s="])/MT(?=$|[\s"])', patched, re.MULTILINE):
+        raise RuntimeError("OpenSSL Windows makefile does not specify static CRT (/MT)")
     return patched
 
 
@@ -284,7 +284,10 @@ def win_hostd_deps(prefix, work):
     run("nmake", "build_libs", cwd=ssl, **ssl_env)
     run("nmake", "install_dev", cwd=ssl, **ssl_env)
     build_static_brotli(prefix, work, "brotli-win", "-G", "Ninja",
-        "-DCMAKE_C_COMPILER=cl.exe", "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded")
+        "-DCMAKE_C_COMPILER=cl.exe",
+        "-DCMAKE_POLICY_VERSION_MINIMUM=3.5",
+        "-DCMAKE_POLICY_DEFAULT_CMP0091=NEW",
+        "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded")
 
 
 def build_hostd(*, native=None, intel=None, musl_prefix=None, curl_prefix=None):
