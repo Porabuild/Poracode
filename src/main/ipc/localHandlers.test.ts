@@ -357,4 +357,64 @@ describe("setWindowChrome", () => {
     expect(controller.install).toHaveBeenCalledOnce();
     expect(controller.uninstall).toHaveBeenCalledOnce();
   });
+
+  it("merges desktop Blood Frontend status into getSharedSettings without altering hostd backend fields", async () => {
+    const callService = vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => ({
+      bloodFrontend: true,
+      experimentalRuntime: {
+        requestedBackend: "blood",
+        activeBackend: "blood",
+        available: true,
+        environmentOverride: false,
+        frontendAvailable: false,
+        helpers: [],
+      },
+    }));
+    const local = createLocalIpcHandlers({
+      getMainWindow: () => ({}) as never,
+      getBrowserPanelManager: () => null,
+      requirePoracodePaths: () => resolvePoracodePaths(tempDir ?? "/tmp"),
+      updatePowerSaveBlocker: vi.fn<() => void>(),
+      autoUpdater: {
+        initialize: vi.fn<() => void>(),
+        getStatus: vi.fn<() => null>(() => null),
+        checkForUpdate: vi.fn<() => Promise<void>>(),
+        startUpdateDownload: vi.fn<() => Promise<void>>(),
+        installUpdate: vi.fn<() => void>(),
+      },
+      extractBrowserToWindow: vi.fn<() => void>(),
+      injectBrowserToMain: vi.fn<() => void>(),
+      requestRelaunch: vi.fn<() => void>(),
+      database: {
+        callDatabase: vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => undefined),
+      } as never,
+      backendServices: { callService } as never,
+      revertCheckpoint: vi.fn<() => Promise<never>>(),
+      getBloodFrontendStatus: () => ({
+        frontendAvailable: true,
+        requestedFrontend: "blood",
+        activeFrontend: "electron",
+        frontendEnvironmentOverride: false,
+        frontendFallbackReason: "timeout",
+        frontendFallbackDetail: "Blood Frontend did not signal ready within 5000ms.",
+        frontendVersion: "0.4.0",
+      }),
+    });
+
+    const settings = await local.getSharedSettings({});
+    expect(settings.experimentalRuntime).toEqual({
+      requestedBackend: "blood",
+      activeBackend: "blood",
+      available: true,
+      environmentOverride: false,
+      frontendAvailable: true,
+      requestedFrontend: "blood",
+      activeFrontend: "electron",
+      frontendEnvironmentOverride: false,
+      frontendFallbackReason: "timeout",
+      frontendFallbackDetail: "Blood Frontend did not signal ready within 5000ms.",
+      frontendVersion: "0.4.0",
+      helpers: [],
+    });
+  });
 });

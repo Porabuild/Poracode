@@ -44,6 +44,7 @@ import {
 import { createDesktopHostServices } from "./desktopAppHostServices";
 import { QuickComposerLifecycle } from "./window/quickComposerLifecycle";
 import { deferLoginLaunchWindow } from "./window/loginLaunchWindow";
+import { showAndFocusWindow } from "./window/showAndFocusWindow";
 import { registerDesktopIpc } from "./desktopAppIpc";
 import {
   createDesktopTray,
@@ -282,13 +283,20 @@ export async function startDesktopApp(): Promise<void> {
   // propagates it through the normal startup-failure path.
   void runtimeReady.catch(() => undefined);
 
-  if (shell.showMainWindowOnReady) {
-    ensureMainWindow(true);
-  } else {
-    deferLoginLaunchWindow(
-      () => ensureMainWindow(false),
-      () => desktopApp.isQuitting,
-    );
+  const openElectronStartupWindow = (): void => {
+    if (desktopApp.isQuitting) return;
+    if (shell.showMainWindowOnReady) {
+      ensureMainWindow(true);
+    } else {
+      deferLoginLaunchWindow(
+        () => ensureMainWindow(false),
+        () => desktopApp.isQuitting,
+      );
+    }
+  };
+
+  if (!shell.bloodFrontend.shouldLaunch()) {
+    openElectronStartupWindow();
   }
 
   await createDesktopTray(backend.trayFeed);
@@ -302,6 +310,7 @@ export async function startDesktopApp(): Promise<void> {
   }
 
   await runtimeReady;
+  ownerLease.assertActive();
   desktopApp.desktopOwnerLease?.setPhase("ready");
   publishDesktopOwnerServices();
 
@@ -314,4 +323,31 @@ export async function startDesktopApp(): Promise<void> {
     autoUpdater,
     supervisorPath: dirs.supervisorPath,
   });
+
+  // Launch the optional Blood Frontend only after the single host owner lease
+  // is ready and published. Any handshake timeout or crash falls back to the
+  // Electron window without restarting the backend host.
+  if (shell.bloodFrontend.shouldLaunch() && !desktopApp.isQuitting) {
+    await shell.bloodFrontend.launch({
+      ownerLease,
+      rootDir: shell.paths.baseDir,
+      channel,
+      assignWindowsJobPid: async (pid) => {
+        await desktopApp.windowsJobObjectManager?.assignPid(pid);
+      },
+      onFallback: ({ afterReady }) => {
+        if (desktopApp.isQuitting) return;
+        if (afterReady) {
+          showAndFocusWindow(ensureMainWindow(true));
+        } else {
+          openElectronStartupWindow();
+        }
+      },
+      onCleanExit: () => {
+        if (desktopApp.isQuitting) return;
+        if (process.platform === "darwin" || desktopApp.tray?.available) return;
+        app.quit();
+      },
+    });
+  }
 }

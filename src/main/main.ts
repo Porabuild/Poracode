@@ -170,6 +170,8 @@ if (!hasSingleInstanceLock) {
         ) {
           return;
         }
+        if (!app.isReady() || desktopApp.isQuitting) return;
+        if (desktopApp.bloodFrontend?.focus() || desktopApp.bloodFrontend?.isLaunching) return;
         const [{ ensureMainWindow }, { showAndFocusWindow }] = await Promise.all([
           import("./desktopAppWindows"),
           import("./window/showAndFocusWindow"),
@@ -242,6 +244,8 @@ if (!hasSingleInstanceLock) {
 }
 
 app.on("will-quit", () => {
+  void desktopApp.bloodFrontend?.dispose();
+  desktopApp.bloodFrontend = null;
   desktopApp.backendHostClient?.dispose();
   desktopApp.backendHostClient = null;
   desktopApp.backendStateStore = null;
@@ -250,6 +254,12 @@ app.on("will-quit", () => {
 });
 
 app.on("window-all-closed", () => {
-  if (process.platform === "darwin" || desktopApp.tray?.available) return;
+  if (
+    process.platform === "darwin" ||
+    desktopApp.tray?.available ||
+    desktopApp.bloodFrontend?.isActive
+  ) {
+    return;
+  }
   app.quit();
 });
