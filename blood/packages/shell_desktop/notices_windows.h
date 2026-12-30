@@ -544,9 +544,37 @@ enum {
 /* IAgileObject marker: handler objects are thread-safe (Interlocked refcount,
    lifecycle lock), so accepting this IID lets COM call them from any apartment
    without inventing a proxy. */
+typedef __x_ABI_CWindows_CUI_CNotifications_CIToastNotification NoticeWinToast;
+typedef __x_ABI_CWindows_CUI_CNotifications_CIToastNotifier NoticeWinNotifier;
+typedef __x_ABI_CWindows_CUI_CNotifications_CIToastNotificationFactory NoticeWinToastFactory;
+typedef __x_ABI_CWindows_CUI_CNotifications_CIToastNotificationManagerStatics NoticeWinToastManagerStatics;
+typedef __x_ABI_CWindows_CData_CXml_CDom_CIXmlDocument NoticeWinXmlDoc;
+typedef __x_ABI_CWindows_CData_CXml_CDom_CIXmlDocumentIO NoticeWinXmlDocIO;
+
 static const GUID notice_iid_agile_object = {
     0x94ea2b94, 0xe9cc, 0x49e0,
     { 0xc0, 0xff, 0xee, 0x64, 0xca, 0x8f, 0x5b, 0x90 }
+};
+static const GUID notice_iid_xml_doc = {
+    0xf7f3a506, 0x1e87, 0x42d6, { 0xbc, 0xfb, 0xb8, 0xc8, 0x09, 0xfa, 0x54, 0x94 }
+};
+static const GUID notice_iid_xml_doc_io = {
+    0x6cd0e74e, 0xee65, 0x4489, { 0x9e, 0xbf, 0xca, 0x43, 0xe8, 0x7b, 0xa6, 0x37 }
+};
+static const GUID notice_iid_toast_manager_statics = {
+    0x50ac103f, 0xd235, 0x4598, { 0xbb, 0xef, 0x98, 0xfe, 0x4d, 0x1a, 0x3a, 0xd4 }
+};
+static const GUID notice_iid_toast_factory = {
+    0x04124b20, 0x82c6, 0x4229, { 0xb1, 0x09, 0xfd, 0x9e, 0xd4, 0x66, 0x2b, 0x53 }
+};
+static const GUID notice_iid_toast_activated = {
+    0xab54de2d, 0x97d9, 0x5528, { 0xb6, 0xad, 0x10, 0x5a, 0xfe, 0x15, 0x65, 0x30 }
+};
+static const GUID notice_iid_toast_dismissed = {
+    0x61c2402f, 0x0ed0, 0x5a18, { 0xab, 0x69, 0x59, 0xf4, 0xaa, 0x99, 0xa3, 0x68 }
+};
+static const GUID notice_iid_toast_failed = {
+    0x95e3e803, 0xc969, 0x5e3a, { 0x97, 0x53, 0xea, 0x2a, 0xd2, 0x2a, 0x9a, 0x33 }
 };
 
 typedef struct NoticeWinHandlerVtbl {
@@ -565,7 +593,7 @@ typedef struct NoticeWinHandler {
 
 typedef struct NoticeWinTicket {
     uint64_t serial;
-    IToastNotification *toast;
+    NoticeWinToast *toast;
     NoticeWinHandler *activated;
     NoticeWinHandler *dismissed;
     NoticeWinHandler *failed;
@@ -578,8 +606,8 @@ typedef struct NoticeWinTicket {
 } NoticeWinTicket;
 
 static NoticeWinTicket g_win_tickets[PC_NOTICE_SLOT_LIMIT];
-static IToastNotifier *g_win_notifier = NULL;
-static IToastNotificationFactory *g_win_factory = NULL;
+static NoticeWinNotifier *g_win_notifier = NULL;
+static NoticeWinToastFactory *g_win_factory = NULL;
 static HWND g_win_window = NULL;
 static int g_win_class_ready = 0;
 static int g_win_com_owned = 0;
@@ -599,13 +627,13 @@ static HRESULT STDMETHODCALLTYPE notice_win_handler_qi(void *selfp, REFIID riid,
         notice_iid_eq(riid, &notice_iid_agile_object)) {
         supported = 1;
     } else if (self->kind == NOTICE_WIN_EVENT_ACTIVATED &&
-               notice_iid_eq(riid, &IID___FITypedEventHandler_2_Windows__C__UI__C__Notifications__ToastNotification__IInspectable)) {
+               notice_iid_eq(riid, &notice_iid_toast_activated)) {
         supported = 1;
     } else if (self->kind == NOTICE_WIN_EVENT_DISMISSED &&
-               notice_iid_eq(riid, &IID___FITypedEventHandler_2_Windows__C__UI__C__Notifications__ToastNotification__Windows__C__UI__C__Notifications__ToastDismissedEventArgs)) {
+               notice_iid_eq(riid, &notice_iid_toast_dismissed)) {
         supported = 1;
     } else if (self->kind == NOTICE_WIN_EVENT_FAILED &&
-               notice_iid_eq(riid, &IID___FITypedEventHandler_2_Windows__C__UI__C__Notifications__ToastNotification__Windows__C__UI__C__Notifications__ToastFailedEventArgs)) {
+               notice_iid_eq(riid, &notice_iid_toast_failed)) {
         supported = 1;
     }
     if (!supported) return E_NOINTERFACE;
@@ -731,12 +759,12 @@ static WCHAR *notice_win_read_identity(size_t *out_len) {
 }
 
 static int notice_win_make_document(const uint16_t *xml, size_t xml_len,
-                                    IXmlDocument **out_doc) {
+                                    NoticeWinXmlDoc **out_doc) {
     HSTRING class_name = NULL;
     HSTRING content = NULL;
     IInspectable *instance = NULL;
-    IXmlDocumentIO *io = NULL;
-    IXmlDocument *document = NULL;
+    NoticeWinXmlDocIO *io = NULL;
+    NoticeWinXmlDoc *document = NULL;
     int ok = 0;
     if (!out_doc) return 0;
     *out_doc = NULL;
@@ -749,11 +777,11 @@ static int notice_win_make_document(const uint16_t *xml, size_t xml_len,
         goto done;
     }
     if (FAILED(RoActivateInstance(class_name, &instance)) || !instance) goto done;
-    if (FAILED(instance->lpVtbl->QueryInterface(instance, &IID_IXmlDocumentIO,
+    if (FAILED(instance->lpVtbl->QueryInterface(instance, &notice_iid_xml_doc_io,
                                                 (void **)&io)) || !io) {
         goto done;
     }
-    if (FAILED(instance->lpVtbl->QueryInterface(instance, &IID_IXmlDocument,
+    if (FAILED(instance->lpVtbl->QueryInterface(instance, &notice_iid_xml_doc,
                                                 (void **)&document)) || !document) {
         goto done;
     }
@@ -777,7 +805,7 @@ done:
 }
 
 static void notice_win_release_ticket(NoticeWinTicket *ticket, int hide,
-                                      IToastNotifier *notifier) {
+                                      NoticeWinNotifier *notifier) {
     if (ticket->toast) {
         if (ticket->has_activated) {
             (void)ticket->toast->lpVtbl->remove_Activated(ticket->toast,
@@ -819,8 +847,8 @@ static void notice_backend_clear(uint64_t serial, int hide) {
 }
 
 static int notice_backend_show(uint64_t serial, const uint16_t *xml, size_t xml_len) {
-    IXmlDocument *document = NULL;
-    IToastNotification *toast = NULL;
+    NoticeWinXmlDoc *document = NULL;
+    NoticeWinToast *toast = NULL;
     NoticeWinHandler *activated = NULL;
     NoticeWinHandler *dismissed = NULL;
     NoticeWinHandler *failed = NULL;
@@ -949,9 +977,9 @@ static int notice_backend_setup(uint64_t host) {
     HSTRING app_id = NULL;
     HSTRING manager_class = NULL;
     HSTRING factory_class = NULL;
-    IToastNotificationManagerStatics *manager = NULL;
-    IToastNotifier *notifier = NULL;
-    IToastNotificationFactory *factory = NULL;
+    NoticeWinToastManagerStatics *manager = NULL;
+    NoticeWinNotifier *notifier = NULL;
+    NoticeWinToastFactory *factory = NULL;
     HRESULT hr;
     int com_owned = 0;
     int ok = 0;
@@ -985,12 +1013,12 @@ static int notice_backend_setup(uint64_t host) {
                                     &factory_class)) {
         goto done;
     }
-    hr = RoGetActivationFactory(manager_class, &IID_IToastNotificationManagerStatics,
+    hr = RoGetActivationFactory(manager_class, &notice_iid_toast_manager_statics,
                                 (void **)&manager);
     if (FAILED(hr) || !manager) goto done;
     hr = manager->lpVtbl->CreateToastNotifierWithId(manager, app_id, &notifier);
     if (FAILED(hr) || !notifier) goto done;
-    hr = RoGetActivationFactory(factory_class, &IID_IToastNotificationFactory,
+    hr = RoGetActivationFactory(factory_class, &notice_iid_toast_factory,
                                 (void **)&factory);
     if (FAILED(hr) || !factory) goto done;
     ok = 1;

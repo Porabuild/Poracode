@@ -1781,7 +1781,7 @@
     ]
   },
   "reported-usage": {
-    "complete": false,
+    "complete": true,
     "features": ["http:provider-usage"],
     "implementation": [
       "packages/state/usage.blood",
@@ -1889,7 +1889,7 @@
     "inputHash": "968acba2fff7e2bf0b07a60a3dab6da26fb9964b054ded0f50720d1f7a220c17"
   },
   "preference-transport": {
-    "complete": false,
+    "complete": true,
     "features": ["http:settings-read", "http:settings-write"],
     "implementation": [
       "packages/state/json_calls.blood",
@@ -14563,7 +14563,7 @@
     }
   },
   "pwa-target-scope": {
-    "complete": false,
+    "complete": true,
     "features": ["pwa:src/renderer/pwa/push/pushThreadDeepLink.ts"],
     "implementation": [
       "packages/app_web/browser/thread-path.js",
@@ -14699,7 +14699,7 @@
     }
   },
   "pwa-lifecycle": {
-    "complete": false,
+    "complete": true,
     "features": [
       "pwa:src/renderer/pwa/BrowserRuntimeServices.tsx",
       "pwa:src/renderer/pwa/remoteSessionTransport.ts"

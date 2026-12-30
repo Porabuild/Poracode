@@ -2,7 +2,7 @@ import { compareInk, replayFrame } from "./reviewed-frame.mjs";
 import { strict as assert } from "node:assert";
 import test from "node:test";
 import reviewed from "./reviewed-swatches.json" with { type: "json" };
-import { swatchSupport, matchRankReview } from "./swatch-support.mjs";
+import { swatchSupport, matchRankReview, reviewedVariants } from "./swatch-support.mjs";
 
 await test("five-bit evidence distinguishes solid coverage, antialias edges, and a missing swatch", () => {
   const data = Buffer.alloc(5 * 5 * 4);
@@ -107,4 +107,76 @@ await test("only isolated single-step WebGPU noise can repeat a reviewed hint", 
   assert.deepEqual(await replayFrame(key, approved, png), { candidate: approved, pixels: 0 });
   assert.equal(await replayFrame(key.replace("webgpu", "canvas"), approved, png), null);
   assert.equal(await replayFrame(key, "different", png), null);
+});
+
+await test("reviewed swatch alternates accept only exact reference/tokens/support triples", () => {
+  const key = "electron/dark/1280x800/metal/hints/rail-terminal";
+  const entry = reviewed.samples[key];
+  const variants = reviewedVariants(entry);
+  assert.equal(variants.length, 2);
+  const scan = {
+    status: 2,
+    strict: { status: 0 },
+    review: { status: 0 },
+    perceptual: { status: 0, metadata: { sha256: reviewed.uidiff } },
+    perceptualExit: 0,
+    colors: {
+      colorExit: 2,
+      tokens: {
+        status: "DIFF",
+        control_count: entry.controlCount,
+        control_findings: [],
+        color_map: [],
+        findings: entry.colors.map(([hex]) => ({ kind: "TOKEN_DRIFT", ref_hex: hex })),
+      },
+    },
+  };
+  for (const variant of variants) {
+    const matched = matchRankReview(reviewed, key, scan, { ...variant, patch: reviewed.patch });
+    assert.ok(matched);
+    assert.equal(Object.hasOwn(matched, "alternates"), false);
+  }
+  const [primary, alternate] = variants;
+  assert.equal(
+    matchRankReview(reviewed, key, scan, {
+      ...primary,
+      tokens: alternate.tokens,
+      patch: reviewed.patch,
+    }),
+    null,
+  );
+  assert.equal(
+    matchRankReview(reviewed, key, scan, {
+      ...primary,
+      support: alternate.support,
+      patch: reviewed.patch,
+    }),
+    null,
+  );
+  const alteredCount = structuredClone(scan);
+  alteredCount.colors.tokens.control_count--;
+  assert.equal(
+    matchRankReview(reviewed, key, alteredCount, { ...alternate, patch: reviewed.patch }),
+    null,
+  );
+  const alteredColors = structuredClone(reviewed);
+  alteredColors.samples[key].colors[0][0] = "#101010";
+  assert.equal(
+    matchRankReview(alteredColors, key, scan, { ...alternate, patch: reviewed.patch }),
+    null,
+  );
+  assert.deepEqual(
+    reviewedVariants({
+      ...entry,
+      alternates: [{ ...entry.alternates[0], candidate: "d".repeat(64) }],
+    }),
+    [],
+  );
+  assert.deepEqual(
+    reviewedVariants({
+      ...entry,
+      alternates: [{ ...entry.alternates[0], tokens: "invalid" }],
+    }),
+    [],
+  );
 });

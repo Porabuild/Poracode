@@ -724,6 +724,8 @@ test "compact fold controls, Duo creation and old-host errors keep honest states
 
 test "agent vision dock polls, collapses, opens preview and follows reconnect grace" {
     let m = provide { std.sys.Host } { dh_model(.Desktop, DH_PLAIN_CAPS)? }
+    // Exercise the HTTP polling fallback path when no websocket stream is attached.
+    m.connection.socket = 0
     m.reconcile_vision()
     assert m.connection.take().is_none() && m.vision_deadline()==0
     m.open_thread_info_panel()
@@ -960,6 +962,8 @@ test "a browser reserves the fitted device slot and exposes only current device 
 
 test "agent vision pixels follow the visible thread, advance with each picture and place both slots" {
     let m = provide { std.sys.Host } { dh_model(.Browser, DH_PLAIN_CAPS)? }
+    // Exercise the HTTP polling fallback path when no websocket stream is attached.
+    m.connection.socket = 0
     m.open_thread_info_panel()
     let h = hero.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
     h.redraw()

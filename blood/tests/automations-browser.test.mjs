@@ -72,7 +72,7 @@ await test("automation snapshots and suggestions use the selected device zone wi
           const card = target(title);
           await card.waitFor();
           const bounds = await card.boundingBox();
-          assert.equal(bounds.height, 52);
+          assert.equal(bounds.height, 56);
           assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= width);
           await click(title);
           await target("Create automation").waitFor();

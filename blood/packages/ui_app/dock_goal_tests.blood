@@ -73,6 +73,9 @@ test "offers edit, pause, resume, and clear controls and restores error feedback
     assert h.click("$card/header/actions/resume/action")
     let found: Option<protocol.Request> = .None
     while h.model.connection.take() is .Some(next) {
+        if next.operation == "send" && protocol.required(std.json.Cursor.new(next.body), "type")? == "agent-vision-watch" {
+            continue
+        }
         if next.operation == "thread-agent-vision" {
             assert next.body.is_empty()
             assert h.model.connection.accept(next, 200, "null", "")

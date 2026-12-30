@@ -282,6 +282,17 @@ priv fn receive_terminal_frame(mut socket: transport_native.Socket, timeout_ms: 
     .Some(move data)
 }
 
+priv fn flush_test_preferences(mut model: ui_app.Model, control: std.sync.Mutex<Option<transport_native.Stream>>)
+    needs { transport_native.Network, std.sys.Clock }
+    fails { Startup, std.Malformed } {
+    if model.prefs.outgoing.is_empty() { return }
+    let revision=model.prefs.revision
+    let change=model.prefs.take()
+    let reply=update_preferences(control,revision,change)
+    model.device_result(reply.serial,reply.status==200,reply.data)
+    if model.prefs.failed || model.prefs.pending {fail .IPC}
+}
+
 pub fn run_workspace(mut model: ui_app.Model, lease: u32, backend: u32,base:str,control:std.sync.Mutex<Option<transport_native.Stream>>) -> u8
     needs { transport_native.Network, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, Installation, ui.WindowHost, Wake, Notifier, FontInventory, LocalListeners, Microphone, std.tasks.Tasks }
     fails { Startup, transport_native.Failure, std.Malformed, std.sys.IoError } {
@@ -292,6 +303,15 @@ pub fn run_workspace(mut model: ui_app.Model, lease: u32, backend: u32,base:str,
             else if options.scene=="settings-mcp" && model.managed {"settings-mcp"} else {""}
         let socket = synchronize(mut model, thread, panel)?
         defer { transport_native.Socket.close(move socket) }
+        // Capture is read-only except scripted interaction with the
+        // isolated credential vault in the managed lifecycle test.
+        let test_script=model.managed && !model.remote_session && options.scene!="remote" &&
+            !options.script.is_empty() && std.sys.Env.var("PORACODE_MOCK_AGENTS")==.Some("1") &&
+            std.sys.Env.var("PORACODE_CREDSTORE_TEST_VAULT_DIR").is_some()
+        if test_script && !model.prefs.outgoing.is_empty() {
+            flush_test_preferences(mut model, control)?
+            model.reconcile()
+        }
         // An offscreen workspace has no device pool. Complete the same
         // device-local inventory request before taking a terminal snapshot.
         if panel=="settings-terminal" && model.terminal_prefs.fonts.loading {
@@ -320,21 +340,13 @@ pub fn run_workspace(mut model: ui_app.Model, lease: u32, backend: u32,base:str,
             return capture_set(model, bytes.to_str()?)?
         }
         let status=hero.capture.run<ui_app.Model, ui_app.Msg>("Poracode", hero.capture.Size { width: 1440, height: 900 }, options, mut model)
-        // Capture is read-only except scripted interaction with the
-        // isolated credential vault in the managed lifecycle test.
-        let test_change=status==0 && model.managed && !model.remote_session && options.scene!="remote" &&
-            !options.script.is_empty() && std.sys.Env.var("PORACODE_MOCK_AGENTS")==.Some("1") &&
-            std.sys.Env.var("PORACODE_CREDSTORE_TEST_VAULT_DIR").is_some()
+        let test_change=status==0 && test_script
         if test_change && options.scene=="settings-mcp" && model.server_page.take_tool_access() is .Some(job) {
             let reply=tool_permissions(control,job)
             if reply.status!=200 || !model.server_page.tool_access_result(job.id,true,reply.data) {fail .IPC}
         }
-        if test_change && !model.prefs.outgoing.is_empty() {
-            let revision=model.prefs.revision
-            let change=model.prefs.take()
-            let reply=update_preferences(control,revision,change)
-            model.device_result(reply.serial,reply.status==200,reply.data)
-            if model.prefs.failed || model.prefs.pending {fail .IPC}
+        if test_change {
+            flush_test_preferences(mut model, control)?
         }
         return status
     }

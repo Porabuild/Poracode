@@ -34,7 +34,7 @@ async function sample(page) {
     scale: "css",
   });
   const data = await sharp(bytes).removeAlpha().raw().toBuffer();
-  return [10, 303, 488].map((x) => [...data.subarray(x * 3, x * 3 + 3)]);
+  return [10, 260, 303, 488].map((x) => [...data.subarray(x * 3, x * 3 + 3)]);
 }
 
 function dimmed(before, after, opacity) {
@@ -92,9 +92,10 @@ for (const theme of ["light", "dark"]) {
           await field.fill(repository);
           await registerFolder(page, repository, () => press(page, "Add Project"));
           const draft = await sample(page);
-          await press(page, "Git");
+          await press(page, "Review changes");
           await page.getByRole("button", { name: filename, exact: true }).first().waitFor();
-          dimmed(draft, await sample(page), 0.5);
+          const drawer = await sample(page);
+          dimmed([draft[0], draft[2], draft[3]], [drawer[0], drawer[2], drawer[3]], 0.5);
           await page.keyboard.press("Escape");
           await page
             .getByRole("button", { name: filename, exact: true })

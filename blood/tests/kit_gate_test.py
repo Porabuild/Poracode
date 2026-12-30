@@ -187,16 +187,23 @@ class KitGateTest(unittest.TestCase):
         for key,row in manifest["samples"].items():
             folder,slot=key.split("/hints/")
             context="kit-chrome/main/"+folder
-            proof={"key":key,"originalExit":2,"patch":manifest["patch"],**row}
             cli=manifest["uidiff"]
-            kit.verified_swatch_rank(proof,context,slot,2,cli)
-            for change in ({"originalExit":0},{"reference":"different"},{"patch":"stale"},{"correctedExit":2}):
-                with self.assertRaises(ValueError):
-                    kit.verified_swatch_rank({**proof,**change},context,slot,2,cli)
-            for args in [(context,"other",2,cli),(context,slot,3,cli),
-                         (context,slot,2,"new"),(context.replace("main","icons"),slot,2,cli)]:
-                with self.assertRaises(ValueError):
-                    kit.verified_swatch_rank(proof,*args)
+            for variant in kit.reviewed_swatch_variants(row):
+                proof={"key":key,"originalExit":2,"patch":manifest["patch"],**variant}
+                kit.verified_swatch_rank(proof,context,slot,2,cli)
+                for change in ({"originalExit":0},{"reference":"different"},{"patch":"stale"},{"correctedExit":2}):
+                    with self.assertRaises(ValueError):
+                        kit.verified_swatch_rank({**proof,**change},context,slot,2,cli)
+                for args in [(context,"other",2,cli),(context,slot,3,cli),
+                             (context,slot,2,"new"),(context.replace("main","icons"),slot,2,cli)]:
+                    with self.assertRaises(ValueError):
+                        kit.verified_swatch_rank(proof,*args)
+        sample=next(iter(manifest["samples"].values()))
+        bad_alt={"reference":"a"*64,"tokens":"b"*64,"support":"c"*64}
+        with self.assertRaises(ValueError):
+            kit.reviewed_swatch_variants({**sample,"alternates":[{**bad_alt,"candidate":"d"*64}]})
+        with self.assertRaises(ValueError):
+            kit.reviewed_swatch_variants({**sample,"alternates":[{**bad_alt,"tokens":"not-a-hash"}]})
 
     def test_only_two_webgpu_frosted_frames_can_repeat_with_quantization_noise(self):
         item=kit.read(kit.ROOT/"tests/kit/reviewed-hint-column.json")

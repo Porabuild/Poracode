@@ -70,11 +70,38 @@ export async function recordSupport(files, dir, tokens) {
   await writeFile(name, JSON.stringify(images, null, 2) + "\n");
 }
 
+export function reviewedVariants(entry) {
+  if (!entry) return [];
+  const { alternates, ...base } = entry;
+  if (alternates === undefined) return [base];
+  if (!Array.isArray(alternates)) return [];
+  const valid = [];
+  for (const alt of alternates) {
+    if (!alt || typeof alt !== "object" || Array.isArray(alt)) return [];
+    const keys = Object.keys(alt).sort();
+    if (
+      keys.length !== 3 ||
+      keys[0] !== "reference" ||
+      keys[1] !== "support" ||
+      keys[2] !== "tokens"
+    )
+      return [];
+    if (!keys.every((k) => typeof alt[k] === "string" && /^[a-f0-9]{64}$/u.test(alt[k]))) return [];
+    valid.push({ ...base, ...alt });
+  }
+  return [base, ...valid];
+}
+
 // UPSTREAM(uidiff/swatch-search): require the exact reviewed tooltip pair and its independent full-histogram result.
 // The installed CLI always runs first. No primary kit frame, control,
 // background, contrast or geometry finding can be cleared here.
 export function matchRankReview(review, key, report, hashes, replay = null) {
-  const entry = review.samples[key];
+  const variants = reviewedVariants(review.samples[key]);
+  const entry = variants.find(
+    (variant) =>
+      variant.reference === hashes.reference &&
+      (replay || (variant.tokens === hashes.tokens && variant.support === hashes.support)),
+  );
   const { tokens } = report.colors;
   if (
     !entry ||
@@ -164,7 +191,9 @@ export async function reviewHintPalette(job, slot, files, dir, report) {
     support: await digest(join(dir, "swatch-support.json")),
     patch: await digest(new URL("../../upstream/uidiff/009-swatch-search.patch", import.meta.url)),
   };
-  const entry = review.samples[key];
+  const variants = reviewedVariants(review.samples[key]);
+  const entry = variants.find((v) => v.reference === hashes.reference) ?? variants[0];
+  if (!entry) return null;
   const replay =
     hashes.candidate === entry.candidate ? null : await replayFrame(key, entry.candidate, files[1]);
   if (replay) {

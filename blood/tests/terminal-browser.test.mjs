@@ -87,7 +87,7 @@ await test("Wasm opens a real shell, accepts focused keys and returns an ACK bef
       // The panel starts at its measured size. Change both axes so the
       // host must process a real resize after the initial snapshot.
       const resize = page.waitForResponse((r) => r.url().endsWith("/terminal/resize"));
-      const viewport = { width: 1120, height: 704 };
+      const viewport = { width: 1120, height: 520 };
       await page.setViewportSize(viewport);
       const resized = await resize;
       assert.equal(resized.status(), 200);

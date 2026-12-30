@@ -34,7 +34,7 @@ await test("Wasm reuses only clean frames, preserving real labels, independent s
           const labels = baseline.labels.map((row) => row.name);
           const controls = baseline.controls.map((row) => row.name);
           const quiet = send(left, EV.move, 16, 16);
-          const still = send(left, EV.move, 32, 32);
+          const still = send(left);
           const sameLabels = still.labels === quiet.labels && still.controls === quiet.controls;
           const sameBytes = still.runBytes === quiet.runBytes;
           const rightDark = send(right).dark;

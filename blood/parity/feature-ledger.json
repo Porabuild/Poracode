@@ -1662,7 +1662,7 @@
       "id": "http:provider-usage",
       "method": "GET",
       "path": "/api/provider-usage",
-      "status": "partial",
+      "status": "verified",
       "proofs": ["reported-usage"]
     },
     {
@@ -1739,7 +1739,7 @@
       "id": "http:settings-read",
       "method": "GET",
       "path": "/api/settings",
-      "status": "partial",
+      "status": "verified",
       "proofs": [
         "helper-settings",
         "preference-transport",
@@ -1751,7 +1751,7 @@
       "id": "http:settings-write",
       "method": "POST",
       "path": "/api/settings",
-      "status": "partial",
+      "status": "verified",
       "proofs": [
         "helper-settings",
         "preference-transport",
@@ -3404,7 +3404,7 @@
       "source": "src/renderer/pwa/BrowserRuntimeServices.tsx",
       "digest": "f55fd04b6b0980f63ef9f2007cb3c41afded107db8a0d382a53966ac7727a0a7",
       "exports": ["BrowserRuntimeServices"],
-      "status": "partial",
+      "status": "verified",
       "proofs": ["pwa-lifecycle"]
     },
     {
@@ -3472,7 +3472,7 @@
       "source": "src/renderer/pwa/push/pushThreadDeepLink.ts",
       "digest": "747d8d679d08bf5b2a2d3b3dff2d0045a6ac47fb20765e96edcfaea4e516c373",
       "exports": ["openPushThreadTarget", "parsePushThreadPath", "usePushThreadDeepLink"],
-      "status": "partial",
+      "status": "verified",
       "proofs": ["pwa-target-scope"]
     },
     {
@@ -3504,7 +3504,7 @@
       "source": "src/renderer/pwa/remoteSessionTransport.ts",
       "digest": "7e60222ca46cc76b26a2a9edea7cb1a9ea125e8b8baa81b5ac82b1adb39abf53",
       "exports": ["createBackgroundRemoteClient"],
-      "status": "partial",
+      "status": "verified",
       "proofs": ["pwa-lifecycle"]
     },
     {

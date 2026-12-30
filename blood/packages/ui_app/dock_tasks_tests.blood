@@ -66,6 +66,9 @@ test "hides active background tasks while keeping the recovery bubble and stops 
     assert h.click("$card/list/active/#0/summary/stop/action")
     let found: Option<protocol.Request> = .None
     while h.model.connection.take() is .Some(next) {
+        if next.operation == "send" && protocol.required(std.json.Cursor.new(next.body), "type")? == "agent-vision-watch" {
+            continue
+        }
         if next.operation == "thread-agent-vision" {
             assert next.body.is_empty()
             assert h.model.connection.accept(next, 200, "null", "")

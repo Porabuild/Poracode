@@ -46,7 +46,15 @@ await test("device controls persist across restart, follow storage events and pr
       (k) => JSON.parse(localStorage.getItem(k)).guiChatFontSize === 14,
       key,
     );
-    assert.deepEqual(await stored(), {
+    const { workspaces, ...saved } = await stored();
+    assert.deepEqual(
+      workspaces.map((w) => [w.name, w.icon]),
+      [
+        ["Work", "briefcase"],
+        ["Side Hustle", "rocket"],
+      ],
+    );
+    assert.deepEqual(saved, {
       chatWidth: "wide",
       unknownFuture: { a: 42 },
       codeWordWrap: true,
@@ -302,7 +310,7 @@ await test("device appearance imports an editable copy, exports versioned JSON, 
     const cache = await page.evaluate(() =>
       JSON.parse(localStorage.getItem("poracode.web-blood.boot.v1")),
     );
-    assert.deepEqual(cache, { dark: true, bg: theme.dark.bg });
+    assert.deepEqual(cache, { dark: true, compact: false, bg: theme.dark.bg });
     assert.equal(await target("Theme name", "textbox").count(), 0);
     assert.equal(await page.locator("body > input[type=file]").count(), 0);
   });

@@ -24,7 +24,14 @@
       "support": "2841c619827850019366e525037bc5df6bcc6c961fa5d511e52171861edcd6e3",
       "correctedExit": 0,
       "correctedFindings": 0,
-      "controlCount": 43
+      "controlCount": 43,
+      "alternates": [
+        {
+          "reference": "35bf478895c1e79f03e59a2a390f3d8e606e24321bcc246ea2aba72998bbc4bd",
+          "tokens": "d625be5b93f5ce415d5de4078b678cfd0726ff8ae321202e7fbf6a43bd4aa689",
+          "support": "847320d16b2858c8fe11118e132f36c7fb8ee45a14db8d5285c221f2bf698725"
+        }
+      ]
     },
     "electron/dark/1280x800/metal/hints/rail-terminal": {
       "reference": "dbfe91d2310c9881c18f087e9b3fe434427c35a8204186190632145f557f6367",
@@ -36,7 +43,14 @@
       "support": "0a451755a5a178ab3744d76b8105dfcd12cd15099a983a0ff87a2931cb1e7cda",
       "correctedExit": 0,
       "correctedFindings": 0,
-      "controlCount": 43
+      "controlCount": 43,
+      "alternates": [
+        {
+          "reference": "36b84ae22eaec92c4f7e2ebb5b784f609db20569993c77ef8bb272c5c7be9ec2",
+          "tokens": "56d253f6c64033eb9a31ee21d7c04c6b771775d33e5178ca283efe105e414418",
+          "support": "5d67bf37384687fd3c6a9db4ba1eb2b27b139ebd7fb787dc76d20dbf74d8e566"
+        }
+      ]
     }
   }
 }

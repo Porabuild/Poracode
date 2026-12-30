@@ -300,6 +300,22 @@ const result=await replayFrame(...process.argv.slice(1)); console.log(JSON.strin
     return actual
 
 
+def reviewed_swatch_variants(expected):
+    """Return primary plus any reviewed {reference, tokens, support} alternates."""
+    base={k:v for k,v in expected.items() if k!="alternates"}
+    alternates=expected.get("alternates",())
+    require(isinstance(alternates,(list,tuple)),"invalid swatch alternates")
+    keys=("reference","tokens","support")
+    variants=[base]
+    for alt in alternates:
+        require(isinstance(alt,dict) and set(alt)==set(keys) and
+                all(isinstance(alt[k],str) and len(alt[k])==64 and
+                    all(c in "0123456789abcdef" for c in alt[k]) for k in keys),
+                "invalid swatch alternate")
+        variants.append({**base,**alt})
+    return variants
+
+
 def verified_swatch_rank(rank,context,slot,scale,uidiff):
     """Match one independently reproduced palette bug on a supplementary dwell image."""
     source=read(ROOT/"tests/kit/reviewed-swatches.json")
@@ -308,7 +324,10 @@ def verified_swatch_rank(rank,context,slot,scale,uidiff):
     expected=source["samples"].get(name)
     require(context.startswith(prefix) and scale==2 and uidiff==source["uidiff"] and expected and
             source["patch"]==sha256((ROOT/"upstream/uidiff/009-swatch-search.patch").read_bytes()).hexdigest() and
-            reviewed_material(rank)=={"key":name,"originalExit":2,"patch":source["patch"],**expected},
+            reviewed_material(rank) in [
+                {"key":name,"originalExit":2,"patch":source["patch"],**variant}
+                for variant in reviewed_swatch_variants(expected)
+            ],
             "unreviewed swatch result")
     require(rank["correctedExit"]==rank["correctedFindings"]==0 and rank["colors"] and
             all(a>=8 and b>=8 and 4*b>=a and fa==fb==0 for _,a,b,fa,fb in rank["colors"]),

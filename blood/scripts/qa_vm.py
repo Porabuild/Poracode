@@ -14,6 +14,7 @@ import shutil
 import secrets
 import signal
 import subprocess
+import time
 
 
 def inventory():
@@ -58,7 +59,13 @@ def discard(machine, name):
         run("stop", machine)
     if state() != "stopped":
         raise RuntimeError(f"Failed to shut down QA clone {machine}")
-    run("delete", machine)
+    for attempt in range(1, 11):
+        res = subprocess.run(["swiftvm", "delete", machine], capture_output=True, text=True)
+        if res.returncode == 0 or state() is None:
+            break
+        if attempt == 10:
+            raise RuntimeError(f"Failed to delete QA clone {machine}: {res.stderr.strip()}")
+        time.sleep(2)
     if state() is not None:
         raise RuntimeError(f"Failed to remove QA clone {machine}")
     remove_trashed_bundle(machine, name, Path.home() / ".Trash")

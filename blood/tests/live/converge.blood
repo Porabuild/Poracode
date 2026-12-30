@@ -63,6 +63,12 @@ priv fn converge(input: std.json.Cursor) needs { transport_native.Network, std.s
     if !both(s, local, remote) || s.socket != first { fail Check { step: "did not converge live" } }
     let epoch = s.epoch
     s.message(epoch, first, "{\"type\":\"resync-required\",\"reason\":\"missed_event\",\"seq\":0}")?
+    if !s.awaiting_baseline() { fail Check { step: "resync did not fence baseline" } }
+    let .Some(fresh) = s.take() else { fail Check { step: "missing resync snapshot" } }
+    if fresh.operation != "shell-snapshot" { fail Check { step: "unexpected resync request" } }
+    exchange(mut s, fresh)?
+    if s.awaiting_baseline() || !both(s, local, remote) || s.socket != first { fail Check { step: "in-place resync failed" } }
+    s.reconnect(true)?
     let replacement = open_live(mut s)?
     defer { transport_native.Socket.close(move replacement) }
     if s.socket == first || s.epoch == epoch || !both(s, local, remote) { fail Check { step: "did not recover" } }
