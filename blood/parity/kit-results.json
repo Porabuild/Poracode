@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "inputs": "24a75eb67c4cf0777335fcf420ba82445ed6c58a416f7c2cc1ef8d778ba1e720",
+  "inputs": "b818e5df4663b700b7bf95b27f7a5e6462ae1b84663184e5f0c2ee30592f78bb",
   "comparisons": [
     {
       "key": "kit-tokens/main/electron/dark/1280x800/metal",
@@ -2272,13 +2272,13 @@
             "key": "electron/dark/1280x800/metal/hints/rail-terminal",
             "originalExit": 2,
             "patch": "49ba54d6ff0aa7100697747a4f9811de3d14b3388ca046006b63fdc90368b3f5",
-            "reference": "dbfe91d2310c9881c18f087e9b3fe434427c35a8204186190632145f557f6367",
+            "reference": "36b84ae22eaec92c4f7e2ebb5b784f609db20569993c77ef8bb272c5c7be9ec2",
             "candidate": "4ed41422ae7dc572b4e3dcf9884651a94a83f9134299708fa57848b00aab5fc2",
             "referenceControlTree": "333d954fb6ef58168ce5d6209ba40598e6c676b581f28fe516ec6add28c2a8fc",
             "candidateControlTree": "946c95693d92ea936d5c7103b1b47144f2186ffdaae0be7e3d8a1378bf7b3526",
             "colors": [["#63656a", 901, 478, 0, 0]],
-            "tokens": "7a147a01a98176f54681d498fa9dbc960c68c9091dd795e934f618ecd6cd6c88",
-            "support": "0a451755a5a178ab3744d76b8105dfcd12cd15099a983a0ff87a2931cb1e7cda",
+            "tokens": "56d253f6c64033eb9a31ee21d7c04c6b771775d33e5178ca283efe105e414418",
+            "support": "5d67bf37384687fd3c6a9db4ba1eb2b27b139ebd7fb787dc76d20dbf74d8e566",
             "correctedExit": 0,
             "correctedFindings": 0,
             "controlCount": 43
@@ -3161,7 +3161,7 @@
             [18, 18, 22],
             [18, 18, 22]
           ],
-          "iou": 0.9994883231415335,
+          "iou": 0.9994883241804726,
           "passed": true,
           "material": true,
           "colorExit": 0,
@@ -3174,7 +3174,7 @@
             [18, 18, 22],
             [18, 18, 22]
           ],
-          "iou": 0.9994944986976744,
+          "iou": 0.9994944993818276,
           "passed": true,
           "material": true,
           "colorExit": 0,
@@ -3182,7 +3182,7 @@
         },
         {
           "label": "New thread",
-          "ink": [1787, 1771],
+          "ink": [1787, 1770],
           "tints": [
             [18, 18, 23],
             [19, 19, 23]
@@ -3207,10 +3207,10 @@
             "correctedFindings": 0,
             "controlCount": 41,
             "replay": {
-              "candidate": "db53ab562f508a95296fdb6fed8ca93a271eee875fd906e63e8507ebeb3d5766",
-              "pixels": 129,
-              "tokens": "d4c8a645c470ce0ba268e5a2872f7a7ea7b0e39ebbb5928ace071a600589c687",
-              "support": "936070a021e5919137ed572aae252b909f153c032d64b06580823942b37bc1a7"
+              "candidate": "4837b15d850091625d0a1f3c894f227fb206ffa41898f4716e140fccf6b35c64",
+              "pixels": 3009,
+              "tokens": "da844926a5c470463a2bfc063ae4685e75f4e3f09b1aa41cf3c761f586fdfb1b",
+              "support": "cacd035eaa1240f6f97f9b6af0664832f6d06f915d2fc0f16bb6a39ad0f846ab"
             }
           }
         },
@@ -3221,7 +3221,7 @@
             [18, 18, 22],
             [18, 18, 22]
           ],
-          "iou": 0.999476293484049,
+          "iou": 0.999475617215453,
           "passed": true,
           "material": true,
           "colorExit": 0,
@@ -3232,7 +3232,7 @@
           "ink": [2185, 2202],
           "tints": [
             [18, 18, 22],
-            [18, 18, 22]
+            [18, 18, 23]
           ],
           "iou": 0.9994806833100125,
           "passed": true,
@@ -3247,7 +3247,7 @@
             [18, 18, 22],
             [18, 18, 22]
           ],
-          "iou": 0.9994814621015552,
+          "iou": 0.9994814635001551,
           "passed": true,
           "material": true,
           "colorExit": 0,
@@ -3597,34 +3597,11 @@
             [250, 251, 252],
             [250, 251, 252]
           ],
-          "iou": 0.9994156018725118,
+          "iou": 0.9994135600359448,
           "passed": true,
           "material": true,
           "colorExit": 0,
-          "strictExit": 2,
-          "column": {
-            "key": "kit-chrome/main/desktop-pwa/light/1280x800/webgpu/hints/rail-home",
-            "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
-            "reference": "fbe1064758ad4eca1e144dfac7aa7374bf6941984b230fd56da71b4bd342bdab",
-            "candidate": "20c02a5d49614aa5231e840644be45f70e7baccb618ebadaa13e44d171db2b5c",
-            "referenceControlTree": "3356f02f0a35dde8471699e0ca62ec866e1cb1e37098dd9fbb9510381218b381",
-            "candidateControlTree": "41317ead729294c7d1f8f002662c46f37be2be1b3b290c99b55edb78304c73f8",
-            "rect": [43, 12, 48.3125, 32],
-            "profile": "strict-ui",
-            "strictExit": 2,
-            "box": {
-              "kind": "MISSING",
-              "x": 182,
-              "y": 61,
-              "w": 1,
-              "h": 11,
-              "diff_px": 11,
-              "ref_px": 11,
-              "after_px": 0,
-              "max_delta": 9
-            },
-            "reason": "The Home tooltip has identical bounds on both clients. Its fractional right edge blends into the shadow on WebGPU. The single antialiased column differs by at most nine channel steps. The label and every control are present."
-          }
+          "strictExit": 0
         },
         {
           "label": "rail-search",
@@ -3633,7 +3610,7 @@
             [251, 252, 253],
             [251, 252, 253]
           ],
-          "iou": 0.9993689472082157,
+          "iou": 0.9993736737812285,
           "passed": true,
           "material": true,
           "colorExit": 0,
@@ -3641,12 +3618,12 @@
         },
         {
           "label": "rail-browser",
-          "ink": [1203, 1189],
+          "ink": [1203, 1184],
           "tints": [
             [251, 252, 253],
-            [250, 251, 252]
+            [250, 251, 253]
           ],
-          "iou": 0.9993775890098456,
+          "iou": 0.9993768977219218,
           "passed": true,
           "material": true,
           "colorExit": 0,
@@ -3654,12 +3631,12 @@
         },
         {
           "label": "New thread",
-          "ink": [6188, 6188],
+          "ink": [6188, 6191],
           "tints": [
             [250, 251, 252],
             [250, 251, 252]
           ],
-          "iou": 0.9993391997634888,
+          "iou": 0.9993412184623526,
           "passed": true,
           "material": true,
           "colorExit": 0,
@@ -3672,7 +3649,7 @@
             [251, 252, 253],
             [250, 251, 253]
           ],
-          "iou": 0.9993280774658614,
+          "iou": 0.9993253807790807,
           "passed": true,
           "material": true,
           "colorExit": 0,
@@ -3680,12 +3657,12 @@
         },
         {
           "label": "Show sidebar",
-          "ink": [2156, 2138],
+          "ink": [2156, 2136],
           "tints": [
             [250, 251, 253],
             [250, 251, 252]
           ],
-          "iou": 0.9993318789754215,
+          "iou": 0.9993352552099288,
           "passed": true,
           "material": true,
           "colorExit": 0,
@@ -3693,12 +3670,12 @@
         },
         {
           "label": "Send feedback",
-          "ink": [1424, 1436],
+          "ink": [1424, 1420],
           "tints": [
             [251, 252, 253],
             [250, 251, 253]
           ],
-          "iou": 0.9993208182047726,
+          "iou": 0.9993208067411619,
           "passed": true,
           "material": true,
           "colorExit": 0,
@@ -3706,12 +3683,12 @@
         },
         {
           "label": "Collapse footer",
-          "ink": [1305, 1313],
+          "ink": [1305, 1305],
           "tints": [
             [251, 252, 253],
             [251, 252, 253]
           ],
-          "iou": 0.9993149792772795,
+          "iou": 0.9993149695684511,
           "passed": true,
           "material": true,
           "colorExit": 0,
@@ -4061,7 +4038,7 @@
             [18, 18, 22],
             [18, 18, 22]
           ],
-          "iou": 0.9995776097994526,
+          "iou": 0.9995776100853715,
           "passed": true,
           "material": true,
           "colorExit": 0,
@@ -4100,7 +4077,7 @@
             [18, 18, 22],
             [18, 18, 22]
           ],
-          "iou": 0.9995763778547125,
+          "iou": 0.9995763784280527,
           "passed": true,
           "material": true,
           "colorExit": 0,
@@ -4113,7 +4090,7 @@
             [18, 18, 22],
             [18, 18, 22]
           ],
-          "iou": 0.9995771961485675,
+          "iou": 0.9995771964341315,
           "passed": true,
           "material": true,
           "colorExit": 0,
@@ -4139,7 +4116,7 @@
             [18, 18, 22],
             [18, 18, 22]
           ],
-          "iou": 0.9995779973479897,
+          "iou": 0.9995779976324723,
           "passed": true,
           "material": true,
           "colorExit": 0,
@@ -4476,7 +4453,7 @@
             [250, 251, 252],
             [250, 251, 252]
           ],
-          "iou": 0.9996173491847844,
+          "iou": 0.9996153158473616,
           "passed": true,
           "material": true,
           "colorExit": 0,
@@ -4489,7 +4466,7 @@
             [251, 252, 253],
             [251, 252, 253]
           ],
-          "iou": 0.9995605710011961,
+          "iou": 0.9995646195686291,
           "passed": true,
           "material": true,
           "colorExit": 0,
@@ -4502,7 +4479,7 @@
             [251, 252, 253],
             [251, 252, 253]
           ],
-          "iou": 0.9995405608946274,
+          "iou": 0.9995398839424909,
           "passed": true,
           "material": true,
           "colorExit": 0,
@@ -4510,12 +4487,12 @@
         },
         {
           "label": "New thread",
-          "ink": [6188, 6181],
+          "ink": [6188, 6182],
           "tints": [
             [250, 251, 252],
             [250, 251, 252]
           ],
-          "iou": 0.9995334397441819,
+          "iou": 0.9995368132209441,
           "passed": true,
           "material": true,
           "colorExit": 0,
@@ -4528,7 +4505,7 @@
             [251, 252, 253],
             [250, 251, 253]
           ],
-          "iou": 0.9995409594284979,
+          "iou": 0.9995369143938735,
           "passed": true,
           "material": true,
           "colorExit": 0,
@@ -4541,7 +4518,7 @@
             [250, 251, 253],
             [250, 251, 253]
           ],
-          "iou": 0.99955967547203,
+          "iou": 0.9995596745785457,
           "passed": true,
           "material": true,
           "colorExit": 0,
@@ -4554,7 +4531,7 @@
             [251, 252, 253],
             [251, 252, 253]
           ],
-          "iou": 0.9995705050415009,
+          "iou": 0.9995705044614187,
           "passed": true,
           "material": true,
           "colorExit": 0,
@@ -4567,7 +4544,7 @@
             [251, 252, 253],
             [251, 252, 253]
           ],
-          "iou": 0.9995639059981152,
+          "iou": 0.9995639054093282,
           "passed": true,
           "material": true,
           "colorExit": 0,

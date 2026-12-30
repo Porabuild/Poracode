@@ -42,7 +42,7 @@ int main(void) {
     uint8_t grid[31329];
     uint8_t text[128];
     assert(kodaqr_encode(message, msg_len, 4, grid, sizeof(grid)) == 0);
-    assert(kodaqr_scan(grid, 0, 0, text, sizeof(text)) == UINT32_MAX);
+    assert(kodaqr_scan(grid, 0, 0, 0, text, sizeof(text)) == UINT32_MAX);
     for (uint32_t level = 0; level < 4; ++level) {
         memset(grid, 0x7f, sizeof(grid));
         const uint32_t side = kodaqr_encode(message, msg_len, level, grid, 1);

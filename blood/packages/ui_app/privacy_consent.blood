@@ -21,6 +21,26 @@ pub enum PrivacyConsentAction {
     Remount
 }
 
+priv fn privacy_consent_root() -> ui.Id {
+    ui.Id.root().child("surface").child("privacy-consent-prompt").child("place").child("card")
+}
+
+priv fn privacy_consent_has_focus(s: Model) -> bool {
+    let f = s.keys.focus
+    if f.is_none() { return false }
+    let card = privacy_consent_root()
+    let choices = card.child("choices")
+    let actions = card.child("actions")
+    f == card || f == card.child("header").child("close").child("action") ||
+        f == choices.child("analytics").child("toggle").child("action") ||
+        f == choices.child("crash").child("toggle").child("action") ||
+        f == choices.child("native-dumps").child("toggle").child("action") ||
+        f == card.child("doc-link").child("action") ||
+        f == actions.child("decline").child("action") ||
+        f == actions.child("save").child("action") ||
+        f == actions.child("accept").child("action")
+}
+
 priv fn Model.privacy_prompt_context(s: Model) -> state.PrivacyPromptContext {
     state.PrivacyPromptContext {
         welcome_seen: s.welcome_gate.view().welcome_seen
@@ -127,11 +147,12 @@ pub fn privacy_consent_view(s: Model, mut v: ui.View<Msg>) {
                 })
             }) { mut v =>
                 v.describe_live_polite()
-                v.describe_dialog()
                 let card_id = v.scope_id()
                 label_control(mut v, card_id, heading)
-                floating_elevation(s, mut v, false)
-                v.key(.Escape, ui.Mods {}, .PrivacyConsent(.Escape))
+                surface_elevation(s, mut v, s.appearance_ui.css.view().effects.popover)
+                if privacy_consent_has_focus(s) {
+                    v.key(.Escape, ui.Mods {}, .PrivacyConsent(.Escape))
+                }
 
                 v.row("header", ui.Box { w: .Fill, align: .Start, gap: 12.0 }) { mut v =>
                     v.col("copy", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>

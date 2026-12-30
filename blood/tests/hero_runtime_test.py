@@ -53,6 +53,10 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(render.count("passApi.publishFrame("), 1)
         self.assertIn("passApi.publishFrame(split && showShapes && part.localFrost?.length)", render)
         self.assertEqual(render.count("STRIDE.uniforms + 16"), 2)
+        self.assertIn("const frostPunchPipeline = await device.createRenderPipelineAsync(", render)
+        self.assertIn("entryPoint: 'vibrancy_fs'", render)
+        self.assertIn("ovLayer.qPunch = split && showShapes ? frostPunchSlots : null", render)
+        self.assertIn("ctx.globalCompositeOperation = 'destination-out'", render)
         with self.assertRaisesRegex(ValueError, "ABI changed"):
             hero.web_frost_shader("unrecognized shader", build.replace)
 

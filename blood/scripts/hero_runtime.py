@@ -99,18 +99,156 @@ def web_frost_shader(src, replace):
 
 def web_frost_plane(src, replace):
     # FrameUniforms is local to this WebGPU pass. Extend the private uniform
-    # without changing Wasm frame bytes, compiling a second pipeline or
-    # copying a full-size intermediate texture.
+    # without changing Wasm frame bytes or copying a full-size intermediate
+    # texture. Also punch out detached overlay drop shadows inside translucent
+    # rounded frosted panels (matching CSS box-shadow) before drawing the tint.
     for old in ("allocate(STRIDE.uniforms, GPUBufferUsage.UNIFORM)", "new ArrayBuffer(STRIDE.uniforms)"):
         src = replace(src, old, old.replace("STRIDE.uniforms", "STRIDE.uniforms + 16"))
     src = replace(src, "    device.queue.writeBuffer(uniforms, 0, uniformBuf)\n", "")
+    src = replace(src, """  const pipeline = await device.createRenderPipelineAsync({
+    layout: 'auto',
+    vertex: { module, entryPoint: 'quad_vs' },
+    fragment: { module, entryPoint: 'quad_fs', targets: [{ format, blend: { color: over, alpha: over } }] },
+  })""", """  const pipeline = await device.createRenderPipelineAsync({
+    layout: 'auto',
+    vertex: { module, entryPoint: 'quad_vs' },
+    fragment: { module, entryPoint: 'quad_fs', targets: [{ format, blend: { color: over, alpha: over } }] },
+  })
+  const punch = { operation: 'add', srcFactor: 'zero', dstFactor: 'one-minus-src-alpha' }
+  const frostPunchPipeline = await device.createRenderPipelineAsync({
+    layout: 'auto',
+    vertex: { module, entryPoint: 'quad_vs' },
+    fragment: { module, entryPoint: 'vibrancy_fs', targets: [{ format, blend: { color: punch, alpha: punch } }] },
+  })""")
+    src = replace(src, "  let group = bind()", """  let group = bind()
+  const bindPunch = () => device.createBindGroup({
+    layout: frostPunchPipeline.getBindGroupLayout(0),
+    entries: [
+      { binding: BINDING.uniforms, resource: { buffer: uniforms } },
+      { binding: BINDING.quads, resource: { buffer: storage } },
+      { binding: BINDING.clips, resource: { buffer: clips } },
+    ],
+  })
+  let punchGroup = bindPunch()""")
+    src = replace(src, "    if (rebind) group = bind()", "    if (rebind) { group = bind(); punchGroup = bindPunch() }")
+    src = replace(src, """    if (validQuads > 0) {
+      if (part.direct) {
+        device.queue.writeBuffer(storage, 0, frame.quads.buffer, frame.quads.byteOffset, validQuads * STRIDE.quad)
+      } else {
+        const totalBytes = validQuads * STRIDE.quad
+        if (staging.byteLength < totalBytes) {
+          let cap = Math.max(128 * STRIDE.quad, staging.byteLength)
+          while (cap < totalBytes) cap *= 2
+          staging = new Uint8Array(cap)
+        }
+        const data = new DataView(frame.quads.buffer, frame.quads.byteOffset, quadCount * STRIDE.quad)
+        const srcBytes = new Uint8Array(frame.quads.buffer, frame.quads.byteOffset, quadCount * STRIDE.quad)
+        scatterQuadsByBand(data, quadCount, fbClipCount, field, pointerFocus, part, baseFirst, ovFirst, (slot, srcOff) => {
+          staging.set(srcBytes.subarray(srcOff, srcOff + STRIDE.quad), slot * STRIDE.quad)
+        })
+        device.queue.writeBuffer(storage, 0, staging.buffer, 0, totalBytes)
+      }
+    }""", """    let frostPunchSlots = null
+    const wantFrostPunch = !!(part.localFrost?.length)
+    const isLocalFrostPunch = (d, off) => {
+      const flags = d.getUint32(off + QUAD.flags, true)
+      if (!(flags & QUAD_OVERLAY) || !(flags & QUAD_FROST)) return false
+      if (d.getUint32(off + QUAD.kind, true) !== QUAD_KIND.rect) return false
+      const r = decodeHalf(d.getUint16(off + QUAD.radii, true))
+      const frostA = decodeHalf(d.getUint16(off + QUAD.border + 6, true))
+      const fillA = decodeHalf(d.getUint16(off + QUAD.fill + 6, true))
+      return r > 0 && frostA > 0 && fillA > 0 && fillA < 0.999
+    }
+    if (validQuads > 0) {
+      if (part.direct) {
+        device.queue.writeBuffer(storage, 0, frame.quads.buffer, frame.quads.byteOffset, validQuads * STRIDE.quad)
+        if (wantFrostPunch) {
+          const data = new DataView(frame.quads.buffer, frame.quads.byteOffset, validQuads * STRIDE.quad)
+          for (let slot = part.baseCount; slot < validQuads; slot++) {
+            if (isLocalFrostPunch(data, slot * STRIDE.quad)) (frostPunchSlots ??= []).push(slot)
+          }
+        }
+      } else {
+        const totalBytes = validQuads * STRIDE.quad
+        if (staging.byteLength < totalBytes) {
+          let cap = Math.max(128 * STRIDE.quad, staging.byteLength)
+          while (cap < totalBytes) cap *= 2
+          staging = new Uint8Array(cap)
+        }
+        const data = new DataView(frame.quads.buffer, frame.quads.byteOffset, quadCount * STRIDE.quad)
+        const srcBytes = new Uint8Array(frame.quads.buffer, frame.quads.byteOffset, quadCount * STRIDE.quad)
+        scatterQuadsByBand(data, quadCount, fbClipCount, field, pointerFocus, part, baseFirst, ovFirst, (slot, srcOff) => {
+          staging.set(srcBytes.subarray(srcOff, srcOff + STRIDE.quad), slot * STRIDE.quad)
+          if (wantFrostPunch && isLocalFrostPunch(data, srcOff)) (frostPunchSlots ??= []).push(slot)
+        })
+        if (frostPunchSlots && frostPunchSlots.length > 1) frostPunchSlots.sort((a, b) => a - b)
+        device.queue.writeBuffer(storage, 0, staging.buffer, 0, totalBytes)
+      }
+    }""")
+    src = replace(src,
+                  "    return { part, baseFirst, ovFirst, strokePart, strokeBaseFirst, strokeOvFirst, triPart, triBaseFirst, triOvFirst }",
+                  "    return { part, baseFirst, ovFirst, frostPunchSlots, strokePart, strokeBaseFirst, strokeOvFirst, triPart, triBaseFirst, triOvFirst }")
+    src = replace(src,
+                  "        const { part, baseFirst, ovFirst, strokePart, strokeBaseFirst, strokeOvFirst, triPart, triBaseFirst, triOvFirst } = prep",
+                  "        const { part, baseFirst, ovFirst, frostPunchSlots, strokePart, strokeBaseFirst, strokeOvFirst, triPart, triBaseFirst, triOvFirst } = prep")
+    src = replace(src, """        pass.setPipeline(pending.kind === 'quad' ? pipeline : pending.kind === 'tri' ? triPipeline : strokePipeline)
+        pass.setBindGroup(0, pending.kind === 'quad' ? group : pending.kind === 'tri' ? triGroup : strokeGroup)""", """        pass.setPipeline(pending.kind === 'quad' ? pipeline : pending.kind === 'punch' ? frostPunchPipeline : pending.kind === 'tri' ? triPipeline : strokePipeline)
+        pass.setBindGroup(0, pending.kind === 'quad' ? group : pending.kind === 'punch' ? punchGroup : pending.kind === 'tri' ? triGroup : strokeGroup)""")
+    src = replace(src, """        const qn = bandCount(layer.qCounts, layer.qTotal, b)
+        if (qn > 0) queue('quad', layer.qFirst ? layer.qFirst[b] : layer.qBase, qn)""", """        const qn = bandCount(layer.qCounts, layer.qTotal, b)
+        if (qn > 0) {
+          const qStart = layer.qFirst ? layer.qFirst[b] : layer.qBase
+          const qPunch = layer.qPunch
+          if (qPunch && qPunch.length) {
+            let cur = qStart
+            const qEnd = qStart + qn
+            for (let i = 0; i < qPunch.length; i++) {
+              const slot = qPunch[i]
+              if (slot < qStart) continue
+              if (slot >= qEnd) break
+              if (slot > cur) queue('quad', cur, slot - cur)
+              queue('punch', slot, 1)
+              queue('quad', slot, 1)
+              cur = slot + 1
+            }
+            if (cur < qEnd) queue('quad', cur, qEnd - cur)
+          } else {
+            queue('quad', qStart, qn)
+          }
+        }""")
     src = replace(src, "  return { prepare, encodeLayers, submitLayers, frost, destroy }", """  const publishFrame = splitFrost => {
     uniformU32[4] = splitFrost ? 1 : 0
     device.queue.writeBuffer(uniforms, 0, uniformBuf)
   }
   return { prepare, publishFrame, encodeLayers, submitLayers, frost, destroy }""")
-    return replace(src, "        const split = !!(wantSplit && activeOvGpu)", """        const split = !!(wantSplit && activeOvGpu)
+    src = replace(src, "        const split = !!(wantSplit && activeOvGpu)", """        const split = !!(wantSplit && activeOvGpu)
+        ovLayer.qPunch = split && showShapes ? frostPunchSlots : null
         passApi.publishFrame(split && showShapes && part.localFrost?.length)""")
+    src = replace(src,
+                  "function createQuadPainter(ctx, frame, data, fbClipCount, field, pointerFocus, scale) {",
+                  "function createQuadPainter(ctx, frame, data, fbClipCount, field, pointerFocus, scale, splitFrost = false) {")
+    src = replace(src,
+                  "const drawQuad = qTotal ? createQuadPainter(target, frame, data, fbClipCount, field, pointerFocus, scale) : null",
+                  "const drawQuad = qTotal ? createQuadPainter(target, frame, data, fbClipCount, field, pointerFocus, scale, !!(ovCtx && wantOverlay && !strength && part.localFrost?.length)) : null")
+    return replace(src, """      } else if (!hasShadow) {
+        ctx.fill()
+      }""", """      } else if (!hasShadow) {
+        if (splitFrost && (flags & QUAD_OVERLAY) && (flags & QUAD_FROST) && kind === QUAD_KIND.rect &&
+            radii[0] > 0 && finiteNonNeg(half(p + QUAD.border + 6)) > 0) {
+          const frostFillA = finiteNonNeg(half(p + QUAD.fill + 6))
+          if (frostFillA > 0 && frostFillA < 0.999) {
+            ctx.save()
+            try {
+              ctx.globalCompositeOperation = 'destination-out'
+              ctx.fillStyle = '#000'
+              ctx.fill()
+            } finally {
+              ctx.restore()
+            }
+          }
+        }
+        ctx.fill()
+      }""")
 
 
 # UPSTREAM(bloodheroui/canvas-scrim): render preserves the authored alpha on separate WebGPU and Canvas overlay planes.

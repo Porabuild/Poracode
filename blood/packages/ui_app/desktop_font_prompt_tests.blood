@@ -20,7 +20,8 @@ test "desktop font prompt asks without blocking the app and opens terminal setti
     let h = hero.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
     h.redraw()
     let card = "surface/desktop-font-prompt/place/card"
-    assert h.find(card).is_some()
+    let .Some(card_rect) = h.find(card) else { assert false; return }
+    assert card_rect.x > 640.0 && card_rect.y > 400.0
     assert h.speak("$card/header/copy/heading").contains("Use desktop fonts?")
     // Background workspace remains unblocked and focus is not stolen.
     let .Some(overlay_node) = h.scene.slab.v.decl.find(hero.scene.id("surface/desktop-font-prompt")) else {
@@ -29,6 +30,10 @@ test "desktop font prompt asks without blocking the app and opens terminal setti
     let style_ix = h.scene.slab.v.decl.style[overlay_node.to_u64()].to_u64()
     assert !h.scene.slab.v.decl.styles[style_ix].blocks_input
     assert h.model.keys.focus.is_none()
+    // Escape outside the non-modal card must not steal keys from drawers/modals.
+    h.key(.Escape)
+    h.redraw()
+    assert h.find(card).is_some()
 
     assert h.click("$card/actions/accept/action")
     h.redraw()

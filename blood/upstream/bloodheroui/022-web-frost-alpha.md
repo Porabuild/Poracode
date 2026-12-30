@@ -14,7 +14,7 @@ Draw a light rounded panel with `frost:1.0`, translucent overlay fill and no bor
 
 ## Proposed fix
 
-Apply the [adapter proposal](022-web-frost-alpha.patch) after [local frost](021-local-frost.md). Pass the actual plane choice to the GPU through a private browser uniform. For a frosted overlay rectangle, convert the straight tint to sRGB, multiply by opacity and coverage, then decode once before the target encodes. The shadow has opacity and no color. This keeps the original draw order, texture count, frame ABI and single uniform upload. Native, unsplit, full-screen and ordinary opaque fills remain unchanged.
+Apply the [adapter proposal](022-web-frost-alpha.patch) after [local frost](021-local-frost.md). Pass the actual plane choice to the GPU through a private browser uniform. For a frosted overlay rectangle, convert the straight tint to sRGB, multiply by opacity and coverage, then decode once before the target encodes. When a detached drop-shadow caster draws behind a translucent rounded frosted overlay on the split overlay plane, punch out the destination inside the rounded rectangle first (WebGPU `vibrancy_fs` with `zero / one-minus-src-alpha`, Canvas 2D `destination-out`) so interior shadow alpha cannot bleed into the translucent tint and darken it (matching CSS `box-shadow`). This keeps the original draw order, texture count, frame ABI and single uniform upload. Native, unsplit, full-screen and ordinary opaque fills remain unchanged.
 
 ## Poracode workarounds
 

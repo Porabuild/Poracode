@@ -19,6 +19,15 @@ priv fn desktop_font_prompt_root() -> ui.Id {
     ui.Id.root().child("surface").child("desktop-font-prompt").child("place").child("card")
 }
 
+priv fn desktop_font_prompt_has_focus(s: Model) -> bool {
+    let f = s.keys.focus
+    if f.is_none() { return false }
+    let card = desktop_font_prompt_root()
+    f == card || f == card.child("header").child("close").child("action") ||
+        f == card.child("actions").child("decline").child("action") ||
+        f == card.child("actions").child("accept").child("action")
+}
+
 priv fn Model.desktop_font_family_value(s: Model) -> str {
     if !s.terminal_prefs.values.font_family.is_empty() {
         return s.terminal_prefs.values.font_family.clone()
@@ -152,11 +161,12 @@ pub fn desktop_font_prompt_view(s: Model, mut v: ui.View<Msg>) {
                 })
             }) { mut v =>
                 v.describe_live_polite()
-                v.describe_dialog()
                 let card_id = v.scope_id()
                 label_control(mut v, card_id, title)
-                floating_elevation(s, mut v, false)
-                v.key(.Escape, ui.Mods {}, .DesktopFontPrompt(.Escape))
+                surface_elevation(s, mut v, s.appearance_ui.css.view().effects.popover)
+                if desktop_font_prompt_has_focus(s) {
+                    v.key(.Escape, ui.Mods {}, .DesktopFontPrompt(.Escape))
+                }
                 v.row("header", ui.Box { w: .Fill, align: .Start, gap: 12.0 }) { mut v =>
                     v.row("badge", ui.Box {
                         w: .Fixed(36.0), h: .Fixed(36.0), align: .Center, justify: .Center
