@@ -55,7 +55,7 @@ pub fn prepare_preview_route(
     route_id: str,
     req: DeviceRouteReq,
     now_ms: u64
-) -> PreviewDispatch needs { oscrypto.Native } {
+) -> PreviewDispatch needs { oscrypto.Native, DeviceNative } {
     st.ensure_init(now_ms)
     let principal = req.caller.principal.clone()
     if req.thread_id.is_empty() || req.session_id.is_empty() {
@@ -225,7 +225,7 @@ pub fn handle_preview_route(
     route_id: str,
     req: DeviceRouteReq,
     now_ms: u64
-) -> DeviceHttpReply needs { oscrypto.Native, hostd_transport.NetNative } {
+) -> DeviceHttpReply needs { oscrypto.Native, hostd_transport.NetNative, DeviceNative } {
     match prepare_preview_route(mut st, route_id, req, now_ms) {
         .Done(reply) => reply,
         .ProxyHttp { base_http, suffix, token } => proxy_preview_http(base_http, suffix, token),
@@ -236,7 +236,7 @@ pub fn consume_preview_ws_ticket(
     mut st: WorkspaceState,
     check: PreviewWsCheck,
     now_ms: u64
-) -> Result<PreviewTicketBinding, (str, str)> needs { oscrypto.Native } {
+) -> Result<PreviewTicketBinding, (str, str)> needs { oscrypto.Native, DeviceNative } {
     st.ensure_init(now_ms)
     let .Some(hash) = hostd_transport.sha256_hex_opt(check.ticket) else {
         return .Err(("invalid_device_preview_ticket", "Device-preview connection authorization expired."))

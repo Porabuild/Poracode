@@ -27,7 +27,7 @@ priv fn make_test_env(dir: str) -> Option<(AppControlsState, AppControlsEnv)>
     .Some((state, env))
 }
 
-priv fn close_test_env(move env: AppControlsEnv) needs { hostdb.Sqlite } {
+priv fn close_test_env(move env: AppControlsEnv) needs { hostdb.Sqlite, hostd_device_workspace.DeviceNative } {
     env.db.with_mutex { mut db => db.clean_shutdown() }
     std.sync.Shared.release_mutex(move env.db)
     std.sync.Shared.release_mutex(move env.settings)
@@ -36,7 +36,7 @@ priv fn close_test_env(move env: AppControlsEnv) needs { hostdb.Sqlite } {
 }
 
 test "HTTP /mcp protocol, unknown tool, gateway read-only guard, and hook ingress" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostd_device_workspace.DeviceNative } {
         let tmp = try { std.r#test.TempDir.with_prefix("hostd-ac-")? } catch {
             std.sys.IoError { .. } => { assert false; return },
         }
@@ -89,7 +89,7 @@ test "HTTP /mcp protocol, unknown tool, gateway read-only guard, and hook ingres
 }
 
 test "domain dispatch: settings guard, notes CAS, MCP secrets, devices, memory, desktop, self-guard" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostd_device_workspace.DeviceNative } {
         let tmp = try { std.r#test.TempDir.with_prefix("hostd-acd-")? } catch {
             std.sys.IoError { .. } => { assert false; return },
         }

@@ -33,20 +33,6 @@ priv fn devices_allowed(env: AppControlsEnv, thread_id: str) -> Result<(), str>
     .Ok(())
 }
 
-priv fn dev_req(method: str, thread_id: str, session_id: str, body: hostdb.J) -> hostd_device_workspace.DeviceRouteReq {
-    hostd_device_workspace.DeviceRouteReq {
-        method: method.clone(),
-        thread_id: thread_id.clone(),
-        session_id: session_id.clone(),
-        body: .Some(body.clone()),
-        caller: hostd_device_workspace.DeviceCaller {
-            principal: "app-controls",
-            can_operate: true,
-            has_current_proto: true,
-        },
-    }
-}
-
 priv fn parse_device_reply(reply: hostd_device_workspace.DeviceHttpReply) -> Result<hostdb.J, str> {
     let parsed = hostdb.parse_json(std.text.from_utf8_lossy(reply.body)) catch {
         hostdb.Unreadable { .. } => return .Err("Device workspace returned invalid JSON."),
@@ -66,11 +52,12 @@ pub fn dispatch_device_tool(
     args: hostdb.J,
     identity: McpThreadIdentity
 ) -> Option<Result<hostdb.J, str>>
-    needs { std.sys.Fs, std.sys.Process, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock } {
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock, hostd_device_workspace.DeviceNative } {
     if name != "list_devices" && name != "open_device" && name != "screenshot_device"
         && name != "inspect_device" && name != "control_device" {
         return .None
     }
+    let _ = args
     if !identity.verified {
         return .Some(.Err(DEVICE_UNAVAILABLE))
     }
@@ -82,27 +69,19 @@ pub fn dispatch_device_tool(
     }
     let now_ms = hostd_core.now_unix_ms()
     if name == "list_devices" {
-        let prep = env.devices.with_mutex { mut ws => hostd_device_workspace.prepare_inventory(mut ws, now_ms) }
-        if prep is .Some((tool_env, starting)) {
-            let (devices, platforms) = hostd_device_workspace.discover_host_devices(tool_env, starting)
-            let finished = env.devices.with_mutex { mut ws => hostd_device_workspace.finish_inventory(mut ws, .Some((devices, platforms)), true, now_ms) }
-            return .Some(parse_device_reply(finished))
+        let plan = env.devices.with_mutex { mut ws => hostd_device_workspace.prepare_inventory(mut ws, now_ms) }
+        let discovered: Option<hostd_device_workspace.DiscoveryResult> = if plan is .Some(p) {
+            let (pp, ib, dc) = env.devices.with_mutex { mut ws => (ws.probe_permits.share(), ws.ios_boots.share(), ws.duo_cache.share()) }
+            let out = hostd_device_workspace.discover_host_devices_full(p, pp, ib, dc, now_ms)
+            std.sync.Shared.release_mutex(move pp)
+            std.sync.Shared.release_mutex(move ib)
+            std.sync.Shared.release_mutex(move dc)
+            .Some(out)
+        } else {
+            .None
         }
-        let cached = env.devices.with_mutex { mut ws => {
-            hostd_device_workspace.handle_device_route(mut ws, "device-inventory", dev_req("GET", tid, "", hostdb.J.object()), now_ms)
-        } }
-        return .Some(parse_device_reply(cached))
+        let finished = env.devices.with_mutex { mut ws => hostd_device_workspace.finish_inventory(mut ws, discovered, true, now_ms) }
+        return .Some(parse_device_reply(finished))
     }
-    let route_id = match name {
-        "open_device" => "device-open",
-        "screenshot_device" => "device-screenshot",
-        "inspect_device" => "device-inspect",
-        "control_device" => "device-control",
-        _ => return .Some(.Err(DEVICE_UNAVAILABLE)),
-    }
-    let method = if name == "screenshot_device" || name == "inspect_device" { "GET" } else { "POST" }
-    let reply = env.devices.with_mutex { mut ws => {
-        hostd_device_workspace.handle_device_route(mut ws, route_id, dev_req(method, tid, "", args), now_ms)
-    } }
-    .Some(parse_device_reply(reply))
+    .Some(.Err("Device workspace agent operations require device session binding."))
 }

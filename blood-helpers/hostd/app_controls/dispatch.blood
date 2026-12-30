@@ -185,7 +185,7 @@ pub fn dispatch_tool(
     args: hostdb.J,
     identity: McpThreadIdentity
 ) -> Result<hostdb.J, str>
-    needs { std.sys.Fs, std.sys.Process, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock } {
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock, hostd_device_workspace.DeviceNative } {
     if name == "poracode_discover" { return tool_discover(state, args, identity) }
     if name == "poracode_read" { return tool_gateway_invoke(state, env, args, identity, true) }
     if name == "poracode_run" { return tool_gateway_invoke(state, env, args, identity, false) }
@@ -199,7 +199,7 @@ priv fn tool_gateway_invoke(
     identity: McpThreadIdentity,
     read_only_required: bool
 ) -> Result<hostdb.J, str>
-    needs { std.sys.Fs, std.sys.Process, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock } {
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock, hostd_device_workspace.DeviceNative } {
     let op = match args.str_at("operation") {
         .Some(s) => {
             let owned = s.to_owned()
@@ -245,7 +245,7 @@ pub fn dispatch_operation(
     args: hostdb.J,
     identity: McpThreadIdentity
 ) -> Result<hostdb.J, str>
-    needs { std.sys.Fs, std.sys.Process, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock } {
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock, hostd_device_workspace.DeviceNative } {
     if state.find_tool(name) is .Some(s) {
         check_args_json(s.input_schema_json, args)?
     } else {

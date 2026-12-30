@@ -169,6 +169,19 @@ def stage(work: Path, *, with_hostdb: bool = True, with_crates: bool = True) -> 
                 "hostdb-writer", {**sqlite, **sqlite_deps.zlib_sources()}, out
             )
 
+    if sys.platform == "linux" and (out / "hostd/device_workspace").is_dir():
+        dev_inc = out / "hostd/device_workspace/vendor/include"
+        dev_inc.mkdir(parents=True, exist_ok=True)
+        zlib_dir = out / "hostdb-writer/vendor/zlib"
+        if (zlib_dir / "zlib.h").is_file() and (zlib_dir / "zconf.h").is_file():
+            for hdr in ("zlib.h", "zconf.h"):
+                shutil.copyfile(zlib_dir / hdr, dev_inc / hdr)
+        else:
+            for rel, src in sqlite_deps.zlib_sources().items():
+                name = Path(rel).name
+                if name in ("zlib.h", "zconf.h"):
+                    shutil.copyfile(src, dev_inc / name)
+
     openssl_prefix = os.environ.get("OPENSSL_PREFIX")
     if openssl_prefix is None and sys.platform == "darwin":
         brew_ssl = Path("/opt/homebrew/opt/openssl@3")

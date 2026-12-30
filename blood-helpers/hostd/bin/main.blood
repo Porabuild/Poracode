@@ -5,7 +5,7 @@ priv fn run_serve(opts: hostd_core.ServeOptions) -> u8
         std.sys.Host, std.tasks.Tasks,
         hostdb.Engine, hostdb.Zlib, oscrypto.Native, oscrypto.Digests,
         hostd_core.CryptoNative, hostd_core.SignalNative, hostd_core.FsNative,
-        hostd_transport.NetNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative, provider_child.Native
+        hostd_transport.NetNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative, hostd_device_workspace.DeviceNative, provider_child.Native
     } {
     let .Some(root) = opts.root else {
         hostd_core.log_stderr("--serve requires --root <dir>")
@@ -198,7 +198,7 @@ priv fn run_serve_body(
     std.sys.Host, std.tasks.Tasks,
     hostdb.Engine, hostdb.Zlib, oscrypto.Native,
     hostd_core.CryptoNative, hostd_core.SignalNative, hostd_core.FsNative,
-    hostd_transport.NetNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative
+    hostd_transport.NetNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative, hostd_device_workspace.DeviceNative
 } {
     let now_ms = hostd_core.now_unix_ms()
     if opts.staging {
@@ -380,7 +380,7 @@ pub fn main() -> u8 {
         oscrypto.Native, oscrypto.Digests,
         provider_child.Native, hello.Platform,
         hostd_core.CryptoNative, hostd_core.SignalNative, hostd_core.FsNative,
-        hostd_transport.NetNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative
+        hostd_transport.NetNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative, hostd_device_workspace.DeviceNative
     } {
         let args: Vec<str> = []
         for raw in std.os.args_bytes() {

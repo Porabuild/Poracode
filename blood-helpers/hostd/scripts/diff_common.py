@@ -178,22 +178,30 @@ def make_self_signed_cert(directory: Path, *, san_ip: bool = True) -> tuple[Path
     return cert, key, fp
 
 
-def start_hostd(binary: Path, root: Path, extra: list[str] | None = None) -> tuple[sp.Popen, dict]:
-    env = {
+def start_hostd(
+    binary: Path,
+    root: Path,
+    extra: list[str] | None = None,
+    *,
+    env: dict[str, str] | None = None,
+) -> tuple[sp.Popen, dict]:
+    proc_env = {
         k: v
         for k, v in os.environ.items()
         if k in {"PATH", "LANG", "LC_ALL", "SYSTEMROOT", "WINDIR"}
     }
-    env["PORACODE_BASE_DIR"] = str(root)
-    env["PORACODE_TELEMETRY_ENABLED"] = "0"
-    env["DO_NOT_TRACK"] = "1"
+    if env:
+        proc_env.update(env)
+    proc_env["PORACODE_BASE_DIR"] = str(root)
+    proc_env["PORACODE_TELEMETRY_ENABLED"] = "0"
+    proc_env["DO_NOT_TRACK"] = "1"
     argv = [
         str(binary), "--serve", "--root", str(root),
         "--host", "127.0.0.1", "--port", "0",
         "--exit-on-stdin-eof", "--mint-pairing-token",
         *(extra or []),
     ]
-    proc = sp.Popen(argv, stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE, text=True, env=env)
+    proc = sp.Popen(argv, stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE, text=True, env=proc_env)
     try:
         line = read_line_with_timeout(proc.stdout, 30.0)
         if not line:

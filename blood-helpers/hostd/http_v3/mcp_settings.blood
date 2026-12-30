@@ -311,7 +311,7 @@ pub fn handle_app_controls_mcp_http(
     ctx: ServerContext,
     req: hostd_transport.HttpRequest
 ) -> Option<hostd_transport.HttpResponse>
-    needs { std.sys.Fs, std.sys.Process, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock } {
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock, hostd_device_workspace.DeviceNative } {
     let .Some(ac_shared) = ctx.app_controls else { return .None }
     let hdrs: Vec<(str, str)> = []
     for (k, v) in req.headers.entries() {

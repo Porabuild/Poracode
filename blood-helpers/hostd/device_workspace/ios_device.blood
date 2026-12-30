@@ -1,0 +1,423 @@
+namespace hostd_device_workspace
+
+pub const NO_DUO_RUNTIME: str = "No iPhone Duo runtime is installed. Install the iPhone Duo iOS runtime in Xcode Settings > Components, then try again."
+pub const COMPANION_IDLE_MS: u64 = 30000
+
+pub fn find_ios_tool(env: DeviceToolEnv, name: str) -> Option<str> needs { DeviceNative } {
+    if !(std.os.target() is .MacOs) { return .None }
+    let cands: Vec<str> = ["/opt/homebrew/bin/$name", "/usr/local/bin/$name"]
+    if env.path_env is .Some(path_env) {
+        for dir in path_env.split(":") {
+            if !dir.is_empty() && std.path.is_abs(dir) {
+                cands.push(std.path.join(dir, name))
+            }
+        }
+    }
+    for cand in cands {
+        let owned = cand.clone()
+        if is_exec_file(owned) { return .Some(owned) }
+    }
+    .None
+}
+
+pub fn ios_tools_available(env: DeviceToolEnv) -> bool needs { DeviceNative } {
+    find_ios_tool(env, "idb").is_some() && find_ios_tool(env, "idb_companion").is_some()
+}
+
+pub fn duo_runtime_id(runtimes: hostdb.J) -> Result<Option<str>, str> {
+    let .Some(list_val) = runtimes.get("runtimes") else { return .Err("Invalid simulator runtimes") }
+    let .Some(items) = list_val.as_array() else { return .Err("Invalid simulator runtimes") }
+    let prefix = "com.apple.CoreSimulator.SimRuntime.iOS-"
+    for rt in items {
+        let .Some(id) = rt.str_at("identifier") else { continue }
+        if !id.starts_with(prefix) { continue }
+        let ver = id[prefix.len()..id.len()].clone()
+        if ver.is_empty() { continue }
+        let ver_ok = for i in 0..ver.len() {
+            let b = ver.byte(i)
+            let ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45
+            if !ok { break false }
+        } else { true }
+        if !ver_ok || rt.bool_at("isAvailable") != .Some(true) { continue }
+        let .Some(supp_val) = rt.get("supportedDeviceTypes") else { continue }
+        let .Some(supp) = supp_val.as_array() else { continue }
+        for dev in supp {
+            if dev.str_at("identifier") == .Some(DUO_DEVICE_TYPE) {
+                return .Ok(.Some(id.to_owned()))
+            }
+        }
+    }
+    .Ok(.None)
+}
+
+pub fn duo_exists(inventory: hostdb.J) -> Result<bool, str> {
+    let .Some(devs) = inventory.get("devices") else { return .Err("Invalid simulator inventory") }
+    if !devs.is_object() { return .Err("Invalid simulator inventory") }
+    for runtime in devs.keys() {
+        if !runtime.contains(".iOS-") { continue }
+        let .Some(lv) = devs.get(runtime) else { continue }
+        let .Some(arr) = lv.as_array() else { continue }
+        for d in arr {
+            if d.bool_at("isAvailable") != .Some(false) && d.str_at("deviceTypeIdentifier") == .Some(DUO_DEVICE_TYPE) {
+                return .Ok(true)
+            }
+        }
+    }
+    .Ok(false)
+}
+
+pub fn cached_duo_runtime(
+    mut cache: DuoCacheState,
+    now_ms: u64,
+    probe: fn() -> Result<bool, str>
+) -> Result<bool, str> {
+    if cache.valid && now_ms.saturating_sub(cache.checked_ms) < 30000 {
+        return .Ok(cache.available)
+    }
+    let avail = match probe() { .Ok(v) => v, .Err(e) => return .Err(e) }
+    cache.checked_ms = now_ms
+    cache.valid = true
+    cache.available = avail
+    .Ok(avail)
+}
+
+pub fn duo_runtime_available(
+    duo_cache: std.sync.Shared<std.sync.Mutex<DuoCacheState>>,
+    now_ms: u64,
+    cancel_ptr: i64
+) -> Result<bool, str> needs { DeviceNative } {
+    if !(std.os.target() is .MacOs) { return .Ok(false) }
+    let cached: Option<bool> = duo_cache.with_mutex { mut c => {
+        if c.valid && now_ms.saturating_sub(c.checked_ms) < 30000 { .Some(c.available) } else { .None }
+    } }
+    if cached is .Some(v) { return .Ok(v) }
+    let out = match run_device_cmd("/usr/bin/xcrun", ["simctl", "list", "runtimes", "--json"], DeviceCmdOpts { timeout_ms: 15000, max_stdout: 4194304, cancel_ptr }) {
+        .Ok(b) => b,
+        .Err(e) => return .Err(e),
+    }
+    let parsed = hostdb.parse_json(std.text.from_utf8_lossy(out)) catch {
+        hostdb.Unreadable { .. } => return .Err("Invalid simulator runtimes")
+    }
+    let avail = match duo_runtime_id(parsed) {
+        .Ok(opt) => opt.is_some(),
+        .Err(e) => return .Err(e),
+    }
+    duo_cache.with_mutex { mut c => {
+        c.checked_ms = now_ms
+        c.valid = true
+        c.available = avail
+    } }
+    .Ok(avail)
+}
+
+pub fn create_duo_with(
+    run_fn: fn(Vec<str>, u64) -> Result<Vec<u8>, str>,
+    auth_fn: fn() -> Result<(), str>
+) -> Result<(), str> {
+    let inv_bytes = match run_fn(["simctl", "list", "devices", "available", "-j"], 15000) {
+        .Ok(b) => b,
+        .Err(e) => return .Err(e),
+    }
+    let inv = hostdb.parse_json(std.text.from_utf8_lossy(inv_bytes)) catch {
+        hostdb.Unreadable { .. } => return .Err("Invalid simulator inventory")
+    }
+    match duo_exists(inv) {
+        .Ok(true) => return .Ok(()),
+        .Ok(false) => (),
+        .Err(e) => return .Err(e.clone()),
+    }
+    let rt_bytes = match run_fn(["simctl", "list", "runtimes", "--json"], 15000) {
+        .Ok(b) => b,
+        .Err(e) => return .Err(e),
+    }
+    let rts = hostdb.parse_json(std.text.from_utf8_lossy(rt_bytes)) catch {
+        hostdb.Unreadable { .. } => return .Err("Invalid simulator runtimes")
+    }
+    let rt_opt = match duo_runtime_id(rts) { .Ok(v) => v, .Err(e) => return .Err(e) }
+    let .Some(rt_id) = rt_opt else { return .Err(NO_DUO_RUNTIME) }
+    if auth_fn() is .Err(e) { return .Err(e) }
+    match run_fn(["simctl", "create", "iPhone Duo", DUO_DEVICE_TYPE, rt_id], 60000) {
+        .Ok(_) => .Ok(()),
+        .Err(e) => .Err(e),
+    }
+}
+
+pub fn parse_active_display(value: hostdb.J) -> Result<IosDisplay, str> {
+    let invalid = "Invalid iOS simulator displays"
+    let .Some(res_obj) = value.get("result") else { return .Err(invalid) }
+    let .Some(disp_val) = res_obj.get("displays") else { return .Err(invalid) }
+    let .Some(displays) = disp_val.as_array() else { return .Err(invalid) }
+    if displays.len() < 2 { return .Err(invalid) }
+    let outer_idx: u64 = 0
+    for i in 0..displays.len() {
+        if displays[i].bool_at("primary") == .Some(true) { outer_idx = i; break }
+    }
+    let seen_ids: Vec<u32> = []
+    let active: Option<IosDisplay> = .None
+    for i in 0..displays.len() {
+        let d = displays[i]
+        let .Some(id_u64) = d.unsigned_at("displayId") else { return .Err(invalid) }
+        if id_u64 > 4294967295 { return .Err(invalid) }
+        let id = id_u64.to_u32()
+        if seen_ids.contains(id) { return .Err(invalid) }
+        seen_ids.push(id)
+        let .Some(is_active) = d.bool_at("active") else { return .Err(invalid) }
+        let .Some(sz_val) = d.get("nativeSize") else { return .Err(invalid) }
+        let .Some(sz) = sz_val.as_array() else { return .Err(invalid) }
+        if sz.len() != 2 { return .Err(invalid) }
+        let .Some(scale) = d.real_at("pointScale") else { return .Err(invalid) }
+        if scale <= 0.0 || scale - scale != 0.0 { return .Err(invalid) }
+        let w_pts = (sz[0].as_real() ?? 0.0) / scale
+        let h_pts = (sz[1].as_real() ?? 0.0) / scale
+        let wr = (w_pts + 0.5).to_i64().to_f64()
+        let hr = (h_pts + 0.5).to_i64().to_f64()
+        let w_diff = if w_pts > wr { w_pts - wr } else { wr - w_pts }
+        let h_diff = if h_pts > hr { h_pts - hr } else { hr - h_pts }
+        if w_pts < 1.0 || w_pts > 8192.0 || h_pts < 1.0 || h_pts > 8192.0 || w_diff > 0.000001 || h_diff > 0.000001 {
+            return .Err(invalid)
+        }
+        let w = wr.to_u32()
+        let h = hr.to_u32()
+        let orient = d.str_at("currentOrientation") ?? ""
+        if orient == "rot90" || orient == "rot270" {
+            let tmp = w; w = h; h = tmp
+        }
+        if is_active {
+            if active.is_some() { return .Err(invalid) }
+            active = .Some(IosDisplay { id, width: w, height: h, outer: i == outer_idx })
+        }
+    }
+    match active { .Some(a) => .Ok(a), .None => .Err(invalid) }
+}
+
+pub fn ios_active_display(device_id: str, cancel_ptr: i64) -> Result<IosDisplay, str> needs { DeviceNative } {
+    if !device_id.starts_with("ios:") { return .Err("Invalid iOS simulator") }
+    let udid = device_id[4..device_id.len()].clone()
+    if !is_valid_ir_uuid(udid) { return .Err("Invalid iOS simulator") }
+    if !(std.os.target() is .MacOs) { return .Err("iOS displays require macOS") }
+    let out = match run_device_cmd(
+        "/usr/bin/xcrun",
+        ["devicectl", "device", "info", "displays", "--device", udid, "--json-output", "-"],
+        DeviceCmdOpts { timeout_ms: 15000, max_stdout: 131072, cancel_ptr }
+    ) { .Ok(b) => b, .Err(e) => return .Err(e) }
+    let parsed = hostdb.parse_json(std.text.from_utf8_lossy(out)) catch {
+        hostdb.Unreadable { .. } => return .Err("Invalid iOS simulator displays")
+    }
+    parse_active_display(parsed)
+}
+
+pub fn ios_simulator_state(list: hostdb.J, device_id: str) -> Result<str, str> {
+    if !device_id.starts_with("ios:") { return .Err("Invalid iOS simulator") }
+    let udid = std.text.ascii_lower_str(device_id[4..device_id.len()].clone())
+    let .Some(devs) = list.get("devices") else { return .Err("Invalid simulator inventory") }
+    if !devs.is_object() { return .Err("Invalid simulator inventory") }
+    for runtime in devs.keys() {
+        if !runtime.contains(".iOS-") { continue }
+        let .Some(lv) = devs.get(runtime) else { continue }
+        let .Some(arr) = lv.as_array() else { continue }
+        for d in arr {
+            if d.bool_at("isAvailable") == .Some(false) { continue }
+            if d.str_at("udid") is .Some(du) {
+                if std.text.ascii_lower_str(du.to_owned()) == udid {
+                    return match d.str_at("state") {
+                        .Some("Booted") => .Ok("running"),
+                        .Some("Shutdown") => .Ok("stopped"),
+                        .Some("Booting") => .Ok("starting"),
+                        _ => .Err("iOS simulator state is unavailable"),
+                    }
+                }
+            }
+        }
+    }
+    .Err("iOS simulator is unavailable")
+}
+
+pub fn ios_start_args(platform: str, device_id: str) -> Result<Vec<str>, str> {
+    if platform != "ios" || !device_id.starts_with("ios:") { return .Err("Invalid iOS simulator") }
+    let udid = device_id[4..device_id.len()].clone()
+    if !is_valid_ir_uuid(udid) { return .Err("Invalid iOS simulator") }
+    .Ok(["simctl", "boot", udid])
+}
+
+pub fn ios_same_screen(uw: u32, uh: u32, sw: u32, sh: u32) -> bool {
+    (uw == sw && uh == sh) || (uh == sw && uw == sh)
+}
+
+priv fn utf16_len(s: str) -> u64 {
+    let n: u64 = 0
+    for ch in s.chars() {
+        n += if ch.to_u64() >= 65536 { 2 } else { 1 }
+    }
+    n
+}
+
+priv fn ios_coord(action: hostdb.J, key: str, size: u32) -> Result<str, str> {
+    let .Some(n) = action.real_at(key) else { return .Err("Invalid device coordinate") }
+    if n != n || n < 0.0 || n > 1.0 { return .Err("Invalid device coordinate") }
+    let px = (n * (size - 1).to_f64() + 0.5).to_u64()
+    .Ok(std.text.show(px))
+}
+
+priv fn format_millis_secs(ms: u64) -> str {
+    let whole = ms / 1000
+    let frac = ms % 1000
+    let pad = if frac < 10 { "00" } else if frac < 100 { "0" } else { "" }
+    "$whole.$pad$frac"
+}
+
+pub fn ios_input_args(action: hostdb.J, geometry: Option<(u32, u32)>) -> Result<Vec<str>, str> {
+    match action.str_at("kind") {
+        .Some("tap") => {
+            let .Some((w, h)) = geometry else { return .Err("stale_frame") }
+            if w == 0 || h == 0 { return .Err("stale_frame") }
+            let x = match ios_coord(action, "x", w) { .Ok(v) => v, .Err(e) => return .Err(e) }
+            let y = match ios_coord(action, "y", h) { .Ok(v) => v, .Err(e) => return .Err(e) }
+            .Ok(["tap", x, y])
+        },
+        .Some("swipe") => {
+            let .Some((w, h)) = geometry else { return .Err("stale_frame") }
+            if w == 0 || h == 0 { return .Err("stale_frame") }
+            let dur = action.unsigned_at("durationMs") ?? 0
+            if dur < 100 || dur > 2000 { return .Err("Invalid swipe duration") }
+            let x = match ios_coord(action, "x", w) { .Ok(v) => v, .Err(e) => return .Err(e) }
+            let y = match ios_coord(action, "y", h) { .Ok(v) => v, .Err(e) => return .Err(e) }
+            let ex = match ios_coord(action, "endX", w) { .Ok(v) => v, .Err(e) => return .Err(e) }
+            let ey = match ios_coord(action, "endY", h) { .Ok(v) => v, .Err(e) => return .Err(e) }
+            .Ok(["swipe", x, y, ex, ey, "--duration", format_millis_secs(dur)])
+        },
+        .Some("key") => match action.str_at("key") {
+            .Some("home") => .Ok(["button", "HOME"]),
+            .Some("enter") => .Ok(["key", "40"]),
+            .Some("backspace") => .Ok(["key", "42"]),
+            .Some("back") => .Err("iOS has no Back hardware key"),
+            _ => .Err("Invalid device key"),
+        },
+        .Some("text") => {
+            let .Some(txt) = action.str_at("text") else { return .Err("Invalid device text") }
+            if txt.is_empty() || utf16_len(txt) > 2000 || txt.contains("\0") {
+                return .Err("Invalid device text")
+            }
+            .Ok(["text", "--", txt.to_owned()])
+        },
+        _ => .Err("Device action is unavailable"),
+    }
+}
+
+pub fn ios_device_bind(env: DeviceToolEnv, device_id: str, foldable: bool) -> Result<IosDeviceHandle, str>
+    needs { DeviceNative } {
+    if !device_id.starts_with("ios:") { return .Err("Invalid iOS simulator") }
+    let udid = device_id[4..device_id.len()].clone()
+    if !is_valid_ir_uuid(udid) { return .Err("Invalid iOS simulator") }
+    if !(std.os.target() is .MacOs) { return .Err("iOS input requires macOS") }
+    let .Some(idb) = find_ios_tool(env, "idb") else { return .Err("iOS input requires idb") }
+    let .Some(companion) = find_ios_tool(env, "idb_companion") else { return .Err("iOS input requires idb_companion") }
+    .Ok(IosDeviceHandle {
+        udid, idb, companion, foldable,
+        state: std.sync.Shared.new_mutex(IosCompanionState {}),
+    })
+}
+
+priv fn ensure_companion(
+    h: IosDeviceHandle,
+    mut st: IosCompanionState,
+    cancel_ptr: i64,
+    now_ms: u64
+) -> Result<(), str> needs { DeviceNative } {
+    if st.closed { return .Err("Simulator helper closed") }
+    if st.handle != 0 && (now_ms >= st.deadline_ms || DeviceNative.idb_alive(st.handle) != 1) {
+        DeviceNative.idb_stop(st.handle)
+        st.handle = 0
+        if !st.tmp_dir.is_empty() { cleanup_private_tmpdir(st.tmp_dir, "device.sock") }
+        st.tmp_dir = ""
+        st.socket = ""
+    }
+    if st.handle != 0 { return .Ok(()) }
+    let dir = match make_private_tmpdir("pora-idb-") { .Ok(d) => d, .Err(e) => return .Err(e) }
+    let sock = "$dir/device.sock"
+    let frame = match encode_argv_frame(h.companion, ["--udid", h.udid.clone(), "--grpc-domain-sock", sock.clone()]) {
+        .Ok(f) => f,
+        .Err(e) => { cleanup_private_tmpdir(dir, "device.sock"); return .Err(e) },
+    }
+    let ch = DeviceNative.idb_start(frame, 15000, cancel_ptr)
+    if ch == 0 { cleanup_private_tmpdir(dir, "device.sock"); return .Err("Simulator helper unavailable") }
+    let code = DeviceNative.idb_status(ch)
+    if code != 0 {
+        DeviceNative.idb_stop(ch)
+        cleanup_private_tmpdir(dir, "device.sock")
+        if code == -4 { return .Err("Device command cancelled") }
+        if code == -2 { return .Err("Simulator helper startup timed out") }
+        return .Err("Simulator helper startup failed")
+    }
+    let hlen = DeviceNative.idb_handshake_len(ch)
+    if hlen == 0 || hlen > IDB_HANDSHAKE_MAX_BYTES {
+        DeviceNative.idb_stop(ch)
+        cleanup_private_tmpdir(dir, "device.sock")
+        return .Err("Invalid simulator helper handshake")
+    }
+    let hbuf = Vec.filled<u8>(hlen, 0)
+    let got = DeviceNative.idb_copy_handshake(ch, mut hbuf.items.slice_mut(0, hlen))
+    let parsed = hostdb.parse_json(std.text.from_utf8_lossy(hbuf.view_of()[0..got])) catch {
+        hostdb.Unreadable { .. } => {
+            DeviceNative.idb_stop(ch)
+            cleanup_private_tmpdir(dir, "device.sock")
+            return .Err("Invalid simulator helper handshake")
+        }
+    }
+    if parsed.str_at("grpc_path") != .Some(sock) {
+        DeviceNative.idb_stop(ch)
+        cleanup_private_tmpdir(dir, "device.sock")
+        return .Err("Invalid simulator helper handshake")
+    }
+    st.handle = ch
+    st.tmp_dir = dir
+    st.socket = sock
+    st.deadline_ms = now_ms + COMPANION_IDLE_MS
+    .Ok(())
+}
+
+pub fn ios_companion_run(
+    h: IosDeviceHandle,
+    args: Vec<str>,
+    max_stdout: u64,
+    cancel: std.sync.Shared<std.sync.Mutex<CancelState>>,
+    now_ms: u64
+) -> Result<Vec<u8>, str> needs { DeviceNative } {
+    if cancel_flag_is_set(cancel) { return .Err("Device command cancelled") }
+    let cptr = cancel_flag_ptr(cancel)
+    h.state.with_mutex { mut st => {
+        if ensure_companion(h, mut st, cptr, now_ms) is .Err(e) { return .Err(e) }
+        let full: Vec<str> = ["--companion", st.socket.clone()]
+        for a in args { full.push(a.clone()) }
+        let res = run_device_cmd(h.idb, full, DeviceCmdOpts { timeout_ms: 15000, max_stdout, cancel_ptr: cptr })
+        st.deadline_ms = now_ms + COMPANION_IDLE_MS
+        res
+    } }
+}
+
+pub fn ios_screen_geometry(
+    h: IosDeviceHandle,
+    cancel: std.sync.Shared<std.sync.Mutex<CancelState>>,
+    now_ms: u64
+) -> Result<(u32, u32), str> needs { DeviceNative } {
+    if h.foldable {
+        let disp = match ios_active_display("ios:${h.udid}", cancel_flag_ptr(cancel)) {
+            .Ok(d) => d,
+            .Err(e) => return .Err(e),
+        }
+        return .Ok((disp.width, disp.height))
+    }
+    let out = match ios_companion_run(h, ["describe", "--json"], 65536, cancel, now_ms) {
+        .Ok(b) => b,
+        .Err(e) => return .Err(e),
+    }
+    let parsed = hostdb.parse_json(std.text.from_utf8_lossy(out)) catch {
+        hostdb.Unreadable { .. } => return .Err("Invalid iOS screen dimensions")
+    }
+    let .Some(sd) = parsed.get("screen_dimensions") else { return .Err("Invalid iOS screen dimensions") }
+    let .Some(wp) = sd.real_at("width_points") else { return .Err("Invalid iOS screen dimensions") }
+    let .Some(hp) = sd.real_at("height_points") else { return .Err("Invalid iOS screen dimensions") }
+    if wp < 1.0 || wp > 8192.0 || wp != wp.to_u64().to_f64() || hp < 1.0 || hp > 8192.0 || hp != hp.to_u64().to_f64() {
+        return .Err("Invalid iOS screen dimensions")
+    }
+    .Ok((wp.to_u32(), hp.to_u32()))
+}

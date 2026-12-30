@@ -12,6 +12,21 @@ pub const MAX_DEVICE_SESSIONS: u64 = 32
 pub const MAX_INSPECTION_BYTES: u64 = 128000
 pub const MAX_MOCK_FRAME_B64_BYTES: u64 = 25165824
 pub const FRAME_STALE_MS: u64 = 10000
+pub const FRAME_SLOTS: u64 = 2
+pub const ANDROID_PROBE_SLOTS: u64 = 8
+pub const ANDROID_BIND_SLOTS: u64 = 8
+
+@derive(Copy)
+pub struct IosDisplay {
+    pub id: u32
+    pub width: u32
+    pub height: u32
+    pub outer: bool
+}
+
+pub fn IosDisplay.eq(a: IosDisplay, b: IosDisplay) -> bool {
+    a.id == b.id && a.width == b.width && a.height == b.height && a.outer == b.outer
+}
 
 @derive(Copy)
 pub struct DeviceFrame {
@@ -20,11 +35,56 @@ pub struct DeviceFrame {
     pub source_w: u32
     pub source_h: u32
     pub captured_ms: u64
+    pub display: Option<IosDisplay> = .None
 }
 
 pub struct StoredFrame {
     pub id: str
     pub frame: DeviceFrame
+}
+
+pub struct AndroidTarget {
+    pub transport_id: str
+    pub boot_id: str
+}
+
+@derive(Copy)
+pub struct CancelState {
+    pub cancelled: bool = false
+    pub c_ptr: i64 = 0
+}
+
+pub struct IosCompanionState {
+    pub handle: i64 = 0
+    pub socket: str = ""
+    pub tmp_dir: str = ""
+    pub deadline_ms: u64 = 0
+    pub closed: bool = false
+}
+
+pub struct IosDeviceHandle {
+    pub udid: str
+    pub idb: str
+    pub companion: str
+    pub foldable: bool
+    pub state: std.sync.Shared<std.sync.Mutex<IosCompanionState>>
+}
+
+pub fn IosDeviceHandle.share(h: IosDeviceHandle) -> IosDeviceHandle {
+    IosDeviceHandle {
+        udid: h.udid.clone(),
+        idb: h.idb.clone(),
+        companion: h.companion.clone(),
+        foldable: h.foldable,
+        state: h.state.share(),
+    }
+}
+
+pub fn IosDeviceHandle.release(move h: IosDeviceHandle) needs { DeviceNative } {
+    std.sync.Shared.release_mutex_with(move h.state) { move st => {
+        if st.handle != 0 { DeviceNative.idb_stop(st.handle) }
+        if !st.tmp_dir.is_empty() { cleanup_private_tmpdir(st.tmp_dir, "device.sock") }
+    } }
 }
 
 pub struct DeviceLease {
@@ -36,6 +96,19 @@ pub struct DeviceLease {
     pub expires_at_ms: u64
     pub mock_frame_png: Option<Vec<u8>> = .None
     pub frames: Vec<StoredFrame> = []
+    pub android_target: Option<AndroidTarget> = .None
+    pub ios_target: Option<IosDeviceHandle> = .None
+    pub cancel: std.sync.Shared<std.sync.Mutex<CancelState>>
+    pub lane: std.sync.Shared<std.sync.Mutex<bool>>
+}
+
+pub fn DeviceLease.release(move l: DeviceLease) needs { DeviceNative } {
+    match move l.ios_target {
+        .Some(h) => IosDeviceHandle.release(move h),
+        .None => ()
+    }
+    release_cancel(move l.cancel)
+    std.sync.Shared.release_mutex(move l.lane)
 }
 
 pub struct PreviewSession {
@@ -66,11 +139,37 @@ pub struct PreviewTicketBinding {
 pub struct StartingAvd {
     pub name: str
     pub token: str
+    pub proc_handle: i64 = 0
 }
 
 pub struct AvdFailure {
     pub name: str
     pub message: str
+}
+
+pub struct AvdCacheEntry {
+    pub serial: str
+    pub transport_id: str
+    pub avd_name: str
+}
+
+pub struct IosBootEntry {
+    pub udid: str
+    pub boot_id: str
+    pub angle: Option<u16> = .None
+}
+
+@derive(Copy)
+pub struct DuoCacheState {
+    pub checked_ms: u64 = 0
+    pub valid: bool = false
+    pub available: bool = false
+}
+
+pub struct LaneEntry {
+    pub device_id: str
+    pub refcount: u64
+    pub lock: std.sync.Shared<std.sync.Mutex<bool>>
 }
 
 pub struct DeviceToolEnv {
@@ -104,18 +203,35 @@ pub struct WorkspaceState {
     pub previews: Vec<PreviewSession> = []
     pub tickets: Vec<PreviewTicketBinding> = []
     pub preview_cancels: Vec<PreviewCancelEntry> = []
+    pub lanes: Vec<LaneEntry> = []
     pub injected_devices: Vec<hostdb.J> = []
     pub inventory: Option<Vec<hostdb.J>> = .None
     pub android_starting: Vec<StartingAvd> = []
     pub android_start_failures: Vec<AvdFailure> = []
+    pub avd_cache: Vec<AvdCacheEntry> = []
+    pub ios_boots: std.sync.Shared<std.sync.Mutex<Vec<IosBootEntry>>>
+    pub duo_cache: std.sync.Shared<std.sync.Mutex<DuoCacheState>>
+    pub duo_lock: std.sync.Shared<std.sync.Mutex<bool>>
+    pub frame_permits: std.sync.Shared<std.sync.Mutex<u64>>
+    pub probe_permits: std.sync.Shared<std.sync.Mutex<u64>>
+    pub bind_permits: std.sync.Shared<std.sync.Mutex<u64>>
 }
 
 pub fn WorkspaceState.new() -> WorkspaceState {
-    WorkspaceState {}
+    WorkspaceState {
+        ios_boots: std.sync.Shared.new_mutex([]),
+        duo_cache: std.sync.Shared.new_mutex(DuoCacheState {}),
+        duo_lock: std.sync.Shared.new_mutex<bool>(false),
+        frame_permits: std.sync.Shared.new_mutex<u64>(FRAME_SLOTS),
+        probe_permits: std.sync.Shared.new_mutex<u64>(ANDROID_PROBE_SLOTS),
+        bind_permits: std.sync.Shared.new_mutex<u64>(ANDROID_BIND_SLOTS),
+    }
 }
 
 pub fn WorkspaceState.with_env(move tool_env: DeviceToolEnv) -> WorkspaceState {
-    WorkspaceState { tool_env }
+    let st = WorkspaceState.new()
+    st.tool_env = tool_env
+    st
 }
 
 pub struct DeviceHttpReply {
@@ -172,18 +288,14 @@ pub fn public_device(device: hostdb.J) -> hostdb.J {
     let out = hostdb.J.object()
     let keys = ["id", "name", "platform", "state", "input", "accessibility", "foldable"]
     for key in keys {
-        if device.get(key) is .Some(val) {
-            out.set(key, val.to_owned())
-        }
+        if device.get(key) is .Some(val) { out.set(key, val.to_owned()) }
     }
     if device.get("controls") is .Some(controls) {
         if controls.is_object() {
             let safe = hostdb.J.object()
             let ckeys = ["version", "bootId", "actions"]
             for ck in ckeys {
-                if controls.get(ck) is .Some(val) {
-                    safe.set(ck, val.to_owned())
-                }
+                if controls.get(ck) is .Some(val) { safe.set(ck, val.to_owned()) }
             }
             out.set("controls", move safe)
         }

@@ -92,7 +92,7 @@ pub fn ServerContext.share(ctx: ServerContext) -> ServerContext {
     }
 }
 
-pub fn ServerContext.release(move ctx: ServerContext) {
+pub fn ServerContext.release(move ctx: ServerContext) needs { hostd_device_workspace.DeviceNative } {
     std.sync.Shared.release_mutex(move ctx.requests_total)
     std.sync.Shared.release_mutex(move ctx.ws_active)
     std.sync.Shared.release_mutex(move ctx.shutdown)

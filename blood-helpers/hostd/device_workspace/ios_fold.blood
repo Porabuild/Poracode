@@ -1,0 +1,126 @@
+namespace hostd_device_workspace
+
+// ios_hub (expo-device-hub Node launcher) is intentionally deferred outside Phase 2D-2c;
+// until ported, live_preview_available() stays false and fold requests return 501.
+pub fn live_preview_available() -> bool {
+    false
+}
+
+pub fn ios_boot_id(
+    boots: std.sync.Shared<std.sync.Mutex<Vec<IosBootEntry>>>,
+    udid: str,
+    running: bool
+) -> Option<str> needs { oscrypto.Native } {
+    boots.with_mutex { mut list => {
+        if !running {
+            let kept: Vec<IosBootEntry> = []
+            for entry in list {
+                if entry.udid != udid { kept.push(entry.clone()) }
+            }
+            list = kept
+            return .None
+        }
+        for entry in list {
+            if entry.udid == udid { return .Some(entry.boot_id.clone()) }
+        }
+        let id = oscrypto.uuid() ?? "boot-$udid"
+        list.push(IosBootEntry { udid: udid.clone(), boot_id: id.clone(), angle: .None })
+        .Some(id)
+    } }
+}
+
+pub fn ios_known_angle(
+    boots: std.sync.Shared<std.sync.Mutex<Vec<IosBootEntry>>>,
+    udid: str,
+    boot_id: str,
+    seen: Option<u16>
+) -> Option<u16> {
+    boots.with_mutex { mut list => {
+        for i in 0..list.len() {
+            if list[i].udid == udid && list[i].boot_id == boot_id {
+                let next = if seen.is_some() { seen } else { list[i].angle }
+                list[i].angle = next
+                return next
+            }
+        }
+        .None
+    } }
+}
+
+pub fn ios_fold_requested(body: hostdb.J) -> Result<Option<u16>, ()> {
+    let is_fold_top = body.str_at("kind") == .Some("fold")
+    let control_opt: Option<hostdb.J> = if is_fold_top { .Some(body.clone()) } else { body.get("control").map { move v => v.to_owned() } }
+    let field = if is_fold_top { "kind" } else { "type" }
+    let .Some(control) = control_opt else { return .Err(()) }
+    if !control.is_object() { return .Err(()) }
+    match control.str_at(field) {
+        .Some("read") => if control.len() == 1 { .Ok(.None) } else { .Err(()) },
+        .Some("fold") => {
+            if control.len() != 2 { return .Err(()) }
+            let .Some(angle) = control.unsigned_at("angle") else { return .Err(()) }
+            if angle > 180 { return .Err(()) }
+            .Ok(.Some(angle.to_u16()))
+        },
+        _ => .Err(()),
+    }
+}
+
+pub fn ios_fold_pose(angle: Option<u16>, display: IosDisplay) -> hostdb.J {
+    let out = hostdb.J.object()
+    out.set("version", .Int(1))
+    out.set_text("activeDisplay", if display.outer { "outer" } else { "inner" })
+    if angle is .Some(a) { out.set("hingeAngle", .Int(a.to_i64())) }
+    out
+}
+
+pub fn ios_fold_advertise(
+    boots: std.sync.Shared<std.sync.Mutex<Vec<IosBootEntry>>>,
+    mut device: hostdb.J
+) needs { oscrypto.Native } {
+    if !(std.os.target() is .MacOs) { return }
+    let .Some(dev_id) = device.str_at("id") else { return }
+    if !dev_id.starts_with("ios:") { return }
+    let udid = dev_id[4..dev_id.len()].clone()
+    let running = device.str_at("state") == .Some("running")
+    let boot = ios_boot_id(boots, udid, running)
+    if boot is .Some(bid) {
+        if device.bool_at("foldable") == .Some(true) && live_preview_available() {
+            let controls = hostdb.J.object()
+            controls.set("version", .Int(1))
+            controls.set_text("bootId", bid)
+            let acts = hostdb.J.array()
+            acts.push(.Str("read"))
+            acts.push(.Str("fold"))
+            controls.set("actions", move acts)
+            device.set("controls", move controls)
+        }
+    }
+}
+
+pub fn ios_fold_respond(device_id: str, controls: hostdb.J, body: hostdb.J) -> DeviceHttpReply {
+    if body.str_at("kind") == .Some("control") {
+        if body.unsigned_at("version") != .Some(1) || !body.is_object() || body.len() != 3 {
+            return err_reply(400, "invalid_request", "Invalid device control.")
+        }
+    }
+    if !live_preview_available() || !device_id.starts_with("ios:") {
+        return err_reply(501, "device_control_unavailable", "iOS fold control requires expo-device-hub live preview (not yet available in this host build).")
+    }
+    let kind_opt: Option<str> = if body.str_at("kind") == .Some("fold") {
+        .Some("fold")
+    } else if body.get("control") is .Some(c) {
+        c.owned_at("type")
+    } else { .None }
+    let .Some(kind) = kind_opt else {
+        return err_reply(501, "device_control_unavailable", "Refresh and attach to a host that supports this control.")
+    }
+    let bid_ok = if controls.str_at("bootId") is .Some(bid) { is_valid_ir_uuid(bid) } else { false }
+    let act_ok = if controls.get("actions") is .Some(a) { is_advertised(a, kind) } else { false }
+    if !bid_ok || !act_ok {
+        return err_reply(501, "device_control_unavailable", "Refresh and attach to a host that supports this control.")
+    }
+    if ios_fold_requested(body) is .Err(()) {
+        return err_reply(400, "invalid_request", "Invalid device control.")
+    }
+    err_reply(501, "device_control_unavailable", "iOS fold control requires expo-device-hub live preview (not yet available in this host build).")
+}

@@ -130,7 +130,7 @@ pub fn dispatch_http(
     conn: hostd_transport.Conn,
     move raw_req: hostd_transport.HttpRequest,
     leftover: [u8]
-) -> bool needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, std.sys.Clock, std.sys.Fs, std.sys.Process, hostdb.Zlib } {
+) -> bool needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, std.sys.Clock, std.sys.Fs, hostdb.Zlib, hostd_device_workspace.DeviceNative } {
     ctx.requests_total.with_mutex { mut a => { a = a + 1 } }
     let now_ms = hostd_core.now_unix_ms()
     let is_loopback = conn.is_loopback()
@@ -232,13 +232,13 @@ priv fn normalize_non_proxy_path(path: str, is_proxy_route: bool) -> str {
 }
 
 priv fn route_request(ctx: ServerContext, move raw_req: hostd_transport.HttpRequest, is_loopback: bool, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, std.sys.Clock, std.sys.Fs, std.sys.Process, hostd_transport.NetNative, hostdb.Zlib } {
+    needs { hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, std.sys.Clock, std.sys.Fs, hostd_transport.NetNative, hostdb.Zlib, hostd_device_workspace.DeviceNative } {
     let fallback_ip = if is_loopback { "127.0.0.1" } else { "0.0.0.0" }
     route_request_with_peer(ctx, move raw_req, is_loopback, fallback_ip, now_ms)
 }
 
 priv fn route_request_with_peer(ctx: ServerContext, move raw_req: hostd_transport.HttpRequest, is_loopback: bool, peer_ip: str, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, std.sys.Clock, std.sys.Fs, std.sys.Process, hostd_transport.NetNative, hostdb.Zlib } {
+    needs { hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, std.sys.Clock, std.sys.Fs, hostd_transport.NetNative, hostdb.Zlib, hostd_device_workspace.DeviceNative } {
     let is_proxy_route = hostd_environment_proxy.parse_proxy_target(raw_req.target) is .Ok(.Some(_))
     if env_header_rejected(raw_req) {
         return hostd_transport.error_response(403, "environment_header_rejected", "Request failed.", raw_req.keep_alive)

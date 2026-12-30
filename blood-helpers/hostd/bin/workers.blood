@@ -53,7 +53,7 @@ priv fn http_worker(
     move idle_slots: std.sync.Shared<std.sync.Mutex<IdleHttpSlots>>,
     move ctx: hostd_http_v3.ServerContext,
     tls_ctx: i64
-) needs { hostd_transport.NetNative, hostdb.Engine, hostdb.Zlib, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+) needs { hostd_transport.NetNative, hostdb.Engine, hostdb.Zlib, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, std.sys.Clock, std.sys.Fs, hostd_device_workspace.DeviceNative } {
     defer {
         std.sync.Shared.release_mutex(move idle_slots)
         hostd_http_v3.ServerContext.release(move ctx)
@@ -129,7 +129,7 @@ priv fn http_worker(
 priv fn ws_worker(
     ws_ch: std.sync.Channel<WsHandoff>,
     move ctx: hostd_http_v3.ServerContext
-) needs { hostd_transport.NetNative, hostdb.Engine, hostdb.Zlib, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+) needs { hostd_transport.NetNative, hostdb.Engine, hostdb.Zlib, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, std.sys.Clock, std.sys.Fs, hostd_device_workspace.DeviceNative } {
     defer hostd_http_v3.ServerContext.release(move ctx)
     while true {
         let item = ws_ch.recv() catch { std.sync.ChannelClosed { .. } => return }
@@ -143,7 +143,7 @@ priv fn ipc_worker(
     ch: std.sync.Channel<hostd_transport.Conn>,
     ipc_tok: str,
     move ctx: hostd_http_v3.ServerContext
-) needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, std.sys.Fs, std.sys.Clock, hostd_core.SignalNative, hostd_core.FsNative } {
+) needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, std.sys.Fs, std.sys.Clock, hostd_core.SignalNative, hostd_core.FsNative, hostd_device_workspace.DeviceNative } {
     defer hostd_http_v3.ServerContext.release(move ctx)
     while true {
         let conn = ch.recv() catch { std.sync.ChannelClosed { .. } => return }
@@ -221,7 +221,7 @@ priv fn run_worker_scope(
     std.sys.Host, std.tasks.Tasks,
     hostdb.Engine, hostdb.Zlib, oscrypto.Native,
     hostd_core.CryptoNative, hostd_core.SignalNative, hostd_core.FsNative,
-    hostd_transport.NetNative
+    hostd_transport.NetNative, hostd_device_workspace.DeviceNative
 } {
     let http_ch: std.sync.Channel<hostd_transport.Conn> = std.sync.Channel.new(MAX_CONN_QUEUE)
     let ws_ch: std.sync.Channel<WsHandoff> = std.sync.Channel.new(64)

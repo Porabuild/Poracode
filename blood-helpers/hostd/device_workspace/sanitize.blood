@@ -18,11 +18,22 @@ priv fn is_ascii_ws(b: u8) -> bool {
     b == 32 || b == 9 || b == 10 || b == 13
 }
 
+priv fn strip_leading_zeros(s: str) -> str {
+    let i: u64 = 0
+    while i + 1 < s.len() && s.byte(i) == 48 { i += 1 }
+    s[i..s.len()].clone()
+}
+
 priv fn parse_hex_entity(s: str) -> Option<u32> {
-    if s.is_empty() || s.len() > 8 { return .None }
+    if s.is_empty() { return .None }
+    for j in 0..s.len() {
+        let _ = std.enc.hex_nibble(s.byte(j))?
+    }
+    let trimmed = strip_leading_zeros(s)
+    if trimmed.len() > 8 { return .None }
     let acc: u64 = 0
-    for i in 0..s.len() {
-        let nib = std.enc.hex_nibble(s.byte(i))?
+    for i in 0..trimmed.len() {
+        let nib = std.enc.hex_nibble(trimmed.byte(i))?
         acc = (acc << 4) | nib.to_u64()
         if acc > 1114111 { return .None }
     }
@@ -30,8 +41,14 @@ priv fn parse_hex_entity(s: str) -> Option<u32> {
 }
 
 priv fn parse_dec_entity(s: str) -> Option<u32> {
-    if s.is_empty() || s.len() > 8 { return .None }
-    let parsed = (try std.num.parse_u64(s)).ok()?
+    if s.is_empty() { return .None }
+    for j in 0..s.len() {
+        let b = s.byte(j)
+        if b < 48 || b > 57 { return .None }
+    }
+    let trimmed = strip_leading_zeros(s)
+    if trimmed.len() > 8 { return .None }
+    let parsed = (try std.num.parse_u64(trimmed)).ok()?
     if parsed > 1114111 { return .None }
     .Some(parsed.to_u32())
 }
@@ -50,10 +67,7 @@ pub fn valid_hierarchy_attribute(value: str) -> bool {
         if b == 38 {
             let semi: Option<u64> = .None
             for j in (i + 1)..value.len() {
-                if value.byte(j) == 59 {
-                    semi = .Some(j)
-                    break
-                }
+                if value.byte(j) == 59 { semi = .Some(j); break }
             }
             let .Some(end) = semi else { return false }
             let entity = value[i + 1..end].clone()
@@ -64,9 +78,7 @@ pub fn valid_hierarchy_attribute(value: str) -> bool {
                         if parse_hex_entity(entity[2..entity.len()].clone()) is .Some(cp) { valid_xml_codepoint(cp) } else { false }
                     } else if entity.starts_with("#") {
                         if parse_dec_entity(entity[1..entity.len()].clone()) is .Some(cp) { valid_xml_codepoint(cp) } else { false }
-                    } else {
-                        false
-                    }
+                    } else { false }
                 }
             }
             if !valid { return false }
@@ -92,6 +104,21 @@ priv fn replace_quotes(s: str) -> str {
         if b == 34 { out.push_str("&quot;") } else { out.push_byte(b) }
     }
     std.bytes.Bytes.into_str_lossy(move out)
+}
+
+pub fn parse_android_inspection(result: Result<Vec<u8>, str>) -> Result<str, str> {
+    match result {
+        .Err(err) => {
+            if err == DEVICE_OUTPUT_LIMIT_ERROR { .Err("inspection_too_large") }
+            else { .Err("inspection_unavailable") }
+        },
+        .Ok(bytes) => {
+            let text = std.text.from_utf8(bytes) catch {
+                std.Malformed { .. } => return .Err("inspection_unavailable")
+            }
+            sanitize_android_hierarchy(text)
+        }
+    }
 }
 
 pub fn sanitize_android_hierarchy(output: str) -> Result<str, str> {
@@ -158,11 +185,7 @@ pub fn sanitize_android_hierarchy(output: str) -> Result<str, str> {
                 pos += 2
                 break
             }
-            if output.byte(pos) == 62 {
-                self_closed = false
-                pos += 1
-                break
-            }
+            if output.byte(pos) == 62 { self_closed = false; pos += 1; break }
             let key_end = pos
             while key_end < output.len() {
                 let b = output.byte(key_end)
@@ -170,9 +193,7 @@ pub fn sanitize_android_hierarchy(output: str) -> Result<str, str> {
                 key_end += 1
             }
             let key = output[pos..key_end].clone()
-            if key.is_empty() || attr_keys.len() >= 64 || attr_keys.contains(key) {
-                return .Err(invalid)
-            }
+            if key.is_empty() || attr_keys.len() >= 64 || attr_keys.contains(key) { return .Err(invalid) }
             for ki in 0..key.len() {
                 let kb = key.byte(ki)
                 let ok_k = (kb >= 65 && kb <= 90) || (kb >= 97 && kb <= 122) || (kb >= 48 && kb <= 57) || kb == 45 || kb == 95
@@ -228,6 +249,53 @@ pub fn sanitize_android_hierarchy(output: str) -> Result<str, str> {
     }
 }
 
+priv fn redact_ios_value(value: hostdb.J) -> hostdb.J {
+    if value.is_array() {
+        let out = hostdb.J.array()
+        if value.as_array() is .Some(items) {
+            for item in items { out.push(redact_ios_value(item)) }
+        }
+        return out
+    }
+    if !value.is_object() { return value.clone() }
+    let keys = value.keys()
+    let secure = for k in keys {
+        let kl = std.text.ascii_lower_str(k)
+        if kl == "securetextentry" || kl == "password" || kl == "issecure" {
+            if value.bool_at(k) == .Some(true) { break true }
+        }
+        if kl == "type" || kl == "role" || kl == "subrole" {
+            if value.str_at(k) is .Some(sv) {
+                let sl = std.text.ascii_lower_str(sv.to_owned())
+                if sl.contains("securetext") || sl.contains("password") { break true }
+            }
+        }
+    } else { false }
+    let out = hostdb.J.object()
+    for k in keys {
+        let kl = std.text.ascii_lower_str(k)
+        if secure && (kl == "value" || kl == "text" || kl == "axvalue" || kl == "label" || kl == "title" || kl == "placeholdervalue") {
+            out.set_text(k, "")
+        } else if value.get(k) is .Some(child) {
+            out.set(k, redact_ios_value(child.to_owned()))
+        }
+    }
+    out
+}
+
+pub fn redact_ios_secure_json(raw: [u8]) -> Result<str, str> {
+    let text = std.text.from_utf8_slice(raw) catch {
+        std.Malformed { .. } => return .Err("inspection_unavailable")
+    }
+    let parsed = hostdb.parse_json(text) catch {
+        hostdb.Unreadable { .. } => return .Err("inspection_unavailable")
+    }
+    if !parsed.is_array() && !parsed.is_object() { return .Err("inspection_unavailable") }
+    let clean = redact_ios_value(parsed).serde()
+    if clean.len() > MAX_INSPECTION_BYTES { return .Err("inspection_too_large") }
+    .Ok(clean)
+}
+
 pub fn validate_application_id(id: str) -> Option<str> {
     if id.is_empty() || id.len() > 255 || !id.contains(".") { return .None }
     for part in id.split(".") {
@@ -241,6 +309,12 @@ pub fn validate_application_id(id: str) -> Option<str> {
         }
     }
     .Some(id.clone())
+}
+
+priv fn is_unicode_ws_or_ctrl(cp: u32) -> bool {
+    cp <= 32 || (cp >= 127 && cp <= 160) || cp == 5760 ||
+    (cp >= 8192 && cp <= 8202) || cp == 8232 || cp == 8233 ||
+    cp == 8239 || cp == 8287 || cp == 12288
 }
 
 pub fn validate_safe_url(url: str) -> Option<str> {
@@ -262,9 +336,8 @@ pub fn validate_safe_url(url: str) -> Option<str> {
         "javascript" | "data" | "file" | "content" | "intent" | "about" => return .None,
         _ => {}
     }
-    for i in 0..url.len() {
-        let b = url.byte(i)
-        if b <= 32 || b == 127 { return .None }
+    for ch in url.chars() {
+        if is_unicode_ws_or_ctrl(ch.to_u64().to_u32()) { return .None }
     }
     .Some(url.clone())
 }
@@ -293,9 +366,7 @@ pub fn device_action_args(
             let .Some((w, h)) = geometry else { return .Err("Frame geometry is required") }
             let x = match coord_px(action, "x", w) { .Ok(v) => v, .Err(e) => return .Err(e) }
             let y = match coord_px(action, "y", h) { .Ok(v) => v, .Err(e) => return .Err(e) }
-            args.push("tap")
-            args.push(x)
-            args.push(y)
+            args.push("tap"); args.push(x); args.push(y)
         },
         .Some("swipe") => {
             let .Some((w, h)) = geometry else { return .Err("Frame geometry is required") }
@@ -305,12 +376,7 @@ pub fn device_action_args(
             let y = match coord_px(action, "y", h) { .Ok(v) => v, .Err(e) => return .Err(e) }
             let ex = match coord_px(action, "endX", w) { .Ok(v) => v, .Err(e) => return .Err(e) }
             let ey = match coord_px(action, "endY", h) { .Ok(v) => v, .Err(e) => return .Err(e) }
-            args.push("swipe")
-            args.push(x)
-            args.push(y)
-            args.push(ex)
-            args.push(ey)
-            args.push(std.text.show(dur))
+            args.push("swipe"); args.push(x); args.push(y); args.push(ex); args.push(ey); args.push(std.text.show(dur))
         },
         .Some("key") => {
             let code = match action.str_at("key") {
@@ -320,8 +386,7 @@ pub fn device_action_args(
                 .Some("backspace") => "KEYCODE_DEL",
                 _ => return .Err("Invalid device key"),
             }
-            args.push("keyevent")
-            args.push(code)
+            args.push("keyevent"); args.push(code)
         },
         .Some("text") => {
             let .Some(txt) = action.str_at("text") else { return .Err("Text contains unsupported shell characters") }
@@ -338,8 +403,7 @@ pub fn device_action_args(
                 else { out.push_byte(b) }
             }
             out.push_byte(39)
-            args.push("text")
-            args.push(std.bytes.Bytes.into_str_lossy(move out))
+            args.push("text"); args.push(std.bytes.Bytes.into_str_lossy(move out))
         },
         _ => return .Err("Device action is unavailable"),
     }

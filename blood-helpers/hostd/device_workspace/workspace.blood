@@ -2,9 +2,7 @@ namespace hostd_device_workspace
 
 priv fn lease_alive_for_preview(leases: Vec<DeviceLease>, p: PreviewSession) -> bool {
     for l in leases {
-        if l.id == p.session_id && l.thread_id == p.thread_id && l.principal == p.principal {
-            return true
-        }
+        if l.id == p.session_id && l.thread_id == p.thread_id && l.principal == p.principal { return true }
     }
     false
 }
@@ -22,29 +20,127 @@ priv fn cancel_removed_previews(mut st: WorkspaceState, removed_ids: Vec<str>) {
     } }
 }
 
-pub fn WorkspaceState.shutdown(mut st: WorkspaceState) {
-    let old = std.mem.replace(mut st.preview_cancels, [])
+priv fn acquire_lane_ref(mut st: WorkspaceState, device_id: str) -> std.sync.Shared<std.sync.Mutex<bool>> {
+    for i in 0..st.lanes.len() {
+        if st.lanes[i].device_id == device_id {
+            st.lanes[i].refcount += 1
+            return st.lanes[i].lock.share()
+        }
+    }
+    let lock = std.sync.Shared.new_mutex<bool>(false)
+    let ret = lock.share()
+    st.lanes.push(LaneEntry { device_id: device_id.clone(), refcount: 1, lock })
+    ret
+}
+
+priv fn release_lane_ref(mut st: WorkspaceState, device_id: str) {
+    let old = std.mem.replace(mut st.lanes, [])
     std.Vec.drain_with(move old) { move entry => {
-        entry.flag.with_mutex { mut f => { f = true } }
-        std.sync.Shared.release_mutex(move entry.flag)
+        if entry.device_id == device_id && entry.refcount > 0 {
+            let next = entry.refcount - 1
+            if next == 0 {
+                std.sync.Shared.release_mutex(move entry.lock)
+            } else {
+                st.lanes.push(LaneEntry { device_id: entry.device_id, refcount: next, lock: entry.lock })
+            }
+        } else {
+            st.lanes.push(move entry)
+        }
     } }
 }
 
-pub fn WorkspaceState.close(move st: WorkspaceState) {
-    let WorkspaceState { preview_cancels: old, .. } = move st
-    std.Vec.drain_with(move old) { move entry => {
+priv fn poll_starting_avds(mut st: WorkspaceState) needs { DeviceNative } {
+    if st.android_starting.is_empty() { return }
+    let kept: Vec<StartingAvd> = []
+    for avd in st.android_starting {
+        if avd.proc_handle <= 0 {
+            kept.push(avd.clone())
+            continue
+        }
+        let rc = DeviceNative.poll_exit(avd.proc_handle)
+        if rc < 0 {
+            kept.push(avd.clone())
+            continue
+        }
+        if rc != 0 {
+            let msg = "${avd.name}: emulator exited during startup."
+            let updated = for i in 0..st.android_start_failures.len() {
+                if st.android_start_failures[i].name == avd.name {
+                    st.android_start_failures[i].message = msg.clone()
+                    break true
+                }
+            } else { false }
+            if !updated { st.android_start_failures.push(AvdFailure { name: avd.name.clone(), message: msg }) }
+        }
+        if st.inventory is .Some(inv) {
+            let target_id = "android:${avd.name}"
+            let next_inv: Vec<hostdb.J> = []
+            for entry in inv {
+                let item = entry.clone()
+                if item.str_at("id") == .Some(target_id) && item.str_at("state") == .Some("starting") {
+                    item.set_text("state", "stopped")
+                }
+                next_inv.push(move item)
+            }
+            st.inventory = .Some(next_inv)
+        }
+    }
+    st.android_starting = kept
+}
+
+pub fn WorkspaceState.shutdown(mut st: WorkspaceState) needs { DeviceNative } {
+    let old_p = std.mem.replace(mut st.preview_cancels, [])
+    std.Vec.drain_with(move old_p) { move entry => {
         entry.flag.with_mutex { mut f => { f = true } }
         std.sync.Shared.release_mutex(move entry.flag)
     } }
+    let old_l = std.mem.replace(mut st.leases, [])
+    std.Vec.drain_with(move old_l) { move l => {
+        cancel_flag_trip(l.cancel)
+        if l.ios_target is .Some(ih) {
+            ih.state.with_mutex { mut ist => {
+                ist.closed = true
+                if ist.handle != 0 { DeviceNative.idb_stop(ist.handle); ist.handle = 0 }
+                if !ist.tmp_dir.is_empty() { cleanup_private_tmpdir(ist.tmp_dir, "device.sock"); ist.tmp_dir = "" }
+            } }
+        }
+        DeviceLease.release(move l)
+    } }
+    let old_lanes = std.mem.replace(mut st.lanes, [])
+    std.Vec.drain_with(move old_lanes) { move entry => {
+        std.sync.Shared.release_mutex(move entry.lock)
+    } }
+}
+
+pub fn WorkspaceState.close(move st: WorkspaceState) needs { DeviceNative } {
+    let WorkspaceState {
+        leases, preview_cancels, lanes, ios_boots, duo_cache, duo_lock,
+        frame_permits, probe_permits, bind_permits, ..
+    } = move st
+    std.Vec.drain_with(move preview_cancels) { move entry => {
+        entry.flag.with_mutex { mut f => { f = true } }
+        std.sync.Shared.release_mutex(move entry.flag)
+    } }
+    std.Vec.drain_with(move leases) { move l => {
+        cancel_flag_trip(l.cancel)
+        DeviceLease.release(move l)
+    } }
+    std.Vec.drain_with(move lanes) { move entry => {
+        std.sync.Shared.release_mutex(move entry.lock)
+    } }
+    std.sync.Shared.release_mutex(move ios_boots)
+    std.sync.Shared.release_mutex(move duo_cache)
+    std.sync.Shared.release_mutex(move duo_lock)
+    std.sync.Shared.release_mutex(move frame_permits)
+    std.sync.Shared.release_mutex(move probe_permits)
+    std.sync.Shared.release_mutex(move bind_permits)
 }
 
 pub fn WorkspaceState.preview_cancel_flag(mut st: WorkspaceState, preview_id: str) -> std.sync.Shared<std.sync.Mutex<bool>> {
     let exists = for p in st.previews {
         if p.id == preview_id { break true }
     } else { false }
-    if !exists {
-        return std.sync.Shared.new_mutex<bool>(true)
-    }
+    if !exists { return std.sync.Shared.new_mutex<bool>(true) }
     for entry in st.preview_cancels {
         if entry.preview_id == preview_id { return entry.flag.share() }
     }
@@ -65,33 +161,33 @@ priv fn prune_orphaned_tickets(mut st: WorkspaceState) {
     st.tickets = kept_t
 }
 
-pub fn WorkspaceState.ensure_init(mut s: WorkspaceState, now_ms: u64) needs { oscrypto.Native } {
-    if s.generation.is_empty() {
-        s.generation = oscrypto.uuid() ?? "gen-$now_ms"
-    }
-    let kept_l: Vec<DeviceLease> = []
-    for l in s.leases {
-        if l.expires_at_ms > now_ms { kept_l.push(l.clone()) }
-    }
-    s.leases = kept_l
+pub fn WorkspaceState.ensure_init(mut s: WorkspaceState, now_ms: u64) needs { oscrypto.Native, DeviceNative } {
+    if s.generation.is_empty() { s.generation = oscrypto.uuid() ?? "gen-$now_ms" }
+    poll_starting_avds(mut s)
+    let old_l = std.mem.replace(mut s.leases, [])
+    let dropped_devs: Vec<str> = []
+    std.Vec.drain_with(move old_l) { move l => {
+        if l.expires_at_ms > now_ms {
+            s.leases.push(move l)
+        } else {
+            let dev_id = l.session.copy_at("device").owned_at("id") ?? ""
+            dropped_devs.push(dev_id)
+            cancel_flag_trip(l.cancel)
+            DeviceLease.release(move l)
+        }
+    } }
+    for did in dropped_devs { release_lane_ref(mut s, did) }
     let kept_p: Vec<PreviewSession> = []
     let expired_pids: Vec<str> = []
     for p in s.previews {
-        if p.expires_at_ms > now_ms && lease_alive_for_preview(s.leases, p) {
-            kept_p.push(p.clone())
-        } else {
-            expired_pids.push(p.id.clone())
-        }
+        if p.expires_at_ms > now_ms && lease_alive_for_preview(s.leases, p) { kept_p.push(p.clone()) }
+        else { expired_pids.push(p.id.clone()) }
     }
     s.previews = kept_p
     cancel_removed_previews(mut s, expired_pids)
     let kept_t: Vec<PreviewTicketBinding> = []
     for t in s.tickets {
-        let has_prev = for p in s.previews {
-            if p.id == t.preview_id { break true }
-        } else {
-            false
-        }
+        let has_prev = for p in s.previews { if p.id == t.preview_id { break true } } else { false }
         if t.expires_at_ms > now_ms && has_prev { kept_t.push(t.clone()) }
     }
     s.tickets = kept_t
@@ -104,14 +200,11 @@ pub fn WorkspaceState.checked_lease(
     principal: str,
     opts: LeaseCheckOpts,
     now_ms: u64
-) -> Result<u64, DeviceHttpReply> needs { oscrypto.Native } {
+) -> Result<u64, DeviceHttpReply> needs { oscrypto.Native, DeviceNative } {
     s.ensure_init(now_ms)
     let found: Option<u64> = .None
     for i in 0..s.leases.len() {
-        if s.leases[i].id == session_id {
-            found = .Some(i)
-            break
-        }
+        if s.leases[i].id == session_id { found = .Some(i); break }
     }
     let .Some(idx) = found else {
         return .Err(err_reply(410, "device_session_expired", "Device session has expired or is not attached."))
@@ -130,61 +223,61 @@ pub fn WorkspaceState.checked_lease(
     .Ok(idx)
 }
 
-pub fn WorkspaceState.register_mock_devices(mut s: WorkspaceState, devices: Vec<hostdb.J>, now_ms: u64) needs { oscrypto.Native } {
+pub fn WorkspaceState.register_mock_devices(mut s: WorkspaceState, devices: Vec<hostdb.J>, now_ms: u64) needs { oscrypto.Native, DeviceNative } {
     s.ensure_init(now_ms)
     s.injected_devices = devices.clone()
 }
 
-priv fn png_dimensions(bytes: [u8]) -> Option<(u32, u32)> {
-    if bytes.len() < 24 { return .None }
-    if bytes[0] != 137 || bytes[1] != 80 || bytes[2] != 78 || bytes[3] != 71 { return .None }
-    let w = std.bytes.load_u32_be(bytes, 16)
-    let h = std.bytes.load_u32_be(bytes, 20)
-    if w == 0 || h == 0 { return .None }
-    .Some((w, h))
-}
-
 priv fn build_mock_platforms() -> Vec<hostdb.J> {
-    let a = hostdb.J.object()
-    a.set_text("platform", "android")
-    a.set_text("status", "ready")
-    let i = hostdb.J.object()
-    i.set_text("platform", "ios")
-    i.set_text("status", "ready")
+    let a = hostdb.J.object(); a.set_text("platform", "android"); a.set_text("status", "ready")
+    let i = hostdb.J.object(); i.set_text("platform", "ios"); i.set_text("status", "ready")
     [a, i]
 }
 
-pub fn prepare_inventory(mut st: WorkspaceState, now_ms: u64) -> Option<(DeviceToolEnv, Vec<str>)> needs { oscrypto.Native } {
+pub fn prepare_inventory(mut st: WorkspaceState, now_ms: u64) -> Option<DiscoveryPlan> needs { oscrypto.Native, DeviceNative } {
     st.ensure_init(now_ms)
     if !st.injected_devices.is_empty() { return .None }
     let starting: Vec<str> = []
     for avd in st.android_starting { starting.push(avd.name.clone()) }
-    .Some((st.tool_env.clone(), starting))
+    let failures: Vec<str> = []
+    for f in st.android_start_failures { failures.push(f.message.clone()) }
+    .Some(DiscoveryPlan { env: st.tool_env.clone(), starting, failures, avd_cache: st.avd_cache.clone() })
 }
 
 pub fn finish_inventory(
     mut st: WorkspaceState,
-    discovered: Option<(Vec<hostdb.J>, Vec<hostdb.J>)>,
+    discovered: Option<DiscoveryResult>,
     has_current_proto: bool,
     now_ms: u64
-) -> DeviceHttpReply needs { oscrypto.Native } {
+) -> DeviceHttpReply needs { oscrypto.Native, DeviceNative } {
     st.ensure_init(now_ms)
     let devices: Vec<hostdb.J> = []
     let platforms: Vec<hostdb.J> = []
     if !st.injected_devices.is_empty() {
         devices = st.injected_devices.clone()
         platforms = build_mock_platforms()
-    } else if discovered is .Some((found_d, found_p)) {
-        devices = found_d.clone()
-        platforms = found_p.clone()
+    } else if discovered is .Some(res) {
+        devices = res.devices.clone()
+        platforms = res.platforms.clone()
+        st.avd_cache = res.avd_cache.clone()
+        for d in devices {
+            if d.str_at("platform") == .Some("android") && d.str_at("state") == .Some("running") {
+                if d.str_at("name") is .Some(nm) {
+                    let ks: Vec<StartingAvd> = []
+                    for avd in st.android_starting { if avd.name != nm { ks.push(avd.clone()) } }
+                    st.android_starting = ks
+                    let kf: Vec<AvdFailure> = []
+                    for f in st.android_start_failures { if f.name != nm { kf.push(f.clone()) } }
+                    st.android_start_failures = kf
+                }
+            }
+        }
     } else {
         platforms = build_mock_platforms()
     }
     st.inventory = .Some(devices.clone())
     let out_devs = hostdb.J.array()
-    for d in devices {
-        out_devs.push(strip_fold_for_peer(has_current_proto, public_device(d)))
-    }
+    for d in devices { out_devs.push(strip_fold_for_peer(has_current_proto, public_device(d))) }
     let out_plats = hostdb.J.array()
     for p in platforms { out_plats.push(p.clone()) }
     let resp = hostdb.J.object()
@@ -195,253 +288,91 @@ pub fn finish_inventory(
     json_reply(200, resp.serde())
 }
 
-priv fn handle_inventory(mut st: WorkspaceState, req: DeviceRouteReq, now_ms: u64) -> DeviceHttpReply
-    needs { oscrypto.Native, std.sys.Fs, std.sys.Process } {
-    let discovered: Option<(Vec<hostdb.J>, Vec<hostdb.J>)> = if !st.injected_devices.is_empty() {
-        .None
-    } else {
-        let starting: Vec<str> = []
-        for avd in st.android_starting { starting.push(avd.name.clone()) }
-        .Some(discover_host_devices(st.tool_env, starting))
+pub fn handle_adopt_session(mut st: WorkspaceState, req: DeviceRouteReq, now_ms: u64) -> DeviceHttpReply needs { oscrypto.Native, DeviceNative } {
+    st.ensure_init(now_ms)
+    let found: Option<hostdb.J> = .None
+    for i in 0..st.leases.len() {
+        if st.leases[i].thread_id == req.thread_id && st.leases[i].agent_owned && st.leases[i].principal == "agent:${req.thread_id}" {
+            if st.leases[i].session.str_at("access") == .Some("control") && !req.caller.can_operate {
+                return err_reply(403, "insufficient_scope", "Device control requires operate access.")
+            }
+            let next_exp = now_ms + DEVICE_LEASE_TTL_MS
+            st.leases[i].principal = req.caller.principal.clone()
+            st.leases[i].expires_at_ms = next_exp
+            st.leases[i].session.set("expiresAt", .Int(next_exp.to_i64()))
+            found = .Some(public_session(st.leases[i].session))
+            break
+        }
     }
-    finish_inventory(mut st, discovered, req.caller.has_current_proto, now_ms)
+    let out = hostdb.J.object()
+    match found { .Some(s) => out.set("session", move s), .None => out.set("session", .Null) }
+    json_reply(200, out.serde())
 }
 
-priv fn handle_attach(mut st: WorkspaceState, req: DeviceRouteReq, now_ms: u64) -> DeviceHttpReply
-    needs { oscrypto.Native } {
-    if req.thread_id.is_empty() { return err_reply(400, "invalid_request", "threadId is required.") }
-    let .Some(body) = req.body else { return err_reply(400, "invalid_request", "Invalid device attachment.") }
-    let .Some(device_id) = body.str_at("deviceId") else { return err_reply(400, "invalid_request", "deviceId is required.") }
-    if device_id.is_empty() { return err_reply(400, "invalid_request", "deviceId is required.") }
-    let access = body.str_at("access") ?? ""
-    let agent_access = body.str_at("agentAccess") ?? ""
-    if body.len() != 5 ||
-       body.unsigned_at("version") != .Some(DEVICE_WORKSPACE_VERSION) ||
-       (access != "view" && access != "control") ||
-       (agent_access != "none" && agent_access != "view" && agent_access != "control") ||
-       (agent_access == "control" && access != "control") {
-        return err_reply(400, "invalid_request", "Invalid device attachment.")
-    }
-    if (access == "control" || agent_access == "control") && !req.caller.can_operate {
-        return err_reply(403, "forbidden", "Missing required scope: session:operate")
-    }
-    let gen = body.str_at("generation") ?? ""
-    if !is_valid_ir_uuid(gen) {
-        return err_reply(400, "invalid_request", "Request payload is invalid.")
-    }
-    if gen != st.generation {
-        return err_reply(409, "stale_device_generation", "Refresh the device inventory.")
-    }
-    let found_dev: Option<hostdb.J> = .None
-    if st.inventory is .Some(inv) {
-        for d in inv {
-            if d.str_at("id") == .Some(device_id) {
-                found_dev = .Some(d.clone())
-                break
-            }
-        }
-    }
-    let .Some(device) = found_dev else {
-        return err_reply(404, "device_not_found", "Refresh the device inventory.")
-    }
-    let prev_ids: Vec<str> = []
-    for l in st.leases {
-        if l.thread_id == req.thread_id && l.principal == req.caller.principal {
-            prev_ids.push(l.id.clone())
-        }
-    }
-    if access == "control" {
-        let busy = for l in st.leases {
-            if !prev_ids.contains(l.id) &&
-               l.session.copy_at("device").str_at("id") == .Some(device_id) &&
-               l.session.str_at("access") == .Some("control") {
-                break true
-            }
+pub fn revoke_device_leases(mut st: WorkspaceState, device_id: str, now_ms: u64) needs { oscrypto.Native, DeviceNative } {
+    let old_l = std.mem.replace(mut st.leases, [])
+    let removed_sids: Vec<str> = []
+    let removed_devs: Vec<str> = []
+    std.Vec.drain_with(move old_l) { move l => {
+        if l.session.copy_at("device").str_at("id") == .Some(device_id) {
+            removed_sids.push(l.id.clone())
+            removed_devs.push(device_id.clone())
+            cancel_flag_trip(l.cancel)
+            DeviceLease.release(move l)
         } else {
-            false
+            st.leases.push(move l)
         }
-        if busy { return err_reply(409, "device_busy", "Another client controls this device.") }
-    }
-    if st.leases.len() - prev_ids.len() >= MAX_DEVICE_SESSIONS {
-        return err_reply(429, "device_session_limit", "Too many device sessions.")
-    }
-    let kept_l: Vec<DeviceLease> = []
-    for l in st.leases {
-        if !prev_ids.contains(l.id) { kept_l.push(l.clone()) }
-    }
-    st.leases = kept_l
+    } }
+    for did in removed_devs { release_lane_ref(mut st, did) }
     let kept_p: Vec<PreviewSession> = []
     let removed_pids: Vec<str> = []
     for p in st.previews {
-        if !prev_ids.contains(p.session_id) { kept_p.push(p.clone()) }
-        else { removed_pids.push(p.id.clone()) }
+        if removed_sids.contains(p.session_id) { removed_pids.push(p.id.clone()) }
+        else { kept_p.push(p.clone()) }
     }
     st.previews = kept_p
     cancel_removed_previews(mut st, removed_pids)
     prune_orphaned_tickets(mut st)
-    let id = oscrypto.uuid() ?? "dev-$now_ms"
-    let exp = now_ms + DEVICE_LEASE_TTL_MS
-    let dev_session = hostdb.J.object()
-    dev_session.set("version", .Int(DEVICE_WORKSPACE_VERSION.to_i64()))
-    dev_session.set_text("generation", st.generation)
-    dev_session.set_text("id", id)
-    dev_session.set_text("threadId", req.thread_id)
-    dev_session.set("device", device.clone())
-    dev_session.set_text("access", access)
-    dev_session.set_text("agentAccess", agent_access)
-    dev_session.set("expiresAt", .Int(exp.to_i64()))
-    let mock_png: Option<Vec<u8>> = .None
-    if device.str_at("mockFrameBase64") is .Some(b64) {
-        if b64.len() <= MAX_MOCK_FRAME_B64_BYTES {
-            mock_png = hostd_core.strict_base64_decode(b64)
-        }
-    }
-    st.leases.push(DeviceLease {
-        id, session: dev_session.clone(), thread_id: req.thread_id.clone(),
-        principal: req.caller.principal.clone(), agent_owned: false,
-        expires_at_ms: exp, mock_frame_png: mock_png,
-    })
-    let out = public_session(dev_session)
-    let stripped = strip_fold_for_peer(req.caller.has_current_proto, out.copy_at("device"))
-    out.set("device", move stripped)
-    json_reply(200, out.serde())
-}
-
-priv fn handle_session_op(mut st: WorkspaceState, route_id: str, req: DeviceRouteReq, now_ms: u64) -> DeviceHttpReply
-    needs { oscrypto.Native } {
-    let need_ctl = route_id == "device-action"
-    let lidx = match st.checked_lease(req.thread_id, req.session_id, req.caller.principal, LeaseCheckOpts { require_control: need_ctl, renew: req.caller.renews }, now_ms) {
-        .Ok(i) => i,
-        .Err(r) => return r
-    }
-    let dev = st.leases[lidx].session.copy_at("device")
-    let plat = dev.str_at("platform") ?? ""
-    if route_id == "device-frame" {
-        let .Some(bytes) = st.leases[lidx].mock_frame_png else {
-            return err_reply(502, "device_frame_failed", "Live device frame capture is unavailable in this host build.")
-        }
-        let .Some((w, h)) = png_dimensions(bytes) else {
-            return err_reply(502, "device_frame_failed", "Invalid device frame")
-        }
-        let fid = oscrypto.uuid() ?? "frm-$now_ms"
-        if st.leases[lidx].frames.len() >= 4 { st.leases[lidx].frames = [] }
-        st.leases[lidx].frames.push(StoredFrame {
-            id: fid.clone(),
-            frame: DeviceFrame { geom_w: w, geom_h: h, source_w: w, source_h: h, captured_ms: now_ms },
-        })
-        let out = hostdb.J.object()
-        out.set("version", .Int(1))
-        out.set_text("id", fid)
-        out.set("capturedAt", .Int(now_ms.to_i64()))
-        out.set_text("mimeType", "image/png")
-        out.set_text("base64", std.enc.base64_str(bytes, .Standard))
-        out.set("width", .Int(w.to_i64()))
-        out.set("height", .Int(h.to_i64()))
-        return json_reply(200, out.serde())
-    }
-    if route_id == "device-inspect" {
-        let avail = dev.bool_at("accessibility") == .Some(true)
-        if !avail && plat == "ios" {
-            return err_reply(409, "missing_idb", "Install Meta idb and idb_companion on the macOS host for simulator input and accessibility.")
-        }
-        if !avail {
-            return err_reply(501, "device_inspection_unavailable", "Device inspection is unavailable.")
-        }
-        return err_reply(502, "inspection_unavailable", "No accessibility hierarchy was returned.")
-    }
-    let .Some(body) = req.body else { return err_reply(400, "invalid_request", "Invalid JSON body.") }
-    let kind = body.str_at("kind") ?? ""
-    if kind == "start" {
-        if body.len() != 1 { return err_reply(400, "invalid_request", "Invalid start action.") }
-        if !st.injected_devices.is_empty() {
-            let next_dev = dev.clone()
-            next_dev.set_text("state", "running")
-            st.leases[lidx].session.set("device", move next_dev)
-            return json_reply(200, "{\"version\":1,\"delivered\":true}")
-        }
-        return err_reply(501, "device_control_unavailable", "Simulator start is unavailable.")
-    }
-    if kind == "control" || kind == "fold" {
-        return err_reply(501, "device_control_unavailable", "This control is unavailable.")
-    }
-    if plat == "ios" && st.leases[lidx].mock_frame_png.is_none() {
-        return err_reply(409, "device_control_unavailable", "This host does not provide input for the selected device.")
-    }
-    if kind == "tap" || kind == "swipe" {
-        let .Some(fid) = body.str_at("frameId") else { return err_reply(400, "invalid_request", "Frame ID is required.") }
-        let matched: Option<DeviceFrame> = .None
-        for f in st.leases[lidx].frames {
-            if f.id == fid { matched = .Some(f.frame); break }
-        }
-        let .Some(frame) = matched else { return err_reply(409, "stale_frame", "Capture a fresh frame.") }
-        if now_ms.saturating_sub(frame.captured_ms) > FRAME_STALE_MS {
-            return err_reply(409, "stale_frame", "Capture a fresh frame.")
-        }
-    }
-    if st.leases[lidx].mock_frame_png.is_some() {
-        return json_reply(200, "{\"version\":1,\"delivered\":true}")
-    }
-    err_reply(502, "device_action_failed", "Live device control is unavailable in this host build.")
-}
-
-pub fn handle_device_route(mut st: WorkspaceState, route_id: str, req: DeviceRouteReq, now_ms: u64) -> DeviceHttpReply
-    needs { oscrypto.Native, std.sys.Fs, std.sys.Process } {
     st.ensure_init(now_ms)
-    if req.caller.principal.is_empty() {
-        return err_reply(401, "unauthorized", "Authentication is required.")
-    }
-    if route_id == "device-create-duo" {
-        if !req.caller.can_operate { return err_reply(403, "forbidden", "Missing required scope: session:operate") }
-        if !(std.os.target() is .MacOs) || !st.injected_devices.is_empty() {
-            return err_reply(501, "duo_unavailable", "iPhone Duo simulators require a macOS host with Xcode 27.1 or newer.")
-        }
-        return err_reply(501, "duo_unavailable", "iPhone Duo creation is unavailable in this host build.")
-    }
-    if route_id == "device-inventory" { return handle_inventory(mut st, req, now_ms) }
-    if route_id == "device-attach" { return handle_attach(mut st, req, now_ms) }
-    if route_id == "device-adopt-session" {
-        let found: Option<hostdb.J> = .None
-        for i in 0..st.leases.len() {
-            if st.leases[i].thread_id == req.thread_id && st.leases[i].agent_owned && st.leases[i].principal == "agent:${req.thread_id}" {
-                if st.leases[i].session.str_at("access") == .Some("control") && !req.caller.can_operate {
-                    return err_reply(403, "insufficient_scope", "Device control requires operate access.")
-                }
-                let next_exp = now_ms + DEVICE_LEASE_TTL_MS
-                st.leases[i].principal = req.caller.principal.clone()
-                st.leases[i].expires_at_ms = next_exp
-                st.leases[i].session.set("expiresAt", .Int(next_exp.to_i64()))
-                found = .Some(public_session(st.leases[i].session))
-                break
+}
+
+pub fn handle_detach_unlocked(
+    st_shared: std.sync.Shared<std.sync.Mutex<WorkspaceState>>,
+    req: DeviceRouteReq,
+    now_ms: u64
+) -> DeviceHttpReply needs { oscrypto.Native, DeviceNative, std.sys.Clock } {
+    let lanes_to_drain: Vec<std.sync.Shared<std.sync.Mutex<bool>>> = st_shared.with_mutex { mut st => {
+        st.ensure_init(now_ms)
+        let old_l = std.mem.replace(mut st.leases, [])
+        let found_lanes: Vec<std.sync.Shared<std.sync.Mutex<bool>>> = []
+        let found_dev: Option<str> = .None
+        std.Vec.drain_with(move old_l) { move l => {
+            if l.id == req.session_id && l.thread_id == req.thread_id && l.principal == req.caller.principal {
+                found_lanes.push(l.lane.share())
+                found_dev = l.session.copy_at("device").owned_at("id")
+                cancel_flag_trip(l.cancel)
+                DeviceLease.release(move l)
+            } else {
+                st.leases.push(move l)
             }
-        }
-        let out = hostdb.J.object()
-        match found { .Some(s) => out.set("session", move s), .None => out.set("session", .Null) }
-        return json_reply(200, out.serde())
-    }
-    if route_id == "device-frame" || route_id == "device-inspect" || route_id == "device-action" {
-        return handle_session_op(mut st, route_id, req, now_ms)
-    }
-    if route_id == "device-detach" {
-        let kept_l: Vec<DeviceLease> = []
-        for l in st.leases {
-            if !(l.id == req.session_id && l.thread_id == req.thread_id && l.principal == req.caller.principal) {
-                kept_l.push(l.clone())
-            }
-        }
-        st.leases = kept_l
+        } }
+        if found_dev is .Some(did) { release_lane_ref(mut st, did) }
         let kept_p: Vec<PreviewSession> = []
         let removed_pids: Vec<str> = []
         for p in st.previews {
-            if !(p.thread_id == req.thread_id && p.session_id == req.session_id && p.principal == req.caller.principal) {
-                kept_p.push(p.clone())
-            } else {
+            if p.thread_id == req.thread_id && p.session_id == req.session_id && p.principal == req.caller.principal {
                 removed_pids.push(p.id.clone())
-            }
+            } else { kept_p.push(p.clone()) }
         }
         st.previews = kept_p
         cancel_removed_previews(mut st, removed_pids)
         prune_orphaned_tickets(mut st)
-        return json_reply(200, "{\"ok\":true}")
-    }
-    err_reply(404, "not_found", "Device route not found.")
+        found_lanes
+    } }
+    std.Vec.drain_with(move lanes_to_drain) { move lane => {
+        acquire_bool_lock(lane)
+        release_bool_lock(lane)
+        std.sync.Shared.release_mutex(move lane)
+    } }
+    json_reply(200, "{\"ok\":true}")
 }

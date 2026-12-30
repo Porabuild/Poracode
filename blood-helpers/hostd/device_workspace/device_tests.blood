@@ -1,13 +1,8 @@
 namespace hostd_device_workspace
 
 priv fn sample_png_b64() -> str {
-    // Minimal 1x1 PNG header + IHDR bytes (valid PNG signature and dimensions 1x1).
-    let raw: Vec<u8> = [
-        137, 80, 78, 71, 13, 10, 26, 10,
-        0, 0, 0, 13, 73, 72, 68, 82,
-        0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0, 144, 119, 83, 222
-    ]
-    hostdb.images.encode64(raw)
+    // Valid 1x1 RGB PNG (IHDR + IDAT + IEND with valid CRCs).
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
 }
 
 priv fn make_mock_device(id: str, platform: str, preview_http: Option<str>, preview_ws: Option<str>) -> hostdb.J {
@@ -34,6 +29,44 @@ priv fn make_mock_device(id: str, platform: str, preview_http: Option<str>, prev
     if preview_ws is .Some(u) { dev.set_text("previewWsUrl", u) }
     dev.set_text("previewToken", "secret-upstream-token")
     dev
+}
+
+priv fn mk_test_auth(root: str) -> (std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>, str, str)
+    needs { oscrypto.Native, std.sys.Fs, hostd_core.SignalNative } {
+    let a = hostd_transport.AuthStoreData.new(root)
+    let p1 = a.mint_pairing(hostd_transport.operator_scopes(), .Some("c1"), 1000, .None) ?? ""
+    let s1 = (try a.exchange_pairing(p1, 1000)).ok()
+    let p2 = a.mint_pairing(hostd_transport.operator_scopes(), .Some("c2"), 1000, .None) ?? ""
+    let s2 = (try a.exchange_pairing(p2, 1000)).ok()
+    assert s1.is_some() && s2.is_some()
+    let id1 = if s1 is .Some(t) { t.session_id.clone() } else { "" }
+    let id2 = if s2 is .Some(t) { t.session_id.clone() } else { "" }
+    (std.sync.Shared.new_mutex(a), id1, id2)
+}
+
+priv fn dispatch_test_route(
+    st_shared: std.sync.Shared<std.sync.Mutex<WorkspaceState>>,
+    auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>,
+    route_id: str,
+    req: DeviceRouteReq,
+    now_ms: u64
+) -> DeviceHttpReply needs { oscrypto.Native, std.sys.Fs, std.sys.Clock, DeviceNative } {
+    if route_id == "device-inventory" {
+        return st_shared.with_mutex { mut st => finish_inventory(mut st, .None, req.caller.has_current_proto, now_ms) }
+    }
+    if route_id == "device-attach" {
+        return handle_attach_unlocked(st_shared, auth, req, now_ms)
+    }
+    if route_id == "device-detach" {
+        return handle_detach_unlocked(st_shared, req, now_ms)
+    }
+    if route_id == "device-frame" || route_id == "device-inspect" || route_id == "device-action" {
+        return execute_session_op_unlocked(st_shared, auth, route_id, req, now_ms)
+    }
+    if route_id == "device-adopt-session" {
+        return st_shared.with_mutex { mut st => handle_adopt_session(mut st, req, now_ms) }
+    }
+    err_reply(404, "not_found", "unknown")
 }
 
 test "public device strips secrets and old proto strips fold action" {
@@ -63,7 +96,7 @@ test "android discovery parsing and platform status" {
     assert !valid_avd_name("bad name")
     assert valid_transport_id("12")
     assert !valid_transport_id("0")
-    let list_out = "List of devices attached\nemulator-5554 device product:sdk transport_id:4\nemulator-5556 offline transport_id:5\nphone-1 device transport_id:6\n"
+    let list_out = "List of devices attached\nemulator-5554\tdevice product:sdk transport_id:4\nemulator-5556 offline transport_id:5\nphone-1 device transport_id:6\n"
     let ts = android_transports(list_out)
     assert ts.len() == 1
     assert ts[0].0 == "emulator-5554" && ts[0].1 == "4"
@@ -95,6 +128,7 @@ test "xml sanitization redacts password subtree and validates urls and action ar
         assert text.contains("content-desc=\"\"")
     }
     assert sanitize_android_hierarchy("<hierarchy><node text=\"&bogus;\"/></hierarchy>") is .Err(_)
+    assert sanitize_android_hierarchy("<hierarchy><node text=\"&#000000065;\"/></hierarchy>") is .Ok(_)
     assert validate_application_id("com.example.app_1") is .Some(_)
     assert validate_application_id("bad") is .None
     assert validate_safe_url("https://example.com/a") is .Some(_)
@@ -102,6 +136,7 @@ test "xml sanitization redacts password subtree and validates urls and action ar
     assert validate_safe_url("JAVASCRIPT://x") is .None
     assert validate_safe_url("file:///etc/passwd") is .None
     assert validate_safe_url("intent://foo") is .None
+    assert validate_safe_url("https://example.com/a\u{00A0}b") is .None
     let tap = hostdb.J.object()
     tap.set_text("kind", "tap"); tap.set("x", .Real(0.5)); tap.set("y", .Real(1.0))
     let args = device_action_args("android", "android:Pixel", tap, .Some((101, 201)))
@@ -115,77 +150,78 @@ test "xml sanitization redacts password subtree and validates urls and action ar
 }
 
 test "mock workspace lease lifecycle, busy lock, frame staleness, and preview tickets" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, oscrypto.Native, hostd_transport.NetNative } {
-        let st = WorkspaceState.new()
-        defer WorkspaceState.close(move st)
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, oscrypto.Native, hostd_core.SignalNative, hostd_transport.NetNative, DeviceNative } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-dev-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let st_shared = std.sync.Shared.new_mutex(WorkspaceState.new())
+        let (auth, id1, id2) = mk_test_auth(tmp.path())
+        defer {
+            std.sync.Shared.release_mutex(move auth)
+            std.sync.Shared.release_mutex_with(move st_shared) { move st => WorkspaceState.close(move st) }
+        }
         let dev = make_mock_device("android:Pixel_Test", "android", .Some("http://127.0.0.1:19999"), .Some("ws://127.0.0.1:19999/ws"))
-        st.register_mock_devices([dev], 1000)
-        let c1 = DeviceCaller { principal: "s1", can_operate: true, has_current_proto: true }
-        let c2 = DeviceCaller { principal: "s2", can_operate: true, has_current_proto: true }
-        let inv = handle_device_route(mut st, "device-inventory", DeviceRouteReq { method: "GET", caller: c1.clone() }, 1000)
+        st_shared.with_mutex { mut st => st.register_mock_devices([dev], 1000) }
+        let c1 = DeviceCaller { principal: id1, can_operate: true, has_current_proto: true }
+        let c2 = DeviceCaller { principal: id2, can_operate: true, has_current_proto: true }
+        let inv = dispatch_test_route(st_shared, auth, "device-inventory", DeviceRouteReq { method: "GET", caller: c1.clone() }, 1000)
         assert inv.status == 200
         let gen = hostdb.parse_json(std.text.from_utf8_lossy(inv.body))?.text_at("generation")
         let bad_gen = hostdb.J.object()
         bad_gen.set("version", .Int(1)); bad_gen.set_text("generation", "stale")
         bad_gen.set_text("deviceId", "android:Pixel_Test"); bad_gen.set_text("access", "control"); bad_gen.set_text("agentAccess", "none")
-        assert handle_device_route(mut st, "device-attach", DeviceRouteReq { method: "POST", thread_id: "t1", body: .Some(bad_gen), caller: c1.clone() }, 1000).status == 400
+        assert dispatch_test_route(st_shared, auth, "device-attach", DeviceRouteReq { method: "POST", thread_id: "t1", body: .Some(bad_gen), caller: c1.clone() }, 1000).status == 400
         let stale_gen = hostdb.J.object()
         stale_gen.set("version", .Int(1)); stale_gen.set_text("generation", "00000000-0000-0000-0000-000000000000")
         stale_gen.set_text("deviceId", "android:Pixel_Test"); stale_gen.set_text("access", "control"); stale_gen.set_text("agentAccess", "none")
-        let sg_resp = handle_device_route(mut st, "device-attach", DeviceRouteReq { method: "POST", thread_id: "t1", body: .Some(stale_gen), caller: c1.clone() }, 1000)
+        let sg_resp = dispatch_test_route(st_shared, auth, "device-attach", DeviceRouteReq { method: "POST", thread_id: "t1", body: .Some(stale_gen), caller: c1.clone() }, 1000)
         assert sg_resp.status == 409
         assert std.text.from_utf8_lossy(sg_resp.body).contains("stale_device_generation")
 
         let att = hostdb.J.object()
         att.set("version", .Int(1)); att.set_text("generation", gen)
         att.set_text("deviceId", "android:Pixel_Test"); att.set_text("access", "control"); att.set_text("agentAccess", "none")
-        let r1 = handle_device_route(mut st, "device-attach", DeviceRouteReq { method: "POST", thread_id: "t1", body: .Some(att.clone()), caller: c1.clone() }, 1000)
+        let r1 = dispatch_test_route(st_shared, auth, "device-attach", DeviceRouteReq { method: "POST", thread_id: "t1", body: .Some(att.clone()), caller: c1.clone() }, 1000)
         assert r1.status == 200
         let sid = hostdb.parse_json(std.text.from_utf8_lossy(r1.body))?.text_at("id")
-        // Second caller cannot grab exclusive control.
-        let r_busy = handle_device_route(mut st, "device-attach", DeviceRouteReq { method: "POST", thread_id: "t2", body: .Some(att.clone()), caller: c2.clone() }, 1000)
+        let r_busy = dispatch_test_route(st_shared, auth, "device-attach", DeviceRouteReq { method: "POST", thread_id: "t2", body: .Some(att.clone()), caller: c2.clone() }, 1000)
         assert r_busy.status == 409
         assert std.text.from_utf8_lossy(r_busy.body).contains("device_busy")
-        // View-only attach allowed; actions rejected 403.
         let view_att = att.clone()
         view_att.set_text("access", "view")
-        let rv = handle_device_route(mut st, "device-attach", DeviceRouteReq { method: "POST", thread_id: "t2", body: .Some(view_att), caller: c2.clone() }, 1000)
+        let rv = dispatch_test_route(st_shared, auth, "device-attach", DeviceRouteReq { method: "POST", thread_id: "t2", body: .Some(view_att), caller: c2.clone() }, 1000)
         assert rv.status == 200
         let vid = hostdb.parse_json(std.text.from_utf8_lossy(rv.body))?.text_at("id")
         let key_act = hostdb.J.object()
         key_act.set_text("kind", "key"); key_act.set_text("key", "home")
-        let forb = handle_device_route(mut st, "device-action", DeviceRouteReq { method: "POST", thread_id: "t2", session_id: vid.clone(), body: .Some(key_act.clone()), caller: c2.clone() }, 1001)
+        let forb = dispatch_test_route(st_shared, auth, "device-action", DeviceRouteReq { method: "POST", thread_id: "t2", session_id: vid.clone(), body: .Some(key_act.clone()), caller: c2.clone() }, 1001)
         assert forb.status == 403
         assert std.text.from_utf8_lossy(forb.body).contains("device_control_forbidden")
 
-        // Frame capture and tap staleness check.
-        let frm = handle_device_route(mut st, "device-frame", DeviceRouteReq { method: "GET", thread_id: "t1", session_id: sid.clone(), caller: c1.clone() }, 1000)
+        let frm = dispatch_test_route(st_shared, auth, "device-frame", DeviceRouteReq { method: "GET", thread_id: "t1", session_id: sid.clone(), caller: c1.clone() }, 1000)
         assert frm.status == 200
-        let fid = hostdb.parse_json(std.text.from_utf8_lossy(frm.body))?.text_at("id")
+        let frm_doc = hostdb.parse_json(std.text.from_utf8_lossy(frm.body))?
+        assert frm_doc.str_at("mimeType") == .Some("image/jpeg")
+        let fid = frm_doc.text_at("id")
         let tap = hostdb.J.object()
         tap.set_text("kind", "tap"); tap.set_text("frameId", fid); tap.set("x", .Real(0.5)); tap.set("y", .Real(0.5))
-        assert handle_device_route(mut st, "device-action", DeviceRouteReq { method: "POST", thread_id: "t1", session_id: sid.clone(), body: .Some(tap.clone()), caller: c1.clone() }, 5000).status == 200
-        assert handle_device_route(mut st, "device-action", DeviceRouteReq { method: "POST", thread_id: "t1", session_id: sid.clone(), body: .Some(tap), caller: c1.clone() }, 12000).status == 409
+        assert dispatch_test_route(st_shared, auth, "device-action", DeviceRouteReq { method: "POST", thread_id: "t1", session_id: sid.clone(), body: .Some(tap.clone()), caller: c1.clone() }, 5000).status == 200
+        assert dispatch_test_route(st_shared, auth, "device-action", DeviceRouteReq { method: "POST", thread_id: "t1", session_id: sid.clone(), body: .Some(tap), caller: c1.clone() }, 12000).status == 409
 
-        // Preview open, renew, single-use WS ticket, close.
-        let po = hostdb.J.object()
-        po.set("version", .Int(1)); po.set_text("generation", gen)
-        let pr = handle_preview_route(mut st, "device-preview-open", DeviceRouteReq { method: "POST", thread_id: "t1", session_id: sid.clone(), body: .Some(po), caller: c1.clone() }, 12000)
+        let po = hostdb.J.object(); po.set("version", .Int(1)); po.set_text("generation", gen)
+        let pr = st_shared.with_mutex { mut st => handle_preview_route(mut st, "device-preview-open", DeviceRouteReq { method: "POST", thread_id: "t1", session_id: sid.clone(), body: .Some(po), caller: c1.clone() }, 12000) }
         assert pr.status == 200
         let pid = hostdb.parse_json(std.text.from_utf8_lossy(pr.body))?.text_at("id")
-        let tw = hostdb.J.object()
-        tw.set("version", .Int(1)); tw.set_text("previewId", pid); tw.set_text("channel", "android")
-        let tr = handle_preview_route(mut st, "device-preview-websocket-ticket", DeviceRouteReq { method: "POST", thread_id: "t1", session_id: sid.clone(), body: .Some(tw), caller: c1.clone() }, 12000)
+        let tw = hostdb.J.object(); tw.set("version", .Int(1)); tw.set_text("previewId", pid); tw.set_text("channel", "android")
+        let tr = st_shared.with_mutex { mut st => handle_preview_route(mut st, "device-preview-websocket-ticket", DeviceRouteReq { method: "POST", thread_id: "t1", session_id: sid.clone(), body: .Some(tw), caller: c1.clone() }, 12000) }
         assert tr.status == 200
         let tk = hostdb.parse_json(std.text.from_utf8_lossy(tr.body))?.text_at("ticket")
         assert tk.starts_with("dwp1_")
         let check = PreviewWsCheck { ticket: tk, thread_id: "t1", session_id: sid.clone(), channel: "android", device: "android:Pixel_Test" }
-        assert consume_preview_ws_ticket(mut st, check, 12001) is .Ok(_)
-        assert consume_preview_ws_ticket(mut st, check, 12002) is .Err(_)
-        let pc = hostdb.J.object()
-        pc.set("version", .Int(1)); pc.set_text("previewId", pid)
-        assert handle_preview_route(mut st, "device-preview-close", DeviceRouteReq { method: "POST", thread_id: "t1", session_id: sid.clone(), body: .Some(pc), caller: c1.clone() }, 12003).status == 200
-        assert handle_device_route(mut st, "device-detach", DeviceRouteReq { method: "POST", thread_id: "t1", session_id: sid.clone(), caller: c1 }, 12004).status == 200
+        assert (st_shared.with_mutex { mut st => consume_preview_ws_ticket(mut st, check, 12001) }) is .Ok(_)
+        assert (st_shared.with_mutex { mut st => consume_preview_ws_ticket(mut st, check, 12002) }) is .Err(_)
+        let pc = hostdb.J.object(); pc.set("version", .Int(1)); pc.set_text("previewId", pid)
+        assert (st_shared.with_mutex { mut st => handle_preview_route(mut st, "device-preview-close", DeviceRouteReq { method: "POST", thread_id: "t1", session_id: sid.clone(), body: .Some(pc), caller: c1.clone() }, 12003) }).status == 200
+        assert dispatch_test_route(st_shared, auth, "device-detach", DeviceRouteReq { method: "POST", thread_id: "t1", session_id: sid.clone(), caller: c1 }, 12004).status == 200
     }
 }
 
@@ -248,7 +284,6 @@ test "preview loopback guard and ws route parsing and live loopback proxy" {
         std.sync.Shared.release_mutex(move saw_auth)
         std.sync.Shared.release_mutex(move saw_path)
 
-        // Chunk overflow / malformed chunked response rejected as 502.
         let lfd2 = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
         assert lfd2 >= 0
         let port2 = hostd_transport.NetNative.tcp_port(lfd2)
@@ -273,32 +308,38 @@ test "preview loopback guard and ws route parsing and live loopback proxy" {
 }
 
 test "preview cancel flag flips true on preview close" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, oscrypto.Native, hostd_transport.NetNative } {
-        let st = WorkspaceState.new()
-        defer WorkspaceState.close(move st)
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, oscrypto.Native, hostd_core.SignalNative, hostd_transport.NetNative, DeviceNative } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-dev-p-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let st_shared = std.sync.Shared.new_mutex(WorkspaceState.new())
+        let (auth, id1, _) = mk_test_auth(tmp.path())
+        defer {
+            std.sync.Shared.release_mutex(move auth)
+            std.sync.Shared.release_mutex_with(move st_shared) { move st => WorkspaceState.close(move st) }
+        }
         let dev = make_mock_device("android:Pixel_Test", "android", .Some("http://127.0.0.1:19999"), .Some("ws://127.0.0.1:19999/ws"))
-        st.register_mock_devices([dev], 1000)
-        let c = DeviceCaller { principal: "s1", can_operate: true, has_current_proto: true }
-        let inv = handle_device_route(mut st, "device-inventory", DeviceRouteReq { method: "GET", caller: c.clone() }, 1000)
+        st_shared.with_mutex { mut st => st.register_mock_devices([dev], 1000) }
+        let c = DeviceCaller { principal: id1, can_operate: true, has_current_proto: true }
+        let inv = dispatch_test_route(st_shared, auth, "device-inventory", DeviceRouteReq { method: "GET", caller: c.clone() }, 1000)
         let gen = hostdb.parse_json(std.text.from_utf8_lossy(inv.body))?.text_at("generation")
         let att = hostdb.J.object()
         att.set("version", .Int(1)); att.set_text("generation", gen)
         att.set_text("deviceId", "android:Pixel_Test"); att.set_text("access", "control"); att.set_text("agentAccess", "none")
-        let r1 = handle_device_route(mut st, "device-attach", DeviceRouteReq { method: "POST", thread_id: "t1", body: .Some(att), caller: c.clone() }, 1000)
+        let r1 = dispatch_test_route(st_shared, auth, "device-attach", DeviceRouteReq { method: "POST", thread_id: "t1", body: .Some(att), caller: c.clone() }, 1000)
         let sid = hostdb.parse_json(std.text.from_utf8_lossy(r1.body))?.text_at("id")
         let po = hostdb.J.object(); po.set("version", .Int(1)); po.set_text("generation", gen)
-        let pr = handle_preview_route(mut st, "device-preview-open", DeviceRouteReq { method: "POST", thread_id: "t1", session_id: sid.clone(), body: .Some(po), caller: c.clone() }, 1000)
+        let pr = st_shared.with_mutex { mut st => handle_preview_route(mut st, "device-preview-open", DeviceRouteReq { method: "POST", thread_id: "t1", session_id: sid.clone(), body: .Some(po), caller: c.clone() }, 1000) }
         let pid = hostdb.parse_json(std.text.from_utf8_lossy(pr.body))?.text_at("id")
-        let flag = st.preview_cancel_flag(pid)
+        let flag = st_shared.with_mutex { mut st => st.preview_cancel_flag(pid) }
         assert !(flag.with_mutex { mut v => v })
         let pc = hostdb.J.object(); pc.set("version", .Int(1)); pc.set_text("previewId", pid)
-        let _ = handle_preview_route(mut st, "device-preview-close", DeviceRouteReq { method: "POST", thread_id: "t1", session_id: sid, body: .Some(pc), caller: c }, 1001)
+        let _ = st_shared.with_mutex { mut st => handle_preview_route(mut st, "device-preview-close", DeviceRouteReq { method: "POST", thread_id: "t1", session_id: sid, body: .Some(pc), caller: c }, 1001) }
         assert (flag.with_mutex { mut v => v })
         std.sync.Shared.release_mutex(move flag)
-        let before = st.preview_cancels.len()
-        let missing_flag = st.preview_cancel_flag("missing-id")
+        let before = st_shared.with_mutex { mut st => st.preview_cancels.len() }
+        let missing_flag = st_shared.with_mutex { mut st => st.preview_cancel_flag("missing-id") }
         assert (missing_flag.with_mutex { mut v => v })
-        assert st.preview_cancels.len() == before
+        assert (st_shared.with_mutex { mut st => st.preview_cancels.len() }) == before
         std.sync.Shared.release_mutex(move missing_flag)
     }
 }

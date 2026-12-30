@@ -26,7 +26,7 @@ pub fn cleanup_serve_ctx(
     tls_ctx: i64,
     move ctx: hostd_http_v3.ServerContext,
     move shutdown: std.sync.Shared<std.sync.Mutex<bool>>
-) needs { std.sys.Fs, hostd_core.FsNative, hostdb.Sqlite, hostd_transport.NetNative, hostd_managed_ssh.TunnelNative } {
+) needs { std.sys.Fs, hostd_core.FsNative, hostdb.Sqlite, hostd_transport.NetNative, hostd_managed_ssh.TunnelNative, hostd_device_workspace.DeviceNative } {
     if listen_fd >= 0 { hostd_transport.NetNative.tcp_close(listen_fd) }
     if ipc_fd >= 0 { hostd_transport.NetNative.tcp_close(ipc_fd) }
     if tls_ctx != 0 { hostd_transport.NetNative.tls_ctx_free(tls_ctx) }

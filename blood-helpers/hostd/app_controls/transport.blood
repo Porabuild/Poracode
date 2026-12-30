@@ -127,7 +127,7 @@ pub fn handle_jsonrpc_message(
     message: hostdb.J,
     identity: McpThreadIdentity
 ) -> Option<hostdb.J>
-    needs { std.sys.Fs, std.sys.Process, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock } {
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock, hostd_device_workspace.DeviceNative } {
     if !message.is_object() { return .None }
     if message.str_at("jsonrpc") != .Some("2.0") { return .None }
     let .Some(mv) = message.str_at("method") else { return .None }
@@ -231,7 +231,7 @@ priv fn eval_http_item(
     raw_query: str,
     item: hostdb.J
 ) -> Option<hostdb.J>
-    needs { std.sys.Fs, std.sys.Process, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock } {
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock, hostd_device_workspace.DeviceNative } {
     let identity = match auth {
         .Master => McpThreadIdentity.from_query(raw_query),
         .Scoped(sid, _, revoked) => {
@@ -273,7 +273,7 @@ pub fn handle_http_request_with_scope(
     allow_scope: bool,
     bound_port: Option<u16>
 ) -> AppControlsHttpResponse
-    needs { std.sys.Fs, std.sys.Process, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock } {
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock, hostd_device_workspace.DeviceNative } {
     if state.stopped {
         return mcp_json_resp(503, "{\"error\":\"MCP ingress is shutting down.\"}", [])
     }

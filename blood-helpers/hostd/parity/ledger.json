@@ -9405,9 +9405,9 @@
       "subsystem": "device_workspace",
       "source": "native/hostd/src/device_workspace/android_controls.rs:412",
       "name": "commands_match_android_and_quote_urls_for_the_device_shell",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "mutation_verified",
+      "mappedTest": "blood-helpers/hostd/device_workspace/live_tests.blood::android controls execute all 11 actions, lon-first geo fix, api checks, and boot guard",
+      "mutationVerified": true
     },
     {
       "id": "test:unit:src/device_workspace/android_controls.rs:permissions_check_android_version_and_propagate_failures",
@@ -9585,9 +9585,9 @@
       "subsystem": "device_workspace",
       "source": "native/hostd/src/device_workspace/ios.rs:1072",
       "name": "ios_inspection_redacts_secure_values_and_cancellation_prevents_spawn",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "mutation_verified",
+      "mappedTest": "blood-helpers/hostd/device_workspace/live_tests.blood::ios secure json redaction is per-object and enforces 128000 byte limit",
+      "mutationVerified": true
     },
     {
       "id": "test:unit:src/device_workspace/ios.rs:invalid_companion_handshake_is_rejected",
@@ -10035,9 +10035,9 @@
       "subsystem": "device_workspace",
       "source": "native/hostd/src/device_workspace/tests.rs:304",
       "name": "android_targets_require_transport_and_matching_boot_identity",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "mutation_verified",
+      "mappedTest": "blood-helpers/hostd/device_workspace/live_tests.blood::android controls execute all 11 actions, lon-first geo fix, api checks, and boot guard",
+      "mutationVerified": true
     },
     {
       "id": "test:unit:src/device_workspace/tests.rs:android_text_is_quoted_for_the_remote_shell",
