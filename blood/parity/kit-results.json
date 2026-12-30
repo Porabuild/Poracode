@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "inputs": "d078b821121b94cc316bb64a2d244684c41206aa256f504d7f9a1461c282cba3",
+  "inputs": "a1d19cf0eddb508aa700bbfa0538903f2e3dcfb8fdea232f9a76ad2b481c9127",
   "comparisons": [
     {
       "key": "kit-tokens/main/electron/dark/1280x800/metal",
@@ -737,7 +737,7 @@
       "dpr": 2,
       "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
       "comparedControls": 7,
-      "fgIoU": 0.9998554839814698,
+      "fgIoU": 0.9997190312196453,
       "maxSwatchDelta": null,
       "stateChecks": 49,
       "referenceFindings": [
@@ -3207,21 +3207,21 @@
             "correctedFindings": 0,
             "controlCount": 41,
             "replay": {
-              "candidate": "73b859cef8e30de8c46acb502c8019fae79919cbe68f9a7dabadec9abbdadf4d",
-              "pixels": 63,
-              "tokens": "31863fb068492176ac6755a6e98485968517d1a6834390080d3ac990005cde71",
-              "support": "7405053bd4a4cdf4f94139d520b222aef50c8613e0540a2a2e473d963bebf889"
+              "candidate": "db53ab562f508a95296fdb6fed8ca93a271eee875fd906e63e8507ebeb3d5766",
+              "pixels": 129,
+              "tokens": "d4c8a645c470ce0ba268e5a2872f7a7ea7b0e39ebbb5928ace071a600589c687",
+              "support": "936070a021e5919137ed572aae252b909f153c032d64b06580823942b37bc1a7"
             }
           }
         },
         {
           "label": "rail-settings",
-          "ink": [1184, 1187],
+          "ink": [1184, 1188],
           "tints": [
             [18, 18, 22],
             [18, 18, 22]
           ],
-          "iou": 0.999476293484049,
+          "iou": 0.9994769701074545,
           "passed": true,
           "material": true,
           "colorExit": 0,
@@ -3625,19 +3625,19 @@
             },
             "reason": "The Home tooltip has identical bounds on both clients. Its fractional right edge blends into the shadow on WebGPU. The single antialiased column differs by at most nine channel steps. The label and every control are present.",
             "replay": {
-              "candidate": "6bf4d448239212a39127a1fad2c664ec144584c86cf88f46f3972a096f185a6d",
-              "pixels": 1362
+              "candidate": "1d93691a7571ed6e86b3c20c6e9b45060197c257b0c94b53dd4fc25cc1cd9ec1",
+              "pixels": 1364
             }
           }
         },
         {
           "label": "rail-search",
-          "ink": [863, 852],
+          "ink": [863, 851],
           "tints": [
             [251, 252, 253],
-            [250, 251, 252]
+            [251, 252, 253]
           ],
-          "iou": 0.999369631490889,
+          "iou": 0.9993696280873207,
           "passed": true,
           "material": true,
           "colorExit": 0,
@@ -3658,12 +3658,12 @@
         },
         {
           "label": "New thread",
-          "ink": [6188, 6191],
+          "ink": [6188, 6188],
           "tints": [
             [250, 251, 252],
-            [250, 251, 252]
+            [249, 250, 251]
           ],
-          "iou": 0.9993391828141632,
+          "iou": 0.9993405563895159,
           "passed": true,
           "material": true,
           "colorExit": 0,
@@ -3676,7 +3676,7 @@
             [251, 252, 253],
             [250, 251, 253]
           ],
-          "iou": 0.9993287604577907,
+          "iou": 0.9993280774658614,
           "passed": true,
           "material": true,
           "colorExit": 0,
@@ -3684,12 +3684,12 @@
         },
         {
           "label": "Show sidebar",
-          "ink": [2156, 2135],
+          "ink": [2156, 2136],
           "tints": [
             [250, 251, 253],
             [250, 251, 252]
           ],
-          "iou": 0.9993325502463883,
+          "iou": 0.9993325452814265,
           "passed": true,
           "material": true,
           "colorExit": 0,
@@ -3697,12 +3697,12 @@
         },
         {
           "label": "Send feedback",
-          "ink": [1424, 1436],
+          "ink": [1424, 1431],
           "tints": [
             [251, 252, 253],
-            [250, 251, 252]
+            [250, 251, 253]
           ],
-          "iou": 0.9993208227901086,
+          "iou": 0.9993208131608315,
           "passed": true,
           "material": true,
           "colorExit": 0,
@@ -3710,12 +3710,12 @@
         },
         {
           "label": "Collapse footer",
-          "ink": [1305, 1313],
+          "ink": [1305, 1305],
           "tints": [
             [251, 252, 253],
             [251, 252, 253]
           ],
-          "iou": 0.9993149866742974,
+          "iou": 0.9993149700307825,
           "passed": true,
           "material": true,
           "colorExit": 0,
@@ -4493,7 +4493,7 @@
             [251, 252, 253],
             [251, 252, 253]
           ],
-          "iou": 0.9995598962921263,
+          "iou": 0.9995605710011961,
           "passed": true,
           "material": true,
           "colorExit": 0,
@@ -4519,7 +4519,7 @@
             [250, 251, 252],
             [250, 251, 252]
           ],
-          "iou": 0.9995334394291622,
+          "iou": 0.9995334397441819,
           "passed": true,
           "material": true,
           "colorExit": 0,
@@ -4545,7 +4545,7 @@
             [250, 251, 253],
             [250, 251, 253]
           ],
-          "iou": 0.9995596757698572,
+          "iou": 0.99955967547203,
           "passed": true,
           "material": true,
           "colorExit": 0,

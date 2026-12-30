@@ -190,7 +190,7 @@ pub fn app_search(s:Model,mut v:ui.View<Msg>,key:str,label:str,value:str,t:hero.
     let h=if spec.size!=.Md {input_height(s,width,spec.size)}
         else {m.search_height}
     let ft=field_surface(s,mut v,t,font.size)
-    let placeholder=css_over(ft.field,t.field_placeholder)
+    let placeholder=css_over(ft.field,hero.core.rgba32(p.search_placeholder))
     let base=v.scope_id().child(key)
     let id=base.child("search-input").child("edit")
     let root=ui.Style {bg:.Some(if ft.field.a<=0.0 {ui.Color.clear()} else {hero.ink(ft.field)}),radius:ft.field_radius}
