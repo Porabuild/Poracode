@@ -1,0 +1,179 @@
+/// Live host-owned environment management, child sessions, media custody,
+/// persisted v1->v2 migration, and full `http:environment-*` route dispatch
+/// embedded under `HostRemoteOpsUi` (zero-alloc idle fast path).
+namespace ui_app
+
+pub struct EnvironmentScopeOpsUi {
+    pub sessions: state.EnvironmentScopeSessions = state.environment_scope_sessions_new()
+    pub management: state.EnvironmentScopeManagement = state.environment_scope_management_new()
+    pub active: bool = false
+}
+
+pub fn environment_scope_ops_new() -> EnvironmentScopeOpsUi { EnvironmentScopeOpsUi {} }
+
+pub fn EnvironmentScopeOpsUi.has_work(e: EnvironmentScopeOpsUi) -> bool {
+    e.active || !e.management.actions.is_empty()
+}
+
+pub fn EnvironmentScopeOpsUi.reset(mut e: EnvironmentScopeOpsUi, mut c: state.Connection) {
+    if !e.has_work() { return }
+    state.environment_scope_consume(mut e.sessions, mut e.management, mut c)
+    state.environment_scope_dispose_parent_session(mut e.sessions, c.host_id)
+    e.management = state.environment_scope_management_new()
+    e.active = false
+}
+
+pub fn EnvironmentScopeOpsUi.update(mut e: EnvironmentScopeOpsUi, mut c: state.Connection) {
+    if !e.has_work() { return }
+    state.environment_scope_consume(mut e.sessions, mut e.management, mut c)
+    if e.management.actions.is_empty() { e.active = false }
+}
+
+pub fn EnvironmentScopeOpsUi.refresh(
+    mut e: EnvironmentScopeOpsUi, mut c: state.Connection, parent_ref: protocol.EnvironmentScopeParentRef,
+) -> u64 {
+    e.active = true
+    state.environment_scope_refresh_environments(mut e.sessions, mut e.management, mut c, parent_ref)
+}
+
+pub fn EnvironmentScopeOpsUi.connect(
+    mut e: EnvironmentScopeOpsUi, mut c: state.Connection,
+    parent_ref: protocol.EnvironmentScopeParentRef, environment_id: str,
+) -> u64 {
+    e.active = true
+    state.environment_scope_connect_environment(mut e.sessions, mut e.management, mut c, parent_ref, environment_id)
+}
+
+pub fn EnvironmentScopeOpsUi.update_env(
+    mut e: EnvironmentScopeOpsUi, mut c: state.Connection,
+    parent_ref: protocol.EnvironmentScopeParentRef, environment_id: str, patch_json: str,
+) -> u64 {
+    e.active = true
+    state.environment_scope_update_environment(
+        mut e.sessions, mut e.management, mut c, parent_ref, environment_id, patch_json,
+    )
+}
+
+pub fn EnvironmentScopeOpsUi.delete_env(
+    mut e: EnvironmentScopeOpsUi, mut c: state.Connection,
+    parent_ref: protocol.EnvironmentScopeParentRef, environment_id: str,
+) -> u64 {
+    e.active = true
+    state.environment_scope_delete_environment(mut e.sessions, mut e.management, mut c, parent_ref, environment_id)
+}
+
+pub fn EnvironmentScopeOpsUi.pair_device(
+    mut e: EnvironmentScopeOpsUi, mut c: state.Connection,
+    parent_ref: protocol.EnvironmentScopeParentRef, environment_id: str,
+) -> u64 {
+    e.active = true
+    state.environment_scope_pair_environment_device(mut e.sessions, mut e.management, mut c, parent_ref, environment_id)
+}
+
+priv struct EnvItemCall {
+    operation: str
+    environment_id: str
+    suffix: str = ""
+    body: str = ""
+}
+
+priv fn env_item_request(mut c: state.Connection, call: EnvItemCall) -> Option<u64> {
+    if !c.permits(call.operation) { return .None }
+    let .Some(path) = protocol.environment_scope_item_path(call.environment_id, call.suffix) else { return .None }
+    let sent: Option<u64> = try c.request_json(call.operation, state.Command { path, body: call.body.clone() })
+    sent
+}
+
+pub fn Model.env_refresh(mut s: Model, parent_ref: protocol.EnvironmentScopeParentRef) -> u64 {
+    let ops = s.host_remote_ops.view_of_mut()
+    ops[0].env_ops.refresh(mut s.connection, parent_ref)
+}
+
+pub fn Model.env_connect(mut s: Model, parent_ref: protocol.EnvironmentScopeParentRef, environment_id: str) -> u64 {
+    let ops = s.host_remote_ops.view_of_mut()
+    ops[0].env_ops.connect(mut s.connection, parent_ref, environment_id)
+}
+
+pub fn Model.env_update(
+    mut s: Model, parent_ref: protocol.EnvironmentScopeParentRef, environment_id: str, patch_json: str,
+) -> u64 {
+    let ops = s.host_remote_ops.view_of_mut()
+    ops[0].env_ops.update_env(mut s.connection, parent_ref, environment_id, patch_json)
+}
+
+pub fn Model.env_delete(mut s: Model, parent_ref: protocol.EnvironmentScopeParentRef, environment_id: str) -> u64 {
+    let ops = s.host_remote_ops.view_of_mut()
+    ops[0].env_ops.delete_env(mut s.connection, parent_ref, environment_id)
+}
+
+pub fn Model.env_pair_device(mut s: Model, parent_ref: protocol.EnvironmentScopeParentRef, environment_id: str) -> u64 {
+    let ops = s.host_remote_ops.view_of_mut()
+    ops[0].env_ops.pair_device(mut s.connection, parent_ref, environment_id)
+}
+
+pub fn Model.env_create(mut s: Model, payload_json: str) -> Option<u64> {
+    if !s.connection.permits("environment-create") { return .None }
+    let sent: Option<u64> = try s.connection.request_json(
+        "environment-create", state.Command { body: payload_json.clone() },
+    )
+    sent
+}
+
+pub fn Model.env_get(mut s: Model, environment_id: str) -> Option<u64> {
+    env_item_request(mut s.connection, EnvItemCall { operation: "environment-get", environment_id: environment_id.clone() })
+}
+
+pub fn Model.env_disconnect(mut s: Model, environment_id: str) -> Option<u64> {
+    env_item_request(mut s.connection, EnvItemCall { operation: "environment-disconnect", environment_id: environment_id.clone(), suffix: "disconnect" })
+}
+
+pub fn Model.env_adopt_legacy(mut s: Model, environment_id: str, payload_json: str) -> Option<u64> {
+    env_item_request(mut s.connection, EnvItemCall { operation: "environment-adopt-legacy", environment_id: environment_id.clone(), suffix: "adopt-legacy", body: payload_json.clone() })
+}
+
+pub fn Model.env_probe_legacy(mut s: Model) -> Option<u64> {
+    let ok: Option<()> = try s.connection.enqueue("environment-legacy", state.Command {})
+    if ok.is_some() { .Some(1u64) } else { .None }
+}
+
+pub fn Model.env_trust_probe(mut s: Model, environment_id: str) -> Option<u64> {
+    env_item_request(mut s.connection, EnvItemCall { operation: "environment-trust-probe", environment_id: environment_id.clone(), suffix: "trust-probe" })
+}
+
+pub fn Model.env_trust_accept(mut s: Model, environment_id: str, payload_json: str) -> Option<u64> {
+    env_item_request(mut s.connection, EnvItemCall { operation: "environment-trust-accept", environment_id: environment_id.clone(), suffix: "trust-accept", body: payload_json.clone() })
+}
+
+pub fn Model.env_upgrade(mut s: Model, environment_id: str, payload_json: str) -> Option<u64> {
+    env_item_request(mut s.connection, EnvItemCall { operation: "environment-upgrade", environment_id: environment_id.clone(), suffix: "upgrade", body: payload_json.clone() })
+}
+
+pub fn Model.env_websocket_ticket(mut s: Model, environment_id: str) -> Option<u64> {
+    env_item_request(mut s.connection, EnvItemCall { operation: "environment-websocket-ticket", environment_id: environment_id.clone(), suffix: "websocket-ticket" })
+}
+
+pub fn Model.env_media_ticket(mut s: Model, environment_id: str, payload_json: str) -> Option<u64> {
+    env_item_request(mut s.connection, EnvItemCall { operation: "environment-media-ticket", environment_id: environment_id.clone(), suffix: "media-ticket", body: payload_json.clone() })
+}
+
+pub fn Model.env_media_renew(mut s: Model, environment_id: str, payload_json: str) -> Option<u64> {
+    env_item_request(mut s.connection, EnvItemCall { operation: "environment-media-renew", environment_id: environment_id.clone(), suffix: "media-renew", body: payload_json.clone() })
+}
+
+pub fn Model.env_media_release_http(mut s: Model, environment_id: str, payload_json: str) -> Option<u64> {
+    env_item_request(mut s.connection, EnvItemCall { operation: "environment-media-release", environment_id: environment_id.clone(), suffix: "media-release", body: payload_json.clone() })
+}
+
+pub fn Model.env_media_open_custody(mut s: Model, child_id: u64, ticket: state.EnvironmentScopeMediaOpen) -> bool {
+    let ops = s.host_remote_ops.view_of_mut()
+    state.environment_scope_media_open(mut ops[0].env_ops.sessions, child_id, ticket)
+}
+
+pub fn Model.env_rebind_images(mut s: Model, connection_key: str, client_session_id: u64) {
+    let ops = s.host_remote_ops.view_of_mut()
+    state.environment_scope_rebind_images(mut ops[0].env_ops.sessions, connection_key, client_session_id)
+}
+
+pub fn env_migrate_servers_document(raw: str, version: u64) -> Option<protocol.EnvironmentScopeMigration> {
+    protocol.environment_scope_migrate_servers(raw, version)
+}

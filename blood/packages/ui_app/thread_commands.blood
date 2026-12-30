@@ -5,10 +5,12 @@ namespace ui_app
 fn Model.reconcile_candidates(mut s:Model) {
     if !s.connection.experiment_authority() {
         if !s.trials.host.is_empty() {s.trials.bind(mut s.connection)}
+        s.reset_trials_ops()
         return
     }
     s.trials.update(mut s.connection)
     if s.trials.status==.Idle && !s.trials.loading {s.trials.open(mut s.connection)}
+    s.update_trials_ops()
 }
 
 fn Model.ordinary_thread(s:Model,thread:str)->bool {

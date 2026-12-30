@@ -254,6 +254,7 @@ priv fn command(s: Model, name: str, id: ui.Id) -> Option<Msg> {
         "thread.recent.next" => .Some(.RecentChat(true))
         "thread.recent.previous" => .Some(.RecentChat(false))
         "terminal.toggle" => if repo || s.terminal_open || s.terminal_hub_open() { .Some(.ToggleTerminal) } else { .None }
+        "browser.toggle" => if s.browser.available(s.connection) || s.browser.requested { .Some(.Browser(.Toggle(s.browser.target()))) } else { .None }
         "files.open" | "files.toggle" => if repo { .Some(.ToggleFiles) } else { .None }
         "git.open" => if repo { .Some(.Git(.OpenReview)) } else { .None }
         "pane.close" => if s.page == .Conversation { .Some(.Home) } else { .None }

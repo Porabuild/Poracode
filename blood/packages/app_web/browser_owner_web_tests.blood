@@ -1,0 +1,41 @@
+namespace app_web
+
+priv fn bo_test_read_str(buf: [u8], len: u32) -> str {
+    let n = len.to_u64()
+    if n == 0 || n > buf.len() { return "" }
+    let bytes: Vec<u8> = []
+    for i in 0..n { bytes.push(buf[i]) }
+    std.text.from_utf8_slice(bytes) ?? ""
+}
+
+test "app_web browser_owner selects online host, tracks negotiated capabilities, and logs status persist warning" {
+    let h = browser_owner_open()
+    let servers = std.bytes.of_str(r#"[
+        {"connectionKey":"conn-a","desktopId":"desk-a","endpoint":"https://a.example.test","accessToken":"t1","platform":"darwin","appVersion":"2.0.0","status":"online","environmentTransport":false,"environmentSession":false,"hostCapabilities":{"ssh":true,"browserPanel":true,"chromeBridge":false,"computerUse":false,"nativeSecrets":false,"portForward":true,"autoUpdate":false,"osNotifications":true}},
+        {"connectionKey":"conn-b","desktopId":"desk-b","endpoint":"https://b.example.test","accessToken":"t2","platform":"linux","appVersion":"2.0.0","status":"online","environmentTransport":true,"environmentSession":false,"hostCapabilities":{"ssh":true,"browserPanel":true,"chromeBridge":false,"computerUse":false,"nativeSecrets":false,"portForward":false,"autoUpdate":false,"osNotifications":false}}
+    ]"#)
+    let empty_pref = std.bytes.of_str("")
+    let rev1 = browser_owner_sync(h, servers.view_of(), false, empty_pref.view_of())
+    assert rev1 > 0u64
+    let buf = [0u8; 256]
+    let n1 = browser_owner_selected(h, mut buf)
+    assert bo_test_read_str(buf, n1) == "conn-a"
+
+    // Explicitly switch to conn-b (missing environment session fails closed).
+    let key_b = std.bytes.of_str("conn-b")
+    assert browser_owner_choose_host(h, key_b.view_of())
+    let rev2 = browser_owner_sync(h, servers.view_of(), false, empty_pref.view_of())
+    assert rev2 > rev1
+    let n2 = browser_owner_selected(h, mut buf)
+    assert bo_test_read_str(buf, n2) == "conn-b"
+
+    // Storage commit failure on status cache records exact warning line without crashing.
+    let fail_res = std.bytes.of_str("[{\"key\":${std.json.encode(protocol.BROWSER_OWNER_STATUS_KEY)},\"ok\":false,\"error\":\"QuotaExceededError\"}]")
+    let warns = browser_owner_commit(h, fail_res.view_of())
+    assert warns == 1u64
+    let warn_buf = [0u8; 256]
+    let wn = browser_owner_warning(h, mut warn_buf)
+    assert bo_test_read_str(warn_buf, wn) == "[localStorage] failed to persist ${protocol.BROWSER_OWNER_STATUS_KEY}"
+
+    assert browser_owner_close(h)
+}

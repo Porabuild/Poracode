@@ -73,6 +73,7 @@ pub enum Msg {
     Notes {action:ProjectNotesAction}
     Devices {action:DeviceAction}
     Vision {action:VisionAction}
+    TrialsDraft { action: TrialsDraftAction }
     DismissThreadCommand
     ToggleDone {epoch:u64,selection:u64,done:bool}
     Browser {event:BrowserEvent}
@@ -230,6 +231,9 @@ pub struct Model {
     pub quick_draft_ui:std.Box<QuickDraftUi>=std.Box.new(quick_draft_ui_new())
     pub login_flow:std.Box<LoginSessionUi>=std.Box.new(login_session_ui_new())
     pub handoff_ui:std.Box<HandoffUi>=std.Box.new(handoff_ui_new())
+    pub pref_owner:std.Box<state.PreferenceOwner>=std.Box.new(state.PreferenceOwner.new(.WholeDocument))
+    pub trials_ops:std.Box<TrialsOpsUi>=std.Box.new(trials_ops_ui_new())
+    pub host_remote_ops:std.Box<HostRemoteOpsUi>=std.Box.new(host_remote_ops_ui_new())
     pub side:SideList=SideList.new()
     pub row_sync:state.RowSync=state.RowSync.new()
     pub hold:Hold=Hold {}

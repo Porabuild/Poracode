@@ -174,14 +174,16 @@ pub fn chat_stage(s: Model, mut v: ui.View<Msg>, sidebar: f32, draft: bool) {
     let available = v.width() - sidebar - gutter
     let width = std.f32.max(1.0, std.f32.min(if draft { 720.0 } else { s.appearance.column(available) }, available))
     let inset = (v.width() - sidebar - width) * 0.5
-    if !draft {
+    let hub_open = s.trials_ops.view().hub.open
+    if !draft && !hub_open {
         timeline(s, mut v, width, inset)
         transcript_controls(s, mut v, width)
     }
     v.col("stage", ui.Box {
-        h: if draft { .Fill } else { .Hug }, align: .Center, justify: .Center
+        h: if draft || hub_open { .Fill } else { .Hug }, align: .Center, justify: .Center
         gap: 6.0, pad: ui.Insets { bottom: if small { 12.0 } else if !draft { 8.0 } else { 0.0 } }
     }) { mut v =>
+        if hub_open { experiment_view_hub(s, mut v, width); return }
         if !draft {
             if small { phone_chat(s, mut v, width); return }
             composer_bubbles(s, mut v, width)
@@ -190,6 +192,7 @@ pub fn chat_stage(s: Model, mut v: ui.View<Msg>, sidebar: f32, draft: bool) {
         let full=draft && !small && !s.quick_drawing
         if full {v.spacer("upper",.Fixed(width),.Fill)}
         if !draft { pending_queue_view(s, mut v, width) }
+        if draft && s.trials_ops.view().draft_active { trials_draft_dock(s, mut v, width) }
         composer(s, mut v, width, draft)
         // The asynchronous Git snapshot must not move either the launch
         // controls or the news line while a pointer is already in flight.

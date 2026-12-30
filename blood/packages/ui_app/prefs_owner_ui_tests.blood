@@ -1,0 +1,102 @@
+namespace ui_app
+
+@budget(max_heap_allocs: 0)
+priv fn pref_owner_idle_tick(mut m: Model) {
+    m.update_pref_owner()
+}
+
+priv fn pref_owner_sample_doc() -> str {
+    r#"{"agentSettings":{},"autoArchiveDoneAfterDays":3,"autoMarkDoneOnPrMerge":true,"commitGenEffort":"","commitGenFast":false,"commitGenModel":"","commitGenProvider":"auto","commitGenSelection":{"model":""},"conflictResolverEffort":"","conflictResolverFast":false,"conflictResolverModel":"","conflictResolverPresentationMode":"gui","conflictResolverProvider":"auto","conflictResolverSelection":{"model":""},"crews":[],"crossagentHiddenModels":{},"crossagentPausedProviders":[],"disabledAgents":[],"disabledBuiltInMcpServers":{},"enabledMcpServers":{},"experimentJudgeSelection":{"model":""},"followUpBehavior":"steer","hiddenModels":{},"hostResourceAdmission":{"maxActiveAgentSessions":0,"maxActiveGenerationHelpers":0,"maxActiveTerminalShells":0},"installedPlugins":{},"memory":{},"newsLineActivity":true,"newsLineEnabled":true,"prAutomationDefault":"off","prCreateMode":"auto","prMergeMethod":"squash","providerOrder":[],"searchExclude":{},"searchUseIgnoreFiles":true,"showAllPermissionModes":false,"staleThreadUnloadMinutes":60,"titleGenEffort":"","titleGenFast":false,"titleGenModel":"","titleGenProvider":"auto","titleGenSelection":{"model":""},"usage":{},"windowsInternalShellPath":"auto","windowsShellArguments":"","windowsShellPath":"auto","worktreeBasePath":"","worktreeStorageMode":"global","wslCommitGenEffort":"","wslCommitGenFast":false,"wslCommitGenModel":"","wslCommitGenProvider":"auto","wslCommitGenSelection":{"model":""},"wslConflictResolverEffort":"","wslConflictResolverFast":false,"wslConflictResolverModel":"","wslConflictResolverPresentationMode":"gui","wslConflictResolverProvider":"auto","wslConflictResolverSelection":{"model":""},"wslCrews":{},"wslTitleGenEffort":"","wslTitleGenFast":false,"wslTitleGenModel":"","wslTitleGenProvider":"auto","wslTitleGenSelection":{"model":""},"wslWorktreeBasePath":""}"#
+}
+
+priv fn pref_owner_live_model(surface: Surface) -> Model needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let m = prepared_composer_model(surface, true)?
+    m.managed = surface == .Desktop
+    m.connection.phase = .Live
+    m.connection.host_id = "host-prefs"
+    m.connection.nonce = "client-prefs"
+    m.connection.endpoint = "https://prefs.example.test"
+    m.connection.epoch = 1u64
+    m.connection.scopes = protocol.ALL_SCOPES
+    m.connection.settings = ""
+    while m.connection.take() is .Some(_) {}
+    move m
+}
+
+test "pref_owner idle reconcile allocates zero heap bytes before and after binding" {
+    let idle = new(.Desktop, true)
+    let before_unbound = std.perf.heap_allocs()
+    pref_owner_idle_tick(mut idle)
+    assert std.perf.heap_allocs() == before_unbound
+
+    let live = provide { std.sys.Host } { pref_owner_live_model(.Desktop)? }
+    live.update_pref_owner()
+    assert live.pref_owner.view().bound
+    let before_bound = std.perf.heap_allocs()
+    pref_owner_idle_tick(mut live)
+    assert std.perf.heap_allocs() == before_bound
+}
+
+test "opening settings with unhydrated host settings starts PreferenceOwner read and admits host writes" {
+    let m = provide { std.sys.Host } { pref_owner_live_model(.Desktop)? }
+    m.open_options("general", true)
+    assert m.pref_owner.view().read_active
+    let .Some(read_req) = m.connection.take() else { assert false; return }
+    assert read_req.operation == "settings-read"
+    assert m.connection.accept(read_req, 200, "{\"settings\":${pref_owner_sample_doc()}}", "")
+    m.update_pref_owner()
+    assert m.pref_owner.view().hydrated && m.pref_owner.view().authority.admitted()
+    assert m.pref_owner_field("searchUseIgnoreFiles") == "true"
+
+    assert m.pref_owner_edit_host_changed(r#"{"searchUseIgnoreFiles":false}"#)
+    assert m.pref_owner.view().pending()
+    assert m.pref_owner_field("searchUseIgnoreFiles") == "false"
+    let .Some(write_req) = m.connection.take() else { assert false; return }
+    assert write_req.operation == "settings-write"
+    assert pref_owner_patch_matches(r#"{"searchUseIgnoreFiles":false}"#, write_req.body)
+    let updated_doc = protocol.model_choice_json_overlay(pref_owner_sample_doc(), write_req.body)
+    assert m.connection.accept(write_req, 200, "{\"settings\":$updated_doc}", "")
+    m.update_pref_owner()
+    assert !m.pref_owner.view().pending()
+    assert m.pref_owner.view().last_write_ok
+}
+
+test "PreferenceOwner applies resource limits, hidden models, shell args, pushes, and resets on host switch" {
+    let m = provide { std.sys.Host } { pref_owner_live_model(.Desktop)? }
+    assert m.pref_owner_ensure_started()
+    let .Some(read_req) = m.connection.take() else { assert false; return }
+    assert m.connection.accept(read_req, 200, "{\"settings\":${pref_owner_sample_doc()}}", "")
+    m.update_pref_owner()
+
+    assert !m.pref_owner_set_resource_limit("unknownKey", 4.0)
+    assert !m.pref_owner_set_resource_limit("maxActiveAgentSessions", -1.0)
+    assert m.pref_owner_set_resource_limit("maxActiveAgentSessions", 4.0)
+    assert m.pref_owner_set_hidden_models(r#"{"sample":["model-a"]}"#)
+    assert m.pref_owner_set_windows_shell_args("--login")
+    let flush_state = m.pref_owner_flush(true)
+    assert flush_state == .Pending
+    assert m.pref_owner.view().pending()
+
+    let .Some(w1) = m.connection.take() else { assert false; return }
+    let d1 = protocol.model_choice_json_overlay(pref_owner_sample_doc(), w1.body)
+    assert m.connection.accept(w1, 200, "{\"settings\":$d1}", "")
+    m.update_pref_owner()
+    let .Some(w2) = m.connection.take() else { assert false; return }
+    let d2 = protocol.model_choice_json_overlay(d1, w2.body)
+    assert m.connection.accept(w2, 200, "{\"settings\":$d2}", "")
+    m.update_pref_owner()
+    assert !m.pref_owner.view().pending()
+    assert m.pref_owner.view().flush_status() == .Done
+    assert m.pref_owner_effective().contains("--login")
+
+    assert !pref_owner_is_whole_snapshot("{}")
+    let pushed = protocol.model_choice_json_overlay(d2, r#"{"searchUseIgnoreFiles":false}"#)
+    assert m.pref_owner_apply_push(pushed)
+    assert m.pref_owner_field("searchUseIgnoreFiles") == "false"
+
+    m.connection.host_id = "host-other"
+    m.reset_pref_owner()
+    assert !m.pref_owner.view().bound
+    assert !m.pref_owner.view().pending()
+}

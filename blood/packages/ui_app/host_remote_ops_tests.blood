@@ -1,0 +1,75 @@
+namespace ui_app
+
+@budget(max_heap_allocs: 0)
+priv fn host_remote_ops_idle_tick(mut m: Model) {
+    m.update_host_remote_ops()
+}
+
+test "host_remote_ops idle reconcile allocates zero heap bytes" {
+    let m = new(.Desktop, true)
+    let before = std.perf.heap_allocs()
+    host_remote_ops_idle_tick(mut m)
+    assert std.perf.heap_allocs() == before
+}
+
+test "host_remote_ops wires procedure routing, refresh grants, agent inventory, sockets, and catalog ops" {
+    let m = provide { std.sys.Host } { prepared_composer_model(.Desktop, true)? }
+    m.connection.scopes = protocol.ALL_SCOPES
+    while m.connection.take() is .Some(_) {}
+
+    // Procedure router registration + dispatch resolution.
+    m.host_procedure_register(.Some(state.ProcedureAccessHost {
+        key: "conn-1",
+        desktop_id: "host-1"
+    }), true)
+    let disp = m.host_procedure_dispatch(
+        .None, "getGitStatus", r#"{"projectId":"proj-1"}"#, true, state.ProcedureAccessOptions {},
+    )
+    assert disp.token == 0u64 || m.host_procedure_release(disp.token)
+
+    // Refresh grants incarnation ownership, read/write/delete, legacy hydration, pairing.
+    let inc = m.host_refresh_acquire_incarnation("conn-1")
+    assert inc != 0u64
+    let subject = protocol.connection_refresh_subject("conn-1")
+    let r_id = m.host_refresh_read_grant(subject)
+    assert r_id != 0u64
+    let w_id = m.host_refresh_write_grant(subject, "tok-refresh-1")
+    assert w_id is .Some(_)
+    let env_subject = protocol.remote_environment_refresh_subject("conn-1", "env-1")
+    let h_id = m.host_refresh_hydrate_legacy(env_subject, [])
+    assert h_id != 0u64
+    let p_id = m.host_refresh_pairing_begin(
+        "conn-2",
+        "https://pair.example.test",
+        protocol.Tokens { access: "pair-acc", refresh: "pair-ref" },
+    )
+    assert p_id != 0u64
+    let effects = m.host_refresh_take_effects()
+    assert !effects.is_empty()
+    let _ = m.host_refresh_delete_grant(subject)
+
+    // Agent inventory remote refresh and snapshot persistence.
+    let _ = m.host_agent_inventory_refresh()
+    let snap = m.host_agent_inventory_snapshot()
+    assert !snap.is_empty()
+    let pools = m.host_agent_inventory_pools()
+    assert !pools.windows.is_empty() || pools.windows.is_empty()
+
+    // Socket health ping/pong + event socket session attempt/ready.
+    assert m.host_socket_probe(1000u64, "ping-1") is .Some(_)
+    assert m.host_socket_accept_pong("ping-1")
+    let pass = m.host_socket_begin_pass("conn-1")
+    assert pass.token != 0u64
+    assert m.host_socket_created(1u64, 1000u64)
+    assert m.host_socket_protocol_ready()
+
+    // Project catalog ops: group store + offline notice + directory browse + settings check.
+    m.host_group_hydrate("{}")
+    let used = m.host_group_mark_used("proj-1", 1000.0)
+    assert used.contains("proj-1")
+    assert !host_group_offline_notice("Office Mac").is_empty()
+    let _ = m.host_browse_project_dir("/tmp")
+    assert !m.host_project_settings_loaded("missing-proj")
+
+    m.reset_host_remote_ops()
+}

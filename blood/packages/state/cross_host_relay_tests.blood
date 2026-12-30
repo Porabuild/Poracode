@@ -1,0 +1,291 @@
+namespace state
+
+priv const CHR_GRANT: str = "5704a46b-a965-44fe-983e-e00a0d2288b0"
+priv const CHR_EPOCH: str = "0529e0a1-37dc-4db8-a167-980e2d2422ea"
+priv const CHR_NONCE: str = "f23073ab-110d-4745-a574-219634e1b080"
+priv const CHR_REQ1: str = "702138da-35a1-4f90-bd35-7946e5ea9274"
+priv const CHR_REQ2: str = "d091601a-066a-46a1-9913-2cb171e1d48b"
+priv const CHR_OWNER: str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+priv const CHR_PROOF: str = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+
+priv fn chr_bound_ref() -> str {
+    protocol.encode_bound_cross_host_ref(protocol.BoundCrossHostRef {
+        source_host_id: "source-host",
+        source_thread_id: "source",
+        grant_id: CHR_GRANT,
+        broker_epoch: CHR_EPOCH,
+        owner: CHR_OWNER,
+        responder: "relay",
+        proof: CHR_PROOF,
+    }) ?? ""
+}
+
+priv fn chr_portable_ref() -> str {
+    protocol.encode_portable_cross_host_ref(protocol.PortableCrossHostRef {
+        source_host_id: "source-host",
+        source_thread_id: "source",
+        grant_id: CHR_GRANT,
+    }) ?? ""
+}
+
+priv fn chr_conn() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, protocol.Rejection } {
+    let c = Connection.new()
+    if !c.install_contract(std.sys.Fs.read_text("contracts/v3.schema")?) { fail .Invalid }
+    c.phase = .Live
+    c.epoch = 1u64
+    c.host_id = "target-host"
+    c.nonce = CHR_NONCE
+    c.endpoint = "https://target.example.test/"
+    c.grant.access = "target-access"
+    c.scopes = protocol.ALL_SCOPES
+    move c
+}
+
+priv fn chr_req_frame(
+    req_id: str,
+    reference: str,
+    source_host_id: str,
+    timeout_ms: u64,
+) -> str {
+    "{\"type\":\"cross-host-read-request\",\"requestId\":${std.json.encode(req_id)},\"targetThreadId\":\"target\",\"reference\":${std.json.encode(reference)},\"sourceHostId\":${std.json.encode(source_host_id)},\"sourceThreadId\":\"source\",\"grantId\":\"${CHR_GRANT}\",\"timeoutMs\":${timeout_ms},\"before\":12,\"limit\":1}"
+}
+
+priv fn chr_reg_ok_body(reference: str) -> str {
+    "{\"ok\":true,\"reference\":${std.json.encode(reference)}}"
+}
+
+priv fn chr_register_live(mut r: CrossHostRelayClient, mut c: Connection, reference: str, now_ms: u64) -> str {
+    let .Some(tok) = r.register_begin(mut c, CrossHostRelayRegArgs {
+        target_thread_id: "target", reference: reference.clone(),
+        source_thread_id: "source", now_ms,
+    }) else { assert false; return "" }
+    let .Some(req) = c.take() else { assert false; return "" }
+    assert req.operation == "cross-host-read-relay-register"
+    let issued = chr_bound_ref()
+    assert c.accept(req, 200, chr_reg_ok_body(issued), "")
+    r.poll_registrations(mut c, now_ms)
+    let matched = ""
+    for out in r.reg_outcomes {
+        if out.token == tok && out.ok { matched = out.reference.clone() }
+    }
+    assert matched == issued
+    matched
+}
+
+test "surfaces an invalid registration response even with an HTTP success status" {
+    let c = provide { std.sys.Host } { chr_conn()? }
+    let r = cross_host_relay_new(CHR_NONCE)
+    let reference = chr_bound_ref()
+    let .Some(tok) = r.register_begin(mut c, CrossHostRelayRegArgs {
+        target_thread_id: "target", reference, source_thread_id: "source", now_ms: 1000u64,
+    }) else { assert false; return }
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 200, r#"{"ok":true,"reference":"not-a-valid-ref"}"#, "")
+    r.poll_registrations(mut c, 1000u64)
+    assert r.reg_outcomes.len() == 1u64
+    assert r.reg_outcomes[0].token == tok && !r.reg_outcomes[0].ok
+    assert r.reg_outcomes[0].status == 200u64 && r.reg_outcomes[0].code == "invalid_response"
+    r.dispose()
+}
+
+test "surfaces authoritative registration HTTP 401 403 404 409 500" {
+    let reference = chr_bound_ref()
+    for status in [401u64, 403u64, 404u64, 409u64, 500u64] {
+        let c = provide { std.sys.Host } { chr_conn()? }
+        let r = cross_host_relay_new(CHR_NONCE)
+        let .Some(tok) = r.register_begin(mut c, CrossHostRelayRegArgs {
+            target_thread_id: "target", reference: reference.clone(),
+            source_thread_id: "source", now_ms: 1000u64,
+        }) else { assert false; return }
+        let .Some(req) = c.take() else { assert false; return }
+        assert c.accept(req, status, r#"{"error":{"code":"refused","message":"denied"}}"#, "")
+        r.poll_registrations(mut c, 1000u64)
+        assert r.reg_outcomes.len() == 1u64
+        assert r.reg_outcomes[0].token == tok && !r.reg_outcomes[0].ok && !r.reg_outcomes[0].fallback
+        assert r.reg_outcomes[0].status == status
+        r.dispose()
+    }
+}
+
+test "renews the original receipt before expiry and serves a live read after one hour" {
+    let c = provide { std.sys.Host } { chr_conn()? }
+    let r = cross_host_relay_new(CHR_NONCE)
+    let issued = chr_register_live(mut r, mut c, chr_portable_ref(), 0u64)
+    // Half-TTL triggers first renewal preserving the original issued receipt.
+    let half = CROSS_HOST_RELAY_REFRESH_INTERVAL_MS
+    r.tick(mut c, half)
+    let .Some(renew1) = c.take() else { assert false; return }
+    assert renew1.body.contains(issued)
+    assert c.accept(renew1, 200, chr_reg_ok_body(issued), "")
+    r.tick(mut c, half)
+    // Full TTL triggers second renewal still carrying the exact original receipt.
+    let full = protocol.CROSS_HOST_READ_RELAY_MAX_TTL_MS
+    r.tick(mut c, full)
+    let .Some(renew2) = c.take() else { assert false; return }
+    assert renew2.body.contains(issued)
+    assert c.accept(renew2, 200, chr_reg_ok_body(issued), "")
+    r.tick(mut c, full + 1u64)
+    assert r.register_attempts >= 3u64
+    // Live read after one hour still succeeds on the renewed binding.
+    r.receive_frame(chr_req_frame(CHR_REQ1, issued, "source-host", 30_000u64), full + 1u64)
+    assert r.dispatched_reads.len() == 1u64
+    r.complete_source_read(CrossHostRelayReadReply {
+        request_id: CHR_REQ1, ok: true,
+        page_json: "{\"threadId\":${std.json.encode(issued)},\"messageCount\":0,\"items\":[]}",
+    })
+    assert r.outbound_frames.len() == 1u64
+    assert r.outbound_frames[0].contains("\"status\":\"ok\"") && r.outbound_frames[0].contains("\"messageCount\":0")
+    r.dispose()
+}
+
+test "fails closed and stops retrying after an authoritative renewal refusal" {
+    let c = provide { std.sys.Host } { chr_conn()? }
+    let r = cross_host_relay_new(CHR_NONCE)
+    let issued = chr_register_live(mut r, mut c, chr_bound_ref(), 0u64)
+    let half = CROSS_HOST_RELAY_REFRESH_INTERVAL_MS
+    r.tick(mut c, half)
+    let .Some(renew) = c.take() else { assert false; return }
+    assert c.accept(renew, 409, r#"{"error":{"code":"refused","message":"epoch changed"}}"#, "")
+    r.tick(mut c, half)
+    // Binding was retired: incoming read fails closed with unavailable and no source read.
+    r.receive_frame(chr_req_frame(CHR_REQ1, issued, "source-host", 30_000u64), half)
+    assert r.dispatched_reads.is_empty()
+    assert r.outbound_frames.len() == 1u64 && r.outbound_frames[0].contains("\"code\":\"unavailable\"")
+    // Advancing a full TTL schedules no further renewal attempts.
+    r.tick(mut c, half + protocol.CROSS_HOST_READ_RELAY_MAX_TTL_MS)
+    assert r.register_attempts == 2u64 && c.take().is_none()
+    r.dispose()
+}
+
+test "does not revive a disposed socket when an in-flight renewal returns" {
+    let c = provide { std.sys.Host } { chr_conn()? }
+    let r = cross_host_relay_new(CHR_NONCE)
+    let issued = chr_register_live(mut r, mut c, chr_bound_ref(), 0u64)
+    let half = CROSS_HOST_RELAY_REFRESH_INTERVAL_MS
+    r.tick(mut c, half)
+    assert r.register_attempts == 2u64
+    let .Some(renew) = c.take() else { assert false; return }
+    r.dispose()
+    assert c.accept(renew, 200, chr_reg_ok_body(issued), "")
+    r.tick(mut c, half)
+    r.receive_frame(chr_req_frame(CHR_REQ1, issued, "source-host", 30_000u64), half)
+    assert r.dispatched_reads.is_empty() && r.outbound_frames.is_empty()
+    r.tick(mut c, half + protocol.CROSS_HOST_READ_RELAY_MAX_TTL_MS)
+    assert r.register_attempts == 2u64
+}
+
+test "accepts a request under clock skew and aborts it after its local timeout" {
+    let c = provide { std.sys.Host } { chr_conn()? }
+    let r = cross_host_relay_new(CHR_NONCE)
+    let skewed_now = 4_102_444_800_000u64
+    let issued = chr_register_live(mut r, mut c, chr_bound_ref(), skewed_now)
+    r.receive_frame(chr_req_frame(CHR_REQ1, issued, "source-host", 1_000u64), skewed_now)
+    assert r.dispatched_reads.len() == 1u64
+    r.tick(mut c, skewed_now + 999u64)
+    assert r.aborted_requests.is_empty() && r.outbound_frames.is_empty()
+    r.tick(mut c, skewed_now + 1_000u64)
+    assert r.aborted_requests == [CHR_REQ1]
+    assert r.outbound_frames.len() == 1u64 && r.outbound_frames[0].contains("\"code\":\"timeout\"")
+    r.dispose()
+}
+
+test "expires replay IDs after their validity window instead of exhausting the socket" {
+    let c = provide { std.sys.Host } { chr_conn()? }
+    let r = cross_host_relay_new(CHR_NONCE)
+    let issued = chr_register_live(mut r, mut c, chr_bound_ref(), 0u64)
+    // Fill the replay-ID table to capacity (4096) with 1_000ms validity windows.
+    for i in 0..CROSS_HOST_RELAY_MAX_SEEN {
+        r.seen_requests.push(CrossHostRelaySeen { request_id: "seen-$i", deadline_ms: 1_000u64 })
+    }
+    r.receive_frame(chr_req_frame(CHR_REQ1, issued, "wrong", 1_000u64), 500u64)
+    assert r.outbound_frames.len() == 1u64 && r.outbound_frames[0].contains("\"code\":\"unavailable\"")
+    assert r.dispatched_reads.is_empty()
+    // After 1_001ms, expired replay IDs prune cleanly and new valid requests succeed.
+    r.receive_frame(chr_req_frame(CHR_REQ2, issued, "source-host", 1_000u64), 1_001u64)
+    assert r.seen_requests.len() == 1u64
+    assert r.dispatched_reads.len() == 1u64 && r.dispatched_reads[0].request_id == CHR_REQ2
+    r.dispose()
+}
+
+test "only reads the exact source and target it registered and returns the live cursor" {
+    let c = provide { std.sys.Host } { chr_conn()? }
+    let r = cross_host_relay_new(CHR_NONCE)
+    let issued = chr_register_live(mut r, mut c, chr_bound_ref(), 100u64)
+    assert r.register_attempts == 1u64
+    // Wrong source host fails closed without dispatching source read.
+    r.receive_frame(chr_req_frame(CHR_REQ1, issued, "other", 30_000u64), 100u64)
+    assert r.dispatched_reads.is_empty()
+    assert r.outbound_frames.len() == 1u64 && r.outbound_frames[0].contains("\"code\":\"unavailable\"")
+    // Exact source & target dispatches read with before=12, limit=1 and relays live cursor=6.
+    let valid_frame = chr_req_frame(CHR_REQ2, issued, "source-host", 30_000u64)
+    r.receive_frame(valid_frame, 100u64)
+    assert r.dispatched_reads.len() == 1u64
+    assert r.dispatched_reads[0].source_thread_id == "source"
+    assert r.dispatched_reads[0].before == .Some(12u64) && r.dispatched_reads[0].limit == .Some(1u64)
+    r.complete_source_read(CrossHostRelayReadReply {
+        request_id: CHR_REQ2, ok: true,
+        page_json: "{\"threadId\":${std.json.encode(issued)},\"messageCount\":1,\"nextCursor\":6,\"items\":[{\"itemId\":\"i\",\"role\":\"user\",\"type\":\"user_message\",\"state\":\"completed\",\"text\":\"live\"}]}",
+    })
+    assert r.outbound_frames.len() == 2u64
+    assert r.outbound_frames[1].contains("\"nextCursor\":6") && r.outbound_frames[1].contains("\"text\":\"live\"")
+    // Replaying the same requestId is ignored (no second read).
+    r.receive_frame(valid_frame, 100u64)
+    assert r.dispatched_reads.len() == 1u64
+    r.dispose()
+}
+
+test "aborts a source request on cancellation and drops its late reply" {
+    let c = provide { std.sys.Host } { chr_conn()? }
+    let r = cross_host_relay_new(CHR_NONCE)
+    let issued = chr_register_live(mut r, mut c, chr_bound_ref(), 100u64)
+    r.receive_frame(chr_req_frame(CHR_REQ1, issued, "source-host", 30_000u64), 100u64)
+    assert r.dispatched_reads.len() == 1u64
+    r.receive_frame("{\"type\":\"cross-host-read-cancel\",\"requestId\":\"${CHR_REQ1}\",\"grantId\":\"${CHR_GRANT}\"}", 105u64)
+    assert r.aborted_requests == [CHR_REQ1]
+    r.complete_source_read(CrossHostRelayReadReply {
+        request_id: CHR_REQ1, ok: true,
+        page_json: "{\"threadId\":${std.json.encode(issued)},\"messageCount\":0,\"items\":[]}",
+    })
+    assert r.outbound_frames.is_empty()
+    r.dispose()
+}
+
+test "preserves source HTTP 401 403 404 409 500 without forwarding its message" {
+    for status in [401u64, 403u64, 404u64, 409u64, 500u64] {
+        let c = provide { std.sys.Host } { chr_conn()? }
+        let r = cross_host_relay_new(CHR_NONCE)
+        let issued = chr_register_live(mut r, mut c, chr_bound_ref(), 100u64)
+        r.receive_frame(chr_req_frame(CHR_REQ1, issued, "source-host", 30_000u64), 100u64)
+        r.complete_source_read(CrossHostRelayReadReply {
+            request_id: CHR_REQ1, ok: false, page_json: "private token secret", http_status: status,
+        })
+        assert r.outbound_frames.len() == 1u64
+        assert !r.outbound_frames[0].contains("private token")
+        assert r.outbound_frames[0].contains("\"code\":\"${status}\"")
+        r.dispose()
+    }
+}
+
+test "rejects registration failure and aborts in-flight reads when the target socket closes" {
+    let c = provide { std.sys.Host } { chr_conn()? }
+    let r = cross_host_relay_new(CHR_NONCE)
+    let reference = chr_bound_ref()
+    // Transient transport failure (503) yields fallback rather than binding.
+    let .Some(t1) = r.register_begin(mut c, CrossHostRelayRegArgs {
+        target_thread_id: "target", reference: reference.clone(),
+        source_thread_id: "source", now_ms: 100u64,
+    }) else { assert false; return }
+    let .Some(req1) = c.take() else { assert false; return }
+    assert c.accept(req1, 503, r#"{"error":{"code":"unavailable","message":"retry"}}"#, "")
+    r.poll_registrations(mut c, 100u64)
+    assert r.reg_outcomes.len() == 1u64 && r.reg_outcomes[0].token == t1 && r.reg_outcomes[0].fallback
+    assert r.bindings.is_empty()
+    // Subsequent registration succeeds and in-flight read aborts on socket dispose.
+    let issued = chr_register_live(mut r, mut c, reference, 200u64)
+    r.receive_frame(chr_req_frame(CHR_REQ1, issued, "source-host", 30_000u64), 200u64)
+    assert r.pending_reads.len() == 1u64
+    r.dispose()
+    assert r.aborted_requests == [CHR_REQ1]
+    assert r.pending_reads.is_empty()
+}

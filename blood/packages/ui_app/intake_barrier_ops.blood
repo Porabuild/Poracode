@@ -1,0 +1,103 @@
+/// Live loopback frame intake drain/batch/interests/recovery, revision barrier
+/// scheduling, submission receipt wait, and feature discovery catalog checks
+/// embedded under `HostRemoteOpsUi` (zero-alloc idle fast path).
+namespace ui_app
+
+pub struct IntakeBarrierOpsUi {
+    pub drain: state.IntakeFlowDrain = state.IntakeFlowDrain.new()
+    pub batches: state.IntakeFlowBatches = state.IntakeFlowBatches.new()
+    pub interests: state.IntakeFlowInterests = state.IntakeFlowInterests.new()
+    pub decode_leg: state.IntakeFlowDecodeLeg = state.IntakeFlowDecodeLeg.new()
+    pub barrier: state.RevisionBarrier = state.RevisionBarrier.new()
+    pub receipt_wait: Option<state.ReceiptWait> = .None
+    pub active: bool = false
+}
+
+pub fn intake_barrier_ops_new() -> IntakeBarrierOpsUi { IntakeBarrierOpsUi {} }
+
+pub fn IntakeBarrierOpsUi.has_work(ib: IntakeBarrierOpsUi) -> bool {
+    ib.active || ib.receipt_wait.is_some()
+}
+
+pub fn IntakeBarrierOpsUi.reset(mut ib: IntakeBarrierOpsUi) {
+    if !ib.has_work() { return }
+    ib.drain.reset()
+    ib.batches.teardown()
+    if std.mem.replace(mut ib.receipt_wait, .None) is .Some(wait) {
+        let w = wait
+        let _ = state.receipt_wait_cancel(mut w)
+    }
+    ib.active = false
+}
+
+pub fn IntakeBarrierOpsUi.update(mut ib: IntakeBarrierOpsUi, mut c: state.Connection) {
+    if !ib.has_work() { return }
+    let now = c.clock()
+    ib.drain.tick(now)
+    let _ = ib.batches.next(now)
+    let adv = ib.barrier.advance(mut c, now, 0u64)
+    if !adv.has_more && ib.receipt_wait.is_none() &&
+        state.intake_flow_drain_pending_count(ib.drain) == 0u64 {
+        ib.active = false
+    }
+}
+
+pub fn Model.intake_push_frame(mut s: Model, raw: str, now_ms: u64) -> u64 {
+    let ops = s.host_remote_ops.view_of_mut()
+    ops[0].intake.active = true
+    ops[0].intake.drain.push(raw, now_ms)
+    state.intake_flow_drain_pending_count(ops[0].intake.drain)
+}
+
+pub fn Model.intake_subscribe_interest(mut s: Model) -> bool {
+    let ops = s.host_remote_ops.view_of_mut()
+    ops[0].intake.active = true
+    let _ = ops[0].intake.decode_leg.open_socket()
+    ops[0].intake.interests.subscribe()
+}
+
+pub fn Model.intake_begin_batch(mut s: Model, socket: u64, generation: u64) {
+    let ops = s.host_remote_ops.view_of_mut()
+    ops[0].intake.active = true
+    ops[0].intake.batches.begin(socket, generation)
+}
+
+pub fn Model.revision_barrier_schedule(mut s: Model, now_ms: u64) -> state.RevisionAdvance {
+    let ops = s.host_remote_ops.view_of_mut()
+    ops[0].intake.active = true
+    ops[0].intake.barrier.schedule_background(now_ms)
+    ops[0].intake.barrier.advance(mut s.connection, now_ms, 0u64)
+}
+
+pub fn Model.revision_barrier_discard(mut s: Model, thread_id: str) -> u64 {
+    let ops = s.host_remote_ops.view_of_mut()
+    ops[0].intake.barrier.discard_queued(thread_id)
+}
+
+pub fn Model.receipt_wait_start(
+    mut s: Model, submission_id: str, needs_worktree: bool, now_ms: u64,
+) -> Vec<state.ReceiptWaitEffect> {
+    let timeout = protocol.receipt_wait_timeout_ms(needs_worktree)
+    let wait = state.receipt_wait_begin(submission_id, timeout, now_ms, state.DraftDeliveryOutbox {})
+    let effects = state.receipt_wait_take_effects(mut wait)
+    let ops = s.host_remote_ops.view_of_mut()
+    ops[0].intake.active = true
+    ops[0].intake.receipt_wait = .Some(move wait)
+    move effects
+}
+
+pub fn Model.receipt_wait_cancel_active(mut s: Model) -> bool {
+    let ops = s.host_remote_ops.view_of_mut()
+    let .Some(wait) = std.mem.replace(mut ops[0].intake.receipt_wait, .None) else { return false }
+    let w = wait
+    state.receipt_wait_cancel(mut w)
+}
+
+pub fn discovery_catalog_complete() -> bool {
+    state.discovery_coverage_complete()
+}
+
+pub fn discovery_settings_section_known(section_id: str) -> bool {
+    state.discovery_settings_sections().contains(section_id) &&
+        state.discovery_surface_known("settings:${section_id}")
+}

@@ -1,0 +1,115 @@
+/// Live application settings authority over `Connection` and `Preferences`.
+/// `PreferenceOwner` is the single host-settings authority in `ui_app`;
+/// remote-surface bridge syncing (`BridgePrefs`) lives only in `app_web`.
+namespace ui_app
+
+pub fn Model.pref_owner_surface(s: Model) -> state.PreferenceSurface {
+    if s.surface == .Browser && !s.managed { return .BoundedMirror }
+    if !s.managed && s.surface == .Desktop && s.connection.phase != .Live { return .Local }
+    .WholeDocument
+}
+
+pub fn Model.reset_pref_owner(mut s: Model) {
+    let surface = s.pref_owner_surface()
+    let po = s.pref_owner.view_of_mut()
+    po[0].leave(mut s.connection)
+    po[0] = state.PreferenceOwner.new(surface)
+}
+
+pub fn Model.update_pref_owner(mut s: Model) {
+    let surface = s.pref_owner_surface()
+    let live = s.connection.phase == .Live && !s.connection.host_id.is_empty()
+    let needs_work = {
+        let po = s.pref_owner.view()
+        if !live && !po.bound {
+            false
+        } else {
+            let same = po.bound && po.surface == surface && state.tree_authority_matches(po.owner, s.connection)
+            !same || po.read_active || po.write_active || po.retired_read_token != 0 ||
+                po.deferred_present || po.flush_pending || (po.surface == .Local && !po.hydrated)
+        }
+    }
+    if !needs_work { return }
+    let po = s.pref_owner.view_of_mut()
+    let _ = po[0].bind(mut s.connection, surface)
+    po[0].update(mut s.connection, mut s.prefs)
+}
+
+/// Starts the authoritative initial host settings read only when the active
+/// connection has not yet received a settings snapshot.
+pub fn Model.pref_owner_ensure_started(mut s: Model) -> bool {
+    if s.connection.phase != .Live || s.connection.host_id.is_empty() || !s.connection.settings.is_empty() {
+        return false
+    }
+    let surface = s.pref_owner_surface()
+    let po = s.pref_owner.view_of_mut()
+    let _ = po[0].bind(mut s.connection, surface)
+    po[0].start(mut s.connection)
+}
+
+pub fn Model.pref_owner_apply_push(mut s: Model, raw: str) -> bool {
+    let surface = s.pref_owner_surface()
+    let po = s.pref_owner.view_of_mut()
+    let _ = po[0].bind(mut s.connection, surface)
+    po[0].apply_push(mut s.connection, mut s.prefs, raw)
+}
+
+pub fn Model.pref_owner_edit_host(mut s: Model, patch: str) -> bool {
+    let surface = s.pref_owner_surface()
+    let po = s.pref_owner.view_of_mut()
+    let _ = po[0].bind(mut s.connection, surface)
+    po[0].edit_host(mut s.connection, patch)
+}
+
+pub fn Model.pref_owner_edit_host_changed(mut s: Model, patch: str) -> bool {
+    let surface = s.pref_owner_surface()
+    let po = s.pref_owner.view_of_mut()
+    let _ = po[0].bind(mut s.connection, surface)
+    po[0].edit_host_changed(mut s.connection, patch)
+}
+
+pub fn Model.pref_owner_set_resource_limit(mut s: Model, key: str, raw_value: f64) -> bool {
+    if !state.preference_owner_resource_limit_key(key) { return false }
+    let .Some(value) = state.preference_owner_resource_limit_value(raw_value) else { return false }
+    let surface = s.pref_owner_surface()
+    let po = s.pref_owner.view_of_mut()
+    let _ = po[0].bind(mut s.connection, surface)
+    po[0].set_host_resource_limit(mut s.connection, key, value)
+}
+
+pub fn Model.pref_owner_set_hidden_models(mut s: Model, updates: str) -> bool {
+    let surface = s.pref_owner_surface()
+    let po = s.pref_owner.view_of_mut()
+    let _ = po[0].bind(mut s.connection, surface)
+    po[0].set_hidden_models_batch(mut s.connection, updates)
+}
+
+pub fn Model.pref_owner_set_windows_shell_args(mut s: Model, value: str) -> bool {
+    let surface = s.pref_owner_surface()
+    let po = s.pref_owner.view_of_mut()
+    let _ = po[0].bind(mut s.connection, surface)
+    po[0].set_windows_shell_arguments(mut s.connection, value)
+}
+
+pub fn Model.pref_owner_flush(mut s: Model, required: bool) -> state.PreferenceFlushOutcome {
+    let surface = s.pref_owner_surface()
+    let po = s.pref_owner.view_of_mut()
+    let _ = po[0].bind(mut s.connection, surface)
+    if required { po[0].flush_required(mut s.connection) } else { po[0].flush_passive(mut s.connection) }
+}
+
+pub fn Model.pref_owner_effective(s: Model) -> str {
+    s.pref_owner.view().effective_settings(s.connection)
+}
+
+pub fn Model.pref_owner_field(s: Model, key: str) -> str {
+    s.pref_owner.view().field(s.connection, key)
+}
+
+pub fn pref_owner_is_whole_snapshot(raw: str) -> bool {
+    state.preference_owner_is_whole_snapshot(raw)
+}
+
+pub fn pref_owner_patch_matches(patch: str, document: str) -> bool {
+    state.preference_owner_patch_matches(patch, document)
+}

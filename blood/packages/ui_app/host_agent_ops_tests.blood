@@ -1,0 +1,128 @@
+namespace ui_app
+
+priv fn hao_settle(mut m: Model, req: protocol.Request) {
+    let _ = m.connection.accept(req, 500, r#"{"error":{"code":"test","message":"done"}}"#, "")
+}
+
+test "host_agent_ops dispatches all 9 host HTTP routes and 13 agent, ACP registry, provider, and project procedures" {
+    let m = provide { std.sys.Host } { prepared_composer_model(.Desktop, true)? }
+    m.connection.phase = .Live
+    m.connection.scopes = protocol.ALL_SCOPES
+    while m.connection.take() is .Some(init_req) { hao_settle(mut m, init_req) }
+
+    // 9 HTTP routes with path validation and exact operation contracts.
+    assert m.host_read_agent_slash_commands("../bad").is_none()
+    assert m.host_read_agent_profiles().is_some()
+    let .Some(r1) = m.connection.take() else { assert false; return }
+    assert r1.operation == "agent-profiles-read"
+    hao_settle(mut m, r1)
+
+    assert m.host_send_agent_profile_command(r#"{"kind":"update","instanceId":"inst-1","displayName":"Profile A","enabled":true}"#).is_some()
+    let .Some(r2) = m.connection.take() else { assert false; return }
+    assert r2.operation == "agent-profiles-command"
+    hao_settle(mut m, r2)
+
+    assert m.host_read_agent_slash_commands("sample-agent").is_some()
+    let .Some(r3) = m.connection.take() else { assert false; return }
+    assert r3.operation == "agent-slash-commands" && r3.path == "/api/agents/sample-agent/slash-commands"
+    hao_settle(mut m, r3)
+
+    assert m.host_read_update_status().is_some()
+    let .Some(r6) = m.connection.take() else { assert false; return }
+    assert r6.operation == "host-update"
+    hao_settle(mut m, r6)
+
+    assert m.host_check_update().is_some()
+    let .Some(r7) = m.connection.take() else { assert false; return }
+    assert r7.operation == "host-update-check"
+    hao_settle(mut m, r7)
+
+    assert m.host_install_update().is_some()
+    let .Some(r8) = m.connection.take() else { assert false; return }
+    assert r8.operation == "host-update-install"
+    hao_settle(mut m, r8)
+
+    assert m.host_sync_memory(r#"{"entries":[],"tombstones":[]}"#).is_some()
+    let .Some(r9) = m.connection.take() else { assert false; return }
+    assert r9.operation == "memory-sync"
+    hao_settle(mut m, r9)
+
+    // 13 procedures with schema-valid payloads.
+    assert m.host_agent_config_defaults("sample-agent").is_some()
+    let .Some(p1) = m.connection.take() else { assert false; return }
+    assert p1.body.contains("getAgentConfigDefaults")
+    hao_settle(mut m, p1)
+
+    assert m.host_latest_agent_version("sample-agent").is_some()
+    let .Some(p2) = m.connection.take() else { assert false; return }
+    assert p2.body.contains("getLatestAgentVersion")
+    hao_settle(mut m, p2)
+
+    assert m.host_manage_agent_credentials(r#"{"action":"list","agentKind":"sample-agent","env":{"kind":"native"}}"#).is_some()
+    let .Some(p3) = m.connection.take() else { assert false; return }
+    assert p3.body.contains("manageAgentCredentials")
+    hao_settle(mut m, p3)
+
+    assert m.host_resolve_agent_account("sample-agent").is_some()
+    let .Some(p4) = m.connection.take() else { assert false; return }
+    assert p4.body.contains("resolveAgentAccount")
+    hao_settle(mut m, p4)
+
+    assert m.host_update_agent_binary("sample-agent", "posix").is_some()
+    let .Some(p5) = m.connection.take() else { assert false; return }
+    assert p5.body.contains("updateAgentBinary")
+    hao_settle(mut m, p5)
+
+    assert m.host_list_acp_registry().is_some()
+    let .Some(p6) = m.connection.take() else { assert false; return }
+    assert p6.body.contains("listAcpRegistry")
+    hao_settle(mut m, p6)
+
+    assert m.host_install_acp_registry_agent("sample-acp").is_some()
+    let .Some(p7) = m.connection.take() else { assert false; return }
+    assert p7.body.contains("installAcpRegistryAgent")
+    hao_settle(mut m, p7)
+
+    assert m.host_update_acp_registry_agent("sample-acp").is_some()
+    let .Some(p8) = m.connection.take() else { assert false; return }
+    assert p8.body.contains("updateAcpRegistryAgent")
+    hao_settle(mut m, p8)
+
+    assert m.host_remove_acp_registry_agent("sample-acp").is_some()
+    let .Some(p9) = m.connection.take() else { assert false; return }
+    assert p9.body.contains("removeAcpRegistryAgent")
+    hao_settle(mut m, p9)
+
+    assert m.host_set_acp_registry_agent_auth("sample-acp", "{}").is_some()
+    let .Some(p10) = m.connection.take() else { assert false; return }
+    assert p10.body.contains("setAcpRegistryAgentAuth")
+    hao_settle(mut m, p10)
+
+    assert m.host_manage_model_providers(r#"{"action":"list","agentKind":"sample-agent","env":{"kind":"native"}}"#).is_some()
+    let .Some(p11) = m.connection.take() else { assert false; return }
+    assert p11.body.contains("manageModelProviders")
+    hao_settle(mut m, p11)
+
+    assert m.host_move_project_entry(r#"{"path":"a.txt","nextParentPath":"sub","projectLocation":{"kind":"posix","path":"/repo"}}"#).is_some()
+    let .Some(p12) = m.connection.take() else { assert false; return }
+    assert p12.body.contains("moveProjectEntry")
+    hao_settle(mut m, p12)
+
+    assert m.host_relocate_project(r#"{"projectId":"proj-1","newLocation":{"kind":"posix","path":"/repo-new"}}"#).is_some()
+    let .Some(p13) = m.connection.take() else { assert false; return }
+    assert p13.body.contains("relocateProject")
+    hao_settle(mut m, p13)
+
+    // Public (non-bearer) healthz & metrics routes verified on isolated models.
+    assert m.host_read_healthz().is_some()
+    let .Some(r4) = m.connection.take() else { assert false; return }
+    assert r4.operation == "healthz"
+
+    let m2 = provide { std.sys.Host } { prepared_composer_model(.Desktop, true)? }
+    m2.connection.phase = .Live
+    m2.connection.scopes = protocol.ALL_SCOPES
+    while m2.connection.take() is .Some(init_req) { hao_settle(mut m2, init_req) }
+    assert m2.host_read_metrics().is_some()
+    let .Some(r5) = m2.connection.take() else { assert false; return }
+    assert r5.operation == "metrics"
+}

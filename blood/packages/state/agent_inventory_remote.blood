@@ -26,6 +26,8 @@ pub struct AgentInventoryRemoteState {
     pub revision: u64 = 0
 }
 
+pub fn AgentInventoryRemoteState.new() -> AgentInventoryRemoteState { AgentInventoryRemoteState {} }
+
 priv struct AirReply {
     detecting: bool = false
     windows: Vec<protocol.AgentInventoryStatus> = []

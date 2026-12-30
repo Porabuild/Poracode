@@ -15,6 +15,7 @@ pub struct AgentVisionUi {
     pub stream_thread: str = "",
     pub stream_host: str = "",
     pub stream_epoch: u64 = 0,
+    pub stream_feed: std.Box<AgentVisionStreamUi> = std.Box.new(agent_vision_stream_new()),
 }
 
 @derive(Copy)
@@ -99,6 +100,7 @@ pub fn Model.reconcile_vision(mut s: Model) {
         s.vision.cached_revision = s.vision.state.revision
         s.vision_cache()
     }
+    s.vision_stream_sync(visible, thread, now)
 }
 
 priv fn Model.vision_cache(mut s: Model) {

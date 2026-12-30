@@ -1,0 +1,285 @@
+/// Canonical cross-host thread read references and WebSocket/HTTP relay wire
+/// codecs matching `src/shared/contracts/appCrossHostThreadRead.ts` and
+/// `contracts/v3.schema`.
+namespace protocol
+
+pub const CROSS_HOST_THREAD_READ_VERSION: u64 = 1
+pub const APP_CROSS_HOST_THREAD_READ_TIMEOUT_MS: u64 = 60_000
+pub const CROSS_HOST_READ_RELAY_MAX_TTL_MS: u64 = 3_600_000
+pub const CROSS_HOST_READ_RELAY_MAX_FRAME_BYTES: u64 = 524_288
+pub const PORTABLE_THREAD_REFERENCE_PREFIX: str = "xhost-thread-read:v1."
+pub const BOUND_THREAD_REFERENCE_PREFIX: str = "xhost-thread-read:v2."
+pub const PORTABLE_THREAD_REFERENCE_MAX_LENGTH: u64 = 2_048
+
+pub struct PortableCrossHostRef {
+    pub source_host_id: str = ""
+    pub source_thread_id: str = ""
+    pub grant_id: str = ""
+}
+
+pub struct BoundCrossHostRef {
+    pub source_host_id: str = ""
+    pub source_thread_id: str = ""
+    pub grant_id: str = ""
+    pub broker_epoch: str = ""
+    pub owner: str = ""
+    pub responder: str = ""
+    pub proof: str = ""
+}
+
+pub struct CrossHostRelayRegInput {
+    pub target_thread_id: str = ""
+    pub reference: str = ""
+    pub source_host_id: str = ""
+    pub source_thread_id: str = ""
+    pub grant_id: str = ""
+    pub responder: str = "relay"
+    pub socket_nonce: str = ""
+    pub ttl_ms: u64 = CROSS_HOST_READ_RELAY_MAX_TTL_MS
+}
+
+pub struct CrossHostRelayRequestFrame {
+    pub request_id: str = ""
+    pub target_thread_id: str = ""
+    pub reference: str = ""
+    pub source_host_id: str = ""
+    pub source_thread_id: str = ""
+    pub grant_id: str = ""
+    pub timeout_ms: u64 = 0
+    pub limit: Option<u64> = .None
+    pub before: Option<u64> = .None
+    pub max_chars: Option<u64> = .None
+}
+
+pub struct CrossHostRelayCancelFrame {
+    pub request_id: str = ""
+    pub grant_id: str = ""
+}
+
+pub struct CrossHostRelayResultInput {
+    pub request_id: str = ""
+    pub target_thread_id: str = ""
+    pub reference: str = ""
+    pub grant_id: str = ""
+    pub ok: bool = false
+    pub page_json: str = ""
+    pub error_code: str = "unavailable"
+}
+
+priv fn chr_valid_id(value: str, max_len: u64) -> bool {
+    if value.is_empty() || value.len() > max_len { return false }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if b < 32u8 || b == 127u8 { return false }
+    }
+    true
+}
+
+priv fn chr_is_hex(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 102u8) || (b >= 65u8 && b <= 70u8)
+}
+
+pub fn chr_is_uuid_v4(value: str) -> bool {
+    if value.len() != 36u64 { return false }
+    for i in 0..36u64 {
+        let b = value.byte(i)
+        if i == 8u64 || i == 13u64 || i == 18u64 || i == 23u64 {
+            if b != 45u8 { return false }
+        } else {
+            if !chr_is_hex(b) { return false }
+        }
+    }
+    if value.byte(14u64) != 52u8 { return false }
+    let v = value.byte(19u64)
+    v == 56u8 || v == 57u8 || v == 97u8 || v == 98u8 || v == 65u8 || v == 66u8
+}
+
+priv fn chr_is_b64url_str(value: str) -> bool {
+    if value.is_empty() { return false }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        let ok = (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) ||
+            (b >= 48u8 && b <= 57u8) || b == 45u8 || b == 95u8
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn chr_is_b64url_43(value: str) -> bool {
+    value.len() == 43u64 && chr_is_b64url_str(value)
+}
+
+pub fn encode_portable_cross_host_ref(r: PortableCrossHostRef) -> Option<str> {
+    if !chr_valid_id(r.source_host_id, 256u64) ||
+        !chr_valid_id(r.source_thread_id, 512u64) ||
+        !chr_is_uuid_v4(r.grant_id) {
+        return .None
+    }
+    let json = "{\"sourceHostId\":${std.json.encode(r.source_host_id)},\"sourceThreadId\":${std.json.encode(r.source_thread_id)},\"grantId\":${std.json.encode(r.grant_id)}}"
+    let out = "${PORTABLE_THREAD_REFERENCE_PREFIX}${std.enc.base64_str(json, .UrlNoPad)}"
+    if out.len() > PORTABLE_THREAD_REFERENCE_MAX_LENGTH { return .None }
+    .Some(move out)
+}
+
+pub fn encode_bound_cross_host_ref(r: BoundCrossHostRef) -> Option<str> {
+    if !chr_valid_id(r.source_host_id, 256u64) ||
+        !chr_valid_id(r.source_thread_id, 512u64) ||
+        !chr_is_uuid_v4(r.grant_id) ||
+        !chr_is_uuid_v4(r.broker_epoch) ||
+        !chr_is_b64url_43(r.owner) ||
+        !chr_is_b64url_43(r.proof) ||
+        (r.responder != "relay" && r.responder != "managed") {
+        return .None
+    }
+    let json = "{\"sourceHostId\":${std.json.encode(r.source_host_id)},\"sourceThreadId\":${std.json.encode(r.source_thread_id)},\"grantId\":${std.json.encode(r.grant_id)},\"brokerEpoch\":${std.json.encode(r.broker_epoch)},\"owner\":${std.json.encode(r.owner)},\"responder\":${std.json.encode(r.responder)},\"proof\":${std.json.encode(r.proof)}}"
+    let out = "${BOUND_THREAD_REFERENCE_PREFIX}${std.enc.base64_str(json, .UrlNoPad)}"
+    if out.len() > PORTABLE_THREAD_REFERENCE_MAX_LENGTH { return .None }
+    .Some(move out)
+}
+
+priv fn chr_decode_b64url_json(value: str, prefix: str) -> Option<str> {
+    if value.len() > PORTABLE_THREAD_REFERENCE_MAX_LENGTH || !value.starts_with(prefix) {
+        return .None
+    }
+    let suffix = value[prefix.len()..value.len()].clone()
+    if !chr_is_b64url_str(suffix) { return .None }
+    let bytes = std.enc.base64_decode_vec(suffix, .UrlNoPad) catch { std.Malformed { .. } => return .None }
+    let text = std.text.from_utf8(bytes) catch { std.Malformed { .. } => return .None }
+    .Some(move text)
+}
+
+priv fn chr_parse_bound_json(json: str) -> BoundCrossHostRef fails { std.json.Bad } {
+    let cur = std.json.Cursor.new(json)
+    BoundCrossHostRef {
+        source_host_id: cur.field("sourceHostId")?.as_str()?,
+        source_thread_id: cur.field("sourceThreadId")?.as_str()?,
+        grant_id: cur.field("grantId")?.as_str()?,
+        broker_epoch: cur.field("brokerEpoch")?.as_str()?,
+        owner: cur.field("owner")?.as_str()?,
+        responder: cur.field("responder")?.as_str()?,
+        proof: cur.field("proof")?.as_str()?,
+    }
+}
+
+pub fn parse_bound_cross_host_ref(value: str) -> Option<BoundCrossHostRef> {
+    let .Some(json) = chr_decode_b64url_json(value, BOUND_THREAD_REFERENCE_PREFIX) else { return .None }
+    let .Ok(parsed) = try chr_parse_bound_json(json) else { return .None }
+    let .Some(canonical) = encode_bound_cross_host_ref(parsed.clone()) else { return .None }
+    if canonical != value { return .None }
+    .Some(move parsed)
+}
+
+priv fn chr_parse_portable_json(json: str) -> PortableCrossHostRef fails { std.json.Bad } {
+    let cur = std.json.Cursor.new(json)
+    PortableCrossHostRef {
+        source_host_id: cur.field("sourceHostId")?.as_str()?,
+        source_thread_id: cur.field("sourceThreadId")?.as_str()?,
+        grant_id: cur.field("grantId")?.as_str()?,
+    }
+}
+
+pub fn parse_portable_cross_host_ref(value: str) -> Option<PortableCrossHostRef> {
+    if value.starts_with(BOUND_THREAD_REFERENCE_PREFIX) {
+        let .Some(b) = parse_bound_cross_host_ref(value) else { return .None }
+        return .Some(PortableCrossHostRef {
+            source_host_id: b.source_host_id,
+            source_thread_id: b.source_thread_id,
+            grant_id: b.grant_id,
+        })
+    }
+    let .Some(json) = chr_decode_b64url_json(value, PORTABLE_THREAD_REFERENCE_PREFIX) else { return .None }
+    let .Ok(parsed) = try chr_parse_portable_json(json) else { return .None }
+    let .Some(canonical) = encode_portable_cross_host_ref(parsed.clone()) else { return .None }
+    if canonical != value { return .None }
+    .Some(move parsed)
+}
+
+pub fn cross_host_relay_register_body(input: CrossHostRelayRegInput) -> str {
+    let out = "{\"targetThreadId\":${std.json.encode(input.target_thread_id)}"
+    if !input.reference.is_empty() {
+        out.push(",\"reference\":${std.json.encode(input.reference)}")
+    }
+    out.push(",\"sourceHostId\":${std.json.encode(input.source_host_id)}")
+    out.push(",\"sourceThreadId\":${std.json.encode(input.source_thread_id)}")
+    out.push(",\"grantId\":${std.json.encode(input.grant_id)}")
+    out.push(",\"responder\":${std.json.encode(input.responder)}")
+    if !input.socket_nonce.is_empty() {
+        out.push(",\"socketNonce\":${std.json.encode(input.socket_nonce)}")
+    }
+    out.push(",\"ttlMs\":${input.ttl_ms}}")
+    move out
+}
+
+priv fn chr_parse_reg_reply_json(raw: str) -> Option<str> fails { std.json.Bad } {
+    let cur = std.json.Cursor.new(raw)
+    if !cur.field("ok")?.as_bool()? { return .None }
+    let reference = cur.field("reference")?.as_str()?
+    if parse_bound_cross_host_ref(reference).is_none() { return .None }
+    .Some(move reference)
+}
+
+pub fn parse_cross_host_relay_register_reply(raw: str) -> Option<str> {
+    chr_parse_reg_reply_json(raw) catch { std.json.Bad { .. } => .None }
+}
+
+priv fn chr_parse_opt_u64(raw: str, name: str) -> Option<u64> {
+    try chr_field_u64(raw, name)
+}
+
+priv fn chr_field_u64(raw: str, name: str) -> u64 fails { std.json.Bad } {
+    std.json.Cursor.new(raw).field(name)?.as_u64()?
+}
+
+priv fn chr_parse_req_json(raw: str) -> Option<CrossHostRelayRequestFrame> fails { std.json.Bad } {
+    let cur = std.json.Cursor.new(raw)
+    if cur.field("type")?.as_str()? != "cross-host-read-request" { return .None }
+    let request_id = cur.field("requestId")?.as_str()?
+    let target_thread_id = cur.field("targetThreadId")?.as_str()?
+    let reference = cur.field("reference")?.as_str()?
+    let source_host_id = cur.field("sourceHostId")?.as_str()?
+    let source_thread_id = cur.field("sourceThreadId")?.as_str()?
+    let grant_id = cur.field("grantId")?.as_str()?
+    let timeout_ms = cur.field("timeoutMs")?.as_u64()?
+    let limit = chr_parse_opt_u64(raw, "limit")
+    let before = chr_parse_opt_u64(raw, "before")
+    let max_chars = chr_parse_opt_u64(raw, "maxChars")
+    .Some(CrossHostRelayRequestFrame {
+        request_id, target_thread_id, reference, source_host_id, source_thread_id,
+        grant_id, timeout_ms, limit, before, max_chars
+    })
+}
+
+pub fn parse_cross_host_relay_request_frame(raw: str) -> Option<CrossHostRelayRequestFrame> {
+    chr_parse_req_json(raw) catch { std.json.Bad { .. } => .None }
+}
+
+priv fn chr_parse_cancel_json(raw: str) -> Option<CrossHostRelayCancelFrame> fails { std.json.Bad } {
+    let cur = std.json.Cursor.new(raw)
+    if cur.field("type")?.as_str()? != "cross-host-read-cancel" { return .None }
+    .Some(CrossHostRelayCancelFrame {
+        request_id: cur.field("requestId")?.as_str()?,
+        grant_id: cur.field("grantId")?.as_str()?,
+    })
+}
+
+pub fn parse_cross_host_relay_cancel_frame(raw: str) -> Option<CrossHostRelayCancelFrame> {
+    chr_parse_cancel_json(raw) catch { std.json.Bad { .. } => .None }
+}
+
+pub fn cross_host_relay_allowlisted_error(code: str) -> str {
+    match code {
+        "unavailable" | "cancelled" | "timeout" | "401" | "403" | "404" | "409" | "500" => code.clone()
+        _ => "500"
+    }
+}
+
+pub fn encode_cross_host_relay_result_frame(input: CrossHostRelayResultInput) -> str {
+    let header = "{\"type\":\"cross-host-read-result\",\"requestId\":${std.json.encode(input.request_id)},\"targetThreadId\":${std.json.encode(input.target_thread_id)},\"reference\":${std.json.encode(input.reference)},\"grantId\":${std.json.encode(input.grant_id)},\"outcome\":"
+    if input.ok {
+        let ok_frame = "${header}{\"status\":\"ok\",\"page\":${input.page_json}}}"
+        if ok_frame.len() <= CROSS_HOST_READ_RELAY_MAX_FRAME_BYTES { return ok_frame }
+        return "${header}{\"status\":\"error\",\"code\":\"500\"}}"
+    }
+    let safe_code = cross_host_relay_allowlisted_error(input.error_code)
+    "${header}{\"status\":\"error\",\"code\":${std.json.encode(safe_code)}}}"
+}

@@ -225,7 +225,7 @@ priv fn vsv_consume_pending(mut v: VisionStreamView, mut c: Connection, mut hub:
 /// Rebind the view to its thread/owner/host and visibility/preview inputs.
 /// Changed inputs stop the previous effect, release its shared subscription and
 /// pending read, and start a fresh immediate poll when visible.
-priv fn vision_stream_view_bind(mut v: VisionStreamView, thread_id: str, owner: str, host_id: str,
+pub fn vision_stream_view_bind(mut v: VisionStreamView, thread_id: str, owner: str, host_id: str,
     visible: bool, preview: bool, mut c: Connection, mut hub: VisionStreamHub, now_ms: u64) {
     let same=if v.binding is .Some(old) {
         old.host==c.host_id && old.endpoint==c.endpoint && old.client==c.nonce

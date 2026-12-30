@@ -68,7 +68,7 @@ pub fn vision_feed_release(mut f: VisionFeed) -> u64 {
 
 /// Read the current frame state for one tab. Returns an immediate image or
 /// starts a capture and/or screencast subscription the host port must perform.
-priv fn vision_feed_read(mut f: VisionFeed, cursor_hidden: bool, attached: bool,
+pub fn vision_feed_read(mut f: VisionFeed, cursor_hidden: bool, attached: bool,
     now_ms: u64) -> VisionFeedRead {
     let result = VisionFeedRead {}
     if cursor_hidden { return result }

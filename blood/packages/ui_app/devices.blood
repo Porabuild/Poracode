@@ -119,6 +119,7 @@ pub struct DevicesUi {
     pub cache_preview_revision: u64 = 0,
     pub cache_mounted: bool = false,
     pub cache_dirty: bool = true,
+    pub live_stream: std.Box<DevicesLiveStreamUi> = std.Box.new(devices_live_stream_new()),
 }
 
 pub enum DeviceAction {
@@ -276,6 +277,7 @@ pub fn Model.close_devices(mut s: Model) {
     if s.devices.mounted {
         let _ = state.devices_surface_workspace_dispose(mut s.devices.workspace, mut s.connection)
     }
+    s.devices_live_stream_close()
     s.devices.open = false
     s.devices.mounted = false
     s.devices.thread_id = ""
@@ -490,6 +492,7 @@ pub fn Model.reconcile_devices(mut s: Model) {
         }
     }
     let _ = state.devices_surface_workspace_poll(mut s.devices.workspace, mut s.connection, now)
+    s.devices_live_stream_sync()
     if s.devices.capture_requested && !s.devices.workspace.busy {
         s.devices.capture_requested = false
         if s.devices.workspace.frame is .Some(frame) && s.devices.workspace.error is .None {

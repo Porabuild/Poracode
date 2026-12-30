@@ -1,0 +1,467 @@
+/// Renderer cross-host thread read relay state machine mirroring
+/// `src/renderer/state/remoteServers/crossHostThreadReadRelay.ts`.
+/// Owns registration, pre-expiry renewal, bounded replay-ID expiration,
+/// clock-skew-resilient local timeouts, cancellation, HTTP error-code mapping,
+/// and socket-disposal abort/fencing without leaking source credentials.
+namespace state
+
+pub const CROSS_HOST_RELAY_REFRESH_INTERVAL_MS: u64 = protocol.CROSS_HOST_READ_RELAY_MAX_TTL_MS / 2
+pub const CROSS_HOST_RELAY_REFRESH_RETRY_MS: u64 = 30_000
+pub const CROSS_HOST_RELAY_MAX_RETAINED: u64 = 4_096
+pub const CROSS_HOST_RELAY_MAX_SEEN: u64 = 4_096
+pub const CROSS_HOST_RELAY_MAX_PENDING: u64 = 64
+
+pub struct CrossHostRelayBinding {
+    pub key: str = ""
+    pub target_thread_id: str = ""
+    pub reference: str = ""
+    pub source_host_id: str = ""
+    pub source_thread_id: str = ""
+    pub grant_id: str = ""
+    pub expires_at: u64 = 0
+    pub active: bool = true
+}
+
+pub struct CrossHostRelayPendingReg {
+    pub token: u64 = 0
+    pub target_thread_id: str = ""
+    pub requested_ref: str = ""
+    pub source_host_id: str = ""
+    pub source_thread_id: str = ""
+    pub grant_id: str = ""
+    pub started_at: u64 = 0
+    pub is_renewal: bool = false
+    pub retained_key: str = ""
+}
+
+pub struct CrossHostRelayRegOutcome {
+    pub token: u64 = 0
+    pub ok: bool = false
+    pub fallback: bool = false
+    pub reference: str = ""
+    pub status: u64 = 0
+    pub code: str = ""
+}
+
+pub struct CrossHostRelayPendingRead {
+    pub request_id: str = ""
+    pub target_thread_id: str = ""
+    pub reference: str = ""
+    pub source_thread_id: str = ""
+    pub grant_id: str = ""
+    pub deadline_ms: u64 = 0
+    pub limit: Option<u64> = .None
+    pub before: Option<u64> = .None
+    pub max_chars: Option<u64> = .None
+}
+
+pub struct CrossHostRelaySeen {
+    pub request_id: str = ""
+    pub deadline_ms: u64 = 0
+}
+
+pub struct CrossHostRelayRegArgs {
+    pub target_thread_id: str = ""
+    pub reference: str = ""
+    pub source_thread_id: str = ""
+    pub source_connected: bool = true
+    pub source_current: bool = true
+    pub now_ms: u64 = 0
+}
+
+pub struct CrossHostRelayReadReply {
+    pub request_id: str = ""
+    pub ok: bool = false
+    pub page_json: str = ""
+    pub http_status: u64 = 0
+}
+
+pub struct CrossHostRelayClient {
+    pub socket_nonce: str = ""
+    pub socket_open: bool = true
+    pub current: bool = true
+    pub disposed: bool = false
+    pub bindings: Vec<CrossHostRelayBinding> = []
+    pub pending_regs: Vec<CrossHostRelayPendingReg> = []
+    pub reg_outcomes: Vec<CrossHostRelayRegOutcome> = []
+    pub pending_reads: Vec<CrossHostRelayPendingRead> = []
+    pub dispatched_reads: Vec<CrossHostRelayPendingRead> = []
+    pub aborted_requests: Vec<str> = []
+    pub seen_requests: Vec<CrossHostRelaySeen> = []
+    pub outbound_frames: Vec<str> = []
+    pub next_refresh_ms: u64 = 0
+    pub register_attempts: u64 = 0
+}
+
+pub fn cross_host_relay_new(socket_nonce: str) -> CrossHostRelayClient {
+    CrossHostRelayClient { socket_nonce: socket_nonce.clone() }
+}
+
+priv fn chr_binding_key(target: str, reference: str) -> str {
+    "${target}\x1f${reference}"
+}
+
+pub fn CrossHostRelayClient.usable(r: CrossHostRelayClient) -> bool {
+    !r.disposed && r.current && r.socket_open
+}
+
+pub fn CrossHostRelayClient.has_work(r: CrossHostRelayClient) -> bool {
+    !r.pending_regs.is_empty() || !r.pending_reads.is_empty() ||
+        !r.bindings.is_empty() || r.next_refresh_ms != 0
+}
+
+priv fn CrossHostRelayClient.prune_expired(mut r: CrossHostRelayClient, now_ms: u64) {
+    for i in 0..r.bindings.len() {
+        if r.bindings[i].active && r.bindings[i].expires_at <= now_ms {
+            r.bindings[i].active = false
+        }
+    }
+}
+
+priv fn CrossHostRelayClient.find_binding(r: CrossHostRelayClient, key: str) -> Option<u64> {
+    for i in 0..r.bindings.len() {
+        if r.bindings[i].key == key { return .Some(i) }
+    }
+    .None
+}
+
+priv fn CrossHostRelayClient.find_seen(r: CrossHostRelayClient, request_id: str) -> bool {
+    for entry in r.seen_requests {
+        if entry.request_id == request_id { return true }
+    }
+    false
+}
+
+priv fn CrossHostRelayClient.prune_seen(mut r: CrossHostRelayClient, now_ms: u64) {
+    r.seen_requests.retain { entry => entry.deadline_ms > now_ms }
+}
+
+priv fn chr_is_authoritative_status(code: u64) -> bool {
+    code == 401u64 || code == 403u64 || code == 404u64 || code == 409u64 || code == 500u64
+}
+
+pub fn CrossHostRelayClient.register_begin(
+    mut r: CrossHostRelayClient,
+    mut c: Connection,
+    args: CrossHostRelayRegArgs,
+) -> Option<u64> {
+    r.prune_expired(args.now_ms)
+    let .Some(parsed) = protocol.parse_portable_cross_host_ref(args.reference) else { return .None }
+    if parsed.source_thread_id != args.source_thread_id || !r.usable() ||
+        !args.source_connected || !args.source_current {
+        return .None
+    }
+    let key = chr_binding_key(args.target_thread_id, args.reference)
+    if r.find_binding(key).is_none() && r.bindings.len() >= CROSS_HOST_RELAY_MAX_RETAINED {
+        return .None
+    }
+    let ref_field = if protocol.parse_bound_cross_host_ref(args.reference).is_some() {
+        args.reference.clone()
+    } else { "" }
+    let body = protocol.cross_host_relay_register_body(protocol.CrossHostRelayRegInput {
+        target_thread_id: args.target_thread_id.clone(),
+        reference: ref_field,
+        source_host_id: parsed.source_host_id.clone(),
+        source_thread_id: parsed.source_thread_id.clone(),
+        grant_id: parsed.grant_id.clone(),
+        responder: "relay",
+        socket_nonce: r.socket_nonce.clone(),
+        ttl_ms: protocol.CROSS_HOST_READ_RELAY_MAX_TTL_MS,
+    })
+    let .Ok(token) = try c.request_json("cross-host-read-relay-register", Command { body }) else {
+        return .None
+    }
+    r.register_attempts += 1
+    r.pending_regs.push(CrossHostRelayPendingReg {
+        token,
+        target_thread_id: args.target_thread_id.clone(),
+        requested_ref: args.reference.clone(),
+        source_host_id: parsed.source_host_id,
+        source_thread_id: parsed.source_thread_id,
+        grant_id: parsed.grant_id,
+        started_at: args.now_ms,
+        is_renewal: false,
+        retained_key: "",
+    })
+    .Some(token)
+}
+
+priv fn CrossHostRelayClient.start_renewal(
+    mut r: CrossHostRelayClient,
+    mut c: Connection,
+    binding: CrossHostRelayBinding,
+    now_ms: u64,
+) -> bool {
+    let body = protocol.cross_host_relay_register_body(protocol.CrossHostRelayRegInput {
+        target_thread_id: binding.target_thread_id.clone(),
+        reference: binding.reference.clone(),
+        source_host_id: binding.source_host_id.clone(),
+        source_thread_id: binding.source_thread_id.clone(),
+        grant_id: binding.grant_id.clone(),
+        responder: "relay",
+        socket_nonce: r.socket_nonce.clone(),
+        ttl_ms: protocol.CROSS_HOST_READ_RELAY_MAX_TTL_MS,
+    })
+    let .Ok(token) = try c.request_json("cross-host-read-relay-register", Command { body }) else {
+        return false
+    }
+    r.register_attempts += 1
+    r.pending_regs.push(CrossHostRelayPendingReg {
+        token,
+        target_thread_id: binding.target_thread_id.clone(),
+        requested_ref: binding.reference.clone(),
+        source_host_id: binding.source_host_id.clone(),
+        source_thread_id: binding.source_thread_id.clone(),
+        grant_id: binding.grant_id.clone(),
+        started_at: now_ms,
+        is_renewal: true,
+        retained_key: binding.key.clone(),
+    })
+    true
+}
+
+pub fn CrossHostRelayClient.poll_registrations(
+    mut r: CrossHostRelayClient,
+    mut c: Connection,
+    now_ms: u64,
+) {
+    if r.pending_regs.is_empty() { return }
+    let remaining: Vec<CrossHostRelayPendingReg> = []
+    for reg in r.pending_regs {
+        let .Some(reply) = c.receipt(reg.token) else {
+            remaining.push(reg.clone())
+            continue
+        }
+        // Disposed / non-current socket never revives bindings or timers on late renewal.
+        if !r.usable() { continue }
+        if !reply.ok() {
+            let status = reply.code
+            let schema_invalid = status == 200u64 || reply.error == "invalid-response"
+            if reg.is_renewal {
+                if chr_is_authoritative_status(status) || schema_invalid {
+                    r.bindings.retain { b => b.key != reg.retained_key }
+                    if r.bindings.is_empty() { r.next_refresh_ms = 0 }
+                } else {
+                    if r.find_binding(reg.retained_key) is .Some(idx) {
+                        r.bindings[idx].active = false
+                    }
+                    r.next_refresh_ms = now_ms + CROSS_HOST_RELAY_REFRESH_RETRY_MS
+                }
+            }
+            let is_fallback = !chr_is_authoritative_status(status) && !schema_invalid
+            let err_code = if schema_invalid { "invalid_response" }
+                else if reply.error.is_empty() { "refused" }
+                else { reply.error.clone() }
+            r.reg_outcomes.push(CrossHostRelayRegOutcome {
+                token: reg.token, ok: false, fallback: is_fallback,
+                status, code: err_code,
+            })
+            continue
+        }
+        let .Some(issued) = protocol.parse_cross_host_relay_register_reply(reply.data) else {
+            if reg.is_renewal {
+                r.bindings.retain { b => b.key != reg.retained_key }
+                if r.bindings.is_empty() { r.next_refresh_ms = 0 }
+            }
+            r.reg_outcomes.push(CrossHostRelayRegOutcome {
+                token: reg.token, ok: false, status: 200u64, code: "invalid_response",
+            })
+            continue
+        }
+        let .Some(bound) = protocol.parse_bound_cross_host_ref(issued) else {
+            r.reg_outcomes.push(CrossHostRelayRegOutcome {
+                token: reg.token, ok: false, status: 409u64, code: "host_identity_mismatch",
+            })
+            continue
+        }
+        let req_was_bound = protocol.parse_bound_cross_host_ref(reg.requested_ref).is_some()
+        if bound.responder != "relay" ||
+            bound.source_host_id != reg.source_host_id ||
+            bound.source_thread_id != reg.source_thread_id ||
+            bound.grant_id != reg.grant_id ||
+            (req_was_bound && issued != reg.requested_ref) {
+            if reg.is_renewal {
+                r.bindings.retain { b => b.key != reg.retained_key }
+                if r.bindings.is_empty() { r.next_refresh_ms = 0 }
+            }
+            r.reg_outcomes.push(CrossHostRelayRegOutcome {
+                token: reg.token, ok: false, status: 409u64, code: "host_identity_mismatch",
+            })
+            continue
+        }
+        let key = chr_binding_key(reg.target_thread_id, issued)
+        let expires_at = reg.started_at + protocol.CROSS_HOST_READ_RELAY_MAX_TTL_MS
+        if r.find_binding(key) is .Some(idx) {
+            r.bindings[idx].expires_at = expires_at
+            r.bindings[idx].active = true
+        } else {
+            r.bindings.push(CrossHostRelayBinding {
+                key, target_thread_id: reg.target_thread_id.clone(),
+                reference: issued.clone(), source_host_id: reg.source_host_id.clone(),
+                source_thread_id: reg.source_thread_id.clone(),
+                grant_id: reg.grant_id.clone(), expires_at, active: true,
+            })
+        }
+        if r.next_refresh_ms == 0 || reg.is_renewal {
+            r.next_refresh_ms = now_ms + CROSS_HOST_RELAY_REFRESH_INTERVAL_MS
+        }
+        r.reg_outcomes.push(CrossHostRelayRegOutcome {
+            token: reg.token, ok: true, reference: issued, status: 200u64,
+        })
+    }
+    r.pending_regs = move remaining
+}
+
+pub fn CrossHostRelayClient.tick(mut r: CrossHostRelayClient, mut c: Connection, now_ms: u64) {
+    r.poll_registrations(mut c, now_ms)
+    if !r.usable() { return }
+    // Local timeout enforcement (immune to remote clock skew).
+    if !r.pending_reads.is_empty() {
+        let kept: Vec<CrossHostRelayPendingRead> = []
+        for op in r.pending_reads {
+            if now_ms >= op.deadline_ms {
+                r.aborted_requests.push(op.request_id.clone())
+                r.outbound_frames.push(protocol.encode_cross_host_relay_result_frame(
+                    protocol.CrossHostRelayResultInput {
+                        request_id: op.request_id.clone(),
+                        target_thread_id: op.target_thread_id.clone(),
+                        reference: op.reference.clone(),
+                        grant_id: op.grant_id.clone(),
+                        ok: false, error_code: "timeout",
+                    }
+                ))
+            } else {
+                kept.push(op.clone())
+            }
+        }
+        r.pending_reads = move kept
+    }
+    // Pre-expiry renewal of retained bindings using their original issued receipts.
+    if r.next_refresh_ms != 0 && now_ms >= r.next_refresh_ms && !r.bindings.is_empty() {
+        r.next_refresh_ms = 0
+        let snapshot = r.bindings.clone()
+        for b in snapshot {
+            let _ = r.start_renewal(mut c, b, now_ms)
+        }
+    }
+}
+
+pub fn CrossHostRelayClient.receive_frame(
+    mut r: CrossHostRelayClient,
+    raw_json: str,
+    now_ms: u64,
+) {
+    if !r.usable() { return }
+    r.prune_expired(now_ms)
+    if protocol.parse_cross_host_relay_cancel_frame(raw_json) is .Some(cancel) {
+        let kept: Vec<CrossHostRelayPendingRead> = []
+        for op in r.pending_reads {
+            if op.request_id == cancel.request_id && op.grant_id == cancel.grant_id {
+                r.aborted_requests.push(op.request_id.clone())
+            } else {
+                kept.push(op.clone())
+            }
+        }
+        r.pending_reads = move kept
+        return
+    }
+    let .Some(req) = protocol.parse_cross_host_relay_request_frame(raw_json) else { return }
+    r.prune_seen(now_ms)
+    if r.find_seen(req.request_id) { return }
+    if req.timeout_ms < 1u64 || req.timeout_ms > protocol.APP_CROSS_HOST_THREAD_READ_TIMEOUT_MS ||
+        r.seen_requests.len() >= CROSS_HOST_RELAY_MAX_SEEN {
+        r.outbound_frames.push(protocol.encode_cross_host_relay_result_frame(
+            protocol.CrossHostRelayResultInput {
+                request_id: req.request_id, target_thread_id: req.target_thread_id,
+                reference: req.reference, grant_id: req.grant_id,
+                ok: false, error_code: "unavailable",
+            }
+        ))
+        return
+    }
+    r.seen_requests.push(CrossHostRelaySeen {
+        request_id: req.request_id.clone(),
+        deadline_ms: now_ms + req.timeout_ms,
+    })
+    let key = chr_binding_key(req.target_thread_id, req.reference)
+    let parsed_ref = protocol.parse_portable_cross_host_ref(req.reference)
+    let valid_binding = if r.find_binding(key) is .Some(idx) && parsed_ref is .Some(pr) {
+        let b = r.bindings[idx]
+        b.active && b.expires_at > now_ms &&
+            pr.source_host_id == req.source_host_id &&
+            pr.source_thread_id == req.source_thread_id &&
+            pr.grant_id == req.grant_id &&
+            b.source_thread_id == req.source_thread_id &&
+            r.pending_reads.len() < CROSS_HOST_RELAY_MAX_PENDING
+    } else { false }
+    if !valid_binding {
+        r.outbound_frames.push(protocol.encode_cross_host_relay_result_frame(
+            protocol.CrossHostRelayResultInput {
+                request_id: req.request_id, target_thread_id: req.target_thread_id,
+                reference: req.reference, grant_id: req.grant_id,
+                ok: false, error_code: "unavailable",
+            }
+        ))
+        return
+    }
+    let op = CrossHostRelayPendingRead {
+        request_id: req.request_id,
+        target_thread_id: req.target_thread_id,
+        reference: req.reference,
+        source_thread_id: req.source_thread_id,
+        grant_id: req.grant_id,
+        deadline_ms: now_ms + req.timeout_ms,
+        limit: req.limit,
+        before: req.before,
+        max_chars: req.max_chars,
+    }
+    r.dispatched_reads.push(op.clone())
+    r.pending_reads.push(move op)
+}
+
+pub fn CrossHostRelayClient.complete_source_read(
+    mut r: CrossHostRelayClient,
+    reply: CrossHostRelayReadReply,
+) {
+    let matched: Option<CrossHostRelayPendingRead> = .None
+    let kept: Vec<CrossHostRelayPendingRead> = []
+    for op in r.pending_reads {
+        if op.request_id == reply.request_id { matched = .Some(op.clone()) }
+        else { kept.push(op.clone()) }
+    }
+    r.pending_reads = move kept
+    let .Some(op) = matched else { return }
+    if !r.usable() { return }
+    let code = if reply.ok { "" } else {
+        match reply.http_status {
+            401u64 => "401"
+            403u64 => "403"
+            404u64 => "404"
+            409u64 => "409"
+            _ => "500"
+        }
+    }
+    r.outbound_frames.push(protocol.encode_cross_host_relay_result_frame(
+        protocol.CrossHostRelayResultInput {
+            request_id: op.request_id,
+            target_thread_id: op.target_thread_id,
+            reference: op.reference,
+            grant_id: op.grant_id,
+            ok: reply.ok,
+            page_json: reply.page_json.clone(),
+            error_code: code,
+        }
+    ))
+}
+
+pub fn CrossHostRelayClient.dispose(mut r: CrossHostRelayClient) {
+    r.disposed = true
+    r.current = false
+    r.next_refresh_ms = 0
+    r.bindings.clear()
+    r.seen_requests.clear()
+    for op in r.pending_reads {
+        r.aborted_requests.push(op.request_id.clone())
+    }
+    r.pending_reads.clear()
+}

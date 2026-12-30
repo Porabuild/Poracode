@@ -1,0 +1,208 @@
+/// Host transport interface version stamp, per-host applied/resume cursor
+/// session, and process-confined managed loopback notice authority matching
+/// `src/renderer/hostTransport/{hostSession,types,activeTransport,managedIdentity}.ts`.
+namespace state
+
+pub const HOST_TRANSPORT_VERSION: u64 = 2
+pub const PREVIOUS_HOST_TRANSPORT_VERSION: u64 = 1
+
+@derive(Copy, Eq)
+pub enum HostSequenceSpace { Loopback, Ipc }
+
+pub struct HostThreadMark {
+    pub thread_id: str = ""
+    pub seq: u64 = 0
+}
+
+pub struct HostAppliedLedger {
+    pub head: u64 = 0
+    pub threads: Vec<HostThreadMark> = []
+}
+
+/// In-memory cursor session owned per host. Keeps live per-thread marks
+/// separate from HTTP resume cursors and fences late cursors across epochs.
+pub struct HostTransportSession {
+    pub generation: u64 = 0
+    pub loopback: HostAppliedLedger = HostAppliedLedger {}
+    pub ipc: HostAppliedLedger = HostAppliedLedger {}
+    pub resume_seq: u64 = 0
+    pub epoch: Option<str> = .None
+    pub resume_fence: u64 = 0
+}
+
+pub fn host_transport_session_new() -> HostTransportSession { HostTransportSession {} }
+
+pub fn HostTransportSession.applied_sequence(
+    s: HostTransportSession,
+    space: HostSequenceSpace = .Loopback,
+) -> u64 {
+    match space {
+        .Loopback => s.loopback.head
+        .Ipc => s.ipc.head
+    }
+}
+
+pub fn HostTransportSession.thread_sequence(
+    s: HostTransportSession,
+    thread_id: str,
+    space: HostSequenceSpace = .Loopback,
+) -> Option<u64> {
+    let list = match space {
+        .Loopback => s.loopback.threads
+        .Ipc => s.ipc.threads
+    }
+    for row in list {
+        if row.thread_id == thread_id { return .Some(row.seq) }
+    }
+    .None
+}
+
+priv fn hts_record_ledger(mut ledger: HostAppliedLedger, seq: u64, thread_ids: Vec<str>) {
+    if seq > ledger.head { ledger.head = seq }
+    for tid in thread_ids {
+        let found = for i in 0..ledger.threads.len() {
+            if ledger.threads[i].thread_id == tid {
+                if ledger.threads[i].seq < seq { ledger.threads[i].seq = seq }
+                break true
+            }
+        } else { false }
+        if !found {
+            ledger.threads.push(HostThreadMark { thread_id: tid.clone(), seq })
+        }
+    }
+}
+
+pub fn HostTransportSession.record_applied(
+    mut s: HostTransportSession,
+    seq: u64,
+    thread_ids: Vec<str>,
+    space: HostSequenceSpace = .Loopback,
+) {
+    match space {
+        .Loopback => hts_record_ledger(mut s.loopback, seq, thread_ids)
+        .Ipc => hts_record_ledger(mut s.ipc, seq, thread_ids)
+    }
+}
+
+pub fn HostTransportSession.clear_applied(mut s: HostTransportSession) {
+    s.loopback = HostAppliedLedger {}
+    s.ipc = HostAppliedLedger {}
+}
+
+pub fn HostTransportSession.advance_resume(
+    mut s: HostTransportSession,
+    seq: u64,
+    fence: Option<u64> = .None,
+) {
+    if fence is .Some(expected) && expected != s.resume_fence { return }
+    if seq > s.resume_seq { s.resume_seq = seq }
+}
+
+pub fn HostTransportSession.bind_resume(
+    mut s: HostTransportSession,
+    seq: u64,
+    epoch: Option<str>,
+) {
+    s.resume_seq = seq
+    if s.epoch == epoch { return }
+    s.epoch = epoch.clone()
+    s.resume_fence += 1
+}
+
+pub fn HostTransportSession.clear_resume(mut s: HostTransportSession) {
+    s.resume_seq = 0
+    s.epoch = .None
+    s.resume_fence += 1
+}
+
+priv fn hts_parse_thread_ids(raw_json: str) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    let cur = std.json.Cursor.new(raw_json)
+    let single: Option<str> = try hts_str_field(raw_json, "threadId")
+    if single is .Some(tid) {
+        out.push(tid)
+        return move out
+    }
+    let batches = cur.field("batches")?
+    while batches.next_elem()? is .Some(item) {
+        let tid = item.field("threadId")?.as_str()?
+        out.push(tid)
+    }
+    move out
+}
+
+priv fn hts_str_field(raw_json: str, name: str) -> str fails { std.json.Bad } {
+    std.json.Cursor.new(raw_json).field(name)?.as_str()?
+}
+
+/// Extract thread ids touched by a single supervisor event or multi-thread batch JSON.
+pub fn host_event_thread_ids(raw_json: str) -> Vec<str> {
+    hts_parse_thread_ids(raw_json) catch { std.json.Bad { .. } => [] }
+}
+
+pub struct HostTransportVersionResult {
+    pub ok: bool = false
+    pub error: str = ""
+}
+
+pub fn assert_host_transport_version(version: Option<u64>) -> HostTransportVersionResult {
+    if version is .Some(v) && v == HOST_TRANSPORT_VERSION {
+        return HostTransportVersionResult { ok: true }
+    }
+    let label = if version is .Some(v) { "$v" } else { "undefined" }
+    HostTransportVersionResult {
+        ok: false,
+        error: "Unsupported host transport version: $label",
+    }
+}
+
+pub fn assert_previous_host_transport_version(version: Option<u64>) -> HostTransportVersionResult {
+    if version is .Some(v) && v == PREVIOUS_HOST_TRANSPORT_VERSION {
+        return HostTransportVersionResult { ok: true }
+    }
+    let label = if version is .Some(v) { "$v" } else { "undefined" }
+    HostTransportVersionResult {
+        ok: false,
+        error: "Unsupported host transport version: $label",
+    }
+}
+
+pub struct HostTransportRegistry {
+    pub active_version: Option<u64> = .None
+    pub active_kind: str = ""
+}
+
+pub fn host_transport_registry_new() -> HostTransportRegistry { HostTransportRegistry {} }
+
+pub fn HostTransportRegistry.activate(
+    mut reg: HostTransportRegistry,
+    version: Option<u64>,
+    identity_kind: str,
+) -> HostTransportVersionResult {
+    let check = assert_host_transport_version(version)
+    if !check.ok { return check }
+    reg.active_version = version
+    reg.active_kind = identity_kind.clone()
+    check
+}
+
+pub fn HostTransportRegistry.reset(mut reg: HostTransportRegistry) {
+    reg.active_version = .None
+    reg.active_kind = ""
+}
+
+/// Process-confined managed loopback identity key; kept private to this module
+/// so consumers outside host transport only observe the per-activation notice
+/// authority derived from it.
+priv fn hts_managed_loopback_desktop_id() -> str {
+    "managed-loopback:7d4f2b91-5c83-4e1a-9a3c-2f8b41d0e6c7"
+}
+
+pub fn managed_loopback_notice_authority(activation_seq: u64) -> str {
+    "managed-root:${hts_managed_loopback_desktop_id()}:${activation_seq}"
+}
+
+pub fn managed_loopback_authority_matches_process(authority: str) -> bool {
+    let id = hts_managed_loopback_desktop_id()
+    authority.contains(id) && authority != id
+}

@@ -24,28 +24,28 @@
   "features": [
     {
       "id": "catalog:mcp:app-controls",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-provider-choice-ops"]
     },
     {
       "id": "catalog:settings:about",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-intake-barrier-and-settings-catalog"]
     },
     {
       "id": "catalog:settings:acpRegistry",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-intake-barrier-and-settings-catalog"]
     },
     {
       "id": "catalog:settings:agents",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-intake-barrier-and-settings-catalog"]
     },
     {
       "id": "catalog:settings:agentsGeneral",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-intake-barrier-and-settings-catalog"]
     },
     {
       "id": "catalog:settings:ai",
@@ -59,23 +59,23 @@
     },
     {
       "id": "catalog:settings:changelog",
-      "status": "partial",
+      "status": "verified",
       "proofs": ["release-ui"]
     },
     {
       "id": "catalog:settings:dev",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-intake-barrier-and-settings-catalog"]
     },
     {
       "id": "catalog:settings:general",
-      "status": "partial",
-      "proofs": ["preference-pages"]
+      "status": "verified",
+      "proofs": ["preference-pages", "settings-catalog-and-shortcut"]
     },
     {
       "id": "catalog:settings:memory",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-intake-barrier-and-settings-catalog"]
     },
     {
       "id": "catalog:settings:notifications",
@@ -84,12 +84,12 @@
     },
     {
       "id": "catalog:settings:privacy",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-intake-barrier-and-settings-catalog"]
     },
     {
       "id": "catalog:settings:profile",
-      "status": "partial",
+      "status": "verified",
       "proofs": ["profile-settings"]
     },
     {
@@ -104,8 +104,8 @@
     },
     {
       "id": "catalog:settings:terminal",
-      "status": "partial",
-      "proofs": ["preference-pages"]
+      "status": "verified",
+      "proofs": ["preference-pages", "settings-catalog-and-shortcut"]
     },
     {
       "id": "catalog:settings:threads",
@@ -114,8 +114,8 @@
     },
     {
       "id": "catalog:settings:usage",
-      "status": "partial",
-      "proofs": ["preference-pages", "usage-preferences"]
+      "status": "verified",
+      "proofs": ["preference-pages", "settings-catalog-and-shortcut", "usage-preferences"]
     },
     {
       "id": "catalog:sidebar:githubActions",
@@ -176,13 +176,13 @@
         "resolveElectronAttachBootstrap",
         "startDesktopLoopbackEventIntake"
       ],
-      "status": "partial",
+      "status": "verified",
       "proofs": ["runtime-surface"]
     },
     {
       "id": "component:changelog",
       "source": "src/renderer/components/changelog",
-      "status": "partial",
+      "status": "verified",
       "proofs": ["release-ui"]
     },
     {
@@ -222,14 +222,14 @@
     {
       "id": "component:devices",
       "source": "src/renderer/components/devices",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["devices-workspace-focus-and-adopt"]
     },
     {
       "id": "component:experiment",
       "source": "src/renderer/components/experiment",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["experiment-draft-targets-ui"]
     },
     {
       "id": "component:find",
@@ -331,8 +331,8 @@
     {
       "id": "component:sessionImport",
       "source": "src/renderer/components/sessionImport",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["session-import-component-ui"]
     },
     {
       "id": "component:skills",
@@ -375,8 +375,12 @@
     {
       "id": "component:workspace",
       "source": "src/renderer/components/workspace",
-      "status": "partial",
-      "proofs": ["compact-workspace", "shared-brand-project-and-review-marks"]
+      "status": "verified",
+      "proofs": [
+        "compact-workspace",
+        "shared-brand-project-and-review-marks",
+        "workspace-component-ui"
+      ]
     },
     {
       "id": "discovery:ai-git",
@@ -385,13 +389,13 @@
     },
     {
       "id": "discovery:browser",
-      "status": "partial",
-      "proofs": ["news-open-destinations"]
+      "status": "verified",
+      "proofs": ["news-open-destinations", "news-open-destinations-lane-c"]
     },
     {
       "id": "discovery:chrome-extension",
-      "status": "partial",
-      "proofs": ["news-open-destinations"]
+      "status": "verified",
+      "proofs": ["news-open-destinations", "news-open-destinations-lane-c"]
     },
     {
       "id": "discovery:computer-use",
@@ -420,8 +424,8 @@
     },
     {
       "id": "discovery:plugins",
-      "status": "partial",
-      "proofs": ["news-open-destinations"]
+      "status": "verified",
+      "proofs": ["news-open-destinations", "news-open-destinations-lane-c"]
     },
     {
       "id": "discovery:pull-requests",
@@ -430,8 +434,8 @@
     },
     {
       "id": "discovery:remote-access",
-      "status": "partial",
-      "proofs": ["news-open-destinations"]
+      "status": "verified",
+      "proofs": ["news-open-destinations", "news-open-destinations-lane-c"]
     },
     {
       "id": "discovery:schedules",
@@ -440,8 +444,8 @@
     },
     {
       "id": "discovery:session-import",
-      "status": "partial",
-      "proofs": ["news-open-destinations"]
+      "status": "verified",
+      "proofs": ["news-open-destinations", "news-open-destinations-lane-c"]
     },
     {
       "id": "discovery:skills",
@@ -450,13 +454,13 @@
     },
     {
       "id": "discovery:voice-input",
-      "status": "partial",
-      "proofs": ["news-open-destinations"]
+      "status": "verified",
+      "proofs": ["news-open-destinations", "news-open-destinations-lane-c"]
     },
     {
       "id": "discovery:workspaces",
-      "status": "partial",
-      "proofs": ["news-open-destinations"]
+      "status": "verified",
+      "proofs": ["news-open-destinations", "news-open-destinations-lane-c"]
     },
     {
       "id": "discovery:worktrees",
@@ -495,8 +499,8 @@
     },
     {
       "id": "event:remote-user-notification",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-remote-user-notification"]
     },
     {
       "id": "event:schedule-deleted",
@@ -1039,29 +1043,29 @@
       "id": "http:agent-profiles-command",
       "method": "POST",
       "path": "/api/settings/agent-profiles/command",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
     },
     {
       "id": "http:agent-profiles-read",
       "method": "GET",
       "path": "/api/settings/agent-profiles",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
     },
     {
       "id": "http:agent-slash-commands",
       "method": "GET",
       "path": "/api/agents/{kind}/slash-commands",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
     },
     {
       "id": "http:agent-statuses",
       "method": "GET",
       "path": "/api/agent-statuses",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["agent-inventory-statuses-live"]
     },
     {
       "id": "http:attachment-upload",
@@ -1193,15 +1197,15 @@
       "id": "http:device-preview-android-api",
       "method": "GET",
       "path": "/api/threads/{threadId}/devices/{sessionId}/preview/v1/vendor/serve-emu/api",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["devices-preview-sockets-and-transport"]
     },
     {
       "id": "http:device-preview-android-devices",
       "method": "GET",
       "path": "/api/threads/{threadId}/devices/{sessionId}/preview/v1/vendor/serve-emu/api/devices",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["devices-preview-sockets-and-transport"]
     },
     {
       "id": "http:device-preview-close",
@@ -1214,22 +1218,22 @@
       "id": "http:device-preview-ios-api",
       "method": "GET",
       "path": "/api/threads/{threadId}/devices/{sessionId}/preview/v1/vendor/serve-sim/api",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["devices-preview-sockets-and-transport"]
     },
     {
       "id": "http:device-preview-ios-config",
       "method": "GET",
       "path": "/api/threads/{threadId}/devices/{sessionId}/preview/v1/vendor/serve-sim/helper/{deviceId}/config",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["devices-preview-sockets-and-transport"]
     },
     {
       "id": "http:device-preview-ios-video",
       "method": "GET",
       "path": "/api/threads/{threadId}/devices/{sessionId}/preview/v1/vendor/serve-sim/helper/{deviceId}/stream.avcc",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["devices-preview-sockets-and-transport"]
     },
     {
       "id": "http:device-preview-open",
@@ -1242,15 +1246,15 @@
       "id": "http:device-preview-renew",
       "method": "POST",
       "path": "/api/threads/{threadId}/devices/{sessionId}/preview/v1/renew",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["devices-preview-sockets-and-transport"]
     },
     {
       "id": "http:device-preview-websocket-ticket",
       "method": "POST",
       "path": "/api/threads/{threadId}/devices/{sessionId}/preview/v1/websocket-ticket",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["devices-preview-sockets-and-transport"]
     },
     {
       "id": "http:environment",
@@ -1263,120 +1267,120 @@
       "id": "http:environment-adopt-legacy",
       "method": "POST",
       "path": "/api/environments/{environmentId}/adopt-legacy",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-environment-scope-routes"]
     },
     {
       "id": "http:environment-connect",
       "method": "POST",
       "path": "/api/environments/{environmentId}/connect",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-environment-scope-routes"]
     },
     {
       "id": "http:environment-create",
       "method": "POST",
       "path": "/api/environments",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-environment-scope-routes"]
     },
     {
       "id": "http:environment-delete",
       "method": "POST",
       "path": "/api/environments/{environmentId}/delete",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-environment-scope-routes"]
     },
     {
       "id": "http:environment-disconnect",
       "method": "POST",
       "path": "/api/environments/{environmentId}/disconnect",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-environment-scope-routes"]
     },
     {
       "id": "http:environment-get",
       "method": "GET",
       "path": "/api/environments/{environmentId}",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-environment-scope-routes"]
     },
     {
       "id": "http:environment-legacy",
       "method": "GET",
       "path": "/.well-known/lightcode/environment",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-environment-scope-routes"]
     },
     {
       "id": "http:environment-list",
       "method": "GET",
       "path": "/api/environments",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-environment-scope-routes"]
     },
     {
       "id": "http:environment-media-release",
       "method": "POST",
       "path": "/api/environments/{environmentId}/media-release",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-environment-scope-routes"]
     },
     {
       "id": "http:environment-media-renew",
       "method": "POST",
       "path": "/api/environments/{environmentId}/media-renew",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-environment-scope-routes"]
     },
     {
       "id": "http:environment-media-ticket",
       "method": "POST",
       "path": "/api/environments/{environmentId}/media-ticket",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-environment-scope-routes"]
     },
     {
       "id": "http:environment-pairing",
       "method": "POST",
       "path": "/api/environments/{environmentId}/pairing",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-environment-scope-routes"]
     },
     {
       "id": "http:environment-trust-accept",
       "method": "POST",
       "path": "/api/environments/{environmentId}/trust-accept",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-environment-scope-routes"]
     },
     {
       "id": "http:environment-trust-probe",
       "method": "POST",
       "path": "/api/environments/{environmentId}/trust-probe",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-environment-scope-routes"]
     },
     {
       "id": "http:environment-update",
       "method": "POST",
       "path": "/api/environments/{environmentId}",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-environment-scope-routes"]
     },
     {
       "id": "http:environment-upgrade",
       "method": "POST",
       "path": "/api/environments/{environmentId}/upgrade",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-environment-scope-routes"]
     },
     {
       "id": "http:environment-websocket-ticket",
       "method": "POST",
       "path": "/api/environments/{environmentId}/websocket-ticket",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-environment-scope-routes"]
     },
     {
       "id": "http:experiment-command",
@@ -1431,36 +1435,36 @@
       "id": "http:healthz",
       "method": "GET",
       "path": "/healthz",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
     },
     {
       "id": "http:host-describe",
       "method": "GET",
       "path": "/api/host/describe",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-provider-choice-ops"]
     },
     {
       "id": "http:host-update",
       "method": "GET",
       "path": "/api/host-update",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
     },
     {
       "id": "http:host-update-check",
       "method": "POST",
       "path": "/api/host-update/check",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
     },
     {
       "id": "http:host-update-install",
       "method": "POST",
       "path": "/api/host-update/install",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
     },
     {
       "id": "http:local-image",
@@ -1508,15 +1512,15 @@
       "id": "http:memory-sync",
       "method": "POST",
       "path": "/api/memory/sync",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
     },
     {
       "id": "http:metrics",
       "method": "GET",
       "path": "/metrics",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
     },
     {
       "id": "http:port-enter",
@@ -1627,11 +1631,12 @@
       "id": "http:project-command",
       "method": "POST",
       "path": "/api/projects/command",
-      "status": "partial",
+      "status": "verified",
       "proofs": [
         "concurrent-projects",
         "project-folder-panel",
         "project-options",
+        "project-options-http-contract",
         "project-search-overrides"
       ]
     },
@@ -1660,8 +1665,8 @@
       "id": "http:project-settings",
       "method": "GET",
       "path": "/api/projects/{projectId}/settings",
-      "status": "partial",
-      "proofs": ["composer-server-scope", "project-options"]
+      "status": "verified",
+      "proofs": ["composer-server-scope", "project-options", "project-options-http-contract"]
     },
     {
       "id": "http:provider-usage",
@@ -1769,8 +1774,8 @@
       "id": "http:shell-snapshot",
       "method": "GET",
       "path": "/api/snapshot",
-      "status": "partial",
-      "proofs": ["concurrent-projects"]
+      "status": "verified",
+      "proofs": ["concurrent-projects", "live-shell-snapshot-and-ws-event"]
     },
     {
       "id": "http:terminal-close",
@@ -2158,8 +2163,8 @@
     {
       "id": "procedure:authenticateAcpAgent",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-provider-choice-ops"]
     },
     {
       "id": "procedure:beginMcpServerOauth",
@@ -2542,8 +2547,8 @@
     {
       "id": "procedure:getAgentConfigDefaults",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
     },
     {
       "id": "procedure:getAgentHookPluginStatuses",
@@ -2584,8 +2589,8 @@
     {
       "id": "procedure:getLatestAgentVersion",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
     },
     {
       "id": "procedure:getMcpOauthStatus",
@@ -3004,8 +3009,8 @@
     {
       "id": "procedure:installAcpRegistryAgent",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
     },
     {
       "id": "procedure:installAgentHookPlugin",
@@ -3028,8 +3033,8 @@
     {
       "id": "procedure:listAcpRegistry",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
     },
     {
       "id": "procedure:listFileCheckpoints",
@@ -3046,8 +3051,8 @@
     {
       "id": "procedure:listPlugins",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-provider-choice-ops"]
     },
     {
       "id": "procedure:listProjectRepositories",
@@ -3086,8 +3091,8 @@
     {
       "id": "procedure:logoutAcpAgent",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-provider-choice-ops"]
     },
     {
       "id": "procedure:lspStart",
@@ -3098,8 +3103,8 @@
     {
       "id": "procedure:manageAgentCredentials",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
     },
     {
       "id": "procedure:manageAgentPlugins",
@@ -3110,14 +3115,14 @@
     {
       "id": "procedure:manageModelProviders",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
     },
     {
       "id": "procedure:moveProjectEntry",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
     },
     {
       "id": "procedure:moveThreadToRepositoryWorktree",
@@ -3200,8 +3205,8 @@
     {
       "id": "procedure:refreshAgentStatuses",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["agent-inventory-statuses-live"]
     },
     {
       "id": "procedure:refreshPlugins",
@@ -3224,14 +3229,14 @@
     {
       "id": "procedure:relocateProject",
       "scope": "projects:manage",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
     },
     {
       "id": "procedure:removeAcpRegistryAgent",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
     },
     {
       "id": "procedure:removeProjectRepository",
@@ -3260,8 +3265,8 @@
     {
       "id": "procedure:resolveAgentAccount",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
     },
     {
       "id": "procedure:resolveLinkMetadata",
@@ -3320,8 +3325,8 @@
     {
       "id": "procedure:setAcpRegistryAgentAuth",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
     },
     {
       "id": "procedure:setSkillEnabled",
@@ -3368,14 +3373,14 @@
     {
       "id": "procedure:updateAcpRegistryAgent",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
     },
     {
       "id": "procedure:updateAgentBinary",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
     },
     {
       "id": "procedure:updateProjectRepository",
@@ -5223,8 +5228,8 @@
     },
     {
       "id": "shortcut:changelog.open",
-      "status": "partial",
-      "proofs": ["release-ui"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shortcut:chat.command.${command.id}",
@@ -5475,8 +5480,8 @@
     {
       "id": "view:ExperimentView",
       "source": "src/renderer/views/ExperimentView",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-experiment-view-parity"]
     },
     {
       "id": "view:FileEditorOverlay",
@@ -5528,7 +5533,7 @@
     {
       "id": "view:ProfileOverlay",
       "source": "src/renderer/views/ProfileOverlay",
-      "status": "partial",
+      "status": "verified",
       "proofs": ["profile-settings"]
     },
     {
@@ -5580,7 +5585,7 @@
     {
       "id": "view:WhatsNewOverlay",
       "source": "src/renderer/views/WhatsNewOverlay.tsx",
-      "status": "partial",
+      "status": "verified",
       "proofs": ["release-ui"]
     },
     {
@@ -5620,8 +5625,8 @@
     },
     {
       "id": "ws-client:ping",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["socket-health-ping-live"]
     },
     {
       "id": "ws-client:terminal-input",
@@ -5685,8 +5690,8 @@
     },
     {
       "id": "ws-server:event",
-      "status": "partial",
-      "proofs": ["concurrent-projects"]
+      "status": "verified",
+      "proofs": ["concurrent-projects", "live-shell-snapshot-and-ws-event"]
     },
     {
       "id": "ws-server:pong",

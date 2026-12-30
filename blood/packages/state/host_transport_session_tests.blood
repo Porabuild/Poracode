@@ -1,0 +1,91 @@
+namespace state
+
+test "host session keeps catalog and thread live marks separate from HTTP cursors and private events" {
+    let session = host_transport_session_new()
+    let ids = host_event_thread_ids(r#"{"batches":[{"threadId":"a"},{"threadId":"b"}]}"#)
+    session.record_applied(5u64, ids, .Loopback)
+    session.record_applied(900u64, ["a"], .Ipc)
+    session.advance_resume(100u64, .None)
+    assert session.applied_sequence(.Loopback) == 5u64
+    assert session.thread_sequence("a", .Loopback) == .Some(5u64)
+    assert session.thread_sequence("b", .Loopback) == .Some(5u64)
+    assert session.thread_sequence("c", .Loopback).is_none()
+    assert session.thread_sequence("a", .Ipc) == .Some(900u64)
+    assert session.resume_seq == 100u64
+}
+
+test "host session rejects a late HTTP cursor after restart or disconnect and accepts the new epoch" {
+    let session = host_transport_session_new()
+    session.bind_resume(40u64, .Some("old"))
+    let old_fence = session.resume_fence
+    session.bind_resume(0u64, .Some("new"))
+    session.advance_resume(50u64, .Some(old_fence))
+    assert session.resume_seq == 0u64
+    session.advance_resume(3u64, .Some(session.resume_fence))
+    session.advance_resume(1u64, .Some(session.resume_fence))
+    assert session.resume_seq == 3u64
+    let new_fence = session.resume_fence
+    session.clear_resume()
+    session.advance_resume(50u64, .Some(new_fence))
+    assert session.resume_seq == 0u64
+}
+
+test "host session resets only its own host applied sequence after reconnect" {
+    let session = host_transport_session_new()
+    let other = host_transport_session_new()
+    session.record_applied(50u64, ["same-thread-id"], .Loopback)
+    other.record_applied(70u64, ["same-thread-id"], .Loopback)
+    session.clear_applied()
+    session.record_applied(1u64, ["same-thread-id"], .Loopback)
+    assert session.thread_sequence("same-thread-id", .Loopback) == .Some(1u64)
+    assert other.thread_sequence("same-thread-id", .Loopback) == .Some(70u64)
+}
+
+test "host transport version accepts the current interface stamp" {
+    let reg = host_transport_registry_new()
+    assert assert_host_transport_version(.Some(HOST_TRANSPORT_VERSION)).ok
+    let res = reg.activate(.Some(HOST_TRANSPORT_VERSION), "managed")
+    assert res.ok && reg.active_version == .Some(HOST_TRANSPORT_VERSION)
+    reg.reset()
+    assert reg.active_version.is_none()
+}
+
+test "host transport version rejects a previous interface stamp from a current reader" {
+    let reg = host_transport_registry_new()
+    let chk = assert_host_transport_version(.Some(PREVIOUS_HOST_TRANSPORT_VERSION))
+    assert !chk.ok && chk.error.contains("Unsupported host transport version")
+    let act = reg.activate(.Some(PREVIOUS_HOST_TRANSPORT_VERSION), "managed")
+    assert !act.ok && act.error.contains("Unsupported host transport version")
+    assert reg.active_version.is_none()
+}
+
+test "host transport version rejects a future interface stamp from this reader" {
+    let reg = host_transport_registry_new()
+    let future = HOST_TRANSPORT_VERSION + 1u64
+    let chk = assert_host_transport_version(.Some(future))
+    assert !chk.ok && chk.error.contains("Unsupported host transport version")
+    let act = reg.activate(.Some(future), "managed")
+    assert !act.ok && act.error.contains("Unsupported host transport version")
+    assert reg.active_version.is_none()
+}
+
+test "old host transport reader pinned to previous version fails closed on current stamp" {
+    let curr = assert_previous_host_transport_version(.Some(HOST_TRANSPORT_VERSION))
+    assert !curr.ok && curr.error.contains("Unsupported host transport version")
+    let missing = assert_previous_host_transport_version(.None)
+    assert !missing.ok && missing.error.contains("Unsupported host transport version")
+}
+
+test "managed loopback desktop id stays confined inside host transport session" {
+    let auth = managed_loopback_notice_authority(1u64)
+    assert managed_loopback_authority_matches_process(auth)
+    assert !managed_loopback_authority_matches_process("managed-loopback:7d4f2b91-5c83-4e1a-9a3c-2f8b41d0e6c7")
+    assert !managed_loopback_authority_matches_process("managed-root:fake:1")
+}
+
+test "managed loopback notice authority is a per-activation capability distinct across activations" {
+    let first = managed_loopback_notice_authority(3u64)
+    assert managed_loopback_notice_authority(3u64) == first
+    assert managed_loopback_notice_authority(4u64) != first
+    assert managed_loopback_authority_matches_process(first)
+}

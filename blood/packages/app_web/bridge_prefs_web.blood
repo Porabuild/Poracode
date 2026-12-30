@@ -1,0 +1,122 @@
+/// Remote-surface browser bridge settings adapter (`state.BridgePrefs`).
+/// Mounted strictly in `app_web` for browser-paired sessions; desktop
+/// application settings authority lives solely in `ui_app.Model.pref_owner`.
+namespace app_web
+
+priv const BRIDGE_PREFS_MAX_BYTES: u64 = 4194304u64
+
+priv fn bp_copy_out(text: str, mut out: [u8]) -> u32 {
+    let n = text.len()
+    if n == 0 || n > out.len() { return 0u32 }
+    for i in 0..n { out[i] = text.byte(i) }
+    n.to_u32()
+}
+
+priv fn bp_parse_keys(raw: str) -> Vec<str> {
+    let parsed: Option<Vec<str>> = try { std.json.Cursor.new(raw).decode<Vec<str>>()? }
+    parsed ?? []
+}
+
+@export("poracode_bridge_prefs_open")
+pub fn bridge_prefs_open() -> u64 {
+    std.hot.box_new<state.BridgePrefs>(state.BridgePrefs {})
+}
+
+@export("poracode_bridge_prefs_close")
+pub fn bridge_prefs_close(bridge: u64, app: u64) -> bool {
+    let .Some(bp) = std.hot.try_box_take<state.BridgePrefs>(bridge) else { return false }
+    if app != 0 {
+        if std.hot.try_box_take<State>(app) is .Some(s) {
+            defer { std.hot.box_put<State>(app, move s) }
+            if s.model.surface == .Browser {
+                bp.bridge_prefs_reset_with(mut s.model.connection)
+            }
+        }
+    }
+    true
+}
+
+@export("poracode_bridge_prefs_set_local_usage")
+pub fn bridge_prefs_set_local_usage(bridge: u64, bytes: [u8]) -> bool {
+    if bytes.len() > BRIDGE_PREFS_MAX_BYTES { return false }
+    let .Some(bp) = std.hot.try_box_take<state.BridgePrefs>(bridge) else { return false }
+    defer { std.hot.box_put<state.BridgePrefs>(bridge, move bp) }
+    let raw = std.text.from_utf8_slice(bytes) ?? ""
+    bp.bridge_prefs_set_local_usage(raw)
+    true
+}
+
+@export("poracode_bridge_prefs_refresh")
+pub fn bridge_prefs_refresh(bridge: u64, app: u64) -> bool {
+    let .Some(bp) = std.hot.try_box_take<state.BridgePrefs>(bridge) else { return false }
+    defer { std.hot.box_put<state.BridgePrefs>(bridge, move bp) }
+    let .Some(s) = std.hot.try_box_take<State>(app) else { return false }
+    defer { std.hot.box_put<State>(app, move s) }
+    if s.model.surface != .Browser { return false }
+    let ok = bp.bridge_prefs_refresh(mut s.model.connection)
+    if ok { invalidate_frame(mut s) }
+    ok
+}
+
+@export("poracode_bridge_prefs_push")
+pub fn bridge_prefs_push(bridge: u64, app: u64, bytes: [u8]) -> bool {
+    if bytes.len() > BRIDGE_PREFS_MAX_BYTES { return false }
+    let .Some(bp) = std.hot.try_box_take<state.BridgePrefs>(bridge) else { return false }
+    defer { std.hot.box_put<state.BridgePrefs>(bridge, move bp) }
+    let .Some(s) = std.hot.try_box_take<State>(app) else { return false }
+    defer { std.hot.box_put<State>(app, move s) }
+    if s.model.surface != .Browser { return false }
+    let raw = std.text.from_utf8_slice(bytes) ?? ""
+    let ok = bp.bridge_prefs_push(mut s.model.connection, raw)
+    invalidate_frame(mut s)
+    ok
+}
+
+@export("poracode_bridge_prefs_update")
+pub fn bridge_prefs_update(bridge: u64, app: u64) -> u64 {
+    let .Some(bp) = std.hot.try_box_take<state.BridgePrefs>(bridge) else { return 0u64 }
+    defer { std.hot.box_put<state.BridgePrefs>(bridge, move bp) }
+    let .Some(s) = std.hot.try_box_take<State>(app) else { return 0u64 }
+    defer { std.hot.box_put<State>(app, move s) }
+    if s.model.surface != .Browser { return 0u64 }
+    let before_store = bp.store_revision
+    let before_notice = bp.notice_revision
+    bp.bridge_prefs_update(mut s.model.connection)
+    if bp.store_revision != before_store || bp.notice_revision != before_notice {
+        invalidate_frame(mut s)
+    }
+    bp.store_revision
+}
+
+@export("poracode_bridge_prefs_mirror")
+pub fn bridge_prefs_mirror(bridge: u64, generation: u64, keys_bytes: [u8], settings_bytes: [u8]) -> u64 {
+    if keys_bytes.len() > 65536 || settings_bytes.len() > BRIDGE_PREFS_MAX_BYTES { return 0u64 }
+    let .Some(bp) = std.hot.try_box_take<state.BridgePrefs>(bridge) else { return 0u64 }
+    defer { std.hot.box_put<state.BridgePrefs>(bridge, move bp) }
+    let keys_raw = std.text.from_utf8_slice(keys_bytes) ?? "[]"
+    let settings_raw = std.text.from_utf8_slice(settings_bytes) ?? "{}"
+    let keys = bp_parse_keys(keys_raw)
+    bp.bridge_prefs_mirror(settings_raw, keys, generation)
+    bp.store_revision
+}
+
+@export("poracode_bridge_prefs_generation")
+pub fn bridge_prefs_generation(bridge: u64) -> u64 {
+    let .Some(bp) = std.hot.try_box_take<state.BridgePrefs>(bridge) else { return 0u64 }
+    defer { std.hot.box_put<state.BridgePrefs>(bridge, move bp) }
+    state.bridge_prefs_generation(bp)
+}
+
+@export("poracode_bridge_prefs_store_view")
+pub fn bridge_prefs_store_view(bridge: u64, mut out: [u8]) -> u32 {
+    let .Some(bp) = std.hot.try_box_take<state.BridgePrefs>(bridge) else { return 0u32 }
+    defer { std.hot.box_put<state.BridgePrefs>(bridge, move bp) }
+    bp_copy_out(bp.store_view, mut out)
+}
+
+@export("poracode_bridge_prefs_notice")
+pub fn bridge_prefs_notice(bridge: u64, mut out: [u8]) -> u32 {
+    let .Some(bp) = std.hot.try_box_take<state.BridgePrefs>(bridge) else { return 0u32 }
+    defer { std.hot.box_put<state.BridgePrefs>(bridge, move bp) }
+    bp_copy_out(bp.notice, mut out)
+}

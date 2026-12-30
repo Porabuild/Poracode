@@ -3003,9 +3003,12 @@
         "launches the same composer workflow under the reserved identity after native admission",
         "uses the current revision and preserves explicit judge choices"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["experiment-app-and-response-reads"],
+        "2": ["experiment-app-and-response-reads"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/actions/appProviderLoginActions.test.ts",
@@ -3015,8 +3018,8 @@
       "mapped": {
         "1": ["client-login-session-4"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/renderer/actions/attachmentUploadErrors.test.ts",
@@ -3183,9 +3186,17 @@
         "keeps the ten-minute unknown-outcome deadline and clears every timer",
         "allows worktree provisioning and provider startup to finish before the receipt deadline"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-c-receipt-wait-and-revision-barrier-parity"],
+        "2": ["lane-c-receipt-wait-and-revision-barrier-parity"],
+        "3": ["lane-c-receipt-wait-and-revision-barrier-parity"],
+        "4": ["lane-c-receipt-wait-and-revision-barrier-parity"],
+        "5": ["lane-c-receipt-wait-and-revision-barrier-parity"],
+        "6": ["lane-c-receipt-wait-and-revision-barrier-parity"],
+        "7": ["lane-c-receipt-wait-and-revision-barrier-parity"]
+      },
+      "verifiedCases": 7,
+      "status": "verified"
     },
     {
       "source": "src/renderer/actions/createProjectActions.test.ts",
@@ -3405,9 +3416,65 @@
         "keeps the reconciled state and skips the setup script when a candidate start is uncertain",
         "paints a definite candidate launch failure and still runs its setup script"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["experiment-actions-orchestration"],
+        "2": ["experiment-actions-orchestration"],
+        "7": ["experiment-actions-orchestration"],
+        "8": ["experiment-actions-orchestration"],
+        "9": ["experiment-actions-orchestration"],
+        "10": ["experiment-actions-orchestration"],
+        "11": ["experiment-actions-orchestration"],
+        "12": ["experiment-actions-orchestration"],
+        "13": ["experiment-actions-orchestration"],
+        "14": ["experiment-actions-orchestration"],
+        "15": ["experiment-actions-orchestration"],
+        "16": ["experiment-actions-orchestration"],
+        "17": ["experiment-actions-orchestration"],
+        "18": ["experiment-actions-orchestration"],
+        "19": ["experiment-actions-orchestration"],
+        "20": ["experiment-actions-orchestration"],
+        "21": ["experiment-actions-orchestration"],
+        "22": ["experiment-actions-orchestration"],
+        "23": ["experiment-actions-orchestration"],
+        "24": ["experiment-actions-orchestration"],
+        "25": ["experiment-actions-orchestration"],
+        "26": ["experiment-actions-orchestration"],
+        "27": ["experiment-actions-orchestration"],
+        "28": ["experiment-actions-orchestration"],
+        "29": ["experiment-actions-orchestration"],
+        "30": ["experiment-actions-orchestration"],
+        "31": ["experiment-actions-orchestration"],
+        "32": ["experiment-actions-orchestration"],
+        "33": ["experiment-actions-orchestration"],
+        "34": ["experiment-actions-orchestration"],
+        "35": ["experiment-actions-orchestration"],
+        "36": ["experiment-actions-orchestration"],
+        "37": ["experiment-actions-orchestration"],
+        "38": ["experiment-actions-orchestration"],
+        "39": ["experiment-actions-orchestration"],
+        "40": ["experiment-actions-orchestration"],
+        "41": ["experiment-actions-orchestration"],
+        "42": ["experiment-actions-orchestration"],
+        "43": ["experiment-actions-orchestration"],
+        "44": ["experiment-actions-orchestration"],
+        "45": ["experiment-actions-orchestration"],
+        "46": ["experiment-actions-orchestration"],
+        "47": ["experiment-actions-orchestration"],
+        "48": ["experiment-actions-orchestration"],
+        "49": ["experiment-actions-orchestration"],
+        "50": ["experiment-actions-orchestration"],
+        "51": ["experiment-actions-orchestration"],
+        "52": ["experiment-actions-orchestration"],
+        "53": ["experiment-actions-orchestration"],
+        "54": ["experiment-actions-orchestration"],
+        "55": ["experiment-actions-orchestration"],
+        "3": ["lane-c-experiment-view-parity"],
+        "4": ["lane-c-experiment-view-parity"],
+        "5": ["lane-c-experiment-view-parity"],
+        "6": ["lane-c-experiment-view-parity"]
+      },
+      "verifiedCases": 55,
+      "status": "verified"
     },
     {
       "source": "src/renderer/actions/experimentResponseReads.test.ts",
@@ -3419,9 +3486,14 @@
         "refuses typed instead of judging a transcript truncated by the page budget",
         "propagates a failed page read instead of judging partial data"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["experiment-app-and-response-reads"],
+        "2": ["experiment-app-and-response-reads"],
+        "3": ["experiment-app-and-response-reads"],
+        "4": ["experiment-app-and-response-reads"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/actions/gitActions.test.ts",
@@ -5007,9 +5079,11 @@
       "domain": "src/renderer/browser",
       "digest": "7d1e3f9d4e9d2ce6795047660785dbc738eaab8fdf1ce99c4ab0cd597e76ae5f",
       "cases": ["keeps its managed live subscription and releases capture on native close"],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["agent-vision-pip-stream"]
+      },
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/renderer/browser/agentVisionStream.test.ts",
@@ -5243,8 +5317,8 @@
         "28": ["bridge-prefs-remoteSettingsSync-28-covered"],
         "29": ["bridge-prefs-remoteSettingsSync-29-covered"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 29,
+      "status": "verified"
     },
     {
       "source": "src/renderer/browser/runtimeHydrationCache.test.ts",
@@ -6438,8 +6512,8 @@
         "22": ["choice-index-buildItems-5-covered"],
         "23": ["choice-index-buildItems-5-covered"]
       },
-      "verifiedCases": 1,
-      "status": "partial"
+      "verifiedCases": 23,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/common/ProviderModelMenu/parts/crewPickerItems.test.ts",
@@ -6457,8 +6531,8 @@
         "3": ["choice-index-crewPickerItems-6-covered"],
         "4": ["choice-index-crewPickerItems-6-covered"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/common/ProviderModelMenu/parts/modelShortcutLabel.test.ts",
@@ -6512,8 +6586,8 @@
         "21": ["choice-index-modelShortcutLabel-8-covered"],
         "22": ["choice-index-modelShortcutLabel-8-covered"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 22,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/common/ProviderModelMenu/parts/useMenuSearchAutofocus.test.tsx",
@@ -8450,10 +8524,18 @@
         "42": ["m2c2-harvest-devices-surface-workspace"],
         "43": ["m2c2-harvest-devices-surface-workspace"],
         "44": ["m2c2-harvest-devices-surface-workspace"],
-        "45": ["m2c2-harvest-devices-surface-workspace"]
+        "45": ["m2c2-harvest-devices-surface-workspace"],
+        "6": ["devices-workspace-focus-and-adopt"],
+        "7": ["devices-workspace-focus-and-adopt"],
+        "8": ["devices-workspace-focus-and-adopt"],
+        "9": ["devices-workspace-focus-and-adopt"],
+        "10": ["devices-workspace-focus-and-adopt"],
+        "11": ["devices-workspace-focus-and-adopt"],
+        "12": ["devices-workspace-focus-and-adopt"],
+        "46": ["devices-workspace-focus-and-adopt"]
       },
-      "verifiedCases": 38,
-      "status": "partial"
+      "verifiedCases": 46,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/devices/devicePreviewSockets.test.ts",
@@ -8467,9 +8549,16 @@
         "never replays a prior connection's input and refuses oversized socket packets",
         "closes late factory results after cancellation and bounds a stalled handshake"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["devices-preview-sockets-and-transport"],
+        "2": ["devices-preview-sockets-and-transport"],
+        "3": ["devices-preview-sockets-and-transport"],
+        "4": ["devices-preview-sockets-and-transport"],
+        "5": ["devices-preview-sockets-and-transport"],
+        "6": ["devices-preview-sockets-and-transport"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/devices/devicePreviewTransport.test.ts",
@@ -8482,9 +8571,15 @@
         "gives iOS view only the dedicated video channel and permits typed input only with control",
         "refuses a changed thread/host and cancellation before opening any new transport"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["devices-preview-sockets-and-transport"],
+        "2": ["devices-preview-sockets-and-transport"],
+        "3": ["devices-preview-sockets-and-transport"],
+        "4": ["devices-preview-sockets-and-transport"],
+        "5": ["devices-preview-sockets-and-transport"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/devices/useDeviceLivePreview.test.tsx",
@@ -8518,9 +8613,13 @@
         "keeps the empty experiment header compact",
         "shows Crew identity, helper count, total agent capacity, and the limit warning"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["experiment-draft-targets-ui"],
+        "2": ["experiment-draft-targets-ui"],
+        "3": ["experiment-draft-targets-ui"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/find/FindBar.test.tsx",
@@ -11545,8 +11644,8 @@
         "10": ["client-login-session-376"],
         "11": ["client-login-session-376"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 11,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/providers/utilityTask.test.ts",
@@ -12426,8 +12525,8 @@
         "4": ["client-login-session-406"],
         "5": ["client-login-session-406"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/ChatPane.browserImages.test.tsx",
@@ -18756,8 +18855,8 @@
         "12": ["command-search-agentDiscoveryGroups-1-covered"],
         "13": ["command-search-agentDiscoveryGroups-1-covered"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 13,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/agentDiscoverySignIn.test.ts",
@@ -20571,8 +20670,8 @@
         "10": ["agent-inventory-useHostAgentStatuses-108-covered"],
         "11": ["agent-inventory-useHostAgentStatuses-109-covered"]
       },
-      "verifiedCases": 10,
-      "status": "partial"
+      "verifiedCases": 11,
+      "status": "verified"
     },
     {
       "source": "src/renderer/hooks/useHoverPopover.test.ts",
@@ -20935,9 +21034,13 @@
         "rejects a late HTTP cursor after restart or disconnect and accepts the new epoch",
         "resets only its own host's applied sequence after reconnect"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-c-host-transport-session-and-version"],
+        "2": ["lane-c-host-transport-session-and-version"],
+        "3": ["lane-c-host-transport-session-and-version"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/hostTransport/hostTransportVersion.test.ts",
@@ -20949,9 +21052,14 @@
         "rejects a future interface stamp from this reader",
         "an old reader (stamped on the previous version) fails closed on the current stamp"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-c-host-transport-session-and-version"],
+        "2": ["lane-c-host-transport-session-and-version"],
+        "3": ["lane-c-host-transport-session-and-version"],
+        "4": ["lane-c-host-transport-session-and-version"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/hostTransport/loopbackHttpWsTransport.lifecycle.test.ts",
@@ -21013,9 +21121,12 @@
         "keeps MANAGED_LOOPBACK_DESKTOP_ID inside hostTransport",
         "hands out the notice authority as a per-activation capability without exposing the identity"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-c-host-transport-session-and-version"],
+        "2": ["lane-c-host-transport-session-and-version"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/i18n/AppLocaleProvider.test.tsx",
@@ -21698,7 +21809,7 @@
         "53": ["procedure-access-remoteProcedureRouter-10-covered"],
         "54": ["procedure-access-remoteProcedureRouter-11-covered"]
       },
-      "verifiedCases": 0,
+      "verifiedCases": 48,
       "status": "partial"
     },
     {
@@ -22280,8 +22391,8 @@
         "85": ["agent-inventory-agentStatusesStore-68-integration"],
         "86": ["agent-inventory-agentStatusesStore-69-covered"]
       },
-      "verifiedCases": 82,
-      "status": "partial"
+      "verifiedCases": 86,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/appStore.test.ts",
@@ -22520,8 +22631,8 @@
         "41": ["metadata-ops-browserMetadataCache-3-integration"],
         "42": ["metadata-ops-browserMetadataCache-3-integration"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 44,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/browserMetadataCacheProjection.test.ts",
@@ -23221,10 +23332,11 @@
         "2": ["m2c2-harvest-experiment-store"],
         "3": ["m2c2-harvest-experiment-store"],
         "4": ["m2c2-harvest-experiment-store"],
-        "5": ["m2c2-harvest-experiment-store"]
+        "5": ["m2c2-harvest-experiment-store"],
+        "6": ["experiment-authority-and-winner-crew"]
       },
-      "verifiedCases": 5,
-      "status": "partial"
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/featureUsageTracking.test.ts",
@@ -24201,10 +24313,14 @@
         "5": ["m2c2-harvest-root-experiment-authority"],
         "6": ["m2c2-harvest-root-experiment-authority"],
         "7": ["m2c2-harvest-root-experiment-authority"],
-        "8": ["m2c2-harvest-root-experiment-authority"]
+        "8": ["m2c2-harvest-root-experiment-authority"],
+        "1": ["experiment-authority-and-winner-crew"],
+        "2": ["experiment-authority-and-winner-crew"],
+        "3": ["experiment-authority-and-winner-crew"],
+        "9": ["experiment-authority-and-winner-crew"]
       },
-      "verifiedCases": 5,
-      "status": "partial"
+      "verifiedCases": 9,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/managedRootCatalog/rootHistoryFollowups.integration.test.ts",
@@ -24765,9 +24881,16 @@
         "keeps only the most recent environment choices",
         "keeps the update when the persist write is rejected"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-c-project-groups-and-resident-mcp-parity"],
+        "2": ["lane-c-project-groups-and-resident-mcp-parity"],
+        "3": ["lane-c-project-groups-and-resident-mcp-parity"],
+        "4": ["lane-c-project-groups-and-resident-mcp-parity"],
+        "5": ["lane-c-project-groups-and-resident-mcp-parity"],
+        "6": ["lane-c-project-groups-and-resident-mcp-parity"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/projectGroups/projectGroups.test.ts",
@@ -25098,10 +25221,13 @@
         "skips a missing project"
       ],
       "mapped": {
-        "1": ["server-page-catalog"]
+        "1": ["server-page-catalog"],
+        "2": ["lane-c-project-groups-and-resident-mcp-parity"],
+        "3": ["lane-c-project-groups-and-resident-mcp-parity"],
+        "4": ["lane-c-project-groups-and-resident-mcp-parity"]
       },
-      "verifiedCases": 1,
-      "status": "partial"
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/projectStateSync.test.ts",
@@ -25428,9 +25554,40 @@
         "re-baselines the thread from its host when the checkpoint is not loaded",
         "drops a thread's held deltas from a restarted host without applying them"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-c-receipt-wait-and-revision-barrier-parity"],
+        "8": ["lane-c-receipt-wait-and-revision-barrier-parity"],
+        "9": ["lane-c-receipt-wait-and-revision-barrier-parity"],
+        "10": ["lane-c-receipt-wait-and-revision-barrier-parity"],
+        "11": ["lane-c-receipt-wait-and-revision-barrier-parity"],
+        "12": ["lane-c-receipt-wait-and-revision-barrier-parity"],
+        "14": ["lane-c-receipt-wait-and-revision-barrier-parity"],
+        "15": ["lane-c-receipt-wait-and-revision-barrier-parity"],
+        "16": ["lane-c-receipt-wait-and-revision-barrier-parity"],
+        "17": ["lane-c-receipt-wait-and-revision-barrier-parity"],
+        "18": ["lane-c-receipt-wait-and-revision-barrier-parity"],
+        "19": ["lane-c-receipt-wait-and-revision-barrier-parity"],
+        "20": ["lane-c-receipt-wait-and-revision-barrier-parity"],
+        "22": ["lane-c-receipt-wait-and-revision-barrier-parity"],
+        "23": ["lane-c-receipt-wait-and-revision-barrier-parity"],
+        "24": ["lane-c-receipt-wait-and-revision-barrier-parity"],
+        "25": ["lane-c-receipt-wait-and-revision-barrier-parity"],
+        "26": ["lane-c-receipt-wait-and-revision-barrier-parity"],
+        "27": ["lane-c-receipt-wait-and-revision-barrier-parity"],
+        "28": ["lane-c-receipt-wait-and-revision-barrier-parity"],
+        "29": ["lane-c-receipt-wait-and-revision-barrier-parity"],
+        "30": ["lane-c-receipt-wait-and-revision-barrier-parity"],
+        "31": ["lane-c-receipt-wait-and-revision-barrier-parity"],
+        "32": ["lane-c-receipt-wait-and-revision-barrier-parity"],
+        "33": ["lane-c-receipt-wait-and-revision-barrier-parity"],
+        "34": ["lane-c-receipt-wait-and-revision-barrier-parity"],
+        "35": ["lane-c-receipt-wait-and-revision-barrier-parity"],
+        "36": ["lane-c-receipt-wait-and-revision-barrier-parity"],
+        "38": ["lane-c-receipt-wait-and-revision-barrier-parity"],
+        "39": ["lane-c-receipt-wait-and-revision-barrier-parity"]
+      },
+      "verifiedCases": 30,
+      "status": "partial"
     },
     {
       "source": "src/renderer/state/remote/remoteProtocol.perf.test.ts",
@@ -25651,8 +25808,8 @@
         "2": ["browser-owner-browserBridge-1-covered"],
         "1": ["browser-owner-browserBridge-1-integration"]
       },
-      "verifiedCases": 1,
-      "status": "partial"
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/remoteServers/browserBridgeCapabilities.test.ts",
@@ -25670,8 +25827,8 @@
         "3": ["browser-owner-browserBridgeCapabilities-4-covered"],
         "4": ["browser-owner-browserBridgeCapabilities-5-covered"]
       },
-      "verifiedCases": 3,
-      "status": "partial"
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/remoteServers/catalog/boundedCatalogAlgorithm.test.ts",
@@ -25770,7 +25927,7 @@
         "21": ["catalog-walk-boundedcatalogcontroller-5"],
         "22": ["catalog-walk-boundedcatalogcontroller-5"]
       },
-      "verifiedCases": 28,
+      "verifiedCases": 32,
       "status": "partial"
     },
     {
@@ -25881,8 +26038,8 @@
         "1": ["catalog-walk-pairedcatalogorder-integration-1"],
         "2": ["catalog-walk-pairedcatalogorder-integration-1"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/remoteServers/certFingerprintProbe.test.ts",
@@ -25925,7 +26082,7 @@
         "9": ["refresh-grants-connectionIncarnation-4-integration"],
         "10": ["refresh-grants-connectionIncarnation-4-integration"]
       },
-      "verifiedCases": 0,
+      "verifiedCases": 6,
       "status": "partial"
     },
     {
@@ -25972,9 +26129,21 @@
         "preserves source HTTP %s without forwarding its message",
         "rejects registration failure and aborts in-flight reads when the target socket closes"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-c-cross-host-read-relay"],
+        "2": ["lane-c-cross-host-read-relay"],
+        "3": ["lane-c-cross-host-read-relay"],
+        "4": ["lane-c-cross-host-read-relay"],
+        "5": ["lane-c-cross-host-read-relay"],
+        "6": ["lane-c-cross-host-read-relay"],
+        "7": ["lane-c-cross-host-read-relay"],
+        "8": ["lane-c-cross-host-read-relay"],
+        "9": ["lane-c-cross-host-read-relay"],
+        "10": ["lane-c-cross-host-read-relay"],
+        "11": ["lane-c-cross-host-read-relay"]
+      },
+      "verifiedCases": 11,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/remoteServers/desktopLoopbackFrameDrain.test.ts",
@@ -26182,9 +26351,11 @@
       "cases": [
         "keeps mounted transcript and gallery subscriptions through a parent rotation, rebinds them on a real rebuild, and updates the open lightbox"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-c-environment-scope-media-and-sessions-parity"]
+      },
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/remoteServers/environmentManagement.test.ts",
@@ -26199,9 +26370,17 @@
         "retires the previous authority generation after a successful environment re-pair",
         "refuses to repoint an environment whose child identity changed"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-c-environment-scope-management-parity"],
+        "2": ["lane-c-environment-scope-management-parity"],
+        "3": ["lane-c-environment-scope-management-parity"],
+        "4": ["lane-c-environment-scope-management-parity"],
+        "5": ["lane-c-environment-scope-management-parity"],
+        "6": ["lane-c-environment-scope-management-parity"],
+        "7": ["lane-c-environment-scope-management-parity"]
+      },
+      "verifiedCases": 7,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/remoteServers/environmentMediaSession.test.ts",
@@ -26212,9 +26391,13 @@
         "retires the issuer on a genuine %s change even if the stored endpoint hint is unchanged",
         "still releases both grants and refuses renewal when the real parent endpoint changes"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-c-environment-scope-media-and-sessions-parity"],
+        "2": ["lane-c-environment-scope-media-and-sessions-parity"],
+        "3": ["lane-c-environment-scope-media-and-sessions-parity"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/remoteServers/environmentMigration.test.ts",
@@ -26226,9 +26409,14 @@
         "passes a v2 document through unchanged",
         "tolerates a document with no servers array"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-c-environment-scope-migration-parity"],
+        "2": ["lane-c-environment-scope-migration-parity"],
+        "3": ["lane-c-environment-scope-migration-parity"],
+        "4": ["lane-c-environment-scope-migration-parity"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/remoteServers/environmentSessions.test.ts",
@@ -26256,9 +26444,30 @@
         "preserves the exact child client and listeners through a parent token rotation at an unchanged pin",
         "forwards admitted uploaded local images to the active environment client"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-c-environment-scope-media-and-sessions-parity"],
+        "2": ["lane-c-environment-scope-media-and-sessions-parity"],
+        "3": ["lane-c-environment-scope-media-and-sessions-parity"],
+        "4": ["lane-c-environment-scope-media-and-sessions-parity"],
+        "5": ["lane-c-environment-scope-media-and-sessions-parity"],
+        "6": ["lane-c-environment-scope-media-and-sessions-parity"],
+        "7": ["lane-c-environment-scope-media-and-sessions-parity"],
+        "8": ["lane-c-environment-scope-media-and-sessions-parity"],
+        "9": ["lane-c-environment-scope-media-and-sessions-parity"],
+        "10": ["lane-c-environment-scope-media-and-sessions-parity"],
+        "11": ["lane-c-environment-scope-media-and-sessions-parity"],
+        "12": ["lane-c-environment-scope-media-and-sessions-parity"],
+        "13": ["lane-c-environment-scope-media-and-sessions-parity"],
+        "14": ["lane-c-environment-scope-media-and-sessions-parity"],
+        "15": ["lane-c-environment-scope-media-and-sessions-parity"],
+        "16": ["lane-c-environment-scope-media-and-sessions-parity"],
+        "17": ["lane-c-environment-scope-media-and-sessions-parity"],
+        "18": ["lane-c-environment-scope-media-and-sessions-parity"],
+        "19": ["lane-c-environment-scope-media-and-sessions-parity"],
+        "20": ["lane-c-environment-scope-media-and-sessions-parity"]
+      },
+      "verifiedCases": 20,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/remoteServers/eventRouting.test.ts",
@@ -26353,7 +26562,7 @@
         "32": ["socket-epochs-eventSocketSession-11-covered"],
         "33": ["socket-epochs-eventSocketSession-11-covered"]
       },
-      "verifiedCases": 17,
+      "verifiedCases": 24,
       "status": "partial"
     },
     {
@@ -26706,7 +26915,7 @@
         "19": ["refresh-grants-refreshTokens-2-integration"],
         "20": ["refresh-grants-refreshTokens-2-integration"]
       },
-      "verifiedCases": 7,
+      "verifiedCases": 15,
       "status": "partial"
     },
     {
@@ -27516,8 +27725,8 @@
         "20": ["preference-owner-sharedSettingsAuthority-5-covered"],
         "21": ["preference-owner-sharedSettingsAuthority-5-covered"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 21,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/sharedSettingsStore.hydration.test.ts",
@@ -27566,7 +27775,7 @@
         "19": ["preference-owner-sharedSettingsStore-15-covered"],
         "20": ["preference-owner-sharedSettingsStore-16-covered"]
       },
-      "verifiedCases": 0,
+      "verifiedCases": 18,
       "status": "partial"
     },
     {
@@ -27659,7 +27868,7 @@
         "49": ["preference-owner-sharedSettingsStore-36-integration"],
         "50": ["preference-owner-sharedSettingsStore-37-integration"]
       },
-      "verifiedCases": 0,
+      "verifiedCases": 32,
       "status": "partial"
     },
     {
@@ -29632,9 +29841,15 @@
         "gives the desktop header top-row drag, right-controls clearance, and full inner width",
         "uses a wrapping touch toolbar instead of the desktop titlebar on compact"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-c-experiment-view-parity"],
+        "2": ["lane-c-experiment-view-parity"],
+        "3": ["lane-c-experiment-view-parity"],
+        "4": ["lane-c-experiment-view-parity"],
+        "5": ["lane-c-experiment-view-parity"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/ExperimentView/parts/ExperimentCandidateCard.test.tsx",
@@ -29647,9 +29862,15 @@
         "shows completed stats while a fresher worktree refresh is pending",
         "retries a failed stats refresh while the candidate is active"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-c-experiment-view-parity"],
+        "2": ["lane-c-experiment-view-parity"],
+        "3": ["lane-c-experiment-view-parity"],
+        "4": ["lane-c-experiment-view-parity"],
+        "5": ["lane-c-experiment-view-parity"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/ExperimentView/parts/ExperimentJudgeDialog.test.tsx",
@@ -29662,9 +29883,15 @@
         "renders the shared model, effort, and Fast controls before judging",
         "keeps a default-hidden selected judge model labeled in the picker"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-c-experiment-view-parity"],
+        "2": ["lane-c-experiment-view-parity"],
+        "3": ["lane-c-experiment-view-parity"],
+        "4": ["lane-c-experiment-view-parity"],
+        "5": ["lane-c-experiment-view-parity"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/ExperimentView/parts/ExperimentJudgeRunDialog.test.tsx",
@@ -29675,9 +29902,13 @@
         "warns when some change files are listed without their contents",
         "shows complete scrollable winner results without reveal animations"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-c-experiment-view-parity"],
+        "2": ["lane-c-experiment-view-parity"],
+        "3": ["lane-c-experiment-view-parity"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/ExperimentView/parts/ExperimentWinnerCrewActions.test.tsx",
@@ -29688,10 +29919,11 @@
         "saves an unsaved winner crew inline and applies the saved binding"
       ],
       "mapped": {
-        "1": ["m3a-harvest-d-experiments-hub-winner"]
+        "1": ["m3a-harvest-d-experiments-hub-winner"],
+        "2": ["experiment-authority-and-winner-crew"]
       },
-      "verifiedCases": 1,
-      "status": "partial"
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/ExperimentView/parts/experimentJudgeRationale.test.ts",
@@ -29702,18 +29934,24 @@
         "names plural candidate references without losing their conjunctions",
         "leaves unknown solution references unchanged"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-c-experiment-view-parity"],
+        "2": ["lane-c-experiment-view-parity"],
+        "3": ["lane-c-experiment-view-parity"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/ExperimentView/parts/useExperimentJudgeRun.test.tsx",
       "domain": "src/renderer/views/ExperimentView",
       "digest": "6af339884a4d7eb48682aa934bddae782bb7c08438437c45c51e882c31d1bc23",
       "cases": ["reopens persisted AI winner results"],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-c-experiment-view-parity"]
+      },
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/FileEditorOverlay/FileEditorOverlay.test.tsx",
@@ -33280,8 +33518,8 @@
         "11": ["profile-settings"],
         "13": ["profile-settings"]
       },
-      "verifiedCases": 10,
-      "status": "partial"
+      "verifiedCases": 14,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/ProfileOverlay/parts/profileModelLabel.test.tsx",
@@ -33301,8 +33539,8 @@
         "5": ["profile-model-bars"],
         "1": ["profile-settings"]
       },
-      "verifiedCases": 4,
-      "status": "partial"
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/ProfileOverlay/useProfileData.test.tsx",
@@ -33326,8 +33564,8 @@
         "6": ["profile-settings"],
         "7": ["profile-settings"]
       },
-      "verifiedCases": 3,
-      "status": "partial"
+      "verifiedCases": 7,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/ProjectSettingsOverlay/ProjectSettingsOverlay.test.tsx",
@@ -36323,8 +36561,8 @@
         "1": ["usage-search-anchors"],
         "2": ["usage-scope-1340"]
       },
-      "verifiedCases": 1,
-      "status": "partial"
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/SettingsOverlay/parts/UsageSettings.local.test.tsx",

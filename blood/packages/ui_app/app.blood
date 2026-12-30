@@ -189,6 +189,7 @@ priv fn Model.respond(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Notes(action)=>s.project_notes_action(action,mut cmds)
         .Devices(action)=>s.device_action(action,mut cmds)
         .Vision(action)=>s.vision_action(action)
+        .TrialsDraft { action }=>s.trials_draft_action(action)
         .DismissThreadCommand=>{s.command_feedback=""; s.side_chat.delete_error=""}
         .ToggleDone {epoch,selection,done}=>s.toggle_done(epoch,selection,done)
         .Browser(event)=>s.browser_action(event)

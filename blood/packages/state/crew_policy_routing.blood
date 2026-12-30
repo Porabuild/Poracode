@@ -24,6 +24,8 @@ pub struct CrewPolicyRoutingState {
     priv failed_generation: u64 = 0
 }
 
+pub fn CrewPolicyRoutingState.new() -> CrewPolicyRoutingState { CrewPolicyRoutingState {} }
+
 fn cp_status_signature(status: Agent) -> str {
     let raw = if status.raw.is_empty() {
         "${status.kind}|${status.name}|${status.installed}|${status.auth}|${status.environment}|${status.distro}|${status.capabilities}"

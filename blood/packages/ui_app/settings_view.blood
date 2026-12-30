@@ -95,6 +95,7 @@ pub fn Model.open_options(mut s:Model,section:str,direct:bool) {
     s.directory.detail=direct
     s.directory.paired=false
     s.page=.Settings
+    let _=s.pref_owner_ensure_started()
     s.enter_section()
 }
 
@@ -124,7 +125,7 @@ pub fn Model.options_action(mut s:Model, action:OptionsAction) {
                 else {s.directory.suspended=true}
             }
         }
-        .Close=>{s.leave_section();s.page=s.return_page;s.form.pick=.None}
+        .Close=>{if s.pref_owner.view().pending() {let _=s.pref_owner_flush(false)};s.leave_section();s.page=s.return_page;s.form.pick=.None}
         .Pick {index,revision}=>{
             if revision==s.form.revision && index<s.form.rows.len() && !s.form.rows[index].read_only {s.form.pick=.Some(index)}
         }
