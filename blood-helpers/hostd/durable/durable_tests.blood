@@ -85,6 +85,10 @@ test "a_merged_pull_request_stays_merged_and_redacts_git_urls" {
     assert apply_observed_pull_request(mut st, "p1#2", merged)
     assert !(apply_observed_pull_request(mut st, "p1#2", merged))
     assert redact_git_error("fatal: https://user:ghp_secret@github.com/org/repo.git failed") == "fatal: https://***@github.com/org/repo.git failed"
+    let multi = redact_git_error("err https://a:b@h1/r http://c:d@h2/r Authorization: Bearer tok123 ghp_abc123 github_pat_xyz glpat-999 token=s1 password=s2 secret=s3 api_key=s4")
+    assert !(multi.contains("a:b")) && !(multi.contains("c:d"))
+    assert !(multi.contains("tok123")) && !(multi.contains("ghp_abc123")) && !(multi.contains("github_pat_xyz")) && !(multi.contains("glpat-999"))
+    assert !(multi.contains("s1")) && !(multi.contains("s2")) && !(multi.contains("s3")) && !(multi.contains("s4"))
 }
 
 test "control proof window, admit identity check, and strip_title_command" {
@@ -100,4 +104,63 @@ test "control proof window, admit identity check, and strip_title_command" {
     assert check_admit_identity(false, "1.0.0", .Some(sha.clone()), "1.0.0", sha) == .Err("not-staging")
     assert check_admit_identity(true, "1.0.0", .Some(sha.clone()), "1.0.0", "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff") == .Err("identity-mismatch")
     assert strip_title_command("/fix resolve login race") == "resolve login race"
+}
+
+test "memory_capture DB pass preserves cutoff on boot, consumes spool atomically, and persists meta/backoff" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-mem-cap-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = hostd_db.EmbeddedDb.open(std.path.join(tmp.path(), "state.sqlite"))?
+        let now_ms: u64 = 1767225600000
+        let old_cutoff = "2025-01-01T00:00:00.000Z"
+
+        // Pre-seed captureCutoffAt; first pass with was_enabled=None must pass onlyIfMissing=true.
+        let m0 = hostdb.J.object()
+        m0.set_text("key", "captureCutoffAt")
+        m0.set_text("value", old_cutoff)
+        let _ = db.exec_op("set_memory_meta", move m0)?
+
+        let _ = db.exec_op("upsert_project", hostdb.parse_json("{\"project\":{\"id\":\"p1\",\"name\":\"P\",\"location\":{\"kind\":\"posix\",\"path\":\"/tmp\"},\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"updatedAt\":\"2026-01-01T00:00:00.000Z\"}}")?)?
+        let _ = db.exec_op("upsert_thread", hostdb.parse_json("{\"thread\":{\"id\":\"t1\",\"projectId\":\"p1\",\"title\":\"T\",\"agentKind\":\"generic\",\"config\":{},\"status\":\"idle\",\"attention\":\"none\",\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"updatedAt\":\"2026-01-01T00:00:00.000Z\",\"lastTurnEndedAt\":\"2026-01-01T00:00:00.000Z\"}}")?)?
+
+        // Spool a row and confirm spool_memory_capture -> run_memory_capture_pass consumes it atomically.
+        let sp_in = hostdb.J.object()
+        sp_in.set_text("threadId", "t1")
+        sp_in.set_text("projectId", "p1")
+        sp_in.set_text("createdAt", format_iso_ms(now_ms))
+        sp_in.set_text("text", "User: Always use bun instead of npm in this repo.")
+        let _ = db.exec_op("spool_memory_capture", move sp_in)?
+
+        let st = MemoryLoopState.new()
+        let pass1 = run_memory_capture_pass(.Unavailable, mut db, mut st, .None, now_ms + 600000)
+        assert pass1.is_ok()
+        let .Ok(s1) = pass1 else { db.clean_shutdown(); assert false; return }
+        assert s1.spooled == 1
+        let spool_after = db.exec_op("read_memory_spool", hostdb.J.object())?
+        assert (spool_after.as_array() ?? []).is_empty()
+
+        // Verify captureCutoffAt was preserved on first boot pass.
+        let conn = db.conn_handle()
+        let cut1 = conn.find_text("SELECT value FROM memory_meta WHERE key='captureCutoffAt'", []) catch { hostdb.Fault { .. } => .None }
+        assert cut1 == .Some(old_cutoff.clone())
+
+        // Verify postpone_memory_capture persists nextAttemptAt via updatedAt/nextAttemptAt keys.
+        assert postpone_memory_capture(mut db, "t1", -1, now_ms + 600000).is_ok()
+        let next_at = conn.find_text("SELECT next_attempt_at FROM memory_thread_state WHERE thread_id='t1'", []) catch { hostdb.Fault { .. } => .None }
+        assert next_at.is_some()
+
+        // Off -> On transition passes onlyIfMissing=false and updates captureCutoffAt.
+        let off = hostdb.parse_json("{\"memory\":{\"enabled\":false,\"learning\":true}}")?
+        assert run_memory_capture_pass(.Unavailable, mut db, mut st, .Some(off), now_ms + 601000).is_ok()
+        assert run_memory_capture_pass(.Unavailable, mut db, mut st, .None, now_ms + 602000).is_ok()
+        let cut2 = conn.find_text("SELECT value FROM memory_meta WHERE key='captureCutoffAt'", []) catch { hostdb.Fault { .. } => .None }
+        assert cut2 == .Some(format_iso_ms(now_ms + 602000))
+
+        // Manual memory dream persists lastDreamAt in memory_meta.
+        let fl = DreamFlight.new()
+        assert run_memory_dream(.StubOk, mut db, mut fl, true, now_ms + 700000).is_ok()
+        let last_dream = conn.find_text("SELECT value FROM memory_meta WHERE key='lastDreamAt'", []) catch { hostdb.Fault { .. } => .None }
+        assert last_dream == .Some(format_iso_ms(now_ms + 700000))
+        db.clean_shutdown()
+    }
 }

@@ -97,17 +97,24 @@ test "schedule_tick_creates_durable_run_before_supervisor_failure" {
         let sched = hostdb.parse_json("{\"name\":\"Test\",\"prompt\":\"do work\",\"agentKind\":\"generic\",\"enabled\":true,\"config\":{\"model\":\"m1\"},\"recurrence\":{\"kind\":\"interval\",\"every\":30,\"unit\":\"minutes\"},\"automation\":{\"version\":1,\"retryPolicy\":{\"kind\":\"fixed\",\"maxAttempts\":3,\"delaySeconds\":10}}}")?
         let .Ok(created) = create_schedule(mut db, mut bus, .Host, sched, now_ms) else { db.clean_shutdown(); assert false; return }
         let sid = created.owned_at("id") ?? ""
-        let due = created.clone()
-        due.set_text("nextRunAt", format_iso_ms(now_ms))
+        let due_ms = now_ms + 1800000
 
-        // Failed reply creates durable run, advances nextRunAt BEFORE launch, and schedules retry.
-        let res = execute_schedule_attempt(fail_supervisor(), mut db, mut bus, mut st, due, "scheduled", 0, now_ms, false)
+        // Stale snapshot CAS mismatch must return "skipped" without inserting a run.
+        let stale = created.clone()
+        stale.set_text("nextRunAt", format_iso_ms(now_ms))
+        assert execute_schedule_attempt(fail_supervisor(), mut db, mut bus, mut st, stale, "scheduled", 0, now_ms, false) == "skipped"
+
+        // Failed reply creates durable run, advances nextRunAt BEFORE launch, schedules retry, and emits non-null run event.
+        let res = execute_schedule_attempt(fail_supervisor(), mut db, mut bus, mut st, created, "scheduled", 0, due_ms, false)
         assert res == "failed"
         assert st.retries.len() == 1
+        let latest_ev = bus.entries.back()
+        assert latest_ev is .Some(ev) && ev.event_type == "schedule-run-updated" && !(ev.payload_json.contains("\"run\":null"))
 
-        // Unanswered reply creates durable run and MUST NOT schedule retry.
+        // Unanswered reply on refreshed schedule creates durable run and MUST NOT schedule retry.
+        let .Ok(.Some(refreshed)) = find_schedule_by_id(mut db, sid) else { db.clean_shutdown(); assert false; return }
         st.retries = []
-        let res2 = execute_schedule_attempt(unanswered_supervisor(), mut db, mut bus, mut st, due, "scheduled", 0, now_ms + 1000, false)
+        let res2 = execute_schedule_attempt(unanswered_supervisor(), mut db, mut bus, mut st, refreshed, "scheduled", 0, due_ms + 1800000, false)
         assert res2 == "failed"
         assert st.retries.is_empty()
 
@@ -128,14 +135,59 @@ test "cancel_schedule_run interrupts active run and records cancelled settlement
         let now_ms: u64 = 1767225600000
         let sched = mk_schedule_json("CancelTest", "work", "generic", "")
         let .Ok(created) = create_schedule(mut db, mut bus, .Host, sched, now_ms) else { db.clean_shutdown(); assert false; return }
-        let due = created.clone()
-        due.set_text("nextRunAt", format_iso_ms(now_ms))
-        assert execute_schedule_attempt(ok_supervisor(), mut db, mut bus, mut st, due, "scheduled", 0, now_ms, false) == "launched"
+        let due_ms = now_ms + 1800000
+        assert execute_schedule_attempt(ok_supervisor(), mut db, mut bus, mut st, created, "scheduled", 0, due_ms, false) == "launched"
         assert st.in_flight.len() == 1
         let rid = st.in_flight[0].run_id.clone()
-        assert cancel_schedule_run(ok_supervisor(), mut db, mut bus, mut st, rid, now_ms + 500)
+        assert cancel_schedule_run(ok_supervisor(), mut db, mut bus, mut st, rid, due_ms + 500)
         assert st.in_flight.is_empty()
-        assert !(cancel_schedule_run(ok_supervisor(), mut db, mut bus, mut st, rid, now_ms + 600))
+        let latest_ev = bus.entries.back()
+        assert latest_ev is .Some(ev) && ev.event_type == "schedule-run-updated" && !(ev.payload_json.contains("\"run\":null"))
+        assert !(cancel_schedule_run(ok_supervisor(), mut db, mut bus, mut st, rid, due_ms + 600))
+        db.clean_shutdown()
+    }
+}
+
+test "recover_schedules persists interrupted status, recomputed nextRunAt, and interrupts open runs" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-sched-recov-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = hostd_db.EmbeddedDb.open(std.path.join(tmp.path(), "state.sqlite"))?
+        let bus = hostd_transport.EventBusData.new()
+        let now_ms: u64 = 1767225600000
+        let sched = mk_schedule_json("RecovTest", "work", "generic", "")
+        let .Ok(created) = create_schedule(mut db, mut bus, .Host, sched, now_ms) else { db.clean_shutdown(); assert false; return }
+        let sid = created.owned_at("id") ?? ""
+
+        // Simulate crash mid-run: schedule left in lastStatus=running with null nextRunAt and an open running row.
+        let p = hostdb.J.object()
+        p.set_text("id", sid)
+        let pb = hostdb.J.object()
+        pb.set_text("lastStatus", "running")
+        pb.set("nextRunAt", .Null)
+        pb.set_text("updatedAt", format_iso_ms(now_ms + 1000))
+        p.set("patch", move pb)
+        let _ = db.exec_op("patch_schedule_runtime", move p)?
+
+        let run = hostdb.J.object()
+        run.set_text("id", "run-open-1")
+        run.set_text("scheduleId", sid)
+        run.set_text("threadId", "t-sched-1")
+        run.set_text("trigger", "scheduled")
+        run.set_text("status", "running")
+        run.set_text("scheduledFor", format_iso_ms(now_ms + 1000))
+        run.set_text("startedAt", format_iso_ms(now_ms + 1000))
+        let ins = hostdb.J.object()
+        ins.set("run", move run)
+        let _ = db.exec_op("insert_schedule_run", move ins)?
+
+        assert recover_schedules(mut db, now_ms + 2000).is_ok()
+        let .Ok(.Some(after)) = find_schedule_by_id(mut db, sid) else { db.clean_shutdown(); assert false; return }
+        assert after.str_at("lastStatus") == .Some("interrupted")
+        assert after.str_at("nextRunAt").is_some()
+        let runs = db.exec_op("read_schedule_runs", hostdb.parse_json("{\"scheduleId\":\"$sid\"}")?)?
+        let arr = runs.as_array() ?? []
+        assert arr.len() == 1 && arr[0].str_at("status") == .Some("interrupted")
         db.clean_shutdown()
     }
 }

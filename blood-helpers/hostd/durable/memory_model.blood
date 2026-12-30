@@ -160,8 +160,12 @@ pub fn run_memory_dream(
     out.set("manual", .Bool(manual))
     if manual || chunks > 0 {
         let meta = hostdb.J.object()
-        meta.set_text("lastDreamAt", now_iso)
-        let _ = db.exec_op_code("set_memory_meta", move meta)
+        meta.set_text("key", "lastDreamAt")
+        meta.set_text("value", now_iso)
+        if db.exec_op_code("set_memory_meta", move meta) is .Err((_, msg)) {
+            flight.running = false
+            return .Err(safe_error_kind(msg))
+        }
     }
     flight.running = false
     flight.finished += 1

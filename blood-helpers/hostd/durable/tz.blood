@@ -298,18 +298,37 @@ pub fn TimeZone.offset_at_sec(tz: TimeZone, epoch_sec: i64) -> i32 {
     tz.transitions[lo].offset_sec
 }
 
+priv fn div_floor_i64(a: i64, b: i64) -> i64 {
+    let q = a / b
+    let r = a % b
+    if r != 0 && ((r < 0) != (b < 0)) { q - 1 } else { q }
+}
+
 priv fn posix_offset_at(px: PosixTz, epoch_sec: i64) -> i32 {
     let .Some(rs) = px.start else { return px.std_offset_sec }
     let .Some(re) = px.end else { return px.std_offset_sec }
-    let approx_days = epoch_sec / 86400
-    let (year, _, _, _) = civil_from_days(approx_days)
-    let start_s = rule_utc_sec(year, rs, px.std_offset_sec)
-    let end_s = rule_utc_sec(year, re, px.dst_offset_sec)
-    if start_s < end_s {
-        if epoch_sec >= start_s && epoch_sec < end_s { px.dst_offset_sec } else { px.std_offset_sec }
-    } else {
-        if epoch_sec >= end_s && epoch_sec < start_s { px.std_offset_sec } else { px.dst_offset_sec }
+    let local_days = div_floor_i64(epoch_sec + px.std_offset_sec.to_i64(), 86400)
+    let (year, _, _, _) = civil_from_days(local_days)
+    // Scan transitions across [year-1, year, year+1] so Dec 31 / Jan 1 boundaries
+    // and pre-1970 negative epochs always pick the exact preceding transition.
+    let best_at: i64 = std.i64.MIN
+    let best_off: i32 = px.std_offset_sec
+    let has_best = false
+    for y in [year - 1, year, year + 1] {
+        let s_at = rule_utc_sec(y, rs, px.std_offset_sec)
+        if s_at <= epoch_sec && (!has_best || s_at >= best_at) {
+            best_at = s_at
+            best_off = px.dst_offset_sec
+            has_best = true
+        }
+        let e_at = rule_utc_sec(y, re, px.dst_offset_sec)
+        if e_at <= epoch_sec && (!has_best || e_at >= best_at) {
+            best_at = e_at
+            best_off = px.std_offset_sec
+            has_best = true
+        }
     }
+    best_off
 }
 
 // Returns UTC epoch seconds for wall time, matching Rust `jiff`:
@@ -336,6 +355,16 @@ pub fn TimeZone.wall_to_utc_sec(tz: TimeZone, days: i64, hour: i64, minute: i64,
     .Some(std.num.max(cand1, cand2))
 }
 
+pub fn TimeZone.from_posix(spec: str) -> Option<TimeZone> {
+    let px = parse_posix_tz(spec)?
+    .Some(TimeZone {
+        fixed_offset_sec: if px.start.is_none() || px.end.is_none() { .Some(px.std_offset_sec) } else { .None },
+        transitions: [],
+        initial_offset_sec: px.std_offset_sec,
+        posix: .Some(px),
+    })
+}
+
 pub fn TimeZone.load_iana(canonical: str) -> Option<TimeZone> needs { std.sys.Fs } {
     if canonical == "UTC" || canonical == "Etc/UTC" || canonical == "GMT" || canonical == "Etc/GMT" {
         return .Some(TimeZone.utc())
@@ -351,6 +380,10 @@ pub fn TimeZone.load_iana(canonical: str) -> Option<TimeZone> needs { std.sys.Fs
         if raw_opt is .Some(b) {
             if parse_tzif(b) is .Some(tz) { return .Some(tz) }
         }
+    }
+    // Embedded POSIX TZ fallback for platforms without /usr/share/zoneinfo (e.g. Windows).
+    if posix_fallback_for_iana(canonical) is .Some(spec) {
+        return TimeZone.from_posix(spec)
     }
     .None
 }

@@ -47,8 +47,16 @@ pub fn execute_schedule_attempt(
     let is_scheduled = trigger == "scheduled"
     if is_scheduled && is_missed_run(due_ms, now_ms.to_i64(), is_busy_tick) {
         if input.automation.misfire_policy is .Skip {
+            if !advance_schedule_next(mut db, schedule, rec, due_ms, now_ms.to_i64(), input.automation.ends_at_ms, false) {
+                return "skipped"
+            }
             record_skipped_run(mut db, mut bus, sid, due_ms, now_ms, "misfire-policy")
-            advance_schedule_next(mut db, schedule, rec, due_ms, now_ms.to_i64(), input.automation.ends_at_ms, false)
+            return "skipped"
+        }
+    }
+    if is_scheduled {
+        let reanchor = input.automation.misfire_policy is .RunLatest && is_missed_run(due_ms, now_ms.to_i64(), is_busy_tick)
+        if !advance_schedule_next(mut db, schedule, rec, due_ms, now_ms.to_i64(), input.automation.ends_at_ms, reanchor) {
             return "skipped"
         }
     }
@@ -72,10 +80,6 @@ pub fn execute_schedule_attempt(
     insert_p.set("run", run_rec)
     if db.exec_op_code("insert_schedule_run", move insert_p) is .Err(_) {
         return "failed"
-    }
-    if is_scheduled {
-        let reanchor = input.automation.misfire_policy is .RunLatest && is_missed_run(due_ms, now_ms.to_i64(), is_busy_tick)
-        advance_schedule_next(mut db, schedule, rec, due_ms, now_ms.to_i64(), input.automation.ends_at_ms, reanchor)
     }
 
     let deadline_ms: Option<u64> = match input.automation.max_runtime_ms {
@@ -124,7 +128,7 @@ priv fn advance_schedule_next(
     now_ms: i64,
     ends_at_ms: Option<i64>,
     reanchor: bool
-) needs { hostdb.Engine } {
+) -> bool needs { hostdb.Engine } {
     let sid = schedule.owned_at("id") ?? ""
     let next_res = if reanchor { rec.next_after(now_ms) } else { rec.advance(due_ms, now_ms) }
     let patch_body = hostdb.J.object()
@@ -151,7 +155,11 @@ priv fn advance_schedule_next(
     if schedule.get("updatedAt") is .Some(ua) { expected.set("updatedAt", ua.to_owned()) }
     patch.set("patch", move patch_body)
     patch.set("expected", move expected)
-    let _ = db.exec_op_code("patch_schedule_runtime", move patch)
+    match db.exec_op_code("patch_schedule_runtime", move patch) {
+        .Ok(.Bool(applied)) => applied,
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
 }
 
 priv fn record_skipped_run(
@@ -172,17 +180,23 @@ priv fn record_skipped_run(
     rec.set_text("status", "skipped")
     rec.set_text("scheduledFor", format_iso_ms(if due_ms > 0 { due_ms.to_u64() } else { now_ms }))
     rec.set_text("startedAt", now_iso)
-    rec.set_text("finishedAt", now_iso)
+    rec.set_text("completedAt", now_iso)
     let res_obj = hostdb.J.object()
     res_obj.set_text("stopReason", reason)
     res_obj.set("unread", .Bool(false))
     rec.set("result", move res_obj)
     let p = hostdb.J.object()
-    p.set("run", rec)
-    if db.exec_op_code("insert_schedule_run", move p) is .Ok(saved) {
+    p.set("run", rec.clone())
+    if db.exec_op_code("insert_schedule_run", move p) is .Ok(_) {
+        let q = hostdb.J.object()
+        q.set_text("id", run_id)
+        let run_doc = match db.exec_op_code("read_schedule_run", move q) {
+            .Ok(found) => if !found.is_null() { found } else { rec },
+            .Err(_) => rec,
+        }
         let ev = hostdb.J.object()
         ev.set_text("type", "schedule-run-updated")
-        ev.set("run", saved)
+        ev.set("run", run_doc)
         let _ = bus.publish("schedule-run-updated", ev.serde())
     }
 }

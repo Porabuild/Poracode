@@ -52,6 +52,19 @@ pub fn build_run_settlement(
     SettlementOutcome { payload, schedule_patch: .Some(patch), retry: .None }
 }
 
+priv fn load_schedule_run_for_event(
+    mut db: hostd_db.EmbeddedDb,
+    run_id: str,
+    fallback: hostdb.J
+) -> hostdb.J needs { hostdb.Engine } {
+    let q = hostdb.J.object()
+    q.set_text("id", run_id)
+    if db.exec_op_code("read_schedule_run", move q) is .Ok(found) && !found.is_null() {
+        return found
+    }
+    fallback.clone()
+}
+
 pub fn save_schedule_settlement(
     mut db: hostd_db.EmbeddedDb,
     mut bus: hostd_transport.EventBusData,
@@ -66,10 +79,11 @@ pub fn save_schedule_settlement(
         .Err((_, msg)) => .Err(msg),
     }
     match saved {
-        .Ok(run_doc) => {
+        .Ok(_) => {
             if outcome.schedule_patch is .Some(patch) {
                 let _ = db.exec_op_code("patch_schedule_runtime", patch)
             }
+            let run_doc = load_schedule_run_for_event(mut db, run_id, outcome.payload)
             let ev = hostdb.J.object()
             ev.set_text("type", "schedule-run-updated")
             ev.set("run", run_doc)
@@ -109,10 +123,11 @@ pub fn retry_unsaved_settlements(
             continue
         }
         match db.exec_op_code("update_schedule_run", item.payload.clone()) {
-            .Ok(run_doc) => {
+            .Ok(_) => {
                 if item.schedule_patch is .Some(patch) {
                     let _ = db.exec_op_code("patch_schedule_runtime", patch.clone())
                 }
+                let run_doc = load_schedule_run_for_event(mut db, item.run_id, item.payload)
                 let ev = hostdb.J.object()
                 ev.set_text("type", "schedule-run-updated")
                 ev.set("run", run_doc)

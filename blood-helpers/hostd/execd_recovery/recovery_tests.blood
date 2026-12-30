@@ -188,3 +188,70 @@ test "project_retired_threads updates DB and emits thread-state events" {
         std.sync.Shared.release_mutex(move db_shared)
     }
 }
+
+test "locked custody.sqlite3 allows reconnect when expected_store is bound" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live,
+        oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative,
+        hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostdb.custody.Files
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-execd-busy-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let lease = hostd_db.OwnerLease.acquire(root, "default", 1735689600000, 1001)?
+        let db_path = std.path.join(root, "state.sqlite")
+        let db = hostd_db.EmbeddedDb.open(db_path)?
+        let db_shared = std.sync.Shared.new_mutex(db)
+        let .Some(fence) = lease.acquire_data_fence() else {
+            db_shared.with_mutex { mut d => d.clean_shutdown() }
+            std.sync.Shared.release_mutex(move db_shared)
+            lease.release()
+            assert false
+            return
+        }
+        defer lease.release()
+        defer {
+            db_shared.with_mutex { mut d => d.clean_shutdown() }
+            std.sync.Shared.release_mutex(move db_shared)
+        }
+        defer fence.close()
+
+        let state_dir = std.path.join(root, "execd-state")
+        let first = ExecdClientConfig.new(state_dir)
+        defer first.release()
+        assert configure(mut first, db_shared, db_path, root, lease.custody(), fence.environment_write_permit(), .None).is_ok()
+        let store_id = oscrypto.uuid() ?? ""
+        let exec_id = oscrypto.uuid() ?? ""
+        let boot_id = oscrypto.uuid() ?? ""
+        let key_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        let ep = select_endpoint(state_dir, first.root_id, exec_id, .Some("/tmp"))
+        if first.recovery is .Some(j) {
+            assert j.bind_store(store_id).is_ok()
+            let wdb = hostdb.Db.open(hostd_db.normalize_lease_path(std.path.join(root, WRITER_FILE)), hostdb.READ_WRITE)?
+            defer wdb.close()
+            let _ = wdb.run(
+                "INSERT INTO executor_instances (executor_instance_id,root_id,authority_instance_id,root_epoch,highest_accepted_epoch,executor_store_id,highest_admitted_operation_seq,pid,boot_id,created_at,updated_at,pipe_endpoint,control_key,highest_minted_controller_incarnation,process_creation_time) VALUES (?1,?2,?3,?4,?4,?5,0,42,?6,1,1,?7,?8,1,'12345')",
+                [.Text(exec_id), .Text(first.root_id), .Text(first.authority_instance_id), .Int(first.root_epoch.to_i64()), .Text(store_id), .Text(boot_id), .Text(ep), .Text(key_hex)]
+            )?
+        } else {
+            assert false
+            return
+        }
+
+        // Create custody.sqlite3 and hold an EXCLUSIVE lock simulating a live execd process.
+        std.sys.Fs.make_dir_all(state_dir)?
+        let store_path = std.path.join(state_dir, STORE_FILE)
+        let locker = hostdb.Db.open(hostd_db.normalize_lease_path(store_path), hostdb.READ_WRITE)?
+        defer locker.close()
+        locker.batch("CREATE TABLE state(id INTEGER PRIMARY KEY, root_id TEXT, store_id TEXT, highest_epoch INTEGER); BEGIN EXCLUSIVE;")?
+
+        let second = ExecdClientConfig.new(state_dir)
+        defer second.release()
+        assert check_existing_store(store_path, first.root_id, first.root_epoch.to_i64(), .Some(store_id.clone())) == .Ok(true)
+        assert check_existing_store(store_path, first.root_id, first.root_epoch.to_i64(), .None).is_err()
+        assert configure(mut second, db_shared, db_path, root, lease.custody(), fence.environment_write_permit(), .Some("/tmp")).is_ok()
+        assert second.root_id == first.root_id && second.root_epoch > first.root_epoch
+        assert second.reconnect_endpoint == .Some(ep)
+        assert second.expected_identity.is_some()
+    }
+}

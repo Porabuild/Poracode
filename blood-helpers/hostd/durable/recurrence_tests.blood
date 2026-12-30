@@ -138,3 +138,24 @@ test "hourly_and_zoneless_weekly_use_host_local_time" {
         assert w1.next_after(rec_ms("2026-03-08T07:30:00Z")) == .Ok(.Some(rec_ms("2026-03-15T06:30:00Z")))
     }
 }
+
+test "posix_fallback_resolves_every_zone_and_handles_year_boundaries_and_pre_1970" {
+    let keys = hostd_generated.all_schedule_time_zone_keys()
+    assert keys.len() > 500
+    for name in keys {
+        let .Some(canon) = canonical_time_zone(name) else { assert false; return }
+        if canon == "UTC" { continue }
+        let .Some(spec) = posix_fallback_for_iana(canon) else { assert false; return }
+        assert TimeZone.from_posix(spec).is_some()
+    }
+    let .Some(ny) = TimeZone.from_posix("EST5EDT,M3.2.0,M11.1.0") else { assert false; return }
+    // Pre-1970 negative epoch (July 20 1969 is EDT = -14400s).
+    assert ny.offset_at_sec(-14182980) == -14400
+    // Dec 31 / Jan 1 boundary in northern hemisphere (EST = -18000s).
+    assert ny.offset_at_sec(rec_ms("2026-01-01T00:30:00Z") / 1000) == -18000
+    // Southern hemisphere DST spanning Dec 31 / Jan 1 (AEDT = +39600s, AEST = +36000s).
+    let .Some(syd) = TimeZone.from_posix("AEST-10AEDT,M10.1.0,M4.1.0/3") else { assert false; return }
+    assert syd.offset_at_sec(rec_ms("2025-12-31T23:30:00Z") / 1000) == 39600
+    assert syd.offset_at_sec(rec_ms("2026-01-01T00:30:00Z") / 1000) == 39600
+    assert syd.offset_at_sec(rec_ms("2026-07-01T00:00:00Z") / 1000) == 36000
+}

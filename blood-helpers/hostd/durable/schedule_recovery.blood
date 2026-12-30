@@ -14,15 +14,16 @@ pub fn recover_schedules(
         let .Some(sid) = sched.str_at("id") else { continue }
         let intr_p = hostdb.J.object()
         intr_p.set_text("scheduleId", sid)
-        intr_p.set_text("now", now_iso)
-        let _ = db.exec_op_code("interrupt_schedule_runs", move intr_p)
+        intr_p.set_text("completedAt", now_iso)
+        if db.exec_op_code("interrupt_schedule_runs", move intr_p) is .Err((_, msg)) {
+            return .Err(msg)
+        }
 
         let last_status = sched.str_at("lastStatus") ?? ""
-        let patch = hostdb.J.object()
-        patch.set_text("id", sid)
+        let patch_body = hostdb.J.object()
         let changed = false
         if last_status == "running" || last_status == "waiting-for-approval" {
-            patch.set_text("lastStatus", "interrupted")
+            patch_body.set_text("lastStatus", "interrupted")
             changed = true
         }
         let enabled = sched.bool_at("enabled") ?? false
@@ -42,8 +43,8 @@ pub fn recover_schedules(
                 .Some(due_ms) => {
                     // Preserve due missed runs for misfire policy and future anchored intervals.
                     if ends_at is .Some(ea) && due_ms > ea {
-                        patch.set("enabled", .Bool(false))
-                        patch.set("nextRunAt", .Null)
+                        patch_body.set("enabled", .Bool(false))
+                        patch_body.set("nextRunAt", .Null)
                         changed = true
                     }
                 },
@@ -52,22 +53,22 @@ pub fn recover_schedules(
                         .Ok(rec) => match rec.next_after(now_ms.to_i64()) {
                             .Ok(.Some(next_ms)) => {
                                 if ends_at is .Some(ea) && next_ms > ea {
-                                    patch.set("enabled", .Bool(false))
-                                    patch.set("nextRunAt", .Null)
+                                    patch_body.set("enabled", .Bool(false))
+                                    patch_body.set("nextRunAt", .Null)
                                 } else {
-                                    patch.set_text("nextRunAt", format_iso_ms(next_ms.to_u64()))
+                                    patch_body.set_text("nextRunAt", format_iso_ms(next_ms.to_u64()))
                                 }
                                 changed = true
                             },
                             _ => {
-                                patch.set("enabled", .Bool(false))
-                                patch.set("nextRunAt", .Null)
+                                patch_body.set("enabled", .Bool(false))
+                                patch_body.set("nextRunAt", .Null)
                                 changed = true
                             },
                         },
                         .Err(_) => {
-                            patch.set("enabled", .Bool(false))
-                            patch.set("nextRunAt", .Null)
+                            patch_body.set("enabled", .Bool(false))
+                            patch_body.set("nextRunAt", .Null)
                             changed = true
                         },
                     }
@@ -75,8 +76,13 @@ pub fn recover_schedules(
             }
         }
         if changed {
-            patch.set_text("updatedAt", now_iso)
-            let _ = db.exec_op_code("patch_schedule_runtime", move patch)
+            patch_body.set_text("updatedAt", now_iso)
+            let req = hostdb.J.object()
+            req.set_text("id", sid)
+            req.set("patch", move patch_body)
+            if db.exec_op_code("patch_schedule_runtime", move req) is .Err((_, msg)) {
+                return .Err(msg)
+            }
         }
     }
     .Ok(())

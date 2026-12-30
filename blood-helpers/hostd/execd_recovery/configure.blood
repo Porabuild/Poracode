@@ -39,8 +39,12 @@ priv fn check_existing_store(
         "SELECT root_id,store_id,highest_epoch FROM state WHERE id=1",
         []
     ) catch {
-        // Handled via raw busy check below.
-        _ => return .Err(CONFLICT)
+        hostdb.Fault { code, message } => {
+            if is_sqlite_busy(code, message) && expected_store.is_some() {
+                return .Ok(true)
+            }
+            return .Err(CONFLICT)
+        }
     }
     defer rows.end()
     let step_res = try rows.next()
