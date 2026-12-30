@@ -70,7 +70,7 @@ def workspace(directory):
             raise ValueError("unexpected symlink in source")
         shutil.copytree(source, directory / folder, ignore=shutil.ignore_patterns("__pycache__"))
     (directory / "workspace.blood").write_text(
-        'Workspace { toolchain: "0.0.25", members: ["common", "process", "computer-use-helper"] }\n'
+        'Workspace { toolchain: "0.0.28", members: ["common", "process", "computer-use-helper"] }\n'
     )
     shutil.copyfile(HELPERS / "package.lock", directory / "package.lock")
     return directory / "computer-use-helper"

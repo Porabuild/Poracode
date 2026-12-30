@@ -1,6 +1,6 @@
 # The search environment of Clang is removed
 
-- **Upstream:** `anomalyco/blood@v0.0.25`
+- **Upstream:** `anomalyco/blood@v0.0.28`
 - **Platforms:** Linux (musl)
 - **State:** Seen with 0.0.23; not retested without the wrapper on 0.0.25. On `0.0.28`, `LIBRARY_PATH` now passes through, while `CPATH`/search-env stripping remains tracked.
 - **Tracking:** [#10651](https://github.com/anomalyco/blood/issues/10651) (open duplicate; `LIBRARY_PATH` now passes through in `0.0.28`, `CPATH`/search-env still tracked)

@@ -9,6 +9,6 @@ Package {
     ffi: Ffi {
         symbols: ["pc_hook_connect", "pc_hook_send", "pc_hook_recv", "pc_hook_close", "pc_hook_program"]
         common: Link { c_sources: ["loopback.c"] }
-        windows: Link { libs: ["ws2_32"] }
+        windows: Link { libs: ["ws2_32"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
     }
 }

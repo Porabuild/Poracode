@@ -1,6 +1,6 @@
 # Windows rejects a layer using directory descriptors
 
-- **Upstream** `anomalyco/blood@v0.0.25`
+- **Upstream** `anomalyco/blood@v0.0.28`
 - **Platform** Windows x64, reproduced by cross-compilation on macOS
 - **State** Reproduced on 0.0.25 and 0.0.28 (on `0.0.28`, now also fails in `main` and `DirFd.list_dir`)
 - **Tracking** [#8822](https://github.com/anomalyco/blood/issues/8822) (open duplicate; `0.0.28` update: [comment](https://github.com/anomalyco/blood/issues/8822#issuecomment-8235226644))

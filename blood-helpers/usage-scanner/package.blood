@@ -3,4 +3,7 @@ Package {
     entry: "usage_scanner.main"
     deps: [Dep { name: "wire", caps: [] }]
     caps: [.Stdio, .Env, .Fs, .Process, .Random, .Scheduler]
+    ffi: Ffi {
+        windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+    }
 }

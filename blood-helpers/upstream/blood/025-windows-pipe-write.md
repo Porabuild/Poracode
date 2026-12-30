@@ -1,6 +1,6 @@
 # A Windows pipe write can stall the supervisor
 
-- **Upstream** `anomalyco/blood@v0.0.25`
+- **Upstream** `anomalyco/blood@v0.0.28`
 - **Platform** Windows
 - **State** Confirmed in the 0.0.25 and 0.0.28 implementation. The reproduction type-checks on macOS and requires a Windows runner to execute.
 - **Tracking** [#13176](https://github.com/anomalyco/blood/issues/13176) (filed under `SDSLeon`, confirmed on `0.0.28`)

@@ -1,6 +1,6 @@
 # Linux watcher calls discard errno
 
-- **Upstream** `anomalyco/blood@v0.0.25`
+- **Upstream** `anomalyco/blood@v0.0.28`
 - **Platform** Linux
 - **State** Confirmed in the 0.0.25 and 0.0.28 standard library source. The live Linux reproduction awaits CI.
 - **Tracking** [#13198](https://github.com/anomalyco/blood/issues/13198) (filed under `SDSLeon`, confirmed on `0.0.28`)
