@@ -18341,9 +18341,10 @@
       "subsystem": "native_supervisor",
       "source": "native/hostd/src/native_supervisor/browser_mcp.rs:148",
       "name": "rejects_nonlocal_urls_and_header_injection",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "mutation_verified",
+      "mappedTest": "blood-helpers/hostd/supervisor_host/workspace/workspace_tests.blood::browser_mcp_url_crlf_and_grant_verification",
+      "mutationVerified": true,
+      "evidence": "M5_browser_mcp_loopback killed"
     },
     {
       "id": "test:unit:src/native_supervisor/browser_mcp.rs:grant_is_scoped_and_closed_on_drop",
@@ -18483,9 +18484,10 @@
       "subsystem": "native_supervisor",
       "source": "native/hostd/src/native_supervisor/crossagent_compact.rs:236",
       "name": "only_a_complete_report_that_ends_the_output_counts",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "mutation_verified",
+      "mappedTest": "blood-helpers/hostd/supervisor_host/crossagent/crossagent_tests.blood::compact_result_duplicate_keys_and_continue_gate",
+      "mutationVerified": true,
+      "evidence": "M1_compact_dup_key killed"
     },
     {
       "id": "test:unit:src/native_supervisor/crossagent_compact.rs:a_failed_check_or_important_finding_stops_dependent_work",
@@ -18493,9 +18495,10 @@
       "subsystem": "native_supervisor",
       "source": "native/hostd/src/native_supervisor/crossagent_compact.rs:261",
       "name": "a_failed_check_or_important_finding_stops_dependent_work",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "mutation_verified",
+      "mappedTest": "blood-helpers/hostd/supervisor_host/crossagent/crossagent_tests.blood::compact_result_duplicate_keys_and_continue_gate",
+      "mutationVerified": true,
+      "evidence": "M2_compact_important_gate killed"
     },
     {
       "id": "test:unit:src/native_supervisor/crossagent_crew/brief.rs:a_running_lead_hears_of_each_change_to_its_crew_once",
@@ -23163,7 +23166,7 @@
       "subsystem": "native_supervisor",
       "source": "native/hostd/src/native_supervisor/git_admission.rs:543",
       "name": "classifies_git_subcommands_and_worktrees",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -23183,9 +23186,10 @@
       "subsystem": "native_supervisor",
       "source": "native/hostd/src/native_supervisor/git_admission.rs:621",
       "name": "refuses_queue_full_and_wait_timeout",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "mutation_verified",
+      "mappedTest": "blood-helpers/hostd/supervisor_host/workspace/workspace_tests.blood::git_admission_classification_queue_and_workspace_guards",
+      "mutationVerified": true,
+      "evidence": "M6_git_admission_queue_full killed"
     },
     {
       "id": "test:unit:src/native_supervisor/git_admission.rs:enforces_fifo_order_when_queued_permits_drain",

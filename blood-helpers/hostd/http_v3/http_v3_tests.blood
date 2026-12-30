@@ -75,6 +75,14 @@ test "environment descriptor reports protocol version 17 and desktopId" {
     }, true, 1002)
     assert bnd_proj.status == 200
     assert std.text.from_utf8_lossy(bnd_proj.body).contains("\"reads\":\"bounded-v1\"")
+    let v17_hdrs = hdrs.clone()
+    v17_hdrs.insert(REMOTE_PROTOCOL_VERSION_HEADER.clone(), "${hostd_core.REMOTE_PROTOCOL_VERSION}")
+    let bare_v17 = route_request(ctx, hostd_transport.HttpRequest {
+        method: "GET", target: "/api/projects", path: "/api/projects", query: "",
+        version: "HTTP/1.1", headers: v17_hdrs, body: [], keep_alive: true,
+    }, true, 1002)
+    assert bare_v17.status == 400
+    assert std.text.from_utf8_lossy(bare_v17.body).contains("GET /api/projects requires reads=bounded-v1.")
 
     // Missing x-poracode-protocol-version on v3 writer route returns 409.
     let no_proto = route_request(ctx, hostd_transport.HttpRequest {

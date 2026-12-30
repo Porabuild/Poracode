@@ -1,0 +1,209 @@
+namespace supervisor_host_workspace
+
+// Mirrors native_supervisor/git_admission.rs (B7 GitProcessAdmissionScheduler):
+// bounded pools (short=8, long=2, checkout=2), FIFO queue (max 64), typed
+// refusals, and per-environment active/queued counters.
+pub const GIT_ADMISSION_QUEUE_FULL_CODE: str = "git_admission_queue_full"
+pub const GIT_ADMISSION_WAIT_TIMEOUT_CODE: str = "git_admission_wait_timeout"
+pub const GIT_ADMISSION_CANCELLED_CODE: str = "git_admission_cancelled"
+
+pub const DEFAULT_SHORT_PERMITS: u64 = 8
+pub const DEFAULT_LONG_PERMITS: u64 = 2
+pub const DEFAULT_CHECKOUT_PERMITS: u64 = 2
+pub const DEFAULT_MAX_QUEUED_ENTRIES: u64 = 64
+pub const DEFAULT_ADMISSION_WAIT_TIMEOUT_MS: u64 = 10000
+pub const DEFAULT_CHECKOUT_WAIT_TIMEOUT_MS: u64 = 60000
+
+@derive(Copy, Eq)
+pub enum GitProcessClass {
+    Short
+    Long
+    Checkout
+}
+
+pub fn GitProcessClass.as_str(cls: GitProcessClass) -> str {
+    match cls {
+        .Short => "short",
+        .Long => "long",
+        .Checkout => "checkout",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum GitProcessEnvironment {
+    Posix
+    Windows
+    Wsl
+}
+
+pub fn GitProcessEnvironment.from_kind(kind: str) -> GitProcessEnvironment {
+    match kind {
+        "windows" => .Windows,
+        "wsl" => .Wsl,
+        _ => .Posix,
+    }
+}
+
+@derive(Copy)
+pub struct GitAdmissionPolicy {
+    pub short_permits: u64 = DEFAULT_SHORT_PERMITS
+    pub long_permits: u64 = DEFAULT_LONG_PERMITS
+    pub checkout_permits: u64 = DEFAULT_CHECKOUT_PERMITS
+    pub max_queued_entries: u64 = DEFAULT_MAX_QUEUED_ENTRIES
+    pub admission_wait_timeout_ms: u64 = DEFAULT_ADMISSION_WAIT_TIMEOUT_MS
+    pub checkout_wait_timeout_ms: u64 = DEFAULT_CHECKOUT_WAIT_TIMEOUT_MS
+}
+
+priv fn first_subcommand_index(args: Vec<str>, start: u64) -> Option<(str, u64)> {
+    for i in start..args.len() {
+        if !args[i].starts_with("-") {
+            return .Some((args[i].clone(), i + 1))
+        }
+    }
+    .None
+}
+
+pub fn first_git_subcommand_token(args: Vec<str>) -> Option<str> {
+    let (tok, _) = first_subcommand_index(args, 0)?
+    .Some(tok)
+}
+
+pub fn classify_git_process(args: Vec<str>) -> GitProcessClass {
+    let .Some((sub, next)) = first_subcommand_index(args, 0) else {
+        return .Short
+    }
+    if sub == "worktree" {
+        return match first_subcommand_index(args, next) {
+            .Some(("add", _)) => .Checkout,
+            .Some(("remove", _)) | .Some(("prune", _)) => .Long,
+            _ => .Short,
+        }
+    }
+    match sub {
+        "clone" | "fetch" | "pull" | "push" | "ls-remote" | "commit" |
+        "merge" | "rebase" | "revert" | "cherry-pick" | "am" | "stash" => .Long,
+        _ => .Short,
+    }
+}
+
+pub fn is_git_admission_error(msg: str) -> bool {
+    msg.starts_with("git_admission_queue_full:")
+        || msg.starts_with("git_admission_wait_timeout:")
+        || msg.starts_with("git_admission_cancelled:")
+}
+
+@derive(Copy)
+pub struct GitPoolState {
+    pub limit: u64
+    pub active: u64 = 0
+    pub queued: u64 = 0
+    pub max_active: u64 = 0
+}
+
+pub struct GitAdmissionScheduler {
+    pub policy: GitAdmissionPolicy
+    pub short_pool: GitPoolState
+    pub long_pool: GitPoolState
+    pub checkout_pool: GitPoolState
+    pub posix_active: u64 = 0
+    pub windows_active: u64 = 0
+    pub wsl_active: u64 = 0
+}
+
+pub fn GitAdmissionScheduler.new(policy: GitAdmissionPolicy) -> GitAdmissionScheduler {
+    GitAdmissionScheduler {
+        policy,
+        short_pool: GitPoolState { limit: std.num.max(1u64, policy.short_permits) },
+        long_pool: GitPoolState { limit: std.num.max(1u64, policy.long_permits) },
+        checkout_pool: GitPoolState { limit: std.num.max(1u64, policy.checkout_permits) },
+    }
+}
+
+pub fn GitAdmissionScheduler.try_acquire(
+    mut sched: GitAdmissionScheduler,
+    cls: GitProcessClass,
+    env: GitProcessEnvironment
+) -> Result<(), str> {
+    let total_queued = sched.short_pool.queued + sched.long_pool.queued + sched.checkout_pool.queued
+    match cls {
+        .Short => {
+            if sched.short_pool.active < sched.short_pool.limit {
+                sched.short_pool.active += 1
+                if sched.short_pool.active > sched.short_pool.max_active {
+                    sched.short_pool.max_active = sched.short_pool.active
+                }
+            } else if total_queued >= sched.policy.max_queued_entries {
+                return .Err("$GIT_ADMISSION_QUEUE_FULL_CODE: short pool queue full")
+            } else {
+                sched.short_pool.queued += 1
+                return .Err("$GIT_ADMISSION_WAIT_TIMEOUT_CODE: short pool saturated")
+            }
+        },
+        .Long => {
+            if sched.long_pool.active < sched.long_pool.limit {
+                sched.long_pool.active += 1
+                if sched.long_pool.active > sched.long_pool.max_active {
+                    sched.long_pool.max_active = sched.long_pool.active
+                }
+            } else if total_queued >= sched.policy.max_queued_entries {
+                return .Err("$GIT_ADMISSION_QUEUE_FULL_CODE: long pool queue full")
+            } else {
+                sched.long_pool.queued += 1
+                return .Err("$GIT_ADMISSION_WAIT_TIMEOUT_CODE: long pool saturated")
+            }
+        },
+        .Checkout => {
+            if sched.checkout_pool.active < sched.checkout_pool.limit {
+                sched.checkout_pool.active += 1
+                if sched.checkout_pool.active > sched.checkout_pool.max_active {
+                    sched.checkout_pool.max_active = sched.checkout_pool.active
+                }
+            } else if total_queued >= sched.policy.max_queued_entries {
+                return .Err("$GIT_ADMISSION_QUEUE_FULL_CODE: checkout pool queue full")
+            } else {
+                sched.checkout_pool.queued += 1
+                return .Err("$GIT_ADMISSION_WAIT_TIMEOUT_CODE: checkout pool saturated")
+            }
+        },
+    }
+    match env {
+        .Posix => { sched.posix_active += 1 },
+        .Windows => { sched.windows_active += 1 },
+        .Wsl => { sched.wsl_active += 1 },
+    }
+    .Ok(())
+}
+
+pub fn GitAdmissionScheduler.release(
+    mut sched: GitAdmissionScheduler,
+    cls: GitProcessClass,
+    env: GitProcessEnvironment
+) {
+    match cls {
+        .Short => { sched.short_pool.active = sched.short_pool.active.saturating_sub(1) },
+        .Long => { sched.long_pool.active = sched.long_pool.active.saturating_sub(1) },
+        .Checkout => { sched.checkout_pool.active = sched.checkout_pool.active.saturating_sub(1) },
+    }
+    match env {
+        .Posix => { sched.posix_active = sched.posix_active.saturating_sub(1) },
+        .Windows => { sched.windows_active = sched.windows_active.saturating_sub(1) },
+        .Wsl => { sched.wsl_active = sched.wsl_active.saturating_sub(1) },
+    }
+}
+
+pub fn GitAdmissionScheduler.diagnostics_json(sched: GitAdmissionScheduler) -> hostdb.J {
+    let out = hostdb.J.object()
+    for (name, pool) in [
+        ("short", sched.short_pool),
+        ("long", sched.long_pool),
+        ("checkout", sched.checkout_pool),
+    ] {
+        let obj = hostdb.J.object()
+        obj.set("limit", .Int(pool.limit.to_i64()))
+        obj.set("active", .Int(pool.active.to_i64()))
+        obj.set("queued", .Int(pool.queued.to_i64()))
+        obj.set("maxActive", .Int(pool.max_active.to_i64()))
+        out.set(name, move obj)
+    }
+    out
+}

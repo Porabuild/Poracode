@@ -1,0 +1,88 @@
+namespace supervisor_host_crossagent
+
+// Mirrors native_supervisor/crossagent_instructions.rs: fixed 4096 UTF-16 unit
+// instruction budget with line/word boundary clipping.
+pub const INSTRUCTIONS_MAX_UNITS: u64 = 4096
+priv const TRUNCATED_NOTICE: str = "[Routing guide truncated.]"
+priv const AUTHORIZATION: str = "Delegate only after the user's explicit request in this thread; authorization persists."
+priv const IN_CHAT_ONLY: str = "By default, keep subagents in this chat via spawn_agent/run_workflow; use poracode.create_thread only if asked for separate threads. If an agent or model is unavailable, ask before substituting or opening threads."
+priv const CORE_SKILL: str = "Before first delegation, load the subagent-delegation skill by name once using its known path or ID."
+priv const TOOL_SETUP: str = "Resolve crossagents-qualified tool names and only needed schemas together. Reuse loaded instructions and batch independent setup. Known selections can spawn directly; use get_agent for missing model details and list_agents only when the provider is unknown."
+priv const CREW_POINTER: str = "If this thread has a crew, crew_instructions returns the current roster and delegation rules; call it before delegating."
+
+priv fn cut_at_boundary(guide: str, budget: u64) -> str {
+    let used: u64 = 0
+    let end = guide.len()
+    let i: u64 = 0
+    while i < guide.len() {
+        let b = guide.byte(i)
+        let (char_len, units): (u64, u64) = if b < 128 { (1, 1) }
+            else if (b & 224) == 192 { (2, 1) }
+            else if (b & 240) == 224 { (3, 1) }
+            else { (4, 2) }
+        if used + units > budget {
+            end = i
+            break
+        }
+        used += units
+        i += char_len
+    }
+    let head = guide[0..end].clone()
+    let last_nl: Option<u64> = .None
+    let last_sp: Option<u64> = .None
+    for j in 0..head.len() {
+        let b = head.byte(j)
+        if b == 10 || b == 13 { last_nl = .Some(j) }
+        else if b == 32 || b == 9 { last_sp = .Some(j) }
+    }
+    let boundary = match last_nl {
+        .Some(pos) => pos,
+        .None => last_sp ?? 0,
+    }
+    let cut = head[0..boundary].clone()
+    let stop = cut.len()
+    while stop > 0 && std.text.is_ascii_space(cut.byte(stop - 1)) { stop -= 1 }
+    cut[0..stop].clone()
+}
+
+pub fn build_crossagent_instructions(
+    crew: Option<Crew>,
+    crew_tool: bool,
+    routing_guide: Option<str>
+) -> str {
+    let parts: Vec<str> = [AUTHORIZATION.clone(), IN_CHAT_ONLY.clone()]
+    if crew.is_none() { parts.push(CORE_SKILL.clone()) }
+    parts.push(TOOL_SETUP.clone())
+    if crew.is_none() && crew_tool { parts.push(CREW_POINTER.clone()) }
+    let base = std.text.join(parts, " ")
+    let base_units = hostd_core.utf16_len(base)
+    let text = match crew {
+        .Some(c) => {
+            let brief = c.brief(INSTRUCTIONS_MAX_UNITS.saturating_sub(base_units + 2))
+            if brief.is_empty() { base.clone() } else { "$base\n\n$brief" }
+        },
+        .None => base.clone(),
+    }
+    let .Some(raw_guide) = routing_guide else { return text }
+    let guide = supervisor_host_core.trim_ascii_str(raw_guide)
+    if guide.is_empty() { return text }
+    let available = INSTRUCTIONS_MAX_UNITS.saturating_sub(hostd_core.utf16_len(text) + 2)
+    if hostd_core.utf16_len(guide) <= available {
+        return "$text\n\n$guide"
+    }
+    let notice_units = hostd_core.utf16_len(TRUNCATED_NOTICE)
+    if available < notice_units {
+        if crew is .Some(c) {
+            let shrunk_budget = INSTRUCTIONS_MAX_UNITS.saturating_sub(base_units + notice_units + 4)
+            let brief = c.brief(shrunk_budget)
+            text = if brief.is_empty() { base.clone() } else { "$base\n\n$brief" }
+            available = INSTRUCTIONS_MAX_UNITS.saturating_sub(hostd_core.utf16_len(text) + 2)
+        }
+    }
+    let prefix = cut_at_boundary(guide, available.saturating_sub(notice_units + 1))
+    if prefix.is_empty() {
+        "$text\n\n$TRUNCATED_NOTICE"
+    } else {
+        "$text\n\n$prefix\n$TRUNCATED_NOTICE"
+    }
+}

@@ -182,25 +182,22 @@ pub fn handle_snapshot(ctx: ServerContext, req: hostd_transport.HttpRequest, now
 pub fn handle_project_list(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
     needs { hostdb.Engine, oscrypto.Native } {
     if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
-    if req.query_param("reads") is .Some(reads) {
-        if reads != REMOTE_BOUNDED_READS {
-            if req.header(REMOTE_PROTOCOL_VERSION_HEADER).is_some() {
-                return hostd_transport.error_response(400, "invalid_bounded_read", "reads must be \"bounded-v1\" when present.", req.keep_alive)
-            }
-        } else {
-            let neg = hostdb.J.object()
-            neg.set("caps", resolve_catalog_caps(req))
-            neg.set_text("mode", req.query_param("mode") ?? "page")
-            neg.set("projectLimit", .Int(req_query_i64(req, "projectLimit") ?? 50))
-            let params = hostdb.J.object()
-            params.set("negotiation", move neg)
-            if req.query_param("cursor") is .Some(c) { params.set_text("cursor", c) } else { params.set("cursor", .Null) }
-            let res = ctx.db.with_mutex { mut db => db.exec_op_code("read_catalog_project_page", move params) }
-            return match res {
-                .Ok(val) => map_catalog_read_result(val, false, now_ms, req.keep_alive),
-                .Err((code, msg)) => hostd_transport.error_response(400, code, msg, req.keep_alive)
-            }
+    if req.query_param("reads") is .Some(reads) && reads == REMOTE_BOUNDED_READS {
+        let neg = hostdb.J.object()
+        neg.set("caps", resolve_catalog_caps(req))
+        neg.set_text("mode", req.query_param("mode") ?? "page")
+        neg.set("projectLimit", .Int(req_query_i64(req, "projectLimit") ?? 50))
+        let params = hostdb.J.object()
+        params.set("negotiation", move neg)
+        if req.query_param("cursor") is .Some(c) { params.set_text("cursor", c) } else { params.set("cursor", .Null) }
+        let res = ctx.db.with_mutex { mut db => db.exec_op_code("read_catalog_project_page", move params) }
+        return match res {
+            .Ok(val) => map_catalog_read_result(val, false, now_ms, req.keep_alive),
+            .Err((code, msg)) => hostd_transport.error_response(400, code, msg, req.keep_alive)
         }
+    }
+    if req.header(REMOTE_PROTOCOL_VERSION_HEADER).is_some() {
+        return hostd_transport.error_response(400, "invalid_bounded_read", "GET /api/projects requires reads=bounded-v1.", req.keep_alive)
     }
     let res = ctx.db.with_mutex { mut db => db.exec_op_code("read_projects", hostdb.J.object()) }
     match res {

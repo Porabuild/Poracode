@@ -1,0 +1,117 @@
+namespace supervisor_host_workspace
+
+test "browser_mcp_url_crlf_and_grant_verification" {
+    let tok = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    assert(parse_loopback_browser_port("http://127.0.0.1:1234") is .Ok(1234))
+    assert(parse_loopback_browser_port("https://127.0.0.1:1234") is .Err(_))
+    assert(parse_loopback_browser_port("http://localhost:1234") is .Err(_))
+    assert(parse_loopback_browser_port("http://127.0.0.1:1234/path") is .Err(_))
+    assert(parse_loopback_browser_port("http://127.0.0.1:0") is .Err(_))
+    assert(build_browser_grant_request(BrowserGrantRequest {
+        name: "browser", base_url: "http://127.0.0.1:1234", host_token: "host\r\nX: 1",
+        thread_id: "t1", grant_token_hex: tok.clone(),
+    }) is .Err(_))
+    assert(build_browser_grant_request(BrowserGrantRequest {
+        name: "other", base_url: "http://127.0.0.1:1234", host_token: "host",
+        thread_id: "t1", grant_token_hex: tok.clone(),
+    }) is .Err(_))
+
+    let .Ok((port, req)) = build_browser_grant_request(BrowserGrantRequest {
+        name: "chrome", base_url: "http://127.0.0.1:4321", host_token: "host-secret",
+        thread_id: "t1", title: .Some("My task"), disabled_tools: ["click"], grant_token_hex: tok,
+    }) else {
+        assert(false); return
+    }
+    assert(port == 4321 && req.contains("X-Poracode-Session-Scope: 1\r\n") && req.contains("\"disabledTools\":[\"click\"]"))
+    assert(verify_browser_grant_response("HTTP/1.1 200 OK\r\nX-Poracode-Session-Grant: 1\r\nContent-Length: 0\r\n\r\n") is .Ok(()))
+    assert(verify_browser_grant_response("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n") is .Err(_))
+    assert(verify_browser_grant_response("HTTP/1.1 200 OK\r\nX-Poracode-Session-Grant: 1\r\nX-Poracode-Session-Grant: 1\r\n\r\n") is .Err(_))
+}
+
+test "hook_plugins_shell_escaping_and_detection_semver" {
+    let .Ok(posix) = build_hook_lines("/tmp/it's/poracode-hook", false) else { assert(false); return }
+    assert(posix.bash == "'/tmp/it'\\''s/poracode-hook'")
+    assert(posix.powershell.is_none())
+    let .Ok(win) = build_hook_lines("C:\\it's\\poracode-hook.exe", true) else { assert(false); return }
+    assert(win.powershell == .Some("& 'C:\\it''s\\poracode-hook.exe'"))
+    assert(hook_staged_dir("/data", "sample") == "/data/agent-plugins/sample")
+    assert(hook_binary_name(false) == "poracode-hook" && hook_binary_name(true) == "poracode-hook.exe")
+
+    assert(extract_semver_like("tool version v2.4.1-beta.1 (build 9)") == .Some("2.4.1-beta.1"))
+    assert(extract_semver_like("no version here").is_none())
+    let ok_cache = hostdb.parse_json("{\"version\":2}") catch { hostdb.Unreadable { .. } => { assert(false); return } }
+    assert(validate_status_cache_version(ok_cache) is .Ok(2))
+    let future_cache = hostdb.parse_json("{\"version\":999}") catch { hostdb.Unreadable { .. } => { assert(false); return } }
+    assert(validate_status_cache_version(future_cache) is .Err(_))
+}
+
+test "generation_timeouts_and_admission_limits" {
+    assert(handles_generation_method("generateTitle"))
+    assert(!handles_generation_method("unknownMethod"))
+    assert(model_run_timeout_ms("generateTitle") == .Some(30000))
+    assert(model_run_timeout_ms("extractContext") == .Some(240000))
+    assert(model_run_timeout_ms("judgeExperimentSnapshot") == .Some(300000))
+    assert(model_run_timeout_ms("cancelExtractContext").is_none())
+
+    let doc = hostdb.parse_json("{\"hostResourceAdmission\":{\"maxActiveGenerationHelpers\":3}}") catch {
+        hostdb.Unreadable { .. } => { assert(false); return }
+    }
+    assert(read_admission_limit(doc, "maxActiveGenerationHelpers") is .Ok(3))
+    let bad = hostdb.parse_json("{\"hostResourceAdmission\":{\"maxActiveAgentSessions\":\"bad\"}}") catch {
+        hostdb.Unreadable { .. } => { assert(false); return }
+    }
+    assert(read_admission_limit(bad, "maxActiveAgentSessions") is .Err(_))
+}
+
+test "git_admission_classification_queue_and_workspace_guards" {
+    assert(classify_git_process(["status", "-s"]) == .Short)
+    assert(classify_git_process(["--no-pager", "fetch", "origin"]) == .Long)
+    assert(classify_git_process(["-c", "a=b", "fetch", "origin"]) == .Short)
+    assert(classify_git_process(["worktree", "add", "/tmp/w"]) == .Checkout)
+    assert(classify_git_process(["worktree", "remove", "/tmp/w"]) == .Long)
+    assert(first_git_subcommand_token(["-C", "/repo", "diff"]) == .Some("/repo"))
+
+    let sched = GitAdmissionScheduler.new(GitAdmissionPolicy {
+        short_permits: 1,
+        long_permits: 1,
+        checkout_permits: 1,
+        max_queued_entries: 1,
+    })
+    assert(sched.try_acquire(.Long, .Posix) is .Ok(()))
+    let sat = sched.try_acquire(.Long, .Posix)
+    assert(sat is .Err(msg) && is_git_admission_error(msg) && msg.starts_with("git_admission_wait_timeout:"))
+    let full = sched.try_acquire(.Long, .Posix)
+    assert(full is .Err(msg) && is_git_admission_error(msg) && msg.starts_with("git_admission_queue_full:"))
+    sched.release(.Long, .Posix)
+    assert(sched.posix_active == 0)
+    assert(sched.diagnostics_json().copy_at("long").unsigned_at("maxActive") == .Some(1))
+
+    assert(is_binary_bytes([1u8, 0u8, 2u8]))
+    assert(!is_binary_bytes([65u8, 66u8, 67u8]))
+    assert(strip_utf8_bom([239u8, 187u8, 191u8, 65u8]).len() == 1)
+    assert(validate_git_ref_name("refs/heads/feat") is .Ok(()))
+    assert(validate_git_ref_name("refs/../bad") is .Err(_))
+    assert(validate_git_ref_name("branch.lock") is .Err(_))
+    assert(redact_git_error("fatal: https://user:secret@example.com/org/repo.git failed") == "fatal: https://[redacted]@example.com/org/repo.git failed")
+}
+
+test "hex_voice_assets_and_wav_16khz_validation" {
+    let .Some(asset) = hex_asset_for_platform("darwin", "arm64") else { assert(false); return }
+    assert(asset.filename == "hex-3.4.0-macos-arm64.zip" && asset.archive && asset.sha256.len() == 64)
+    assert(hex_asset_for_platform("unknown", "x64").is_none())
+    assert(hex_executable_relative_path("win32") == "hex.exe")
+    assert(hex_executable_relative_path("linux") == "hex")
+
+    let wav = Vec.filled<u8>(44, 0)
+    wav[0] = 82; wav[1] = 73; wav[2] = 70; wav[3] = 70
+    wav[8] = 87; wav[9] = 65; wav[10] = 86; wav[11] = 69
+    wav[12] = 102; wav[13] = 109; wav[14] = 116; wav[15] = 32
+    // PCM format = 1, mono = 1, sampleRate = 16000 (0x3e80), bits = 16
+    wav[20] = 1
+    wav[22] = 1
+    wav[24] = 128; wav[25] = 62
+    wav[34] = 16
+    assert(is_valid_wav_16khz(wav.view_of()))
+    wav[22] = 2
+    assert(!is_valid_wav_16khz(wav.view_of()))
+}
