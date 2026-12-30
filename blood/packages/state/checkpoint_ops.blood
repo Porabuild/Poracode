@@ -1,0 +1,242 @@
+/// Host-owned file checkpoint & provider revert anchor procedure operations
+/// (`createFileCheckpoint`, `finalizeFileCheckpoint`, `listFileCheckpoints`,
+/// `restoreFileCheckpoint`, `createRevertAnchor`, `restoreToRevertAnchor`).
+/// Mounted on `CheckpointRevert` and reconciled on every frame tick with zero
+/// steady-state allocations while idle.
+namespace state
+
+@derive(Copy, Eq)
+pub enum CheckpointOpKind {
+    Idle
+    CreateCheckpoint
+    FinalizeCheckpoint
+    ListCheckpoints
+    RestoreCheckpoint
+    CreateAnchor
+    RestoreAnchor
+}
+
+pub struct RevertAnchor {
+    pub version: u64 = 1
+    pub data_json: str = "{}"
+}
+
+pub struct CheckpointFinalizeInput {
+    pub thread_id: str
+    pub checkpoint_item_id: str
+    pub base_checkpoint_item_id: str
+    pub project_location: str
+}
+
+priv struct CheckpointOpMeta {
+    kind: CheckpointOpKind
+    op: str
+    thread_id: str
+    item_id: str
+}
+
+pub struct CheckpointOps {
+    pub kind: CheckpointOpKind = .Idle
+    pub token: u64 = 0
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub nonce: str = ""
+    pub endpoint: str = ""
+    pub thread: str = ""
+    pub target_item: str = ""
+    pub last_checkpoint: Option<protocol.Checkpoint> = .None
+    pub last_turn: Option<protocol.Checkpoint> = .None
+    pub listed: Option<protocol.Checkpoints> = .None
+    pub restored_item: str = ""
+    pub anchor: Option<RevertAnchor> = .None
+    pub restored_anchor: bool = false
+    pub error: str = ""
+    pub revision: u64 = 0
+}
+
+pub fn CheckpointOps.new() -> CheckpointOps { CheckpointOps {} }
+
+pub fn CheckpointOps.busy(ops: CheckpointOps) -> bool { ops.token != 0 }
+
+priv fn ck_ops_fence_matches(ops: CheckpointOps, c: Connection) -> bool {
+    ops.host == c.host_id && ops.epoch == c.epoch && ops.nonce == c.nonce && ops.endpoint == c.endpoint
+}
+
+priv fn ck_ops_reset_fence(mut ops: CheckpointOps, mut c: Connection) {
+    if ops.token != 0 && ck_ops_fence_matches(ops, c) {
+        let _ = c.retract(ops.token)
+    }
+    ops.token = 0
+    ops.kind = .Idle
+    ops.host = c.host_id.clone()
+    ops.epoch = c.epoch
+    ops.nonce = c.nonce.clone()
+    ops.endpoint = c.endpoint.clone()
+}
+
+priv fn ck_ops_issue(mut ops: CheckpointOps, mut c: Connection, meta: CheckpointOpMeta, body: str) -> bool {
+    if c.phase != .Live || ops.busy() || !c.can_call(meta.op) { return false }
+    ck_ops_reset_fence(mut ops, mut c)
+    let ticket: Option<u64> = try c.call(meta.op, body)
+    let .Some(token) = ticket else {
+        ops.error = "Invalid request"
+        ops.revision += 1
+        return false
+    }
+    ops.kind = meta.kind
+    ops.token = token
+    ops.thread = meta.thread_id.clone()
+    ops.target_item = meta.item_id.clone()
+    ops.error = ""
+    ops.revision += 1
+    true
+}
+
+/// Capture a pre-turn file checkpoint (`createFileCheckpoint`).
+pub fn CheckpointOps.create_checkpoint(mut ops: CheckpointOps, mut c: Connection,
+    thread_id: str, checkpoint_item_id: str, project_location: str) -> bool {
+    if thread_id.is_empty() || checkpoint_item_id.is_empty() || project_location.is_empty() { return false }
+    let body = "{\"threadId\":${std.json.encode(thread_id)},\"checkpointItemId\":${std.json.encode(checkpoint_item_id)},\"projectLocation\":$project_location}"
+    ck_ops_issue(mut ops, mut c, CheckpointOpMeta {
+        kind: .CreateCheckpoint, op: "createFileCheckpoint", thread_id: thread_id.clone(), item_id: checkpoint_item_id.clone()
+    }, body)
+}
+
+/// Finalize a turn's file checkpoint diff against its base capture (`finalizeFileCheckpoint`).
+pub fn CheckpointOps.finalize_checkpoint(mut ops: CheckpointOps, mut c: Connection,
+    input: CheckpointFinalizeInput) -> bool {
+    if input.thread_id.is_empty() || input.checkpoint_item_id.is_empty() ||
+        input.base_checkpoint_item_id.is_empty() || input.project_location.is_empty() { return false }
+    let body = "{\"threadId\":${std.json.encode(input.thread_id)},\"checkpointItemId\":${std.json.encode(input.checkpoint_item_id)},\"baseCheckpointItemId\":${std.json.encode(input.base_checkpoint_item_id)},\"projectLocation\":${input.project_location}}"
+    ck_ops_issue(mut ops, mut c, CheckpointOpMeta {
+        kind: .FinalizeCheckpoint, op: "finalizeFileCheckpoint",
+        thread_id: input.thread_id.clone(), item_id: input.checkpoint_item_id.clone()
+    }, body)
+}
+
+/// List captured file checkpoints and finalized turns for a thread (`listFileCheckpoints`).
+pub fn CheckpointOps.list_checkpoints(mut ops: CheckpointOps, mut c: Connection,
+    thread_id: str, project_location: str) -> bool {
+    if thread_id.is_empty() || project_location.is_empty() { return false }
+    let body = "{\"threadId\":${std.json.encode(thread_id)},\"projectLocation\":$project_location}"
+    ck_ops_issue(mut ops, mut c, CheckpointOpMeta {
+        kind: .ListCheckpoints, op: "listFileCheckpoints", thread_id: thread_id.clone(), item_id: ""
+    }, body)
+}
+
+/// Restore repository files to a captured checkpoint (`restoreFileCheckpoint`).
+pub fn CheckpointOps.restore_checkpoint(mut ops: CheckpointOps, mut c: Connection,
+    thread_id: str, checkpoint_item_id: str, project_location: str) -> bool {
+    if thread_id.is_empty() || checkpoint_item_id.is_empty() || project_location.is_empty() { return false }
+    let body = "{\"threadId\":${std.json.encode(thread_id)},\"checkpointItemId\":${std.json.encode(checkpoint_item_id)},\"projectLocation\":$project_location}"
+    ck_ops_issue(mut ops, mut c, CheckpointOpMeta {
+        kind: .RestoreCheckpoint, op: "restoreFileCheckpoint", thread_id: thread_id.clone(), item_id: checkpoint_item_id.clone()
+    }, body)
+}
+
+/// Capture a versioned provider revert anchor (`createRevertAnchor`).
+pub fn CheckpointOps.create_revert_anchor(mut ops: CheckpointOps, mut c: Connection,
+    thread_id: str, num_turns: u64) -> bool {
+    if thread_id.is_empty() || num_turns == 0 { return false }
+    let body = "{\"threadId\":${std.json.encode(thread_id)},\"numTurns\":$num_turns}"
+    ck_ops_issue(mut ops, mut c, CheckpointOpMeta {
+        kind: .CreateAnchor, op: "createRevertAnchor", thread_id: thread_id.clone(), item_id: ""
+    }, body)
+}
+
+/// Restore a provider session to a previously captured revert anchor (`restoreToRevertAnchor`).
+pub fn CheckpointOps.restore_to_revert_anchor(mut ops: CheckpointOps, mut c: Connection,
+    thread_id: str, anchor: RevertAnchor) -> bool {
+    if thread_id.is_empty() || anchor.version != 1 || anchor.data_json.is_empty() { return false }
+    let body = "{\"threadId\":${std.json.encode(thread_id)},\"anchor\":{\"version\":1,\"data\":${anchor.data_json}}}"
+    ops.restored_anchor = false
+    ck_ops_issue(mut ops, mut c, CheckpointOpMeta {
+        kind: .RestoreAnchor, op: "restoreToRevertAnchor", thread_id: thread_id.clone(), item_id: ""
+    }, body)
+}
+
+priv fn ck_ops_decode_checkpoint(raw: str, turn: bool) -> Option<protocol.Checkpoint> {
+    let parsed: Option<protocol.Checkpoint> = try {
+        let root = std.json.Cursor.new(raw)
+        .Some(protocol.checkpoint(root.field("checkpoint")?, turn)?)
+    } catch {
+        std.json.Bad { .. } | protocol.Rejection.Version | protocol.Rejection.Invalid |
+        protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale |
+        protocol.Rejection.Limit | protocol.Rejection.Transport => .None
+    }
+    parsed
+}
+
+priv fn ck_ops_decode_list(raw: str, thread: str) -> Option<protocol.Checkpoints> {
+    let parsed: Option<protocol.Checkpoints> = try {
+        .Some(protocol.checkpoints(std.json.Cursor.new(raw), thread)?)
+    } catch {
+        std.json.Bad { .. } | protocol.Rejection.Version | protocol.Rejection.Invalid |
+        protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale |
+        protocol.Rejection.Limit | protocol.Rejection.Transport => .None
+    }
+    parsed
+}
+
+priv fn ck_ops_decode_anchor(raw: str) -> Option<RevertAnchor> {
+    let parsed: Option<RevertAnchor> = try {
+        let root = std.json.Cursor.new(raw)
+        let anchor = root.field("anchor")?
+        let version = anchor.field("version")?.as_u64()?
+        if version != 1 { return .None }
+        let data = std.text.from_utf8_slice(anchor.field("data")?.raw()?) ?? ""
+        if data.is_empty() { return .None }
+        .Some(RevertAnchor { version, data_json: move data })
+    } catch { std.json.Bad { .. } => .None }
+    parsed
+}
+
+/// Settle any pending checkpoint/anchor receipt. Zero allocations while idle.
+pub fn CheckpointOps.update(mut ops: CheckpointOps, mut c: Connection) {
+    if ops.token == 0 { return }
+    if !ck_ops_fence_matches(ops, c) {
+        ops.token = 0
+        ops.kind = .Idle
+        ops.revision += 1
+        return
+    }
+    let .Some(reply) = c.receipt(ops.token) else { return }
+    let kind = ops.kind
+    ops.token = 0
+    ops.kind = .Idle
+    if !reply.ok() {
+        ops.error = reply.explanation().to_owned()
+        ops.revision += 1
+        return
+    }
+    match kind {
+        .CreateCheckpoint => {
+            if ck_ops_decode_checkpoint(reply.data, false) is .Some(cp) {
+                ops.last_checkpoint = .Some(move cp)
+            } else { ops.error = "Invalid checkpoint response" }
+        }
+        .FinalizeCheckpoint => {
+            if ck_ops_decode_checkpoint(reply.data, true) is .Some(turn) {
+                ops.last_turn = .Some(move turn)
+            } else { ops.error = "Invalid checkpoint response" }
+        }
+        .ListCheckpoints => {
+            if ck_ops_decode_list(reply.data, ops.thread) is .Some(list) {
+                ops.listed = .Some(move list)
+            } else { ops.error = "Invalid checkpoint response" }
+        }
+        .RestoreCheckpoint => {
+            ops.restored_item = ops.target_item.clone()
+        }
+        .CreateAnchor => {
+            if ck_ops_decode_anchor(reply.data) is .Some(anchor) {
+                ops.anchor = .Some(move anchor)
+            } else { ops.error = "Invalid revert anchor" }
+        }
+        .RestoreAnchor => {
+            ops.restored_anchor = true
+        }
+        .Idle => ()
+    }
+    ops.revision += 1
+}

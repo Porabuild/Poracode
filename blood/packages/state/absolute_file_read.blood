@@ -1,0 +1,111 @@
+/// Host-owned absolute file reader (`readAbsoluteFile`), mounted on `ui_app.Explorer`
+/// and settled in `Model.update_editor()`. Enforces owner/epoch fencing and decodes
+/// every `readAbsoluteFileResultSchema` status variant (`ready`, `binary`, `too_large`,
+/// `unsupported`, `missing`) with optional `modifiedAtMs`, `content`, and `sizeBytes`.
+namespace state
+
+pub struct AbsoluteFileReadResult {
+    pub path: str = ""
+    pub status: str = ""
+    pub modified_at_ms: Option<f64> = .None
+    pub content: Option<str> = .None
+    pub size_bytes: Option<u64> = .None
+}
+
+pub struct AbsoluteFileRead {
+    pub token: u64 = 0
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub nonce: str = ""
+    pub endpoint: str = ""
+    pub requested_path: str = ""
+    pub result: Option<AbsoluteFileReadResult> = .None
+    pub error: str = ""
+    pub revision: u64 = 0
+}
+
+pub fn AbsoluteFileRead.new() -> AbsoluteFileRead { AbsoluteFileRead {} }
+
+pub fn AbsoluteFileRead.busy(r: AbsoluteFileRead) -> bool { r.token != 0 }
+
+priv fn abs_read_valid_status(status: str) -> bool {
+    status == "ready" || status == "binary" || status == "too_large" ||
+        status == "unsupported" || status == "missing"
+}
+
+priv fn abs_read_decode(raw: str, path: str) -> Option<AbsoluteFileReadResult> {
+    let parsed: Option<AbsoluteFileReadResult> = try {
+        let row = std.json.Cursor.new(raw)
+        let status = row.field("status")?.as_str()?
+        if !abs_read_valid_status(status) { return .None }
+        let modified: Option<f64> = .None
+        if row.opt_field("modifiedAtMs")? is .Some(m) {
+            modified = .Some(m.as_f64()?)
+        }
+        let content: Option<str> = .None
+        if row.opt_field("content")? is .Some(c) {
+            content = .Some(c.as_str()?)
+        }
+        let size_bytes: Option<u64> = .None
+        if row.opt_field("sizeBytes")? is .Some(sz) {
+            let n = sz.as_i64()?
+            if n < 0 { return .None }
+            size_bytes = .Some(n.to_u64())
+        }
+        .Some(AbsoluteFileReadResult {
+            path: path.clone(), status: move status,
+            modified_at_ms: modified, content: move content, size_bytes
+        })
+    } catch { std.json.Bad { .. } => .None }
+    parsed
+}
+
+/// Queue a `readAbsoluteFile` procedure call against the authoritative host.
+pub fn AbsoluteFileRead.request(mut r: AbsoluteFileRead, mut c: Connection,
+    project_location: str, absolute_path: str) -> bool {
+    if c.phase != .Live || project_location.is_empty() || absolute_path.is_empty() || !c.can_call("readAbsoluteFile") {
+        return false
+    }
+    if r.token != 0 && r.host == c.host_id && r.epoch == c.epoch && r.nonce == c.nonce && r.endpoint == c.endpoint {
+        let _ = c.retract(r.token)
+    }
+    let body = "{\"projectLocation\":$project_location,\"absolutePath\":${std.json.encode(absolute_path)}}"
+    let ticket: Option<u64> = try c.call("readAbsoluteFile", body)
+    let .Some(token) = ticket else {
+        r.error = "Invalid request"
+        r.revision += 1
+        return false
+    }
+    r.token = token
+    r.host = c.host_id.clone()
+    r.epoch = c.epoch
+    r.nonce = c.nonce.clone()
+    r.endpoint = c.endpoint.clone()
+    r.requested_path = absolute_path.clone()
+    r.error = ""
+    r.revision += 1
+    true
+}
+
+/// Settle any pending `readAbsoluteFile` receipt. Zero allocations while idle.
+pub fn AbsoluteFileRead.update(mut r: AbsoluteFileRead, mut c: Connection) {
+    if r.token == 0 { return }
+    if r.host != c.host_id || r.epoch != c.epoch || r.nonce != c.nonce || r.endpoint != c.endpoint {
+        r.token = 0
+        r.revision += 1
+        return
+    }
+    let .Some(reply) = c.receipt(r.token) else { return }
+    r.token = 0
+    if !reply.ok() {
+        r.error = reply.explanation().to_owned()
+        r.revision += 1
+        return
+    }
+    if abs_read_decode(reply.data, r.requested_path) is .Some(res) {
+        r.result = .Some(move res)
+    } else {
+        r.error = "Invalid file response"
+    }
+    r.revision += 1
+}

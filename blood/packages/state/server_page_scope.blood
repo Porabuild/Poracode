@@ -35,6 +35,8 @@ priv fn server_page_clear_transient(mut p: ServerPage) {
     p.project_menu = false
     p.query = ""
     p.notice = ""
+    p.mcp_procs.reset()
+    p.plugin_procs.reset()
 }
 
 priv fn server_page_project_exists(c: Connection, id: str) -> bool {

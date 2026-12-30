@@ -32,6 +32,7 @@ pub struct CheckpointRevert {
     /// The provider kept its own copy of the removed messages.
     pub local_only: bool = false
     pub serial: u64 = 0
+    pub ops: std.Box<CheckpointOps> = std.Box.new(CheckpointOps.new())
     priv key: str = ""
     priv prompt: Vec<protocol.Block> = []
     priv listing: u64 = 0
@@ -150,9 +151,10 @@ pub fn CheckpointRevert.begin(mut r: CheckpointRevert, mut c: Connection, index:
     let id = c.timeline.items[at].id.clone()
     let retained = r.unsettled.find_index { row => row.item == id }
     let key = if retained is .Some(i) { r.unsettled[i].key.clone() } else { c.identity("ckpt-revert") }
+    let kept_ops = std.mem.replace(mut r.ops, std.Box.new(CheckpointOps.new()))
     r = CheckpointRevert { open: ask, thread: c.timeline.thread.clone(), checkpoint: move id, key: move key
         prompt: c.timeline.items[index].blocks.clone(), unsettled: std.mem.replace(mut r.unsettled, [])
-        serial: r.serial + 1, host: c.host_id.clone(), epoch: c.epoch }
+        serial: r.serial + 1, ops: move kept_ops, host: c.host_id.clone(), epoch: c.epoch }
     if ask { read_checkpoints(mut r, mut c) } else { r.confirm(mut c) }
     true
 }
@@ -181,7 +183,8 @@ pub fn CheckpointRevert.confirm(mut r: CheckpointRevert, mut c: Connection) {
 
 pub fn CheckpointRevert.dismiss(mut r: CheckpointRevert) {
     if r.busy() { return }
-    r = CheckpointRevert { unsettled: std.mem.replace(mut r.unsettled, []), serial: r.serial + 1, host: r.host.clone() }
+    let kept_ops = std.mem.replace(mut r.ops, std.Box.new(CheckpointOps.new()))
+    r = CheckpointRevert { unsettled: std.mem.replace(mut r.unsettled, []), serial: r.serial + 1, ops: move kept_ops, host: r.host.clone() }
 }
 
 priv fn name_repositories(mut r: CheckpointRevert, listed: protocol.ProjectOptionsRepositories, root: str) {
@@ -239,8 +242,16 @@ priv fn accept_checkpoints(mut r: CheckpointRevert, mut c: Connection, raw: str)
 
 /// Consume replies. Returns the prompt to put back once a revert is settled.
 pub fn CheckpointRevert.update(mut r: CheckpointRevert, mut c: Connection) -> Option<RevertedDraft> {
+    {
+        let ops = r.ops.view_of_mut()
+        ops[0].update(mut c)
+    }
     if r.host.is_empty() { return .None }
-    if r.host != c.host_id { r = CheckpointRevert { serial: r.serial + 1 }; return .None }
+    if r.host != c.host_id {
+        let kept_ops = std.mem.replace(mut r.ops, std.Box.new(CheckpointOps.new()))
+        r = CheckpointRevert { serial: r.serial + 1, ops: move kept_ops }
+        return .None
+    }
     if r.epoch != c.epoch {
         // The connection was replaced, so a sent revert has no readable outcome.
         r.listing = 0
@@ -279,7 +290,8 @@ pub fn CheckpointRevert.update(mut r: CheckpointRevert, mut c: Connection) -> Op
         "completed" | "completed_local_only" | "noop" => {
             settle_key(mut r)
             let draft = RevertedDraft { thread: r.thread.clone(), content: std.mem.replace(mut r.prompt, []) }
-            r = CheckpointRevert { unsettled: std.mem.replace(mut r.unsettled, []), serial: r.serial + 1, host: r.host.clone()
+            let kept_ops = std.mem.replace(mut r.ops, std.Box.new(CheckpointOps.new()))
+            r = CheckpointRevert { unsettled: std.mem.replace(mut r.unsettled, []), serial: r.serial + 1, ops: move kept_ops, host: r.host.clone()
                 epoch: r.epoch, skip: r.skip, local_only: result == "completed_local_only" }
             .Some(move draft)
         }

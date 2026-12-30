@@ -2,15 +2,13 @@ namespace ui_app
 
 priv fn checkout_button(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, width: f32) {
     let tight=width<530.0
-    let availability = s.pullreq.view().checkout_availability(s.connection)
     let label = s.catalog.text("Check out")
     let button_width=61.0+advance(s,mut v,label,ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM})
-    let blocked = !availability.open_existing.enabled && !availability.new_worktree.enabled && !availability.in_repository.enabled
     action(mut v, "checkout", label, label, t, ActionStyle {
         icon:.Some(.GitBranch),trailing:if tight {.None} else {.Some(.ChevronDown)},
         height:32.0,width:if tight {32.0} else {std.f32.clamp(button_width,116.0,180.0)},
         label:!tight,center:true,glyph:14.0,size:12.0,muted:true
-        disabled: s.pullreq.view().busy() || s.pullreq.view().read_only() || blocked
+        disabled: s.pullreq.view().busy() || s.pullreq.view().read_only() || s.pullreq.view().details.is_none()
     }, .PullRequests(.OpenMenu { menu: "checkout" }))
 }
 

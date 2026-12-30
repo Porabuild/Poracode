@@ -18,6 +18,22 @@ fn Model.open_chat(mut s: Model, at: u64) {
     let _ = state.mobile_pages_close(mut s.mobile_pages)
     s.conversation(at)
     s.navigation.search_jump.on_view_changed(s.connection.timeline.thread)
+    s.navigation.window_session.open_linked_thread(s.connection.timeline.thread)
+    let diag_threads: Vec<state.RuntimeDiagThread> = []
+    for row in s.connection.workspace.threads {
+        if row.id == s.connection.timeline.thread {
+            diag_threads.push(state.RuntimeDiagThread {
+                id: row.id.clone(), provider: row.provider.clone(), presentation: row.presentation.clone()
+            })
+            break
+        }
+    }
+    let diag_ctx = state.resolve_runtime_diagnostic_context(state.RuntimeDiagContextInput {
+        view_kind: "thread", panes: [s.connection.timeline.thread.clone()],
+        focused_pane_id: s.connection.timeline.thread.clone(), threads: diag_threads
+    })
+    s.navigation.diagnostics.set_runtime_context(diag_ctx)
+    s.navigation.perf_diag.set_phase("thread")
     s.terminal_hub_sync_scope()
 }
 

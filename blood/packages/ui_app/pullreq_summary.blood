@@ -170,13 +170,15 @@ priv fn summary_activity(s: Model, mut v: ui.View<Msg>, details: protocol.Detail
                         }
                     }
                     if editing_id == comment.id {
+                        let saving = s.pr_flow.view().activity_ui.editing_comment_saving
+                        let edit_disabled = s.pr_activity.comment_edit_disabled(p) || saving
                         app_input(s, mut v, "edit-body", s.catalog.text("Edit comment"), editing_body.clone(), t,
-                            hero.Input { size: .Sm }) { move value => .PrFlow(.Activity { action: .EditCommentDraft { value } }) }
+                            hero.Input { size: .Sm, disabled: saving }) { move value => .PrFlow(.Activity { action: .EditCommentDraft { value } }) }
                         v.row("edit-actions", ui.Box { gap: 6.0, justify: .End }) { mut v =>
                             app_button(s, mut v, "cancel", s.catalog.text("Cancel"), t,
-                                hero.Button { size: .Sm, variant: .Ghost }, .PrFlow(.Activity { action: .CancelEditComment }))
+                                hero.Button { size: .Sm, variant: .Ghost, disabled: saving }, .PrFlow(.Activity { action: .CancelEditComment }))
                             app_button(s, mut v, "save", s.catalog.text("Save"), t,
-                                hero.Button { size: .Sm, variant: .Primary, disabled: editing_body.trim_view().is_empty() },
+                                hero.Button { size: .Sm, variant: .Primary, disabled: edit_disabled || editing_body.trim_view().is_empty(), pending: saving },
                                 .PrFlow(.Activity { action: .SaveEditComment }))
                         }
                     } else {

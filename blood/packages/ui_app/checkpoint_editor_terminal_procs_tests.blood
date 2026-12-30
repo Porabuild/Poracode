@@ -1,0 +1,160 @@
+namespace ui_app
+
+priv fn b9_proc_model() -> Model needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let m = prepared_composer_model(.Desktop, true)?
+    m.page = .Home
+    move m
+}
+
+priv fn b9_loc() -> str { "{\"kind\":\"posix\",\"path\":\"/work/repo\"}" }
+
+priv fn b9_cp_json(id: str) -> str {
+    "{\"threadId\":\"t-1\",\"checkpointItemId\":\"$id\",\"ref\":\"refs/poracode/$id\",\"commit\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"capturedAt\":\"2026-07-13T10:00:00.000Z\",\"repositoryIds\":[\"repo-1\"]}"
+}
+
+test "procedure:createFileCheckpoint dispatches schema-valid request and decodes captured checkpoint" {
+    let m = provide { std.sys.Host } { b9_proc_model()? }
+    assert !m.checkpoint_create("", "c0", b9_loc())
+    assert m.checkpoint_create("t-1", "c0", b9_loc())
+    let .Some(req) = m.connection.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "createFileCheckpoint"
+    assert req.body.contains("\"checkpointItemId\":\"c0\"")
+    assert m.connection.accept(req, 200, "{\"result\":{\"checkpoint\":${b9_cp_json("c0")}}}", "")
+    m.reconcile()
+    let .Some(cp) = m.revert.ops.view().last_checkpoint else { assert false; return }
+    assert cp.id == "c0" && cp.thread == "t-1" && cp.repos == ["repo-1"]
+    assert m.revert.ops.view().error.is_empty() && !m.revert.ops.view().busy()
+}
+
+test "procedure:finalizeFileCheckpoint dispatches schema-valid request and decodes turn changedFiles" {
+    let m = provide { std.sys.Host } { b9_proc_model()? }
+    assert m.checkpoint_finalize(state.CheckpointFinalizeInput {
+        thread_id: "t-1", checkpoint_item_id: "c1", base_checkpoint_item_id: "c0", project_location: b9_loc()
+    })
+    let .Some(req) = m.connection.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "finalizeFileCheckpoint"
+    assert req.body.contains("\"baseCheckpointItemId\":\"c0\"")
+    let turn_json = "{\"threadId\":\"t-1\",\"checkpointItemId\":\"c1\",\"ref\":\"refs/poracode/c1\",\"commit\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"capturedAt\":\"2026-07-13T10:01:00.000Z\",\"baseCheckpointItemId\":\"c0\",\"baseRef\":\"refs/poracode/c0\",\"changedFiles\":[{\"path\":\"src/app.ts\",\"status\":\"M\"}]}"
+    assert m.connection.accept(req, 200, "{\"result\":{\"checkpoint\":$turn_json}}", "")
+    m.reconcile()
+    let .Some(turn) = m.revert.ops.view().last_turn else { assert false; return }
+    assert turn.id == "c1" && turn.base == "c0" && turn.changes.len() == 1 && turn.changes[0].path == "src/app.ts"
+    assert m.revert.ops.view().error.is_empty()
+}
+
+test "procedure:listFileCheckpoints dispatches schema-valid request and decodes captures and turns" {
+    let m = provide { std.sys.Host } { b9_proc_model()? }
+    assert m.checkpoint_list("t-1", b9_loc())
+    let .Some(req) = m.connection.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "listFileCheckpoints"
+    assert req.body.contains("\"threadId\":\"t-1\"")
+    assert m.connection.accept(req, 200, "{\"result\":{\"checkpoints\":[${b9_cp_json("c0")}],\"turns\":[]}}", "")
+    m.reconcile()
+    let .Some(listed) = m.revert.ops.view().listed else { assert false; return }
+    assert listed.captures.len() == 1 && listed.captures[0].id == "c0" && listed.turns.is_empty()
+}
+
+test "procedure:restoreFileCheckpoint dispatches schema-valid request and settles omitted reply" {
+    let m = provide { std.sys.Host } { b9_proc_model()? }
+    assert m.checkpoint_restore("t-1", "c0", b9_loc())
+    let .Some(req) = m.connection.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "restoreFileCheckpoint"
+    assert req.body.contains("\"checkpointItemId\":\"c0\"")
+    assert m.connection.accept(req, 200, "{}", "")
+    m.reconcile()
+    assert m.revert.ops.view().restored_item == "c0" && m.revert.ops.view().error.is_empty()
+}
+
+test "procedure:createRevertAnchor validates numTurns and decodes version 1 anchor" {
+    let m = provide { std.sys.Host } { b9_proc_model()? }
+    assert !m.revert_anchor_create("t-1", 0)
+    assert m.revert_anchor_create("t-1", 2)
+    let .Some(req) = m.connection.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "createRevertAnchor"
+    assert req.body.contains("\"numTurns\":2")
+    assert m.connection.accept(req, 200, "{\"result\":{\"anchor\":{\"version\":1,\"data\":{\"cursor\":1}}}}", "")
+    m.reconcile()
+    let .Some(anchor) = m.revert.ops.view().anchor else { assert false; return }
+    assert anchor.version == 1 && anchor.data_json.contains("\"cursor\":1")
+}
+
+test "procedure:restoreToRevertAnchor dispatches version 1 anchor and settles omitted reply" {
+    let m = provide { std.sys.Host } { b9_proc_model()? }
+    assert !m.revert_anchor_restore("t-1", state.RevertAnchor { version: 2, data_json: "{}" })
+    assert m.revert_anchor_restore("t-1", state.RevertAnchor { version: 1, data_json: "{\"cursor\":1}" })
+    let .Some(req) = m.connection.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "restoreToRevertAnchor"
+    assert req.body.contains("\"version\":1") && req.body.contains("\"cursor\":1")
+    assert m.connection.accept(req, 200, "{}", "")
+    m.reconcile()
+    assert m.revert.ops.view().restored_anchor && m.revert.ops.view().error.is_empty()
+}
+
+test "procedure:readAbsoluteFile decodes ready and too_large variants under v3.schema" {
+    let m = provide { std.sys.Host } { b9_proc_model()? }
+    // Denied without files:read scope (32), permitted once granted by the host
+    assert !m.read_absolute_file(b9_loc(), "/work/repo/README.md")
+    m.connection.scopes = m.connection.scopes | 32u64
+    assert m.read_absolute_file(b9_loc(), "/work/repo/README.md")
+    let .Some(req1) = m.connection.take() else { assert false; return }
+    assert protocol.call_name(req1.body)? == "readAbsoluteFile"
+    assert req1.body.contains("\"absolutePath\":\"/work/repo/README.md\"")
+    assert m.connection.accept(req1, 200, "{\"result\":{\"status\":\"ready\",\"modifiedAtMs\":1.25,\"content\":\"hello\"}}", "")
+    m.reconcile()
+    let .Some(res1) = m.explorer.abs_read.result else { assert false; return }
+    assert res1.status == "ready" && res1.content == .Some("hello") && res1.modified_at_ms == .Some(1.25)
+    assert m.read_absolute_file(b9_loc(), "/work/repo/large.bin")
+    let .Some(req2) = m.connection.take() else { assert false; return }
+    assert m.connection.accept(req2, 200, "{\"result\":{\"status\":\"too_large\",\"modifiedAtMs\":2.5,\"sizeBytes\":32000000}}", "")
+    m.reconcile()
+    let .Some(res2) = m.explorer.abs_read.result else { assert false; return }
+    assert res2.status == "too_large" && res2.size_bytes == .Some(32000000) && res2.content.is_none()
+}
+
+test "procedure:readTerminalScrollback dispatches schema-valid request and decodes string reply" {
+    let m = provide { std.sys.Host } { b9_proc_model()? }
+    assert m.terminal_read_scrollback("term-1")
+    let .Some(req) = m.connection.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "readTerminalScrollback"
+    assert req.body.contains("\"threadId\":\"term-1\"")
+    assert m.connection.accept(req, 200, "{\"result\":\"line1\\nline2\"}", "")
+    m.reconcile()
+    assert m.terminal_ui.reads.view().scrollback == .Some("line1\nline2")
+    assert m.terminal_ui.reads.view().error.is_empty()
+}
+
+test "procedure:readTerminalSize decodes valid dimensions and nullable reply" {
+    let m = provide { std.sys.Host } { b9_proc_model()? }
+    assert m.terminal_read_size("term-1")
+    let .Some(req1) = m.connection.take() else { assert false; return }
+    assert protocol.call_name(req1.body)? == "readTerminalSize"
+    assert m.connection.accept(req1, 200, "{\"result\":{\"cols\":120,\"rows\":30}}", "")
+    m.reconcile()
+    assert m.terminal_ui.reads.view().size_loaded
+    assert m.terminal_ui.reads.view().size == .Some(state.TerminalReadSize { cols: 120, rows: 30 })
+    assert m.terminal_read_size("term-2")
+    let .Some(req2) = m.connection.take() else { assert false; return }
+    assert m.connection.accept(req2, 200, "{\"result\":null}", "")
+    m.reconcile()
+    assert m.terminal_ui.reads.view().size_loaded && m.terminal_ui.reads.view().size.is_none()
+}
+
+test "procedure:readTerminalSnapshot decodes cursor-synced snapshot and nullable reply" {
+    let m = provide { std.sys.Host } { b9_proc_model()? }
+    assert m.terminal_read_snapshot("term-1")
+    let .Some(req1) = m.connection.take() else { assert false; return }
+    assert protocol.call_name(req1.body)? == "readTerminalSnapshot"
+    assert m.connection.accept(req1, 200, "{\"result\":{\"generation\":\"g1\",\"fromCursor\":0,\"toCursor\":5,\"data\":\"hello\",\"processState\":\"running\",\"terminalSize\":{\"cols\":120,\"rows\":30}}}", "")
+    m.reconcile()
+    assert m.terminal_ui.reads.view().snapshot_loaded
+    let .Some(snap) = m.terminal_ui.reads.view().snapshot else { assert false; return }
+    assert snap.generation == .Some("g1") && snap.from_cursor == 0 && snap.to_cursor == 5
+    assert snap.data == "hello" && snap.process_state == "running"
+    assert snap.size == .Some(state.TerminalReadSize { cols: 120, rows: 30 })
+    assert m.terminal_read_snapshot("term-2")
+    let .Some(req2) = m.connection.take() else { assert false; return }
+    assert m.connection.accept(req2, 200, "{\"result\":null}", "")
+    m.reconcile()
+    assert m.terminal_ui.reads.view().snapshot_loaded && m.terminal_ui.reads.view().snapshot.is_none()
+}

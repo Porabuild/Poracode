@@ -122,10 +122,12 @@ pub fn pr_activity_rail_cards(s: Model, mut v: ui.View<Msg>, details: protocol.D
             for i in 0..stack.layers.len() {
                 let layer = stack.layers[i]
                 let label = "#${layer.number} ${layer.title}"
+                let is_current = layer.number == p.detail_number
                 action(mut v, "layer-$i", label, label, t, ActionStyle {
-                    height: 26.0, size: 11.5, active: layer.number == p.detail_number
+                    height: 26.0, size: 11.5, active: is_current, toggle: .Some(is_current)
                 }, .PrFlow(.Activity { action: .OpenStackLayer { number: layer.number } }))
             }
+            pr_stack_card_actions(s, mut v, t, stack)
         }
     }
 }

@@ -1400,29 +1400,29 @@
       "id": "http:file-media",
       "method": "GET",
       "path": "/api/files/media",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-d-file-media-http-complete"]
     },
     {
       "id": "http:file-media-release",
       "method": "POST",
       "path": "/api/files/media-release",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-d-file-media-http-complete"]
     },
     {
       "id": "http:file-media-renew",
       "method": "POST",
       "path": "/api/files/media-renew",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-d-file-media-http-complete"]
     },
     {
       "id": "http:file-media-ticket",
       "method": "POST",
       "path": "/api/files/media-ticket",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-d-file-media-http-complete"]
     },
     {
       "id": "http:forward-enter",
@@ -2157,8 +2157,8 @@
     {
       "id": "procedure:applyNativeMcpSetup",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["mcp-procedures-parity"]
     },
     {
       "id": "procedure:authenticateAcpAgent",
@@ -2169,8 +2169,8 @@
     {
       "id": "procedure:beginMcpServerOauth",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["mcp-procedures-parity"]
     },
     {
       "id": "procedure:browseHostDirectory",
@@ -2187,8 +2187,8 @@
     {
       "id": "procedure:clearMcpServerOauth",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["mcp-procedures-parity"]
     },
     {
       "id": "procedure:cloneRepo",
@@ -2199,20 +2199,20 @@
     {
       "id": "procedure:connectThreadVoice",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-d-voice-call-procedures-complete"]
     },
     {
       "id": "procedure:controlMcpApp",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["mcp-procedures-parity"]
     },
     {
       "id": "procedure:createFileCheckpoint",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-checkpoint-and-revert-anchor-procs"]
     },
     {
       "id": "procedure:createProjectEntry",
@@ -2235,8 +2235,8 @@
     {
       "id": "procedure:createRevertAnchor",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-checkpoint-and-revert-anchor-procs"]
     },
     {
       "id": "procedure:deleteProjectEntry",
@@ -2259,8 +2259,8 @@
     {
       "id": "procedure:disconnectThreadVoice",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-d-voice-call-procedures-complete"]
     },
     {
       "id": "procedure:discoverExternalMcpServers",
@@ -2289,8 +2289,8 @@
     {
       "id": "procedure:finalizeFileCheckpoint",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-checkpoint-and-revert-anchor-procs"]
     },
     {
       "id": "procedure:forgeClosePr",
@@ -2553,8 +2553,8 @@
     {
       "id": "procedure:getAgentHookPluginStatuses",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["plugin-procedures-parity"]
     },
     {
       "id": "procedure:getAvailableWindowsShells",
@@ -2595,14 +2595,14 @@
     {
       "id": "procedure:getMcpOauthStatus",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["mcp-procedures-parity"]
     },
     {
       "id": "procedure:getNativeMcpSetup",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["mcp-procedures-parity"]
     },
     {
       "id": "procedure:getProviderUsage",
@@ -3015,8 +3015,8 @@
     {
       "id": "procedure:installAgentHookPlugin",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["plugin-procedures-parity"]
     },
     {
       "id": "procedure:installMarketplaceSkill",
@@ -3039,8 +3039,8 @@
     {
       "id": "procedure:listFileCheckpoints",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-checkpoint-and-revert-anchor-procs"]
     },
     {
       "id": "procedure:listImportableSessions",
@@ -3097,8 +3097,8 @@
     {
       "id": "procedure:lspStart",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-d-lsp-complete"]
     },
     {
       "id": "procedure:manageAgentCredentials",
@@ -3109,8 +3109,8 @@
     {
       "id": "procedure:manageAgentPlugins",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["plugin-procedures-parity"]
     },
     {
       "id": "procedure:manageModelProviders",
@@ -3139,20 +3139,20 @@
     {
       "id": "procedure:pluginAccounts",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["plugin-procedures-parity"]
     },
     {
       "id": "procedure:pluginCatalog",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["plugin-procedures-parity"]
     },
     {
       "id": "procedure:probeMcpServer",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["mcp-procedures-parity"]
     },
     {
       "id": "procedure:queueThreadFollowUp",
@@ -3163,8 +3163,8 @@
     {
       "id": "procedure:readAbsoluteFile",
       "scope": "projects:manage",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-read-absolute-file-proc"]
     },
     {
       "id": "procedure:readExternalFile",
@@ -3181,20 +3181,20 @@
     {
       "id": "procedure:readTerminalScrollback",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-terminal-read-procs"]
     },
     {
       "id": "procedure:readTerminalSize",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-terminal-read-procs"]
     },
     {
       "id": "procedure:readTerminalSnapshot",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-terminal-read-procs"]
     },
     {
       "id": "procedure:readThreadBackgroundTasks",
@@ -3211,8 +3211,8 @@
     {
       "id": "procedure:refreshPlugins",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["plugin-procedures-parity"]
     },
     {
       "id": "procedure:refreshProviderUsage",
@@ -3223,8 +3223,8 @@
     {
       "id": "procedure:reloadAgentMcpServers",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["mcp-procedures-parity"]
     },
     {
       "id": "procedure:relocateProject",
@@ -3277,8 +3277,8 @@
     {
       "id": "procedure:restoreFileCheckpoint",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-checkpoint-and-revert-anchor-procs"]
     },
     {
       "id": "procedure:restoreRepositoryBranch",
@@ -3289,8 +3289,8 @@
     {
       "id": "procedure:restoreToRevertAnchor",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-checkpoint-and-revert-anchor-procs"]
     },
     {
       "id": "procedure:resumeThreadFollowUps",
@@ -3367,8 +3367,8 @@
     {
       "id": "procedure:uninstallAgentHookPlugin",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["plugin-procedures-parity"]
     },
     {
       "id": "procedure:updateAcpRegistryAgent",
@@ -3391,8 +3391,8 @@
     {
       "id": "procedure:waitMcpServerOauth",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["mcp-procedures-parity"]
     },
     {
       "id": "procedure:workflowAgentChat",
@@ -5228,8 +5228,8 @@
     },
     {
       "id": "shortcut:changelog.open",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-open-complete"]
     },
     {
       "id": "shortcut:chat.command.${command.id}",
@@ -5373,8 +5373,8 @@
     },
     {
       "id": "shortcut:settings.open",
-      "status": "partial",
-      "proofs": ["preference-pages"]
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-open-complete", "preference-pages"]
     },
     {
       "id": "shortcut:sidebar.toggle",

@@ -13,6 +13,7 @@ pub struct TranscriptRuntimeUi {
     pub slices: std.Box<state.ThreadSlicesState> = std.Box.new(state.thread_slices_new())
     pub media_cache: std.Box<state.ThreadMediaCacheState> = std.Box.new(state.thread_media_cache_new())
     pub mirror_inputs: std.Box<MirrorInputsUi> = std.Box.new(mirror_inputs_ui_new())
+    pub display_caches: std.Box<state.ThreadDisplayCaches> = std.Box.new(state.thread_display_caches_new())
 }
 
 pub fn transcript_runtime_new() -> TranscriptRuntimeUi {
@@ -332,4 +333,70 @@ pub fn Model.transcript_select_videos(
 ) -> Vec<state.CollectedThreadVideo> {
     let _ = s.connection.epoch
     state.select_runtime_thread_videos(live_items, entry, active_generation, resolvers)
+}
+
+/// Read/write/delete syntax-highlighted HTML through the bounded transcript LRU cache.
+pub fn Model.transcript_highlight_set(mut s: Model, key: str, html: str) {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let dc = rt[0].display_caches.view_of_mut()
+    dc[0].highlight.set(key, html)
+}
+
+pub fn Model.transcript_highlight_get(mut s: Model, key: str) -> Option<str> {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let dc = rt[0].display_caches.view_of_mut()
+    dc[0].highlight.get(key)
+}
+
+pub fn Model.transcript_highlight_delete(mut s: Model, key: str) {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let dc = rt[0].display_caches.view_of_mut()
+    dc[0].highlight.delete(key)
+}
+
+/// Compute/cache collapsed user-message height and evaluate overflow/height-notify rules.
+pub fn Model.transcript_user_collapsed_height(mut s: Model, style: state.ComputedTypography) -> f64 {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let dc = rt[0].display_caches.view_of_mut()
+    dc[0].user_overflow.get(style)
+}
+
+pub fn Model.transcript_clear_user_collapsed_height(mut s: Model) {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let dc = rt[0].display_caches.view_of_mut()
+    dc[0].user_overflow.clear()
+}
+
+/// Resolve outgoing handoff extraction model/effort and remote image readiness routing.
+pub fn Model.transcript_resolve_handoff_extract(
+    s: Model,
+    input: state.HandoffExtractInput,
+) -> state.HandoffExtractSelection {
+    let _ = s.connection.epoch
+    state.resolve_handoff_extract_selection(input)
+}
+
+pub fn Model.transcript_image_readiness_for(
+    s: Model,
+    env: state.ImageReadinessRoutingEnv,
+    remote_server_id: Option<str>,
+    is_managed_thread: bool,
+) -> Option<str> {
+    let _ = s.connection.epoch
+    state.thread_image_readiness_for(env, remote_server_id, is_managed_thread)
+}
+
+pub fn Model.transcript_admit_uploaded_image_route(
+    s: Model,
+    env: state.ImageReadinessRoutingEnv,
+    has_bound_target: bool,
+    connection_key: Option<str>,
+) -> state.ImageUploadAdmitRoute {
+    let _ = s.connection.epoch
+    state.resolve_admit_uploaded_image_route(env, has_bound_target, connection_key)
 }

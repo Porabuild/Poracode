@@ -162,6 +162,7 @@ pub fn settings_content(s:Model,mut v:ui.View<Msg>,width:f32) {
     if d.active=="ai" {helper_models_content(s,mut v,width);return}
     if d.active=="memory" {memory_page_content(s,mut v,width);return}
     if d.active=="mcpServers" {server_page_content(s,mut v,width);return}
+    if d.active=="plugins" {plugins_settings_status(s,mut v,t);return}
     if d.active=="profile" {profile_view(s,mut v,width);return}
     if d.active=="appearance" {appearance_content(s,mut v,width);return}
     if d.active=="threads" {thread_prefs_content(s,mut v,width);return}
@@ -250,5 +251,64 @@ priv fn news_preferences(s:Model,mut v:ui.View<Msg>,grouped:bool=false) {
             }
             shown+=1
         }
+    }
+}
+
+priv fn plugins_settings_status(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+    let pp=s.server_page.plugin_procs
+    let mp=s.server_page.mcp_procs
+    v.col("plugins-status",ui.Box {gap:8.0,w:.Fill}) {mut v=>
+        section_heading(s,mut v,"heading","Plugins")
+        if !pp.user_plugins_dir.is_empty() {
+            hero.text(mut v,"dir",pp.user_plugins_dir,t,hero.Text {size:12.0,muted:true,width:.Fill})
+        }
+        if !pp.last_error.is_empty() {
+            hero.field_error(mut v,"error",s.catalog.text(pp.last_error),t)
+        }
+        if mp.native_setup is .Some(setup) && !setup.config_path.is_empty() {
+            hero.text(mut v,"mcp-config",setup.config_path,t,hero.Text {size:12.0,muted:true,width:.Fill})
+        }
+    }
+}
+
+/// Live host-procedure dispatchers for MCP setup/OAuth/app control and plugin lifecycle.
+pub fn Model.run_native_mcp_setup(mut s:Model,agent_kind:str,env_distro:str,revision:str,install_ids:Vec<str>,remove_names:Vec<str>) -> bool {
+    if revision.is_empty() {
+        return s.server_page.mcp_procs.get_native_mcp_setup(mut s.connection,agent_kind,env_distro)
+    }
+    s.server_page.mcp_procs.apply_native_mcp_setup(mut s.connection,agent_kind,env_distro,revision,install_ids,remove_names)
+}
+
+pub fn Model.run_mcp_runtime_ops(mut s:Model,agent_kind:str,server:protocol.McpServer,project_location:str) -> bool {
+    if !agent_kind.is_empty() {
+        return s.server_page.mcp_procs.reload_agent_mcp_servers(mut s.connection,agent_kind)
+    }
+    s.server_page.mcp_procs.probe_mcp_server(mut s.connection,server,project_location)
+}
+
+pub fn Model.run_mcp_app_action(mut s:Model,thread_id:str,session_id:str,tool_name:str,resource_uri:str,request_id:str,action_json:str) -> bool {
+    s.server_page.mcp_procs.control_mcp_app(mut s.connection,thread_id,session_id,tool_name,resource_uri,request_id,action_json)
+}
+
+pub fn Model.run_mcp_oauth_procedure(mut s:Model,mode:str,server:protocol.McpServer,flow_id:str,url:str,project_location:str) -> bool {
+    match mode {
+        "status" => s.server_page.mcp_procs.get_mcp_oauth_status(mut s.connection,project_location)
+        "begin" => s.server_page.mcp_procs.begin_mcp_server_oauth(mut s.connection,server,project_location)
+        "wait" => s.server_page.mcp_procs.wait_mcp_server_oauth(mut s.connection,flow_id,"","",project_location)
+        "clear" => s.server_page.mcp_procs.clear_mcp_server_oauth(mut s.connection,url,project_location)
+        _ => false
+    }
+}
+
+pub fn Model.run_plugin_procedure(mut s:Model,mode:str,agent_kind:str,env_distro:str,payload:str,target:str) -> bool {
+    match mode {
+        "refresh" => s.server_page.plugin_procs.refresh_plugins(mut s.connection,payload)
+        "catalog" => s.server_page.plugin_procs.plugin_catalog(mut s.connection,payload)
+        "accounts" => s.server_page.plugin_procs.plugin_accounts(mut s.connection,payload)
+        "manage" => s.server_page.plugin_procs.manage_agent_plugins(mut s.connection,agent_kind,env_distro,payload,target)
+        "hook-statuses" => s.server_page.plugin_procs.get_agent_hook_plugin_statuses(mut s.connection,agent_kind,[env_distro.clone()])
+        "hook-install" => s.server_page.plugin_procs.install_agent_hook_plugin(mut s.connection,agent_kind,env_distro)
+        "hook-uninstall" => s.server_page.plugin_procs.uninstall_agent_hook_plugin(mut s.connection,agent_kind,env_distro)
+        _ => false
     }
 }

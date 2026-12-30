@@ -28,6 +28,7 @@ pub struct FileMediaSourceLease {
     pub active: bool = false
     pub failed: bool = false
     pub released_tickets: Vec<str> = []
+    pub released_bodies: Vec<str> = []
     pub lightbox_closed_urls: Vec<str> = []
 }
 
@@ -39,8 +40,35 @@ pub fn file_media_lease_retire(mut lease: FileMediaSourceLease) {
     if !lease.active { return }
     lease.active = false
     if !lease.url.is_empty() { lease.lightbox_closed_urls.push(lease.url.clone()) }
-    if !lease.ticket.is_empty() { lease.released_tickets.push(lease.ticket.clone()) }
+    if !lease.ticket.is_empty() {
+        if protocol.file_media_release_request(lease.ticket) is .Some(body) {
+            lease.released_bodies.push(body)
+        }
+        lease.released_tickets.push(lease.ticket.clone())
+    }
     lease.renew_at_ms = 0
+}
+
+/// Builds a wire ticket request body for `/api/files/media-ticket`.
+pub fn file_media_lease_ticket_body(input: protocol.FileMediaTicketRequestInput) -> Option<str> {
+    protocol.file_media_ticket_request(input)
+}
+
+/// Builds an owner-scoped `/api/files/media?ticket=...` URL for a lease ticket.
+pub fn file_media_lease_media_url(endpoint: str, ticket: str) -> Option<str> {
+    protocol.file_media_url(endpoint, ticket)
+}
+
+/// Builds a wire renewal body for `/api/files/media-renew` from an active lease.
+pub fn file_media_lease_renew_body(lease: FileMediaSourceLease) -> Option<str> {
+    if !lease.active { return .None }
+    protocol.file_media_renew_request(lease.ticket)
+}
+
+/// Builds a wire release body for `/api/files/media-release` from a lease ticket.
+pub fn file_media_lease_release_body(lease: FileMediaSourceLease) -> Option<str> {
+    if lease.ticket.is_empty() { return .None }
+    protocol.file_media_release_request(lease.ticket)
 }
 
 pub fn file_media_lease_needs_load(lease: FileMediaSourceLease, coordinate: str, version: u64, reload: u64) -> bool {

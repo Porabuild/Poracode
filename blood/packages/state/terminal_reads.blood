@@ -1,0 +1,198 @@
+/// Host-owned terminal inspection procedures (`readTerminalScrollback`,
+/// `readTerminalSize`, `readTerminalSnapshot`). Mounted on `ui_app.TerminalUi`
+/// and settled in `Model.terminal_hub_refresh()` with zero steady-state allocations
+/// while idle.
+namespace state
+
+@derive(Copy, Eq)
+pub struct TerminalReadSize {
+    pub cols: u64 = 0
+    pub rows: u64 = 0
+}
+
+pub struct TerminalReadSnapshot {
+    pub generation: Option<str> = .None
+    pub from_cursor: u64 = 0
+    pub to_cursor: u64 = 0
+    pub data: str = ""
+    pub process_state: str = ""
+    pub size: Option<TerminalReadSize> = .None
+}
+
+@derive(Copy, Eq)
+pub enum TerminalReadKind { None, Scrollback, Size, Snapshot }
+
+pub struct TerminalReads {
+    pub kind: TerminalReadKind = .None
+    pub token: u64 = 0
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub nonce: str = ""
+    pub endpoint: str = ""
+    pub thread: str = ""
+    pub scrollback: Option<str> = .None
+    pub size_loaded: bool = false
+    pub size: Option<TerminalReadSize> = .None
+    pub snapshot_loaded: bool = false
+    pub snapshot: Option<TerminalReadSnapshot> = .None
+    pub error: str = ""
+    pub revision: u64 = 0
+}
+
+pub fn TerminalReads.new() -> TerminalReads { TerminalReads {} }
+
+pub fn TerminalReads.busy(r: TerminalReads) -> bool { r.token != 0 }
+
+priv fn tr_fence_matches(r: TerminalReads, c: Connection) -> bool {
+    r.host == c.host_id && r.epoch == c.epoch && r.nonce == c.nonce && r.endpoint == c.endpoint
+}
+
+priv fn tr_issue(mut r: TerminalReads, mut c: Connection, kind: TerminalReadKind, op: str, thread_id: str) -> bool {
+    if c.phase != .Live || thread_id.is_empty() || !c.can_call(op) { return false }
+    if r.token != 0 && tr_fence_matches(r, c) {
+        let _ = c.retract(r.token)
+    }
+    let body = "{\"threadId\":${std.json.encode(thread_id)}}"
+    let ticket: Option<u64> = try c.call(op, body)
+    let .Some(token) = ticket else {
+        r.error = "Invalid request"
+        r.revision += 1
+        return false
+    }
+    r.kind = kind
+    r.token = token
+    r.host = c.host_id.clone()
+    r.epoch = c.epoch
+    r.nonce = c.nonce.clone()
+    r.endpoint = c.endpoint.clone()
+    r.thread = thread_id.clone()
+    r.error = ""
+    r.revision += 1
+    true
+}
+
+/// Request full PTY scrollback string (`readTerminalScrollback`).
+pub fn TerminalReads.read_scrollback(mut r: TerminalReads, mut c: Connection, thread_id: str) -> bool {
+    tr_issue(mut r, mut c, .Scrollback, "readTerminalScrollback", thread_id)
+}
+
+/// Request current PTY cols/rows (`readTerminalSize`).
+pub fn TerminalReads.read_size(mut r: TerminalReads, mut c: Connection, thread_id: str) -> bool {
+    tr_issue(mut r, mut c, .Size, "readTerminalSize", thread_id)
+}
+
+/// Request cursor-synced PTY snapshot (`readTerminalSnapshot`).
+pub fn TerminalReads.read_snapshot(mut r: TerminalReads, mut c: Connection, thread_id: str) -> bool {
+    tr_issue(mut r, mut c, .Snapshot, "readTerminalSnapshot", thread_id)
+}
+
+priv fn tr_decode_size(cursor: std.json.Cursor) -> Option<TerminalReadSize> {
+    let parsed: Option<TerminalReadSize> = try {
+        let cols = cursor.field("cols")?.as_u64()?
+        let rows = cursor.field("rows")?.as_u64()?
+        if !protocol.valid_size(cols, rows) { return .None }
+        .Some(TerminalReadSize { cols, rows })
+    } catch { std.json.Bad { .. } => .None }
+    parsed
+}
+
+priv fn tr_decode_size_reply(raw: str) -> (bool, Option<TerminalReadSize>) {
+    let ok = false
+    let out: Option<TerminalReadSize> = .None
+    let parsed: Option<bool> = try {
+        let c = std.json.Cursor.new(raw)
+        if c.kind()? is .Null {
+            ok = true
+            .Some(true)
+        } else if tr_decode_size(c) is .Some(sz) {
+            ok = true
+            out = .Some(sz)
+            .Some(true)
+        } else {
+            .None
+        }
+    } catch { std.json.Bad { .. } => .None }
+    let _ = parsed
+    (ok, out)
+}
+
+priv fn tr_decode_snapshot_reply(raw: str) -> (bool, Option<TerminalReadSnapshot>) {
+    let ok = false
+    let out: Option<TerminalReadSnapshot> = .None
+    let parsed: Option<bool> = try {
+        let c = std.json.Cursor.new(raw)
+        if c.kind()? is .Null {
+            ok = true
+            .Some(true)
+        } else {
+            let gen_field = c.field("generation")?
+            let generation: Option<str> = if gen_field.kind()? is .Null { .None } else { .Some(gen_field.as_str()?) }
+            let from_cursor = c.field("fromCursor")?.as_u64()?
+            let to_cursor = c.field("toCursor")?.as_u64()?
+            let data = c.field("data")?.as_str()?
+            let process_state = c.field("processState")?.as_str()?
+            let valid_state = process_state == "running" || process_state == "exited"
+            let sz_field = c.field("terminalSize")?
+            let sz_ok = true
+            let size: Option<TerminalReadSize> = if sz_field.kind()? is .Null {
+                .None
+            } else if tr_decode_size(sz_field) is .Some(sz) {
+                .Some(sz)
+            } else {
+                sz_ok = false
+                .None
+            }
+            if valid_state && sz_ok {
+                ok = true
+                out = .Some(TerminalReadSnapshot {
+                    generation: move generation, from_cursor, to_cursor,
+                    data: move data, process_state: move process_state, size
+                })
+                .Some(true)
+            } else {
+                .None
+            }
+        }
+    } catch { std.json.Bad { .. } => .None }
+    let _ = parsed
+    (ok, move out)
+}
+
+/// Settle any pending terminal read receipt. Zero allocations while idle.
+pub fn TerminalReads.update(mut r: TerminalReads, mut c: Connection) {
+    if r.token == 0 { return }
+    if !tr_fence_matches(r, c) {
+        r.token = 0
+        r.kind = .None
+        r.revision += 1
+        return
+    }
+    let .Some(reply) = c.receipt(r.token) else { return }
+    let kind = r.kind
+    r.token = 0
+    r.kind = .None
+    if !reply.ok() {
+        r.error = reply.explanation().to_owned()
+        r.revision += 1
+        return
+    }
+    match kind {
+        .Scrollback => {
+            let text: Option<str> = try { .Some(std.json.Cursor.new(reply.data).as_str()?) } catch { std.json.Bad { .. } => .None }
+            if text is .Some(s) { r.scrollback = .Some(move s) }
+            else { r.error = "Invalid terminal scrollback" }
+        }
+        .Size => {
+            let (ok, sz) = tr_decode_size_reply(reply.data)
+            if ok { r.size_loaded = true; r.size = sz }
+            else { r.error = "Invalid terminal size" }
+        }
+        .Snapshot => {
+            let (ok, snap) = tr_decode_snapshot_reply(reply.data)
+            if ok { r.snapshot_loaded = true; r.snapshot = move snap }
+            else { r.error = "Invalid terminal snapshot" }
+        }
+        .None => ()
+    }
+    r.revision += 1
+}

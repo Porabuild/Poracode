@@ -1,0 +1,262 @@
+/// Exact 1:1 behavioral parity tests for `syntaxHighlightCache.test.ts` (5/5),
+/// `userMessageOverflow.test.ts` (5/5), `handoffExtraction.test.ts` (6/6), and
+/// `threadImageReadiness.test.ts` (5/5).
+namespace state
+
+// ---- syntaxHighlightCache.test.ts (5/5) ----
+
+test "evicts by total source and markup size before the entry limit" {
+    let cache = syntax_highlight_cache_new(200, 20)
+    cache.set("aa", "bbb")
+    cache.set("cc", "ddd")
+    cache.set("ee", "fff")
+    assert cache.get("aa") is .None
+    assert cache.get("cc") == .Some("ddd")
+    assert cache.get("ee") == .Some("fff")
+}
+
+test "counts UTF-16 surrogate pairs and preserves recent reads" {
+    let cache = syntax_highlight_cache_new(2, 16)
+    cache.set("a", "😀")
+    cache.set("b", "😀")
+    assert cache.get("a") == .Some("😀")
+    cache.set("c", "😀")
+    assert cache.get("b") is .None
+    assert cache.get("a") == .Some("😀")
+    assert cache.get("c") == .Some("😀")
+}
+
+test "declines oversized entries without evicting other useful results" {
+    let cache = syntax_highlight_cache_new(200, 20)
+    cache.set("a", "cached")
+    cache.set("giant", "xxxxxxxxxxx")
+    assert cache.get("giant") is .None
+    assert cache.get("a") == .Some("cached")
+}
+
+test "releases the old charge on replacement and oversized replacement" {
+    let cache = syntax_highlight_cache_new(200, 20)
+    cache.set("a", "123456789")
+    cache.set("a", "1")
+    cache.set("b", "1234567")
+    assert cache.get("a") == .Some("1")
+    assert cache.get("b") == .Some("1234567")
+    cache.set("b", "xxxxxxxxxxxxxxxxxxxx")
+    cache.set("c", "1234567")
+    assert cache.get("b") is .None
+    assert cache.get("a") == .Some("1")
+    assert cache.get("c") == .Some("1234567")
+}
+
+test "releases retained bytes when deleting superseded streaming prefixes" {
+    let cache = syntax_highlight_cache_new(2, 28)
+    cache.set("kept", "1234")
+    cache.set("a", "1234")
+    cache.delete("a")
+    cache.set("ab", "1234")
+    assert cache.get("a") is .None
+    assert cache.get("kept") == .Some("1234")
+    assert cache.get("ab") == .Some("1234")
+}
+
+// ---- userMessageOverflow.test.ts (5/5) ----
+
+test "notifies height change only when clamp height can change" {
+    assert !should_notify_user_message_height_change(UserMessageHeightNotifyInput {
+        was_first_measure: true, overflow_changed: false, next_has_visual_overflow: true
+    })
+    assert should_notify_user_message_height_change(UserMessageHeightNotifyInput {
+        was_first_measure: true, overflow_changed: false, next_has_visual_overflow: false
+    })
+    assert should_notify_user_message_height_change(UserMessageHeightNotifyInput {
+        was_first_measure: false, overflow_changed: true, next_has_visual_overflow: true
+    })
+    assert !should_notify_user_message_height_change(UserMessageHeightNotifyInput {
+        was_first_measure: false, overflow_changed: false, next_has_visual_overflow: false
+    })
+}
+
+test "detects overflow past the collapsed height epsilon" {
+    assert has_user_message_visual_overflow(100.0, 88.0, USER_MESSAGE_OVERFLOW_EPSILON_PX)
+    assert !has_user_message_visual_overflow(90.0, 88.0, USER_MESSAGE_OVERFLOW_EPSILON_PX)
+    assert USER_MESSAGE_OVERFLOW_EPSILON_PX == 2.0
+}
+
+test "parses css lengths used for collapsed height" {
+    assert parse_css_px("16px") == .Some(16.0)
+    assert parse_css_px("not-a-number") is .None
+    assert parse_css_line_height("22px", 16.0) == 22.0
+    assert parse_css_line_height("1.375", 16.0) == 22.0
+    assert parse_css_line_height("normal", 16.0) == 22.0
+}
+
+test "computes and caches collapsed height from typography" {
+    let style = ComputedTypography { font_size: "16px", line_height: "22px" }
+    let px = collapsed_height_from_computed_style(style, USER_MESSAGE_COLLAPSED_LINE_COUNT)
+    assert px == 88.0
+
+    let cache = user_message_collapsed_height_cache_new()
+    assert cache.get(style) == px
+    assert cache.get(style) == px
+    assert cache.get(ComputedTypography { font_size: "14px", line_height: "20px" }) == 80.0
+}
+
+test "reuses shared collapsed height without re-reading style" {
+    let cache = user_message_collapsed_height_cache_new()
+    let style = ComputedTypography { font_size: "16px", line_height: "22px" }
+    let p1 = cache.get_shared(style)
+    let p2 = cache.get_shared(style)
+    assert p1 == 88.0 && p2 == 88.0 && cache.shared_reads == 1
+    cache.clear()
+    let p3 = cache.get_shared(style)
+    assert p3 == 88.0 && cache.shared_reads == 2
+}
+
+// ---- handoffExtraction.test.ts (6/6, provider-agnostic synthetic ids) ----
+
+priv fn test_extract_caps() -> HandoffExtractAgentCaps {
+    HandoffExtractAgentCaps {
+        model_ids: ["model-5.5", "model-5.4"],
+        efforts: ["low", "high"],
+        default_effort: "low",
+    }
+}
+
+test "keeps the thread's own model and effort when the source still offers them" {
+    let sel = resolve_handoff_extract_selection(HandoffExtractInput {
+        agent_kind: "agent-alpha",
+        presentation_mode: "gui",
+        thread_model: "model-5.4",
+        thread_effort: "high",
+        source_agent: .Some(test_extract_caps()),
+    })
+    assert sel.model == "model-5.4" && sel.effort == "high"
+}
+
+test "falls back to the first visible model when the thread has none" {
+    let hidden: std.OrderedMap<str, Vec<str>> = std.OrderedMap.new()
+    hidden.insert(handoff_model_visibility_key("agent-alpha", "gui"), ["model-5.5"])
+    let sel_hidden = resolve_handoff_extract_selection(HandoffExtractInput {
+        agent_kind: "agent-alpha",
+        presentation_mode: "gui",
+        thread_model: "",
+        source_agent: .Some(test_extract_caps()),
+        hidden_models_by_key: move hidden,
+    })
+    assert sel_hidden.model == "model-5.4"
+
+    let sel_default = resolve_handoff_extract_selection(HandoffExtractInput {
+        agent_kind: "agent-alpha",
+        presentation_mode: "gui",
+        thread_model: "",
+        source_agent: .Some(test_extract_caps()),
+    })
+    assert sel_default.model == "model-5.5"
+}
+
+test "replaces an effort the model does not offer with the default effort" {
+    let s1 = resolve_handoff_extract_selection(HandoffExtractInput {
+        agent_kind: "agent-alpha",
+        thread_model: "model-5.5",
+        thread_effort: "xhigh",
+        source_agent: .Some(test_extract_caps()),
+    })
+    assert s1.model == "model-5.5" && s1.effort == "low"
+
+    let s2 = resolve_handoff_extract_selection(HandoffExtractInput {
+        agent_kind: "agent-alpha",
+        thread_model: "model-5.5",
+        thread_effort: "",
+        source_agent: .Some(test_extract_caps()),
+    })
+    assert s2.model == "model-5.5" && s2.effort == "low"
+}
+
+test "uses the model's own effort list over the provider-wide one" {
+    let caps = test_extract_caps()
+    caps.model_efforts.push(HandoffModelEffortsEntry { model_id: "model-5.5", efforts: ["medium", "max"] })
+
+    let s1 = resolve_handoff_extract_selection(HandoffExtractInput {
+        agent_kind: "agent-alpha", thread_model: "model-5.5", thread_effort: "max", source_agent: .Some(caps.clone())
+    })
+    assert s1.effort == "max"
+
+    let s2 = resolve_handoff_extract_selection(HandoffExtractInput {
+        agent_kind: "agent-alpha", thread_model: "model-5.5", thread_effort: "low", source_agent: .Some(caps.clone())
+    })
+    assert s2.effort == "medium"
+
+    let s3 = resolve_handoff_extract_selection(HandoffExtractInput {
+        agent_kind: "agent-alpha", thread_model: "model-5.4", thread_effort: "high", source_agent: .Some(move caps)
+    })
+    assert s3.effort == "high"
+}
+
+test "selects no effort when the model offers none" {
+    let caps = HandoffExtractAgentCaps { model_ids: ["model-5.5"], efforts: [], default_effort: "" }
+    let sel = resolve_handoff_extract_selection(HandoffExtractInput {
+        agent_kind: "agent-alpha", thread_model: "model-5.5", thread_effort: "high", source_agent: .Some(move caps)
+    })
+    assert sel.effort == ""
+}
+
+test "keeps the thread's model with no effort once the source provider is gone" {
+    let s1 = resolve_handoff_extract_selection(HandoffExtractInput {
+        agent_kind: "agent-alpha", thread_model: "model-5.5", thread_effort: "high", source_agent: .None
+    })
+    assert s1.model == "model-5.5" && s1.effort == ""
+
+    let s2 = resolve_handoff_extract_selection(HandoffExtractInput {
+        agent_kind: "agent-alpha", thread_model: "", source_agent: .None
+    })
+    assert s2.model == "" && s2.effort == ""
+}
+
+// ---- threadImageReadiness.test.ts (5/5) ----
+
+priv fn test_image_routing_env() -> ImageReadinessRoutingEnv {
+    ImageReadinessRoutingEnv {
+        is_remote_session: true,
+        bridge_endpoint: .Some("http://bound-bridge.test/"),
+        bridge_readiness_owner: .Some("bound-bridge-host"),
+        servers: [
+            ImageReadinessServer {
+                connection_key: "second-host",
+                endpoint: "http://second.test/",
+                readiness_owner: "second-host",
+            },
+        ],
+    }
+}
+
+test "uses the owning connection for a paired host's thread, not the bound bridge host" {
+    let env = test_image_routing_env()
+    assert !uses_bridge_thread_images(env, .Some("second-host"))
+    assert thread_image_readiness_for(env, .Some("second-host"), false) == .Some("second-host")
+}
+
+test "keeps the bridge cache for the host the bridge client talks to" {
+    let env = test_image_routing_env()
+    env.bridge_endpoint = .Some("http://second.test/")
+    assert uses_bridge_thread_images(env, .Some("second-host"))
+}
+
+test "keeps the bridge for owner-less rows and rows whose connection is unknown" {
+    let env = test_image_routing_env()
+    assert uses_bridge_thread_images(env, .None)
+    assert uses_bridge_thread_images(env, .Some("unknown-host"))
+    assert thread_image_readiness_for(env, .None, false) == .Some("bound-bridge-host")
+}
+
+test "never uses the bridge outside a remote client" {
+    let env = test_image_routing_env()
+    env.is_remote_session = false
+    assert !uses_bridge_thread_images(env, .None)
+    assert !uses_bridge_thread_images(env, .Some("second-host"))
+}
+
+test "routes admitted uploaded images to the paired server store when not on the bound bridge" {
+    let env = test_image_routing_env()
+    let route = resolve_admit_uploaded_image_route(env, false, .Some("second-host"))
+    assert route == .PairedServer { connection_key: "second-host" }
+}

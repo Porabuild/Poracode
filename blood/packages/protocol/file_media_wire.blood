@@ -1,0 +1,156 @@
+/// Portable HTTP route codecs and validators for file media routes
+/// (`GET /api/files/media`, `POST /api/files/media-ticket`,
+/// `POST /api/files/media-renew`, `POST /api/files/media-release`).
+namespace protocol
+
+pub const FILE_MEDIA_PATH: str = "/api/files/media"
+pub const FILE_MEDIA_TICKET_PATH: str = "/api/files/media-ticket"
+pub const FILE_MEDIA_RENEW_PATH: str = "/api/files/media-renew"
+pub const FILE_MEDIA_RELEASE_PATH: str = "/api/files/media-release"
+pub const FILE_MEDIA_PATH_MAX_BYTES: u64 = 4096
+
+pub struct FileMediaTicketRequestInput {
+    pub access: str = "project"
+    pub location_kind: str = "posix"
+    pub location_path: str = ""
+    pub wsl_distro: str = ""
+    pub path: str = ""
+    pub attachment: bool = false
+}
+
+pub struct FileMediaTicketResult {
+    pub ticket: str = ""
+    pub expires_at: str = ""
+    pub size_bytes: u64 = 0
+    pub modified_at_ms: u64 = 0
+    pub content_type: str = ""
+}
+
+pub struct FileMediaRenewResult {
+    pub ticket: str = ""
+    pub expires_at: str = ""
+}
+
+priv fn is_ticket_body_byte(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+        || (b >= 48u8 && b <= 57u8) || b == 95u8 || b == 45u8
+}
+
+/// Enforces `^pc_media_[A-Za-z0-9_-]{43}$` from `mediaTicketSchema`.
+pub fn file_media_ticket_valid(ticket: str) -> bool {
+    let bytes = std.bytes.of_str(ticket)
+    if bytes.len() != 52 || !ticket.starts_with("pc_media_") { return false }
+    for i in 9u64..52u64 {
+        if !is_ticket_body_byte(bytes[i]) { return false }
+    }
+    true
+}
+
+priv fn file_media_loc_valid(kind: str, path: str, distro: str) -> bool {
+    if path.is_empty() { return false }
+    if kind == "posix" || kind == "windows" { return true }
+    kind == "wsl" && !distro.is_empty()
+}
+
+/// Encodes `POST /api/files/media-ticket` matching `mediaFileRequestSchema`.
+pub fn file_media_ticket_request(input: FileMediaTicketRequestInput) -> Option<str> {
+    if input.access != "project" && input.access != "external" { return .None }
+    if input.path.is_empty() || input.path.len() > FILE_MEDIA_PATH_MAX_BYTES { return .None }
+    if !file_media_loc_valid(input.location_kind, input.location_path, input.wsl_distro) { return .None }
+    let loc = if input.location_kind == "wsl" {
+        "{\"kind\":\"wsl\",\"distro\":${std.json.encode(input.wsl_distro)},\"path\":${std.json.encode(input.location_path)}}"
+    } else {
+        "{\"kind\":${std.json.encode(input.location_kind)},\"path\":${std.json.encode(input.location_path)}}"
+    }
+    let disp = if input.attachment { ",\"disposition\":\"attachment\"" } else { "" }
+    .Some("{\"access\":${std.json.encode(input.access)},\"projectLocation\":$loc,\"path\":${std.json.encode(input.path)}$disp}")
+}
+
+/// Parses `mediaTicketResultSchema` returned by `POST /api/files/media-ticket`.
+pub fn file_media_ticket_parse(raw: str) -> Option<FileMediaTicketResult> {
+    let parsed = std.json.Value.parse(raw) catch { std.json.Bad { .. } => return .None }
+    if !parsed.is_object() { return .None }
+    let .Some(tv) = parsed.get_view("ticket") else { return .None }
+    let .Some(ticket) = tv.as_str() else { return .None }
+    if !file_media_ticket_valid(ticket) { return .None }
+    let .Some(ev) = parsed.get_view("expiresAt") else { return .None }
+    let .Some(expires_at) = ev.as_str() else { return .None }
+    if expires_at.is_empty() { return .None }
+    let .Some(ctv) = parsed.get_view("contentType") else { return .None }
+    let .Some(content_type) = ctv.as_str() else { return .None }
+    if content_type.is_empty() { return .None }
+    let .Some(sv) = parsed.get_view("sizeBytes") else { return .None }
+    let .Some(size_i) = sv.as_i64() else { return .None }
+    if size_i < 0 { return .None }
+    let .Some(mv) = parsed.get_view("modifiedAtMs") else { return .None }
+    let .Some(mod_i) = mv.as_i64() else { return .None }
+    if mod_i < 0 { return .None }
+    .Some(FileMediaTicketResult {
+        ticket: ticket.clone(), expires_at: expires_at.clone(),
+        size_bytes: size_i.to_u64(), modified_at_ms: mod_i.to_u64(),
+        content_type: content_type.clone()
+    })
+}
+
+priv fn trim_trailing_slash(endpoint: str) -> str {
+    let s = endpoint.trim().clone()
+    while s.ends_with("/") {
+        s = s[0..s.len() - 1].clone()
+    }
+    s
+}
+
+/// Builds the owner-scoped `GET /api/files/media?ticket=<ticket>` URL.
+pub fn file_media_url(endpoint: str, ticket: str) -> Option<str> {
+    let base = trim_trailing_slash(endpoint)
+    if (!base.starts_with("http://") && !base.starts_with("https://")) || !file_media_ticket_valid(ticket) {
+        return .None
+    }
+    .Some("$base$FILE_MEDIA_PATH?ticket=$ticket")
+}
+
+/// Verifies a media URL belongs to the issuing endpoint's exact `/api/files/media` path.
+pub fn file_media_url_owned(endpoint: str, url: str) -> bool {
+    let base = trim_trailing_slash(endpoint)
+    if !base.starts_with("http://") && !base.starts_with("https://") { return false }
+    let prefix = "$base$FILE_MEDIA_PATH?ticket="
+    if !url.starts_with(prefix) { return false }
+    let rest = url[prefix.len()..url.len()].clone()
+    file_media_ticket_valid(rest)
+}
+
+/// Encodes `POST /api/files/media-renew` body matching `mediaTicketQuerySchema`.
+pub fn file_media_renew_request(ticket: str) -> Option<str> {
+    if !file_media_ticket_valid(ticket) { return .None }
+    .Some("{\"ticket\":${std.json.encode(ticket)}}")
+}
+
+/// Parses `POST /api/files/media-renew` response and enforces ticket owner match.
+pub fn file_media_renew_parse(raw: str, expected_ticket: str) -> Option<FileMediaRenewResult> {
+    if !file_media_ticket_valid(expected_ticket) { return .None }
+    let parsed = std.json.Value.parse(raw) catch { std.json.Bad { .. } => return .None }
+    if !parsed.is_object() { return .None }
+    let .Some(tv) = parsed.get_view("ticket") else { return .None }
+    let .Some(ticket) = tv.as_str() else { return .None }
+    if ticket != expected_ticket { return .None }
+    let .Some(ev) = parsed.get_view("expiresAt") else { return .None }
+    let .Some(expires_at) = ev.as_str() else { return .None }
+    if expires_at.is_empty() { return .None }
+    .Some(FileMediaRenewResult { ticket: ticket.clone(), expires_at: expires_at.clone() })
+}
+
+/// Encodes `POST /api/files/media-release` body matching `mediaTicketQuerySchema`.
+pub fn file_media_release_request(ticket: str) -> Option<str> {
+    if !file_media_ticket_valid(ticket) { return .None }
+    .Some("{\"ticket\":${std.json.encode(ticket)}}")
+}
+
+/// Validates `remoteOkResponseSchema` returned by `POST /api/files/media-release`.
+pub fn file_media_release_ok(raw: str) -> bool {
+    let parsed = std.json.Value.parse(raw) catch { std.json.Bad { .. } => return false }
+    if !parsed.is_object() { return false }
+    if parsed.get_view("ok") is .Some(v) {
+        if v.as_bool() is .Some(flag) { return flag }
+    }
+    false
+}

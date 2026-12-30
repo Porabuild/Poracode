@@ -245,6 +245,10 @@ pub fn terminal_hub_grid_focus_id(s: Model, terminal_id: str) -> ui.Id {
 /// with authoritative connection state. Called after every transport reply and
 /// mutation, and once per redraw in tests.
 pub fn Model.terminal_hub_refresh(mut s: Model) {
+    {
+        let reads = s.terminal_ui.reads.view_of_mut()
+        reads[0].update(mut s.connection)
+    }
     s.terminal_hub.refresh_labels(s.catalog)
     s.terminal_hub.bind(s.connection)
     s.terminal_hub.reconcile_projects(mut s.connection)

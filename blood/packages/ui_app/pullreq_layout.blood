@@ -42,22 +42,43 @@ priv fn pr_rail(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
             action(mut v,"empty",s.catalog.text("Pull requests"),"",marked,ActionStyle {
                 icon:.Some(.GitPullRequest),width:32.0,height:32.0,glyph:16.0,active:true,label:false,center:true
             },.PullRequests(.Sidebar {visible:true}))
-        }
-        for i in 0..p.entries.len() {
-            let entry = p.entries[i]
-            let key = protocol.entry_key(entry)
-            let pr = entry.summary.pr
-            let selected = key == p.selected_key
-            let tone = protocol.pr_status_tone(protocol.merge_facts(pr), pr.is_in_merge_queue && pr.state == "open")
-            v.stack_at("rail-row", i, ui.Box { w: .Fixed(32.0), h: .Fixed(32.0) }) { mut v =>
-                let style = ui.Style {
-                    bg: .Some(if selected { hero.ink(t.default) } else { ui.Color.clear() })
-                    color: .Some(ui.Color.clear()), hover_bg: .Some(hero.ink(t.default)), pad: ui.Insets.zero(), radius: 16.0
+        } else {
+            let visible = protocol.filter_sort_entries(p.entries, p.query, p.filters, p.sort)
+            let groups = protocol.group_entries(visible)
+            let non_empty: Vec<Vec<protocol.PrEntry>> = []
+            if !groups.authored.is_empty() { non_empty.push(groups.authored) }
+            if !groups.reviewing.is_empty() { non_empty.push(groups.reviewing) }
+            if !groups.others.is_empty() { non_empty.push(groups.others) }
+            let row_index = 0u64
+            let edge = content_edge(s)
+            for gi in 0..non_empty.len() {
+                if gi > 0 {
+                    v.rect("divider-$gi", ui.Box {
+                        w: .Fixed(20.0), h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(hero.ink(edge)) })
+                    })
                 }
-                v.button_box("action", "#${pr.number} ${pr.title}", .Fill, .Fill, v.style(style), .PullRequests(.Select { key }))
-                v.row("glyph", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                    v.decorative()
-                    pr_state_icon(s,mut v,"icon",t,pr.state,PrStateFlags {is_draft:pr.is_draft,in_merge_queue:pr.is_in_merge_queue},tone,15.0)
+                let list = non_empty[gi]
+                for j in 0..list.len() {
+                    let entry = list[j]
+                    let key = protocol.entry_key(entry)
+                    let pr = entry.summary.pr
+                    let selected = key == p.selected_key
+                    let tone = protocol.pr_status_tone(protocol.merge_facts(pr), pr.is_in_merge_queue && pr.state == "open")
+                    let caption = "#${pr.number} ${pr.title}"
+                    v.stack_at("rail-row", row_index, ui.Box { w: .Fixed(32.0), h: .Fixed(32.0) }) { mut v =>
+                        let style = ui.Style {
+                            bg: .Some(if selected { hero.ink(t.default) } else { ui.Color.clear() })
+                            color: .Some(ui.Color.clear()), hover_bg: .Some(hero.ink(t.default)), pad: ui.Insets.zero(), radius: 16.0
+                        }
+                        v.button_box("action", caption.clone(), .Fill, .Fill, v.style(style), .PullRequests(.Select { key }))
+                        if selected { v.describe(ui.SELECTABLE | ui.SELECTED, caption) }
+                        else { v.describe(ui.SELECTABLE, caption) }
+                        v.row("glyph", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                            v.decorative()
+                            pr_state_icon(s,mut v,"icon",t,pr.state,PrStateFlags {is_draft:pr.is_draft,in_merge_queue:pr.is_in_merge_queue},tone,15.0)
+                        }
+                    }
+                    row_index += 1
                 }
             }
         }
@@ -123,6 +144,7 @@ pub fn pullreq_view(s: Model, mut v: ui.View<Msg>) {
     if p.selected && !p.active_merge_method().is_empty() { merge_dialog(s, mut v, t, small) }
     if p.editing_title || p.editing_body { edit_dialog(s, mut v, t, small) }
     if p.review_open { review_dialog(s, mut v, t, small) }
+    if p.selected && s.pr_flow.view().activity_ui.stack_confirm != .None { pr_stack_confirm_dialog(s, mut v, t, small) }
     if !small && s.pr_ask_open() && width < 980.0 { pr_ask_drawer(s, mut v, t) }
 }
 

@@ -16,6 +16,9 @@ pub struct Navigation {
     pub file_search: state.FileSearchState = state.FileSearchState {}
     pub conversation_search: state.ConversationSearchState = state.ConversationSearchState {}
     pub search_jump: state.ConversationJumpController = state.ConversationJumpController {}
+    pub window_session: state.ThreadWindowSession = state.ThreadWindowSession {}
+    pub diagnostics: state.SentryDiagnosticsState = state.SentryDiagnosticsState {}
+    pub perf_diag: state.RendererPerfDiagnostics = state.RendererPerfDiagnostics {}
 }
 
 pub fn sidebar_width(viewport: f32, expanded: bool) -> f32 {

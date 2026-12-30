@@ -15804,9 +15804,15 @@
         "releases the old charge on replacement and oversized replacement",
         "releases retained bytes when deleting superseded streaming prefixes"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-a-syntax-highlight-and-user-overflow"],
+        "2": ["lane-a-syntax-highlight-and-user-overflow"],
+        "3": ["lane-a-syntax-highlight-and-user-overflow"],
+        "4": ["lane-a-syntax-highlight-and-user-overflow"],
+        "5": ["lane-a-syntax-highlight-and-user-overflow"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/items/threadGalleryImages.test.ts",
@@ -16197,9 +16203,15 @@
         "computes and caches collapsed height from typography",
         "reuses shared collapsed height without re-reading style"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-a-syntax-highlight-and-user-overflow"],
+        "2": ["lane-a-syntax-highlight-and-user-overflow"],
+        "3": ["lane-a-syntax-highlight-and-user-overflow"],
+        "4": ["lane-a-syntax-highlight-and-user-overflow"],
+        "5": ["lane-a-syntax-highlight-and-user-overflow"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/items/userPromptText.test.ts",
@@ -19370,9 +19382,16 @@
         "selects no effort when the model offers none",
         "keeps the thread's model with no effort once the source provider is gone"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-a-handoff-extraction-and-image-readiness"],
+        "2": ["lane-a-handoff-extraction-and-image-readiness"],
+        "3": ["lane-a-handoff-extraction-and-image-readiness"],
+        "4": ["lane-a-handoff-extraction-and-image-readiness"],
+        "5": ["lane-a-handoff-extraction-and-image-readiness"],
+        "6": ["lane-a-handoff-extraction-and-image-readiness"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/imageThumbCache.test.ts",
@@ -20113,9 +20132,15 @@
         "never uses the bridge outside a remote client",
         "routes admitted uploaded images to the paired server store when not on the bound bridge"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-a-handoff-extraction-and-image-readiness"],
+        "2": ["lane-a-handoff-extraction-and-image-readiness"],
+        "3": ["lane-a-handoff-extraction-and-image-readiness"],
+        "4": ["lane-a-handoff-extraction-and-image-readiness"],
+        "5": ["lane-a-handoff-extraction-and-image-readiness"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/threadMarkdownImageRoots.test.ts",
@@ -20574,9 +20599,24 @@
         "\"\"",
         "42"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-diagnostics-perf-adapters-complete"],
+        "2": ["lane-d-diagnostics-perf-adapters-complete"],
+        "3": ["lane-d-diagnostics-perf-adapters-complete"],
+        "4": ["lane-d-diagnostics-perf-adapters-complete"],
+        "5": ["lane-d-diagnostics-perf-adapters-complete"],
+        "6": ["lane-d-diagnostics-perf-adapters-complete"],
+        "7": ["lane-d-diagnostics-perf-adapters-complete"],
+        "8": ["lane-d-diagnostics-perf-adapters-complete"],
+        "9": ["lane-d-diagnostics-perf-adapters-complete"],
+        "10": ["lane-d-diagnostics-perf-adapters-complete"],
+        "11": ["lane-d-diagnostics-perf-adapters-complete"],
+        "12": ["lane-d-diagnostics-perf-adapters-complete"],
+        "13": ["lane-d-diagnostics-perf-adapters-complete"],
+        "14": ["lane-d-diagnostics-perf-adapters-complete"]
+      },
+      "verifiedCases": 14,
+      "status": "verified"
     },
     {
       "source": "src/renderer/diagnostics/performanceObserverInstall.test.ts",
@@ -20593,9 +20633,19 @@
         "records entries with identity, disconnects on dispose, and ignores late callbacks",
         "installs a fresh observer set on restart instead of reusing disconnected ones"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-diagnostics-perf-adapters-complete"],
+        "2": ["lane-d-diagnostics-perf-adapters-complete"],
+        "3": ["lane-d-diagnostics-perf-adapters-complete"],
+        "4": ["lane-d-diagnostics-perf-adapters-complete"],
+        "5": ["lane-d-diagnostics-perf-adapters-complete"],
+        "6": ["lane-d-diagnostics-perf-adapters-complete"],
+        "7": ["lane-d-diagnostics-perf-adapters-complete"],
+        "8": ["lane-d-diagnostics-perf-adapters-complete"],
+        "9": ["lane-d-diagnostics-perf-adapters-complete"]
+      },
+      "verifiedCases": 9,
+      "status": "verified"
     },
     {
       "source": "src/renderer/diagnostics/reactDevelopmentTimingRetention.test.ts",
@@ -20606,9 +20656,13 @@
         "preserves a foreign timing recorded after a component emits a same-name measure",
         "continues to release prop snapshots when a renderer root is replaced"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-diagnostics-perf-adapters-complete"],
+        "2": ["lane-d-diagnostics-perf-adapters-complete"],
+        "3": ["lane-d-diagnostics-perf-adapters-complete"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/diagnostics/rendererPerfDiagnostics.test.ts",
@@ -20639,9 +20693,33 @@
         "does not let a stale controller dispose unpublish a newer controller's handle",
         "enables via the localStorage flag"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-diagnostics-perf-session-complete"],
+        "2": ["lane-d-diagnostics-perf-session-complete"],
+        "3": ["lane-d-diagnostics-perf-session-complete"],
+        "4": ["lane-d-diagnostics-perf-session-complete"],
+        "5": ["lane-d-diagnostics-perf-session-complete"],
+        "6": ["lane-d-diagnostics-perf-session-complete"],
+        "7": ["lane-d-diagnostics-perf-session-complete"],
+        "8": ["lane-d-diagnostics-perf-session-complete"],
+        "9": ["lane-d-diagnostics-perf-session-complete"],
+        "10": ["lane-d-diagnostics-perf-session-complete"],
+        "11": ["lane-d-diagnostics-perf-session-complete"],
+        "12": ["lane-d-diagnostics-perf-session-complete"],
+        "13": ["lane-d-diagnostics-perf-session-complete"],
+        "14": ["lane-d-diagnostics-perf-session-complete"],
+        "15": ["lane-d-diagnostics-perf-session-complete"],
+        "16": ["lane-d-diagnostics-perf-session-complete"],
+        "17": ["lane-d-diagnostics-perf-session-complete"],
+        "18": ["lane-d-diagnostics-perf-session-complete"],
+        "19": ["lane-d-diagnostics-perf-session-complete"],
+        "20": ["lane-d-diagnostics-perf-session-complete"],
+        "21": ["lane-d-diagnostics-perf-session-complete"],
+        "22": ["lane-d-diagnostics-perf-session-complete"],
+        "23": ["lane-d-diagnostics-perf-session-complete"]
+      },
+      "verifiedCases": 23,
+      "status": "verified"
     },
     {
       "source": "src/renderer/diagnostics/runtimeContext.test.ts",
@@ -20653,9 +20731,14 @@
         "matches the provider presentation default for legacy rows without a thread override",
         "clears context outside a real thread pane"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-diagnostics-sentry-complete"],
+        "2": ["lane-d-diagnostics-sentry-complete"],
+        "3": ["lane-d-diagnostics-sentry-complete"],
+        "4": ["lane-d-diagnostics-sentry-complete"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/diagnostics/sentry.test.ts",
@@ -20672,9 +20755,19 @@
         "keeps nearby file errors: %#",
         "never touches the SDK in the %s build"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-diagnostics-sentry-complete"],
+        "2": ["lane-d-diagnostics-sentry-complete"],
+        "3": ["lane-d-diagnostics-sentry-complete"],
+        "4": ["lane-d-diagnostics-sentry-complete"],
+        "5": ["lane-d-diagnostics-sentry-complete"],
+        "6": ["lane-d-diagnostics-sentry-complete"],
+        "7": ["lane-d-diagnostics-sentry-complete"],
+        "8": ["lane-d-diagnostics-sentry-complete"],
+        "9": ["lane-d-diagnostics-sentry-complete"]
+      },
+      "verifiedCases": 9,
+      "status": "verified"
     },
     {
       "source": "src/renderer/dndEntityCleanup.test.tsx",
@@ -21510,9 +21603,18 @@
         "manager disposal releases every owned subscription without disposing shared models",
         "explicit repeated close releases a compatibility watcher even if it was not opened"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-lsp-complete"],
+        "2": ["lane-d-lsp-complete"],
+        "3": ["lane-d-lsp-complete"],
+        "4": ["lane-d-lsp-complete"],
+        "5": ["lane-d-lsp-complete"],
+        "6": ["lane-d-lsp-complete"],
+        "7": ["lane-d-lsp-complete"],
+        "8": ["lane-d-lsp-complete"]
+      },
+      "verifiedCases": 8,
+      "status": "verified"
     },
     {
       "source": "src/renderer/lsp/index.test.ts",
@@ -21528,9 +21630,18 @@
         "retires terminal status so later opens can retry a stopped service",
         "keeps a shared project live until the last editor lease ends"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-lsp-complete"],
+        "2": ["lane-d-lsp-complete"],
+        "3": ["lane-d-lsp-complete"],
+        "4": ["lane-d-lsp-complete"],
+        "5": ["lane-d-lsp-complete"],
+        "6": ["lane-d-lsp-complete"],
+        "7": ["lane-d-lsp-complete"],
+        "8": ["lane-d-lsp-complete"]
+      },
+      "verifiedCases": 8,
+      "status": "verified"
     },
     {
       "source": "src/renderer/lsp/ipcTransport.test.ts",
@@ -21540,9 +21651,12 @@
         "releases once and rejects late callbacks/new sends after retirement",
         "discards an in-flight reply after disposal while preserving live errors"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-lsp-complete"],
+        "2": ["lane-d-lsp-complete"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/lsp/monacoProviders.test.ts",
@@ -21553,18 +21667,24 @@
         "keeps live completion mapping but rejects cancellation and retired registration",
         "releases earlier registrations when a later registration throws"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-lsp-complete"],
+        "2": ["lane-d-lsp-complete"],
+        "3": ["lane-d-lsp-complete"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/lsp/restart.test.ts",
       "domain": "src/renderer/lsp",
       "digest": "fae54b20aa4834904a48762c9037c9565ec154ee166dc047615741c791d3dfda",
       "cases": ["replays the latest unsaved model and last saved text after server restart"],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-lsp-complete"]
+      },
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/renderer/markdown/mathPlugins.test.ts",
@@ -34154,9 +34274,14 @@
         "opens a pull request when its rail button is pressed",
         "falls back to the static icon when there are no pull requests"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-pr-overlay-sidebar"],
+        "2": ["lane-b-pr-overlay-sidebar"],
+        "3": ["lane-b-pr-overlay-sidebar"],
+        "4": ["lane-b-pr-overlay-sidebar"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/PullRequestsOverlay.compact.test.tsx",
@@ -34695,9 +34820,12 @@
         "renders stack layers, navigates on click, links on GitHub, and confirms multi-layer restack",
         "disables Merge stack when lower layers include a draft, closed PR, or missing SHA"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-pr-stack-section"],
+        "2": ["lane-b-pr-stack-section"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/detail/PrTitleBlock.compact.test.tsx",
@@ -34737,9 +34865,13 @@
         "lists the existing worktree and the thread shortcut",
         "explains why a cross-repository pull request cannot be checked out"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-pr-checkout-menu"],
+        "2": ["lane-b-pr-checkout-menu"],
+        "3": ["lane-b-pr-checkout-menu"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/detail/header/PrMergeControls.test.tsx",
@@ -34880,9 +35012,14 @@
         "leaving a tab drops the one-shot file focus",
         "starts over when another review is selected"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-pr-detail-nav"],
+        "2": ["lane-b-pr-detail-nav"],
+        "3": ["lane-b-pr-detail-nav"],
+        "4": ["lane-b-pr-detail-nav"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/detail/usePrDetailModel.test.tsx",
@@ -35011,9 +35148,12 @@
         "keeps the number, author avatar and labels in the sidebar row",
         "shows the queued position pill and stack pill when present"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-pr-list-row"],
+        "2": ["lane-b-pr-list-row"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/list/prListModel.test.ts",
@@ -35108,9 +35248,12 @@
         "keeps the original body as the save precondition while retaining a failed draft",
         "shows no edit action without authority and cancels a draft without writing"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-pr-comment-body"],
+        "2": ["lane-b-pr-comment-body"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/parts/PrReactions.test.tsx",
@@ -37365,9 +37508,16 @@
         "does not restart a thread that was archived or marked done",
         "clears an unseen completion when the thread row arrives after hydration"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-window-apps-complete"],
+        "2": ["lane-d-window-apps-complete"],
+        "3": ["lane-d-window-apps-complete"],
+        "4": ["lane-d-window-apps-complete"],
+        "5": ["lane-d-window-apps-complete"],
+        "6": ["lane-d-window-apps-complete"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/windowApps/useCloseWhenThreadLeaves.test.ts",
@@ -37379,9 +37529,14 @@
         "keeps a window that opened on a done thread until the thread is deleted",
         "leaves the retry screen up when the thread never loaded"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-window-apps-complete"],
+        "2": ["lane-d-window-apps-complete"],
+        "3": ["lane-d-window-apps-complete"],
+        "4": ["lane-d-window-apps-complete"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/windowApps/useQuickComposerHydration.test.tsx",

@@ -37607,5 +37607,562 @@
         "cases": [1]
       }
     }
+  },
+  "lane-b-pr-detail-nav": {
+    "complete": true,
+    "implementation": ["packages/state/pr_activity_focus.blood", "packages/ui_app/pullreq.blood"],
+    "checks": [
+      "packages/ui_app/pr_detail_parity_tests.blood#prDetailNav: opening a file switches to Changes focused on it and leaves any commit scope",
+      "packages/ui_app/pr_detail_parity_tests.blood#prDetailNav: keeps the old side when opening a review thread",
+      "packages/ui_app/pr_detail_parity_tests.blood#prDetailNav: leaving a tab drops the one-shot file focus",
+      "packages/ui_app/pr_detail_parity_tests.blood#prDetailNav: starts over when another review is selected"
+    ],
+    "features": [],
+    "suites": {
+      "src/renderer/views/PullRequestsOverlay/detail/prDetailNav.test.tsx": {
+        "digest": "d405058af9f94da9595c9340d337ae6e2a98791f5c95247602fb64804efc03fc",
+        "cases": [1, 2, 3, 4]
+      }
+    }
+  },
+  "lane-b-pr-overlay-sidebar": {
+    "complete": true,
+    "implementation": ["packages/ui_app/pullreq_layout.blood"],
+    "checks": [
+      "packages/ui_app/pr_detail_parity_tests.blood#PrOverlaySidebar: lists every pull request grouped authored, reviewing, others",
+      "packages/ui_app/pr_detail_parity_tests.blood#PrOverlaySidebar: marks the selected pull request as the current page",
+      "packages/ui_app/pr_detail_parity_tests.blood#PrOverlaySidebar: opens a pull request when its rail button is pressed",
+      "packages/ui_app/pr_detail_parity_tests.blood#PrOverlaySidebar: falls back to the static icon when there are no pull requests"
+    ],
+    "features": [],
+    "suites": {
+      "src/renderer/views/PullRequestsOverlay/PrOverlaySidebar.test.tsx": {
+        "digest": "da445614f3557a2d399c1b38bce54b1be6399ee46610cefd57f4575b0c7eb37b",
+        "cases": [1, 2, 3, 4]
+      }
+    }
+  },
+  "lane-b-pr-list-row": {
+    "complete": true,
+    "implementation": ["packages/ui_app/pullreq_rows.blood"],
+    "checks": [
+      "packages/ui_app/pr_detail_parity_tests.blood#PrListRow: keeps the number, author avatar and labels in the sidebar row",
+      "packages/ui_app/pr_detail_parity_tests.blood#PrListRow: shows the queued position pill and stack pill when present"
+    ],
+    "features": [],
+    "suites": {
+      "src/renderer/views/PullRequestsOverlay/list/PrListRow.test.tsx": {
+        "digest": "8c4bca5d93894957ad1d8bcf558107dd7d612a58a2aaf8e7dc79f0f4cdf4dbfe",
+        "cases": [1, 2]
+      }
+    }
+  },
+  "lane-b-pr-checkout-menu": {
+    "complete": true,
+    "implementation": [
+      "packages/ui_app/pullreq_actions.blood",
+      "packages/ui_app/pullreq_menus.blood",
+      "packages/ui_app/pullreq.blood"
+    ],
+    "checks": [
+      "packages/ui_app/pr_detail_parity_tests.blood#PrCheckoutMenu: offers a new worktree and the repository checkout",
+      "packages/ui_app/pr_detail_parity_tests.blood#PrCheckoutMenu: lists the existing worktree and the thread shortcut",
+      "packages/ui_app/pr_detail_parity_tests.blood#PrCheckoutMenu: explains why a cross-repository pull request cannot be checked out"
+    ],
+    "features": [],
+    "suites": {
+      "src/renderer/views/PullRequestsOverlay/detail/header/PrCheckoutMenu.test.tsx": {
+        "digest": "a1b05fdcab3f81b2bff0aaeb466c785dbd61b1a28019093deed8feb0aa54c331",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
+  "lane-b-pr-comment-body": {
+    "complete": true,
+    "implementation": [
+      "packages/ui_app/pr_activity_summary.blood",
+      "packages/ui_app/pullreq_summary.blood",
+      "packages/ui_app/pullreq.blood"
+    ],
+    "checks": [
+      "packages/ui_app/pr_detail_parity_tests.blood#PrCommentBody: keeps the original body as the save precondition while retaining a failed draft",
+      "packages/ui_app/pr_detail_parity_tests.blood#PrCommentBody: shows no edit action without authority and cancels a draft without writing"
+    ],
+    "features": [],
+    "suites": {
+      "src/renderer/views/PullRequestsOverlay/parts/PrCommentBody.test.tsx": {
+        "digest": "0b50cb78e6f87769dc1dcad00a51fdff21b6a7abd42c76885d64a0d7f48124b1",
+        "cases": [1, 2]
+      }
+    }
+  },
+  "lane-b-pr-stack-section": {
+    "complete": true,
+    "implementation": [
+      "packages/ui_app/pr_stack_ui.blood",
+      "packages/ui_app/pr_activity_rail.blood",
+      "packages/ui_app/pr_activity_summary.blood",
+      "packages/ui_app/pullreq_layout.blood"
+    ],
+    "checks": [
+      "packages/ui_app/pr_detail_parity_tests.blood#PrStackSection: renders stack layers, navigates on click, links on GitHub, and confirms multi-layer restack",
+      "packages/ui_app/pr_detail_parity_tests.blood#PrStackSection: disables Merge stack when lower layers include a draft, closed PR, or missing SHA"
+    ],
+    "features": [],
+    "suites": {
+      "src/renderer/views/PullRequestsOverlay/detail/PrStackSection.test.tsx": {
+        "digest": "efb65f3bfe6061d2f5cbf7b050b139a739d7ae8253d884d50555ed530f651b6a",
+        "cases": [1, 2]
+      }
+    }
+  },
+  "lane-d-window-apps-complete": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/window_app_lifecycle.blood",
+      "packages/ui_app/sidebar.blood",
+      "packages/ui_app/navigation.blood"
+    ],
+    "checks": [
+      "packages/state/window_app_lifecycle_tests.blood#keeps the displayed thread's Git state refreshed",
+      "packages/state/window_app_lifecycle_tests.blood#waits for an attachment before a native close hands its draft back",
+      "packages/state/window_app_lifecycle_tests.blood#keeps Send usable through consecutive replies when the main window was on Home",
+      "packages/state/window_app_lifecycle_tests.blood#keeps Send usable after a link moves this window's view to another thread",
+      "packages/state/window_app_lifecycle_tests.blood#does not restart a thread that was archived or marked done",
+      "packages/state/window_app_lifecycle_tests.blood#clears an unseen completion when the thread row arrives after hydration",
+      "packages/state/window_app_lifecycle_tests.blood#closes the window once its thread is archived or marked done",
+      "packages/state/window_app_lifecycle_tests.blood#waits for a failed restore before closing for a missing thread",
+      "packages/state/window_app_lifecycle_tests.blood#keeps a window that opened on a done thread until the thread is deleted",
+      "packages/state/window_app_lifecycle_tests.blood#leaves the retry screen up when the thread never loaded"
+    ],
+    "suites": {
+      "src/renderer/windowApps/ThreadWindowApp.test.tsx": {
+        "cases": [1, 2, 3, 4, 5, 6],
+        "digest": "07bf366a44496e885c1bc879c7f1f0a7295c88e7bee7177f58fb1aec443004aa"
+      },
+      "src/renderer/windowApps/useCloseWhenThreadLeaves.test.ts": {
+        "cases": [1, 2, 3, 4],
+        "digest": "831ef8848d95083f4bbacf4d00d0e7f0342dafd6e5208adabdc2e9e5f5f0583a"
+      }
+    }
+  },
+  "lane-d-lsp-complete": {
+    "complete": true,
+    "features": ["procedure:lspStart"],
+    "implementation": [
+      "packages/protocol/lsp_wire.blood",
+      "packages/state/lsp_document_sync.blood",
+      "packages/state/lsp_orchestrator.blood",
+      "packages/ui_app/file_actions.blood"
+    ],
+    "checks": [
+      "packages/protocol/lsp_wire_tests.blood#lspStart encodes and parses posix, windows, and wsl payloads and rejects invalid inputs",
+      "packages/state/lsp_lifecycle_tests.blood#uses React-flavored TypeScript language IDs for TSX documents",
+      "packages/state/lsp_lifecycle_tests.blood#forwards changes from a recreated model at the same URI through the existing API",
+      "packages/state/lsp_lifecycle_tests.blood#shares one live binding and preserves versions without rereading on repeated binds",
+      "packages/state/lsp_lifecycle_tests.blood#retires a replaced owner while late callbacks cannot erase it or an unrelated URI",
+      "packages/state/lsp_lifecycle_tests.blood#also replaces the existing watchModel API using the original language and actual text",
+      "packages/state/lsp_lifecycle_tests.blood#ignores disposed admission without reading it or retiring the valid owner",
+      "packages/state/lsp_lifecycle_tests.blood#manager disposal releases every owned subscription without disposing shared models",
+      "packages/state/lsp_lifecycle_tests.blood#explicit repeated close releases a compatibility watcher even if it was not opened",
+      "packages/state/lsp_lifecycle_tests.blood#releases once and rejects late callbacks/new sends after retirement",
+      "packages/state/lsp_lifecycle_tests.blood#discards an in-flight reply after disposal while preserving live errors",
+      "packages/state/lsp_lifecycle_tests.blood#discards completion after model disposal before accessing words",
+      "packages/state/lsp_lifecycle_tests.blood#keeps live completion mapping but rejects cancellation and retired registration",
+      "packages/state/lsp_lifecycle_tests.blood#releases earlier registrations when a later registration throws",
+      "packages/state/lsp_lifecycle_tests.blood#does not start a local language server for a remote project path",
+      "packages/state/lsp_lifecycle_tests.blood#shares concurrent startup and owns one transport/providers/document manager",
+      "packages/state/lsp_lifecycle_tests.blood#does not publish a pending start after project shutdown",
+      "packages/state/lsp_lifecycle_tests.blood#final disposal rejects late publication and future startup",
+      "packages/state/lsp_lifecycle_tests.blood#waits for the previous stop acknowledgement before starting the same key again",
+      "packages/state/lsp_lifecycle_tests.blood#keeps another project live and permits retry after a failed start",
+      "packages/state/lsp_lifecycle_tests.blood#retires terminal status so later opens can retry a stopped service",
+      "packages/state/lsp_lifecycle_tests.blood#keeps a shared project live until the last editor lease ends",
+      "packages/state/lsp_lifecycle_tests.blood#replays the latest unsaved model and last saved text after server restart"
+    ],
+    "suites": {
+      "src/renderer/lsp/documentSync.test.ts": {
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8],
+        "digest": "89ba9fc4ab0aaff20fcd8f6920f0fb24b1bffc9878f0fc16dcde5773b09b4d79"
+      },
+      "src/renderer/lsp/ipcTransport.test.ts": {
+        "cases": [1, 2],
+        "digest": "3678e7917e449965be91944dbf4898cf7bb70adbcf7a682c227e4810d2caf956"
+      },
+      "src/renderer/lsp/monacoProviders.test.ts": {
+        "cases": [1, 2, 3],
+        "digest": "2f05f22fdb2f88c688f654f5f92812198d8b1e4170ed6341786448f103387916"
+      },
+      "src/renderer/lsp/index.test.ts": {
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8],
+        "digest": "a27d949f2c11cf0a91787bb87387b1a9e9936e82a5c9b20fdc956b6696ce673b"
+      },
+      "src/renderer/lsp/restart.test.ts": {
+        "cases": [1],
+        "digest": "fae54b20aa4834904a48762c9037c9565ec154ee166dc047615741c791d3dfda"
+      }
+    }
+  },
+  "lane-d-file-media-http-complete": {
+    "complete": true,
+    "features": [
+      "http:file-media",
+      "http:file-media-ticket",
+      "http:file-media-renew",
+      "http:file-media-release"
+    ],
+    "implementation": [
+      "packages/protocol/file_media_wire.blood",
+      "packages/state/media_lease.blood",
+      "packages/ui_app/image_viewer_state.blood"
+    ],
+    "checks": [
+      "packages/protocol/file_media_wire_tests.blood#file-media-ticket encodes project/external requests, optional attachment, and parses ticket metadata",
+      "packages/protocol/file_media_wire_tests.blood#file-media builds owner-scoped GET URLs and rejects cross-origin or malformed tickets",
+      "packages/protocol/file_media_wire_tests.blood#file-media-renew encodes ticket queries and rejects mismatched owner tickets",
+      "packages/protocol/file_media_wire_tests.blood#file-media-release encodes ticket teardown and validates ok response"
+    ],
+    "suites": {}
+  },
+  "lane-d-voice-call-procedures-complete": {
+    "complete": true,
+    "features": ["procedure:connectThreadVoice", "procedure:disconnectThreadVoice"],
+    "implementation": [
+      "packages/protocol/call_media_wire.blood",
+      "packages/state/call_media_session.blood"
+    ],
+    "checks": [
+      "packages/protocol/call_media_wire_tests.blood#connect payload carries exact procedure fields and rejects invalid shapes",
+      "packages/protocol/call_media_wire_tests.blood#connect payload enforces the exact 64000 byte offer SDP boundary",
+      "packages/protocol/call_media_wire_tests.blood#disconnect payload is identity-only and rejects invalid UUIDs",
+      "packages/protocol/call_media_wire_tests.blood#connect answer parsing requires one non-empty string SDP"
+    ],
+    "suites": {}
+  },
+  "lane-d-shortcuts-open-complete": {
+    "complete": true,
+    "features": ["shortcut:settings.open", "shortcut:changelog.open"],
+    "implementation": [
+      "packages/ui_app/shortcuts.blood",
+      "packages/ui_app/shortcut_settings.blood"
+    ],
+    "checks": [
+      "packages/ui_app/shortcut_open_tests.blood#settings.open shortcut dispatches and opens the settings page on live Model",
+      "packages/ui_app/shortcut_open_tests.blood#changelog.open shortcut dispatches and opens the release changelog history on live Model"
+    ],
+    "suites": {}
+  },
+  "lane-a-syntax-highlight-and-user-overflow": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/thread_display_and_routing.blood",
+      "packages/ui_app/transcript_runtime_ui.blood"
+    ],
+    "checks": [
+      "packages/state/thread_display_and_routing_tests.blood#evicts by total source and markup size before the entry limit",
+      "packages/state/thread_display_and_routing_tests.blood#counts UTF-16 surrogate pairs and preserves recent reads",
+      "packages/state/thread_display_and_routing_tests.blood#declines oversized entries without evicting other useful results",
+      "packages/state/thread_display_and_routing_tests.blood#releases the old charge on replacement and oversized replacement",
+      "packages/state/thread_display_and_routing_tests.blood#releases retained bytes when deleting superseded streaming prefixes",
+      "packages/state/thread_display_and_routing_tests.blood#notifies height change only when clamp height can change",
+      "packages/state/thread_display_and_routing_tests.blood#detects overflow past the collapsed height epsilon",
+      "packages/state/thread_display_and_routing_tests.blood#parses css lengths used for collapsed height",
+      "packages/state/thread_display_and_routing_tests.blood#computes and caches collapsed height from typography",
+      "packages/state/thread_display_and_routing_tests.blood#reuses shared collapsed height without re-reading style",
+      "packages/ui_app/thread_display_and_routing_ui_tests.blood#transcript runtime wires highlight cache, user overflow height cache, handoff extraction, and image readiness"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/syntaxHighlightCache.test.ts": {
+        "digest": "a145255428ef4d0a6ddeb1c83bdf3c4a3cbaebf3013a62021790b9a93b6c92ea",
+        "cases": [1, 2, 3, 4, 5]
+      },
+      "src/renderer/components/thread/ChatPane/parts/items/userMessageOverflow.test.ts": {
+        "digest": "937c6ef0f688e6cad1b65dbd6d2ce182fda57ccc908f6d3a9309167d71bc195b",
+        "cases": [1, 2, 3, 4, 5]
+      }
+    }
+  },
+  "lane-a-handoff-extraction-and-image-readiness": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/thread_display_and_routing.blood",
+      "packages/ui_app/transcript_runtime_ui.blood"
+    ],
+    "checks": [
+      "packages/state/thread_display_and_routing_tests.blood#keeps the thread's own model and effort when the source still offers them",
+      "packages/state/thread_display_and_routing_tests.blood#falls back to the first visible model when the thread has none",
+      "packages/state/thread_display_and_routing_tests.blood#replaces an effort the model does not offer with the default effort",
+      "packages/state/thread_display_and_routing_tests.blood#uses the model's own effort list over the provider-wide one",
+      "packages/state/thread_display_and_routing_tests.blood#selects no effort when the model offers none",
+      "packages/state/thread_display_and_routing_tests.blood#keeps the thread's model with no effort once the source provider is gone",
+      "packages/state/thread_display_and_routing_tests.blood#uses the owning connection for a paired host's thread, not the bound bridge host",
+      "packages/state/thread_display_and_routing_tests.blood#keeps the bridge cache for the host the bridge client talks to",
+      "packages/state/thread_display_and_routing_tests.blood#keeps the bridge for owner-less rows and rows whose connection is unknown",
+      "packages/state/thread_display_and_routing_tests.blood#never uses the bridge outside a remote client",
+      "packages/state/thread_display_and_routing_tests.blood#routes admitted uploaded images to the paired server store when not on the bound bridge",
+      "packages/ui_app/thread_display_and_routing_ui_tests.blood#transcript runtime wires highlight cache, user overflow height cache, handoff extraction, and image readiness"
+    ],
+    "suites": {
+      "src/renderer/components/thread/handoffExtraction.test.ts": {
+        "digest": "e4eb50a174c298d90f054159a28be7d8a8c9479018343c57b5dfe1a936c20386",
+        "cases": [1, 2, 3, 4, 5, 6]
+      },
+      "src/renderer/components/thread/threadImageReadiness.test.ts": {
+        "digest": "05d71eac97c8e806606a1097d134c081fc5f5fac996820759e9692fbf70c84f7",
+        "cases": [1, 2, 3, 4, 5]
+      }
+    }
+  },
+  "lane-b-checkpoint-and-revert-anchor-procs": {
+    "complete": true,
+    "implementation": [
+      "packages/protocol/checkpoint.blood",
+      "packages/state/checkpoint_ops.blood",
+      "packages/state/checkpoint_revert.blood",
+      "packages/ui_app/user_message_actions.blood"
+    ],
+    "checks": [
+      "packages/ui_app/checkpoint_editor_terminal_procs_tests.blood#procedure:createFileCheckpoint dispatches schema-valid request and decodes captured checkpoint",
+      "packages/ui_app/checkpoint_editor_terminal_procs_tests.blood#procedure:finalizeFileCheckpoint dispatches schema-valid request and decodes turn changedFiles",
+      "packages/ui_app/checkpoint_editor_terminal_procs_tests.blood#procedure:listFileCheckpoints dispatches schema-valid request and decodes captures and turns",
+      "packages/ui_app/checkpoint_editor_terminal_procs_tests.blood#procedure:restoreFileCheckpoint dispatches schema-valid request and settles omitted reply",
+      "packages/ui_app/checkpoint_editor_terminal_procs_tests.blood#procedure:createRevertAnchor validates numTurns and decodes version 1 anchor",
+      "packages/ui_app/checkpoint_editor_terminal_procs_tests.blood#procedure:restoreToRevertAnchor dispatches version 1 anchor and settles omitted reply"
+    ],
+    "features": [
+      "procedure:createFileCheckpoint",
+      "procedure:finalizeFileCheckpoint",
+      "procedure:listFileCheckpoints",
+      "procedure:restoreFileCheckpoint",
+      "procedure:createRevertAnchor",
+      "procedure:restoreToRevertAnchor"
+    ],
+    "suites": {}
+  },
+  "lane-b-read-absolute-file-proc": {
+    "complete": true,
+    "implementation": [
+      "packages/state/absolute_file_read.blood",
+      "packages/ui_app/file_actions.blood",
+      "packages/ui_app/editor_session.blood"
+    ],
+    "checks": [
+      "packages/ui_app/checkpoint_editor_terminal_procs_tests.blood#procedure:readAbsoluteFile decodes ready and too_large variants under v3.schema"
+    ],
+    "features": ["procedure:readAbsoluteFile"],
+    "suites": {}
+  },
+  "lane-b-terminal-read-procs": {
+    "complete": true,
+    "implementation": [
+      "packages/state/terminal_reads.blood",
+      "packages/ui_app/terminal_prefs.blood",
+      "packages/ui_app/terminal_hub_actions.blood",
+      "packages/ui_app/terminal.blood"
+    ],
+    "checks": [
+      "packages/ui_app/checkpoint_editor_terminal_procs_tests.blood#procedure:readTerminalScrollback dispatches schema-valid request and decodes string reply",
+      "packages/ui_app/checkpoint_editor_terminal_procs_tests.blood#procedure:readTerminalSize decodes valid dimensions and nullable reply",
+      "packages/ui_app/checkpoint_editor_terminal_procs_tests.blood#procedure:readTerminalSnapshot decodes cursor-synced snapshot and nullable reply"
+    ],
+    "features": [
+      "procedure:readTerminalScrollback",
+      "procedure:readTerminalSize",
+      "procedure:readTerminalSnapshot"
+    ],
+    "suites": {}
+  },
+  "lane-d-diagnostics-sentry-complete": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/diagnostics_sentry.blood",
+      "packages/ui_app/sidebar.blood",
+      "packages/ui_app/navigation.blood"
+    ],
+    "checks": [
+      "packages/state/diagnostics_sentry_tests.blood#uses the focused visible thread instead of mounted pane order",
+      "packages/state/diagnostics_sentry_tests.blood#falls back to the first pane and terminal PTY semantics",
+      "packages/state/diagnostics_sentry_tests.blood#matches the provider presentation default for legacy rows without a thread override",
+      "packages/state/diagnostics_sentry_tests.blood#clears context outside a real thread pane",
+      "packages/state/diagnostics_sentry_tests.blood#retains the safe remote classification without inferring the redacted server cause",
+      "packages/state/diagnostics_sentry_tests.blood#extracts only structural component names from a React component stack",
+      "packages/state/diagnostics_sentry_tests.blood#captures the scrubbed component tree through the allowed poracode context",
+      "packages/state/diagnostics_sentry_tests.blood#explicitly clears every runtime tag on a non-thread transition",
+      "packages/state/diagnostics_sentry_tests.blood#drops only the audited unfocused clipboard write race before sanitization",
+      "packages/state/diagnostics_sentry_tests.blood#keeps nearby clipboard and NotAllowedError failures",
+      "packages/state/diagnostics_sentry_tests.blood#drops a handled stale-file outcome from the file editor",
+      "packages/state/diagnostics_sentry_tests.blood#keeps nearby file errors",
+      "packages/state/diagnostics_sentry_tests.blood#never touches the SDK in web or extension builds"
+    ],
+    "suites": {
+      "src/renderer/diagnostics/runtimeContext.test.ts": {
+        "cases": [1, 2, 3, 4],
+        "digest": "670fc4580f78889a48876e83a1732665744744755ff0bde3855e42d80d1fc8db"
+      },
+      "src/renderer/diagnostics/sentry.test.ts": {
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9],
+        "digest": "850b3ab65195d2e9ea97b1fdc8ca06ec18da183525aba503f127ef4fe8df23b1"
+      }
+    }
+  },
+  "lane-d-diagnostics-perf-adapters-complete": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/perf_entry_adapters.blood",
+      "packages/state/renderer_perf_diagnostics.blood",
+      "packages/ui_app/sidebar.blood",
+      "packages/ui_app/navigation.blood"
+    ],
+    "checks": [
+      "packages/state/perf_entry_adapters_tests.blood#adapts a standards-shaped entry and keeps its event identity",
+      "packages/state/perf_entry_adapters_tests.blood#rejects missing, non-finite and out-of-order endpoints",
+      "packages/state/perf_entry_adapters_tests.blood#keeps unavailable duration and identity null instead of coercing them",
+      "packages/state/perf_entry_adapters_tests.blood#keeps a zero duration and a zero interactionId as measured values",
+      "packages/state/perf_entry_adapters_tests.blood#adapts a standards-shaped longtask entry",
+      "packages/state/perf_entry_adapters_tests.blood#rejects non-finite and negative durations",
+      "packages/state/perf_entry_adapters_tests.blood#keeps the longest attributed scripts and strips paths from URLs",
+      "packages/state/perf_entry_adapters_tests.blood#rejects malformed long animation frame with startTime only",
+      "packages/state/perf_entry_adapters_tests.blood#rejects malformed long animation frame with negative duration",
+      "packages/state/perf_entry_adapters_tests.blood#tolerates missing attribution when renderStart is zero",
+      "packages/state/perf_entry_adapters_tests.blood#reduces HTTPS URL with query string to bare file name",
+      "packages/state/perf_entry_adapters_tests.blood#reduces Windows path to bare file name",
+      "packages/state/perf_entry_adapters_tests.blood#returns none for empty source file name",
+      "packages/state/perf_entry_adapters_tests.blood#returns none for non-string source file input",
+      "packages/state/perf_entry_adapters_tests.blood#floors at 16 ms and normalizes up to the 8 ms platform quantization",
+      "packages/state/perf_entry_adapters_tests.blood#falls back to the floor for non-finite and non-positive values",
+      "packages/state/perf_entry_adapters_tests.blood#installs both observers when supportedEntryTypes lists them and disconnects once",
+      "packages/state/perf_entry_adapters_tests.blood#adds a Long Animation Frames observer only for a capable sink on a listing platform",
+      "packages/state/perf_entry_adapters_tests.blood#marks unsupported without observing when supportedEntryTypes omits the type",
+      "packages/state/perf_entry_adapters_tests.blood#falls back to the guarded observe() call when supportedEntryTypes is absent",
+      "packages/state/perf_entry_adapters_tests.blood#marks every observer unsupported when the PerformanceObserver API is missing",
+      "packages/state/perf_entry_adapters_tests.blood#records entries with identity, disconnects on dispose, and ignores late callbacks",
+      "packages/state/perf_entry_adapters_tests.blood#installs a fresh observer set on restart instead of reusing disconnected ones",
+      "packages/state/perf_entry_adapters_tests.blood#releases prop snapshots after development and production renders",
+      "packages/state/perf_entry_adapters_tests.blood#preserves a foreign timing recorded after a component emits a same-name measure",
+      "packages/state/perf_entry_adapters_tests.blood#continues to release prop snapshots when a renderer root is replaced"
+    ],
+    "suites": {
+      "src/renderer/diagnostics/performanceEntryAdapters.test.ts": {
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
+        "digest": "92ac769477fa4307b08b8cae1294f3ea8e390cdad3fbe18d7a6e38b7d13b085c"
+      },
+      "src/renderer/diagnostics/performanceObserverInstall.test.ts": {
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9],
+        "digest": "73f0bcb5348fde3462c670eb49c242c9443b459d2f801e908c147f8de9e8a865"
+      },
+      "src/renderer/diagnostics/reactDevelopmentTimingRetention.test.ts": {
+        "cases": [1, 2, 3],
+        "digest": "0f0ff8260d7d44df3fc112af1133d7686e30fadcc15302f4dedb220583505965"
+      }
+    }
+  },
+  "lane-d-diagnostics-perf-session-complete": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/renderer_perf_diagnostics.blood",
+      "packages/ui_app/sidebar.blood",
+      "packages/ui_app/navigation.blood"
+    ],
+    "checks": [
+      "packages/state/renderer_perf_diagnostics_tests.blood#drops the oldest record beyond capacity and counts the loss",
+      "packages/state/renderer_perf_diagnostics_tests.blood#clear resets contents but preserves the loss accounting",
+      "packages/state/renderer_perf_diagnostics_tests.blood#rejects a non-positive capacity",
+      "packages/state/renderer_perf_diagnostics_tests.blood#preserves FIFO order across wraparound and clear/reuse",
+      "packages/state/renderer_perf_diagnostics_tests.blood#requires the query flag or the stored flag",
+      "packages/state/renderer_perf_diagnostics_tests.blood#bounds native timing retention, including abandoned and disposed spans",
+      "packages/state/renderer_perf_diagnostics_tests.blood#delivers owned timing entries to observers after clearing the timeline",
+      "packages/state/renderer_perf_diagnostics_tests.blood#classifies frame opportunities against the 120 Hz budget per phase",
+      "packages/state/renderer_perf_diagnostics_tests.blood#bounds phase memory by dropping the oldest phase beyond the cap",
+      "packages/state/renderer_perf_diagnostics_tests.blood#records spans with details into a bounded ring and per-phase aggregates",
+      "packages/state/renderer_perf_diagnostics_tests.blood#derives input delay, handler time and event duration from event timing",
+      "packages/state/renderer_perf_diagnostics_tests.blood#records observer-shaped event entries with identity and counts malformed batches",
+      "packages/state/renderer_perf_diagnostics_tests.blood#records long-task batches and counts malformed entries",
+      "packages/state/renderer_perf_diagnostics_tests.blood#keeps attributed long animation frames in a bounded ring",
+      "packages/state/renderer_perf_diagnostics_tests.blood#validates direct record calls with the same adapter as observer entries",
+      "packages/state/renderer_perf_diagnostics_tests.blood#reports observer availability separately from sample counts",
+      "packages/state/renderer_perf_diagnostics_tests.blood#normalizes the configured Event Timing threshold to a finite 8 ms multiple",
+      "packages/state/renderer_perf_diagnostics_tests.blood#runs the frame monitor on the injected scheduler until stopped",
+      "packages/state/renderer_perf_diagnostics_tests.blood#retains nothing for observations recorded after dispose",
+      "packages/state/renderer_perf_diagnostics_tests.blood#startRendererPerfDiagnostics is inert without the opt-in flag",
+      "packages/state/renderer_perf_diagnostics_tests.blood#exports a plain-data snapshot handle under the probe contract when requested",
+      "packages/state/renderer_perf_diagnostics_tests.blood#does not let a stale controller dispose unpublish a newer controller's handle",
+      "packages/state/renderer_perf_diagnostics_tests.blood#enables via the localStorage flag"
+    ],
+    "suites": {
+      "src/renderer/diagnostics/rendererPerfDiagnostics.test.ts": {
+        "cases": [
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23
+        ],
+        "digest": "581d11e93896e9dcef3555b8c4fe754d3be27424cc0375f1ad41afded33d3131"
+      }
+    }
+  },
+  "mcp-procedures-parity": {
+    "complete": true,
+    "features": [
+      "procedure:applyNativeMcpSetup",
+      "procedure:beginMcpServerOauth",
+      "procedure:clearMcpServerOauth",
+      "procedure:controlMcpApp",
+      "procedure:getMcpOauthStatus",
+      "procedure:getNativeMcpSetup",
+      "procedure:probeMcpServer",
+      "procedure:reloadAgentMcpServers",
+      "procedure:waitMcpServerOauth"
+    ],
+    "implementation": [
+      "packages/state/mcp_procedures.blood",
+      "packages/state/server_page.blood",
+      "packages/state/server_page_sync.blood",
+      "packages/state/server_page_scope.blood",
+      "packages/ui_app/settings_content.blood"
+    ],
+    "checks": [
+      "packages/state/mcp_and_plugin_procedures_tests.blood#procedure getNativeMcpSetup validates schema payload and parses host setup status",
+      "packages/state/mcp_and_plugin_procedures_tests.blood#procedure applyNativeMcpSetup sends install and remove lists against revision and updates status",
+      "packages/state/mcp_and_plugin_procedures_tests.blood#procedure reloadAgentMcpServers dispatches exact agentKind and tracks completion",
+      "packages/state/mcp_and_plugin_procedures_tests.blood#procedure controlMcpApp validates ui resource URI and schema payload and stores result",
+      "packages/state/mcp_and_plugin_procedures_tests.blood#procedure probeMcpServer forwards canonical server and optional projectLocation and parses tool count",
+      "packages/state/mcp_and_plugin_procedures_tests.blood#procedure getMcpOauthStatus reads authenticatedUrls for global and workspace scopes",
+      "packages/state/mcp_and_plugin_procedures_tests.blood#procedure beginMcpServerOauth handles redirect flow metadata against v3 schema",
+      "packages/state/mcp_and_plugin_procedures_tests.blood#procedure waitMcpServerOauth forwards flowId and optional callback URL to completion",
+      "packages/state/mcp_and_plugin_procedures_tests.blood#procedure clearMcpServerOauth sends target URL and respects scope fencing"
+    ],
+    "suites": {}
+  },
+  "plugin-procedures-parity": {
+    "complete": true,
+    "features": [
+      "procedure:getAgentHookPluginStatuses",
+      "procedure:installAgentHookPlugin",
+      "procedure:uninstallAgentHookPlugin",
+      "procedure:manageAgentPlugins",
+      "procedure:pluginAccounts",
+      "procedure:pluginCatalog",
+      "procedure:refreshPlugins"
+    ],
+    "implementation": [
+      "packages/state/plugin_procedures.blood",
+      "packages/state/server_page.blood",
+      "packages/state/server_page_sync.blood",
+      "packages/state/server_page_scope.blood",
+      "packages/ui_app/settings_content.blood"
+    ],
+    "checks": [
+      "packages/state/mcp_and_plugin_procedures_tests.blood#procedure refreshPlugins rescans plugin roots and records userPluginsDir",
+      "packages/state/mcp_and_plugin_procedures_tests.blood#procedure pluginCatalog lists catalogs and installations against strict schema",
+      "packages/state/mcp_and_plugin_procedures_tests.blood#procedure pluginAccounts lists plugin service accounts against strict schema",
+      "packages/state/mcp_and_plugin_procedures_tests.blood#procedure manageAgentPlugins requires target for mutations and parses returned packages",
+      "packages/state/mcp_and_plugin_procedures_tests.blood#procedure getAgentHookPluginStatuses queries requested environments and parses status rows",
+      "packages/state/mcp_and_plugin_procedures_tests.blood#procedure installAgentHookPlugin installs hook plugin and stores updated status",
+      "packages/state/mcp_and_plugin_procedures_tests.blood#procedure uninstallAgentHookPlugin uninstalls hook plugin and drops stale epoch jobs"
+    ],
+    "suites": {}
   }
 }

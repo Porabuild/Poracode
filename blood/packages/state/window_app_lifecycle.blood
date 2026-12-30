@@ -1,0 +1,179 @@
+/// Portable detached ThreadWindowApp lifecycle and close-when-thread-leaves
+/// policy (`src/renderer/windowApps/ThreadWindowApp.tsx`,
+/// `src/renderer/windowApps/useCloseWhenThreadLeaves.ts`).
+namespace state
+
+@derive(Copy, Eq)
+pub struct ThreadLeaveSnapshot {
+    pub present: bool = false
+    pub archived: bool = false
+    pub done: bool = false
+    pub restore_failed: bool = false
+}
+
+pub struct CloseWhenThreadLeavesState {
+    pub thread_id: str = ""
+    pub ever_loaded: bool = false
+    pub opened_done: bool = false
+    pub dismissed: bool = false
+    pub dismiss_count: u64 = 0
+    pub dismissed_thread_id: str = ""
+}
+
+pub fn CloseWhenThreadLeavesState.new(thread_id: str) -> CloseWhenThreadLeavesState {
+    CloseWhenThreadLeavesState { thread_id: thread_id.clone() }
+}
+
+/// Evaluates whether a detached thread window should close through Dismiss.
+pub fn CloseWhenThreadLeavesState.observe(
+    mut s: CloseWhenThreadLeavesState, snap: ThreadLeaveSnapshot,
+) -> bool {
+    if s.dismissed { return false }
+    if snap.present {
+        if !s.ever_loaded {
+            s.ever_loaded = true
+            s.opened_done = snap.done
+            return false
+        }
+        if snap.archived || (snap.done && !s.opened_done) {
+            s.dismissed = true
+            s.dismiss_count += 1
+            s.dismissed_thread_id = s.thread_id.clone()
+            return true
+        }
+        return false
+    }
+    if !s.ever_loaded { return false }
+    if snap.restore_failed {
+        s.dismissed = true
+        s.dismiss_count += 1
+        s.dismissed_thread_id = s.thread_id.clone()
+        return true
+    }
+    false
+}
+
+pub struct ThreadWindowMountInput {
+    pub thread_id: str = ""
+    pub project_id: str = ""
+    pub status: str = "idle"
+    pub done: bool = false
+    pub archived: bool = false
+    pub initial_loading: bool = false
+}
+
+pub struct ThreadWindowSession {
+    pub own_thread_id: str = ""
+    pub view_thread_id: str = ""
+    pub project_id: str = ""
+    pub git_refresh_ready: bool = false
+    pub git_refresh_project: str = ""
+    pub hydrated: bool = false
+    pub thread_status: str = "idle"
+    pub thread_done: bool = false
+    pub thread_archived: bool = false
+    pub unseen_completion_cleared: bool = false
+    pub pending_attachment_imports: u64 = 0
+    pub close_deferred: bool = false
+    pub native_close_count: u64 = 0
+    pub reopen_count: u64 = 0
+    pub submit_count: u64 = 0
+    pub last_submitted_prompt: str = ""
+    pub leave_guard: CloseWhenThreadLeavesState = CloseWhenThreadLeavesState {}
+}
+
+pub fn ThreadWindowSession.mount(mut s: ThreadWindowSession, input: ThreadWindowMountInput) {
+    s.own_thread_id = input.thread_id.clone()
+    s.view_thread_id = input.thread_id.clone()
+    s.project_id = input.project_id.clone()
+    s.leave_guard = CloseWhenThreadLeavesState.new(input.thread_id)
+    s.thread_done = input.done
+    s.thread_archived = input.archived
+    s.hydrated = !input.initial_loading
+    if !input.project_id.is_empty() {
+        s.git_refresh_ready = true
+        s.git_refresh_project = input.project_id.clone()
+    }
+    if s.hydrated {
+        s.apply_loaded_status(input.status, input.done, input.archived)
+    } else {
+        s.thread_status = input.status.clone()
+    }
+}
+
+priv fn ThreadWindowSession.apply_loaded_status(
+    mut s: ThreadWindowSession, status: str, done: bool, archived: bool,
+) {
+    s.thread_done = done
+    s.thread_archived = archived
+    if status == "finished" {
+        s.unseen_completion_cleared = true
+        s.thread_status = "idle"
+    } else {
+        s.thread_status = status.clone()
+    }
+    // Never auto-reopen archived, done, or already-finished threads.
+    if archived || done || status == "finished" { return }
+    if status == "inactive" {
+        s.reopen_count += 1
+    }
+}
+
+pub fn ThreadWindowSession.on_hydration_complete(
+    mut s: ThreadWindowSession, thread_arrived: bool, status: str,
+) {
+    s.hydrated = true
+    if thread_arrived {
+        s.apply_loaded_status(status, s.thread_done, s.thread_archived)
+    }
+}
+
+pub fn ThreadWindowSession.begin_attachment_import(mut s: ThreadWindowSession) {
+    s.pending_attachment_imports += 1
+}
+
+/// Returns true when beforeunload must be prevented while attachment imports finish.
+pub fn ThreadWindowSession.on_before_unload(mut s: ThreadWindowSession) -> bool {
+    if s.pending_attachment_imports > 0 {
+        s.close_deferred = true
+        return true
+    }
+    false
+}
+
+pub fn ThreadWindowSession.finish_attachment_import(mut s: ThreadWindowSession) {
+    if s.pending_attachment_imports > 0 {
+        s.pending_attachment_imports -= 1
+    }
+    if s.pending_attachment_imports == 0 && s.close_deferred {
+        s.close_deferred = false
+        s.native_close_count += 1
+    }
+}
+
+pub fn ThreadWindowSession.open_linked_thread(mut s: ThreadWindowSession, linked_id: str) {
+    if !linked_id.is_empty() {
+        s.view_thread_id = linked_id.clone()
+    }
+}
+
+/// Supervisor thread-state events apply to this window's owned thread even if
+/// the main window is on Home or a link shifted the secondary view.
+pub fn ThreadWindowSession.apply_thread_state(
+    mut s: ThreadWindowSession, thread_id: str, status: str,
+) {
+    if thread_id != s.own_thread_id { return }
+    s.thread_status = status.clone()
+}
+
+pub fn ThreadWindowSession.can_send(s: ThreadWindowSession, draft_text: str) -> bool {
+    s.hydrated && !s.own_thread_id.is_empty() && !draft_text.trim().is_empty()
+        && s.thread_status != "working"
+}
+
+pub fn ThreadWindowSession.submit(mut s: ThreadWindowSession, draft_text: str) -> bool {
+    if !s.can_send(draft_text) { return false }
+    s.submit_count += 1
+    s.last_submitted_prompt = draft_text.clone()
+    true
+}

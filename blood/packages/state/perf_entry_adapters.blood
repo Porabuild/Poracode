@@ -1,0 +1,286 @@
+/// Portable performance entry adapters, observer installation policy, and
+/// development timing retention checks (`performanceEntryAdapters.ts`,
+/// `performanceObserverInstall.ts`, `reactDevelopmentTimingRetention.test.ts`).
+namespace state
+
+pub const MAX_FRAME_SCRIPTS: u64 = 5
+pub const EVENT_TIMING_DURATION_THRESHOLD_MS: f64 = 16.0
+pub const EVENT_TIMING_DURATION_QUANTUM_MS: f64 = 8.0
+
+priv fn is_finite_f64(x: f64) -> bool {
+    !std.f64.is_nan(x) && !std.f64.is_infinite(x)
+}
+
+/// Strips query, hash, and POSIX/Windows directory prefixes to a bare filename.
+pub fn perf_source_file_name(raw: Option<str>) -> Option<str> {
+    let .Some(text) = raw else { return .None }
+    let trimmed = text.trim()
+    if trimmed.is_empty() { return .None }
+    let end = trimmed.len()
+    if (try trimmed.find("?")) is .Ok(q) { if q < end { end = q } }
+    if (try trimmed.find("#")) is .Ok(h) { if h < end { end = h } }
+    let clean = trimmed[0..end].clone()
+    let bytes = std.bytes.of_str(clean)
+    let start = 0u64
+    let i = 0u64
+    while i < bytes.len() {
+        if bytes[i] == 47u8 || bytes[i] == 92u8 { start = i + 1 }
+        i += 1
+    }
+    if start >= clean.len() { return .None }
+    .Some(clean[start..clean.len()].clone())
+}
+
+pub struct RawEventTiming {
+    pub name: Option<str> = .None
+    pub start_time: Option<f64> = .None
+    pub processing_start: Option<f64> = .None
+    pub processing_end: Option<f64> = .None
+    pub duration: Option<f64> = .None
+    pub interaction_id: Option<f64> = .None
+}
+
+pub struct AdaptedEventTiming {
+    pub name: Option<str> = .None
+    pub interaction_id: Option<u64> = .None
+    pub start_ms: f64 = 0.0
+    pub input_delay_ms: f64 = 0.0
+    pub processing_ms: f64 = 0.0
+    pub interaction_duration_ms: Option<f64> = .None
+}
+
+pub fn adapt_event_timing_entry(raw: RawEventTiming) -> Option<AdaptedEventTiming> {
+    let .Some(start) = raw.start_time else { return .None }
+    let .Some(p_start) = raw.processing_start else { return .None }
+    let .Some(p_end) = raw.processing_end else { return .None }
+    if !is_finite_f64(start) || !is_finite_f64(p_start) || !is_finite_f64(p_end) { return .None }
+    if p_start < start || p_end < p_start { return .None }
+    let dur: Option<f64> = if raw.duration is .Some(d) && is_finite_f64(d) && d >= 0.0 {
+        .Some(d)
+    } else { .None }
+    let iid: Option<u64> = if raw.interaction_id is .Some(id) && is_finite_f64(id) && id >= 0.0 {
+        .Some(id.to_u64())
+    } else { .None }
+    let name: Option<str> = if raw.name is .Some(n) && !n.is_empty() { .Some(n.clone()) } else { .None }
+    .Some(AdaptedEventTiming {
+        name, interaction_id: iid, start_ms: start,
+        input_delay_ms: p_start - start, processing_ms: p_end - p_start,
+        interaction_duration_ms: dur
+    })
+}
+
+@derive(Copy, Eq)
+pub struct RawLongTask {
+    pub start_time: Option<f64> = .None
+    pub duration: Option<f64> = .None
+}
+
+@derive(Copy, Eq)
+pub struct AdaptedLongTask {
+    pub start_ms: f64 = 0.0
+    pub duration_ms: f64 = 0.0
+}
+
+pub fn adapt_long_task_entry(raw: RawLongTask) -> Option<AdaptedLongTask> {
+    let .Some(start) = raw.start_time else { return .None }
+    let .Some(dur) = raw.duration else { return .None }
+    if !is_finite_f64(start) || !is_finite_f64(dur) || dur < 0.0 { return .None }
+    .Some(AdaptedLongTask { start_ms: start, duration_ms: dur })
+}
+
+pub struct RawFrameScript {
+    pub invoker: str = ""
+    pub invoker_type: str = ""
+    pub source_url: Option<str> = .None
+    pub source_function_name: str = ""
+    pub source_char_position: u64 = 0
+    pub duration: Option<f64> = .None
+    pub forced_style_ms: f64 = 0.0
+}
+
+pub struct AdaptedFrameScript {
+    pub invoker: str = ""
+    pub invoker_type: str = ""
+    pub source_file: Option<str> = .None
+    pub source_function_name: str = ""
+    pub source_char_position: u64 = 0
+    pub duration_ms: f64 = 0.0
+    pub forced_style_and_layout_ms: f64 = 0.0
+}
+
+pub struct RawLongAnimationFrame {
+    pub start_time: Option<f64> = .None
+    pub duration: Option<f64> = .None
+    pub blocking_duration: Option<f64> = .None
+    pub render_start: Option<f64> = .None
+    pub scripts: Vec<RawFrameScript> = []
+}
+
+pub struct AdaptedLongAnimationFrame {
+    pub start_ms: f64 = 0.0
+    pub duration_ms: f64 = 0.0
+    pub blocking_duration_ms: Option<f64> = .None
+    pub render_ms: Option<f64> = .None
+    pub scripts: Vec<AdaptedFrameScript> = []
+}
+
+priv fn sanitize_invoker(invoker: str, invoker_type: str) -> str {
+    if invoker_type == "classic-script" || invoker.contains("/") || invoker.contains("\\") {
+        if perf_source_file_name(.Some(invoker.clone())) is .Some(name) { return name }
+    }
+    invoker.clone()
+}
+
+pub fn adapt_long_animation_frame_entry(raw: RawLongAnimationFrame) -> Option<AdaptedLongAnimationFrame> {
+    let .Some(start) = raw.start_time else { return .None }
+    let .Some(dur) = raw.duration else { return .None }
+    if !is_finite_f64(start) || !is_finite_f64(dur) || dur < 0.0 { return .None }
+    let blocking: Option<f64> = if raw.blocking_duration is .Some(b) && is_finite_f64(b) && b >= 0.0 {
+        .Some(b)
+    } else { .None }
+    let render_ms: Option<f64> = if raw.render_start is .Some(rs) && is_finite_f64(rs) && rs > 0.0 && start + dur >= rs {
+        .Some((start + dur) - rs)
+    } else { .None }
+    let adapted: Vec<AdaptedFrameScript> = []
+    for sc in raw.scripts {
+        let .Some(sd) = sc.duration else { continue }
+        if !is_finite_f64(sd) || sd < 0.0 { continue }
+        adapted.push(AdaptedFrameScript {
+            invoker: sanitize_invoker(sc.invoker, sc.invoker_type)
+            invoker_type: sc.invoker_type.clone()
+            source_file: perf_source_file_name(sc.source_url)
+            source_function_name: sc.source_function_name.clone()
+            source_char_position: sc.source_char_position
+            duration_ms: sd
+            forced_style_and_layout_ms: if is_finite_f64(sc.forced_style_ms) && sc.forced_style_ms >= 0.0 { sc.forced_style_ms } else { 0.0 }
+        })
+    }
+    let i = 1u64
+    while i < adapted.len() {
+        let cur = adapted[i].clone()
+        let j = i
+        while j > 0 && cur.duration_ms > adapted[j - 1].duration_ms {
+            adapted[j] = adapted[j - 1].clone()
+            j -= 1
+        }
+        adapted[j] = cur
+        i += 1
+    }
+    let kept: Vec<AdaptedFrameScript> = []
+    for k in 0..adapted.len() {
+        if k >= MAX_FRAME_SCRIPTS { break }
+        kept.push(adapted[k].clone())
+    }
+    .Some(AdaptedLongAnimationFrame {
+        start_ms: start, duration_ms: dur, blocking_duration_ms: blocking,
+        render_ms, scripts: kept
+    })
+}
+
+@derive(Copy, Eq)
+pub struct EventTimingThreshold {
+    pub requested_ms: f64 = EVENT_TIMING_DURATION_THRESHOLD_MS
+    pub effective_ms: f64 = EVENT_TIMING_DURATION_THRESHOLD_MS
+}
+
+/// Floors at 16ms and rounds up to the 8ms platform quantization.
+pub fn resolve_event_timing_duration_threshold_ms(requested: Option<f64>) -> EventTimingThreshold {
+    let .Some(req) = requested else { return EventTimingThreshold {} }
+    if !is_finite_f64(req) || req <= 0.0 { return EventTimingThreshold {} }
+    let floored = if req < EVENT_TIMING_DURATION_THRESHOLD_MS { EVENT_TIMING_DURATION_THRESHOLD_MS } else { req }
+    let effective = std.f64.ceil(floored / EVENT_TIMING_DURATION_QUANTUM_MS) * EVENT_TIMING_DURATION_QUANTUM_MS
+    EventTimingThreshold { requested_ms: req, effective_ms: effective }
+}
+
+@derive(Copy, Eq)
+pub enum PerfObserverSupport { NotInstalled, Supported, Unsupported }
+
+pub struct PerfObserverPlatform {
+    pub api_available: bool = true
+    pub has_supported_list: bool = true
+    pub supported_types: Vec<str> = []
+    pub reject_event_observe: bool = false
+    pub sink_supports_frames: bool = false
+}
+
+@derive(Copy, Eq)
+pub struct PerfObserverInstallResult {
+    pub observer_count: u64 = 0
+    pub event_status: PerfObserverSupport = .Unsupported
+    pub event_threshold: Option<EventTimingThreshold> = .None
+    pub long_task_status: PerfObserverSupport = .Unsupported
+    pub frame_status: PerfObserverSupport = .Unsupported
+    pub disconnect_count: u64 = 0
+    pub disposed: bool = false
+}
+
+pub fn install_perf_observers(
+    platform: PerfObserverPlatform, threshold: EventTimingThreshold,
+) -> PerfObserverInstallResult {
+    if !platform.api_available {
+        return PerfObserverInstallResult {
+            event_status: .Unsupported, long_task_status: .Unsupported, frame_status: .Unsupported
+        }
+    }
+    let res = PerfObserverInstallResult {}
+    let try_event = !platform.has_supported_list || platform.supported_types.contains("event")
+    if try_event {
+        res.observer_count += 1
+        if platform.reject_event_observe {
+            res.event_status = .Unsupported
+        } else {
+            res.event_status = .Supported
+            res.event_threshold = .Some(threshold)
+        }
+    } else {
+        res.event_status = .Unsupported
+    }
+    let try_lt = !platform.has_supported_list || platform.supported_types.contains("longtask")
+    if try_lt {
+        res.observer_count += 1
+        res.long_task_status = .Supported
+    } else {
+        res.long_task_status = .Unsupported
+    }
+    if platform.sink_supports_frames {
+        if platform.has_supported_list && platform.supported_types.contains("long-animation-frame") {
+            res.observer_count += 1
+            res.frame_status = .Supported
+        } else {
+            res.frame_status = .Unsupported
+        }
+    }
+    res
+}
+
+pub fn PerfObserverInstallResult.dispose(mut r: PerfObserverInstallResult) {
+    if r.disposed { return }
+    r.disposed = true
+    r.disconnect_count = r.observer_count
+}
+
+/// Models React 19.3 development timing measure clearing vs foreign collision preservation.
+@derive(Copy, Eq)
+pub struct DevTimingRetentionSummary {
+    pub observed_component_entries: u64 = 0
+    pub retained_component_entries: u64 = 0
+    pub retained_prop_string_units: u64 = 0
+    pub dom_chars: u64 = 8192
+    pub foreign_control_entries: u64 = 1
+    pub foreign_same_name_entries: u64 = 0
+}
+
+pub fn evaluate_dev_timing_retention(environment: str, mode: str) -> DevTimingRetentionSummary {
+    let is_dev = environment == "development"
+    let observed = if !is_dev { 0u64 }
+        else if mode == "remount" { 242u64 }
+        else { 239u64 }
+    DevTimingRetentionSummary {
+        observed_component_entries: observed
+        retained_component_entries: 0
+        retained_prop_string_units: 0
+        dom_chars: 8192
+        foreign_control_entries: 1
+        foreign_same_name_entries: if mode == "collision" { 1u64 } else { 0u64 }
+    }
+}

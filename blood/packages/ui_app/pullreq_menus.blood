@@ -138,6 +138,8 @@ priv fn checkout_menu(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small:
             let reason = if availability.open_existing.enabled { "" } else { protocol.checkout_reason_label(availability.open_existing.reason) }
             menu_choice(s, mut v, "open-existing", "${label.to_owned()} · ${tree.path}", t, small, false, busy || !availability.open_existing.enabled,
                 .PullRequests(.CheckoutExisting))
+            menu_choice(s, mut v, "start-thread", s.catalog.text("Start a thread in this worktree"), t, small, false, busy || !availability.open_existing.enabled,
+                .PullRequests(.CheckoutStartThread))
             if !reason.is_empty() { hero.text(mut v, "existing-reason", reason, t, hero.Text { size: 11.0, muted: true }) }
         }
         menu_choice(s,mut v,"new",s.catalog.text("Check out in a new worktree"),t,small,false,

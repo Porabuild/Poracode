@@ -145,11 +145,18 @@ fn Model.open_editor_tab(mut s:Model,path:str,mode:state.FileTabsOverlay,preview
 }
 
 pub fn Model.update_editor(mut s:Model) {
+    s.explorer.abs_read.update(mut s.connection)
     if !s.explorer.session.active() {return}
     let saved=s.explorer.session.saved
     s.explorer.session.update(mut s.connection)
     if saved!=s.explorer.session.saved {s.git.repo.dirty=true}
     s.explorer.project_edits()
+}
+
+/// Request an absolute file read scoped to the active project location (`readAbsoluteFile`).
+pub fn Model.read_absolute_file(mut s:Model,location:str,absolute_path:str) -> bool {
+    let loc=if !location.is_empty() {location.clone()} else {s.git.repo.location.clone()}
+    s.explorer.abs_read.request(mut s.connection,loc,absolute_path)
 }
 
 /// Resolve row and tab actions against the model that issued them. The

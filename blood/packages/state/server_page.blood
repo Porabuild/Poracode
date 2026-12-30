@@ -204,4 +204,6 @@ pub struct ServerPage {
     pub synced_project_id: str = ""
     pub synced_auto: bool = false
     pub notice: str = ""
+    pub mcp_procs: McpProceduresState = McpProceduresState {}
+    pub plugin_procs: PluginProceduresState = PluginProceduresState {}
 }

@@ -53,6 +53,8 @@ pub fn ServerPage.update(mut p: ServerPage, mut c: Connection, active: bool, pro
     server_page_finish_import_read(mut p, mut c)
     server_page_finish_write(mut p, mut c)
     server_page_finish_jobs(mut p, mut c)
+    p.mcp_procs.reconcile(mut c)
+    p.plugin_procs.reconcile(mut c)
     // Start reads.
     if p.wants_read && p.read_token == 0 && c.phase == .Live {
         server_page_start_read(mut p, mut c)

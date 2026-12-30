@@ -1,0 +1,468 @@
+namespace ui_app
+
+priv fn pr_b8_make_entry(number: u64, title: str, authored: bool, reviewing: bool,
+    author_login: str, labels_json: str, extra_pr: str) -> str {
+    let src = ui_pr_source("example/app")
+    let labels_part = if labels_json.is_empty() { "" } else { ",\"labels\":$labels_json" }
+    let queue_default = if extra_pr.contains("\"isInMergeQueue\"") { "" } else { ",\"isInMergeQueue\":false" }
+    let extra_part = if extra_pr.is_empty() { "" } else { ",$extra_pr" }
+    let auth_s = if authored { "true" } else { "false" }
+    let rev_s = if reviewing { "true" } else { "false" }
+    "{\"pr\":{\"number\":$number,\"state\":\"open\",\"title\":${std.json.encode(title)},\"url\":\"https://github.com/example/app/pull/$number\",\"baseBranch\":\"main\",\"isDraft\":false,\"viewerDidAuthor\":$auth_s,\"headSha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"updatedAt\":\"2026-07-13T11:00:00.000Z\",\"reviewDecision\":\"\",\"checksStatus\":\"SUCCESS\",\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"CLEAN\",\"isMergeQueueEnabled\":false$queue_default,\"source\":$src$extra_part},\"headBranch\":\"feature/$number\",\"additions\":3,\"deletions\":1,\"repository\":\"example/app\",\"reviewRequested\":$rev_s,\"author\":{\"login\":${std.json.encode(author_login)}}$labels_part}"
+}
+
+priv fn pr_b8_decl_text(h: hero.scene.Harness<Model, Msg>, path: str) -> str {
+    let decl = h.scene.slab.v.decl
+    let .Some(idx) = decl.find(hero.scene.id(path)) else { return "" }
+    let i = idx.to_u64()
+    if i >= decl.text_at.len() { return "" }
+    let at = decl.text_at[i].to_u64()
+    let len = decl.text_len[i].to_u64()
+    let bytes = decl.bytes.view_of()
+    if at + len > bytes.len() { return "" }
+    std.text.from_utf8_slice(bytes[at..(at + len)]) ?? ""
+}
+
+priv fn pr_b8_open_two(mut h: hero.scene.Harness<Model, Msg>) {
+    h.redraw()
+    ui_pr_accept_list(mut h, ui_pr_vlist([
+        ui_pr_summary(5, "First PR", "feat/five", "2026-07-13T11:00:00.000Z", ""),
+        ui_pr_summary(6, "Second PR", "feat/six", "2026-07-13T10:00:00.000Z", ""),
+    ]))
+    assert h.click("surface/pullreq/desktop/sidebar/list/entries-scroll/entries/section/#0/row/#0/open")
+    h.redraw()
+    ui_pr_finish_detail(mut h, 5, "First PR", "Body", "feat/five", std.text.repeat("a", 40))
+}
+
+// ---- prDetailNav.test.tsx (4/4) ----
+
+test "prDetailNav: opening a file switches to Changes focused on it and leaves any commit scope" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    pr_b8_open_two(mut h)
+    {
+        let pr = h.model.pullreq.view_of_mut()
+        pr[0].focus.nav = protocol.PrActivityNav { tab: "changes", commit: "abc1234" }
+        pr[0].focus_thread_line(mut h.model.connection, "src/a.ts", 12, "")
+    }
+    let p = h.model.pullreq.view()
+    assert p.tab == .Changes
+    assert p.focus.nav.file == "src/a.ts"
+    assert p.focus.nav.line == .Some(12)
+    assert p.focus.nav.commit.is_empty()
+}
+
+test "prDetailNav: keeps the old side when opening a review thread" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    pr_b8_open_two(mut h)
+    {
+        let pr = h.model.pullreq.view_of_mut()
+        pr[0].focus_thread_line(mut h.model.connection, "README.md", 1, "LEFT")
+    }
+    let p = h.model.pullreq.view()
+    assert p.tab == .Changes
+    assert p.focus.nav.file == "README.md"
+    assert p.focus.nav.line == .Some(1)
+    assert p.focus.nav.side == "LEFT"
+}
+
+test "prDetailNav: leaving a tab drops the one-shot file focus" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    pr_b8_open_two(mut h)
+    {
+        let pr = h.model.pullreq.view_of_mut()
+        pr[0].focus_thread_line(mut h.model.connection, "src/a.ts", 1, "")
+    }
+    assert h.model.pullreq.view().focus.active()
+    h.model.pullreq_action(.Tab { tab: .Summary })
+    h.model.pullreq_action(.Tab { tab: .Changes })
+    let p = h.model.pullreq.view()
+    assert !p.focus.active() && p.focus.nav.file.is_empty()
+}
+
+test "prDetailNav: starts over when another review is selected" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    pr_b8_open_two(mut h)
+    {
+        let pr = h.model.pullreq.view_of_mut()
+        pr[0].focus_thread_line(mut h.model.connection, "src/a.ts", 1, "")
+    }
+    assert h.model.pullreq.view().tab == .Changes
+    assert h.click("surface/pullreq/desktop/sidebar/list/entries-scroll/entries/section/#0/row/#1/open")
+    h.redraw()
+    let p = h.model.pullreq.view()
+    assert p.detail_number == 6
+    assert p.tab == .Summary
+    assert !p.focus.active() && p.focus.nav.file.is_empty()
+}
+
+// ---- PrOverlaySidebar.test.tsx (4/4) ----
+
+priv fn pr_b8_rail_entries() -> Vec<str> {
+    ui_pr_vlist([
+        pr_b8_make_entry(325, "Harden checkout", false, false, "dev", "", ""),
+        pr_b8_make_entry(322, "Needs a look", false, true, "alice", "", ""),
+        pr_b8_make_entry(321, "Overlay rework", true, false, "viewer", "", ""),
+    ])
+}
+
+test "PrOverlaySidebar: lists every pull request grouped authored, reviewing, others" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    h.redraw()
+    ui_pr_accept_list(mut h, pr_b8_rail_entries())
+    h.model.pullreq_action(.Sidebar { visible: false })
+    h.redraw()
+    let rows = "surface/pullreq/desktop/rail/rows"
+    assert h.speak("$rows/rail-row/#0/action").contains("#321 Overlay rework")
+    assert h.speak("$rows/rail-row/#1/action").contains("#322 Needs a look")
+    assert h.speak("$rows/rail-row/#2/action").contains("#325 Harden checkout")
+    assert h.find("$rows/divider-1").is_some()
+    assert h.find("$rows/divider-2").is_some()
+}
+
+test "PrOverlaySidebar: marks the selected pull request as the current page" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    h.redraw()
+    ui_pr_accept_list(mut h, pr_b8_rail_entries())
+    h.model.pullreq_action(.Sidebar { visible: false })
+    h.redraw()
+    let rows = "surface/pullreq/desktop/rail/rows"
+    assert h.click("$rows/rail-row/#1/action")
+    h.redraw()
+    assert ((h.flags("$rows/rail-row/#1/action") ?? 0u8) & ui.SELECTED) != 0u8
+    assert ((h.flags("$rows/rail-row/#0/action") ?? 0u8) & ui.SELECTED) == 0u8
+}
+
+test "PrOverlaySidebar: opens a pull request when its rail button is pressed" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    h.redraw()
+    ui_pr_accept_list(mut h, pr_b8_rail_entries())
+    h.model.pullreq_action(.Sidebar { visible: false })
+    h.redraw()
+    assert h.click("surface/pullreq/desktop/rail/rows/rail-row/#2/action")
+    h.redraw()
+    assert h.model.pullreq.view().selected && h.model.pullreq.view().detail_number == 325
+}
+
+test "PrOverlaySidebar: falls back to the static icon when there are no pull requests" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    h.redraw()
+    ui_pr_accept_list(mut h, [])
+    h.model.pullreq_action(.Sidebar { visible: false })
+    h.redraw()
+    assert h.find("surface/pullreq/desktop/rail/rows/empty/action").is_some()
+    assert h.speak("surface/pullreq/desktop/rail/rows/empty/action").contains("Pull requests")
+}
+
+// ---- PrListRow.test.tsx (2/2) ----
+
+test "PrListRow: keeps the number, author avatar and labels in the sidebar row" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    h.redraw()
+    let labels = "[{\"name\":\"bug\",\"color\":\"d73a4a\"},{\"name\":\"ui\"}]"
+    ui_pr_accept_list(mut h, ui_pr_vlist([
+        pr_b8_make_entry(7, "Fix the renderer", false, false, "octocat", labels, ""),
+    ]))
+    let row = "surface/pullreq/desktop/sidebar/list/entries-scroll/entries/section/#0/row/#0"
+    assert h.speak("$row/open").contains("#7 Fix the renderer")
+    assert pr_b8_decl_text(h, "$row/line/main/second/number") == "#7"
+    assert pr_b8_decl_text(h, "$row/line/main/second/author") == "octocat"
+    assert pr_b8_decl_text(h, "$row/line/main/second/avatar/initial") == "o"
+    assert pr_b8_decl_text(h, "$row/line/main/pills/#0/chip/name") == "bug"
+    assert pr_b8_decl_text(h, "$row/line/main/pills/#1/chip/name") == "ui"
+}
+
+test "PrListRow: shows the queued position pill and stack pill when present" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    h.redraw()
+    let extra7 = "\"isInMergeQueue\":true,\"mergeQueue\":{\"state\":\"QUEUED\",\"position\":2},\"stack\":{\"kind\":\"native\",\"number\":9,\"position\":1,\"size\":3,\"base\":\"main\"}"
+    let extra8 = "\"stack\":{\"kind\":\"native\",\"number\":9,\"position\":2,\"size\":3,\"base\":\"main\"}"
+    let extra9 = "\"stack\":{\"kind\":\"native\",\"number\":9,\"position\":3,\"size\":3,\"base\":\"main\"}"
+    ui_pr_accept_list(mut h, ui_pr_vlist([
+        pr_b8_make_entry(7, "Fix the renderer", false, false, "octocat", "", extra7),
+        pr_b8_make_entry(8, "Stack layer two", false, false, "octocat", "", extra8),
+        pr_b8_make_entry(9, "Stack layer three", false, false, "octocat", "", extra9),
+    ]))
+    let pills = "surface/pullreq/desktop/sidebar/list/entries-scroll/entries/section/#0/row/#0/line/main/pills"
+    assert pr_b8_decl_text(h, "$pills/queued/label") == "Queued #2"
+    assert pr_b8_decl_text(h, "$pills/stack/label") == "Stack 1/3"
+}
+
+// ---- PrCheckoutMenu.test.tsx (3/3) ----
+
+priv fn pr_b8_snapshot_reply(worktrees_json: str) -> str {
+    "{\"result\":{\"status\":{\"isRepo\":true,\"branch\":\"main\",\"tracking\":\"origin/main\",\"hasRemote\":true,\"remoteInfo\":null,\"ahead\":0,\"behind\":0,\"totalInsertions\":0,\"totalDeletions\":0,\"staged\":[],\"unstaged\":[]},\"worktrees\":$worktrees_json,\"branches\":null,\"ghAvailable\":true}}"
+}
+
+priv fn pr_b8_open_checkout(mut h: hero.scene.Harness<Model, Msg>, cross_repo: bool, worktrees_json: str) {
+    h.redraw()
+    ui_pr_accept_list(mut h, ui_pr_vlist([
+        ui_pr_summary(5, "Login flow", "feature/login", "2026-07-13T11:00:00.000Z", ""),
+    ]))
+    assert h.click("surface/pullreq/desktop/sidebar/list/entries-scroll/entries/section/#0/row/#0/open")
+    h.redraw()
+    ui_pr_finish_detail(mut h, 5, "Login flow", "Body", "feature/login", std.text.repeat("a", 40))
+    if cross_repo {
+        let pr = h.model.pullreq.view_of_mut()
+        if pr[0].pr is .Some(item) {
+            let next = item.clone()
+            next.is_cross_repository = true
+            pr[0].pr = .Some(next)
+            pr[0].revision += 1
+        }
+    }
+    h.redraw()
+    assert h.click("surface/pullreq/desktop/detail/detail-pane/header/checkout/action")
+    h.redraw()
+    let .Some(snap_req) = h.model.connection.take() else { assert false; return }
+    assert ui_pr_is_call(snap_req, "gitProjectSnapshot")
+    assert h.model.connection.accept(snap_req, 200, pr_b8_snapshot_reply(worktrees_json), "")
+    h.model.reconcile()
+    ui_pr_settle(mut h)
+}
+
+test "PrCheckoutMenu: offers a new worktree and the repository checkout" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    pr_b8_open_checkout(mut h, false, "[{\"path\":\"/repo\",\"branch\":\"main\",\"commit\":\"a\",\"isMain\":true}]")
+    let menu = "surface/pullreq-checkout-menu/place/panel"
+    assert h.find("$menu/open-existing/action").is_none()
+    assert h.find("$menu/new/action").is_some()
+    assert ((h.flags("$menu/new/action") ?? 0u8) & ui.DISABLED) == 0u8
+    assert h.find("$menu/repository/action").is_some()
+    assert ((h.flags("$menu/repository/action") ?? 0u8) & ui.DISABLED) == 0u8
+}
+
+test "PrCheckoutMenu: lists the existing worktree and the thread shortcut" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    let wt = "[{\"path\":\"/repo\",\"branch\":\"main\",\"commit\":\"a\",\"isMain\":true},{\"path\":\"/wt/feature\",\"branch\":\"feature/login\",\"commit\":\"b\",\"isMain\":false}]"
+    pr_b8_open_checkout(mut h, false, wt)
+    let menu = "surface/pullreq-checkout-menu/place/panel"
+    assert h.find("$menu/open-existing/action").is_some()
+    assert ((h.flags("$menu/open-existing/action") ?? 0u8) & ui.DISABLED) == 0u8
+    assert h.speak("$menu/open-existing/action").contains("Open existing worktree")
+    assert h.find("$menu/start-thread/action").is_some()
+    assert ((h.flags("$menu/start-thread/action") ?? 0u8) & ui.DISABLED) == 0u8
+    assert h.speak("$menu/start-thread/action").contains("Start a thread in this worktree")
+}
+
+test "PrCheckoutMenu: explains why a cross-repository pull request cannot be checked out" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    pr_b8_open_checkout(mut h, true, "[{\"path\":\"/repo\",\"branch\":\"main\",\"commit\":\"a\",\"isMain\":true}]")
+    let menu = "surface/pullreq-checkout-menu/place/panel"
+    assert ((h.flags("$menu/new/action") ?? 0u8) & ui.DISABLED) != 0u8
+    assert ((h.flags("$menu/repository/action") ?? 0u8) & ui.DISABLED) != 0u8
+    assert h.speak("$menu/repo-reason").contains("Cross-repository pull requests cannot be checked out here")
+}
+
+// ---- PrCommentBody.test.tsx (2/2) ----
+
+priv fn pr_b8_seed_comment(mut h: hero.scene.Harness<Model, Msg>, allow_edit: bool) {
+    pr_b8_open_two(mut h)
+    {
+        let pr = h.model.pullreq.view_of_mut()
+        if pr[0].details is .Some(det) {
+            let next = det.clone()
+            next.comments = [protocol.Comment {
+                id: "c1", author: protocol.Author { login: "viewer" }, body: "Original", created_at: "2026-07-13T12:00:00.000Z"
+            }]
+            pr[0].details = .Some(next)
+            pr[0].revision += 1
+        }
+    }
+    h.model.pr_activity.extras.comment_editing = if allow_edit { ["conversation"] } else { [] }
+    h.redraw()
+}
+
+test "PrCommentBody: keeps the original body as the save precondition while retaining a failed draft" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
+    pr_b8_seed_comment(mut h, true)
+    let row = "surface/pullreq/desktop/detail/detail-pane/content/summary-grid/main/conversation/comment/#0"
+    assert h.click("$row/head/edit/action")
+    h.redraw()
+    h.model.pr_activity_ui_action(.EditCommentDraft { value: "My draft" })
+    // Disabled while loading_detail preserves draft and disables Save
+    {
+        let pr = h.model.pullreq.view_of_mut()
+        pr[0].loading_detail = true
+        pr[0].revision += 1
+    }
+    h.redraw()
+    assert h.model.pr_flow.view().activity_ui.editing_comment_body == "My draft"
+    assert ((h.flags("$row/edit-actions/save/action") ?? 0u8) & ui.DISABLED) != 0u8
+    // Another client updates the comment body; Save still sends Original as precondition
+    {
+        let pr = h.model.pullreq.view_of_mut()
+        pr[0].loading_detail = false
+        if pr[0].details is .Some(det) {
+            let next = det.clone()
+            next.comments[0].body = "Changed by another client"
+            pr[0].details = .Some(next)
+        }
+        pr[0].revision += 1
+    }
+    h.redraw()
+    assert h.click("$row/edit-actions/save/action")
+    h.redraw()
+    let .Some(req1) = h.model.connection.take() else { assert false; return }
+    assert ui_pr_is_call(req1, "forgeEditPrComment")
+    assert req1.body.contains("\"body\":\"My draft\"")
+    assert req1.body.contains("\"expectedBody\":\"Original\"")
+    // Failed save retains the draft and precondition so the user can retry
+    assert h.model.connection.accept(req1, 409, "{\"error\":{\"code\":\"conflict\",\"message\":\"Comment changed\"}}", "")
+    h.model.reconcile()
+    h.redraw()
+    assert h.model.pr_flow.view().activity_ui.editing_comment_id == "c1"
+    assert h.model.pr_flow.view().activity_ui.editing_comment_body == "My draft"
+    assert h.model.pr_flow.view().activity_ui.editing_comment_expected == "Original"
+    assert ((h.flags("$row/edit-actions/save/action") ?? 0u8) & ui.DISABLED) == 0u8
+    // Successful retry closes the inline editor
+    assert h.click("$row/edit-actions/save/action")
+    h.redraw()
+    let .Some(req2) = h.model.connection.take() else { assert false; return }
+    assert ui_pr_is_call(req2, "forgeEditPrComment")
+    assert h.model.connection.accept(req2, 200, "{}", "")
+    h.model.reconcile()
+    h.redraw()
+    assert h.model.pr_flow.view().activity_ui.editing_comment_id.is_empty()
+}
+
+test "PrCommentBody: shows no edit action without authority and cancels a draft without writing" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
+    pr_b8_seed_comment(mut h, false)
+    let row = "surface/pullreq/desktop/detail/detail-pane/content/summary-grid/main/conversation/comment/#0"
+    assert h.find("$row/head/edit/action").is_none()
+    h.model.pr_activity.extras.comment_editing = ["conversation"]
+    h.redraw()
+    assert h.click("$row/head/edit/action")
+    h.redraw()
+    h.model.pr_activity_ui_action(.EditCommentDraft { value: "Discard" })
+    h.redraw()
+    assert h.click("$row/edit-actions/cancel/action")
+    h.redraw()
+    assert h.model.connection.take().is_none()
+    assert h.click("$row/head/edit/action")
+    h.redraw()
+    assert h.model.pr_flow.view().activity_ui.editing_comment_body == "Original"
+}
+
+// ---- PrStackSection.test.tsx (2/2) ----
+
+priv fn pr_b8_make_stack(l1_state: str, l1_draft: bool, l1_sha: str) -> protocol.StackInfo {
+    protocol.StackInfo {
+        kind: "derived", base: "main"
+        layers: [
+            protocol.StackLayer {
+                number: 1, title: "Layer one", state: l1_state.clone(), is_draft: l1_draft,
+                head_branch: "feat/1", base_branch: "main", head_sha: l1_sha.clone()
+            },
+            protocol.StackLayer {
+                number: 2, title: "Layer two", state: "open", is_draft: false,
+                head_branch: "feat/2", base_branch: "feat/1", head_sha: std.text.repeat("2", 40)
+            },
+        ]
+    }
+}
+
+priv fn pr_b8_open_stacked(mut h: hero.scene.Harness<Model, Msg>, stack: protocol.StackInfo) {
+    h.redraw()
+    ui_pr_accept_list(mut h, ui_pr_vlist([
+        ui_pr_summary(1, "Layer one", "feat/1", "2026-07-13T10:00:00.000Z", ""),
+        ui_pr_summary(2, "Layer two", "feat/2", "2026-07-13T11:00:00.000Z", ""),
+    ]))
+    assert h.click("surface/pullreq/desktop/sidebar/list/entries-scroll/entries/section/#0/row/#0/open")
+    h.redraw()
+    ui_pr_finish_detail(mut h, 2, "Layer two", "Stack body", "feat/2", std.text.repeat("2", 40))
+    {
+        let pr = h.model.pullreq.view_of_mut()
+        if pr[0].detail_source is .Some(src) {
+            let next = src.clone()
+            next.capabilities.stacks = true
+            next.capabilities.stack_actions = true
+            next.capabilities.merge_methods = ["squash"]
+            pr[0].detail_source = .Some(next)
+        }
+        pr[0].detail_stack = .Some(stack.clone())
+        pr[0].revision += 1
+    }
+    h.redraw()
+}
+
+test "PrStackSection: renders stack layers, navigates on click, links on GitHub, and confirms multi-layer restack" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
+    pr_b8_open_stacked(mut h, pr_b8_make_stack("open", false, std.text.repeat("1", 40)))
+    let card = "surface/pullreq/desktop/detail/detail-pane/content/summary-grid/rail/stack-card"
+    // Current layer (#2) marked selected
+    assert ((h.flags("$card/layer-1/action") ?? 0u8) & ui.SELECTED) != 0u8
+    assert ((h.flags("$card/layer-0/action") ?? 0u8) & ui.SELECTED) == 0u8
+    // Link on GitHub dispatches forgeLinkPrStack
+    assert h.click("$card/stack-actions/link-stack/action")
+    h.redraw()
+    let .Some(link_req) = h.model.connection.take() else { assert false; return }
+    assert ui_pr_is_call(link_req, "forgeLinkPrStack")
+    assert h.model.connection.accept(link_req, 200, "{\"result\":{\"stack\":null}}", "")
+    h.model.reconcile()
+    h.redraw()
+    // Restack opens confirmation modal before sending forgeRestackPr
+    assert h.click("$card/stack-actions/restack/action")
+    ui_pr_settle(mut h)
+    assert h.model.connection.take().is_none()
+    let dlg = "surface/pullreq-stack-confirm/place/panel"
+    assert h.speak("$dlg/title/text").contains("Restack 2 pull requests?")
+    assert h.click("$dlg/actions/confirm/action")
+    h.redraw()
+    let .Some(restack_req) = h.model.connection.take() else { assert false; return }
+    assert ui_pr_is_call(restack_req, "forgeRestackPr")
+    assert h.model.connection.accept(restack_req, 200, "{\"result\":{\"updatedCount\":2,\"stack\":null}}", "")
+    h.model.reconcile()
+    h.redraw()
+    // Merge stack opens confirmation modal and sends both layers with squash method
+    assert h.click("$card/stack-actions/merge-stack/action")
+    ui_pr_settle(mut h)
+    assert h.model.connection.take().is_none()
+    assert h.speak("$dlg/title/text").contains("Merge 2 pull requests?")
+    assert h.speak("$dlg/actions/confirm/action").contains("Confirm merge")
+    assert h.click("$dlg/actions/confirm/action")
+    h.redraw()
+    let .Some(merge_req) = h.model.connection.take() else { assert false; return }
+    assert ui_pr_is_call(merge_req, "forgeMergePrStack")
+    assert merge_req.body.contains("\"method\":\"squash\"")
+    assert merge_req.body.contains("\"number\":1") && merge_req.body.contains("\"number\":2")
+    assert h.model.connection.accept(merge_req, 200, "{\"result\":{\"status\":\"merged\",\"completedNumbers\":[1,2]}}", "")
+    h.model.reconcile()
+    h.redraw()
+    // Clicking Layer one navigates to PR #1
+    assert h.click("$card/layer-0/action")
+    h.redraw()
+    assert h.model.pullreq.view().detail_number == 1
+}
+
+test "PrStackSection: disables Merge stack when lower layers include a draft, closed PR, or missing SHA" {
+    let cases = [
+        ("draft", true, std.text.repeat("1", 40), "Lower layers include a draft PR."),
+        ("closed", false, std.text.repeat("1", 40), "Lower layers include a closed PR."),
+        ("open", false, "", "Refresh to load head commits before merging the stack."),
+    ]
+    for (l1_state, l1_draft, l1_sha, expected_msg) in cases {
+        let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
+        let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
+        pr_b8_open_stacked(mut h, pr_b8_make_stack(l1_state, l1_draft, l1_sha))
+        let card = "surface/pullreq/desktop/detail/detail-pane/content/summary-grid/rail/stack-card"
+        assert ((h.flags("$card/stack-actions/merge-stack/action") ?? 0u8) & ui.DISABLED) != 0u8
+        assert h.speak("$card/merge-block-reason").contains(expected_msg)
+    }
+}

@@ -55,6 +55,7 @@ pub fn pr_sidebar_ui_new() -> PrSidebarUi { PrSidebarUi {} }
 
 pub fn PrSidebarUi.has_work(sb: PrSidebarUi) -> bool {
     sb.create.open || sb.create.pr_loading || sb.create.is_generating_pr ||
+        sb.stack_actions.busy ||
         sb.watch.busy || sb.watch.popover_open || sb.watch.pr_number > 0 ||
         sb.status_hover.is_open() || sb.checks_hover.is_open() ||
         sb.pr.is_some()

@@ -1,0 +1,214 @@
+namespace state
+
+// --- rendererPerfDiagnostics.test.ts (23/23) ---
+
+test "drops the oldest record beyond capacity and counts the loss" {
+    let .Some(ring) = PerfIntRing.new(3) else { assert (false); return }
+    for v in [1i64, 2i64, 3i64, 4i64, 5i64] { ring.push(v) }
+    assert (ring.items.len() == 3 && ring.items[0] == 3 && ring.items[1] == 4 && ring.items[2] == 5 && ring.dropped_count == 2)
+}
+
+test "clear resets contents but preserves the loss accounting" {
+    let .Some(ring) = PerfIntRing.new(2) else { assert (false); return }
+    ring.push(1); ring.push(2); ring.push(3)
+    ring.clear()
+    assert (ring.items.is_empty() && ring.dropped_count == 1)
+}
+
+test "rejects a non-positive capacity" {
+    assert (PerfIntRing.new(0).is_none())
+}
+
+test "preserves FIFO order across wraparound and clear/reuse" {
+    let .Some(ring) = PerfIntRing.new(3) else { assert (false); return }
+    for v in 0i64..10i64 { ring.push(v) }
+    assert (ring.items.len() == 3 && ring.items[0] == 7 && ring.items[1] == 8 && ring.items[2] == 9 && ring.dropped_count == 7)
+    ring.clear()
+    ring.push(10); ring.push(11)
+    assert (ring.items.len() == 2 && ring.items[0] == 10 && ring.items[1] == 11 && ring.dropped_count == 7)
+}
+
+test "requires the query flag or the stored flag" {
+    assert (!is_renderer_perf_diagnostics_requested("", ""))
+    assert (is_renderer_perf_diagnostics_requested("?poracodePerfDiag=1", ""))
+    assert (is_renderer_perf_diagnostics_requested("?other=1", "1"))
+    assert (!is_renderer_perf_diagnostics_requested("?other=1", "0"))
+}
+
+test "bounds native timing retention, including abandoned and disposed spans" {
+    let d = RendererPerfDiagnostics.new(3)
+    for _ in 0..10000 { d.record_span("retention-test", 0.0, 1.0) }
+    assert (d.owned_native_entries == 0 && d.dropped_spans == 9997 && d.recent_spans.len() == 3)
+    d.dispose()
+    d.record_span("disposed-test", 0.0, 1.0)
+    assert (d.owned_native_entries == 0 && d.recent_spans.len() == 3)
+}
+
+test "delivers owned timing entries to observers after clearing the timeline" {
+    let d = RendererPerfDiagnostics.new()
+    d.record_span("observer-test", 0.0, 2.0)
+    assert (d.observed_native_marks == 1 && d.observed_native_measures == 1 && d.owned_native_entries == 0)
+    d.dispose()
+}
+
+test "classifies frame opportunities against the 120 Hz budget per phase" {
+    let d = RendererPerfDiagnostics.new()
+    d.set_phase("A-idle")
+    d.handle_frame(0.0)
+    d.handle_frame(8.0)
+    d.handle_frame(25.0)
+    d.set_phase("C-bulk")
+    d.handle_frame(33.0)
+    let .Some(pa) = d.get_phase("A-idle") else { assert (false); return }
+    let .Some(pc) = d.get_phase("C-bulk") else { assert (false); return }
+    assert (pa.frames == 2 && pa.on_time_frames == 1 && pa.max_frame_delta_ms == 17.0)
+    assert (pc.frames == 1 && pc.on_time_frames == 1)
+    assert (d.recent_slow_frames.len() == 1 && d.recent_slow_frames[0] == PerfSlowFrame { at_ms: 25.0, delta_ms: 17.0 })
+}
+
+test "bounds phase memory by dropping the oldest phase beyond the cap" {
+    let d = RendererPerfDiagnostics.new()
+    for i in 0..10 { d.set_phase("phase-$i") }
+    assert (d.phases.len() == RENDERER_PERF_MAX_PHASES)
+    assert (d.get_phase("phase-0").is_none() && d.get_phase("phase-9").is_some())
+}
+
+test "records spans with details into a bounded ring and per-phase aggregates" {
+    let d = RendererPerfDiagnostics.new()
+    d.record_span("runtime-drain", 0.0, 12.0, "threads=3,events=40")
+    d.record_span("runtime-drain", 100.0, 5.0)
+    assert (d.recent_spans.len() == 2 && d.recent_spans[0].duration_ms == 12.0 && d.recent_spans[0].detail == "threads=3,events=40")
+    let .Some(ps) = d.get_phase("session") else { assert (false); return }
+    assert (ps.spans.len() == 1 && ps.spans[0].count == 2 && ps.spans[0].total_ms == 17.0 && ps.spans[0].max_ms == 12.0)
+}
+
+test "derives input delay, handler time and event duration from event timing" {
+    let d = RendererPerfDiagnostics.new()
+    d.record_event_timings([RawEventTiming {
+        start_time: .Some(1000.0), processing_start: .Some(1040.0),
+        processing_end: .Some(1052.0), duration: .Some(90.0)
+    }])
+    d.record_long_tasks([RawLongTask { start_time: .Some(2000.0), duration: .Some(90.0) }])
+    assert (d.recent_event_timings.len() == 1 && d.recent_event_timings[0].input_delay_ms == 40.0 && d.recent_event_timings[0].processing_ms == 12.0)
+    let .Some(ps) = d.get_phase("session") else { assert (false); return }
+    assert (ps.event_timings.count == 1 && ps.event_timings.max_input_delay_ms == 40.0 && ps.event_timings.max_processing_ms == 12.0 && ps.event_timings.max_interaction_duration_ms == 90.0)
+    assert (ps.long_tasks.count == 1 && ps.long_tasks.max_duration_ms == 90.0)
+}
+
+test "records observer-shaped event entries with identity and counts malformed batches" {
+    let d = RendererPerfDiagnostics.new()
+    d.record_event_timings([
+        RawEventTiming { name: .Some("click"), start_time: .Some(1000.0), processing_start: .Some(1040.0), processing_end: .Some(1075.0), duration: .Some(96.0), interaction_id: .Some(7.0) },
+        RawEventTiming { name: .Some("keydown"), start_time: .Some(2000.0), processing_start: .Some(2004.0), processing_end: .Some(2004.0), duration: .Some(0.0), interaction_id: .Some(0.0) },
+        RawEventTiming { start_time: .Some(3000.0), processing_start: .Some(3010.0) },
+    ])
+    assert (d.recent_event_timings.len() == 2 && d.event_observer.sample_count == 2 && d.event_observer.skipped_entry_count == 1)
+    assert (d.recent_event_timings[0].interaction_id == .Some(7u64) && d.recent_event_timings[1].interaction_id == .Some(0u64))
+}
+
+test "records long-task batches and counts malformed entries" {
+    let d = RendererPerfDiagnostics.new()
+    d.record_long_tasks([
+        RawLongTask { start_time: .Some(5000.0), duration: .Some(137.0) },
+        RawLongTask { start_time: .Some(6000.0), duration: .None },
+        RawLongTask { start_time: .Some(7000.0), duration: .Some(-4.0) },
+    ])
+    assert (d.recent_long_tasks.len() == 1 && d.recent_long_tasks[0].duration_ms == 137.0)
+    assert (d.long_task_observer.sample_count == 1 && d.long_task_observer.skipped_entry_count == 2)
+}
+
+test "keeps attributed long animation frames in a bounded ring" {
+    let d = RendererPerfDiagnostics.new(64, 2)
+    assert (d.frame_observer.status == .NotInstalled)
+    d.record_long_frames([
+        RawLongAnimationFrame { start_time: .Some(1000.0), duration: .Some(90.0), scripts: [RawFrameScript { duration: .Some(70.0), source_function_name: "a" }] },
+        RawLongAnimationFrame { start_time: .Some(2000.0), duration: .None },
+        RawLongAnimationFrame { start_time: .Some(3000.0), duration: .Some(120.0), blocking_duration: .Some(70.0) },
+        RawLongAnimationFrame { start_time: .Some(4000.0), duration: .Some(226.0), blocking_duration: .Some(176.0) },
+    ])
+    d.frame_observer.status = .Supported
+    assert (d.recent_long_frames.len() == 2 && d.recent_long_frames[0].start_ms == 3000.0 && d.recent_long_frames[1].start_ms == 4000.0)
+    assert (d.dropped_long_frames == 1 && d.frame_observer.sample_count == 3 && d.frame_observer.skipped_entry_count == 1)
+}
+
+test "validates direct record calls with the same adapter as observer entries" {
+    let nan = 0.0 / 0.0
+    let d = RendererPerfDiagnostics.new()
+    d.record_event_timings([
+        RawEventTiming { start_time: .Some(nan), processing_start: .Some(1.0), processing_end: .Some(2.0) },
+        RawEventTiming { start_time: .Some(1000.0), processing_start: .Some(1040.0), processing_end: .Some(1030.0) },
+    ])
+    d.record_long_tasks([RawLongTask { start_time: .Some(1.0), duration: .Some(nan) }])
+    assert (d.recent_event_timings.is_empty() && d.recent_long_tasks.is_empty())
+    assert (d.event_observer.skipped_entry_count == 2 && d.long_task_observer.skipped_entry_count == 1)
+}
+
+test "reports observer availability separately from sample counts" {
+    let d = RendererPerfDiagnostics.new()
+    assert (d.event_observer.status == .NotInstalled && d.event_observer.sample_count == 0 && d.event_observer.skipped_entry_count == 0)
+    assert (d.long_task_observer.status == .NotInstalled && d.long_task_observer.sample_count == 0)
+    assert (d.frame_observer.status == .NotInstalled && d.frame_observer.sample_count == 0)
+}
+
+test "normalizes the configured Event Timing threshold to a finite 8 ms multiple" {
+    let nan = 0.0 / 0.0
+    assert (RendererPerfDiagnostics.new().event_threshold == EventTimingThreshold { requested_ms: 16.0, effective_ms: 16.0 })
+    assert (RendererPerfDiagnostics.new(64, 64, .Some(20.0)).event_threshold == EventTimingThreshold { requested_ms: 20.0, effective_ms: 24.0 })
+    assert (RendererPerfDiagnostics.new(64, 64, .Some(nan)).event_threshold == EventTimingThreshold { requested_ms: 16.0, effective_ms: 16.0 })
+}
+
+test "runs the frame monitor on the injected scheduler until stopped" {
+    let d = RendererPerfDiagnostics.new()
+    d.start_frame_monitor()
+    assert (d.frame_monitor_active && d.scheduled_frames == 1)
+    d.tick_scheduled_frame(16.0)
+    assert (d.scheduled_frames == 2)
+    d.stop_frame_monitor()
+    assert (!d.frame_monitor_active && d.active_frame_handle == 0)
+}
+
+test "retains nothing for observations recorded after dispose" {
+    let d = RendererPerfDiagnostics.new()
+    d.dispose()
+    d.record_span("x", 0.0, 1.0)
+    d.record_event_timings([RawEventTiming { start_time: .Some(1000.0), processing_start: .Some(1040.0), processing_end: .Some(1052.0), duration: .Some(90.0) }])
+    d.record_long_tasks([RawLongTask { start_time: .Some(2000.0), duration: .Some(90.0) }])
+    assert (d.recent_spans.is_empty() && d.recent_event_timings.is_empty() && d.recent_long_tasks.is_empty())
+}
+
+test "startRendererPerfDiagnostics is inert without the opt-in flag" {
+    let reg = PerfProbeRegistry {}
+    assert (reg.start(false, "", "").is_none() && reg.published.is_none())
+}
+
+test "exports a plain-data snapshot handle under the probe contract when requested" {
+    let reg = PerfProbeRegistry {}
+    let .Some(h1) = reg.start(true, "", "") else { assert (false); return }
+    let .Some(snap) = reg.published.clone() else { assert (false); return }
+    snap.set_phase("C-bulk")
+    assert (snap.format_version == RENDERER_PERF_DIAG_FORMAT_VERSION && snap.phase == "C-bulk" && snap.time_origin_epoch_ms > 0)
+    reg.dispose_handle(h1)
+    assert (reg.published.is_none())
+    let .Some(h2) = reg.start(true, "", "") else { assert (false); return }
+    assert (h2 != h1)
+    reg.dispose_handle(h2)
+}
+
+test "does not let a stale controller dispose unpublish a newer controller's handle" {
+    let reg = PerfProbeRegistry {}
+    let .Some(h1) = reg.start(true, "", "") else { assert (false); return }
+    reg.dispose_handle(h1)
+    assert (reg.published.is_none())
+    let .Some(h2) = reg.start(true, "", "") else { assert (false); return }
+    reg.dispose_handle(h1)
+    assert (reg.active_handle_id == h2 && reg.published.is_some())
+    reg.dispose_handle(h2)
+    assert (reg.published.is_none())
+}
+
+test "enables via the localStorage flag" {
+    let reg = PerfProbeRegistry {}
+    let .Some(h) = reg.start(false, "", "1") else { assert (false); return }
+    assert (reg.published.is_some())
+    reg.dispose_handle(h)
+}

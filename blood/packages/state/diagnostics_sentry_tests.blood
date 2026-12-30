@@ -1,0 +1,151 @@
+namespace state
+
+// --- runtimeContext.test.ts (4/4) ---
+
+test "uses the focused visible thread instead of mounted pane order" {
+    let ctx = resolve_runtime_diagnostic_context(RuntimeDiagContextInput {
+        view_kind: "thread"
+        panes: ["thread-a", "thread-b"]
+        focused_pane_id: "thread-b"
+        threads: [
+            RuntimeDiagThread { id: "thread-a", provider: "agent-a", presentation: "" },
+            RuntimeDiagThread { id: "thread-b", provider: "agent-b", presentation: "gui" },
+        ]
+    })
+    let .Some(c) = ctx else { assert (false); return }
+    assert (c.provider == "agent-b" && c.presentation == "gui" && c.runtime_kind == "structured" && c.feature_area == "thread")
+}
+
+test "falls back to the first pane and terminal PTY semantics" {
+    let ctx = resolve_runtime_diagnostic_context(RuntimeDiagContextInput {
+        view_kind: "thread"
+        panes: ["thread-a"]
+        focused_pane_id: "stale-thread"
+        threads: [RuntimeDiagThread { id: "thread-a", provider: "agent-a", presentation: "" }]
+    })
+    let .Some(c) = ctx else { assert (false); return }
+    assert (c.provider == "agent-a" && c.presentation == "terminal" && c.runtime_kind == "pty" && c.feature_area == "thread")
+}
+
+test "matches the provider presentation default for legacy rows without a thread override" {
+    let ctx = resolve_runtime_diagnostic_context(RuntimeDiagContextInput {
+        view_kind: "thread"
+        panes: ["thread-a"]
+        focused_pane_id: "thread-a"
+        threads: [RuntimeDiagThread { id: "thread-a", provider: "agent-a", presentation: "" }]
+        default_presentation: "gui"
+    })
+    let .Some(c) = ctx else { assert (false); return }
+    assert (c.provider == "agent-a" && c.presentation == "gui" && c.runtime_kind == "structured" && c.feature_area == "thread")
+}
+
+test "clears context outside a real thread pane" {
+    let home = resolve_runtime_diagnostic_context(RuntimeDiagContextInput {
+        view_kind: "home"
+        threads: [RuntimeDiagThread { id: "thread-a", provider: "agent-a" }]
+    })
+    assert (home.is_none())
+    let draft = resolve_runtime_diagnostic_context(RuntimeDiagContextInput {
+        view_kind: "thread"
+        panes: ["draft:project-a"]
+        focused_pane_id: "draft:project-a"
+        threads: [RuntimeDiagThread { id: "thread-a", provider: "agent-a" }]
+    })
+    assert (draft.is_none())
+}
+
+// --- sentry.test.ts (9/9) ---
+
+test "retains the safe remote classification without inferring the redacted server cause" {
+    let s = SentryDiagnosticsState {}
+    s.capture_exception(SentryCaptureInput {
+        message: "Internal server error.", feature_area: "file-editor",
+        remote_http_status: 500, remote_error_code: "internal_error"
+    })
+    assert (s.sdk_capture_calls == 1)
+    let .Some(ev) = s.last_event.clone() else { assert (false); return }
+    let .Some(out) = prepare_renderer_sentry_event(ev) else { assert (false); return }
+    assert (out.message == "Internal server error." && out.cause_reason == "http" && out.cause_code == "internal_error" && out.http_status == "500")
+}
+
+test "extracts only structural component names from a React component stack" {
+    let stack = "at AccountPanel (/Users/alice/private/repo/AccountPanel.tsx:42:9)\nat div (<anonymous>)\nat Customer_alice@example.com (file:///Users/alice/private.tsx:3:1)\nat PromptView ({prompt:private})\nprivate user content"
+    let tree = extract_safe_react_component_tree(stack)
+    assert (tree.len() == 3 && tree[0] == "AccountPanel" && tree[1] == "div" && tree[2] == "PromptView")
+    for item in tree {
+        assert (!item.contains("alice") && !item.contains("private") && !item.contains("/"))
+    }
+}
+
+test "captures the scrubbed component tree through the allowed poracode context" {
+    let s = SentryDiagnosticsState {}
+    s.capture_exception(SentryCaptureInput {
+        message: "render failed", feature_area: "react",
+        component_stack: "at SettingsPanel (/Users/alice/work/repo/SettingsPanel.tsx:1:2)\nat App"
+    })
+    assert (s.last_react_components.len() == 2 && s.last_react_components[0] == "SettingsPanel" && s.last_react_components[1] == "App")
+    assert (!s.context_has_path)
+}
+
+test "explicitly clears every runtime tag on a non-thread transition" {
+    let s = SentryDiagnosticsState {}
+    s.set_runtime_context(.None)
+    assert (s.tag_updates.len() == 4)
+    assert (s.tag_updates[0].key == "poracode.provider" && s.tag_updates[0].value.is_none())
+    assert (s.tag_updates[1].key == "poracode.presentation" && s.tag_updates[1].value.is_none())
+    assert (s.tag_updates[2].key == "poracode.runtime_kind" && s.tag_updates[2].value.is_none())
+    assert (s.tag_updates[3].key == "poracode.feature_area" && s.tag_updates[3].value.is_none())
+}
+
+test "drops only the audited unfocused clipboard write race before sanitization" {
+    let ev = SentryEventRecord {
+        exceptions: [SentryExceptionValue {
+            kind: "NotAllowedError"
+            value: "Failed to execute 'writeText' on 'Clipboard': Document is not focused."
+        }]
+    }
+    assert (prepare_renderer_sentry_event(ev).is_none())
+}
+
+test "keeps nearby clipboard and NotAllowedError failures" {
+    for ex in [
+        SentryExceptionValue { kind: "SecurityError", value: "Failed to execute 'writeText' on 'Clipboard': Document is not focused." },
+        SentryExceptionValue { kind: "NotAllowedError", value: "Failed to execute 'writeText' on 'Clipboard': Write permission denied." },
+        SentryExceptionValue { kind: "NotAllowedError", value: "Document is not focused." },
+    ] {
+        let ev = SentryEventRecord { exceptions: [ex.clone()] }
+        assert (prepare_renderer_sentry_event(ev).is_some())
+    }
+}
+
+test "drops a handled stale-file outcome from the file editor" {
+    let ev = SentryEventRecord {
+        feature_area: "file-editor"
+        exceptions: [SentryExceptionValue {
+            value: "File not found: src/removed.ts", has_handled: true, handled: true
+        }]
+    }
+    assert (prepare_renderer_sentry_event(ev).is_none())
+}
+
+test "keeps nearby file errors" {
+    let cases = [
+        SentryEventRecord { feature_area: "git", exceptions: [SentryExceptionValue { value: "File not found: src/removed.ts", has_handled: true, handled: true }] },
+        SentryEventRecord { feature_area: "file-editor", exceptions: [SentryExceptionValue { value: "File not found: src/removed.ts", has_handled: true, handled: false }] },
+        SentryEventRecord { feature_area: "file-editor", exceptions: [SentryExceptionValue { value: "ENOENT: no such file or directory", has_handled: true, handled: true }] },
+        SentryEventRecord { feature_area: "file-editor", exceptions: [SentryExceptionValue { value: "File not found:", has_handled: true, handled: true }] },
+    ]
+    for ev in cases {
+        assert (prepare_renderer_sentry_event(ev).is_some())
+    }
+}
+
+test "never touches the SDK in web or extension builds" {
+    for target in ["web", "extension"] {
+        let s = SentryDiagnosticsState { build_target: target.clone(), host_sentry_enabled: true }
+        assert (!s.initialize())
+        s.capture_exception(SentryCaptureInput { message: "boom" })
+        s.set_runtime_context(.None)
+        assert (s.sdk_init_calls == 0 && s.sdk_enabled_checks == 0 && s.sdk_capture_calls == 0 && s.tag_updates.is_empty())
+    }
+}

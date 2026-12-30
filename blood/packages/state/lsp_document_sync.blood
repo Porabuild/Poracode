@@ -1,0 +1,355 @@
+/// Portable LSP IPC transport lifecycle and Monaco document synchronization
+/// (`src/renderer/lsp/ipcTransport.ts`, `src/renderer/lsp/documentSync.ts`).
+namespace state
+
+pub struct LspMessage {
+    pub method: str = ""
+    pub uri: str = ""
+    pub language_id: str = ""
+    pub version: u64 = 0
+    pub text: str = ""
+}
+
+@derive(Copy, Eq)
+pub enum LspReplyKind { Ok, Err, Discarded }
+
+pub struct LspReplyOutcome {
+    pub kind: LspReplyKind = .Discarded
+    pub payload: str = ""
+    pub error: str = ""
+}
+
+pub struct LspIpcTransportState {
+    pub session_id: str = ""
+    pub disposed: bool = false
+    pub unsubscribe_count: u64 = 0
+    pub listener_count: u64 = 0
+    pub sent_messages: Vec<LspMessage> = []
+    pub received_messages: Vec<str> = []
+    pub received_statuses: Vec<str> = []
+    pub in_flight_ids: Vec<u64> = []
+}
+
+pub fn LspIpcTransportState.new(session_id: str) -> LspIpcTransportState {
+    LspIpcTransportState { session_id: session_id.clone(), listener_count: 1 }
+}
+
+pub fn LspIpcTransportState.is_disposed(s: LspIpcTransportState) -> bool { s.disposed }
+
+pub fn LspIpcTransportState.dispose(mut s: LspIpcTransportState) {
+    if s.disposed { return }
+    s.disposed = true
+    s.unsubscribe_count += 1
+    s.listener_count = 0
+    s.in_flight_ids.clear()
+}
+
+pub fn LspIpcTransportState.deliver_event(
+    mut s: LspIpcTransportState, session_id: str, payload: str,
+) -> bool {
+    if s.disposed || session_id != s.session_id { return false }
+    s.received_messages.push(payload.clone())
+    true
+}
+
+pub fn LspIpcTransportState.send_message(
+    mut s: LspIpcTransportState, req_id: u64, msg: LspMessage,
+) -> bool {
+    if s.disposed { return false }
+    s.sent_messages.push(msg.clone())
+    if req_id > 0 { s.in_flight_ids.push(req_id) }
+    true
+}
+
+pub fn LspIpcTransportState.finish_request(
+    mut s: LspIpcTransportState, req_id: u64, payload: str, error: str,
+) -> LspReplyOutcome {
+    if s.disposed { return LspReplyOutcome { kind: .Discarded } }
+    let had = for id in s.in_flight_ids {
+        if id == req_id { break true }
+    } else { false }
+    if !had { return LspReplyOutcome { kind: .Discarded } }
+    s.in_flight_ids.retain { id => id != req_id }
+    if !error.is_empty() {
+        return LspReplyOutcome { kind: .Err, error: error.clone() }
+    }
+    LspReplyOutcome { kind: .Ok, payload: payload.clone() }
+}
+
+/// Maps file path extensions to LSP language IDs (incl. React TSX/JSX flavors).
+pub fn lsp_language_id_for_path(rel_path: str) -> str {
+    let low = std.text.lower(rel_path)
+    if low.ends_with(".tsx") { return "typescriptreact" }
+    if low.ends_with(".jsx") { return "javascriptreact" }
+    if low.ends_with(".ts") || low.ends_with(".mts") || low.ends_with(".cts") { return "typescript" }
+    if low.ends_with(".js") || low.ends_with(".mjs") || low.ends_with(".cjs") { return "javascript" }
+    if low.ends_with(".rs") { return "rust" }
+    if low.ends_with(".py") { return "python" }
+    if low.ends_with(".json") { return "json" }
+    "plaintext"
+}
+
+pub struct LspBoundDocument {
+    pub uri: str = ""
+    pub model_id: u64 = 0
+    pub language_id: str = ""
+    pub version: u64 = 0
+    pub opened: bool = false
+    pub watched: bool = false
+    pub last_text: str = ""
+    pub last_saved_text: str = ""
+    pub has_saved: bool = false
+}
+
+pub struct LspModelHandle {
+    pub model_id: u64 = 0
+    pub uri: str = ""
+    pub text: str = ""
+    pub disposed: bool = false
+}
+
+pub struct LspDocumentSyncManager {
+    pub transport: LspIpcTransportState = LspIpcTransportState.new("doc-sync")
+    pub docs: Vec<LspBoundDocument> = []
+    pub active_listeners_by_model: Vec<(u64, u64)> = []
+    pub subscription_disposals_by_model: Vec<(u64, u64)> = []
+    pub value_reads_by_model: Vec<(u64, u64)> = []
+}
+
+pub fn LspDocumentSyncManager.listener_count(s: LspDocumentSyncManager, model_id: u64) -> u64 {
+    for (id, cnt) in s.active_listeners_by_model {
+        if id == model_id { return cnt }
+    }
+    0
+}
+
+pub fn LspDocumentSyncManager.subscription_disposals(s: LspDocumentSyncManager, model_id: u64) -> u64 {
+    for (id, cnt) in s.subscription_disposals_by_model {
+        if id == model_id { return cnt }
+    }
+    0
+}
+
+pub fn LspDocumentSyncManager.value_reads(s: LspDocumentSyncManager, model_id: u64) -> u64 {
+    for (id, cnt) in s.value_reads_by_model {
+        if id == model_id { return cnt }
+    }
+    0
+}
+
+priv fn bump_counter(mut table: Vec<(u64, u64)>, key: u64, delta: u64) {
+    let found = for i in 0..table.len() {
+        let (k, v) = table[i]
+        if k == key {
+            table[i] = (k, v + delta)
+            break true
+        }
+    } else { false }
+    if !found { table.push((key, delta)) }
+}
+
+priv fn set_counter(mut table: Vec<(u64, u64)>, key: u64, val: u64) {
+    let found = for i in 0..table.len() {
+        let (k, _) = table[i]
+        if k == key {
+            table[i] = (k, val)
+            break true
+        }
+    } else { false }
+    if !found { table.push((key, val)) }
+}
+
+priv fn LspDocumentSyncManager.attach_model_subs(mut s: LspDocumentSyncManager, model_id: u64) {
+    if model_id == 0 { return }
+    let prev = s.listener_count(model_id)
+    if prev == 0 {
+        set_counter(mut s.active_listeners_by_model, model_id, 2)
+    }
+}
+
+priv fn LspDocumentSyncManager.detach_model_subs(mut s: LspDocumentSyncManager, model_id: u64) {
+    if model_id == 0 { return }
+    let prev = s.listener_count(model_id)
+    if prev > 0 {
+        set_counter(mut s.active_listeners_by_model, model_id, 0)
+        bump_counter(mut s.subscription_disposals_by_model, model_id, prev)
+    }
+}
+
+priv fn LspDocumentSyncManager.record_read(mut s: LspDocumentSyncManager, model_id: u64) {
+    if model_id == 0 { return }
+    bump_counter(mut s.value_reads_by_model, model_id, 1)
+}
+
+priv fn LspDocumentSyncManager.find_doc(s: LspDocumentSyncManager, uri: str) -> Option<u64> {
+    for i in 0..s.docs.len() {
+        if s.docs[i].uri == uri { return .Some(i) }
+    }
+    .None
+}
+
+pub fn LspDocumentSyncManager.did_open(
+    mut s: LspDocumentSyncManager, uri: str, text: str, rel_path: str,
+) {
+    if s.find_doc(uri) is .Some(idx) {
+        if s.docs[idx].opened { return }
+    }
+    let lang = lsp_language_id_for_path(rel_path)
+    let _ = s.transport.send_message(0, LspMessage {
+        method: "textDocument/didOpen", uri: uri.clone(), language_id: lang.clone(),
+        version: 1, text: text.clone()
+    })
+    if s.find_doc(uri) is .Some(idx) {
+        s.docs[idx].language_id = lang
+        s.docs[idx].version = 1
+        s.docs[idx].opened = true
+        s.docs[idx].last_text = text.clone()
+    } else {
+        s.docs.push(LspBoundDocument {
+            uri: uri.clone(), language_id: lang, version: 1, opened: true, last_text: text.clone()
+        })
+    }
+}
+
+pub fn LspDocumentSyncManager.bind_model(
+    mut s: LspDocumentSyncManager, model: LspModelHandle, rel_path: str,
+) {
+    if model.disposed { return }
+    let lang = lsp_language_id_for_path(rel_path)
+    if s.find_doc(model.uri) is .Some(idx) {
+        let cur = s.docs[idx].clone()
+        if cur.model_id == model.model_id && cur.opened { return }
+        if cur.model_id != 0 && cur.model_id != model.model_id {
+            s.detach_model_subs(cur.model_id)
+            if cur.opened {
+                let _ = s.transport.send_message(0, LspMessage {
+                    method: "textDocument/didClose", uri: model.uri.clone()
+                })
+            }
+        }
+        s.record_read(model.model_id)
+        s.attach_model_subs(model.model_id)
+        let _ = s.transport.send_message(0, LspMessage {
+            method: "textDocument/didOpen", uri: model.uri.clone(), language_id: lang.clone(),
+            version: 1, text: model.text.clone()
+        })
+        s.docs[idx] = LspBoundDocument {
+            uri: model.uri.clone(), model_id: model.model_id, language_id: lang,
+            version: 1, opened: true, watched: true, last_text: model.text.clone()
+        }
+        return
+    }
+    s.record_read(model.model_id)
+    s.attach_model_subs(model.model_id)
+    let _ = s.transport.send_message(0, LspMessage {
+        method: "textDocument/didOpen", uri: model.uri.clone(), language_id: lang.clone(),
+        version: 1, text: model.text.clone()
+    })
+    s.docs.push(LspBoundDocument {
+        uri: model.uri.clone(), model_id: model.model_id, language_id: lang,
+        version: 1, opened: true, watched: true, last_text: model.text.clone()
+    })
+}
+
+pub fn LspDocumentSyncManager.watch_model(mut s: LspDocumentSyncManager, model: LspModelHandle) {
+    if model.disposed { return }
+    if s.find_doc(model.uri) is .Some(idx) {
+        let cur = s.docs[idx].clone()
+        if cur.model_id == model.model_id && cur.watched { return }
+        if cur.model_id != 0 && cur.model_id != model.model_id {
+            s.detach_model_subs(cur.model_id)
+            if cur.opened {
+                let _ = s.transport.send_message(0, LspMessage {
+                    method: "textDocument/didClose", uri: model.uri.clone()
+                })
+                s.record_read(model.model_id)
+                s.attach_model_subs(model.model_id)
+                let _ = s.transport.send_message(0, LspMessage {
+                    method: "textDocument/didOpen", uri: model.uri.clone(),
+                    language_id: cur.language_id.clone(), version: 1, text: model.text.clone()
+                })
+                s.docs[idx] = LspBoundDocument {
+                    uri: model.uri.clone(), model_id: model.model_id, language_id: cur.language_id,
+                    version: 1, opened: true, watched: true, last_text: model.text.clone()
+                }
+                return
+            }
+        }
+        s.attach_model_subs(model.model_id)
+        s.docs[idx].model_id = model.model_id
+        s.docs[idx].watched = true
+        return
+    }
+    s.attach_model_subs(model.model_id)
+    s.docs.push(LspBoundDocument {
+        uri: model.uri.clone(), model_id: model.model_id, watched: true, last_text: model.text.clone()
+    })
+}
+
+pub fn LspDocumentSyncManager.on_model_change(
+    mut s: LspDocumentSyncManager, model_id: u64, uri: str, next_text: str,
+) {
+    let .Some(idx) = s.find_doc(uri) else { return }
+    if s.docs[idx].model_id != model_id || !s.docs[idx].opened { return }
+    s.record_read(model_id)
+    s.docs[idx].version += 1
+    s.docs[idx].last_text = next_text.clone()
+    let ver = s.docs[idx].version
+    let _ = s.transport.send_message(0, LspMessage {
+        method: "textDocument/didChange", uri: uri.clone(), version: ver, text: next_text.clone()
+    })
+}
+
+pub fn LspDocumentSyncManager.on_model_dispose(
+    mut s: LspDocumentSyncManager, model_id: u64, uri: str,
+) {
+    let .Some(idx) = s.find_doc(uri) else { return }
+    if s.docs[idx].model_id != model_id { return }
+    s.did_close(uri)
+}
+
+pub fn LspDocumentSyncManager.did_save(mut s: LspDocumentSyncManager, uri: str, saved_text: str) {
+    let .Some(idx) = s.find_doc(uri) else { return }
+    if !s.docs[idx].opened { return }
+    s.docs[idx].last_saved_text = saved_text.clone()
+    s.docs[idx].has_saved = true
+    let _ = s.transport.send_message(0, LspMessage {
+        method: "textDocument/didSave", uri: uri.clone(), text: saved_text.clone()
+    })
+}
+
+pub fn LspDocumentSyncManager.did_close(mut s: LspDocumentSyncManager, uri: str) {
+    let .Some(idx) = s.find_doc(uri) else { return }
+    let doc = s.docs[idx].clone()
+    if s.docs.try_remove(idx).is_none() { return }
+    s.detach_model_subs(doc.model_id)
+    if doc.opened {
+        let _ = s.transport.send_message(0, LspMessage {
+            method: "textDocument/didClose", uri: uri.clone()
+        })
+    }
+}
+
+pub fn LspDocumentSyncManager.replay_after_restart(mut s: LspDocumentSyncManager) {
+    for i in 0..s.docs.len() {
+        if !s.docs[i].opened { continue }
+        s.docs[i].version = 1
+        let d = s.docs[i].clone()
+        let _ = s.transport.send_message(0, LspMessage {
+            method: "textDocument/didOpen", uri: d.uri.clone(), language_id: d.language_id,
+            version: 1, text: d.last_text
+        })
+        if d.has_saved {
+            let _ = s.transport.send_message(0, LspMessage {
+                method: "textDocument/didSave", uri: d.uri, text: d.last_saved_text
+            })
+        }
+    }
+}
+
+pub fn LspDocumentSyncManager.dispose(mut s: LspDocumentSyncManager) {
+    for doc in s.docs.clone() {
+        s.detach_model_subs(doc.model_id)
+    }
+    s.docs.clear()
+}

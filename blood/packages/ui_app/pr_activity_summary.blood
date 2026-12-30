@@ -34,6 +34,11 @@ pub enum PrActivityUiAction {
     SaveEditComment
     OpenChangesTab
     OpenStackLayer { number: u64 }
+    LinkStack
+    AskRestack
+    AskMergeStack
+    CancelStackConfirm
+    ConfirmStackAction
 }
 
 pub struct PrActivityUi {
@@ -42,7 +47,9 @@ pub struct PrActivityUi {
     pub editing_comment_thread: str = ""
     pub editing_comment_expected: str = ""
     pub editing_comment_body: str = ""
+    pub editing_comment_saving: bool = false
     pub activity_filter_menu: bool = false
+    pub stack_confirm: PrStackConfirmKind = .None
 }
 
 pub fn pr_activity_reaction_label(content: str) -> str {
@@ -84,6 +91,23 @@ fn pr_activity_filter_label(filter: str) -> str {
 pub fn Model.pr_activity_ui_reset(mut s: Model) {
     let pf = s.pr_flow.view_of_mut()
     pf[0].activity_ui = PrActivityUi {}
+}
+
+pub fn Model.pr_activity_ui_sync_comment_edit(mut s: Model) {
+    let (cid, saving) = {
+        let ui = s.pr_flow.view().activity_ui
+        (ui.editing_comment_id.clone(), ui.editing_comment_saving)
+    }
+    if cid.is_empty() || !saving { return }
+    if s.pr_activity.comment_edit_in_flight(cid) { return }
+    let pf = s.pr_flow.view_of_mut()
+    pf[0].activity_ui.editing_comment_saving = false
+    if s.pr_activity.error.is_empty() {
+        pf[0].activity_ui.editing_comment_id = ""
+        pf[0].activity_ui.editing_comment_thread = ""
+        pf[0].activity_ui.editing_comment_expected = ""
+        pf[0].activity_ui.editing_comment_body = ""
+    }
 }
 
 pub fn Model.pr_activity_ui_tick(mut s: Model, now_ms: i64) {
@@ -196,6 +220,7 @@ pub fn Model.pr_activity_ui_action(mut s: Model, event: PrActivityUiAction) {
             pf[0].activity_ui.editing_comment_thread = thread_id.clone()
             pf[0].activity_ui.editing_comment_expected = body.clone()
             pf[0].activity_ui.editing_comment_body = body.clone()
+            pf[0].activity_ui.editing_comment_saving = false
         }
         .EditCommentDraft { value } => {
             let pf = s.pr_flow.view_of_mut()
@@ -207,6 +232,7 @@ pub fn Model.pr_activity_ui_action(mut s: Model, event: PrActivityUiAction) {
             pf[0].activity_ui.editing_comment_thread = ""
             pf[0].activity_ui.editing_comment_expected = ""
             pf[0].activity_ui.editing_comment_body = ""
+            pf[0].activity_ui.editing_comment_saving = false
         }
         .SaveEditComment => {
             let (cid, tid, body, expected) = {
@@ -225,16 +251,14 @@ pub fn Model.pr_activity_ui_action(mut s: Model, event: PrActivityUiAction) {
                 }
             }
             let .Some(comment) = target else { return }
+            s.pr_activity.error = ""
             let ok = {
                 let pr = s.pullreq.view_of_mut()
                 s.pr_activity.edit_comment(mut pr[0], mut s.connection, comment, tid, body, expected)
             }
             if ok {
                 let pf = s.pr_flow.view_of_mut()
-                pf[0].activity_ui.editing_comment_id = ""
-                pf[0].activity_ui.editing_comment_thread = ""
-                pf[0].activity_ui.editing_comment_expected = ""
-                pf[0].activity_ui.editing_comment_body = ""
+                pf[0].activity_ui.editing_comment_saving = true
             }
         }
         .OpenChangesTab => {
@@ -254,6 +278,20 @@ pub fn Model.pr_activity_ui_action(mut s: Model, event: PrActivityUiAction) {
             }
             if !match_key.is_empty() { let _ = s.select_pullreq(match_key) }
         }
+        .LinkStack => s.pr_stack_dispatch_link()
+        .AskRestack => {
+            let pf = s.pr_flow.view_of_mut()
+            pf[0].activity_ui.stack_confirm = .Restack
+        }
+        .AskMergeStack => {
+            let pf = s.pr_flow.view_of_mut()
+            pf[0].activity_ui.stack_confirm = .MergeStack
+        }
+        .CancelStackConfirm => {
+            let pf = s.pr_flow.view_of_mut()
+            pf[0].activity_ui.stack_confirm = .None
+        }
+        .ConfirmStackAction => s.pr_stack_dispatch_confirm()
     }
 }
 

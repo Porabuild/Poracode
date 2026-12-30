@@ -1,0 +1,215 @@
+namespace state
+
+pub struct PluginProcedureJob {
+    pub token: u64
+    pub epoch: u64
+    pub host: str
+    pub kind: str
+}
+
+pub struct HookPluginStatusRow {
+    pub agent_kind: str = ""
+    pub env_kind: str = "native"
+    pub env_distro: str = ""
+    pub supported: bool = false
+    pub installed: bool = false
+    pub bundled_version: str = ""
+    pub can_uninstall: bool = false
+}
+
+pub struct AgentPluginPackageRow {
+    pub target: str = ""
+    pub id: str = ""
+    pub version: str = ""
+    pub status: str = ""
+    pub outdated: bool = false
+}
+
+pub struct PluginProceduresState {
+    pub jobs: Vec<PluginProcedureJob> = []
+    pub refreshed_plugin_count: u64 = 0
+    pub user_plugins_dir: str = ""
+    pub catalog_count: u64 = 0
+    pub installation_count: u64 = 0
+    pub account_count: u64 = 0
+    pub packages: Vec<AgentPluginPackageRow> = []
+    pub hook_statuses: Vec<HookPluginStatusRow> = []
+    pub last_hook_status: Option<HookPluginStatusRow> = .None
+    pub last_error: str = ""
+}
+
+priv fn plugin_env_json(env_distro: str) -> str {
+    if env_distro.is_empty() { return "{\"kind\":\"native\"}" }
+    "{\"kind\":\"wsl\",\"distro\":${std.json.encode(env_distro)}}"
+}
+
+priv fn plugin_enqueue_proc(mut s: PluginProceduresState, mut c: Connection, procedure: str, payload: str) -> bool {
+    if c.phase != .Live || !c.can_call(procedure) || s.jobs.len() >= 32 {
+        s.last_error = "permission-denied"
+        return false
+    }
+    let token_opt: Option<u64> = try c.call(procedure, payload)
+    let .Some(token) = token_opt else {
+        s.last_error = "call-failed"
+        return false
+    }
+    s.jobs.push(PluginProcedureJob { token, epoch: c.epoch, host: c.host_id.clone(), kind: procedure.clone() })
+    s.last_error = ""
+    true
+}
+
+pub fn PluginProceduresState.reset(mut s: PluginProceduresState) {
+    s = PluginProceduresState {}
+}
+
+pub fn PluginProceduresState.refresh_plugins(mut s: PluginProceduresState, mut c: Connection, project_location: str = "") -> bool {
+    let payload = if project_location.is_empty() { "{}" } else { "{\"projectLocation\":$project_location}" }
+    plugin_enqueue_proc(mut s, mut c, "refreshPlugins", payload)
+}
+
+pub fn PluginProceduresState.plugin_catalog(mut s: PluginProceduresState, mut c: Connection, payload_json: str = "{\"action\":\"list\"}") -> bool {
+    if payload_json.is_empty() { return false }
+    plugin_enqueue_proc(mut s, mut c, "pluginCatalog", payload_json)
+}
+
+pub fn PluginProceduresState.plugin_accounts(mut s: PluginProceduresState, mut c: Connection, payload_json: str) -> bool {
+    if payload_json.is_empty() { return false }
+    plugin_enqueue_proc(mut s, mut c, "pluginAccounts", payload_json)
+}
+
+pub fn PluginProceduresState.manage_agent_plugins(
+    mut s: PluginProceduresState, mut c: Connection, agent_kind: str,
+    env_distro: str, action: str, target: str = "",
+) -> bool {
+    if agent_kind.is_empty() { return false }
+    if action != "list" && action != "check" && action != "install" && action != "update" && action != "remove" {
+        return false
+    }
+    let trimmed = target.trim()
+    if (action == "install" || action == "update" || action == "remove") && trimmed.is_empty() {
+        return false
+    }
+    let payload = "{\"agentKind\":${std.json.encode(agent_kind)},\"env\":${plugin_env_json(env_distro)},\"action\":${std.json.encode(action)}"
+    if !trimmed.is_empty() { payload.push(",\"target\":${std.json.encode(trimmed)}") }
+    payload.push("}")
+    plugin_enqueue_proc(mut s, mut c, "manageAgentPlugins", payload)
+}
+
+pub fn PluginProceduresState.get_agent_hook_plugin_statuses(
+    mut s: PluginProceduresState, mut c: Connection, agent_kind: str, env_distros: Vec<str>,
+) -> bool {
+    if agent_kind.is_empty() { return false }
+    let envs = "["
+    for i in 0..env_distros.len() {
+        if i > 0 { envs.push(",") }
+        envs.push(plugin_env_json(env_distros[i]))
+    }
+    envs.push("]")
+    let payload = "{\"agentKind\":${std.json.encode(agent_kind)},\"envs\":$envs}"
+    plugin_enqueue_proc(mut s, mut c, "getAgentHookPluginStatuses", payload)
+}
+
+pub fn PluginProceduresState.install_agent_hook_plugin(mut s: PluginProceduresState, mut c: Connection, agent_kind: str, env_distro: str = "") -> bool {
+    if agent_kind.is_empty() { return false }
+    let payload = "{\"agentKind\":${std.json.encode(agent_kind)},\"env\":${plugin_env_json(env_distro)}}"
+    plugin_enqueue_proc(mut s, mut c, "installAgentHookPlugin", payload)
+}
+
+pub fn PluginProceduresState.uninstall_agent_hook_plugin(mut s: PluginProceduresState, mut c: Connection, agent_kind: str, env_distro: str = "") -> bool {
+    if agent_kind.is_empty() { return false }
+    let payload = "{\"agentKind\":${std.json.encode(agent_kind)},\"env\":${plugin_env_json(env_distro)}}"
+    plugin_enqueue_proc(mut s, mut c, "uninstallAgentHookPlugin", payload)
+}
+
+priv fn plugin_parse_hook_row(row: std.json.Cursor) -> HookPluginStatusRow fails { std.json.Bad } {
+    let env_kind = "native"
+    let env_distro = ""
+    if row.opt_field("env")? is .Some(env) {
+        env_kind = env.str_or("kind", "native")?
+        env_distro = env.str_or("distro", "")?
+    }
+    HookPluginStatusRow {
+        agent_kind: row.str_or("agentKind", "")?
+        env_kind: move env_kind
+        env_distro: move env_distro
+        supported: row.bool_or("supported", false)?
+        installed: row.bool_or("installed", false)?
+        bundled_version: row.str_or("bundledVersion", "")?
+        can_uninstall: row.bool_or("canUninstall", false)?
+    }
+}
+
+priv fn plugin_array_len(row: std.json.Cursor, field: str) -> u64 fails { std.json.Bad } {
+    let count = 0u64
+    if row.opt_field(field)? is .Some(arr) {
+        let it = arr
+        while it.next_elem()? is .Some(_) { count += 1 }
+    }
+    count
+}
+
+priv fn plugin_apply_proc_reply(mut s: PluginProceduresState, kind: str, data: str) fails { std.json.Bad } {
+    let res = std.json.Cursor.new(data)
+    match kind {
+        "refreshPlugins" => {
+            s.refreshed_plugin_count = plugin_array_len(res, "plugins")?
+            s.user_plugins_dir = res.str_or("userPluginsDir", "")?
+        }
+        "pluginCatalog" => {
+            s.catalog_count = plugin_array_len(res, "catalogs")?
+            s.installation_count = plugin_array_len(res, "installations")?
+        }
+        "pluginAccounts" => {
+            s.account_count = plugin_array_len(res, "accounts")?
+        }
+        "manageAgentPlugins" => {
+            let rows: Vec<AgentPluginPackageRow> = []
+            if res.opt_field("packages")? is .Some(arr) {
+                let it = arr
+                while it.next_elem()? is .Some(entry) {
+                    rows.push(AgentPluginPackageRow {
+                        target: entry.str_or("target", "")?
+                        id: entry.str_or("id", "")?
+                        version: entry.str_or("version", "")?
+                        status: entry.str_or("status", "")?
+                        outdated: entry.bool_or("outdated", false)?
+                    })
+                }
+            }
+            s.packages = move rows
+        }
+        "getAgentHookPluginStatuses" => {
+            let rows: Vec<HookPluginStatusRow> = []
+            let it = res
+            while it.next_elem()? is .Some(entry) {
+                rows.push(plugin_parse_hook_row(entry)?)
+            }
+            s.hook_statuses = move rows
+        }
+        "installAgentHookPlugin" | "uninstallAgentHookPlugin" => {
+            if res.opt_field("status")? is .Some(status) {
+                s.last_hook_status = .Some(plugin_parse_hook_row(status)?)
+            }
+        }
+        _ => ()
+    }
+}
+
+pub fn PluginProceduresState.reconcile(mut s: PluginProceduresState, mut c: Connection) {
+    let i = 0u64
+    while i < s.jobs.len() {
+        let job = s.jobs[i].clone()
+        if job.epoch != c.epoch || job.host != c.host_id {
+            let _ = s.jobs.try_remove(i)
+            continue
+        }
+        let .Some(reply) = c.receipt(job.token) else { i += 1; continue }
+        let _ = s.jobs.try_remove(i)
+        if !reply.ok() {
+            s.last_error = if reply.error.is_empty() { "failed" } else { reply.error.clone() }
+            continue
+        }
+        let applied: Option<()> = try plugin_apply_proc_reply(mut s, job.kind, reply.data)
+        if applied.is_none() { s.last_error = "invalid-response" } else { s.last_error = "" }
+    }
+}

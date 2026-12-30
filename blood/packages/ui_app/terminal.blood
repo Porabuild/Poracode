@@ -190,3 +190,21 @@ pub fn Model.type_terminal(mut s: Model, data: str) -> bool {
     let id = s.connection.active_terminal.clone()
     (try s.connection.terminal_input(id, data)).is_ok()
 }
+
+pub fn Model.terminal_read_scrollback(mut s: Model, thread_id: str) -> bool {
+    let target = if !thread_id.is_empty() { thread_id.clone() } else { s.connection.active_terminal.clone() }
+    let reads = s.terminal_ui.reads.view_of_mut()
+    reads[0].read_scrollback(mut s.connection, target)
+}
+
+pub fn Model.terminal_read_size(mut s: Model, thread_id: str) -> bool {
+    let target = if !thread_id.is_empty() { thread_id.clone() } else { s.connection.active_terminal.clone() }
+    let reads = s.terminal_ui.reads.view_of_mut()
+    reads[0].read_size(mut s.connection, target)
+}
+
+pub fn Model.terminal_read_snapshot(mut s: Model, thread_id: str) -> bool {
+    let target = if !thread_id.is_empty() { thread_id.clone() } else { s.connection.active_terminal.clone() }
+    let reads = s.terminal_ui.reads.view_of_mut()
+    reads[0].read_snapshot(mut s.connection, target)
+}

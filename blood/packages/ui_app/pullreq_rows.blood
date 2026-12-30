@@ -64,6 +64,21 @@ priv fn pr_row(s: Model, mut v: ui.View<Msg>, entry: protocol.PrEntry, index: u6
                 v.row("second", ui.Box { h: .Fixed(18.0), align: .Center, gap: 4.0 }) { mut v =>
                     let dot_color = hero.core.with_alpha(t.muted, 0.5)
                     if entry.summary.author is .Some(author) {
+                        let low = std.text.lower(author.login.clone())
+                        let first_bytes = 0u64
+                        for cp in low.chars() {
+                            first_bytes = if cp < 128u32 { 1u64 } else if cp < 2048u32 { 2u64 } else if cp < 65536u32 { 3u64 } else { 4u64 }
+                            break
+                        }
+                        if first_bytes > 0 && first_bytes <= low.len() {
+                            let initial = low[0..first_bytes]
+                            v.row("avatar", ui.Box {
+                                w: .Fixed(14.0), h: .Fixed(14.0), align: .Center, justify: .Center
+                                style: v.style(ui.Style { bg: .Some(hero.ink(t.default)), radius: 7.0 })
+                            }) { mut v =>
+                                hero.text(mut v, "initial", initial, t, hero.Text { size: 9.0, muted: true, face: ui.FACE_MEDIUM })
+                            }
+                        }
                         hero.text(mut v, "author", author.login, t, hero.Text { size: 10.5, muted: true })
                         hero.text(mut v, "sep-author", "·", t, hero.Text { size: 10.5, color: .Some(dot_color) })
                     }

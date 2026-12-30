@@ -43,6 +43,7 @@ pub struct TerminalUi {
     pub font_offset:f32=0.0
     pub font_anchor:ui.Rect = ui.Rect.new(0.0,0.0,240.0,36.0)
     pub feed_runtime: std.Box<TerminalFeedRuntimeUi> = std.Box.new(terminal_feed_runtime_new())
+    pub reads:std.Box<state.TerminalReads> = std.Box.new(state.TerminalReads.new())
 }
 
 pub fn TerminalUi.new() -> TerminalUi {

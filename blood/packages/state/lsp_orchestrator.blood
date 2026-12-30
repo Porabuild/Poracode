@@ -1,0 +1,303 @@
+/// Portable LSP orchestrator lifecycle, project lease management, restart
+/// replay, and Monaco provider registration guards (`src/renderer/lsp/index.ts`,
+/// `src/renderer/lsp/monacoProviders.ts`).
+namespace state
+
+@derive(Copy, Eq)
+pub enum LspServerPhase { Idle, Starting, Ready, Stopping, Stopped }
+
+@derive(Copy, Eq)
+pub struct LspProviderRegistration {
+    pub active: bool = false
+    pub completion_registered: bool = false
+    pub hover_registered: bool = false
+    pub dispose_count: u64 = 0
+    pub word_reads: u64 = 0
+    pub send_count: u64 = 0
+}
+
+pub struct LspCompletionOutcome {
+    pub suggestions: Vec<str> = []
+}
+
+/// Registers Monaco LSP providers atomically; rolls back earlier registrations on throw.
+pub fn lsp_register_providers(fail_hover: bool) -> (LspProviderRegistration, bool) {
+    let reg = LspProviderRegistration { active: true, completion_registered: true }
+    if fail_hover {
+        reg.active = false
+        reg.completion_registered = false
+        reg.dispose_count += 1
+        return (reg, false)
+    }
+    reg.hover_registered = true
+    (reg, true)
+}
+
+pub fn LspProviderRegistration.dispose(mut r: LspProviderRegistration) {
+    if !r.active { return }
+    r.active = false
+    r.dispose_count += 1
+}
+
+@derive(Copy, Eq)
+pub struct LspCompletionGuard {
+    pub model_disposed: bool = false
+    pub cancelled: bool = false
+}
+
+pub fn LspProviderRegistration.begin_completion(
+    mut r: LspProviderRegistration, guard: LspCompletionGuard,
+) -> bool {
+    if !r.active || guard.model_disposed || guard.cancelled { return false }
+    r.send_count += 1
+    true
+}
+
+pub fn LspProviderRegistration.finish_completion(
+    mut r: LspProviderRegistration, guard: LspCompletionGuard, labels: Vec<str>,
+) -> LspCompletionOutcome {
+    if !r.active || guard.model_disposed || guard.cancelled {
+        return LspCompletionOutcome {}
+    }
+    r.word_reads += 1
+    LspCompletionOutcome { suggestions: labels.clone() }
+}
+
+pub struct LspProjectLocation {
+    pub path: str = ""
+    pub remote_server_id: str = ""
+}
+
+pub struct LspSessionRecord {
+    pub key: str = ""
+    pub project_id: str = ""
+    pub language_id: str = ""
+    pub session_id: str = ""
+    pub phase: LspServerPhase = .Idle
+    pub listener_active: bool = false
+    pub doc_sync: LspDocumentSyncManager = LspDocumentSyncManager {}
+    pub providers: LspProviderRegistration = LspProviderRegistration {}
+    pub pending_restart_after_stop: bool = false
+    pub start_epoch: u64 = 0
+    pub last_start_payload: str = ""
+}
+
+pub struct LspProjectLease {
+    pub lease_id: u64 = 0
+    pub project_id: str = ""
+    pub active: bool = true
+}
+
+pub struct LspOrchestrator {
+    pub disposed: bool = false
+    pub sessions: Vec<LspSessionRecord> = []
+    pub leases: Vec<LspProjectLease> = []
+    pub next_lease_id: u64 = 1
+    pub start_calls: u64 = 0
+    pub stop_calls: u64 = 0
+    pub doc_disposals: u64 = 0
+    pub provider_disposals: u64 = 0
+    pub next_epoch: u64 = 1
+}
+
+priv fn lsp_session_key(project_id: str, rel_path: str) -> (str, str) {
+    let lang = lsp_language_id_for_path(rel_path)
+    let base_lang = if lang == "typescriptreact" || lang == "javascript" || lang == "javascriptreact" {
+        "typescript"
+    } else { lang }
+    ("$project_id:$base_lang", base_lang)
+}
+
+pub fn LspOrchestrator.active_listener_count(s: LspOrchestrator) -> u64 {
+    let n = 0u64
+    for sess in s.sessions {
+        if sess.listener_active { n += 1 }
+    }
+    n
+}
+
+pub fn LspOrchestrator.has_ready_session(
+    s: LspOrchestrator, project_id: str, rel_path: str,
+) -> bool {
+    let (key, _) = lsp_session_key(project_id, rel_path)
+    for sess in s.sessions {
+        if sess.key == key && sess.phase == .Ready { return true }
+    }
+    false
+}
+
+pub fn LspOrchestrator.retain_project(mut s: LspOrchestrator, project_id: str) -> u64 {
+    let id = s.next_lease_id
+    s.next_lease_id += 1
+    s.leases.push(LspProjectLease { lease_id: id, project_id: project_id.clone(), active: true })
+    id
+}
+
+pub fn LspOrchestrator.release_lease(mut s: LspOrchestrator, lease_id: u64) -> bool {
+    for i in 0..s.leases.len() {
+        if s.leases[i].lease_id == lease_id && s.leases[i].active {
+            s.leases[i].active = false
+            return true
+        }
+    }
+    false
+}
+
+pub fn LspOrchestrator.active_lease_count(s: LspOrchestrator, project_id: str) -> u64 {
+    let n = 0u64
+    for l in s.leases {
+        if l.project_id == project_id && l.active { n += 1 }
+    }
+    n
+}
+
+/// Begins or joins an LSP server start for a local project; refuses remote paths or disposed orchestrator.
+pub fn LspOrchestrator.ensure_server_begin(
+    mut s: LspOrchestrator, project_id: str, loc: LspProjectLocation, rel_path: str,
+) -> Option<u64> {
+    if s.disposed || !loc.remote_server_id.is_empty() || loc.path.is_empty() { return .None }
+    let (key, lang) = lsp_session_key(project_id, rel_path)
+    let .Some(payload) = protocol.lsp_start_payload(protocol.LspStartWireInput {
+        session_id: key.clone(), location_kind: "posix",
+        location_path: loc.path.clone(), language_id: lang.clone()
+    }) else { return .None }
+    for i in 0..s.sessions.len() {
+        if s.sessions[i].key != key { continue }
+        match s.sessions[i].phase {
+            .Ready | .Starting => return .Some(s.sessions[i].start_epoch)
+            .Stopping => {
+                s.sessions[i].pending_restart_after_stop = true
+                return .Some(s.sessions[i].start_epoch)
+            }
+            .Idle | .Stopped => {
+                let epoch = s.next_epoch
+                s.next_epoch += 1
+                s.start_calls += 1
+                s.sessions[i].phase = .Starting
+                s.sessions[i].start_epoch = epoch
+                s.sessions[i].last_start_payload = payload
+                return .Some(epoch)
+            }
+        }
+    }
+    let epoch = s.next_epoch
+    s.next_epoch += 1
+    s.start_calls += 1
+    s.sessions.push(LspSessionRecord {
+        key: key.clone(), project_id: project_id.clone(), language_id: lang,
+        session_id: key.clone(), phase: .Starting, start_epoch: epoch,
+        last_start_payload: payload,
+        doc_sync: LspDocumentSyncManager { transport: LspIpcTransportState.new(key) }
+    })
+    .Some(epoch)
+}
+
+/// Publishes a pending server start if not cancelled by project shutdown or orchestrator disposal.
+pub fn LspOrchestrator.ensure_server_finish(
+    mut s: LspOrchestrator, project_id: str, rel_path: str, epoch: u64, succeeded: bool,
+) -> bool {
+    if s.disposed { return false }
+    let (key, _) = lsp_session_key(project_id, rel_path)
+    for i in 0..s.sessions.len() {
+        if s.sessions[i].key != key || s.sessions[i].start_epoch != epoch { continue }
+        if s.sessions[i].phase != .Starting { return false }
+        if !succeeded {
+            s.sessions[i].phase = .Stopped
+            return false
+        }
+        let (reg, ok) = lsp_register_providers(false)
+        if !ok {
+            s.sessions[i].phase = .Stopped
+            return false
+        }
+        s.sessions[i].phase = .Ready
+        s.sessions[i].listener_active = true
+        s.sessions[i].providers = reg
+        return true
+    }
+    false
+}
+
+pub fn LspOrchestrator.stop_project_begin(mut s: LspOrchestrator, project_id: str) -> bool {
+    if s.active_lease_count(project_id) > 0 { return false }
+    let stopped_any = false
+    for i in 0..s.sessions.len() {
+        if s.sessions[i].project_id != project_id { continue }
+        if s.sessions[i].phase == .Ready {
+            s.sessions[i].phase = .Stopping
+            s.sessions[i].listener_active = false
+            s.sessions[i].doc_sync.dispose()
+            s.sessions[i].doc_sync.transport.dispose()
+            s.doc_disposals += 1
+            s.sessions[i].providers.dispose()
+            s.provider_disposals += 1
+            s.stop_calls += 1
+            stopped_any = true
+        } else if s.sessions[i].phase == .Starting {
+            s.sessions[i].phase = .Stopped
+            s.sessions[i].start_epoch = 0
+            stopped_any = true
+        }
+    }
+    stopped_any
+}
+
+pub fn LspOrchestrator.stop_project_finish(mut s: LspOrchestrator, project_id: str) -> Option<u64> {
+    let restarted_epoch: Option<u64> = .None
+    for i in 0..s.sessions.len() {
+        if s.sessions[i].project_id != project_id || s.sessions[i].phase != .Stopping { continue }
+        if s.sessions[i].pending_restart_after_stop && !s.disposed {
+            s.sessions[i].pending_restart_after_stop = false
+            let epoch = s.next_epoch
+            s.next_epoch += 1
+            s.start_calls += 1
+            s.sessions[i].phase = .Starting
+            s.sessions[i].start_epoch = epoch
+            s.sessions[i].doc_sync = LspDocumentSyncManager {
+                transport: LspIpcTransportState.new(s.sessions[i].session_id.clone())
+            }
+            restarted_epoch = .Some(epoch)
+        } else {
+            s.sessions[i].phase = .Stopped
+        }
+    }
+    restarted_epoch
+}
+
+pub fn LspOrchestrator.on_status_event(
+    mut s: LspOrchestrator, session_id: str, status: str,
+) {
+    for i in 0..s.sessions.len() {
+        if s.sessions[i].session_id != session_id { continue }
+        if status == "stopped" {
+            s.sessions[i].phase = .Stopped
+            s.sessions[i].listener_active = false
+            s.sessions[i].doc_sync.dispose()
+            s.sessions[i].doc_sync.transport.dispose()
+            s.sessions[i].providers.dispose()
+        } else if status == "starting" {
+            // Keep bound documents so ready event can replay unsaved & saved text.
+            s.sessions[i].phase = .Starting
+        } else if status == "ready" && s.sessions[i].phase == .Starting {
+            s.sessions[i].phase = .Ready
+            s.sessions[i].doc_sync.replay_after_restart()
+        }
+    }
+}
+
+pub fn LspOrchestrator.dispose(mut s: LspOrchestrator) {
+    if s.disposed { return }
+    s.disposed = true
+    for i in 0..s.sessions.len() {
+        if s.sessions[i].phase == .Ready {
+            s.sessions[i].doc_sync.dispose()
+            s.sessions[i].doc_sync.transport.dispose()
+            s.doc_disposals += 1
+            s.sessions[i].providers.dispose()
+            s.provider_disposals += 1
+        }
+        s.sessions[i].listener_active = false
+        s.sessions[i].phase = .Stopped
+        s.sessions[i].start_epoch = 0
+    }
+}

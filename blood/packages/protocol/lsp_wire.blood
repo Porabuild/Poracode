@@ -1,0 +1,65 @@
+/// Portable wire schema and payload codec for the `lspStart` procedure
+/// (`src/shared/ipc/procedures/lsp.ts`, `src/shared/remote/procedures.ts`).
+namespace protocol
+
+pub const LSP_START_PROCEDURE: str = "lspStart"
+
+pub struct LspStartWireInput {
+    pub session_id: str = ""
+    pub location_kind: str = "posix"
+    pub location_path: str = ""
+    pub wsl_distro: str = ""
+    pub language_id: str = ""
+}
+
+priv fn lsp_location_kind_valid(kind: str) -> bool {
+    kind == "posix" || kind == "windows" || kind == "wsl"
+}
+
+/// Encodes an `lspStart` payload matching `lspStartPayloadSchema`.
+pub fn lsp_start_payload(input: LspStartWireInput) -> Option<str> {
+    if input.session_id.is_empty() || input.language_id.is_empty() || input.location_path.is_empty() {
+        return .None
+    }
+    if !lsp_location_kind_valid(input.location_kind) { return .None }
+    if input.location_kind == "wsl" && input.wsl_distro.is_empty() { return .None }
+    let loc = if input.location_kind == "wsl" {
+        "{\"kind\":\"wsl\",\"distro\":${std.json.encode(input.wsl_distro)},\"path\":${std.json.encode(input.location_path)}}"
+    } else {
+        "{\"kind\":${std.json.encode(input.location_kind)},\"path\":${std.json.encode(input.location_path)}}"
+    }
+    .Some("{\"sessionId\":${std.json.encode(input.session_id)},\"projectLocation\":$loc,\"languageId\":${std.json.encode(input.language_id)}}")
+}
+
+/// Parses and validates an `lspStart` JSON payload against `lspStartPayloadSchema`.
+pub fn lsp_start_parse(raw: str) -> Option<LspStartWireInput> {
+    let parsed = std.json.Value.parse(raw) catch { std.json.Bad { .. } => return .None }
+    if !parsed.is_object() { return .None }
+    let .Some(sid_v) = parsed.get_view("sessionId") else { return .None }
+    let .Some(sid) = sid_v.as_str() else { return .None }
+    let .Some(lang_v) = parsed.get_view("languageId") else { return .None }
+    let .Some(lang) = lang_v.as_str() else { return .None }
+    let .Some(loc_v) = parsed.get_view("projectLocation") else { return .None }
+    if !loc_v.is_object() { return .None }
+    let .Some(kind_v) = loc_v.get_view("kind") else { return .None }
+    let .Some(kind) = kind_v.as_str() else { return .None }
+    let .Some(path_v) = loc_v.get_view("path") else { return .None }
+    let .Some(path) = path_v.as_str() else { return .None }
+    let distro = if loc_v.get_view("distro") is .Some(dv) {
+        if dv.as_str() is .Some(ds) { ds.clone() } else { return .None }
+    } else { "" }
+    if sid.is_empty() || lang.is_empty() || path.is_empty() || !lsp_location_kind_valid(kind) {
+        return .None
+    }
+    if kind == "wsl" && distro.is_empty() { return .None }
+    .Some(LspStartWireInput {
+        session_id: sid.clone(), location_kind: kind.clone(),
+        location_path: path.clone(), wsl_distro: distro, language_id: lang.clone()
+    })
+}
+
+/// Validates the omitted/void result of `lspStart`.
+pub fn lsp_start_result_valid(raw: str) -> bool {
+    let trimmed = trim_js(raw)
+    trimmed.is_empty() || trimmed == "null" || trimmed == "{}"
+}

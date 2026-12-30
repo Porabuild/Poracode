@@ -158,6 +158,36 @@ fn Model.reset_prompts(mut s:Model) {
     s.revert.dismiss()
 }
 
+pub fn Model.checkpoint_create(mut s:Model,thread_id:str,item_id:str,location:str) -> bool {
+    let ops=s.revert.ops.view_of_mut()
+    ops[0].create_checkpoint(mut s.connection,thread_id,item_id,location)
+}
+
+pub fn Model.checkpoint_finalize(mut s:Model,input:state.CheckpointFinalizeInput) -> bool {
+    let ops=s.revert.ops.view_of_mut()
+    ops[0].finalize_checkpoint(mut s.connection,input)
+}
+
+pub fn Model.checkpoint_list(mut s:Model,thread_id:str,location:str) -> bool {
+    let ops=s.revert.ops.view_of_mut()
+    ops[0].list_checkpoints(mut s.connection,thread_id,location)
+}
+
+pub fn Model.checkpoint_restore(mut s:Model,thread_id:str,item_id:str,location:str) -> bool {
+    let ops=s.revert.ops.view_of_mut()
+    ops[0].restore_checkpoint(mut s.connection,thread_id,item_id,location)
+}
+
+pub fn Model.revert_anchor_create(mut s:Model,thread_id:str,num_turns:u64) -> bool {
+    let ops=s.revert.ops.view_of_mut()
+    ops[0].create_revert_anchor(mut s.connection,thread_id,num_turns)
+}
+
+pub fn Model.revert_anchor_restore(mut s:Model,thread_id:str,anchor:state.RevertAnchor) -> bool {
+    let ops=s.revert.ops.view_of_mut()
+    ops[0].restore_to_revert_anchor(mut s.connection,thread_id,anchor)
+}
+
 fn prompt_toasts(s:Model,mut v:ui.View<Msg>) {
     let t=s.theme
     let title=s.prompts.notice.clone()

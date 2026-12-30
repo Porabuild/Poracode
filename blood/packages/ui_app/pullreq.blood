@@ -47,6 +47,7 @@ pub enum PullRequestsAction {
     ConvertToDraft
     UpdateBranch
     CheckoutExisting
+    CheckoutStartThread
     CheckoutNew
     CheckoutRepository
     BeginEditTitle
@@ -109,6 +110,7 @@ pub fn Model.update_pullreq(mut s: Model) {
         pr[0].body_markdown = move parsed
     }
     s.pr_events.refresh(s.pullreq.view(),s.pr_activity,s.catalog,s.connection.wall_ms)
+    s.pr_activity_ui_sync_comment_edit()
     s.reconcile_pr_ask()
 }
 
@@ -239,6 +241,9 @@ pub fn Model.pullreq_action(mut s: Model, event: PullRequestsAction) {
             {
                 let pr = s.pullreq.view_of_mut()
                 pr[0].close_menus()
+                if tab != .Changes && !pr[0].focus.nav.file.is_empty() {
+                    pr[0].clear_review_focus(mut s.connection)
+                }
                 pr[0].tab=tab
                 pr[0].checks_expanded=false
                 pr[0].update_checks(s.connection)
@@ -336,6 +341,18 @@ pub fn Model.pullreq_action(mut s: Model, event: PullRequestsAction) {
             let pr = s.pullreq.view_of_mut()
             pr[0].checkout_menu=false
             let _=pr[0].checkout_existing(s.connection)
+        }
+        .CheckoutStartThread=>{
+            let (ok, project_id) = {
+                let pr = s.pullreq.view_of_mut()
+                pr[0].checkout_menu=false
+                let opened = pr[0].checkout_existing(s.connection)
+                (opened, pr[0].detail_project.clone())
+            }
+            if ok {
+                s.close_pullreq()
+                if !project_id.is_empty() { s.selected_project = move project_id }
+            }
         }
         .CheckoutRepository | .CheckoutNew=>{
             let pr = s.pullreq.view_of_mut()

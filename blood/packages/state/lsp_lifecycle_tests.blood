@@ -1,0 +1,326 @@
+namespace state
+
+priv fn local_repo() -> LspProjectLocation {
+    LspProjectLocation { path: "/repo", remote_server_id: "" }
+}
+
+// --- documentSync.test.ts (8/8) ---
+
+test "uses React-flavored TypeScript language IDs for TSX documents" {
+    let sync = LspDocumentSyncManager {}
+    sync.did_open("file:///repo/src/App.tsx", "export function App() {}", "src/App.tsx")
+    assert (sync.transport.sent_messages.len() == 1)
+    let m = sync.transport.sent_messages[0]
+    assert (m.method == "textDocument/didOpen" && m.uri == "file:///repo/src/App.tsx" && m.language_id == "typescriptreact")
+}
+
+test "forwards changes from a recreated model at the same URI through the existing API" {
+    let sync = LspDocumentSyncManager {}
+    let uri = "file:///repo/src/example.ts"
+    sync.did_open(uri, "first", "src/example.ts")
+    sync.watch_model(LspModelHandle { model_id: 1, uri: uri.clone(), text: "first" })
+    sync.on_model_change(1, uri, "first edited")
+    sync.on_model_dispose(1, uri)
+
+    sync.did_open(uri, "replacement", "src/example.ts")
+    sync.watch_model(LspModelHandle { model_id: 2, uri: uri.clone(), text: "replacement" })
+    sync.on_model_change(2, uri, "replacement edited")
+
+    let msgs = sync.transport.sent_messages
+    assert (msgs.len() == 5)
+    assert (msgs[0].method == "textDocument/didOpen" && msgs[0].text == "first")
+    assert (msgs[1].method == "textDocument/didChange")
+    assert (msgs[2].method == "textDocument/didClose")
+    assert (msgs[3].method == "textDocument/didOpen" && msgs[3].text == "replacement")
+    assert (msgs[4].method == "textDocument/didChange" && msgs[4].version == 2 && msgs[4].text == "replacement edited")
+    assert (sync.subscription_disposals(1) == 2)
+}
+
+test "shares one live binding and preserves versions without rereading on repeated binds" {
+    let sync = LspDocumentSyncManager {}
+    let uri = "file:///repo/src/shared.tsx"
+    let shared = LspModelHandle { model_id: 1, uri: uri.clone(), text: "export const initial = 'ok';" }
+    sync.bind_model(shared, "src/shared.tsx")
+    sync.on_model_change(1, uri, "export const changed = 'ok';")
+    sync.bind_model(shared, "src/shared.tsx")
+    sync.watch_model(shared)
+    sync.did_open(uri, "stale buffer", "src/shared.tsx")
+    sync.on_model_change(1, uri, "export const final = 'ok';")
+    sync.did_save(uri, "saved full text")
+
+    assert (sync.listener_count(1) == 2 && sync.value_reads(1) == 3)
+    assert (sync.transport.sent_messages.len() == 4)
+    assert (sync.transport.sent_messages[0].language_id == "typescriptreact" && sync.transport.sent_messages[0].version == 1)
+    assert (sync.transport.sent_messages[1].version == 2)
+    assert (sync.transport.sent_messages[2].version == 3)
+    assert (sync.transport.sent_messages[3].method == "textDocument/didSave" && sync.transport.sent_messages[3].text == "saved full text")
+
+    sync.on_model_dispose(1, uri)
+    sync.on_model_dispose(1, uri)
+    sync.did_close(uri)
+    sync.did_save(uri, "after close")
+    assert (sync.transport.sent_messages.len() == 5 && sync.transport.sent_messages[4].method == "textDocument/didClose")
+    assert (sync.listener_count(1) == 0)
+}
+
+test "retires a replaced owner while late callbacks cannot erase it or an unrelated URI" {
+    let sync = LspDocumentSyncManager {}
+    let uri = "file:///repo/src/replaced.ts"
+    let other_uri = "file:///repo/src/other.ts"
+    sync.bind_model(LspModelHandle { model_id: 1, uri: uri.clone(), text: "old" }, "src/replaced.ts")
+    sync.bind_model(LspModelHandle { model_id: 2, uri: other_uri.clone(), text: "other" }, "src/other.ts")
+    sync.on_model_change(1, uri, "old edited")
+    sync.bind_model(LspModelHandle { model_id: 3, uri: uri.clone(), text: "new" }, "src/replaced.ts")
+    let before = sync.transport.sent_messages.len()
+
+    // Late callbacks from retired model 1 must be ignored.
+    sync.on_model_change(1, uri, "late")
+    sync.on_model_dispose(1, uri)
+    assert (sync.transport.sent_messages.len() == before)
+    assert (sync.listener_count(1) == 0 && sync.value_reads(1) == 2 && sync.subscription_disposals(1) == 2)
+
+    sync.on_model_change(3, uri, "new edited")
+    sync.on_model_change(2, other_uri, "other edited")
+    let msgs = sync.transport.sent_messages
+    assert (msgs[3].method == "textDocument/didClose")
+    assert (msgs[4].method == "textDocument/didOpen" && msgs[4].text == "new")
+    assert (msgs[5].method == "textDocument/didChange" && msgs[5].version == 2 && msgs[5].text == "new edited")
+    assert (msgs[6].method == "textDocument/didChange" && msgs[6].uri == other_uri && msgs[6].version == 2)
+    assert (sync.listener_count(3) == 2 && sync.listener_count(2) == 2)
+}
+
+test "also replaces the existing watchModel API using the original language and actual text" {
+    let sync = LspDocumentSyncManager {}
+    let uri = "file:///repo/src/example.jsx"
+    sync.did_open(uri, "first", "src/example.jsx")
+    sync.watch_model(LspModelHandle { model_id: 1, uri: uri.clone(), text: "first" })
+    sync.watch_model(LspModelHandle { model_id: 2, uri: uri.clone(), text: "replacement" })
+    sync.on_model_change(1, uri, "late")
+    sync.on_model_dispose(1, uri)
+    sync.on_model_change(2, uri, "new edit")
+
+    let msgs = sync.transport.sent_messages
+    assert (msgs.len() == 4)
+    assert (msgs[0].language_id == "javascriptreact")
+    assert (msgs[1].method == "textDocument/didClose")
+    assert (msgs[2].method == "textDocument/didOpen" && msgs[2].language_id == "javascriptreact" && msgs[2].text == "replacement")
+    assert (msgs[3].method == "textDocument/didChange" && msgs[3].version == 2 && msgs[3].text == "new edit")
+}
+
+test "ignores disposed admission without reading it or retiring the valid owner" {
+    let sync = LspDocumentSyncManager {}
+    let uri = "file:///repo/src/example.ts"
+    let disposed = LspModelHandle { model_id: 9, uri: uri.clone(), text: "disposed", disposed: true }
+    let live = LspModelHandle { model_id: 1, uri: uri.clone(), text: "live", disposed: false }
+    sync.bind_model(disposed, "src/example.ts")
+    sync.watch_model(disposed)
+    assert (sync.transport.sent_messages.is_empty())
+
+    sync.bind_model(live, "src/example.ts")
+    sync.bind_model(disposed, "src/example.ts")
+    sync.watch_model(disposed)
+    sync.on_model_change(1, uri, "still live")
+    assert (sync.value_reads(9) == 0 && sync.listener_count(9) == 0)
+    assert (sync.transport.sent_messages.len() == 2 && sync.transport.sent_messages[1].text == "still live")
+}
+
+test "manager disposal releases every owned subscription without disposing shared models" {
+    let sync = LspDocumentSyncManager {}
+    let m1 = LspModelHandle { model_id: 1, uri: "file:///repo/a.ts", text: "a" }
+    let m2 = LspModelHandle { model_id: 2, uri: "file:///repo/b.ts", text: "b" }
+    sync.bind_model(m1, "a.ts")
+    sync.bind_model(m2, "b.ts")
+    sync.dispose()
+    sync.dispose()
+    assert (sync.listener_count(1) == 0 && sync.listener_count(2) == 0)
+    assert (sync.subscription_disposals(1) == 2 && sync.subscription_disposals(2) == 2)
+    sync.on_model_change(1, "file:///repo/a.ts", "late")
+    sync.did_save("file:///repo/a.ts", "stale save")
+    assert (sync.transport.sent_messages.len() == 2)
+
+    sync.bind_model(m1, "a.ts")
+    sync.on_model_change(1, "file:///repo/a.ts", "a reopened")
+    assert (sync.transport.sent_messages.len() == 4)
+    assert (sync.transport.sent_messages[2].method == "textDocument/didOpen" && sync.transport.sent_messages[2].version == 1)
+    assert (sync.transport.sent_messages[3].method == "textDocument/didChange" && sync.transport.sent_messages[3].version == 2)
+}
+
+test "explicit repeated close releases a compatibility watcher even if it was not opened" {
+    let sync = LspDocumentSyncManager {}
+    let uri = "file:///repo/watched.ts"
+    sync.watch_model(LspModelHandle { model_id: 1, uri: uri.clone(), text: "watched" })
+    sync.did_close(uri)
+    sync.did_close(uri)
+    sync.on_model_change(1, uri, "late")
+    sync.on_model_dispose(1, uri)
+    assert (sync.transport.sent_messages.is_empty())
+    assert (sync.listener_count(1) == 0 && sync.subscription_disposals(1) == 2)
+}
+
+// --- ipcTransport.test.ts (2/2) ---
+
+test "releases once and rejects late callbacks/new sends after retirement" {
+    let t = LspIpcTransportState.new("owned")
+    t.dispose()
+    t.dispose()
+    assert (!t.deliver_event("owned", "late"))
+    assert (!t.send_message(1, LspMessage { method: "textDocument/didOpen" }))
+    assert (t.unsubscribe_count == 1 && t.received_messages.is_empty() && t.sent_messages.is_empty() && t.is_disposed())
+}
+
+test "discards an in-flight reply after disposal while preserving live errors" {
+    let t = LspIpcTransportState.new("owned")
+    assert (t.send_message(1, LspMessage { method: "textDocument/completion" }))
+    t.dispose()
+    let discarded = t.finish_request(1, "stale", "")
+    assert (discarded.kind == .Discarded)
+
+    let live = LspIpcTransportState.new("live")
+    assert (live.send_message(2, LspMessage { method: "textDocument/hover" }))
+    let failed = live.finish_request(2, "", "live failure")
+    assert (failed.kind == .Err && failed.error == "live failure")
+    live.dispose()
+}
+
+// --- monacoProviders.test.ts (3/3) ---
+
+test "discards completion after model disposal before accessing words" {
+    let (reg, ok) = lsp_register_providers(false)
+    assert (ok)
+    assert (reg.begin_completion(LspCompletionGuard {}))
+    let res = reg.finish_completion(LspCompletionGuard { model_disposed: true }, ["late"])
+    assert (res.suggestions.is_empty() && reg.word_reads == 0)
+    reg.dispose()
+}
+
+test "keeps live completion mapping but rejects cancellation and retired registration" {
+    let (reg, ok) = lsp_register_providers(false)
+    assert (ok && reg.begin_completion(LspCompletionGuard {}))
+    let live = reg.finish_completion(LspCompletionGuard {}, ["live"])
+    assert (live.suggestions.len() == 1 && live.suggestions[0] == "live" && reg.word_reads == 1)
+    let cancelled = reg.finish_completion(LspCompletionGuard { cancelled: true }, ["nope"])
+    assert (cancelled.suggestions.is_empty())
+    reg.dispose()
+    assert (!reg.begin_completion(LspCompletionGuard {}) && reg.send_count == 1)
+}
+
+test "releases earlier registrations when a later registration throws" {
+    let (reg, ok) = lsp_register_providers(true)
+    assert (!ok && !reg.active && reg.dispose_count == 1)
+}
+
+// --- index.test.ts (8/8) ---
+
+test "does not start a local language server for a remote project path" {
+    let o = LspOrchestrator {}
+    let remote = LspProjectLocation { path: "/repo", remote_server_id: "d1" }
+    assert (o.ensure_server_begin("remote-project", remote, "src/index.ts").is_none())
+    assert (o.start_calls == 0)
+}
+
+test "shares concurrent startup and owns one transport/providers/document manager" {
+    let o = LspOrchestrator {}
+    let e1 = o.ensure_server_begin("project", local_repo(), "src/index.ts")
+    let e2 = o.ensure_server_begin("project", local_repo(), "src/index.ts")
+    assert (e1 == e2 && o.start_calls == 1)
+    let .Some(epoch) = e1 else { assert (false); return }
+    assert (o.ensure_server_finish("project", "src/index.ts", epoch, true))
+    assert (o.active_listener_count() == 1 && o.has_ready_session("project", "src/index.ts"))
+    assert (o.stop_project_begin("project"))
+    let _ = o.stop_project_finish("project")
+    assert (o.active_listener_count() == 0 && o.doc_disposals == 1 && o.provider_disposals == 1)
+}
+
+test "does not publish a pending start after project shutdown" {
+    let o = LspOrchestrator {}
+    let .Some(epoch) = o.ensure_server_begin("project", local_repo(), "src/index.ts") else { assert (false); return }
+    assert (o.stop_project_begin("project"))
+    assert (!o.ensure_server_finish("project", "src/index.ts", epoch, true))
+    assert (!o.has_ready_session("project", "src/index.ts") && o.active_listener_count() == 0 && o.provider_disposals == 0)
+}
+
+test "final disposal rejects late publication and future startup" {
+    let o = LspOrchestrator {}
+    let .Some(epoch) = o.ensure_server_begin("project", local_repo(), "src/index.ts") else { assert (false); return }
+    o.dispose()
+    assert (!o.ensure_server_finish("project", "src/index.ts", epoch, true))
+    assert (o.ensure_server_begin("project", local_repo(), "src/index.ts").is_none())
+    assert (o.active_listener_count() == 0 && o.provider_disposals == 0)
+}
+
+test "waits for the previous stop acknowledgement before starting the same key again" {
+    let o = LspOrchestrator {}
+    let .Some(e1) = o.ensure_server_begin("project", local_repo(), "src/index.ts") else { assert (false); return }
+    assert (o.ensure_server_finish("project", "src/index.ts", e1, true))
+    assert (o.stop_project_begin("project"))
+    let _ = o.ensure_server_begin("project", local_repo(), "src/index.ts")
+    assert (o.start_calls == 1)
+    let .Some(e2) = o.stop_project_finish("project") else { assert (false); return }
+    assert (o.start_calls == 2)
+    assert (o.ensure_server_finish("project", "src/index.ts", e2, true))
+    assert (o.active_listener_count() == 1)
+}
+
+test "keeps another project live and permits retry after a failed start" {
+    let o = LspOrchestrator {}
+    let .Some(eo) = o.ensure_server_begin("other", local_repo(), "src/index.ts") else { assert (false); return }
+    assert (o.ensure_server_finish("other", "src/index.ts", eo, true))
+
+    let .Some(ep1) = o.ensure_server_begin("project", local_repo(), "src/index.ts") else { assert (false); return }
+    assert (!o.ensure_server_finish("project", "src/index.ts", ep1, false))
+    let .Some(ep2) = o.ensure_server_begin("project", local_repo(), "src/index.ts") else { assert (false); return }
+    assert (o.ensure_server_finish("project", "src/index.ts", ep2, true))
+    assert (o.stop_project_begin("project"))
+    let _ = o.stop_project_finish("project")
+    assert (o.has_ready_session("other", "src/index.ts"))
+}
+
+test "retires terminal status so later opens can retry a stopped service" {
+    let o = LspOrchestrator {}
+    let .Some(e1) = o.ensure_server_begin("project", local_repo(), "src/index.ts") else { assert (false); return }
+    assert (o.ensure_server_finish("project", "src/index.ts", e1, true))
+    o.on_status_event("project:typescript", "stopped")
+    assert (!o.has_ready_session("project", "src/index.ts") && o.active_listener_count() == 0)
+
+    let .Some(e2) = o.ensure_server_begin("project", local_repo(), "src/index.ts") else { assert (false); return }
+    assert (o.ensure_server_finish("project", "src/index.ts", e2, true))
+    assert (o.start_calls == 2)
+}
+
+test "keeps a shared project live until the last editor lease ends" {
+    let o = LspOrchestrator {}
+    let l1 = o.retain_project("project")
+    let l2 = o.retain_project("project")
+    let .Some(e) = o.ensure_server_begin("project", local_repo(), "src/index.ts") else { assert (false); return }
+    assert (o.ensure_server_finish("project", "src/index.ts", e, true))
+
+    assert (o.release_lease(l1) && !o.release_lease(l1))
+    assert (!o.stop_project_begin("project") && o.has_ready_session("project", "src/index.ts") && o.stop_calls == 0)
+    assert (o.release_lease(l2))
+    assert (o.stop_project_begin("project"))
+    let _ = o.stop_project_finish("project")
+    assert (!o.has_ready_session("project", "src/index.ts") && o.active_listener_count() == 0 && o.stop_calls == 1)
+}
+
+// --- restart.test.ts (1/1) ---
+
+test "replays the latest unsaved model and last saved text after server restart" {
+    let o = LspOrchestrator {}
+    let .Some(e) = o.ensure_server_begin("owned", local_repo(), "a.ts") else { assert (false); return }
+    assert (o.ensure_server_finish("owned", "a.ts", e, true))
+    let uri = "file:///repo/a.ts"
+    o.sessions[0].doc_sync.bind_model(LspModelHandle { model_id: 1, uri: uri.clone(), text: "initial" }, "a.ts")
+    o.on_status_event("owned:typescript", "starting")
+    o.sessions[0].doc_sync.on_model_change(1, uri, "saved during restart")
+    o.sessions[0].doc_sync.did_save(uri, "saved during restart")
+    o.sessions[0].doc_sync.on_model_change(1, uri, "newer unsaved content")
+    o.sessions[0].doc_sync.transport.sent_messages.clear()
+
+    o.on_status_event("owned:typescript", "ready")
+    let replay = o.sessions[0].doc_sync.transport.sent_messages.clone()
+    o.dispose()
+    assert (replay.len() == 2)
+    assert (replay[0].method == "textDocument/didOpen" && replay[0].version == 1 && replay[0].text == "newer unsaved content")
+    assert (replay[1].method == "textDocument/didSave" && replay[1].text == "saved during restart")
+    assert (o.sessions[0].doc_sync.listener_count(1) == 0)
+}
