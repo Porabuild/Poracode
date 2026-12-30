@@ -10,8 +10,17 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
     scene.escape_keeps_pointer_focus=true
     hero.scene.reserve_motion(mut scene)
     let events = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 64]
-    model.native_material=model.platform=="darwin" || model.platform=="win32"
+    model.native_material=supports_native_window_material(model.platform,"")
     let style=WindowStyle {}
+    let sleep_guard=SleepPolicyGuard.new(model.platform)
+    defer {
+        let _=sleep_guard.sleep.dispose()
+        let _=sleep_guard.screen_lock.dispose()
+    }
+    let close_lifecycle=MainWindowCloseLifecycle {}
+    let focus_gate=WindowFocusGate {}
+    let sandbox_origin:Option<str>=.None
+    let sandbox_epoch=0u64
     let stream_epoch=0u64
     let stream_serial=0u64
     let hotkeys=quick_keys_register(mut sh,model.keys)
@@ -353,6 +362,28 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
         if !(frame is .Idle) || sh.has_pending_submit() || (armed && !active) {
             let _ = sh.present(mut scene, frame, active)
             armed = active
+        }
+        if model.managed && model.connection.phase==.Live && sandbox_epoch!=model.connection.epoch {
+            sandbox_epoch=model.connection.epoch
+            sandbox_origin=normalize_managed_mcp_sandbox_origin(.Some(model.connection.endpoint.clone()))
+        } else if model.connection.phase!=.Live && sandbox_origin.is_some() {
+            sandbox_origin=.None
+            sandbox_epoch=0
+        }
+        if !sh.is_open() {
+            let _=main_window_handle_close(mut close_lifecycle,false,false)
+            window_focus_keep_hidden(mut focus_gate)
+        }
+        if model.connection.phase==.Live && sleep_guard.last_revision!=model.connection.workspace.seq {
+            let working=0u64
+            for t in model.connection.workspace.threads {
+                if t.status=="working" { working+=1 }
+            }
+            let _=sleep_guard.sync_policy(
+                model.connection.workspace.seq,
+                SleepPolicySettings {},
+                KeepAwakeActivity { working_thread_count: working, computer_use_active: false },
+            )
         }
         let due = quick_wait(model.deadline(),quick_deadline(quick,model))
         let wait = if changed_news || out.len() > 0 { 0u64 } else if due == 0 { 2147483647u64 }

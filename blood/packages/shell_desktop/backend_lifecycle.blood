@@ -1,0 +1,137 @@
+namespace shell_desktop
+
+pub const SHELL_STATE_QUIT_DRAIN_MS: u64 = 1000
+
+/// Read-through synchronous shell state cache matching BackendStateStore.
+pub struct ShellStateCache {
+    pub values: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    pub pending_writes: u64 = 0
+    pub closed: bool = false
+    pub failed_warnings: Vec<str> = []
+}
+
+priv fn shell_state_preload(mut s: ShellStateCache, key: str, value: Option<str>) {
+    match value {
+        .Some(v) => { let _ = s.values.insert(key.clone(), v.clone()) }
+        .None => { let _ = s.values.remove(key) }
+    }
+}
+
+priv fn shell_state_get(s: ShellStateCache, key: str) -> Option<str> {
+    let found = s.values.get(key) catch { std.NotFound { .. } => return .None }
+    .Some(found.clone())
+}
+
+/// Optimistic write-through set; ignored once close() begins.
+priv fn shell_state_begin_set(mut s: ShellStateCache, key: str, value: str) -> bool {
+    if s.closed { return false }
+    let _ = s.values.insert(key.clone(), value.clone())
+    s.pending_writes += 1
+    true
+}
+
+priv fn shell_state_finish_set(mut s: ShellStateCache, key: str, err: Option<str>) {
+    if s.pending_writes > 0 { s.pending_writes -= 1 }
+    if err is .Some(msg) {
+        s.failed_warnings.push("[poracode] failed to persist shell state $key: $msg")
+    }
+}
+
+/// Durable write updates the local cache ONLY after backend commit succeeds.
+priv fn shell_state_begin_durable(mut s: ShellStateCache) -> bool {
+    if s.closed { return false }
+    s.pending_writes += 1
+    true
+}
+
+priv fn shell_state_finish_durable(mut s: ShellStateCache, key: str, value: str, committed: bool) -> bool {
+    if s.pending_writes > 0 { s.pending_writes -= 1 }
+    if !committed { return false }
+    let _ = s.values.insert(key.clone(), value.clone())
+    true
+}
+
+priv fn shell_state_close(mut s: ShellStateCache) -> u64 {
+    s.closed = true
+    s.pending_writes
+}
+
+pub struct DesktopBackendInitInput {
+    pub base_dir: str
+    pub db_path: str
+    pub channel: str
+    pub settings_path: str
+    pub data_fence_path: str
+    pub dev_server_url: Option<str> = .None
+}
+
+/// Serialize the desktop backend initialize payload carrying dataFencePath
+/// verbatim and including devServerUrl only when non-empty.
+priv fn build_desktop_backend_initialize(input: DesktopBackendInitInput) -> str {
+    let dev = match input.dev_server_url {
+        .Some(url) => if !url.is_empty() { ",\"devServerUrl\":${std.json.encode(url)}" } else { "" }
+        .None => ""
+    }
+    "{\"baseDir\":${std.json.encode(input.base_dir)},\"dbPath\":${std.json.encode(input.db_path)},\"desktop\":{\"channel\":${std.json.encode(input.channel)},\"settingsPath\":${std.json.encode(input.settings_path)},\"dataFencePath\":${std.json.encode(input.data_fence_path)}$dev}}"
+}
+
+@derive(Copy, Eq, Show)
+pub struct DesktopShutdownPlan {
+    pub drain_budget_ms: u64
+    pub dispose_timeout_ms: u64
+}
+
+/// Plan shell-state drain cap and backend dispose timeout during native quit.
+priv fn plan_desktop_backend_shutdown(
+    caller_timeout_ms: u64,
+    elapsed_after_drain_ms: u64,
+    state_settled: bool,
+) -> DesktopShutdownPlan {
+    let drain_budget_ms = std.num.min(SHELL_STATE_QUIT_DRAIN_MS, caller_timeout_ms)
+    let remaining_ms = caller_timeout_ms.saturating_sub(elapsed_after_drain_ms)
+    let dispose_timeout_ms = if state_settled { remaining_ms } else { 0u64 }
+    DesktopShutdownPlan { drain_budget_ms, dispose_timeout_ms }
+}
+
+@derive(Copy, Eq, Show)
+pub enum StartupFailureChoice { Retry, Quit }
+
+@derive(Eq, Show)
+pub struct StartupFailureDialogSpec {
+    pub title: str
+    pub message: str
+    pub retry_label: str
+    pub quit_label: str
+}
+
+priv fn describe_startup_failure_dialog(detail: str) -> StartupFailureDialogSpec {
+    StartupFailureDialogSpec {
+        title: "Poracode couldn't start"
+        message: "Poracode couldn't start.\n\n$detail"
+        retry_label: "Retry"
+        quit_label: "Quit"
+    }
+}
+
+priv fn should_show_startup_failure_dialog(
+    failure_mode: str,
+    ci_env: str,
+    cdp_port: str,
+) -> bool {
+    if std.text.ascii_lower_str(failure_mode.trim()) == "quiet" { return false }
+    ci_env.is_empty() && cdp_port.is_empty()
+}
+
+priv fn startup_failure_choice_for_button(pressed_index: u64) -> StartupFailureChoice {
+    if pressed_index == 0 { .Retry } else { .Quit }
+}
+
+@derive(Copy, Eq, Show)
+pub struct StartupFailureAction {
+    pub relaunch: bool
+    pub quit: bool
+}
+
+priv fn plan_startup_failure_action(choice: StartupFailureChoice) -> StartupFailureAction {
+    StartupFailureAction { relaunch: choice == .Retry, quit: true }
+}

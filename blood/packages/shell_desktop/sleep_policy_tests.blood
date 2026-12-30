@@ -1,0 +1,137 @@
+namespace shell_desktop
+
+test "sleepPolicy evaluates system sleep and screen lock conditions across all keep-awake rules" {
+    let idle = KeepAwakeActivity { working_thread_count: 0, computer_use_active: false }
+    let working = KeepAwakeActivity { working_thread_count: 2, computer_use_active: false }
+    let comp_use = KeepAwakeActivity { working_thread_count: 0, computer_use_active: true }
+
+    let cases: Vec<(Vec<str>, bool, KeepAwakeActivity, bool)> = [
+        ([], true, idle, false)
+        ([], true, working, false)
+        ([], true, comp_use, false)
+        (["always"], false, idle, true)
+        (["always"], true, working, true)
+        (["working"], false, idle, false)
+        (["working"], false, working, true)
+        (["working"], true, idle, false)
+        (["computer-use"], false, idle, false)
+        (["computer-use"], false, working, false)
+        (["computer-use"], false, comp_use, true)
+        (["remote-access"], false, working, false)
+        (["remote-access"], true, idle, true)
+        (["working", "remote-access"], false, idle, false)
+        (["working", "remote-access"], false, working, true)
+        (["working", "remote-access"], true, idle, true)
+    ]
+
+    for row in cases {
+        let sleep_s = SleepPolicySettings {
+            prevent_sleep_when: row.0.clone()
+            prevent_screen_lock_when: []
+            remote_access_enabled: row.1
+        }
+        assert should_prevent_system_sleep(sleep_s, row.2) == row.3
+        let lock_s = SleepPolicySettings {
+            prevent_sleep_when: []
+            prevent_screen_lock_when: row.0.clone()
+            remote_access_enabled: row.1
+        }
+        assert should_prevent_screen_lock(lock_s, row.2) == row.3
+    }
+
+    // Independent channel settings evaluate separately.
+    let split = SleepPolicySettings {
+        prevent_sleep_when: ["working"]
+        prevent_screen_lock_when: ["computer-use"]
+        remote_access_enabled: false
+    }
+    assert should_prevent_system_sleep(split, working) && !should_prevent_screen_lock(split, working)
+    assert !should_prevent_system_sleep(split, comp_use) && should_prevent_screen_lock(split, comp_use)
+}
+
+test "sleepInhibitor manages macOS and Windows power-save blockers idempotently across reacquire and dispose" {
+    for platform in ["darwin", "win32"] {
+        let inh = SleepInhibitorState.new(platform, .SystemSleep)
+        assert inh.set_active(true) == .StartBlocker { blocker_type: "prevent-app-suspension" }
+        sleep_inhibitor_on_blocker_started(mut inh, 1, true)
+        assert inh.set_active(true) == .None
+        assert inh.set_active(true) == .None
+
+        assert inh.set_active(false) == .StopBlocker { id: 1 }
+        assert inh.set_active(false) == .None
+        assert inh.set_active(true) == .StartBlocker { blocker_type: "prevent-app-suspension" }
+        sleep_inhibitor_on_blocker_started(mut inh, 2, true)
+        assert inh.dispose() == .StopBlocker { id: 2 }
+        assert inh.dispose() == .None
+
+        let lock = SleepInhibitorState.new(platform, .ScreenLock)
+        assert lock.set_active(true) == .StartBlocker { blocker_type: "prevent-display-sleep" }
+        sleep_inhibitor_on_blocker_started(mut lock, 1, true)
+        assert lock.set_active(true) == .None
+        assert lock.set_active(false) == .StopBlocker { id: 1 }
+        assert lock.set_active(true) == .StartBlocker { blocker_type: "prevent-display-sleep" }
+        sleep_inhibitor_on_blocker_started(mut lock, 2, true)
+        assert lock.dispose() == .StopBlocker { id: 2 }
+    }
+
+    // Logs when powerSaveBlocker.start fails to activate.
+    let failing = SleepInhibitorState.new("darwin", .SystemSleep)
+    let _ = failing.set_active(true)
+    sleep_inhibitor_on_blocker_started(mut failing, 7, false)
+    assert failing.logs.len() == 1 && failing.logs[0].contains("powerSaveBlocker.start did not activate")
+    assert !sleep_inhibitor_should_stop_blocker(failing, false)
+}
+
+test "sleepInhibitor runs Linux suspend and idle fallback chains, stops after exhaustion and ignores late exits" {
+    // Sleep: systemd-inhibit -> gnome-session-inhibit.
+    let sleep = SleepInhibitorState.new("linux", .SystemSleep)
+    let a1 = sleep.set_active(true)
+    assert a1 == .SpawnLinux {
+        generation: 1
+        command: "systemd-inhibit"
+        args: ["--what=sleep", "--who=Poracode", "--why=Poracode is active", "--mode=block", "cat"]
+    }
+    assert sleep.set_active(true) == .None
+    assert sleep.set_active(false) == .StopLinux { generation: 1 }
+    // Late exit after deactivation does not trigger fallback.
+    assert sleep_inhibitor_on_linux_failure(mut sleep, 1, "exited code=0") == .None
+
+    // Reacquire after deactivation ignores late exit of prior generation.
+    let a2 = sleep.set_active(true)
+    assert a2 is .SpawnLinux { generation: 2, .. }
+    assert sleep_inhibitor_on_linux_failure(mut sleep, 1, "late exit") == .None
+    assert sleep.dispose() == .StopLinux { generation: 2 }
+    // After disposal, neither error/exit nor set_active(true) spawns again.
+    assert sleep_inhibitor_on_linux_failure(mut sleep, 2, "late ENOENT") == .None
+    assert sleep.set_active(true) == .None
+
+    // Fallback from systemd-inhibit to gnome-session-inhibit and then give up.
+    let fb = SleepInhibitorState.new("linux", .SystemSleep)
+    assert fb.set_active(true) is .SpawnLinux { generation: 1, command: "systemd-inhibit", .. }
+    let next = sleep_inhibitor_on_linux_failure(mut fb, 1, "unavailable: ENOENT")
+    assert next == .SpawnLinux {
+        generation: 2
+        command: "gnome-session-inhibit"
+        args: ["--inhibit", "suspend", "--reason", "Poracode is active", "cat"]
+    }
+    assert fb.logs.len() == 1 && fb.logs[0].contains("systemd-inhibit unavailable")
+    assert sleep_inhibitor_on_linux_failure(mut fb, 2, "exited code=1") == .None
+    assert fb.disabled && fb.logs.len() == 2
+    assert fb.set_active(false) == .None && fb.set_active(true) == .None
+
+    // Screen lock: gnome-session-inhibit -> systemd-inhibit -> give up.
+    let lock = SleepInhibitorState.new("linux", .ScreenLock)
+    assert lock.set_active(true) == .SpawnLinux {
+        generation: 1
+        command: "gnome-session-inhibit"
+        args: ["--inhibit", "idle", "--reason", "Poracode is keeping the screen awake", "cat"]
+    }
+    assert sleep_inhibitor_on_linux_failure(mut lock, 1, "unavailable: ENOENT") == .SpawnLinux {
+        generation: 2
+        command: "systemd-inhibit"
+        args: ["--what=idle", "--who=Poracode", "--why=Poracode is keeping the screen awake", "--mode=block", "cat"]
+    }
+    assert sleep_inhibitor_on_linux_failure(mut lock, 2, "exited code=1") == .None
+    assert lock.disabled && lock.logs.len() == 2
+    assert lock.set_active(false) == .None && lock.set_active(true) == .None
+}

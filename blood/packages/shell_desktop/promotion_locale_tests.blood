@@ -1,0 +1,63 @@
+namespace shell_desktop
+
+test "promotionProgressLocale resolves saved locale, system fallback, owned-root fallback and rejects invalid/oversized files" {
+    provide { std.sys.Host } {
+        std.sys.Fs.make_dir_all("../tmp/blood")?
+        let parent = std.path.resolve("../tmp/blood")?
+        let area = std.test.TempDir.new_in(parent, "promo-loc-")?
+        defer { std.test.TempDir.close_quiet(move area) }
+
+        let src = area.join("profile")?
+        let owned = area.join("profile.host-v1")?
+        std.sys.Fs.make_dir_all(src)?
+        std.sys.Fs.make_dir_all(owned)?
+
+        // Explicit saved locale wins over preferred system languages across all 13 locales.
+        for loc in ["en", "es", "fr", "de", "pt-BR", "ja", "ko", "zh-CN", "ru", "uk", "pl", "tr", "vi"] {
+            std.sys.Fs.write_atomic(local_path(src, "settings.json"), "{\"locale\":\"$loc\"}")?
+            let pref: Vec<str> = if loc == "en" { ["de-DE"] } else { ["en-US"] }
+            assert resolve_promotion_progress_locale(src, owned, pref) == loc
+        }
+
+        // locale: "system" follows preferred languages and falls back to English.
+        std.sys.Fs.write_atomic(local_path(src, "settings.json"), "{\"locale\":\"system\"}")?
+        assert resolve_promotion_progress_locale(src, owned, ["uk-UA", "en-US"]) == "uk"
+        assert resolve_promotion_progress_locale(src, owned, []) == "en"
+
+        // Unknown, corrupt, non-string, and non-object settings fall back to system/owned.
+        std.sys.Fs.write_atomic(local_path(src, "settings.json"), "{\"locale\":\"xx-YY\"}")?
+        assert resolve_promotion_progress_locale(src, owned, ["pl-PL"]) == "pl"
+
+        std.sys.Fs.write_atomic(local_path(src, "settings.json"), "{\"locale\":")?
+        assert resolve_promotion_progress_locale(src, owned, ["tr-TR"]) == "tr"
+
+        std.sys.Fs.write_atomic(local_path(src, "settings.json"), "{\"locale\":7}")?
+        assert read_saved_locale_setting(local_path(src, "settings.json")).is_none()
+
+        std.sys.Fs.write_atomic(local_path(src, "settings.json"), "[\"de\"]")?
+        assert read_saved_locale_setting(local_path(src, "settings.json")).is_none()
+
+        // Falls back to owned root only when source setting is absent; source wins when both exist.
+        let src2 = area.join("profile2")?
+        let owned2 = area.join("profile2.host-v1")?
+        std.sys.Fs.make_dir_all(owned2)?
+        std.sys.Fs.write_atomic(local_path(owned2, "settings.json"), "{\"locale\":\"fr\"}")?
+        assert resolve_promotion_progress_locale(src2, owned2, ["de-DE"]) == "fr"
+
+        std.sys.Fs.make_dir_all(src2)?
+        std.sys.Fs.write_atomic(local_path(src2, "settings.json"), "{\"locale\":\"de\"}")?
+        assert resolve_promotion_progress_locale(src2, owned2, []) == "de"
+
+        // Missing settings falls back to system languages.
+        let missing_src = area.join("missing-src")?
+        let missing_owned = area.join("missing-owned")?
+        assert resolve_promotion_progress_locale(missing_src, missing_owned, ["ja-JP", "en-US"]) == "ja"
+
+        // Oversized settings (> PROMOTION_SETTINGS_READ_MAX_BYTES) are treated as system locale.
+        let big = "{\"locale\":\"de\"}"
+        let chunk = std.text.repeat(" ", 65536)
+        for _ in 0u64..17u64 { big.push(chunk) }
+        std.sys.Fs.write_atomic(local_path(src, "settings.json"), big)?
+        assert resolve_promotion_progress_locale(src, owned, []) == "en"
+    }
+}

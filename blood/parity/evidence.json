@@ -4520,7 +4520,7 @@
       "packages/state/canvas_marks_tests.blood#commits from a quarter of the width",
       "packages/state/canvas_marks_tests.blood#commits a flick only when it is fast, long enough and agrees with the drag",
       "packages/state/canvas_marks_tests.blood#never commits without a measurable width",
-      "packages/state/canvas_marks_tests.blood#scales with distance over speed and clamps to 160\u2013320 ms",
+      "packages/state/canvas_marks_tests.blood#scales with distance over speed and clamps to 160–320 ms",
       "packages/state/canvas_marks_tests.blood#measures over the samples of the last 100 ms",
       "packages/state/canvas_marks_tests.blood#ignores samples older than the window",
       "packages/state/canvas_marks_tests.blood#has no velocity from a single sample or a zero time span",
@@ -9536,7 +9536,7 @@
       "packages/state/shell_summary_tests.blood#shell summary: resolves Join-Path variable assignments into a ranged view",
       "packages/state/shell_summary_tests.blood#shell summary: resolves environment variable paths literally with filePath disabled",
       "packages/state/shell_summary_tests.blood#shell summary: skips shell redirections when locating the head file operand",
-      "packages/state/shell_summary_tests.blood#shell summary: strips PowerShell cd \u2026; before intent",
+      "packages/state/shell_summary_tests.blood#shell summary: strips PowerShell cd …; before intent",
       "packages/state/shell_summary_tests.blood#shell summary: summarizes mixed actions as first title plus a count",
       "packages/state/shell_summary_tests.blood#shell summary: undefined",
       "packages/state/shell_summary_tests.blood#shell summary: unescapes double-quoted -Command without mangling backslash paths",
@@ -16257,7 +16257,7 @@
       "packages/state/request_elicitation_tests.blood#always steps optional text fields and Enter submits only on the last step",
       "packages/state/request_elicitation_tests.blood#can clear an optional choice by pressing its selected row again",
       "packages/state/request_elicitation_tests.blood#disables question navigation along with the answer controls",
-      "packages/state/request_elicitation_tests.blood#keeps Submit disabled until every required key \u2014 array included \u2014 is filled",
+      "packages/state/request_elicitation_tests.blood#keeps Submit disabled until every required key — array included — is filled",
       "packages/state/request_elicitation_tests.blood#keeps disabled answer rows from changing their value",
       "packages/state/request_elicitation_tests.blood#keeps multi-select answers while navigating and validates every step",
       "packages/state/request_elicitation_tests.blood#keeps the server's request text visible while a field is active",
@@ -28371,7 +28371,7 @@
       "packages/state/group_index_catalog_tests.blood#project group catalog: groups every environment of Pora.code and a second repository without merging them",
       "packages/state/group_index_catalog_tests.blood#project group catalog: groups every environment of Pora.take and a second repository without merging them",
       "packages/state/group_index_catalog_tests.blood#project group catalog: groups every environment of Research Notes and a second repository without merging them",
-      "packages/state/group_index_catalog_tests.blood#project group catalog: groups every environment of \u00c9tude C\u0153ur and a second repository without merging them",
+      "packages/state/group_index_catalog_tests.blood#project group catalog: groups every environment of Étude Cœur and a second repository without merging them",
       "packages/state/group_index_catalog_tests.blood#project group catalog: groups renamed environments by origin and splits names with different origins",
       "packages/state/group_index_catalog_tests.blood#project group catalog: keeps a manual separation after an SSH alias becomes unknown",
       "packages/state/group_index_catalog_tests.blood#project group catalog: never syncs one alias text across hosts before each authority is confirmed",
@@ -30870,6 +30870,297 @@
       "src/main/attachments/localFiles.test.ts": {
         "digest": "d08f08fc635e3147508566bdb2239ded596f2d387fc1c9ed5df0289b12263172",
         "cases": [6]
+      }
+    }
+  },
+  "desktop-project-directory": {
+    "complete": true,
+    "features": ["shell:src/main/projectDirectory.ts"],
+    "implementation": [
+      "packages/shell_desktop/project_directory.blood",
+      "packages/shell_desktop/folder.blood"
+    ],
+    "checks": [
+      "packages/shell_desktop/project_directory_tests.blood#create_project_directory creates a new folder under its parent and returns its path",
+      "packages/shell_desktop/project_directory_tests.blood#create_project_directory refuses duplicate folders and missing parents with clear errors",
+      "packages/shell_desktop/project_directory_tests.blood#describe_mkdir_error maps permission, space, missing-parent, non-dir and fallback errors"
+    ],
+    "suites": {
+      "src/main/projectDirectory.test.ts": {
+        "digest": "58e8f9cee38736bd56a1c3f8aa54247d139a4bc040002c2de4090be8811f48b2",
+        "cases": [1, 2, 3, 4, 5, 6]
+      }
+    }
+  },
+  "desktop-sleep-policy": {
+    "complete": true,
+    "features": ["shell:src/main/sleepPolicy.ts", "shell:src/main/sleepInhibitor.ts"],
+    "implementation": [
+      "packages/shell_desktop/sleep_policy.blood",
+      "packages/shell_desktop/worker.blood"
+    ],
+    "checks": [
+      "packages/shell_desktop/sleep_policy_tests.blood#sleepPolicy evaluates system sleep and screen lock conditions across all keep-awake rules",
+      "packages/shell_desktop/sleep_policy_tests.blood#sleepInhibitor manages macOS and Windows power-save blockers idempotently across reacquire and dispose",
+      "packages/shell_desktop/sleep_policy_tests.blood#sleepInhibitor runs Linux suspend and idle fallback chains, stops after exhaustion and ignores late exits"
+    ],
+    "suites": {
+      "src/main/sleepPolicy.test.ts": {
+        "digest": "e1f3dcb33bb0931c0daa00589fb7dea3d99a250c9d126495ddc143dbffe50f19",
+        "cases": [1, 2]
+      },
+      "src/main/sleepInhibitor.test.ts": {
+        "digest": "ad48ea536704cad8eb4ac1aa5c12ee191553291bf46b28b9ef9adddb55564934",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+      }
+    }
+  },
+  "desktop-startup-policy": {
+    "complete": true,
+    "features": [
+      "shell:src/main/startupSettings.ts",
+      "shell:src/main/userDataPath.ts",
+      "shell:src/main/singleInstanceRefusal.ts"
+    ],
+    "implementation": [
+      "packages/shell_desktop/startup_policy.blood",
+      "packages/shell_desktop/main.blood"
+    ],
+    "checks": [
+      "packages/shell_desktop/startup_policy_tests.blood#startupSettings gates Windows login launch, minimized start and packaged registration",
+      "packages/shell_desktop/startup_policy_tests.blood#userDataPath prioritizes unpackaged CLI over CDP, ignores both when packaged and falls back cleanly",
+      "packages/shell_desktop/startup_policy_tests.blood#singleInstanceRefusal parses Chromium lock targets including dashed AWS hostnames and formats disclosures"
+    ],
+    "suites": {
+      "src/main/startupSettings.test.ts": {
+        "digest": "67f9ed360890dca57ea46a57e30537cfa6083d5df9040a220127dd1cff5d4d15",
+        "cases": [1, 2, 3, 4]
+      },
+      "src/main/userDataPath.test.ts": {
+        "digest": "8a6d403afb5c40a0aaaaf88e31fb4bc6a908c49183feacee19f2b218640a1277",
+        "cases": [1, 2, 3, 4, 5, 6, 7]
+      },
+      "src/main/singleInstanceRefusal.test.ts": {
+        "digest": "579ee6ba168b29f96c5de5c8052b7a3ff882911d6872dc79076a1da3f45a365d",
+        "cases": [1, 2, 3, 4, 5, 6, 11, 12, 13, 14]
+      }
+    }
+  },
+  "desktop-window-lifecycle": {
+    "complete": true,
+    "features": [
+      "shell:src/main/window/windowGeometry.ts",
+      "shell:src/main/window/windowChromeHeight.ts",
+      "shell:src/main/window/windowMaterial.ts",
+      "shell:src/main/window/windowDrag.ts",
+      "shell:src/main/window/mainWindowClose.ts",
+      "shell:src/main/window/onceWindowReady.ts",
+      "shell:src/main/window/showAndFocusWindow.ts",
+      "shell:src/main/window/quitUiConceal.ts"
+    ],
+    "implementation": [
+      "packages/shell_desktop/window_lifecycle.blood",
+      "packages/shell_desktop/worker.blood",
+      "packages/shell_desktop/fonts.blood"
+    ],
+    "checks": [
+      "packages/shell_desktop/window_lifecycle_tests.blood#window geometry, chrome height and native material capability follow OS thresholds",
+      "packages/shell_desktop/window_lifecycle_tests.blood#windowDrag moves by cursor delta, unmaximizes by grab ratio and ignores non-movable or blurred drags",
+      "packages/shell_desktop/window_lifecycle_tests.blood#mainWindowClose coordinates close-to-tray, orderly post-close quit and per-window isolation",
+      "packages/shell_desktop/window_lifecycle_tests.blood#onceWindowReady uses Linux load grace fallback, reveals once, respects destroy and waits for paint elsewhere",
+      "packages/shell_desktop/window_lifecycle_tests.blood#showAndFocusWindow restores minimized/hidden windows and respects one-way quit concealment"
+    ],
+    "suites": {
+      "src/main/window/windowDrag.test.ts": {
+        "digest": "ca813195eeaf3d7e9ac59a504c3238d8e21a40901a8a296312c4a80fbdaf25ef",
+        "cases": [1, 2, 3]
+      },
+      "src/main/window/mainWindowClose.test.ts": {
+        "digest": "328f26bda599efd23c6353a75f6f3607d839edfdd7640983bb5aae14cb82c543",
+        "cases": [1, 2, 3, 4]
+      },
+      "src/main/window/onceWindowReady.test.ts": {
+        "digest": "9a2f896282ee37aeb54f75ea0fc49749ec81258292197bd7ebef7aa9250180e2",
+        "cases": [1, 2, 3, 4]
+      },
+      "src/main/window/showAndFocusWindow.test.ts": {
+        "digest": "a2a7291b28f2b10f796c03b014cd50b8d7f3a0055bd09c6872705bd9d0767a01",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
+  "desktop-diagnostics-policy": {
+    "complete": true,
+    "features": [
+      "shell:src/main/backend/backendShutdownBudget.ts",
+      "shell:src/main/appQuitCleanup.ts",
+      "shell:src/main/updates/updateErrorPolicy.ts",
+      "shell:src/main/diagnostics/processGone.ts",
+      "shell:src/main/diagnostics/nativeCrash.ts",
+      "shell:src/main/diagnostics/mainEvent.ts"
+    ],
+    "implementation": [
+      "packages/shell_desktop/diagnostics_policy.blood",
+      "packages/shell_desktop/process.blood"
+    ],
+    "checks": [
+      "packages/shell_desktop/diagnostics_policy_tests.blood#appQuitCleanup and backendShutdownBudget preserve bounded shutdown timings",
+      "packages/shell_desktop/diagnostics_policy_tests.blood#updateErrorPolicy classifies transient HTTP, wrapped causes, permanent refusals, manifests, disk and integrity",
+      "packages/shell_desktop/diagnostics_policy_tests.blood#processGone drops clean exits and intentional kills while normalizing failure buckets",
+      "packages/shell_desktop/diagnostics_policy_tests.blood#nativeCrash and mainEvent filter Xcode swift-frontend, Windows teardown codes and exact network changes"
+    ],
+    "suites": {
+      "src/main/appQuitCleanup.test.ts": {
+        "digest": "45790286b778ae412ccbcead4d16a34e2359bd08183eed5a571197ebd283136a",
+        "cases": [1, 2, 3, 4, 5, 6]
+      },
+      "src/main/updates/updateErrorPolicy.test.ts": {
+        "digest": "f03253323e5e5f4a49cde1f43c42cb18b9c3ed5b1094f28e16eb4370f06e0b55",
+        "cases": [1, 2, 3, 4]
+      },
+      "src/main/diagnostics/processGone.test.ts": {
+        "digest": "c848c558d324d3b65e1a33640e67edf473c1e4fa19d50436366db1ca63e0140f",
+        "cases": [1, 2, 3, 4, 5]
+      },
+      "src/main/diagnostics/nativeCrash.test.ts": {
+        "digest": "0c55dc9817b7efacd2cec0fc69533cf71d49c6526f6eb9b610e3ede3fdfe7a3b",
+        "cases": [1, 2, 3, 4]
+      },
+      "src/main/diagnostics/mainEvent.test.ts": {
+        "digest": "c6e108695315b5ecf97a7cec71a3a65a295b21ff7a29bc075169f850edb95d45",
+        "cases": [1, 2, 3, 4, 5]
+      }
+    }
+  },
+  "desktop-platform-policy": {
+    "complete": true,
+    "features": [
+      "shell:src/main/mockKeychain.ts",
+      "shell:src/main/safeStorageHealth.ts",
+      "shell:src/main/processStdio.ts",
+      "shell:src/main/linuxDesktopEnv.ts",
+      "shell:src/main/window/mainRendererInvalidation.ts"
+    ],
+    "implementation": [
+      "packages/shell_desktop/platform_policy.blood",
+      "packages/shell_desktop/main.blood"
+    ],
+    "checks": [
+      "packages/shell_desktop/platform_policy_tests.blood#mockKeychain defaults macOS dev, allows unpackaged opt-in, honors real opt-out and never downgrades packaged",
+      "packages/shell_desktop/platform_policy_tests.blood#safeStorageHealth probes once per launch, latches verdicts, rejects Linux basic_text and supports explicit reprobe",
+      "packages/shell_desktop/platform_policy_tests.blood#processStdio contains EPIPE errors while leaving unrelated stream failures observable",
+      "packages/shell_desktop/platform_policy_tests.blood#linuxDesktopEnv detects Hyprland/Omarchy and configures portal, ozone and password-store switches",
+      "packages/shell_desktop/platform_policy_tests.blood#mainRendererInvalidation fires only for current main-frame document navigations and lifecycle loss"
+    ],
+    "suites": {
+      "src/main/mockKeychain.test.ts": {
+        "digest": "ae59526ada8342e4dfd4e9508248a674f095bca7a36018fd9cd484681146b08d",
+        "cases": [1, 2, 3, 4, 5, 6]
+      },
+      "src/main/safeStorageHealth.test.ts": {
+        "digest": "6814c2b9ffff40c0b6e334d1e9a115a7a98de097714dd22fe2a59869914d702f",
+        "cases": [1, 2, 3, 4, 5, 6]
+      },
+      "src/main/processStdio.test.ts": {
+        "digest": "2cf32b830b0f15abaf2e429abe932101a2c7b21fdf9804f4ac0e45ea08d33505",
+        "cases": [1, 2]
+      },
+      "src/main/linuxDesktopEnv.test.ts": {
+        "digest": "389c11b287994b64aebd646f54ca4d1d5b8b4b8ba5dfb982d33ca35227ace963",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+      },
+      "src/main/window/mainRendererInvalidation.test.ts": {
+        "digest": "77f0c64e0a47bd33061059ec4b8e1005894f5a8cceb8539daf86e425a8dca53c",
+        "cases": [1, 2, 3, 4]
+      }
+    }
+  },
+  "desktop-backend-lifecycle": {
+    "complete": true,
+    "features": [
+      "shell:src/main/backend/BackendStateStore.ts",
+      "shell:src/main/backend/desktopBackendInitialize.ts",
+      "shell:src/main/backend/desktopBackendShutdown.ts",
+      "shell:src/main/startupFailureDialog.ts"
+    ],
+    "implementation": [
+      "packages/shell_desktop/backend_lifecycle.blood",
+      "packages/shell_desktop/main.blood"
+    ],
+    "checks": [
+      "packages/shell_desktop/backend_lifecycle_tests.blood#BackendStateStore preloads, writes through, commits durable writes after ack, drains on close and logs failures",
+      "packages/shell_desktop/backend_lifecycle_tests.blood#desktopBackendInitialize passes dataFencePath verbatim and includes devServerUrl only when set",
+      "packages/shell_desktop/backend_lifecycle_tests.blood#desktopBackendShutdown bounds state drain and grants remaining retirement budget only when saves settle",
+      "packages/shell_desktop/backend_lifecycle_tests.blood#startupFailureDialog builds Retry/Quit spec, maps choices and suppresses modals under CI or CDP harness"
+    ],
+    "suites": {
+      "src/main/backend/BackendStateStore.test.ts": {
+        "digest": "91d887967214ab934f9b31eae6580c862ed808b8b00c325c3e56389bb59979fa",
+        "cases": [1, 2, 3, 4]
+      },
+      "src/main/backend/desktopBackendInitialize.test.ts": {
+        "digest": "3ce5291c91a375adb521c363da5fbff16842d7d4fb61ca1216f51fa898b7a387",
+        "cases": [1, 2]
+      },
+      "src/main/backend/desktopBackendShutdown.test.ts": {
+        "digest": "507dd68d17df5cbb1376de9bbe4f744e3069a39d740e29a99e041f5db14cf1eb",
+        "cases": [1, 2, 3, 4, 5]
+      },
+      "src/main/startupFailureDialog.test.ts": {
+        "digest": "c076748de46933b9077356f547a928e493590e99c43a7fefff74da752c81a3ec",
+        "cases": [1, 2, 3, 4, 5, 6]
+      }
+    }
+  },
+  "desktop-promotion-locale": {
+    "complete": true,
+    "features": ["shell:src/main/i18n/promotionProgressLocale.ts"],
+    "implementation": [
+      "packages/shell_desktop/promotion_locale.blood",
+      "packages/shell_desktop/process.blood"
+    ],
+    "checks": [
+      "packages/shell_desktop/promotion_locale_tests.blood#promotionProgressLocale resolves saved locale, system fallback, owned-root fallback and rejects invalid/oversized files"
+    ],
+    "suites": {
+      "src/main/i18n/promotionProgressLocale.test.ts": {
+        "digest": "5ca2f39a1d7fd295743850d119624dda064bb4af13d9de7f10a29465c347facf",
+        "cases": [1, 2, 3, 4, 5, 6]
+      }
+    }
+  },
+  "desktop-window-hardening": {
+    "complete": true,
+    "features": ["shell:src/main/window/windowHardening.ts"],
+    "implementation": [
+      "packages/shell_desktop/window_hardening.blood",
+      "packages/shell_desktop/main.blood"
+    ],
+    "checks": [
+      "packages/shell_desktop/window_hardening_tests.blood#windowHardening admits only authenticated loopback MCP sandbox frames and blocks off-app redirects",
+      "packages/shell_desktop/window_hardening_tests.blood#windowHardening omits stream secrets from args, tracks reload/close intents and restricts device preview windows"
+    ],
+    "suites": {
+      "src/main/window/windowHardening.test.ts": {
+        "digest": "97b77b2fbc6785195f27f0a5828e5b2522494ff5115e0e6d5f31867fe2cd88c7",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8]
+      }
+    }
+  },
+  "desktop-side-chat-ownership": {
+    "complete": true,
+    "features": ["shell:src/main/window/sideChatOwnershipStorage.ts"],
+    "implementation": [
+      "packages/shell_desktop/side_chat_ownership.blood",
+      "packages/shell_desktop/main.blood"
+    ],
+    "checks": [
+      "packages/shell_desktop/side_chat_ownership_tests.blood#sideChatOwnershipStorage starts empty, persists bootstraps/selections/disposals, refuses unknown versions and reports write failures"
+    ],
+    "suites": {
+      "src/main/window/sideChatOwnershipStorage.test.ts": {
+        "digest": "cb6a768e6d334283611fa1191effaa82f2a2e9a15ac75a7feb5c1e5ebc1dad39",
+        "cases": [1, 2, 3, 4, 5]
       }
     }
   }

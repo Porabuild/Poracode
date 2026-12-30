@@ -1,0 +1,278 @@
+namespace state
+
+priv fn mops_slot_index(cache: MetadataOpsCache, scope: MetadataOpsScope) -> Option<u64> {
+    for i in 0..cache.slots.len() {
+        if cache.slots[i].scope.host == scope.host && cache.slots[i].scope.name == scope.name {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn mops_ensure_slot(mut cache: MetadataOpsCache, scope: MetadataOpsScope) -> u64 {
+    if mops_slot_index(cache, scope) is .Some(found) { return found }
+    cache.slots.push(MetadataOpsSlot {
+        scope: MetadataOpsScope { host: scope.host.clone(), name: scope.name.clone() }
+    })
+    cache.slots.len() - 1
+}
+
+priv fn mops_slot_scope(cache: MetadataOpsCache, idx: u64) -> MetadataOpsScope {
+    MetadataOpsScope {
+        host: cache.slots[idx].scope.host.clone(),
+        name: cache.slots[idx].scope.name.clone()
+    }
+}
+
+priv fn mops_generate_identity(mut cache: MetadataOpsCache) -> u64 {
+    cache.next_identity += 1
+    cache.next_identity
+}
+
+priv fn mops_host_index(cache: MetadataOpsCache, host: str) -> Option<u64> {
+    for i in 0..cache.hosts.len() {
+        if cache.hosts[i].host == host { return .Some(i) }
+    }
+    .None
+}
+
+priv fn mops_ensure_host(mut cache: MetadataOpsCache, host: str) -> u64 {
+    if mops_host_index(cache, host) is .Some(found) { return found }
+    cache.hosts.push(MetadataOpsHostState { host: host.clone() })
+    cache.hosts.len() - 1
+}
+
+priv fn mops_host_disabled(cache: MetadataOpsCache, host: str) -> bool {
+    if mops_host_index(cache, host) is .Some(found) { return cache.hosts[found].writes_disabled }
+    false
+}
+
+priv fn mops_disable_host(mut cache: MetadataOpsCache, host: str) {
+    let idx = mops_ensure_host(mut cache, host)
+    cache.hosts[idx].writes_disabled = true
+}
+
+priv fn mops_report_degradation(mut cache: MetadataOpsCache, host: str, operation: str, message: str, mut out: MetadataOpsCacheOutput) {
+    let idx = mops_ensure_host(mut cache, host)
+    if cache.hosts[idx].degradation_reported { return }
+    cache.hosts[idx].degradation_reported = true
+    out.reports.push(MetadataOpsReport { operation: operation.clone(), message: message.clone() })
+}
+
+priv fn mops_report_unavailable(mut cache: MetadataOpsCache, host: str, mut out: MetadataOpsCacheOutput) {
+    let idx = mops_ensure_host(mut cache, host)
+    if cache.hosts[idx].writes_disabled { return }
+    cache.hosts[idx].writes_disabled = true
+    mops_report_degradation(mut cache, host, "browser metadata cache unavailable",
+        "IndexedDB is not available.", mut out)
+}
+
+priv fn mops_report_oversized(mut cache: MetadataOpsCache, idx: u64, bytes: u64, mut out: MetadataOpsCacheOutput) {
+    if cache.slots[idx].reported_oversized { return }
+    cache.slots[idx].reported_oversized = true
+    out.reports.push(MetadataOpsReport {
+        operation: "oversized browser metadata cache \"${cache.slots[idx].scope.name}\"",
+        message: "snapshot is ${bytes} bytes and cannot be projected under the record cap."
+    })
+}
+
+priv fn mops_report_over_budget(mut cache: MetadataOpsCache, idx: u64, total_bytes: u64, mut out: MetadataOpsCacheOutput) {
+    if cache.slots[idx].reported_over_budget { return }
+    cache.slots[idx].reported_over_budget = true
+    out.reports.push(MetadataOpsReport {
+        operation: "browser metadata cache over total budget for \"${cache.slots[idx].scope.name}\"",
+        message: "the cache would hold ${total_bytes} bytes; keeping this snapshot in memory only."
+    })
+}
+
+priv fn mops_push_write_settlement(mut out: MetadataOpsCacheOutput, request_id: u64, status: MetadataOpsWriteStatus) {
+    out.write_settlements.push(MetadataOpsWriteSettlement { request_id: request_id, status: status })
+}
+
+priv fn mops_push_read_settlement(mut out: MetadataOpsCacheOutput, request_id: u64, has_value: bool, value: std.json.Value, identity: u64) {
+    out.read_settlements.push(MetadataOpsReadSettlement {
+        request_id: request_id,
+        has_value: has_value,
+        value: value.clone(),
+        identity: identity
+    })
+}
+
+priv fn mops_emit_effect(
+    mut cache: MetadataOpsCache,
+    scope: MetadataOpsScope,
+    kind: MetadataOpsEffectKind,
+    pending: MetadataOpsPending,
+    write_input: protocol.MetadataOpsRecordWriteInput,
+    fingerprint: str,
+    mut out: MetadataOpsCacheOutput,
+) -> u64 {
+    cache.next_effect += 1
+    let id = cache.next_effect
+    cache.pending.push(MetadataOpsPending {
+        id: id,
+        scope: MetadataOpsScope { host: scope.host.clone(), name: scope.name.clone() },
+        kind: pending.kind,
+        op_id: pending.op_id,
+        request_id: pending.request_id,
+        generation_at_start: pending.generation_at_start,
+        removal_at_start: pending.removal_at_start,
+        state_id: pending.state_id,
+        final_status: pending.final_status,
+        fingerprint: pending.fingerprint.clone(),
+        has_value: pending.has_value,
+        value: pending.value.clone(),
+        identity: pending.identity
+    })
+    let effect = MetadataOpsEffect {
+        id: id,
+        kind: kind,
+        scope: scope.clone(),
+        write_input: write_input.clone(),
+        fingerprint: fingerprint.clone()
+    }
+    cache.outbox.push(effect.clone())
+    out.effects.push(move effect)
+    id
+}
+
+/// Start a write. The snapshot is installed in memory first, generation
+/// advances immediately (so a pending disk read is discarded), dedupe checks
+/// mirror the renderer, and only persisted-shape snapshots queue a durable
+/// commit. Returns the request id allocated for this write.
+pub fn metadata_ops_cache_write(
+    mut cache: MetadataOpsCache,
+    scope: MetadataOpsScope,
+    value: std.json.Value,
+    state_id: u64,
+) -> MetadataOpsCacheOutput {
+    let out = MetadataOpsCacheOutput {}
+    cache.next_request += 1
+    let request_id = cache.next_request
+    out.request_id = request_id
+    let idx = mops_ensure_slot(mut cache, scope)
+    let identity = if state_id != 0 { state_id } else { mops_generate_identity(mut cache) }
+    cache.slots[idx].has_memory = true
+    cache.slots[idx].memory = value.clone()
+    cache.slots[idx].memory_identity = identity
+    cache.slots[idx].generation += 1
+    if !protocol.metadata_ops_is_persisted_state_value(value) {
+        mops_push_write_settlement(mut out, request_id, .Skipped)
+        return out
+    }
+    if cache.slots[idx].frozen {
+        mops_push_write_settlement(mut out, request_id, .Skipped)
+        return out
+    }
+    if mops_host_disabled(cache, scope.host) || !cache.storage_available {
+        mops_report_unavailable(mut cache, scope.host, mut out)
+        mops_push_write_settlement(mut out, request_id, .Skipped)
+        return out
+    }
+    if state_id != 0 && cache.identity_dedupe && cache.slots[idx].committed_has_state &&
+        cache.slots[idx].committed_state_id == identity {
+        mops_push_write_settlement(mut out, request_id, .Skipped)
+        return out
+    }
+    let queue_len = cache.slots[idx].queue.len()
+    if queue_len > 0 && cache.slots[idx].queue[queue_len - 1].kind == .Write &&
+        cache.slots[idx].queue[queue_len - 1].state_id == identity {
+        mops_push_write_settlement(mut out, request_id, .Skipped)
+        return out
+    }
+    cache.next_op += 1
+    let op = MetadataOpsOp {
+        id: cache.next_op,
+        kind: .Write,
+        value: value.clone(),
+        state_id: identity,
+        waiters: [request_id]
+    }
+    mops_enqueue_op(mut cache, idx, op, mut out)
+    move out
+}
+
+/// Read one snapshot. Memory wins first; while an operation is draining or
+/// the slot is frozen disk/legacy is not consulted. Otherwise a record read
+/// (or degraded legacy read) effect is issued; the request settles through a
+/// read settlement carrying the value and its identity token.
+pub fn metadata_ops_cache_read(mut cache: MetadataOpsCache, scope: MetadataOpsScope) -> MetadataOpsCacheOutput {
+    let out = MetadataOpsCacheOutput {}
+    cache.next_request += 1
+    let request_id = cache.next_request
+    out.request_id = request_id
+    let idx = mops_ensure_slot(mut cache, scope)
+    if cache.slots[idx].has_memory {
+        if cache.slots[idx].memory.is_null() {
+            mops_push_read_settlement(mut out, request_id, false, .Null, 0)
+        } else {
+            let value = cache.slots[idx].memory.clone()
+            let identity = cache.slots[idx].memory_identity
+            mops_push_read_settlement(mut out, request_id, true, value, identity)
+        }
+        return out
+    }
+    if cache.slots[idx].busy || cache.slots[idx].frozen {
+        mops_push_read_settlement(mut out, request_id, false, .Null, 0)
+        return out
+    }
+    let generation_at_start = cache.slots[idx].generation
+    let slot_scope = mops_slot_scope(cache, idx)
+    if !cache.storage_available {
+        mops_report_unavailable(mut cache, scope.host, mut out)
+        let pending = MetadataOpsPending {
+            kind: .DegradedRead,
+            request_id: request_id,
+            generation_at_start: generation_at_start
+        }
+        let _ = mops_emit_effect(mut cache, slot_scope, .ReadLegacy, pending,
+            protocol.MetadataOpsRecordWriteInput {}, "", mut out)
+        return out
+    }
+    let pending = MetadataOpsPending {
+        kind: .ReadRecord,
+        request_id: request_id,
+        generation_at_start: generation_at_start
+    }
+    let _ = mops_emit_effect(mut cache, slot_scope, .ReadRecord, pending,
+        protocol.MetadataOpsRecordWriteInput {}, "", mut out)
+    out
+}
+
+/// Remove one snapshot. Memory and committed metadata clear immediately,
+/// generation and removal generation advance, and the durable delete plus
+/// fingerprint-bound legacy cleanup drain as one active operation.
+pub fn metadata_ops_cache_remove(mut cache: MetadataOpsCache, scope: MetadataOpsScope) -> MetadataOpsCacheOutput {
+    let out = MetadataOpsCacheOutput {}
+    cache.next_request += 1
+    let request_id = cache.next_request
+    out.request_id = request_id
+    let idx = mops_ensure_slot(mut cache, scope)
+    cache.slots[idx].has_memory = false
+    cache.slots[idx].memory = .Null
+    cache.slots[idx].memory_identity = 0
+    cache.slots[idx].committed_revision = 0
+    cache.slots[idx].committed_has_state = false
+    cache.slots[idx].committed_state_id = 0
+    cache.slots[idx].generation += 1
+    cache.slots[idx].removal_generation += 1
+    cache.next_op += 1
+    let op = MetadataOpsOp { id: cache.next_op, kind: .Remove, waiters: [request_id] }
+    mops_enqueue_op(mut cache, idx, op, mut out)
+    out
+}
+
+/// Pump one scheduled drain (the renderer's queued microtask). Starts the
+/// next queued operation and returns its first effect, or drains immediate
+/// operations until empty. Duplicate/unneeded pumps are no-ops.
+pub fn metadata_ops_cache_pump(mut cache: MetadataOpsCache, scope: MetadataOpsScope) -> MetadataOpsCacheOutput {
+    let out = MetadataOpsCacheOutput {}
+    let slot_index = match mops_slot_index(cache, scope) {
+        .Some(found) => found
+        .None => return out
+    }
+    let idx = slot_index
+    if cache.slots[idx].active.is_some() || !cache.slots[idx].draining { return out }
+    mops_drain_continue(mut cache, idx, mut out)
+    out
+}

@@ -364,9 +364,16 @@
         "reports a work that never settles once the timeout elapses",
         "releases its timeout once the work settles"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-diagnostics-policy"],
+        "2": ["desktop-diagnostics-policy"],
+        "3": ["desktop-diagnostics-policy"],
+        "4": ["desktop-diagnostics-policy"],
+        "5": ["desktop-diagnostics-policy"],
+        "6": ["desktop-diagnostics-policy"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/main/attachments/localFiles.protocol.test.ts",
@@ -518,9 +525,14 @@
         "acknowledges durable writes after the backend commits and propagates failures",
         "reports failed writes without an unhandled rejection or blocking shutdown"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-backend-lifecycle"],
+        "2": ["desktop-backend-lifecycle"],
+        "3": ["desktop-backend-lifecycle"],
+        "4": ["desktop-backend-lifecycle"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/main/backend/desktopBackendInitialize.test.ts",
@@ -530,9 +542,12 @@
         "hands the admission lease's data-custody fence to the child verbatim",
         "carries the dev server URL only when one is set"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-backend-lifecycle"],
+        "2": ["desktop-backend-lifecycle"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/main/backend/desktopBackendShutdown.test.ts",
@@ -545,9 +560,15 @@
         "keeps the backend available until the admitted final bounds write settles",
         "waits for a failed state drain, still disposes the backend, and retains both failures"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-backend-lifecycle"],
+        "2": ["desktop-backend-lifecycle"],
+        "3": ["desktop-backend-lifecycle"],
+        "4": ["desktop-backend-lifecycle"],
+        "5": ["desktop-backend-lifecycle"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/main/backend/desktopOwnerAdmission.test.ts",
@@ -1581,9 +1602,15 @@
         "drops the exact transient network-change error",
         "keeps nearby Electron network failures"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-diagnostics-policy"],
+        "2": ["desktop-diagnostics-policy"],
+        "3": ["desktop-diagnostics-policy"],
+        "4": ["desktop-diagnostics-policy"],
+        "5": ["desktop-diagnostics-policy"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/main/diagnostics/nativeCrash.test.ts",
@@ -1595,9 +1622,14 @@
         "keeps and groups Electron browser GPU fatals by OS and reason class",
         "keeps and groups native out-of-memory crashes"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-diagnostics-policy"],
+        "2": ["desktop-diagnostics-policy"],
+        "3": ["desktop-diagnostics-policy"],
+        "4": ["desktop-diagnostics-policy"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/main/diagnostics/processGone.test.ts",
@@ -1610,9 +1642,15 @@
         "reason \"killed\" / \"linux\" / \"window-close\"",
         "normalizes %s into a stable %s bucket"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-diagnostics-policy"],
+        "2": ["desktop-diagnostics-policy"],
+        "3": ["desktop-diagnostics-policy"],
+        "4": ["desktop-diagnostics-policy"],
+        "5": ["desktop-diagnostics-policy"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/main/diagnostics/sentry.test.ts",
@@ -1670,9 +1708,16 @@
         "falls back to the owned root only when the source setting is absent",
         "reads only a valid locale field from the raw settings file"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-promotion-locale"],
+        "2": ["desktop-promotion-locale"],
+        "3": ["desktop-promotion-locale"],
+        "4": ["desktop-promotion-locale"],
+        "5": ["desktop-promotion-locale"],
+        "6": ["desktop-promotion-locale"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/main/ipc/localHandlers.test.ts",
@@ -1798,9 +1843,21 @@
         "preserves explicit ozone and password-store overrides and mock keychain mode",
         "handles minimal commandLine doubles that omit hasSwitch"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-platform-policy"],
+        "2": ["desktop-platform-policy"],
+        "3": ["desktop-platform-policy"],
+        "4": ["desktop-platform-policy"],
+        "5": ["desktop-platform-policy"],
+        "6": ["desktop-platform-policy"],
+        "7": ["desktop-platform-policy"],
+        "8": ["desktop-platform-policy"],
+        "9": ["desktop-platform-policy"],
+        "10": ["desktop-platform-policy"],
+        "11": ["desktop-platform-policy"]
+      },
+      "verifiedCases": 11,
+      "status": "verified"
     },
     {
       "source": "src/main/macAppPathMigration.test.ts",
@@ -1884,9 +1941,16 @@
         "real-keychain opt-out wins over a mock opt-in",
         "$name"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-platform-policy"],
+        "2": ["desktop-platform-policy"],
+        "3": ["desktop-platform-policy"],
+        "4": ["desktop-platform-policy"],
+        "5": ["desktop-platform-policy"],
+        "6": ["desktop-platform-policy"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/main/nativePackaging.test.ts",
@@ -1966,9 +2030,12 @@
       "domain": "src/main",
       "digest": "2cf32b830b0f15abaf2e429abe932101a2c7b21fdf9804f4ac0e45ea08d33505",
       "cases": ["contains %s EPIPE errors", "does not hide unrelated stdio failures"],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-platform-policy"],
+        "2": ["desktop-platform-policy"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/main/projectDirectory.test.ts",
@@ -1982,9 +2049,16 @@
         "maps out-of-space, missing-parent and not-a-directory codes",
         "falls back to the raw error message"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-project-directory"],
+        "2": ["desktop-project-directory"],
+        "3": ["desktop-project-directory"],
+        "4": ["desktop-project-directory"],
+        "5": ["desktop-project-directory"],
+        "6": ["desktop-project-directory"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/main/projectIconDetect.test.ts",
@@ -2137,9 +2211,16 @@
         "latches inspection failure and preserves its cause for callers",
         "re-probes only on the explicit reprobe request"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-platform-policy"],
+        "2": ["desktop-platform-policy"],
+        "3": ["desktop-platform-policy"],
+        "4": ["desktop-platform-policy"],
+        "5": ["desktop-platform-policy"],
+        "6": ["desktop-platform-policy"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/main/singleInstanceRefusal.test.ts",
@@ -2161,9 +2242,20 @@
         "still discloses (without holder detail) when the lock cannot be read",
         "includes the raw target when it does not parse as hostname-PID"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-startup-policy"],
+        "2": ["desktop-startup-policy"],
+        "3": ["desktop-startup-policy"],
+        "4": ["desktop-startup-policy"],
+        "5": ["desktop-startup-policy"],
+        "6": ["desktop-startup-policy"],
+        "11": ["desktop-startup-policy"],
+        "12": ["desktop-startup-policy"],
+        "13": ["desktop-startup-policy"],
+        "14": ["desktop-startup-policy"]
+      },
+      "verifiedCases": 10,
+      "status": "partial"
     },
     {
       "source": "src/main/sleepInhibitor.test.ts",
@@ -2184,18 +2276,35 @@
         "holds a GNOME idle inhibitor on Linux without Electron",
         "falls back to a systemd idle inhibitor and then gives up"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-sleep-policy"],
+        "2": ["desktop-sleep-policy"],
+        "3": ["desktop-sleep-policy"],
+        "4": ["desktop-sleep-policy"],
+        "5": ["desktop-sleep-policy"],
+        "6": ["desktop-sleep-policy"],
+        "7": ["desktop-sleep-policy"],
+        "8": ["desktop-sleep-policy"],
+        "9": ["desktop-sleep-policy"],
+        "10": ["desktop-sleep-policy"],
+        "11": ["desktop-sleep-policy"],
+        "12": ["desktop-sleep-policy"],
+        "13": ["desktop-sleep-policy"]
+      },
+      "verifiedCases": 13,
+      "status": "verified"
     },
     {
       "source": "src/main/sleepPolicy.test.ts",
       "domain": "src/main",
       "digest": "e1f3dcb33bb0931c0daa00589fb7dea3d99a250c9d126495ddc143dbffe50f19",
       "cases": ["%s", "%s"],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-sleep-policy"],
+        "2": ["desktop-sleep-policy"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/main/startupFailureDialog.test.ts",
@@ -2209,9 +2318,16 @@
         "never shows a modal for harness or CI launches (they exit non-zero instead)",
         "handleStartupFailure exits non-zero without a dialog under a CDP harness env"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-backend-lifecycle"],
+        "2": ["desktop-backend-lifecycle"],
+        "3": ["desktop-backend-lifecycle"],
+        "4": ["desktop-backend-lifecycle"],
+        "5": ["desktop-backend-lifecycle"],
+        "6": ["desktop-backend-lifecycle"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/main/startupSettings.test.ts",
@@ -2223,9 +2339,14 @@
         "registers and unregisters the packaged Windows app with the startup argument",
         "does not modify login items outside packaged Windows builds"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-startup-policy"],
+        "2": ["desktop-startup-policy"],
+        "3": ["desktop-startup-policy"],
+        "4": ["desktop-startup-policy"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/main/testing/smokeNativeControls.test.ts",
@@ -2323,9 +2444,14 @@
         "recognizes the HTTP status on a wrapped request failure",
         "does not retry a permanent HTTP %i refusal"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-diagnostics-policy"],
+        "2": ["desktop-diagnostics-policy"],
+        "3": ["desktop-diagnostics-policy"],
+        "4": ["desktop-diagnostics-policy"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/main/usageLogin/UsageLoginCookieMirror.test.ts",
@@ -2409,9 +2535,17 @@
         "ignores --user-data-dir in packaged builds",
         "falls back to baseDirOverride/userData or Dev suffix when no explicit userData is set"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-startup-policy"],
+        "2": ["desktop-startup-policy"],
+        "3": ["desktop-startup-policy"],
+        "4": ["desktop-startup-policy"],
+        "5": ["desktop-startup-policy"],
+        "6": ["desktop-startup-policy"],
+        "7": ["desktop-startup-policy"]
+      },
+      "verifiedCases": 7,
+      "status": "verified"
     },
     {
       "source": "src/main/window/createMainWindow.test.ts",
@@ -2489,9 +2623,14 @@
         "invalidates the current renderer on %s",
         "ignores navigation, crash, and destruction from a retired renderer"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-platform-policy"],
+        "2": ["desktop-platform-policy"],
+        "3": ["desktop-platform-policy"],
+        "4": ["desktop-platform-policy"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/main/window/mainWindowClose.test.ts",
@@ -2503,9 +2642,14 @@
         "does not interfere with a quit already in progress",
         "does not consume another window's armed close"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-window-lifecycle"],
+        "2": ["desktop-window-lifecycle"],
+        "3": ["desktop-window-lifecycle"],
+        "4": ["desktop-window-lifecycle"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/main/window/onceWindowReady.test.ts",
@@ -2517,9 +2661,14 @@
         "leaves a window closed while it was loading alone",
         "waits for the first paint on %s"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-window-lifecycle"],
+        "2": ["desktop-window-lifecycle"],
+        "3": ["desktop-window-lifecycle"],
+        "4": ["desktop-window-lifecycle"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/main/window/quickComposerLifecycle.test.ts",
@@ -2572,9 +2721,13 @@
         "only focuses a window that is already on screen",
         "brings nothing back once a quit took the UI off screen"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-window-lifecycle"],
+        "2": ["desktop-window-lifecycle"],
+        "3": ["desktop-window-lifecycle"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/main/window/sideChatOwnershipStorage.test.ts",
@@ -2587,9 +2740,15 @@
         "refuses an unknown version without overwriting it",
         "reports write failure so a launch cannot treat a missing checkpoint as durable"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-side-chat-ownership"],
+        "2": ["desktop-side-chat-ownership"],
+        "3": ["desktop-side-chat-ownership"],
+        "4": ["desktop-side-chat-ownership"],
+        "5": ["desktop-side-chat-ownership"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/main/window/sideChatWindows.test.ts",
@@ -2644,9 +2803,13 @@
         "unmaximizes a maximized window under the cursor by horizontal grab ratio",
         "ignores fullscreen or non-movable windows and clears active drag on blur"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-window-lifecycle"],
+        "2": ["desktop-window-lifecycle"],
+        "3": ["desktop-window-lifecycle"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/main/window/windowHardening.test.ts",
@@ -2663,9 +2826,18 @@
         "denies the preview in secondary windows and admits only the exact local v1 target in the main window",
         "blocks child navigation, nested windows and webview attachment"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-window-hardening"],
+        "2": ["desktop-window-hardening"],
+        "3": ["desktop-window-hardening"],
+        "4": ["desktop-window-hardening"],
+        "5": ["desktop-window-hardening"],
+        "6": ["desktop-window-hardening"],
+        "7": ["desktop-window-hardening"],
+        "8": ["desktop-window-hardening"]
+      },
+      "verifiedCases": 8,
+      "status": "partial"
     },
     {
       "source": "src/main/windowsCameraAccess.test.ts",

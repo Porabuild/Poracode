@@ -1,0 +1,212 @@
+namespace shell_desktop
+
+/// Live host signals that keep-awake conditions are evaluated against.
+@derive(Copy, Eq, Show)
+pub struct KeepAwakeActivity {
+    pub working_thread_count: u64 = 0
+    pub computer_use_active: bool = false
+}
+
+pub struct SleepPolicySettings {
+    pub prevent_sleep_when: Vec<str> = []
+    pub prevent_screen_lock_when: Vec<str> = []
+    pub remote_access_enabled: bool = false
+}
+
+priv fn any_keep_awake_condition_met(
+    conditions: Vec<str>,
+    remote_access_enabled: bool,
+    activity: KeepAwakeActivity,
+) -> bool {
+    for condition in conditions {
+        if condition == "always" { return true }
+        if condition == "working" && activity.working_thread_count > 0 { return true }
+        if condition == "computer-use" && activity.computer_use_active { return true }
+        if condition == "remote-access" && remote_access_enabled { return true }
+    }
+    false
+}
+
+priv fn should_prevent_system_sleep(
+    settings: SleepPolicySettings,
+    activity: KeepAwakeActivity,
+) -> bool {
+    any_keep_awake_condition_met(settings.prevent_sleep_when, settings.remote_access_enabled, activity)
+}
+
+priv fn should_prevent_screen_lock(
+    settings: SleepPolicySettings,
+    activity: KeepAwakeActivity,
+) -> bool {
+    any_keep_awake_condition_met(settings.prevent_screen_lock_when, settings.remote_access_enabled, activity)
+}
+
+@derive(Copy, Eq, Show)
+pub enum InhibitorChannel { SystemSleep, ScreenLock }
+
+@derive(Eq, Show)
+pub struct InhibitorCommand {
+    pub command: str
+    pub args: Vec<str>
+}
+
+priv fn linux_inhibitor_commands(channel: InhibitorChannel) -> Vec<InhibitorCommand> {
+    if channel == .SystemSleep {
+        return [
+            InhibitorCommand {
+                command: "systemd-inhibit"
+                args: ["--what=sleep", "--who=Poracode", "--why=Poracode is active", "--mode=block", "cat"]
+            }
+            InhibitorCommand {
+                command: "gnome-session-inhibit"
+                args: ["--inhibit", "suspend", "--reason", "Poracode is active", "cat"]
+            }
+        ]
+    }
+    [
+        InhibitorCommand {
+            command: "gnome-session-inhibit"
+            args: ["--inhibit", "idle", "--reason", "Poracode is keeping the screen awake", "cat"]
+        }
+        InhibitorCommand {
+            command: "systemd-inhibit"
+            args: ["--what=idle", "--who=Poracode", "--why=Poracode is keeping the screen awake", "--mode=block", "cat"]
+        }
+    ]
+}
+
+priv fn blocker_type_for_channel(channel: InhibitorChannel) -> str {
+    if channel == .SystemSleep { "prevent-app-suspension" } else { "prevent-display-sleep" }
+}
+
+@derive(Eq, Show)
+pub enum InhibitorAction {
+    None
+    StartBlocker { blocker_type: str }
+    StopBlocker { id: u64 }
+    SpawnLinux { generation: u64, command: str, args: Vec<str> }
+    StopLinux { generation: u64 }
+}
+
+/// Portable state machine for one sleep or screen-lock inhibitor channel across
+/// macOS/Windows power-save blockers and Linux native inhibitor subprocesses.
+pub struct SleepInhibitorState {
+    pub platform: str
+    pub channel: InhibitorChannel
+    pub active: bool = false
+    pub disabled: bool = false
+    pub blocker_id: Option<u64> = .None
+    pub linux_generation: Option<u64> = .None
+    pub next_generation: u64 = 1
+    pub candidate_index: u64 = 0
+    pub logs: Vec<str> = []
+}
+
+pub fn SleepInhibitorState.new(platform: str, channel: InhibitorChannel) -> SleepInhibitorState {
+    SleepInhibitorState { platform: platform.clone(), channel }
+}
+
+pub fn SleepInhibitorState.set_active(mut s: SleepInhibitorState, active: bool) -> InhibitorAction {
+    if s.platform == "linux" {
+        s.active = active
+        if active {
+            if s.disabled || s.linux_generation.is_some() { return .None }
+            return s.next_linux_spawn()
+        }
+        let .Some(gen) = std.mem.replace(mut s.linux_generation, .None) else { return .None }
+        return .StopLinux { generation: gen }
+    }
+    if active {
+        if s.blocker_id.is_some() { return .None }
+        s.active = true
+        return .StartBlocker { blocker_type: blocker_type_for_channel(s.channel) }
+    }
+    s.active = false
+    let .Some(id) = std.mem.replace(mut s.blocker_id, .None) else { return .None }
+    .StopBlocker { id }
+}
+
+priv fn sleep_inhibitor_on_blocker_started(mut s: SleepInhibitorState, id: u64, started: bool) {
+    if !started {
+        s.logs.push("[poracode] sleepInhibitor: powerSaveBlocker.start did not activate (id=$id)")
+    }
+    s.blocker_id = .Some(id)
+}
+
+priv fn sleep_inhibitor_should_stop_blocker(_s: SleepInhibitorState, is_started: bool) -> bool {
+    is_started
+}
+
+priv fn SleepInhibitorState.next_linux_spawn(mut s: SleepInhibitorState) -> InhibitorAction {
+    let candidates = linux_inhibitor_commands(s.channel)
+    if s.candidate_index >= candidates.len() {
+        s.disabled = true
+        return .None
+    }
+    let gen = s.next_generation
+    s.next_generation += 1
+    s.linux_generation = .Some(gen)
+    let cmd = candidates[s.candidate_index]
+    .SpawnLinux { generation: gen, command: cmd.command.clone(), args: cmd.args.clone() }
+}
+
+priv fn sleep_inhibitor_on_linux_failure(
+    mut s: SleepInhibitorState,
+    generation: u64,
+    reason: str,
+) -> InhibitorAction {
+    if s.linux_generation != .Some(generation) { return .None }
+    s.linux_generation = .None
+    let candidates = linux_inhibitor_commands(s.channel)
+    let cmd_name = if s.candidate_index < candidates.len() {
+        candidates[s.candidate_index].command.clone()
+    } else {
+        "inhibitor"
+    }
+    s.logs.push("[poracode] sleepInhibitor: $cmd_name $reason")
+    s.candidate_index += 1
+    if s.candidate_index >= candidates.len() {
+        s.disabled = true
+        return .None
+    }
+    if s.active { s.next_linux_spawn() } else { .None }
+}
+
+pub fn SleepInhibitorState.dispose(mut s: SleepInhibitorState) -> InhibitorAction {
+    let action = s.set_active(false)
+    if s.platform == "linux" { s.disabled = true }
+    action
+}
+
+/// Live desktop shell guard that reconciles sleep and screen-lock desire with
+/// zero steady-state heap allocations when workspace state is unchanged.
+pub struct SleepPolicyGuard {
+    pub sleep: SleepInhibitorState
+    pub screen_lock: SleepInhibitorState
+    pub want_sleep: bool = false
+    pub want_screen_lock: bool = false
+    pub last_revision: u64 = 0
+}
+
+pub fn SleepPolicyGuard.new(platform: str) -> SleepPolicyGuard {
+    SleepPolicyGuard {
+        sleep: SleepInhibitorState.new(platform, .SystemSleep)
+        screen_lock: SleepInhibitorState.new(platform, .ScreenLock)
+    }
+}
+
+pub fn SleepPolicyGuard.sync_policy(
+    mut g: SleepPolicyGuard,
+    revision: u64,
+    settings: SleepPolicySettings,
+    activity: KeepAwakeActivity,
+) -> bool {
+    if revision != 0 && revision == g.last_revision { return false }
+    g.last_revision = revision
+    let next_sleep = should_prevent_system_sleep(settings, activity)
+    let next_lock = should_prevent_screen_lock(settings, activity)
+    let changed = next_sleep != g.want_sleep || next_lock != g.want_screen_lock
+    g.want_sleep = next_sleep
+    g.want_screen_lock = next_lock
+    changed
+}

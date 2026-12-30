@@ -3592,8 +3592,8 @@
       "source": "src/main/appQuitCleanup.ts",
       "digest": "4d4b2489d65f5e548059f8a6d7aedb79b67fb73c239e6d439149d2c82e6a4069",
       "exports": ["APP_QUIT_CLEANUP_TIMEOUT_MS", "raceWithTimeout", "settlesWithinTimeout"],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["desktop-diagnostics-policy"]
     },
     {
       "id": "shell:src/main/attachments/localFiles.ts",
@@ -3638,8 +3638,8 @@
       "source": "src/main/backend/BackendStateStore.ts",
       "digest": "89af47f4ba6a011496972df32b4de2566b4ca5dd0d39f83b1e0f6d2773bcdbf1",
       "exports": ["BackendStateStore"],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["desktop-backend-lifecycle"]
     },
     {
       "id": "shell:src/main/backend/backendShutdownBudget.ts",
@@ -3650,8 +3650,8 @@
         "BACKEND_HOST_DISPOSE_TIMEOUT_MS",
         "BACKEND_HOST_FORCE_KILL_GRACE_MS"
       ],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["desktop-diagnostics-policy"]
     },
     {
       "id": "shell:src/main/backend/desktopActionBroker.ts",
@@ -3672,16 +3672,16 @@
       "source": "src/main/backend/desktopBackendInitialize.ts",
       "digest": "7c63ccc00519b10a149f8480e61b2da20c16e71805338302112372c25f6bb36e",
       "exports": ["buildDesktopBackendInitialize"],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["desktop-backend-lifecycle"]
     },
     {
       "id": "shell:src/main/backend/desktopBackendShutdown.ts",
       "source": "src/main/backend/desktopBackendShutdown.ts",
       "digest": "52638a745b02deec0e1aab3a54a7e4ba3bcef0d44d4856fe557b13f0b5836235",
       "exports": ["SHELL_STATE_QUIT_DRAIN_MS", "closeDesktopBackend"],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["desktop-backend-lifecycle"]
     },
     {
       "id": "shell:src/main/backend/desktopOwnerAdmission.ts",
@@ -4455,24 +4455,24 @@
       "source": "src/main/diagnostics/mainEvent.ts",
       "digest": "9b82feb6aa8dbf524aac91e6d3420d195d0606600e1b3fc2cbb1c3ecbbe0bd03",
       "exports": ["prepareMainSentryEvent"],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["desktop-diagnostics-policy"]
     },
     {
       "id": "shell:src/main/diagnostics/nativeCrash.ts",
       "source": "src/main/diagnostics/nativeCrash.ts",
       "digest": "96261b43522e5254ee550f92a0a02e027dd4e36919c795ae5e6ddfef4145e437",
       "exports": ["classifyNativeCrashEvent"],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["desktop-diagnostics-policy"]
     },
     {
       "id": "shell:src/main/diagnostics/processGone.ts",
       "source": "src/main/diagnostics/processGone.ts",
       "digest": "665a132d7ea92dcbf0f7b266d3de2e4ea65112951ce2eef3edffa8110cd166b7",
       "exports": ["classifyRendererProcessGone"],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["desktop-diagnostics-policy"]
     },
     {
       "id": "shell:src/main/diagnostics/sentry.ts",
@@ -4555,8 +4555,8 @@
         "readSavedLocaleSetting",
         "resolvePromotionProgressStrings"
       ],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["desktop-promotion-locale"]
     },
     {
       "id": "shell:src/main/ipc/localHandlers.ts",
@@ -4595,8 +4595,8 @@
       "source": "src/main/linuxDesktopEnv.ts",
       "digest": "fc8ba79ab7e1785e72d584c730c5fc6ba8ca837456c80b134122a091e25724eb",
       "exports": ["configureLinuxDesktopSwitches", "isHyprlandOrOmarchySession"],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["desktop-platform-policy"]
     },
     {
       "id": "shell:src/main/macAppPathMigration.ts",
@@ -4627,8 +4627,8 @@
       "source": "src/main/mockKeychain.ts",
       "digest": "0ea9bb30bde5b8abed0fc38cdc038d694c73c5bd595d8f8ae4b11cf08af154ef",
       "exports": ["shouldUseMockKeychain"],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["desktop-platform-policy"]
     },
     {
       "id": "shell:src/main/osNotifications.ts",
@@ -4651,16 +4651,16 @@
       "source": "src/main/processStdio.ts",
       "digest": "85323552e869678c8e95a39819684fda10a1d62867860fb6609f0a3eeb2edce8",
       "exports": ["installProcessStdioErrorHandlers"],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["desktop-platform-policy"]
     },
     {
       "id": "shell:src/main/projectDirectory.ts",
       "source": "src/main/projectDirectory.ts",
       "digest": "9bc008574a83648f58baab6aaea6d249795ba49699d18e680ced1e67f43b761b",
       "exports": ["createProjectDirectory", "describeMkdirError"],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["desktop-project-directory"]
     },
     {
       "id": "shell:src/main/projectIconDetect.ts",
@@ -4771,8 +4771,8 @@
         "resetSafeStorageHealthForTests",
         "safeStorageHealth"
       ],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["desktop-platform-policy"]
     },
     {
       "id": "shell:src/main/singleInstanceRefusal.ts",
@@ -4785,24 +4785,24 @@
         "readSingletonLockTarget",
         "reportSingleInstanceRefusal"
       ],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["desktop-startup-policy"]
     },
     {
       "id": "shell:src/main/sleepInhibitor.ts",
       "source": "src/main/sleepInhibitor.ts",
       "digest": "3186732a060df6d8de7d565d3c40240f113182cf9dd5be2ab5e22015e2689071",
       "exports": ["createScreenLockInhibitor", "createSleepInhibitor"],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["desktop-sleep-policy"]
     },
     {
       "id": "shell:src/main/sleepPolicy.ts",
       "source": "src/main/sleepPolicy.ts",
       "digest": "d60a7772c2cf37abc7220f29b4631dda5626f22cf1af2a76386e8a99d3e42276",
       "exports": ["shouldPreventScreenLock", "shouldPreventSystemSleep"],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["desktop-sleep-policy"]
     },
     {
       "id": "shell:src/main/standaloneAttachMode.ts",
@@ -4823,8 +4823,8 @@
         "shouldShowStartupFailureDialog",
         "showStartupFailureDialog"
       ],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["desktop-backend-lifecycle"]
     },
     {
       "id": "shell:src/main/startupSettings.ts",
@@ -4836,8 +4836,8 @@
         "shouldStartMinimized",
         "syncWindowsStartupRegistration"
       ],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["desktop-startup-policy"]
     },
     {
       "id": "shell:src/main/testing/smokeNativeControls.ts",
@@ -4883,8 +4883,8 @@
       "source": "src/main/updates/updateErrorPolicy.ts",
       "digest": "588fb18422b8bcf2a762f254260c4d760bfd633e7f68e7feb6d971e5991aadd5",
       "exports": ["UpdateDiagnosticError", "buildUpdateDiagnosticTags", "classifyUpdateFailure"],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["desktop-diagnostics-policy"]
     },
     {
       "id": "shell:src/main/usageLogin/UsageLoginCookieMirror.ts",
@@ -4973,8 +4973,8 @@
       "source": "src/main/userDataPath.ts",
       "digest": "fcd4d0da03b7acfba4f3e192eb16d51251de21a54bb334018d62360787389ac8",
       "exports": ["resolveElectronUserDataPath"],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["desktop-startup-policy"]
     },
     {
       "id": "shell:src/main/window/createMainWindow.ts",
@@ -5025,24 +5025,24 @@
       "source": "src/main/window/mainRendererInvalidation.ts",
       "digest": "3dc6abde1fb2b0cb23fa51dfd231faf56683c26b49b3764e2ee37ebbcd610c6c",
       "exports": ["installMainRendererInvalidation"],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["desktop-platform-policy"]
     },
     {
       "id": "shell:src/main/window/mainWindowClose.ts",
       "source": "src/main/window/mainWindowClose.ts",
       "digest": "1e126fb52ccab56709c8fb93735848e9998d3fccd02ed4c3955aa8266bb1fa14",
       "exports": ["createMainWindowCloseLifecycle"],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["desktop-window-lifecycle"]
     },
     {
       "id": "shell:src/main/window/onceWindowReady.ts",
       "source": "src/main/window/onceWindowReady.ts",
       "digest": "b5ea80fbb4df7d3e534ccabc459912782200052c0506f8f4f48eb75c172b17a9",
       "exports": ["onceWindowReady"],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["desktop-window-lifecycle"]
     },
     {
       "id": "shell:src/main/window/quickComposerLifecycle.ts",
@@ -5061,24 +5061,24 @@
       "source": "src/main/window/quitUiConceal.ts",
       "digest": "88992c0914c2641cec13bac8e92fa13f80222df80638fe92eb617fc8d8b0149b",
       "exports": ["concealAppUiForQuit"],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["desktop-window-lifecycle"]
     },
     {
       "id": "shell:src/main/window/showAndFocusWindow.ts",
       "source": "src/main/window/showAndFocusWindow.ts",
       "digest": "042e190008a83da39eb3215d4bba6314ef06c89e0db5174467d7658e99f25481",
       "exports": ["keepWindowsHiddenForQuit", "showAndFocusWindow", "windowsKeptHiddenForQuit"],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["desktop-window-lifecycle"]
     },
     {
       "id": "shell:src/main/window/sideChatOwnershipStorage.ts",
       "source": "src/main/window/sideChatOwnershipStorage.ts",
       "digest": "de5f82758dd78a32d6094489da0d3a5828889adbcb96e5f523e07ac31f0844f9",
       "exports": ["createSideChatOwnershipStorage", "sideChatOwnershipSchema"],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["desktop-side-chat-ownership"]
     },
     {
       "id": "shell:src/main/window/sideChatWindows.ts",
@@ -5106,24 +5106,24 @@
       "source": "src/main/window/windowChromeHeight.ts",
       "digest": "6389722318f4fdf626d89d06adbc7172563a57a3c0b84fac3f6200e4b597ece0",
       "exports": ["DEFAULT_WINDOW_CHROME_HEIGHT"],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["desktop-window-lifecycle"]
     },
     {
       "id": "shell:src/main/window/windowDrag.ts",
       "source": "src/main/window/windowDrag.ts",
       "digest": "c05e53a7450bd582d49a8d4cbb32aadcf3e42839cffc3c271647c2fe09482de4",
       "exports": ["registerWindowDragIpc"],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["desktop-window-lifecycle"]
     },
     {
       "id": "shell:src/main/window/windowGeometry.ts",
       "source": "src/main/window/windowGeometry.ts",
       "digest": "6f8c153c1db7e2f240849f09f2115327b82ff89042744026f58a7d54c7eca7cc",
       "exports": ["MIN_VISIBLE_WINDOW_OVERLAP_PX", "rectOverlapsWorkArea"],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["desktop-window-lifecycle"]
     },
     {
       "id": "shell:src/main/window/windowHardening.ts",
@@ -5137,16 +5137,16 @@
         "requestTrackedRendererReload",
         "setManagedMcpAppSandboxEndpoint"
       ],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["desktop-window-hardening"]
     },
     {
       "id": "shell:src/main/window/windowMaterial.ts",
       "source": "src/main/window/windowMaterial.ts",
       "digest": "e7c0b710cbd1b15482fa39bd7ea9213c0abb2db717c6575cd5f76b8b3753eac7",
       "exports": ["supportsNativeWindowMaterial", "syncNativeThemeForMaterial"],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["desktop-window-lifecycle"]
     },
     {
       "id": "shell:src/main/windowsCameraAccess.ts",

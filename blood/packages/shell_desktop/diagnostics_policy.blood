@@ -1,0 +1,228 @@
+namespace shell_desktop
+
+pub const BACKEND_HOST_DISPOSE_TIMEOUT_MS: u64 = 8000
+pub const BACKEND_HOST_FORCE_KILL_GRACE_MS: u64 = 2000
+pub const BACKEND_HOST_DISPOSAL_FORCE_KILL_RESERVE_MS: u64 = 4000
+pub const APP_QUIT_CLEANUP_TIMEOUT_MS: u64 = 10000
+
+@derive(Copy, Eq, Show)
+pub enum QuitCleanupOutcome { Settled, TimedOut }
+
+/// Evaluate whether bounded shutdown work settled within its cleanup timeout.
+priv fn settles_within_timeout(settled: bool, elapsed_ms: u64, timeout_ms: u64) -> QuitCleanupOutcome {
+    if settled && elapsed_ms < timeout_ms { return .Settled }
+    if settled && timeout_ms == 0 { return .Settled }
+    if elapsed_ms >= timeout_ms { .TimedOut } else { .Settled }
+}
+
+@derive(Copy, Eq, Show)
+pub enum UpdateOperation { Check, Download }
+
+@derive(Copy, Eq, Show)
+pub enum UpdateFailureKind {
+    TransientNetwork
+    OptionalManifestMissing
+    RequiredManifestMissing
+    ArtifactIntegrity
+    Disk
+    Unexpected
+}
+
+@derive(Copy, Eq, Show)
+pub struct ClassifiedUpdateFailure {
+    pub kind: UpdateFailureKind
+    pub retryable: bool
+}
+
+pub struct UpdateErrorNode {
+    pub name: str = ""
+    pub message: str = ""
+    pub code: str = ""
+    pub status_code: Option<u64> = .None
+}
+
+priv fn is_transient_code(code: str) -> bool {
+    code == "epipe" || code == "econnreset" || code == "enotfound" ||
+        code == "econnrefused" || code == "etimedout"
+}
+
+priv fn is_transient_http_status(status: u64) -> bool {
+    status == 408 || status == 429 || status == 500 || status == 502 || status == 503 || status == 504
+}
+
+priv fn is_disk_code(code: str) -> bool {
+    code == "enospc" || code == "eacces" || code == "eperm" || code == "erofs"
+}
+
+priv fn mentions_update_manifest(message: str) -> bool {
+    let low = std.text.ascii_lower_str(message)
+    (low.contains("latest") || low.contains("nightly")) && (low.contains(".yml") || low.contains(".yaml"))
+}
+
+priv fn mentions_integrity_failure(message: str) -> bool {
+    let low = std.text.ascii_lower_str(message)
+    low.contains("checksum") || low.contains("code signature") || low.contains("hash mismatch") ||
+        low.contains("integrity") || low.contains("sha512") || low.contains("signature") ||
+        (low.contains("artifact") && (low.contains("corrupt") || low.contains("invalid") || low.contains("missing")))
+}
+
+priv fn classify_update_failure(
+    chain: Vec<UpdateErrorNode>,
+    operation: UpdateOperation,
+    channel: str,
+) -> ClassifiedUpdateFailure {
+    let limit = std.num.min(4u64, chain.len())
+    let code = ""
+    let status: Option<u64> = .None
+    let timeout_name = false
+    let joined = ""
+    for i in 0..limit {
+        let item = chain[i]
+        if code.is_empty() && !item.code.is_empty() { code = std.text.ascii_lower_str(item.code) }
+        if status.is_none() && item.status_code.is_some() { status = item.status_code }
+        if item.name == "AbortError" || item.name == "TimeoutError" { timeout_name = true }
+        if !item.message.is_empty() {
+            if !joined.is_empty() { joined.push(" ") }
+            joined.push(item.message)
+        }
+    }
+    if !code.is_empty() && is_transient_code(code) {
+        return ClassifiedUpdateFailure { kind: .TransientNetwork, retryable: true }
+    }
+    if timeout_name {
+        return ClassifiedUpdateFailure { kind: .TransientNetwork, retryable: true }
+    }
+    if status is .Some(sc) && is_transient_http_status(sc) {
+        return ClassifiedUpdateFailure { kind: .TransientNetwork, retryable: true }
+    }
+    if operation == .Check && (status == .Some(404u64) || joined.contains("404")) && mentions_update_manifest(joined) {
+        let kind = if channel == "nightly" { UpdateFailureKind.OptionalManifestMissing } else { UpdateFailureKind.RequiredManifestMissing }
+        return ClassifiedUpdateFailure { kind, retryable: false }
+    }
+    if !code.is_empty() && is_disk_code(code) {
+        return ClassifiedUpdateFailure { kind: .Disk, retryable: false }
+    }
+    if mentions_integrity_failure(joined) {
+        return ClassifiedUpdateFailure { kind: .ArtifactIntegrity, retryable: false }
+    }
+    ClassifiedUpdateFailure { kind: .Unexpected, retryable: false }
+}
+
+priv fn update_failure_label(kind: UpdateFailureKind) -> str {
+    match kind {
+        .TransientNetwork => "transient-network"
+        .OptionalManifestMissing => "optional-manifest-missing"
+        .RequiredManifestMissing => "required-manifest-missing"
+        .ArtifactIntegrity => "artifact-integrity"
+        .Disk => "disk"
+        .Unexpected => "unexpected"
+    }
+}
+
+priv fn update_diagnostic_origin(operation: UpdateOperation, outcome: UpdateFailureKind) -> str {
+    let op = if operation == .Check { "check" } else { "download" }
+    "updater.$op.${update_failure_label(outcome)}"
+}
+
+@derive(Eq, Show)
+pub struct ProcessGoneDiagnostic {
+    pub bucket: str
+    pub fingerprint: Vec<str>
+}
+
+priv fn classify_renderer_process_gone(
+    reason: str,
+    platform: str,
+    intent: Option<str>,
+) -> Option<ProcessGoneDiagnostic> {
+    if reason == "clean-exit" { return .None }
+    if reason == "killed" && intent.is_some() { return .None }
+    let bucket = match reason {
+        "abnormal-exit" => "abnormal-exit"
+        "crashed" => "crash"
+        "integrity-failure" => "integrity-failure"
+        "launch-failed" => "launch-failure"
+        "memory-eviction" | "oom" => "memory-pressure"
+        "killed" => "unexpected-kill"
+        _ => "unknown"
+    }
+    .Some(ProcessGoneDiagnostic {
+        bucket: bucket.clone()
+        fingerprint: ["poracode-renderer-process-gone", platform.clone(), bucket]
+    })
+}
+
+pub struct MainSentryEvent {
+    pub platform_kind: str = ""
+    pub message: str = ""
+    pub process_tag: str = ""
+    pub event_process: str = ""
+    pub exit_reason: str = ""
+    pub exception_type: str = ""
+    pub exception_value: str = ""
+    pub stack_dump: str = ""
+    pub log_fatal: str = ""
+}
+
+@derive(Eq, Show)
+pub struct NativeCrashTreatment {
+    pub drop: bool
+    pub fingerprint: Vec<str> = []
+}
+
+priv fn is_proven_external_swift_frontend(ev: MainSentryEvent) -> bool {
+    if ev.platform_kind != "native" || ev.event_process != "unknown" { return false }
+    if ev.stack_dump.is_empty() { return false }
+    let end = ev.stack_dump.find("\n") catch { std.NotFound { .. } => ev.stack_dump.len() }
+    let line = ev.stack_dump[0..end].trim()
+    line.starts_with("0.") && line.contains("Program arguments:") &&
+        line.contains("/Applications/Xcode.app/Contents/Developer/Toolchains/") &&
+        line.contains("/usr/bin/swift-frontend")
+}
+
+priv fn classify_native_crash_event(ev: MainSentryEvent, platform: str) -> NativeCrashTreatment {
+    if is_proven_external_swift_frontend(ev) {
+        return NativeCrashTreatment { drop: true }
+    }
+    if ev.platform_kind == "native" && ev.event_process == "browser" &&
+        ev.log_fatal.contains("GPU process isn't usable") {
+        return NativeCrashTreatment {
+            drop: false
+            fingerprint: ["poracode-native-crash", platform.clone(), "gpu-fatal"]
+        }
+    }
+    if ev.platform_kind == "native" &&
+        (ev.exit_reason == "oom" || ev.exception_type == "OutOfMemoryError") {
+        return NativeCrashTreatment {
+            drop: false
+            fingerprint: ["poracode-native-crash", platform.clone(), "out-of-memory"]
+        }
+    }
+    NativeCrashTreatment { drop: false }
+}
+
+priv fn is_expected_windows_teardown_exit(value: str) -> bool {
+    value == "Backend host exited with code 3221226091." ||
+        value == "Backend host exited with code 3221226091" ||
+        value == "Backend host exited with code 1073807364." ||
+        value == "Backend host exited with code 1073807364" ||
+        value == "Supervisor exited with code 3221226091." ||
+        value == "Supervisor exited with code 3221226091" ||
+        value == "Supervisor exited with code 1073807364." ||
+        value == "Supervisor exited with code 1073807364" ||
+        value == "Windows job object helper failed: helper exited with code 3221226091 before assignment." ||
+        value == "Windows job object helper failed: helper exited with code 1073807364 before assignment."
+}
+
+priv fn prepare_main_sentry_event(ev: MainSentryEvent, platform: str) -> Option<NativeCrashTreatment> {
+    if ev.message == "net::ERR_NETWORK_CHANGED" || ev.exception_value == "net::ERR_NETWORK_CHANGED" {
+        return .None
+    }
+    if platform == "win32" && ev.process_tag == "main" && ev.exception_type == "Error" &&
+        is_expected_windows_teardown_exit(ev.exception_value) {
+        return .None
+    }
+    let treatment = classify_native_crash_event(ev, platform)
+    if treatment.drop { return .None }
+    .Some(move treatment)
+}

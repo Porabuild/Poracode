@@ -59,6 +59,18 @@ priv fn launch() -> u8
         return run_workspace(mut model, 0, 0,"",remote)?
     }
     let paths = Paths.local()?
+    let ownership_path = local_path(paths.root, "side-chat-ownership.json")
+    let ownership_valid = match try side_chat_ownership_load(ownership_path) {
+        .Ok(_) => true
+        .Err(.InvalidSchema) => {
+            std.sys.Stdio.eprintln("[poracode] refusing corrupt side-chat ownership file at $ownership_path")
+            false
+        }
+        .Err(.IoFailed) => false
+    }
+    if !ownership_valid && std.sys.Fs.exists(ownership_path)? {
+        std.sys.Stdio.eprintln("[poracode] side-chat ownership file could not be loaded")
+    }
     model.managed = true
     // Like getHomeScopeLocation, resolve only for the managed owner. A
     // remote link must never inherit a local user's home path.
@@ -70,15 +82,29 @@ priv fn launch() -> u8
     serve(mut model, paths)?
 }
 
-priv fn refused(message: str) -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln(message)
+priv fn refused(message: str) -> u8 needs { std.sys.Stdio, std.sys.Env } {
+    if !is_broken_pipe_error("", message) {
+        let interactive = should_show_startup_failure_dialog(
+            std.sys.Env.var("PORACODE_STARTUP_FAILURE_MODE") ?? "",
+            std.sys.Env.var("CI") ?? "",
+            std.sys.Env.var("PORACODE_CDP_PORT") ?? "",
+        )
+        let line = if interactive {
+            describe_startup_failure_dialog(message).message
+        } else {
+            message.clone()
+        }
+        std.sys.Stdio.eprintln(line)
+    }
     1
 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host, Installation, transport_native.Network, ui.WindowHost, Wake, Notifier, FontInventory, LocalListeners, Microphone, std.tasks.PoolTasks } {
         launch() catch {
-            Startup.AlreadyOwned => refused("The profile is in use by another host.")
+            Startup.AlreadyOwned => refused(describe_single_instance_refusal(
+                std.sys.Env.var("PORACODE_BASE_DIR") ?? "", .None, false
+            ))
             Startup.Credentials => refused("The profile credential could not be verified.")
             Startup.Profile => refused("The selected host profile is invalid or requires migration.")
             Startup.Grant => refused("The host did not acknowledge the desktop control grant.")

@@ -1,0 +1,108 @@
+namespace shell_desktop
+
+test "startupSettings gates Windows login launch, minimized start and packaged registration" {
+    assert is_windows_startup_launch(["Poracode.exe", WINDOWS_STARTUP_ARGUMENT], "win32")
+    assert !is_windows_startup_launch(["Poracode.exe"], "win32")
+    assert !is_windows_startup_launch(["Poracode", WINDOWS_STARTUP_ARGUMENT], "darwin")
+
+    let argv: Vec<str> = ["Poracode.exe", WINDOWS_STARTUP_ARGUMENT]
+    assert should_start_minimized(true, true, argv, "win32")
+    assert !should_start_minimized(true, false, argv, "win32")
+    assert !should_start_minimized(true, true, ["Poracode.exe"], "win32")
+
+    assert windows_startup_registration_plan(true, "win32", false) ==
+        .Some(LoginItemPlan { open_at_login: true, args: [WINDOWS_STARTUP_ARGUMENT] })
+    assert windows_startup_registration_plan(false, "win32", false) ==
+        .Some(LoginItemPlan { open_at_login: false, args: [WINDOWS_STARTUP_ARGUMENT] })
+    assert windows_startup_registration_plan(true, "linux", false).is_none()
+    assert windows_startup_registration_plan(true, "win32", true).is_none()
+}
+
+test "userDataPath prioritizes unpackaged CLI over CDP, ignores both when packaged and falls back cleanly" {
+    assert resolve_user_data_path(UserDataPathOptions {
+        is_packaged: false, is_dev: true, base_dir_override: .Some("/smoke/run/data")
+        current_user_data_dir: "/smoke/run/userData", cdp_user_data_dir: .Some("/smoke/run/userData")
+        cli_user_data_dir: .Some("/smoke/run/userData")
+    }) == .Some("/smoke/run/userData")
+
+    assert resolve_user_data_path(UserDataPathOptions {
+        is_packaged: false, is_dev: true, base_dir_override: .Some("/smoke/run/data")
+        current_user_data_dir: "/default/Electron", cdp_user_data_dir: .Some("/smoke/run/userData")
+        cli_user_data_dir: .Some("")
+    }) == .Some("/smoke/run/userData")
+
+    assert resolve_user_data_path(UserDataPathOptions {
+        is_packaged: false, is_dev: true, base_dir_override: .Some("/smoke/run/data")
+        current_user_data_dir: "/default/Electron", cdp_user_data_dir: .Some("/smoke/cdp/userData")
+        cli_user_data_dir: .Some("/smoke/cli/userData")
+    }) == .Some("/smoke/cli/userData")
+
+    assert resolve_user_data_path(UserDataPathOptions {
+        is_packaged: false, is_dev: true, base_dir_override: .Some("/smoke/run/data")
+        current_user_data_dir: "/default/Electron", cdp_user_data_dir: .Some("/smoke/cdp/userData")
+        cli_user_data_dir: .Some("   ")
+    }) == .Some("/smoke/cdp/userData")
+
+    // Packaged builds ignore CDP and CLI overrides.
+    assert resolve_user_data_path(UserDataPathOptions {
+        is_packaged: true, is_dev: false, base_dir_override: .None
+        current_user_data_dir: "/Library/Application Support/Poracode", cdp_user_data_dir: .Some("/tmp/hijack")
+    }).is_none()
+    assert resolve_user_data_path(UserDataPathOptions {
+        is_packaged: true, is_dev: false, base_dir_override: .Some("/custom/profile")
+        current_user_data_dir: "/Library/Application Support/Poracode", cdp_user_data_dir: .Some("/tmp/hijack")
+    }) == .Some(local_path("/custom/profile", "userData"))
+    assert resolve_user_data_path(UserDataPathOptions {
+        is_packaged: true, is_dev: false, base_dir_override: .None
+        current_user_data_dir: "/Library/Application Support/Poracode", cli_user_data_dir: .Some("/tmp/cli-profile")
+    }).is_none()
+    assert resolve_user_data_path(UserDataPathOptions {
+        is_packaged: true, is_dev: false, base_dir_override: .Some("/custom/profile")
+        current_user_data_dir: "/Library/Application Support/Poracode", cli_user_data_dir: .Some("/tmp/cli-profile")
+    }) == .Some(local_path("/custom/profile", "userData"))
+
+    // Fallbacks when no explicit userData is set.
+    assert resolve_user_data_path(UserDataPathOptions {
+        is_packaged: false, is_dev: true, base_dir_override: .Some("/custom/profile")
+        current_user_data_dir: "/Library/Application Support/Poracode", cdp_user_data_dir: .Some("   ")
+    }) == .Some(local_path("/custom/profile", "userData"))
+    assert resolve_user_data_path(UserDataPathOptions {
+        is_packaged: false, is_dev: true, base_dir_override: .None
+        current_user_data_dir: "/Library/Application Support/Poracode"
+    }) == .Some(local_path("/Library/Application Support/Poracode", "Dev"))
+    assert resolve_user_data_path(UserDataPathOptions {
+        is_packaged: false, is_dev: false, base_dir_override: .None
+        current_user_data_dir: "/Library/Application Support/Poracode"
+    }).is_none()
+}
+
+test "singleInstanceRefusal parses Chromium lock targets including dashed AWS hostnames and formats disclosures" {
+    assert parse_singleton_lock_target("H1FCM6T4GX-714") ==
+        .Some(SingletonLockHolder { hostname: "H1FCM6T4GX", pid: 714 })
+    assert parse_singleton_lock_target("my-macbook-pro.local-4242") ==
+        .Some(SingletonLockHolder { hostname: "my-macbook-pro.local", pid: 4242 })
+    assert parse_singleton_lock_target("ip-10-0-0-1-12345") ==
+        .Some(SingletonLockHolder { hostname: "ip-10-0-0-1", pid: 12345 })
+    assert parse_singleton_lock_target("weird-12-34-56") ==
+        .Some(SingletonLockHolder { hostname: "weird-12-34", pid: 56 })
+    assert parse_singleton_lock_target("host-99-abcdef01") ==
+        .Some(SingletonLockHolder { hostname: "host", pid: 99 })
+
+    for bad in ["", "justahostname", "host-notanumber", "host-0", "-12", "host-12 trailing space"] {
+        assert parse_singleton_lock_target(bad).is_none()
+    }
+
+    let live = describe_single_instance_refusal("/profiles/poracode", .Some("H1FCM6T4GX-714"), true)
+    assert live.starts_with("[poracode] Another Poracode instance is already running")
+    assert live.contains("PID 714 on H1FCM6T4GX") && live.contains("quitting") && live.contains("/profiles/poracode")
+    assert !live.contains("stale")
+
+    let stale = describe_single_instance_refusal("/profiles/poracode", .Some("host-99"), false)
+    assert stale.contains("PID 99 on host") && stale.contains("stale") && stale.contains("quitting")
+
+    let missing = describe_single_instance_refusal("/profiles/poracode", .None, true)
+    assert missing.contains("appears to hold") && missing.contains("could not be read") && missing.contains("/profiles/poracode")
+
+    let raw = describe_single_instance_refusal("/profiles/poracode", .Some("garbage-lock"), false)
+    assert raw.contains("garbage-lock") && raw.contains("/profiles/poracode")
+}

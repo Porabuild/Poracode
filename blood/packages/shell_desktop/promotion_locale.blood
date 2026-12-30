@@ -1,0 +1,54 @@
+namespace shell_desktop
+
+/// Upper bound for the pre-renderer settings read during promotion admission.
+pub const PROMOTION_SETTINGS_READ_MAX_BYTES: u64 = 1048576
+
+priv fn is_valid_locale_setting(value: str) -> bool {
+    value == "system" || state.language(std.text.ascii_lower_str(value)) == .Some(value.clone())
+}
+
+/// Bounded, non-throwing read of only the `locale` field from a raw
+/// `settings.json` file. Missing, corrupt, unknown, non-object, or oversized
+/// files all resolve cleanly to `.None`.
+priv fn read_saved_locale_setting(settings_path: str) -> Option<str> needs { std.sys.Fs } {
+    let raw_bytes = std.sys.Fs.read_regular_bounded_nofollow(
+        settings_path,
+        PROMOTION_SETTINGS_READ_MAX_BYTES,
+    ) catch {
+        std.sys.IoError { .. } => return .None
+    }
+    let text = raw_bytes.to_str() catch {
+        std.Malformed { .. } => return .None
+    }
+    let cursor = std.json.Cursor.new(text)
+    let kind = cursor.kind() catch {
+        std.json.Bad { .. } => return .None
+    }
+    match kind {
+        .Object => ()
+        _ => return .None
+    }
+    let field = cursor.get_field("locale") catch {
+        std.json.Bad { .. } => return .None
+    }
+    let .Some(node) = field else { return .None }
+    let value = node.as_str() catch {
+        std.json.Bad { .. } => return .None
+    }
+    if is_valid_locale_setting(value) { .Some(move value) } else { .None }
+}
+
+/// Resolve the promotion window's locale from the source root's settings first,
+/// falling back to the owned root only when the source setting is absent, and
+/// finally through `state.resolve_locale` (system languages, then English).
+priv fn resolve_promotion_progress_locale(
+    source_root: str,
+    owned_root: str,
+    preferred_languages: Vec<str>,
+) -> str needs { std.sys.Fs } {
+    let saved = match read_saved_locale_setting(local_path(source_root, "settings.json")) {
+        .Some(v) => v
+        .None => read_saved_locale_setting(local_path(owned_root, "settings.json")) ?? "system"
+    }
+    state.resolve_locale(saved, preferred_languages)
+}

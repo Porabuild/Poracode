@@ -1,0 +1,211 @@
+namespace state
+
+/// Release an in-flight usage read without consuming its eventual response.
+pub fn ThreadDocks.cancel_usage(mut d: ThreadDocks, mut c: Connection) {
+    if d.usage_token != 0 {
+        let same = d.usage_host == c.host_id && d.usage_epoch == c.epoch &&
+            d.usage_endpoint == c.endpoint && d.usage_client == c.nonce
+        if same { c.release_read(d.usage_token) }
+        else { c.retire_epoch(d.usage_token, d.usage_epoch) }
+    }
+    d.usage_token = 0
+    d.usage_pending = false
+}
+
+/// Reconcile thread-scoped state and pump the provider usage read. Ownership
+/// changes retire pending reads and drop snapshots from the previous host.
+pub fn ThreadDocks.update(mut d: ThreadDocks, mut c: Connection, prefs: Preferences,
+    active_thread: str, now_ms: u64) {
+    let same_owner = d.host == c.host_id && d.epoch == c.epoch &&
+        d.endpoint == c.endpoint && d.client == c.nonce
+    if d.host.is_empty() && d.epoch == 0u64 && d.endpoint.is_empty() && d.client.is_empty() {
+        same_owner = true
+    } else if !same_owner {
+        d.cancel_usage(mut c)
+        d.snapshots = []
+        d.usage_loaded = false
+        d.usage_failed = false
+        d.usage_key = ""
+        d.usage_generation += 1u64
+        d.usage_retry_at = 0
+        d.close_panel()
+        d.expanded = []
+        d.error_dismissed = ""
+        d.error_thread = ""
+    }
+    d.host = c.host_id.clone()
+    d.epoch = c.epoch
+    d.endpoint = c.endpoint.clone()
+    d.client = c.nonce.clone()
+    if prefs.revision != d.prefs_revision {
+        d.prefs_revision = prefs.revision
+        let local = std.json.Cursor.new(prefs.local)
+        if d.order.is_empty() {
+            let saved = local.opt_str("threadDocksOrder") catch { std.json.Bad { .. } => .None }
+            if saved is .Some(raw) {
+                let parsed = protocol.thread_docks_parse_order(raw)
+                if !parsed.is_empty() { d.order = parsed }
+            }
+        }
+        let offset = local.opt_field("threadToolRailOffset") catch { std.json.Bad { .. } => .None }
+        if offset is .Some(field) && !d.rail_press {
+            let value = field.as_u64() catch { std.json.Bad { .. } => 0u64 }
+            if value >= THREAD_TOOL_RAIL_EDGE.to_u64() && value <= 100000u64 { d.rail_offset = value.to_i64() }
+        }
+    }
+    if d.order.is_empty() && !c.settings.is_empty() {
+        let settings = std.json.Cursor.new(c.settings)
+        let saved = settings.opt_field("threadDocksOrder") catch { std.json.Bad { .. } => .None }
+        if saved is .Some(_) {
+            let raw = protocol.field_json(settings, "threadDocksOrder") ?? ""
+            let parsed = protocol.thread_docks_parse_order(raw)
+            if !parsed.is_empty() { d.order = parsed }
+        }
+    }
+    if d.order.is_empty() { d.order = protocol.thread_docks_default_order() }
+    if d.thread != active_thread {
+        d.thread = active_thread.clone()
+        d.expanded = []
+        d.focus = ""
+        d.focus_thread = ""
+        d.clear_hover()
+        d.tool_menu = false
+        d.tool_menu_hover = false
+        d.status_open = false
+        d.drag = ""
+        d.clear_usage_hover()
+        d.hover_generation += 1u64
+        d.panel_generation += 1u64
+        d.cancel_usage(mut c)
+        d.usage_key = ""
+    }
+    let info_open = d.panel == "thread-info"
+    if !info_open {
+        if d.usage_token != 0 { d.cancel_usage(mut c) }
+        d.clear_hover()
+        return
+    }
+    if active_thread.is_empty() {
+        if d.usage_token != 0 { d.cancel_usage(mut c) }
+        return
+    }
+    let selected = connection_thread(c, active_thread)
+    let .Some(thread) = selected else {
+        if d.usage_token != 0 { d.cancel_usage(mut c) }
+        return
+    }
+    // Remote accounts never read local provider usage.
+    if !thread.remote_server.is_empty() {
+        if d.usage_token != 0 { d.cancel_usage(mut c) }
+        return
+    }
+    // Release a pending read as soon as the connection loses permission.
+    if d.usage_token != 0 {
+        let owned = d.usage_host == c.host_id && d.usage_epoch == c.epoch &&
+            d.usage_endpoint == c.endpoint && d.usage_client == c.nonce
+        if !owned {
+            d.cancel_usage(mut c)
+        } else if c.phase != .Live || !c.can_call("getProviderUsage") {
+            d.cancel_usage(mut c)
+        } else if c.receipt(d.usage_token) is .Some(reply) {
+            d.usage_token = 0
+            d.usage_pending = false
+            if reply.ok() {
+                let parsed: Option<UsageResponseData> = try usage_response(reply.data)
+                if parsed is .Some(response) {
+                    d.snapshots = response.snapshots.clone()
+                    d.usage_loaded = true
+                    d.usage_failed = false
+                    d.usage_generation += 1u64
+                    d.usage_retry_at = 0
+                } else {
+                    d.usage_failed = true
+                    d.usage_retry_at = now_ms + 4000u64
+                }
+            } else {
+                d.usage_failed = true
+                d.usage_retry_at = now_ms + 4000u64
+            }
+        }
+    }
+    let key = if thread.agent_instance.is_empty() {
+        "${thread.id}|${thread.provider}"
+    } else { "${thread.id}|${thread.provider}:${thread.agent_instance}" }
+    if d.usage_key != key {
+        d.usage_key = key.clone()
+        d.usage_loaded = false
+        d.usage_failed = false
+        d.usage_retry_at = 0
+        d.usage_generation += 1u64
+    }
+    if d.usage_token != 0 || d.usage_pending { return }
+    if c.phase != .Live || !c.can_call("getProviderUsage") { return }
+    if d.usage_loaded && !d.usage_failed { return }
+    if d.usage_failed && now_ms < d.usage_retry_at { return }
+    let call: Option<u64> = try c.call("getProviderUsage", "{}")
+    let .Some(token) = call else {
+        d.usage_failed = true
+        d.usage_retry_at = now_ms + 4000u64
+        return
+    }
+    d.usage_token = token
+    d.usage_pending = true
+    d.usage_host = c.host_id.clone()
+    d.usage_epoch = c.epoch
+    d.usage_endpoint = c.endpoint.clone()
+    d.usage_client = c.nonce.clone()
+    d.usage_retry_at = 0
+    d.usage_failed = false
+}
+
+priv fn connection_thread(c: Connection, id: str) -> Option<Thread> {
+    for row in c.workspace.threads {
+        if row.id == id { return .Some(row.clone()) }
+    }
+    .None
+}
+
+// ---------------------------------------------------------------------------
+// Thread header status and error docks
+
+@derive(Copy)
+pub struct ThreadStatusFlags {
+    pub has_background: bool = false
+    pub is_connecting: bool = false
+    pub is_waiting_for_background: bool = false
+}
+
+pub fn thread_runtime_status_label(thread: Thread, flags: ThreadStatusFlags, catalog: Catalog) -> str {
+    if flags.is_connecting { return catalog.text("Resuming session…").to_owned() }
+    if thread.status == "launching" {
+        return if !thread.session_id.is_empty() { catalog.text("Resuming session…").to_owned() }
+            else { catalog.text("Starting agent…").to_owned() }
+    }
+    if thread.status == "inactive" { return catalog.text("Inactive").to_owned() }
+    if thread.status == "error" { return catalog.text("Error").to_owned() }
+    if thread.status == "needs_approval" || thread.attention == "needs_approval" { return catalog.text("Needs approval").to_owned() }
+    if thread.status == "needs_reply" || thread.attention == "needs_reply" { return catalog.text("Needs reply").to_owned() }
+    if flags.is_waiting_for_background { return catalog.text("Waiting for background tasks").to_owned() }
+    if thread.status == "finished" {
+        return if flags.has_background { catalog.text("Working").to_owned() } else { catalog.text("Finished").to_owned() }
+    }
+    if thread.status == "working" || thread.attention == "working" { return catalog.text("Working").to_owned() }
+    if thread.status == "idle" {
+        return if flags.has_background { catalog.text("Working").to_owned() } else { catalog.text("Idle").to_owned() }
+    }
+    thread.status.clone()
+}
+
+/// Tone name for the status icon: active while waiting on background work,
+/// working during a foreground or background turn, otherwise muted/idle.
+pub fn thread_status_tone(thread: Thread, flags: ThreadStatusFlags) -> str {
+    if flags.is_connecting { return "connecting" }
+    if thread.status == "error" { return "error" }
+    if thread.status == "needs_approval" || thread.attention == "needs_approval" ||
+        thread.status == "needs_reply" || thread.attention == "needs_reply" { return "attention" }
+    if flags.is_waiting_for_background { return "active" }
+    if thread.status == "working" || thread.attention == "working" { return "working" }
+    if (thread.status == "finished" || thread.status == "idle") && flags.has_background { return "working" }
+    if thread.status == "launching" { return "working" }
+    "idle"
+}

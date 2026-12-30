@@ -1,0 +1,99 @@
+namespace shell_desktop
+
+test "mockKeychain defaults macOS dev, allows unpackaged opt-in, honors real opt-out and never downgrades packaged" {
+    assert should_use_mock_keychain(MockKeychainOptions { is_dev: true, platform: "darwin" })
+    assert !should_use_mock_keychain(MockKeychainOptions { is_dev: true, platform: "darwin", requested_real: "1" })
+    assert should_use_mock_keychain(MockKeychainOptions { is_dev: false, is_packaged: false, platform: "darwin", forced_mock: "1" })
+    assert !should_use_mock_keychain(MockKeychainOptions { is_dev: false, is_packaged: true, platform: "darwin", forced_mock: "1" })
+    assert !should_use_mock_keychain(MockKeychainOptions { is_dev: true, is_packaged: true, platform: "darwin", forced_mock: "1" })
+    assert !should_use_mock_keychain(MockKeychainOptions { is_dev: true, platform: "darwin", requested_real: "1", forced_mock: "1" })
+    assert !should_use_mock_keychain(MockKeychainOptions { is_dev: true, platform: "linux", forced_mock: "1" })
+    assert !should_use_mock_keychain(MockKeychainOptions { is_dev: true, platform: "win32", forced_mock: "1" })
+}
+
+test "safeStorageHealth probes once per launch, latches verdicts, rejects Linux basic_text and supports explicit reprobe" {
+    let healthy = SafeStorageLatch {}
+    let ok_in = SafeStorageProbeInput { encryption_available: true, linux_backend: "gnome_libsecret" }
+    assert safe_storage_probe(mut healthy, "darwin", ok_in) == .Healthy
+    assert safe_storage_probe(mut healthy, "darwin", SafeStorageProbeInput { encryption_available: false }) == .Healthy
+    assert healthy.probe_count == 1 && healthy.warnings.is_empty()
+
+    let unavail = SafeStorageLatch {}
+    assert safe_storage_probe(mut unavail, "darwin", SafeStorageProbeInput { encryption_available: false }) == .Unavailable
+    assert safe_storage_probe(mut unavail, "darwin", ok_in) == .Unavailable
+    assert unavail.probe_count == 1 && unavail.warnings.len() == 1
+    assert unavail.warnings[0] == SAFE_STORAGE_LATCH_WARNING
+
+    let linux_basic = SafeStorageLatch {}
+    let basic_in = SafeStorageProbeInput { encryption_available: true, linux_backend: "basic_text" }
+    assert safe_storage_probe(mut linux_basic, "linux", basic_in) == .Unavailable
+    assert linux_basic.warnings.len() == 1
+
+    let mac_basic = SafeStorageLatch {}
+    assert safe_storage_probe(mut mac_basic, "darwin", basic_in) == .Healthy
+
+    let failed = SafeStorageLatch {}
+    let err_in = SafeStorageProbeInput { inspection_error: "keychain locked" }
+    assert safe_storage_probe(mut failed, "darwin", err_in) == .InspectionFailed { cause: "keychain locked" }
+    assert safe_storage_probe(mut failed, "darwin", ok_in) == .InspectionFailed { cause: "keychain locked" }
+    assert failed.probe_count == 1
+
+    // Explicit reprobe clears the latch and probes again.
+    assert safe_storage_reprobe(mut failed, "darwin", ok_in) == .Healthy
+    assert failed.probe_count == 2
+}
+
+test "processStdio contains EPIPE errors while leaving unrelated stream failures observable" {
+    assert is_broken_pipe_error("EPIPE", "broken pipe")
+    assert is_broken_pipe_error("", "write EPIPE")
+    assert !is_broken_pipe_error("EIO", "input/output error")
+    assert !is_broken_pipe_error("EACCES", "permission denied")
+}
+
+test "linuxDesktopEnv detects Hyprland/Omarchy and configures portal, ozone and password-store switches" {
+    assert is_hyprland_or_omarchy_session("Hyprland", "", "")
+    assert is_hyprland_or_omarchy_session("Hyprland:wlroots", "", "")
+    assert is_hyprland_or_omarchy_session("", "omarchy", "")
+    assert !is_hyprland_or_omarchy_session("GNOME", "", "")
+    assert !is_hyprland_or_omarchy_session("KDE", "", "")
+    assert !is_hyprland_or_omarchy_session("", "", "")
+
+    // No-op outside Linux.
+    assert linux_desktop_switches(LinuxDesktopSwitchInput {
+        platform: "darwin", xdg_current_desktop: "Hyprland"
+    }).is_empty()
+
+    // Enables portal, auto ozone, and gnome-libsecret on Hyprland/Omarchy.
+    let hypr = linux_desktop_switches(LinuxDesktopSwitchInput {
+        platform: "linux", xdg_current_desktop: "Hyprland"
+    })
+    assert hypr.len() == 3
+    assert hypr[0] == DesktopSwitch { name: "enable-features", value: "GlobalShortcutsPortal" }
+    assert hypr[1] == DesktopSwitch { name: "ozone-platform-hint", value: "auto" }
+    assert hypr[2] == DesktopSwitch { name: "password-store", value: "gnome-libsecret" }
+
+    // Leaves GNOME/KDE password-store untouched.
+    let gnome = linux_desktop_switches(LinuxDesktopSwitchInput {
+        platform: "linux", xdg_current_desktop: "GNOME"
+    })
+    assert gnome.len() == 2
+
+    // Preserves explicit ozone, password-store overrides, and mock keychain mode.
+    let overridden = linux_desktop_switches(LinuxDesktopSwitchInput {
+        platform: "linux", xdg_current_desktop: "Hyprland", ozone_platform_hint_env: "x11"
+        use_mock_keychain: true, existing_switches: ["password-store"]
+    })
+    assert overridden.len() == 1
+    assert overridden[0] == DesktopSwitch { name: "enable-features", value: "GlobalShortcutsPortal" }
+}
+
+test "mainRendererInvalidation fires only for current main-frame document navigations and lifecycle loss" {
+    assert !should_invalidate_on_navigation(RendererNavigationEvent { is_current: true, is_main_frame: false, is_same_document: false })
+    assert !should_invalidate_on_navigation(RendererNavigationEvent { is_current: true, is_main_frame: true, is_same_document: true })
+    assert should_invalidate_on_navigation(RendererNavigationEvent { is_current: true, is_main_frame: true, is_same_document: false })
+    assert should_invalidate_on_lifecycle_loss(true)
+
+    // Retired renderer events are ignored.
+    assert !should_invalidate_on_navigation(RendererNavigationEvent { is_current: false, is_main_frame: true, is_same_document: false })
+    assert !should_invalidate_on_lifecycle_loss(false)
+}
