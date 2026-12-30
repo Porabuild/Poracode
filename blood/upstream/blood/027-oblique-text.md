@@ -2,7 +2,7 @@
 
 [anomalyco/blood](https://github.com/anomalyco/blood/tree/427981f4d5a53da52eaa1f70b75170bd23c2de46) · `UPSTREAM(blood/oblique-text)`
 
-Version `0.0.25` · Platforms Desktop and Wasm · Status API gap
+Version `0.0.28` · Platforms Desktop and Wasm · Status API gap ([#13197](https://github.com/anomalyco/blood/issues/13197), related: [#2076](https://github.com/anomalyco/blood/issues/2076))
 
 ## Root cause
 

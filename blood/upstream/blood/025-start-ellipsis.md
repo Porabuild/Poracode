@@ -2,7 +2,7 @@
 
 [anomalyco/blood](https://github.com/anomalyco/blood/tree/427981f4d5a53da52eaa1f70b75170bd23c2de46) · `UPSTREAM(blood/start-ellipsis)`
 
-Version `0.0.25` · Platforms Desktop and Wasm · Status API gap
+Version `0.0.28` · Platforms Desktop and Wasm · Status API gap ([#13195](https://github.com/anomalyco/blood/issues/13195), related: [#8549](https://github.com/anomalyco/blood/issues/8549))
 
 ## Root cause
 

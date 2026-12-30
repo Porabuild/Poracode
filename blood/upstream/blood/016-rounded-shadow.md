@@ -2,7 +2,7 @@
 
 [anomalyco/blood](https://github.com/anomalyco/blood/tree/427981f4d5a53da52eaa1f70b75170bd23c2de46) · `UPSTREAM(blood/rounded-shadow)`
 
-Version `0.0.25` · Platforms Metal and WebGPU reproduced, shared WGSL, HLSL and GLSL sources · Status Proposed
+Version `0.0.28` · Platforms Metal and WebGPU reproduced, shared WGSL, HLSL and GLSL sources · Status Proposed ([#8699](https://github.com/anomalyco/blood/issues/8699), [comment](https://github.com/anomalyco/blood/issues/8699#issuecomment-8235240467))
 
 ## Root cause
 

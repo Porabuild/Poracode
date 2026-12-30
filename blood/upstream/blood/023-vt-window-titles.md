@@ -2,7 +2,7 @@
 
 [anomalyco/blood](https://github.com/anomalyco/blood/tree/427981f4d5a53da52eaa1f70b75170bd23c2de46) · `UPSTREAM(blood/vt-window-titles)`
 
-Version `0.0.25` · Platforms Portable VT on desktop and Wasm · Status API gap
+Version `0.0.28` · Platforms Portable VT on desktop and Wasm · Status API gap ([#286](https://github.com/anomalyco/blood/issues/286))
 
 ## Root cause
 

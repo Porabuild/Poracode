@@ -2,7 +2,7 @@
 
 [anomalyco/blood](https://github.com/anomalyco/blood/tree/427981f4d5a53da52eaa1f70b75170bd23c2de46) · `UPSTREAM(blood/worker-wake)`
 
-Version `0.0.25` · Platforms macOS, Windows, Linux · Status API gap
+Version `0.0.28` · Platforms macOS, Windows, Linux · Status API gap ([#13182](https://github.com/anomalyco/blood/issues/13182), pkg/objc: [#417](https://github.com/anomalyco/blood/issues/417))
 
 [`pkg/ui/inbox/darwin/package.blood`](https://github.com/anomalyco/blood/blob/427981f4d5a53da52eaa1f70b75170bd23c2de46/pkg/ui/inbox/darwin/package.blood) · [`pkg/objc/class_builder.blood`](https://github.com/anomalyco/blood/blob/427981f4d5a53da52eaa1f70b75170bd23c2de46/pkg/objc/class_builder.blood#L196) · [`pkg/objc/README.md`](https://github.com/anomalyco/blood/blob/427981f4d5a53da52eaa1f70b75170bd23c2de46/pkg/objc/README.md#L91) · [`pkg/ui/desktop/win/desktop_win.c`](https://github.com/anomalyco/blood/blob/427981f4d5a53da52eaa1f70b75170bd23c2de46/pkg/ui/desktop/win/desktop_win.c)
 

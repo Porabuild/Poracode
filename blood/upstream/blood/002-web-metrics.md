@@ -2,7 +2,7 @@
 
 [anomalyco/blood](https://github.com/anomalyco/blood/tree/427981f4d5a53da52eaa1f70b75170bd23c2de46) · `UPSTREAM(blood/web-metrics)`
 
-Version `0.0.25` · Platforms wasm32 · Status API gap
+Version `0.0.28` · Platforms wasm32 · Status API gap ([#2814](https://github.com/anomalyco/blood/issues/2814))
 
 [`pkg/ui/web/surface.blood`](https://github.com/anomalyco/blood/blob/427981f4d5a53da52eaa1f70b75170bd23c2de46/pkg/ui/web/surface.blood#L526) · [`pkg/ui/step.blood`](https://github.com/anomalyco/blood/blob/427981f4d5a53da52eaa1f70b75170bd23c2de46/pkg/ui/step.blood#L1114)
 

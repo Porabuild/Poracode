@@ -2,7 +2,7 @@
 
 [anomalyco/blood](https://github.com/anomalyco/blood/tree/427981f4d5a53da52eaa1f70b75170bd23c2de46) · `UPSTREAM(blood/web-semantic-roles)`
 
-Version `0.0.25` · Platforms Wasm and Desktop · Status API gap
+Version `0.0.28` · Platforms Wasm and Desktop · Status API gap ([#352](https://github.com/anomalyco/blood/issues/352), [#7685](https://github.com/anomalyco/blood/issues/7685))
 
 [`pkg/ui/a11y.blood`](https://github.com/anomalyco/blood/blob/427981f4d5a53da52eaa1f70b75170bd23c2de46/pkg/ui/a11y.blood) · [`pkg/ui/web/surface.blood`](https://github.com/anomalyco/blood/blob/427981f4d5a53da52eaa1f70b75170bd23c2de46/pkg/ui/web/surface.blood#L244) · [`pkg/ui/web/js/host.js`](https://github.com/anomalyco/blood/blob/427981f4d5a53da52eaa1f70b75170bd23c2de46/pkg/ui/web/js/host.js)
 

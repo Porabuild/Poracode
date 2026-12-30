@@ -2,7 +2,7 @@
 
 [anomalyco/blood](https://github.com/anomalyco/blood/tree/c3b7430d145ebedb7248e0b92a86780d14c8c211) · `UPSTREAM(blood/tls-leaf-pinning)`
 
-Version `0.0.28` · Platforms macOS, Linux and Windows · Status API gap
+Version `0.0.28` · Platforms macOS, Linux and Windows · Status API gap ([#5896](https://github.com/anomalyco/blood/issues/5896), [comment](https://github.com/anomalyco/blood/issues/5896#issuecomment-8235226022), related: [#10561](https://github.com/anomalyco/blood/issues/10561), [#10317](https://github.com/anomalyco/blood/issues/10317))
 
 [`pkg/tls/service.blood`](https://github.com/anomalyco/blood/blob/c3b7430d145ebedb7248e0b92a86780d14c8c211/pkg/tls/service.blood#L140) · [`pkg/tls/trust.blood`](https://github.com/anomalyco/blood/blob/c3b7430d145ebedb7248e0b92a86780d14c8c211/pkg/tls/trust.blood#L155) · [`pkg/tls/types.blood`](https://github.com/anomalyco/blood/blob/c3b7430d145ebedb7248e0b92a86780d14c8c211/pkg/tls/types.blood#L1010) · [`pkg/tls/awslc/tls_shim.c`](https://github.com/anomalyco/blood/blob/c3b7430d145ebedb7248e0b92a86780d14c8c211/pkg/tls/awslc/tls_shim.c#L1171)
 
