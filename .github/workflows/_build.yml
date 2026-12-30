@@ -494,7 +494,7 @@ jobs:
       - name: Stage optional Blood frontend
         if: inputs.channel == 'nightly'
         shell: bash
-        run: node scripts/prepare-blood-frontend.mjs
+        run: node scripts/prepare-blood-frontend.mjs --target "${{ matrix.platform == 'win' && 'win32-x64' || format('linux-{0}', matrix.arch) }}"
 
       - name: Prepare package assets
         env:
@@ -765,7 +765,7 @@ jobs:
       - name: Stage optional Blood frontend
         if: inputs.channel == 'nightly'
         shell: bash
-        run: node scripts/prepare-blood-frontend.mjs
+        run: node scripts/prepare-blood-frontend.mjs --target darwin-universal
 
       - name: Compile macOS execd slices
         run: node scripts/prepare-execd.mjs --out-dir tmp/release-execd

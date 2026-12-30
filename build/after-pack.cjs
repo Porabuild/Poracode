@@ -265,9 +265,13 @@ module.exports = async function afterPack(context) {
   if (lstatSync(bloodFrontendDir, { throwIfNoEntry: false })) {
     const platform =
       context.electronPlatformName === "mas" ? "darwin" : context.electronPlatformName;
-    if (platform === "win32" && archName === "arm64") {
-      // The Windows job builds both apps from one stage. Only x64 has a Blood toolchain.
+    if (!bloodFrontend.hasTargetFor(bloodFrontendDir, platform, archName)) {
+      // Optional side-by-side bundle: drop cleanly when this package's
+      // platform/arch target is not present in the staged manifest.
       rmSync(bloodFrontendDir, { recursive: true, force: true });
+      console.log(
+        `[afterPack] dropped optional Blood frontend without ${platform}-${archName} target`,
+      );
     } else {
       const removedFrontend = bloodFrontend.pruneForeignBloodFrontend(
         bloodFrontendDir,

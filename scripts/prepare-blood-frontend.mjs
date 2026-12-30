@@ -73,9 +73,9 @@ export function parseArgs(argv) {
 
 export function resolveSourcePath(options, env = process.env) {
   const raw =
-    options.bin ??
-    env.PORACODE_BLOOD_FRONTEND_BIN?.trim() ??
-    env.PORACODE_BLOOD_FRONTEND_SOURCE?.trim() ??
+    options.bin?.trim() ||
+    env.PORACODE_BLOOD_FRONTEND_BIN?.trim() ||
+    env.PORACODE_BLOOD_FRONTEND_SOURCE?.trim() ||
     "";
   return raw ? resolve(raw) : null;
 }
@@ -288,18 +288,28 @@ export function main(argv = process.argv.slice(2), env = process.env) {
   }
 
   const sourcePath = resolveSourcePath(options, env);
+  const outDir = resolve(options.out ?? defaultOutDir);
   if (!sourcePath) {
     if (options.require) {
       throw new Error(
         "Blood frontend binary source is required (--bin <path> or PORACODE_BLOOD_FRONTEND_BIN / PORACODE_BLOOD_FRONTEND_SOURCE).",
       );
     }
-    console.log("[prepare-blood-frontend] no Blood frontend source configured; skipping");
+    const existing = lstatSync(outDir, { throwIfNoEntry: false });
+    if (existing) {
+      assert(
+        !existing.isSymbolicLink() && existing.isDirectory(),
+        `Refusing to remove linked Blood frontend dir: ${outDir}`,
+      );
+      rmSync(outDir, { recursive: true, force: true });
+      console.log(`[prepare-blood-frontend] removed stale ${outDir} (no source configured)`);
+    } else {
+      console.log("[prepare-blood-frontend] no Blood frontend source configured; skipping");
+    }
     return { status: "skipped" };
   }
 
   const target = options.target ?? defaultTargetForHost();
-  const outDir = resolve(options.out ?? defaultOutDir);
   const manifest = stageBloodFrontend({ sourcePath, outDir, target });
   console.log(
     `[prepare-blood-frontend] staged ${manifest.frontend} ${manifest.frontendVersion} (${target}) -> ${outDir}`,

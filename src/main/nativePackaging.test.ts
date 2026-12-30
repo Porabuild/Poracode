@@ -13,8 +13,23 @@ import {
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  BLOOD_FRONTEND_MANIFEST_FORMAT_VERSION,
+  BLOOD_FRONTEND_MAX_BYTES,
+  BLOOD_FRONTEND_NAME,
+  BLOOD_FRONTEND_PROTOCOL_VERSION,
+  BLOOD_FRONTEND_TARGETS,
+  bloodFrontendManifestSchema,
+} from "../shared/bloodFrontend";
 
 const require = createRequire(import.meta.url);
+const bloodFrontend = require("../../build/blood-frontend.cjs") as {
+  FRONTEND_NAME: string;
+  MANIFEST_FORMAT_VERSION: number;
+  PROTOCOL_VERSION: number;
+  MAX_BINARY_BYTES: number;
+  VALID_TARGETS: string[];
+};
 const afterPack = require("../../build/after-pack.cjs") as (context: {
   appOutDir: string;
   electronPlatformName: string;
@@ -376,5 +391,42 @@ describe("native N-API packaging", () => {
       writeFileSync(manifestPath, JSON.stringify(manifest));
     });
     await expect(pack("linux", 1)).rejects.toThrow(/Unsafe Blood frontend relativePath/u);
+  });
+
+  it("drops optional Blood frontend cleanly when staged manifest lacks the packaged arch and rejects corrupt manifests", async () => {
+    prepare("darwin");
+    const macRoot = stageBloodFrontendFixture("darwin", ["darwin-arm64"]);
+    await pack("darwin", 1);
+    expect(existsSync(macRoot)).toBe(false);
+
+    rmSync(fixture, { recursive: true, force: true });
+    prepare("linux");
+    const linuxRoot = stageBloodFrontendFixture("linux", ["linux-x64"]);
+    await pack("linux", 3);
+    expect(existsSync(linuxRoot)).toBe(false);
+
+    rmSync(fixture, { recursive: true, force: true });
+    prepare("linux");
+    stageBloodFrontendFixture("linux", ["linux-x64"], (root) => {
+      writeFileSync(join(root, "manifest.json"), "{not-valid-json");
+    });
+    await expect(pack("linux", 3)).rejects.toThrow(SyntaxError);
+  });
+
+  it("keeps build/blood-frontend.cjs constants and manifest schema in parity with src/shared/bloodFrontend.ts", () => {
+    expect(bloodFrontend.FRONTEND_NAME).toBe(BLOOD_FRONTEND_NAME);
+    expect(bloodFrontend.MANIFEST_FORMAT_VERSION).toBe(BLOOD_FRONTEND_MANIFEST_FORMAT_VERSION);
+    expect(bloodFrontend.PROTOCOL_VERSION).toBe(BLOOD_FRONTEND_PROTOCOL_VERSION);
+    expect(bloodFrontend.MAX_BINARY_BYTES).toBe(BLOOD_FRONTEND_MAX_BYTES);
+    expect(bloodFrontend.VALID_TARGETS).toEqual([...BLOOD_FRONTEND_TARGETS]);
+
+    prepare("linux");
+    const root = stageBloodFrontendFixture("linux", ["linux-x64"]);
+    const manifest = JSON.parse(readFileSync(join(root, "manifest.json"), "utf8"));
+    const parsed = bloodFrontendManifestSchema.parse(manifest);
+    expect(parsed.frontend).toBe(bloodFrontend.FRONTEND_NAME);
+    expect(parsed.formatVersion).toBe(bloodFrontend.MANIFEST_FORMAT_VERSION);
+    expect(parsed.protocolVersion).toBe(bloodFrontend.PROTOCOL_VERSION);
+    expect(parsed.targets).toEqual(["linux-x64"]);
   });
 });

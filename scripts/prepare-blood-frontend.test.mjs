@@ -18,6 +18,7 @@ import {
   checkBloodFrontend,
   main,
   parseArgs,
+  resolveSourcePath,
   stageBloodFrontend,
   validateFrontendHello,
 } from "./prepare-blood-frontend.mjs";
@@ -36,12 +37,29 @@ function writeStubFrontend(path, payload) {
   });
 }
 
-void test("skips cleanly without creating output dir when no source is configured", (t) => {
+void test("skips cleanly without creating output dir and cleans stale dir when no source is configured", (t) => {
   const root = scratch(t);
   const out = join(root, "resources/blood-frontend");
   const result = main(["--out", out], {});
   assert.equal(result.status, "skipped");
   assert.equal(existsSync(out), false);
+
+  mkdirSync(out, { recursive: true });
+  writeFileSync(join(out, "manifest.json"), "{}");
+  const cleaned = main(["--out", out], {});
+  assert.equal(cleaned.status, "skipped");
+  assert.equal(existsSync(out), false);
+});
+
+void test("empty PORACODE_BLOOD_FRONTEND_BIN falls through to PORACODE_BLOOD_FRONTEND_SOURCE", () => {
+  const resolved = resolveSourcePath(
+    { bin: null },
+    {
+      PORACODE_BLOOD_FRONTEND_BIN: "   ",
+      PORACODE_BLOOD_FRONTEND_SOURCE: "/tmp/blood-frontend-dir",
+    },
+  );
+  assert.equal(resolved, resolve("/tmp/blood-frontend-dir"));
 });
 
 void test("fails when --require is passed without a source binary", (t) => {

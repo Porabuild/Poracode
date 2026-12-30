@@ -128,6 +128,39 @@ function assertSafeRelativePath(relativePath, target, filename) {
   );
 }
 
+function satisfiesArches(normalizedPlatform, manifestTargets, arches) {
+  const uniqueTargets = new Set(manifestTargets);
+  return arches.every((arch) =>
+    normalizedPlatform === "darwin"
+      ? arch === "universal"
+        ? uniqueTargets.has("darwin-universal") ||
+          (uniqueTargets.has("darwin-arm64") && uniqueTargets.has("darwin-x64"))
+        : uniqueTargets.has(`darwin-${arch}`) || uniqueTargets.has("darwin-universal")
+      : normalizedPlatform === "win32"
+        ? arch === "x64" && uniqueTargets.has("win32-x64")
+        : uniqueTargets.has(`${normalizedPlatform}-${arch}`),
+  );
+}
+
+/**
+ * Validate that the staged directory and manifest are real, well-formed files
+ * (never symlinks or corrupt JSON) and return whether the manifest provides a
+ * compatible target for `(platform, archName)`.
+ */
+function hasTargetFor(root, platform, archName) {
+  const normalized = normalizePlatform(platform);
+  const { manifest } = readManifestObject(root);
+  assert(
+    Array.isArray(manifest.targets) && manifest.targets.length > 0,
+    "Blood frontend manifest must declare at least one target",
+  );
+  for (const target of manifest.targets) {
+    assert(VALID_TARGET_SET.has(target), `Invalid Blood frontend target in manifest: ${target}`);
+  }
+  const arches = archName === "universal" ? ["arm64", "x64"] : [archName];
+  return satisfiesArches(normalized, manifest.targets, arches);
+}
+
 /**
  * Remove foreign-target Blood frontend directories before signing/packaging
  * and align manifest.json with the kept target(s). Unknown extra files or
@@ -306,6 +339,7 @@ module.exports = {
   parseTarget,
   allowedTargetsFor,
   fingerprint,
+  hasTargetFor,
   pruneForeignBloodFrontend,
   verifyBloodFrontend,
 };
