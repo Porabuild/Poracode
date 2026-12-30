@@ -26,6 +26,7 @@ pub fn path_batch(mut ctx: ui.canvas.Ctx, formula: miramath.Formula, theme: Them
 
 priv fn draw_slice(mut ctx: ui.canvas.Ctx, commands: [miramath.Command], theme: Theme) {
     let em = theme.em
+    if !em.is_finite() || em <= 0.0 { return }
     for cmd in commands {
         if cmd.kind != miramath.LINE && cmd.kind != miramath.CUBIC { continue }
         let a = ui.canvas.Pt { x: cmd.x * em, y: cmd.y * em }

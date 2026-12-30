@@ -24,8 +24,11 @@ export function wasm() {
       blocks.push([ptr, n]);
       return ptr;
     },
-    close() {
-      for (const [ptr, size] of blocks.reverse()) api.blood_free(ptr, size);
+    close(retired = false) {
+      const trapped = retired || (api.__blood_last_trap_ptr?.() ?? 0) !== 0;
+      if (!trapped) {
+        for (const [ptr, size] of blocks.reverse()) api.blood_free(ptr, size);
+      }
       blocks.length = 0;
     },
   };

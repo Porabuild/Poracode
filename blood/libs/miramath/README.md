@@ -1,7 +1,7 @@
 # Miramath
 
 A portable TeX math-list parser and two-dimensional typesetter for Blood
-0.0.25. It returns positioned glyphs, horizontal rules, line segments and
+0.0.28. It returns positioned glyphs, horizontal rules, line segments and
 cubic Béziers. There is no DOM, file access, font loading or network access
 in the core. The Blood UI adapter is a separate package.
 
@@ -79,7 +79,8 @@ calling native thread with `miramath_rt_thread_enter` and pair it with
 `miramath_rt_thread_leave`. Read `miramath_rt_last_trap_code` on that same
 thread after a refusal. On Wasm run the module constructors once, use
 `blood_alloc(n, 16)`, refresh typed arrays after memory growth and free
-each block with its original byte size.
+each block with its original byte size. A trapped export retires the Wasm
+instance; discard and recreate it without calling `blood_free`.
 
 1. Supply a validated byte count to `miramath_capacity`. Allocate that many
    nodes using `miramath_node_bytes`. The workspace can be reused. Four times
