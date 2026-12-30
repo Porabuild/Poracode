@@ -113,19 +113,21 @@ priv fn run_serve(opts: hostd_core.ServeOptions) -> u8
     let exit_code: u8 = 0
     scope {
         let body_ctrl: Option<hostd_managed_ssh.HostControlHandle> = if ctrl_opt is .Some(ch) { .Some(ch.share()) } else { .None }
-        let ctrl_task = fork {
-            let c_stop = shutdown.share()
-            let c_auth = auth_shared.share()
-            let c_admin = admin_svc.share()
-            defer std.sync.Shared.release_mutex(move c_stop)
-            defer hostd_admin.HostAdminService.release(move c_admin)
-            defer std.sync.Shared.release_mutex(move c_auth)
-            if ctrl_opt is .Some(ch) {
-                let c_handle = ch.share()
-                defer hostd_managed_ssh.HostControlHandle.release(move c_handle)
-                hostd_managed_ssh.serve_control_loop(c_handle, c_auth, c_admin, c_stop)
-            }
-        }
+        let ctrl_task: Option<std.tasks.Task<(), std.tasks.NoError>> = if ctrl_opt.is_some() {
+            .Some(fork {
+                let c_stop = shutdown.share()
+                let c_auth = auth_shared.share()
+                let c_admin = admin_svc.share()
+                defer std.sync.Shared.release_mutex(move c_stop)
+                defer hostd_admin.HostAdminService.release(move c_admin)
+                defer std.sync.Shared.release_mutex(move c_auth)
+                if ctrl_opt is .Some(ch) {
+                    let c_handle = ch.share()
+                    defer hostd_managed_ssh.HostControlHandle.release(move c_handle)
+                    hostd_managed_ssh.serve_control_loop(c_handle, c_auth, c_admin, c_stop)
+                }
+            })
+        } else { .None }
         let push_task = fork {
             let p_stop = shutdown.share()
             let p_bus = bus_shared.share()
@@ -152,7 +154,7 @@ priv fn run_serve(opts: hostd_core.ServeOptions) -> u8
                         }
                     }
                 } else {
-                    let _ = hostd_transport.NetNative.tcp_poll2(-1, -1, 250)
+                    let _ = hostd_core.SignalNative.wait(250)
                 }
             }
         }
@@ -169,7 +171,7 @@ priv fn run_serve(opts: hostd_core.ServeOptions) -> u8
         shutdown.with_mutex { mut s => { s = true } }
         hostd_core.SignalNative.wake()
         std.tasks.Task.join_ok(move push_task)
-        std.tasks.Task.join_ok(move ctrl_task)
+        match move ctrl_task { .Some(t) => std.tasks.Task.join_ok(move t), .None => () }
     }
     supervisor_host_core.SupervisorRuntime.dispose(move sup_rt)
     hostd_admin.HostAdminService.release(move admin_svc)
