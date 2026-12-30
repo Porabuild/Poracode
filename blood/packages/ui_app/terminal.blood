@@ -62,8 +62,8 @@ priv fn paint_row(mut v: ui.View<Msg>, theme: poraui.theme.Theme, pane: state.Ta
         for j in 0..line.runs.len() {
             let run = line.runs[j]
             let style = run.style
-            let fg = color(style.fg.to_color(), pane.grid.palette, poraui.ink(theme.foreground))
-            let bg = color(style.bg.to_color(), pane.grid.palette, poraui.ink(theme.background))
+            let fg = color(vt.Color.from_packed(style.fg), pane.grid.palette, poraui.ink(theme.foreground))
+            let bg = color(vt.Color.from_packed(style.bg), pane.grid.palette, poraui.ink(theme.background))
             if (style.attrs & vt.ATTR_REVERSE) != 0 {
                 let old = fg
                 fg = bg

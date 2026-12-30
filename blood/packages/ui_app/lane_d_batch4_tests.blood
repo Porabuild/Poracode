@@ -13,7 +13,9 @@ test "shortcut dispatch covers browser, composer, thread, terminal, editor, over
     m.page = .Conversation
     m.connection.timeline = state.Timeline.new(m.connection.workspace.threads[0].id.clone(), "seed")
 
-    // Browser shortcuts (7)
+    // Browser shortcuts (7): toggle respects availability/requested guard
+    assert command(m, "browser.toggle", ui.Id.none()).is_none()
+    m.browser.requested = true
     assert command(m, "browser.toggle", ui.Id.none()) is .Some(.Browser(.Toggle { .. }))
     assert command(m, "browser.back", ui.Id.none()) is .Some(.Browser(.Command { kind: .Back, .. }))
     assert command(m, "browser.forward", ui.Id.none()) is .Some(.Browser(.Command { kind: .Forward, .. }))

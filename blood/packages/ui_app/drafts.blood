@@ -376,6 +376,7 @@ pub fn Model.reconcile(mut s: Model) {
     s.restore_reverted()
     s.transfer_tick()
     s.servers.update(mut s.connection)
+    s.update_pref_owner()
     if s.connection.phase == .Live {
         s.directory.refresh(s.connection,s.catalog,s.surface==.Desktop && s.managed)
         s.prefs.complete(mut s.connection)
@@ -406,7 +407,6 @@ pub fn Model.reconcile(mut s: Model) {
     s.update_quick_draft()
     s.update_login_flow()
     s.update_handoff()
-    s.update_pref_owner()
     s.update_host_remote_ops()
     s.update_notices()
     s.update_server_page()

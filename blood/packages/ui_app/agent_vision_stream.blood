@@ -13,7 +13,7 @@ pub struct AgentVisionStreamUi {
 pub fn agent_vision_stream_new() -> AgentVisionStreamUi { AgentVisionStreamUi {} }
 
 pub fn Model.vision_stream_sync(mut s: Model, visible: bool, thread: str, now_ms: u64) {
-    let active_or_pip = visible || {
+    let active_or_pip = {
         let sf = s.vision.stream_feed.view()
         sf.pip_open || state.vision_stream_view_active(sf.view)
     }

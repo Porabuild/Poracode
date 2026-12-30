@@ -313,11 +313,13 @@ pub fn app_area(s:Model,mut v:ui.View<Msg>,key:str,label:str,area:poraui.TextAre
     poraui.text_area(mut v,"field",label,area,h,theme,poraui.Input {width:.Fill,..spec},send)
     if pending.is_some() {
         v.input_request=move pending
-        v.on_input {move ev=>
-            if resize is .Some(gesture) {
-                return .Send(.AreaSize {owner:id,kind:gesture,y:ev.rect.y+ev.y,initial:h})
+        if ui.engine.take_input_event(mut v,ui.InputMask.all()) is .Some(ev) {
+            let reply:ui.Reply<Msg>=if resize is .Some(gesture) {
+                .Send(.AreaSize {owner:id,kind:gesture,y:ev.rect.y+ev.y,initial:h})
+            } else {
+                .Send(.CommitArea(id))
             }
-            .Send(.CommitArea(id))
+            ui.engine.record_input_reply(mut v,move reply)
         }
     }
     field_material(s,mut v,id,theme,spec,ui.Insets.xy(m.area_px,m.area_py),h)

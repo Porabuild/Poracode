@@ -407,7 +407,8 @@ priv fn child_run_dock_section_rows(
     let collapse_label = s.catalog.text(if rows.collapsed { "Expand {label}" } else { "Collapse {label}" }).to_owned().replace("{label}", title)
     let total = rows.active_item_ids.len() + rows.older_item_ids.len()
     let count_text = "$total"
-    v.col(dock_key, ui.Box { gap: 0.0, style: v.style(dock_card_style(s, t)) }) { mut v =>
+    let card_style = v.style(dock_card_style(s, t))
+    v.col(dock_key.clone(), ui.Box { gap: 0.0, style: card_style }) { mut v =>
         v.describe(if expanded { ui.EXPANDED } else { 0u8 }, title.clone())
         dock_header(s, mut v, t, DockCardHeaderSpec {
             kind: dock_key, title, collapse_label, icon: cr_kind_icon(kind),

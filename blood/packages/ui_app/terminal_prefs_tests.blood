@@ -921,10 +921,12 @@ test "remote terminal settings hide Windows shells off Windows, defer probes and
     assert dh.find("$page/scopes/host/unavailable").is_some()
     assert dh.speak("$page/scopes/host/unavailable/status").contains("Settings unavailable")
     assert dh.find("$page/scopes/host/shells").is_none()
+    let .Some(settings_read)=dh.model.connection.take() else {assert false;return}
+    assert settings_read.operation=="settings-read"
     assert dh.model.connection.take().is_none()
-    let hydrated=provide {std.sys.Host} {protocol.field_json(std.json.Cursor.new(tp_settings_response("auto","auto","")?),"settings")?}
-    dh.model.connection.settings=hydrated
-    dh.model.terminal_prefs_update()
+    let hydrated_body=provide {std.sys.Host} {tp_settings_response("auto","auto","")?}
+    assert dh.model.connection.accept(settings_read,200,hydrated_body,"")
+    dh.model.reconcile()
     dh.redraw()
     let .Some(probe)=dh.model.connection.take() else {assert false;return}
     assert probe.operation=="procedure-call" && protocol.call_name(probe.body)?=="getAvailableWindowsShells"

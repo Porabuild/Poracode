@@ -23,7 +23,6 @@ priv fn command_extended(s: Model, name: str, id: ui.Id) -> Option<Msg> {
         return .None
     }
     match name {
-        "browser.toggle" => .Some(.Browser(.Toggle { owner }))
         "browser.back" => .Some(.Browser(.Command { owner, kind: .Back }))
         "browser.forward" => .Some(.Browser(.Command { owner, kind: .Forward }))
         "browser.reload" | "browser.hard-reload" => .Some(.Browser(.Command { owner, kind: .Reload }))
