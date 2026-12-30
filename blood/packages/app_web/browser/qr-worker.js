@@ -32,16 +32,22 @@ export function scanQR(api, pixels, width, height) {
   const start = api.blood_alloc(length + capacity, 16) >>> 0;
   if (!start) throw Error("QR image allocation failed");
   const end = start + length;
+  let trapped = true;
   try {
     new Uint8Array(api.memory.buffer, start, length).set(pixels);
     const n = api.kodaqr_scan(start, length, width, height, end, capacity) >>> 0;
+    trapped = false;
     if (n === 0xffffffff || n > capacity) return null;
     return new TextDecoder("utf-8", { fatal: true }).decode(
       new Uint8Array(api.memory.buffer, end, n),
     );
   } finally {
-    new Uint8Array(api.memory.buffer, start, length + capacity).fill(0);
-    api.blood_free(start, length + capacity);
+    try {
+      new Uint8Array(api.memory.buffer, start, length + capacity).fill(0);
+    } catch {
+      // Never mask a Wasm trap during memory wipe.
+    }
+    if (!trapped) api.blood_free(start, length + capacity);
   }
 }
 

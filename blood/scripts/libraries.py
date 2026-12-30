@@ -77,12 +77,12 @@ def audit(root: Path) -> list[str]:
             if any(dep.split(".")[0] in PRODUCT_PACKAGES for dep in dependencies) or re.search(r'\.\./(?:\.\./)*packages/', spec):
                 findings.append(f"application dependency in {expected}")
             if layer == "core":
-                if any(dep.split(".")[0] in {"ui", "hero"} or dep.endswith(".ui") for dep in dependencies):
+                if any(dep.split(".")[0] in {"ui", "poraui", "hero"} or dep.endswith(".ui") for dep in dependencies):
                     findings.append(f"presentation dependency in {expected}")
                 if re.search(r"\b(?:c_sources|frameworks|libs|c_flags)\s*:", spec):
                     findings.append(f"foreign import in {expected}")
-            elif not {name, "ui", "hero"}.issubset(dependencies):
-                findings.append(f"missing core, UI or HeroUI dependency in {expected}")
+            elif not {name, "ui", "poraui"}.issubset(dependencies):
+                findings.append(f"missing core, UI or PoraUI dependency in {expected}")
             tests = implementations = 0
             for source in sorted(directory.rglob("*.blood")):
                 if source == manifest or source.is_symlink():
@@ -96,7 +96,7 @@ def audit(root: Path) -> list[str]:
                 # Package imports in Blood are qualified names. Exclude
                 # doc comments, ordinary strings and shadowing field names.
                 clean = re.sub(r'"(?:\\.|[^"\\\n])*"|//[^\n]*', "", text)
-                forbidden = product + (r"|ui|hero" if layer == "core" else "")
+                forbidden = product + (r"|ui|poraui|hero" if layer == "core" else "")
                 if re.search(r"\b(?:extern\s+service|std\.(?:sys|os|ffi|Unsafe)\b)", clean):
                     findings.append(f"OS or foreign service in {relative}")
                 if re.search(r"(?<![\w.])(?:" + forbidden + r")\.[A-Z]\w*", clean):

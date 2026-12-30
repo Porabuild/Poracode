@@ -58,7 +58,7 @@ priv fn covered_document(mut runs:Vec<ui.engine.TextRun>,at:ui.Rect,start:u32,en
             let after=if line>off && source.byte(line-1)==13 {line-1} else {line}
             let rect=std.simd.f32x4.from_array([origin[0],y,origin[2],20.0])
             let row=ui.engine.TextRun {
-                rect,face:ui.FACE_MONO,size_milli:208u16,
+                rect,face:ui.FACE_MONO,size_milli:832u16,
                 byte_off:start+off.to_u32(),byte_len:(after-off).to_u32(),..run
             }
             if first {runs[i]=row;first=false}

@@ -1,4 +1,4 @@
-"""Consume the browser adapter shipped at the exact BloodHeroUI dependency commit."""
+"""Consume the browser adapter shipped at the exact PoraUI dependency commit."""
 from functools import lru_cache
 import hashlib
 from pathlib import Path
@@ -8,19 +8,19 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 # The gallery adapter is Python build code outside the five hashed packages.
 # Review its host/renderer transformations before accepting a new release.
-ADAPTER_SHA256 = "5a0b0b009a5252c6834068da3af2641d0ce07ab570e06feea5ce588a0c277fbe"
+ADAPTER_SHA256 = "c6392aecaa259e04716fe3fc0f5c2815029b7a2ce1a3d31388069bfbf4d3b5d6"
 
 
 def revision():
     pins = {}
     for entry in (ROOT / "package.lock").read_text().split("LockedDep {")[1:]:
-        if 'url: "https://github.com/Porabuild/BloodHeroUI.git"' in entry:
+        if 'url: "https://github.com/Porabuild/PoraUI.git"' in entry:
             name = re.search(r'name: "([^"]+)"', entry)[1]
             pins[name] = re.search(r'commit: "([0-9a-f]{40})"', entry)[1]
-    expected = {"hero", "hero.capture", "hero.core", "hero.scene", "hero.theme"}
+    expected = {"poraui", "poraui.capture", "poraui.core", "poraui.scene", "poraui.theme"}
     if set(pins) != expected or len(set(pins.values())) != 1:
-        raise ValueError("All BloodHeroUI packages must use one release")
-    return pins["hero"]
+        raise ValueError("All PoraUI packages must use one release")
+    return pins["poraui"]
 
 
 @lru_cache(maxsize=1)
@@ -33,7 +33,7 @@ def source(cache):
         result = subprocess.run([*command, "-e", f"{commit}^{{commit}}"], stderr=subprocess.DEVNULL)
         if result.returncode == 0:
             return command, commit
-    raise FileNotFoundError(f"Missing BloodHeroUI source {commit} in {cache}/git. Run blood pkg fetch")
+    raise FileNotFoundError(f"Missing PoraUI source {commit} in {cache}/git. Run blood pkg fetch")
 
 
 def read(cache, path):
@@ -41,84 +41,62 @@ def read(cache, path):
     return subprocess.check_output([*command, "blob", f"{commit}:{path}"])
 
 
-TRIANGLES_SHA256 = "ec76c0965d33ac980582898f38d323a0ed369a20169ecef074b321ffd8993bb1"
+TRIANGLES_SHA256 = "c9f09a722d493553be51583f1b4f6dcf5867d517b3ac9ae078c78fa4942e3f7d"
 
 
 @lru_cache(maxsize=1)
 # UPSTREAM(bloodheroui/gallery-runtime): adapter verifies the Python gallery sources outside the component package hashes.
 def adapter(cache):
-    raw = read(cache, "scripts/build_wasm.py")
+    raw = read(cache, "bindings/blood/scripts/build_wasm.py")
     if hashlib.sha256(raw).hexdigest() != ADAPTER_SHA256:
-        raise ValueError("BloodHeroUI Wasm adapter changed. Review the browser ABI before upgrading")
-    module = {"__file__": str(ROOT / "scripts/build_wasm.py"), "__name__": "bloodhero_web"}
+        raise ValueError("PoraUI Wasm adapter changed. Review the browser ABI before upgrading")
+    module = {"__file__": str(ROOT / "scripts/build_wasm.py"), "__name__": "poraui_web"}
     # Verify both build inputs before execution. Never resolve a sibling
     # module by name from the caller's Python search path.
-    triangles = read(cache, "scripts/wasm_triangles.py")
+    triangles = read(cache, "bindings/blood/scripts/wasm_triangles.py")
     if hashlib.sha256(triangles).hexdigest() != TRIANGLES_SHA256:
-        raise ValueError("BloodHeroUI triangle adapter changed. Review it before upgrading")
+        raise ValueError("PoraUI triangle adapter changed. Review it before upgrading")
     token = b"from wasm_triangles import adapt_triangles"
     if raw.count(token) != 1:
         raise ValueError("Unexpected triangle adapter import")
-    support = {"__name__": "bloodhero_triangles"}
-    exec(compile(triangles, "BloodHeroUI/scripts/wasm_triangles.py", "exec"), support)
+    support = {"__name__": "poraui_triangles"}
+    exec(compile(triangles, "PoraUI/bindings/blood/scripts/wasm_triangles.py", "exec"), support)
     module["adapt_triangles"] = support["adapt_triangles"]
-    exec(compile(raw.replace(token, b""), "BloodHeroUI/scripts/build_wasm.py", "exec"), module)
+    exec(compile(raw.replace(token, b""), "PoraUI/bindings/blood/scripts/build_wasm.py", "exec"), module)
     return module
 
 
 def notices(cache, stage):
     for name in ("NOTICE", "LICENSE"):
-        (stage / f"BLOODHEROUI-{name}.txt").write_bytes(read(cache, name))
+        (stage / f"PORAUI-{name}.txt").write_bytes(read(cache, name))
 
 
 def assets(cache, stage):
     verify_frame(cache)
     notices(cache, stage)
     for name in ("atlas.js", "frost.js", "triangles.js"):
-        (stage / name).write_bytes(read(cache, f"gallery/browser/{name}"))
+        (stage / name).write_bytes(read(cache, f"bindings/blood/gallery/browser/{name}"))
 
 
-# UPSTREAM(bloodheroui/web-frost-alpha): premultiply the panel tint in display space on a separate browser plane.
-def web_frost_shader(src, replace):
-    """Adapt only the browser's copy. Linux retains the shared frame layout."""
-    src = replace(src, "    frame_ix: u32,", "    frame_ix: u32,\n    split_frost: u32,")
-    marker = "    // A constant fill has no ramp to band; dither only where the shadow ramp is visible."
-    return replace(src, marker, """    // A split canvas expects sRGB(straight) * alpha. Its sRGB target
-    // encodes after blending, so invert the transfer on that product.
-    // The black shadow contributes opacity but no tint. Include fractional
-    // rounded and clip coverage once, even at the edge of an opaque panel.
-    if (u.split_frost != 0u && (q.flags & 20u) == 20u && quad_col.a > 0.0005 &&
-        quad_col.a * clip_cov < 1.0 && max_rad > 0.0 && f16x4(q.border).w > 0.0) {
-        let c = clamp(quad_col.rgb / quad_col.a, vec3f(0.0), vec3f(1.0));
-        let p = vec3f(txb_srgb_encode(c.r), txb_srgb_encode(c.g), txb_srgb_encode(c.b))
-                * (quad_col.a * clip_cov);
-        return vec4f(txb_srgb_decode(p.r), txb_srgb_decode(p.g), txb_srgb_decode(p.b), out_col.a);
-    }
-""" + marker)
-
-
+# UPSTREAM(bloodheroui/web-frost-alpha): punch out detached interior overlay shadows inside translucent frosted panels.
 def web_frost_plane(src, replace):
-    # FrameUniforms is local to this WebGPU pass. Extend the private uniform
-    # without changing Wasm frame bytes or copying a full-size intermediate
-    # texture. Also punch out detached overlay drop shadows inside translucent
-    # rounded frosted panels (matching CSS box-shadow) before drawing the tint.
-    for old in ("allocate(STRIDE.uniforms, GPUBufferUsage.UNIFORM)", "new ArrayBuffer(STRIDE.uniforms)"):
-        src = replace(src, old, old.replace("STRIDE.uniforms", "STRIDE.uniforms + 16"))
-    src = replace(src, "    device.queue.writeBuffer(uniforms, 0, uniformBuf)\n", "")
+    # Blood 0.0.28 presentPipeline already resolves linear-premul to sRGB-premul.
+    # Only detached overlay drop shadows behind translucent rounded frosted panels
+    # need punching out (matching CSS box-shadow) before drawing the frosted tint.
     src = replace(src, """  const pipeline = await device.createRenderPipelineAsync({
     layout: 'auto',
     vertex: { module, entryPoint: 'quad_vs' },
-    fragment: { module, entryPoint: 'quad_fs', targets: [{ format, blend: { color: over, alpha: over } }] },
+    fragment: { module, entryPoint: 'quad_fs', targets: linearTargets },
   })""", """  const pipeline = await device.createRenderPipelineAsync({
     layout: 'auto',
     vertex: { module, entryPoint: 'quad_vs' },
-    fragment: { module, entryPoint: 'quad_fs', targets: [{ format, blend: { color: over, alpha: over } }] },
+    fragment: { module, entryPoint: 'quad_fs', targets: linearTargets },
   })
   const punch = { operation: 'add', srcFactor: 'zero', dstFactor: 'one-minus-src-alpha' }
   const frostPunchPipeline = await device.createRenderPipelineAsync({
     layout: 'auto',
     vertex: { module, entryPoint: 'quad_vs' },
-    fragment: { module, entryPoint: 'vibrancy_fs', targets: [{ format, blend: { color: punch, alpha: punch } }] },
+    fragment: { module, entryPoint: 'vibrancy_fs', targets: [{ format: linearFormat, blend: { color: punch, alpha: punch } }] },
   })""")
     src = replace(src, "  let group = bind()", """  let group = bind()
   const bindPunch = () => device.createBindGroup({
@@ -127,6 +105,7 @@ def web_frost_plane(src, replace):
       { binding: BINDING.uniforms, resource: { buffer: uniforms } },
       { binding: BINDING.quads, resource: { buffer: storage } },
       { binding: BINDING.clips, resource: { buffer: clips } },
+      { binding: BINDING.targetPx, resource: { buffer: targetPx } },
     ],
   })
   let punchGroup = bindPunch()""")
@@ -216,14 +195,8 @@ def web_frost_plane(src, replace):
             queue('quad', qStart, qn)
           }
         }""")
-    src = replace(src, "  return { prepare, encodeLayers, submitLayers, frost, destroy }", """  const publishFrame = splitFrost => {
-    uniformU32[4] = splitFrost ? 1 : 0
-    device.queue.writeBuffer(uniforms, 0, uniformBuf)
-  }
-  return { prepare, publishFrame, encodeLayers, submitLayers, frost, destroy }""")
     src = replace(src, "        const split = !!(wantSplit && activeOvGpu)", """        const split = !!(wantSplit && activeOvGpu)
-        ovLayer.qPunch = split && showShapes ? frostPunchSlots : null
-        passApi.publishFrame(split && showShapes && part.localFrost?.length)""")
+        ovLayer.qPunch = split && showShapes ? frostPunchSlots : null""")
     src = replace(src,
                   "function createQuadPainter(ctx, frame, data, fbClipCount, field, pointerFocus, scale) {",
                   "function createQuadPainter(ctx, frame, data, fbClipCount, field, pointerFocus, scale, splitFrost = false) {")
@@ -307,10 +280,10 @@ def render(cache, src, replace):
     const band = styleBits & 0xff
     const tracking = (styleBits >>> 8) & 511
     const em = (tracking <= 256 ? tracking : 256 + 3 * (tracking - 256)) / 4096""")
-    src = replace(src, "      size: (sizeMilli / 16) * runScale,",
-                  """      size: (sizeMilli / 16) * runScale,
+    src = replace(src, "      size: (sizeMilli / 64) * runScale,",
+                  """      size: (sizeMilli / 64) * runScale,
       tabularDigits: !!(styleBits & 0x20000),
-      letterSpacing: em * (sizeMilli / 16) * runScale * (styleBits & 0x40000 ? -1 : 1),""")
+      letterSpacing: em * (sizeMilli / 64) * runScale * (styleBits & 0x40000 ? -1 : 1),""")
     src = replace(src, "import { makeTextAtlas, paintLines }", "import { makeTextAtlas }")
     src = 'import { paintParagraph } from "./text.js";\nimport { faceStack } from "./themes.js";\n' + src
     src = replace(src, "paintLines(ink, r, tx, by, scale)", "paintParagraph(ink, r, tx, by, scale)")
@@ -356,7 +329,7 @@ def window(cache, src, replace):
     src = adapter(cache)["adapt_window"](src)
     a = src.index("    studio() {")
     b = src.index("    edit(now, id, command,", a)
-    if "e.bloodhero_configure" not in src[a:b] or "e.bloodhero_studio" not in src[a:b]:
+    if "e.poraui_configure" not in src[a:b] or "e.poraui_studio" not in src[a:b]:
         raise ValueError("Unexpected gallery window ABI")
     src = replace(src, src[a:b], "")
     return src
@@ -378,7 +351,7 @@ def host(cache, src, replace):
     last = "    if (opts.initial && !ui.configure(opts.initial)) throw Error('Unsupported gallery configuration')"
     a, b = src.index(first), src.index(last) + len(last)
     if a >= b or "teardown.captureBatch" not in src[a:b]:
-        raise ValueError("Unexpected BloodHeroUI gallery entry points")
+        raise ValueError("Unexpected PoraUI gallery entry points")
     src = replace(src, src[a:b], "")
     src = replace(src, "import { load, renderer, create2d }", "import { load, renderer }")
     src = replace(src, """    listen(window, 'keydown', e => {
@@ -391,7 +364,7 @@ def host(cache, src, replace):
     return replace(src, "14px BloodInter,system-ui,sans-serif", "14px Geist,system-ui,sans-serif")
 
 
-FRAME_HASH = "509c8af8c86047a06373a1231163cb3f1b397befe678bf6d065e4b1b2baf31eb"
+FRAME_HASH = "bbe5391fc2cae41e2134f9ed5477173f88776cd6a89bb642b084d82ab2b5852d"
 FRAME_PATH = ROOT / "packages/app_web/frame_generated.blood"
 
 
@@ -399,12 +372,12 @@ FRAME_PATH = ROOT / "packages/app_web/frame_generated.blood"
 def frame_source(raw):
     """Specialize the upstream ui.web frame adapter for the application model.
 
-    ui.web 0.0.25 fixes the font to OutlineText in its public step API and
+    ui.web 0.0.28 fixes the font to OutlineText in its public step API and
     keeps finish_step private. Use the same event / projection specialization
-    as the matching HeroUI release, without a second layout or frame timer.
+    as the matching PoraUI release, without a second layout or frame timer.
     """
     if hashlib.sha256(raw).hexdigest() != FRAME_HASH:
-        raise ValueError("Review BloodHeroUI gallery/web.blood before upgrading")
+        raise ValueError("Review PoraUI bindings/blood/gallery/web.blood before upgrading")
     src = raw.decode("utf8")
     first = src[src.index("priv struct State {"):src.index("priv fn font_set_lines")]
     first = first.replace("    reduced: bool = false\n", "")
@@ -414,15 +387,15 @@ def frame_source(raw):
         raise ValueError("Expected a single scene step in the frame adapter")
     policy_start = src.index("/// Read focus RGB, preset index and appearance")
     policy = src[policy_start:src.index("@derive(std.Json)", policy_start)]
-    if policy.count("@export(") != 2 or "bloodhero_interaction" not in policy:
+    if policy.count("@export(") != 2 or "poraui_interaction" not in policy:
         raise ValueError("Unexpected browser theme and interaction exports")
     body = (first + frame + policy).replace("<Msg>", "<ui_app.Msg>").replace("InterText {}", "s.model.metrics")
     step="    let frame_kind = s.surface.win.step("
     if body.count(step)!=1:
         raise ValueError("Missing or repeated browser scene step")
     body=body.replace(step,"    ui_app.prepare_frame(mut s.model,mut s.surface.win)\n"+step)
-    return """// Derived from Blood 0.0.25 tools/ui-preview/frame.blood. MIT, Copyright (c) 2026 Anomaly.
-// BloodHeroUI gallery/web.blood, Copyright 2026 BloodHeroUI contributors, Apache-2.0.
+    return """// Derived from Blood 0.0.28 tools/ui-preview/frame.blood. MIT, Copyright (c) 2026 Anomaly.
+// PoraUI bindings/blood/gallery/web.blood, Copyright 2026 PoraUI contributors, Apache-2.0.
 // Generated by scripts/hero_runtime.py. Changes specialize the model and text measurement
 // and omit gallery setup, capture and examples. Edit the generator instead.
 namespace app_web
@@ -431,7 +404,7 @@ namespace app_web
 
 
 def verify_frame(cache, write=False):
-    expected = frame_source(read(cache, "gallery/web.blood"))
+    expected = frame_source(read(cache, "bindings/blood/gallery/web.blood"))
     if write:
         FRAME_PATH.write_text(expected)
     elif not FRAME_PATH.is_file() or FRAME_PATH.read_text() != expected:

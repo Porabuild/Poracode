@@ -1,4 +1,4 @@
-"""Check the code and asset boundary for the pinned BloodHeroUI runtime."""
+"""Check the code and asset boundary for the pinned PoraUI runtime."""
 import sys
 import unittest
 from pathlib import Path
@@ -15,7 +15,7 @@ class RuntimeTest(unittest.TestCase):
         current = hero.revision()
         self.assertEqual(lock.count(current), 5)
         for broken in (lock.replace(current, "0" * 40, 1),
-                       lock.replace('name: "hero.scene"', 'name: "different"')):
+                       lock.replace('name: "poraui.scene"', 'name: "different"')):
             with patch.object(Path, "read_text", return_value=broken), self.assertRaises(ValueError):
                 hero.revision()
 
@@ -25,7 +25,7 @@ class RuntimeTest(unittest.TestCase):
                 hero.adapter(Path("untrusted"))
 
     def test_untrusted_triangle_adapter_is_rejected_before_it_can_run(self):
-        main = hero.read(build.CACHE, "scripts/build_wasm.py")
+        main = hero.read(build.CACHE, "bindings/blood/scripts/build_wasm.py")
         with patch.object(hero, "read", side_effect=[main, b"raise AssertionError()"]):
             with self.assertRaisesRegex(ValueError, "triangle adapter changed"):
                 hero.adapter(Path("malformed-triangles"))
@@ -35,30 +35,27 @@ class RuntimeTest(unittest.TestCase):
         frame = hero.FRAME_PATH.read_text()
         self.assertEqual(frame.count(".win.step("), 1)
         self.assertIn("s.model.metrics)", frame)
-        self.assertIn("bloodhero_interaction", frame)
+        self.assertIn("poraui_interaction", frame)
         self.assertIn("s.last_header", frame)
         self.assertIn("s.has_frame && !s.dirty", frame)
-        with self.assertRaisesRegex(ValueError, "Review BloodHeroUI"):
+        with self.assertRaisesRegex(ValueError, "Review PoraUI"):
             hero.frame_source(b"unexpected change")
 
-    def test_only_split_frost_uses_premultiplied_display_ink(self):
+    def test_only_split_frost_punches_interior_shadow_and_uses_present_pipeline(self):
         shader = build.web_shader()
         render = build.runtime("render.js")
-        self.assertIn("split_frost: u32", shader)
-        self.assertEqual(shader.count("u.split_frost != 0u"), 1)
-        self.assertIn("(q.flags & 20u) == 20u", shader)
-        self.assertIn("quad_col.a * clip_cov", shader)
-        self.assertIn("txb_srgb_decode(p.r)", shader)
-        self.assertEqual(render.count("device.queue.writeBuffer(uniforms, 0, uniformBuf)"), 1)
-        self.assertEqual(render.count("passApi.publishFrame("), 1)
-        self.assertIn("passApi.publishFrame(split && showShapes && part.localFrost?.length)", render)
-        self.assertEqual(render.count("STRIDE.uniforms + 16"), 2)
+        window = build.runtime("window.js")
+        self.assertNotIn("split_frost", shader)
+        self.assertIn("presentPipeline", render)
+        self.assertIn("const linearFormat = presentFormat + '-srgb'", render)
         self.assertIn("const frostPunchPipeline = await device.createRenderPipelineAsync(", render)
         self.assertIn("entryPoint: 'vibrancy_fs'", render)
+        self.assertIn("format: linearFormat, blend: { color: punch, alpha: punch }", render)
         self.assertIn("ovLayer.qPunch = split && showShapes ? frostPunchSlots : null", render)
         self.assertIn("ctx.globalCompositeOperation = 'destination-out'", render)
-        with self.assertRaisesRegex(ValueError, "ABI changed"):
-            hero.web_frost_shader("unrecognized shader", build.replace)
+        self.assertIn("callExport(() => v(...args))", window)
+        self.assertIn("bridge(portExports,", window)
+        self.assertIn("editMenuPort(portExports,", window)
 
     def test_desktop_and_browser_ship_the_reviewed_runtime(self):
         root = hero.ROOT.parent / "dist"
@@ -67,11 +64,11 @@ class RuntimeTest(unittest.TestCase):
         web = (root / "web-blood" / script).parent
         for stage in (root / "desktop-blood", web):
             for name in ("NOTICE", "LICENSE"):
-                self.assertEqual((stage / f"BLOODHEROUI-{name}.txt").read_bytes(),
+                self.assertEqual((stage / f"PORAUI-{name}.txt").read_bytes(),
                                  hero.read(build.CACHE, name))
         for filename in ("frost.js", "atlas.js", "triangles.js"):
             self.assertEqual((web / filename).read_bytes(),
-                             hero.read(build.CACHE, f"gallery/browser/{filename}"))
+                             hero.read(build.CACHE, f"bindings/blood/gallery/browser/{filename}"))
         for filename in ("host.js", "window.js", "render.js"):
             self.assertEqual((web / filename).read_text(), build.runtime(filename))
         host = (web / "host.js").read_text()
@@ -79,10 +76,10 @@ class RuntimeTest(unittest.TestCase):
         self.assertIn("compileSurfaceModule(",host)
         self.assertIn("updateCursor(frame)",host)
         self.assertIn("frameSeq === lastFrameSeq && e.memory.buffer === lastMemBuf",window)
-        self.assertIn("e.bloodhero_interaction(",window)
+        self.assertIn("callExport(() => e.poraui_interaction(",window)
         self.assertNotIn("paintTile(",host)
-        self.assertNotIn("bloodhero_studio",window)
-        self.assertNotIn("bloodhero_configure",window)
+        self.assertNotIn("poraui_studio",window)
+        self.assertNotIn("poraui_configure",window)
         self.assertNotIn("ui.studio(", host)
         self.assertNotIn("ui.configure(", host)
         self.assertNotIn("BloodInter", host)

@@ -59,25 +59,25 @@ def fingerprint():
 # UPSTREAM(bloodheroui/capture-fonts): capture_fonts adds window face registration to an isolated capture build only.
 def capture_fonts(root):
     """Apply the proposed optional font binding only to a private fixture."""
-    # Blood owns the whole hero.* namespace at one source origin. Use one
+    # Blood owns the whole poraui.* namespace at one source origin. Use one
     # disposable, lock-pinned source family rather than mixing origins.
-    for name in ("hero", "hero.core", "hero.theme", "hero.scene", "hero.capture"):
+    for name in ("poraui", "poraui.core", "poraui.theme", "poraui.scene", "poraui.capture"):
         module = build.package(name)
-        target = root / "packages" / ("headless" if name == "hero.capture" else name)
+        target = root / "packages" / ("headless" if name == "poraui.capture" else name)
         shutil.copytree(module, target, copy_function=shutil.copyfile)
     source = ROOT / "upstream/bloodheroui/010-capture-fonts.patch"
     subprocess.run(["git", "apply", "--whitespace=error", "--directory", str(root.relative_to(REPO)),
                     str(source)], cwd=REPO, check=True)
     for manifest in root.rglob("package.blood"):
         data = manifest.read_text()
-        local = re.sub(r'(Dep \{ name: "hero(?:\.\w+)?"), source: \.Git \{[^}]*\}', r'\1', data)
+        local = re.sub(r'(Dep \{ name: "poraui(?:\.\w+)?"), source: \.Git \{[^}]*\}', r'\1', data)
         if local != data:
             manifest.write_text(local)
     lock = root / "package.lock"
     raw = lock.read_text()
-    local, count = re.subn(r'    LockedDep \{\n      name: "hero(?:\.\w+)?"\n[^}]+    \}\n', "", raw)
+    local, count = re.subn(r'    LockedDep \{\n      name: "poraui(?:\.\w+)?"\n[^}]+    \}\n', "", raw)
     if count != 5:
-        raise RuntimeError("Review updated HeroUI package membership")
+        raise RuntimeError("Review updated PoraUI package membership")
     lock.write_text(local)
     shell = root / "packages/shell_desktop"
     controls = shell / "control_tree.blood"
@@ -89,8 +89,8 @@ def capture_fonts(root):
     capture = shell / "capture.blood"
     content = build.replace(capture.read_text(), "needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio }",
                             "needs { ui.WindowHost, Installation, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio }")
-    capture.write_text(build.replace(content, "        let options = hero.capture.Options {", """        copy.appearance_ui.faces=BUNDLED_FACES
-        let options = hero.capture.Options {
+    capture.write_text(build.replace(content, "        let options = poraui.capture.Options {", """        copy.appearance_ui.faces=BUNDLED_FACES
+        let options = poraui.capture.Options {
             faces:capture_faces(install_dir()?)"""))
 
 

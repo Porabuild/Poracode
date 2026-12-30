@@ -23,11 +23,14 @@ function withBuffers(bytes, size, run) {
   const n = bytes.length + size;
   const ptr = api.blood_alloc(n, 16) >>> 0;
   assert.ok(ptr);
+  let trapped = true;
   try {
     new Uint8Array(api.memory.buffer, ptr, bytes.length).set(bytes);
-    return run(ptr, ptr + bytes.length);
+    const result = run(ptr, ptr + bytes.length);
+    trapped = false;
+    return result;
   } finally {
-    api.blood_free(ptr, n);
+    if (!trapped) api.blood_free(ptr, n);
   }
 }
 function decode(matrix) {

@@ -185,7 +185,7 @@ test "isolated kit routes only current textarea revisions to its typed form owne
     assert model.kit_open(KitSpec {scene:"kit-inputs"},1280.0)
     let id=poraui.scene.id("kit/inputs/form/description/field")
     let edit=ui.FieldChange {operation:.Type,text:"Привіт 👏\nline 2",basis:.Some(model.kit.area.revision()),
-        selection:ui.FieldSelection {anchor:0,caret:0}}
+        selection:ui.doc.Selection {anchor:0,caret:0}}
     assert !model.edit_document(id.child("wrong"),edit)
     assert model.edit_document(id,edit) && model.kit.area.value()==edit.text
     assert !model.edit_document(id,edit)

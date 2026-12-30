@@ -13,8 +13,7 @@ def window(source, replace):
         secondary: field && !!(reserved & 1024),
         placeholder: placeholder ? decoder.decode(new Uint8Array(buffer, planes.text.ptr + vat, vlen)) : '',
         value: placeholder ? '' : decoder.decode(new Uint8Array(buffer, planes.names.ptr + vat, vlen)),""")
-    source = replace(source, "    get dead() { return dead },", """
-    editMenu: editMenuPort(e, handle, guard, (size) => {
+    source = replace(source, "    get dead() { return dead },", """    editMenu: editMenuPort(portExports, handle, guard, (size) => {
       ensurePlane(planes.input, size)
       return planes.input.ptr
     }),
@@ -82,13 +81,14 @@ def host(source, replace):
     # UPSTREAM(blood/web-multiline): host keeps private answers in password controls while the editor owns the document.
     source = replace(source, "const multiline = input && c.multiline", "const multiline = input && c.multiline && !c.privateAnswer")
     # UPSTREAM(blood/web-hit-clip): host applies the clip to the current field without changing its layout.
-    source = replace(source, "          b.placeholder = c.name", """
-          const hitClip=fieldHitClip(c,frame.controls,ROLE.button,vx)
+    source = replace(source, """          const placeholder = readOnly ? '' : (c.name ?? '')
+          if (b.placeholder !== placeholder) b.placeholder = placeholder""", """          const hitClip=fieldHitClip(c,frame.controls,ROLE.button,vx)
           if (b._fieldHitClip !== hitClip) { b.style.clipPath=hitClip; b._fieldHitClip=hitClip }
           b.toggleAttribute('data-search-hint', !c.multiline && !!c.placeholder)
-          b.placeholder = c.commit && !document.documentElement.hasAttribute('data-compact-layout')
+          const placeholder = readOnly ? '' : (c.commit && !document.documentElement.hasAttribute('data-compact-layout')
             ? c.name + (/Mac|iPhone|iPad/.test(navigator.platform) ? ' (⌘⏎)' : ' (Ctrl+Enter)')
-            : c.placeholder || c.name""")
+            : c.placeholder || c.name || '')
+          if (b.placeholder !== placeholder) b.placeholder = placeholder""")
     # UPSTREAM(blood/web-semantic-roles): host restores typed group, tab, slider and option semantics.
     source = replace(source, "        const desc = isPlainButton", """
         if(c.expandable || c.familyInput)b.ariaExpanded=String(!!(c.flags & A11Y_FLAG.expanded))
@@ -208,9 +208,11 @@ def host(source, replace):
     # the new range. Synchronous focus would write the previous caret back
     # over it. Read the final UTF-16 range and commit it against the same node.
     source = replace(source, """      action(focus, id)
-      if (input && !b.readOnly) {
+      if (input && !destroyed && nodes.get(id) === b && !b.readOnly && !b.isComposing?.()) {
         const end = encoder.encode(b.value).length
-        commit(id, EDIT_OP.select, end, end, '', b.syncEditor.rev())
+        const selectAll = (!pointerMode || postBlur)
+          && (fromTab || (preSelectedAll && b.value === preValue))
+        commit(id, EDIT_OP.select, selectAll ? 0 : end, end, '', b.syncEditor.rev())
       }""", """      if (!input || b.readOnly) { action(focus, id); return }
       queueMicrotask(() => {
         if (destroyed || nodes.get(id) !== b || document.activeElement !== b ||
@@ -228,22 +230,35 @@ def host(source, replace):
           if (field && !field.disabled && !access.inert) field.focus({preventScroll:true})
           return
         }
-        if (nodes.get(id) === b && document.activeElement === b)
-          commit(id, EDIT_OP.select, back ? z : a, back ? a : z, '', b.syncEditor.rev())
+        if (nodes.get(id) === b && document.activeElement === b) {
+          const end = encoder.encode(b.value).length
+          const selectAll = (!pointerMode || postBlur)
+            && (fromTab || (preSelectedAll && b.value === preValue))
+          const anchor = selectAll && a === z ? 0 : (back ? z : a)
+          const caret = selectAll && a === z ? end : (back ? a : z)
+          commit(id, EDIT_OP.select, anchor, caret, '', b.syncEditor.rev())
+        }
       })""")
-    source = replace(source, "      if (e.target.isComposing?.()) return", """
-      const field = e.target
-      if (field.isComposing?.() || e.keyCode === 229) return
-      if (e.key === 'Enter' && field.hasAttribute('data-request') &&
+    source = replace(source, """      if (isNodeComposing(e.target) || e.keyCode === 229) {
+        noteTab(false)
+        return
+      }""", """      const field = e.target
+      if (isNodeComposing(field) || e.keyCode === 229) {
+        noteTab(false)
+        return
+      }
+      if (e.key === 'Enter' && field.hasAttribute?.('data-request') &&
           document.activeElement === field && nodes.get(lastFocus) === field &&
           !field.disabled && !field.readOnly && (!e.shiftKey || field.type === 'password')) {
+        noteTab(false)
         e.preventDefault()
         if (!e.repeat && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) send(ev.key, 0, 13)
         return
       }
       if (e.key === 'Enter' && !e.shiftKey && !document.documentElement.hasAttribute('data-compact-layout') &&
-          field.tagName === 'TEXTAREA' && field.hasAttribute('data-composer') &&
+          field.tagName === 'TEXTAREA' && field.hasAttribute?.('data-composer') &&
           document.activeElement === field && nodes.get(lastFocus) === field && !field.disabled && !field.readOnly) {
+        noteTab(false)
         e.preventDefault()
         if (!e.repeat) send(ev.key, 0, 13)
         return

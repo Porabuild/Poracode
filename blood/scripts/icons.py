@@ -17,8 +17,8 @@ import hero_runtime
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "packages/ui_app/glyphs.blood"
 CATALOG = ROOT / "packages/protocol/project_icons_generated.blood"
-COMPILER = "scripts/sync_lucide.py"
-SOURCE_SHA = "c4e28a3a5646518087d7c2a3af91d05767d51984008595dcdf05ed426ed47c93"
+COMPILER = "bindings/blood/scripts/sync_lucide.py"
+SOURCE_SHA = "2586582d296f801d908e78b3595b09782bb0cfefee1ed40fb74acd2edf710324"
 # Native workflow glyph and smooth quadratic reference used by the shared icon strip.
 RETAIN = ("ShieldPlus", "Waves")
 
@@ -32,7 +32,7 @@ def pinned(checkout, path):
             common = subprocess.check_output(
                 ["git", "-C", ROOT, "rev-parse", "--path-format=absolute", "--git-common-dir"],
                 text=True).strip()
-            checkout = Path(common).parent.parent / "BloodHeroUI"
+            checkout = Path(common).parent.parent / "PoraUI"
             if not (checkout / ".git").exists():
                 raise
     return subprocess.check_output(["git", "--no-replace-objects", "-C", checkout, "show",
@@ -42,12 +42,12 @@ def pinned(checkout, path):
 def load_compiler(checkout=None):
     original = pinned(checkout, COMPILER)
     if hashlib.sha256(original).hexdigest() != SOURCE_SHA:
-        raise ValueError("Review the pinned BloodHeroUI SVG compiler before regenerating")
+        raise ValueError("Review the pinned PoraUI SVG compiler before regenerating")
     # UPSTREAM(bloodheroui/smooth-quadratic): compile Flame and Waves with the reviewed T/t extension in a temporary directory.
     patch = ROOT / "upstream/bloodheroui/018-smooth-quadratic.patch"
     with tempfile.TemporaryDirectory(prefix="blood-lucide-") as home:
-        target = Path(home) / COMPILER
-        target.parent.mkdir()
+        target = Path(home) / "scripts/sync_lucide.py"
+        target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(original)
         subprocess.run(["git", "apply", "--whitespace=error", str(patch)], cwd=home, check=True)
         functions = {"__file__": str(target), "__name__": "lucide"}
@@ -56,11 +56,11 @@ def load_compiler(checkout=None):
 
 
 def inventory(checkout=None):
-    hero = pinned(checkout, "packages/theme/icons.blood").decode()
+    hero = pinned(checkout, "bindings/blood/packages/theme/icons.blood").decode()
     streams = dict(re.findall(r'^\s*\.(\w+) => emit\(r#"(.*?)"#\)', hero, re.M))
     count = re.search(r"pub const ICON_COUNT: u64 = (\d+)", hero)
     if not count or len(streams) != int(count[1]):
-        raise ValueError("Review BloodHeroUI's icon table format")
+        raise ValueError("Review PoraUI's icon table format")
     data = json.loads(subprocess.check_output(
         ["node", str(ROOT / "scripts/lucide-index.mjs")],
         input=json.dumps([*streams, *RETAIN]).encode(), cwd=ROOT.parent))
@@ -130,7 +130,7 @@ def source(data, custom, symbols, projects, overrides):
         f"pub const PROJECT_GLYPH_COUNT:u64={len(projects)}",
         f"pub const IMPORTED_ICON_COUNT:u64={len(data['requested'])}", "",
         "@derive(Copy, Eq)",
-        "pub enum Lucide { Builtin {icon:hero.theme.IconName}, Extra {icon:Glyph} }", "",
+        "pub enum Lucide { Builtin {icon:poraui.theme.IconName}, Extra {icon:Glyph} }", "",
         "/// Resolve exported control names and their aliases. Use project_glyph for stored project marks.",
         "pub fn Lucide.parse(name:str) -> Option<Lucide> {", "    match name {",
     ]
@@ -151,7 +151,7 @@ def source(data, custom, symbols, projects, overrides):
             lines.append(f'        .{record["name"]}=>r#"{record["svg"]}"#')
     lines.extend(['        _=>""',"    }","}",""])
     lines.extend(["/// Resolve an updated geometry only if the installed kit has an older drawing.",
-                  "fn glyph_update(icon:hero.theme.IconName) -> Option<Glyph> {", "    match icon {"])
+                  "fn glyph_update(icon:poraui.theme.IconName) -> Option<Glyph> {", "    match icon {"])
     for name in sorted(overrides):
         lines.append("        ." + name + "=>.Some(." + name + ")")
     lines.extend(["        _=>.None", "    }", "}", "",
@@ -164,7 +164,7 @@ def source(data, custom, symbols, projects, overrides):
         lines.append(f'        .{name}=>emit(r#"{path}"#)')
     lines.extend(["    }", "}", "",
                   "/// Stroke widths are in the authored 24-unit Lucide view box.",
-                  "pub fn glyph(mut v:ui.View<Msg>,key:str,symbol:Glyph,side:f32,tint:hero.core.RgbaColor,stroke_width:f32=2.0) {",
+                  "pub fn glyph(mut v:ui.View<Msg>,key:str,symbol:Glyph,side:f32,tint:poraui.core.RgbaColor,stroke_width:f32=2.0) {",
                   '    draw_lucide(mut v,key,.Extra(symbol),side,tint,"",stroke_width)', "}", ""])
     return "\n".join(lines)
 

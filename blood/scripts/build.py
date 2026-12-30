@@ -41,8 +41,7 @@ def replace(source, old, new):
 
 
 def web_shader():
-    shader = (package("ui") / "linux/shaders.wgsl.inc").read_text()
-    return hero_runtime.web_frost_shader(shader, replace)
+    return (package("ui") / "linux/shaders.wgsl.inc").read_text()
 
 
 # UPSTREAM(bloodheroui/gallery-runtime): runtime wires the application port and teardown into the adapted web host.
@@ -54,8 +53,13 @@ def runtime(name):
     if name == "window.js":
         src = web_controls.window(hero_runtime.window(CACHE, src, replace), replace)
         src = 'import { bridge } from "./transport.js";\n' + src
-        src = replace(src, "    get dead() { return dead },", """
-    port: bridge(e, handle, guard, (size) => {
+        src = replace(src, "  return {\n    editMenu:", """  const portExports = { get memory() { return e.memory } }
+  for (const [k, v] of Object.entries(e)) {
+    if (typeof v === 'function') portExports[k] = (...args) => callExport(() => v(...args))
+  }
+  return {
+    editMenu:""")
+        src = replace(src, "    get dead() { return dead },", """    port: bridge(portExports, handle, guard, (size) => {
       ensurePlane(planes.input, size)
       return planes.input.ptr
     }),

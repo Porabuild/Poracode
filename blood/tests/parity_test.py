@@ -17,25 +17,25 @@ class InventoryTest(unittest.TestCase):
         cls.inventory = {row["id"]:row for row in cls.features["features"]}
 
     def test_css_token_boundary(self):
-        for literal in ["hero.core.rgba32(0x121217FF)", "0xFFFFFF00u32", '"#abcdef"',
-                        "hero.core.oklch(0.6,0.2,45.0)", "ui.Color.srgb(42,43,44,1.0)"]:
+        for literal in ["poraui.core.rgba32(0x121217FF)", "0xFFFFFF00u32", '"#abcdef"',
+                        "poraui.core.oklch(0.6,0.2,45.0)", "ui.Color.srgb(42,43,44,1.0)"]:
             for name in ["controls.blood", "view.blood"]:
                 self.assertEqual(len(list(parity.audit_ui_tokens(name, literal, name))), 1)
-        self.assertEqual(list(parity.audit_ui_tokens("controls.blood", "hero.core.rgba32(p.surface)", "controls")), [])
-        self.assertEqual(len(list(parity.audit_ui_tokens("view.blood", "hero.button(mut v,", "view"))), 1)
+        self.assertEqual(list(parity.audit_ui_tokens("controls.blood", "poraui.core.rgba32(p.surface)", "controls")), [])
+        self.assertEqual(len(list(parity.audit_ui_tokens("view.blood", "poraui.button(mut v,", "view"))), 1)
         self.assertEqual(list(parity.audit_ui_tokens("view.blood", "app_button(s,mut v,", "view")), [])
-        self.assertEqual(list(parity.audit_ui_tokens("button_controls.blood", "hero.pressable(mut v,", "buttons")), [])
+        self.assertEqual(list(parity.audit_ui_tokens("button_controls.blood", "poraui.pressable(mut v,", "buttons")), [])
         # An adapter module may only wrap the primitives it owns.
-        self.assertEqual(len(list(parity.audit_ui_tokens("controls.blood", "hero.pressable(mut v,", "controls"))), 1)
-        self.assertEqual(len(list(parity.audit_ui_tokens("icon_controls.blood", "hero.switch(mut v,", "icons"))), 1)
+        self.assertEqual(len(list(parity.audit_ui_tokens("controls.blood", "poraui.pressable(mut v,", "controls"))), 1)
+        self.assertEqual(len(list(parity.audit_ui_tokens("icon_controls.blood", "poraui.switch(mut v,", "icons"))), 1)
         for control in ("input", "search_field", "checkbox", "switch", "select",
-                        "hero_icon", "hero_icon_rotated", "paint_icon"):
-            source = f"hero.{control}(mut v,"
+                        "pora_icon", "pora_icon_rotated", "paint_icon", "paint_icon_rotated"):
+            source = f"poraui.{control}(mut v,"
             self.assertEqual(len(list(parity.audit_ui_tokens("view.blood", source, "view"))), 1)
             owner = "icon_controls.blood" if "icon" in control else "field_controls.blood"
             self.assertEqual(list(parity.audit_ui_tokens(owner, source, owner)), [])
         for kind in ("popover","hover_card","modal","alert_dialog","drawer"):
-            call=f"hero.{kind}(mut v,"
+            call=f"poraui.{kind}(mut v,"
             self.assertEqual(len(list(parity.audit_ui_tokens("view.blood",call,"view"))),1)
             for owner in ("panels.blood","modals.blood"):
                 self.assertEqual(list(parity.audit_ui_tokens(owner,call,owner)),[])

@@ -120,13 +120,13 @@ def sources(reference, translations):
 
 THEME_LITERAL = re.compile(
     r"(?i)\b0x[\da-f_]{6,8}(?:u32)?\b|#[\da-f]{3,8}\b|\boklcha?\s*\("
-    r"|\b(?:ui\.Color\.srgb|hero\.core\.rgba32|protocol\.rgb)\s*\(\s*\d"
+    r"|\b(?:ui\.Color\.srgb|(?:poraui|hero)\.core\.rgba32|protocol\.rgb)\s*\(\s*\d"
 )
-# Each HeroUI primitive has one adapter module. Pages draw through those.
+# Each PoraUI primitive has one adapter module. Pages draw through those.
 ADAPTERS = (
     ({"panels.blood", "modals.blood"}, r"popover|hover_card|modal|alert_dialog|drawer",
      "raw overlay in {}, use the shared panel adapters"),
-    ({"icon_controls.blood"}, r"hero_icon(?:_rotated)?|paint_icon",
+    ({"icon_controls.blood"}, r"(?:pora|hero)_icon(?:_rotated)?|paint_icon(?:_rotated)?",
      "raw icon in {}, use draw_icon or draw_lucide for current geometry and stroke alpha"),
     ({"button_controls.blood"}, r"button|pressable",
      "raw button in {}, use the shared app_button adapter"),
@@ -153,7 +153,7 @@ def audit_ui_tokens(name, code, label):
         if THEME_LITERAL.search(shown):
             yield f"hand-set theme color in {label}:{line}, use the generated CSS role"
         for names, calls, message in ADAPTERS:
-            if name not in names and re.search(rf"\bhero\.(?:{calls})\s*\(", shown):
+            if name not in names and re.search(rf"\b(?:poraui|hero)\.(?:{calls})\s*\(", shown):
                 yield message.format(f"{label}:{line}")
         if re.search(r"UPSTREAM\(bloodheroui/", text) and name not in HERO_ADAPTERS:
             yield f"move the HeroUI workaround at {label}:{line} to a shared adapter"

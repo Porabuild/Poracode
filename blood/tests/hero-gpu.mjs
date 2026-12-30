@@ -21,7 +21,7 @@ await openWeb(
       const draw = GPUQueue.prototype.submit;
       window.observed = { atlas: 0, passes: 0 };
       GPUQueue.prototype.copyExternalImageToTexture = function (...args) {
-        if (args[1]?.texture?.label === "BloodHeroUI system text") window.observed.atlas++;
+        if (args[1]?.texture?.label === "PoraUI system text") window.observed.atlas++;
         return raw.apply(this, args);
       };
       GPUQueue.prototype.submit = function (...args) {

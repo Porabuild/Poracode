@@ -21,7 +21,7 @@ class LibraryBoundaryTest(unittest.TestCase):
             directory = self.folder / layer
             directory.mkdir(parents=True)
             package = "poradiff" if layer == "core" else "poradiff.ui"
-            deps = ["diff"] if layer == "core" else ["poradiff", "ui", "hero"]
+            deps = ["diff"] if layer == "core" else ["poradiff", "ui", "poraui"]
             imports = ", ".join('Dep { name: "' + dep + '" }' for dep in deps)
             (directory / "package.blood").write_text(
                 f'Package {{\n name: "{package}"\n caps: []\n deps: [{imports}]\n}}\n'
@@ -55,7 +55,7 @@ class LibraryBoundaryTest(unittest.TestCase):
             for layer in ("core", "ui"):
                 self.mutate(f"{layer}/package.blood", "deps: [", f'deps: [Dep {{name:"{name}"}},',
                             "application dependency")
-        for dep in ("ui", "ui.kit", "hero", "hero.theme", "poraedit.ui"):
+        for dep in ("ui", "ui.kit", "poraui", "poraui.theme", "hero", "hero.theme", "poraedit.ui"):
             self.mutate("core/package.blood", '"diff"', f'"{dep}"', "presentation dependency")
         self.mutate("core/package.blood", "caps: []", "caps: [.Fs]", "capability-free")
         self.mutate("core/package.blood", "caps: []", 'caps: []\n c_sources: ["impl.c"]', "foreign import")
@@ -63,8 +63,8 @@ class LibraryBoundaryTest(unittest.TestCase):
         self.mutate("core/answer_tests.blood", "42", 'std.sys.Fs.size("sample")', "OS or foreign service")
 
     def test_widget_requires_its_own_core_and_both_ui_packages(self):
-        for dep in ("poradiff", "ui", "hero"):
-            self.mutate("ui/package.blood", f'"{dep}"', '"other"', "missing core, UI or HeroUI")
+        for dep in ("poradiff", "ui", "poraui"):
+            self.mutate("ui/package.blood", f'"{dep}"', '"other"', "missing core, UI or PoraUI")
 
     def test_public_docs_identity_and_real_assertions_are_required(self):
         self.mutate("README.md", "# Library", " ", "missing standalone documentation")

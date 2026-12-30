@@ -1,7 +1,7 @@
 Package {
     name: "app_web"
     caps: []
-    ffi: Ffi { symbols: ["open_surface", "close_surface", "step_surface", "edit_surface", "read_surface_*", "poracode_*", "bloodhero_theme", "bloodhero_interaction"] }
+    ffi: Ffi { symbols: ["open_surface", "close_surface", "step_surface", "edit_surface", "read_surface_*", "poracode_*", "poraui_theme", "poraui_interaction"] }
     deps: [
         Dep { name: "protocol" }
         Dep { name: "state", allow_ffi: true }
