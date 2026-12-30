@@ -3609,16 +3609,16 @@
         "saveHandoffContextFile",
         "writeImageFile"
       ],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["desktop-local-files-shell"]
     },
     {
       "id": "shell:src/main/attachments/localImageThumb.ts",
       "source": "src/main/attachments/localImageThumb.ts",
       "digest": "3eaeebced087147ae39b858f751c04e47ce513dd38cd3bedb4815240682bac17",
       "exports": ["createLocalImageThumb"],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["desktop-local-files-shell"]
     },
     {
       "id": "shell:src/main/backend/BackendHostClient.ts",
@@ -3688,8 +3688,8 @@
       "source": "src/main/backend/desktopOwnerAdmission.ts",
       "digest": "8ceea2e42a40379ecce4e71a1e3c03bbfcb1ab7a7e923d4cbc66f15e5573d4bf",
       "exports": ["acquireDesktopOwnerLeaseWithReprobe", "admitDesktopManagedOwner"],
-      "status": "partial",
-      "proofs": ["managed"]
+      "status": "verified",
+      "proofs": ["desktop-owner-admission", "managed"]
     },
     {
       "id": "shell:src/main/backend/desktopThreadTransferBroker.ts",
@@ -3716,8 +3716,8 @@
         "resolveNativeCredentialMode",
         "transformNativeCredentialKey"
       ],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["desktop-owner-admission"]
     },
     {
       "id": "shell:src/main/backend/standaloneAttach.ts",
@@ -4302,8 +4302,8 @@
       "source": "src/main/desktopAppAdmission.ts",
       "digest": "eceeaa1a9075c1afe2fd958fedcbdb000e5f65d6738abc13fb84f8ab777ed884",
       "exports": ["admitDesktopStartup"],
-      "status": "partial",
-      "proofs": ["managed"]
+      "status": "verified",
+      "proofs": ["desktop-owner-admission", "managed"]
     },
     {
       "id": "shell:src/main/desktopAppBackendHost.ts",
@@ -4579,8 +4579,8 @@
       "source": "src/main/keybindingsApply.ts",
       "digest": "202de03c20018ded311b1139f420b4d980fee4b2333c11812eee62bd57b2277e",
       "exports": ["applyKeybindingsWrite"],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["desktop-keybindings-apply"]
     },
     {
       "id": "shell:src/main/keybindingsFile.ts",
@@ -4635,8 +4635,8 @@
       "source": "src/main/osNotifications.ts",
       "digest": "910ff92da35e27898b8bed87219123968a1edb312e961c9bd8a4475ce3bcdef5",
       "exports": ["showOsNotification", "showUserNotificationFallback"],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["desktop-os-notifications"]
     },
     {
       "id": "shell:src/main/preload.ts",
@@ -4679,7 +4679,7 @@
         "QuickComposerShortcutUnavailableError",
         "resolveQuickComposerAccelerators"
       ],
-      "status": "partial",
+      "status": "verified",
       "proofs": ["desktop-quick-shortcut"]
     },
     {
@@ -4687,16 +4687,16 @@
       "source": "src/main/remote/loopbackCertificatePin.ts",
       "digest": "4fbf32db1b47bfdae087538eb3e4d2fcc50644ac35b4f37f53375fdd3c9e462f",
       "exports": ["installLoopbackCertificatePin", "isLoopbackCertificateHostname"],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["desktop-remote-pins"]
     },
     {
       "id": "shell:src/main/remote/managedLoopbackCertificatePin.ts",
       "source": "src/main/remote/managedLoopbackCertificatePin.ts",
       "digest": "7805519e76cff364f88c8b8cc6377aee89cc92fa8ddb25074b3864d67602f732",
       "exports": ["installManagedLoopbackCertificatePin"],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["desktop-remote-pins"]
     },
     {
       "id": "shell:src/main/remote/remoteCertificatePins.ts",
@@ -4711,8 +4711,8 @@
         "registerRemoteCertificatePin",
         "removeRemoteCertificatePin"
       ],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["desktop-remote-pins"]
     },
     {
       "id": "shell:src/main/remoteHttp/RemoteHttpBridgeSupervisor.ts",
@@ -4997,7 +4997,7 @@
         "resolveQuickComposerBounds",
         "showQuickComposerWindow"
       ],
-      "status": "partial",
+      "status": "verified",
       "proofs": ["desktop-quick-panel"]
     },
     {
@@ -5053,8 +5053,8 @@
         "QUICK_COMPOSER_SUBMIT_DISMISS_DELAY_MS",
         "QuickComposerLifecycle"
       ],
-      "status": "partial",
-      "proofs": ["desktop-quick-composer"]
+      "status": "verified",
+      "proofs": ["desktop-quick-composer", "desktop-quick-lifecycle"]
     },
     {
       "id": "shell:src/main/window/quitUiConceal.ts",
@@ -5345,7 +5345,7 @@
     {
       "id": "shortcut:quick-composer.toggle",
       "status": "verified",
-      "proofs": ["desktop-quick-shortcut", "desktop-quick-shortcut-command-partial"]
+      "proofs": ["desktop-quick-shortcut-command-partial"]
     },
     {
       "id": "shortcut:script.${action.id}.run",

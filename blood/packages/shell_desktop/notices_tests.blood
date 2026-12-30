@@ -67,3 +67,26 @@ test "dismissing a background notice opens nothing, and one without an OS servic
     let _=finished_thread(mut model)?
     assert model.notices.take_effect(model.connection).is_none()
 }
+
+test "focused window suppresses OS notification queuing while local notificationSound controls the sound flag" {
+    let model=provide {std.sys.Host} {ui_app.prepared_composer_model(.Desktop,true)?}
+    model.notices.available=true
+    model.notices.focused=true
+    model.prefs.local="{\"notificationSound\":true}"
+    let _=finished_thread(mut model)?
+    // Focused window shows an in-app toast instead of queuing a desktop OS notification ticket.
+    assert !model.notices.foreground.is_empty()
+    let .Some(chime)=model.notices.take_effect(model.connection) else {assert false;return}
+    assert chime.id==0 && chime.sound
+
+    model.notices.focused=false
+    model.prefs.local="{\"notificationSound\":false}"
+    let _=finished_thread(mut model)?
+    let .Some(silent)=model.notices.take_effect(model.connection) else {assert false;return}
+    assert silent.id!=0 && !silent.sound
+
+    model.prefs.local="{\"notificationSound\":true}"
+    let _=finished_thread(mut model)?
+    let .Some(loud)=model.notices.take_effect(model.connection) else {assert false;return}
+    assert loud.id!=0 && loud.sound
+}

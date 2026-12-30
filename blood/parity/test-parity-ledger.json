@@ -397,9 +397,11 @@
         "keeps an unrelated thread directory moving while one save is deferred",
         "clears a failed save from the queue so a later save proceeds"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "6": ["desktop-local-files-shell"]
+      },
+      "verifiedCases": 1,
+      "status": "partial"
     },
     {
       "source": "src/main/attachments/localImageThumb.test.ts",
@@ -559,11 +561,14 @@
         "releases the lease when the data fence stays busy"
       ],
       "mapped": {
-        "1": ["managed"],
-        "3": ["managed"]
+        "1": ["managed", "desktop-owner-admission"],
+        "3": ["managed", "desktop-owner-admission"],
+        "2": ["desktop-owner-admission"],
+        "4": ["desktop-owner-admission"],
+        "5": ["desktop-owner-admission"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/main/backend/desktopThreadTransferBroker.test.ts",
@@ -1382,9 +1387,12 @@
         "recovers a hard-killed desktop owner through the lease and prepares the owned root",
         "still refuses stale evidence of a non-desktop owner"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-owner-admission"],
+        "2": ["desktop-owner-admission"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/main/desktopAppBackendHost.test.ts",
@@ -1717,9 +1725,12 @@
         "applies the incoming shortcuts before persisting the file",
         "rolls the shortcuts back to the on-disk file when the write fails"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-keybindings-apply"],
+        "2": ["desktop-keybindings-apply"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/main/keybindingsFile.test.ts",
@@ -1911,9 +1922,17 @@
         "returns false when showing the native notification fails",
         "forwards openThread and sound options to the OS notification"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-os-notifications"],
+        "3": ["desktop-os-notifications"],
+        "4": ["desktop-os-notifications"],
+        "8": ["desktop-os-notifications"],
+        "11": ["desktop-os-notifications"],
+        "12": ["desktop-os-notifications"],
+        "13": ["desktop-os-notifications"]
+      },
+      "verifiedCases": 7,
+      "status": "partial"
     },
     {
       "source": "src/main/preload.invokeProcedure.test.ts",
@@ -2007,8 +2026,8 @@
         "5": ["desktop-quick-shortcut"],
         "6": ["desktop-quick-shortcut"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/main/remote/loopbackCertificatePin.test.ts",
@@ -2031,9 +2050,13 @@
         "refuses a swapped leaf for the same endpoint even with a valid-looking bootstrap",
         "leaves a cleartext backend bootstrap unpinned"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-remote-pins"],
+        "2": ["desktop-remote-pins"],
+        "3": ["desktop-remote-pins"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/main/remote/managedLoopbackCertificatePin.test.ts",
@@ -2426,8 +2449,8 @@
         "4": ["desktop-quick-panel"],
         "5": ["desktop-quick-panel"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/main/window/deferredDevTools.test.ts",

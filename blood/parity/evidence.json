@@ -14000,7 +14000,7 @@
     ]
   },
   "desktop-quick-panel": {
-    "complete": false,
+    "complete": true,
     "features": ["shell:src/main/window/createQuickComposerWindow.ts"],
     "implementation": [
       "packages/protocol/quick_draft_model.blood",
@@ -14058,8 +14058,8 @@
     }
   },
   "desktop-quick-shortcut": {
-    "complete": false,
-    "features": ["shortcut:quick-composer.toggle", "shell:src/main/quickComposerShortcut.ts"],
+    "complete": true,
+    "features": ["shell:src/main/quickComposerShortcut.ts"],
     "implementation": [
       "packages/shell_desktop/quick_keys.blood",
       "packages/ui_app/shortcuts.blood",
@@ -30745,5 +30745,132 @@
       "packages/shell_desktop/quick_window_tests.blood#desktop shortcut replacement is idempotent and reports the primary binding until disposed",
       "packages/shell_desktop/quick_window_tests.blood#unavailable global shortcut rolls back the full partial batch, reporting only restored keys"
     ]
+  },
+  "desktop-quick-lifecycle": {
+    "complete": true,
+    "features": ["shell:src/main/window/quickComposerLifecycle.ts"],
+    "implementation": [
+      "packages/shell_desktop/quick_window.blood",
+      "packages/state/quick_draft_lifecycle.blood",
+      "packages/state/quick_panel.blood"
+    ],
+    "checks": [
+      "packages/state/quick_draft_lifecycle_tests.blood#quick draft lifecycle shows a hidden overlay on toggle and creates one when absent",
+      "packages/shell_desktop/quick_window_tests.blood#composer bounds keep the Electron bottom gap in top-left and bottom-left coordinates"
+    ],
+    "suites": {}
+  },
+  "desktop-keybindings-apply": {
+    "complete": true,
+    "features": ["shell:src/main/keybindingsApply.ts"],
+    "implementation": [
+      "packages/shell_desktop/shortcuts.blood",
+      "packages/shell_desktop/quick_keys.blood"
+    ],
+    "checks": [
+      "packages/shell_desktop/shortcuts_tests.blood#desktop keybindings host suspends around recording, saves atomically and rolls back unavailable or failed writes"
+    ],
+    "suites": {
+      "src/main/keybindingsApply.test.ts": {
+        "digest": "82e9a0e7607576dc7bb9c7d1a1e52350dab621f64e2e395364a66c1a6a5f4931",
+        "cases": [1, 2]
+      }
+    }
+  },
+  "desktop-owner-admission": {
+    "complete": true,
+    "features": [
+      "shell:src/main/backend/desktopOwnerAdmission.ts",
+      "shell:src/main/desktopAppAdmission.ts",
+      "shell:src/main/backend/nativeCredentialCodec.ts"
+    ],
+    "implementation": [
+      "packages/shell_desktop/owner.blood",
+      "packages/shell_desktop/credentials.blood",
+      "packages/shell_desktop/ipc.blood",
+      "packages/shell_desktop/process.blood"
+    ],
+    "checks": [
+      "packages/shell_desktop/owner_tests.blood#owner admission accepts valid UUID generations and classifies busy or malformed replies",
+      "packages/shell_desktop/owner_tests.blood#owner prepare initializes host-root manifest, stays idempotent, publishes owner phases and refuses corrupt roots",
+      "packages/shell_desktop/owner_tests.blood#credential storage codec bounds private files, formats seal/unseal calls and refuses legacy secret files",
+      "packages/shell_desktop/ipc_tests.blood#private desktop control validates version and generation before startup",
+      "tests/managed.py#exercise_loss"
+    ],
+    "suites": {
+      "src/main/backend/desktopOwnerAdmission.test.ts": {
+        "digest": "079047f7b372089313fd030fbec64f76789208e0a089de09300a0aa9fd03eb3b",
+        "cases": [1, 2, 3, 4, 5]
+      },
+      "src/main/desktopAppAdmission.test.ts": {
+        "digest": "233dbe7eebc73d21ccc110f05388d1cf7d16855b5d2c575b8351facf387f38f3",
+        "cases": [1, 2]
+      }
+    }
+  },
+  "desktop-remote-pins": {
+    "complete": true,
+    "features": [
+      "shell:src/main/remote/loopbackCertificatePin.ts",
+      "shell:src/main/remote/managedLoopbackCertificatePin.ts",
+      "shell:src/main/remote/remoteCertificatePins.ts"
+    ],
+    "implementation": [
+      "packages/shell_desktop/main.blood",
+      "packages/transport_native/stream.blood",
+      "packages/transport_native/openssl.c",
+      "packages/transport_native/schannel.c"
+    ],
+    "checks": [
+      "packages/transport_native/stream_tests.blood#native nonce, TLS downgrade rejection and RFC 6455 handshake digest",
+      "tests/transport.test.mjs#the desktop refuses a wrong self-signed leaf before consuming a real one-time grant",
+      "tests/transport.test.mjs#live native pairing"
+    ],
+    "suites": {
+      "src/main/remote/managedLoopbackBootstrapTrust.test.ts": {
+        "digest": "a58cd37adf4f84faaff1e69330032b7bf7637018565cd6acd8c7bade49357922",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
+  "desktop-os-notifications": {
+    "complete": true,
+    "features": ["shell:src/main/osNotifications.ts"],
+    "implementation": [
+      "packages/shell_desktop/notices.blood",
+      "packages/shell_desktop/notification.c"
+    ],
+    "checks": [
+      "packages/shell_desktop/notices_tests.blood#an OS answer names its ticket and whether the user opened it",
+      "packages/shell_desktop/notices_tests.blood#the newest focus event in a batch decides, and a batch without one changes nothing",
+      "packages/shell_desktop/notices_tests.blood#tickets of a lost connection are retired once and a late click never raises the window",
+      "packages/shell_desktop/notices_tests.blood#a background notice becomes one ticket and clicking it opens its own thread",
+      "packages/shell_desktop/notices_tests.blood#dismissing a background notice opens nothing, and one without an OS service is not queued",
+      "packages/shell_desktop/notices_tests.blood#focused window suppresses OS notification queuing while local notificationSound controls the sound flag"
+    ],
+    "suites": {
+      "src/main/osNotifications.test.ts": {
+        "digest": "3fd0b91edc780c11bf0442532e2210e0877636db39821d5f895667ee0e109f2e",
+        "cases": [1, 3, 4, 8, 11, 12, 13]
+      }
+    }
+  },
+  "desktop-local-files-shell": {
+    "complete": true,
+    "features": [
+      "shell:src/main/attachments/localFiles.ts",
+      "shell:src/main/attachments/localImageThumb.ts"
+    ],
+    "implementation": ["packages/shell_desktop/local_files.blood"],
+    "checks": [
+      "packages/shell_desktop/local_files_tests.blood#private file leases validate ranges, release promptly and never grant a changed file",
+      "packages/shell_desktop/local_files_tests.blood#image thumbnails are decoded only while their selected file is still owned"
+    ],
+    "suites": {
+      "src/main/attachments/localFiles.test.ts": {
+        "digest": "d08f08fc635e3147508566bdb2239ded596f2d387fc1c9ed5df0289b12263172",
+        "cases": [6]
+      }
+    }
   }
 }
