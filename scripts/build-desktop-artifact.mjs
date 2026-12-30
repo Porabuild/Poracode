@@ -126,6 +126,13 @@ const DEFAULT_TARGET_ARCHES = {
   linux: ["x64", "arm64"],
 };
 
+export function bloodFrontendTargetFor(platform, arch) {
+  if (platform === "mac") return arch ? `darwin-${arch}` : "darwin-universal";
+  if (platform === "win") return arch === "arm64" ? null : "win32-x64";
+  if (platform === "linux") return arch ? `linux-${arch}` : null;
+  return null;
+}
+
 export { ARCH_LINUX_DESKTOP_DEPENDS };
 
 // A Windows host may run either Linux architecture. Check the copied
@@ -477,7 +484,17 @@ async function main() {
       run("node", ["scripts/prepare-relay.mjs", ...targetArgs], { cwd: repoRoot, env: helperEnv });
       run("node", ["scripts/prepare-blood-helpers.mjs"], { cwd: repoRoot, env: helperEnv });
     }
-    run("node", ["scripts/prepare-blood-frontend.mjs"], { cwd: repoRoot, env: helperEnv });
+    const bloodFrontendTarget = bloodFrontendTargetFor(platform, arch);
+    if (
+      bloodFrontendTarget &&
+      (helperEnv.PORACODE_BLOOD_FRONTEND_BIN?.trim() ||
+        helperEnv.PORACODE_BLOOD_FRONTEND_SOURCE?.trim())
+    ) {
+      run("node", ["scripts/prepare-blood-frontend.mjs", "--target", bloodFrontendTarget], {
+        cwd: repoRoot,
+        env: helperEnv,
+      });
+    }
     if (platform === "mac") {
       run("node", ["scripts/prepare-locked-computer-use.mjs"], { cwd: repoRoot, env: helperEnv });
     }

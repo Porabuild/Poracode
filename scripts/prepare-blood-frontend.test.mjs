@@ -37,7 +37,7 @@ function writeStubFrontend(path, payload) {
   });
 }
 
-void test("skips cleanly without creating output dir and cleans stale dir when no source is configured", (t) => {
+void test("skips cleanly without deleting pre-staged output unless --clean is passed", (t) => {
   const root = scratch(t);
   const out = join(root, "resources/blood-frontend");
   const result = main(["--out", out], {});
@@ -46,7 +46,11 @@ void test("skips cleanly without creating output dir and cleans stale dir when n
 
   mkdirSync(out, { recursive: true });
   writeFileSync(join(out, "manifest.json"), "{}");
-  const cleaned = main(["--out", out], {});
+  const kept = main(["--out", out], {});
+  assert.equal(kept.status, "skipped");
+  assert.equal(existsSync(join(out, "manifest.json")), true);
+
+  const cleaned = main(["--out", out, "--clean"], {});
   assert.equal(cleaned.status, "skipped");
   assert.equal(existsSync(out), false);
 });
@@ -249,7 +253,7 @@ void test("verifyBloodFrontend rejects tampering, extra files, path traversal, a
   }
 });
 
-void test("parseArgs parses --bin, --out, --target, --check, and --require", () => {
+void test("parseArgs parses --bin, --out, --target, --check, --clean, and --require", () => {
   assert.deepEqual(
     parseArgs(["--bin=/tmp/a", "--out", "/tmp/out", "--target=darwin-arm64", "--require"]),
     {
@@ -258,15 +262,17 @@ void test("parseArgs parses --bin, --out, --target, --check, and --require", () 
       target: "darwin-arm64",
       check: null,
       checkRequested: false,
+      clean: false,
       require: true,
     },
   );
-  assert.deepEqual(parseArgs(["--check", "/tmp/staged"]), {
+  assert.deepEqual(parseArgs(["--check", "/tmp/staged", "--clean"]), {
     bin: null,
     out: null,
     target: null,
     check: "/tmp/staged",
     checkRequested: true,
+    clean: true,
     require: false,
   });
   assert.throws(() => parseArgs(["--unknown"]), /Unknown argument/u);

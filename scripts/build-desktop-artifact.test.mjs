@@ -22,6 +22,7 @@ import {
 import { SUPPORTED_LOCALES } from "../src/shared/locale.ts";
 import {
   ARCH_LINUX_DESKTOP_DEPENDS,
+  bloodFrontendTargetFor,
   buildElectronBuilderConfig,
   buildStagePackageJson,
   copyDesktopResources,
@@ -672,4 +673,15 @@ void test("includes optional Blood frontend extraResources and signing exclusion
     if (previousPresigned === undefined) delete process.env.PORACODE_PRESIGNED_BLOOD_FRONTEND;
     else process.env.PORACODE_PRESIGNED_BLOOD_FRONTEND = previousPresigned;
   }
+});
+
+void test("maps desktop build platform and arch to the matching Blood frontend target", () => {
+  assert.equal(bloodFrontendTargetFor("mac", undefined), "darwin-universal");
+  assert.equal(bloodFrontendTargetFor("mac", "arm64"), "darwin-arm64");
+  assert.equal(bloodFrontendTargetFor("mac", "x64"), "darwin-x64");
+  assert.equal(bloodFrontendTargetFor("win", undefined), "win32-x64");
+  assert.equal(bloodFrontendTargetFor("win", "x64"), "win32-x64");
+  assert.equal(bloodFrontendTargetFor("win", "arm64"), null);
+  assert.equal(bloodFrontendTargetFor("linux", "x64"), "linux-x64");
+  assert.equal(bloodFrontendTargetFor("linux", "arm64"), "linux-arm64");
 });

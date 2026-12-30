@@ -35,12 +35,15 @@ export function parseArgs(argv) {
     target: null,
     check: null,
     checkRequested: false,
+    clean: false,
     require: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--require") {
       options.require = true;
+    } else if (arg === "--clean") {
+      options.clean = true;
     } else if (arg === "--check") {
       options.checkRequested = true;
       const next = argv[i + 1];
@@ -295,14 +298,16 @@ export function main(argv = process.argv.slice(2), env = process.env) {
         "Blood frontend binary source is required (--bin <path> or PORACODE_BLOOD_FRONTEND_BIN / PORACODE_BLOOD_FRONTEND_SOURCE).",
       );
     }
-    const existing = lstatSync(outDir, { throwIfNoEntry: false });
-    if (existing) {
-      assert(
-        !existing.isSymbolicLink() && existing.isDirectory(),
-        `Refusing to remove linked Blood frontend dir: ${outDir}`,
-      );
-      rmSync(outDir, { recursive: true, force: true });
-      console.log(`[prepare-blood-frontend] removed stale ${outDir} (no source configured)`);
+    if (options.clean) {
+      const existing = lstatSync(outDir, { throwIfNoEntry: false });
+      if (existing) {
+        assert(
+          !existing.isSymbolicLink() && existing.isDirectory(),
+          `Refusing to remove linked Blood frontend dir: ${outDir}`,
+        );
+        rmSync(outDir, { recursive: true, force: true });
+        console.log(`[prepare-blood-frontend] cleaned ${outDir}`);
+      }
     } else {
       console.log("[prepare-blood-frontend] no Blood frontend source configured; skipping");
     }
