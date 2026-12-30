@@ -20,7 +20,7 @@ Before drawing translucent rounded frosted overlays on the split overlay plane, 
 
 <!-- sites -->
 
-- [`scripts/hero_runtime.py`](../../scripts/hero_runtime.py) — premultiply the panel tint in display space on a separate browser plane.
+- [`scripts/hero_runtime.py`](../../scripts/hero_runtime.py) — punch out detached interior overlay shadows inside translucent frosted panels.
 
 <!-- /sites -->
 
