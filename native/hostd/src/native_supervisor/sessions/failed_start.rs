@@ -35,6 +35,12 @@ impl ThreadSessionService {
             || self.has_session(thread_id)
             || self.refuse_removed(thread_id, payload).is_err()
         {
+            if message == STOPPED_BEFORE_OPEN
+                && !self.has_session(thread_id)
+                && self.refuse_removed(thread_id, payload).is_ok()
+            {
+                self.settle_orphaned_thread_inactive(thread_id);
+            }
             return error;
         }
         self.publish_failed_start(thread_id, payload, &message);

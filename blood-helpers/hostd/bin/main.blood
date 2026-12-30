@@ -62,6 +62,7 @@ priv fn run_serve(opts: hostd_core.ServeOptions) -> u8
         }
     }
     let sup_cfg = supervisor_host_core.SupervisorConfig.new(root, host_root_id, fencing_epoch)
+    sup_cfg.sidecar_base_env = supervisor_host_core.capture_filtered_child_env()
     let sup_rt = supervisor_host_core.SupervisorRuntime.new(
         move sup_cfg, move sup_disp, supervisor_host_providers.capability_registry(), owner_gen
     )

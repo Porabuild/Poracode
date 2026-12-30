@@ -44,10 +44,22 @@ test "sidecar_v6_event_parse_and_hook_dispatch" {
         let hook = SupervisorHookState.new(LaunchGuard.refuse_all())
         let body = hostdb.J.object()
         let refuse = hook.dispatch_thread_command("start", "t1", body)
-        assert(refuse is .Err(_))
+        assert(refuse is .Err(SupervisorCommandResult { status: 403, .. }))
         hook.launch_guard = LaunchGuard.allow()
-        assert(hook.dispatch_thread_command("start", "t1", body) is .Ok(_))
+        // Fail closed: no fake "launching" ACK without an attached ThreadSessionService.
+        assert(hook.dispatch_thread_command("start", "t1", body) is .Err(SupervisorCommandResult { status: 503, .. }))
         assert(hook.dispatched_count == 2)
+
+        // Startup thread-state events emitted before the first drain must be delivered.
+        let startup_bus = std.sync.Shared.new_mutex(hostd_transport.EventBusData.new())
+        startup_bus.with_mutex { mut b => {
+            let _ = b.publish("thread-state", "{\"threadId\":\"boot-1\",\"status\":\"working\",\"title\":\"Boot\",\"project\":\"P\"}")
+        } }
+        let boot_sub = PushSubscriber.new()
+        let boot_drained = boot_sub.drain_events(startup_bus)
+        assert(boot_drained.len() == 1 && boot_drained[0].0.thread_id == "boot-1")
+        assert(boot_sub.drain_events(startup_bus).is_empty())
+        std.sync.Shared.release_mutex(move startup_bus)
 
         let bus_shared = std.sync.Shared.new_mutex(hostd_transport.EventBusData.new())
         let sub = PushSubscriber.new()
@@ -60,5 +72,57 @@ test "sidecar_v6_event_parse_and_hook_dispatch" {
         assert(drained.len() == 1 && drained[0].0.thread_id == "t1" && drained[0].0.raw == "working")
         assert(sub.drain_events(bus_shared).is_empty())
         std.sync.Shared.release_mutex(move bus_shared)
+    }
+}
+
+test "sidecar_hello_ack_and_inherited_filtered_env" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.SystemFs, provider_child.Native } {
+        let base_tmp = std.sys.Env.var("TMPDIR") ?? "/tmp"
+        let ok_script = "$base_tmp/pc-sidecar-ok-${std.sys.Clock.now()}.sh"
+        let bad_script = "$base_tmp/pc-sidecar-bad-${std.sys.Clock.now()}.sh"
+        let hang_script = "$base_tmp/pc-sidecar-hang-${std.sys.Clock.now()}.sh"
+        let _ = try std.sys.write_text(ok_script, "#!/bin/sh\nif [ \"$$PC_TEST_KEEP\" != \"yes\" ] || [ -n \"$$PORACODE_HOSTD_HOOK_SECRET\" ]; then exit 9; fi\nread _line\necho '{\"type\":\"hello\",\"protocolVersion\":6,\"sidecarVersion\":\"1.0.0\"}'\nsleep 2\n")
+        let _ = try std.sys.write_text(bad_script, "#!/bin/sh\nread _line\necho '{\"type\":\"hello\",\"protocolVersion\":99,\"sidecarVersion\":\"0.0.1\"}'\n")
+        let _ = try std.sys.write_text(hang_script, "#!/bin/sh\nsleep 5\n")
+
+        let base_env: Vec<(str, str)> = [
+            ("PC_TEST_KEEP", "yes"),
+            ("PORACODE_HOSTD_HOOK_SECRET", "must-strip"),
+        ]
+        let req = sidecar.StartSession { session_id: "s1", thread_id: "t1", provider_id: "demo", cwd: "/tmp" }
+
+        let bad_host = SidecarHost.new(SidecarHostConfig {
+            script_path: .Some(bad_script.clone()),
+            node_executable: .Some("/bin/sh"),
+            base_env: base_env.clone(),
+            hello_timeout_ms: 1000,
+        })
+        assert(bad_host.start_session(LaunchGuard.allow(), req, 100) is .Err(_))
+        assert(!bad_host.has_live_process() && bad_host.state() == .Stopped)
+        SidecarHost.dispose(move bad_host)
+
+        let hang_host = SidecarHost.new(SidecarHostConfig {
+            script_path: .Some(hang_script.clone()),
+            node_executable: .Some("/bin/sh"),
+            base_env: base_env.clone(),
+            hello_timeout_ms: 150,
+        })
+        assert(hang_host.start_session(LaunchGuard.allow(), req, 100) is .Err(_))
+        assert(!hang_host.has_live_process() && hang_host.state() == .Stopped)
+        SidecarHost.dispose(move hang_host)
+
+        let ok_host = SidecarHost.new(SidecarHostConfig {
+            script_path: .Some(ok_script.clone()),
+            node_executable: .Some("/bin/sh"),
+            base_env,
+            hello_timeout_ms: 2000,
+        })
+        assert(ok_host.start_session(LaunchGuard.allow(), req, 100) is .Ok(()))
+        assert(ok_host.has_live_process() && ok_host.active_session_count() == 1)
+        SidecarHost.dispose(move ok_host)
+
+        let _ = try std.sys.Fs.remove(ok_script)
+        let _ = try std.sys.Fs.remove(bad_script)
+        let _ = try std.sys.Fs.remove(hang_script)
     }
 }

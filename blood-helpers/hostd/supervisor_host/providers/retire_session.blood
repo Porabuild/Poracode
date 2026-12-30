@@ -1,0 +1,111 @@
+namespace supervisor_host_providers
+
+// Mirrors native_supervisor/sessions/retire.rs orphaned-row settlement and
+// pending-start cancellation semantics on top of hostd_db + hostd_transport.
+pub fn is_orphaned_live_status(status: str) -> bool {
+    match status {
+        "launching" | "working" | "idle" | "needs_approval" | "needs_reply" => true,
+        _ => false,
+    }
+}
+
+pub fn ThreadSessionService.begin_pending_start(mut svc: ThreadSessionService, thread_id: str) -> bool {
+    if svc.pending_starts.contains(thread_id) { return false }
+    let _ = svc.pending_starts.insert(thread_id.clone())
+    let _ = svc.stopped_starts.remove(thread_id)
+    true
+}
+
+pub fn ThreadSessionService.finish_pending_start(mut svc: ThreadSessionService, thread_id: str) {
+    let _ = svc.pending_starts.remove(thread_id)
+    let _ = svc.stopped_starts.remove(thread_id)
+}
+
+pub fn ThreadSessionService.stop_pending_start(mut svc: ThreadSessionService, thread_id: str) {
+    if svc.pending_starts.contains(thread_id) {
+        let _ = svc.stopped_starts.insert(thread_id.clone())
+    }
+}
+
+priv fn inactive_thread_state_event(thread_id: str, now_ms: u64) -> hostdb.J {
+    let ev = hostdb.J.object()
+    ev.set_text("type", "thread-state")
+    ev.set_text("threadId", thread_id)
+    ev.set_text("status", "inactive")
+    ev.set_text("attention", "none")
+    ev.set("forceCloseActiveTurn", .Bool(true))
+    ev.set_text("updatedAt", hostd_core.now_iso(now_ms))
+    ev
+}
+
+// Reconcile persisted SQLite rows stuck in a live status (`launching`,
+// `working`, `idle`, `needs_approval`, `needs_reply`) when no active runtime
+// owns `thread_id`. Never clobbers `error`, `inactive`, `finished`, missing
+// rows, or an active non-stopped pending start.
+pub fn ThreadSessionService.settle_orphaned_thread_inactive(
+    svc: ThreadSessionService,
+    mut db: hostd_db.EmbeddedDb,
+    mut bus: hostd_transport.EventBusData,
+    thread_id: str,
+    now_ms: u64
+) -> bool needs { hostdb.Engine, std.sys.Clock } {
+    let active_runtime = svc.has_active_session(thread_id)
+        || (svc.pending_starts.contains(thread_id) && !svc.stopped_starts.contains(thread_id))
+    if active_runtime { return false }
+    let req = hostdb.J.object()
+    req.set_text("id", thread_id)
+    let .Ok(row) = db.exec_op_code("read_thread", move req) else { return false }
+    if !row.is_object() { return false }
+    let .Some(status) = row.str_at("status") else { return false }
+    if !is_orphaned_live_status(status.to_owned()) { return false }
+    let ev = inactive_thread_state_event(thread_id, now_ms)
+    let _ = db.exec_op_code("persist_thread_state", ev.clone())
+    let _ = bus.publish("thread-state", ev.serde())
+    true
+}
+
+pub fn ThreadSessionService.retire_thread_runtime(
+    mut svc: ThreadSessionService,
+    mut db: hostd_db.EmbeddedDb,
+    mut bus: hostd_transport.EventBusData,
+    thread_id: str,
+    now_ms: u64
+) -> Result<bool, supervisor_host_core.SupervisorError> needs { hostdb.Engine, std.sys.Clock } {
+    if svc.disposed {
+        return .Err(supervisor_host_core.sup_err(503, "supervisor_unavailable", "Native supervisor has shut down."))
+    }
+    if svc.active_generation(thread_id) is .Some(gen) {
+        svc.stop(thread_id, gen)?
+        let ev = inactive_thread_state_event(thread_id, now_ms)
+        let _ = db.exec_op_code("persist_thread_state", ev.clone())
+        let _ = bus.publish("thread-state", ev.serde())
+        return .Ok(true)
+    }
+    let _ = svc.settle_orphaned_thread_inactive(mut db, mut bus, thread_id, now_ms)
+    .Ok(true)
+}
+
+pub fn ThreadSessionService.close_thread(
+    mut svc: ThreadSessionService,
+    mut db: hostd_db.EmbeddedDb,
+    mut bus: hostd_transport.EventBusData,
+    thread_id: str,
+    now_ms: u64
+) -> Result<(), supervisor_host_core.SupervisorError> needs { hostdb.Engine, std.sys.Clock } {
+    svc.stop_pending_start(thread_id)
+    let _ = svc.retire_thread_runtime(mut db, mut bus, thread_id, now_ms)?
+    .Ok(())
+}
+
+pub fn ThreadSessionService.close_thread_confirmed(
+    mut svc: ThreadSessionService,
+    mut db: hostd_db.EmbeddedDb,
+    mut bus: hostd_transport.EventBusData,
+    thread_id: str,
+    now_ms: u64
+) -> Result<bool, supervisor_host_core.SupervisorError> needs { hostdb.Engine, std.sys.Clock } {
+    svc.stop_pending_start(thread_id)
+    let retired = svc.retire_thread_runtime(mut db, mut bus, thread_id, now_ms)?
+    let confirmed = retired && !svc.pending_starts.contains(thread_id) && !svc.has_active_session(thread_id)
+    .Ok(confirmed)
+}

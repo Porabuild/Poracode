@@ -12,9 +12,29 @@ pub const SUPPRESSED_CODEX_PLUGINS: [str; 4] = [
 
 priv const MAX_TOML_CONFIG_BYTES: u64 = 4194304
 
+priv fn strip_toml_comment(line: str) -> str {
+    let quote: u8 = 0
+    let escaped = false
+    for i in 0..line.len() {
+        let b = line.byte(i)
+        if quote == 34 {
+            if escaped { escaped = false; continue }
+            if b == 92 { escaped = true; continue }
+            if b == 34 { quote = 0 }
+        } else if quote == 39 {
+            if b == 39 { quote = 0 }
+        } else if b == 34 || b == 39 {
+            quote = b
+        } else if b == 35 {
+            return supervisor_host_core.trim_ascii_str(line[0..i].clone())
+        }
+    }
+    supervisor_host_core.trim_ascii_str(line)
+}
+
 priv fn unquote_toml_str(raw: str) -> Option<str> {
-    let t = supervisor_host_core.trim_ascii_str(raw)
-    if t.len() >= 2 && t.starts_with("\"") && t.ends_with("\"") {
+    let t = strip_toml_comment(raw)
+    if t.len() >= 2 && ((t.starts_with("\"") && t.ends_with("\"")) || (t.starts_with("'") && t.ends_with("'"))) {
         let inner = t[1..t.len() - 1].clone()
         return .Some(inner)
     }
@@ -22,7 +42,7 @@ priv fn unquote_toml_str(raw: str) -> Option<str> {
 }
 
 priv fn parse_toml_bool(raw: str) -> Option<bool> {
-    match supervisor_host_core.trim_ascii_str(raw) {
+    match strip_toml_comment(raw) {
         "true" => .Some(true),
         "false" => .Some(false),
         _ => .None,
@@ -32,7 +52,7 @@ priv fn parse_toml_bool(raw: str) -> Option<bool> {
 priv fn parse_kv_line(line: str) -> Option<(str, str)> {
     let eq = (try line.find("=")).ok()?
     let k = supervisor_host_core.trim_ascii_str(line[0..eq].clone())
-    let v = supervisor_host_core.trim_ascii_str(line[eq + 1..line.len()].clone())
+    let v = strip_toml_comment(line[eq + 1..line.len()].clone())
     if k.is_empty() || v.is_empty() { return .None }
     .Some((k, v))
 }
@@ -54,17 +74,107 @@ priv fn is_bundled_node_repl_command(command: str) -> bool {
     false
 }
 
-priv fn looks_malformed_toml(raw: str) -> bool {
-    for line in raw.split("\n") {
-        let t = supervisor_host_core.trim_ascii_str(line)
-        if t.is_empty() || t.starts_with("#") { continue }
-        if t.starts_with("[") {
-            if !t.ends_with("]") { return true }
-        } else if !t.contains("=") {
-            return true
+// Track multiline strings (""" / '''), single-line quotes, inline # comments,
+// and multiline [ ... ] arrays so valid config.toml files are never rejected.
+priv fn update_multiline_state(
+    line: str,
+    start_str: u8,
+    start_depth: u64
+) -> (bool, u8, u64) {
+    let in_str = start_str
+    let array_depth = start_depth
+    let i: u64 = 0
+    let escaped = false
+    while i < line.len() {
+        let b = line.byte(i)
+        if in_str == 1 {
+            if escaped { escaped = false; i += 1; continue }
+            if b == 92 { escaped = true; i += 1; continue }
+            if i + 3 <= line.len() && line[i..i + 3] == "\"\"\"" {
+                in_str = 0
+                i += 3
+                continue
+            }
+            i += 1
+            continue
         }
+        if in_str == 2 {
+            if i + 3 <= line.len() && line[i..i + 3] == "'''" {
+                in_str = 0
+                i += 3
+                continue
+            }
+            i += 1
+            continue
+        }
+        if b == 35 { break }
+        if i + 3 <= line.len() && line[i..i + 3] == "\"\"\"" {
+            in_str = 1
+            i += 3
+            continue
+        }
+        if i + 3 <= line.len() && line[i..i + 3] == "'''" {
+            in_str = 2
+            i += 3
+            continue
+        }
+        if b == 34 {
+            let j = i + 1
+            let esc = false
+            let closed = false
+            while j < line.len() {
+                let c = line.byte(j)
+                if esc { esc = false; j += 1; continue }
+                if c == 92 { esc = true; j += 1; continue }
+                if c == 34 { closed = true; j += 1; break }
+                j += 1
+            }
+            if !closed { return (false, in_str, array_depth) }
+            i = j
+            continue
+        }
+        if b == 39 {
+            let j = i + 1
+            let closed = false
+            while j < line.len() {
+                if line.byte(j) == 39 { closed = true; j += 1; break }
+                j += 1
+            }
+            if !closed { return (false, in_str, array_depth) }
+            i = j
+            continue
+        }
+        if b == 91 { array_depth += 1 }
+        else if b == 93 {
+            if array_depth == 0 { return (false, in_str, array_depth) }
+            array_depth -= 1
+        }
+        i += 1
     }
-    false
+    (true, in_str, array_depth)
+}
+
+priv fn looks_malformed_toml(raw: str) -> bool {
+    let in_str: u8 = 0
+    let array_depth: u64 = 0
+    for line in raw.split("\n") {
+        let was_multi = in_str != 0 || array_depth > 0
+        let (ok, next_str, next_depth) = update_multiline_state(line, in_str, array_depth)
+        if !ok { return true }
+        if !was_multi {
+            let t = strip_toml_comment(line)
+            if !t.is_empty() {
+                if t.starts_with("[") {
+                    if !t.ends_with("]") { return true }
+                } else if !t.contains("=") {
+                    return true
+                }
+            }
+        }
+        in_str = next_str
+        array_depth = next_depth
+    }
+    in_str != 0 || array_depth != 0
 }
 
 pub fn detect_codex_bundled_overrides_from_texts(
@@ -80,9 +190,16 @@ pub fn detect_codex_bundled_overrides_from_texts(
             continue
         }
         let section = ""
+        let in_str: u8 = 0
+        let array_depth: u64 = 0
         for line in raw.split("\n") {
-            let t = supervisor_host_core.trim_ascii_str(line)
-            if t.is_empty() || t.starts_with("#") { continue }
+            let was_multi = in_str != 0 || array_depth > 0
+            let (_, next_str, next_depth) = update_multiline_state(line, in_str, array_depth)
+            in_str = next_str
+            array_depth = next_depth
+            if was_multi { continue }
+            let t = strip_toml_comment(line)
+            if t.is_empty() { continue }
             if t.starts_with("[[") && t.ends_with("]]") {
                 section = supervisor_host_core.trim_ascii_str(t[2..t.len() - 2].clone())
                 continue
@@ -164,9 +281,16 @@ priv fn parse_skill_switches_text(raw: str) -> Option<Vec<(str, bool)>> {
     let in_skill = false
     let cur_path: Option<str> = .None
     let cur_enabled: Option<bool> = .None
+    let in_str: u8 = 0
+    let array_depth: u64 = 0
     for line in raw.split("\n") {
-        let t = supervisor_host_core.trim_ascii_str(line)
-        if t.is_empty() || t.starts_with("#") { continue }
+        let was_multi = in_str != 0 || array_depth > 0
+        let (_, next_str, next_depth) = update_multiline_state(line, in_str, array_depth)
+        in_str = next_str
+        array_depth = next_depth
+        if was_multi { continue }
+        let t = strip_toml_comment(line)
+        if t.is_empty() { continue }
         if t.starts_with("[[") && t.ends_with("]]") {
             if in_skill && cur_path is .Some(p) && cur_enabled is .Some(en) {
                 set_skill_switch(mut out, p, en)

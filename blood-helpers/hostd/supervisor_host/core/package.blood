@@ -24,5 +24,6 @@ Package {
         Dep { name: "hostd_push", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process], allow_ffi: true }
     ]
     caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process]
+    ffi: Ffi {}
     test_caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process]
 }

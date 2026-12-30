@@ -107,8 +107,14 @@ test "codex_bundled_sidecars_precedence_and_malformed" {
     assert(!ov_user.has("mcp_servers.node_repl"))
 
     assert(detect_codex_bundled_overrides_from_texts(["[invalid"], false).is_none())
+    // Multiline arrays, inline # comments, literal 'single' quotes, and per-file skip on malformed TOML.
+    let multiline = "[plugins.'codex-app-tools@openai-bundled'] # inline comment\nenabled = true # enable plugin\n[mcp_servers.node_repl]\ncommand = 'cua_node.exe' # bundled\nargs = [\n  \"--stdio\",\n  \"--flag\"\n]\n"
+    let .Some(ov_multi) = detect_codex_bundled_overrides_from_texts(["[invalid", multiline], false) else {
+        assert(false); return
+    }
+    assert(ov_multi.has("plugins.codex-app-tools@openai-bundled") && ov_multi.has("mcp_servers.node_repl"))
     let sk_args = build_codex_browser_skill_args_from_texts(
-        ["[[skills.config]]\npath = \"mine\"\nenabled = false\n"],
+        ["[[skills.config]] # skill switch\npath = 'mine'\nenabled = false # off\n"],
         ["/tmp/plugin/SKILL.md"]
     )
     assert(sk_args.len() == 2 && sk_args[0] == "-c" && sk_args[1].contains("mine") && sk_args[1].contains("SKILL.md"))

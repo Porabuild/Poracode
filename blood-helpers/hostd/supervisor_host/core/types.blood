@@ -41,6 +41,20 @@ pub fn filter_child_env(raw: Map<str, str>) -> Map<str, str> {
     out
 }
 
+pub fn filter_child_env_entries(raw: Vec<(str, str)>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for (key, val) in raw {
+        if key.is_empty() || key.contains("=") || is_host_only_env(key) { continue }
+        out.push((key.clone(), val.clone()))
+    }
+    out
+}
+
+// Snapshot inherited environment outside forked workers (std.sys.Env is non-shareable).
+pub fn capture_filtered_child_env() -> Vec<(str, str)> needs { std.sys.Env } {
+    filter_child_env_entries(std.sys.Env.vars())
+}
+
 @derive(Copy, Eq)
 pub enum StartMode {
     Pty
@@ -89,6 +103,7 @@ pub struct SupervisorConfig {
     pub sidecar_script: Option<str> = .None
     pub node_executable: Option<str> = .None
     pub electron_run_as_node: bool = false
+    pub sidecar_base_env: Vec<(str, str)> = []
     pub client_version: str = "0.1.0"
     pub sidecar_policy: sidecar.Policy = sidecar.Policy {}
     pub event_limits: supervisor.RuntimeEventBufferLimits = supervisor.RuntimeEventBufferLimits {}

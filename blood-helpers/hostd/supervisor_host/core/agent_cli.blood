@@ -60,7 +60,7 @@ pub fn AgentTarget.run(
     env: Map<str, str>,
     timeout_ms: u64
 ) -> Result<str, str>
-    needs { std.sys.Process, std.sys.ProcSys, std.sys.Clock, hostd_core.FsNative, provider_child.Native } {
+    needs { std.sys.Process, std.sys.ProcSys, std.sys.Clock, hostd_core.FsNative, paths.Native, provider_child.Native } {
     let (program, full_args, launch_env) = match target {
         .Native => {
             let dirs = search_dirs_from_snapshot(snap)
@@ -80,7 +80,7 @@ pub fn AgentTarget.run(
             ("wsl.exe", build_wsl_args(distro, binary, args), next_env)
         }
     }
-    let out = run_command_bounded(program, full_args, snap.home_dir, launch_env, timeout_ms)?
+    let out = run_command_bounded_with_base(program, full_args, snap.home_dir, snap.inherited_env, launch_env, timeout_ms)?
     if out.timed_out {
         return .Err("$binary timed out.")
     }

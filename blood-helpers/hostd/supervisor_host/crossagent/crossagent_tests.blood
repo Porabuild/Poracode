@@ -21,6 +21,10 @@ test "compact_result_duplicate_keys_and_continue_gate" {
     let dup_out = "```crossagents-result\n{\"version\":1,\"outcome\":\"completed\",\"summary\":\"x\",\"changes\":[],\"checks\":[{\"command\":\"t\",\"result\":\"failed\"}],\"checks\":[{\"command\":\"t\",\"result\":\"passed\"}],\"findings\":[],\"risks\":[],\"evidence\":[]}\n```"
     assert(parse_compact_result(dup_out) is .Err(_))
 
+    // Unicode-escape duplicate key bypass must also be rejected.
+    let esc_dup = "```crossagents-result\n{\"version\":1,\"outcome\":\"completed\",\"summary\":\"x\",\"changes\":[],\"checks\":[{\"command\":\"t\",\"result\":\"failed\"}],\"\\u0063hecks\":[{\"command\":\"t\",\"result\":\"passed\"}],\"findings\":[],\"risks\":[],\"evidence\":[]}\n```"
+    assert(parse_compact_result(esc_dup) is .Err(_))
+
     let imp_out = "```crossagents-result\n{\"version\":1,\"outcome\":\"completed\",\"summary\":\"bug\",\"changes\":[],\"checks\":[],\"findings\":[{\"severity\":\"important\",\"message\":\"broken\"}],\"risks\":[],\"evidence\":[]}\n```"
     let .Ok(imp) = parse_compact_result(imp_out) else { assert(false); return }
     assert(!compact_can_continue(imp))

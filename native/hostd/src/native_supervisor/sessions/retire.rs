@@ -2,6 +2,13 @@
 
 use super::*;
 
+fn is_orphaned_live_status(status: &str) -> bool {
+    matches!(
+        status,
+        "launching" | "working" | "idle" | "needs_approval" | "needs_reply"
+    )
+}
+
 impl ThreadSessionService {
     // -----------------------------------------------------------------------
     // Close & Subagent Subscriptions
@@ -129,6 +136,45 @@ impl ThreadSessionService {
         retired
     }
 
+    /// When no live runtime exists for `thread_id`, settle any orphaned live
+    /// status persisted in SQLite (`launching`/`working`/`idle`/etc.) back to
+    /// `inactive` without clobbering `error`/`inactive`/`finished` rows or an
+    /// active non-stopped launch.
+    pub(super) fn settle_orphaned_thread_inactive(&self, thread_id: &str) {
+        let Ok(row) = self
+            .inner
+            .db
+            .execute_op("read_thread", &json!({ "id": thread_id }))
+        else {
+            return;
+        };
+        let Some(status) = row.get("status").and_then(Value::as_str) else {
+            return;
+        };
+        if !is_orphaned_live_status(status) {
+            return;
+        }
+        let sequence = {
+            let state = lock_unpoisoned(&self.inner.state);
+            let active_runtime = state.sessions.contains_key(thread_id)
+                || (state.pending_starts.contains_key(thread_id)
+                    && !state.stopped_starts.contains(thread_id));
+            if active_runtime {
+                return;
+            }
+            state_order::next()
+        };
+        self.inner.publish_thread_state(&json!({
+            "type": "thread-state",
+            "threadId": thread_id,
+            "status": "inactive",
+            "attention": "none",
+            "forceCloseActiveTurn": true,
+            "updatedAt": now_iso(),
+            state_order::SEQUENCE: sequence,
+        }));
+    }
+
     pub(super) fn retire_thread_runtime(&self, thread_id: &str) -> Result<bool, String> {
         // A lost executor cannot confirm anything, and a launch starts here.
         // Retirement still runs when this fails.
@@ -189,6 +235,7 @@ impl ThreadSessionService {
         let Some((generation, state_event, structured, pty)) = removed else {
             let clear = self.inner.backend.execd().thread_scopes_clear(thread_id);
             return if clear {
+                self.settle_orphaned_thread_inactive(thread_id);
                 Ok(true)
             } else {
                 reconnected.map(|()| false)

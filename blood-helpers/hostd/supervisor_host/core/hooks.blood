@@ -54,18 +54,22 @@ pub fn SupervisorHookState.dispatch_thread_command(
                     message: msg,
                 })
             }
-            let out = hostdb.J.object()
-            out.set("ok", .Bool(true))
-            out.set_text("threadId", thread_id)
-            out.set_text("status", "launching")
+            // Fail closed: never emit a fake "launching" ACK without a live
+            // ThreadSessionService admission behind this hook.
+            let _ = thread_id
             let _ = body
-            .Ok(out)
+            .Err(SupervisorCommandResult {
+                status: 503,
+                code: "supervisor_unavailable",
+                message: "Live supervisor session service is not attached.",
+            })
         },
         "stop" | "interrupt" | "close-worktree" => {
-            let out = hostdb.J.object()
-            out.set("ok", .Bool(true))
-            out.set_text("threadId", thread_id)
-            .Ok(out)
+            .Err(SupervisorCommandResult {
+                status: 503,
+                code: "supervisor_unavailable",
+                message: "Live supervisor session service is not attached.",
+            })
         },
         "prepare-worktree" | "import-session" => {
             .Err(SupervisorCommandResult {
@@ -122,11 +126,15 @@ pub fn PushSubscriber.drain_events(
 ) -> Vec<(hostd_push.PushThreadState, bool)> {
     let batch: Vec<hostd_transport.BusEvent> = []
     bus.with_mutex { mut b => {
-        if sub.epoch.is_empty() || sub.epoch != b.remote_epoch {
+        if sub.epoch.is_empty() {
+            // Replay from seq 0 on first poll so thread-state events emitted
+            // between startup and the first tick are not dropped.
             sub.epoch = b.remote_epoch.clone()
-            sub.last_seq = b.remote_current_seq()
+            sub.last_seq = 0
+        } else if sub.epoch != b.remote_epoch {
+            sub.epoch = b.remote_epoch.clone()
+            sub.last_seq = 0
             sub.resync_count += 1
-            return
         }
         if b.remote_current_seq() <= sub.last_seq { return }
         match b.remote_replay_after(sub.last_seq, sub.epoch) {

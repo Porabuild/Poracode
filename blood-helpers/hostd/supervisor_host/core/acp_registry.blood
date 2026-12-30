@@ -101,12 +101,13 @@ pub fn normalize_svg_icon(raw_svg: str) -> Result<str, str> {
     if raw_svg.len() > MAX_ICON_BYTES {
         return .Err("Icon exceeds 4 MiB limit.")
     }
+    let lowered = std.text.ascii_lower_str(raw_svg)
     let out = std.bytes.Bytes.with_capacity(raw_svg.len())
-    let needle = "currentColor"
+    let needle = "currentcolor"
     let pos: u64 = 0
-    while pos < raw_svg.len() {
-        let hit = std.bytes.find(std.bytes.of_str(raw_svg), pos, raw_svg.len(), needle)
-        if hit >= raw_svg.len() {
+    while pos < lowered.len() {
+        let hit = std.bytes.find(std.bytes.of_str(lowered), pos, lowered.len(), needle)
+        if hit >= lowered.len() {
             out.push_str(raw_svg[pos..raw_svg.len()])
             break
         }

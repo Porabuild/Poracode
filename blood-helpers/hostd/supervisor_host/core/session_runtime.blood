@@ -38,6 +38,7 @@ pub fn SupervisorRuntime.new(
         script_path: config.sidecar_script.clone(),
         node_executable: config.node_executable.clone(),
         electron_run_as_node: config.electron_run_as_node,
+        base_env: config.sidecar_base_env.clone(),
         client_version: config.client_version.clone(),
         policy: config.sidecar_policy,
     }

@@ -1,0 +1,141 @@
+namespace supervisor_host_providers
+
+// Inbound wire line decoding and canonical RuntimeEvent normalization.
+pub fn LiveProviderAdapter.feed_inbound_line(
+    mut adapter: LiveProviderAdapter,
+    line: str,
+    now_ms: u64
+) -> Result<Vec<str>, str> {
+    let events: Vec<str> = []
+    match adapter.lane {
+        .AcpGeneric | .AntigravityAcp | .GrokAcp => {
+            let action = adapter.acp_client.receive_line(std.bytes.of_str(line)) catch {
+                err => return .Err(err.describe())
+            }
+            match move action {
+                .Initialized(_) => events.push(event_json("initialized", "")),
+                .Opened(s) => {
+                    adapter.remote_session_id = .Some(s.session_id.clone())
+                    events.push(event_json("session_ready", s.session_id))
+                },
+                .Update(u) => events.push(event_json("session_update", u.session_id)),
+                .Prompt(p) => events.push(event_json("turn_completed", p.stop_reason)),
+                .Request(req) => events.push(event_json("control_request", req.name)),
+                .Write(_) => events.push(event_json("control_reply", "")),
+                .Result(_) => events.push(event_json("rpc_completed", "")),
+                _ => (),
+            }
+        },
+        .CodexJsonRpc => {
+            let decoded = streams.decode_line(std.bytes.of_str(line), .Any) catch {
+                err => return .Err(err.message)
+            }
+            if move decoded is .Some(val) {
+                let handler = codex.NoopHandler {}
+                let time = codex.Time { now_ms, unix_seconds: now_ms / 1000 }
+                let step = adapter.codex_client.receive(move val, time, mut handler) catch {
+                    err => return .Err(err.describe())
+                }
+                if step.done is .Some(done) {
+                    match done {
+                        .Initialized(_) => events.push(event_json("initialized", "")),
+                        .Thread(t) => {
+                            adapter.remote_session_id = .Some(t.thread_id.clone())
+                            events.push(event_json("session_ready", t.thread_id))
+                        },
+                        .Turn { thread_id, .. } => events.push(event_json("turn_completed", thread_id)),
+                        _ => events.push(event_json("rpc_completed", "")),
+                    }
+                }
+            }
+        },
+        .ClaudeStreamJson => {
+            let at: u64 = 0
+            let frame_opt = adapter.claude_client.next_frame(std.bytes.of_str(line), mut at, true) catch {
+                err => return .Err("$err")
+            }
+            if frame_opt is .Some(frame) {
+                match frame {
+                    .System(sys) => events.push(event_json("system", sys.subtype)),
+                    .Assistant(_) => events.push(event_json("assistant", "")),
+                    .Result(res) => events.push(event_json(if res.is_error { "turn_error" } else { "turn_completed" }, res.subtype)),
+                    .ControlRequest(req) => events.push(event_json("control_request", req.subtype)),
+                    .ControlResponse(_) => events.push(event_json("control_response", "")),
+                    .Other { frame_type, .. } => events.push(event_json("other", frame_type)),
+                }
+            }
+        },
+        .DevinAcp => {
+            let action = adapter.devin_client.receive_line(std.bytes.of_str(line)) { ev =>
+                match ev {
+                    .TextDelta { text, .. } => events.push(event_json("text_delta", text.to_owned())),
+                    .ReasoningDelta { text, .. } => events.push(event_json("reasoning_delta", text.to_owned())),
+                    .ToolCall(_) => events.push(event_json("tool_call", "")),
+                    .TurnCompleted(_) => events.push(event_json("turn_completed", "")),
+                    .Error { .. } => events.push(event_json("error", "")),
+                    _ => (),
+                }
+            } catch { err => return .Err(err.describe()) }
+            match move action {
+                .Initialized(_) => events.push(event_json("initialized", "")),
+                .Session(s) => {
+                    adapter.remote_session_id = .Some(s.session_id.clone())
+                    events.push(event_json("session_ready", s.session_id))
+                },
+                .SessionClosed => events.push(event_json("session_closed", "")),
+                _ => (),
+            }
+        },
+        .MuseMsp => {
+            let payload = if line.ends_with("\n") { line.clone() } else { "$line\n" }
+            let at: u64 = 0
+            let step = adapter.muse_client.next_event(std.bytes.of_str(payload), mut at, false) catch {
+                err => return .Err(err.describe())
+            }
+            if step.reply is .Some(reply) {
+                match reply {
+                    .Initialized(_) => events.push(event_json("initialized", "")),
+                    .Session(s) => {
+                        adapter.remote_session_id = .Some(s.session_id.clone())
+                        events.push(event_json("session_ready", s.session_id))
+                    },
+                    _ => events.push(event_json("rpc_completed", "")),
+                }
+            }
+            for _ in step.events { events.push(event_json("muse_event", "")) }
+        },
+        .OpencodeHttpSse => {
+            let payload = "$line\n\n"
+            let at: u64 = 0
+            let ev_opt = adapter.opencode_sse.next_event(std.bytes.of_str(payload), mut at, true) catch {
+                err => return .Err(err.describe())
+            }
+            if ev_opt is .Some(ev) {
+                events.push(event_json(ev.event ?? "sse_event", ev.data))
+            }
+        },
+        .PiJsonl => {
+            let out = adapter.pi_client.receive_line(std.bytes.of_str(line), now_ms) { _ev =>
+                events.push(event_json("pi_event", ""))
+            } catch { err => return .Err(err.describe()) }
+            match out {
+                .Prompt(_) => events.push(event_json("turn_completed", "")),
+                .Command(_) => events.push(event_json("rpc_completed", "")),
+                .Extension(_) => events.push(event_json("control_request", "")),
+                .Closed => events.push(event_json("session_closed", "")),
+                .Waiting => (),
+            }
+        },
+        .NodeSidecar => {
+            let ev = supervisor_host_core.SidecarHost.parse_event_line(line)?
+            match ev {
+                .Hello { sidecar_version, .. } => events.push(event_json("initialized", sidecar_version)),
+                .SessionStarted(sid) => events.push(event_json("session_ready", sid)),
+                .TurnCompleted { turn_id, .. } => events.push(event_json("turn_completed", turn_id)),
+                .Error { message, .. } => events.push(event_json("error", message)),
+                _ => events.push(event_json("sidecar_event", "")),
+            }
+        },
+    }
+    .Ok(events)
+}

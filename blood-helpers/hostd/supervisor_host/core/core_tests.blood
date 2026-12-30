@@ -160,6 +160,8 @@ test "acp_registry_zip_slip_icon_and_sign_in" {
     assert(validate_archive_entry_path("/tmp/dest", "/etc/passwd") is .Err(_))
     assert(validate_archive_entry_path("/tmp/dest", "C:\\Windows\\cmd.exe") is .Err(_))
     assert(normalize_svg_icon("<svg fill=\"currentColor\"/>") is .Ok("<svg fill=\"#000\"/>"))
+    assert(normalize_svg_icon("<svg fill=\"CurrentColor\" stroke=\"CURRENTCOLOR\"/>") is .Ok("<svg fill=\"#000\" stroke=\"#000\"/>"))
+    assert(normalize_svg_icon("<svg fill=\"currentcolor\"/>") is .Ok("<svg fill=\"#000\"/>"))
 
     let peer = AcpSignInExchange.new([
         "{\"id\":1,\"result\":{\"authMethods\":[{\"id\":\"login\"}]}}",
@@ -175,6 +177,65 @@ test "acp_registry_zip_slip_icon_and_sign_in" {
     ])
     assert(acp_logout_over(mut peer_req, "0.1.0") is .Err(_))
     assert(peer_req.sent_frames.len() == 2 && peer_req.sent_frames[1].contains("-32601"))
+}
+
+test "host_root_id_full_uuid_no_truncation" {
+    let a = host_root_id_from_str("11111111-2222-4333-8444-555555550001")
+    let b = host_root_id_from_str("11111111-2222-4333-8444-555555550002")
+    assert(a.bytes != b.bytes)
+    assert(a.bytes[15] == 1 && b.bytes[15] == 2 && a.bytes[31] == 1)
+}
+
+test "binary_exec_unix_perm_inherited_env_and_grandchild_timeout" {
+    provide { std.sys.SystemProcess, std.sys.ProcSys, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.SystemFs, hostd_core.FsNative, paths.Native, provider_child.Native } {
+        let base_tmp = std.sys.Env.var("TMPDIR") ?? "/tmp"
+        let dir1 = "$base_tmp/pc-binexec-a-${std.sys.Clock.now()}"
+        let dir2 = "$base_tmp/pc-binexec-b-${std.sys.Clock.now()}"
+        let _ = try std.sys.Fs.make_dir_all(dir1)
+        let _ = try std.sys.Fs.make_dir_all(dir2)
+        let non_exec = "$dir1/fake-tool"
+        let yes_exec = "$dir2/fake-tool"
+        let _ = try std.sys.write_text(non_exec, "#!/bin/sh\necho no\n")
+        let _ = try std.sys.write_text(yes_exec, "#!/bin/sh\necho yes\n")
+        // Leave non_exec as 0644 and chmod +x only yes_exec.
+        let ch = run_command_bounded("/bin/chmod", ["755", yes_exec.clone()], .None, Map.new(), 5000)
+        assert(ch is .Ok(ExecOutput { exit: .Code(0), .. }))
+        let resolved = resolve_binary_in_dirs("fake-tool", [dir1.clone(), dir2.clone()], false)
+        assert(resolved == .Some(yes_exec.clone()))
+
+        // Verify inherited filtered env preserves normal vars and strips host-only secrets.
+        let base_env: Vec<(str, str)> = [
+            ("PC_KEEP_BASE", "hello-base"),
+            ("PORACODE_HOSTD_HOOK_SECRET", "must-not-leak"),
+        ]
+        let out_env = run_command_bounded_with_base(
+            "/bin/sh",
+            ["-c", "printf '%s|%s' \"$$PC_KEEP_BASE\" \"$$PORACODE_HOSTD_HOOK_SECRET\""],
+            .None,
+            base_env,
+            Map.new(),
+            5000
+        )
+        assert(out_env is .Ok(_))
+        if out_env is .Ok(eo) {
+            assert(std.text.from_utf8_lossy(eo.stdout) == "hello-base|")
+        }
+
+        // Direct child exits immediately while grandchild inherits stdout pipe: must still time out.
+        let out_gc = run_command_bounded(
+            "/bin/sh",
+            ["-c", "(sleep 5) & exit 0"],
+            .None,
+            Map.new(),
+            200
+        )
+        assert(out_gc is .Ok(ExecOutput { timed_out: true, .. }))
+
+        let _ = try std.sys.Fs.remove(non_exec)
+        let _ = try std.sys.Fs.remove(yes_exec)
+        let _ = try std.sys.Fs.remove(dir1)
+        let _ = try std.sys.Fs.remove(dir2)
+    }
 }
 
 test "bridge_client_handshake_and_pty_rejection" {

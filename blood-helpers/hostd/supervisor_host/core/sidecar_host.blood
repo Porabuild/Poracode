@@ -14,6 +14,8 @@ pub struct SidecarHostConfig {
     pub script_path: Option<str> = .None
     pub node_executable: Option<str> = .None
     pub electron_run_as_node: bool = false
+    pub base_env: Vec<(str, str)> = []
+    pub hello_timeout_ms: u64 = SIDECAR_HELLO_TIMEOUT_MS
     pub client_version: str = "0.1.0"
     pub policy: sidecar.Policy = sidecar.Policy {}
 }
@@ -113,8 +115,77 @@ priv fn drain_lifecycle(mut host: SidecarHost) {
     stop_lifecycle(mut host)
 }
 
+priv fn check_hello_line(line: str) -> Result<str, str> {
+    let ev = SidecarHost.parse_event_line(line)?
+    match ev {
+        .Hello { protocol_version, sidecar_version } => {
+            if protocol_version != sidecar.SIDECAR_PROTOCOL_VERSION {
+                return .Err("sidecar protocol version mismatch: $protocol_version")
+            }
+            .Ok(sidecar_version)
+        },
+        .Error { message, .. } => .Err("sidecar hello error: $message"),
+        _ => .Err("unexpected sidecar event before hello handshake"),
+    }
+}
+
+priv fn await_hello_ack(mut host: SidecarHost, timeout_ms: u64) -> Result<str, str>
+    needs { std.sys.Clock, provider_child.Native } {
+    let ch = host.child_slot.pop_linear() catch {
+        NotFound { .. } => return .Err("sidecar process is not running")
+    }
+    let deadline = std.sys.Clock.now().saturating_add(timeout_ms.saturating_mul(1000000))
+    let buf = std.bytes.Bytes.new()
+    let max_line = SIDECAR_MAX_REQUEST_BYTES
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= deadline {
+            host.child_slot.push_linear(move ch)
+            return .Err("timed out waiting for sidecar hello handshake")
+        }
+        let rem_ns = deadline.saturating_sub(now)
+        let wait_ns = std.num.min(rem_ns, 50000000u64)
+        let tmp = std.bytes.Bytes.new()
+        let n = ch.read_stdout_within(mut tmp, wait_ns) catch {
+            std.sys.IoError { kind: .TimedOut | .WouldBlock, .. } => continue,
+            std.sys.IoError { .. } => {
+                host.child_slot.push_linear(move ch)
+                return .Err("sidecar stdout read failed during hello handshake")
+            }
+        }
+        if n == 0 {
+            host.child_slot.push_linear(move ch)
+            return .Err("sidecar closed stdout before hello handshake")
+        }
+        buf.push_bytes(tmp.view_range(0, n))
+        if buf.len() > max_line {
+            host.child_slot.push_linear(move ch)
+            return .Err("sidecar hello frame exceeded maximum size")
+        }
+        let nl = std.bytes.find_byte(buf.view_of(), 0, buf.len(), 10)
+        if nl < buf.len() {
+            let line_end = if nl > 0 && buf.byte(nl - 1) == 13 { nl - 1 } else { nl }
+            let line = std.text.from_utf8_slice(buf.view_range(0, line_end)) catch {
+                std.Malformed { .. } => {
+                    host.child_slot.push_linear(move ch)
+                    return .Err("sidecar hello frame is not valid UTF-8")
+                }
+            }
+            if !trim_ascii_str(line).is_empty() {
+                host.child_slot.push_linear(move ch)
+                return check_hello_line(line)
+            }
+            let rest = std.bytes.Bytes.new()
+            if nl + 1 < buf.len() {
+                rest.push_bytes(buf.view_range(nl + 1, buf.len()))
+            }
+            buf = rest
+        }
+    }
+}
+
 priv fn ensure_started(mut host: SidecarHost, guard: LaunchGuard, now_ms: u64) -> Result<(), str>
-    needs { std.sys.Process, provider_child.Native } {
+    needs { std.sys.Process, std.sys.Clock, provider_child.Native } {
     if host.disposed {
         return .Err("sidecar host is disposed")
     }
@@ -133,7 +204,8 @@ priv fn ensure_started(mut host: SidecarHost, guard: LaunchGuard, now_ms: u64) -
     if host.config.electron_run_as_node {
         env.insert("ELECTRON_RUN_AS_NODE", "1")
     }
-    cmd.env = .Some(provider_child.environment(env, [], .None))
+    let base = filter_child_env_entries(host.config.base_env)
+    cmd.env = .Some(provider_child.environment(env, base, .None))
     let child = provider_child.Child.spawn(cmd, true) catch {
         err => {
             stop_lifecycle(mut host)
@@ -148,6 +220,11 @@ priv fn ensure_started(mut host: SidecarHost, guard: LaunchGuard, now_ms: u64) -
         client_version: host.config.client_version.clone(),
     }
     if write_ndjson_frame(mut host, hello_req.to_line()) is .Err(msg) {
+        kill_child_slot(mut host)
+        stop_lifecycle(mut host)
+        return .Err(msg)
+    }
+    if await_hello_ack(mut host, host.config.hello_timeout_ms) is .Err(msg) {
         kill_child_slot(mut host)
         stop_lifecycle(mut host)
         return .Err(msg)
@@ -169,7 +246,7 @@ pub fn SidecarHost.start_session(
     guard: LaunchGuard,
     req: sidecar.StartSession,
     now_ms: u64
-) -> Result<(), str> needs { std.sys.Process, provider_child.Native } {
+) -> Result<(), str> needs { std.sys.Process, std.sys.Clock, provider_child.Native } {
     ensure_started(mut host, guard, now_ms)?
     host.lifecycle.begin_session() catch { err => return .Err(err.message()) }
     let line = sidecar.Request.StartSession(req.clone()).to_line()

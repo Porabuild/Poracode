@@ -1,0 +1,201 @@
+namespace supervisor_host_providers
+
+// Live Wave 3B provider wire adapter bindings. All provider names and vendor
+// protocol constructors live strictly under supervisor_host/providers/.
+// Concrete fields avoid std.mem.replace over acp.Client's closure field.
+@derive(Copy, Eq)
+pub enum AdapterLaneKind {
+    AcpGeneric
+    AntigravityAcp
+    GrokAcp
+    CodexJsonRpc
+    ClaudeStreamJson
+    DevinAcp
+    MuseMsp
+    OpencodeHttpSse
+    PiJsonl
+    NodeSidecar
+}
+
+pub fn AdapterLaneKind.as_str(kind: AdapterLaneKind) -> str {
+    match kind {
+        .AcpGeneric => "acp",
+        .AntigravityAcp => "antigravity_acp",
+        .GrokAcp => "grok_acp",
+        .CodexJsonRpc => "codex_json_rpc",
+        .ClaudeStreamJson => "claude_stream_json",
+        .DevinAcp => "devin_acp",
+        .MuseMsp => "muse_msp",
+        .OpencodeHttpSse => "opencode_http_sse",
+        .PiJsonl => "pi_jsonl",
+        .NodeSidecar => "node_sidecar",
+    }
+}
+
+pub struct AdapterLaunchSpec {
+    pub provider_id: str
+    pub cwd: str
+    pub client_name: str = "poracode-hostd"
+    pub client_version: str = "0.1.0"
+    pub model: str = "default"
+    pub remote_session_id: Option<str> = .None
+    pub opencode_addr: Option<str> = .None
+    pub opencode_auth: Option<str> = .None
+    pub muse_mode: muse.MuseMode = .Standard
+}
+
+pub fn select_lane_from_plan(plan: supervisor.RuntimeLaunchPlan) -> Result<AdapterLaneKind, str> {
+    match plan.lane {
+        .Acp => .Ok(.AcpGeneric),
+        .NodeSidecar => .Ok(.NodeSidecar),
+        .Adapter(name) => match name {
+            "codex_json_rpc" => .Ok(.CodexJsonRpc),
+            "claude_stream_json" => .Ok(.ClaudeStreamJson),
+            "devin_acp" => .Ok(.DevinAcp),
+            "muse_msp" => .Ok(.MuseMsp),
+            "opencode_http_sse" => .Ok(.OpencodeHttpSse),
+            "pi_jsonl" => .Ok(.PiJsonl),
+            "antigravity_acp" => .Ok(.AntigravityAcp),
+            "grok_acp" => .Ok(.GrokAcp),
+            other => .Err("unsupported provider adapter lane: $other"),
+        },
+    }
+}
+
+priv fn parse_u8_oct(s: str) -> Option<u8> {
+    if s.is_empty() || s.len() > 3 { return .None }
+    let n = (try std.num.parse_u64(s)).ok()?
+    if n > 255 { return .None }
+    .Some(n.to_u8())
+}
+
+priv fn parse_port(s: str) -> Option<u16> {
+    if s.is_empty() || s.len() > 5 { return .None }
+    let n = (try std.num.parse_u64(s)).ok()?
+    if n == 0 || n > 65535 { return .None }
+    .Some(n.to_u16())
+}
+
+// Strict loopback-only socket address parser for OpenCode HTTP/SSE sessions.
+pub fn parse_loopback_socket_addr(raw: str) -> Result<std.sys.SocketAddr, str> {
+    let text = supervisor_host_core.trim_ascii_str(raw)
+    if text.starts_with("[::1]:") {
+        let port_s = text[6..text.len()].clone()
+        let .Some(port) = parse_port(port_s) else {
+            return .Err("invalid OpenCode loopback port")
+        }
+        return .Ok(std.sys.SocketAddr.v6(std.sys.Ipv6Addr.LOCALHOST, port))
+    }
+    let colon = (try text.find(":")).ok()
+    let .Some(idx) = colon else {
+        return .Err("expected a loopback server address")
+    }
+    let host = text[0..idx].clone()
+    let port_s = text[idx + 1..text.len()].clone()
+    let .Some(port) = parse_port(port_s) else {
+        return .Err("invalid OpenCode loopback port")
+    }
+    let parts = host.split(".")
+    if parts.len() != 4 {
+        return .Err("expected a loopback server address")
+    }
+    let .Some(a) = parse_u8_oct(parts[0]) else { return .Err("expected a loopback server address") }
+    let .Some(b) = parse_u8_oct(parts[1]) else { return .Err("expected a loopback server address") }
+    let .Some(c) = parse_u8_oct(parts[2]) else { return .Err("expected a loopback server address") }
+    let .Some(d) = parse_u8_oct(parts[3]) else { return .Err("expected a loopback server address") }
+    if a != 127 {
+        return .Err("expected a loopback server address")
+    }
+    .Ok(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([a, b, c, d]), port))
+}
+
+pub struct LiveProviderAdapter {
+    pub lane: AdapterLaneKind
+    pub remote_session_id: Option<str> = .None
+    pub active_turn_id: Option<str> = .None
+    pub opencode_addr: str = ""
+    pub acp_client: acp.Client = acp.Client.new()
+    pub codex_client: codex.Client = codex.Client.new()
+    pub claude_client: claude_stream.ClaudeStreamClient = claude_stream.ClaudeStreamClient.new()
+    pub devin_client: devin.DevinClient = devin.DevinClient.new()
+    pub muse_client: muse.MuseClient = muse.MuseClient.new(.Standard)
+    pub opencode_client: Option<opencode.OpenCodeClient> = .None
+    pub opencode_sse: opencode.SseReader = opencode.SseReader.new()
+    pub pi_client: pi.PiClient = pi.PiClient.new()
+}
+
+pub fn open_adapter_for_plan(
+    plan: supervisor.RuntimeLaunchPlan,
+    spec: AdapterLaunchSpec
+) -> Result<LiveProviderAdapter, str> {
+    let lane = select_lane_from_plan(plan)?
+    let adapter = LiveProviderAdapter {
+        lane,
+        remote_session_id: spec.remote_session_id.clone(),
+    }
+    match lane {
+        .AntigravityAcp => {
+            let launch = antigravity.LaunchConfig { cwd: .Some(spec.cwd.clone()) }.command()
+            adapter.acp_client = launch.client()
+        },
+        .GrokAcp => {
+            let launch = grok.LaunchConfig {
+                cwd: .Some(spec.cwd.clone()),
+                model: if spec.model.is_empty() { .None } else { .Some(spec.model.clone()) },
+            }.command()
+            adapter.acp_client = launch.client()
+        },
+        .MuseMsp => {
+            adapter.muse_client = muse.MuseClient.new(spec.muse_mode)
+        },
+        .OpencodeHttpSse => {
+            let raw_addr = spec.opencode_addr ?? "127.0.0.1:4096"
+            let addr = parse_loopback_socket_addr(raw_addr)?
+            let client = opencode.OpenCodeClient.new(addr)
+            if spec.opencode_auth is .Some(tok) && !tok.is_empty() {
+                client = opencode.OpenCodeClient.with_authorization(move client, tok.clone())
+            }
+            adapter.opencode_client = .Some(client)
+            adapter.opencode_addr = raw_addr.clone()
+        },
+        _ => (),
+    }
+    .Ok(adapter)
+}
+
+pub fn LiveProviderAdapter.lane_kind(adapter: LiveProviderAdapter) -> AdapterLaneKind {
+    adapter.lane
+}
+
+pub fn LiveProviderAdapter.lane_name(adapter: LiveProviderAdapter) -> str {
+    adapter.lane.as_str()
+}
+
+pub fn LiveProviderAdapter.is_busy(adapter: LiveProviderAdapter) -> bool {
+    match adapter.lane {
+        .AcpGeneric | .AntigravityAcp | .GrokAcp => adapter.acp_client.waiting(),
+        .CodexJsonRpc => adapter.codex_client.busy(),
+        .DevinAcp => adapter.devin_client.waiting(),
+        .MuseMsp => adapter.muse_client.busy(),
+        .PiJsonl => !adapter.pi_client.idle(),
+        .ClaudeStreamJson | .OpencodeHttpSse | .NodeSidecar => false,
+    }
+}
+
+pub fn LiveProviderAdapter.supports_steering(adapter: LiveProviderAdapter) -> bool {
+    match adapter.lane {
+        .GrokAcp | .AntigravityAcp => false,
+        _ => true,
+    }
+}
+
+pub fn LiveProviderAdapter.framed_binding(adapter: LiveProviderAdapter) -> Option<router.Binding> {
+    match adapter.lane {
+        .AcpGeneric | .AntigravityAcp => (try router.bind("acp")).ok(),
+        .GrokAcp => .Some(router.bind_acp(grok.compatibility())),
+        .CodexJsonRpc => (try router.bind("codex")).ok(),
+        .MuseMsp => (try router.bind("muse")).ok(),
+        .PiJsonl => (try router.bind("pi")).ok(),
+        .ClaudeStreamJson | .DevinAcp | .OpencodeHttpSse | .NodeSidecar => .None,
+    }
+}

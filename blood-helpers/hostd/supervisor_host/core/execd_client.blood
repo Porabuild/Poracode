@@ -173,16 +173,57 @@ pub struct ExecdClient {
     pub active: Vec<ExecdExecutionRecord> = []
 }
 
+priv fn hex_nibble(b: u8) -> Option<u8> {
+    if b >= 48 && b <= 57 { return .Some(b - 48) }
+    if b >= 65 && b <= 70 { return .Some(b - 55) }
+    if b >= 97 && b <= 102 { return .Some(b - 87) }
+    .None
+}
+
+pub fn host_root_id_from_str(root_id: str) -> custody.HostRootId {
+    let root_bytes = [0u8; 32]
+    // Decode canonical 36-char UUIDs into all 16 raw bytes so UUIDs differing
+    // only in the last 4 hex chars never collide.
+    if root_id.len() == 36
+        && root_id.byte(8) == 45
+        && root_id.byte(13) == 45
+        && root_id.byte(18) == 45
+        && root_id.byte(23) == 45 {
+        let valid = true
+        let out_i: u64 = 0
+        let i: u64 = 0
+        while i < 36 {
+            if i == 8 || i == 13 || i == 18 || i == 23 {
+                i += 1
+                continue
+            }
+            match (hex_nibble(root_id.byte(i)), hex_nibble(root_id.byte(i + 1))) {
+                (.Some(hi), .Some(lo)) => {
+                    root_bytes[out_i] = (hi << 4) | lo
+                    out_i += 1
+                },
+                _ => { valid = false; break },
+            }
+            i += 2
+        }
+        if valid && out_i == 16 {
+            root_bytes[31] = 1
+            return custody.HostRootId { bytes: root_bytes }
+        }
+        for j in 0..32 { root_bytes[j] = 0 }
+    }
+    let src = std.bytes.of_str(root_id)
+    let lim = std.num.min(31u64, src.len())
+    for i in 0..lim { root_bytes[i] = src[i] }
+    custody.HostRootId { bytes: root_bytes }
+}
+
 pub fn ExecdClient.new(
     move config: ExecdClientConfig,
     launch_guard: LaunchGuard
 ) -> ExecdClient {
-    let root_bytes = [0u8; 32]
-    let src = std.bytes.of_str(config.root_id)
-    let lim = std.num.min(32u64, src.len())
-    for i in 0..lim { root_bytes[i] = src[i] }
     let identity = supervisor.CustodyGuard.new(
-        custody.HostRootId { bytes: root_bytes },
+        host_root_id_from_str(config.root_id),
         custody.FencingEpoch { value: config.root_epoch }
     )
     ExecdClient {

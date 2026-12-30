@@ -78,13 +78,26 @@ test "git_admission_classification_queue_and_workspace_guards" {
         max_queued_entries: 1,
     })
     assert(sched.try_acquire(.Long, .Posix) is .Ok(()))
-    let sat = sched.try_acquire(.Long, .Posix)
-    assert(sat is .Err(msg) && is_git_admission_error(msg) && msg.starts_with("git_admission_wait_timeout:"))
-    let full = sched.try_acquire(.Long, .Posix)
+    // Repeated synchronous timeouts must NEVER leak queued counters.
+    for _ in 0..5 {
+        let sat = sched.try_acquire(.Long, .Posix)
+        assert(sat is .Err(msg) && is_git_admission_error(msg) && msg.starts_with("git_admission_wait_timeout:"))
+    }
+    assert(sched.long_pool.queued == 0 && sched.posix_queued == 0)
+    // Real queued waiters fill the bounded queue and drain FIFO on release.
+    let .Ok(w1) = sched.enqueue_waiter(.Long, .Posix) else { assert(false); return }
+    assert(sched.long_pool.queued == 1 && sched.posix_queued == 1)
+    let full = sched.enqueue_waiter(.Long, .Posix)
     assert(full is .Err(msg) && is_git_admission_error(msg) && msg.starts_with("git_admission_queue_full:"))
+    assert(!sched.try_grant_waiter(.Long, .Posix, w1))
+    sched.release(.Long, .Posix)
+    assert(sched.try_grant_waiter(.Long, .Posix, w1))
+    assert(sched.long_pool.queued == 0 && sched.long_pool.active == 1)
     sched.release(.Long, .Posix)
     assert(sched.posix_active == 0)
     assert(sched.diagnostics_json().copy_at("long").unsigned_at("maxActive") == .Some(1))
+    let .Ok(w2) = sched.enqueue_waiter(.Short, .Wsl) else { assert(false); return }
+    assert(sched.cancel_waiter(.Short, .Wsl, w2) && sched.short_pool.queued == 0 && sched.wsl_queued == 0)
 
     assert(is_binary_bytes([1u8, 0u8, 2u8]))
     assert(!is_binary_bytes([65u8, 66u8, 67u8]))
@@ -92,7 +105,27 @@ test "git_admission_classification_queue_and_workspace_guards" {
     assert(validate_git_ref_name("refs/heads/feat") is .Ok(()))
     assert(validate_git_ref_name("refs/../bad") is .Err(_))
     assert(validate_git_ref_name("branch.lock") is .Err(_))
-    assert(redact_git_error("fatal: https://user:secret@example.com/org/repo.git failed") == "fatal: https://[redacted]@example.com/org/repo.git failed")
+
+    // All 6 redaction classes + ordinary messages + whitespace collapse + truncation.
+    assert(redact_git_error("unable to access 'https://user:pw@example.com/x.git?token=SECRET123' and https://example.com/r") == "unable to access '<url> and <url>")
+    assert(redact_git_error("a ghp_A1b2CA1b2CA1b2CA1b2CA1b2CA1b2C b github_pat_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx c glpat-yyyyyyyyyyyyyyyyyyyyyyyy d 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef e") == "a <redacted> b <redacted> c <redacted> d <redacted> e")
+    assert(redact_git_error("token=abc123") == "token=<redacted>")
+    assert(redact_git_error("password: hunter2") == "password: <redacted>")
+    assert(redact_git_error("Authorization: Bearer xyz") == "Authorization: <redacted>")
+    assert(redact_git_error("Authorization: Basic dXNlcjpwdw==") == "Authorization: <redacted>")
+    assert(redact_git_error("Authorization: Token my-short-secret") == "Authorization: <redacted>")
+    assert(redact_git_error("authorization=Digest username=\"u\", response=\"abc\"") == "authorization=<redacted>")
+    assert(redact_git_error("\"access_token\": \"abc\"") == "\"access_token\": \"<redacted>\"")
+    assert(redact_git_error("'refresh_token'='abc'") == "'refresh_token'='<redacted>'")
+    assert(redact_git_error("\"password\": \"correct horse \\\"battery\\\" staple\"") == "\"password\": \"<redacted>\"")
+    assert(redact_git_error("password: \"unterminated") == "password: \"<redacted>")
+    assert(redact_git_error("sent Bearer abc.def-ghi header") == "sent Bearer <redacted> header")
+    assert(redact_git_error("fatal: x\nAuthorization: Negotiate YII=\nnext line") == "fatal: x Authorization: <redacted> next line")
+    assert(redact_git_error("the token expired and the secret rotated") == "the token expired and the secret rotated")
+    let long_buf = std.bytes.Bytes.new()
+    for _ in 0..400 { long_buf.push_str("é ") }
+    let cut = redact_git_error(std.bytes.Bytes.into_str_lossy(move long_buf))
+    assert(cut.ends_with("…") && cut.len() < 500)
 }
 
 test "hex_voice_assets_and_wav_16khz_validation" {

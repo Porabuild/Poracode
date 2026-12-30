@@ -49,31 +49,6 @@ pub fn validate_git_ref_name(name: str) -> Result<(), str> {
     .Ok(())
 }
 
-pub fn redact_git_error(raw: str) -> str {
-    // Strip URL userinfo credentials (`scheme://user:pass@host`) from errors.
-    let out = std.bytes.Bytes.with_capacity(raw.len())
-    let pos: u64 = 0
-    while pos < raw.len() {
-        let scheme = std.bytes.find(std.bytes.of_str(raw), pos, raw.len(), "://")
-        if scheme >= raw.len() {
-            out.push_str(raw[pos..raw.len()])
-            break
-        }
-        out.push_str(raw[pos..scheme + 3])
-        let after = scheme + 3
-        let at_pos = std.bytes.find_byte(std.bytes.of_str(raw), after, raw.len(), 64)
-        let slash_pos = std.bytes.find_byte(std.bytes.of_str(raw), after, raw.len(), 47)
-        let space_pos = std.bytes.find_byte(std.bytes.of_str(raw), after, raw.len(), 32)
-        if at_pos < slash_pos && at_pos < space_pos && at_pos < raw.len() {
-            out.push_str("[redacted]@")
-            pos = at_pos + 1
-        } else {
-            pos = after
-        }
-    }
-    std.bytes.Bytes.into_str_lossy(move out)
-}
-
 pub fn is_git_watch_noise(event: watch.Event, relative_path: str) -> bool {
     watch.git_event_noise(event, relative_path)
 }

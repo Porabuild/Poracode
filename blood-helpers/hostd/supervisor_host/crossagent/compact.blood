@@ -38,8 +38,14 @@ priv fn has_duplicate_keys(json: str) -> bool {
             if after_pos < json.len() && json.byte(after_pos) == 58 {
                 let depth = stack_is_obj.len()
                 if depth > 0 && stack_is_obj[depth - 1] {
-                    let key = json[i + 1..end].clone()
-                    if !stack_keys[depth - 1].insert(key) {
+                    let raw_key = json[i..end + 1].clone()
+                    let parsed_key = hostdb.parse_json(raw_key) catch {
+                        hostdb.Unreadable { .. } => return true
+                    }
+                    let .Some(decoded_key) = parsed_key.as_str() else {
+                        return true
+                    }
+                    if !stack_keys[depth - 1].insert(decoded_key.to_owned()) {
                         return true
                     }
                 }
