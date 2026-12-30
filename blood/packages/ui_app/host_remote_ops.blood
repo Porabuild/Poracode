@@ -20,6 +20,7 @@ pub struct HostRemoteOpsUi {
     pub remote_images: state.RemoteImageSession = state.remote_image_session_new()
     pub image_readiness: state.RemoteImageReadinessCache = state.RemoteImageReadinessCache {}
     pub lifecycle: state.RemoteServerLifecycleState = state.remote_server_lifecycle_new()
+    pub host_usage: state.HostUsageCoordinator = state.HostUsageCoordinator.new()
 }
 
 pub fn host_remote_ops_ui_new() -> HostRemoteOpsUi { HostRemoteOpsUi {} }
@@ -32,7 +33,7 @@ pub fn Model.reset_host_remote_ops(mut s: Model) {
             ops.socket_session.is_open() || ops.catalog.has_work() || ops.choices.has_work() ||
             ops.env_ops.has_work() || ops.intake.has_work() || ops.cross_host_relay.has_work() ||
             ops.transport_registry.active_version.is_some() || ops.remote_images.has_work() ||
-            ops.lifecycle.has_work()
+            ops.lifecycle.has_work() || ops.host_usage.has_work()
     }
     if !any_active { return }
     let ops = s.host_remote_ops.view_of_mut()
@@ -50,6 +51,7 @@ pub fn Model.reset_host_remote_ops(mut s: Model) {
     ops[0].transport_registry.reset()
     ops[0].remote_images.dispose()
     ops[0].lifecycle.reset()
+    ops[0].host_usage.reset()
 }
 
 pub fn Model.update_host_remote_ops(mut s: Model) {
@@ -293,4 +295,37 @@ pub fn Model.host_runtime_image_fetch(
 ) -> Option<u64> {
     let ops = s.host_remote_ops.view_of_mut()
     ops[0].remote_images.request_runtime_image(mut s.connection, thread_id, item_id, path_json)
+}
+
+pub fn Model.host_usage_sync(mut s: Model, endpoints: Vec<state.HostUsageEndpoint>) {
+    let ops = s.host_remote_ops.view_of_mut()
+    ops[0].host_usage.sync_endpoints(endpoints)
+}
+
+pub fn Model.host_usage_begin(mut s: Model, opts: state.HostUsageFetchOptions) -> Option<state.HostUsageFetchRequest> {
+    let ops = s.host_remote_ops.view_of_mut()
+    ops[0].host_usage.begin_fetch(opts)
+}
+
+pub fn Model.host_usage_complete(mut s: Model, req: state.HostUsageFetchRequest, raw_json: str) -> bool {
+    let ops = s.host_remote_ops.view_of_mut()
+    ops[0].host_usage.apply_rpc_success(req, raw_json)
+}
+
+pub fn Model.host_usage_fail(
+    mut s: Model,
+    req: state.HostUsageFetchRequest,
+    err: state.HostUsageError,
+) -> Option<state.HostUsageLegacyFallback> {
+    let ops = s.host_remote_ops.view_of_mut()
+    ops[0].host_usage.apply_rpc_failure(req, err)
+}
+
+pub fn Model.host_usage_complete_legacy(
+    mut s: Model,
+    fallback: state.HostUsageLegacyFallback,
+    raw_json: str,
+) -> bool {
+    let ops = s.host_remote_ops.view_of_mut()
+    ops[0].host_usage.apply_legacy_success(fallback, raw_json)
 }

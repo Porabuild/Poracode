@@ -35,6 +35,8 @@ pub struct TerminalReads {
     pub size: Option<TerminalReadSize> = .None
     pub snapshot_loaded: bool = false
     pub snapshot: Option<TerminalReadSnapshot> = .None
+    pub hosts: TerminalFeedHosts = TerminalFeedHosts.new()
+    pub cache: TerminalInstanceCache = TerminalInstanceCache.new()
     pub error: str = ""
     pub revision: u64 = 0
 }

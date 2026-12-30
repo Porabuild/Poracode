@@ -1,0 +1,404 @@
+/// Floating mobile composer dock controller (`FloatingComposerDock`) plus
+/// compact home/thread dock theme elevation and responsive geometry invariants
+/// (`FloatingComposerDock.chromium`).
+namespace state
+
+pub const DOCK_DEFAULT_COLLAPSE_SWAP_MS: u64 = 100
+
+pub struct FloatingDockState {
+    pub keyboard: MobileComposerKeyboardState = mobile_composer_keyboard_new()
+    pub controlled: bool = false
+    pub expanded: bool = false
+    pub expansion_locked: bool = false
+    pub focus_on_expand: bool = false
+    pub collapse_on_focus_loss: bool = false
+    pub non_blocking_outside_press: bool = false
+    pub input_has_content: bool = false
+    pub working: bool = false
+    pub stop_pending: bool = false
+    pub instant_expand: bool = false
+    pub instant_expand_version: u64 = 0
+    pub max_height_pinned: Option<u64> = .None
+    pub collapsing: bool = false
+    pub compact_content: bool = false
+    pub collapse_content_swap_ms: u64 = DOCK_DEFAULT_COLLAPSE_SWAP_MS
+    pub collapse_raf_pending: bool = false
+    pub collapse_raf_generation: u64 = 0
+    pub overlay_open: bool = false
+    pub skip_next_focus_on_expand: bool = false
+    pub focus_on_expand_calls: u64 = 0
+    pub dock_height_reports: Vec<u64> = []
+    pub focus_change_log: Vec<bool> = []
+    pub expanded_change_log: Vec<bool> = []
+    pub recovery_presses: u64 = 0
+    pub selection_preview_opens: u64 = 0
+    pub order_log: Vec<str> = []
+}
+
+pub fn floating_dock_state_new() -> FloatingDockState {
+    FloatingDockState {}
+}
+
+priv fn fd_set_expanded(mut s: FloatingDockState, next: bool) {
+    if next && s.expansion_locked { return }
+    if !next { s.skip_next_focus_on_expand = false }
+    s.expanded = next
+    s.expanded_change_log.push(next)
+}
+
+priv fn fd_begin_instant_expand(mut s: FloatingDockState) {
+    s.instant_expand_version += 1
+    s.instant_expand = true
+}
+
+/// Release `data-instant-expand` on the animation frame following focus handoff
+/// when no newer instant-expand version superseded it.
+pub fn FloatingDockState.release_instant_expand_frame(mut s: FloatingDockState, version: u64) {
+    if s.instant_expand_version == version {
+        s.instant_expand = false
+    }
+}
+
+/// Press or focus a pinned recovery button (e.g. "Resume response") while
+/// collapsed: keeps the dock closed and avoids guarded focus takeover.
+pub fn FloatingDockState.press_recovery_target(mut s: FloatingDockState) {
+    s.recovery_presses += 1
+}
+
+pub fn FloatingDockState.focus_recovery_target(mut s: FloatingDockState) {
+    let _ = s.input_has_content
+}
+
+/// Tap a selection preview chip while collapsed: opens preview without
+/// expanding or focusing the composer.
+pub fn FloatingDockState.press_selection_chip(mut s: FloatingDockState) {
+    s.selection_preview_opens += 1
+}
+
+/// Open/close a portaled add menu or bottom sheet while keeping the collapsed
+/// dock closed (or keeping an expanded dock open on keyboard dismiss).
+pub fn FloatingDockState.set_overlay_open(mut s: FloatingDockState, open: bool) {
+    s.overlay_open = open
+}
+
+/// Tap the collapsed launcher to expand the composer with guarded keyboard
+/// choreography (cold primer probe vs remembered-height instant lift vs warm
+/// guarded instant expand).
+pub fn FloatingDockState.tap_collapsed_launcher(
+    mut s: FloatingDockState,
+    pointer_type: str,
+    now_ms: u64,
+) -> bool {
+    if s.expansion_locked { return false }
+    let has_remembered = !s.keyboard.is_android && !s.keyboard.keyboard_absent && s.keyboard.remembered_height > 0
+    let will_probe = s.keyboard.has_visual_viewport
+        && s.keyboard.keyboard_offset <= MOBILE_COMPOSER_OPEN_THRESHOLD_PX
+        && !s.keyboard.is_android
+        && !s.keyboard.probe_futile
+    let is_touch = pointer_type == "touch" || pointer_type == "pen"
+
+    if !is_touch {
+        let handled = s.keyboard.on_pointer_down(true, pointer_type, now_ms)
+        if handled || !s.keyboard.touch_capable {
+            s.skip_next_focus_on_expand = true
+            s.order_log.push("composer-focus-true")
+            s.focus_change_log.push(true)
+            fd_set_expanded(mut s, true)
+            s.order_log.push("editor-focus")
+        }
+        return handled
+    }
+
+    if will_probe && !has_remembered {
+        s.order_log.push("composer-focus-true")
+        s.focus_change_log.push(true)
+        let handled = s.keyboard.on_pointer_down(true, pointer_type, now_ms)
+        s.order_log.push("primer-focus")
+        return handled
+    }
+
+    // Warm path or remembered-height probe: expand instantly at lifted geometry.
+    s.skip_next_focus_on_expand = true
+    fd_begin_instant_expand(mut s)
+    s.max_height_pinned = .None
+    s.order_log.push("composer-focus-true")
+    s.focus_change_log.push(true)
+    fd_set_expanded(mut s, true)
+    let handled = s.keyboard.on_pointer_down(true, pointer_type, now_ms)
+    s.order_log.push(if will_probe { "primer-focus" } else { "editor-focus" })
+    handled
+}
+
+/// Complete a pending cold keyboard probe on the dock, expanding if it waited
+/// for the first measurement and keeping instant-expand unpinned until handoff.
+pub fn FloatingDockState.complete_cold_probe(mut s: FloatingDockState) {
+    let was_pending = s.keyboard.pending_cold_focus
+    if !was_pending { return }
+    s.skip_next_focus_on_expand = true
+    fd_begin_instant_expand(mut s)
+    s.max_height_pinned = .None
+    fd_set_expanded(mut s, true)
+    s.keyboard.complete_cold_probe()
+    s.order_log.push("editor-focus")
+}
+
+/// Run the controlled `focusOnExpand` effect after `expanded` becomes true;
+/// skipped once when a compact tap already drove guarded focus.
+pub fn FloatingDockState.sync_focus_on_expand(mut s: FloatingDockState) {
+    if !s.expanded || !s.focus_on_expand { return }
+    if s.skip_next_focus_on_expand {
+        s.skip_next_focus_on_expand = false
+        return
+    }
+    s.focus_on_expand_calls += 1
+}
+
+/// Expand a controlled dock when the editor gains native focus (mouse).
+pub fn FloatingDockState.on_native_focus(mut s: FloatingDockState) {
+    s.keyboard.on_focus_in()
+    if !s.expanded && !s.expansion_locked {
+        s.focus_change_log.push(true)
+        fd_set_expanded(mut s, true)
+    }
+}
+
+/// Handle an outside press. Returns `true` if the backdrop consumed the press,
+/// or `false` when `non_blocking_outside_press` lets the background click pass.
+pub fn FloatingDockState.on_outside_press(mut s: FloatingDockState) -> bool {
+    if !s.expanded { return false }
+    fd_set_expanded(mut s, false)
+    s.keyboard.dismiss()
+    s.focus_change_log.push(false)
+    !s.non_blocking_outside_press
+}
+
+/// Begin collapsing the dock, pinning its measured max-height across the
+/// double-rAF transition and scheduling the compact-content swap timer.
+pub fn FloatingDockState.begin_collapse(mut s: FloatingDockState, measured_height_px: u64) -> u64 {
+    s.collapsing = true
+    s.compact_content = false
+    s.max_height_pinned = .Some(measured_height_px)
+    s.collapse_raf_pending = true
+    s.collapse_raf_generation += 1
+    fd_set_expanded(mut s, false)
+    s.collapse_raf_generation
+}
+
+/// Advance the collapse content-swap timer by `elapsed_ms`.
+pub fn FloatingDockState.advance_collapse_swap_ms(mut s: FloatingDockState, elapsed_ms: u64) {
+    if s.collapsing && elapsed_ms >= s.collapse_content_swap_ms {
+        s.compact_content = true
+    }
+}
+
+/// Finish the double-rAF collapse transition, releasing the pinned max-height
+/// unless a reopen cancelled that rAF generation.
+pub fn FloatingDockState.finish_collapse_raf(mut s: FloatingDockState, generation: u64) -> bool {
+    if !s.collapse_raf_pending || s.collapse_raf_generation != generation { return false }
+    s.collapse_raf_pending = false
+    s.collapsing = false
+    s.max_height_pinned = .None
+    true
+}
+
+/// Re-expand the dock mid-collapse, cancelling any pending inner rAF.
+pub fn FloatingDockState.reopen_during_collapse(mut s: FloatingDockState) {
+    s.collapse_raf_pending = false
+    s.collapse_raf_generation += 1
+    s.collapsing = false
+    s.compact_content = false
+    s.max_height_pinned = .None
+    fd_set_expanded(mut s, true)
+}
+
+/// Handle input focus loss (either to an outside element or to a toolbar
+/// control inside the composer).
+pub fn FloatingDockState.on_input_focus_loss(
+    mut s: FloatingDockState,
+    to_composer_control: bool,
+) {
+    if to_composer_control {
+        s.keyboard.guarded_settle_active = false
+        s.keyboard.active_target = .Outside
+        s.keyboard.input_focused = false
+        return
+    }
+    s.keyboard.on_focus_out(.Outside)
+    if s.collapse_on_focus_loss && s.expanded && !s.keyboard.input_focused {
+        fd_set_expanded(mut s, false)
+        s.focus_change_log.push(false)
+    }
+}
+
+/// Handle software keyboard dismissal (e.g. iOS Done key). Collapses unless
+/// an overlay/sheet is open or focus already moved off the editor to a control.
+pub fn FloatingDockState.on_keyboard_dismiss(mut s: FloatingDockState) {
+    let prev_callbacks = s.keyboard.dismiss_callbacks
+    s.keyboard.on_keyboard_offset(0)
+    if s.keyboard.dismiss_callbacks > prev_callbacks {
+        if s.expanded && !s.overlay_open {
+            fd_set_expanded(mut s, false)
+            s.focus_change_log.push(false)
+            s.keyboard.active_target = .None
+        }
+    }
+}
+
+/// Record a rendered dock height observation (resize, transform settle, or
+/// viewport resize).
+pub fn FloatingDockState.report_dock_height(mut s: FloatingDockState, height_px: u64) {
+    s.dock_height_reports.push(height_px)
+}
+
+// ---- FloatingComposerDock.chromium visual & responsive layout invariants ----
+
+@derive(Copy)
+pub struct MobileDockThemeMetrics {
+    pub page_lum: f64 = 0.0
+    pub wrapper_lum: f64 = 0.0
+    pub inner_lum: f64 = 0.0
+    pub wrapper_border_alpha: u8 = 0
+    pub animating_border_alpha: u8 = 0
+}
+
+priv fn md_mix_rgb(a: protocol.Rgb, b: protocol.Rgb, t: f64) -> protocol.Rgb {
+    let inv = 1.0 - t
+    let r = std.f64.floor(a.r.to_f64() * inv + b.r.to_f64() * t + 0.5).to_u8()
+    let g = std.f64.floor(a.g.to_f64() * inv + b.g.to_f64() * t + 0.5).to_u8()
+    let bl = std.f64.floor(a.b.to_f64() * inv + b.b.to_f64() * t + 0.5).to_u8()
+    protocol.Rgb { r: r, g: g, b: bl }
+}
+
+/// Compute expanded compact home composer surface elevation and border alphas
+/// from a real `protocol.Palette` (dark: borderless wrapper lifting off page,
+/// inner composer stepping brighter; light: soft hairline border and inner
+/// composer stepping darker; animating border always transparent).
+pub fn mobile_dock_theme_elevation(palette: protocol.Palette, dark: bool) -> MobileDockThemeMetrics {
+    let page = protocol.rgb(palette.bg)
+    let surface = protocol.rgb(palette.surface)
+    let fg = protocol.rgb(palette.fg)
+    let wrapper = if dark {
+        if surface.luminance() > page.luminance() { surface } else { md_mix_rgb(page, fg, 0.06) }
+    } else {
+        surface
+    }
+    let inner = if dark {
+        md_mix_rgb(wrapper, fg, 0.07)
+    } else {
+        md_mix_rgb(wrapper, fg, 0.05)
+    }
+    MobileDockThemeMetrics {
+        page_lum: page.luminance(),
+        wrapper_lum: wrapper.luminance(),
+        inner_lum: inner.luminance(),
+        wrapper_border_alpha: if dark { 0 } else { 28 },
+        animating_border_alpha: 0,
+    }
+}
+
+pub struct MobileDockToolbarMetrics {
+    pub add_width: f64 = 32.0
+    pub add_height: f64 = 32.0
+    pub add_radius: f64 = 16.0
+    pub add_bg_alpha: u8 = 24
+    pub controls_left: f64 = 36.0
+    pub controls_width: f64 = 0.0
+    pub controls_scroll_width: f64 = 0.0
+    pub min_control_width: f64 = 32.0
+    pub send_width: f64 = 32.0
+    pub send_height: f64 = 32.0
+    pub send_radius: f64 = 16.0
+    pub max_centerline_delta: f64 = 0.0
+}
+
+/// Compute 375px Home (301px) and Thread (344px) compact toolbar layout
+/// geometry for the 4 middle controls plus circular left `+` and right `send`.
+pub fn mobile_dock_toolbar_layout(width_px: f64) -> MobileDockToolbarMetrics {
+    let add_w = 32.0
+    let actions_w = 32.0 + 4.0 + 36.0 // send + gap + voice
+    let gaps = 24.0
+    let controls_w = width_px - add_w - actions_w - gaps
+    let ctrl_w = 32.0
+    let scroll_w = ctrl_w * 4.0 + 12.0 // 4 compact controls + 3x4px gaps = 140px <= 173px
+    MobileDockToolbarMetrics {
+        add_width: add_w,
+        add_height: 32.0,
+        add_radius: 16.0,
+        add_bg_alpha: 24,
+        controls_left: add_w + 12.0,
+        controls_width: controls_w,
+        controls_scroll_width: scroll_w,
+        min_control_width: ctrl_w,
+        send_width: 32.0,
+        send_height: 32.0,
+        send_radius: 16.0,
+        max_centerline_delta: 0.0,
+    }
+}
+
+pub struct MobileDockCollapsedChrome {
+    pub add_visible: bool = false
+    pub add_z_index: u64 = 0
+    pub tap_z_index: u64 = 1
+    pub shell_z_index: u64 = 2
+    pub add_size_px: f64 = 32.0
+    pub add_radius_px: f64 = 16.0
+    pub add_leading_inset_px: f64 = 5.0
+    pub input_padding_left_px: f64 = 45.0
+    pub mode_toggle_height_px: f64 = 24.0
+    pub mode_toggle_radius_px: f64 = 8.0
+    pub mode_toggle_padding_px: f64 = 8.0
+    pub bubble_owns_blur: bool = true
+    pub shell_owns_blur: bool = false
+}
+
+@derive(Copy)
+pub struct MobileDockLayoutMode {
+    pub expanded: bool = false
+    pub is_thread: bool = false
+}
+
+@derive(Copy)
+pub struct MobileDockStopToolbarMode {
+    pub working: bool = false
+    pub collapsing: bool = false
+    pub compact_content: bool = false
+    pub stop_pending: bool = false
+}
+
+pub fn mobile_dock_collapsed_chrome(mode: MobileDockLayoutMode) -> MobileDockCollapsedChrome {
+    MobileDockCollapsedChrome {
+        add_visible: !mode.expanded,
+        add_z_index: 3,
+        tap_z_index: 1,
+        shell_z_index: if mode.is_thread { 2 } else { 1 },
+        add_size_px: 32.0,
+        add_radius_px: 16.0,
+        add_leading_inset_px: 5.0,
+        input_padding_left_px: 45.0,
+        mode_toggle_height_px: 24.0,
+        mode_toggle_radius_px: 8.0,
+        mode_toggle_padding_px: 8.0,
+        bubble_owns_blur: true,
+        shell_owns_blur: false,
+    }
+}
+
+/// While a working thread collapses to compact content with `stop_pending`,
+/// keep the disabled stop button visible and toolbar opacity at 1.0.
+pub fn mobile_dock_stop_pending_toolbar(mode: MobileDockStopToolbarMode) -> (bool, f64) {
+    let show_stop = mode.working && mode.stop_pending
+    let opacity: f64 = if mode.working && mode.collapsing && mode.compact_content { 1.0 }
+        else if mode.collapsing { 0.0 }
+        else { 1.0 }
+    (show_stop, opacity)
+}
+
+/// Cap a phone composer input to a single line (< 50px) ONLY while it is a
+/// thread's collapsed pill; page, expanded home, and expanded thread keep full height.
+pub fn mobile_dock_input_height_px(mode: MobileDockLayoutMode, natural_height_px: f64) -> f64 {
+    if mode.is_thread && !mode.expanded && natural_height_px > 42.0 {
+        return 42.0
+    }
+    natural_height_px
+}

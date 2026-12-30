@@ -159,6 +159,15 @@ pub fn Model.read_absolute_file(mut s:Model,location:str,absolute_path:str) -> b
     s.explorer.abs_read.request(mut s.connection,loc,absolute_path)
 }
 
+/// Resolve a Git merge conflict block in the open file editor buffer.
+pub fn Model.editor_resolve_merge_conflict(mut s:Model,block_index:u64,choice:state.MergeConflictChoice) -> bool {
+    if s.explorer.open_path.is_empty() {return false}
+    let path=s.explorer.open_path.clone()
+    if !s.explorer.session.resolve_merge_conflict(path,block_index,choice) {return false}
+    s.explorer.project_edits()
+    true
+}
+
 /// Resolve row and tab actions against the model that issued them. The
 /// receipt from an older client can never grant access to this editor.
 pub fn Model.editor_action(mut s:Model,action:EditorAction) {

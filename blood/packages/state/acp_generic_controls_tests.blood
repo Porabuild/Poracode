@@ -1,0 +1,100 @@
+/// Behavioral parity tests for provider-agnostic generic ACP composer controls
+/// (`src/renderer/components/providers/acpGeneric.test.tsx`).
+namespace state
+
+priv fn acp_test_find_toggle(controls: Vec<AcpComposerControl>) -> Option<AcpComposerControl> {
+    for c in controls {
+        if c.kind == .Toggle { return .Some(c.clone()) }
+    }
+    .None
+}
+
+priv fn acp_test_find_menu(controls: Vec<AcpComposerControl>) -> Option<AcpComposerControl> {
+    for c in controls {
+        if c.kind == .Menu { return .Some(c.clone()) }
+    }
+    .None
+}
+
+test "acp generic uses generic controls for registry instance kinds" {
+    let catalog = Catalog.source()
+    let policies: Vec<AcpPolicyOption> = [
+        AcpPolicyOption { id: "default", label: "Supervised" },
+        AcpPolicyOption { id: "never", label: "Trusted" },
+    ]
+    let .Some(controls) = acp_build_composer_controls(AcpComposerBuildInput {
+        agent_kind: "acp-generic:example-agent"
+        capabilities: AcpComposerCapabilities { modes: ["agent"], approval_policies: policies.clone() }
+        config: AcpComposerConfig { model: "model-a" }
+    }, catalog) else { assert false; return }
+
+    let .Some(permission) = acp_test_find_toggle(controls) else { assert false; return }
+    assert permission.label == "Trusted" && permission.icon_kind == "permission" && permission.is_selected
+    let off_patch = acp_apply_toggle_change(permission, false)
+    assert off_patch.approval_policy == .Some("default")
+
+    let .Some(explicit_controls) = acp_build_composer_controls(AcpComposerBuildInput {
+        agent_kind: "acp-generic:example-agent"
+        capabilities: AcpComposerCapabilities { modes: ["agent"], approval_policies: policies }
+        config: AcpComposerConfig { model: "model-a", approval_policy: .Some("default") }
+    }, catalog) else { assert false; return }
+    let .Some(default_perm) = acp_test_find_toggle(explicit_controls) else { assert false; return }
+    assert default_perm.label == "Supervised" && default_perm.icon_kind == "permission" && !default_perm.is_selected
+    let on_patch = acp_apply_toggle_change(default_perm, true)
+    assert on_patch.approval_policy == .Some("never")
+}
+
+test "acp generic labels enabled synthetic bypass as Trusted" {
+    let catalog = Catalog.source()
+    let .Some(controls) = acp_build_composer_controls(AcpComposerBuildInput {
+        agent_kind: "acp-generic:example-agent"
+        capabilities: AcpComposerCapabilities {
+            modes: ["agent"]
+            approval_policies: [
+                AcpPolicyOption { id: "default", label: "Supervised" },
+                AcpPolicyOption { id: "never", label: "Trusted" },
+            ]
+        }
+        config: AcpComposerConfig { model: "model-a", approval_policy: .Some("never") }
+    }, catalog) else { assert false; return }
+
+    let .Some(permission) = acp_test_find_toggle(controls) else { assert false; return }
+    assert permission.label == "Trusted" && permission.icon_kind == "permission" && permission.is_selected
+}
+
+test "acp generic renders default-only approval policies as generic toggle" {
+    let catalog = Catalog.source()
+    let .Some(controls) = acp_build_composer_controls(AcpComposerBuildInput {
+        agent_kind: "acp-generic:example-agent"
+        capabilities: AcpComposerCapabilities {
+            modes: ["agent"]
+            approval_policies: [AcpPolicyOption { id: "default", label: "Ask for permission" }]
+        }
+        config: AcpComposerConfig { model: "model-a" }
+    }, catalog) else { assert false; return }
+
+    let .Some(permission) = acp_test_find_toggle(controls) else { assert false; return }
+    assert permission.label == "Supervised" && permission.icon_kind == "permission" && !permission.is_selected
+    let patch = acp_apply_toggle_change(permission, true)
+    assert patch.approval_policy == .Some("never")
+}
+
+test "acp generic renders advertised approval policies as permission menu" {
+    let catalog = Catalog.source()
+    let .Some(controls) = acp_build_composer_controls(AcpComposerBuildInput {
+        agent_kind: "acp-generic:example-agent"
+        capabilities: AcpComposerCapabilities {
+            modes: ["agent"]
+            approval_policies: [
+                AcpPolicyOption { id: "default", label: "Default" },
+                AcpPolicyOption { id: "auto_edit", label: "Auto edit" },
+            ]
+        }
+        config: AcpComposerConfig { model: "model-a", approval_policy: .Some("auto_edit") }
+    }, catalog) else { assert false; return }
+
+    let .Some(permission) = acp_test_find_menu(controls) else { assert false; return }
+    assert permission.value == "auto_edit" && permission.icon_kind == "permission"
+    let patch = acp_apply_menu_change(permission, "default")
+    assert patch.approval_policy == .Some("default")
+}

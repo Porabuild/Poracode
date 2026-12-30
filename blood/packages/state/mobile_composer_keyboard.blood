@@ -1,0 +1,283 @@
+/// Guarded mobile composer keyboard focus, cold-start primer probing,
+/// remembered keyboard height lift, scroll-lock coordination, and transient
+/// blur recovery (`useComposerKeyboard`).
+namespace state
+
+pub const MOBILE_COMPOSER_MIRRORED_POINTER_MS: u64 = 400
+pub const MOBILE_COMPOSER_OPEN_THRESHOLD_PX: u64 = 80
+pub const MOBILE_COMPOSER_PROBE_TIMEOUT_MS: u64 = 700
+
+@derive(Copy, Eq)
+pub enum MobileFocusTarget {
+    None
+    Editor
+    Sentinel
+    Primer
+    Outside
+}
+
+pub struct MobileComposerKeyboardState {
+    pub is_android: bool = false
+    pub touch_capable: bool = true
+    pub has_visual_viewport: bool = false
+    pub remembered_height: u64 = 0
+    pub android_remembered_height: u64 = 0
+    pub keyboard_offset: u64 = 0
+    pub active_target: MobileFocusTarget = .None
+    pub input_focused: bool = false
+    pub cold_probe_active: bool = false
+    pub pending_cold_focus: bool = false
+    pub cold_probe_lift: u64 = 0
+    pub probe_futile: bool = false
+    pub keyboard_absent: bool = false
+    pub guarded_settle_active: bool = false
+    pub suppress_next_focus_out_unlock: bool = false
+    pub suppress_next_keyboard_gone_cleanup: bool = false
+    pub scroll_locked: bool = false
+    pub lock_calls: u64 = 0
+    pub unlock_calls: u64 = 0
+    pub last_guarded_touch_ms: u64 = 0
+    pub has_last_guarded_touch: bool = false
+    pub caret_at_end: bool = false
+    pub scroll_top: u64 = 0
+    pub scroll_height: u64 = 0
+    pub focus_log: Vec<str> = []
+    pub focus_without_scroll_log: Vec<MobileFocusTarget> = []
+    pub before_guarded_calls: u64 = 0
+    pub after_guarded_calls: u64 = 0
+    pub dismiss_callbacks: u64 = 0
+}
+
+pub fn mobile_composer_keyboard_new() -> MobileComposerKeyboardState {
+    MobileComposerKeyboardState {}
+}
+
+pub fn MobileComposerKeyboardState.measuring_keyboard(s: MobileComposerKeyboardState) -> bool {
+    s.input_focused && s.cold_probe_active
+}
+
+pub fn MobileComposerKeyboardState.lift_offset(s: MobileComposerKeyboardState) -> u64 {
+    if !s.input_focused { return 0 }
+    if s.measuring_keyboard() { return s.cold_probe_lift }
+    if s.keyboard_offset > MOBILE_COMPOSER_OPEN_THRESHOLD_PX { return s.keyboard_offset }
+    if !s.is_android && !s.keyboard_absent { return s.remembered_height }
+    0
+}
+
+priv fn mck_should_probe_cold(s: MobileComposerKeyboardState) -> bool {
+    s.has_visual_viewport
+        && s.keyboard_offset <= MOBILE_COMPOSER_OPEN_THRESHOLD_PX
+        && !s.is_android
+        && !s.probe_futile
+}
+
+priv fn mck_lock_scroll(mut s: MobileComposerKeyboardState) {
+    s.scroll_locked = true
+    s.lock_calls += 1
+}
+
+priv fn mck_unlock_scroll(mut s: MobileComposerKeyboardState) {
+    s.scroll_locked = false
+    s.unlock_calls += 1
+}
+
+priv fn mck_focus_through_sentinel(mut s: MobileComposerKeyboardState) {
+    mck_lock_scroll(mut s)
+    s.active_target = .Sentinel
+    s.focus_log.push("sentinel")
+    s.focus_without_scroll_log.push(.Sentinel)
+    s.active_target = .Editor
+    s.focus_log.push("input")
+    s.focus_without_scroll_log.push(.Editor)
+    s.caret_at_end = true
+    s.scroll_top = s.scroll_height
+    mck_lock_scroll(mut s)
+}
+
+priv fn mck_run_guarded_focus(mut s: MobileComposerKeyboardState, on_input_target: bool) -> bool {
+    if !on_input_target { return false }
+    if s.pending_cold_focus {
+        mck_lock_scroll(mut s)
+        s.active_target = .Primer
+        s.focus_without_scroll_log.push(.Primer)
+        return true
+    }
+    if s.active_target == .Editor && s.keyboard_offset > MOBILE_COMPOSER_OPEN_THRESHOLD_PX {
+        return false
+    }
+    mck_lock_scroll(mut s)
+    if s.active_target == .Editor {
+        s.suppress_next_focus_out_unlock = true
+    }
+    s.suppress_next_keyboard_gone_cleanup = true
+    if mck_should_probe_cold(s) {
+        s.cold_probe_lift = if s.keyboard_absent { 0 } else { s.remembered_height }
+        s.before_guarded_calls += 1
+        s.focus_log.push("probe-expand")
+        s.cold_probe_active = true
+        s.input_focused = true
+        s.pending_cold_focus = true
+        s.active_target = .Primer
+        s.focus_log.push("primer")
+        s.focus_without_scroll_log.push(.Primer)
+        return true
+    }
+    s.guarded_settle_active = true
+    s.before_guarded_calls += 1
+    s.focus_log.push("expand")
+    s.cold_probe_active = false
+    s.input_focused = true
+    mck_focus_through_sentinel(mut s)
+    s.after_guarded_calls += 1
+    s.focus_log.push("after-focus")
+    true
+}
+
+priv fn mck_run_direct_focus(mut s: MobileComposerKeyboardState, on_input_target: bool) -> bool {
+    if !on_input_target || s.active_target == .Editor { return false }
+    s.before_guarded_calls += 1
+    s.focus_log.push("direct")
+    s.cold_probe_active = false
+    s.input_focused = true
+    s.active_target = .Editor
+    s.caret_at_end = true
+    s.scroll_top = s.scroll_height
+    true
+}
+
+/// Handle `touchstart` on the mobile composer input area. Returns true when
+/// `preventDefault()` was invoked.
+pub fn MobileComposerKeyboardState.on_touch_start(
+    mut s: MobileComposerKeyboardState,
+    on_input_target: bool,
+    now_ms: u64,
+) -> bool {
+    if !on_input_target { return false }
+    let intercepted = mck_run_guarded_focus(mut s, true)
+    if intercepted {
+        s.last_guarded_touch_ms = now_ms
+        s.has_last_guarded_touch = true
+    } else {
+        s.has_last_guarded_touch = false
+    }
+    intercepted
+}
+
+/// Handle `pointerdown` on the mobile composer. Returns true when
+/// `preventDefault()` was invoked.
+pub fn MobileComposerKeyboardState.on_pointer_down(
+    mut s: MobileComposerKeyboardState,
+    on_input_target: bool,
+    pointer_type: str,
+    now_ms: u64,
+) -> bool {
+    if !on_input_target {
+        s.guarded_settle_active = false
+        return false
+    }
+    let is_touch = pointer_type == "touch" || pointer_type == "pen"
+    if !is_touch {
+        if s.touch_capable { return mck_run_direct_focus(mut s, true) }
+        return false
+    }
+    if s.has_last_guarded_touch
+        && now_ms >= s.last_guarded_touch_ms
+        && now_ms - s.last_guarded_touch_ms < MOBILE_COMPOSER_MIRRORED_POINTER_MS
+    {
+        return true
+    }
+    mck_run_guarded_focus(mut s, true)
+}
+
+/// Handle native `focusin` on the composer editor.
+pub fn MobileComposerKeyboardState.on_focus_in(mut s: MobileComposerKeyboardState) {
+    s.active_target = .Editor
+    if s.touch_capable { mck_lock_scroll(mut s) }
+    s.input_focused = true
+}
+
+/// Handle `focusout` moving from the editor to `related_target`.
+pub fn MobileComposerKeyboardState.on_focus_out(
+    mut s: MobileComposerKeyboardState,
+    related_target: MobileFocusTarget,
+) {
+    if related_target == .Editor { return }
+    if s.suppress_next_focus_out_unlock {
+        s.suppress_next_focus_out_unlock = false
+        return
+    }
+    if s.guarded_settle_active {
+        mck_focus_through_sentinel(mut s)
+        return
+    }
+    mck_unlock_scroll(mut s)
+    s.pending_cold_focus = false
+    s.cold_probe_active = false
+    s.active_target = related_target
+    s.input_focused = false
+}
+
+/// Observe a new visual-viewport keyboard offset.
+pub fn MobileComposerKeyboardState.on_keyboard_offset(
+    mut s: MobileComposerKeyboardState,
+    raw_offset: u64,
+) {
+    let prev = s.keyboard_offset
+    let next = if raw_offset > MOBILE_COMPOSER_OPEN_THRESHOLD_PX { raw_offset } else { 0 }
+    s.keyboard_offset = next
+    if next > 0 {
+        s.probe_futile = false
+        s.keyboard_absent = false
+        s.suppress_next_keyboard_gone_cleanup = false
+        if !s.pending_cold_focus && !s.is_android {
+            s.remembered_height = next
+        }
+        return
+    }
+    if prev > 0 && next == 0 {
+        if s.suppress_next_keyboard_gone_cleanup {
+            s.suppress_next_keyboard_gone_cleanup = false
+            return
+        }
+        s.guarded_settle_active = false
+        mck_unlock_scroll(mut s)
+        s.pending_cold_focus = false
+        s.cold_probe_active = false
+        if s.input_focused {
+            s.input_focused = false
+            s.dismiss_callbacks += 1
+        }
+    }
+}
+
+/// Complete an active cold-keyboard primer probe (either after offset
+/// stability or after the 700ms keyboard-less probe timeout).
+pub fn MobileComposerKeyboardState.complete_cold_probe(mut s: MobileComposerKeyboardState) {
+    if !s.pending_cold_focus { return }
+    s.pending_cold_focus = false
+    if !s.is_android && s.keyboard_offset > MOBILE_COMPOSER_OPEN_THRESHOLD_PX {
+        s.remembered_height = s.keyboard_offset
+    }
+    let absent = s.keyboard_offset == 0
+    s.keyboard_absent = absent
+    if absent { s.probe_futile = true }
+    s.guarded_settle_active = true
+    s.before_guarded_calls += 1
+    s.focus_log.push("expand")
+    s.cold_probe_active = false
+    s.input_focused = true
+    mck_focus_through_sentinel(mut s)
+    s.after_guarded_calls += 1
+    s.focus_log.push("after-focus")
+}
+
+/// Dismiss the keyboard and unlock compose scroll.
+pub fn MobileComposerKeyboardState.dismiss(mut s: MobileComposerKeyboardState) {
+    s.guarded_settle_active = false
+    s.suppress_next_focus_out_unlock = false
+    s.pending_cold_focus = false
+    s.cold_probe_active = false
+    mck_unlock_scroll(mut s)
+    s.input_focused = false
+    s.active_target = .None
+}

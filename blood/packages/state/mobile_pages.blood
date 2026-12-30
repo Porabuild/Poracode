@@ -58,6 +58,7 @@ pub struct MobileWorkspaceState {
     pub input_focused: bool = false
     pub keyboard_geometry: MobileKeyboardGeometryTracker = mobile_keyboard_geometry_new(.Other, true)
     pub scroll_lock: ComposeScrollLockState = compose_scroll_lock_new()
+    pub composer_dock: std.Box<FloatingDockState> = std.Box.new(floating_dock_state_new())
 }
 
 pub fn mobile_workspace_state() -> MobileWorkspaceState { MobileWorkspaceState {} }

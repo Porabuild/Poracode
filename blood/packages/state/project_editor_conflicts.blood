@@ -62,3 +62,13 @@ fn ProjectEditor.use_host_copy(mut e:ProjectEditor) {
     e.tabs.revision+=1
     e.error=""
 }
+
+/// Applies a Git merge-conflict resolution (`Current`, `Incoming`, `Both`) to
+/// an open ready editor buffer, marking it dirty for user review/save.
+pub fn ProjectEditor.resolve_merge_conflict(mut e: ProjectEditor, path: str, block_index: u64,
+    choice: MergeConflictChoice) -> bool {
+    let .Some(buffer) = e.tabs.buffer(path) else { return false }
+    if buffer.loading || buffer.status != "ready" { return false }
+    let .Some(next) = apply_merge_conflict_choice(buffer.text, block_index, choice) else { return false }
+    e.set_text(path, next)
+}

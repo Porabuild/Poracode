@@ -22,6 +22,8 @@ pub enum UsagePrefsAction {
     Track { id: str, enabled: bool }
     CollapseAll
     ToggleCollapse { id: str }
+    AboutPointerDown
+    AboutFocus
     AboutToggle
     AboutClose
     AutoRefresh { event: hero.NumberEvent }
@@ -40,6 +42,7 @@ pub struct UsagePrefsUi {
     pub visibility_query: str = ""
     pub visibility_anchor: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
     pub about_open: bool = false
+    pub about_pointer_press: bool = false
     pub about_anchor: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
     pub more_expanded: bool = false
     pub more_search: str = ""

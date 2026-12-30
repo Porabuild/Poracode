@@ -1,0 +1,99 @@
+/// Guarded UI harness tests for HostUsageInfo ("About usage" info button
+/// and out-of-flow owning-host guidance popover in `usage_prefs_page.blood`).
+namespace ui_app
+
+priv fn hui_open() -> hero.scene.Harness<Model, Msg>
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    let snap = "[{\"providerId\":\"provider\",\"authenticatedAs\":\"host-account\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1000}]"
+    let h = up_selected(.Desktop, "connection", "Host", "online", true, true, snap, [], 1280.0, 1600.0)?
+    let initial = up_host_request(mut h)
+    up_host_complete(mut h, "connection", initial.request, snap)
+    move h
+}
+
+priv fn hui_focus_info(mut h: hero.scene.Harness<Model, Msg>, info_path: str) -> bool {
+    let target = hero.scene.id(info_path)
+    for _ in 0..40u64 {
+        h.key(.Tab)
+        h.redraw()
+        if h.scene.focused() == target { return true }
+    }
+    false
+}
+
+test "host usage info keeps explanation out of card flow and opens by press" {
+    let h = provide { std.sys.Host } { hui_open()? }
+    let info = "surface/settings/detail/page/usage/header/title-row/actions/info/action"
+    assert h.speak(info).contains("About usage")
+    assert h.find("surface/usage-about/place/panel").is_none()
+    assert ((h.flags(info) ?? 0u8) & ui.EXPANDED) == 0u8
+
+    assert h.click(info)
+    h.redraw()
+    let _ = h.settle(80)
+    h.redraw()
+    assert h.find("surface/usage-about/place/panel").is_some()
+    assert h.speak("surface/usage-about/place/panel/text").contains("Credentials stay on the host")
+    assert h.model.usage_prefs_ui.about_open
+    assert ((h.flags(info) ?? 0u8) & ui.EXPANDED) != 0u8
+
+    assert h.click(info)
+    h.redraw()
+    let _ = h.settle(80)
+    h.redraw()
+    assert h.find("surface/usage-about/place/panel").is_none()
+    assert !h.model.usage_prefs_ui.about_open
+    assert ((h.flags(info) ?? 0u8) & ui.EXPANDED) == 0u8
+}
+
+test "host usage info closes after second keyboard press with enter and space" {
+    for use_space in [false, true] {
+        let h = provide { std.sys.Host } { hui_open()? }
+        let info = "surface/settings/detail/page/usage/header/title-row/actions/info/action"
+        assert hui_focus_info(mut h, info)
+        h.key(.Escape)
+        h.redraw()
+        let _ = h.settle(60)
+        h.redraw()
+        assert ((h.flags(info) ?? 0u8) & ui.EXPANDED) == 0u8
+
+        if use_space { h.key(.Space) } else { h.key(.Enter) }
+        h.redraw()
+        let _ = h.settle(80)
+        h.redraw()
+        assert h.find("surface/usage-about/place/panel").is_some()
+        assert h.speak("surface/usage-about/place/panel/text").contains("Credentials stay on the host")
+        assert h.model.usage_prefs_ui.about_open
+        assert ((h.flags(info) ?? 0u8) & ui.EXPANDED) != 0u8
+
+        if use_space { h.key(.Space) } else { h.key(.Enter) }
+        h.redraw()
+        let _ = h.settle(80)
+        h.redraw()
+        assert h.find("surface/usage-about/place/panel").is_none()
+        assert !h.model.usage_prefs_ui.about_open
+        assert ((h.flags(info) ?? 0u8) & ui.EXPANDED) == 0u8
+    }
+}
+
+test "host usage info opens by keyboard focus and dismisses with escape" {
+    let h = provide { std.sys.Host } { hui_open()? }
+    let info = "surface/settings/detail/page/usage/header/title-row/actions/info/action"
+    assert h.find("surface/usage-about/place/panel").is_none()
+    assert hui_focus_info(mut h, info)
+    let _ = h.settle(80)
+    h.redraw()
+    assert h.find("surface/usage-about/place/panel").is_some()
+    assert h.speak("surface/usage-about/place/panel/text").contains("Sign in and configure")
+    assert h.model.usage_prefs_ui.about_open
+    assert ((h.flags(info) ?? 0u8) & ui.EXPANDED) != 0u8
+
+    h.key(.Escape)
+    h.redraw()
+    let _ = h.settle(60)
+    h.redraw()
+    assert h.find("surface/usage-about/place/panel").is_none()
+    assert !h.model.usage_prefs_ui.about_open
+    assert ((h.flags(info) ?? 0u8) & ui.EXPANDED) == 0u8
+}

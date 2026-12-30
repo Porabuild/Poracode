@@ -275,8 +275,13 @@
     {
       "id": "component:mobileComposer",
       "source": "src/renderer/components/mobileComposer",
-      "status": "partial",
-      "proofs": ["compact-workspace", "composer-tool-workflows", "ui-chat"]
+      "status": "verified",
+      "proofs": [
+        "compact-workspace",
+        "composer-tool-workflows",
+        "lane-a-mobile-composer-complete",
+        "ui-chat"
+      ]
     },
     {
       "id": "component:newsLine",

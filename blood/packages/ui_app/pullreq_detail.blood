@@ -83,13 +83,13 @@ priv fn detail_content(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small
             }
             if p.pr is .Some(pr) && pr.state == "open" && pr.merge_state_status == "BEHIND" && !(pr.is_in_merge_queue) {
                 let ready = p.readiness()
-                if ready.can_update_branch || ready.can_rebase_branch {
-                    v.row("behind", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                        hero.text(mut v, "text", s.catalog.text("This branch is behind {baseBranch}.").to_owned().replace("{baseBranch}", details.base_branch.clone()), t,
-                            hero.Text { size: 11.5, color: .Some(t.warning) })
+                v.row("behind", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                    hero.text(mut v, "text", s.catalog.text("This branch is behind {baseBranch}.").to_owned().replace("{baseBranch}", details.base_branch.clone()), t,
+                        hero.Text { size: 11.5, color: .Some(t.warning) })
+                    if ready.can_update_branch || ready.can_rebase_branch {
                         let label = s.catalog.text("Update branch")
                         action(mut v, "update-branch", label, label, t, ActionStyle {
-                            height: 28.0, size: 11.5, muted: false, active: true, disabled: p.busy() || p.read_only()
+                            height: 28.0, size: 11.5, muted: false, active: !small, disabled: p.busy() || p.read_only()
                         }, .PullRequests(.UpdateBranch))
                     }
                 }

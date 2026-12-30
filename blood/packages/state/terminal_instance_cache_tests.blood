@@ -1,0 +1,54 @@
+namespace state
+
+priv fn tic_live_thread(id: str) -> TerminalFeedThread {
+    TerminalFeedThread { id: id.clone(), archived: false, done: false, presentation: "terminal" }
+}
+
+test "xtermInstanceCache: hands the same instance back on take after stash" {
+    let cache = TerminalInstanceCache.new()
+    let inst = CachedTerminalInstance { instance_id: 1, hydrated: true, write_queue_active: true }
+    cache.stash("thread-a", inst)
+    assert cache.take("thread-a") is .Some(got) && got.instance_id == 1 && got.hydrated
+    assert cache.take("thread-a").is_none()
+}
+
+test "xtermInstanceCache: disposes a replaced instance when stashing a different one" {
+    let cache = TerminalInstanceCache.new()
+    let first = CachedTerminalInstance { instance_id: 1, hydrated: true, write_queue_active: true }
+    let second = CachedTerminalInstance { instance_id: 2, hydrated: true, write_queue_active: true }
+    cache.stash("thread-a", first)
+    cache.stash("thread-a", second)
+    assert cache.disposed_terminals == [1]
+    assert cache.disposed_queues == [1]
+    assert cache.take("thread-a") is .Some(got) && got.instance_id == 2
+}
+
+test "xtermInstanceCache: disposes cached instances on teardown" {
+    let cache = TerminalInstanceCache.new()
+    let inst = CachedTerminalInstance { instance_id: 7, hydrated: true, write_queue_active: true }
+    cache.stash("thread-a", inst)
+    cache.dispose_all()
+    assert cache.disposed_terminals == [7]
+    assert cache.disposed_queues == [7]
+    assert cache.take("thread-a").is_none()
+}
+
+test "shouldPersistXtermInstance: stashes a live keep-alive terminal thread by default" {
+    assert should_persist_terminal_instance("thread-a", ["thread-a"], [tic_live_thread("thread-a")])
+}
+
+test "shouldPersistXtermInstance: disposes when the thread left the keep-alive list" {
+    assert !should_persist_terminal_instance("thread-a", [], [tic_live_thread("thread-a")])
+}
+
+test "shouldPersistXtermInstance: disposes archived, done, and GUI threads" {
+    assert !should_persist_terminal_instance("thread-a", ["thread-a"], [
+        TerminalFeedThread { id: "thread-a", archived: true, done: false, presentation: "terminal" },
+    ])
+    assert !should_persist_terminal_instance("thread-a", ["thread-a"], [
+        TerminalFeedThread { id: "thread-a", archived: false, done: true, presentation: "terminal" },
+    ])
+    assert !should_persist_terminal_instance("thread-a", ["thread-a"], [
+        TerminalFeedThread { id: "thread-a", archived: false, done: false, presentation: "gui" },
+    ])
+}

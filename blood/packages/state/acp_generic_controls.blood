@@ -1,0 +1,210 @@
+/// Provider-agnostic generic ACP composer controls and shared Auto/Trusted
+/// permission visibility rules. Zero vendor provider literals or branches.
+namespace state
+
+@derive(Copy, Eq)
+pub enum AcpControlKind { Toggle, Menu }
+
+@derive(Copy, Eq)
+pub enum AcpPermissionKind { Auto, Trusted, Restricted }
+
+pub struct AcpPolicyOption {
+    pub id: str
+    pub label: str
+}
+
+pub struct AcpComposerCapabilities {
+    pub modes: Vec<str> = []
+    pub approval_policies: Vec<AcpPolicyOption> = []
+    pub default_approval_policy: Option<str> = .None
+    pub bypass_approval_policy: Option<str> = .None
+    pub auto_approval_policy: Option<str> = .None
+}
+
+pub struct AcpComposerConfig {
+    pub model: str = ""
+    pub mode: Option<str> = .None
+    pub approval_policy: Option<str> = .None
+}
+
+pub struct AcpComposerBuildInput {
+    pub agent_kind: str = "acp-generic"
+    pub capabilities: AcpComposerCapabilities = AcpComposerCapabilities {}
+    pub config: AcpComposerConfig = AcpComposerConfig {}
+    pub is_disabled: bool = false
+    pub show_all_permission_modes: bool = false
+}
+
+pub struct AcpComposerControl {
+    pub kind: AcpControlKind
+    pub icon_kind: str
+    pub label: str = ""
+    pub is_selected: bool = false
+    pub value: str = ""
+    pub options: Vec<AcpPolicyOption> = []
+    pub is_disabled: bool = false
+    pub on_true_value: str = ""
+    pub on_false_value: str = ""
+}
+
+pub struct AcpConfigPatch {
+    pub mode: Option<str> = .None
+    pub approval_policy: Option<str> = .None
+}
+
+pub fn acp_generic_matches_kind(kind: str) -> bool {
+    kind == "acp-generic" || kind.starts_with("acp-generic:")
+}
+
+priv fn acp_advertises(policies: Vec<AcpPolicyOption>, id: str) -> bool {
+    policies.any { p => p.id == id }
+}
+
+/// Resolves the advertised full-bypass ("Trusted") approval-policy id, if any.
+pub fn acp_resolve_trusted_policy(caps: AcpComposerCapabilities) -> Option<str> {
+    if caps.bypass_approval_policy is .Some(id) && acp_advertises(caps.approval_policies, id) {
+        return .Some(id.clone())
+    }
+    for candidate in ["never", "bypassPermissions", "yolo"] {
+        if acp_advertises(caps.approval_policies, candidate) {
+            return .Some(candidate.clone())
+        }
+    }
+    .None
+}
+
+pub fn acp_classify_approval_policy(
+    caps: AcpComposerCapabilities,
+    policy_id: Option<str>,
+) -> AcpPermissionKind {
+    let .Some(id) = policy_id else { return .Restricted }
+    if acp_resolve_trusted_policy(caps) is .Some(trusted) && id == trusted {
+        return .Trusted
+    }
+    if caps.auto_approval_policy is .Some(auto_id) &&
+        acp_advertises(caps.approval_policies, auto_id) && id == auto_id {
+        return .Auto
+    }
+    .Restricted
+}
+
+/// Resolves the composer's default approval policy under the shared Auto/Trusted
+/// rule: when "Show all permission modes" is off and the declared default is
+/// absent or restricted, promote Trusted (or Auto) when advertised.
+pub fn acp_composer_default_approval_policy(
+    caps: AcpComposerCapabilities,
+    show_all: bool,
+) -> Option<str> {
+    if show_all || caps.approval_policies.is_empty() {
+        return caps.default_approval_policy.clone()
+    }
+    if caps.default_approval_policy is .Some(declared) &&
+        acp_classify_approval_policy(caps, .Some(declared.clone())) != .Restricted {
+        return .Some(declared.clone())
+    }
+    if acp_resolve_trusted_policy(caps) is .Some(trusted) {
+        return .Some(trusted)
+    }
+    if caps.auto_approval_policy is .Some(auto_id) &&
+        acp_advertises(caps.approval_policies, auto_id) {
+        return .Some(auto_id.clone())
+    }
+    caps.default_approval_policy.clone()
+}
+
+pub fn acp_resolve_approval_policy(caps: AcpComposerCapabilities, config: AcpComposerConfig) -> str {
+    if config.approval_policy is .Some(id) && acp_advertises(caps.approval_policies, id) {
+        return id.clone()
+    }
+    if caps.default_approval_policy is .Some(id) && acp_advertises(caps.approval_policies, id) {
+        return id.clone()
+    }
+    if !caps.approval_policies.is_empty() {
+        return caps.approval_policies[0].id.clone()
+    }
+    "default"
+}
+
+priv fn acp_uses_synthetic_bypass_toggle(policies: Vec<AcpPolicyOption>) -> bool {
+    let n = policies.len()
+    if n == 0u64 { return true }
+    let has_default = acp_advertises(policies, "default")
+    let has_never = acp_advertises(policies, "never")
+    if n == 1u64 && has_default { return true }
+    has_never && (n == 1u64 || (n == 2u64 && has_default))
+}
+
+/// Builds generic ACP composer controls for any `acp-generic` or
+/// `acp-generic:<id>` registry instance kind.
+pub fn acp_build_composer_controls(
+    input: AcpComposerBuildInput,
+    catalog: Catalog,
+) -> Option<Vec<AcpComposerControl>> {
+    if !acp_generic_matches_kind(input.agent_kind) { return .None }
+    let caps = input.capabilities.clone()
+    caps.default_approval_policy = acp_composer_default_approval_policy(
+        caps, input.show_all_permission_modes,
+    )
+    let controls: Vec<AcpComposerControl> = []
+    if (caps.modes.any { m => m == "plan" }) {
+        let is_plan = input.config.mode == .Some("plan")
+        let label = if is_plan { catalog.text("Plan").to_owned() } else { catalog.text("Work").to_owned() }
+        controls.push(AcpComposerControl {
+            kind: .Toggle, icon_kind: "mode", label, is_selected: is_plan
+            is_disabled: input.is_disabled, on_true_value: "plan", on_false_value: "agent"
+        })
+    }
+    if acp_uses_synthetic_bypass_toggle(caps.approval_policies) {
+        let effective: Option<str> = if input.config.approval_policy is .Some(v) {
+            .Some(v.clone())
+        } else { caps.default_approval_policy.clone() }
+        let is_full_access = effective == .Some("never")
+        let label = if is_full_access {
+            catalog.text("Trusted").to_owned()
+        } else {
+            catalog.text("Supervised").to_owned()
+        }
+        controls.push(AcpComposerControl {
+            kind: .Toggle, icon_kind: "permission", label, is_selected: is_full_access
+            is_disabled: input.is_disabled, on_true_value: "never", on_false_value: "default"
+        })
+    } else if !caps.approval_policies.is_empty() {
+        let current = acp_resolve_approval_policy(caps, input.config)
+        let options: Vec<AcpPolicyOption> = []
+        let has_trusted_or_auto = caps.approval_policies.any { p =>
+            acp_classify_approval_policy(caps, .Some(p.id.clone())) != .Restricted
+        }
+        for p in caps.approval_policies {
+            let kind = acp_classify_approval_policy(caps, .Some(p.id.clone()))
+            let visible = input.show_all_permission_modes || !has_trusted_or_auto ||
+                p.id == current || kind != .Restricted
+            if !visible { continue }
+            let label = match kind {
+                .Trusted => catalog.text("Trusted").to_owned()
+                .Auto => catalog.text("Auto").to_owned()
+                .Restricted => p.label.clone()
+            }
+            options.push(AcpPolicyOption { id: p.id.clone(), label })
+        }
+        controls.push(AcpComposerControl {
+            kind: .Menu, icon_kind: "permission", value: current, options
+            is_disabled: input.is_disabled
+        })
+    }
+    .Some(controls)
+}
+
+pub fn acp_apply_toggle_change(control: AcpComposerControl, selected: bool) -> AcpConfigPatch {
+    let next = if selected { control.on_true_value.clone() } else { control.on_false_value.clone() }
+    if control.icon_kind == "mode" {
+        return AcpConfigPatch { mode: .Some(next) }
+    }
+    AcpConfigPatch { approval_policy: .Some(next) }
+}
+
+pub fn acp_apply_menu_change(control: AcpComposerControl, value: str) -> AcpConfigPatch {
+    if control.icon_kind == "mode" {
+        return AcpConfigPatch { mode: .Some(value.clone()) }
+    }
+    AcpConfigPatch { approval_policy: .Some(value.clone()) }
+}

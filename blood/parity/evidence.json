@@ -38436,5 +38436,278 @@
         "cases": [1, 2, 3]
       }
     }
+  },
+  "lane-a-mobile-composer-complete": {
+    "complete": true,
+    "features": ["component:mobileComposer"],
+    "implementation": [
+      "packages/state/mobile_composer_keyboard.blood",
+      "packages/state/mobile_composer_dock.blood",
+      "packages/state/mobile_pages.blood",
+      "packages/ui_app/mobile_workspace.blood"
+    ],
+    "checks": [
+      "packages/state/mobile_composer_keyboard_tests.blood#refocuses a stale-focused editor when the keyboard is hidden",
+      "packages/state/mobile_composer_keyboard_tests.blood#runs the guarded focus preparation before moving focus through the sentinel",
+      "packages/state/mobile_composer_keyboard_tests.blood#reports guarded-focus completion only after the real editor receives focus",
+      "packages/state/mobile_composer_keyboard_tests.blood#uses the guarded focus path when the unfocused input shield is tapped",
+      "packages/state/mobile_composer_keyboard_tests.blood#keeps the stale active editor focused when the keyboard offset disappears",
+      "packages/state/mobile_composer_keyboard_tests.blood#recovers transient blur during the guarded touch-focus settle window",
+      "packages/state/mobile_composer_keyboard_tests.blood#focuses only the keyboard primer until cold first focus has a measured keyboard height",
+      "packages/state/mobile_composer_keyboard_tests.blood#focuses directly on Android and ignores legacy shared remembered height",
+      "packages/state/mobile_composer_keyboard_tests.blood#pins the lift to the remembered height while the primer probes on first focus",
+      "packages/state/mobile_composer_keyboard_tests.blood#probes through the primer again when refocusing after the keyboard was dismissed",
+      "packages/state/mobile_composer_keyboard_tests.blood#completes the guarded focus on the real editor when a cold probe times out keyboard-less",
+      "packages/state/mobile_composer_keyboard_tests.blood#drops the remembered-height lift once a probe proves the keyboard absent",
+      "packages/state/mobile_composer_keyboard_tests.blood#ignores mouse pointerdown on a mouse-only device (native focus path)",
+      "packages/state/mobile_composer_keyboard_tests.blood#focuses directly without primer or scroll lock for mouse pointerdown on a hybrid device",
+      "packages/state/mobile_composer_keyboard_tests.blood#allows native caret placement while the keyboard is visible",
+      "packages/state/mobile_composer_keyboard_tests.blood#does not cancel the pointer event paired with a native caret touch",
+      "packages/state/mobile_composer_dock_tests.blood#keeps the pinned recovery target stable through its first %s press",
+      "packages/state/mobile_composer_dock_tests.blood#keeps the collapsed recovery target stable on keyboard focus",
+      "packages/state/mobile_composer_dock_tests.blood#opens a selection preview without expanding or focusing the composer",
+      "packages/state/mobile_composer_dock_tests.blood#keeps the collapsed dock closed while using the add menu and its portaled sheet",
+      "packages/state/mobile_composer_dock_tests.blood#reports composer focus before focusing the editor on guarded first focus",
+      "packages/state/mobile_composer_dock_tests.blood#uses the keyboard primer before expanding from the compact composer on cold first focus",
+      "packages/state/mobile_composer_dock_tests.blood#snaps the dock with data-instant-expand on the warm guarded-focus path",
+      "packages/state/mobile_composer_dock_tests.blood#places a remembered-keyboard probe expansion instantly at its lifted position",
+      "packages/state/mobile_composer_dock_tests.blood#reports the dock on resize, after its transform settles, and on viewport resize",
+      "packages/state/mobile_composer_dock_tests.blood#expands a controlled dock when the composer gains focus natively (mouse)",
+      "packages/state/mobile_composer_dock_tests.blood#lets a desktop outside press collapse without consuming the background interaction",
+      "packages/state/mobile_composer_dock_tests.blood#pins a measured max-height while the dock flips, then releases to CSS",
+      "packages/state/mobile_composer_dock_tests.blood#honors a host-provided earlier compact-content swap",
+      "packages/state/mobile_composer_dock_tests.blood#keeps a remembered-keyboard probe expansion unpinned through focus handoff",
+      "packages/state/mobile_composer_dock_tests.blood#collapses on input focus loss when collapseOnFocusLoss is set",
+      "packages/state/mobile_composer_dock_tests.blood#stays expanded on input focus loss without collapseOnFocusLoss",
+      "packages/state/mobile_composer_dock_tests.blood#does not run focusOnExpand again after compact tap expands a controlled dock",
+      "packages/state/mobile_composer_dock_tests.blood#stays expanded when the keyboard closes after focus moves to a composer control",
+      "packages/state/mobile_composer_dock_tests.blood#allows a quick toolbar tap to blur the editor while touch focus settles",
+      "packages/state/mobile_composer_dock_tests.blood#collapses when the software keyboard dismisses without an open composer overlay",
+      "packages/state/mobile_composer_dock_tests.blood#stays expanded on keyboard dismiss while a composer bottom sheet is open",
+      "packages/state/mobile_composer_dock_tests.blood#cancels inner rAF when expanded flips back during double-rAF collapse",
+      "packages/state/mobile_composer_dock_tests.blood#elevates the expanded compact home composer wrapper borderlessly across all dark themes",
+      "packages/state/mobile_composer_dock_tests.blood#keeps a light-mode hairline and clean inner composer step across all light themes",
+      "packages/state/mobile_composer_dock_tests.blood#fits all 4 controls with a left + circle and centered icons on 375px Home and Thread docks",
+      "packages/state/mobile_composer_dock_tests.blood#keeps the collapsed launcher add and the compact mode toggle on one control line",
+      "packages/state/mobile_composer_dock_tests.blood#keeps the collapsed thread launcher + clickable above the glass stacking context",
+      "packages/state/mobile_composer_dock_tests.blood#keeps stopPending disabled stop button visible and keeps toolbar visible while collapsing to compact content",
+      "packages/state/mobile_composer_dock_tests.blood#caps a phone composer to one line only while it is a thread's collapsed pill",
+      "packages/ui_app/mobile_composer_dock_ui_tests.blood#mobile workspace live-wires floating composer dock, keyboard probe, and theme elevation"
+    ],
+    "suites": {
+      "src/renderer/components/mobileComposer/useComposerKeyboard.test.tsx": {
+        "digest": "fb72b8b046319703a2ccc80b44301d9ef128982a354467989a4b7a5da6056e6e",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+      },
+      "src/renderer/components/mobileComposer/FloatingComposerDock.test.tsx": {
+        "digest": "b37a62bfe0b6c74258b28dea527a09bd0a0d0659b7c5f31349380446806edd59",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
+      },
+      "src/renderer/components/mobileComposer/FloatingComposerDock.chromium.test.tsx": {
+        "digest": "2800f361d17c1a8e5d233ad3cf37a2a4ac6f55bce1555e58917e82cb5fb657b4",
+        "cases": [1, 2, 3, 4, 5, 6, 7]
+      }
+    }
+  },
+  "lane-b-pr-title-block": {
+    "complete": true,
+    "implementation": [
+      "packages/ui_app/pullreq_detail.blood",
+      "packages/ui_app/pullreq_dialogs.blood",
+      "packages/ui_app/review_metadata.blood"
+    ],
+    "checks": [
+      "packages/ui_app/pr_title_and_ask_parity_tests.blood#PrTitleBlock: shows the title, number, author and branches",
+      "packages/ui_app/pr_title_and_ask_parity_tests.blood#PrTitleBlock: edits only the title and leaves the description to the host live copy",
+      "packages/ui_app/pr_title_and_ask_parity_tests.blood#PrTitleBlock: does not offer editing without the capability or while read-only",
+      "packages/ui_app/pr_title_and_ask_parity_tests.blood#PrTitleBlock: warns when the branch is behind and updates it where the host allows",
+      "packages/ui_app/pr_title_and_ask_parity_tests.blood#PrTitleBlock: offers no update button when the host cannot update branches",
+      "packages/ui_app/pr_title_and_ask_parity_tests.blood#PrTitleBlock: hides the behind-base warning while the pull request is in a merge queue",
+      "packages/ui_app/pr_title_and_ask_parity_tests.blood#PrTitleBlock.compact: keeps title out of content and edits in bottom sheet opened from menu",
+      "packages/ui_app/pr_title_and_ask_parity_tests.blood#PrTitleBlock.compact: offers Update branch as compact text action",
+      "packages/ui_app/pr_title_and_ask_parity_tests.blood#PrTitleBlock.compact: folds the read-only note into a quiet line under authorship"
+    ],
+    "features": [],
+    "suites": {
+      "src/renderer/views/PullRequestsOverlay/detail/PrTitleBlock.test.tsx": {
+        "digest": "567821f634134a8c973c2298b39f957f39fe80e6dc4f5ef5f648103c66ce04eb",
+        "cases": [1, 2, 3, 4, 5, 6]
+      },
+      "src/renderer/views/PullRequestsOverlay/detail/PrTitleBlock.compact.test.tsx": {
+        "digest": "042c51dff30960a15fc809155d1a2ddb39fb0075507a337586280cd221691940",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
+  "lane-b-pr-ask-controls": {
+    "complete": true,
+    "implementation": ["packages/ui_app/pr_ask_view.blood"],
+    "checks": [
+      "packages/ui_app/pr_title_and_ask_parity_tests.blood#PrAskFloatingButton: is hidden while the chat is open",
+      "packages/ui_app/pr_title_and_ask_parity_tests.blood#PrAskFloatingButton: is hidden when no agent can start a chat",
+      "packages/ui_app/pr_title_and_ask_parity_tests.blood#PrAskPageHeaderActions: offers Open as thread in the page header once the thread exists",
+      "packages/ui_app/pr_title_and_ask_parity_tests.blood#PrAskPageHeaderActions: is disabled before the first message created a thread",
+      "packages/ui_app/pr_title_and_ask_parity_tests.blood#PrAskPageHeaderActions: is disabled while the first message is starting"
+    ],
+    "features": [],
+    "suites": {
+      "src/renderer/views/PullRequestsOverlay/chat/PrAskFloatingButton.test.tsx": {
+        "digest": "20567f19e5e41f11bef40c25f73856b60d202c865fd39f6a01fea19654369775",
+        "cases": [2, 3]
+      },
+      "src/renderer/views/PullRequestsOverlay/chat/PrAskPageHeaderActions.test.tsx": {
+        "digest": "1883c01732a72894597dac2aac234b595c6a288818baea966015efe853eb8532",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
+  "lane-b-terminal-hosting-and-cache": {
+    "complete": true,
+    "implementation": [
+      "packages/state/terminal_feed_hosting.blood",
+      "packages/state/terminal_instance_cache.blood",
+      "packages/state/terminal_reads.blood",
+      "packages/ui_app/terminal.blood"
+    ],
+    "checks": [
+      "packages/state/terminal_feed_hosting_tests.blood#terminal-feed-hosting: parks keep-alive terminals not in the current thread view",
+      "packages/state/terminal_feed_hosting_tests.blood#terminal-feed-hosting: parks every keep-alive terminal on Home so the surface survives",
+      "packages/state/terminal_feed_hosting_tests.blood#terminal-feed-hosting: skips visible panes, drafts, GUI, archived and done threads",
+      "packages/state/terminal_feed_hosting_tests.blood#terminal-feed-hosting: mounts hidden keep-alive terminals on Home and drops them when visible",
+      "packages/state/terminal_instance_cache_tests.blood#xtermInstanceCache: hands the same instance back on take after stash",
+      "packages/state/terminal_instance_cache_tests.blood#xtermInstanceCache: disposes a replaced instance when stashing a different one",
+      "packages/state/terminal_instance_cache_tests.blood#xtermInstanceCache: disposes cached instances on teardown",
+      "packages/state/terminal_instance_cache_tests.blood#shouldPersistXtermInstance: stashes a live keep-alive terminal thread by default",
+      "packages/state/terminal_instance_cache_tests.blood#shouldPersistXtermInstance: disposes when the thread left the keep-alive list",
+      "packages/state/terminal_instance_cache_tests.blood#shouldPersistXtermInstance: disposes archived, done, and GUI threads"
+    ],
+    "features": [],
+    "suites": {
+      "src/renderer/components/terminal/hostedAgentTerminalIds.test.ts": {
+        "digest": "f1e3b7a87745dd6255242a11983f6ac647b3a05838eec70b2caa5df1fb7b30a0",
+        "cases": [1, 2, 3]
+      },
+      "src/renderer/components/terminal/AgentTerminalHost.test.tsx": {
+        "digest": "44b27b86abe8760cf817705b8e439949d70ab6d9122f2e08e5667e82d614a795",
+        "cases": [1]
+      },
+      "src/renderer/components/terminal/xtermInstanceCache.test.ts": {
+        "digest": "56b6d7b5fe667d2c9de0f13f43ffeaeeae5b112eedb6bb751ec3b452373d7a27",
+        "cases": [1, 2, 3, 4, 5, 6]
+      }
+    }
+  },
+  "lane-b-editor-merge-conflict-actions": {
+    "complete": true,
+    "implementation": [
+      "packages/state/merge_conflict_actions.blood",
+      "packages/state/project_editor_conflicts.blood",
+      "packages/ui_app/editor_session.blood"
+    ],
+    "checks": [
+      "packages/state/merge_conflict_actions_tests.blood#mergeConflict buildReplacement: returns current content for current",
+      "packages/state/merge_conflict_actions_tests.blood#mergeConflict buildReplacement: returns incoming content for incoming",
+      "packages/state/merge_conflict_actions_tests.blood#mergeConflict buildReplacement: returns concatenated current + incoming for both",
+      "packages/state/merge_conflict_actions_tests.blood#mergeConflict buildReplacement: handles empty current side"
+    ],
+    "features": [],
+    "suites": {
+      "src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/mergeConflict/actions.test.ts": {
+        "digest": "d2fccd8bf8696bc726aedb03b92624c8247adfef6f83aa0314972694461bb903",
+        "cases": [1, 2, 3, 4]
+      }
+    }
+  },
+  "lane-c-b15-hostusageinfo": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/ui_app/usage_prefs.blood",
+      "packages/ui_app/usage_prefs_actions.blood",
+      "packages/ui_app/usage_prefs_page.blood"
+    ],
+    "checks": [
+      "packages/ui_app/host_usage_info_ui_tests.blood#host usage info closes after second keyboard press with enter and space",
+      "packages/ui_app/host_usage_info_ui_tests.blood#host usage info keeps explanation out of card flow and opens by press",
+      "packages/ui_app/host_usage_info_ui_tests.blood#host usage info opens by keyboard focus and dismisses with escape"
+    ],
+    "suites": {
+      "src/renderer/components/providers/HostUsageInfo.test.tsx": {
+        "digest": "123a202daa5c82c5f829f62cbf82f601f386dee5042dad6cd131362d5e0a4a47",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
+  "lane-c-b15-usagewindowbars": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/usage_window_bars.blood",
+      "packages/ui_app/usage_prefs_current.blood"
+    ],
+    "checks": [
+      "packages/state/usage_window_bars_tests.blood#usage window bars formats non-monetary breakdowns as plain counts with duplicate labels",
+      "packages/state/usage_window_bars_tests.blood#usage window bars keeps windows without breakdown non-interactive",
+      "packages/state/usage_window_bars_tests.blood#usage window bars renders breakdown tooltip with share percentages for additive models",
+      "packages/state/usage_window_bars_tests.blood#usage window bars renders neutral empty track for non-finite percent and solid fill at 100 projected",
+      "packages/state/usage_window_bars_tests.blood#usage window bars renders remaining percentages amounts pace projection and spent breakdown",
+      "packages/state/usage_window_bars_tests.blood#usage window bars summarizes overflow when window has more than 8 breakdown items",
+      "packages/state/usage_window_bars_tests.blood#usage window bars toggles breakdown tooltip on click without nesting progressbar in button"
+    ],
+    "suites": {
+      "src/renderer/components/providers/UsageWindowBars.test.tsx": {
+        "digest": "dc113577d1d61e589ab41658e8c27376045122bd905cff82d214e2533afca80a",
+        "cases": [1, 2, 3, 4, 5, 6, 7]
+      }
+    }
+  },
+  "lane-c-b15-acpgeneric": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/acp_generic_controls.blood",
+      "packages/ui_app/provider_choice_ops.blood"
+    ],
+    "checks": [
+      "packages/state/acp_generic_controls_tests.blood#acp generic labels enabled synthetic bypass as Trusted",
+      "packages/state/acp_generic_controls_tests.blood#acp generic renders advertised approval policies as permission menu",
+      "packages/state/acp_generic_controls_tests.blood#acp generic renders default-only approval policies as generic toggle",
+      "packages/state/acp_generic_controls_tests.blood#acp generic uses generic controls for registry instance kinds"
+    ],
+    "suites": {
+      "src/renderer/components/providers/acpGeneric.test.tsx": {
+        "digest": "2605efc64dec792c2cb3aeb5057cbadb7f199c1e2fa1fb7b2a31c64b09279749",
+        "cases": [1, 2, 3, 4]
+      }
+    }
+  },
+  "lane-c-b15-hostusage": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/host_usage_coordinator.blood",
+      "packages/ui_app/host_remote_ops.blood"
+    ],
+    "checks": [
+      "packages/state/host_usage_coordinator_tests.blood#host usage does not issue legacy fallback after selected connection is retired",
+      "packages/state/host_usage_coordinator_tests.blood#host usage does not let late read replace newer refresh",
+      "packages/state/host_usage_coordinator_tests.blood#host usage does not recreate retired scope when invalidated",
+      "packages/state/host_usage_coordinator_tests.blood#host usage fences delayed result after remove replace and generation",
+      "packages/state/host_usage_coordinator_tests.blood#host usage keeps identical provider ids separate across hosts and current host",
+      "packages/state/host_usage_coordinator_tests.blood#host usage never falls back for filtered reads malformed replies or refresh",
+      "packages/state/host_usage_coordinator_tests.blood#host usage never falls back on auth scope network mismatched codes or untyped failures",
+      "packages/state/host_usage_coordinator_tests.blood#host usage preserves filters and force and merges single-provider reply without dropping siblings",
+      "packages/state/host_usage_coordinator_tests.blood#host usage reads old host through pinned legacy client on 403 and 404",
+      "packages/state/host_usage_coordinator_tests.blood#host usage rejects malformed host data without discarding previous snapshot",
+      "packages/state/host_usage_coordinator_tests.blood#host usage retains last-known usage on failure and recovers on retry",
+      "packages/state/host_usage_coordinator_tests.blood#host usage uses legacy authenticated http route on old host never on refresh",
+      "packages/state/host_usage_coordinator_tests.blood#host usage uses selected child environment client for legacy fallback"
+    ],
+    "suites": {
+      "src/renderer/components/providers/hostUsage.test.ts": {
+        "digest": "82a2aa698721c496a17bfba629416fb208563202114ebbf4aff5cb3ab5e2a8cb",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+      }
+    }
   }
 }

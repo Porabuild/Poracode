@@ -1,0 +1,191 @@
+/// Behavioral parity tests for provider-agnostic `UsageWindowBars`
+/// (breakdown tooltips, additive shares, overflow, remaining mode, pace,
+/// non-finite guards, and interactive non-nested triggers).
+namespace state
+
+test "usage window bars renders breakdown tooltip with share percentages for additive models" {
+    let catalog = Catalog.source()
+    let auto_win = UsageWindowData {
+        id: "plan-auto", label: "Plan Models", used_percent: 67.41, unit: "percent", currency: "USD"
+        used: .Some(706.77)
+        breakdown: [
+            UsageBreakdownItem { label: "model-fast", used: .Some(400.0), currency: "USD", tokens: .Some(264161359.0) },
+            UsageBreakdownItem { label: "model-std", used: .Some(100.0), currency: "USD", tokens: .Some(148467181.0) },
+        ]
+    }
+    let api_win = UsageWindowData {
+        id: "plan-api", label: "API", used_percent: 100.0, unit: "percent", currency: "USD"
+        used: .Some(183.62), limit: .Some(20.0)
+        breakdown: [
+            UsageBreakdownItem { label: "api-high", used: .Some(105.78), currency: "USD", tokens: .Some(208471207.0) },
+            UsageBreakdownItem { label: "api-med", used: .Some(58.84), currency: "USD", tokens: .Some(109124165.0) },
+        ]
+    }
+    let extra_win = UsageWindowData {
+        id: "extra-usage", label: "On-demand", used_percent: 100.0, unit: "usd", currency: "USD"
+        used: .Some(1051.85), limit: .Some(1050.0)
+        breakdown: [
+            UsageBreakdownItem { label: "Personal", used: .Some(1020.42), currency: "USD" },
+            UsageBreakdownItem { label: "Team pooled", used: .Some(1051.85), limit: .Some(1050.0), currency: "USD" },
+        ]
+    }
+
+    let auto_trigger = UsageBreakdownTrigger.for_window(auto_win)
+    assert auto_trigger.interactive && auto_trigger.tab_index == .Some(0)
+    assert auto_trigger.focus_keyboard() && auto_trigger.open
+    let .Some(auto_tip) = usage_build_breakdown_tooltip(auto_win, "Plan Models", catalog) else { assert false; return }
+    assert auto_tip.additive && auto_tip.rows.len() == 2u64
+    assert auto_tip.rows[0].label == "model-fast" && auto_tip.rows[0].share_text == "80%"
+    assert auto_tip.rows[1].label == "model-std" && auto_tip.rows[1].share_text == "20%"
+    assert !(auto_tip.rows.any { r => r.label == "api-high" })
+
+    let .Some(api_tip) = usage_build_breakdown_tooltip(api_win, "API", catalog) else { assert false; return }
+    assert api_tip.additive && api_tip.rows.len() == 2u64
+    assert api_tip.rows[0].label == "api-high" && api_tip.rows[1].label == "api-med"
+
+    // Non-additive limit breakdown omits share percentages.
+    let .Some(extra_tip) = usage_build_breakdown_tooltip(extra_win, "On-demand", catalog) else { assert false; return }
+    assert !extra_tip.additive && extra_tip.rows.len() == 2u64
+    assert extra_tip.rows[0].label == "Personal" && extra_tip.rows[0].share_text.is_empty()
+    assert extra_tip.rows[1].label == "Team pooled" && extra_tip.rows[1].share_text.is_empty()
+}
+
+test "usage window bars toggles breakdown tooltip on click without nesting progressbar in button" {
+    let win = UsageWindowData {
+        id: "plan-auto", label: "Plan Models", used_percent: 50.0, unit: "percent", currency: "USD"
+        used: .Some(100.0)
+        breakdown: [UsageBreakdownItem { label: "model-fast", used: .Some(100.0), currency: "USD", tokens: .Some(10000000.0) }]
+    }
+    let trigger = UsageBreakdownTrigger.for_window(win)
+    assert trigger.interactive && trigger.role == "group" && trigger.tab_index == .Some(0)
+    assert !trigger.nests_button && !trigger.open
+    assert trigger.click() && trigger.open
+    assert !trigger.click() && !trigger.open
+    assert trigger.key_down("Enter") && trigger.open
+    assert trigger.key_down("Escape") && !trigger.open
+}
+
+test "usage window bars formats non-monetary breakdowns as plain counts with duplicate labels" {
+    let catalog = Catalog.source()
+    let win = UsageWindowData {
+        id: "credits-pool", label: "Credits", used_percent: 40.0, unit: "credits"
+        used: .Some(400.0), limit: .Some(1000.0)
+        breakdown: [
+            UsageBreakdownItem { label: "Fast tier", used: .Some(250.0) },
+            UsageBreakdownItem { label: "Fast tier", used: .Some(150.0) },
+        ]
+    }
+    let trigger = UsageBreakdownTrigger.for_window(win)
+    assert trigger.click() && trigger.open
+    let .Some(tip) = usage_build_breakdown_tooltip(win, "Credits", catalog) else { assert false; return }
+    assert tip.rows.len() == 2u64
+    assert tip.rows[0].index == 0u64 && tip.rows[0].label == "Fast tier" && tip.rows[0].amount_text == "250"
+    assert tip.rows[1].index == 1u64 && tip.rows[1].label == "Fast tier" && tip.rows[1].amount_text == "150"
+    assert !tip.rows[0].amount_text.contains("$") && !tip.rows[1].amount_text.contains("$")
+    assert !tip.header_summary.contains("$")
+}
+
+test "usage window bars summarizes overflow when window has more than 8 breakdown items" {
+    let catalog = Catalog.source()
+    let items: Vec<UsageBreakdownItem> = []
+    for idx in 0..10u64 {
+        items.push(UsageBreakdownItem {
+            label: "model-${idx + 1u64}"
+            used: .Some((10u64 - idx).to_f64())
+            currency: "USD"
+            tokens: .Some(1000000.0)
+        })
+    }
+    let win = UsageWindowData {
+        id: "plan-auto", label: "Plan Models", used_percent: 50.0, unit: "percent", currency: "USD"
+        used: .Some(55.0), breakdown: move items
+    }
+    let .Some(tip) = usage_build_breakdown_tooltip(win, "Plan Models", catalog) else { assert false; return }
+    assert tip.rows.len() == 8u64
+    assert tip.rows[0].label == "model-1" && tip.rows[7].label == "model-8"
+    assert !(tip.rows.any { r => r.label == "model-9" })
+    assert tip.hidden_count == 2u64 && tip.overflow_label == "+2 more"
+    assert tip.overflow_summary.contains("$3.00") && tip.overflow_summary.contains("2.0M")
+}
+
+test "usage window bars keeps windows without breakdown non-interactive" {
+    let catalog = Catalog.source()
+    let win = UsageWindowData {
+        id: "session-5h", label: "Session (5h)", used_percent: 40.0, unit: "percent"
+    }
+    let trigger = UsageBreakdownTrigger.for_window(win)
+    assert !trigger.interactive && trigger.tab_index.is_none() && trigger.role.is_empty()
+    assert !trigger.click() && !trigger.open
+    assert usage_build_breakdown_tooltip(win, "Session (5h)", catalog).is_none()
+}
+
+test "usage window bars renders remaining percentages amounts pace projection and spent breakdown" {
+    let catalog = Catalog.source()
+    let now = 1700000000000u64
+    let resets_at = now + 302400000u64 // 3.5 days
+    let weekly = UsageWindowData {
+        id: "weekly", label: "Weekly", used_percent: 20.0, unit: "percent", currency: "USD"
+        used: .Some(20.0), limit: .Some(100.0), resets_at: .Some(resets_at)
+        breakdown: [UsageBreakdownItem { label: "model-a", used: .Some(20.0), currency: "USD" }]
+    }
+    let exhausted = UsageWindowData {
+        id: "session-5h", label: "Session (5h)", used_percent: 100.0, unit: "percent"
+    }
+
+    assert usage_window_value(weekly, "remaining") == "80%"
+    assert usage_window_secondary(weekly, "remaining").contains("$80.00 / $100.00")
+    let .Some(proj) = usage_project_window(weekly, now) else { assert false; return }
+    assert proj.lasts_to_reset
+    let pace = usage_bar_format_pace_summary(proj, UsagePaceInput {
+        resets_at, now_ms: now, remaining_mode: true
+    }, catalog)
+    assert pace.text.contains("60% left by reset")
+
+    let weekly_track = usage_bar_track_model(weekly, UsageTrackInput {
+        now_ms: now, remaining_mode: true, show_pace: true
+    }, catalog)
+    assert weekly_track.is_finite && weekly_track.value_now == 80u64 && !weekly_track.exhausted
+
+    let exhausted_track = usage_bar_track_model(exhausted, UsageTrackInput {
+        now_ms: now, remaining_mode: true, show_pace: true
+    }, catalog)
+    assert exhausted_track.is_finite && exhausted_track.value_now == 0u64
+    assert exhausted_track.exhausted && exhausted_track.exhausted_danger_track
+    assert exhausted_track.solid_width_percent == 0.0 && !exhausted_track.has_trajectory
+
+    // Breakdown tooltip still reports actual spent amounts matching per-model rows.
+    let .Some(tip) = usage_build_breakdown_tooltip(weekly, "Weekly", catalog) else { assert false; return }
+    assert tip.header_summary.contains("$20.00 / $100.00")
+    assert tip.rows.len() == 1u64 && tip.rows[0].label == "model-a"
+}
+
+test "usage window bars renders neutral empty track for non-finite percent and solid fill at 100 projected" {
+    let catalog = Catalog.source()
+    let now = 1700000000000u64
+    let boundary_reset = now + 9000000u64 // 2.5h left in a 5h session => elapsedFraction = 0.5
+    let nan: f64 = 0.0 / 0.0
+    let pos_inf: f64 = 1.0 / 0.0
+    let neg_inf: f64 = -1.0 / 0.0
+    let bad_vals: Vec<f64> = [nan, pos_inf, neg_inf]
+    for bad_pct in bad_vals {
+        let win = UsageWindowData { id: "nonfinite", label: "NonFinite", used_percent: bad_pct }
+        let track = usage_bar_track_model(win, UsageTrackInput {
+            now_ms: now, remaining_mode: true, show_pace: true
+        }, catalog)
+        assert !track.is_finite && track.value_now == 0u64 && track.value_text.is_none()
+        assert !track.exhausted && !track.exhausted_danger_track
+        assert track.solid_width_percent == 0.0 && !track.has_trajectory
+    }
+
+    // At projectedPercent = 100 (50% used halfway through a 5h window), remaining stays
+    // solid 50% + trajectory overlay instead of dropping to 0% solid.
+    let boundary = UsageWindowData {
+        id: "session-5h", label: "Boundary", used_percent: 50.0, resets_at: .Some(boundary_reset)
+    }
+    let track = usage_bar_track_model(boundary, UsageTrackInput {
+        now_ms: now, remaining_mode: true, show_pace: true
+    }, catalog)
+    assert track.is_finite && track.value_now == 50u64
+    assert track.solid_width_percent == 50.0
+    assert track.has_trajectory && track.trajectory_left_percent == 0.0 && track.trajectory_width_percent == 50.0
+}

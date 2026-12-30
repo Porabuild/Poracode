@@ -9672,9 +9672,17 @@
         "keeps stopPending disabled stop button visible and keeps toolbar visible while collapsing to compact content",
         "caps a phone composer to one line only while it is a thread's collapsed pill"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-a-mobile-composer-complete"],
+        "2": ["lane-a-mobile-composer-complete"],
+        "3": ["lane-a-mobile-composer-complete"],
+        "4": ["lane-a-mobile-composer-complete"],
+        "5": ["lane-a-mobile-composer-complete"],
+        "6": ["lane-a-mobile-composer-complete"],
+        "7": ["lane-a-mobile-composer-complete"]
+      },
+      "verifiedCases": 7,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/mobileComposer/FloatingComposerDock.test.tsx",
@@ -9704,9 +9712,32 @@
         "stays expanded on keyboard dismiss while a composer bottom sheet is open",
         "cancels inner rAF when expanded flips back during double-rAF collapse"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-a-mobile-composer-complete"],
+        "2": ["lane-a-mobile-composer-complete"],
+        "3": ["lane-a-mobile-composer-complete"],
+        "4": ["lane-a-mobile-composer-complete"],
+        "5": ["lane-a-mobile-composer-complete"],
+        "6": ["lane-a-mobile-composer-complete"],
+        "7": ["lane-a-mobile-composer-complete"],
+        "8": ["lane-a-mobile-composer-complete"],
+        "9": ["lane-a-mobile-composer-complete"],
+        "10": ["lane-a-mobile-composer-complete"],
+        "11": ["lane-a-mobile-composer-complete"],
+        "12": ["lane-a-mobile-composer-complete"],
+        "13": ["lane-a-mobile-composer-complete"],
+        "14": ["lane-a-mobile-composer-complete"],
+        "15": ["lane-a-mobile-composer-complete"],
+        "16": ["lane-a-mobile-composer-complete"],
+        "17": ["lane-a-mobile-composer-complete"],
+        "18": ["lane-a-mobile-composer-complete"],
+        "19": ["lane-a-mobile-composer-complete"],
+        "20": ["lane-a-mobile-composer-complete"],
+        "21": ["lane-a-mobile-composer-complete"],
+        "22": ["lane-a-mobile-composer-complete"]
+      },
+      "verifiedCases": 22,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/mobileComposer/composeScrollLock.test.ts",
@@ -9768,9 +9799,26 @@
         "allows native caret placement while the keyboard is visible",
         "does not cancel the pointer event paired with a native caret touch"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-a-mobile-composer-complete"],
+        "2": ["lane-a-mobile-composer-complete"],
+        "3": ["lane-a-mobile-composer-complete"],
+        "4": ["lane-a-mobile-composer-complete"],
+        "5": ["lane-a-mobile-composer-complete"],
+        "6": ["lane-a-mobile-composer-complete"],
+        "7": ["lane-a-mobile-composer-complete"],
+        "8": ["lane-a-mobile-composer-complete"],
+        "9": ["lane-a-mobile-composer-complete"],
+        "10": ["lane-a-mobile-composer-complete"],
+        "11": ["lane-a-mobile-composer-complete"],
+        "12": ["lane-a-mobile-composer-complete"],
+        "13": ["lane-a-mobile-composer-complete"],
+        "14": ["lane-a-mobile-composer-complete"],
+        "15": ["lane-a-mobile-composer-complete"],
+        "16": ["lane-a-mobile-composer-complete"]
+      },
+      "verifiedCases": 16,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/mobileComposer/useKeyboardOffset.test.tsx",
@@ -10232,9 +10280,13 @@
         "closes after a second keyboard press (%j)",
         "opens by keyboard focus and dismisses with Escape"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-c-b15-hostusageinfo"],
+        "2": ["lane-c-b15-hostusageinfo"],
+        "3": ["lane-c-b15-hostusageinfo"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/providers/HostUsageView.test.tsx",
@@ -10328,9 +10380,17 @@
         "renders remaining percentages, amounts, pace projection, and breakdown tooltip accurately",
         "renders a neutral empty track for non-finite usedPercent and keeps solid remaining fill at projectedPercent = 100"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-c-b15-usagewindowbars"],
+        "2": ["lane-c-b15-usagewindowbars"],
+        "3": ["lane-c-b15-usagewindowbars"],
+        "4": ["lane-c-b15-usagewindowbars"],
+        "5": ["lane-c-b15-usagewindowbars"],
+        "6": ["lane-c-b15-usagewindowbars"],
+        "7": ["lane-c-b15-usagewindowbars"]
+      },
+      "verifiedCases": 7,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/providers/acpGeneric.test.tsx",
@@ -10342,9 +10402,14 @@
         "renders default-only ACP approval policies as the generic toggle",
         "renders advertised ACP approval policies as a permission menu"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-c-b15-acpgeneric"],
+        "2": ["lane-c-b15-acpgeneric"],
+        "3": ["lane-c-b15-acpgeneric"],
+        "4": ["lane-c-b15-acpgeneric"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/providers/antigravity/composerRuntimeRequirement.test.ts",
@@ -11111,9 +11176,23 @@
         "uses the legacy authenticated HTTP route on an old host, but never for a refresh",
         "does not issue a legacy fallback after the selected connection is retired"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-c-b15-hostusage"],
+        "2": ["lane-c-b15-hostusage"],
+        "3": ["lane-c-b15-hostusage"],
+        "4": ["lane-c-b15-hostusage"],
+        "5": ["lane-c-b15-hostusage"],
+        "6": ["lane-c-b15-hostusage"],
+        "7": ["lane-c-b15-hostusage"],
+        "8": ["lane-c-b15-hostusage"],
+        "9": ["lane-c-b15-hostusage"],
+        "10": ["lane-c-b15-hostusage"],
+        "11": ["lane-c-b15-hostusage"],
+        "12": ["lane-c-b15-hostusage"],
+        "13": ["lane-c-b15-hostusage"]
+      },
+      "verifiedCases": 13,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/providers/kimi/index.test.tsx",
@@ -12307,9 +12386,11 @@
       "domain": "src/renderer/components/terminal",
       "digest": "44b27b86abe8760cf817705b8e439949d70ab6d9122f2e08e5667e82d614a795",
       "cases": ["mounts hidden keep-alive terminals on Home and drops them when visible"],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-terminal-hosting-and-cache"]
+      },
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/terminal/TerminalFeedStatus.test.tsx",
@@ -12473,9 +12554,13 @@
         "parks every keep-alive terminal on Home so the surface survives",
         "skips the visible pane, drafts, GUI, archived, and done threads"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-terminal-hosting-and-cache"],
+        "2": ["lane-b-terminal-hosting-and-cache"],
+        "3": ["lane-b-terminal-hosting-and-cache"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/terminal/terminalColors.test.ts",
@@ -12752,9 +12837,16 @@
         "disposes when the thread left the keep-alive list",
         "disposes archived, done, and GUI threads"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-terminal-hosting-and-cache"],
+        "2": ["lane-b-terminal-hosting-and-cache"],
+        "3": ["lane-b-terminal-hosting-and-cache"],
+        "4": ["lane-b-terminal-hosting-and-cache"],
+        "5": ["lane-b-terminal-hosting-and-cache"],
+        "6": ["lane-b-terminal-hosting-and-cache"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/AgentDiscoveryOverlay.test.tsx",
@@ -30726,9 +30818,14 @@
         "returns concatenated current + incoming for 'both'",
         "handles empty current side"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-editor-merge-conflict-actions"],
+        "2": ["lane-b-editor-merge-conflict-actions"],
+        "3": ["lane-b-editor-merge-conflict-actions"],
+        "4": ["lane-b-editor-merge-conflict-actions"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/mergeConflict/useMergeConflictContribution.test.tsx",
@@ -34701,10 +34798,12 @@
         "is hidden when no agent can start a chat"
       ],
       "mapped": {
-        "1": ["m2c2-harvest-c-pr-ask"]
+        "1": ["m2c2-harvest-c-pr-ask"],
+        "2": ["lane-b-pr-ask-controls"],
+        "3": ["lane-b-pr-ask-controls"]
       },
-      "verifiedCases": 1,
-      "status": "partial"
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/chat/PrAskPageHeaderActions.test.tsx",
@@ -34715,9 +34814,13 @@
         "is disabled before the first message created a thread",
         "is disabled while the first message is starting"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-pr-ask-controls"],
+        "2": ["lane-b-pr-ask-controls"],
+        "3": ["lane-b-pr-ask-controls"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/chat/buildPrAskPrompt.test.ts",
@@ -34931,9 +35034,13 @@
         "offers Update branch as a small text action, not a pill button",
         "folds the read-only note into a quiet line under the authorship"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-pr-title-block"],
+        "2": ["lane-b-pr-title-block"],
+        "3": ["lane-b-pr-title-block"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/detail/PrTitleBlock.test.tsx",
@@ -34947,9 +35054,16 @@
         "offers no update button when the host cannot update branches",
         "hides the behind-base warning while the pull request is in a merge queue"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-pr-title-block"],
+        "2": ["lane-b-pr-title-block"],
+        "3": ["lane-b-pr-title-block"],
+        "4": ["lane-b-pr-title-block"],
+        "5": ["lane-b-pr-title-block"],
+        "6": ["lane-b-pr-title-block"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/detail/header/PrCheckoutMenu.test.tsx",

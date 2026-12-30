@@ -1,0 +1,106 @@
+/// Git merge-conflict block parser and replacement builder for the file editor.
+/// Mirrors `FileEditorOverlay/parts/FileEditorPane/parts/mergeConflict/actions.ts`:
+/// supports `"current"`, `"incoming"`, and `"both"` resolutions including empty sides.
+namespace state
+
+@derive(Copy, Eq)
+pub enum MergeConflictChoice { Current, Incoming, Both }
+
+/// 1-based line numbers for a single `<<<<<<<` / `=======` / `>>>>>>>` block.
+@derive(Copy, Eq)
+pub struct MergeConflictBlock {
+    pub start_line: u64
+    pub separator_line: u64
+    pub end_line: u64
+}
+
+priv fn mc_split_lines(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let pos = 0u64
+    let n = text.len()
+    while pos <= n {
+        let next = text.find_from("\n", pos) ?? n
+        let end = if next > pos && text.byte(next - 1) == 13u8 { next - 1 } else { next }
+        let part = text[pos..end]
+        out.push(part.clone())
+        if next >= n { break }
+        pos = next + 1
+    }
+    out
+}
+
+/// Parses all complete 3-marker Git merge conflict blocks in `text` (1-based line numbers).
+pub fn parse_merge_conflicts(text: str) -> Vec<MergeConflictBlock> {
+    let lines = mc_split_lines(text)
+    let blocks: Vec<MergeConflictBlock> = []
+    let start = 0u64
+    let sep = 0u64
+    for i in 0..lines.len() {
+        let line_no = i + 1
+        let line = lines[i]
+        if line.starts_with("<<<<<<<") {
+            start = line_no
+            sep = 0
+        } else if start > 0 && sep == 0 && line.starts_with("=======") {
+            sep = line_no
+        } else if start > 0 && sep > 0 && line.starts_with(">>>>>>>") {
+            blocks.push(MergeConflictBlock { start_line: start, separator_line: sep, end_line: line_no })
+            start = 0
+            sep = 0
+        }
+    }
+    blocks
+}
+
+priv fn mc_slice_lines(lines: Vec<str>, from_1: u64, to_1: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    if from_1 == 0 || to_1 < from_1 { return out }
+    let last = std.num.min(to_1, lines.len())
+    let idx = from_1
+    while idx <= last {
+        out.push(lines[idx - 1].clone())
+        idx += 1
+    }
+    out
+}
+
+/// Builds the exact replacement text (with trailing newline when non-empty)
+/// for resolving `block` using `choice` (`Current`, `Incoming`, or `Both`).
+pub fn build_merge_conflict_replacement(text: str, block: MergeConflictBlock, choice: MergeConflictChoice) -> str {
+    let lines = mc_split_lines(text)
+    let current = mc_slice_lines(lines, block.start_line + 1, block.separator_line.saturating_sub(1))
+    let incoming = mc_slice_lines(lines, block.separator_line + 1, block.end_line.saturating_sub(1))
+    let chosen: Vec<str> = match choice {
+        .Current => current
+        .Incoming => incoming
+        .Both => {
+            let merged: Vec<str> = []
+            for l in current { merged.push(l.clone()) }
+            for l in incoming { merged.push(l.clone()) }
+            merged
+        }
+    }
+    if chosen.is_empty() { return "" }
+    "${std.text.join(chosen, "\n")}\n"
+}
+
+/// Replaces conflict block `block_index` inside `text` with the chosen resolution.
+pub fn apply_merge_conflict_choice(text: str, block_index: u64, choice: MergeConflictChoice) -> Option<str> {
+    let blocks = parse_merge_conflicts(text)
+    if block_index >= blocks.len() { return .None }
+    let block = blocks[block_index]
+    let lines = mc_split_lines(text)
+    let before = mc_slice_lines(lines, 1, block.start_line.saturating_sub(1))
+    let after = mc_slice_lines(lines, block.end_line + 1, lines.len())
+    let rep = build_merge_conflict_replacement(text, block, choice)
+    let out = ""
+    if !before.is_empty() {
+        out.push(std.text.join(before, "\n"))
+        out.push("\n")
+    }
+    out.push(rep)
+    if !after.is_empty() {
+        out.push(std.text.join(after, "\n"))
+    }
+    .Some(move out)
+}

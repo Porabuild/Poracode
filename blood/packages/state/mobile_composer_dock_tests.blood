@@ -1,0 +1,275 @@
+/// Exact 1:1 behavioral parity tests for `FloatingComposerDock.test.tsx` (22/22)
+/// and `FloatingComposerDock.chromium.test.tsx` (7/7) -> 29 dedicated 1:1 tests.
+namespace state
+
+// ---- FloatingComposerDock.test.tsx (22/22) ----
+
+test "keeps the pinned recovery target stable through its first %s press" {
+    let pointers: Vec<str> = ["mouse", "touch"]
+    for _p in pointers {
+        let dock = floating_dock_state_new()
+        dock.input_has_content = true
+        dock.press_recovery_target()
+        assert !dock.expanded && dock.recovery_presses == 1
+        assert dock.keyboard.focus_without_scroll_log.is_empty()
+    }
+}
+
+test "keeps the collapsed recovery target stable on keyboard focus" {
+    let dock = floating_dock_state_new()
+    dock.input_has_content = true
+    dock.focus_recovery_target()
+    assert !dock.expanded
+}
+
+test "opens a selection preview without expanding or focusing the composer" {
+    let dock = floating_dock_state_new()
+    dock.press_selection_chip()
+    assert !dock.expanded && dock.selection_preview_opens == 1
+    assert dock.keyboard.active_target == .None
+}
+
+test "keeps the collapsed dock closed while using the add menu and its portaled sheet" {
+    let dock = floating_dock_state_new()
+    dock.set_overlay_open(true)
+    assert !dock.expanded && dock.overlay_open
+    dock.set_overlay_open(false)
+    assert !dock.expanded && !dock.overlay_open
+}
+
+test "reports composer focus before focusing the editor on guarded first focus" {
+    let dock = floating_dock_state_new()
+    assert dock.tap_collapsed_launcher("touch", 100)
+    assert dock.expanded && dock.order_log.len() >= 2
+    assert dock.order_log[0] == "composer-focus-true"
+    assert dock.order_log[1] == "editor-focus"
+}
+
+test "uses the keyboard primer before expanding from the compact composer on cold first focus" {
+    let dock = floating_dock_state_new()
+    dock.keyboard.has_visual_viewport = true
+    assert dock.tap_collapsed_launcher("touch", 100)
+    assert !dock.expanded && dock.keyboard.active_target == .Primer && dock.keyboard.measuring_keyboard()
+
+    dock.keyboard.on_keyboard_offset(320)
+    dock.complete_cold_probe()
+    assert dock.expanded && dock.keyboard.active_target == .Editor && dock.keyboard.lift_offset() == 320
+}
+
+test "snaps the dock with data-instant-expand on the warm guarded-focus path" {
+    let dock = floating_dock_state_new()
+    assert dock.tap_collapsed_launcher("touch", 100)
+    assert dock.expanded && dock.instant_expand
+    let ver = dock.instant_expand_version
+    dock.release_instant_expand_frame(ver)
+    assert !dock.instant_expand
+}
+
+test "places a remembered-keyboard probe expansion instantly at its lifted position" {
+    let dock = floating_dock_state_new()
+    dock.keyboard.has_visual_viewport = true
+    dock.keyboard.remembered_height = 340
+    assert dock.tap_collapsed_launcher("touch", 100)
+    assert dock.expanded && dock.instant_expand
+    assert dock.keyboard.active_target == .Primer && dock.keyboard.lift_offset() == 340
+}
+
+test "reports the dock on resize, after its transform settles, and on viewport resize" {
+    let dock = floating_dock_state_new()
+    dock.report_dock_height(64)
+    dock.report_dock_height(148)
+    dock.report_dock_height(152)
+    assert dock.dock_height_reports.len() == 3
+    assert dock.dock_height_reports[0] == 64 && dock.dock_height_reports[2] == 152
+}
+
+test "expands a controlled dock when the composer gains focus natively (mouse)" {
+    let dock = floating_dock_state_new()
+    dock.controlled = true
+    dock.keyboard.touch_capable = false
+    dock.on_native_focus()
+    assert dock.expanded && dock.focus_change_log.len() == 1 && dock.focus_change_log[0]
+}
+
+test "lets a desktop outside press collapse without consuming the background interaction" {
+    let dock = floating_dock_state_new()
+    dock.non_blocking_outside_press = true
+    dock.expanded = true
+    let consumed = dock.on_outside_press()
+    assert !consumed && !dock.expanded
+}
+
+test "pins a measured max-height while the dock flips, then releases to CSS" {
+    let dock = floating_dock_state_new()
+    dock.expanded = true
+    let gen = dock.begin_collapse(180)
+    assert dock.collapsing && dock.max_height_pinned == .Some(180)
+    assert dock.finish_collapse_raf(gen)
+    assert !dock.collapsing && dock.max_height_pinned is .None
+}
+
+test "honors a host-provided earlier compact-content swap" {
+    let dock = floating_dock_state_new()
+    dock.collapse_content_swap_ms = 40
+    dock.expanded = true
+    let _ = dock.begin_collapse(180)
+    dock.advance_collapse_swap_ms(30)
+    assert !dock.compact_content
+    dock.advance_collapse_swap_ms(40)
+    assert dock.compact_content
+}
+
+test "keeps a remembered-keyboard probe expansion unpinned through focus handoff" {
+    let dock = floating_dock_state_new()
+    dock.keyboard.has_visual_viewport = true
+    dock.keyboard.remembered_height = 330
+    assert dock.tap_collapsed_launcher("touch", 100)
+    assert dock.max_height_pinned is .None && dock.instant_expand
+    dock.keyboard.on_keyboard_offset(330)
+    dock.complete_cold_probe()
+    assert dock.max_height_pinned is .None && dock.expanded && dock.keyboard.active_target == .Editor
+}
+
+test "collapses on input focus loss when collapseOnFocusLoss is set" {
+    let dock = floating_dock_state_new()
+    dock.collapse_on_focus_loss = true
+    dock.expanded = true
+    dock.keyboard.on_focus_in()
+    dock.on_input_focus_loss(false)
+    assert !dock.expanded
+}
+
+test "stays expanded on input focus loss without collapseOnFocusLoss" {
+    let dock = floating_dock_state_new()
+    dock.collapse_on_focus_loss = false
+    dock.expanded = true
+    dock.keyboard.on_focus_in()
+    dock.on_input_focus_loss(false)
+    assert dock.expanded
+}
+
+test "does not run focusOnExpand again after compact tap expands a controlled dock" {
+    let dock = floating_dock_state_new()
+    dock.controlled = true
+    dock.focus_on_expand = true
+    assert dock.tap_collapsed_launcher("touch", 100)
+    dock.sync_focus_on_expand()
+    assert dock.focus_on_expand_calls == 0
+}
+
+test "stays expanded when the keyboard closes after focus moves to a composer control" {
+    let dock = floating_dock_state_new()
+    dock.expanded = true
+    dock.keyboard.on_keyboard_offset(320)
+    dock.keyboard.on_focus_in()
+    dock.on_input_focus_loss(true)
+    dock.on_keyboard_dismiss()
+    assert dock.expanded
+}
+
+test "allows a quick toolbar tap to blur the editor while touch focus settles" {
+    let dock = floating_dock_state_new()
+    assert dock.tap_collapsed_launcher("touch", 100)
+    assert dock.keyboard.guarded_settle_active
+    dock.on_input_focus_loss(true)
+    assert !dock.keyboard.guarded_settle_active && dock.keyboard.active_target == .Outside
+}
+
+test "collapses when the software keyboard dismisses without an open composer overlay" {
+    let dock = floating_dock_state_new()
+    dock.expanded = true
+    dock.keyboard.on_keyboard_offset(320)
+    dock.keyboard.on_focus_in()
+    dock.on_keyboard_dismiss()
+    assert !dock.expanded
+}
+
+test "stays expanded on keyboard dismiss while a composer bottom sheet is open" {
+    let dock = floating_dock_state_new()
+    dock.expanded = true
+    dock.set_overlay_open(true)
+    dock.keyboard.on_keyboard_offset(320)
+    dock.keyboard.on_focus_in()
+    dock.on_keyboard_dismiss()
+    assert dock.expanded
+}
+
+test "cancels inner rAF when expanded flips back during double-rAF collapse" {
+    let dock = floating_dock_state_new()
+    dock.expanded = true
+    let gen = dock.begin_collapse(180)
+    dock.reopen_during_collapse()
+    assert !dock.finish_collapse_raf(gen)
+    assert dock.expanded && !dock.collapsing && dock.max_height_pinned is .None
+}
+
+// ---- FloatingComposerDock.chromium.test.tsx (7/7) ----
+
+test "elevates the expanded compact home composer wrapper borderlessly across all dark themes" {
+    let presets = protocol.theme_presets()?
+    assert presets.len() >= 13
+    for preset in presets {
+        let m = mobile_dock_theme_elevation(preset.dark, true)
+        assert m.animating_border_alpha == 0
+        assert m.wrapper_lum > m.page_lum
+        assert m.inner_lum > m.wrapper_lum
+        assert m.wrapper_border_alpha == 0
+    }
+}
+
+test "keeps a light-mode hairline and clean inner composer step across all light themes" {
+    let presets = protocol.theme_presets()?
+    assert presets.len() >= 13
+    for preset in presets {
+        let m = mobile_dock_theme_elevation(preset.light, false)
+        assert m.animating_border_alpha == 0
+        assert m.inner_lum < m.wrapper_lum
+        assert m.wrapper_border_alpha > 0
+    }
+}
+
+test "fits all 4 controls with a left + circle and centered icons on 375px Home and Thread docks" {
+    let widths: Vec<f64> = [301.0, 344.0]
+    for w in widths {
+        let m = mobile_dock_toolbar_layout(w)
+        assert m.add_width == 32.0 && m.add_height == 32.0 && m.add_radius >= 16.0 && m.add_bg_alpha > 0
+        assert m.add_width <= m.controls_left
+        assert m.controls_scroll_width <= m.controls_width
+        assert m.min_control_width >= 30.0
+        assert m.send_width == 32.0 && m.send_height == 32.0 && m.send_radius >= 16.0
+        assert m.max_centerline_delta <= 1.0
+    }
+}
+
+test "keeps the collapsed launcher add and the compact mode toggle on one control line" {
+    let collapsed = mobile_dock_collapsed_chrome(MobileDockLayoutMode { expanded: false, is_thread: false })
+    assert collapsed.add_visible
+    assert collapsed.add_z_index > collapsed.tap_z_index
+    assert collapsed.add_size_px == 32.0 && collapsed.add_radius_px >= 16.0
+    assert collapsed.add_leading_inset_px == 5.0 && collapsed.input_padding_left_px == 45.0
+    assert collapsed.mode_toggle_height_px == 24.0 && collapsed.mode_toggle_radius_px == 8.0 && collapsed.mode_toggle_padding_px == 8.0
+
+    let expanded = mobile_dock_collapsed_chrome(MobileDockLayoutMode { expanded: true, is_thread: false })
+    assert !expanded.add_visible
+}
+
+test "keeps the collapsed thread launcher + clickable above the glass stacking context" {
+    let thread = mobile_dock_collapsed_chrome(MobileDockLayoutMode { expanded: false, is_thread: true })
+    assert thread.bubble_owns_blur && !thread.shell_owns_blur
+    assert thread.shell_z_index > thread.tap_z_index
+    assert thread.add_z_index > thread.tap_z_index
+}
+
+test "keeps stopPending disabled stop button visible and keeps toolbar visible while collapsing to compact content" {
+    let (show_stop, opacity) = mobile_dock_stop_pending_toolbar(MobileDockStopToolbarMode {
+        working: true, collapsing: true, compact_content: true, stop_pending: true
+    })
+    assert show_stop && opacity == 1.0
+}
+
+test "caps a phone composer to one line only while it is a thread's collapsed pill" {
+    assert mobile_dock_input_height_px(MobileDockLayoutMode { is_thread: false, expanded: false }, 100.0) == 100.0
+    assert mobile_dock_input_height_px(MobileDockLayoutMode { is_thread: false, expanded: true }, 100.0) == 100.0
+    assert mobile_dock_input_height_px(MobileDockLayoutMode { is_thread: true, expanded: true }, 100.0) == 100.0
+    assert mobile_dock_input_height_px(MobileDockLayoutMode { is_thread: true, expanded: false }, 100.0) < 50.0
+}

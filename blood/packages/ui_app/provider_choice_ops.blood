@@ -188,3 +188,15 @@ pub fn Model.agent_auth_logout(mut s: Model, status: protocol.LoginSessionAgentS
     let ops = s.host_remote_ops.view_of_mut()
     ops[0].choices.agent_auth.start_logout(mut s.connection, status)
 }
+
+pub fn Model.acp_generic_controls(s: Model, input: state.AcpComposerBuildInput) -> Option<Vec<state.AcpComposerControl>> {
+    state.acp_build_composer_controls(input, s.catalog)
+}
+
+pub fn acp_generic_toggle_patch(control: state.AcpComposerControl, selected: bool) -> state.AcpConfigPatch {
+    state.acp_apply_toggle_change(control, selected)
+}
+
+pub fn acp_generic_menu_patch(control: state.AcpComposerControl, value: str) -> state.AcpConfigPatch {
+    state.acp_apply_menu_change(control, value)
+}

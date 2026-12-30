@@ -19,25 +19,33 @@ priv fn up_window_tone(t: hero.theme.Theme, used: f64) -> hero.core.RgbaColor {
     if used >= 90.0 { t.danger } else if used >= 70.0 { t.warning } else { t.foreground }
 }
 
-priv fn up_window_bar(s: Model, mut v: ui.View<Msg>, key: str, window: state.UsageWindowData, width: f32) {
+priv fn up_bar_tone_color(t: hero.theme.Theme, tone: state.UsageBarTone) -> hero.core.RgbaColor {
+    match tone {
+        .Danger => t.danger
+        .Warning => t.warning
+        .Normal => t.foreground
+        .Unknown => t.muted
+    }
+}
+
+priv fn up_window_bar(s: Model, mut v: ui.View<Msg>, key: str, window: state.UsageWindowData, width: f32, now_wall: u64) {
     let t = page_theme(s)
-    let remaining = s.usage_remaining
-    let used = std.f64.clamp(window.used_percent, 0.0, 100.0)
-    let shown = if remaining { 100.0 - used } else { used }
-    let value_now = std.f64.floor(shown + 0.5).to_u64()
-    let exhausted = remaining && shown <= 0.0
-    let track_color = if exhausted {
+    let track = state.usage_bar_track_model(window, state.UsageTrackInput {
+        now_ms: now_wall, remaining_mode: s.usage_remaining, show_pace: true
+    }, s.catalog)
+    let track_color = if track.exhausted_danger_track {
         hero.core.mix_oklab(t.danger, t.separator, 0.78)
     } else { t.separator }
-    let fill_width = std.f32.max(0.0, width * (if exhausted { 0.0f32 } else { shown.to_f32() } / 100.0))
-    let fill_color = up_window_tone(t, used)
+    let fill_width = std.f32.max(0.0, width * (track.solid_width_percent.to_f32() / 100.0))
+    let fill_color = up_bar_tone_color(t, track.fill_tone)
+    let described = if track.is_finite { "${track.value_now}%" } else { "" }
     v.stack(key, ui.Box { h: .Fixed(6.0) }) { mut v =>
-        v.describe(ui.READ_ONLY, "$value_now%")
+        v.describe(ui.READ_ONLY, described)
         v.row("track", ui.Box {
             h: .Fixed(6.0), w: .Fixed(width)
             style: v.style(ui.Style { bg: .Some(hero.ink(track_color)), radius: 3.0, clip_children: true })
         }) { mut v =>
-            if fill_width > 0.0 {
+            if track.is_finite && !track.exhausted && fill_width > 0.0 {
                 v.row("fill", ui.Box {
                     w: .Fixed(fill_width), h: .Fill
                     style: v.style(ui.Style { bg: .Some(hero.ink(fill_color)), radius: 3.0 })
@@ -54,7 +62,10 @@ pub fn usage_ui_window_bars(s: Model, mut v: ui.View<Msg>, snapshots_key: str, w
     let label = state.usage_window_label(window, s.catalog)
     let reset = state.usage_reset_countdown(window.resets_at, now_wall)
     let secondary = state.usage_window_secondary(window, mode)
-    let value = state.usage_window_value(window, mode)
+    let value = if window.used_percent.is_finite() { state.usage_window_value(window, mode) } else { "" }
+    let projection = state.usage_project_window(window, now_wall)
+    let trigger = state.UsageBreakdownTrigger.for_window(window)
+    let tooltip = state.usage_build_breakdown_tooltip(window, label, s.catalog)
     v.col(path_key, ui.Box { gap: 4.0 }) { mut v =>
         v.row("label", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
             hero.text(mut v, "name", label, t, hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
@@ -66,9 +77,24 @@ pub fn usage_ui_window_bars(s: Model, mut v: ui.View<Msg>, snapshots_key: str, w
             if !prefix.is_empty() {
                 hero.text(mut v, "prefix", prefix, t, hero.Text { size: 11.0, line_height: 16.0, muted: true, width: .Hug })
             }
-            hero.text(mut v, "percent", value, t, hero.Text { size: 12.0, line_height: 16.0, width: .Hug })
+            if !value.is_empty() {
+                hero.text(mut v, "percent", value, t, hero.Text { size: 12.0, line_height: 16.0, width: .Hug })
+            }
         }
-        up_window_bar(s, mut v, "bar", window, width)
+        up_window_bar(s, mut v, "bar", window, width, now_wall)
+        if projection is .Some(proj) && window.resets_at is .Some(resets_at) {
+            let pace = state.usage_bar_format_pace_summary(proj, state.UsagePaceInput {
+                resets_at, now_ms: now_wall, remaining_mode: s.usage_remaining
+            }, s.catalog)
+            hero.text(mut v, "pace", pace.text, t, hero.Text {
+                size: 11.0, line_height: 15.0, muted: true, width: .Fill
+            })
+        }
+        if trigger.interactive && tooltip is .Some(tip) && !tip.overflow_label.is_empty() {
+            hero.text(mut v, "breakdown-more", tip.overflow_label, t, hero.Text {
+                size: 10.0, line_height: 14.0, muted: true, width: .Fill
+            })
+        }
     }
 }
 

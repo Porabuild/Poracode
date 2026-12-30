@@ -1,0 +1,355 @@
+/// Multi-host provider usage coordinator: connection-scoped isolation,
+/// generation/removal/replacement fencing, pinned child-environment client
+/// routing, and legacy `/api/provider-usage` HTTP fallback.
+namespace state
+
+pub struct HostUsageEndpoint {
+    pub connection_id: str
+    pub endpoint: str
+    pub access_token: str = ""
+    pub parent_connection_id: str = ""
+    pub is_environment: bool = false
+    pub status: str = "online"
+    pub revision: u64 = 1
+}
+
+pub struct HostUsageEntry {
+    pub connection_id: str
+    pub snapshots: Vec<UsageSnapshotData> = []
+    pub pending: bool = false
+    pub failed: bool = false
+    pub initialized: bool = false
+    pub last_requested_at: u64 = 0
+    pub last_read_request: u64 = 0
+    pub refreshing: bool = false
+    pub update_required: bool = false
+    pub request: u64 = 0
+}
+
+pub struct HostUsageFetchOptions {
+    pub connection_id: str
+    pub refresh: bool = false
+    pub provider_ids: Vec<str> = []
+    pub force: bool = false
+    pub now_ms: u64 = 0
+}
+
+pub struct HostUsageFetchRequest {
+    pub connection_id: str
+    pub pinned_client_id: str
+    pub procedure: str
+    pub url: str
+    pub authorization: str
+    pub payload_json: str
+    pub request: u64
+    pub refresh: bool
+    pub has_filters: bool
+    pub has_provider_ids: bool
+    pub generation: u64
+    pub endpoint_revision: u64
+}
+
+pub struct HostUsageLegacyFallback {
+    pub connection_id: str
+    pub pinned_client_id: str
+    pub url: str
+    pub authorization: str
+    pub request: u64
+    pub generation: u64
+    pub endpoint_revision: u64
+}
+
+pub struct HostUsageError {
+    pub status: u64 = 0
+    pub code: str = ""
+    pub typed_remote_error: bool = true
+}
+
+pub struct HostUsageCoordinator {
+    pub endpoints: Vec<HostUsageEndpoint> = []
+    pub hosts: Vec<HostUsageEntry> = []
+    pub generations: Map<str, u64> = Map.new()
+    pub next_request: u64 = 0
+}
+
+pub fn HostUsageCoordinator.new() -> HostUsageCoordinator { HostUsageCoordinator {} }
+
+pub fn HostUsageCoordinator.has_work(c: HostUsageCoordinator) -> bool {
+    c.hosts.any { h => h.pending || h.refreshing }
+}
+
+pub fn HostUsageCoordinator.reset(mut c: HostUsageCoordinator) {
+    c.endpoints.clear()
+    c.hosts.clear()
+    c.generations = Map.new()
+}
+
+pub fn HostUsageCoordinator.generation_of(c: HostUsageCoordinator, connection_id: str) -> u64 {
+    c.generations.get_view(connection_id) ?? 0u64
+}
+
+pub fn HostUsageCoordinator.bump_generation(mut c: HostUsageCoordinator, connection_id: str) -> u64 {
+    let next = c.generation_of(connection_id) + 1u64
+    c.generations.insert(connection_id.clone(), next)
+    c.invalidate(connection_id)
+    next
+}
+
+pub fn HostUsageCoordinator.entry(c: HostUsageCoordinator, connection_id: str) -> Option<HostUsageEntry> {
+    for h in c.hosts {
+        if h.connection_id == connection_id { return .Some(h.clone()) }
+    }
+    .None
+}
+
+pub fn HostUsageCoordinator.has_host(c: HostUsageCoordinator, connection_id: str) -> bool {
+    c.hosts.any { h => h.connection_id == connection_id }
+}
+
+priv fn host_usage_find_endpoint(endpoints: Vec<HostUsageEndpoint>, connection_id: str) -> Option<HostUsageEndpoint> {
+    for ep in endpoints {
+        if ep.connection_id == connection_id { return .Some(ep.clone()) }
+    }
+    .None
+}
+
+/// Invalidates an existing scope without recreating a retired/absent scope.
+pub fn HostUsageCoordinator.invalidate(mut c: HostUsageCoordinator, connection_id: str) {
+    let .Some(idx) = c.hosts.find_index { h => h.connection_id == connection_id } else { return }
+    c.next_request += 1u64
+    c.hosts[idx].pending = false
+    c.hosts[idx].refreshing = false
+    c.hosts[idx].request = c.next_request
+}
+
+pub fn HostUsageCoordinator.remove(mut c: HostUsageCoordinator, connection_id: str) {
+    let next: Vec<HostUsageEntry> = []
+    for h in c.hosts {
+        if h.connection_id != connection_id { next.push(h.clone()) }
+    }
+    c.hosts = move next
+}
+
+/// Mirrors `useRemoteServersStore.subscribe`: removes retired servers and
+/// invalidates replaced servers or status transitions.
+pub fn HostUsageCoordinator.sync_endpoints(
+    mut c: HostUsageCoordinator,
+    next_endpoints: Vec<HostUsageEndpoint>,
+) {
+    let previous = std.mem.take(mut c.endpoints)
+    c.endpoints = next_endpoints.clone()
+    for old in previous {
+        let cur = host_usage_find_endpoint(c.endpoints, old.connection_id)
+        let .Some(active) = cur else {
+            c.remove(old.connection_id)
+            continue
+        }
+        if active.revision != old.revision || active.status != old.status {
+            c.invalidate(old.connection_id)
+        }
+    }
+}
+
+priv fn host_usage_is_current(
+    c: HostUsageCoordinator,
+    connection_id: str,
+    generation: u64,
+    endpoint_revision: u64,
+) -> bool {
+    if c.generation_of(connection_id) != generation { return false }
+    let .Some(ep) = host_usage_find_endpoint(c.endpoints, connection_id) else { return false }
+    ep.revision == endpoint_revision
+}
+
+priv fn host_usage_payload_json(provider_ids: Vec<str>, force: bool) -> str {
+    let parts: Vec<str> = []
+    if !provider_ids.is_empty() {
+        parts.push("\"providerIds\":${std.json.encode(provider_ids.clone())}")
+    }
+    if force { parts.push("\"force\":true") }
+    if parts.is_empty() { return "{}" }
+    let body = "{"
+    for i in 0..parts.len() {
+        if i > 0u64 { body.push(",") }
+        body.push(parts[i])
+    }
+    body.push("}")
+    move body
+}
+
+priv fn host_usage_trim_trailing_slash(endpoint: str) -> str {
+    if endpoint.ends_with("/") && endpoint.len() > 1u64 {
+        return endpoint[0..endpoint.len() - 1u64].clone()
+    }
+    endpoint.clone()
+}
+
+pub fn host_usage_is_unsupported_procedure(err: HostUsageError) -> bool {
+    if !err.typed_remote_error { return false }
+    (err.status == 403u64 && err.code == "git_procedure_not_allowed") ||
+        (err.status == 404u64 && err.code == "not_found")
+}
+
+pub fn HostUsageCoordinator.begin_fetch(
+    mut c: HostUsageCoordinator,
+    opts: HostUsageFetchOptions,
+) -> Option<HostUsageFetchRequest> {
+    let .Some(ep) = host_usage_find_endpoint(c.endpoints, opts.connection_id) else { return .None }
+    let generation = c.generation_of(opts.connection_id)
+    c.next_request += 1u64
+    let request = c.next_request
+    if (c.hosts.find_index { h => h.connection_id == opts.connection_id }) is .Some(idx) {
+        c.hosts[idx].pending = true
+        c.hosts[idx].refreshing = opts.refresh
+        c.hosts[idx].last_requested_at = opts.now_ms
+        c.hosts[idx].request = request
+    } else {
+        c.hosts.push(HostUsageEntry {
+            connection_id: opts.connection_id.clone()
+            pending: true, refreshing: opts.refresh, last_requested_at: opts.now_ms, request
+        })
+    }
+    let base = host_usage_trim_trailing_slash(ep.endpoint)
+    let auth = if ep.access_token.is_empty() { "" } else { "Bearer ${ep.access_token}" }
+    let procedure = if opts.refresh { "refreshProviderUsage" } else { "getProviderUsage" }
+    let payload_json = host_usage_payload_json(opts.provider_ids, opts.force)
+    let has_provider_ids = !opts.provider_ids.is_empty()
+    let has_filters = has_provider_ids || opts.force
+    .Some(HostUsageFetchRequest {
+        connection_id: opts.connection_id.clone()
+        pinned_client_id: ep.connection_id.clone()
+        procedure, url: "$base/api/git/call", authorization: auth, payload_json
+        request, refresh: opts.refresh, has_filters, has_provider_ids
+        generation, endpoint_revision: ep.revision
+    })
+}
+
+priv fn host_usage_merge_snapshots(
+    existing: Vec<UsageSnapshotData>,
+    incoming: Vec<UsageSnapshotData>,
+    partial: bool,
+) -> Vec<UsageSnapshotData> {
+    if !partial { return incoming.clone() }
+    let out: Vec<UsageSnapshotData> = []
+    let replaced = Set.new<str>()
+    for item in existing {
+        if usage_snapshot_find(incoming, item.provider_id) is .Some(next) {
+            out.push(next.clone())
+            let _ = replaced.insert(item.provider_id.clone())
+        } else {
+            out.push(item.clone())
+        }
+    }
+    for item in incoming {
+        if !replaced.contains(item.provider_id) { out.push(item.clone()) }
+    }
+    move out
+}
+
+priv fn host_usage_apply_complete(
+    mut c: HostUsageCoordinator,
+    connection_id: str,
+    request: u64,
+    snapshots: Vec<UsageSnapshotData>,
+    partial: bool,
+) -> bool {
+    let .Some(idx) = c.hosts.find_index { h => h.connection_id == connection_id } else { return false }
+    if c.hosts[idx].request != request { return false }
+    let was_refresh = c.hosts[idx].refreshing
+    let existing = c.hosts[idx].snapshots.clone()
+    c.hosts[idx].snapshots = host_usage_merge_snapshots(existing, snapshots, partial)
+    c.hosts[idx].pending = false
+    c.hosts[idx].refreshing = false
+    c.hosts[idx].initialized = true
+    c.hosts[idx].failed = false
+    if was_refresh {
+        c.hosts[idx].update_required = false
+    } else {
+        c.hosts[idx].last_read_request = request
+    }
+    true
+}
+
+priv fn host_usage_apply_fail(
+    mut c: HostUsageCoordinator,
+    connection_id: str,
+    request: u64,
+    update_required: bool,
+) -> bool {
+    let .Some(idx) = c.hosts.find_index { h => h.connection_id == connection_id } else { return false }
+    if c.hosts[idx].request != request { return false }
+    c.hosts[idx].pending = false
+    c.hosts[idx].refreshing = false
+    c.hosts[idx].initialized = true
+    c.hosts[idx].failed = true
+    c.hosts[idx].update_required = update_required
+    true
+}
+
+pub fn HostUsageCoordinator.apply_rpc_success(
+    mut c: HostUsageCoordinator,
+    req: HostUsageFetchRequest,
+    raw_json: str,
+) -> bool {
+    if !host_usage_is_current(c, req.connection_id, req.generation, req.endpoint_revision) {
+        return false
+    }
+    let parsed: Option<UsageResponseData> = try usage_response(raw_json)
+    let .Some(response) = parsed else {
+        return host_usage_apply_fail(mut c, req.connection_id, req.request, false)
+    }
+    host_usage_apply_complete(mut c, req.connection_id, req.request, response.snapshots, req.has_provider_ids)
+}
+
+/// Handles an RPC failure. Returns `.Some(HostUsageLegacyFallback)` strictly when
+/// an unfiltered cache read hits exact `403 git_procedure_not_allowed` or
+/// `404 not_found` on a still-current pinned endpoint.
+pub fn HostUsageCoordinator.apply_rpc_failure(
+    mut c: HostUsageCoordinator,
+    req: HostUsageFetchRequest,
+    err: HostUsageError,
+) -> Option<HostUsageLegacyFallback> {
+    if !host_usage_is_current(c, req.connection_id, req.generation, req.endpoint_revision) {
+        return .None
+    }
+    let unsupported = host_usage_is_unsupported_procedure(err)
+    let current_req = if c.entry(req.connection_id) is .Some(e) { e.request == req.request } else { false }
+    if !req.refresh && !req.has_filters && unsupported && current_req {
+        let .Some(ep) = host_usage_find_endpoint(c.endpoints, req.connection_id) else { return .None }
+        let base = host_usage_trim_trailing_slash(ep.endpoint)
+        let auth = if ep.access_token.is_empty() { "" } else { "Bearer ${ep.access_token}" }
+        return .Some(HostUsageLegacyFallback {
+            connection_id: req.connection_id.clone()
+            pinned_client_id: ep.connection_id.clone()
+            url: "$base/api/provider-usage", authorization: auth
+            request: req.request, generation: req.generation, endpoint_revision: req.endpoint_revision
+        })
+    }
+    let _ = host_usage_apply_fail(mut c, req.connection_id, req.request, req.refresh && unsupported)
+    .None
+}
+
+pub fn HostUsageCoordinator.apply_legacy_success(
+    mut c: HostUsageCoordinator,
+    fallback: HostUsageLegacyFallback,
+    raw_json: str,
+) -> bool {
+    if !host_usage_is_current(c, fallback.connection_id, fallback.generation, fallback.endpoint_revision) {
+        return false
+    }
+    let parsed: Option<UsageResponseData> = try usage_response(raw_json)
+    let .Some(response) = parsed else {
+        return host_usage_apply_fail(mut c, fallback.connection_id, fallback.request, false)
+    }
+    host_usage_apply_complete(mut c, fallback.connection_id, fallback.request, response.snapshots, false)
+}
+
+pub fn HostUsageCoordinator.apply_legacy_failure(
+    mut c: HostUsageCoordinator,
+    fallback: HostUsageLegacyFallback,
+) -> bool {
+    if !host_usage_is_current(c, fallback.connection_id, fallback.generation, fallback.endpoint_revision) {
+        return false
+    }
+    host_usage_apply_fail(mut c, fallback.connection_id, fallback.request, false)
+}

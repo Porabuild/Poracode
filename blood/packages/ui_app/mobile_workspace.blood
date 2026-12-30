@@ -105,6 +105,38 @@ pub fn Model.mobile_workspace_lock_compose_scroll(mut s: Model, lock: bool) -> b
     s.mobile_pages.workspace.scroll_lock.locked
 }
 
+/// Drive the live mobile floating composer dock and keyboard state machine
+/// mounted on `mobile_pages.workspace.composer_dock`.
+pub fn Model.mobile_dock_tap_launcher(mut s: Model, pointer_type: str, now_ms: u64) -> bool {
+    let dock = s.mobile_pages.workspace.composer_dock.view_of_mut()
+    dock[0].tap_collapsed_launcher(pointer_type, now_ms)
+}
+
+pub fn Model.mobile_dock_complete_probe(mut s: Model) {
+    let dock = s.mobile_pages.workspace.composer_dock.view_of_mut()
+    dock[0].complete_cold_probe()
+}
+
+pub fn Model.mobile_dock_keyboard_offset(mut s: Model, raw_offset: u64) -> u64 {
+    let dock = s.mobile_pages.workspace.composer_dock.view_of_mut()
+    dock[0].keyboard.on_keyboard_offset(raw_offset)
+    dock[0].keyboard.lift_offset()
+}
+
+pub fn Model.mobile_dock_outside_press(mut s: Model) -> bool {
+    let dock = s.mobile_pages.workspace.composer_dock.view_of_mut()
+    dock[0].on_outside_press()
+}
+
+pub fn Model.mobile_dock_theme_metrics(
+    s: Model,
+    palette: protocol.Palette,
+    dark: bool,
+) -> state.MobileDockThemeMetrics {
+    let _ = s.connection.epoch
+    state.mobile_dock_theme_elevation(palette, dark)
+}
+
 /// The browser uses its own full viewport route below the breakpoint. The
 /// desktop column, panel toolbar and titlebar never participate in its layout.
 pub fn mobile_workspace(s: Model, mut v: ui.View<Msg>) {

@@ -208,3 +208,17 @@ pub fn Model.terminal_read_snapshot(mut s: Model, thread_id: str) -> bool {
     let reads = s.terminal_ui.reads.view_of_mut()
     reads[0].read_snapshot(mut s.connection, target)
 }
+
+pub fn Model.terminal_sync_hosted(mut s: Model, keep_alive: [str], home: bool, panes: [str],
+    threads: [state.TerminalFeedThread]) -> state.TerminalFeedHostDelta {
+    let reads = s.terminal_ui.reads.view_of_mut()
+    reads[0].hosts.sync(keep_alive, home, panes, threads)
+}
+
+pub fn Model.terminal_stash_if_persisted(mut s: Model, thread_id: str, instance: state.CachedTerminalInstance,
+    keep_alive: [str], threads: [state.TerminalFeedThread]) -> bool {
+    if !state.should_persist_terminal_instance(thread_id, keep_alive, threads) { return false }
+    let reads = s.terminal_ui.reads.view_of_mut()
+    reads[0].cache.stash(thread_id, instance)
+    true
+}

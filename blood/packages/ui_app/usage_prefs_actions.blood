@@ -122,8 +122,25 @@ pub fn Model.usage_prefs_action(mut s: Model, action: UsagePrefsAction, mut cmds
                 s.usage_prefs_ui.current_expanded = move next
             }
         }
-        .AboutToggle => s.usage_prefs_ui.about_open = !s.usage_prefs_ui.about_open,
-        .AboutClose => s.usage_prefs_ui.about_open = false,
+        .AboutPointerDown => {
+            if s.usage_prefs_ui.about_pointer_press {
+                s.usage_prefs_ui.about_pointer_press = false
+            } else {
+                s.usage_prefs_ui.about_open = !s.usage_prefs_ui.about_open
+            }
+        }
+        .AboutFocus => {
+            s.usage_prefs_ui.about_open = true
+            s.usage_prefs_ui.about_pointer_press = true
+        }
+        .AboutToggle => {
+            s.usage_prefs_ui.about_pointer_press = false
+            s.usage_prefs_ui.about_open = !s.usage_prefs_ui.about_open
+        }
+        .AboutClose => {
+            s.usage_prefs_ui.about_pointer_press = false
+            s.usage_prefs_ui.about_open = false
+        }
         .AutoRefresh { event } => {
             if !usage_ui_host_writable(s) { s.usage_prefs_ui.auto_draft = .None; return }
             match event {
