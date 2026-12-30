@@ -85,11 +85,7 @@ pub fn Conn.wait_readable(c: Conn, timeout_ms: i32) -> i32 needs { NetNative } {
 
 pub fn Conn.wait_readable_wake(c: Conn, wake_fd: i64, timeout_ms: i32) -> i32 needs { NetNative } {
     if c.has_pending() { return 1 }
-    let mask = if wake_fd >= 0 {
-        NetNative.tcp_poll2_wake(c.fd, -1, wake_fd, timeout_ms)
-    } else {
-        NetNative.tcp_poll2(c.fd, -1, timeout_ms)
-    }
+    let mask = NetNative.tcp_poll2_wake(c.fd, -1, wake_fd, timeout_ms)
     if mask < 0 { return -1 }
     if (mask & 16) != 0 { return -2 }
     if (mask & 1) != 0 { return 1 }

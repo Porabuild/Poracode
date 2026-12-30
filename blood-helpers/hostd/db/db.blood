@@ -62,23 +62,7 @@ pub fn EmbeddedDb.exec_op_code(mut db: EmbeddedDb, op: str, move params: hostdb.
         let code = if err.str_at("code") is .Some(c) { c.to_owned() } else { "database_error" }
         return .Err((code, msg))
     }
-    .Ok(reply.copy_at("result"))
-}
-
-pub fn EmbeddedDb.exec_op_json(mut db: EmbeddedDb, op: str, move params: hostdb.J) -> Result<str, (str, str)>
-    needs { hostdb.Engine } {
-    let reply = db.dispatch_j(op, move params) catch {
-        DbError { message } => return .Err(("database_error", message))
-    }
-    if reply.get("error") is .Some(err) {
-        let msg = if err.str_at("message") is .Some(m) { m.to_owned() } else { err.serde() }
-        let code = if err.str_at("code") is .Some(c) { c.to_owned() } else { "database_error" }
-        return .Err((code, msg))
-    }
-    match reply.get("result") {
-        .Some(res) => .Ok(res.serde()),
-        .None => .Ok("null"),
-    }
+    .Ok(reply.lift("result"))
 }
 
 pub fn EmbeddedDb.get_state(mut db: EmbeddedDb, key: str) -> Option<str>
@@ -391,7 +375,7 @@ pub fn valid_runtime_notice_token_pub(token: str) -> bool {
 }
 
 pub fn EmbeddedDb.clean_shutdown(db: EmbeddedDb) needs { hostdb.Sqlite } {
-    db.conn.attempt("PRAGMA wal_checkpoint(PASSIVE);")
+    db.conn.attempt("PRAGMA wal_checkpoint(TRUNCATE);")
     db.conn.close()
 }
 

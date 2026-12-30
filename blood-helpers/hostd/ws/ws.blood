@@ -178,12 +178,16 @@ pub fn serve_ws_connection(
         }
         if need_read || recv_buf.is_empty() {
             let wr = if conn.has_pending() { 1 } else { conn.wait_readable_wake(wake_fd, 50) }
-            if wr == -2 { continue }
+            if wr == -2 {
+                let _ = conn.write_all(encode_close(CLOSE_GOING_AWAY, "shutdown"))
+                return
+            }
             if wr < 0 { return }
             if wr == 1 {
                 let n = conn.read(mut scratch.items.slice_mut(0, 4096))
                 if n == 0 || n == -1 { return }
                 if n > 0 {
+                    now_ms = hostd_core.now_unix_ms()
                     recv_buf.push_bytes(scratch.view_of()[0..n.to_u64()])
                     need_read = false
                 }

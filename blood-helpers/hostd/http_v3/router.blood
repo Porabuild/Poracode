@@ -112,8 +112,8 @@ pub fn dispatch_http_with_loopback(
         return false
     }
     let req = unbind_relay_bearer(ctx, move raw_req, is_loopback)
-    let ws_norm = normalize_non_proxy_path(req.path, false)
-    if ws_norm == "/ws" && hostd_ws.is_upgrade_request(req) {
+    let norm_path = normalize_non_proxy_path(req.path, false)
+    if norm_path == "/ws" && hostd_ws.is_upgrade_request(req) {
         let ticket = req.query_param("ticket") ?? ""
         let sid_opt = ctx.auth.with_mutex { mut a => a.consume_ws_ticket(ticket, now_ms) }
         let .Some(sid) = sid_opt else {
@@ -160,11 +160,10 @@ pub fn dispatch_http_with_loopback(
             return false
         }
     }
-    let media_path = normalize_non_proxy_path(req.path, false)
-    if media_path == "/api/files/media" && req.method == "GET" {
+    if norm_path == "/api/files/media" && req.method == "GET" {
         return dispatch_file_media_get(ctx, conn, req, is_loopback, now_ms)
     }
-    let peer_ip = if media_path == "/oauth/token" { conn.peer_ip() } else if is_loopback { "127.0.0.1" } else { "0.0.0.0" }
+    let peer_ip = if norm_path == "/oauth/token" { conn.peer_ip() } else if is_loopback { "127.0.0.1" } else { "0.0.0.0" }
     let resp = route_request_checked(ctx, move req, is_loopback, peer_ip, now_ms, true)
     let ok = hostd_transport.write_response(conn, resp)
     if !ok || !resp.keep_alive {
@@ -176,21 +175,16 @@ pub fn dispatch_http_with_loopback(
 
 priv fn env_header_rejected(req: hostd_transport.HttpRequest) -> bool {
     let saw_any = false
-    let saw_non_auth = false
     for (k, _) in req.headers.entries() {
-        if k.starts_with("x-poracode-environment-") {
+        if k.len() < 23 || (k.byte(0) != 120 && k.byte(0) != 88) || (k.byte(11) != 101 && k.byte(11) != 69) { continue }
+        let low = std.text.ascii_lower_str(k)
+        if low.starts_with("x-poracode-environment-") {
+            if low != "x-poracode-environment-authorization" { return true }
             saw_any = true
-            if k != "x-poracode-environment-authorization" { saw_non_auth = true }
-        } else {
-            let low = std.text.ascii_lower_str(k)
-            if low.starts_with("x-poracode-environment-") {
-                saw_any = true
-                if low != "x-poracode-environment-authorization" { saw_non_auth = true }
-            }
         }
     }
     if !saw_any { return false }
-    saw_non_auth || !(hostd_environment_proxy.parse_proxy_target(req.target) is .Ok(.Some(_)))
+    !(hostd_environment_proxy.parse_proxy_target(req.target) is .Ok(.Some(_)))
 }
 
 priv fn normalize_non_proxy_path(path: str, is_proxy_route: bool) -> str {

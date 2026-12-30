@@ -2,22 +2,22 @@
 
 Host: `darwin-arm64`
 
-| Metric                                                    |                            Rust (`ci-release`) |                    Blood (`0.0.25 --release`) |
-| --------------------------------------------------------- | ---------------------------------------------: | --------------------------------------------: |
-| Binary size (MiB)                                         |                         103.24 (108,259,136 B) |                          12.80 (13,419,585 B) |
-| Dynamic linkage clean (`otool -L`/static)                 |                               True (5 OS libs) |                              True (4 OS libs) |
-| Idle Node child processes                                 |                                              0 |                                             0 |
-| `--hello` median / p95 (ms)                               |                                  7.644 / 8.046 |                                 6.458 / 6.952 |
-| Cold startup median / p95 (ms)                            |                                65.256 / 72.893 |                                45.38 / 46.061 |
-| Idle RSS median (MiB)                                     |                                          40.64 |                                         15.16 |
-| `GET /.well-known/.../environment` med / p95 ms (req/s)   |                         0.265 / 0.321 (3809.7) |                         0.158 / 0.19 (6341.2) |
-| `GET /api/projects?reads=bounded-v1` med / p95 ms (req/s) |                         0.278 / 0.317 (3542.8) |                        0.444 / 0.486 (2251.4) |
-| `GET /api/settings` med / p95 ms (req/s)                  |                          0.28 / 0.319 (3499.2) |                        0.104 / 0.161 (8581.7) |
-| `GET /api/host/describe` med / p95 ms (req/s)             |                         0.154 / 0.176 (6373.2) |                          0.1 / 0.113 (9469.8) |
-| Seeded SQLite/FTS5 read med / p95                         | 0.214 / 0.265 ms [`/api/search/conversations`] | 0.211 / 0.28 ms [`/api/search/conversations`] |
-| WS connect + `ready` med / p95 (ms)                       |                                  3.814 / 4.412 |                                 0.087 / 0.125 |
-| WS sustained ping/pong med / p95 ms (msg/s)               |                        0.028 / 0.044 (32367.7) |                       0.029 / 0.052 (31540.0) |
-| Stdio bridge 8 MiB stream ms (MiB/s)                      |                                  112.25 (71.3) |                                 14.36 (557.0) |
-| Graceful shutdown median (ms)                             |                                         44.432 |                                          19.7 |
+| Metric                                                    |                            Rust (`ci-release`) |                     Blood (`0.0.25 --release`) |
+| --------------------------------------------------------- | ---------------------------------------------: | ---------------------------------------------: |
+| Binary size (MiB)                                         |                         103.24 (108,259,136 B) |                           12.80 (13,419,585 B) |
+| Dynamic linkage clean (`otool -L`/static)                 |                               True (5 OS libs) |                               True (4 OS libs) |
+| Idle Node child processes                                 |                                              0 |                                              0 |
+| `--hello` median / p95 (ms)                               |                                  8.636 / 9.131 |                                  6.206 / 6.498 |
+| Cold startup median / p95 (ms)                            |                                63.341 / 63.846 |                                44.742 / 46.273 |
+| Idle RSS median (MiB)                                     |                                          40.73 |                                          14.97 |
+| `GET /.well-known/.../environment` med / p95 ms (req/s)   |                         0.266 / 0.331 (3746.5) |                         0.163 / 0.218 (6312.8) |
+| `GET /api/projects?reads=bounded-v1` med / p95 ms (req/s) |                         0.277 / 0.343 (3466.9) |                          0.443 / 0.47 (2309.6) |
+| `GET /api/settings` med / p95 ms (req/s)                  |                          0.29 / 0.338 (3361.6) |                          0.098 / 0.16 (8568.5) |
+| `GET /api/host/describe` med / p95 ms (req/s)             |                         0.162 / 0.224 (5864.5) |                        0.093 / 0.101 (10705.7) |
+| Seeded SQLite/FTS5 read med / p95                         | 0.226 / 0.344 ms [`/api/search/conversations`] | 0.196 / 0.255 ms [`/api/search/conversations`] |
+| WS connect + `ready` med / p95 (ms)                       |                                  3.769 / 4.881 |                                  0.078 / 0.118 |
+| WS sustained ping/pong med / p95 ms (msg/s)               |                        0.032 / 0.052 (28901.0) |                        0.028 / 0.038 (34109.3) |
+| Stdio bridge 8 MiB stream ms (MiB/s)                      |                                  111.56 (71.7) |                                  15.19 (526.6) |
+| Graceful shutdown median (ms)                             |                                         49.997 |                                          21.55 |
 
-PR `#1930` 31 MiB NDJSON pipe baseline (`O(n)` 64 KiB scan): **7.67 ms** (4043.1 MiB/s).
+PR `#1930` 31 MiB NDJSON pipe baseline (`O(n)` 64 KiB scan): **7.37 ms** (4205.3 MiB/s).

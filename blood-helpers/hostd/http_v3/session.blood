@@ -185,7 +185,6 @@ pub fn handle_project_list(ctx: ServerContext, req: hostd_transport.HttpRequest,
     let reads_opt: Option<str> = .None
     let mode_opt: Option<str> = .None
     let limit_opt: Option<i64> = .None
-    let cursor_opt: Option<str> = .None
     let reads_seen = false
     let mode_seen = false
     let limit_seen = false
@@ -193,22 +192,20 @@ pub fn handle_project_list(ctx: ServerContext, req: hostd_transport.HttpRequest,
         for pair in req.query.split("&") {
             let eq = pair.find("=") catch { NotFound { .. } => pair.len() }
             let k = pair[0..eq]
-            let v_opt = if eq < pair.len() { hostd_transport.percent_decode(pair[eq + 1..pair.len()]) } else { Option.Some("") }
-            if k == "reads" {
-                if !reads_seen { reads_seen = true; reads_opt = v_opt }
-            } else if k == "mode" {
-                if !mode_seen { mode_seen = true; mode_opt = v_opt }
-            } else if k == "projectLimit" {
-                if !limit_seen {
-                    limit_seen = true
-                    if v_opt is .Some(dec) {
-                        let parsed: Option<i64> = try std.num.parse_i64(dec.trim())
-                        if parsed is .Some(v) { limit_opt = .Some(v) }
-                    }
+            if k == "reads" && !reads_seen {
+                reads_seen = true
+                reads_opt = if eq < pair.len() { hostd_transport.percent_decode(pair[eq + 1..pair.len()]) } else { Option.Some("") }
+            } else if k == "mode" && !mode_seen {
+                mode_seen = true
+                mode_opt = if eq < pair.len() { hostd_transport.percent_decode(pair[eq + 1..pair.len()]) } else { Option.Some("") }
+            } else if k == "projectLimit" && !limit_seen {
+                limit_seen = true
+                if eq < pair.len() && hostd_transport.percent_decode(pair[eq + 1..pair.len()]) is .Some(dec) {
+                    let parsed: Option<i64> = try std.num.parse_i64(dec.trim())
+                    if parsed is .Some(v) { limit_opt = .Some(v) }
                 }
             }
         }
-        cursor_opt = req.query_param("cursor")
     }
     if reads_opt is .Some(reads) && reads == REMOTE_BOUNDED_READS {
         let neg = hostdb.J.object()
@@ -217,22 +214,12 @@ pub fn handle_project_list(ctx: ServerContext, req: hostd_transport.HttpRequest,
         neg.set("projectLimit", .Int(limit_opt ?? 50))
         let params = hostdb.J.object()
         params.set("negotiation", move neg)
-        if cursor_opt is .Some(c) { params.set_text("cursor", c) } else { params.set("cursor", .Null) }
-        let resp = ctx.db.with_mutex { mut db => {
-            let reply = db.dispatch_j("read_catalog_project_page", move params) catch {
-                hostd_db.DbError { message } => return hostd_transport.error_response(400, "database_error", message, req.keep_alive)
-            }
-            if reply.get("error") is .Some(err) {
-                let msg = if err.str_at("message") is .Some(m) { m.to_owned() } else { err.serde() }
-                let code = if err.str_at("code") is .Some(c) { c.to_owned() } else { "database_error" }
-                return hostd_transport.error_response(400, code, msg, req.keep_alive)
-            }
-            match reply.get("result") {
-                .Some(val) => map_catalog_read_result(val, false, now_ms, req.keep_alive),
-                .None => map_catalog_read_result(hostdb.J.Null, false, now_ms, req.keep_alive),
-            }
-        } }
-        return resp
+        if req.query_param("cursor") is .Some(c) { params.set_text("cursor", c) } else { params.set("cursor", .Null) }
+        let res = ctx.db.with_mutex { mut db => db.exec_op_code("read_catalog_project_page", move params) }
+        return match res {
+            .Ok(val) => map_catalog_read_result(val, false, now_ms, req.keep_alive),
+            .Err((code, msg)) => hostd_transport.error_response(400, code, msg, req.keep_alive),
+        }
     }
     if req.header(REMOTE_PROTOCOL_VERSION_HEADER).is_some() {
         return hostd_transport.error_response(400, "invalid_bounded_read", "GET /api/projects requires reads=bounded-v1.", req.keep_alive)

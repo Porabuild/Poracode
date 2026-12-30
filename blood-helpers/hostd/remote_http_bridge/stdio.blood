@@ -112,8 +112,12 @@ pub fn serve_stdio(timeout_ms: u64) -> u8
             let st = stop_tick.share()
             defer std.sync.Shared.release_mutex(move st)
             while !(st.with_mutex { mut b => b }) {
-                let _ = hostd_core.SignalNative.wait(tick_ms)
+                let wr = hostd_core.SignalNative.wait(tick_ms)
                 if (st.with_mutex { mut b => b }) { break }
+                if wr != 0 {
+                    let _ = hostd_transport.NetNative.tcp_poll2(-1, -1, tick_ms)
+                    if (st.with_mutex { mut b => b }) { break }
+                }
                 let _ = event_ch.try_send(.Tick)
             }
         }
