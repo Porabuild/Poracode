@@ -116,6 +116,7 @@ pub struct PullRequests {
     pub load_error: str = ""
     pub pr: Option<protocol.PrData> = .None
     pub details: Option<protocol.Details> = .None
+    pub body_markdown: Markdown = Markdown {}
     pub detail_files: Vec<protocol.PrFile> = []
     pub patch:Patch=Patch {}
     pub limits:ReviewLimits=ReviewLimits {}

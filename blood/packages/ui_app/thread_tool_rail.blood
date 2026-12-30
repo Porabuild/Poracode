@@ -192,15 +192,26 @@ pub fn thread_tool_rail(s: Model, mut v: ui.View<Msg>) {
     let max_y = std.f32.max(8.0, v.height() - rail_height - 8.0)
     let offset = std.f32.clamp(s.thread_docks.rail_offset.to_f32(), 8.0, max_y)
     let pending = s.dock_worktree_pending()
+    let pt = page_theme(s)
+    let rail_base = hero.core.rgba32(s.appearance_ui.css.view().paint.sidebar_background)
+    let dark = t.is_dark()
+    let rail_tint = if s.platform == "darwin" || s.platform == "win32" {
+        let mixed = if dark { hero.core.mix_oklab(rail_base, t.foreground, 0.09) } else { rail_base }
+        let alpha: f32 = if s.platform == "darwin" { if dark { 0.78 } else { 0.80 } } else { if dark { 0.84 } else { 0.86 } }
+        hero.core.with_alpha(mixed, alpha)
+    } else {
+        hero.core.with_alpha(rail_base, 0.90)
+    }
+    let rail_bg = css_over(pt.background, rail_tint)
     let shell = ui.Style {
-        bg: .Some(hero.ink(hero.core.with_alpha(t.overlay, 0.92))), radius: 20.0
-        border: .Some(hero.ink(surface_edge(s, t.overlay, t.foreground, true))), border_w: 1.0
+        bg: .Some(hero.ink(rail_bg)), radius: 20.0
+        border: .Some(hero.ink(surface_edge(s, rail_bg, t.foreground, true))), border_w: 1.0
         pad: ui.Insets.all(4.0)
     }
     let hit_style = ui.Style { blocks_input: false }
     v.row("thread-tool-rail-host", ui.Box {
         h: .Fill, w: .Fill, justify: .End, align: .Start, style: v.style(hit_style)
-        pad: ui.Insets { top: offset, right: 6.0 }
+        pad: ui.Insets { top: offset + 12.0, right: 6.0 }
     }) { mut v =>
         v.col("thread-tool-rail", ui.Box { w: .Fixed(36.0), h: .Hug, gap: 2.0, align: .Center, style: v.style(shell) }) { mut v =>
             let ix = 0u64

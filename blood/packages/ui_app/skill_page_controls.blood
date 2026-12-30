@@ -28,28 +28,41 @@ priv fn sk_select(s:Model, mut v:ui.View<Msg>, key:str, name:str, value:str, t:h
 
 priv fn sk_toolbar(s:Model, mut v:ui.View<Msg>, t:hero.theme.Theme, small:bool, width:f32) {
     let p = s.skill_page
+    let paint = s.appearance_ui.css.view().paint
+    let metrics = s.appearance_ui.css.view().metrics
+    let btn_t = hero.theme.Theme {
+        default:css_over(t.background,hero.core.rgba32(paint.button_bg))
+        default_hover:.Some(css_over(t.background,hero.core.rgba32(paint.button_bg_hover)))
+        surface_secondary:css_over(t.background,hero.core.rgba32(paint.button_bg_pressed))
+        ..t
+    }
     let label=state.skill_destination_label(p.target,p.platform)
     let icons=width<544.0
     let button_size:hero.core.Size=if small && width>=308.0 {.Md} else {.Sm}
     let height=shared_button_height(s,v.width(),button_size)
-    // Four square controls, three internal gaps and two toolbar gaps.
-    let reserved=height*4.0+3.0*4.0+2.0*12.0
+    // Four controls, three internal 8px gaps and two toolbar 8px gaps.
+    let reserved=height*4.0+3.0*8.0+2.0*8.0
     let stack=width<std.f32.max(264.0,reserved+70.0)
     let available=if stack {width} else {width-reserved}
     let location_width=std.f32.clamp(available,70.0,192.0)
     let bar=if stack {v.open_col("toolbar",ui.Box {gap:8.0})}
-        else {v.open_row("toolbar",ui.Box {align:.Center,gap:12.0})}
-    action(mut v,"location",s.catalog.text("Skills location"),label,t,ActionStyle {
-        height,width:location_width,size:12.0,inset:12.0,active:true,
-        icon:if p.target.scope=="project" {.Some(.Folder)} else {.None},trailing:.Some(.ChevronDown)
+        else {v.open_row("toolbar",ui.Box {align:.Center,gap:8.0})}
+    action(mut v,"location",s.catalog.text("Skills location"),label,btn_t,ActionStyle {
+        height,width:location_width,size:12.0,inset:12.0,radius:metrics.button_radius,active:true,
+        icon:if p.target.scope=="project" {.Some(.Folder)} else {.None},trailing:.Some(.ChevronDown),trailing_size:14.0
     },.SkillPage(.Picker {pick:.Some(.Destination)}))
     if !stack {v.spacer("air",.Fill,.Hug)}
-    v.row("actions",ui.Box {w:.Hug,align:.Center,gap:4.0}) {mut v=>
+    v.row("actions",ui.Box {w:.Hug,align:.Center,gap:8.0}) {mut v=>
             app_button(s,mut v, "marketplace", s.catalog.text("Marketplace"), t, hero.Button {
                 variant:.Tertiary,radius:.Sm,size:button_size,icon:.Some(.ShoppingBag),icon_only:icons
             }, .SkillPage(.MarketOpen))
-            app_button(s,mut v, "add", s.catalog.text("Add skill"), t, hero.Button {
-                variant:.Tertiary,radius:.Sm,size:button_size,icon:.Some(.Plus),icon_only:icons
+            let add_label = s.catalog.text("Add skill")
+            let add_font = ui.Font { size_pt:12.0, face:ui.FACE_MEDIUM, explicit_face:true }
+            let add_w = if icons { height } else { std.f32.ceil(advance(s,mut v,add_label,add_font)) + 16.0 + 14.0 + 12.0 + 20.0 }
+            action(mut v, "add", add_label, add_label, btn_t, ActionStyle {
+                height, width:add_w, size:12.0, inset:if icons {0.0} else {10.0}, gap:6.0, glyph:16.0,
+                radius:metrics.button_radius, active:true, label:!icons, center:true,
+                icon:.Some(.Plus), trailing:if icons {.None} else {.Some(.ChevronDown)}, trailing_size:14.0
             }, .SkillPage(.Picker { pick:.Some(.AddDestination) }))
             let import_off = p.scan.is_none() || p.external_count() == 0
             app_button(s,mut v, "import", s.catalog.text("Import external skills"), t, hero.Button {
@@ -73,7 +86,7 @@ priv fn sk_search_row(s:Model, mut v:ui.View<Msg>, t:hero.theme.Theme, small:boo
     v.row("search", ui.Box { align:.Center, gap:8.0, w:.Fill }) { mut v =>
         app_search(s,mut v,"query",s.catalog.text("Search skills"),p.query,t,hero.Input {
             size:if small {.Lg} else {.Md}
-        },"") {move edit=>.QueryField {field:.Skills,edit:move edit}}
+        },s.catalog.text("Search skills...")) {move edit=>.QueryField {field:.Skills,edit:move edit}}
         // The search field should expand; wrap filter in fixed width.
         v.stack("filter", ui.Box { w:.Fixed(144.0), h:.Fixed(height) }) { mut v =>
             sk_select(s, mut v, "control", "Filter skills by status", filter_label, t, 144.0, height,

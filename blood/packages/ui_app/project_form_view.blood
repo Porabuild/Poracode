@@ -130,7 +130,7 @@ fn project_dialog(s:Model,mut v:ui.View<Msg>) {
                 }
             }
             if !cloning {
-                dialog_button(s,mut v,"more",s.catalog.text("Add folder"),t,hero.Button {
+                app_button(s,mut v,"more",s.catalog.text("Add folder"),dialog_theme(s,t),hero.Button {
                     variant:.Ghost,size:.Sm,icon:.Some(.Plus),disabled:busy
                 },.ProjectForm(.Browse(.Member)))
             }

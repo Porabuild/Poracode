@@ -21,25 +21,36 @@ pub fn choice_dialog(s:Model,mut v:ui.View<Msg>,index:u64) {
     }
 }
 
-priv fn setting(s:Model,mut v:ui.View<Msg>,index:u64,width:f32) {
+priv fn setting(s:Model,mut v:ui.View<Msg>,index:u64,width:f32,grouped:bool=false) {
     let t=page_theme(s)
+    let phone=compact(s.surface,v.width())
     let field=s.form.rows[index]
     let label=s.catalog.text(field.label)
     let disabled=s.prefs.pending || field.read_only
     let revision=s.form.revision
-    let row_x:f32=if s.appearance.density=="compact" {10.0} else if s.appearance.density=="spacious" {14.0} else {12.0}
-    let row_y:f32=if s.appearance.density=="compact" {9.0} else if s.appearance.density=="spacious" {15.0} else {12.0}
+    let pad=if grouped {row_padding(s,phone)} else {
+        let row_x:f32=if s.appearance.density=="compact" {10.0} else if s.appearance.density=="spacious" {14.0} else {12.0}
+        let row_y:f32=if s.appearance.density=="compact" {9.0} else if s.appearance.density=="spacious" {15.0} else {12.0}
+        ui.Insets.xy(row_x,row_y)
+    }
+    let row_style=if grouped {ui.StyleId.none()} else {v.style(ui.Style {bg:.Some(hero.ink(t.surface)),radius:8.0})}
     v.row_at("setting",index,ui.Box {
-        gap:10.0,align:.Center,pad:ui.Insets.xy(row_x,row_y)
-        style:v.style(ui.Style {bg:.Some(hero.ink(t.surface)),radius:8.0})
+        gap:if grouped {if phone {12.0} else {16.0}} else {10.0},align:.Center,pad,style:row_style
     }) { mut v =>
-        hero.text(mut v,"label",label,t,hero.Text {size:14.0,face:ui.FACE_MEDIUM,width:.Fill,line_height:20.0})
+        if !field.description.is_empty() {
+            v.col("text",ui.Box {gap:2.0,w:.Fill}) {mut v=>
+                row_title(s,mut v,"label",label,phone)
+                row_desc(s,mut v,"description",s.catalog.text(field.description),phone)
+            }
+        } else {
+            hero.text(mut v,"label",label,t,hero.Text {size:14.0,face:ui.FACE_MEDIUM,width:.Fill,line_height:20.0})
+        }
         match field.kind {
             .Flag=>app_switch(s, mut v,"toggle",label,field.checked,t,hero.Choice { compact:true,disabled },
                 .Options(.Commit { index,revision,target:0 }))
             .Options=>{
                 action(mut v,"value",label,s.catalog.text(field.value),t,ActionStyle {
-                    width:std.f32.min(width*0.49,210.0),size:13.0,active:true,disabled,trailing:.Some(.ChevronDown)
+                    width:std.f32.min(width*0.49,if grouped {180.0} else {210.0}),size:13.0,active:true,disabled,trailing:.Some(.ChevronDown)
                 },.Options(.Pick {index,revision}))
             }
             .Number=>{
@@ -100,14 +111,14 @@ pub fn settings_content(s:Model,mut v:ui.View<Msg>,width:f32) {
     if d.active=="workspaces" {workspaces_content(s,mut v,width);return}
     if d.active=="shortcuts" {shortcut_settings_content(s,mut v,width);return}
     if d.active=="audio" {speech_setup_audio_content(s,mut v,width);return}
+    if d.active=="general" {
+        general_settings_sections(s,mut v,width)
+        return
+    }
     for i in 0..s.form.rows.len() {
         let field=s.form.rows[i].field
         if field=="newsLineEnabled" || field=="newsLineActivity" {continue}
         setting(s,mut v,i,width)
-    }
-    if d.active=="general" {
-        pin_trigger(s,mut v)
-        news_preferences(s,mut v)
     }
     if d.active=="changelog" { release_history(s,mut v);return }
     if d.active=="agentsGeneral" {
@@ -123,16 +134,48 @@ pub fn settings_content(s:Model,mut v:ui.View<Msg>,width:f32) {
     if d.index(d.active) is .Some(page) && d.pages[page].agent is .Some(i) { agent_options(s,mut v,i) }
 }
 
-priv fn news_preferences(s:Model,mut v:ui.View<Msg>) {
+priv fn general_settings_sections(s:Model,mut v:ui.View<Msg>,width:f32) {
+    v.col("language",ui.Box {gap:8.0,w:.Fill}) {mut v=>
+        section_heading(s,mut v,"heading","Language")
+        content_group(s,mut v,"rows",ui.Box {w:.Fill}) {mut v=>
+            for i in 0..s.form.rows.len() {
+                if s.form.rows[i].field=="locale" {setting(s,mut v,i,width,true)}
+            }
+        }
+    }
+    v.col("workspace-interface",ui.Box {gap:8.0,w:.Fill}) {mut v=>
+        section_heading(s,mut v,"heading","Workspace & interface")
+        content_group(s,mut v,"rows",ui.Box {w:.Fill}) {mut v=>
+            let count=0u64
+            for i in 0..s.form.rows.len() {
+                let field=s.form.rows[i].field
+                if field=="locale" || field=="newsLineEnabled" || field=="newsLineActivity" {continue}
+                if count>0 {content_divider(s,mut v,"divider")}
+                setting(s,mut v,i,width,true)
+                count+=1
+            }
+            if count>0 {content_divider(s,mut v,"pins-divider")}
+            pin_trigger(s,mut v,true)
+            content_divider(s,mut v,"news-divider")
+            news_preferences(s,mut v,true)
+        }
+    }
+}
+
+priv fn news_preferences(s:Model,mut v:ui.View<Msg>,grouped:bool=false) {
     let phone=compact(s.surface,v.width())
     let t=page_theme(s)
     let revision=s.form.revision
-    v.col("news-preferences",ui.Box {gap:1.0,style:v.style(scoped_surface(s,t))}) {mut v=>
+    let style=if grouped {ui.StyleId.none()} else {v.style(scoped_surface(s,t))}
+    v.col("news-preferences",ui.Box {gap:if grouped {0.0} else {1.0},style}) {mut v=>
+        let shown=0u64
         for i in 0..s.form.rows.len() {
             let field=s.form.rows[i]
             let master=field.field=="newsLineEnabled"
             if !master && (field.field!="newsLineActivity" || !news_setting(s,"newsLineEnabled")) {continue}
-            let info=if master {"Show updates and tips below the new-thread composer."}
+            if grouped && shown>0 {content_divider(s,mut v,"activity-divider")}
+            let info=if !field.description.is_empty() {field.description.clone()}
+                else if master {"Show updates and tips below the new-thread composer."}
                 else {"Include your streaks, prompt counts, and usage limits in the news line."}
             let locked=(!s.managed || s.remote_session) &&
                 !(std.json.Cursor.new(s.connection.settings).bool_or(field.field,true)??false)
@@ -142,6 +185,7 @@ priv fn news_preferences(s:Model,mut v:ui.View<Msg>) {
                     hero.Choice {compact:true,disabled:locked || s.prefs.pending || field.read_only},
                     .Options(.Commit {index:i,revision,target:0}))
             }
+            shown+=1
         }
     }
 }

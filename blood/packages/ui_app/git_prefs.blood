@@ -107,10 +107,11 @@ priv fn git_automation_control(s: Model, mut v: ui.View<Msg>, value: str, draft:
     let t = page_theme(s)
     let slider_value = draft ?? state.git_slider_value(value, true)
     let active = state.git_automation_from_number(slider_value, true)
+    let slider_t = hero.theme.Theme { default: control_tint(t.surface, t.foreground, 0.095), ..t }
     v.col("control", ui.Box {
         w: .Fixed(200.0), gap: 0.0, pad: ui.Insets { left: 8.0, right: 8.0 }
     }) { mut v =>
-        hero.slider(mut v, "slider", s.catalog.text("Default PR automation"), slider_value, t, hero.Slider {
+        hero.slider(mut v, "slider", s.catalog.text("Default PR automation"), slider_value, slider_t, hero.Slider {
             min: 0.0, max: 2.0, step: 1.0, width: 184.0, show_label: false, disabled
         }) { next => .GitPrefs(.Automation { value: next }) }
         v.row("labels", ui.Box { gap: 0.0, pad: ui.Insets { top: 6.0 } }) { mut v =>

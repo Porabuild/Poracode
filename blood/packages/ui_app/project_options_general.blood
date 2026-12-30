@@ -55,23 +55,37 @@ priv fn po_general(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, _compact_
         po_scope_heading(s, mut v, t, "environment")
         let folder_label = s.catalog.text("Change project folder")
         po_field(s, mut v, "folder", s.catalog.text("Project folder"), s.catalog.text("The repository location on disk. Update it if you moved the folder."), 240.0) { mut v,field_width =>
-            po_pill_button(mut v, "folder", folder_label, t, field_width, 36.0, .ProjectOptions(.OpenRelocate)) { mut v =>
-                draw_icon(mut v, "icon", .FolderOpen, 16.0, t.muted, "")
-                let path = data.location.display()
-                let pos = path.rfind("/") ?? path.rfind("\\") ?? 0u64
-                let base = if pos == path.len() { path.clone() } else if pos == 0 { path.clone() } else { path[pos + 1..path.len()].clone() }
-                let dir = if pos == 0 || pos == path.len() { "" } else { path[0..pos].clone() }
-                v.text_box("base", base, if dir.is_empty() { .Fill } else { .Hug }, .Fixed(16.0), v.style(ui.Style {
-                    font: ui.Font { size_pt: 12.0, face: ui.FACE_REGULAR, explicit_face: true }
-                    color: .Some(hero.ink(t.foreground)), text_trim: .Cap
-                }))
-                if !dir.is_empty() {
-                    v.spacer("gap", .Fixed(4.0), .Hug)
-                    let dir_color = hero.core.with_alpha(t.muted, 0.6)
-                    v.text_box("dir", dir, .Fill, .Fixed(16.0), v.style(ui.Style {
+            v.stack("folder", ui.Box { w: .Fixed(field_width), h: .Fixed(36.0) }) { mut v =>
+                let base = control_ground(mut v, t.background)
+                let paint = s.appearance_ui.css.view().paint
+                let field_bg = css_over(base, t.field)
+                let style = ui.Style {
+                    bg: .Some(hero.ink(field_bg))
+                    hover_bg: .Some(hero.ink(css_over(base, hero.core.rgba32(paint.picker_button_bg_hover))))
+                    pressed_bg: .Some(hero.ink(css_over(base, hero.core.rgba32(paint.picker_button_bg_pressed))))
+                    border: .Some(hero.ink(css_over(field_bg, t.field_border))), border_w: t.field_border_width
+                    color: .Some(ui.Color.clear()), pad: ui.Insets.zero(), radius: 6.0
+                }
+                v.button_box("action", folder_label, .Fill, .Fill, v.style(style), .ProjectOptions(.OpenRelocate))
+                v.row("content", ui.Box { h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(12.0, 0.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                    v.decorative()
+                    draw_icon(mut v, "icon", .FolderOpen, 16.0, t.muted, "")
+                    let path = data.location.display()
+                    let pos = path.rfind("/") ?? path.rfind("\\") ?? 0u64
+                    let base_name = if pos == path.len() { path.clone() } else if pos == 0 { path.clone() } else { path[pos + 1..path.len()].clone() }
+                    let dir = if pos == 0 || pos == path.len() { "" } else { path[0..pos].clone() }
+                    v.text_box("base", base_name, if dir.is_empty() { .Fill } else { .Hug }, .Fixed(16.0), v.style(ui.Style {
                         font: ui.Font { size_pt: 12.0, face: ui.FACE_REGULAR, explicit_face: true }
-                        color: .Some(hero.ink(dir_color)), text_trim: .Cap
+                        color: .Some(hero.ink(t.foreground)), text_trim: .Cap
                     }))
+                    if !dir.is_empty() {
+                        v.spacer("gap", .Fixed(4.0), .Hug)
+                        let dir_color = hero.core.with_alpha(t.muted, 0.6)
+                        v.text_box("dir", dir, .Fill, .Fixed(16.0), v.style(ui.Style {
+                            font: ui.Font { size_pt: 12.0, face: ui.FACE_REGULAR, explicit_face: true }
+                            color: .Some(hero.ink(dir_color)), text_trim: .Cap
+                        }))
+                    }
                 }
             }
         }
@@ -95,9 +109,13 @@ priv fn po_general(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, _compact_
 
 pub fn po_icon_button(mut v: ui.View<Msg>, key: str, name: str, icon: hero.theme.IconName, t: hero.theme.Theme, move msg: Msg) {
     v.stack(key, ui.Box { w:.Fixed(std.f32.max(128.0,v.measure_text(name,ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM})+46.0)),h:.Fixed(32.0) }) {mut v=>
+        let base = control_ground(mut v, t.background)
+        let p = css_swatch(t)
         let style = ui.Style {
-            bg: .Some(hero.ink(t.default)), hover_bg: .Some(hero.ink(t.hover(.Default)))
-            pressed_bg: .Some(hero.ink(t.pressed(.Default))), color: .Some(ui.Color.clear()), pad:ui.Insets.zero(),radius:6.0
+            bg: .Some(hero.ink(css_over(base, hero.core.rgba32(p.button_bg))))
+            hover_bg: .Some(hero.ink(css_over(base, hero.core.rgba32(p.button_bg_hover))))
+            pressed_bg: .Some(hero.ink(css_over(base, hero.core.rgba32(p.button_bg_pressed))))
+            color: .Some(ui.Color.clear()), pad:ui.Insets.zero(),radius:6.0
         }
         v.button_box("action", name, .Fill, .Fill, v.style(style), msg)
         v.row("content", ui.Box { h: .Fill, align: .Center, gap: 6.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>

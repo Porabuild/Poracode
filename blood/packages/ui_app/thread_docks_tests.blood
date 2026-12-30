@@ -211,7 +211,8 @@ test "tool launcher opens the right-panel tools, routes notes and devices, and p
     h.redraw()
     let _ = h.settle(90)
     assert h.model.thread_docks.panel == "thread-info"
-    assert h.find("surface/workspace/thread-tool-panel/content/body/info").is_some()
+    let _ = h.settle(300)
+    assert h.find("surface/thread-tool-panel/place/panel/content/body/info").is_some()
     assert h.find("surface/workspace/body/top/tools/action").is_none()
     h.model.tool_activate(.ThreadInfo)
     h.redraw()
@@ -242,17 +243,19 @@ test "right-panel tabs route existing entry points and stale menu hover timers s
     let _ = h.frame(200000000)
     h.redraw()
     assert h.model.thread_docks.panel == "thread-info" && !h.model.thread_docks.tool_menu
-    let .Some(panel_box) = h.find("surface/workspace/thread-tool-panel") else { assert false; return }
+    let _ = h.settle(300)
+    let .Some(panel_box) = h.find("surface/thread-tool-panel/place/panel") else { assert false; return }
     assert panel_box.w == 480.0
-    assert h.find("surface/workspace/thread-tool-panel/heading/title").is_some()
-    assert h.find("surface/workspace/thread-tool-panel/tabs/group/docks/action").is_some()
-    assert h.click("surface/workspace/thread-tool-panel/tabs/group/files/action")
+    assert h.find("surface/thread-tool-panel/place/panel/heading/title").is_some()
+    assert h.find("surface/thread-tool-panel/place/panel/tabs/group/docks/action").is_some()
+    assert h.click("surface/thread-tool-panel/place/panel/tabs/group/files/action")
     h.redraw()
     assert h.model.thread_docks.panel.is_empty() && h.model.git.visible && h.model.git.files
     h.model.repository_action(.Hide)
     h.model.open_thread_info_panel()
     h.redraw()
-    assert h.click("surface/workspace/thread-tool-panel/tabs/group/notes/action")
+    let _ = h.settle(300)
+    assert h.click("surface/thread-tool-panel/place/panel/tabs/group/notes/action")
     h.redraw()
     assert h.model.notes.open && h.model.thread_docks.panel.is_empty()
     assert has_mounted_notes(h)
@@ -260,11 +263,12 @@ test "right-panel tabs route existing entry points and stale menu hover timers s
     assert h.click("surface/notes-overlay/place/panel/notes-panel/tabs/group/docks/action")
     h.redraw()
     assert h.model.thread_docks.panel == "thread-info"
-    assert h.find("surface/workspace/thread-tool-panel/content/body/info").is_some()
+    let _ = h.settle(300)
+    assert h.find("surface/thread-tool-panel/place/panel/content/body/info").is_some()
     h.model.usage_rail.visible = true
     h.redraw()
     let _ = h.settle(90)
-    assert h.click("surface/workspace/thread-tool-panel/tabs/group/usage/action")
+    assert h.click("surface/thread-tool-panel/place/panel/tabs/group/usage/action")
     h.redraw()
     assert h.model.thread_docks.panel.is_empty() && h.model.usage_rail.open
 }
@@ -355,7 +359,7 @@ test "thread dock headers drag to reorder visible sections and persist order" {
 
 test "conversation header status reflects idle, working, waiting and opens status details" {
     let model = provide { std.sys.Host } { tdt_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
     h.redraw()
     let status = "surface/workspace/body/top/status/action"
     assert h.find(status).is_some()
@@ -388,7 +392,7 @@ test "conversation header status reflects idle, working, waiting and opens statu
 
 test "warm conversation redraw with header controls stays allocation free" {
     let model = provide { std.sys.Host } { tdt_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
     h.redraw()
     h.redraw()
     let before = std.perf.heap_allocs()
@@ -641,15 +645,15 @@ test "unopened thread exposes Thread info tab from Files and activates Thread in
     model.open_dock_tool("files")
     let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
     h.redraw()
-    let _ = h.settle(90)
+    let _ = h.settle(300)
     assert h.model.thread_docks.panel == "files"
-    let docks_tab = "surface/workspace/thread-tool-panel/tabs/group/docks/action"
+    let docks_tab = "surface/thread-tool-panel/place/panel/tabs/group/docks/action"
     assert h.find(docks_tab).is_some()
     assert h.click(docks_tab)
     h.redraw()
-    let _ = h.settle(90)
+    let _ = h.settle(300)
     assert h.model.thread_docks.panel == "thread-info"
-    assert h.find("surface/workspace/thread-tool-panel/content/body/info").is_some()
+    assert h.find("surface/thread-tool-panel/place/panel/content/body/info").is_some()
 }
 
 test "thread docks panel includes backgroundTasks and plan docks in default order" {

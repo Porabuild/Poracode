@@ -79,7 +79,7 @@ priv fn detail_header(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, width:
     let rail=if width<890.0 {!p.sidebar_open} else {p.sidebar_hidden}
     let room=width-(if rail {48.0} else {350.0})
     let tight=room<664.0
-    let icon=ActionStyle {height:32.0,width:32.0,label:false,center:true,muted:true,glyph:14.0,inset:0.0}
+    let icon=ActionStyle {height:32.0,width:32.0,label:false,center:true,muted:false,glyph:14.0,inset:0.0}
     let label=s.catalog.text(queued_label).to_owned()
     let state_width=if tight {32.0f32} else {advance(s,mut v,label,ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM})+56.0}
     let status=PrStateFlags {is_draft:if p.pr is .Some(pr) {pr.is_draft} else {false},in_merge_queue:ready.is_in_merge_queue}

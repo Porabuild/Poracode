@@ -22,11 +22,19 @@ priv fn merge_control(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, compac
     if pr.state != "open" { return }
     let queue_only = ready.uses_queue && !ready.can_bypass
     let in_queue = ready.is_in_merge_queue && ready.supports_merge_queue
+    let font = ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM, explicit_face: true }
     if in_queue {
-        let label = s.catalog.text("Remove from merge queue")
-        app_button(s,mut v, "dequeue", label, t, hero.Button {
-            size: .Sm, variant: .Tertiary, disabled: p.busy() || p.read_only(), pending: p.action_kind == "dequeue", full_width: compact_mode
-        }, .PullRequests(.Dequeue))
+        let label = s.catalog.text("Remove from merge queue").to_owned()
+        let pending = p.action_kind == "dequeue"
+        let disabled = p.busy() || p.read_only()
+        let width: f32 = if compact_mode { 0.0 } else { advance(s, mut v, label, font) + 38.0 }
+        let warn = hero.theme.Theme { foreground: t.warning, ..t }
+        action_with_leading(mut v, "dequeue", label, label, warn, ActionStyle {
+            width, height: 32.0, size: 12.0, glyph: 14.0, center: true, disabled
+        }, .PullRequests(.Dequeue)) { mut v =>
+            if pending { pixel_loader(s, mut v, "spinner", 14.0, t.warning) }
+            else { pr_state_icon(s, mut v, "icon", t, "open", PrStateFlags { is_draft: false, in_merge_queue: true }, "warning", 14.0) }
+        }
         return
     }
     let uses_queue = ready.uses_queue
@@ -35,19 +43,18 @@ priv fn merge_control(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, compac
         p.enqueue_disabled() && (queue_only || p.merge_trigger_disabled())
     } else { p.merge_trigger_disabled() }
     let pending = p.action_kind == "merge" || p.action_kind == "enqueue"
-    v.row("merge-split", ui.Box { gap: 1.0, align: .Center, w: if compact_mode { .Fill } else { .Hug } }) { mut v =>
-        let main_msg = if uses_queue { Msg.PullRequests(.AskEnqueue) } else { Msg.PullRequests(.Merge { method: ready.preferred.clone() }) }
-        app_button(s,mut v, "merge", main_label.clone(), t, hero.Button {
-            size: .Sm, variant: .Tertiary, disabled, pending, icon: if uses_queue { .Some(.CircleDot) } else { .Some(.GitMerge) }
-            full_width: compact_mode
-        }, main_msg)
-        if !queue_only {
-            let menu_label = s.catalog.text("More merge options")
-            app_button(s,mut v, "merge-menu", menu_label, t, hero.Button {
-                size: .Sm, variant: .Tertiary, icon: .Some(.ChevronDown), icon_only: true
-                disabled: p.merge_trigger_disabled() && p.enqueue_disabled()
-            }, .PullRequests(.OpenMenu { menu: "merge" }))
-        }
+    let width: f32 = if compact_mode { 0.0 } else {
+        advance(s, mut v, main_label, font) + (if queue_only { 38.0 } else { 56.0 })
+    }
+    let msg = if queue_only { Msg.PullRequests(.AskEnqueue) } else { Msg.PullRequests(.OpenMenu { menu: "merge" }) }
+    action_with_leading(mut v, "merge", main_label, main_label, t, ActionStyle {
+        trailing: if queue_only { .None } else { .Some(.ChevronDown) }
+        width, height: 32.0, size: 12.0, glyph: 14.0, trailing_size: 12.0
+        center: true, muted: true, disabled
+    }, move msg) { mut v =>
+        if pending { pixel_loader(s, mut v, "spinner", 14.0, t.muted) }
+        else if uses_queue { pr_state_icon(s, mut v, "icon", t, "open", PrStateFlags { is_draft: false, in_merge_queue: true }, "warning", 14.0) }
+        else { draw_icon(mut v, "icon", .GitMerge, 14.0, t.muted, "") }
     }
 }
 

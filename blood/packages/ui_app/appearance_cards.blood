@@ -40,10 +40,14 @@ priv fn mini_app(mut ctx:ui.canvas.Ctx,colors:protocol.ThemeTokens,width:f32,hei
 }
 
 priv fn palette_preview(s:Model,mut v:ui.View<Msg>,file:protocol.ThemeFile,mode:str,w:f32,h:f32,swatch:bool) {
+    let t=page_theme(s)
+    let p=s.appearance_ui.css.view().paint
+    let edge=css_over(t.surface,hero.core.rgba32(p.hairline))
+    let split_edge=css_over(t.surface,hero.core.rgba32(p.hairline_strong))
     let side=std.f32.max(1.0,w-2.0)
     let high=h-2.0
     v.col("preview",ui.Box {w:.Fixed(w),h:.Fixed(h),pad:ui.Insets.all(1.0),style:v.style(ui.Style {
-        bg:.Some(hero.ink(hero.core.with_alpha(s.theme.foreground,0.10))),radius:6.0,clip_children:true
+        bg:.Some(hero.ink(edge)),radius:6.0,clip_children:true
     })}) {mut v=>
         v.decorative()
         v.col("inside",ui.Box {h:.Fill,style:v.style(ui.Style {clip_children:true,radius:5.0})}) {mut v=>
@@ -59,17 +63,17 @@ priv fn palette_preview(s:Model,mut v:ui.View<Msg>,file:protocol.ThemeFile,mode:
                 }
                 if split {
                     ctx.clear_clip()
-                    mini_line(mut ctx,side*0.5,0.0,1.0,high,hero.core.with_alpha(s.theme.foreground,0.14),false)
+                    mini_line(mut ctx,side*0.5,0.0,1.0,high,split_edge,false)
                 }
             }
         }
     }
 }
 
-priv fn option_surface(mut v:ui.View<Msg>,t:hero.theme.Theme,selected:bool,label:str,move event:Msg) {
+priv fn option_surface(mut v:ui.View<Msg>,t:hero.theme.Theme,edge:hero.core.RgbaColor,selected:bool,label:str,move event:Msg) {
     let style=ui.Style {
         color:.Some(ui.Color.clear()),bg:.Some(hero.ink(t.surface)),radius:8.0,pad:ui.Insets.zero()
-        border:.Some(hero.ink(if selected {t.accent} else {hero.core.with_alpha(t.foreground,0.06)}))
+        border:.Some(hero.ink(if selected {t.accent} else {edge}))
         border_w:if selected {2.0} else {1.0}
         hover_bg:.Some(hero.ink(hero.core.mix_oklab(t.surface,t.surface_foreground,0.08)))
     }
@@ -78,13 +82,14 @@ priv fn option_surface(mut v:ui.View<Msg>,t:hero.theme.Theme,selected:bool,label
 }
 
 priv fn scheme_card(s:Model,mut v:ui.View<Msg>,id:str,label:str,w:f32,h:f32) {
+    let t=page_theme(s)
     let file=s.appearance.current_theme()
     v.stack("card",ui.Box {w:.Fixed(w),h:.Fixed(h)}) {mut v=>
-        option_surface(mut v,s.theme,s.appearance.mode==id,label,.Appearance(.Mode {value:id.clone()}))
+        option_surface(mut v,t,content_edge(s),s.appearance.mode==id,label,.Appearance(.Mode {value:id.clone()}))
         v.col("body",ui.Box {h:.Fill,pad:ui.Insets.all(11.0),gap:8.0,align:.Center}) {mut v=>
             v.decorative()
             palette_preview(s,mut v,file,id,w-22.0,80.0,false)
-            hero.text(mut v,"label",label,s.theme,hero.Text {size:12.0,line_height:16.0,face:ui.FACE_MEDIUM,align:.Center,width:.Fill})
+            hero.text(mut v,"label",label,t,hero.Text {size:12.0,line_height:16.0,face:ui.FACE_MEDIUM,align:.Center,width:.Fill})
         }
     }
 }
@@ -107,17 +112,18 @@ fn color_scheme_section(s:Model,mut v:ui.View<Msg>,width:f32) {
 }
 
 fn theme_card(s:Model,mut v:ui.View<Msg>,file:protocol.ThemeFile,cell_w:f32,cell_h:f32) {
+    let t=page_theme(s)
     let selected=s.appearance.preset==file.id
     v.stack("card",ui.Box {w:.Fixed(cell_w),h:.Fixed(cell_h)}) {mut v=>
-        option_surface(mut v,s.theme,selected,file.name,.Appearance(.SelectTheme {id:file.id.clone()}))
+        option_surface(mut v,t,content_edge(s),selected,file.name,.Appearance(.SelectTheme {id:file.id.clone()}))
         v.col("body",ui.Box {h:.Fill,gap:8.0,pad:ui.Insets.all(9.0)}) {mut v=>
             v.decorative()
             palette_preview(s,mut v,file,appearance_mode_name(s),cell_w-18.0,58.0,true)
             v.row("caption",ui.Box {h:.Fixed(16.0),align:.Center,gap:8.0,pad:ui.Insets.xy(2.0,0.0)}) {mut v=>
                 v.text_box("name",file.name,.Fill,.Fixed(16.0),v.style(ui.Style {
-                    font:ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM,explicit_face:true},color:.Some(hero.ink(s.theme.foreground)),text_trim:.Cap
+                    font:ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM,explicit_face:true},color:.Some(hero.ink(t.foreground)),text_trim:.Cap
                 }))
-                if selected {draw_icon(mut v,"check",.Check,14.0,s.theme.accent,"")}
+                if selected {draw_icon(mut v,"check",.Check,14.0,t.accent,"")}
             }
         }
     }

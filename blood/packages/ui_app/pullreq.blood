@@ -89,9 +89,22 @@ pub fn Model.close_pullreq(mut s: Model) {
 }
 
 pub fn Model.update_pullreq(mut s: Model) {
+    let next_body: Option<str> = .None
     {
         let pr = s.pullreq.view_of_mut()
         state.pr_activity_update(mut pr[0],mut s.pr_activity,mut s.connection)
+        if pr[0].details is .Some(details) {
+            if pr[0].body_markdown.raw != details.body {
+                next_body = .Some(details.body.clone())
+            }
+        } else if !pr[0].body_markdown.raw.is_empty() || !pr[0].body_markdown.blocks.is_empty() {
+            pr[0].body_markdown = state.Markdown {}
+        }
+    }
+    if next_body is .Some(raw) {
+        let parsed = state.Markdown.parse(raw)
+        let pr = s.pullreq.view_of_mut()
+        pr[0].body_markdown = move parsed
     }
     s.pr_events.refresh(s.pullreq.view(),s.pr_activity,s.catalog,s.connection.wall_ms)
     s.reconcile_pr_ask()

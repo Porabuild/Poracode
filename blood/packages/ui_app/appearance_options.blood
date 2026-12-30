@@ -33,7 +33,6 @@ fn appearance_segments(s:Model,mut v:ui.View<Msg>,values:[str;3],labels:[str;3],
     let width=kind=="width"
     let style=ui.Style {
         font:ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM,explicit_face:true},text_trim:.Cap,
-        color:.Some(hero.ink(t.foreground)),hover_bg:.Some(hero.ink(t.surface_secondary))
         pad:ui.Insets.xy(9.0,0.0),opacity:if disabled {0.6} else {1.0},radius:4.0
     }
     let muted=s.catalog.text(if width {"Chat width"} else {"UI density"})
@@ -41,8 +40,10 @@ fn appearance_segments(s:Model,mut v:ui.View<Msg>,values:[str;3],labels:[str;3],
         for i in 0..3u64 {
             let selected=current==values[i]
             let target=appearance_choice_id(width,i)
-            let bg=if selected {t.segment} else {t.default}
-            let option=v.style(ui.Style {bg:.Some(hero.ink(bg)),focus_for:target,..style})
+            let bg=if selected {css_over(t.surface,t.soft(.Accent,false))} else {t.default}
+            let hover=if selected {css_over(t.surface,t.soft(.Accent,true))} else {t.surface_secondary}
+            let fg=if selected {t.soft_foreground(.Accent)} else {t.foreground}
+            let option=v.style(ui.Style {color:.Some(hero.ink(fg)),bg:.Some(hero.ink(bg)),hover_bg:.Some(hero.ink(hover)),focus_for:target,..style})
             let extent=std.f32.ceil(advance(s,mut v,labels[i],style.font))+20.0
             v.row_ix(i,ui.Box {w:.Fixed(extent)}) {mut v=>
                 let pick=Msg.Appearance(.MoveOption {width,index:i})

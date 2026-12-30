@@ -40,9 +40,21 @@ priv fn usage_prefs_display_section(s: Model, mut v: ui.View<Msg>, width: f32, p
                 phone, phone && settings_stack(s, width, 76.0, phone)) { mut v =>
                 let count_text = "$visible_count / $total"
                 let height = small_action_size(s.surface,v.width())
-                action(mut v, "control", visibility_label, count_text, settings_controls(s), ActionStyle {
+                let p = s.appearance_ui.css.view().paint
+                let raw_fill = css_over(t.surface, hero.core.rgba32(p.button_bg))
+                let alpha = t.disabled_opacity.to_f64()
+                let disabled = total == 0
+                let btn_t = hero.theme.Theme {
+                    default: if disabled { control_tint(t.surface, raw_fill, alpha) } else { raw_fill }
+                    default_hover: .Some(css_over(t.surface, hero.core.rgba32(p.button_bg_hover)))
+                    surface_secondary: css_over(t.surface, hero.core.rgba32(p.button_bg_pressed))
+                    muted: if disabled { control_tint(t.surface, t.foreground, alpha) } else { t.muted }
+                    disabled_opacity: if disabled { 1.0 } else { t.disabled_opacity }
+                    ..t
+                }
+                action(mut v, "control", visibility_label, count_text, btn_t, ActionStyle {
                     width: 72.0, height, inset: 10.0, radius: 6.0, active: true
-                    disabled: total == 0, center: true, size: if phone { 13.0 } else { 14.0 }
+                    disabled, center: true, size: if phone { 13.0 } else { 14.0 }
                 }, .UsagePrefs(.VisibilityOpen))
             }
             scoped_setting_row(s, mut v, "estimated-cost",

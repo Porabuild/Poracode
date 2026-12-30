@@ -86,7 +86,17 @@ struct PanelFileStyle {
 
 fn panel_file(s:Model,mut v:ui.View<Msg>,key:str,name:str,t:hero.theme.Theme,
     path:str,status:str,counts:str,options:PanelFileStyle,move msg:Msg) {
-    let colors=chrome_row_theme(s,panel_sheet_theme(s,t),false)
+    let base=chrome_row_theme(s,panel_sheet_theme(s,t),false)
+    let colors=if options.selected {
+        let card=content_fill(s)
+        let p=s.appearance_ui.css.view().paint
+        hero.theme.Theme {
+            default:card
+            default_hover:.Some(css_over(card,hero.core.rgba32(p.row_hover)))
+            surface_secondary:css_over(card,hero.core.rgba32(p.row_active))
+            ..base
+        }
+    } else {base}
     let spec=ActionStyle {
         height:24.0,radius:s.appearance_ui.css.view().metrics.thread_row_radius,inset:8.0,gap:0.0,size:12.0,muted:true,disabled:options.disabled,active:options.selected,label:false
     }

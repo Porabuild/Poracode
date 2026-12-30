@@ -27,8 +27,8 @@ priv fn hm_card_style(mut v: ui.View<Msg>, t: hero.theme.Theme) -> ui.StyleId {
 
 priv fn hm_radio_style(mut v: ui.View<Msg>, t: hero.theme.Theme, selected: bool, disabled: bool,
     radius: f32, radii: Option<ui.CornerRadii>) -> ui.StyleId {
-    let bg = if selected { t.soft(.Accent, false) } else { t.default }
-    let hover = if selected { t.soft(.Accent, true) } else { t.hover(.Default) }
+    let bg = if selected { css_over(t.surface, t.soft(.Accent, false)) } else { t.default }
+    let hover = if selected { css_over(t.surface, t.soft(.Accent, true)) } else { t.hover(.Default) }
     let fg = if selected { t.soft_foreground(.Accent) } else { t.foreground }
     v.style(ui.Style {
         font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM, explicit_face: true }
@@ -121,8 +121,8 @@ priv fn hm_presentation_group(s: Model, mut v: ui.View<Msg>, wsl: bool, view: st
 priv fn hm_windows_icon(s: Model, mut v: ui.View<Msg>, env: str, selected: bool, disabled: bool,
     t: hero.theme.Theme, width: f32, icon_only: bool) {
     let label = s.catalog.text(if env == "wsl" { "WSL" } else { "Windows" }).to_owned()
-    let bg = if selected { t.soft(.Accent, false) } else { t.default }
-    let hover = if selected { t.soft(.Accent, true) } else { t.hover(.Default) }
+    let bg = if selected { css_over(t.surface, t.soft(.Accent, false)) } else { t.default }
+    let hover = if selected { css_over(t.surface, t.soft(.Accent, true)) } else { t.hover(.Default) }
     let fg = if selected { t.soft_foreground(.Accent) } else { t.foreground }
     let radii: Option<ui.CornerRadii> = if env == "wsl" { .Some(ui.CornerRadii { tl: 0.0, tr: 14.0, br: 14.0, bl: 0.0 }) } else { .Some(ui.CornerRadii { tl: 14.0, tr: 0.0, br: 0.0, bl: 14.0 }) }
     let style = ui.Style {
@@ -193,7 +193,7 @@ priv fn hm_model_trigger(s: Model, mut v: ui.View<Msg>, domain: str, wsl: bool,
         v.describe(if disabled { ui.DISABLED } else { 0u8 }, name)
         v.row("content", ui.Box {
             h: .Fill, gap: 5.6, align: .Center, pad: ui.Insets.xy(pad_x, 0.0)
-            style: v.style(ui.Style { opacity: if disabled { t.disabled_opacity } else { 1.0 } })
+            style: v.style(ui.Style { opacity: 1.0 })
         }) { mut v =>
             v.decorative()
             agent_mark(s, mut v, "agent", view.display_agent_kind.clone(), 14.0, fg)
@@ -239,7 +239,7 @@ priv fn hm_effort_trigger(s: Model, mut v: ui.View<Msg>, domain: str, wsl: bool,
         v.describe(if disabled { ui.DISABLED } else { 0u8 }, label)
         v.row("content", ui.Box {
             h: .Fill, gap: 5.6, align: .Center, pad: ui.Insets.xy(pad_x, 0.0)
-            style: v.style(ui.Style { opacity: if disabled { t.disabled_opacity } else { 1.0 } })
+            style: v.style(ui.Style { opacity: 1.0 })
         }) { mut v =>
             v.decorative()
             if !view.effort_options.is_empty() {effort_icon(mut v,"icon",view.effort_scale,16.0,fg)}

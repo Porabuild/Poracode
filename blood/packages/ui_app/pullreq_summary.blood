@@ -1,13 +1,19 @@
 namespace ui_app
 
-priv fn summary_tab(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool) {
+const PR_DESC_MARKDOWN: u64 = std.u64.MAX - 2
+
+priv fn summary_description_card(s: Model, mut v: ui.View<Msg>, details: protocol.Details, t: hero.theme.Theme, body_w: f32) {
     let p = s.pullreq.view()
-    let .Some(details) = p.details else { return }
-    let ready = p.readiness()
-    // Description.
-    v.col("description", ui.Box { gap: 3.0, pad: ui.Insets.xy(2.0, 4.0) }) { mut v =>
-        v.row("head", ui.Box { align: .Center }) { mut v =>
-            hero.text(mut v, "label", s.catalog.text("Description"), t, hero.Text { size: 11.0, muted: true, face: ui.FACE_SEMIBOLD, width: .Fill })
+    let fill = content_fill(s)
+    let edge = content_edge(s)
+    let head_bg = control_tint(fill, t.foreground, 0.03)
+    v.col("description", ui.Box { style: v.style(content_surface_style(s, ui.Style { clip_children: true })) }) { mut v =>
+        v.row("head", ui.Box {
+            align: .Center, pad: ui.Insets.xy(12.0, 6.0)
+            style: v.style(ui.Style { bg: .Some(hero.ink(head_bg)) })
+        }) { mut v =>
+            let heading = std.text.ascii_upper_str(s.catalog.text("Description").to_owned())
+            hero.text(mut v, "label", heading, t, hero.Text { size: 11.0, muted: true, face: ui.FACE_SEMIBOLD, width: .Fill })
             if p.can_edit_pr() {
                 let label = s.catalog.text("Edit description")
                 action(mut v, "edit-body", label, s.catalog.text("Edit"), t, ActionStyle {
@@ -15,16 +21,22 @@ priv fn summary_tab(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: b
                 }, .PullRequests(.BeginEditBody))
             }
         }
-        if details.body.trim().is_empty() {
-            hero.text(mut v, "empty", s.catalog.text("No description provided."), t, hero.Text { size: 12.0, muted: true, width: .Fill })
-        } else {
-            hero.text(mut v, "body", details.body, t, hero.Text { size: 12.5, width: .Fill, line_height: 19.0 })
+        v.rect("divider", ui.Box { w: .Fill, h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(hero.ink(edge)) }) })
+        v.col("body", ui.Box { w: .Fill, pad: ui.Insets.xy(16.0, 12.0) }) { mut v =>
+            if details.body.trim().is_empty() {
+                hero.text(mut v, "empty", s.catalog.text("No description provided."), t, hero.Text { size: 12.0, muted: true, width: .Fill })
+            } else {
+                let doc = if p.body_markdown.raw == details.body { p.body_markdown } else { state.Markdown.parse(details.body) }
+                let _ = render_markdown(s, mut v, doc, PR_DESC_MARKDOWN, std.f32.max(1.0, body_w - 34.0))
+            }
         }
     }
-    // Merge status / checks / labels / reviewers.
-    v.col("status", ui.Box { gap: 3.0, pad: ui.Insets.all(8.0), style: v.style(ui.Style {
-        bg: .Some(hero.ink(t.surface)), radius: 8.0
-    }) }) { mut v =>
+}
+
+priv fn summary_status_card(s: Model, mut v: ui.View<Msg>, details: protocol.Details, ready: protocol.PrReadiness, t: hero.theme.Theme) {
+    let p = s.pullreq.view()
+    let surface = content_fill(s)
+    v.col("status", ui.Box { gap: 8.0, pad: ui.Insets.all(12.0), style: v.style(content_surface_style(s, ui.Style {})) }) { mut v =>
         v.row("state", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
             pr_state_icon(s,mut v,"icon",t,if p.pr is .Some(pr) {pr.state.clone()} else {"open"},
                 PrStateFlags {is_draft:if p.pr is .Some(pr) {pr.is_draft} else {false},in_merge_queue:ready.is_in_merge_queue},
@@ -50,7 +62,7 @@ priv fn summary_tab(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: b
                 hero.text(mut v, "label", s.catalog.text("Labels"), t, hero.Text { size: 11.0, muted: true })
                 for i in 0..details.labels.len() {
                     v.col_ix(i,ui.Box {w:.Hug}) {mut v=>
-                        hero.text(mut v,"chip",details.labels[i].name,t,hero.Text {size:11.0,color:.Some(t.accent)})
+                        pr_label_chip(mut v, t, surface, details.labels[i], false)
                     }
                 }
             }
@@ -61,25 +73,68 @@ priv fn summary_tab(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: b
         }
         pullreq_checks(s,mut v,t,details.checks)
     }
-    // Conversation: comments, reviews and threads.
+}
+
+priv fn summary_comment_composer(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool) {
+    let p = s.pullreq.view()
+    let disabled = p.busy() || p.read_only()
+    let can_post = !disabled && !p.comment_draft.trim_view().is_empty()
+    let base = control_ground(mut v, t.background)
+    let field_bg = css_over(base, t.field)
+    let edge = css_over(field_bg, t.field_border)
+    let side: f32 = if small { 36.0 } else { 28.0 }
+    let row_h: f32 = if small { 44.0 } else { 36.0 }
+    v.row("comment-form", ui.Box {
+        h: .Fixed(row_h), align: .Center, gap: 4.0, pad: ui.Insets { left: 12.0, right: 4.0 }
+        style: v.style(ui.Style { bg: .Some(hero.ink(field_bg)), border: .Some(hero.ink(edge)), border_w: t.field_border_width, radius: 16.0 })
+    }) { mut v =>
+        let hint = s.catalog.text("Write a comment…")
+        app_inline_input(mut v, "comment", hint, p.comment_draft.clone(), t,
+            hero.Input { size: .Sm, width: .Fill, disabled }, row_h - 4.0, ui.Insets.zero()) { move value =>
+            .PullRequests(.CommentDraft { value })
+        }
+        let label = s.catalog.text("Comment")
+        v.stack("comment-submit", ui.Box { w: .Fixed(side), h: .Fixed(side) }) { mut v =>
+            let clear = ui.Color.clear()
+            let style = ui.Style {
+                bg: .Some(clear), hover_bg: .Some(hero.ink(t.default)), pressed_bg: .Some(hero.ink(t.default))
+                color: .Some(clear), pad: ui.Insets.zero(), radius: side * 0.5
+            }
+            v.button_box("action", label, .Fill, .Fill, v.style(style), .PullRequests(.SubmitComment))
+            if !can_post { v.describe(ui.DISABLED, "") }
+            v.row("mark", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.decorative()
+                if p.action_kind == "comment" { pixel_loader(s, mut v, "spinner", 14.0, t.muted) }
+                else {
+                    let ink = if can_post { t.accent } else { hero.core.with_alpha(t.muted, 0.5) }
+                    glyph(mut v, "icon", .Send, 16.0, ink)
+                }
+            }
+        }
+    }
+}
+
+priv fn summary_activity(s: Model, mut v: ui.View<Msg>, details: protocol.Details, t: hero.theme.Theme, small: bool) {
+    let p = s.pullreq.view()
     let activity_count = pullreq_tab_count(s)
-    v.col("conversation", ui.Box { gap: 4.0 }) { mut v =>
-        hero.text(mut v, "title", s.catalog.text("Conversation"), t, hero.Text { size: 11.0, muted: true, face: ui.FACE_SEMIBOLD })
+    v.col("conversation", ui.Box { gap: 8.0 }) { mut v =>
+        let heading = std.text.ascii_upper_str(s.catalog.text("Activity").to_owned())
+        hero.text(mut v, "title", heading, t, hero.Text { size: 11.0, muted: true, face: ui.FACE_SEMIBOLD })
         if activity_count == 0 {
             hero.text(mut v, "empty", s.catalog.text("No activity yet."), t, hero.Text { size: 12.0, muted: true })
         }
         for i in 0..details.comments.len() {
             let comment = details.comments[i]
-            v.col_at("comment", i, ui.Box { gap: 1.0, pad: ui.Insets.all(6.0), style: v.style(ui.Style { bg: .Some(hero.ink(t.surface)), radius: 6.0 }) }) { mut v =>
-                hero.text(mut v, "author", comment.author.login, t, hero.Text { size: 11.5, face: ui.FACE_MEDIUM })
+            v.col_at("comment", i, ui.Box { gap: 2.0, pad: ui.Insets.xy(12.0, 8.0), style: v.style(content_surface_style(s, ui.Style {})) }) { mut v =>
+                hero.text(mut v, "author", comment.author.login, t, hero.Text { size: 11.5, face: ui.FACE_SEMIBOLD })
                 hero.text(mut v, "body", comment.body, t, hero.Text { size: 12.0, width: .Fill, line_height: 18.0 })
             }
         }
         let review_slot = 0u64
         for review in details.reviews {
             if review.body.is_empty() && review.state != "APPROVED" && review.state != "CHANGES_REQUESTED" { continue }
-            v.col_at("review", review_slot, ui.Box { gap: 1.0, pad: ui.Insets.all(6.0), style: v.style(ui.Style { bg: .Some(hero.ink(t.surface)), radius: 6.0 }) }) { mut v =>
-                hero.text(mut v, "author", "${review.author.login} · ${review.state}", t, hero.Text { size: 11.5, face: ui.FACE_MEDIUM })
+            v.col_at("review", review_slot, ui.Box { gap: 2.0, pad: ui.Insets.xy(12.0, 8.0), style: v.style(content_surface_style(s, ui.Style {})) }) { mut v =>
+                hero.text(mut v, "author", "${review.author.login} · ${review.state}", t, hero.Text { size: 11.5, face: ui.FACE_SEMIBOLD })
                 if !review.body.is_empty() {
                     hero.text(mut v, "body", review.body, t, hero.Text { size: 12.0, width: .Fill, line_height: 18.0 })
                 }
@@ -88,7 +143,7 @@ priv fn summary_tab(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: b
         }
         for i in 0..details.threads.len() {
             let thread = details.threads[i]
-            v.col_at("thread", i, ui.Box { gap: 1.0, pad: ui.Insets.all(6.0), style: v.style(ui.Style { bg: .Some(hero.ink(t.surface)), radius: 6.0 }) }) { mut v =>
+            v.col_at("thread", i, ui.Box { gap: 2.0, pad: ui.Insets.xy(12.0, 8.0), style: v.style(content_surface_style(s, ui.Style {})) }) { mut v =>
                 let where_text = if thread.path.is_empty() { s.catalog.text("Review thread").to_owned() }
                     else if thread.line is .Some(line) { "${thread.path}:$line" } else { thread.path.clone() }
                 v.row("head", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
@@ -105,22 +160,40 @@ priv fn summary_tab(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: b
                 for j in 0..thread.comments.len() {
                     let comment=thread.comments[j]
                     v.col_ix(j,ui.Box {gap:2.0}) {mut v=>
-                        hero.text(mut v,"author",comment.author.login,t,hero.Text {size:11.5,face:ui.FACE_MEDIUM})
+                        hero.text(mut v,"author",comment.author.login,t,hero.Text {size:11.5,face:ui.FACE_SEMIBOLD})
                         hero.text(mut v,"body",comment.body,t,hero.Text {size:12.0,width:.Fill,line_height:18.0})
                     }
                 }
             }
         }
-        // Comment composer.
-        v.row("comment-form", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-            let hint = s.catalog.text("Leave a comment")
-            app_input(s,mut v, "comment", hint, p.comment_draft.clone(), t, hero.Input { size: .Sm, disabled: p.busy() || p.read_only() }) { move value => .PullRequests(.CommentDraft { value }) }
-            let label = s.catalog.text("Comment")
-            app_button(s,mut v, "comment-submit", label, t, hero.Button {
-                size: .Sm, variant: .Tertiary, disabled: p.comment_draft.trim_view().is_empty() || p.busy() || p.read_only()
-                pending: p.action_kind == "comment"
-            }, .PullRequests(.SubmitComment))
-        }
+        summary_comment_composer(s, mut v, t, small)
     }
-    let _ = small
+}
+
+priv fn summary_tab(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool) {
+    let p = s.pullreq.view()
+    let .Some(details) = p.details else { return }
+    let ready = p.readiness()
+    let sidebar_w: f32 = if small { 0.0 }
+        else if v.width() < 890.0 { if p.sidebar_open { std.f32.min(v.width(), 350.0) } else { 48.0 } }
+        else if p.sidebar_hidden { 48.0 } else { 350.0 }
+    let pane_w = std.f32.max(1.0, v.width() - sidebar_w - 22.4)
+    let two_col = !small && pane_w >= 900.0
+    if two_col {
+        let rail_w: f32 = 272.0
+        let main_w = std.f32.max(1.0, pane_w - rail_w - 24.0)
+        v.row("summary-grid", ui.Box { gap: 24.0, align: .Start }) { mut v =>
+            v.col("main", ui.Box { w: .Fill, gap: 20.0 }) { mut v =>
+                summary_description_card(s, mut v, details, t, main_w)
+                summary_activity(s, mut v, details, t, false)
+            }
+            v.col("rail", ui.Box { w: .Fixed(rail_w), gap: 12.0 }) { mut v =>
+                summary_status_card(s, mut v, details, ready, t)
+            }
+        }
+        return
+    }
+    summary_description_card(s, mut v, details, t, pane_w)
+    summary_status_card(s, mut v, details, ready, t)
+    summary_activity(s, mut v, details, t, small)
 }

@@ -698,6 +698,19 @@ async function browserCapture(client, dir, scene, resized = false) {
   }
   if (client.current === "workflow" || addMenu(client.current)) {
     await page.keyboard.press("Escape");
+    if (addMenu(client.current)) {
+      if (reference && compact) {
+        const dismiss = button(page, "Dismiss");
+        if (await dismiss.isVisible()) await dismiss.evaluate((node) => node.click());
+        await page
+          .getByRole("dialog", { name: "Add to composer", exact: true })
+          .waitFor({ state: "hidden", timeout: 7000 });
+      }
+      await (reference ? referenceThread(page, "File") : button(page, "File Attach")).waitFor({
+        state: "hidden",
+        timeout: 7000,
+      });
+    }
   }
   if (buttons[client.current]) {
     await page.keyboard.press("Escape");
@@ -1747,7 +1760,11 @@ async function main() {
       for (const scene of selected.filter((item) => desktopOnly.has(item))) {
         for (const size of dimensions.split(",")) {
           const [width, height] = size.split("x").map(Number);
-          const viewport = { width, height, centeredDialog: scene === "settings-mcp-import" };
+          const viewport = {
+            width,
+            height,
+            centeredDialog: scene === "settings-mcp-import" || scene === "settings-profile-share",
+          };
           const dir = join(root, scene, mode, size);
           const captures = [
             await referenceCapture(dir, viewport, mode, scene),
@@ -1826,7 +1843,8 @@ async function main() {
                 scene === "editor-inline" ||
                 gitPane(scene) ||
                 portScene(scene) ||
-                scene === "thread-docks",
+                scene === "thread-docks" ||
+                scene === "workflow",
             });
             console.log(title, JSON.stringify(metrics));
           }

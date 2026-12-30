@@ -72,19 +72,23 @@ export async function showPairedPorts(client, scene, select, referenceThread, pr
       );
       const row = reference ? referenceThread(page) : button("Fork smoke source");
       await Promise.all([history, reference ? row.click({ timeout: 7000 }) : press(page, row)]);
-      if (reference) {
-        const tools = button("Show thread tools");
-        const git = button("Git");
-        await tools.or(git).first().waitFor({ timeout: 7000 });
-        if (await tools.isVisible()) {
+      const tools = button("Show thread tools");
+      const git = button("Git");
+      await tools.or(git).first().waitFor({ timeout: 7000 });
+      if (await tools.isVisible()) {
+        if (reference) {
           await tools.focus();
           await page.keyboard.press("Enter");
           await page
             .getByRole("menuitem", { name: "Git", exact: true })
             .first()
             .click({ timeout: 7000 });
-        } else await git.click({ timeout: 7000 });
-      } else await select("Git");
+        } else {
+          await press(page, tools);
+          await select("Git");
+        }
+      } else if (reference) await git.click({ timeout: 7000 });
+      else await select("Git");
       await button("Hide panel").waitFor({ timeout: 7000 });
       if (reference && !(await button("Ports").isVisible())) {
         const more = page

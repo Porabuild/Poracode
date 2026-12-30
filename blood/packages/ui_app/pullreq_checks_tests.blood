@@ -41,7 +41,7 @@ priv fn review_with_checks() -> Model needs { std.sys.Fs }
     move h.model
 }
 
-priv fn review_check_path() -> str {"surface/pullreq/desktop/detail/detail-pane/content/status/checks"}
+priv fn review_check_path() -> str {"surface/pullreq/desktop/detail/detail-pane/content/summary-grid/rail/status/checks"}
 
 test "pullreq rail shows friendly statuses, a live elapsed clock, and all checks on request" {
     let model=provide {std.sys.Host} {review_with_checks()?}

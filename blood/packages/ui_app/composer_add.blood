@@ -159,8 +159,14 @@ priv fn run_tools(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,layout:ToolLayou
     } else {
         if fixed {"Set when this session started — start a new thread to change MCP servers"} else {"Enabled MCP servers stay on for new threads"}
     }
-    if !plugins {
-        if !small {v.spacer("between-groups",.Fill,.Fixed(5.0))}
+    if !plugins && s.surface!=.ChatSidebar {
+        if small {
+            v.rect("manage-divider",ui.Box {w:.Fill,h:.Fixed(1.0),style:v.style(ui.Style {bg:.Some(hero.ink(t.border))})})
+        } else {
+            v.col("manage-divider",ui.Box {w:.Fill,h:.Fixed(5.0),justify:.Center}) {mut v=>
+                v.rect("line",ui.Box {w:.Fill,h:.Fixed(1.0),style:v.style(ui.Style {bg:.Some(hero.ink(t.border))})})
+            }
+        }
         manage_tools(s,mut v,t,"Manage MCP servers",small)
     }
     v.col("caption",ui.Box {pad:ui.Insets {left:8.0,right:8.0,top:if small {2.0} else {6.0}}}) {mut v=>
@@ -200,6 +206,7 @@ priv fn tool_height(s:Model,layout:ToolLayout,pane:state.AddPane) -> f32 {
                 else {if m.active || m.owner {63.0} else {53.0}}
         }
     }
+    if small && pane==.Servers && s.surface!=.ChatSidebar {notes+=3.0}
     if !small && pane==.Root && (m.available || s.connection.can_plan(s.composer.current.selection)) {notes+=3.0}
     if small {
         let css=s.appearance_ui.css.view().metrics

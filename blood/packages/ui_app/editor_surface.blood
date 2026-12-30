@@ -28,7 +28,8 @@ priv fn file_save_control(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
     let small=compact(s.surface,v.width())
     let writable=ed.ready() && ed.current(s.connection) && s.connection.can_call("writeProjectFile")
     let enabled=writable && ed.tabs.active is .Some(path) && ed.tabs.buffer(path) is .Some(b) && b.dirty && b.save_id==0
-    action(mut v,"save",s.catalog.text("Save"),"",t,ActionStyle {
+    let save_theme=if enabled {t} else {hero.theme.Theme {disabled_opacity:0.4,..t}}
+    action(mut v,"save",s.catalog.text("Save"),"",save_theme,ActionStyle {
         icon:.Some(.Save),width:44.0,height:if small {44.0} else {32.0},glyph:if small {16.0} else {14.0},center:true,label:false,disabled:!enabled
     },.Files(.Save))
 }
@@ -88,14 +89,17 @@ priv fn editor_sidebar(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,s
         if ed.tabs.show_project_tree() {
             v.row("filters",ui.Box {align:.Center,gap:4.0}) {mut v=>
                 let query=ed.tree_query()
-                app_input(s,mut v,"search",s.catalog.text("Search files"),query,t,
+                let search_theme=hero.theme.Theme {
+                    field:hero.core.with_alpha(t.foreground,0.04)
+                    field_radius:if small {22.0} else {14.0}
+                    ..t
+                }
+                app_input(s,mut v,"search",s.catalog.text("Search files"),query,search_theme,
                     hero.Input {icon:.Some(.Search),clearable:true,size:if small {.Lg} else {.Sm}}) {move value=>
                     .Files(.Editor(.Query {text:move value}))
                 }
                 compact_action(mut v,"collapse",s.catalog.text("Collapse all folders"),.Minimize2,t,if small {40.0} else {22.0},
                     .Files(.Editor(.Collapse)))
-                compact_action(mut v,"reload",s.catalog.text("Refresh"),.RefreshCw,t,if small {40.0} else {22.0},
-                    .Files(.Editor(.Refresh)))
             }
             v.scroll("rows",ui.Box {h:.Fill}) {mut v=>
                 let searching=!ed.tree_query().trim_view().is_empty()
@@ -158,10 +162,28 @@ priv fn editor_controls(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,
                 ideal=std.f32.max(ideal,54.0+advance(s,mut v,tabs[i].label,ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM}))
             }
             let item_width=std.f32.min(available,std.f32.min(192.0,ideal))
-            let colors=hero.theme.Theme {fill:t.background,segment:t.surface,field_radius:5.0,radius:5.0,..t}
+            let p=s.appearance_ui.css.view().paint
+            let dark=t.is_dark()
+            let tab_bg=hero.core.rgba32(if dark {p.content_surface_fill} else {p.surface})
+            let tab_edge=if dark {css_over(tab_bg,hero.core.rgba32(p.hairline_soft))}
+                else {css_over(tab_bg,hero.core.with_alpha(t.foreground,0.10))}
+            let colors=hero.theme.Theme {fill:t.background,segment:tab_bg,field_radius:6.0,radius:6.0,..t}
             v.stack("strip",ui.Box {h:.Fixed(36.0),w:.Fill,style:v.style(ui.Style {clip_children:true})}) {mut v=>
                 hero.tabs(mut v,"tabs",tabs[start..limit],active-start,colors,hero.Tabs {size:.Sm,item_width}) {target=>
                     .Files(.Editor(.Select {index:start+target.index,revision:current}))
+                }
+                if active>=start && active<limit {
+                    let tab_id=v.scope_id().child("tabs").child("items").index(active-start)
+                    if v.decl.find(tab_id) is .Some(index) {
+                        let i=index.to_u64()
+                        let st=v.decl.styles[v.decl.style[i].to_u64()]
+                        st.bg=.Some(hero.ink(tab_bg))
+                        st.border=.Some(hero.ink(tab_edge))
+                        st.border_w=1.0
+                        st.radius=6.0
+                        if !dark {st.shadow_alpha=0.06;st.shadow_blur=2.0;st.shadow_dy=1.0}
+                        v.decl.style[i]=v.decl.intern_style(index,st)
+                    }
                 }
                 v.describe(0u8,s.catalog.text("Editor tabs"))
                 if item_width>=78.0 {

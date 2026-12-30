@@ -353,7 +353,7 @@ pub fn exclude_body(s: Model, mut v: ui.View<Msg>, width: f32, props: ExcludeBod
                 let input_height: f32 = if phone { 44.0 } else if narrow { 40.0 } else { 36.0 }
                 let input_size: f32 = if phone || narrow { 16.0 } else { 14.0 }
                 let input_line: f32 = if phone || narrow { 24.0 } else { 20.0 }
-                let input_fill = if phone && t.is_dark() { t.field } else { t.surface }
+                let input_fill = if phone && t.is_dark() { css_over(t.background, t.field) } else { t.surface }
                 v.stack("pattern", ui.Box {
                     w: .Fill, h: .Fixed(input_height), style: v.style(ui.Style {
                         bg: .Some(hero.ink(input_fill)), radius: 4.0

@@ -269,7 +269,7 @@ test "skill-page-ui-toggle-delete: optimistic switch serialization, rollback, co
     h.model.update_skill_page()
     h.redraw()
     assert h.find(row).is_none()
-    assert h.find("$page/body/empty/title").is_some()
+    assert h.find("$page/body/empty/content/title").is_some()
 }
 
 test "skill-page-ui-import-marketplace: modals send exact payloads and report failures" {

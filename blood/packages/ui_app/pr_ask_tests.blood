@@ -154,7 +154,7 @@ test "PR Ask launch failure shows Retry and review thread ask opens chat with co
     assert retry_tid == first_tid
 
     let h2 = provide { std.sys.Host } { pr_ask_test_harness(.Desktop, 1280.0, 800.0)? }
-    assert h2.click("surface/pullreq/desktop/detail/detail-pane/content/conversation/thread/#0/head/ask/action")
+    assert h2.click("surface/pullreq/desktop/detail/detail-pane/content/summary-grid/main/conversation/thread/#0/head/ask/action")
     h2.redraw()
     assert h2.model.pr_ask_open()
     let .Some(ctx_req) = pr_ask_take_op(mut h2.model, "procedure-call", "startThread") else { assert false; return }

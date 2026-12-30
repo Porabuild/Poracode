@@ -127,7 +127,7 @@ priv fn settings_field(t:hero.theme.Theme,phone:bool) -> hero.theme.Theme {
     let fill=settings_field_fill(t)
     hero.theme.Theme {
         field:fill,field_border:fill,field_border_width:0.0,field_radius:4.0
-        field_foreground:t.foreground,field_placeholder:t.muted
+        field_foreground:t.foreground,field_placeholder:t.field_placeholder
         font_sm:if phone {16.0} else {14.0},..t
     }
 }
@@ -147,7 +147,7 @@ fn settings_scope_bar(mut v:ui.View<Msg>, phone:bool, control:(mut ui.View<Msg>)
 fn settings_number(s: Model, mut v: ui.View<Msg>, name:str, number:hero.NumberFieldState,
     available:f32, disabled:bool, send:(move hero.NumberEvent)->Msg) {
     let phone=compact(s.surface,v.width())
-    let t=settings_field(s.theme,phone)
+    let t=settings_field(page_theme(s),phone)
     let w=std.f32.min(140.0,std.f32.max(80.0,available-28.0))
     let id=v.scope_id().child("number")
     hero.number_field(mut v,"number",name,number,t,hero.Input {width:.Fixed(w),size:.Md,disabled},send)

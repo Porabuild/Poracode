@@ -11,6 +11,7 @@ pub struct Preset {
 pub struct SettingRow {
     pub field:str
     pub label:str
+    pub description:str = ""
     pub kind:ControlType
     pub selected:u64 = 0
     pub checked:bool = false
@@ -29,9 +30,9 @@ pub struct SettingsForm {
     pub pick:Option<u64> = .None
 }
 
-priv fn SettingsForm.flag(mut form:SettingsForm, field:str,label:str,source:std.json.Cursor,fallback:bool) {
+priv fn SettingsForm.flag(mut form:SettingsForm, field:str,label:str,source:std.json.Cursor,fallback:bool,description:str="") {
     let checked = source.bool_or(field,fallback)??fallback
-    form.rows.push(SettingRow {field:field.clone(),label:label.clone(),kind:.Flag,checked,host:host_field(field)})
+    form.rows.push(SettingRow {field:field.clone(),label:label.clone(),description:description.clone(),kind:.Flag,checked,host:host_field(field)})
 }
 
 priv fn SettingsForm.number(mut form:SettingsForm,field:str,label:str,source:std.json.Cursor,fallback:u64) {
@@ -39,9 +40,9 @@ priv fn SettingsForm.number(mut form:SettingsForm,field:str,label:str,source:std
     form.rows.push(SettingRow {field:field.clone(),label:label.clone(),kind:.Number,value:"$n",selected:n})
 }
 
-priv fn SettingsForm.options(mut form:SettingsForm,field:str,label:str,source:std.json.Cursor,options:Vec<(str,str)>) {
+priv fn SettingsForm.options(mut form:SettingsForm,field:str,label:str,source:std.json.Cursor,options:Vec<(str,str)>,description:str="") {
     let current=source.str_or(field,"")??""
-    let row=SettingRow {field:field.clone(),label:label.clone(),kind:.Options,host:host_field(field)}
+    let row=SettingRow {field:field.clone(),label:label.clone(),description:description.clone(),kind:.Options,host:host_field(field)}
     for (id,name) in options {
         if current==id { row.selected=row.items.len() }
         row.items.push(Preset {id:id.clone(),name:name.clone()})
@@ -63,12 +64,12 @@ pub fn SettingsForm.populate(mut form:SettingsForm,c:Connection,settings:Prefere
     let remote=std.json.Cursor.new(if c.settings.is_empty() {"{}"} else {c.settings})
     match section {
         "general"=>{
-            form.options("locale","Language",local,[("system","System"),("en","English"),("de","Deutsch"),("es","Español"),("fr","Français"),("ja","日本語"),("ko","한국어"),("pl","Polski"),("pt-BR","Português"),("ru","Русский"),("tr","Türkçe"),("uk","Українська"),("vi","Tiếng Việt"),("zh-CN","中文")])
-            form.options("newThreadMode","Default new thread",local,[("page","Page"),("panel","Panel")])
-            form.flag("homeScopeEnabled","Home scope",local,true)
-            form.flag("newsLineEnabled","News line",local,true)
+            form.options("locale","Language",local,[("system","System"),("en","English"),("de","Deutsch"),("es","Español"),("fr","Français"),("ja","日本語"),("ko","한국어"),("pl","Polski"),("pt-BR","Português"),("ru","Русский"),("tr","Türkçe"),("uk","Українська"),("vi","Tiếng Việt"),("zh-CN","中文")],"Interface display language.")
+            form.options("newThreadMode","Default new thread",local,[("page","Page"),("panel","Panel")],"Open new threads as a full page or a side-by-side panel.")
+            form.flag("homeScopeEnabled","Home scope",local,true,"Show a projectless Home scope for OS-level agent sessions.")
+            form.flag("newsLineEnabled","News line",local,true,"Show updates and tips below the new-thread composer.")
             if local.bool_or("newsLineEnabled",true)??false {
-                form.flag("newsLineActivity","Activity highlights",local,true)
+                form.flag("newsLineActivity","Activity highlights",local,true,"Include your streaks, prompt counts, and usage limits in the news line.")
             }
         }
         "appearance"=>{

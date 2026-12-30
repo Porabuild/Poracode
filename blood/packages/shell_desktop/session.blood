@@ -22,6 +22,8 @@ pub fn synchronize(mut model: ui_app.Model, thread: str, panel: str) -> transpor
             let open_diff = panel == "diff"
             let open_workflow = panel == "workflow"
             let open_terminal_panel = panel == "terminal-panel"
+            let wait_terminal_output = panel == "terminal-panel"
+            let terminal_wait_deadline: u64 = 0u64
             let open_thread_docks = panel == "thread-docks"
             let open_prompt_rail = panel == "prompt-rail"
             let review=panel=="pr-summary" || panel=="pr-timeline" || panel=="pr-changes"
@@ -162,6 +164,8 @@ pub fn synchronize(mut model: ui_app.Model, thread: str, panel: str) -> transpor
                         open_terminal_panel = false
                         model.terminal_hub_toggle()
                         if !model.terminal_hub_open() { fail .Bootstrap }
+                        prime_layout(mut model, hero.capture.Size { width: 1440, height: 900 })?
+                        terminal_wait_deadline = std.sys.Clock.now() / 1000000 + 10000u64
                         continue
                     }
                     if selected && open_thread_docks {
@@ -177,10 +181,46 @@ pub fn synchronize(mut model: ui_app.Model, thread: str, panel: str) -> transpor
                         model.reconcile_prompt_rail()
                         continue
                     }
+                    if selected && wait_terminal_output {
+                        let ready = false
+                        let active_id = ui_app.terminal_hub_active_terminal(model) ?? ""
+                        if active_id.is_empty() || model.terminal_hub.start_blocked(active_id) {
+                            wait_terminal_output = false
+                        } else if ui_app.terminal_hub_tape_index(model, active_id) is .Some(index) {
+                            let pane = model.connection.terminals[index].tape
+                            ready = pane.ready
+                            if !pane.error.is_empty() || (pane.ready && !pane.plain().is_empty()) {
+                                wait_terminal_output = false
+                            }
+                        }
+                        if wait_terminal_output {
+                            let now = std.sys.Clock.now() / 1000000
+                            if now >= terminal_wait_deadline {
+                                wait_terminal_output = false
+                            } else {
+                                let budget = if ready { 1500u64 } else { 10000u64 }
+                                let remaining = std.num.max(1u64, std.num.min(terminal_wait_deadline - now, budget)).to_u32()
+                                let received = receive_terminal_frame(mut socket, remaining)?
+                                if received is .Some(event) {
+                                    if !model.connection.accept(req, 101, event, socket.fingerprint()) { fail .Bootstrap }
+                                    continue
+                                }
+                                wait_terminal_output = false
+                            }
+                        }
+                    }
                     if selected {
                         if panel == "terminal-panel" && !model.terminal_hub_open() {
                             std.sys.Stdio.eprintln("Terminal panel did not open for capture.")
                             fail .Bootstrap
+                        }
+                        if panel == "terminal-panel" {
+                            let active_id = ui_app.terminal_hub_active_terminal(model) ?? ""
+                            let ready = ui_app.terminal_hub_tape_index(model, active_id) is .Some(index) &&
+                                model.connection.terminals[index].tape.ready
+                            if !ready {
+                                std.sys.Stdio.eprintln("Terminal pane did not bind before capture deadline.")
+                            }
                         }
                         if panel == "thread-docks" && model.thread_docks.panel != "thread-info" {
                             std.sys.Stdio.eprintln("Thread info panel did not open for capture.")
@@ -223,6 +263,23 @@ pub fn synchronize(mut model: ui_app.Model, thread: str, panel: str) -> transpor
         if !model.connection.accept(req, reply.status, text, reply.fingerprint) { std.sys.Stdio.eprintln("Frame synchronization failed for ${req.operation} (HTTP ${reply.status})."); fail .Bootstrap }
     }
     fail .Bootstrap
+}
+
+priv fn receive_terminal_frame(mut socket: transport_native.Socket, timeout_ms: u32) -> Option<str>
+    needs { transport_native.Network, std.sys.Clock }
+    fails { transport_native.Failure } {
+    let data = socket.receive(timeout_ms) catch {
+        transport_native.Failure.Timeout => return .None
+        transport_native.Failure.Address => fail transport_native.Failure.Address
+        transport_native.Failure.Offline => fail transport_native.Failure.Offline
+        transport_native.Failure.TLS => fail transport_native.Failure.TLS
+        transport_native.Failure.PinMismatch => fail transport_native.Failure.PinMismatch
+        transport_native.Failure.Closed => fail transport_native.Failure.Closed
+        transport_native.Failure.Invalid => fail transport_native.Failure.Invalid
+        transport_native.Failure.Limit => fail transport_native.Failure.Limit
+        transport_native.Failure.Random => fail transport_native.Failure.Random
+    }
+    .Some(move data)
 }
 
 pub fn run_workspace(mut model: ui_app.Model, lease: u32, backend: u32,base:str,control:std.sync.Mutex<Option<transport_native.Stream>>) -> u8

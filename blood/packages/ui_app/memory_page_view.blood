@@ -32,25 +32,26 @@ priv fn mp_row_frame(s: Model, mut v: ui.View<Msg>, key: str, title: str, descri
     let title_lh: f32 = if compact { 16.0 } else { 20.0 }
     let desc_size: f32 = if compact { 11.0 } else { 12.0 }
     let desc_lh: f32 = if compact { 15.0 } else { 16.0 }
-    let row_style = v.style(ui.Style { opacity: if disabled { 0.55 } else { 1.0 } })
+    let title_color = if disabled { control_tint(t.surface, t.foreground, 0.55) } else { t.foreground }
+    let desc_color = if disabled { control_tint(t.surface, t.muted, 0.55) } else { t.muted }
     if compact && stack_control {
-        v.col(key, ui.Box { gap: 4.0, pad, style: row_style }) { mut v =>
+        v.col(key, ui.Box { gap: 4.0, pad }) { mut v =>
             v.col("text", ui.Box { gap: 2.0 }) { mut v =>
                 hero.text(mut v, "label", title, t,
-                    hero.Text { size: title_size, face: ui.FACE_MEDIUM, width: .Fill, line_height: title_lh })
+                    hero.Text { size: title_size, face: ui.FACE_MEDIUM, color: .Some(title_color), width: .Fill, line_height: title_lh })
                 hero.text(mut v, "description", description, t,
-                    hero.Text { size: desc_size, muted: true, width: .Fill, line_height: desc_lh })
+                    hero.Text { size: desc_size, color: .Some(desc_color), width: .Fill, line_height: desc_lh })
             }
             body(mut v)
         }
         return
     }
-    v.row(key, ui.Box { gap: 12.0, align: .Center, pad, style: row_style }) { mut v =>
+    v.row(key, ui.Box { gap: 12.0, align: .Center, pad }) { mut v =>
         v.col("text", ui.Box { gap: 2.0, w: .Fill }) { mut v =>
             hero.text(mut v, "label", title, t,
-                hero.Text { size: title_size, face: ui.FACE_MEDIUM, width: .Fill, line_height: title_lh })
+                hero.Text { size: title_size, face: ui.FACE_MEDIUM, color: .Some(title_color), width: .Fill, line_height: title_lh })
             hero.text(mut v, "description", description, t,
-                hero.Text { size: desc_size, muted: true, width: .Fill, line_height: desc_lh })
+                hero.Text { size: desc_size, color: .Some(desc_color), width: .Fill, line_height: desc_lh })
         }
         body(mut v)
     }

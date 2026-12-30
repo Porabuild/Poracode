@@ -14,9 +14,10 @@ priv fn terminal_surface_grid(s: Model, mut v: ui.View<Msg>, terminal_id: str, e
     let t = s.theme
     let cell = terminal_cell(s,terminal_id)
     let speed = s.terminal_prefs.values.scroll_speed.to_i64()
+    let grid_bg = hero.ink(hero.core.rgba32(s.appearance_ui.css.view().paint.content_background))
     let .Some(index) = terminal_hub_tape_index(s, terminal_id) else {
         v.stack("grid", ui.Box { w: .Fill, h: .Fill,
-            style: v.style(ui.Style { clip_children: true, bg: .Some(hero.ink(t.background)) }) }) { mut v =>
+            style: v.style(ui.Style { clip_children: true, bg: .Some(grid_bg) }) }) { mut v =>
             if enabled && s.terminal_hub.start_blocked(terminal_id) {
                 v.col("failed",ui.Box {w:.Fill,h:.Fill,justify:.Center,align:.Center}) {mut v=>
                     app_button(s,mut v,"retry",s.catalog.text("Retry"),t,hero.Button {
@@ -39,7 +40,7 @@ priv fn terminal_surface_grid(s: Model, mut v: ui.View<Msg>, terminal_id: str, e
     }
     let pane = s.connection.terminals[index].tape
     v.stack("grid", ui.Box { w: .Fill, h: .Fill,
-        style: v.style(ui.Style { clip_children: true, bg: .Some(hero.ink(t.background)) }) }) { mut v =>
+        style: v.style(ui.Style { clip_children: true, bg: .Some(grid_bg) }) }) { mut v =>
         v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             for row in 0..pane.display.rows.len() { paint_row(mut v, t, pane, row, cell) }
         }
@@ -263,8 +264,9 @@ fn terminal_hub_surface_entry(s: Model, mut v: ui.View<Msg>, entry: state.Termin
 
 fn terminal_hub_surfaces(s: Model, mut v: ui.View<Msg>, plan: state.TerminalTabsSurfacePlan, labels: state.TerminalTabsLabels, layout: state.TerminalTabsLayoutKind) {
     let t = s.theme
+    let frame_pad = if layout == .Bottom { ui.Insets.xy(8.0, 0.0) } else { ui.Insets.all(8.0) }
     v.stack("surfaces", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        v.col("frame", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(8.0) }) { mut v =>
+        v.col("frame", ui.Box { w: .Fill, h: .Fill, pad: frame_pad }) { mut v =>
             if plan.split_layout {
                 let total = std.f32.max(160.0, v.width())
                 let left = std.f32.max(80.0, (total - 6.0) * (plan.split_percent / 100.0).to_f32())
@@ -315,7 +317,7 @@ fn terminal_hub_surfaces(s: Model, mut v: ui.View<Msg>, plan: state.TerminalTabs
             let model = terminal_hub_panel_model_for(s, layout)
             if model.show_collapse {
                 v.col("overlay", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .Start,
-                    pad: ui.Insets.all(8.0) }) { mut v =>
+                    pad: frame_pad }) { mut v =>
                     let fill = content_fill(s)
                     let hover = hero.ink(control_tint(fill, t.foreground, 0.10))
                     let style = ui.Style {
@@ -349,8 +351,8 @@ pub fn terminal_hub_bottom(s: Model, mut v: ui.View<Msg>, layout: state.Terminal
     for row in model.rows { ids.push(row.id.clone()) }
     let current = model.selected_tab_id ?? "__add__"
     let sep_label = if model.sidebar_separator_label is .Some(label) { label.clone() } else { labels.resize_sidebar.clone() }
-    v.row("bottom", ui.Box { w: .Fill, h: .Fill, gap: 0.0,
-        style: v.style(ui.Style { bg: .Some(hero.ink(t.background)) }) }) { mut v =>
+    v.row("bottom", ui.Box { w: .Fill, h: .Fill, gap: 0.0, pad: ui.Insets { left: 8.0, top: 8.0, bottom: 8.0 },
+        style: v.style(ui.Style { bg: .Some(hero.ink(hero.core.rgba32(s.appearance_ui.css.view().paint.content_background))) }) }) { mut v =>
         v.col("sidebar", ui.Box {
             w: .Fixed(s.terminal_hub.sidebar_width.to_f32()), h: .Fill, gap: 2.0,
             pad: ui.Insets { left: 6.0, right: 6.0, top: 6.0, bottom: 6.0 }, style: v.style(scoped_surface(s, t))
@@ -551,6 +553,7 @@ pub fn terminal_hub_mobile(s: Model, mut v: ui.View<Msg>, layout: state.Terminal
     let dock_bg = css_over(t.background, hero.core.rgba32(p.m_glass_surface))
     let dock_edge = css_over(dock_bg, hero.core.rgba32(p.m_glass_border))
     let pill_fill = hero.core.rgba32(p.m_list_row_surface)
+    let pill_edge = css_over(pill_fill, hero.core.rgba32(p.m_glass_border))
     let pill_idle = control_tint(dock_bg, t.foreground, 0.045)
     let model = terminal_hub_panel_model_for(s, layout)
     let plan = terminal_hub_plan_for(s, layout)
@@ -572,17 +575,17 @@ pub fn terminal_hub_mobile(s: Model, mut v: ui.View<Msg>, layout: state.Terminal
             }
             v.row("tabbar", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
                 v.scroll("tabs", ui.Box { h: .Fixed(44.0), w: .Fill }) { mut v =>
-                    v.row("list", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    v.row("list", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
                         for i in 0..model.rows.len() {
                             let row = model.rows[i]
                             let pill_style = ui.Style {
                                 bg: .Some(hero.ink(if row.selected { pill_fill } else { pill_idle })),
-                                border: .Some(if row.selected { hero.ink(dock_edge) } else { clear }),
+                                border: .Some(if row.selected { hero.ink(pill_edge) } else { clear }),
                                 border_w: 1.0, radius: 12.0
                             }
                             let icon_w = if row.icon != .Terminal { 16.0 } else { 0.0 }
                             let select_w = std.f32.clamp(v.measure_text(row.title, tab_font) + icon_w + 15.0, 72.0, 164.0)
-                            v.row_at("row", i, ui.Box { h: .Fixed(44.0), align: .Center, gap: 0.0, style: v.style(pill_style) }) { mut v =>
+                            v.row_at("row", i, ui.Box { w: .Hug, h: .Fixed(44.0), align: .Center, gap: 0.0, style: v.style(pill_style) }) { mut v =>
                                 let aria = if row.aria_label is .Some(label) { label.clone() } else { row.title.clone() }
                                 v.stack("select", ui.Box { h: .Fill, w: .Fixed(select_w) }) { mut v =>
                                     v.button_box("action", "", .Fill, .Fill, v.style(hit), .TerminalHub(.SelectTab { id: row.id.clone() }))
@@ -610,7 +613,7 @@ pub fn terminal_hub_mobile(s: Model, mut v: ui.View<Msg>, layout: state.Terminal
                 let add_style = ui.Style {
                     color: .Some(clear), bg: .Some(hero.ink(pill_fill)), hover_bg: .Some(add_pressed),
                     pressed_bg: .Some(add_pressed), pad: ui.Insets.zero(), radius: 12.0,
-                    border: .Some(hero.ink(dock_edge)), border_w: 1.0
+                    border: .Some(hero.ink(pill_edge)), border_w: 1.0
                 }
                 v.stack("add", ui.Box { w: .Fixed(44.0), h: .Fixed(44.0) }) { mut v =>
                     v.button_box("action", "", .Fill, .Fill, v.style(add_style), .TerminalHub(.AddTab))

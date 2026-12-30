@@ -74,6 +74,9 @@ priv fn project_choice(s: Model, mut v: ui.View<Msg>, small: bool) {
             return
         }
         for side in 0..2u64 {
+            if side == 1 {
+                v.rect("mode-sep", ui.Box { w: .Fixed(1.0), h: .Fixed(14.0), style: v.style(ui.Style { bg: .Some(hero.ink(t.border)) }) })
+            }
             let gui = side == 0
             let key = if gui { "chat" } else { "cli" }
             let name = s.catalog.text(if gui { "Chat" } else { "CLI" })

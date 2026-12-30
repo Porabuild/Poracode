@@ -70,16 +70,23 @@ priv fn server_page_chrome_glyph(mut v: ui.View<Msg>, key: str, side: f32, tint:
     }
 }
 
-priv fn server_page_pill_button(mut v: ui.View<Msg>, key:str,name:str,label:str,t:hero.theme.Theme,small:bool,disabled:bool,move msg:Msg) {
+priv fn server_page_pill_button(s: Model, mut v: ui.View<Msg>, key:str,name:str,label:str,t:hero.theme.Theme,small:bool,disabled:bool,move msg:Msg) {
     let face = ui.Font { size_pt: t.font_xs, face: ui.FACE_MEDIUM, explicit_face: true }
     let text_w = v.measure_text(label, face)
     let h:f32=if small {44.0} else if v.width()<768.0 {36.0} else {32.0}
     let w=std.f32.max(131.0,text_w+44.0)
-    let bg = t.default
+    let p = s.appearance_ui.css.view().paint
+    let raw_bg = css_over(t.surface, hero.core.rgba32(p.button_bg))
+    let alpha = t.disabled_opacity.to_f64()
+    let bg = if disabled { control_tint(t.surface, raw_bg, alpha) } else { raw_bg }
+    let hover = css_over(t.surface, hero.core.rgba32(p.button_bg_hover))
+    let pressed = css_over(t.surface, hero.core.rgba32(p.button_bg_pressed))
+    let fg = if disabled { control_tint(bg, t.foreground, alpha) } else { t.foreground }
+    let chevron_ink = if disabled { control_tint(bg, t.muted, alpha) } else { t.muted }
     let style = ui.Style {
         color: .Some(ui.Color.clear()), bg: .Some(hero.ink(bg)), pad:ui.Insets.zero(),radius:5.0
-        hover_bg: .Some(hero.ink(if disabled { bg } else { t.hover(.Default) }))
-        pressed_bg: .Some(hero.ink(if disabled { bg } else { t.pressed(.Default) }))
+        hover_bg: .Some(hero.ink(if disabled { bg } else { hover }))
+        pressed_bg: .Some(hero.ink(if disabled { bg } else { pressed }))
         transition: .Curve(motion.SNAP.enter)
     }
     v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
@@ -87,13 +94,12 @@ priv fn server_page_pill_button(mut v: ui.View<Msg>, key:str,name:str,label:str,
         if disabled { v.describe(ui.DISABLED, label) }
         v.row("content", ui.Box {
             h: .Fill, gap: 6.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0)
-            style: v.style(ui.Style { opacity: if disabled { 0.58 } else { 1.0 } })
         }) { mut v =>
             v.decorative()
             v.text_box("value",label,.Fill,.Fixed(16.0), v.style(ui.Style {
-                font: face, color: .Some(hero.ink(t.foreground)), text_trim: .Cap
+                font: face, color: .Some(hero.ink(fg)), text_trim: .Cap
             }))
-            draw_icon(mut v, "end", .ChevronDown, 14.0, t.muted, "")
+            draw_icon(mut v, "end", .ChevronDown, 14.0, chevron_ink, "")
         }
     }
 }
@@ -106,12 +112,13 @@ priv fn server_page_ghost_icon(mut v: ui.View<Msg>, key: str, label: str, icon: 
         pressed_bg: .Some(hero.ink(if disabled { hero.core.with_alpha(t.default,0.0) } else { t.default }))
         focus_for: owner, transition: .Curve(motion.SNAP.enter)
     }
+    let icon_ink = if disabled { control_tint(t.surface, tint, t.disabled_opacity.to_f64()) } else { tint }
     v.stack(key, ui.Box { w: .Fixed(32.0), h: .Fixed(32.0) }) { mut v =>
         v.button_box("action", label, .Fill, .Fill, v.style(style), move msg)
         v.describe(if disabled { ui.DISABLED } else { 0u8 }, "")
-        v.row("content", ui.Box { h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { opacity: if disabled { 0.58 } else { 1.0 } }) }) { mut v =>
+        v.row("content", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
-            draw_icon(mut v, "icon", icon, 14.0, tint, "")
+            draw_icon(mut v, "icon", icon, 14.0, icon_ink, "")
         }
     }
 }

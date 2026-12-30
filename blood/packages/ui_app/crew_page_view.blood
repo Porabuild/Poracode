@@ -220,17 +220,22 @@ priv fn crp_new_crew_button(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) 
     let face = ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM, explicit_face: true }
     let width = std.f32.ceil(v.measure_text(label, face)) + 68.0
     let disabled = !s.crew_page.state.add_allowed
-    let fill = control_tint(t.background, t.foreground, if disabled { 0.06f64 } else { 0.12f64 })
+    let p = s.appearance_ui.css.view().paint
+    let m = s.appearance_ui.css.view().metrics
+    let base_fill = css_over(t.background, hero.core.rgba32(p.button_bg))
+    let alpha = t.disabled_opacity.to_f64()
     let button = hero.theme.Theme {
-        default_hover: .Some(control_tint(t.background, t.foreground, 0.17f64))
-        default: fill, surface_secondary: control_tint(t.background, t.foreground, 0.20f64)
-        muted: if disabled { control_tint(t.background, t.foreground, 0.86f64) } else { t.muted }
+        default_hover: .Some(css_over(t.background, hero.core.rgba32(p.button_bg_hover)))
+        default: if disabled { control_tint(t.background, base_fill, alpha) } else { base_fill }
+        surface_secondary: css_over(t.background, hero.core.rgba32(p.button_bg_pressed))
+        muted: if disabled { control_tint(t.background, t.foreground, alpha) } else { t.muted }
+        disabled_opacity: if disabled { 1.0 } else { t.disabled_opacity }
         ..t
     }
     let height = small_action_size(s.surface, v.width())
     action(mut v, "new-crew", label, label, button, ActionStyle {
         icon: .Some(.Plus), trailing: .Some(.ChevronDown), trailing_size: 14.0, glyph: 16.0
-        width, height, gap: 7.0, inset: 12.0, radius: 8.0
+        width, height, gap: 7.0, inset: 12.0, radius: m.button_radius
         active: true, disabled, expanded: s.crew_page.state.new_menu_open
     }, .CrewPage(.NewMenuToggle))
 }

@@ -32,7 +32,7 @@ priv fn changes_tab(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: b
                 if !small && can_review(s) {
                     let label = s.catalog.text("Review changes")
                     app_button(s,mut v, "review", label, t, hero.Button {
-                        size: .Sm, variant: .Tertiary, disabled: p.read_only() || p.busy()
+                        size: .Sm, variant: .Primary, color: .Success, disabled: p.read_only() || p.busy()
                     }, .PullRequests(.ToggleReview))
                 }
             }
@@ -88,6 +88,15 @@ priv fn change_patch(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool,pa
         }
         v.col("diff-lines",ui.Box {}) {mut v=>
             for i in 0..shown {
+                if patch.doc.view.row(layout,i) is .Some(row) {
+                    let pos=if row.left.is_some() {row.left} else {row.right}
+                    if pos is .Some(index) {
+                        let line=patch.doc.lines[index]
+                        if line.kind==.Header || (line.kind==.Meta &&
+                            (line.text.starts_with("diff --git ") || line.text.starts_with("index ") ||
+                             line.text.starts_with("--- ") || line.text.starts_with("+++ "))) {continue}
+                    }
+                }
                 v.row_ix(i,ui.Box {}) {mut v=>
                     poradiff.ui.diff_row(mut v,patch.doc,layout,i,width,t,metrics)
                 }

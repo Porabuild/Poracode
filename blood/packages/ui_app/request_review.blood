@@ -96,7 +96,7 @@ priv fn review_line(s:Model,mut v:ui.View<Msg>,i:u64,t:hero.theme.Theme) {
             v.decorative()
             hero.text(mut v,"number",s.request_ui.line_numbers[i],t,hero.Text {
                 width:.Fixed(28.0),face:ui.FACE_MONO,align:.Right,size:11.0,line_height:20.0,
-                color:.Some(if selected || noted {t.accent} else {t.muted})
+                color:.Some(if selected {t.foreground} else if noted {t.accent} else {css_over(t.overlay,hero.core.with_alpha(t.muted,0.6))})
             })
             source_text(mut v,s.request_ui.lines[i],t)
         }
@@ -209,16 +209,16 @@ fn plan_review(s:Model,mut v:ui.View<Msg>) {
     cover_modal(s,mut v,"plan-review",s.catalog.text("Review plan"),inside,request_msg(s,.Close)) {mut v=>
         let hint=s.catalog.text("Click a line to comment on it. Drag across line numbers or Shift-click to select a range.")
         if v.height()>420.0 {
-            hero.text(mut v,"description",hint,t,hero.Text {size:12.0,width:.Fill,line_height:16.0,muted:true})
+            hero.text(mut v,"description",hint,inside,hero.Text {size:12.0,width:.Fill,line_height:16.0,muted:true})
         }
-        v.row("body",ui.Box {h:.Fill,pad:ui.Insets {top:if small {4.0} else {12.0}}}) {mut v=>review_body(s,mut v,t)}
-        if p.request_plan_form_open() {plan_comment(s,mut v,t)}
+        v.row("body",ui.Box {h:.Fill,pad:ui.Insets {top:if small {4.0} else {12.0}}}) {mut v=>review_body(s,mut v,inside)}
+        if p.request_plan_form_open() {plan_comment(s,mut v,inside)}
         else if !wide && v.height()>500.0 {plan_feedback(s,mut v,inside,false)}
         else if !wide {
             let generation=s.requests.generation
             v.col("comments",ui.Box {}) {mut v=>
                 v.col_at("overall",generation,ui.Box {}) {mut v=>
-                    hero.text_area(mut v,"input",s.catalog.text("Overall feedback"),s.request_ui.overall,48.0,t,hero.Input {}) {move change=>
+                    hero.text_area(mut v,"input",s.catalog.text("Overall feedback"),s.request_ui.overall,48.0,inside,hero.Input {}) {move change=>
                         .Runtime(.Edit {generation,field:.Overall,change:move change})
                     }
                 }

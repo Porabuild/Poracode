@@ -120,9 +120,12 @@ priv fn tree_choose_button(s: Model, mut v: ui.View<Msg>, value: str, disabled: 
 priv fn tree_restore_button(s: Model, mut v: ui.View<Msg>, disabled: bool, h: f32, move msg: Msg) {
     let t = page_theme(s)
     let p = s.appearance_ui.css.view().paint
-    let fill = css_over(t.surface, hero.core.rgba32(p.button_bg))
+    let raw_fill = css_over(t.surface, hero.core.rgba32(p.button_bg))
+    let alpha = t.disabled_opacity.to_f64()
+    let fill = if disabled { control_tint(t.surface, raw_fill, alpha) } else { raw_fill }
     let hover = css_over(t.surface, hero.core.rgba32(p.button_bg_hover))
     let pressed = css_over(t.surface, hero.core.rgba32(p.button_bg_pressed))
+    let icon_ink = if disabled { control_tint(fill, t.muted, alpha) } else { t.muted }
     let style = ui.Style {
         bg: .Some(hero.ink(fill))
         hover_bg: .Some(hero.ink(if disabled { fill } else { hover }))
@@ -133,13 +136,12 @@ priv fn tree_restore_button(s: Model, mut v: ui.View<Msg>, disabled: bool, h: f3
     let label = s.catalog.text("Restore default worktree base folder")
     v.stack("restore", ui.Box {
         w: .Fixed(h), h: .Fixed(h)
-        style: v.style(ui.Style { opacity: if disabled { t.disabled_opacity } else { 1.0 } })
     }) { mut v =>
         v.button_box("action", label, .Fill, .Fill, v.style(style), msg)
         v.describe(if disabled { ui.DISABLED } else { 0u8 }, "")
         v.row("glyph", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
-            draw_icon(mut v, "icon", .RotateCcw, 14.0, t.muted, "")
+            draw_icon(mut v, "icon", .RotateCcw, 14.0, icon_ink, "")
         }
     }
 }

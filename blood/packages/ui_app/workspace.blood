@@ -160,7 +160,7 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
         // right panel and its visibility independently of the editor.
         let panel=if browser {if v.width()-sidebar>=1020.0 {480.0} else {0.0}}
             else if usage {if !small && v.width()-sidebar>=900.0 {360.0} else {0.0}}
-            else if s.workflow.open { std.f32.min(v.width()-sidebar,480.0) }
+            else if s.workflow.open { if v.width()-sidebar-480.0<540.0 { 0.0 } else { 480.0 } }
             else { panel_width(s, v.width(), sidebar) }
         let panels=s.terminal_hub_open()
         let tools=s.notes.open || s.devices.open || !s.thread_docks.panel.is_empty() || s.side_chat_open()
@@ -202,7 +202,7 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
                         }
                     }
                     if panels && s.terminal_prefs.values.position!="right" {
-                        let height=std.f32.min(v.height()*0.5,std.f32.clamp(v.height()*0.42,180.0,360.0))
+                        let height=std.f32.min(v.height()*0.5,300.0)
                         v.col("terminal-hub",ui.Box {h:.Fixed(height),w:.Fill}) {mut v=>
                             terminal_hub_view_for(s,mut v,.Bottom)
                         }
@@ -233,7 +233,12 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
             else if s.side_chat_open() {side_chat_overlay(s,mut v)}
             else if !s.thread_docks.panel.is_empty() {thread_tool_panel_overlay(s,mut v)}
             else if usage {usage_rail_overlay(s,mut v)}
-            else if s.workflow.open {workflow_view(s,mut v,width)}
+            else if s.workflow.open {
+                let drawer_w=std.f32.clamp(v.width()-32.0,1.0,480.0)
+                app_drawer(s,mut v,"workflow-panel",.Right,hero.Panel {
+                    width:drawer_w,padding:0.0,gap:0.0,close_button:false
+                },.Workflow(.Close)) {mut v=>workflow_view(s,mut v,drawer_w)}
+            }
             else if s.ports.open {ports_drawer(s,mut v)}
             else if s.git.visible {git_overlay(s,mut v)}
         }

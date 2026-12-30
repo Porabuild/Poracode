@@ -98,8 +98,12 @@ priv fn prompt_rail_tick_row(
     let clear = ui.Color.clear()
     let pitch = state.ROW_WINDOW_RAIL_TICK_PITCH_PX.to_f32()
     let bar_w = std.f32.max(2.0, PROMPT_RAIL_WIDTH_PX * scale.to_f32())
-    let bar_bg = hero.core.with_alpha(t.muted, 0.4)
-    let fg_bg = hero.core.with_alpha(if is_pending { t.accent } else { t.foreground }, if is_pending { 0.9 } else { emphasis })
+    let bar_bg = css_over(t.background, hero.core.with_alpha(t.muted, 0.4))
+    let fg_bg = if is_pending {
+        css_over(bar_bg, hero.core.with_alpha(t.accent, 0.9))
+    } else {
+        css_over(bar_bg, hero.core.with_alpha(t.foreground, emphasis))
+    }
     v.stack_at("tick", position, ui.Box {
         w: .Fixed(PROMPT_RAIL_WIDTH_PX), h: .Fixed(if overscan { 0.0 } else { pitch })
         style: v.style(ui.Style { clip_children: true, opacity: if overscan { 0.0 } else { 1.0 } })

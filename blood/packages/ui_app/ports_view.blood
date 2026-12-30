@@ -125,7 +125,7 @@ priv fn port_line(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,row:PortLine,tit
                 let label=ui.Font {size_pt:if small {13.0} else {12.0},face:ui.FACE_MEDIUM,explicit_face:true}
                 v.col("body",ui.Box {h:.Fill,justify:.Center,gap:1.0}) {mut v=>
                     v.text_box("name",title,.Fill,.Fixed(if small {19.0} else {16.0}),v.style(ui.Style {
-                        font:label,color:.Some(hero.ink(if small {hero.core.with_alpha(t.foreground,0.8)} else {t.foreground})),text_trim:.Cap
+                        font:label,color:.Some(hero.ink(if small {hero.core.with_alpha(t.foreground,0.8)} else {t.muted})),text_trim:.Cap
                     }))
                     if !meta.is_empty() && (small || s.ports.local) {
                         v.text_box("details",meta,.Fill,.Fixed(15.0),v.style(ui.Style {

@@ -9,7 +9,11 @@ pub fn can_commit(s: Model) -> bool {
 priv fn change_card(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, file: protocol.FileChange, slot: FileSlot) {
     let patch = s.git.repo.patch
     let open = patch.staged == file.staged && patch.path == file.path
-    let bg = ui.Style { bg: .Some(hero.ink(t.surface)), radius: 8.0, clip_children: true }
+    let bg = if open {
+        content_surface_style(s, ui.Style { clip_children: true })
+    } else {
+        content_surface_style(s, ui.Style { bg: .Some(hero.ink(t.surface)), clip_children: true })
+    }
     v.col_at("file", slot.index, ui.Box { style: v.style(bg) }) { mut v =>
         v.stack("row", ui.Box { h: .Fixed(44.0) }) { mut v =>
             let clear = ui.Color.clear()
@@ -52,8 +56,14 @@ priv fn mobile_group(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, staged:
                 v.decorative()
                 draw_icon(mut v, "fold", if collapsed { .ChevronRight } else { .ChevronDown }, 12.0, t.muted, "")
                 hero.text(mut v, "label", title, t, hero.Text { size: 12.0, width: .Fixed(std.f32.max(51.0, title.len().to_f32() * 7.5)), face: ui.FACE_MEDIUM, muted: true })
-                hero.text(mut v, "count", if staged { status.staged_label } else { status.unstaged_label }, t,
-                    hero.Text { size: 12.0, muted: true })
+                let has_label = !(if staged { status.staged_label } else { status.unstaged_label }).is_empty()
+                if has_label {
+                    hero.text(mut v, "count", if staged { status.staged_label } else { status.unstaged_label }, t,
+                        hero.Text { size: 12.0, width: .Hug, muted: true })
+                } else {
+                    hero.text(mut v, "count", "${files.len()}", t,
+                        hero.Text { size: 12.0, width: .Hug, muted: true })
+                }
                 v.spacer("space", .Fill, .Hug)
                 hero.text(mut v, "stats", if staged { status.staged_total } else { status.unstaged_total }, t,
                     hero.Text { width: .Fixed(84.0), align: .Right, size: 12.0, face: ui.FACE_MEDIUM, color: .Some(t.success) })
@@ -89,8 +99,6 @@ pub fn mobile_changes(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
         v.row("review-tools",ui.Box {align:.Center,gap:4.0}) {mut v=>
             action(mut v, "branch", s.catalog.text("Switch branch"), status.branch, t,
                 ActionStyle { icon: .Some(.GitBranch), height: 28.0, glyph: 12.0, muted: true, inset: 0.0, face: ui.FACE_REGULAR }, .Git(.Show(.Branch)))
-            let width=v.width()-23.0
-            git_layout(s,mut v,width)
         }
         v.scroll("content", ui.Box { h: .Fill, pad: ui.Insets { right: 7.0 } }) { mut v =>
             mobile_group(s, mut v, t, true, status.staged)

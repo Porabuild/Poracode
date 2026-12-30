@@ -139,21 +139,18 @@ test "large inline changes use a bounded dual-layout viewport and expose the las
     assert h.model.connection.take().is_none()
 }
 
-test "opening a phone diff keeps the branch and file rows in place across layouts and context changes" {
+test "opening a phone diff keeps the branch and file rows in place across unified layout" {
     let model=provide {std.sys.Host} {patch_review(.Browser)?}
     let h=hero.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
     h.redraw()
     let root="surface/workspace-page/changes/review-tools"
     let .Some(bar)=h.find(root) else {assert false;return}
     let .Some(branch)=h.find("$root/branch/action") else {assert false;return}
-    let .Some(expand)=h.find("$root/expand-context/action") else {assert false;return}
-    let .Some(split)=h.find("$root/split/action") else {assert false;return}
+    // Phone diff mirrors React GitStackedDiff unifiedOnly: true (no split/expand-context toggle).
+    assert h.find("$root/expand-context/action").is_none()
+    assert h.find("$root/split/action").is_none()
     let .Some(content)=h.find("surface/workspace-page/changes/content") else {assert false;return}
-    assert bar.h==28.0 && split.h==branch.h && split.y==branch.y && expand.y==branch.y
-    assert split.x+split.w<=390.0 && split.w>=28.0 && expand.x>=branch.x+branch.w
-    assert h.click("$root/split/action")
-    h.redraw()
-    assert h.model.git.repo.patch.mode==.Some(poradiff.Layout.Split)
+    assert bar.h==28.0 && branch.x+branch.w<=390.0
     h.model.git.repo.patch=state.Patch {}
     h.redraw()
     let .Some(closed)=h.find("surface/workspace-page/changes/content") else {assert false;return}

@@ -46,17 +46,23 @@ priv fn timeline_glyph(kind:str)->hero.theme.IconName {
 }
 
 priv fn event_meta(s:Model,mut v:ui.View<Msg>,item:state.ReviewEventRow,t:hero.theme.Theme) {
-    v.row("meta",ui.Box {align:.Center,gap:8.0}) {mut v=>
-        v.col("dot",ui.Box {w:.Fixed(24.0),h:.Fixed(24.0),align:.Center,justify:.Center,
-            style:v.style(ui.Style {bg:.Some(hero.ink(t.overlay)),border:.Some(hero.ink(t.border)),border_w:1.0,radius:12.0})}) {mut v=>
-            draw_icon(mut v,"symbol",timeline_glyph(item.kind),14.0,if item.opened {t.success} else {t.muted},"")
-        }
+    v.row("meta",ui.Box {align:.Center,gap:6.0}) {mut v=>
         if !item.initials.is_empty() {
             hero.text(mut v,"avatar",item.initials,t,hero.Text {size:10.0,face:ui.FACE_SEMIBOLD,width:.Fixed(16.0),align:.Center})
         }
         let other=!item.subtitle.is_empty() || item.old || item.resolved || item.outdated
         let span=if other {ui.Sizing.Fill} else {ui.Sizing.Hug}
-        hero.text(mut v,"title",item.title,t,hero.Text {size:14.0,face:ui.FACE_MEDIUM,width:span,line_height:20.0})
+        let space = item.title.find(" ") ?? item.title.len()
+        if !item.initials.is_empty() && space < item.title.len() {
+            let actor=item.title[0..space].clone()
+            let verb=item.title[space+1..item.title.len()].clone()
+            v.row("title",ui.Box {w:span,gap:4.0,align:.Center}) {mut v=>
+                hero.text(mut v,"actor",actor,t,hero.Text {size:14.0,face:ui.FACE_SEMIBOLD,line_height:20.0})
+                hero.text(mut v,"verb",verb,t,hero.Text {size:14.0,muted:true,width:if other {.Fill} else {.Hug},line_height:20.0})
+            }
+        } else {
+            hero.text(mut v,"title",item.title,t,hero.Text {size:14.0,face:ui.FACE_MEDIUM,width:span,line_height:20.0})
+        }
         if item.kind!="commit" && !item.subtitle.is_empty() {
             hero.text(mut v,"verdict",item.subtitle,t,hero.Text {size:11.0,muted:true})
         }
@@ -68,24 +74,38 @@ priv fn event_meta(s:Model,mut v:ui.View<Msg>,item:state.ReviewEventRow,t:hero.t
 }
 
 priv fn event_card(s:Model,mut v:ui.View<Msg>,item:state.ReviewEventRow,t:hero.theme.Theme,
-    small:bool,index:u64) {
-    event_meta(s,mut v,item,t)
-    if item.label.is_empty() || item.body.is_empty() {return}
-    let height=34.0f32
+    small:bool,index:u64,has_next:bool) {
     let _=small
-    let token=v.style(ui.Style {
-        bg:.Some(hero.ink(t.surface)),hover_bg:.Some(hero.ink(t.default)),
-        pressed_bg:.Some(hero.ink(t.surface_secondary)),color:.Some(ui.Color.clear()),radius:8.0,pad:ui.Insets.zero()
-    })
-    let link=Msg.PullRequests(.TimelineEvent {revision:s.pr_events.revision,index})
-    v.stack("open",ui.Box {h:.Fixed(height),pad:ui.Insets {left:36.0}}) {mut v=>
-        v.button_box("action",item.label,.Fill,.Fill,token,move link)
-        v.describe(0,item.body)
-        v.row("excerpt",ui.Box {h:.Fill,align:.Center,gap:8.0,pad:ui.Insets.xy(12.0,0.0)}) {mut v=>
-            v.text_box(if item.kind=="commit" {"headline"} else {"body"},item.body,.Fill,.Fixed(height-10.0),v.style(ui.Style {
-                color:.Some(hero.ink(t.foreground)),font:ui.Font {size_pt:12.0,line_height:17.0}
-            }))
-            if item.kind=="commit" {hero.text(mut v,"sha",item.subtitle,t,hero.Text {size:11.0,face:ui.FACE_MONO,muted:true})}
+    let paint=s.appearance_ui.css.view().paint
+    let edge=css_over(t.surface,hero.core.rgba32(paint.hairline_soft))
+    v.row("entry",ui.Box {gap:12.0,align:.Start}) {mut v=>
+        v.col("gutter",ui.Box {w:.Fixed(24.0),h:.Fill,align:.Center}) {mut v=>
+            v.col("dot",ui.Box {w:.Fixed(24.0),h:.Fixed(24.0),align:.Center,justify:.Center,
+                style:v.style(ui.Style {bg:.Some(hero.ink(t.surface)),border:.Some(hero.ink(t.border)),border_w:1.0,radius:12.0})}) {mut v=>
+                draw_icon(mut v,"symbol",timeline_glyph(item.kind),14.0,if item.opened {t.success} else {t.muted},"")
+            }
+            if has_next {
+                v.rect("rail",ui.Box {w:.Fixed(1.0),h:.Fill,style:v.style(ui.Style {bg:.Some(hero.ink(t.border))})})
+            }
+        }
+        v.col("body",ui.Box {w:.Fill,gap:4.0,pad:ui.Insets {top:2.0,bottom:if has_next {14.0} else {0.0}}}) {mut v=>
+            event_meta(s,mut v,item,t)
+            if item.label.is_empty() || item.body.is_empty() {return}
+            let token=v.style(ui.Style {
+                bg:.Some(hero.ink(t.surface)),hover_bg:.Some(hero.ink(t.default)),
+                pressed_bg:.Some(hero.ink(t.surface_secondary)),border:.Some(hero.ink(edge)),border_w:1.0,
+                color:.Some(ui.Color.clear()),radius:8.0,pad:ui.Insets.zero()
+            })
+            let link=Msg.PullRequests(.TimelineEvent {revision:s.pr_events.revision,index})
+            v.stack("open",ui.Box {h:.Hug,min_h:34.0}) {mut v=>
+                v.button_box("action",item.label,.Fill,.Fill,token,move link)
+                v.describe(0,item.body)
+                v.row("excerpt",ui.Box {h:.Hug,align:.Center,gap:8.0,pad:ui.Insets.xy(12.0,8.0)}) {mut v=>
+                    hero.text(mut v,if item.kind=="commit" {"headline"} else {"body"},item.body,t,
+                        hero.Text {size:12.0,line_height:17.0,width:.Fill})
+                    if item.kind=="commit" {hero.text(mut v,"sha",item.subtitle,t,hero.Text {size:11.0,face:ui.FACE_MONO,muted:true})}
+                }
+            }
         }
     }
 }
@@ -101,14 +121,15 @@ priv fn timeline_tab(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool) {
     let commits=0u64
     for i in 0..count {
         let item=list.rows[i]
-        let box=ui.Box {gap:2.0,pad:ui.Insets {bottom:8.0}}
+        let has_next=i+1<count
+        let box=ui.Box {gap:0.0}
         if item.kind=="commit" {
             v.col_at("commits",commits,box) {mut v=>
-                event_card(s,mut v,item,t,small,i)
+                event_card(s,mut v,item,t,small,i,has_next)
             }
             commits+=1
         } else {
-            v.col_at("activity",i,box) {mut v=>event_card(s,mut v,item,t,small,i)}
+            v.col_at("activity",i,box) {mut v=>event_card(s,mut v,item,t,small,i,has_next)}
         }
     }
     if count<list.rows.len() {

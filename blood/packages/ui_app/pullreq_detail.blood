@@ -70,7 +70,7 @@ priv fn detail_content(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small
                     if p.can_edit_pr() {
                         let edit = s.catalog.text("Edit title")
                         action(mut v, "edit-title", edit, "", t, ActionStyle {
-                            icon: .Some(.Pencil), width: 28.0, height: 28.0, label: false, center: true, muted: true
+                            icon: .Some(.Pencil), width: 28.0, height: 28.0, label: false, center: true, muted: false
                         }, .PullRequests(.BeginEditTitle))
                     }
                 }

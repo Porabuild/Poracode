@@ -228,8 +228,9 @@ priv fn po_compact_index(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
     }
 }
 
-// Sections backed by the common project scroll container use the entire
-// content column. General, worktree scripts, actions and search center their forms.
+// Sections backed by the common project scroll container cap at 920px
+// centered (matching SETTINGS_PAGE_MAX_WIDTH_CLASS). General, worktree
+// scripts, actions and search center narrower 720px forms.
 fn project_full_column(section:state.ProjectOptionsSection) -> bool {
     match section {
         .Mcp | .Memory | .Skills | .Plugins | .Repositories => true
@@ -237,12 +238,12 @@ fn project_full_column(section:state.ProjectOptionsSection) -> bool {
     }
 }
 
-// Project settings' scroll area adds px-6 pt-4 inside the compact
-// settings body. Actions supplies its own mobile layout.
+// Compact settings body adds 10px top padding and the shared project scroll
+// container adds px-6 pt-4 inside it. Actions uses its own mobile layout.
 fn project_compact_scroll_padding(section:state.ProjectOptionsSection) -> ui.Insets {
     let custom = section == .Actions
     let inset: f32 = if custom { 11.2 } else { 35.2 }
-    ui.Insets { left: inset, right: inset, top: if custom { 8.0 } else { 24.0 }, bottom: 40.0 }
+    ui.Insets { left: inset, right: inset, top: if custom { 0.0 } else { 26.0 }, bottom: 40.0 }
 }
 
 fn project_section_width(s:Model,viewport:f32) -> f32 {
@@ -253,7 +254,7 @@ fn project_section_width(s:Model,viewport:f32) -> f32 {
     }
     let narrow=!s.project_options.sidebar || (s.surface==.Desktop && viewport<890.0)
     let available=std.f32.max(1.0,viewport-(if narrow {48.0} else {350.0})-48.0)
-    if full {available} else {std.f32.min(720.0,available)}
+    if full {std.f32.min(920.0,available)} else {std.f32.min(720.0,available)}
 }
 
 priv fn po_compact_section(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {

@@ -69,7 +69,10 @@ pub fn action_with_leading(mut v:ui.View<Msg>,key:str,name:str,value:str,t:hero.
     let width: ui.Sizing = if spec.width > 0.0 { .Fixed(spec.width) } else { .Fill }
     let ink = if spec.muted || spec.disabled { t.muted } else { t.foreground }
     let icon_ink=if spec.muted_icon {t.muted} else {ink}
-    let surface = if spec.active { hero.ink(t.default) } else { ui.Color.clear() }
+    let ground = if spec.active && spec.disabled { control_ground(mut v, t.background) } else { t.background }
+    let surface = if spec.active {
+        hero.ink(if spec.disabled { control_tint(ground, css_over(ground, t.default), t.disabled_opacity.to_f64()) } else { t.default })
+    } else { ui.Color.clear() }
     let style = ui.Style {
         color: .Some(ui.Color.clear()), bg: .Some(surface), pad: ui.Insets.zero(), radius: spec.radius
         hover_bg: .Some(if spec.disabled { surface } else { hero.ink(t.default_hover ?? t.default) })
@@ -181,13 +184,47 @@ priv fn app_switch(s: Model, mut v: ui.View<Msg>, key: str, label: str, checked:
     t: hero.theme.Theme, spec: hero.Choice, move change: Msg) {
     let m=control_metrics(s,v.width())
     let id=v.scope_id().child(key)
-    hero.switch(mut v, key, label, checked, switch_theme(s, t), spec, move change)
+    let sw=switch_theme(s,t)
+    let dimmed_track=sw.default
+    let dimmed_thumb=sw.muted
+    let theme=sw
+    if spec.disabled {
+        // Precomposite checked/unchecked tracks and thumb in display sRGB so linear-light GPU alpha doesn't wash them out.
+        let base=control_ground(mut v,t.background)
+        let alpha=t.disabled_opacity.to_f64()
+        let opaque_track=css_over(base,if checked {sw.accent} else {sw.default})
+        dimmed_track=control_tint(base,opaque_track,alpha)
+        dimmed_thumb=control_tint(base,css_over(opaque_track,sw.muted),alpha)
+        theme=hero.theme.Theme {
+            accent:dimmed_track,default:dimmed_track
+            foreground:control_tint(base,css_over(base,sw.foreground),alpha)
+            disabled_opacity:1.0,..sw
+        }
+    }
+    hero.switch(mut v, key, label, checked, theme, spec, move change)
     let track=id.child("indicator").child("track")
     let .Some(index)=v.decl.find(track) else {return}
     let i=index.to_u64()
     let style=v.decl.styles[v.decl.style[i].to_u64()]
     style.radius=m.switch_height*0.5
     style.corners=.Capsule
+    if spec.disabled {
+        let ink=hero.ink(dimmed_track)
+        style.bg=.Some(ink)
+        style.hover_bg=.Some(ink)
+        style.pressed_bg=.Some(ink)
+        style.opacity=1.0
+        for target in [id,id.child("indicator"),id.child("action")] {
+            if v.decl.find(target) is .Some(node) {
+                let n=node.to_u64()
+                let node_style=v.decl.styles[v.decl.style[n].to_u64()]
+                if node_style.opacity<1.0 {
+                    node_style.opacity=1.0
+                    v.decl.style[n]=v.decl.intern_style(node,node_style)
+                }
+            }
+        }
+    }
     if spec.compact && !spec.disabled && !spec.invalid && v.decl.find(id.child("action")) is .Some(action) {
         // The entire track is the compact action. Paint its material on
         // that action so the thumb stays above pointer and focus feedback.
@@ -221,6 +258,10 @@ priv fn app_switch(s: Model, mut v: ui.View<Msg>, key: str, label: str, checked:
     paint.shadow_alpha=0.0
     paint.shadow_blur=0.0
     paint.shadow_dy=0.0
+    if spec.disabled {
+        paint.bg=.Some(hero.ink(dimmed_thumb))
+        paint.opacity=1.0
+    }
     v.decl.style[ix]=v.decl.intern_style(thumb,paint)
     let stretch=if spec.disabled || !v.is_hovered(id.child("action")) {0.0} else {m.switch_thumb_inset}
     let width=m.switch_thumb_width+stretch
@@ -296,12 +337,16 @@ fn form_action(s:Model,mut v:ui.View<Msg>,key:str,label:str,t:hero.theme.Theme,d
     let touch=compact(s.surface,v.width())
     let face=ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM,explicit_face:true}
     let width=std.f32.ceil(advance(s,mut v,label,face)+24.0)
-    let fill=control_tint(t.background,t.foreground,if disabled {0.06} else {0.12})
+    let fill=control_tint(t.background,t.foreground,0.12)
     let theme=hero.theme.Theme {default:fill,..t}
     action(mut v,key,label,label,theme,ActionStyle {
         height:if touch {44.0} else {36.0},width,size:12.0,face:ui.FACE_MEDIUM,center:true,radius:5.0,
         inset:0.0,active:true,disabled
     },move event)
+}
+
+fn form_primary_action(s:Model,mut v:ui.View<Msg>,key:str,label:str,t:hero.theme.Theme,disabled:bool,move event:Msg) {
+    app_button(s,mut v,key,label,t,hero.Button {size:.Sm,variant:.Primary,disabled},move event)
 }
 
 /// Keep the action and trailing hint in one accessibility target. A

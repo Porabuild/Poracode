@@ -7,9 +7,7 @@ priv fn automation_presets(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,disable
         hero.text(mut v,"title",s.catalog.text("Suggestions"),t,hero.Text {
             size:12.0,face:ui.FACE_MEDIUM,line_height:16.0,muted:true,width:.Fill
         })
-        v.col("group",ui.Box {pad:ui.Insets.all(5.0),style:v.style(ui.Style {
-            bg:.Some(hero.ink(t.surface)),radius:8.0
-        })}) {mut v=>
+        v.col("group",ui.Box {pad:ui.Insets.all(4.0),style:v.style(content_surface_style(s,ui.Style {}))}) {mut v=>
             let clear=ui.Color.clear()
             let press=v.style(ui.Style {
                 color:.Some(clear),bg:.Some(clear),hover_bg:.Some(hero.ink(t.default)),
@@ -21,13 +19,13 @@ priv fn automation_presets(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,disable
                 font:ui.Font {size_pt:12.0,face:ui.FACE_REGULAR,explicit_face:true}})
             for i in 0..presets.len() {
                 let item=presets[i]
-                v.stack_at("item",i,ui.Box {h:.Fixed(52.0)}) {mut v=>
+                v.stack_at("item",i,ui.Box {h:.Fixed(56.0)}) {mut v=>
                     v.button_box("open",item.accessible,.Fill,.Fill,press,.Automations(.Preset {id:item.id.clone(),empty}))
                     if disabled {v.describe(ui.DISABLED,"")}
-                    v.row("body",ui.Box {h:.Fill,align:.Center,gap:12.0,pad:ui.Insets.xy(10.0,0.0)}) {mut v=>
+                    v.row("body",ui.Box {h:.Fill,align:.Center,gap:12.0,pad:ui.Insets.xy(10.0,8.0)}) {mut v=>
                         v.decorative()
                         glyph(mut v,"icon",.CalendarClock,16.0,t.muted)
-                        v.col("text",ui.Box {gap:0.0,w:.Fill}) {mut v=>
+                        v.col("text",ui.Box {gap:2.0,w:.Fill}) {mut v=>
                             v.text_box("name",item.title,.Fill,.Fixed(20.0),primary)
                             v.text_box("desc",item.description,.Fill,.Fixed(16.0),hint)
                         }
@@ -48,7 +46,7 @@ fn automation_empty(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,available:f32)
     let detail=if has_agent {"Automations run while this device is awake and Poracode is open."}
         else {"Connect an agent to put it on a schedule."}
     v.col("empty-state",ui.Box {
-        w:.Fixed(width),align:.Center,pad:ui.Insets {top:if small {44.0} else {35.0}}
+        w:.Fixed(width),align:.Center,pad:ui.Insets {top:if small {40.0} else {35.0}}
     }) {mut v=>
         glyph(mut v,"icon",.CalendarClock,32.0,t.muted)
         v.spacer("heading-gap",.Hug,.Fixed(12.0))
@@ -59,7 +57,7 @@ fn automation_empty(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,available:f32)
         hero.text(mut v,"detail",s.catalog.text(detail),t,hero.Text {
             size:12.0,line_height:16.0,muted:true,align:.Center,width:.Fill
         })
-        v.spacer("preset-gap",.Hug,.Fixed(if small {8.0} else {25.0}))
+        v.spacer("preset-gap",.Hug,.Fixed(24.0))
         automation_presets(s,mut v,t,!has_agent,true)
     }
 }

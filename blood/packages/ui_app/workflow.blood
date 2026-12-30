@@ -180,7 +180,8 @@ priv fn flow_agents(s:Model,mut v:ui.View<Msg>,items:Vec<protocol.WorkflowAgent>
                 }
                 v.button_box("target",agent.label,.Fill,.Fill,v.style(style),
                     Msg.Workflow(.Agent { phase,index:i,revision:s.workflow.revision }))
-                v.row("content",ui.Box {h:.Fill,pad:ui.Insets.xy(12.0,0.0),gap:4.0,align:.Center}) { mut v =>
+                v.row("content",ui.Box {h:.Fill,pad:ui.Insets.xy(12.0,0.0),gap:4.0,align:.Center,
+                    style:v.style(ui.Style { opacity: if agent.finished() { 0.6 } else { 1.0 } })}) { mut v =>
                     v.decorative()
                     draw_icon(mut v,"state",agent_icon(agent.state),12.0,t.muted,"")
                     hero.text(mut v,"name",agent.label,t,hero.Text { width:.Fill,size:11.0,face:ui.FACE_MONO })
@@ -272,7 +273,7 @@ priv fn agent_list(s:Model,mut v:ui.View<Msg>,small:bool) {
 pub fn workflow_view(s: Model, mut v: ui.View<Msg>, width:f32) {
     let f=s.workflow
     let small=compact(s.surface,v.width())
-    let t=if small { phone_theme(s) } else {page_theme(s)}
+    let t=if small { phone_theme(s) } else { right_panel_theme(s) }
     let two=v.width()>=640.0
     let tabs=s.phases
     let revision=f.revision
@@ -285,12 +286,16 @@ pub fn workflow_view(s: Model, mut v: ui.View<Msg>, width:f32) {
             v.row("tools",ui.Box {
                 h:.Fixed(44.0),gap:2.0,align:.Center,pad:ui.Insets.xy(2.0,0.0)
             }) { mut v =>
-                draw_icon(mut v,"active",.Bot,16.0,t.foreground,"")
-                compact_action(mut v,"files",s.catalog.text("Files"),.Files,t,22.0,.Workflow(.Files))
-                compact_action(mut v,"git",s.catalog.text("Git"),.GitBranch,t,22.0,.Workflow(.Git))
-                compact_action(mut v,"usage",s.catalog.text("Usage"),.Activity,t,22.0,.Workflow(.Usage))
+                panel_pill(s,mut v,"group",t) { mut v,theme =>
+                    draw_icon(mut v,"active",.Bot,16.0,theme.foreground,"")
+                    compact_action(mut v,"files",s.catalog.text("Files"),.Files,theme,22.0,.Workflow(.Files))
+                    compact_action(mut v,"git",s.catalog.text("Git"),.GitBranch,theme,22.0,.Workflow(.Git))
+                    compact_action(mut v,"usage",s.catalog.text("Usage"),.Activity,theme,22.0,.Workflow(.Usage))
+                }
                 v.spacer("air",.Fill,.Hug)
-                rail_glyph(s,mut v,"hide",s.catalog.text("Hide panel"),.PanelRightClose,t,22.0,.Workflow(.Close))
+                panel_pill(s,mut v,"end",t) { mut v,theme =>
+                    rail_glyph(s,mut v,"hide",s.catalog.text("Hide panel"),.PanelRightClose,theme,22.0,.Workflow(.Close))
+                }
             }
         }
         let fill=if small { t.background } else { t.overlay }
@@ -301,7 +306,7 @@ pub fn workflow_view(s: Model, mut v: ui.View<Msg>, width:f32) {
                 let back=if small { "Return to app" } else { "Back to Thread Info" }
                 action(mut v,"back",s.catalog.text(back),"",t,ActionStyle {
                     width:side,height:side,glyph:if small {20.0} else {14.0},label:false,inset:0.0
-                    center:true,icon:.Some(if small {.ChevronLeft} else {.ArrowLeft})
+                    center:true,muted:!small,icon:.Some(if small {.ChevronLeft} else {.ArrowLeft})
                 },.Workflow(.Close))
                 hero.text(mut v,"name",tabs.title,t,hero.Text { width:.Fill,size:if small {14.0} else {11.0},face:ui.FACE_MEDIUM })
             }
@@ -310,7 +315,12 @@ pub fn workflow_view(s: Model, mut v: ui.View<Msg>, width:f32) {
                     let tab_width=std.f32.max(1.0,width - (if narrow {92.0} else {162.0}))
                     let item_width=std.f32.min(80.0,tab_width/tabs.items.len().to_f32())
                     if item_width>=54.0 {
-                        hero.tabs(mut v,"tabs",tabs.items.view_of(),tabs.index,t,hero.Tabs { size:.Sm,item_width }) { choice =>
+                        let tab_t=hero.theme.Theme {
+                            fill:fill,background:fill
+                            segment:css_over(fill,hero.core.with_alpha(t.foreground,0.08))
+                            muted:css_over(fill,hero.core.with_alpha(t.muted,0.6)),..t
+                        }
+                        hero.tabs(mut v,"tabs",tabs.items.view_of(),tabs.index,tab_t,hero.Tabs { size:.Sm,item_width }) { choice =>
                             .Workflow(.Phase { index:choice.index,revision })
                         }
                     } else {

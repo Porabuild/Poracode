@@ -77,7 +77,18 @@ pub fn theme_section(s:Model,mut v:ui.View<Msg>,width:f32) {
         if !split {v.spacer("space",.Fill,.Hug)}
         let style=ActionStyle {height,active:true,disabled:busy,size:12.0,radius:5.0,inset:10.0,center:true}
         v.row("custom",ui.Box {w:.Hug,gap:8.0}) {mut v=>
-            let scheme=if phone {phone_theme(s)} else {settings_controls(s)}
+            let p=s.appearance_ui.css.view().paint
+            let base=if phone {phone_theme(s)} else {settings_controls(s)}
+            let fill=css_over(base.background,hero.core.rgba32(p.button_bg))
+            let hover=css_over(base.background,hero.core.rgba32(p.button_bg_hover))
+            let pressed=css_over(base.background,hero.core.rgba32(p.button_bg_pressed))
+            let alpha=base.disabled_opacity.to_f64()
+            let scheme=hero.theme.Theme {
+                default:if busy {control_tint(base.background,fill,alpha)} else {fill}
+                default_hover:.Some(hover),surface_secondary:pressed
+                muted:if busy {control_tint(base.background,base.foreground,alpha)} else {base.muted}
+                disabled_opacity:if busy {1.0} else {base.disabled_opacity},..base
+            }
             let label=s.catalog.text("Create custom theme")
             let name=s.catalog.text("Import theme")
             let font=ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM}

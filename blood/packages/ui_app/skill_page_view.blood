@@ -69,9 +69,10 @@ priv fn sk_badge(mut v:ui.View<Msg>, key:str, text:str, t:hero.theme.Theme, warn
 
 /// Keep long paths, descriptions and host names within a single visible
 /// line, while retaining the complete value in the text declaration.
-priv fn skill_summary_line(mut v:ui.View<Msg>,key:str,text:str,size:f32,height:f32,face:u8,ink:hero.core.RgbaColor) {
+priv fn skill_summary_line(mut v:ui.View<Msg>,key:str,text:str,size:f32,height:f32,face:u8,ink:hero.core.RgbaColor,align:ui.TextAlign=.Left) {
     v.text_box(key,text,.Fill,.Fixed(height),v.style(ui.Style {
-        font:ui.Font {size_pt:size,face,explicit_face:true},color:.Some(hero.ink(ink)),clip_children:true
+        font:ui.Font {size_pt:size,face,explicit_face:true},color:.Some(hero.ink(ink)),clip_children:true,
+        text_align:.Some(align)
     }))
 }
 
@@ -88,7 +89,7 @@ priv fn sk_row(s:Model, mut v:ui.View<Msg>, t:hero.theme.Theme, gi:u64, ri:u64, 
     let pending = p.is_pending(skill.id)
     let invalid = if !skill.invalid_reason.is_empty() { protocol.skill_invalid_msgid(skill.invalid_reason) } else { "" }
     let description = if !invalid.is_empty() { s.catalog.text(invalid).to_owned() } else if !display_description.is_empty() { display_description } else { s.catalog.text("No description").to_owned() }
-    v.row_at("row", ri, ui.Box { min_h:if small {72.0} else {76.0},align:.Center,gap:12.0,pad:ui.Insets.xy(12.0,10.0), w:.Fill }) { mut v =>
+    v.row_at("row", ri, ui.Box { min_h:64.0,align:.Center,gap:12.0,pad:ui.Insets.xy(12.0,8.0), w:.Fill }) { mut v =>
         // Leading icon tile
         let tile = ui.Style { bg:.Some(hero.ink(t.surface_secondary)), radius:8.0, border:.Some(hero.ink(hero.core.with_alpha(t.foreground,0.09))), border_w:1.0 }
         v.row("tile", ui.Box { w:.Fixed(32.0), h:.Fixed(32.0), align:.Center, justify:.Center, style:v.style(tile) }) { mut v =>
@@ -119,7 +120,8 @@ priv fn sk_row(s:Model, mut v:ui.View<Msg>, t:hero.theme.Theme, gi:u64, ri:u64, 
                 if !skill.mutable && !enabled { sk_badge(mut v,"disabled",s.catalog.text("Disabled"),t,false) }
             }
             skill_summary_line(mut v,"description",description,body_size,body_pitch,ui.FACE_REGULAR,t.muted)
-            skill_summary_line(mut v,"path",skill.absolute_path,body_size,body_pitch,ui.FACE_MONO,t.muted)
+            let path_ink = control_tint(t.surface, t.muted, 0.7)
+            skill_summary_line(mut v,"path",skill.absolute_path,10.0,15.0,ui.FACE_MONO,path_ink)
         }
         if skill.mutable {
             let switch_label=state.profile_render(s.catalog,if enabled {"Disable {0}"} else {"Enable {0}"},[("0",skill.name.clone())])
@@ -180,7 +182,7 @@ pub fn skill_page_content(s:Model, mut v:ui.View<Msg>, width:f32) {
                     hero.text(mut v,"title",s.catalog.text(group.title),t,hero.Text { size:heading_size, line_height:heading_pitch, face:ui.FACE_SEMIBOLD })
                     hero.text(mut v,"count",sk_count(s,group.skills.len()),t,hero.Text { size:note_size, line_height:note_pitch, muted:true })
                     if !group.managed && !group.subtitle.is_empty() {
-                        skill_summary_line(mut v,"subtitle",group.subtitle,note_size,note_pitch,ui.FACE_REGULAR,t.muted)
+                        skill_summary_line(mut v,"subtitle",group.subtitle,note_size,note_pitch,ui.FACE_REGULAR,t.muted,.Right)
                     }
                 }
                 let surface = ui.Style {
@@ -194,21 +196,13 @@ pub fn skill_page_content(s:Model, mut v:ui.View<Msg>, width:f32) {
         }
         let scope_skills = p.scope_skills()
         if !p.loading && scope_skills.is_empty() {
-            let frame = ui.Style { radius:8.0, border:.Some(hero.ink(hero.core.with_alpha(t.foreground,0.09))), border_w:1.0 }
-            v.col("empty", ui.Box { align:.Center, justify:.Center, gap:6.0, pad:ui.Insets.xy(16.0,32.0), style:v.style(frame), w:.Fill }) { mut v =>
-                v.row("visual", ui.Box {align:.Center,justify:.Center,pad:ui.Insets {bottom:4.0}}) { mut v =>
-                    draw_icon(mut v,"icon",.Box,24.0,t.muted,"")
-                }
-                hero.text(mut v,"title",s.catalog.text("No skills found"),t,hero.Text { size:lead_size, line_height:lead_pitch, face:ui.FACE_MEDIUM, align:.Center })
-                hero.text(mut v,"hint",s.catalog.text("Add a skill to .agents/skills or .poracode/skills, or import one from another provider."),t,
-                    hero.Text { size:note_size, line_height:note_pitch, muted:true, width:.Fixed(std.f32.max(1.0,std.f32.min(width-32.0,448.0))), align:.Center })
-            }
+            empty_state(s,mut v,"empty",EmptyState {icon:.Some(.Box),framed:true},width,
+                s.catalog.text("No skills found"),
+                s.catalog.text("Add a skill to .agents/skills or .poracode/skills, or import one from another provider."))
         }
         if !p.loading && !scope_skills.is_empty() && p.target_skills().is_empty() {
-            let frame = ui.Style { radius:8.0, border:.Some(hero.ink(hero.core.with_alpha(t.foreground,0.09))), border_w:1.0 }
-            v.col("nomatch", ui.Box { align:.Center, justify:.Center, pad:ui.Insets.xy(16.0,32.0), style:v.style(frame), w:.Fill }) { mut v =>
-                hero.text(mut v,"title",s.catalog.text("No skills match your search and filter."),t,hero.Text { size:lead_size, line_height:lead_pitch, face:ui.FACE_MEDIUM, align:.Center })
-            }
+            empty_state(s,mut v,"nomatch",EmptyState {framed:true,body:true},width,
+                s.catalog.text("No skills match your search and filter."))
         }
         }
     }

@@ -1,18 +1,48 @@
 namespace ui_app
 
+fn pr_label_chip(mut v: ui.View<Msg>, t: hero.theme.Theme, base: hero.core.RgbaColor, label: protocol.Label, small_chip: bool) {
+    let raw = if label.color.starts_with("#") { label.color.clone() } else { "#${label.color}" }
+    let has_color = !label.color.is_empty() && protocol.hex_color(raw)
+    let h: f32 = if small_chip { 16.0 } else { 20.0 }
+    let size: f32 = if small_chip { 10.0 } else { 11.0 }
+    let paint = css_swatch(t)
+    let dot = if has_color { rgb_color(protocol.rgb(raw)) } else { t.muted }
+    let bg = if has_color { control_tint(base, dot, 0.18) } else { t.default }
+    let border = if has_color { control_tint(base, dot, 0.55) } else { css_over(base, hero.core.rgba32(paint.hairline)) }
+    let ink = if has_color { t.foreground } else { t.muted }
+    v.row("chip", ui.Box {
+        w: .Hug, h: .Fixed(h), align: .Center, gap: 4.0, pad: ui.Insets.xy(6.0, 0.0)
+        style: v.style(ui.Style { bg: .Some(hero.ink(bg)), border: .Some(hero.ink(border)), border_w: 1.0, radius: h * 0.5 })
+    }) { mut v =>
+        if has_color {
+            v.col("dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: v.style(ui.Style { bg: .Some(hero.ink(dot)), radius: 3.0 }) }) { mut _v => }
+        }
+        hero.text(mut v, "name", label.name, t, hero.Text { size, color: .Some(ink), face: ui.FACE_MEDIUM })
+    }
+}
+
 priv fn pr_row(s: Model, mut v: ui.View<Msg>, entry: protocol.PrEntry, index: u64, selected: bool,
     show_repo: bool, stack: Option<protocol.StackPosition>, small: bool, t: hero.theme.Theme) {
     let pr = entry.summary.pr
     let key = protocol.entry_key(entry)
     let facts = protocol.merge_facts(pr)
     let queued = pr.is_in_merge_queue && pr.state == "open"
+    let has_stack = stack is .Some(value) && value.size > 1
+    let has_pills = queued || has_stack || !entry.summary.labels.is_empty()
     let tone = protocol.pr_status_tone(facts, queued)
     let status = protocol.pr_status_label(protocol.pr_status_phrase(facts, queued))
-    let height: f32 = if small { 66.0 } else { 56.0 }
-    let bg: ui.Color = if selected { hero.ink(t.default) } else { ui.Color.clear() }
+    let height: f32 = if small { if has_pills { 72.0 } else { 56.0 } } else { 56.0 }
+    let paint = s.appearance_ui.css.view().paint
+    let metrics = s.appearance_ui.css.view().metrics
+    let row_bg = if small {
+        if selected { css_over(t.surface, hero.core.rgba32(paint.row_active)) } else { t.surface }
+    } else if selected { t.default } else { t.background }
+    let bg: ui.Color = if small || selected { hero.ink(row_bg) } else { ui.Color.clear() }
+    let border: Option<ui.Color> = if small { .Some(hero.ink(css_over(row_bg, hero.core.rgba32(paint.hairline_soft)))) } else { .None }
     let style = ui.Style {
-        bg: .Some(bg), color: .Some(ui.Color.clear()), hover_bg: .Some(hero.ink(t.default))
-        pressed_bg: .Some(hero.ink(t.default)), pad: ui.Insets.zero(), radius: 6.0
+        bg: .Some(bg), border, border_w: if small { 1.0 } else { 0.0 }
+        color: .Some(ui.Color.clear()), hover_bg: .Some(hero.ink(t.default))
+        pressed_bg: .Some(hero.ink(t.default)), pad: ui.Insets.zero(), radius: if small { metrics.card_radius } else { 6.0 }
     }
     v.stack_at("row", index, ui.Box { h: .Fixed(height) }) { mut v =>
         v.button_box("open", "#${pr.number} ${pr.title}", .Fill, .Fill, v.style(style), Msg.PullRequests(.Select { key: key.clone() }))
@@ -31,12 +61,17 @@ priv fn pr_row(s: Model, mut v: ui.View<Msg>, entry: protocol.PrEntry, index: u6
                     }))
                     hero.text(mut v, "age", state.relative_time(pr.updated_at,s.connection.wall_ms), t, hero.Text { size: 10.0, muted: true })
                 }
-                v.row("second", ui.Box { h: .Fixed(18.0), align: .Center, gap: 5.0 }) { mut v =>
+                v.row("second", ui.Box { h: .Fixed(18.0), align: .Center, gap: 4.0 }) { mut v =>
+                    let dot_color = hero.core.with_alpha(t.muted, 0.5)
                     if entry.summary.author is .Some(author) {
                         hero.text(mut v, "author", author.login, t, hero.Text { size: 10.5, muted: true })
+                        hero.text(mut v, "sep-author", "·", t, hero.Text { size: 10.5, color: .Some(dot_color) })
                     }
                     hero.text(mut v, "number", "#${pr.number}", t, hero.Text { size: 10.5, muted: true })
-                    if show_repo { hero.text(mut v, "repo", entry.summary.repository, t, hero.Text { size: 10.5, muted: true }) }
+                    if show_repo {
+                        hero.text(mut v, "sep-repo", "·", t, hero.Text { size: 10.5, color: .Some(dot_color) })
+                        hero.text(mut v, "repo", entry.summary.repository, t, hero.Text { size: 10.5, muted: true })
+                    }
                     v.spacer("grow", .Fill, .Hug)
                     hero.text(mut v, "adds", "+${entry.summary.additions}", t, hero.Text { size: 10.5, color: .Some(t.success), face: ui.FACE_MEDIUM })
                     hero.text(mut v, "dels", "−${entry.summary.deletions}", t, hero.Text { size: 10.5, color: .Some(t.danger), face: ui.FACE_MEDIUM })
@@ -51,19 +86,38 @@ priv fn pr_row(s: Model, mut v: ui.View<Msg>, entry: protocol.PrEntry, index: u6
                         draw_icon(mut v, "requested", .Eye, 13.0, t.accent, s.catalog.text("Your review is requested"))
                     }
                 }
-                if (pr.is_in_merge_queue && pr.state == "open") || (stack is .Some(value) && value.size > 1) || !entry.summary.labels.is_empty() {
+                if has_pills {
                     v.row("pills", ui.Box { h: .Fixed(17.0), align: .Center, gap: 4.0 }) { mut v =>
-                        if pr.is_in_merge_queue && pr.state == "open" {
-                            let queued = if pr.merge_queue is .Some(queue) && queue.position is .Some(position) && position > 0 {
+                        if queued {
+                            let label_text = if pr.merge_queue is .Some(queue) && queue.position is .Some(position) && position > 0 {
                                 "Queued #$position"
                             } else { s.catalog.text("Queued").to_owned() }
-                            hero.text(mut v, "queued", queued, t, hero.Text { size: 10.0, color: .Some(t.warning), face: ui.FACE_MEDIUM })
+                            v.row("queued", ui.Box {
+                                w: .Hug, h: .Fixed(16.0), align: .Center, pad: ui.Insets.xy(6.0, 0.0)
+                                style: v.style(ui.Style {
+                                    bg: .Some(hero.ink(control_tint(row_bg, t.warning, 0.12)))
+                                    border: .Some(hero.ink(control_tint(row_bg, t.warning, 0.25))), border_w: 1.0, radius: 8.0
+                                })
+                            }) { mut v =>
+                                hero.text(mut v, "label", label_text, t, hero.Text { size: 10.0, color: .Some(t.warning), face: ui.FACE_MEDIUM })
+                            }
                         }
                         if stack is .Some(value) && value.size > 1 {
-                            hero.text(mut v, "stack", "Stack ${value.position}/${value.size}", t, hero.Text { size: 10.0, muted: true, face: ui.FACE_MONO })
+                            v.row("stack", ui.Box {
+                                w: .Hug, h: .Fixed(16.0), align: .Center, gap: 3.0, pad: ui.Insets.xy(6.0, 0.0)
+                                style: v.style(ui.Style {
+                                    bg: .Some(hero.ink(control_tint(row_bg, t.foreground, 0.04)))
+                                    border: .Some(hero.ink(css_over(row_bg, hero.core.rgba32(paint.hairline_soft)))), border_w: 1.0, radius: 8.0
+                                })
+                            }) { mut v =>
+                                draw_icon(mut v, "icon", .Layers, 10.0, t.muted, "")
+                                hero.text(mut v, "label", "Stack ${value.position}/${value.size}", t, hero.Text { size: 10.0, muted: true, face: ui.FACE_MONO })
+                            }
                         }
-                        for label in entry.summary.labels {
-                            hero.text(mut v, "label", label.name, t, hero.Text { size: 10.0, muted: true })
+                        for i in 0..entry.summary.labels.len() {
+                            v.row_ix(i, ui.Box { w: .Hug }) { mut v =>
+                                pr_label_chip(mut v, t, row_bg, entry.summary.labels[i], true)
+                            }
                         }
                     }
                 }

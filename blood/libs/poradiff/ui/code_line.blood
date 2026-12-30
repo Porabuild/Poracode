@@ -51,11 +51,12 @@ fn colors(t:hero.theme.Theme,kind:poradiff.LineKind,selected:bool) -> Colors {
     let minus=kind==.Delete
     let diff=plus || minus
     let tint=if plus {t.success} else if minus {t.danger} else {t.muted}
+    let dark=t.is_dark()
     let base=if selected {hero.core.mix_oklab(t.surface,t.accent,0.19)} else {t.surface}
-    let ink=if diff {hero.core.mix_oklab(base,tint,if t.is_dark() {0.075} else {0.12})} else {base}
+    let ink=if diff {hero.core.mix_oklab(base,tint,if dark {0.13} else {0.15})} else {base}
     Colors {
-        background:ink,highlight:hero.core.mix_oklab(ink,tint,0.32)
-        rail:if diff {hero.core.mix_oklab(base,tint,0.22)} else {base}
+        background:ink,highlight:hero.core.mix_oklab(ink,tint,if dark {0.28} else {0.24})
+        rail:if diff {hero.core.mix_oklab(base,tint,if dark {0.32} else {0.35})} else {base}
         sign:t.foreground
     }
 }

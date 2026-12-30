@@ -4,10 +4,11 @@ priv fn server_page_import_modal(s: Model, mut v: ui.View<Msg>) {
     let p = s.server_page
     let imp = p.import
     let t = page_theme(s)
-    let width=std.f32.min(672.0,std.f32.max(1.0,v.width()-40.0))
-    let body_height=std.f32.max(56.0,std.f32.min(288.0,v.height()-(if width<544.0 {288.0} else {222.0})))
-    modal(s, mut v, "server-page-import", "", t,
-        hero.Panel {width,padding:20.0,gap:12.0,close_button:false}, .ServerPage(.ImportCancel)) { mut v =>
+    let width=std.f32.min(680.0,std.f32.max(1.0,v.width()-40.0))
+    let chrome:f32=if width<544.0 {288.0} else {222.0}
+    let body_height=std.f32.max(56.0,std.f32.min(288.0,v.height()-chrome))
+    modal(s, mut v, "server-page-import", s.catalog.text("Import external agent MCP servers"), t,
+        hero.Panel {width,padding:20.0,gap:12.0,close_button:true}, .ServerPage(.ImportCancel)) { mut v =>
         server_import_scope(s,mut v,t)
         if imp.status == "loading" || imp.status == "idle" {
             hero.text(mut v, "scanning", s.catalog.text("Scanning provider configurations…"), t, hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })

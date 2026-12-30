@@ -15,7 +15,7 @@ test "General places all settings shortcuts after the default actions and change
     model.open_options("general",true)
     let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
     h.redraw()
-    let trigger="surface/settings/detail/page/pin-control/count/action"
+    let trigger="surface/settings/detail/page/workspace-interface/rows/pin-control/count/action"
     assert h.speak(trigger).contains("Sidebar shortcuts") && h.model.links.count.starts_with("2 / ")
     h.model.track_controls(h.scene)
     assert h.click(trigger)
@@ -56,7 +56,7 @@ test "keyboard reorder keeps the pinned settings row focused while an unavailabl
     let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
     h.redraw()
     h.model.track_controls(h.scene)
-    assert h.click("surface/settings/detail/page/pin-control/count/action")
+    assert h.click("surface/settings/detail/page/workspace-interface/rows/pin-control/count/action")
     h.redraw()
     let _=h.settle(120)
     h.redraw()
@@ -91,7 +91,7 @@ test "show all and hide all stay inside the same selector, bounded to the phone 
     let h=hero.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
     h.redraw()
     h.model.track_controls(h.scene)
-    assert h.click("surface/settings/detail/page/pin-control/count/action")
+    assert h.click("surface/settings/detail/page/workspace-interface/rows/pin-control/count/action")
     h.redraw()
     let _=h.settle(120)
     h.redraw()

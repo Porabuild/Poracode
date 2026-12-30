@@ -48,11 +48,20 @@ priv fn list_head(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: boo
 }
 
 priv fn search_box(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool) {
-    let hint = s.catalog.text("Search or paste a pull request link")
-    let input_theme=hero.theme.Theme {
-        field:if small {t.field} else {t.surface},field_border_width:0.0,field_radius:4.0,..t
+    let _ = small
+    let label = s.catalog.text("Search or paste a pull request link")
+    let hint = s.catalog.text("Search or paste a PR link")
+    app_search(s,mut v,"search",label,s.pullreq.view().query,t,hero.Input {size:.Sm},hint) {move edit=>.QueryField {field:.PullRequests,edit:move edit}}
+    let search_id = v.scope_id().child("search")
+    if t.field_border_width > 0.0 && v.decl.find(search_id) is .Some(index) {
+        let i = index.to_u64()
+        let base = control_ground(mut v, t.background)
+        let field = css_over(base, t.field)
+        let style = v.decl.styles[v.decl.style[i].to_u64()]
+        style.border = .Some(hero.ink(css_over(field, t.field_border)))
+        style.border_w = t.field_border_width
+        v.decl.style[i] = v.decl.intern_style(index, style)
     }
-    app_search(s,mut v,"search",hint,s.pullreq.view().query,input_theme,hero.Input {size:.Sm},"") {move edit=>.QueryField {field:.PullRequests,edit:move edit}}
     v.key(.Enter,ui.Mods {},.PullRequests(.SubmitSearch))
 }
 
@@ -82,7 +91,7 @@ priv fn list_body(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: boo
             let collapsed = p.collapsed.contains(group_id)
             v.col_at("section", section_index, ui.Box { gap: 1.0 }) { mut v =>
                 let label = s.catalog.text(group_title)
-                let full = "$label (${group_entries.len()})"
+                let full = "$label ${group_entries.len()}"
                 action(mut v, "toggle", label, full, t, ActionStyle {
                     icon: .Some(if collapsed { .ChevronRight } else { .ChevronDown })
                     height: if small { 36.0 } else { 28.0 }, size: 11.0, glyph: 13.0, muted: true

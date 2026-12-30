@@ -6,7 +6,7 @@ namespace ui_app
 /// 18px circular context ring: track plus progress arc when a percentage is
 /// known. Tone thresholds match the renderer (>=90 danger, >=70 warning).
 pub fn context_ring_draw(s: Model, mut v: ui.View<Msg>, percent: Option<u64>) {
-    let t = s.theme
+    let t = page_theme(s)
     let tone = state.context_tone_for_percent(percent)
     let fraction = if percent is .Some(value) { value.to_f32() / 100.0 } else { 0.0 }
     v.canvas_static("ring", ui.Size { w: 18.0, h: 18.0 }) { mut ctx =>
@@ -16,7 +16,7 @@ pub fn context_ring_draw(s: Model, mut v: ui.View<Msg>, percent: Option<u64>) {
 }
 
 priv fn td_usage_ring_draw(s: Model, mut v: ui.View<Msg>, view: state.AgentUsageView) {
-    let t = s.theme
+    let t = page_theme(s)
     let has_windows = view.has_windows
     let highest = if view.ring_tone == "danger" { 100.0f32 } else if view.ring_tone == "warning" { 75.0f32 } else { 40.0f32 }
     v.canvas_static("ring", ui.Size { w: 18.0, h: 18.0 }) { mut ctx =>
@@ -50,7 +50,7 @@ priv fn td_copy_value_button(s: Model, mut v: ui.View<Msg>, owner: str, value: s
 }
 
 pub fn thread_info_section(s: Model, mut v: ui.View<Msg>, thread: state.Thread, project: Option<state.Project>, branch: str, from: u64) {
-    let t = s.theme
+    let t = page_theme(s)
     let expanded = s.thread_docks.is_expanded("info")
     let title = s.catalog.text("Thread info").to_owned()
     let collapse_label = s.catalog.text(if expanded { "Collapse thread info" } else { "Expand thread info" }).to_owned()
@@ -119,7 +119,7 @@ pub fn thread_info_section(s: Model, mut v: ui.View<Msg>, thread: state.Thread, 
 }
 
 pub fn context_window_section(s: Model, mut v: ui.View<Msg>, thread: state.Thread, from: u64) {
-    let t = s.theme
+    let t = page_theme(s)
     let expanded = s.thread_docks.is_expanded("context")
     let summary = s.dock_context_summary(thread)
     let title = s.catalog.text("Context window").to_owned()
@@ -197,7 +197,7 @@ pub fn context_window_section(s: Model, mut v: ui.View<Msg>, thread: state.Threa
 }
 
 pub fn agent_usage_section(s: Model, mut v: ui.View<Msg>, view: state.AgentUsageView, from: u64) {
-    let t = s.theme
+    let t = page_theme(s)
     let expanded = s.thread_docks.is_expanded("usage")
     let title = s.catalog.text("Usage").to_owned()
     let collapse_label = s.catalog.text(if expanded { "Collapse agent usage" } else { "Expand agent usage" }).to_owned()
@@ -311,7 +311,7 @@ pub fn usage_hover_popover(s: Model, mut v: ui.View<Msg>) {
     let .Some(thread) = s.dock_thread() else { return }
     let view = s.dock_usage_view(thread)
     if !view.visible || !view.has_windows { return }
-    let t = s.theme
+    let t = page_theme(s)
     let width = std.f32.min(v.width() - 16.0, 300.0)
     let height = std.f32.min(120.0 + view.windows.len().to_f32() * 46.0, v.height() - 16.0)
     let anchor = if s.thread_docks.usage_anchor_w > 0.0 {
@@ -345,7 +345,7 @@ priv fn td_tool_panel_title(s: Model, panel: str) -> str {
 }
 
 priv fn td_tool_panel_header(s: Model, mut v: ui.View<Msg>, title: str, compact_page: bool,width:f32) {
-    let t = s.theme
+    let t = page_theme(s)
     if compact_page {
         v.row("header", ui.Box {
             h: .Fixed(48.0), align: .Center, gap: 8.0
@@ -367,7 +367,7 @@ priv fn td_tool_panel_header(s: Model, mut v: ui.View<Msg>, title: str, compact_
 
 pub fn thread_info_panel_body(s: Model, mut v: ui.View<Msg>, width: f32) {
     let .Some(thread) = s.dock_thread() else {
-        hero.empty_state(mut v, "empty", s.theme, hero.EmptyState { title: s.catalog.text("No active tasks.").to_owned() }) { mut _v => () }
+        hero.empty_state(mut v, "empty", page_theme(s), hero.EmptyState { title: s.catalog.text("No active tasks.").to_owned() }) { mut _v => () }
         return
     }
     let project = s.dock_project()
@@ -378,7 +378,7 @@ pub fn thread_info_panel_body(s: Model, mut v: ui.View<Msg>, width: f32) {
         else { ui.Insets { left: 20.0, right: 20.0, top: 10.0, bottom: 10.0 } }
     v.scroll("body", ui.Box { h: .Fill, gap: if narrow { 8.0 } else { 10.0 }, pad: pad }) { mut v =>
         if visible.is_empty() {
-            hero.text(mut v, "empty", s.catalog.text("No active tasks."), s.theme, hero.Text { size: 12.0, muted: true, width: .Fill })
+            hero.text(mut v, "empty", s.catalog.text("No active tasks."), page_theme(s), hero.Text { size: 12.0, muted: true, width: .Fill })
         }
         for i in 0..visible.len() {
             let kind = visible[i]
@@ -399,7 +399,7 @@ pub fn thread_info_panel_body(s: Model, mut v: ui.View<Msg>, width: f32) {
 }
 
 pub fn thread_tool_panel(s: Model, mut v: ui.View<Msg>, width: f32) {
-    let t = s.theme
+    let t = page_theme(s)
     let compact_page = compact(s.surface, v.width())
     let panel = s.thread_docks.panel.clone()
     let title = td_tool_panel_title(s, panel)
@@ -436,7 +436,7 @@ pub fn thread_tool_panel_overlay(s: Model, mut v: ui.View<Msg>) {
 // Tool hover previews
 
 pub fn tool_preview_body(s: Model, mut v: ui.View<Msg>, tool: str, width: f32) {
-    let t = s.theme
+    let t = page_theme(s)
     match tool {
         "git" => {
             hero.text(mut v, "title", s.catalog.text("Git"), t, hero.Text { size: 12.0, line_height: 16.0, face: ui.FACE_SEMIBOLD, width: .Fill })

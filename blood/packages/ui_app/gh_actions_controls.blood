@@ -96,13 +96,14 @@ priv fn gh_ui_error_banner(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
     let message = s.gh_actions.load_error
     if message.is_empty() { return }
     let small=compact(s.surface,v.width())
-    let side=if small {11.2f32} else {24.0f32}
+    let side=if small {20.0f32} else {24.0f32}
+    let base=control_ground(mut v,t.background)
     v.col("notice",ui.Box {pad:ui.Insets {left:side,right:side,top:if small {8.0} else {12.0}}}) {mut v=>
         v.row("error-banner",ui.Box {
             h:.Hug,align:.Center,gap:12.0,pad:ui.Insets.xy(11.0,9.0)
             style:v.style(ui.Style {
-                bg:.Some(hero.ink(hero.core.with_alpha(t.danger,0.08))),radius:8.0,
-                border:.Some(hero.ink(hero.core.with_alpha(t.danger,0.28))),border_w:1.0
+                bg:.Some(hero.ink(control_tint(base,t.danger,0.08))),radius:8.0,
+                border:.Some(hero.ink(control_tint(base,t.danger,0.28))),border_w:1.0
             })
         }) {mut v=>
             hero.text(mut v,"message",message,t,hero.Text {

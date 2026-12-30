@@ -59,7 +59,8 @@ priv fn server_page_editor_modal(s: Model, mut v: ui.View<Msg>) {
             hero.text(mut v, "scope-label", s.catalog.text("Scope"), t, hero.Text { size: 12.0, line_height: 16.0, muted: true })
             let scope_name = if editor.target_scope.is_empty() { s.catalog.text("Global").to_owned() }
                 else { state.ServerPage.project_label(s.connection, editor.target_scope.clone()) }
-            server_page_pill_button(mut v, "scope-trigger", s.catalog.text("Scope"), scope_name,t,compact(s.surface,v.width()),false,.ServerPage(.EditorScopeMenu))
+            let is_compact = compact(s.surface, v.width())
+            server_page_pill_button(s, mut v, "scope-trigger", s.catalog.text("Scope"), scope_name,t,is_compact,false,.ServerPage(.EditorScopeMenu))
         }
         if editor.scope_open {
             v.col("scope-menu", ui.Box { gap: 2.0 }) { mut v =>

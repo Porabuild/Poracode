@@ -87,9 +87,9 @@ fn composer_sheet_insets(m:protocol.ThemeMetrics) -> (f32,f32) {
     (top+m.sheet_list_after+m.sheet_row_gap,top-head)
 }
 
-fn dialog_theme(s:Model,t:hero.theme.Theme) -> hero.theme.Theme {
+fn dialog_theme(s:Model,t:hero.theme.Theme,keep_overlay:bool=false) -> hero.theme.Theme {
     let p=s.appearance_ui.css.view().paint
-    let overlay=s.theme.overlay
+    let overlay=if keep_overlay {t.overlay} else {s.theme.overlay}
     let muted=hero.core.rgba32(p.modal_muted)
     hero.theme.Theme {
         overlay,overlay_hairline:overlay,muted,default_foreground:muted
@@ -224,7 +224,7 @@ fn dialog_input_theme(s:Model,t:hero.theme.Theme) -> hero.theme.Theme {
     let colors=dialog_theme(s,t)
     let m=s.appearance_ui.css.view().metrics
     let fill=css_over(colors.overlay,s.theme.field)
-    hero.theme.Theme {field:fill,field_border_width:m.input_border,field_radius:m.field_radius,field_placeholder:colors.muted,..colors}
+    hero.theme.Theme {field:fill,field_border_width:m.input_border,field_radius:m.field_radius,field_placeholder:s.theme.field_placeholder,..colors}
 }
 
 /// Match the dialog's 16-point label line and six-point field gap,

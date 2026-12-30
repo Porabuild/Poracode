@@ -17,13 +17,29 @@ fn automation_section_tabs(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
     let rows=s.automations.tabs
     let selected=if s.automations.data.view().section=="results" {1u64} else {0u64}
     let small=compact(s.surface,v.width())
+    let base=control_ground(mut v,t.background)
     let theme=hero.theme.Theme {
-        default:if small {t.field} else {t.surface}
+        default:css_over(base,t.field),segment:t.segment
         segment_foreground:t.foreground,font_xs:if small {14.0} else {12.0},..t
     }
     hero.tabs(mut v,"sections",rows.view_of(),selected,theme,hero.Tabs {size:.Sm}) {target=>
         .Automations(.Section {section:rows[target.index].key.clone()})
     }
+}
+
+priv fn style_automation_split(s:Model,mut v:ui.View<Msg>,key:str,t:hero.theme.Theme,disabled:bool) {
+    let id=v.scope_id().child(key).child("action")
+    let .Some(index)=v.decl.find(id) else {return}
+    let i=index.to_u64()
+    let base=control_ground(mut v,t.background)
+    let p=s.appearance_ui.css.view().paint
+    let fill=css_over(base,hero.core.rgba32(p.button_bg))
+    let bg=if disabled {control_tint(base,fill,t.disabled_opacity.to_f64())} else {fill}
+    let style=v.decl.styles[v.decl.style[i].to_u64()]
+    style.bg=.Some(hero.ink(bg))
+    style.hover_bg=.Some(hero.ink(if disabled {bg} else {css_over(base,hero.core.rgba32(p.button_bg_hover))}))
+    style.pressed_bg=.Some(hero.ink(if disabled {bg} else {css_over(base,hero.core.rgba32(p.button_bg_pressed))}))
+    v.decl.style[i]=v.decl.intern_style(index,style)
 }
 
 fn automation_list_header(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool) {
@@ -35,10 +51,21 @@ fn automation_list_header(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, sm
             if !small || !s.automations.machine_toolbar {
                 let disabled=!s.automations.has_agent && !data.supports_options
                 let style=ActionStyle {height:32.0,size:12.0,active:true,disabled,center:true,radius:5.0}
+                let base=control_ground(mut v,t.background)
+                let fill=css_over(base,hero.core.rgba32(s.appearance_ui.css.view().paint.button_bg))
+                let split_bg=if disabled {control_tint(base,fill,t.disabled_opacity.to_f64())} else {fill}
                 automation_action_button(mut v,"new",s.catalog.text("New automation"),s.catalog.text("New"),t,
                     ActionStyle {icon:.Some(.Plus),width:73.5,inset:11.0,gap:5.0,center:false,..style},.New)
+                style_automation_split(s,mut v,"new",t,disabled)
+                v.col("divider",ui.Box {w:.Fixed(1.0),h:.Fixed(32.0),align:.Center,justify:.Center,
+                    style:v.style(ui.Style {bg:.Some(hero.ink(split_bg))})}) {mut v=>
+                    v.decorative()
+                    v.rect("line",ui.Box {w:.Fixed(1.0),h:.Fixed(18.0),
+                        style:v.style(ui.Style {bg:.Some(hero.ink(css_over(split_bg,t.border)))})})
+                }
                 automation_action_button(mut v,"more",s.catalog.text("More creation options"),"",t,
                     ActionStyle {icon:.Some(.ChevronDown),width:32.0,glyph:14.0,label:false,..style},.PickOpen {field:"create"})
+                style_automation_split(s,mut v,"more",t,disabled)
             }
         }
         if !small && s.surface==.Browser && s.automations.machine_toolbar {

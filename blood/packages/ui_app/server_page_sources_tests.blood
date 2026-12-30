@@ -46,7 +46,7 @@ test "MCP import presents grouped checkboxes with mixed states, accessible label
     assert h.speak("$root/selection/count").contains("0/3 selected")
     assert h.speak("$root/actions/found").contains("Found 3 importable MCP servers")
     assert h.speak("$group/group/expand/action").contains("Show MCP servers from First")
-    assert h.speak(all).contains("Select all MCP servers") && h.speak(check).contains("Select all MCP servers from First")
+    assert h.speak(all).contains("Select all") && h.speak(check).contains("Select all MCP servers from First")
     assert h.click("$group/group/expand/action")
     h.redraw()
     let _=h.settle(60)

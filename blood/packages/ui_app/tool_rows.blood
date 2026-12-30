@@ -151,6 +151,13 @@ pub fn tool_row(s: Model, mut v: ui.View<Msg>, index: u64, item: state.Item, too
     v.col("tool", ui.Box { pad: ui.Insets { left } }) { mut v =>
         if tool.workflow().is_some() && feed_of(index) == FEED_MAIN {
             call_line(s, mut v, "header", row, shape, .Some(.Workflow(.Show { index, revision })))
+            if !row.running {
+                if tool.advice(5) is .Some(res) && res.body is .Some(body) {
+                    display_blocks(s, mut v, index, tool, body)
+                } else {
+                    full_text(mut v, "result", item.body(), false, page_theme(s))
+                }
+            }
             return
         }
         call_line(s, mut v, "header", row, shape, if row.body { .Some(.ExpandTool { position: index, revision }) } else { .None })

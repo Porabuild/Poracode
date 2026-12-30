@@ -64,7 +64,7 @@ priv fn gh_ui_mobile_workflows(s: Model, mut v: ui.View<Msg>, t: hero.theme.Them
                     utility_loader(s, mut v, "loader", s.catalog.text("Loading workflows"), t)
                 }
             } else if a.workflows.is_empty() {
-                v.col("empty-area",ui.Box { h:.Fixed(240.0) }) {mut v=>
+                v.col("empty-area",ui.Box { h:.Fill }) {mut v=>
                     gh_ui_empty(mut v,"empty",.FileCode,s.catalog.text("No active workflows found."),"",t)
                 }
             } else {
@@ -117,6 +117,21 @@ priv fn gh_ui_mobile_workflows(s: Model, mut v: ui.View<Msg>, t: hero.theme.Them
                     icon:.Some(.FolderOpen),trailing:.Some(.ChevronUp),height:44.0,size:14.0,glyph:16.0,
                     inset:16.0,gap:8.0,muted_icon:true,radius:22.0,active:true
                 },Msg.GitHubActions(.ToggleProjectPicker {open:true}))
+                let project_id = v.scope_id().child("project").child("action")
+                if v.decl.find(project_id) is .Some(index) {
+                    let i = index.to_u64()
+                    let glass = utility_glass(t)
+                    let style = v.decl.styles[v.decl.style[i].to_u64()]
+                    style.bg = glass.bg
+                    style.hover_bg = glass.hover_bg
+                    style.pressed_bg = glass.pressed_bg
+                    style.border = glass.border
+                    style.border_w = glass.border_w
+                    style.shadow_blur = glass.shadow_blur
+                    style.shadow_dy = glass.shadow_dy
+                    style.shadow_alpha = glass.shadow_alpha
+                    v.decl.style[i] = v.decl.intern_style(index, style)
+                }
                 gh_ui_host(s,mut v,t,true)
             }
         }

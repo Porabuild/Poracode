@@ -14,9 +14,11 @@ priv fn control_height_at(mut v:ui.View<Msg>,id:ui.Id,height:f32) {
 priv fn field_surface(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,font:f32) -> hero.theme.Theme {
     let m=s.appearance_ui.css.view().metrics
     let base=control_ground(mut v,t.background)
-    let field=css_over(base,t.field)
+    let clear=t.field.a<=0.0
+    let field=if clear {t.field} else {css_over(base,t.field)}
+    let border_base=if clear {base} else {field}
     hero.theme.Theme {
-        font_sm:font,surface:base,field,field_border:css_over(field,t.field_border),
+        font_sm:font,surface:base,field,field_border:css_over(border_base,t.field_border),
         field_border_width:m.input_border,..t
     }
 }
@@ -40,13 +42,15 @@ priv fn field_material(s:Model,mut v:ui.View<Msg>,id:ui.Id,t:hero.theme.Theme,sp
     if spec.clearable {style.transition=.Snap}
     if !spec.invalid {
         let fill=if spec.secondary {css_over(t.surface,t.fill)} else {t.field}
-        style.bg=.Some(hero.ink(fill))
+        let clear=fill.a<=0.0
+        let edge_base=if clear {t.surface} else {fill}
+        style.bg=.Some(if clear {ui.Color.clear()} else {hero.ink(fill)})
         style.hover_bg=style.bg
         style.pressed_bg=style.bg
-        let edge=if plain || spec.disabled {fill} else {css_over(fill,hero.core.rgba32(p.field_edge_hover))}
-        style.border=.Some(hero.ink(fill))
-        style.hover_border=.Some(hero.ink(edge))
-        style.pressed_border=.Some(hero.ink(if spec.disabled || plain {fill} else {css_over(fill,t.focus)}))
+        let edge=if plain || spec.disabled {edge_base} else {css_over(edge_base,hero.core.rgba32(p.field_edge_hover))}
+        style.border=.Some(if clear {ui.Color.clear()} else {hero.ink(fill)})
+        style.hover_border=.Some(if clear && (plain || spec.disabled) {ui.Color.clear()} else {hero.ink(edge)})
+        style.pressed_border=.Some(if clear && (plain || spec.disabled) {ui.Color.clear()} else {hero.ink(if spec.disabled || plain {edge_base} else {css_over(edge_base,t.focus)})})
         style.border_w=if plain {0.0} else {m.card_border}
         style.focus_for=ui.Id.none()
     }
@@ -186,10 +190,10 @@ pub fn app_search(s:Model,mut v:ui.View<Msg>,key:str,label:str,value:str,t:hero.
     let h=if spec.size!=.Md {input_height(s,width,spec.size)}
         else {m.search_height}
     let ft=field_surface(s,mut v,t,font.size)
-    let placeholder=css_over(ft.field,hero.core.rgba32(p.search_placeholder))
+    let placeholder=css_over(ft.field,t.field_placeholder)
     let base=v.scope_id().child(key)
     let id=base.child("search-input").child("edit")
-    let root=ui.Style {bg:.Some(hero.ink(ft.field)),radius:ft.field_radius}
+    let root=ui.Style {bg:.Some(if ft.field.a<=0.0 {ui.Color.clear()} else {hero.ink(ft.field)}),radius:ft.field_radius}
     v.row(key,ui.Box {w:spec.width,h:.Fixed(h),align:.Center,style:v.style(root)}) {mut v=>
         v.row("leading",ui.Box {w:.Fixed(m.search_leading),h:.Fill,align:.Center,justify:.End,
             pad:ui.Insets {left:m.search_icon_start}}) {mut v=>

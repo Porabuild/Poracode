@@ -38,11 +38,31 @@ pub fn Model.edit_sidebar(mut s:Model,event:SidebarEdit,mut cmds:ui.Cmds<Msg>) {
     }
 }
 
-pub fn pin_trigger(s:Model,mut v:ui.View<Msg>) {
+pub fn pin_trigger(s:Model,mut v:ui.View<Msg>,grouped:bool=false) {
+    let t=page_theme(s)
+    let p=s.appearance_ui.css.view().paint
+    let base=if grouped {t.surface} else {t.background}
+    let btn_t=hero.theme.Theme {
+        default:css_over(base,hero.core.rgba32(p.button_bg))
+        default_hover:.Some(css_over(base,hero.core.rgba32(p.button_bg_hover)))
+        surface_secondary:css_over(base,hero.core.rgba32(p.button_bg_pressed))
+        ..t
+    }
+    let phone=compact(s.surface,v.width())
     let title=s.catalog.text("Sidebar shortcuts")
-    v.row("pin-control",ui.Box {h:.Fixed(38.0),gap:12.0,align:.Center}) {mut v=>
-        hero.text(mut v,"label",title,s.theme,hero.Text {size:14.0,face:ui.FACE_MEDIUM,width:.Fill})
-        action(mut v,"count",title,s.links.count,s.theme,ActionStyle {
+    let pad=if grouped {row_padding(s,phone)} else {ui.Insets.zero()}
+    let box=if grouped {ui.Box {gap:if phone {12.0} else {16.0},align:.Center,pad}}
+        else {ui.Box {h:.Fixed(38.0),gap:12.0,align:.Center}}
+    v.row("pin-control",box) {mut v=>
+        if grouped {
+            v.col("text",ui.Box {gap:2.0,w:.Fill}) {mut v=>
+                row_title(s,mut v,"label",title,phone)
+                row_desc(s,mut v,"description",s.catalog.text("Choose which shortcuts appear in the sidebar footer."),phone)
+            }
+        } else {
+            hero.text(mut v,"label",title,t,hero.Text {size:14.0,face:ui.FACE_MEDIUM,width:.Fill})
+        }
+        action(mut v,"count",title,s.links.count,btn_t,ActionStyle {
             height:32.0,width:76.0,center:true,active:true,size:12.0
         },.Pins(.Open))
     }

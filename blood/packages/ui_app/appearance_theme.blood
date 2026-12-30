@@ -358,8 +358,10 @@ fn drawer_theme(s:Model) -> hero.theme.Theme {
 }
 
 fn right_panel_theme(s:Model) -> hero.theme.Theme {
-    let panel=hero.core.rgba32(s.appearance_ui.css.view().paint.right_panel)
-    hero.theme.Theme {overlay:panel,..page_theme(s)}
+    let p=s.appearance_ui.css.view().paint
+    let panel=hero.core.rgba32(p.right_panel)
+    let border=css_over(panel,hero.core.rgba32(p.right_panel_border))
+    hero.theme.Theme {overlay:panel,border,..page_theme(s)}
 }
 
 /// Floating sheets have their own surface. All transparent row paints,

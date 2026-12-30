@@ -67,9 +67,9 @@ priv fn server_import_scope(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
     let p=s.server_page
     let imp=p.import
     let source=server_source_name(s)
-    let available_width=std.f32.clamp(v.width()-288.0,72.0,196.0)
+    let available_width=std.f32.clamp(v.width()-88.0,72.0,196.0)
     let natural=std.f32.max(82.0,v.measure_text(source,ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM})+44.0)
-    modal_toolbar(s,mut v,"scope",s.catalog.text("Import external agent MCP servers"),t,.ServerPage(.ImportCancel)) {mut v=>
+    v.row("scope",ui.Box {align:.Center,justify:.End,gap:8.0}) {mut v=>
         action(mut v,"source",s.catalog.text("MCP server source scope"),source,t,ActionStyle {
             height:32.0,width:std.f32.min(available_width,natural),size:12.0,muted:true,
             trailing:.Some(.ChevronDown),disabled:imp.busy
@@ -86,9 +86,8 @@ priv fn server_import_scope(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
     let all=available>0 && selected==available
     let amount=state.profile_render(s.catalog,"{0}/{1} selected",[("0","$selected"),("1","$available")])
     v.row("selection",ui.Box {gap:12.0,align:.Center,pad:ui.Insets.xy(4.0,0.0)}) {mut v=>
-        app_checkbox(s,mut v,"select-all",s.catalog.text("Select all MCP servers"),all,t,
-            hero.Choice {compact:true,mixed:selected>0 && !all,disabled:imp.busy || available==0},.ServerPage(.ImportAll {select:!all}))
-        hero.text(mut v,"label",s.catalog.text("Select all"),t,hero.Text {size:14.0,face:ui.FACE_MEDIUM,line_height:20.0})
+        app_checkbox(s,mut v,"select-all",s.catalog.text("Select all"),all,t,
+            hero.Choice {compact:false,mixed:selected>0 && !all,disabled:imp.busy || available==0},.ServerPage(.ImportAll {select:!all}))
         hero.text(mut v,"count",amount,t,hero.Text {size:12.0,muted:true,width:.Fill,align:.Right})
     }
 }

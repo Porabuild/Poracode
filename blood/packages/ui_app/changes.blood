@@ -8,7 +8,7 @@ pub fn panel_width(s: Model, width: f32, sidebar: f32) -> f32 {
         return 520.0
     }
     if !s.thread_docks.panel.is_empty() || s.side_chat_open() {
-        if body-480.0<360.0 {return 0.0}
+        if body-480.0<540.0 {return 0.0}
         return 480.0
     }
     if !s.git.visible && !s.ports.open {return 0.0}
@@ -41,7 +41,7 @@ priv fn file_row(s: Model, mut v: ui.View<Msg>, file: protocol.FileChange, slot:
     let blocked = s.git.repo.loading
     v.row("bar", ui.Box { h: .Fixed(28.0), align: .Center, gap: 4.0 }) { mut v =>
         panel_file(s,mut v,"file",file.path,t,file.path,file.status,file.counts,PanelFileStyle {
-            width:std.f32.max(1.0,width-56.0),selected:open,disabled:blocked
+            width:std.f32.max(1.0,width-56.0),selected:false,disabled:blocked
         },.Git(.Review(slot)))
         action(mut v,"edit",s.catalog.text("Open in editor"),"",t,ActionStyle {
             icon:.Some(.Pencil),height:24.0,width:24.0,glyph:14.0,center:true,label:false,inset:0.0,muted:true
@@ -92,7 +92,9 @@ pub fn git_panel(s: Model, mut v: ui.View<Msg>, width: f32) {
     let repo = git.repo
     let status = repo.snapshot.status
     let box = ui.Style { bg: .Some(hero.ink(t.overlay)), radius: 8.0 }
-    v.col("git", ui.Box { h: .Fill, w: .Fixed(width), pad: ui.Insets { left: 8.0, right: 8.0, bottom: 8.0 } }) { mut v =>
+    let edge = css_over(t.overlay, hero.core.rgba32(s.appearance_ui.css.view().paint.right_panel_border))
+    let sheet = ui.Style { bg: .Some(hero.ink(t.overlay)), radius: 10.0, border: .Some(hero.ink(edge)), border_w: 1.0 }
+    v.col("git", ui.Box { h: .Fill, w: .Fixed(width), pad: ui.Insets { left: 8.0, right: 8.0, bottom: 8.0 }, style: v.style(sheet) }) { mut v =>
         v.row("tabs", ui.Box { h: .Fixed(44.0), align: .Center, gap: 4.0 }) { mut v =>
             compact_action(mut v, "files", s.catalog.text("Files"), .FolderOpen, t, 28.0, .Git(.ChangeTab(true)))
             ports_tab(s,mut v,28.0)
@@ -124,8 +126,9 @@ pub fn git_panel(s: Model, mut v: ui.View<Msg>, width: f32) {
                 return
             }
             v.row("branch", ui.Box { h: .Fixed(28.0), align: .Center }) { mut v =>
-                action(mut v, "switch", s.catalog.text("Switch branch"), status.branch, t, ActionStyle {
-                    width: 174.0, height: 24.0, icon: .Some(.GitBranch), muted: true
+                let branch_pill = hero.theme.Theme { default: control_tint(t.overlay, t.foreground, 0.04), ..t }
+                action(mut v, "switch", s.catalog.text("Switch branch"), status.branch, branch_pill, ActionStyle {
+                    width: 174.0, height: 24.0, radius: 12.0, active: true, icon: .Some(.GitBranch), muted: true
                 }, .Git(.Show(.Branch)))
                 v.spacer("gap", .Fill, .Hug)
                 compact_action(mut v, "options", s.catalog.text("More branch options"), .Ellipsis, t, 24.0, .Git(.Show(.Options)))

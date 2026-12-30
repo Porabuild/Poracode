@@ -148,8 +148,9 @@ priv fn pv_toolbar(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, content_w
     let wrap=profile_tab_extent(s,mut v,tab_items.view_of())+8.0+profile_tab_extent(s,mut v,win_items.view_of())>content_w
     v.col("toolbar", ui.Box { w:.Fixed(content_w),gap:12.0,pad:ui.Insets {bottom:13.0} }) { mut v =>
         let tabs=if wrap {v.open_col("tabs",ui.Box {gap:8.0})} else {v.open_row("tabs",ui.Box {align:.Center,gap:8.0})}
-        profile_tabs(s,mut v,"views",tab_items.view_of(),s.profile.tab,t,.View)
-        profile_tabs(s,mut v,"range",win_items.view_of(),win_index,t,.Range)
+        let tabs_t=page_theme(s)
+        profile_tabs(s,mut v,"views",tab_items.view_of(),s.profile.tab,tabs_t,.View)
+        profile_tabs(s,mut v,"range",win_items.view_of(),win_index,tabs_t,.Range)
         if !narrow {
             pv_spacer_h(mut v,"space")
             pv_filters(s,mut v,t,narrow)

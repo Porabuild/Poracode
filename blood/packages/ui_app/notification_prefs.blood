@@ -122,7 +122,7 @@ priv fn np_info_alert(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, text: 
 priv fn np_permission_group(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, phone: bool,
     description: str, allow: bool) {
     v.col("permission-group", ui.Box {
-        gap: 1.0, pad: ui.Insets.all(1.0), style: v.style(scoped_surface(s, t))
+        gap: 1.0, style: v.style(scoped_surface(s, t))
     }) { mut v =>
         let title = s.catalog.text("System notifications")
         scoped_setting_row(s, mut v, "system-notifications", title, s.catalog.text(description), phone, false) { mut v =>
@@ -164,7 +164,7 @@ pub fn notification_prefs_content(s: Model, mut v: ui.View<Msg>, width: f32) {
                 }
             }
             v.col("group", ui.Box {
-                gap: 1.0, pad: ui.Insets.all(1.0), style: v.style(scoped_surface(s, t))
+                gap: 1.0, style: v.style(scoped_surface(s, t))
             }) { mut v =>
                 scoped_setting_row(s, mut v, "enable", s.catalog.text("Enable notifications"),
                     s.catalog.text("Alert when a thread status changes."), phone, false) { mut v =>
@@ -209,7 +209,7 @@ pub fn notification_prefs_content(s: Model, mut v: ui.View<Msg>, width: f32) {
                         }))
                 }
                 v.col("group", ui.Box {
-                    gap: 1.0, pad: ui.Insets.all(1.0), style: v.style(scoped_surface(s, t))
+                    gap: 1.0, style: v.style(scoped_surface(s, t))
                 }) { mut v =>
                     scoped_setting_row(s, mut v, "done", s.catalog.text("Done"),
                         s.catalog.text("Thread finished or waiting for your input."), phone, false) { mut v =>

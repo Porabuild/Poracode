@@ -157,7 +157,9 @@ priv fn choice_theme(s:Model,small:bool)->hero.theme.Theme {
         let surface=popover_theme(s,t)
         return hero.theme.Theme {default:control_tint(surface.overlay,t.foreground,0.06),..surface}
     }
-    hero.theme.Theme {default:css_over(t.overlay,hero.core.rgba32(s.appearance_ui.css.view().paint.row_active)),..t}
+    let p=s.appearance_ui.css.view().paint
+    let sheet=hero.core.rgba32(p.m_sheet_surface)
+    hero.theme.Theme {default:css_over(sheet,hero.core.rgba32(p.sheet_active)),..t}
 }
 
 /// Selected model rows use the stronger foreground wash on the parent
@@ -178,7 +180,12 @@ priv fn pick_models(s: Model, mut v: ui.View<Msg>, h: f32) {
     } else { true }
     let t=choice_theme(s,small)
     let selected_theme=selected_model_theme(t,small)
-    let field=hero.theme.Theme {field:if small {t.default} else {t.overlay},field_border_width:0.0,field_radius:8.0,..t}
+    let p=s.appearance_ui.css.view().paint
+    let sheet_fill=css_over(hero.core.rgba32(p.m_sheet_surface),hero.core.rgba32(p.field_background))
+    let field=hero.theme.Theme {
+        field:if small {sheet_fill} else {t.overlay},field_border_width:0.0,field_radius:8.0
+        field_placeholder:if small {hero.core.rgba32(p.overlay_muted)} else {t.muted},..t
+    }
     app_input(s,mut v, "query", s.catalog.text("Search models..."), s.composer.filter, field,
         hero.Input { size: if small { .Lg } else { .Sm }, icon: .Some(.Search), clearable: true }) { move text => .Search(move text) }
     v.scroll("choices", ui.Box {h:.Fixed(std.f32.max(1.0,h-52.0)),gap:0.0,pad:ui.Insets {top:if small {4.0} else {0.0}}}) { mut v =>

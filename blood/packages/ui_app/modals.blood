@@ -12,9 +12,8 @@ fn modal_tone(s:Model,mut v:ui.View<Msg>,key:str,title:view str,t:hero.theme.The
     modal_tone_desc(s,mut v,key,title,"",t,spec,tone,false,move dismiss,body)
 }
 
-fn modal_tone_desc(s:Model,mut v:ui.View<Msg>,key:str,title:view str,description:view str,t:hero.theme.Theme,
+priv fn modal_panel(s:Model,mut v:ui.View<Msg>,key:str,title:view str,description:view str,colors:hero.theme.Theme,
     spec:hero.Panel,tone:hero.core.Color,locked:bool,move dismiss:Msg,body:(mut ui.View<Msg>)->()) {
-    let colors=dialog_theme(s,t)
     if !compact(s.surface,v.width()) {
         // HeroUI owns the focus barrier, dismissal, motion, and placement.
         // Supply the same localized heading as compact web in the body slot.
@@ -31,6 +30,11 @@ fn modal_tone_desc(s:Model,mut v:ui.View<Msg>,key:str,title:view str,description
     compact_panel(s,mut v,key,title,description,colors,spec,false,tone,locked,move dismiss,body)
 }
 
+fn modal_tone_desc(s:Model,mut v:ui.View<Msg>,key:str,title:view str,description:view str,t:hero.theme.Theme,
+    spec:hero.Panel,tone:hero.core.Color,locked:bool,move dismiss:Msg,body:(mut ui.View<Msg>)->()) {
+    modal_panel(s,mut v,key,title,description,dialog_theme(s,t),spec,tone,locked,move dismiss,body)
+}
+
 // UPSTREAM(bloodheroui/panel-geometry): fit_dialog_height reserves a stable body for scrolling editors, reviews and clone progress.
 fn fit_dialog_height(mut v:ui.View<Msg>,height:f32) {
     if v.decl.find(v.scope_id()) is .Some(i) {
@@ -45,7 +49,7 @@ fn cover_modal(s:Model,mut v:ui.View<Msg>,key:str,title:view str,t:hero.theme.Th
     let width=std.f32.min(1280.0,v.width()*0.96)
     let height=if v.width()<640.0 {v.height()-32.0} else {std.f32.min(v.height()*0.92,1000.0)}
     let panel=hero.Panel {width,height,gap:4.0,padding:24.0}
-    modal(s,mut v,key,title,t,panel,move close) {mut v=>
+    modal_panel(s,mut v,key,title,"",dialog_theme(s,t,true),panel,.Default,false,move close) {mut v=>
         if !compact(s.surface,v.width()) {fit_dialog_height(mut v,height)}
         body(mut v)
     }

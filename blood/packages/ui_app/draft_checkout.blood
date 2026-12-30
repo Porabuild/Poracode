@@ -70,6 +70,7 @@ fn Model.checkout_mode(s: Model) -> state.CheckoutMode {
 }
 
 fn Model.checkout_event(mut s: Model, event: CheckoutMsg) {
+    if s.quick_drawing { return }
     let choice = s.checkout_choice()
     match event {
         .Menu(open) => { s.checkout.menu = open; return }
@@ -189,7 +190,7 @@ fn checkout_row(s: Model, mut v: ui.View<Msg>, width: f32) {
         let entry = ActionStyle { height, center: true, glyph: 12.0, gap: 4.0, inset: 8.0, muted_icon: true }
         let fork: Option<Glyph> = if worktree { .Some(.GitFork) } else { .None }
         action(mut v, "where", s.catalog.text("Worktree mode"), label, t, ActionStyle {
-            width: mode_width, extra: fork, icon: .Some(.GitBranch), disabled: s.quick_drawing
+            width: mode_width, extra: fork, icon: .Some(.GitBranch)
             trailing: if shown.many { .Some(.ChevronDown) } else { .None }
             toggle: if shown.many { .None } else { .Some(worktree) }, expanded: shown.many && s.checkout.menu, ..entry
         }, .Checkout(if shown.many { .Menu(!s.checkout.menu) } else { .Toggle }))

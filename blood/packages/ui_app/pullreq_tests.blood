@@ -151,8 +151,9 @@ test "pullreq desktop list filters, reference search and detail navigation" {
     ui_pr_finish_detail(mut h, 1, "Fix the pixel renderer", "Renders pixels correctly.", "fix/pixels", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
     assert h.model.pullreq.view().content_ready && !h.model.pullreq.view().read_only()
     assert h.speak("surface/pullreq/desktop/detail/detail-pane/content/title-block/title-row/title").contains("Fix the pixel renderer")
-    assert h.speak("surface/pullreq/desktop/detail/detail-pane/content/description/body").contains("Renders pixels correctly.")
-    assert h.find("surface/pullreq/desktop/detail/detail-pane/content/conversation/comment/#0/body").is_some()
+    assert h.find("surface/pullreq/desktop/detail/detail-pane/content/summary-grid/main/description/body/markdown/#0").is_some()
+    assert h.model.pullreq.view().details is .Some(shown_details) && shown_details.body.contains("Renders pixels correctly.")
+    assert h.find("surface/pullreq/desktop/detail/detail-pane/content/summary-grid/main/conversation/comment/#0/body").is_some()
     // Tabs switch content.
     assert h.click("surface/pullreq/desktop/detail/detail-pane/content/tabs/changes/action")
     h.redraw()
@@ -161,7 +162,7 @@ test "pullreq desktop list filters, reference search and detail navigation" {
     assert h.click("surface/pullreq/desktop/detail/detail-pane/content/tabs/timeline/action")
     h.redraw()
     assert h.model.pullreq.view().tab == .Timeline
-    let commit="surface/pullreq/desktop/detail/detail-pane/content/commits/#0/open"
+    let commit="surface/pullreq/desktop/detail/detail-pane/content/commits/#0/entry/body/open"
     assert h.speak("$commit/excerpt/headline").contains("First commit")
     assert h.speak("$commit/action").contains("Show changes of commit")
     assert h.speak("$commit/action").contains("First commit")
@@ -239,9 +240,13 @@ test "pullreq desktop merge split confirmation, admin retry and rejection" {
     h.redraw()
     assert h.model.pullreq.view().selected
     ui_pr_finish_detail(mut h, 1, "Fix the pixel renderer", "Renders pixels correctly.", "fix/pixels", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
-    let merge_btn = "surface/pullreq/desktop/detail/detail-pane/header/merge-split/merge/action"
+    let merge_btn = "surface/pullreq/desktop/detail/detail-pane/header/merge/action"
     assert h.speak(merge_btn).contains("Merge")
     assert h.click(merge_btn)
+    h.redraw()
+    ui_pr_settle(mut h)
+    assert h.find("surface/pullreq-merge-menu/place/panel/method-squash/action").is_some()
+    assert h.click("surface/pullreq-merge-menu/place/panel/method-squash/action")
     h.redraw()
     ui_pr_settle(mut h)
     assert h.model.pullreq.view().active_merge_method() == "squash"
@@ -251,7 +256,7 @@ test "pullreq desktop merge split confirmation, admin retry and rejection" {
     h.redraw()
     ui_pr_settle(mut h)
     assert h.model.pullreq.view().active_merge_method().is_empty() && h.model.connection.take().is_none()
-    assert h.click("surface/pullreq/desktop/detail/detail-pane/header/merge-split/merge-menu/action")
+    assert h.click(merge_btn)
     h.redraw()
     ui_pr_settle(mut h)
     assert h.find("surface/pullreq-merge-menu/place/panel/method-rebase/action").is_some()
@@ -344,7 +349,7 @@ test "pullreq desktop edit dialogs, comment composer and review submission" {
     ui_pr_settle(mut h)
     assert h.model.pullreq.view().content_ready
     // Body edit uses the description dialog and updates the body.
-    assert h.click("surface/pullreq/desktop/detail/detail-pane/content/description/head/edit-body/action")
+    assert h.click("surface/pullreq/desktop/detail/detail-pane/content/summary-grid/main/description/head/edit-body/action")
     h.redraw()
     ui_pr_settle(mut h)
     assert h.find("surface/pullreq-edit/place/panel/description/edit").is_some()
@@ -374,13 +379,13 @@ test "pullreq desktop comment composer and review dialog submit mutations" {
     assert h.click("surface/pullreq/desktop/sidebar/list/entries-scroll/entries/section/#0/row/#0/open")
     h.redraw()
     ui_pr_finish_detail(mut h, 1, "Fix the pixel renderer", "Renders pixels correctly.", "fix/pixels", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
-    let comment_input = "surface/pullreq/desktop/detail/detail-pane/content/conversation/comment-form/comment/edit"
+    let comment_input = "surface/pullreq/desktop/detail/detail-pane/content/summary-grid/main/conversation/comment-form/comment/edit"
     assert h.find(comment_input).is_some()
     h.input(.Focus(hero.scene.id(comment_input)))
     h.input(.Commit { text: "New comment" })
     h.redraw()
     assert h.model.pullreq.view().comment_draft == "New comment"
-    assert h.click("surface/pullreq/desktop/detail/detail-pane/content/conversation/comment-form/comment-submit/action")
+    assert h.click("surface/pullreq/desktop/detail/detail-pane/content/summary-grid/main/conversation/comment-form/comment-submit/action")
     h.redraw()
     let .Some(comment_req) = h.model.connection.take() else { assert false; return }
     assert protocol.call_name(comment_req.body)? == "forgePostPrComment"
@@ -389,7 +394,7 @@ test "pullreq desktop comment composer and review dialog submit mutations" {
     h.model.reconcile()
     h.redraw()
     assert h.model.pullreq.view().details is .Some(commented) && commented.comments.len() == 2
-    assert h.speak("surface/pullreq/desktop/detail/detail-pane/content/conversation/comment/#1/body").contains("New comment")
+    assert h.speak("surface/pullreq/desktop/detail/detail-pane/content/summary-grid/main/conversation/comment/#1/body").contains("New comment")
     assert h.click("surface/pullreq/desktop/detail/detail-pane/content/tabs/changes/action")
     h.redraw()
     assert h.click("surface/pullreq/desktop/detail/detail-pane/content/changes/files-head/review/action")

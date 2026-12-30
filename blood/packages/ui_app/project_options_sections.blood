@@ -30,7 +30,14 @@ pub fn po_error_banner(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
 
 fn po_text_button(mut v: ui.View<Msg>, key: str, label: str, t: hero.theme.Theme, w: f32, h: f32, move msg: Msg) {
     v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
-        let style = ui.Style { bg: .Some(hero.ink(t.default)), hover_bg: .Some(hero.ink(t.hover(.Default))), pressed_bg: .Some(hero.ink(t.pressed(.Default))), color: .Some(ui.Color.clear()), pad: ui.Insets.zero(), radius: 6.0 }
+        let base = control_ground(mut v, t.background)
+        let p = css_swatch(t)
+        let style = ui.Style {
+            bg: .Some(hero.ink(css_over(base, hero.core.rgba32(p.button_bg))))
+            hover_bg: .Some(hero.ink(css_over(base, hero.core.rgba32(p.button_bg_hover))))
+            pressed_bg: .Some(hero.ink(css_over(base, hero.core.rgba32(p.button_bg_pressed))))
+            color: .Some(ui.Color.clear()), pad: ui.Insets.zero(), radius: 6.0
+        }
         v.button_box("action", label, .Fill, .Fill, v.style(style), msg)
         v.row("content", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
             v.decorative()
@@ -42,8 +49,12 @@ fn po_text_button(mut v: ui.View<Msg>, key: str, label: str, t: hero.theme.Theme
 pub fn po_pill_button(mut v: ui.View<Msg>, key: str, name: str, t: hero.theme.Theme, w: f32, h: f32, move msg: Msg,
     content: (mut ui.View<Msg>) -> ()) {
     v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        let base = control_ground(mut v, t.background)
+        let p = css_swatch(t)
         let style = ui.Style {
-            bg: .Some(hero.ink(t.default)), hover_bg: .Some(hero.ink(t.hover(.Default))), pressed_bg: .Some(hero.ink(t.pressed(.Default)))
+            bg: .Some(hero.ink(css_over(base, hero.core.rgba32(p.button_bg))))
+            hover_bg: .Some(hero.ink(css_over(base, hero.core.rgba32(p.button_bg_hover))))
+            pressed_bg: .Some(hero.ink(css_over(base, hero.core.rgba32(p.button_bg_pressed))))
             color: .Some(ui.Color.clear()), pad: ui.Insets.zero(), radius: 6.0
         }
         v.button_box("action", name, .Fill, .Fill, v.style(style), msg)
@@ -105,12 +116,15 @@ priv fn project_text(mut v:ui.View<Msg>,key:str,label:str,value:str,t:hero.theme
     let h=hero.control_height(spec.size)
     v.stack(key,ui.Box {w:spec.width,h:.Fixed(h)}) {mut v=>
         let target=v.scope_id().child("edit")
+        let base=control_ground(mut v,t.background)
+        let field=css_over(base,t.field)
+        let edge=css_over(field,t.field_border)
         let style=ui.Style {
             font:ui.Font {size_pt:14.0,face:ui.FACE_REGULAR,explicit_face:true}
             color:.Some(hero.ink(if value.is_empty() {t.field_placeholder} else {t.field_foreground}))
-            caret_ink:.Some(hero.ink(t.accent)),bg:.Some(hero.ink(t.field)),hover_bg:.Some(hero.ink(t.field_hover()))
+            caret_ink:.Some(hero.ink(t.accent)),bg:.Some(hero.ink(field)),hover_bg:.Some(hero.ink(field))
             pad:ui.Insets.xy(12.0,0.0),radius:t.field_radius,focus_for:target
-            border:.Some(hero.ink(t.field_border)),border_w:t.field_border_width
+            border:.Some(hero.ink(edge)),border_w:t.field_border_width
         }
         v.field("edit",label,value,ui.FieldSpec {w:.Fill,h:.Fixed(h),style:v.style(style)},send)
         v.on_key(.Enter,ui.Mods {},submit.clone())
