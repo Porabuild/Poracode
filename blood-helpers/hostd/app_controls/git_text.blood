@@ -1,0 +1,23 @@
+namespace hostd_app_controls
+
+pub fn dispatch_git_text_tool(
+    env: AppControlsEnv,
+    name: str,
+    args: hostdb.J,
+    identity: McpThreadIdentity
+) -> Option<Result<hostdb.J, str>>
+    needs { hostdb.Engine } {
+    let method = match name {
+        "generate_commit_message" => "generateCommitMessage",
+        "generate_pr_summary" => "generatePrSummary",
+        _ => return .None,
+    }
+    let chk = match resolve_checkout(env, args, identity) {
+        .Ok(c) => c,
+        .Err(e) => return .Some(.Err(e)),
+    }
+    let extra = args.clone()
+    extra.drop("projectId")
+    extra.drop("worktreePath")
+    .Some(call_supervisor(env, method, chk.request(extra)))
+}

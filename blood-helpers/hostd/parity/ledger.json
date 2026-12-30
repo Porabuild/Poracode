@@ -2501,27 +2501,30 @@
       "routeId": "mcp-settings-command",
       "method": "POST",
       "path": "/api/settings/mcp-servers/command",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "diff_phase2e1.py passed"
     },
     {
       "id": "http_v3_route:mcp-settings-operation",
       "routeId": "mcp-settings-operation",
       "method": "POST",
       "path": "/api/settings/mcp-servers/operation",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "501 supervisor_unavailable stub wired"
     },
     {
       "id": "http_v3_route:mcp-settings-read",
       "routeId": "mcp-settings-read",
       "method": "GET",
       "path": "/api/settings/mcp-servers",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "diff_phase2e1.py passed"
     },
     {
       "id": "http_v3_route:memory-catalog",
@@ -5526,9 +5529,10 @@
       "subsystem": "app_controls",
       "source": "native/hostd/src/app_controls/args.rs:167",
       "name": "advertised_limits_are_enforced",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "mutation_verified",
+      "mappedTest": "blood-helpers/hostd/app_controls/app_controls_tests.blood::schema args validator enforces limits, types, patterns, and oneOf actions",
+      "mutationVerified": true,
+      "evidence": "M3_schema_arg_validation killed"
     },
     {
       "id": "test:unit:src/app_controls/args.rs:a_union_is_checked_against_the_chosen_action",
@@ -5536,7 +5540,7 @@
       "subsystem": "app_controls",
       "source": "native/hostd/src/app_controls/args.rs:206",
       "name": "a_union_is_checked_against_the_chosen_action",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -6766,9 +6770,10 @@
       "subsystem": "app_controls",
       "source": "native/hostd/src/app_controls/tests.rs:567",
       "name": "settings_authority_blocks_privacy_write_by_default",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/app_controls/app_controls_tests.blood::privacy consent, runtime preferences, secrets, and unknown settings are write-protected + blood-helpers/hostd/scripts/diff_phase2e1.py::exercise",
+      "mutationVerified": true,
+      "evidence": "M1_privacy_consent_write_protection killed; diff_phase2e1.py privacyBlockedCode=forbidden_setting_key OK"
     },
     {
       "id": "test:unit:src/app_controls/tests.rs:mcp_rejects_process_launch_overrides",
@@ -6826,9 +6831,10 @@
       "subsystem": "app_controls",
       "source": "native/hostd/src/app_controls/tests.rs:805",
       "name": "settings_authority_blocks_case_variant_and_nested_privacy_keys",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "mutation_verified",
+      "mappedTest": "blood-helpers/hostd/app_controls/app_controls_tests.blood::privacy consent, runtime preferences, secrets, and unknown settings are write-protected",
+      "mutationVerified": true,
+      "evidence": "M1_privacy_consent_write_protection killed"
     },
     {
       "id": "test:unit:src/app_controls/tests.rs:settings_authority_blocks_remote_access_exposure_changes",
@@ -6836,7 +6842,7 @@
       "subsystem": "app_controls",
       "source": "native/hostd/src/app_controls/tests.rs:829",
       "name": "settings_authority_blocks_remote_access_exposure_changes",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },

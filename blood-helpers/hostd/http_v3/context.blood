@@ -42,6 +42,7 @@ pub struct ServerContext {
     pub removals: std.sync.Shared<std.sync.Mutex<hostd_repositories.RemovalsState>>
     pub unsaved_settlements: std.sync.Shared<std.sync.Mutex<hostd_db.UnsavedSettlements>>
     pub supervisor_hook: hostd_repositories.SupervisorHook = .Unavailable
+    pub app_controls: Option<std.sync.Shared<std.sync.Mutex<hostd_app_controls.AppControlsState>>> = .None
 }
 
 pub fn ServerContext.share(ctx: ServerContext) -> ServerContext {
@@ -87,6 +88,7 @@ pub fn ServerContext.share(ctx: ServerContext) -> ServerContext {
         removals: ctx.removals.share(),
         unsaved_settlements: ctx.unsaved_settlements.share(),
         supervisor_hook: ctx.supervisor_hook,
+        app_controls: if ctx.app_controls is .Some(ac) { .Some(ac.share()) } else { .None },
     }
 }
 
@@ -112,6 +114,10 @@ pub fn ServerContext.release(move ctx: ServerContext) {
     std.sync.Shared.release_mutex(move ctx.managed_ssh)
     std.sync.Shared.release_mutex(move ctx.removals)
     std.sync.Shared.release_mutex(move ctx.unsaved_settlements)
+    match move ctx.app_controls {
+        .Some(ac) => std.sync.Shared.release_mutex(move ac),
+        .None => (),
+    }
 }
 
 priv fn push_str_array(mut out: std.bytes.Bytes, items: Vec<str>) {

@@ -1,0 +1,33 @@
+namespace hostd_app_controls
+
+pub fn dispatch_experiment_tool(
+    env: AppControlsEnv,
+    name: str,
+    args: hostdb.J,
+    identity: McpThreadIdentity
+) -> Option<Result<hostdb.J, str>>
+    needs { hostdb.Engine } {
+    if name != "manage_experiment" { return .None }
+    let action = arg_str(args, "action")
+    if action == "launch" || action == "judge" || action == "merge" || action == "publish" || action == "cleanup" {
+        if !identity.verified || identity.thread_id.is_none() {
+            return .Some(.Err("Experiment workflows require a verified calling thread."))
+        }
+        return match env.desktop_hook {
+            .Unavailable => .Some(.Err("Experiment workflows require an owning Poracode desktop client.")),
+        }
+    }
+    if action == "cancel_judge" {
+        return .Some(call_supervisor(env, "cancelExperimentJudge", args))
+    }
+    .Some(match action {
+        "list" => read_db_op(env, "read_experiments", hostdb.J.object()),
+        "get" => {
+            let eid = match req_str(args, "experimentId") { .Ok(v) => v, .Err(e) => return .Some(.Err(e)) }
+            let p = hostdb.J.object()
+            p.set_text("id", eid)
+            read_db_op(env, "read_experiment", p)
+        },
+        _ => call_supervisor(env, "manageExperiment", args),
+    })
+}

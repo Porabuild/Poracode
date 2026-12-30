@@ -1,0 +1,322 @@
+namespace hostd_app_controls
+
+priv const INLINE_SCHEMA_MATCHES: u64 = 5
+priv const ERROR_SCHEMA_CHARS: u64 = 1500
+
+pub fn discovery_domains() -> Vec<str> {
+    [
+        "threads", "terminals", "projects", "workspaces", "git", "reviews",
+        "schedules", "files", "mcp", "plugins", "skills", "providers",
+        "settings", "memory", "experiments", "devices",
+    ]
+}
+
+priv fn is_gateway_tool(name: str) -> bool {
+    name == "poracode_discover" || name == "poracode_read" || name == "poracode_run"
+}
+
+priv fn discovery_row(s: ToolSpec) -> hostdb.J {
+    let row = hostdb.J.object()
+    row.set_text("name", s.name)
+    row.set_text("domain", s.domain)
+    row.set_text("access", if s.read_only { "read" } else { "write" })
+    if s.direct { row.set("directTool", .Bool(true)) }
+    row
+}
+
+priv fn summarize_desc(desc: str) -> str {
+    let first = match (try desc.find(". ")).ok() {
+        .Some(pos) => desc[0..pos].clone(),
+        .None => desc.clone(),
+    }
+    let trimmed = first.trim()
+    while trimmed.ends_with(".") {
+        trimmed = trimmed[0..trimmed.len() - 1].clone()
+    }
+    let summary = "$trimmed."
+    let (cut, more) = utf8_byte_prefix(summary, 140)
+    if !more { return summary }
+    let (cut139, _) = utf8_byte_prefix(summary, 139)
+    "${cut139.trim()}\u{2026}"
+}
+
+priv fn tokenize_query(q: str) -> Vec<str> {
+    let low = std.text.ascii_lower_str(q)
+    let toks: Vec<str> = []
+    let buf = std.bytes.Bytes.new()
+    for i in 0..low.len() {
+        let b = low.byte(i)
+        let alnum = (b >= 97 && b <= 122) || (b >= 48 && b <= 57)
+        if alnum {
+            buf.push_byte(b)
+        } else if buf.len() > 0 {
+            toks.push(std.bytes.Bytes.into_str_lossy(move buf))
+            buf = std.bytes.Bytes.new()
+        }
+    }
+    if buf.len() > 0 {
+        toks.push(std.bytes.Bytes.into_str_lossy(move buf))
+    }
+    toks
+}
+
+priv fn operation_index(specs: [ToolSpec]) -> hostdb.J {
+    let domains = hostdb.J.array()
+    for dom in discovery_domains() {
+        let reads: Vec<str> = []
+        let writes: Vec<str> = []
+        for s in specs {
+            if s.domain == dom {
+                if s.read_only { reads.push(s.name.clone()) } else { writes.push(s.name.clone()) }
+            }
+        }
+        let count = reads.len() + writes.len()
+        if count > 0 {
+            let entry = hostdb.J.object()
+            entry.set_text("domain", dom)
+            if !reads.is_empty() { entry.set("read", hostdb.J.strings(reads)) }
+            if !writes.is_empty() { entry.set("write", hostdb.J.strings(writes)) }
+            entry.set("count", hostdb.J.unsigned(count))
+            domains.push(move entry)
+        }
+    }
+    let out = hostdb.J.object()
+    out.set("domains", move domains)
+    out
+}
+
+pub fn tool_discover(state: AppControlsState, args: hostdb.J, identity: McpThreadIdentity) -> Result<hostdb.J, str> {
+    if state.find_tool("poracode_discover") is .Some(ds) {
+        check_args_json(ds.input_schema_json, args)?
+    }
+    if args.array_at("operations") is .Some(ops) {
+        let found = hostdb.J.array()
+        let unknown: Vec<str> = []
+        let blocked: Vec<str> = []
+        for i in 0..ops.len() {
+            let .Some(op_v) = ops[i].as_str() else { continue }
+            let op_name = op_v.to_owned()
+            if identity.is_disabled(op_name) {
+                blocked.push(op_name)
+                continue
+            }
+            match state.find_tool(op_name) {
+                .Some(s) => {
+                    if is_gateway_tool(s.name) {
+                        unknown.push(op_name)
+                    } else {
+                        let row = discovery_row(s)
+                        row.set_text("description", s.description)
+                        let schema = hostdb.parse_json(s.input_schema_json) catch {
+                            hostdb.Unreadable { .. } => hostdb.J.object(),
+                        }
+                        row.set("inputSchema", move schema)
+                        found.push(move row)
+                    }
+                },
+                .None => unknown.push(op_name),
+            }
+        }
+        let out = hostdb.J.object()
+        out.set("operations", move found)
+        if !unknown.is_empty() { out.set("unknown", hostdb.J.strings(unknown)) }
+        if !blocked.is_empty() { out.set("disabled", hostdb.J.strings(blocked)) }
+        return .Ok(out)
+    }
+    let dom_filter: Option<str> = if args.str_at("domain") is .Some(d) { .Some(d.to_owned()) } else { .None }
+    let has_query = args.has("query")
+    let tokens: Vec<str> = if args.str_at("query") is .Some(q) { tokenize_query(q.to_owned()) } else { [] }
+    let enabled: Vec<ToolSpec> = []
+    for s in state.tools {
+        if s.domain != "gateway" && !identity.is_disabled(s.name) {
+            enabled.push(s.clone_spec())
+        }
+    }
+    if dom_filter.is_none() && !has_query {
+        return .Ok(operation_index(enabled))
+    }
+    let matches: Vec<ToolSpec> = []
+    for s in enabled {
+        if dom_filter is .Some(df) && s.domain != df { continue }
+        let hay = std.text.ascii_lower_str("${s.name} ${s.domain} ${s.description}")
+        let ok = for tok in tokens {
+            if !hay.contains(tok) { break false }
+        } else { true }
+        if ok { matches.push(s.clone_spec()) }
+    }
+    let inline = matches.len() <= INLINE_SCHEMA_MATCHES
+    let rows = hostdb.J.array()
+    for s in matches {
+        let row = discovery_row(s)
+        row.set_text("summary", summarize_desc(s.description))
+        if inline {
+            let schema = hostdb.parse_json(s.input_schema_json) catch {
+                hostdb.Unreadable { .. } => hostdb.J.object(),
+            }
+            row.set("inputSchema", move schema)
+        }
+        rows.push(move row)
+    }
+    let out = hostdb.J.object()
+    out.set("count", hostdb.J.unsigned(matches.len()))
+    out.set("operations", move rows)
+    .Ok(out)
+}
+
+priv fn invalid_params_msg(s: ToolSpec, issue: str) -> str {
+    if s.input_schema_json.len() <= ERROR_SCHEMA_CHARS {
+        return "Invalid params for ${s.name}: $issue Expected inputSchema: ${s.input_schema_json}"
+    }
+    let parsed = hostdb.parse_json(s.input_schema_json) catch {
+        hostdb.Unreadable { .. } => return "Invalid params for ${s.name}: $issue",
+    }
+    let names: Vec<str> = []
+    if parsed.get("properties") is .Some(pm) && pm.is_object() {
+        for k in pm.keys() { names.push(k.clone()) }
+    }
+    let accepted = if names.is_empty() { "" } else { " Accepted params: ${std.text.join(names, ", ")}." }
+    "Invalid params for ${s.name}: $issue$accepted Call poracode_discover({ operations: [\"${s.name}\"] }) for the full schema."
+}
+
+pub fn dispatch_tool(
+    state: AppControlsState,
+    env: AppControlsEnv,
+    name: str,
+    args: hostdb.J,
+    identity: McpThreadIdentity
+) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, std.sys.Process, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock } {
+    if name == "poracode_discover" { return tool_discover(state, args, identity) }
+    if name == "poracode_read" { return tool_gateway_invoke(state, env, args, identity, true) }
+    if name == "poracode_run" { return tool_gateway_invoke(state, env, args, identity, false) }
+    dispatch_operation(state, env, name, args, identity)
+}
+
+priv fn tool_gateway_invoke(
+    state: AppControlsState,
+    env: AppControlsEnv,
+    args: hostdb.J,
+    identity: McpThreadIdentity,
+    read_only_required: bool
+) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, std.sys.Process, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock } {
+    let op = match args.str_at("operation") {
+        .Some(s) => {
+            let owned = s.to_owned()
+            if owned.is_empty() { return .Err("operation is required") }
+            owned
+        },
+        .None => return .Err("operation is required"),
+    }
+    if is_gateway_tool(op) {
+        return .Err("Unknown Poracode operation: $op")
+    }
+    let .Some(s) = state.find_tool(op) else {
+        return .Err("Unknown Poracode operation: $op. Call poracode_discover to list available operations.")
+    }
+    if identity.is_disabled(op) {
+        return .Err("Tool disabled by Poracode: $op")
+    }
+    if read_only_required && !s.read_only {
+        return .Err("Operation \"$op\" can mutate state and cannot run via poracode_read. Call poracode_run instead.")
+    }
+    let params = if args.has("params") { args.copy_at("params") } else { hostdb.J.object() }
+    match dispatch_operation(state, env, op, params, identity) {
+        .Ok(v) => .Ok(v),
+        .Err(err) => {
+            match check_args_json(s.input_schema_json, params) {
+                .Err(issue) => if issue == err { .Err(invalid_params_msg(s, issue)) } else { .Err(err) },
+                .Ok(()) => .Err(err),
+            }
+        },
+    }
+}
+
+priv fn unknown_settings_section(section: str, settings: hostdb.J) -> str {
+    let keys = settings.keys()
+    hostd_db.sort_strings(mut keys)
+    "Unknown settings section: $section. Valid sections: ${std.text.join(keys, ", ")}."
+}
+
+pub fn dispatch_operation(
+    state: AppControlsState,
+    env: AppControlsEnv,
+    name: str,
+    args: hostdb.J,
+    identity: McpThreadIdentity
+) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, std.sys.Process, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock } {
+    if state.find_tool(name) is .Some(s) {
+        check_args_json(s.input_schema_json, args)?
+    } else {
+        return .Err("Unknown tool: $name")
+    }
+    if dispatch_thread_tool(env, name, args, identity) is .Some(r) { return r }
+    if dispatch_catalog_order_tool(env, name, args) is .Some(r) { return r }
+    if dispatch_git_tool(env, name, args, identity) is .Some(r) { return r }
+    if dispatch_git_remote_tool(env, name, args, identity) is .Some(r) { return r }
+    if dispatch_git_text_tool(env, name, args, identity) is .Some(r) { return r }
+    if dispatch_file_tool(env, name, args, identity) is .Some(r) { return r }
+    if dispatch_project_tool(env, name, args, identity) is .Some(r) { return r }
+    if dispatch_experiment_tool(env, name, args, identity) is .Some(r) { return r }
+    if dispatch_mcp_tool(env, name, args, identity) is .Some(r) { return r }
+    if dispatch_agent_tool(env, name, args, identity) is .Some(r) { return r }
+    if dispatch_provider_hooks_tool(env, name, args) is .Some(r) { return r }
+    if dispatch_desktop_tool(env, name, args, identity) is .Some(r) { return r }
+    if dispatch_device_tool(env, name, args, identity) is .Some(r) { return r }
+    if dispatch_handoff_tool(env, name, args, identity) is .Some(r) { return r }
+    if dispatch_memory_tool(env, name, args, identity) is .Some(r) { return r }
+    match name {
+        "get_settings" => {
+            let redacted = read_redacted_settings(env)?
+            if args.str_at("section") is .Some(sv) {
+                let sec = sv.to_owned()
+                if !redacted.has(sec) {
+                    return .Err(unknown_settings_section(sec, redacted))
+                }
+                let out = hostdb.J.object()
+                out.set_text("section", sec)
+                out.set("value", redacted.copy_at(sec))
+                .Ok(out)
+            } else {
+                let out = hostdb.J.object()
+                out.set("settings", move redacted)
+                .Ok(out)
+            }
+        },
+        "update_settings" => {
+            let .Some(patch) = args.get("patch") else { return .Err("patch must be an object") }
+            let expected: Option<i64> = if args.has("expectedVersion") && !args.copy_at("expectedVersion").is_null() {
+                match args.int_at("expectedVersion") {
+                    .Some(v) => if v >= 0 { .Some(v) } else { return .Err("expectedVersion must be a non-negative integer.") },
+                    .None => return .Err("expectedVersion must be a non-negative integer."),
+                }
+            } else { .None }
+            let (applied, _) = match update_settings_guarded(env, patch.to_owned(), expected, state.allow_privacy_write) {
+                .Ok(pair) => pair,
+                .Err(e) => return .Err(e.to_message()),
+            }
+            let out = hostdb.J.object()
+            out.set("updated", .Bool(true))
+            out.set("appliedKeys", hostdb.J.strings(applied))
+            .Ok(out)
+        },
+        "get_app_info" => app_info(env),
+        "get_usage" => {
+            let method = if args.bool_at("refresh") == .Some(true) { "refreshProviderUsage" } else { "getProviderUsage" }
+            let payload = hostdb.J.object()
+            if args.str_at("providerId") is .Some(pid) {
+                payload.set("providerIds", hostdb.J.strings([pid.to_owned()]))
+            }
+            let resp = call_supervisor(env, method, payload)?
+            let out = hostdb.J.object()
+            out.set("fromCache", if resp.has("fromCache") { resp.copy_at("fromCache") } else { hostdb.J.Null })
+            let count = if resp.array_at("snapshots") is .Some(arr) { arr.len() } else { 0 }
+            out.set("count", hostdb.J.unsigned(count))
+            out.set("snapshots", if resp.has("snapshots") { resp.copy_at("snapshots") } else { hostdb.J.array() })
+            .Ok(out)
+        },
+        "search" => dispatch_search_tool(env, args),
+        _ => call_supervisor(env, name, args),
+    }
+}

@@ -1,0 +1,343 @@
+namespace hostd_app_controls
+
+pub enum SettingsGuardError {
+    ProtectedKey(str)
+    ForbiddenKey(str)
+    Invalid(str)
+    Conflict(i64)
+    Database(str)
+}
+
+pub fn SettingsGuardError.to_message(err: SettingsGuardError) -> str {
+    match err {
+        .ProtectedKey(key) => {
+            if key == "privacy" {
+                "These settings are managed elsewhere and cannot be changed with this tool: privacy."
+            } else if key == "mcpServers" {
+                "These settings are managed elsewhere and cannot be changed with this tool: mcpServers. Manage MCP servers with add_mcp_server, update_mcp_server, and remove_mcp_server."
+            } else if key == "installedPlugins" {
+                "These settings are managed elsewhere and cannot be changed with this tool: installedPlugins. Manage plugins with configure_plugin and the catalog tools."
+            } else {
+                "These settings are managed elsewhere and cannot be changed with this tool: $key."
+            }
+        },
+        .ForbiddenKey(key) => "These sensitive or user-consent settings cannot be changed with this tool: $key.",
+        .Invalid(msg) => msg.clone(),
+        .Conflict(cur) => "Settings version conflict; current version is $cur.",
+        .Database(msg) => msg.clone(),
+    }
+}
+
+pub fn contains_privacy_key(value: hostdb.J) -> bool {
+    if value.is_object() {
+        for k in value.keys() {
+            if normalize_setting_key(k) == "privacy" { return true }
+            if contains_privacy_key(value.copy_at(k)) { return true }
+        }
+        return false
+    }
+    if value.is_array() {
+        for i in 0..value.len() {
+            if value.at(i) is .Some(item) && contains_privacy_key(item.to_owned()) { return true }
+        }
+    }
+    false
+}
+
+pub fn find_forbidden_non_privacy_key(value: hostdb.J) -> Option<str> {
+    if value.is_object() {
+        for k in value.keys() {
+            if normalize_setting_key(k) == "privacy" { continue }
+            if hostd_core.is_forbidden_setting_key_name(k) { return .Some(k.clone()) }
+            if find_forbidden_non_privacy_key(value.copy_at(k)) is .Some(hit) { return .Some(hit) }
+        }
+        return .None
+    }
+    if value.is_array() {
+        for i in 0..value.len() {
+            if value.at(i) is .Some(item) {
+                if find_forbidden_non_privacy_key(item.to_owned()) is .Some(hit) { return .Some(hit) }
+            }
+        }
+    }
+    .None
+}
+
+priv fn agent_map_has_training_key(m: hostdb.J) -> bool {
+    if !m.is_object() { return false }
+    for kind in m.keys() {
+        let entry = m.copy_at(kind)
+        if entry.is_object() && entry.has("allowModelTraining") { return true }
+    }
+    false
+}
+
+pub fn contains_model_training_change(patch: hostdb.J) -> bool {
+    if patch.get("agentSettings") is .Some(a_set) && agent_map_has_training_key(a_set.to_owned()) {
+        return true
+    }
+    if patch.get("machineSettings") is .Some(machines) && machines.is_object() {
+        for mk in machines.keys() {
+            let mval = machines.copy_at(mk)
+            if mval.is_object() && mval.get("agentSettings") is .Some(ma) {
+                if ma.is_null() || agent_map_has_training_key(ma.to_owned()) { return true }
+            }
+        }
+    }
+    false
+}
+
+priv fn compare_agent_secret_maps(before: Option<hostdb.J>, after: Option<hostdb.J>) -> Result<(), SettingsGuardError> {
+    let keys: Vec<str> = []
+    if before is .Some(b) && b.is_object() {
+        for k in b.keys() { if !keys.contains(k) { keys.push(k.clone()) } }
+    }
+    if after is .Some(a) && a.is_object() {
+        for k in a.keys() { if !keys.contains(k) { keys.push(k.clone()) } }
+    }
+    for kind in keys {
+        let old_e = match before {
+            .Some(b) => if b.is_object() { b.copy_at(kind) } else { hostdb.J.Null },
+            .None => hostdb.J.Null,
+        }
+        let new_e = match after {
+            .Some(a) => if a.is_object() { a.copy_at(kind) } else { hostdb.J.Null },
+            .None => hostdb.J.Null,
+        }
+        // Check universally across all agent kinds to preserve provider isolation.
+        for sk in ["allowModelTraining", "sdkApiKey"] {
+            let ov = if old_e.is_object() { old_e.copy_at(sk).serde() } else { "null" }
+            let nv = if new_e.is_object() { new_e.copy_at(sk).serde() } else { "null" }
+            if ov != nv {
+                return .Err(.ForbiddenKey(sk.clone()))
+            }
+        }
+    }
+    .Ok(())
+}
+
+pub fn validate_agent_settings_change(current: hostdb.J, merged: hostdb.J) -> Result<(), SettingsGuardError> {
+    let b_as: Option<hostdb.J> = if current.has("agentSettings") { .Some(current.copy_at("agentSettings")) } else { .None }
+    let a_as: Option<hostdb.J> = if merged.has("agentSettings") { .Some(merged.copy_at("agentSettings")) } else { .None }
+    compare_agent_secret_maps(b_as, a_as)?
+    let machines: Vec<str> = []
+    if current.get("machineSettings") is .Some(cm) && cm.is_object() {
+        for k in cm.keys() { if !machines.contains(k) { machines.push(k.clone()) } }
+    }
+    if merged.get("machineSettings") is .Some(mm) && mm.is_object() {
+        for k in mm.keys() { if !machines.contains(k) { machines.push(k.clone()) } }
+    }
+    for mk in machines {
+        let bm: Option<hostdb.J> = if current.get("machineSettings") is .Some(cm) && cm.is_object() {
+            let mobj = cm.copy_at(mk)
+            if mobj.is_object() && mobj.has("agentSettings") { .Some(mobj.copy_at("agentSettings")) } else { .None }
+        } else { .None }
+        let am: Option<hostdb.J> = if merged.get("machineSettings") is .Some(mm) && mm.is_object() {
+            let mobj = mm.copy_at(mk)
+            if mobj.is_object() && mobj.has("agentSettings") { .Some(mobj.copy_at("agentSettings")) } else { .None }
+        } else { .None }
+        compare_agent_secret_maps(bm, am)?
+    }
+    .Ok(())
+}
+
+pub fn deep_merge_patch(base: hostdb.J, patch: hostdb.J) -> hostdb.J {
+    if !base.is_object() || !patch.is_object() {
+        return patch.clone()
+    }
+    let out = base.clone()
+    for k in patch.keys() {
+        if k == "__proto__" || k == "prototype" || k == "constructor" { continue }
+        let pv = patch.copy_at(k)
+        if out.has(k) {
+            let ev = out.copy_at(k)
+            if ev.is_object() && pv.is_object() {
+                out.set(k, deep_merge_patch(ev, pv))
+                continue
+            }
+        }
+        out.set(k, move pv)
+    }
+    out
+}
+
+priv fn redact_agent_settings_map(agents: hostdb.J) -> hostdb.J {
+    if !agents.is_object() { return agents.clone() }
+    let out = agents.clone()
+    for kind in out.keys() {
+        let entry = out.copy_at(kind)
+        if entry.is_object() {
+            let next_e = entry.clone()
+            for sk in next_e.keys() {
+                if hostd_core.is_forbidden_setting_key_name(sk) {
+                    next_e.set_text(sk, REDACTED_VALUE)
+                }
+            }
+            out.set(kind, move next_e)
+        }
+    }
+    out
+}
+
+pub fn redact_shared_settings(settings: hostdb.J) -> hostdb.J {
+    if !settings.is_object() { return settings.clone() }
+    let out = settings.clone()
+    if out.get("agentSettings") is .Some(a_set) {
+        out.set("agentSettings", redact_agent_settings_map(a_set.to_owned()))
+    }
+    if out.get("machineSettings") is .Some(ms) && ms.is_object() {
+        let next_ms = ms.to_owned()
+        for mk in next_ms.keys() {
+            let mv = next_ms.copy_at(mk)
+            if mv.is_object() && mv.get("agentSettings") is .Some(ma) {
+                mv.set("agentSettings", redact_agent_settings_map(ma.to_owned()))
+                next_ms.set(mk, move mv)
+            }
+        }
+        out.set("machineSettings", move next_ms)
+    }
+    if out.get("agentInstances") is .Some(insts) && insts.is_object() {
+        let next_insts = hostdb.J.object()
+        for id in insts.keys() {
+            let inst = insts.copy_at(id)
+            if inst.is_object() && inst.get("environment") is .Some(env_obj) && env_obj.is_object() {
+                let red_env = hostdb.J.object()
+                for vn in env_obj.keys() {
+                    let vv = env_obj.copy_at(vn)
+                    let sens = if vv.is_object() { vv.bool_at("sensitive") ?? false } else { false }
+                    let row = hostdb.J.object()
+                    row.set("sensitive", .Bool(sens))
+                    red_env.set(vn, move row)
+                }
+                inst.set("environment", move red_env)
+            }
+            next_insts.set(id, move inst)
+        }
+        out.set("agentInstances", move next_insts)
+    }
+    if out.array_at("mcpServers") is .Some(srvs) {
+        let red_srvs = hostdb.J.array()
+        for i in 0..srvs.len() {
+            red_srvs.push(hostd_repositories.redact_mcp_server(srvs[i].clone()))
+        }
+        out.set("mcpServers", move red_srvs)
+    }
+    out
+}
+
+pub fn contains_mcp_redaction(transport: hostdb.J) -> bool {
+    transport.serde().contains(hostd_repositories.REDACTED_MARKER)
+}
+
+pub fn validate_settings_patch(patch: hostdb.J, allow_privacy_write: bool) -> Result<(), SettingsGuardError> {
+    if !patch.is_object() {
+        return .Err(.Invalid("Settings patch must be a JSON object."))
+    }
+    for k in patch.keys() {
+        let norm = normalize_setting_key(k)
+        if norm == "privacy" {
+            if !allow_privacy_write {
+                return .Err(.ProtectedKey("privacy"))
+            }
+            continue
+        }
+        if is_protected_setting_raw(k) || is_protected_setting_key(k) {
+            return .Err(.ProtectedKey(k.clone()))
+        }
+    }
+    if !allow_privacy_write && contains_privacy_key(patch) {
+        return .Err(.ProtectedKey("privacy"))
+    }
+    if find_forbidden_non_privacy_key(patch) is .Some(bad_key) {
+        return .Err(.ForbiddenKey(bad_key))
+    }
+    if contains_model_training_change(patch) {
+        return .Err(.ForbiddenKey("allowModelTraining"))
+    }
+    let unknown: Vec<str> = []
+    for k in patch.keys() {
+        if k != "privacy" && !is_shared_settings_key(k) {
+            unknown.push(k.clone())
+        }
+    }
+    if !unknown.is_empty() {
+        hostd_db.sort_strings(mut unknown)
+        let joined = std.text.join(unknown, ", ")
+        return .Err(.Invalid("Unknown settings: $joined. Nothing was changed; get_settings shows the existing ones."))
+    }
+    .Ok(())
+}
+
+pub fn read_redacted_settings(env: AppControlsEnv) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let raw_res = env.settings.with_mutex { mut sa => env.db.with_mutex { mut db => sa.read(mut db) } }
+    let (raw, _) = match raw_res { .Ok(v) => v, .Err(e) => return .Err(e) }
+    let parsed = hostdb.parse_json(raw) catch {
+        hostdb.Unreadable { message } => return .Err(message),
+    }
+    .Ok(redact_shared_settings(parsed))
+}
+
+pub fn read_settings_field(env: AppControlsEnv, field: str) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let raw_res = env.settings.with_mutex { mut sa => env.db.with_mutex { mut db => sa.read(mut db) } }
+    let (raw, _) = match raw_res { .Ok(v) => v, .Err(e) => return .Err(e) }
+    let parsed = hostdb.parse_json(raw) catch {
+        hostdb.Unreadable { message } => return .Err(message),
+    }
+    if parsed.has(field) { .Ok(parsed.copy_at(field)) } else { .Ok(hostdb.J.Null) }
+}
+
+pub fn update_settings_guarded(
+    env: AppControlsEnv,
+    patch_in: hostdb.J,
+    expected_version: Option<i64>,
+    allow_privacy_write: bool
+) -> Result<(Vec<str>, i64), SettingsGuardError>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    validate_settings_patch(patch_in, allow_privacy_write)?
+    let patch = patch_in.clone()
+    if patch.has("threadDocksOrder") && !patch.has("threadDocksOrderCustomized") {
+        patch.set("threadDocksOrderCustomized", .Bool(true))
+    }
+    let applied: Vec<str> = patch.keys()
+    hostd_db.sort_strings(mut applied)
+    // Lock order: settings -> db -> bus.
+    let saved_res: Result<(str, i64), SettingsGuardError> = env.settings.with_mutex { mut sa => env.db.with_mutex { mut db => {
+        match sa.read(mut db) {
+            .Err(msg) => .Err(.Database(msg)),
+            .Ok((raw, ver)) => {
+                if expected_version is .Some(exp) && exp != ver {
+                    return .Err(.Conflict(ver))
+                }
+                if applied.is_empty() {
+                    return .Ok((raw, ver))
+                }
+                let current = hostdb.parse_json(raw) catch { hostdb.Unreadable { .. } => hostdb.J.object() }
+                if !current.is_object() { current = hostdb.J.object() }
+                let merged = deep_merge_patch(current, patch)
+                match validate_agent_settings_change(current, merged) {
+                    .Err(e) => .Err(e),
+                    .Ok(()) => {
+                        match sa.write_full(mut db, merged, expected_version, allow_privacy_write) {
+                            .Ok(pair) => .Ok(pair),
+                            .Err(.Conflict(c)) => .Err(.Conflict(c)),
+                            .Err(.PrivacyForbidden) => .Err(.ProtectedKey("privacy")),
+                            .Err(.Invalid(m)) => .Err(.Invalid(m)),
+                            .Err(.Io(m)) => .Err(.Database(m)),
+                        }
+                    },
+                }
+            },
+        }
+    } } }
+    let (next_raw, next_ver) = saved_res?
+    if !applied.is_empty() {
+        let parsed = hostdb.parse_json(next_raw) catch { hostdb.Unreadable { .. } => hostdb.J.object() }
+        let view = redact_shared_settings(parsed).serde()
+        env.bus.with_mutex { mut b => {
+            let _ = b.publish("settings-updated", "{\"type\":\"settings-updated\",\"settings\":$view,\"version\":$next_ver}")
+        } }
+    }
+    .Ok((applied, next_ver))
+}

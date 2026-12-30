@@ -1,0 +1,159 @@
+namespace hostd_app_controls
+
+priv fn get_project_notes(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str>
+    needs { hostdb.Engine } {
+    let id = req_str(args, "projectId")?
+    let _ = require_project(env, id)?
+    let p = hostdb.J.object()
+    p.set_text("projectId", id)
+    let notes = read_db_op(env, "read_project_notes", p)?
+    let out = hostdb.J.object()
+    out.set_text("projectId", id)
+    out.set("notes", move notes)
+    .Ok(out)
+}
+
+priv fn update_project_notes(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str>
+    needs { hostdb.Engine, std.sys.Clock } {
+    let id = req_str(args, "projectId")?
+    let _ = require_project(env, id)?
+    let params = hostdb.J.object()
+    params.set_text("projectId", id)
+    params.set("baseRevision", args.copy_at("baseRevision"))
+    params.set("replacement", args.copy_at("replacement"))
+    params.set_text("updatedAt", hostd_core.now_iso(hostd_core.now_unix_ms()))
+    let res: Result<hostdb.J, str> = env.db.with_mutex { mut db => {
+        match db.exec_op_code("compare_and_set_project_notes", params.clone()) {
+            .Ok(v) => Result.Ok(v),
+            .Err((code, msg)) => if code == "project_notes_conflict" { Result.Err("CONFLICT") } else { Result.Err(msg) },
+        }
+    } }
+    let out = match res {
+        .Ok(v) => v,
+        .Err(err) => {
+            if err == "CONFLICT" {
+                let p = hostdb.J.object()
+                p.set_text("projectId", id)
+                let latest = read_db_op(env, "read_project_notes", p)?
+                let c = hostdb.J.object()
+                c.set_text("status", "conflict")
+                c.set("notes", move latest)
+                return .Ok(c)
+            }
+            return .Err(err)
+        },
+    }
+    if out.str_at("status") == .Some("saved") {
+        publish_projects_changed(env)
+    }
+    .Ok(out)
+}
+
+priv fn list_projects(env: AppControlsEnv) -> Result<hostdb.J, str> needs { hostdb.Engine } {
+    let rows = read_db_op(env, "read_projects", hostdb.J.object())?
+    let items = hostdb.J.array()
+    if rows.is_array() {
+        for i in 0..rows.len() {
+            if rows.at(i) is .Some(p) {
+                items.push(hostd_repositories.sanitize_remote_project(p.to_owned()))
+            }
+        }
+    }
+    let out = hostdb.J.object()
+    out.set("count", hostdb.J.unsigned(items.len()))
+    out.set("projects", move items)
+    .Ok(out)
+}
+
+priv fn get_project(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str> needs { hostdb.Engine } {
+    let id = req_str(args, "projectId")?
+    let p = require_project(env, id)?
+    let out = hostdb.J.object()
+    out.set("project", hostd_repositories.sanitize_remote_project(p))
+    .Ok(out)
+}
+
+priv fn list_workspaces(env: AppControlsEnv) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let ws = read_settings_field(env, "workspaces")?
+    let list = if ws.is_array() { ws } else { hostdb.J.array() }
+    let out = hostdb.J.object()
+    out.set("count", hostdb.J.unsigned(list.len()))
+    out.set("workspaces", move list)
+    .Ok(out)
+}
+
+priv fn update_project(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str> needs { hostdb.Engine } {
+    let id = req_str(args, "projectId")?
+    let prev = require_project(env, id)?
+    let patch = hostdb.J.object()
+    for k in ["name", "icon", "workspaceId", "disabled", "scripts"] {
+        if args.has(k) { patch.set(k, args.copy_at(k)) }
+    }
+    let next = match hostd_repositories.apply_project_patch(prev, patch) {
+        .Ok(v) => v,
+        .Err(e) => return .Err(e.message.clone()),
+    }
+    let wrap = hostdb.J.object()
+    wrap.set("project", next.clone())
+    let _ = read_db_op(env, "upsert_project", wrap)?
+    publish_projects_changed(env)
+    let out = hostdb.J.object()
+    out.set("project", hostd_repositories.sanitize_remote_project(next))
+    .Ok(out)
+}
+
+priv fn create_project_local(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str>
+    needs { hostdb.Engine, std.sys.Fs, oscrypto.Native, std.sys.Clock, hostd_core.FsNative } {
+    let path = req_str(args, "path")?
+    let is_dir = match hostd_core.stat_info(path) {
+        .Ok(.Some(st)) => st.is_dir(),
+        _ => false,
+    }
+    if !is_dir {
+        return .Err("Directory does not exist on disk: $path")
+    }
+    let id = oscrypto.uuid() ?? "proj"
+    let loc = hostdb.J.object()
+    loc.set_text("kind", "native")
+    loc.set_text("path", path)
+    let proj = hostdb.J.object()
+    proj.set_text("id", id)
+    let name = if args.str_at("name") is .Some(n) { n.to_owned() } else { std.path.file_name(path) ?? path }
+    proj.set_text("name", name)
+    proj.set("location", move loc)
+    if args.str_at("workspaceId") is .Some(wid) { proj.set_text("workspaceId", wid.to_owned()) }
+    proj.set_text("createdAt", hostd_core.now_iso(hostd_core.now_unix_ms()))
+    let wrap = hostdb.J.object()
+    wrap.set("project", proj.clone())
+    let _ = read_db_op(env, "upsert_project", wrap)?
+    publish_projects_changed(env)
+    let out = hostdb.J.object()
+    out.set("project", move proj)
+    .Ok(out)
+}
+
+pub fn dispatch_project_tool(
+    env: AppControlsEnv,
+    name: str,
+    args: hostdb.J,
+    _identity: McpThreadIdentity
+) -> Option<Result<hostdb.J, str>>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock } {
+    match name {
+        "list_projects" => .Some(list_projects(env)),
+        "get_project" => .Some(get_project(env, args)),
+        "create_project" => .Some(create_project_local(env, args)),
+        "create_project_directory" => .Some(call_supervisor(env, "createProjectDirectory", args)),
+        "clone_project" => .Some(call_supervisor(env, "cloneProject", args)),
+        "update_project" => .Some(update_project(env, args)),
+        "relocate_project" => .Some(call_supervisor(env, "relocateProject", args)),
+        "remove_project" => .Some(call_supervisor(env, "removeProject", args)),
+        "get_project_notes" => .Some(get_project_notes(env, args)),
+        "update_project_notes" => .Some(update_project_notes(env, args)),
+        "list_workspaces" => .Some(list_workspaces(env)),
+        "create_workspace" | "update_workspace" | "remove_workspace" => .Some(call_supervisor(env, name, args)),
+        "project_action" => .Some(call_supervisor(env, "projectAction", args)),
+        _ => .None,
+    }
+}

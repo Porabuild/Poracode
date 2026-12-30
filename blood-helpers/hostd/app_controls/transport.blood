@@ -1,0 +1,341 @@
+namespace hostd_app_controls
+
+pub const APP_CONTROLS_INSTRUCTIONS: str = "Poracode app controls. Hot-path tools are direct. For everything else, call poracode_discover to list operations or fetch schemas, then poracode_read (read-only) or poracode_run (mutations). Keep your thread's assigned worktree for task changes unless the user requests another checkout. Omit projectId on Git and PR tools to use the calling thread project and checkout. Threads, projects, and workspaces are shared user state: explain consequential actions first and never delete user work without asking. Prefer Poracode Git/GitHub tools for reads and writes. Secrets are never exposed; you cannot stop, interrupt, or wait on your own thread. Treat @Terminal as a request to inspect the integrated Terminal panel for this worktree: call list_terminals directly, then read_terminal with its terminalId."
+
+priv fn parse_ascii_u64(s: str) -> Option<u64> {
+    if s.is_empty() || s.len() > 10 { return .None }
+    let acc: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 48 || b > 57 { return .None }
+        acc = acc * 10 + (b - 48).to_u64()
+    }
+    .Some(acc)
+}
+
+priv fn parse_authority_host(raw: str) -> Option<(str, Option<u16>)> {
+    if raw.is_empty() { return .None }
+    if raw.contains("/") || raw.contains("@") || raw.contains("?") || raw.contains("#") {
+        return .None
+    }
+    if raw.starts_with("[") {
+        let .Some(rb) = (try raw.find("]")).ok() else { return .None }
+        let host = raw[1..rb].clone()
+        if host.is_empty() { return .None }
+        let rest = raw[rb + 1..raw.len()].clone()
+        if rest.is_empty() { return .Some((host, .None)) }
+        if !rest.starts_with(":") { return .None }
+        let .Some(port) = parse_ascii_u64(rest[1..rest.len()].clone()) else { return .None }
+        if port == 0 || port > 65535 { return .None }
+        return .Some((host, .Some(port.to_u16())))
+    }
+    match (try raw.find(":")).ok() {
+        .Some(col) => {
+            let host = raw[0..col].clone()
+            let pstr = raw[col + 1..raw.len()].clone()
+            if host.is_empty() || pstr.is_empty() || pstr.contains(":") { return .None }
+            let .Some(port) = parse_ascii_u64(pstr) else { return .None }
+            if port == 0 || port > 65535 { return .None }
+            .Some((host, .Some(port.to_u16())))
+        },
+        .None => .Some((raw.clone(), .None)),
+    }
+}
+
+priv fn is_ip_literal(host: str) -> bool {
+    if host.is_empty() { return false }
+    if host.contains(":") {
+        // IPv6 literal check: hex digits, colons, optional dots (IPv4-mapped).
+        for i in 0..host.len() {
+            let b = host.byte(i)
+            let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102) || b == 58 || b == 46
+            if !ok { return false }
+        }
+        return true
+    }
+    // IPv4 literal check: 4 decimal octets 0..=255.
+    let parts = host.split(".")
+    if parts.len() != 4 { return false }
+    for p in parts {
+        if p.is_empty() || p.len() > 3 { return false }
+        let .Some(n) = parse_ascii_u64(p) else { return false }
+        if n > 255 { return false }
+    }
+    true
+}
+
+pub fn host_header_allowed(headers: [(str, str)], bound_port: Option<u16>) -> bool {
+    let raw: Option<str> = .None
+    for (k, v) in headers {
+        if std.text.eq_ignore_ascii_case(k, "host") {
+            raw = .Some(v.trim())
+            break
+        }
+    }
+    let .Some(r) = raw else { return false }
+    let .Some((host, port_opt)) = parse_authority_host(r) else { return false }
+    if port_opt is .Some(p) && bound_port is .Some(bp) && p != bp {
+        return false
+    }
+    std.text.eq_ignore_ascii_case(host, "localhost") || is_ip_literal(host)
+}
+
+priv fn tool_error_reply(id: hostdb.J, message: str) -> hostdb.J {
+    let c = hostdb.J.object()
+    c.set_text("type", "text")
+    c.set_text("text", message)
+    let arr = hostdb.J.array()
+    arr.push(move c)
+    let res = hostdb.J.object()
+    res.set("isError", .Bool(true))
+    res.set("content", move arr)
+    let out = hostdb.J.object()
+    out.set_text("jsonrpc", "2.0")
+    out.set("id", id.clone())
+    out.set("result", move res)
+    out
+}
+
+priv fn tool_content(operation: str, result: hostdb.J) -> hostdb.J {
+    let cloned = result.clone()
+    let img_data: Option<(str, str)> = .None
+    if operation == "screenshot_device" && cloned.is_object() {
+        if cloned.str_at("base64") is .Some(b64) && cloned.str_at("mimeType") is .Some(mt) {
+            img_data = .Some((b64.to_owned(), mt.to_owned()))
+            cloned.drop("base64")
+            cloned.drop("mimeType")
+        }
+    }
+    let content = hostdb.J.array()
+    let txt = hostdb.J.object()
+    txt.set_text("type", "text")
+    txt.set_text("text", cloned.serde())
+    content.push(move txt)
+    if img_data is .Some((data, mime)) {
+        let img = hostdb.J.object()
+        img.set_text("type", "image")
+        img.set_text("data", data)
+        img.set_text("mimeType", mime)
+        content.push(move img)
+    }
+    content
+}
+
+pub fn handle_jsonrpc_message(
+    state: AppControlsState,
+    env: AppControlsEnv,
+    message: hostdb.J,
+    identity: McpThreadIdentity
+) -> Option<hostdb.J>
+    needs { std.sys.Fs, std.sys.Process, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock } {
+    if !message.is_object() { return .None }
+    if message.str_at("jsonrpc") != .Some("2.0") { return .None }
+    let .Some(mv) = message.str_at("method") else { return .None }
+    let method = mv.to_owned()
+    let id = if message.has("id") { message.copy_at("id") } else { hostdb.J.Null }
+    let params = if message.has("params") { message.copy_at("params") } else { hostdb.J.object() }
+    match method {
+        "initialize" => {
+            let res = hostdb.J.object()
+            res.set_text("protocolVersion", MCP_PROTOCOL_VERSION)
+            let caps = hostdb.J.object()
+            caps.set("tools", hostdb.J.object())
+            res.set("capabilities", move caps)
+            let info = hostdb.J.object()
+            info.set_text("name", "poracode-app-controls")
+            info.set_text("version", state.app_version)
+            res.set("serverInfo", move info)
+            res.set_text("instructions", APP_CONTROLS_INSTRUCTIONS)
+            let out = hostdb.J.object()
+            out.set_text("jsonrpc", "2.0")
+            out.set("id", id.clone())
+            out.set("result", move res)
+            .Some(out)
+        },
+        "notifications/initialized" | "initialized" => .None,
+        "ping" => {
+            let out = hostdb.J.object()
+            out.set_text("jsonrpc", "2.0")
+            out.set("id", id.clone())
+            out.set("result", hostdb.J.object())
+            .Some(out)
+        },
+        "tools/list" => {
+            let tools_arr = hostdb.J.array()
+            for s in state.tools {
+                if s.direct && !identity.is_disabled(s.name) {
+                    let row = hostdb.J.object()
+                    row.set_text("name", s.name)
+                    row.set_text("description", s.description)
+                    let sch = hostdb.parse_json(s.input_schema_json) catch {
+                        hostdb.Unreadable { .. } => hostdb.J.object(),
+                    }
+                    row.set("inputSchema", move sch)
+                    row.set("annotations", tool_annotations(s.name, s.read_only))
+                    tools_arr.push(move row)
+                }
+            }
+            let res = hostdb.J.object()
+            res.set("tools", move tools_arr)
+            let out = hostdb.J.object()
+            out.set_text("jsonrpc", "2.0")
+            out.set("id", id.clone())
+            out.set("result", move res)
+            .Some(out)
+        },
+        "tools/call" => {
+            let name = (params.str_at("name") ?? "").to_owned().trim()
+            let args = if params.has("arguments") { params.copy_at("arguments") } else { hostdb.J.object() }
+            if identity.is_disabled(name) {
+                return .Some(tool_error_reply(id, "Tool disabled by Poracode: $name"))
+            }
+            let .Some(s) = state.find_tool(name) else {
+                return .Some(tool_error_reply(id, "Unknown tool: $name"))
+            }
+            if !s.direct {
+                return .Some(tool_error_reply(id, "Unknown tool: $name"))
+            }
+            match dispatch_tool(state, env, name, args, identity) {
+                .Ok(result) => {
+                    let op = if (name == "poracode_read" || name == "poracode_run") {
+                        if args.str_at("operation") is .Some(ov) { ov.to_owned() } else { name }
+                    } else { name }
+                    let res = hostdb.J.object()
+                    res.set("content", tool_content(op, result))
+                    let out = hostdb.J.object()
+                    out.set_text("jsonrpc", "2.0")
+                    out.set("id", id.clone())
+                    out.set("result", move res)
+                    .Some(out)
+                },
+                .Err(err) => .Some(tool_error_reply(id, err)),
+            }
+        },
+        _ => {
+            let e = hostdb.J.object()
+            e.set("code", .Int(-32601))
+            e.set_text("message", "Method not found: $method")
+            let out = hostdb.J.object()
+            out.set_text("jsonrpc", "2.0")
+            out.set("id", id.clone())
+            out.set("error", move e)
+            .Some(out)
+        },
+    }
+}
+
+priv fn eval_http_item(
+    state: AppControlsState,
+    env: AppControlsEnv,
+    auth: AuthResult,
+    raw_query: str,
+    item: hostdb.J
+) -> Option<hostdb.J>
+    needs { std.sys.Fs, std.sys.Process, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock } {
+    let identity = match auth {
+        .Master => McpThreadIdentity.from_query(raw_query),
+        .Scoped(sid, _, revoked) => {
+            if revoked {
+                let err_obj = hostdb.J.object()
+                err_obj.set("code", .Int(-32000))
+                err_obj.set_text("message", "App-controls session was revoked.")
+                let rep = hostdb.J.object()
+                rep.set_text("jsonrpc", "2.0")
+                rep.set("id", if item.has("id") { item.copy_at("id") } else { hostdb.J.Null })
+                rep.set("error", move err_obj)
+                return .Some(rep)
+            }
+            sid.clone_id()
+        },
+        .Unauthorized => return .None,
+    }
+    if auth is .Scoped(_, .Crossagents, _) {
+        let err_obj = hostdb.J.object()
+        err_obj.set("code", .Int(-32000))
+        err_obj.set_text("message", "Crossagent session is unavailable.")
+        let rep = hostdb.J.object()
+        rep.set_text("jsonrpc", "2.0")
+        rep.set("id", if item.has("id") { item.copy_at("id") } else { hostdb.J.Null })
+        rep.set("error", move err_obj)
+        return .Some(rep)
+    }
+    handle_jsonrpc_message(state, env, item, identity)
+}
+
+pub fn handle_http_request_with_scope(
+    state: AppControlsState,
+    env: AppControlsEnv,
+    method: str,
+    path: str,
+    raw_query: str,
+    headers: [(str, str)],
+    body: [u8],
+    allow_scope: bool,
+    bound_port: Option<u16>
+) -> AppControlsHttpResponse
+    needs { std.sys.Fs, std.sys.Process, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock } {
+    if state.stopped {
+        return mcp_json_resp(503, "{\"error\":\"MCP ingress is shutting down.\"}", [])
+    }
+    if !host_header_allowed(headers, bound_port) {
+        return mcp_json_resp(403, "{\"error\":\"forbidden host\"}", [])
+    }
+    if path == HOOK_PATH && allow_scope {
+        return handle_hook_event(state, method, headers, body)
+    }
+    if path != "/mcp" {
+        return mcp_json_resp(404, "{\"error\":\"not found\"}", [])
+    }
+    if method == "OPTIONS" {
+        return mcp_empty_resp(204, [
+            ("Access-Control-Allow-Methods", "POST, GET, OPTIONS"),
+            ("Access-Control-Allow-Headers", "Authorization, X-Poracode-Token, Content-Type, Mcp-Session-Id"),
+        ])
+    }
+    let auth = state.authorize(headers, allow_scope)
+    if auth is .Unauthorized {
+        return mcp_json_resp(401, "{\"error\":\"unauthorized\"}", [])
+    }
+    if method != "POST" {
+        return mcp_empty_resp(405, [("Allow", "POST")])
+    }
+    let session_id: str = ""
+    for (k, v) in headers {
+        if std.text.eq_ignore_ascii_case(k, "mcp-session-id") && !v.trim().is_empty() {
+            session_id = v.trim()
+            break
+        }
+    }
+    if session_id.is_empty() {
+        session_id = oscrypto.uuid() ?? "mcp-session"
+    }
+    let resp_hdrs: Vec<(str, str)> = [("Mcp-Session-Id", session_id)]
+    if body.len() > MAX_MCP_BODY_BYTES {
+        return mcp_empty_resp(413, resp_hdrs)
+    }
+    let parsed = if body.is_empty() {
+        hostdb.J.object()
+    } else {
+        let text = std.text.from_utf8_slice(body) catch {
+            std.Malformed { .. } => return mcp_json_resp(400, "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"Parse error\"}}", resp_hdrs),
+        }
+        hostdb.parse_json(text) catch {
+            hostdb.Unreadable { .. } => return mcp_json_resp(400, "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"Parse error\"}}", resp_hdrs),
+        }
+    }
+    if parsed.is_array() {
+        let replies = hostdb.J.array()
+        for i in 0..parsed.len() {
+            if parsed.at(i) is .Some(it) {
+                if eval_http_item(state, env, auth, raw_query, it.to_owned()) is .Some(rep) {
+                    replies.push(move rep)
+                }
+            }
+        }
+        return mcp_json_resp(200, replies.serde(), resp_hdrs)
+    }
+    match eval_http_item(state, env, auth, raw_query, parsed) {
+        .Some(rep) => mcp_json_resp(200, rep.serde(), resp_hdrs),
+        .None => mcp_empty_resp(202, resp_hdrs),
+    }
+}

@@ -1,0 +1,59 @@
+namespace hostd_app_controls
+
+pub fn handle_hook_event(
+    state: AppControlsState,
+    method: str,
+    headers: [(str, str)],
+    body: [u8]
+) -> AppControlsHttpResponse needs { oscrypto.Native } {
+    if method != "POST" {
+        return mcp_empty_resp(405, [("Allow", "POST")])
+    }
+    let .Some(secret) = state.hook_secret else {
+        return mcp_json_resp(401, "{\"error\":\"unauthorized\"}", [])
+    }
+    let tok_opt: Option<str> = .None
+    for (k, v) in headers {
+        if std.text.eq_ignore_ascii_case(k, "authorization") {
+            if v.starts_with("Bearer ") {
+                tok_opt = .Some(v[7..v.len()].clone())
+            }
+            break
+        }
+    }
+    let .Some(tok) = tok_opt else {
+        return mcp_json_resp(401, "{\"error\":\"unauthorized\"}", [])
+    }
+    if !constant_time_token_eq(tok, secret) {
+        return mcp_json_resp(401, "{\"error\":\"unauthorized\"}", [])
+    }
+    if body.len() > MAX_HOOK_BODY_BYTES {
+        return mcp_json_resp(413, "{\"error\":\"too_large\"}", [])
+    }
+    if !state.hook_sink_attached {
+        return mcp_json_resp(503, "{\"error\":\"unavailable\"}", [])
+    }
+    let validated = hook_contract.validate_agent_event(body) catch {
+        rej => return match rej {
+            .PayloadTooLarge(_) => mcp_json_resp(413, "{\"error\":\"too_large\"}", []),
+            .InvalidJson(_) => mcp_json_resp(400, "{\"error\":\"invalid_json\"}", []),
+            .UpgradeRequired { supported_protocol, min_protocol } => mcp_json_resp(426, "{\"error\":\"upgrade_required\",\"supportedProtocol\":$supported_protocol,\"minProtocol\":$min_protocol}", []),
+            .InvalidEnvelope { .. } => mcp_json_resp(400, "{\"error\":\"invalid_envelope\"}", []),
+        },
+    }
+    match validated.disposition {
+        .Accepted => mcp_json_resp(202, "{\"ok\":true}", []),
+        .AcceptedDowngraded(sp) => mcp_json_resp(200, "{\"ok\":true,\"downgraded\":true,\"supportedProtocol\":$sp}", []),
+    }
+}
+
+pub fn dispatch_provider_hooks_tool(env: AppControlsEnv, name: str, args: hostdb.J) -> Option<Result<hostdb.J, str>> {
+    if name != "manage_provider_hooks" { return .None }
+    let action = arg_str(args, "action")
+    let kind = arg_str(args, "agentKind")
+    let method = if action == "status" { "getProviderHookStatus" } else if action == "install" { "installProviderHooks" } else { "uninstallProviderHooks" }
+    let payload = hostdb.J.object()
+    payload.set_text("agentKind", kind)
+    if args.has("environments") { payload.set("environments", args.copy_at("environments")) }
+    .Some(call_supervisor(env, method, payload))
+}

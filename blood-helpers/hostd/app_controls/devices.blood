@@ -1,0 +1,108 @@
+namespace hostd_app_controls
+
+priv const DEVICES_PLUGIN_ID: str = "devices"
+priv const DEVICE_UNAVAILABLE: str = "Device workspace is unavailable for this caller."
+priv const DEVICE_PLUGIN_DISABLED: str = "The Devices plugin is disabled for this thread. Enable it in Plugins (or in this project's Plugins settings) to use device tools."
+
+priv fn devices_allowed(env: AppControlsEnv, thread_id: str) -> Result<(), str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let p = hostdb.J.object()
+    p.set_text("id", thread_id)
+    let thread = read_db_op(env, "read_thread", p)?
+    if thread.is_null() {
+        return .Err("The owning thread is unavailable.")
+    }
+    let project: Option<hostdb.J> = if thread.str_at("projectId") is .Some(pid) {
+        let po = hostdb.J.object()
+        po.set_text("id", pid.to_owned())
+        let pv = read_db_op(env, "read_project", po)?
+        if pv.is_null() { .None } else { .Some(pv) }
+    } else { .None }
+    let overrides = merged_plugin_overrides(project, .Some(thread))
+    let enabled: Option<bool> = if overrides.has(DEVICES_PLUGIN_ID) {
+        overrides.bool_at(DEVICES_PLUGIN_ID)
+    } else {
+        let installed = read_settings_field(env, "installedPlugins")?
+        if installed.is_object() && installed.get(DEVICES_PLUGIN_ID) is .Some(entry) && entry.is_object() {
+            entry.bool_at("enabled")
+        } else { .None }
+    }
+    if enabled != .Some(true) {
+        return .Err(DEVICE_PLUGIN_DISABLED)
+    }
+    .Ok(())
+}
+
+priv fn dev_req(method: str, thread_id: str, session_id: str, body: hostdb.J) -> hostd_device_workspace.DeviceRouteReq {
+    hostd_device_workspace.DeviceRouteReq {
+        method: method.clone(),
+        thread_id: thread_id.clone(),
+        session_id: session_id.clone(),
+        body: .Some(body.clone()),
+        caller: hostd_device_workspace.DeviceCaller {
+            principal: "app-controls",
+            can_operate: true,
+            has_current_proto: true,
+        },
+    }
+}
+
+priv fn parse_device_reply(reply: hostd_device_workspace.DeviceHttpReply) -> Result<hostdb.J, str> {
+    let parsed = hostdb.parse_json(std.text.from_utf8_lossy(reply.body)) catch {
+        hostdb.Unreadable { .. } => return .Err("Device workspace returned invalid JSON."),
+    }
+    if reply.status >= 400 {
+        if parsed.get("error") is .Some(err) && err.is_object() {
+            if err.str_at("message") is .Some(msg) { return .Err(msg.to_owned()) }
+        }
+        return .Err("Device workspace request failed (${reply.status}).")
+    }
+    .Ok(parsed)
+}
+
+pub fn dispatch_device_tool(
+    env: AppControlsEnv,
+    name: str,
+    args: hostdb.J,
+    identity: McpThreadIdentity
+) -> Option<Result<hostdb.J, str>>
+    needs { std.sys.Fs, std.sys.Process, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock } {
+    if name != "list_devices" && name != "open_device" && name != "screenshot_device"
+        && name != "inspect_device" && name != "control_device" {
+        return .None
+    }
+    if !identity.verified {
+        return .Some(.Err(DEVICE_UNAVAILABLE))
+    }
+    let .Some(tid) = identity.thread_id else {
+        return .Some(.Err(DEVICE_UNAVAILABLE))
+    }
+    if devices_allowed(env, tid) is .Err(e) {
+        return .Some(.Err(e))
+    }
+    let now_ms = hostd_core.now_unix_ms()
+    if name == "list_devices" {
+        let prep = env.devices.with_mutex { mut ws => hostd_device_workspace.prepare_inventory(mut ws, now_ms) }
+        if prep is .Some((tool_env, starting)) {
+            let (devices, platforms) = hostd_device_workspace.discover_host_devices(tool_env, starting)
+            let finished = env.devices.with_mutex { mut ws => hostd_device_workspace.finish_inventory(mut ws, .Some((devices, platforms)), true, now_ms) }
+            return .Some(parse_device_reply(finished))
+        }
+        let cached = env.devices.with_mutex { mut ws => {
+            hostd_device_workspace.handle_device_route(mut ws, "device-inventory", dev_req("GET", tid, "", hostdb.J.object()), now_ms)
+        } }
+        return .Some(parse_device_reply(cached))
+    }
+    let route_id = match name {
+        "open_device" => "device-open",
+        "screenshot_device" => "device-screenshot",
+        "inspect_device" => "device-inspect",
+        "control_device" => "device-control",
+        _ => return .Some(.Err(DEVICE_UNAVAILABLE)),
+    }
+    let method = if name == "screenshot_device" || name == "inspect_device" { "GET" } else { "POST" }
+    let reply = env.devices.with_mutex { mut ws => {
+        hostd_device_workspace.handle_device_route(mut ws, route_id, dev_req(method, tid, "", args), now_ms)
+    } }
+    .Some(parse_device_reply(reply))
+}

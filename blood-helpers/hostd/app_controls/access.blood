@@ -1,0 +1,227 @@
+namespace hostd_app_controls
+
+pub fn hex_encode_lower(bytes: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(bytes.len() * 2)
+    for i in 0..bytes.len() {
+        let b = bytes[i].to_u64()
+        let hi = b / 16
+        let lo = b % 16
+        out.push_byte((if hi < 10 { 48 + hi } else { 87 + hi }).to_u8())
+        out.push_byte((if lo < 10 { 48 + lo } else { 87 + lo }).to_u8())
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+pub fn token_key_hex(token: str) -> Result<str, str> needs { oscrypto.Native } {
+    let .Some(digest) = oscrypto.sha256(std.bytes.of_str(token)) else {
+        return .Err("Failed to hash session token.")
+    }
+    .Ok(hex_encode_lower(digest))
+}
+
+pub fn constant_time_token_eq(a: str, b: str) -> bool needs { oscrypto.Native } {
+    let .Some(da) = oscrypto.sha256(std.bytes.of_str(a)) else { return false }
+    let .Some(db) = oscrypto.sha256(std.bytes.of_str(b)) else { return false }
+    oscrypto.same(da, db)
+}
+
+pub fn McpThreadIdentity.from_query(raw_query: str) -> McpThreadIdentity {
+    let id = McpThreadIdentity.empty()
+    if raw_query.is_empty() { return id }
+    for pair in raw_query.split("&") {
+        if pair.is_empty() { continue }
+        let (rk, rv) = match (try pair.find("=")).ok() {
+            .Some(eq) => (pair[0..eq].clone(), pair[eq + 1..pair.len()].clone()),
+            .None => (pair.clone(), ""),
+        }
+        let key = hostd_transport.percent_decode(std.text.replace(rk, "+", " ")) ?? ""
+        let val = hostd_transport.percent_decode(std.text.replace(rv, "+", " ")) ?? ""
+        if val.is_empty() { continue }
+        if key == "thread" || key == "threadId" {
+            id.thread_id = .Some(val)
+        } else if key == "title" {
+            id.title = .Some(val)
+        } else if key == "disable" {
+            id.disable_tool(val)
+        } else if key == "disabledTools" {
+            for part in val.split(",") {
+                let t = part.trim()
+                if !t.is_empty() { id.disable_tool(t) }
+            }
+        }
+    }
+    id
+}
+
+priv fn read_str_list(settings: hostdb.J, outer: str, inner: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if settings.get(outer) is .Some(obj) && obj.is_object() {
+        if obj.array_at(inner) is .Some(arr) {
+            for i in 0..arr.len() {
+                if arr[i].as_str() is .Some(s) {
+                    out.push(s.to_owned())
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn apply_app_controls_policy(mut scopes: AppControlsScopes, sequence: u64, settings: hostdb.J) {
+    if scopes.sequence is .Some(prior) && prior >= sequence { return }
+    scopes.sequence = .Some(sequence)
+    scopes.disabled_tools = read_str_list(settings, "disabledBuiltInMcpTools", "app-controls")
+    scopes.crossagent_disabled_tools = read_str_list(settings, "disabledBuiltInMcpTools", "crossagents")
+    let ca_disabled = false
+    if settings.get("disabledBuiltInMcpServers") is .Some(dm) && dm.is_object() {
+        ca_disabled = dm.bool_at("crossagents") ?? false
+    }
+    scopes.crossagent_disabled = ca_disabled
+    for i in 0..scopes.scopes.len() {
+        if scopes.scopes[i].role is .Crossagents && scopes.crossagent_disabled {
+            scopes.scopes[i].revoked = true
+        }
+        let policy = match scopes.scopes[i].role {
+            .AppControls => scopes.disabled_tools,
+            .Crossagents => scopes.crossagent_disabled_tools,
+        }
+        for t in policy {
+            scopes.scopes[i].identity.disable_tool(t)
+        }
+    }
+}
+
+pub fn AppControlsState.mint_session_scope(
+    mut state: AppControlsState,
+    thread_id: str,
+    title: Option<str>,
+    disabled_tools: [str],
+    role: ScopeRole
+) -> Result<(str, str), str> needs { oscrypto.Native } {
+    if thread_id.is_empty() || state.stopped {
+        return .Err("App-controls session access is unavailable.")
+    }
+    if state.scopes.sequence.is_none() {
+        return .Err("App-controls session access is unavailable.")
+    }
+    if (role is .Crossagents) && state.scopes.crossagent_disabled {
+        return .Err("App-controls session access is unavailable.")
+    }
+    let .Some(rand) = oscrypto.random(32) else {
+        return .Err("Cannot create app-controls session token")
+    }
+    let token = hex_encode_lower(rand)
+    let key_hex = token_key_hex(token)?
+    for s in state.scopes.scopes {
+        if s.key_hex == key_hex {
+            return .Err("App-controls session access is unavailable.")
+        }
+    }
+    let id = McpThreadIdentity {
+        thread_id: .Some(thread_id.clone()),
+        title: title.clone(),
+        disabled_tools: [],
+        verified: true,
+    }
+    for t in disabled_tools { id.disable_tool(t) }
+    let policy = match role {
+        .AppControls => state.scopes.disabled_tools,
+        .Crossagents => state.scopes.crossagent_disabled_tools,
+    }
+    for t in policy { id.disable_tool(t) }
+    state.scopes.scopes.push(AppControlsScope {
+        key_hex: key_hex.clone(),
+        grant_id: key_hex.clone(),
+        role,
+        revoked: false,
+        identity: id,
+    })
+    .Ok((token, key_hex))
+}
+
+pub fn AppControlsState.restrict_scope(mut state: AppControlsState, grant_id: str, disabled_tools: [str]) {
+    for i in 0..state.scopes.scopes.len() {
+        if state.scopes.scopes[i].grant_id == grant_id {
+            for t in disabled_tools {
+                state.scopes.scopes[i].identity.disable_tool(t)
+            }
+            return
+        }
+    }
+}
+
+pub fn AppControlsState.revoke_scope(mut state: AppControlsState, grant_id: str) {
+    let next: Vec<AppControlsScope> = []
+    for s in state.scopes.scopes {
+        if s.grant_id != grant_id {
+            next.push(AppControlsScope {
+                key_hex: s.key_hex.clone(),
+                grant_id: s.grant_id.clone(),
+                role: s.role,
+                revoked: s.revoked,
+                identity: s.identity.clone_id(),
+            })
+        }
+    }
+    state.scopes.scopes = next
+}
+
+pub fn AppControlsState.mark_scope_revoked(mut state: AppControlsState, grant_id: str) {
+    for i in 0..state.scopes.scopes.len() {
+        if state.scopes.scopes[i].grant_id == grant_id {
+            state.scopes.scopes[i].revoked = true
+            return
+        }
+    }
+}
+
+pub fn AppControlsState.revoke_all_scopes(mut state: AppControlsState) {
+    state.scopes.scopes = []
+}
+
+pub enum AuthResult {
+    Unauthorized
+    Master
+    Scoped(McpThreadIdentity, ScopeRole, bool)
+}
+
+priv fn find_header(headers: [(str, str)], name: str) -> Option<str> {
+    for (k, v) in headers {
+        if std.text.eq_ignore_ascii_case(k, name) {
+            return .Some(v.clone())
+        }
+    }
+    .None
+}
+
+pub fn extract_bearer_or_token(headers: [(str, str)]) -> Option<str> {
+    if find_header(headers, "authorization") is .Some(raw) {
+        let t = raw.trim()
+        if t.len() >= 7 && std.text.eq_ignore_ascii_case(t[0..7].clone(), "Bearer ") {
+            let tok = t[7..t.len()].trim()
+            if !tok.is_empty() { return .Some(tok) }
+        }
+    }
+    if find_header(headers, "x-poracode-token") is .Some(xt) {
+        let tok = xt.trim()
+        if !tok.is_empty() { return .Some(tok) }
+    }
+    .None
+}
+
+pub fn AppControlsState.authorize(
+    state: AppControlsState,
+    headers: [(str, str)],
+    allow_scope: bool
+) -> AuthResult needs { oscrypto.Native } {
+    let .Some(candidate) = extract_bearer_or_token(headers) else { return .Unauthorized }
+    if constant_time_token_eq(candidate, state.token) { return .Master }
+    if !allow_scope { return .Unauthorized }
+    let .Ok(key_hex) = token_key_hex(candidate) else { return .Unauthorized }
+    for s in state.scopes.scopes {
+        if s.key_hex == key_hex {
+            return .Scoped(s.identity.clone_id(), s.role, s.revoked)
+        }
+    }
+    .Unauthorized
+}

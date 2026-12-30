@@ -261,7 +261,21 @@ priv fn route_request_with_peer(ctx: ServerContext, move raw_req: hostd_transpor
         || (path.starts_with("/api/v1/auth/sessions/") && req.method == "DELETE") {
         return handle_sessions(ctx, req, now_ms)
     }
+    if path == "/mcp" {
+        if handle_app_controls_mcp_http(ctx, req) is .Some(mresp) {
+            return mresp
+        }
+    }
     if path == "/api/settings" { return handle_settings(ctx, req, now_ms) }
+    if path == "/api/settings/mcp-servers" && req.method == "GET" {
+        return handle_mcp_settings_read(ctx, req, now_ms)
+    }
+    if path == "/api/settings/mcp-servers/command" && req.method == "POST" {
+        return handle_mcp_settings_command(ctx, req, now_ms)
+    }
+    if path == "/api/settings/mcp-servers/operation" && req.method == "POST" {
+        return handle_mcp_settings_operation(ctx, req, now_ms)
+    }
     if path == "/api/settings/agent-profiles" && req.method == "GET" {
         return handle_agent_profiles_read(ctx, req, now_ms)
     }

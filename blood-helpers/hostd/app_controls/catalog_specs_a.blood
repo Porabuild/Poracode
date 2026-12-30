@@ -1,0 +1,104 @@
+namespace hostd_app_controls
+
+pub fn catalog_core_specs() -> Vec<ToolSpec> {
+    [
+        spec(
+            "poracode_discover", "gateway",
+            "Discover extended Poracode app-control operations and input schemas. Call without arguments for operation names, pass domain or query for summaries, or operations:[...] for full schemas before calling poracode_read/poracode_run.",
+            true, true,
+            "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"domain\":{\"type\":\"string\",\"enum\":[\"threads\",\"terminals\",\"projects\",\"workspaces\",\"git\",\"reviews\",\"schedules\",\"files\",\"mcp\",\"plugins\",\"skills\",\"providers\",\"settings\",\"memory\",\"experiments\",\"devices\"]},\"query\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":120},\"operations\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":10,\"items\":{\"type\":\"string\",\"minLength\":1}}}}",
+        ),
+        spec(
+            "poracode_read", "gateway",
+            "Execute a read-only Poracode operation discovered via poracode_discover.",
+            true, true,
+            "{\"type\":\"object\",\"required\":[\"operation\"],\"properties\":{\"operation\":{\"type\":\"string\"},\"params\":{\"type\":\"object\"}}}",
+        ),
+        spec(
+            "poracode_run", "gateway",
+            "Execute a Poracode operation discovered via poracode_discover.",
+            false, true,
+            "{\"type\":\"object\",\"required\":[\"operation\"],\"properties\":{\"operation\":{\"type\":\"string\"},\"params\":{\"type\":\"object\"}}}",
+        ),
+        spec(
+            "search", "settings",
+            "Search across the app. 'threads' matches titles; 'messages' searches saved user text and final assistant replies, including archived and unopened chats (excludes delegated threads and subagent/tool/reasoning content). 'projects' matches names/paths; 'files' requires projectId. 'all' includes titles, messages, projects and optional files. Message pages contain excerpts and threadId/itemId, at most 50 hits; pass their nextCursor with the same query/filter and scope 'messages' or 'all'.",
+            true, true,
+            "{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"query\"],\"properties\":{\"query\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":500},\"scope\":{\"type\":\"string\",\"enum\":[\"threads\",\"messages\",\"projects\",\"files\",\"all\"]},\"projectId\":{\"type\":\"string\"},\"cursor\":{\"type\":\"string\",\"maxLength\":1024},\"includeArchived\":{\"type\":\"boolean\"}}}",
+        ),
+        spec(
+            "get_settings", "settings",
+            "Read redacted shared settings.",
+            true, false,
+            "{\"type\":\"object\",\"properties\":{\"section\":{\"type\":\"string\"}}}",
+        ),
+        spec(
+            "update_settings", "settings",
+            "Patch non-protected shared settings.",
+            false, false,
+            "{\"type\":\"object\",\"required\":[\"patch\"],\"properties\":{\"patch\":{\"type\":\"object\"},\"expectedVersion\":{\"type\":[\"integer\",\"null\"],\"minimum\":0}}}",
+        ),
+        spec(
+            "get_app_info", "settings",
+            "Read-only overview of the running Poracode app: version, platform, UI locale setting, project and thread counts, and this MCP server's name and version.",
+            true, false,
+            "{\"type\":\"object\"}",
+        ),
+        spec(
+            "get_usage", "settings",
+            "Get provider usage/quota snapshots (plan limits, remaining, reset windows). Optionally restrict to one providerId, and set refresh=true to force a live refresh instead of serving the cached snapshot.",
+            true, false,
+            "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"providerId\":{\"type\":\"string\",\"minLength\":1},\"refresh\":{\"type\":\"boolean\"}}}",
+        ),
+    ]
+}
+
+pub fn catalog_thread_specs() -> Vec<ToolSpec> {
+    let tid = "{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"threadId\"],\"properties\":{\"threadId\":{\"type\":\"string\",\"minLength\":1}}}"
+    let empty = "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{}}"
+    [
+        spec("get_current_thread", "threads", "Identify the Poracode thread making this MCP call. Returns its threadId, project, presentation mode, status, and worktreePath/branch when it uses a separate worktree.", true, true, empty),
+        spec("list_threads", "threads", "List threads with their live status, project, provider, model and checkout. Filter by projectId, status or currentWorktree:true.", true, true, "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"offset\":{\"type\":\"integer\",\"minimum\":0},\"limit\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":200},\"projectId\":{\"type\":\"string\",\"minLength\":1},\"status\":{\"type\":\"string\",\"minLength\":1},\"currentWorktree\":{\"type\":\"boolean\"}}}"),
+        spec("get_thread", "threads", "Inspect a thread's saved composer config, live runtime config, provider-advertised session options and slash commands, and turn timing.", true, true, tid),
+        spec("read_thread", "threads", "Read the latest user/assistant messages from a thread's recorded transcript.", true, true, "{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"threadId\"],\"properties\":{\"threadId\":{\"type\":\"string\",\"minLength\":1},\"limit\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":100},\"before\":{\"type\":\"integer\",\"minimum\":0},\"maxChars\":{\"type\":\"integer\",\"minimum\":500,\"maximum\":10000}}}"),
+        spec("send_to_thread", "threads", "Send a message to a thread. Set interruptFirst to interrupt an active turn before sending.", false, true, "{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"threadId\"],\"properties\":{\"threadId\":{\"type\":\"string\",\"minLength\":1},\"prompt\":{\"type\":\"string\",\"maxLength\":50000},\"message\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":50000},\"segments\":{\"type\":\"array\",\"items\":{\"type\":\"object\"}},\"questionAnswer\":{\"type\":\"object\"},\"config\":{\"type\":\"object\"},\"interruptFirst\":{\"type\":\"boolean\"}}}"),
+        spec("wait_for_thread", "threads", "Block until one of the listed threads leaves its working state or needs attention, or the timeout elapses.", true, true, "{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"threadIds\"],\"properties\":{\"threadIds\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":8,\"items\":{\"type\":\"string\",\"minLength\":1}},\"timeoutSeconds\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":300}}}"),
+        spec("interrupt_thread", "threads", "Interrupt another thread's current turn. The thread stays open and addressable.", false, false, tid),
+        spec("stop_thread", "threads", "Stop another thread's runtime session (frees resources). The thread row and its transcript remain in the app.", false, true, tid),
+        spec("update_thread", "threads", "Update thread metadata. Rename, group, ungroup, ungroupAll, file a Home thread into a workspace (null unfiles it), mark done, pin, archive, or acknowledge completion.", false, true, "{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"threadId\"],\"properties\":{\"threadId\":{\"type\":\"string\",\"minLength\":1},\"rename\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":200},\"group\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":200},\"ungroup\":{\"type\":\"boolean\"},\"ungroupAll\":{\"type\":\"boolean\"},\"workspaceId\":{\"type\":[\"string\",\"null\"],\"minLength\":1},\"done\":{\"type\":\"boolean\"},\"starred\":{\"type\":\"boolean\"},\"archived\":{\"type\":\"boolean\"},\"acknowledge\":{\"type\":\"boolean\"}}}"),
+        spec("list_terminals", "terminals", "List live integrated Terminal-panel panes attached to the calling agent's exact project and worktree.", true, true, empty),
+        spec("read_terminal", "terminals", "Read raw user-visible scrollback from one live integrated Terminal-panel pane in the calling agent's exact project and worktree.", true, true, "{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"terminalId\"],\"properties\":{\"terminalId\":{\"type\":\"string\",\"minLength\":1}}}"),
+        spec("link_thread_pr", "threads", "Link a pull request to a thread so it appears in the thread's sidebar badge and Changes panel.", false, true, "{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"projectId\",\"repository\",\"prNumber\",\"url\"],\"properties\":{\"threadId\":{\"type\":\"string\",\"minLength\":1},\"projectId\":{\"type\":\"string\",\"minLength\":1},\"repository\":{\"type\":\"string\",\"minLength\":1},\"prNumber\":{\"type\":\"integer\",\"minimum\":1},\"url\":{\"type\":\"string\",\"minLength\":1},\"title\":{\"type\":\"string\"},\"headBranch\":{\"type\":\"string\"},\"baseBranch\":{\"type\":\"string\"},\"state\":{\"type\":\"string\",\"enum\":[\"open\",\"draft\",\"merged\",\"closed\"]},\"isDraft\":{\"type\":\"boolean\"},\"isInMergeQueue\":{\"type\":\"boolean\"},\"source\":{\"type\":\"string\",\"enum\":[\"manual\",\"created\",\"agent\",\"branch\",\"stack\"]}}}"),
+        spec("unlink_thread_pr", "threads", "Unlink a pull request from a thread and record a dismiss tombstone.", false, true, "{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"projectId\",\"repository\",\"prNumber\"],\"properties\":{\"threadId\":{\"type\":\"string\",\"minLength\":1},\"projectId\":{\"type\":\"string\",\"minLength\":1},\"repository\":{\"type\":\"string\",\"minLength\":1},\"prNumber\":{\"type\":\"integer\",\"minimum\":1}}}"),
+    ]
+}
+
+pub fn catalog_thread_ext_specs() -> Vec<ToolSpec> {
+    let tid = "{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"threadId\"],\"properties\":{\"threadId\":{\"type\":\"string\",\"minLength\":1}}}"
+    [
+        spec("steer_thread", "threads", "Steer an active turn in another thread with additional guidance.", false, false, "{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"threadId\",\"message\"],\"properties\":{\"threadId\":{\"type\":\"string\",\"minLength\":1},\"message\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":50000}}}"),
+        spec("stage_thread_input", "threads", "Stage composer input for a thread without sending it.", false, false, "{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"threadId\",\"prompt\"],\"properties\":{\"threadId\":{\"type\":\"string\",\"minLength\":1},\"prompt\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":50000}}}"),
+        spec("rollback_thread", "threads", "Roll back a thread to an earlier turn.", false, false, "{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"threadId\",\"turnId\"],\"properties\":{\"threadId\":{\"type\":\"string\",\"minLength\":1},\"turnId\":{\"type\":\"string\",\"minLength\":1}}}"),
+        spec("thread_follow_ups", "threads", "List, add, update, or remove queued follow-up messages on a thread.", false, false, "{\"type\":\"object\",\"required\":[\"threadId\",\"action\"],\"properties\":{\"threadId\":{\"type\":\"string\",\"minLength\":1},\"action\":{\"type\":\"string\",\"enum\":[\"list\",\"add\",\"remove\",\"clear\"]},\"prompt\":{\"type\":\"string\"},\"followUpId\":{\"type\":\"string\"}}}"),
+        spec("thread_goal", "threads", "Read, set, or clear a thread's goal.", false, false, "{\"type\":\"object\",\"required\":[\"threadId\",\"action\"],\"properties\":{\"threadId\":{\"type\":\"string\",\"minLength\":1},\"action\":{\"type\":\"string\",\"enum\":[\"get\",\"set\",\"clear\"]},\"goal\":{\"type\":\"string\"}}}"),
+        spec("reopen_thread", "threads", "Reopen an inactive or archived thread session.", false, false, tid),
+        spec("list_thread_checkpoints", "threads", "List file and conversation checkpoints recorded for a thread.", true, false, tid),
+        spec("restore_thread_checkpoint", "threads", "Restore a thread checkpoint by id.", false, false, "{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"threadId\",\"checkpointId\"],\"properties\":{\"threadId\":{\"type\":\"string\",\"minLength\":1},\"checkpointId\":{\"type\":\"string\",\"minLength\":1}}}"),
+        spec("thread_background_tasks", "threads", "List or cancel background tasks owned by a thread.", false, false, "{\"type\":\"object\",\"required\":[\"threadId\",\"action\"],\"properties\":{\"threadId\":{\"type\":\"string\",\"minLength\":1},\"action\":{\"type\":\"string\",\"enum\":[\"list\",\"cancel\"]},\"taskId\":{\"type\":\"string\"}}}"),
+        spec("thread_session_actions", "threads", "List or run provider session actions on a thread.", false, false, "{\"type\":\"object\",\"required\":[\"threadId\",\"action\"],\"properties\":{\"threadId\":{\"type\":\"string\",\"minLength\":1},\"action\":{\"type\":\"string\",\"minLength\":1},\"params\":{\"type\":\"object\"}}}"),
+        spec("thread_context", "threads", "Read thread context, usage, an extraction or its saved transcript. requests previews pending prompts. live_requests reads the owning supervisor and returns single-use request tokens. reply submits exact user answers.", false, false, "{\"type\":\"object\",\"required\":[\"threadId\",\"action\"],\"properties\":{\"threadId\":{\"type\":\"string\",\"minLength\":1},\"action\":{\"type\":\"string\",\"enum\":[\"usage\",\"transcript\",\"extract\",\"requests\",\"live_requests\",\"reply\",\"cancel\"]},\"requestId\":{\"type\":\"string\"},\"requestToken\":{\"type\":\"string\"},\"answers\":{\"type\":\"object\"}}}"),
+        spec("read_thread_history", "threads", "Page structured transcript items, item details, or turns for a thread.", true, false, "{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"threadId\"],\"properties\":{\"threadId\":{\"type\":\"string\",\"minLength\":1},\"view\":{\"type\":\"string\",\"enum\":[\"items\",\"conversation\",\"turns\",\"item\"]},\"itemId\":{\"type\":\"string\",\"minLength\":1},\"cursor\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":200}}}"),
+        spec("create_thread", "threads", "Start a new thread in a project, new worktree, or existing worktree.", false, false, "{\"type\":\"object\",\"required\":[\"prompt\"],\"properties\":{\"projectId\":{\"type\":\"string\",\"minLength\":1},\"prompt\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":50000},\"agentKind\":{\"type\":\"string\",\"minLength\":1},\"config\":{\"type\":\"object\"},\"newWorktree\":{\"type\":\"boolean\"},\"existingWorktreePath\":{\"type\":\"string\",\"minLength\":1},\"repositories\":{\"type\":\"array\",\"items\":{\"type\":\"object\"}}}}"),
+        spec("fork_thread", "threads", "Fork a thread conversation into a new thread.", false, false, "{\"type\":\"object\",\"required\":[\"threadId\"],\"properties\":{\"threadId\":{\"type\":\"string\",\"minLength\":1},\"turnId\":{\"type\":\"string\",\"minLength\":1},\"title\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":200}}}"),
+        spec("delete_thread", "threads", "Permanently delete a thread conversation.", false, false, "{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"threadId\"],\"properties\":{\"threadId\":{\"type\":\"string\",\"minLength\":1},\"operationKey\":{\"type\":\"string\",\"minLength\":8,\"maxLength\":128}}}"),
+        spec("delete_worktree_group", "threads", "Remove a checkout and its linked conversations together.", false, false, "{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"projectId\",\"worktreePath\"],\"properties\":{\"projectId\":{\"type\":\"string\",\"minLength\":1},\"worktreePath\":{\"type\":\"string\",\"minLength\":1},\"force\":{\"type\":\"boolean\"},\"deleteBranch\":{\"type\":\"boolean\"},\"operationKey\":{\"type\":\"string\",\"minLength\":8,\"maxLength\":128}}}"),
+        spec("move_thread_to_worktree", "threads", "Move a thread into a new worktree with optional uncommitted change transfer.", false, false, "{\"type\":\"object\",\"required\":[\"threadId\"],\"properties\":{\"threadId\":{\"type\":\"string\",\"minLength\":1},\"branch\":{\"type\":\"string\",\"minLength\":1},\"transferUncommitted\":{\"type\":\"boolean\"},\"repositories\":{\"type\":\"array\",\"items\":{\"type\":\"object\"}}}}"),
+        spec("list_importable_sessions", "threads", "List CLI conversations available to import into Poracode.", true, false, "{\"type\":\"object\",\"properties\":{\"agentKind\":{\"type\":\"string\",\"minLength\":1},\"projectId\":{\"type\":\"string\",\"minLength\":1},\"limit\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":200}}}"),
+        spec("import_session", "threads", "Import a CLI conversation session into a Poracode project.", false, false, "{\"type\":\"object\",\"required\":[\"agentKind\",\"sessionId\"],\"properties\":{\"agentKind\":{\"type\":\"string\",\"minLength\":1},\"sessionId\":{\"type\":\"string\",\"minLength\":1},\"projectId\":{\"type\":\"string\",\"minLength\":1}}}"),
+        spec("handoff_thread", "threads", "Continue a thread in another provider with shared handoff strategy and context formatting.", false, false, "{\"type\":\"object\",\"required\":[\"threadId\",\"targetAgentKind\"],\"properties\":{\"threadId\":{\"type\":\"string\",\"minLength\":1},\"targetAgentKind\":{\"type\":\"string\",\"minLength\":1},\"strategy\":{\"type\":\"string\",\"enum\":[\"replace\",\"fork\",\"in_place\"]},\"config\":{\"type\":\"object\"},\"inlineContext\":{\"type\":\"boolean\"},\"note\":{\"type\":\"string\",\"maxLength\":5000}}}"),
+        spec("thread_transfer", "threads", "Move a thread to another paired machine via the owning desktop client.", false, false, "{\"type\":\"object\",\"required\":[\"threadId\",\"destinationHostId\",\"operationKey\"],\"properties\":{\"threadId\":{\"type\":\"string\",\"minLength\":1},\"destinationHostId\":{\"type\":\"string\",\"minLength\":1},\"operationKey\":{\"type\":\"string\",\"minLength\":8,\"maxLength\":128}}}"),
+        spec("reorder_project", "projects", "Move a project before or after another project in this host's manual sidebar order. Use a unique operationKey per intended move.", false, false, "{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"projectId\",\"targetProjectId\",\"placement\",\"operationKey\"],\"properties\":{\"projectId\":{\"type\":\"string\",\"minLength\":1},\"targetProjectId\":{\"type\":\"string\",\"minLength\":1},\"placement\":{\"type\":\"string\",\"enum\":[\"before\",\"after\"]},\"operationKey\":{\"type\":\"string\",\"minLength\":8,\"maxLength\":128}}}"),
+        spec("reorder_thread", "threads", "Move a thread before or after another thread in this host's manual sidebar order.", false, false, "{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"projectId\",\"threadId\",\"targetThreadId\",\"placement\",\"operationKey\"],\"properties\":{\"projectId\":{\"type\":\"string\",\"minLength\":1},\"threadId\":{\"type\":\"string\",\"minLength\":1},\"targetThreadId\":{\"type\":\"string\",\"minLength\":1},\"placement\":{\"type\":\"string\",\"enum\":[\"before\",\"after\"]},\"threadIds\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1},\"minItems\":1,\"maxItems\":500},\"scope\":{\"type\":\"string\",\"enum\":[\"project\",\"catalog\"],\"default\":\"project\"},\"operationKey\":{\"type\":\"string\",\"minLength\":8,\"maxLength\":128}}}"),
+        spec("set_project_draft_config", "projects", "Save or clear the project's remembered New Thread composer choices. Pass null to clear it.", false, false, "{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"projectId\",\"lastDraftConfig\",\"operationKey\"],\"properties\":{\"projectId\":{\"type\":\"string\",\"minLength\":1},\"lastDraftConfig\":{\"type\":[\"object\",\"null\"]},\"operationKey\":{\"type\":\"string\",\"minLength\":8,\"maxLength\":128}}}"),
+    ]
+}

@@ -89,6 +89,16 @@ pub fn build_server_context(
     move settings_shared: std.sync.Shared<std.sync.Mutex<hostd_db.SettingsAuthority>>,
     move shutdown: std.sync.Shared<std.sync.Mutex<bool>>
 ) -> hostd_http_v3.ServerContext needs { std.sys.Env, oscrypto.Native } {
+    let app_controls_opt: Option<std.sync.Shared<std.sync.Mutex<hostd_app_controls.AppControlsState>>> = if oscrypto.random(32) is .Some(rb) {
+        let ac_token = hostd_app_controls.hex_encode_lower(rb)
+        let ac_state = hostd_app_controls.AppControlsState.new(
+            ac_token,
+            inp.opts.build_version.clone() ?? hostd_core.HELPER_VERSION
+        )
+        .Some(std.sync.Shared.new_mutex(ac_state))
+    } else {
+        .None
+    }
     hostd_http_v3.ServerContext {
         root: inp.root.clone(),
         owner_generation: inp.owner_gen.clone(),
@@ -130,5 +140,6 @@ pub fn build_server_context(
         managed_ssh: std.sync.Shared.new_mutex(hostd_managed_ssh.ManagedSshService.new()),
         removals: std.sync.Shared.new_mutex(hostd_repositories.RemovalsState.new()),
         unsaved_settlements: std.sync.Shared.new_mutex(hostd_db.UnsavedSettlements.new()),
+        app_controls: app_controls_opt,
     }
 }
