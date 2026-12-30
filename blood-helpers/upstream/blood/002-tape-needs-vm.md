@@ -2,7 +2,8 @@
 
 - **Upstream:** `anomalyco/blood@v0.0.25`
 - **Platforms:** All
-- **State:** Reproduced on 0.0.23 and 0.0.25.
+- **State:** Reproduced on 0.0.23 and 0.0.25. Fixed in Blood `0.0.28` — ready to drop in the `blood-helpers/` `0.0.28` upgrade PR (`002-tape-needs-vm.blood` passes `blood test --guard` on `0.0.28`; keep while `blood-helpers/workspace.blood` is pinned to `0.0.25`).
+- **Tracking:** Fixed in `0.0.28` via PR [#7135](https://github.com/anomalyco/blood/pull/7135) + PR [#10222](https://github.com/anomalyco/blood/pull/10222)
 - **Tag:** `UPSTREAM(blood/tape-needs-vm)`
 
 ## Cause

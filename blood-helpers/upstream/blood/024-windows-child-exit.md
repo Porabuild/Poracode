@@ -2,7 +2,8 @@
 
 - **Upstream** `anomalyco/blood@v0.0.25`
 - **Platform** Windows
-- **State** Reproduced by the guarded converter test on macOS with Blood 0.0.25
+- **State** Reproduced by the guarded converter test on macOS with Blood 0.0.25; confirmed on 0.0.28
+- **Tracking** [#13199](https://github.com/anomalyco/blood/issues/13199) (filed under `SDSLeon`, confirmed on `0.0.28`)
 - **Tag** `UPSTREAM(blood/windows-child-exit)`
 
 ## Reproduction

@@ -2,7 +2,8 @@
 
 - **Upstream:** `anomalyco/blood@v0.0.25`
 - **Platforms:** Windows MSVC target, including cross-compilation
-- **State:** Reproduced on macOS arm64 with the Windows x64 target.
+- **State:** Reproduced on macOS arm64 with the Windows x64 target on 0.0.25 and 0.0.28.
+- **Tracking:** [#13188](https://github.com/anomalyco/blood/issues/13188) (filed under `SDSLeon`, reproduced on `0.0.28`; related: [#1162](https://github.com/anomalyco/blood/issues/1162), [#2276](https://github.com/anomalyco/blood/issues/2276))
 - **Tag:** `UPSTREAM(blood/windows-resource-export)`
 
 ## Cause

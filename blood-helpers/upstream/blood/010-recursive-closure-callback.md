@@ -2,7 +2,8 @@
 
 - **Upstream:** `anomalyco/blood@v0.0.25`
 - **Platforms:** All
-- **State:** Reproduced on 0.0.25.
+- **State:** Reproduced on 0.0.25. Fixed in Blood `0.0.28` — ready to drop in the `blood-helpers/` `0.0.28` upgrade PR (`010-recursive-closure-callback.blood` passes `check`/`build`/run on `0.0.28`; keep while `blood-helpers/workspace.blood` is pinned to `0.0.25`, drop tag & note on `0.0.28` upgrade).
+- **Tracking:** Fixed in `0.0.28` via [#2598](https://github.com/anomalyco/blood/issues/2598)
 - **Tag:** `UPSTREAM(blood/recursive-closure-callback)`
 
 ## Cause

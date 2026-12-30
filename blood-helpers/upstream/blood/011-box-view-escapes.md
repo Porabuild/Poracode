@@ -2,7 +2,8 @@
 
 - **Upstream:** `anomalyco/blood@v0.0.25`
 - **Platforms:** All
-- **State:** Reproduced on 0.0.25.
+- **State:** Reproduced on 0.0.25 and 0.0.28.
+- **Tracking:** [#789](https://github.com/anomalyco/blood/issues/789) (open duplicate; reproduced on `0.0.28`)
 - **Tag:** `UPSTREAM(blood/box-view-escapes)`
 
 ## Cause

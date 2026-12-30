@@ -2,7 +2,8 @@
 
 - **Upstream:** `anomalyco/blood@v0.0.25`
 - **Platforms:** macOS
-- **State:** Reproduced on 0.0.25.
+- **State:** Reproduced on 0.0.25. On `0.0.28`, `MACOSX_DEPLOYMENT_TARGET=14.4` works in `--release` and default `--dev`, while lower targets remain tracked.
+- **Tracking:** [#10433](https://github.com/anomalyco/blood/issues/10433) (open duplicate; `MACOSX_DEPLOYMENT_TARGET=14.4` works in `--release` and default `--dev` on `0.0.28`)
 - **Tag:** `UPSTREAM(blood/macos-deployment-floor)`
 
 ## Cause
