@@ -27,7 +27,7 @@ Package {
         }
         macos: Link { libs: ["ssl", "crypto", "pthread"] }
         linux: Link { libs: ["ssl", "crypto", "pthread", "dl", "m"] }
-        windows: Link { libs: ["libssl", "libcrypto", "ws2_32", "crypt32", "advapi32", "bcrypt"] }
+        windows: Link { libs: ["libssl", "libcrypto", "ws2_32", "crypt32", "advapi32", "bcrypt", "user32"] }
     }
     test_caps: [.Env, .Fs, .Clock, .Net]
 }

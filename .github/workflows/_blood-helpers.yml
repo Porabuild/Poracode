@@ -83,7 +83,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y musl-tools clang-18 lld-18 libssl-dev libcurl4-openssl-dev
+          sudo apt-get install -y cmake musl-tools clang-18 lld-18 libssl-dev libcurl4-openssl-dev
           sudo apt-get install -y pkg-config xvfb libx11-dev libxtst-dev libxcomposite-dev libxfixes-dev \
             libxi-dev libxrandr-dev libxkbcommon-dev libglib2.0-dev libjson-c-dev \
             libjpeg-dev libpng-dev
@@ -104,7 +104,7 @@ jobs:
             tmp/blood-toolchain/*.tar.gz
             tmp/blood-toolchain/*.zip
             tmp/blood-deps
-          key: blood-0.0.25-static-1.101.0-${{ matrix.os }}-${{ matrix.target }}-${{ hashFiles('native/Cargo.lock', 'native/Cargo.toml', 'native/git-helper/Cargo.toml', 'scripts/build-blood-helpers.py', 'blood-helpers/scripts/*deps.py', 'blood-helpers/scripts/*release.py') }}
+          key: blood-0.0.25-static-1.101.0-ssl3.5.10-brotli1.1.0-${{ matrix.os }}-${{ matrix.target }}-${{ hashFiles('native/Cargo.lock', 'native/Cargo.toml', 'native/git-helper/Cargo.toml', 'scripts/build-blood-helpers.py', 'blood-helpers/scripts/*deps.py', 'blood-helpers/scripts/*release.py', 'blood-helpers/hostd/scripts/workspace.py', 'blood-helpers/hostd/scripts/codegen.py') }}
       - name: Install packaging dependencies
         run: bun install --frozen-lockfile --ignore-scripts
       # The ordinary PR Rust checks run on Linux. Use the existing Windows
@@ -151,6 +151,10 @@ jobs:
         # 9 to 11 minutes, but over 22 on Windows, where most of it is waiting for the disk.
         timeout-minutes: 35
         run: python scripts/build-blood-helpers.py --verify-hostdb
+      - name: Compare Blood hostd with its Rust reference
+        if: ${{ !inputs.release && !inputs.cli_only }}
+        timeout-minutes: 20
+        run: python scripts/build-blood-helpers.py --verify-hostd
       - name: Sign and notarize the universal binaries and both executor slices
         if: inputs.release && runner.os == 'macOS'
         env:

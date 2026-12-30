@@ -28,7 +28,7 @@ Package {
         }
         macos: Link { libs: ["crypto", "pthread"] }
         linux: Link { libs: ["crypto", "pthread", "dl", "m"] }
-        windows: Link { libs: ["libcrypto", "ws2_32", "crypt32", "advapi32", "bcrypt"] }
+        windows: Link { libs: ["libcrypto", "ws2_32", "crypt32", "advapi32", "bcrypt", "user32"] }
     }
     test_caps: [.Env, .Fs, .Clock]
 }

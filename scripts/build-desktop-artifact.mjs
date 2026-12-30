@@ -780,9 +780,12 @@ export function buildElectronBuilderConfig(
       ? blood
           .layout("win32", ["x64"])
           .filter((item) => item.slot !== "execd")
-          .map(
-            ({ dir, files: [{ target, filename }] }) =>
-              "\n    - " + JSON.stringify("!" + win32.join("blood-helpers", dir, target, filename)),
+          .flatMap(({ dir, files }) =>
+            files.map(
+              ({ target, filename }) =>
+                "\n    - " +
+                JSON.stringify("!" + win32.join("blood-helpers", dir, target, filename)),
+            ),
           )
           .join("")
       : "";

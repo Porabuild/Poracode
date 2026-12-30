@@ -14,6 +14,7 @@ const identity = [
   "helper",
   "helperVersion",
   "protocolVersion",
+  "remoteProtocolVersion",
   "relayConfigVersion",
   "gitSha",
   "sourceSha256",
@@ -75,7 +76,7 @@ export function installBlood(resources, archives, platform, arches) {
           }
           manifests.set(dir, manifest);
           mkdirSync(join(root, dir), { recursive: true });
-          for (const { target } of files)
+          for (const target of new Set(files.map((file) => file.target)))
             cpSync(join(scratch, dir, target), join(root, dir, target), {
               recursive: true,
               errorOnExist: true,

@@ -2,9 +2,11 @@
 """Audit native/hostd surfaces and emit a machine-checkable parity ledger."""
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -70,7 +72,7 @@ def discover_rust_tests() -> tuple[list[dict], dict[str, int]]:
 
 def discover_cli_flags() -> list[dict]:
     main_rs = SRC / "main.rs"
-    text = main_rs.read_text(encoding="utf-8", errors="replace")
+    text = main_rs.read_text(encoding="utf-8", errors="replace").split("\n#[cfg(test)]", 1)[0]
     flags = sorted(set(FLAG_RE.findall(text)))
     return [
         {
@@ -123,7 +125,7 @@ def discover_http_v3_and_ws() -> tuple[list[dict], list[dict], list[dict], dict]
                     ws_events.add(item["type"])
     for ws_file in [SRC / "ws.rs", *sorted((SRC / "ws").rglob("*.rs"))]:
         if ws_file.is_file() and "test" not in ws_file.name:
-            text = ws_file.read_text(encoding="utf-8", errors="replace")
+            text = ws_file.read_text(encoding="utf-8", errors="replace").split("\n#[cfg(test)]", 1)[0]
             ws_events.update(WS_FRAME_TYPE_RE.findall(text))
     ws_items = [
         {
@@ -142,6 +144,112 @@ def discover_http_v3_and_ws() -> tuple[list[dict], list[dict], list[dict], dict]
     }
 
 
+def _extract_match_arms(text: str, match_header: str) -> set[str]:
+    """Extract top-level string-literal match arm keys inside a named match block."""
+    idx = text.find(match_header)
+    if idx < 0:
+        return set()
+    brace_start = text.find("{", idx)
+    if brace_start < 0:
+        return set()
+    depth = 0
+    paren_depth = 0
+    bracket_depth = 0
+    names: set[str] = set()
+    in_str = False
+    escape = False
+    in_line_comment = False
+    block_comment = 0
+    pat_buf: list[str] = []
+    in_rhs = False
+    src = text[brace_start:]
+    i = 0
+    n = len(src)
+    while i < n:
+        ch = src[i]
+        nxt = src[i + 1] if i + 1 < n else ""
+        if in_line_comment:
+            if ch == "\n":
+                in_line_comment = False
+            i += 1
+            continue
+        if block_comment:
+            if ch == "/" and nxt == "*":
+                block_comment += 1
+                i += 2
+            elif ch == "*" and nxt == "/":
+                block_comment -= 1
+                i += 2
+            else:
+                i += 1
+            continue
+        if in_str:
+            if depth == 1 and paren_depth == 0 and bracket_depth == 0 and not in_rhs:
+                pat_buf.append(ch)
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == "/" and nxt == "/":
+            in_line_comment = True
+            i += 2
+            continue
+        if ch == "/" and nxt == "*":
+            block_comment += 1
+            i += 2
+            continue
+        if ch == '"':
+            in_str = True
+            if depth == 1 and paren_depth == 0 and bracket_depth == 0 and not in_rhs:
+                pat_buf.append(ch)
+            i += 1
+            continue
+        if ch == "{":
+            depth += 1
+            i += 1
+            continue
+        if ch == "}":
+            depth -= 1
+            if depth == 0:
+                break
+            if depth == 1 and paren_depth == 0 and bracket_depth == 0 and in_rhs:
+                in_rhs = False
+                pat_buf.clear()
+            i += 1
+            continue
+        if depth == 1:
+            if ch == "(":
+                paren_depth += 1
+            elif ch == ")" and paren_depth > 0:
+                paren_depth -= 1
+            elif ch == "[":
+                bracket_depth += 1
+            elif ch == "]" and bracket_depth > 0:
+                bracket_depth -= 1
+            elif paren_depth == 0 and bracket_depth == 0:
+                if not in_rhs and ch == "=" and nxt == ">":
+                    lhs = "".join(pat_buf)
+                    for lit in re.findall(r'"([a-zA-Z][a-zA-Z0-9_.:-]*)"', lhs):
+                        names.add(lit)
+                    pat_buf.clear()
+                    in_rhs = True
+                    i += 2
+                    continue
+                if in_rhs and ch == ",":
+                    in_rhs = False
+                    pat_buf.clear()
+                    i += 1
+                    continue
+                if not in_rhs:
+                    pat_buf.append(ch)
+        i += 1
+    return names
+
+
 def discover_desktop_ipc() -> tuple[list[dict], list[dict]]:
     proto_rs = (SRC / "desktop_ipc/protocol.rs").read_text(encoding="utf-8", errors="replace")
     native_ops_match = re.search(
@@ -151,11 +259,14 @@ def discover_desktop_ipc() -> tuple[list[dict], list[dict]]:
         re.findall(r'"([^"]+)"', native_ops_match.group(1)) if native_ops_match else []
     )
     rpc_names: set[str] = set()
-    for fn in ("db_rpc.rs", "service_rpc.rs", "mod.rs"):
+    for fn, header in (
+        ("db_rpc.rs", "match name {"),
+        ("service_rpc.rs", "match name {"),
+        ("mod.rs", "match event_type {"),
+    ):
         txt = (SRC / "desktop_ipc" / fn).read_text(encoding="utf-8", errors="replace")
         txt = txt.split("\n#[cfg(test)]", 1)[0]
-        for m in re.findall(r'"([a-z][a-zA-Z0-9]*(?:[:.\-][a-zA-Z0-9]+)+)"', txt):
-            rpc_names.add(m)
+        rpc_names.update(_extract_match_arms(txt, header))
     ops_items = [
         {
             "id": f"desktop_ipc_native_op:{op}",
@@ -300,9 +411,9 @@ def discover_subsystems_stats() -> dict[str, dict]:
     return dict(sorted(stats.items(), key=lambda kv: (-kv[1]["loc"], kv[0])))
 
 
-def preserve_existing(ledger: dict) -> None:
+def preserve_existing(ledger: dict, *, allow_drop_verified: bool = False) -> dict | None:
     if not OUT_LEDGER.is_file():
-        return
+        return None
     prev = json.loads(OUT_LEDGER.read_text(encoding="utf-8"))
     sections = (
         "invariants",
@@ -315,8 +426,13 @@ def preserve_existing(ledger: dict) -> None:
         "desktopIpcRpcIdentifiers",
         "tests",
     )
+    dropped_verified: list[str] = []
     for sec in sections:
         prior = {e["id"]: e for e in prev.get(sec, []) if isinstance(e, dict) and "id" in e}
+        current_ids = {e["id"] for e in ledger.get(sec, []) if isinstance(e, dict) and "id" in e}
+        for old_id, old in prior.items():
+            if old_id not in current_ids and old.get("status", "pending") != "pending":
+                dropped_verified.append(f"{sec}:{old_id} ({old.get('status')})")
         for entry in ledger.get(sec, []):
             old = prior.get(entry["id"])
             if not old:
@@ -324,9 +440,34 @@ def preserve_existing(ledger: dict) -> None:
             for field in ("status", "mappedTest", "mutationVerified", "evidence"):
                 if field in old:
                     entry[field] = old[field]
+    if dropped_verified and not allow_drop_verified:
+        sample = ", ".join(dropped_verified[:10])
+        raise RuntimeError(
+            f"Refusing to drop {len(dropped_verified)} non-pending ledger entries without --allow-drop-verified: {sample}"
+        )
+    return prev
 
 
-def main() -> None:
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Dry-run: verify parity/ledger.json has zero drift without writing",
+    )
+    parser.add_argument(
+        "--allow-drop-verified",
+        action="store_true",
+        help="Allow dropping previously non-pending ledger entries",
+    )
+    parser.add_argument(
+        "--source-ref",
+        type=str,
+        default=None,
+        help="Override sourceRef recorded in the ledger (defaults to preserving prior sourceRef)",
+    )
+    args = parser.parse_args()
+
     tests, tests_by_sub = discover_rust_tests()
     cli_flags = discover_cli_flags()
     routes, procs, ws_events, ir_meta = discover_http_v3_and_ws()
@@ -339,10 +480,14 @@ def main() -> None:
     unit_count = sum(1 for t in tests if t["kind"] == "unit")
     integ_count = sum(1 for t in tests if t["kind"] == "integration")
 
+    prev_ref = "20b7f0a4802"
+    if OUT_LEDGER.is_file():
+        prev_ref = json.loads(OUT_LEDGER.read_text(encoding="utf-8")).get("sourceRef", prev_ref)
+
     ledger = {
         "schemaVersion": 1,
         "toolchain": "0.0.25",
-        "sourceRef": "20b7f0a4802",
+        "sourceRef": args.source_ref or prev_ref,
         "remoteIr": ir_meta,
         "summary": {
             "rustSourceFiles": total_files,
@@ -380,11 +525,27 @@ def main() -> None:
         "desktopIpcRpcIdentifiers": ipc_rpcs,
         "tests": tests,
     }
-    preserve_existing(ledger)
+    prev = preserve_existing(ledger, allow_drop_verified=args.allow_drop_verified)
+    rendered = json.dumps(ledger, indent=2) + "\n"
+    if args.check:
+        if prev is None:
+            print("ERROR: parity/ledger.json is missing", file=sys.stderr)
+            return 1
+        current = OUT_LEDGER.read_text(encoding="utf-8")
+        if current != rendered:
+            print(
+                f"DRIFT: parity/ledger.json differs from live native/hostd scan "
+                f"(desktopIpcRpcIdentifiers {len(prev.get('desktopIpcRpcIdentifiers', []))} -> {len(ipc_rpcs)})",
+                file=sys.stderr,
+            )
+            return 1
+        print("OK: parity/ledger.json matches live native/hostd scan")
+        return 0
     OUT_LEDGER.parent.mkdir(parents=True, exist_ok=True)
-    OUT_LEDGER.write_text(json.dumps(ledger, indent=2) + "\n", encoding="utf-8")
+    OUT_LEDGER.write_text(rendered, encoding="utf-8")
     print(json.dumps(ledger["summary"], indent=2))
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
