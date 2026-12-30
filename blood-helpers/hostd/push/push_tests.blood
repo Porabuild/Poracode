@@ -1,0 +1,106 @@
+namespace hostd_push
+
+test "managed push handles v0/v1/v2 migration, future refusal, merge, and value-checked removal" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-push-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let reg1 = hostdb.parse_json("{\"deviceId\":\"device-12345678\",\"platform\":\"ios\",\"deviceToken\":\"tok-1\",\"activityTokens\":{\"a1\":\"at-1\"}}")?
+        assert push_register(tmp.path(), reg1, "2026-01-01T00:00:00Z") == .Ok(false)
+        let routed = hostdb.parse_json("{\"deviceId\":\"device-12345678\",\"platform\":\"ios\",\"pushToStartToken\":\"pts-1\",\"routing\":{\"version\":1,\"clientConnectionId\":\"6A2C0D5B-77AA-4A19-9F2E-1B3C4D5E6F70\",\"desktopId\":\"desk-1\"}}")?
+        assert push_register(tmp.path(), routed, "2026-01-01T00:01:00Z") == .Ok(true)
+        let list = PushStore.list(tmp.path())
+        assert list.len() == 1 && registration_identity(list[0]) == "routed:6a2c0d5b-77aa-4a19-9f2e-1b3c4d5e6f70"
+
+        // Mismatched token value must NOT remove refreshed token.
+        assert push_remove_token(tmp.path(), "routed:6a2c0d5b-77aa-4a19-9f2e-1b3c4d5e6f70", "pushToStartToken", .None, "wrong-tok").is_ok()
+        assert PushStore.list(tmp.path()).len() == 1
+        assert push_remove_token(tmp.path(), "routed:6a2c0d5b-77aa-4a19-9f2e-1b3c4d5e6f70", "pushToStartToken", .None, "pts-1").is_ok()
+        assert PushStore.list(tmp.path()).is_empty()
+
+        // Android rejects Live Activity fields; web forbids routing.
+        assert push_register(tmp.path(), hostdb.parse_json("{\"deviceId\":\"device-android1\",\"platform\":\"android\",\"pushToStartToken\":\"x\"}")?, "t").is_err()
+        assert push_register(tmp.path(), hostdb.parse_json("{\"deviceId\":\"device-web-1234\",\"platform\":\"web\",\"webAppBasePath\":\"/app\",\"webPushSubscription\":{\"endpoint\":\"https://push.example/s\",\"expirationTime\":null,\"keys\":{\"p256dh\":\"abc\",\"auth\":\"def\"}},\"routing\":{\"version\":1,\"clientConnectionId\":\"6a2c0d5b-77aa-4a19-9f2e-1b3c4d5e6f70\",\"desktopId\":\"d\"}}")?, "t").is_err()
+
+        // Future formatVersion refuses writes without overwriting file.
+        std.sys.write_text(std.path.join(tmp.path(), "push-registrations.json"), "{\"formatVersion\":99,\"registrations\":[]}")?
+        assert PushStore.list(tmp.path()).is_empty()
+        assert push_register(tmp.path(), reg1, "t").is_err()
+    }
+}
+
+test "vapid PKCS#8, ES256 JWT, aes128gcm header, collapse id, and SSRF checks" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, oscrypto.Native, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-vapid-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let .Ok(v1) = VapidKeys.load_or_create(tmp.path()) else { assert false; return }
+        let .Ok(v2) = VapidKeys.load_or_create(tmp.path()) else { assert false; return }
+        assert v1.public_key_b64u == v2.public_key_b64u
+        let pub_raw = std.enc.base64_decode_vec(std.bytes.of_str(v1.public_key_b64u), .UrlNoPad)?
+        assert pub_raw.len() == 65 && pub_raw[0] == 4
+
+        let .Ok(jwt) = v1.sign_vapid_jwt("https://fcm.googleapis.com", 1900000000) else { assert false; return }
+        let jparts = jwt.split(".")
+        assert jparts.len() == 3
+        let sig64 = std.enc.base64_decode_vec(std.bytes.of_str(jparts[2]), .UrlNoPad)?
+        assert sig64.len() == 64
+
+        // Generate synthetic UA P-256 subscription and verify 86-byte aes128gcm framing.
+        let ua = Vec.filled<u8>(97, 0)
+        assert hostd_core.CryptoNative.ecdsa_p256_gen(mut ua.items.slice_mut(0, 97)) == 97
+        let sub = hostdb.J.object()
+        let keys = hostdb.J.object()
+        keys.set_text("p256dh", std.enc.base64_str(ua.view_of()[0..65], .UrlNoPad))
+        keys.set_text("auth", std.enc.base64_str(Vec.filled<u8>(16, 9), .UrlNoPad))
+        sub.set("keys", move keys)
+        let .Ok(enc) = encrypt_web_push_aes128gcm(sub, std.bytes.of_str("hello-push")) else { assert false; return }
+        assert enc.len() == 86 + 10 + 1 + 16
+        assert std.bytes.load_u32_be(enc, 16) == 4096 && enc[20] == 65 && enc[21] == 4
+
+        let .Some(cid) = push_collapse_id(true, "conn-1", "desk-1", "thread-1") else { assert false; return }
+        assert cid.starts_with("pc1.") && cid.len() == 31
+        assert endpoint_audience("https://127.0.0.1/push").is_err()
+        assert endpoint_audience("https://foo.internal/push").is_err()
+        assert endpoint_audience("http://example.com/push").is_err()
+        assert endpoint_audience("https://fcm.googleapis.com/fcm/send/abc") == .Ok("https://fcm.googleapis.com")
+    }
+}
+
+test "push gateway stdio enforces path, rejects localhost http, and proxies loopback" {
+    provide { hostd_transport.NetNative, std.tasks.PoolTasks } {
+        assert handle_push_gateway_stdio("{\"url\":\"http://localhost:9999/api/push\",\"method\":\"GET\",\"timeoutMs\":1000}").contains("invalid-request")
+        assert handle_push_gateway_stdio("{\"url\":\"http://127.0.0.1:9999/wrong\",\"method\":\"GET\",\"timeoutMs\":1000}").contains("invalid-request")
+        let lfd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
+        assert lfd >= 0
+        let port = hostd_transport.NetNative.tcp_port(lfd).to_u16()
+        scope {
+            let srv = fork {
+                let sfd = hostd_transport.NetNative.tcp_accept(lfd, 2000)
+                hostd_transport.NetNative.tcp_close(lfd)
+                if sfd >= 0 {
+                    let sc = hostd_transport.Conn { fd: sfd }
+                    let left = std.bytes.Bytes.new()
+                    let _ = hostd_transport.read_http_request(sc, mut left)
+                    let _ = hostd_transport.write_response(sc, hostd_transport.json_response(200, "{\"ok\":true}", false))
+                    sc.close()
+                }
+            }
+            let res = handle_push_gateway_stdio("{\"url\":\"http://127.0.0.1:$port/api/push\",\"method\":\"POST\",\"body\":\"{}\",\"timeoutMs\":2000}")
+            std.tasks.Task.join_ok(move srv)
+            assert res.contains("\"ok\":true") && res.contains("\"status\":200") && !res.contains("bodyBase64")
+        }
+    }
+}
+
+test "push session debounces working, alerts on approval, and formats user notification" {
+    let s = PushSession.new()
+    let .Some(d1) = s.on_thread_state(PushThreadState { thread_id: "t1", raw: "working", attention: "none", title: "T1", project: "P1" }, false, 1000) else { assert false; return }
+    assert !d1.send_alert && d1.send_live_activity && d1.la_event == "start" && d1.running_count == 1
+    let .Some(d2) = s.on_thread_state(PushThreadState { thread_id: "t1", raw: "working", attention: "needs_approval", title: "T1", project: "P1" }, false, 2000) else { assert false; return }
+    assert d2.send_alert && !d2.debounced && d2.status == "needs_approval"
+    let ev = format_user_notification_event(PushThreadState { thread_id: "t1", status: "needs_approval", project: "P1", title: "T1" }) ?? ""
+    assert ev.contains("\"category\":\"needsAttention\"") && ev.contains("remote-user-notification")
+    let ios = build_ios_alert_payload("t1", "finished", .None)
+    assert ios.contains("push.alert.finished") && !ios.contains("T1")
+    let .Some(d3) = s.on_thread_state(PushThreadState { thread_id: "t1", raw: "finished", attention: "none", title: "T1", project: "P1" }, true, 3000) else { assert false; return }
+    assert !d3.send_alert && d3.la_event == "end" && d3.running_count == 0
+}

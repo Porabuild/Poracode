@@ -1,0 +1,25 @@
+namespace hostd_agent_profiles
+
+pub fn profile_drivers() -> Vec<ProfileDriverSpec> {
+    [
+        ProfileDriverSpec { driver: "claude", config_kind: "dir-models" },
+        ProfileDriverSpec { driver: "codex", config_kind: "home-route" },
+        ProfileDriverSpec { driver: "opencode", config_kind: "conn-route" },
+        ProfileDriverSpec {
+            driver: "grok",
+            legacy_drivers: ["cursor"],
+            credential_env_var: .Some("CURSOR_API_KEY"),
+            credential_env_aliases: ["GROK_BUILD_API_KEY"],
+            visibility_variants: ["acp", "sdk"],
+        },
+        ProfileDriverSpec { driver: "gemini", config_kind: "home" },
+        ProfileDriverSpec { driver: "devin", config_kind: "versioned-owner" },
+    ]
+}
+
+pub fn lookup_profile_driver(driver: str) -> Option<ProfileDriverSpec> {
+    for spec in profile_drivers() {
+        if spec.matches(driver) { return .Some(spec.clone()) }
+    }
+    .None
+}

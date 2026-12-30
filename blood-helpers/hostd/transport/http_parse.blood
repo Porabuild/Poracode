@@ -35,9 +35,9 @@ pub fn HttpRequest.bearer_token(req: HttpRequest) -> Option<str> {
     }
 }
 
-pub fn HttpRequest.query_param(req: HttpRequest, key: str) -> Option<str> {
-    if req.query.is_empty() { return .None }
-    for pair in req.query.split("&") {
+pub fn query_param_value(query: str, key: str) -> Option<str> {
+    if query.is_empty() { return .None }
+    for pair in query.split("&") {
         let eq = pair.find("=") catch { NotFound { .. } => {
             if pair == key { return .Some("") }
             continue
@@ -48,6 +48,10 @@ pub fn HttpRequest.query_param(req: HttpRequest, key: str) -> Option<str> {
         }
     }
     .None
+}
+
+pub fn HttpRequest.query_param(req: HttpRequest, key: str) -> Option<str> {
+    query_param_value(req.query, key)
 }
 
 pub fn HttpRequest.unique_query_param(req: HttpRequest, key: str) -> Result<Option<str>, ()> {
@@ -69,6 +73,20 @@ pub fn HttpRequest.unique_query_param(req: HttpRequest, key: str) -> Result<Opti
         }
     }
     .Ok(found)
+}
+
+pub fn percent_encode_component(s: str) -> str {
+    let result = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if std.text.is_ascii_alnum(b) || b == 45 || b == 95 || b == 46 || b == 126 {
+            result.push_byte(b)
+        } else {
+            result.push_byte(37)
+            result.push_hex(b.to_u64(), 2, .Upper)
+        }
+    }
+    std.bytes.Bytes.into_str_lossy(move result)
 }
 
 pub fn percent_decode(raw: str) -> Option<str> {

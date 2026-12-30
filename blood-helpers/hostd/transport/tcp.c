@@ -208,11 +208,45 @@ static void set_nonblocking(pc_sock_t s, int nb) {
 
 int32_t pc_hd_tcp_set_timeout(int64_t fd, int32_t ms);
 
-int64_t pc_hd_tcp_connect_timeout(const uint8_t *host, size_t host_len, uint16_t port, int32_t timeout_ms) {
-    struct addrinfo *res = resolve_tcp_addr(host, host_len, port, 0, 0);
-    if (!res) return -1;
-    if (timeout_ms <= 0) timeout_ms = 10000;
+static int is_public_ipv4(uint32_t ip) {
+    unsigned a = (ip >> 24) & 0xffu;
+    unsigned b = (ip >> 16) & 0xffu;
+    unsigned c = (ip >> 8) & 0xffu;
+    if (a == 0 || a == 10 || a == 127 || a >= 224) return 0;
+    if (a == 100 && b >= 64 && b <= 127) return 0;
+    if (a == 169 && b == 254) return 0;
+    if (a == 172 && b >= 16 && b <= 31) return 0;
+    if (a == 192 && b == 0 && (c == 0 || c == 2)) return 0;
+    if (a == 192 && b == 168) return 0;
+    if (a == 198 && (b == 18 || b == 19)) return 0;
+    if (a == 198 && b == 51 && c == 100) return 0;
+    if (a == 203 && b == 0 && c == 113) return 0;
+    return 1;
+}
 
+static int is_public_addrinfo(const struct addrinfo *ai) {
+    if (ai->ai_family == AF_INET) {
+        uint32_t ip = ntohl(((const struct sockaddr_in *)ai->ai_addr)->sin_addr.s_addr);
+        return is_public_ipv4(ip);
+    }
+    if (ai->ai_family == AF_INET6) {
+        const uint8_t *b = ((const struct sockaddr_in6 *)ai->ai_addr)->sin6_addr.s6_addr;
+        static const uint8_t z[16] = {0};
+        static const uint8_t lo[16] = {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1};
+        static const uint8_t v4m[12] = {0,0,0,0,0,0,0,0,0,0,0xff,0xff};
+        if (memcmp(b, z, 16) == 0 || memcmp(b, lo, 16) == 0) return 0;
+        if ((b[0] & 0xfe) == 0xfc) return 0;
+        if (b[0] == 0xfe && (b[1] & 0xc0) == 0x80) return 0;
+        if (b[0] == 0xff) return 0;
+        if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x0d && b[3] == 0xb8) return 0;
+        if (memcmp(b, v4m, 12) == 0) return 0;
+        return 1;
+    }
+    return 0;
+}
+
+static int64_t connect_addrinfo_list(struct addrinfo *res, int32_t timeout_ms) {
+    if (timeout_ms <= 0) timeout_ms = 10000;
     pc_sock_t fd = PC_INVALID_SOCK;
     for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
         fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
@@ -291,8 +325,29 @@ int64_t pc_hd_tcp_connect_timeout(const uint8_t *host, size_t host_len, uint16_t
         close_sock(fd);
         fd = PC_INVALID_SOCK;
     }
-    freeaddrinfo(res);
     return fd == PC_INVALID_SOCK ? -1 : (int64_t)fd;
+}
+
+int64_t pc_hd_tcp_connect_timeout(const uint8_t *host, size_t host_len, uint16_t port, int32_t timeout_ms) {
+    struct addrinfo *res = resolve_tcp_addr(host, host_len, port, 0, 0);
+    if (!res) return -1;
+    int64_t fd = connect_addrinfo_list(res, timeout_ms);
+    freeaddrinfo(res);
+    return fd;
+}
+
+int64_t pc_hd_tcp_connect_public_timeout(const uint8_t *host, size_t host_len, uint16_t port, int32_t timeout_ms) {
+    struct addrinfo *res = resolve_tcp_addr(host, host_len, port, 0, 0);
+    if (!res) return -1;
+    for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+        if (!is_public_addrinfo(ai)) {
+            freeaddrinfo(res);
+            return -1;
+        }
+    }
+    int64_t fd = connect_addrinfo_list(res, timeout_ms);
+    freeaddrinfo(res);
+    return fd;
 }
 
 void pc_hd_tcp_close(int64_t fd) {

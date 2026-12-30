@@ -1,0 +1,79 @@
+namespace hostd_agent_profiles
+
+pub struct ProfileError {
+    pub status: u64
+    pub code: str
+    pub message: str
+}
+
+pub fn profile_err(status: u64, code: str, message: str) -> ProfileError {
+    ProfileError { status, code: code.clone(), message: message.clone() }
+}
+
+pub fn invalid_profile_err(code: str, message: str) -> ProfileError {
+    ProfileError { status: 400, code: code.clone(), message: message.clone() }
+}
+
+pub struct ProfileDriverSpec {
+    pub driver: str
+    pub legacy_drivers: Vec<str> = []
+    pub credential_env_var: Option<str> = .None
+    pub credential_env_aliases: Vec<str> = []
+    pub visibility_variants: Vec<str> = []
+    pub config_kind: str = ""
+}
+
+pub fn is_instance_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 120 { return false }
+    let first = id.byte(0)
+    let first_ok = (first >= 48 && first <= 57) || (first >= 65 && first <= 90) || (first >= 97 && first <= 122)
+    if !first_ok { return false }
+    for i in 1..id.len() {
+        let b = id.byte(i)
+        let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+            || b == 45 || b == 95 || b == 58 || b == 46
+        if !ok { return false }
+    }
+    true
+}
+
+pub fn is_lowercase_instance_id(id: str) -> bool {
+    if !is_instance_id(id) { return false }
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        if b >= 65 && b <= 90 { return false }
+    }
+    true
+}
+
+pub fn ProfileDriverSpec.credential_name(spec: ProfileDriverSpec, name: str) -> Option<str> {
+    let .Some(canonical) = spec.credential_env_var else { return .None }
+    if name == canonical || spec.credential_env_aliases.contains(name) {
+        .Some(canonical.clone())
+    } else {
+        .None
+    }
+}
+
+pub fn ProfileDriverSpec.owned_kinds(spec: ProfileDriverSpec, instance_id: str) -> Vec<str> {
+    let out: Vec<str> = ["${spec.driver}:$instance_id"]
+    for leg in spec.legacy_drivers {
+        out.push("$leg:$instance_id")
+    }
+    out
+}
+
+pub fn ProfileDriverSpec.visibility_keys(spec: ProfileDriverSpec, instance_id: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for kind in spec.owned_kinds(instance_id) {
+        out.push(kind.clone())
+        for v in spec.visibility_variants {
+            out.push("$kind-$v")
+        }
+    }
+    out
+}
+
+pub fn ProfileDriverSpec.matches(spec: ProfileDriverSpec, driver: str) -> bool {
+    spec.driver == driver || spec.legacy_drivers.contains(driver)
+}

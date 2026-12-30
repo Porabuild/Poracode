@@ -1,0 +1,238 @@
+namespace hostd_agent_profiles
+
+priv fn cfg_invalid(field: str) -> Result<(), str> {
+    .Err("Invalid profile config at \"$field\".")
+}
+
+priv fn check_opt_str(obj: hostdb.J, field: str, max_len: u64) -> Result<(), str> {
+    let .Some(v) = obj.get(field) else { return .Ok(()) }
+    let .Some(s) = v.as_str() else { return cfg_invalid(field) }
+    if s.is_empty() || s.len() > max_len { return cfg_invalid(field) }
+    .Ok(())
+}
+
+priv fn check_req_str(obj: hostdb.J, field: str, max_len: u64) -> Result<(), str> {
+    if !obj.has(field) { return cfg_invalid(field) }
+    check_opt_str(obj, field, max_len)
+}
+
+priv fn check_one_of(v: hostdb.J, field: str, allowed: Vec<str>) -> Result<str, str> {
+    let .Some(s) = v.as_str() else { return .Err("Invalid profile config at \"$field\".") }
+    let owned = s.to_owned()
+    if !allowed.contains(owned) { return .Err("Invalid profile config at \"$field\".") }
+    .Ok(owned)
+}
+
+priv fn check_str_array(v: hostdb.J, field: str, max_items: u64, max_len: u64) -> Result<(), str> {
+    let .Some(arr) = v.as_array() else { return cfg_invalid(field) }
+    if arr.len() > max_items { return cfg_invalid(field) }
+    for item in arr {
+        let .Some(s) = item.as_str() else { return cfg_invalid(field) }
+        if s.is_empty() || s.len() > max_len { return cfg_invalid(field) }
+    }
+    .Ok(())
+}
+
+priv fn valid_http_endpoint(raw: str) -> bool {
+    if raw.is_empty() || raw.len() > 2048 { return false }
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b <= 32 || b == 127 { return false }
+    }
+    let rest = if raw.starts_with("http://") {
+        raw[7..raw.len()].clone()
+    } else if raw.starts_with("https://") {
+        raw[8..raw.len()].clone()
+    } else {
+        return false
+    }
+    let auth = match (try rest.find("/")).ok() {
+        .Some(sl) => rest[0..sl].clone(),
+        .None => match (try rest.find("?")).ok() {
+            .Some(q) => rest[0..q].clone(),
+            .None => match (try rest.find("#")).ok() {
+                .Some(h) => rest[0..h].clone(),
+                .None => rest,
+            }
+        }
+    }
+    !auth.is_empty() && !auth.contains("@")
+}
+
+pub fn validate_route_fields(route: hostdb.J) -> Result<(), str> {
+    if route.get("endpoint") is .Some(ep) {
+        let .Some(s) = ep.as_str() else { return cfg_invalid("endpoint") }
+        if !valid_http_endpoint(s.to_owned()) { return cfg_invalid("endpoint") }
+    }
+    for field in ["model", "baseModel"] {
+        if route.get(field) is .Some(v) {
+            let .Some(s) = v.as_str() else { return cfg_invalid(field) }
+            let t = s.to_owned().trim()
+            if t.is_empty() || t.len() > 200 { return cfg_invalid(field) }
+        }
+    }
+    if route.get("contextLength") is .Some(cl) {
+        let .Some(n) = cl.as_unsigned() else { return cfg_invalid("contextLength") }
+        if n < 1000 || n > 10000000 { return cfg_invalid("contextLength") }
+    }
+    .Ok(())
+}
+
+pub fn validate_context_pair(route: hostdb.J) -> Result<(), str> {
+    let has_len = route.has("contextLength")
+    let has_base = route.has("baseModel")
+    if has_len && !has_base { return cfg_invalid("baseModel") }
+    if has_base && !has_len { return cfg_invalid("contextLength") }
+    .Ok(())
+}
+
+pub fn validate_local_route(cfg: hostdb.J) -> Result<(), str> {
+    let .Some(route) = cfg.get("local") else { return .Ok(()) }
+    if !route.is_object() { return cfg_invalid("local") }
+    if !route.has("endpoint") { return cfg_invalid("endpoint") }
+    if !route.has("model") { return cfg_invalid("model") }
+    validate_route_fields(route)?
+    validate_context_pair(route)
+}
+
+pub fn validate_dir_and_models_config(cfg: hostdb.J) -> Result<(), str> {
+    check_req_str(cfg, "configDir", 18446744073709551615)?
+    if cfg.get("models") is .Some(mv) {
+        let .Some(arr) = mv.as_array() else { return cfg_invalid("models") }
+        if arr.len() > 50 { return cfg_invalid("models") }
+        for item in arr {
+            if !item.is_object() { return cfg_invalid("models") }
+            check_req_str(item, "id", 200)?
+            check_opt_str(item, "label", 120)?
+        }
+    }
+    if cfg.get("efforts") is .Some(ev) { check_str_array(ev, "efforts", 20, 40)? }
+    check_opt_str(cfg, "defaultEffort", 40)?
+    if cfg.get("modelEfforts") is .Some(me) {
+        if !me.is_object() { return cfg_invalid("modelEfforts") }
+        for k in me.keys() {
+            if k.is_empty() || k.len() > 200 { return cfg_invalid("modelEfforts") }
+            if me.get(k) is .Some(vals) { check_str_array(vals, "modelEfforts", 20, 40)? }
+        }
+    }
+    validate_local_route(cfg)
+}
+
+pub fn validate_home_dir_config(cfg: hostdb.J, with_local_route: bool) -> Result<(), str> {
+    check_req_str(cfg, "homeDir", 18446744073709551615)?
+    if with_local_route { validate_local_route(cfg) } else { .Ok(()) }
+}
+
+pub fn validate_connection_route_config(cfg: hostdb.J) -> Result<(), str> {
+    let conn = if cfg.get("connection") is .Some(v) {
+        check_one_of(v, "connection", ["agent", "local"])?
+    } else {
+        "agent"
+    }
+    validate_route_fields(cfg)?
+    if conn == "local" {
+        if !cfg.has("endpoint") { return cfg_invalid("endpoint") }
+        if !cfg.has("model") { return cfg_invalid("model") }
+        validate_context_pair(cfg)?
+    }
+    .Ok(())
+}
+
+pub fn validate_versioned_owner_config(cfg: hostdb.J) -> Result<(), str> {
+    let fmt: i64 = match cfg.get("format") {
+        .None => 2,
+        .Some(v) => match v.as_int() {
+            .Some(1) => 1,
+            .Some(2) => 2,
+            _ => return .Err("Unknown profile config format."),
+        }
+    }
+    if fmt == 1 && cfg.has("cloudDefaults") {
+        return .Err("cloudDefaults requires profile config format 2.")
+    }
+    if cfg.get("auth") is .Some(auth) {
+        if !auth.is_object() { return cfg_invalid("auth") }
+        let kind = check_one_of(auth.get("kind") ?? hostdb.J.Null, "auth.kind", ["native-default", "isolated-owner", "owner-reference"])?
+        if kind == "owner-reference" {
+            let oid = auth.str_at("ownerId") ?? ""
+            if !is_instance_id(oid) { return cfg_invalid("auth.ownerId") }
+        }
+    }
+    check_opt_str(cfg, "configPath", 4096)?
+    check_opt_str(cfg, "orgId", 200)?
+    if cfg.get("runtimeTarget") is .Some(rt) {
+        let _ = check_one_of(rt, "runtimeTarget", ["local", "cloud"])?
+    }
+    if cfg.get("agentType") is .Some(at) {
+        let _ = check_one_of(at, "agentType", ["summarizer", "review"])?
+    }
+    if cfg.get("cloudDefaults") is .Some(cd) {
+        if !cd.is_object() { return cfg_invalid("cloudDefaults") }
+        if cd.get("repositories") is .Some(rv) {
+            let .Some(arr) = rv.as_array() else { return cfg_invalid("cloudDefaults.repositories") }
+            if arr.len() > 100 { return cfg_invalid("cloudDefaults.repositories") }
+            let seen: Vec<str> = []
+            for item in arr {
+                let .Some(rs) = item.as_str() else { return cfg_invalid("cloudDefaults.repositories") }
+                let name = rs.to_owned()
+                if name.is_empty() || name.len() > 512 || seen.contains(name) {
+                    return cfg_invalid("cloudDefaults.repositories")
+                }
+                for i in 0..name.len() {
+                    let b = name.byte(i)
+                    if b == 44 || b < 32 || b == 127 { return cfg_invalid("cloudDefaults.repositories") }
+                }
+                seen.push(name)
+            }
+        }
+        if cd.get("persona") is .Some(pv) {
+            let .Some(ps) = pv.as_str() else { return cfg_invalid("cloudDefaults.persona") }
+            if ps.len() > 512 { return cfg_invalid("cloudDefaults.persona") }
+        }
+        if cd.get("platform") is .Some(pl) {
+            let _ = check_one_of(pl, "cloudDefaults.platform", ["linux", "macos", "windows"])?
+        }
+    }
+    .Ok(())
+}
+
+pub fn validate_profile_config(spec: ProfileDriverSpec, config_opt: Option<hostdb.J>) -> Result<(), str> {
+    if spec.config_kind.is_empty() { return .Ok(()) }
+    let obj = match config_opt {
+        .None => hostdb.J.object(),
+        .Some(v) => {
+            if v.is_null() { hostdb.J.object() }
+            else if v.is_object() { v.clone() }
+            else { return cfg_invalid("config") }
+        }
+    }
+    match spec.config_kind {
+        "dir-models" => validate_dir_and_models_config(obj),
+        "home-route" => validate_home_dir_config(obj, true),
+        "home" => validate_home_dir_config(obj, false),
+        "conn-route" => validate_connection_route_config(obj),
+        "versioned-owner" => validate_versioned_owner_config(obj),
+        _ => .Ok(()),
+    }
+}
+
+pub fn config_dependencies(spec: ProfileDriverSpec, config_opt: Option<hostdb.J>) -> Vec<str> {
+    if spec.config_kind != "versioned-owner" { return [] }
+    if validate_profile_config(spec, config_opt).is_err() { return [] }
+    let .Some(cfg) = config_opt else { return [] }
+    if !cfg.is_object() { return [] }
+    let .Some(auth) = cfg.get("auth") else { return [] }
+    if (auth.str_at("kind") ?? "native-default") == "owner-reference" {
+        if auth.str_at("ownerId") is .Some(oid) { return [oid.to_owned()] }
+    }
+    []
+}
+
+pub fn config_accepts_dependents(spec: ProfileDriverSpec, config_opt: Option<hostdb.J>) -> bool {
+    if spec.config_kind != "versioned-owner" { return false }
+    if validate_profile_config(spec, config_opt).is_err() { return false }
+    let .Some(cfg) = config_opt else { return false }
+    if !cfg.is_object() { return false }
+    let .Some(auth) = cfg.get("auth") else { return false }
+    (auth.str_at("kind") ?? "native-default") == "isolated-owner"
+}

@@ -193,24 +193,30 @@ priv fn has_env_auth_header(req: hostd_transport.HttpRequest) -> bool {
 }
 
 priv fn normalize_non_proxy_path(path: str, is_proxy_route: bool) -> str {
-    if !is_proxy_route && path.len() > 1 && path.ends_with("/") && !path.ends_with("//") {
-        path[0..path.len() - 1].clone()
-    } else {
-        path.clone()
+    if is_proxy_route || path.len() <= 1 || !path.ends_with("/") {
+        return path.clone()
     }
+    let end = path.len()
+    while end > 1 && path.byte(end - 1) == 47 {
+        end -= 1
+    }
+    path[0..end].clone()
 }
 
 priv fn route_request(ctx: ServerContext, move raw_req: hostd_transport.HttpRequest, is_loopback: bool, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, std.sys.Fs, std.sys.Process, hostd_transport.NetNative, hostdb.Zlib } {
+    needs { hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, std.sys.Clock, std.sys.Fs, std.sys.Process, hostd_transport.NetNative, hostdb.Zlib } {
     let fallback_ip = if is_loopback { "127.0.0.1" } else { "0.0.0.0" }
     route_request_with_peer(ctx, move raw_req, is_loopback, fallback_ip, now_ms)
 }
 
 priv fn route_request_with_peer(ctx: ServerContext, move raw_req: hostd_transport.HttpRequest, is_loopback: bool, peer_ip: str, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, std.sys.Fs, std.sys.Process, hostd_transport.NetNative, hostdb.Zlib } {
+    needs { hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, std.sys.Clock, std.sys.Fs, std.sys.Process, hostd_transport.NetNative, hostdb.Zlib } {
     let is_proxy_route = !(hostd_environment_proxy.parse_proxy_target(raw_req.target) is .Ok(.None))
     if !is_proxy_route && has_env_auth_header(raw_req) {
         return hostd_transport.error_response(400, "invalid_environment_header", "Environment proxy headers are only accepted on proxy routes.", raw_req.keep_alive)
+    }
+    if raw_req.path == hostd_mcp_app_sandbox.MCP_APP_SANDBOX_PATH && raw_req.method == "GET" {
+        return hostd_mcp_app_sandbox.handle_sandbox_request(raw_req.query, raw_req.keep_alive)
     }
     let norm_path = normalize_non_proxy_path(raw_req.path, is_proxy_route)
     let req = if norm_path != raw_req.path {
@@ -241,11 +247,21 @@ priv fn route_request_with_peer(ctx: ServerContext, move raw_req: hostd_transpor
         return hostd_transport.json_response(200, environment_descriptor_json(ctx), req.keep_alive)
     }
     if path == "/oauth/token" && req.method == "POST" { return handle_oauth_token(ctx, req, is_loopback, peer_ip, now_ms) }
-    if path == "/api/auth/websocket-ticket" { return handle_ws_ticket(ctx, req, now_ms) }
-    if path == "/api/v1/auth/sessions" || path.starts_with("/api/v1/auth/sessions/") {
+    if path == "/api/auth/websocket-ticket" && req.method == "POST" { return handle_ws_ticket(ctx, req, now_ms) }
+    if (path == "/api/v1/auth/sessions" && req.method == "GET")
+        || (path.starts_with("/api/v1/auth/sessions/") && req.method == "DELETE") {
         return handle_sessions(ctx, req, now_ms)
     }
     if path == "/api/settings" { return handle_settings(ctx, req, now_ms) }
+    if path == "/api/settings/agent-profiles" && req.method == "GET" {
+        return handle_agent_profiles_read(ctx, req, now_ms)
+    }
+    if path == "/api/settings/agent-profiles/command" && req.method == "POST" {
+        return handle_agent_profiles_command(ctx, req, now_ms)
+    }
+    if path == "/api/push/config" && req.method == "GET" { return handle_push_config(ctx, req, now_ms) }
+    if path == "/api/push/register" && req.method == "POST" { return handle_push_register(ctx, req, now_ms) }
+    if path == "/api/push/unregister" && req.method == "POST" { return handle_push_unregister(ctx, req, now_ms) }
     if path == "/v1/agent-event" {
         if req.method != "POST" {
             return hostd_transport.json_response(405, "{\"error\":\"method_not_allowed\"}", req.keep_alive)
@@ -353,6 +369,11 @@ priv fn route_request_with_peer(ctx: ServerContext, move raw_req: hostd_transpor
                 return handle_device_http(ctx, req, DeviceRouteTarget { route_id: rid, thread_id: tid, session_id: dsid, device_param: ddev }, now_ms)
             }
         }
+    }
+    if path == "/api" || path.starts_with("/api/") {
+        let scope = if req.method == "PUT" { "session:operate" } else { "session:read" }
+        if require_auth(ctx, req, scope, now_ms) is .Err(r) { return r }
+        return hostd_transport.error_response(404, "not_found", "Not found.", req.keep_alive)
     }
     handle_static_fallback(ctx, req)
 }

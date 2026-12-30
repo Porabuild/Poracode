@@ -1,0 +1,285 @@
+namespace hostd_push
+
+pub const PUSH_FORMAT_VERSION: u64 = 2
+priv const PUSH_FILE_NAME: str = "push-registrations.json"
+priv const ALLOWED_FIELDS: Vec<str> = [
+    "deviceId", "platform", "deviceToken", "pushToStartToken", "activityTokens",
+    "webPushSubscription", "webAppBasePath", "appVersion", "routing", "alertPreferences", "updatedAt",
+]
+
+priv fn valid_nonempty_field(obj: hostdb.J, key: str, min_len: u64, max_len: u64) -> bool {
+    let .Some(node) = obj.get(key) else { return false }
+    let .Some(s) = node.as_str() else { return false }
+    let own = s.to_owned()
+    let u16_len = hostd_core.utf16_len(own)
+    u16_len >= min_len && u16_len <= max_len
+}
+
+priv fn has_ctl(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 32 || b == 127 { return true }
+    }
+    false
+}
+
+priv fn valid_web_app_base_path(raw: str) -> bool {
+    raw.starts_with("/") && !raw.starts_with("//") && !raw.contains("?") && !raw.contains("#") && !has_ctl(raw)
+}
+
+priv fn valid_web_subscription(sub: hostdb.J) -> bool {
+    if !sub.is_object() { return false }
+    let ep = sub.owned_at("endpoint") ?? ""
+    if !ep.starts_with("https://") || has_ctl(ep) { return false }
+    if sub.get("expirationTime") is .Some(et) {
+        if !et.is_null() && et.as_int().is_none() { return false }
+    }
+    let .Some(keys) = sub.get("keys") else { return false }
+    if !keys.is_object() { return false }
+    valid_nonempty_field(keys, "p256dh", 1, 512) && valid_nonempty_field(keys, "auth", 1, 256)
+}
+
+priv fn valid_routing(r: hostdb.J) -> bool {
+    if !r.is_object() { return false }
+    if (r.unsigned_at("version") ?? 0) != 1 { return false }
+    let cid = r.owned_at("clientConnectionId") ?? ""
+    let did = r.owned_at("desktopId") ?? ""
+    hostd_core.valid_uuid_ir(cid) && !did.is_empty() && hostd_core.utf16_len(did) <= 512 && !has_ctl(did)
+}
+
+priv fn valid_alert_prefs(ap: hostdb.J) -> bool {
+    if !ap.is_object() { return false }
+    let .Some(sv) = ap.get("sound") else { return false }
+    if sv.as_bool().is_none() { return false }
+    let .Some(st) = ap.get("statuses") else { return false }
+    if !st.is_object() { return false }
+    for k in ["done", "needsAttention", "error"] {
+        let .Some(bv) = st.get(k) else { return false }
+        if bv.as_bool().is_none() { return false }
+    }
+    true
+}
+
+priv fn project_fields(row: hostdb.J) -> hostdb.J {
+    let out = hostdb.J.object()
+    for field in ALLOWED_FIELDS {
+        if row.get(field) is .Some(v) { out.set(field, v.to_owned()) }
+    }
+    if !out.has("activityTokens") { out.set("activityTokens", hostdb.J.object()) }
+    if out.get("routing") is .Some(r) && r.is_object() {
+        if r.owned_at("clientConnectionId") is .Some(cid) {
+            let nr = r.to_owned()
+            nr.set_text("clientConnectionId", std.text.ascii_lower_str(cid))
+            out.set("routing", move nr)
+        }
+    }
+    out
+}
+
+pub fn registration_identity(row: hostdb.J) -> str {
+    if row.get("routing") is .Some(r) && r.is_object() {
+        if r.owned_at("clientConnectionId") is .Some(cid) && !cid.is_empty() {
+            return "routed:${std.text.ascii_lower_str(cid)}"
+        }
+    }
+    "legacy:${row.owned_at("deviceId") ?? ""}"
+}
+
+pub fn valid_push_incoming(row: hostdb.J) -> bool {
+    if !row.is_object() { return false }
+    if !valid_nonempty_field(row, "deviceId", 8, 512) { return false }
+    let plat = row.owned_at("platform") ?? ""
+    if plat != "ios" && plat != "android" && plat != "web" { return false }
+    if plat == "android" && (row.has("pushToStartToken") || row.has("activityTokens")) { return false }
+    if plat != "web" && (row.has("webPushSubscription") || row.has("webAppBasePath")) { return false }
+    if plat == "web" {
+        if row.has("routing") || row.has("alertPreferences") || row.has("deviceToken")
+            || row.has("pushToStartToken") || row.has("activityTokens") { return false }
+        let bp = row.owned_at("webAppBasePath") ?? ""
+        if !valid_web_app_base_path(bp) { return false }
+        let .Some(sub) = row.get("webPushSubscription") else { return false }
+        if !valid_web_subscription(sub) { return false }
+    }
+    if row.get("routing") is .Some(r) { if !valid_routing(r) { return false } }
+    if row.get("alertPreferences") is .Some(ap) { if !valid_alert_prefs(ap) { return false } }
+    if row.get("activityTokens") is .Some(at) {
+        if !at.is_object() { return false }
+        for k in at.keys() {
+            if at.get(k) is .Some(v) && !v.as_str().is_some() { return false }
+        }
+    }
+    true
+}
+
+priv fn valid_stored_row(row: hostdb.J, ver: u64) -> bool {
+    if !row.is_object() { return false }
+    let next = project_fields(row)
+    if ver == 0 { next.drop("routing") }
+    if ver != 2 { next.drop("alertPreferences") }
+    valid_push_incoming(next)
+}
+
+pub struct PushStore {
+    pub entries: Vec<(str, hostdb.J)> = []
+    pub writable: bool = true
+}
+
+pub fn PushStore.open(root: str) -> PushStore needs { std.sys.Fs, hostd_core.FsNative } {
+    let path = std.path.join(root, PUSH_FILE_NAME)
+    match hostd_core.lstat_info(path) {
+        .Ok(.None) => return PushStore {},
+        .Ok(.Some(meta)) => { if !meta.is_file() { return PushStore { writable: false } } },
+        .Err(_) => return PushStore { writable: false },
+    }
+    let .Some(raw) = hostd_core.read_regular_bounded(path, 4194304) else {
+        return PushStore { writable: false }
+    }
+    let text = std.text.from_utf8_slice(raw) catch { std.Malformed { .. } => return PushStore {} }
+    let doc = hostdb.parse_json(text) catch { hostdb.Unreadable { .. } => return PushStore {} }
+    if !doc.is_object() { return PushStore {} }
+    let ver: u64 = 0
+    if doc.get("formatVersion") is .Some(fv) {
+        match fv.as_unsigned() {
+            .Some(1) => { ver = 1 },
+            .Some(2) => { ver = 2 },
+            _ => return PushStore { writable: false },
+        }
+    }
+    let .Some(items) = doc.array_at("registrations") else { return PushStore {} }
+    for item in items {
+        if !valid_stored_row(item, ver) { return PushStore {} }
+    }
+    let entries: Vec<(str, hostdb.J)> = []
+    for item in items {
+        let row = project_fields(item)
+        if ver == 0 { row.drop("routing") }
+        if ver != 2 { row.drop("alertPreferences") }
+        let id = registration_identity(row)
+        let replaced = for i in 0..entries.len() {
+            if entries[i].0 == id {
+                entries[i] = (id.clone(), row.clone())
+                break true
+            }
+        } else { false }
+        if !replaced { entries.push((id, move row)) }
+    }
+    PushStore { entries, writable: true }
+}
+
+pub fn PushStore.persist(st: PushStore, root: str) -> Result<(), str>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    if !st.writable {
+        return .Err("push registration file is unreadable or uses a newer format")
+    }
+    let arr = hostdb.J.array()
+    for (_, row) in st.entries { arr.push(row.clone()) }
+    let doc = hostdb.J.object()
+    doc.set("formatVersion", .Int(PUSH_FORMAT_VERSION.to_i64()))
+    doc.set("registrations", move arr)
+    hostd_core.replace_private_file(std.path.join(root, PUSH_FILE_NAME), "${doc.serde()}\n") catch {
+        std.sys.IoError { .. } => return .Err("failed writing push registrations")
+    }
+    .Ok(())
+}
+
+pub fn PushStore.list(root: str) -> Vec<hostdb.J> needs { std.sys.Fs, hostd_core.FsNative } {
+    let st = PushStore.open(root)
+    let out: Vec<hostdb.J> = []
+    for (_, row) in st.entries { out.push(row.clone()) }
+    out
+}
+
+pub fn push_register(root: str, input: hostdb.J, now_iso: str) -> Result<bool, str>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    if !valid_push_incoming(input) { return .Err("Invalid push registration.") }
+    let st = PushStore.open(root)
+    let row = project_fields(input)
+    row.set_text("updatedAt", now_iso)
+    let id = registration_identity(row)
+    let existing: Option<hostdb.J> = .None
+    for (k, v) in st.entries { if k == id { existing = .Some(v.clone()); break } }
+    if existing is .Some(prev) {
+        let same_plat = (prev.owned_at("platform") ?? "") == (row.owned_at("platform") ?? "")
+        for f in ["deviceToken", "pushToStartToken", "webPushSubscription", "webAppBasePath", "appVersion", "alertPreferences"] {
+            if !row.has(f) && prev.has(f) && same_plat { row.set(f, prev.copy_at(f)) }
+        }
+        if same_plat && prev.get("activityTokens") is .Some(pat) && pat.is_object() {
+            let merged = pat.to_owned()
+            if row.get("activityTokens") is .Some(nat) && nat.is_object() {
+                for ak in nat.keys() { merged.set(ak, nat.copy_at(ak)) }
+            }
+            row.set("activityTokens", move merged)
+        }
+    }
+    let routed = id.starts_with("routed:")
+    let legacy_key = "legacy:${row.owned_at("deviceId") ?? ""}"
+    let kept: Vec<(str, hostdb.J)> = []
+    for (k, v) in st.entries {
+        if k == id { continue }
+        if routed && k == legacy_key { continue }
+        kept.push((k.clone(), v.clone()))
+    }
+    kept.push((id, move row))
+    st.entries = kept
+    st.persist(root)?
+    .Ok(routed)
+}
+
+pub fn push_unregister(root: str, device_id: str, routing_opt: Option<hostdb.J>) -> Result<(), str>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let st = PushStore.open(root)
+    let before = st.entries.len()
+    let kept: Vec<(str, hostdb.J)> = []
+    if routing_opt is .Some(r) && !r.is_null() {
+        if !valid_routing(r) { return .Err("invalid routing identity") }
+        let target = hostdb.J.object()
+        target.set_text("deviceId", device_id)
+        target.set("routing", r.clone())
+        let target_id = registration_identity(target)
+        for (k, v) in st.entries {
+            if k == target_id && (v.owned_at("deviceId") ?? "") == device_id { continue }
+            kept.push((k.clone(), v.clone()))
+        }
+    } else {
+        for (k, v) in st.entries {
+            if (v.owned_at("deviceId") ?? "") == device_id { continue }
+            kept.push((k.clone(), v.clone()))
+        }
+    }
+    if kept.len() != before {
+        st.entries = kept
+        return st.persist(root)
+    }
+    .Ok(())
+}
+
+pub fn push_remove_token(root: str, target_identity: str, field: str, activity_id: Option<str>, token_value: str) -> Result<(), str>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let st = PushStore.open(root)
+    let kept: Vec<(str, hostdb.J)> = []
+    for (k, v) in st.entries {
+        if k != target_identity {
+            kept.push((k.clone(), v.clone()))
+            continue
+        }
+        let next = v.clone()
+        if field == "activityTokens" {
+            if activity_id is .Some(aid) && next.get("activityTokens") is .Some(at) && at.is_object() {
+                let nat = at.to_owned()
+                if (nat.owned_at(aid) ?? "") == token_value { nat.drop(aid) }
+                next.set("activityTokens", move nat)
+            }
+        } else if field == "webPushSubscription" {
+            if next.get(field) is .Some(v) && v.serde() == token_value {
+                next.drop(field)
+            }
+        } else if (next.owned_at(field) ?? "") == token_value {
+            next.drop(field)
+        }
+        let has_any = next.has("deviceToken") || next.has("pushToStartToken") || next.has("webPushSubscription")
+            || (next.get("activityTokens") is .Some(at2) && at2.is_object() && !at2.keys().is_empty())
+        if has_any { kept.push((k.clone(), move next)) }
+    }
+    st.entries = kept
+    st.persist(root)
+}

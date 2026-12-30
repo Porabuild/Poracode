@@ -251,7 +251,7 @@ def run_blood_checks(
             for m in members
             if any(
                 line.startswith("test ")
-                for p in (HOSTD / m).glob("*.blood")
+                for p in (HOSTD / m).rglob("*.blood")
                 for line in p.read_text(encoding="utf-8").splitlines()
             )
         ]

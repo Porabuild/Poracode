@@ -787,9 +787,9 @@
     {
       "id": "hello_capability:push-gateway-v1",
       "name": "push-gateway-v1",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/push/push_tests.blood::push gateway stdio enforces path, rejects localhost http, and proxies loopback + blood-helpers/hostd/scripts/diff_phase1.py::main",
+      "mutationVerified": true
     },
     {
       "id": "hello_capability:device-hub-v1",
@@ -1540,9 +1540,9 @@
       "id": "cli:--push-gateway-stdio",
       "flag": "--push-gateway-stdio",
       "source": "native/hostd/src/main.rs",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/push/push_tests.blood::push gateway stdio enforces path, rejects localhost http, and proxies loopback + blood-helpers/hostd/scripts/diff_phase2d1.py::run_push_gateway",
+      "mutationVerified": true
     },
     {
       "id": "cli:--queue-spill",
@@ -1887,18 +1887,18 @@
       "routeId": "agent-profiles-command",
       "method": "POST",
       "path": "/api/settings/agent-profiles/command",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/agent_profiles/providers/profiles_tests.blood::profile registry validates all 6 drivers, legacy alias, deps, redaction, and removal + blood-helpers/hostd/scripts/diff_phase2d1.py::exercise_http",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_route:agent-profiles-read",
       "routeId": "agent-profiles-read",
       "method": "GET",
       "path": "/api/settings/agent-profiles",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/agent_profiles/providers/profiles_tests.blood::profile registry validates all 6 drivers, legacy alias, deps, redaction, and removal + blood-helpers/hostd/scripts/diff_phase2d1.py::exercise_http",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_route:agent-slash-commands",
@@ -2746,27 +2746,27 @@
       "routeId": "push-config",
       "method": "GET",
       "path": "/api/push/config",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/push/push_tests.blood::vapid PKCS#8, ES256 JWT, aes128gcm header, collapse id, and SSRF checks + blood-helpers/hostd/scripts/diff_phase2d1.py::exercise_http",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_route:push-register",
       "routeId": "push-register",
       "method": "POST",
       "path": "/api/push/register",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/push/push_tests.blood::managed push handles v0/v1/v2 migration, future refusal, merge, and value-checked removal + blood-helpers/hostd/scripts/diff_phase2d1.py::exercise_http",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_route:push-unregister",
       "routeId": "push-unregister",
       "method": "POST",
       "path": "/api/push/unregister",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/push/push_tests.blood::managed push handles v0/v1/v2 migration, future refusal, merge, and value-checked removal + blood-helpers/hostd/scripts/diff_phase2d1.py::exercise_http",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_route:request-resolve",

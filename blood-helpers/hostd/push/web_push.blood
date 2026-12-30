@@ -1,0 +1,199 @@
+namespace hostd_push
+
+priv const DEFAULT_PUSH_GATEWAY_URL: str = "https://poracode.com/api/push"
+
+pub struct PushEndpoint {
+    pub scheme: str
+    pub host: str
+    pub port: u16
+    pub path: str
+}
+
+priv fn is_private_domain(domain: str) -> bool {
+    let d = std.text.ascii_lower_str(domain)
+    d == "localhost" || d.ends_with(".localhost") || d.ends_with(".local") || d.ends_with(".internal")
+}
+
+priv fn is_literal_private_ip(host: str) -> bool {
+    if host.starts_with("[") && host.ends_with("]") {
+        let inner = std.text.ascii_lower_str(host[1..host.len() - 1].clone())
+        if inner == "::" || inner == "::1" || inner.starts_with("fc") || inner.starts_with("fd")
+            || inner.starts_with("fe8") || inner.starts_with("fe9") || inner.starts_with("fea")
+            || inner.starts_with("feb") || inner.starts_with("ff") || inner.starts_with("2001:db8:")
+            || inner.starts_with("::ffff:") {
+            return true
+        }
+        return false
+    }
+    let parts = host.split(".")
+    if parts.len() != 4 { return false }
+    let octs: Vec<u64> = []
+    for p in parts {
+        let .Some(n) = (try std.num.parse_u64(p)).ok() else { return false }
+        if n > 255 { return false }
+        octs.push(n)
+    }
+    let a = octs[0]; let b = octs[1]; let c = octs[2]
+    a == 0 || a == 10 || a == 127 || a >= 224
+        || (a == 100 && b >= 64 && b <= 127)
+        || (a == 169 && b == 254)
+        || (a == 172 && b >= 16 && b <= 31)
+        || (a == 192 && b == 0 && (c == 0 || c == 2))
+        || (a == 192 && b == 168)
+        || (a == 198 && (b == 18 || b == 19))
+        || (a == 198 && b == 51 && c == 100)
+        || (a == 203 && b == 0 && c == 113)
+}
+
+@derive(Copy, Eq)
+pub enum PushUrlPolicy {
+    PublicHttps
+    Gateway
+}
+
+pub fn parse_push_url(raw: str, policy: PushUrlPolicy) -> Result<(PushEndpoint, str), str> {
+    let require_https = policy is .PublicHttps
+    let require_public = policy is .PublicHttps
+    if raw.is_empty() || raw.len() > 4096 { return .Err("Invalid push endpoint URL.") }
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b <= 32 || b == 127 { return .Err("Invalid push endpoint URL.") }
+    }
+    let parsed = std.url.parse(raw) catch {
+        std.Malformed { .. } => return .Err("Invalid push endpoint URL.")
+    }
+    if parsed.scheme != "https" && (require_https || parsed.scheme != "http") {
+        return .Err("WebPush endpoint must use https://")
+    }
+    if parsed.host.is_empty() || raw.contains("#") {
+        return .Err("Invalid push endpoint authority.")
+    }
+    let scheme_len = parsed.scheme.len() + 3
+    let tail = raw[scheme_len..raw.len()].clone()
+    let auth_end = match (try tail.find("/")).ok() {
+        .Some(sl) => sl,
+        .None => match (try tail.find("?")).ok() { .Some(q) => q, .None => tail.len() },
+    }
+    if tail[0..auth_end].contains("@") {
+        return .Err("Invalid push endpoint authority.")
+    }
+    if require_public && (is_private_domain(parsed.host) || is_literal_private_ip(parsed.host)) {
+        return .Err("Private WebPush endpoint is not allowed.")
+    }
+    let default_port: u16 = if parsed.scheme == "https" { 443 } else { 80 }
+    let port: u16 = parsed.port ?? default_port
+    if port == 0 { return .Err("Invalid push endpoint port.") }
+    let aud = if parsed.port is .Some(p) {
+        "${parsed.scheme}://${parsed.host}:$p"
+    } else {
+        "${parsed.scheme}://${parsed.host}"
+    }
+    let path = if auth_end < tail.len() { tail[auth_end..tail.len()].clone() } else { "/" }
+    .Ok((PushEndpoint { scheme: parsed.scheme, host: parsed.host, port, path }, aud))
+}
+
+pub fn endpoint_audience(endpoint: str) -> Result<str, str> {
+    let (_, aud) = parse_push_url(endpoint, .PublicHttps)?
+    .Ok(aud)
+}
+
+@derive(Copy)
+pub struct SendOutcome {
+    pub ok: bool
+    pub status: u64
+    pub unregistered: bool
+}
+
+priv fn format_authority(ep: PushEndpoint) -> str {
+    let def_p: u16 = if ep.scheme == "https" { 443 } else { 80 }
+    if ep.port == def_p { ep.host.clone() } else { "${ep.host}:${ep.port}" }
+}
+
+priv fn sanitize_topic(collapse_id: str) -> Option<str> {
+    if collapse_id.is_empty() { return .None }
+    let out = std.bytes.Bytes.new()
+    for i in 0..collapse_id.len() {
+        let b = collapse_id.byte(i)
+        if b == 46 {
+            out.push_byte(45)
+        } else if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 95 {
+            out.push_byte(b)
+        } else {
+            return .None
+        }
+    }
+    if out.len() == 0 || out.len() > 32 { return .None }
+    .Some(std.bytes.Bytes.into_str_lossy(move out))
+}
+
+pub fn send_web_push(
+    vapid: VapidKeys,
+    subscription: hostdb.J,
+    payload_bytes: [u8],
+    urgency: str,
+    collapse_id: Option<str>,
+    now_secs: u64
+) -> SendOutcome needs { oscrypto.Native, hostd_core.CryptoNative, hostd_transport.NetNative } {
+    let .Some(endpoint) = subscription.owned_at("endpoint") else {
+        return SendOutcome { ok: false, status: 0, unregistered: false }
+    }
+    let .Ok((ep, audience)) = parse_push_url(endpoint, .PublicHttps) else {
+        return SendOutcome { ok: false, status: 0, unregistered: false }
+    }
+    let .Ok(jwt) = vapid.sign_vapid_jwt(audience, now_secs + 43200) else {
+        return SendOutcome { ok: false, status: 0, unregistered: false }
+    }
+    let .Ok(body) = encrypt_web_push_aes128gcm(subscription, payload_bytes) else {
+        return SendOutcome { ok: false, status: 0, unregistered: false }
+    }
+    let .Ok(conn) = hostd_transport.connect_public_https(ep.host, ep.port, 10000) else {
+        return SendOutcome { ok: false, status: 0, unregistered: false }
+    }
+    defer conn.close()
+    let req = std.bytes.Bytes.with_capacity(512 + body.len())
+    req.push_str("POST ${ep.path} HTTP/1.1\r\nHost: ${format_authority(ep)}\r\nAuthorization: vapid t=$jwt, k=${vapid.public_key_b64u}\r\nContent-Type: application/octet-stream\r\nContent-Encoding: aes128gcm\r\nTTL: 86400\r\nUrgency: $urgency\r\n")
+    if collapse_id is .Some(cid) {
+        if sanitize_topic(cid) is .Some(topic) { req.push_str("Topic: $topic\r\n") }
+    }
+    req.push_str("Content-Length: ${body.len()}\r\nConnection: close\r\n\r\n")
+    req.push_bytes(body)
+    if !conn.write_all(req) {
+        return SendOutcome { ok: false, status: 0, unregistered: false }
+    }
+    match hostd_transport.read_http_response(conn, hostd_transport.HttpResponseReadOpts { max_head_bytes: 32768, max_body_bytes: 16384 }) {
+        .Ok(resp) => SendOutcome {
+            ok: resp.status >= 200 && resp.status < 300,
+            status: resp.status,
+            unregistered: resp.status == 404 || resp.status == 410,
+        },
+        .Err(_) => SendOutcome { ok: false, status: 0, unregistered: false },
+    }
+}
+
+pub fn post_push_gateway(gateway_url: str, body_json: str) -> u64
+    needs { hostd_transport.NetNative } {
+    let raw = if gateway_url.is_empty() { DEFAULT_PUSH_GATEWAY_URL } else { gateway_url }
+    let .Ok((ep, _)) = parse_push_url(raw, .Gateway) else { return 0 }
+    let is_loopback = ep.host == "127.0.0.1" || ep.host == "[::1]" || ep.host == "::1"
+    if ep.scheme == "http" && !is_loopback { return 0 }
+    let conn_res = if ep.scheme == "https" {
+        hostd_transport.connect_client(hostd_transport.ClientConnectOpts {
+            host: ep.host.clone(), port: ep.port, tls: true, verify_ca: true, timeout_ms: 10000,
+        })
+    } else {
+        hostd_transport.connect_client(hostd_transport.ClientConnectOpts {
+            host: ep.host.clone(), port: ep.port, tls: false, verify_ca: false, timeout_ms: 10000,
+        })
+    }
+    let .Ok(conn) = conn_res else { return 0 }
+    defer conn.close()
+    let body = std.bytes.of_str(body_json)
+    let req = std.bytes.Bytes.with_capacity(256 + body.len())
+    req.push_str("POST ${ep.path} HTTP/1.1\r\nHost: ${format_authority(ep)}\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n")
+    req.push_bytes(body)
+    if !conn.write_all(req) { return 0 }
+    match hostd_transport.read_http_response(conn, hostd_transport.HttpResponseReadOpts { max_head_bytes: 32768, max_body_bytes: 16384 }) {
+        .Ok(resp) => resp.status,
+        .Err(_) => 0,
+    }
+}

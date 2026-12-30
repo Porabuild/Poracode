@@ -6,6 +6,7 @@ pub shareable extern service NetNative {
     fn tcp_accept(listen_fd: i64, timeout_ms: i32) -> i64 = "pc_hd_tcp_accept"
     fn tcp_connect(host: [u8], port: u16) -> i64 = "pc_hd_tcp_connect"
     fn tcp_connect_timeout(host: [u8], port: u16, timeout_ms: i32) -> i64 = "pc_hd_tcp_connect_timeout"
+    fn tcp_connect_public_timeout(host: [u8], port: u16, timeout_ms: i32) -> i64 = "pc_hd_tcp_connect_public_timeout"
     fn tcp_close(fd: i64) = "pc_hd_tcp_close"
     fn tcp_shutdown(fd: i64) = "pc_hd_tcp_shutdown"
     fn tcp_set_timeout(fd: i64, ms: i32) -> i32 = "pc_hd_tcp_set_timeout"
@@ -101,7 +102,19 @@ pub struct ClientConnectOpts {
 }
 
 pub fn connect_client(opts: ClientConnectOpts) -> Result<Conn, str> needs { NetNative } {
-    let fd = NetNative.tcp_connect_timeout(std.bytes.of_str(opts.host), opts.port, opts.timeout_ms)
+    connect_client_impl(opts, false)
+}
+
+pub fn connect_public_https(host: str, port: u16, timeout_ms: i32) -> Result<Conn, str> needs { NetNative } {
+    connect_client_impl(ClientConnectOpts { host: host.clone(), port, tls: true, verify_ca: true, timeout_ms }, true)
+}
+
+priv fn connect_client_impl(opts: ClientConnectOpts, public_only: bool) -> Result<Conn, str> needs { NetNative } {
+    let fd = if public_only {
+        NetNative.tcp_connect_public_timeout(std.bytes.of_str(opts.host), opts.port, opts.timeout_ms)
+    } else {
+        NetNative.tcp_connect_timeout(std.bytes.of_str(opts.host), opts.port, opts.timeout_ms)
+    }
     if fd < 0 { return .Err("connect_failed") }
     if !opts.tls { return .Ok(Conn { fd }) }
     let fp_bytes = if opts.expected_fp is .Some(fp) { std.bytes.of_str(fp) } else { [] }

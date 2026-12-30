@@ -1,0 +1,81 @@
+namespace hostd_agent_profiles
+
+test "lc-safe:v1 secret seal/open round-trips and rejects tampering" {
+    provide { oscrypto.Native, hostd_core.CryptoNative } {
+        let key = Vec.filled<u8>(32, 42)
+        let .Ok(sealed) = seal_secret_with_key(key, "top-secret-value") else { assert false; return }
+        assert sealed.starts_with("lc-safe:v1:")
+        let parts = sealed[11..sealed.len()].clone().split(":")
+        assert parts.len() == 3
+        let .Ok(opened) = open_secret_with_key(key, sealed) else { assert false; return }
+        assert opened == "top-secret-value"
+        let bad_key = Vec.filled<u8>(32, 7)
+        assert open_secret_with_key(bad_key, sealed).is_err()
+        assert open_secret_with_key(key, "safe:abc").is_err()
+    }
+}
+
+test "profile registry validates all 6 drivers, legacy alias, deps, redaction, and removal" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, oscrypto.Native, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-prof-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let .Ok(kr) = SecretKeyring.load(tmp.path(), .None) else { assert false; return }
+
+        // Create isolated-owner devin profile, then owner-reference profile depending on it.
+        let c1 = hostdb.parse_json("{\"kind\":\"create\",\"payload\":{\"driver\":\"devin\",\"id\":\"owner1\",\"displayName\":\"Owner\",\"config\":{\"auth\":{\"kind\":\"isolated-owner\"}}}}")?
+        let .Ok((s1, r1)) = apply_profile_command_json("{}", c1, false, kr) else { assert false; return }
+        assert r1.contains("\"owner1\"")
+
+        let c2 = hostdb.parse_json("{\"kind\":\"create\",\"payload\":{\"driver\":\"devin\",\"id\":\"ref1\",\"displayName\":\"Ref\",\"config\":{\"auth\":{\"kind\":\"owner-reference\",\"ownerId\":\"owner1\"}}}}")?
+        let .Ok((s2, _)) = apply_profile_command_json(s1, c2, false, kr) else { assert false; return }
+
+        // Removing owner1 while ref1 references it MUST fail with profile_dependency_violation.
+        let rm_owner = hostdb.parse_json("{\"kind\":\"remove\",\"instanceId\":\"owner1\"}")?
+        match apply_profile_command_json(s2, rm_owner, false, kr) {
+            .Err(e) => assert e.code == "profile_dependency_violation",
+            .Ok(_) => assert false
+        }
+
+        // format 1 rejects cloudDefaults.
+        let bad_dv = hostdb.parse_json("{\"kind\":\"create\",\"payload\":{\"driver\":\"devin\",\"id\":\"old1\",\"displayName\":\"Old\",\"config\":{\"format\":1,\"cloudDefaults\":{\"platform\":\"macos\"}}}}")?
+        match apply_profile_command_json(s2, bad_dv, false, kr) {
+            .Err(e) => assert e.code == "profile_invalid_config",
+            .Ok(_) => assert false
+        }
+
+        // grok accepts legacy cursor driver, canonicalizes GROK_BUILD_API_KEY -> CURSOR_API_KEY, redacts, rejects sealed remote input.
+        let c_gr = hostdb.parse_json("{\"kind\":\"create\",\"payload\":{\"driver\":\"cursor\",\"id\":\"g1\",\"displayName\":\"G1\",\"environment\":{\"GROK_BUILD_API_KEY\":{\"value\":\"k-secret\"}}}}")?
+        let .Ok((s3, r3)) = apply_profile_command_json(s2, c_gr, false, kr) else { assert false; return }
+        assert r3.contains("\"driver\":\"grok\"") && r3.contains("CURSOR_API_KEY") && !r3.contains("k-secret")
+        assert s3.contains("lc-safe:v1:")
+
+        let sealed_in = hostdb.parse_json("{\"kind\":\"set-environment\",\"instanceId\":\"g1\",\"environment\":{\"CURSOR_API_KEY\":{\"value\":\"lc-safe:v1:a:b:c\"}}}")?
+        match apply_profile_command_json(s3, sealed_in, false, kr) {
+            .Err(e) => assert e.code == "profile_invalid_environment",
+            .Ok(_) => assert false
+        }
+
+        let keep_red = hostdb.parse_json("{\"kind\":\"set-environment\",\"instanceId\":\"g1\",\"environment\":{\"CURSOR_API_KEY\":{\"value\":\"\u{ab}redacted\u{bb}\"}}}")?
+        let .Ok((s4, _)) = apply_profile_command_json(s3, keep_red, false, kr) else { assert false; return }
+        assert s4.contains("lc-safe:v1:")
+
+        let bad_red = hostdb.parse_json("{\"kind\":\"create\",\"payload\":{\"driver\":\"grok\",\"id\":\"g2\",\"displayName\":\"G2\",\"environment\":{\"CURSOR_API_KEY\":{\"value\":\"\u{ab}redacted\u{bb}\"}}}}")?
+        match apply_profile_command_json(s4, bad_red, false, kr) {
+            .Err(e) => assert e.code == "profile_redaction_without_existing_secret",
+            .Ok(_) => assert false
+        }
+
+        // Removing g1 cleans owned kinds from settings and omits "instance" from reply.
+        let rm_g = hostdb.parse_json("{\"kind\":\"remove\",\"instanceId\":\"g1\"}")?
+        let .Ok((s5, r5)) = apply_profile_command_json(s4, rm_g, false, kr) else { assert false; return }
+        assert !s5.contains("\"g1\"") && !r5.contains("\"instance\"")
+
+        // Validate claude, codex, gemini, opencode schemas.
+        assert validate_profile_config(lookup_profile_driver("claude") ?? ProfileDriverSpec { driver: "" }, .Some(hostdb.parse_json("{\"configDir\":\"/c\"}")?)).is_ok()
+        assert validate_profile_config(lookup_profile_driver("claude") ?? ProfileDriverSpec { driver: "" }, .Some(hostdb.parse_json("{}")?)).is_err()
+        assert validate_profile_config(lookup_profile_driver("codex") ?? ProfileDriverSpec { driver: "" }, .Some(hostdb.parse_json("{\"homeDir\":\"/h\"}")?)).is_ok()
+        assert validate_profile_config(lookup_profile_driver("gemini") ?? ProfileDriverSpec { driver: "" }, .Some(hostdb.parse_json("{\"homeDir\":\"/g\"}")?)).is_ok()
+        assert validate_profile_config(lookup_profile_driver("opencode") ?? ProfileDriverSpec { driver: "" }, .Some(hostdb.parse_json("{\"connection\":\"local\",\"endpoint\":\"https://x.test\",\"model\":\"m\"}")?)).is_ok()
+        assert validate_profile_config(lookup_profile_driver("opencode") ?? ProfileDriverSpec { driver: "" }, .Some(hostdb.parse_json("{\"connection\":\"local\",\"endpoint\":\"https://x.test\",\"model\":\"m\",\"contextLength\":4096}")?)).is_err()
+    }
+}

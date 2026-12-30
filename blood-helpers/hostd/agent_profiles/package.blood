@@ -1,0 +1,10 @@
+Package {
+    name: "hostd_agent_profiles"
+    deps: [
+        Dep { name: "oscrypto", caps: [], allow_ffi: true }
+        Dep { name: "hostdb", caps: [.Env, .Stdio, .Fs, .Clock, .Scheduler], allow_ffi: true }
+        Dep { name: "hostd_core", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Process], allow_ffi: true }
+    ]
+    caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Process]
+    test_caps: [.Env, .Fs, .Clock]
+}

@@ -19,6 +19,7 @@ pub struct ServerContext {
     pub web: Option<hostd_media.StaticWeb> = .None
     pub relay_hop: Option<str> = .None
     pub relay_binding: Option<hostd_transport.RelayBinding> = .None
+    pub secret_storage_key: Option<str> = .None
     pub requests_total: std.sync.Shared<std.sync.Mutex<u64>>
     pub ws_active: std.sync.Shared<std.sync.Mutex<u64>>
     pub shutdown: std.sync.Shared<std.sync.Mutex<bool>>
@@ -59,6 +60,7 @@ pub fn ServerContext.share(ctx: ServerContext) -> ServerContext {
         web: ctx.web.clone(),
         relay_hop: ctx.relay_hop.clone(),
         relay_binding: if ctx.relay_binding is .Some(rb) { .Some(rb.clone_binding()) } else { .None },
+        secret_storage_key: ctx.secret_storage_key.clone(),
         requests_total: ctx.requests_total.share(),
         ws_active: ctx.ws_active.share(),
         shutdown: ctx.shutdown.share(),

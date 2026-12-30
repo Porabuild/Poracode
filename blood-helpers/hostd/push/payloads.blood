@@ -1,0 +1,109 @@
+namespace hostd_push
+
+pub fn attention_status(raw: str, attention: str) -> str {
+    if raw == "error" || raw == "inactive" || raw == "launching" { return raw.clone() }
+    if attention == "needs_approval" { return "needs_approval" }
+    if attention == "needs_reply" { return "needs_reply" }
+    raw.clone()
+}
+
+priv fn is_active_raw(raw: str) -> bool {
+    raw == "working" || raw == "needs_approval" || raw == "needs_reply"
+}
+
+priv fn is_alert_status(status: str) -> bool {
+    status == "finished" || status == "error" || status == "needs_approval" || status == "needs_reply"
+}
+
+priv fn ios_alert_loc_key(status: str) -> str {
+    match status {
+        "working" => "push.alert.running",
+        "finished" => "push.alert.finished",
+        "error" => "push.alert.error",
+        "needs_approval" => "push.alert.needsApproval",
+        "needs_reply" => "push.alert.needsInput",
+        _ => "push.alert.updated",
+    }
+}
+
+priv fn android_body_for_status(status: str) -> str {
+    match status {
+        "working" => "Running",
+        "finished" => "Finished",
+        "error" => "Ended with an error",
+        "needs_approval" | "needs_reply" => "Needs your input",
+        _ => "Updated",
+    }
+}
+
+pub fn build_ios_alert_payload(thread_id: str, status: str, routing: Option<hostdb.J>) -> str {
+    let alert = hostdb.J.object()
+    alert.set_text("title-loc-key", "push.alert.title")
+    alert.set_text("loc-key", ios_alert_loc_key(status))
+    let aps = hostdb.J.object()
+    aps.set("alert", move alert)
+    aps.set_text("sound", "default")
+    let out = hostdb.J.object()
+    out.set("aps", move aps)
+    let pmeta = hostdb.J.object()
+    pmeta.set_text("threadId", thread_id)
+    pmeta.set_text("status", status)
+    if routing is .Some(r) && r.is_object() { pmeta.set("routing", r.clone()) }
+    out.set("poracode", move pmeta)
+    out.serde()
+}
+
+pub struct PushThreadState {
+    pub thread_id: str
+    pub raw: str = ""
+    pub attention: str = "none"
+    pub status: str = ""
+    pub title: str
+    pub project: str = ""
+}
+
+pub fn build_android_payload(info: PushThreadState, redact: bool) -> (i64, str) {
+    let prio: i64 = if info.status == "working" { 5 } else { 10 }
+    let out = hostdb.J.object()
+    out.set_text("threadId", info.thread_id)
+    out.set_text("status", info.status)
+    out.set_text("title", if redact { "A conversation" } else { info.title })
+    out.set_text("project", if redact { "" } else { info.project })
+    out.set_text("body", android_body_for_status(info.status))
+    out.set("silent", .Bool(info.status == "working"))
+    (prio, out.serde())
+}
+
+pub fn build_web_payload(base_path: str, info: PushThreadState, redact: bool) -> str {
+    let clean_base = base_path.clone()
+    while clean_base.ends_with("/") { clean_base = clean_base[0..clean_base.len() - 1].clone() }
+    let out = hostdb.J.object()
+    out.set_text("title", if redact { "A conversation" } else { info.title })
+    out.set_text("body", android_body_for_status(info.status))
+    out.set_text("threadId", info.thread_id)
+    out.set_text("url", "$clean_base/thread/${hostd_transport.percent_encode_component(info.thread_id)}")
+    out.serde()
+}
+
+pub fn build_live_activity_payload(event: str, running_count: u64, top_threads: Vec<(str, str, str, u64)>, now_secs: u64, redact: bool) -> str {
+    let arr = hostdb.J.array()
+    for (tid, title, proj, _) in top_threads {
+        let item = hostdb.J.object()
+        item.set_text("threadId", tid)
+        item.set_text("title", if redact { "A conversation" } else { title })
+        item.set_text("project", if redact { "" } else { proj })
+        arr.push(move item)
+    }
+    let cs = hostdb.J.object()
+    cs.set("runningCount", .Int(running_count.to_i64()))
+    cs.set("threads", move arr)
+    let aps = hostdb.J.object()
+    aps.set("timestamp", .Int(now_secs.to_i64()))
+    aps.set_text("event", event)
+    aps.set("content-state", move cs)
+    aps.set("stale-date", .Int((now_secs + 600).to_i64()))
+    if event == "end" { aps.set("dismissal-date", .Int((now_secs + 900).to_i64())) }
+    let out = hostdb.J.object()
+    out.set("aps", move aps)
+    out.serde()
+}

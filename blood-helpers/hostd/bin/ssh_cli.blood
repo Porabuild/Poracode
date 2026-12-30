@@ -147,6 +147,19 @@ pub fn run_ssh_submode(flag: str, args: Vec<str>) -> Option<u8>
             .Err(msg) => { hostd_core.log_stderr(msg); 1 }
         })
     }
+    if flag == "--push-gateway-stdio" {
+        if !args.is_empty() {
+            hostd_core.log_stderr("invalid arguments for --push-gateway-stdio")
+            return .Some(1)
+        }
+        let buf = std.bytes.Bytes.new()
+        while buf.len() <= 1048576 {
+            let n = std.sys.Stdio.read_in(mut buf) catch { std.sys.IoError { .. } => break }
+            if n == 0 { break }
+        }
+        let raw = std.text.from_utf8_lossy(buf)
+        return .Some(println_safe(hostd_push.handle_push_gateway_stdio(raw)))
+    }
     .None
 }
 

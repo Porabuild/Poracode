@@ -10,7 +10,7 @@ Package {
     ffi: Ffi {
         symbols: [
             "pc_hd_tcp_listen", "pc_hd_tcp_port", "pc_hd_tcp_accept", "pc_hd_tcp_connect",
-            "pc_hd_tcp_connect_timeout",
+            "pc_hd_tcp_connect_timeout", "pc_hd_tcp_connect_public_timeout",
             "pc_hd_tcp_close", "pc_hd_tcp_shutdown", "pc_hd_tcp_set_timeout",
             "pc_hd_tcp_set_read_timeout", "pc_hd_tcp_set_write_timeout",
             "pc_hd_tcp_read", "pc_hd_tcp_write", "pc_hd_tcp_peer_is_loopback", "pc_hd_tcp_peer_ip", "pc_hd_tcp_probe_port",

@@ -314,6 +314,7 @@ priv fn run_serve_body(
         web: web_opt,
         relay_hop: .Some(relay_hop.clone()),
         relay_binding,
+        secret_storage_key: non_empty_env("PORACODE_SECRET_STORAGE_KEY"),
         requests_total: std.sync.Shared.new_mutex<u64>(0),
         ws_active: std.sync.Shared.new_mutex<u64>(0),
         shutdown: shutdown.share(),

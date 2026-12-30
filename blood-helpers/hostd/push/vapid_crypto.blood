@@ -1,0 +1,223 @@
+namespace hostd_push
+
+priv const VAPID_FILE_NAME: str = "web-push-vapid.json"
+priv const VAPID_FORMAT_VERSION: u64 = 1
+priv const DEFAULT_VAPID_SUBJECT: str = "mailto:push@poracode.com"
+priv const PKCS8_PREFIX_HEX: str = "308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b0201010420"
+priv const PKCS8_PUB_HDR_HEX: str = "a144034200"
+
+priv fn hex_val(b: u8) -> Option<u8> {
+    if b >= 48 && b <= 57 { return .Some(b - 48) }
+    if b >= 97 && b <= 102 { return .Some(b - 87) }
+    if b >= 65 && b <= 70 { return .Some(b - 55) }
+    .None
+}
+
+priv fn push_hex(mut out: std.bytes.Bytes, hex: str) {
+    let i: u64 = 0
+    while i + 1 < hex.len() {
+        let hi = hex_val(hex.byte(i)) ?? 0
+        let lo = hex_val(hex.byte(i + 1)) ?? 0
+        out.push_byte((hi << 4) | lo)
+        i += 2
+    }
+}
+
+priv fn encode_p256_pkcs8(key97: [u8]) -> Option<Vec<u8>> {
+    if key97.len() != 97 || key97[0] != 4 { return .None }
+    let out = std.bytes.Bytes.with_capacity(138)
+    push_hex(mut out, PKCS8_PREFIX_HEX)
+    out.push_bytes(key97[65..97])
+    push_hex(mut out, PKCS8_PUB_HDR_HEX)
+    out.push_bytes(key97[0..65])
+    .Some(std.bytes.Bytes.into_vec(move out))
+}
+
+priv fn decode_p256_pkcs8(der: [u8]) -> Option<Vec<u8>> {
+    if der.len() != 138 { return .None }
+    let prefix = std.bytes.Bytes.with_capacity(36)
+    push_hex(mut prefix, PKCS8_PREFIX_HEX)
+    for i in 0..36 {
+        if der[i] != prefix.byte(i) { return .None }
+    }
+    let mid = std.bytes.Bytes.with_capacity(5)
+    push_hex(mut mid, PKCS8_PUB_HDR_HEX)
+    for i in 0..5 {
+        if der[68 + i] != mid.byte(i) { return .None }
+    }
+    if der[73] != 4 { return .None }
+    let key97 = std.bytes.Bytes.with_capacity(97)
+    key97.push_bytes(der[73..138])
+    key97.push_bytes(der[36..68])
+    .Some(std.bytes.Bytes.into_vec(move key97))
+}
+
+priv fn der_ecdsa_to_raw64(der: [u8]) -> Option<Vec<u8>> {
+    if der.len() < 8 || der[0] != 0x30 { return .None }
+    let pos: u64 = 2
+    if der[1] == 0x81 {
+        if der.len() < 9 { return .None }
+        pos = 3
+    }
+    let out = Vec.filled<u8>(64, 0)
+    for part in 0..2 {
+        if pos + 2 > der.len() || der[pos] != 0x02 { return .None }
+        let ilen = der[pos + 1].to_u64()
+        pos += 2
+        if pos + ilen > der.len() || ilen == 0 || ilen > 33 { return .None }
+        let start = pos
+        let len = ilen
+        if len == 33 {
+            if der[start] != 0 { return .None }
+            start += 1
+            len = 32
+        }
+        let dst = part * 32 + (32 - len)
+        for i in 0..len { out[dst + i] = der[start + i] }
+        pos += ilen
+    }
+    if pos != der.len() { return .None }
+    .Some(out)
+}
+
+priv fn hkdf_sha256_vec(salt: [u8], ikm: [u8], info: [u8], out_len: u64) -> Option<Vec<u8>>
+    needs { hostd_core.CryptoNative } {
+    let out = Vec.filled<u8>(out_len, 0)
+    if hostd_core.CryptoNative.hkdf_sha256(salt, ikm, info, mut out.items.slice_mut(0, out_len)) != 1 {
+        return .None
+    }
+    .Some(out)
+}
+
+priv fn decode_b64_flexible(raw: str) -> Option<Vec<u8>> {
+    let t = raw.trim()
+    while t.ends_with("=") { t = t[0..t.len() - 1].clone() }
+    if (try std.enc.base64_decode_vec(std.bytes.of_str(t), .UrlNoPad)) is .Ok(b) { return .Some(b) }
+    hostd_core.strict_base64_decode(raw.trim())
+}
+
+pub struct VapidKeys {
+    pub key97: Vec<u8>
+    pub public_key_b64u: str
+    pub subject: str
+}
+
+pub fn VapidKeys.load_or_create(base_dir: str) -> Result<VapidKeys, str>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
+    let path = std.path.join(base_dir, VAPID_FILE_NAME)
+    if hostd_core.read_regular_bounded(path, 16384) is .Some(raw) {
+        if (try std.text.from_utf8_slice(raw)).ok() is .Some(text) {
+            if (try hostdb.parse_json(text)).ok() is .Some(doc) {
+                if (doc.unsigned_at("formatVersion") ?? 0) == VAPID_FORMAT_VERSION {
+                    if doc.owned_at("pkcs8DerBase64") is .Some(b64) {
+                        if hostd_core.strict_base64_decode(b64) is .Some(der) {
+                            if decode_p256_pkcs8(der) is .Some(key97) {
+                                let pub_b64u = std.enc.base64_str(key97[0..65], .UrlNoPad)
+                                let raw_sub = (doc.owned_at("subject") ?? "").trim()
+                                let sub = if raw_sub.is_empty() { DEFAULT_VAPID_SUBJECT } else { raw_sub }
+                                return .Ok(VapidKeys { key97, public_key_b64u: pub_b64u, subject: sub })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let key97 = Vec.filled<u8>(97, 0)
+    if hostd_core.CryptoNative.ecdsa_p256_gen(mut key97.items.slice_mut(0, 97)) != 97 {
+        return .Err("Failed generating P-256 VAPID keypair.")
+    }
+    let .Some(der) = encode_p256_pkcs8(key97) else { return .Err("Failed encoding P-256 VAPID key.") }
+    let pub_b64u = std.enc.base64_str(key97[0..65], .UrlNoPad)
+    let rec = hostdb.J.object()
+    rec.set("formatVersion", .Int(VAPID_FORMAT_VERSION.to_i64()))
+    rec.set_text("subject", DEFAULT_VAPID_SUBJECT)
+    rec.set_text("publicKeyBase64Url", pub_b64u)
+    rec.set_text("pkcs8DerBase64", std.enc.base64_str(der, .Standard))
+    hostd_core.replace_private_file(path, "${rec.serde()}\n") catch {
+        std.sys.IoError { .. } => return .Err("Failed persisting VAPID keypair.")
+    }
+    .Ok(VapidKeys { key97, public_key_b64u: pub_b64u, subject: DEFAULT_VAPID_SUBJECT })
+}
+
+pub fn VapidKeys.sign_vapid_jwt(v: VapidKeys, audience: str, exp_unix_secs: u64) -> Result<str, str>
+    needs { hostd_core.CryptoNative } {
+    let hdr = std.enc.base64_str(std.bytes.of_str("{\"typ\":\"JWT\",\"alg\":\"ES256\"}"), .UrlNoPad)
+    let claims = hostdb.J.object()
+    claims.set_text("aud", audience)
+    claims.set("exp", .Int(exp_unix_secs.to_i64()))
+    claims.set_text("sub", v.subject)
+    let payload = std.enc.base64_str(std.bytes.of_str(claims.serde()), .UrlNoPad)
+    let signing_input = "$hdr.$payload"
+    let der_sig = Vec.filled<u8>(80, 0)
+    let n = hostd_core.CryptoNative.ecdsa_p256_sign(v.key97, std.bytes.of_str(signing_input), mut der_sig.items.slice_mut(0, 80))
+    if n <= 0 { return .Err("Failed signing VAPID JWT.") }
+    let .Some(raw64) = der_ecdsa_to_raw64(der_sig.view_of()[0..n.to_u64()]) else {
+        return .Err("Failed converting VAPID signature.")
+    }
+    .Ok("$signing_input.${std.enc.base64_str(raw64, .UrlNoPad)}")
+}
+
+pub fn encrypt_web_push_aes128gcm(subscription: hostdb.J, payload: [u8]) -> Result<Vec<u8>, str>
+    needs { oscrypto.Native, hostd_core.CryptoNative } {
+    let .Some(keys) = subscription.get("keys") else { return .Err("Missing WebPush keys.") }
+    let p256dh = keys.owned_at("p256dh") ?? return .Err("Missing p256dh.")
+    let auth_b64 = keys.owned_at("auth") ?? return .Err("Missing auth.")
+    let .Some(ua_pub) = decode_b64_flexible(p256dh) else { return .Err("Invalid p256dh base64.") }
+    if ua_pub.len() != 65 || ua_pub[0] != 4 { return .Err("p256dh must be 65-byte uncompressed P-256 point.") }
+    let .Some(auth_secret) = decode_b64_flexible(auth_b64) else { return .Err("Invalid auth base64.") }
+    if auth_secret.len() != 16 { return .Err("auth secret must be 16 bytes.") }
+
+    let as_key = Vec.filled<u8>(97, 0)
+    if hostd_core.CryptoNative.ecdsa_p256_gen(mut as_key.items.slice_mut(0, 97)) != 97 {
+        return .Err("Failed generating ephemeral P-256 key.")
+    }
+    let ecdh = Vec.filled<u8>(32, 0)
+    if hostd_core.CryptoNative.ecdh_p256(as_key, ua_pub, mut ecdh.items.slice_mut(0, 32)) != 32 {
+        return .Err("P-256 ECDH failed.")
+    }
+    let key_info = std.bytes.Bytes.with_capacity(14 + 65 + 65)
+    key_info.push_str("WebPush: info")
+    key_info.push_byte(0)
+    key_info.push_bytes(ua_pub)
+    key_info.push_bytes(as_key.view_of()[0..65])
+    let .Some(ikm) = hkdf_sha256_vec(auth_secret, ecdh, key_info, 32) else { return .Err("HKDF key failed.") }
+
+    let .Some(salt) = oscrypto.random(16) else { return .Err("Salt RNG failed.") }
+    let cek_info = std.bytes.Bytes.new(); cek_info.push_str("Content-Encoding: aes128gcm"); cek_info.push_byte(0)
+    let nonce_info = std.bytes.Bytes.new(); nonce_info.push_str("Content-Encoding: nonce"); nonce_info.push_byte(0)
+    let .Some(cek) = hkdf_sha256_vec(salt, ikm, cek_info, 16) else { return .Err("HKDF CEK failed.") }
+    let .Some(nonce) = hkdf_sha256_vec(salt, ikm, nonce_info, 12) else { return .Err("HKDF nonce failed.") }
+
+    let pt = std.bytes.Bytes.with_capacity(payload.len() + 1)
+    pt.push_bytes(payload)
+    pt.push_byte(2)
+    let ct = Vec.filled<u8>(pt.len(), 0)
+    let tag = Vec.filled<u8>(16, 0)
+    let sealed = hostd_core.CryptoNative.aes_gcm_seal(cek, nonce, [], pt, mut ct.items.slice_mut(0, pt.len()), mut tag.items.slice_mut(0, 16))
+    if sealed < 0 || sealed.to_u64() != pt.len() { return .Err("AES-128-GCM seal failed.") }
+
+    let out = std.bytes.Bytes.with_capacity(86 + ct.len() + 16)
+    out.push_bytes(salt)
+    out.push_u32_be(4096)
+    out.push_byte(65)
+    out.push_bytes(as_key.view_of()[0..65])
+    out.push_bytes(ct)
+    out.push_bytes(tag)
+    .Ok(std.bytes.Bytes.into_vec(move out))
+}
+
+priv fn push_len_prefixed(mut out: std.bytes.Bytes, s: str) {
+    out.push_str("${s.len()}:$s;")
+}
+
+pub fn push_collapse_id(routed: bool, owner_id: str, desktop_id: str, thread_id: str) -> Option<str>
+    needs { oscrypto.Native } {
+    let buf = std.bytes.Bytes.new()
+    push_len_prefixed(mut buf, if routed { "routed-v1" } else { "legacy-v1" })
+    push_len_prefixed(mut buf, if owner_id.is_empty() { "default" } else { owner_id })
+    push_len_prefixed(mut buf, desktop_id)
+    push_len_prefixed(mut buf, thread_id)
+    let digest = oscrypto.sha256(buf)?
+    .Some("pc1.${std.enc.base64_str(digest[0..20], .UrlNoPad)}")
+}
