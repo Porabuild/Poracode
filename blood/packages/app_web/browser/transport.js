@@ -1,6 +1,6 @@
 import { pictureSurfaces } from "./surface-image.js";
 import { jsonFiles, applyTheme } from "./themes.js";
-import { selectedFiles } from "./files.js";
+import { selectedFiles, isValidTransferUploadRequest } from "./files.js";
 import { liveNotifications } from "./live-notifications.js";
 import { performPortAction } from "./port-actions.js";
 import { dictation } from "./dictation.js";
@@ -1061,31 +1061,7 @@ export async function transport(port, redraw, options) {
       return;
     }
     if (isTransferUpload) {
-      const { handle, offset, count, total } = req.upload;
-      const pathMatch =
-        /^\/api\/thread-transfers\/([A-Za-z0-9][A-Za-z0-9-]{7,63})\/package\?offset=(\d+)&total=(\d+)&sha256=([0-9a-f]{64})$/u.exec(
-          req.path,
-        );
-      const validTransfer =
-        req.operation === "thread-transfer-upload" &&
-        req.method === "POST" &&
-        Boolean(req.bearer) &&
-        !req.body &&
-        Boolean(pathMatch) &&
-        Number.isSafeInteger(handle) &&
-        handle > 0 &&
-        Number.isSafeInteger(offset) &&
-        Number.isSafeInteger(count) &&
-        Number.isSafeInteger(total) &&
-        offset >= 0 &&
-        count > 0 &&
-        count <= 4194304 &&
-        total <= 536870912 &&
-        offset < total &&
-        count <= total - offset &&
-        pathMatch[2] === String(offset) &&
-        pathMatch[3] === String(total);
-      if (!validTransfer) {
+      if (!isValidTransferUploadRequest(req)) {
         send(req, 400);
         return;
       }
@@ -1098,8 +1074,7 @@ export async function transport(port, redraw, options) {
       if (
         req.operation !== "project-command" ||
         !req.command ||
-        req.project_command_result !== "bounded-v1" ||
-        /[\r\n\0]/u.test(req.project_command_result)
+        req.project_command_result !== "bounded-v1"
       ) {
         send(req, 400);
         return;

@@ -214,3 +214,46 @@ test "session import falls back to legacy project-command response when project_
     assert model.session_import.view().notices.len() == 1u64
     assert model.session_import.view().notices[0].msgid == protocol.SESSION_IMPORT_MSG_IMPORTED_ONE
 }
+
+test "same-host epoch change while thread-command is in flight retains uncertain thread_id and reuses it on retry" {
+    let model = provide { std.sys.Host } { si_ui_model(.Desktop, true)? }
+    model.open_options("import", true)
+    let .Some(scan) = model.connection.take() else { assert false; return }
+    let s1 = si_ui_session_json("sample:one", "sample", "one", "/s/one.jsonl", "/repo/alpha", true, "Find lantern", "sample-model")
+    assert si_ui_accept_list(mut model, scan, si_ui_listing(s1, "\"sample\"", "\"/repo/alpha\"", false))
+    model.update_session_import()
+    si_ui_dispatch(mut model, .ToggleSelected { id: "sample:one", selected: true })
+    si_ui_dispatch(mut model, .BeginImport)
+    let .Some(proj_req) = model.connection.take() else { assert false; return }
+    let project_row = "{\"id\":\"host-project\",\"name\":\"Workspace\",\"location\":{\"kind\":\"posix\",\"path\":\"/repo/alpha\"},\"createdAt\":\"2026-09-01T00:00:00.000Z\"}"
+    assert model.connection.accept(proj_req, 200, "{\"ok\":true,\"project\":$project_row}", "")
+    model.update_session_import()
+    let .Some(thread_req) = model.connection.take() else { assert false; return }
+    assert thread_req.operation == "thread-command"
+    let first_path = thread_req.path.clone()
+
+    // Reconnect on the same host with a new epoch (clearing in-flight active) while thread-command is in flight.
+    let reconnected = provide { std.sys.Host } { si_ui_model(.Desktop, true)? }
+    reconnected.connection.epoch = model.connection.epoch + 1u64
+    reconnected.connection.nonce = model.connection.nonce.clone()
+    reconnected.connection.endpoint = model.connection.endpoint.clone()
+    reconnected.connection.workspace = model.connection.workspace.clone()
+    model.connection = move reconnected.connection
+    model.update_session_import()
+    assert model.session_import.view().actions.uncertain.len() == 1u64
+    let retained_id = model.session_import.view().actions.uncertain[0].thread_id.clone()
+    assert !retained_id.is_empty()
+    assert first_path.contains(retained_id)
+    assert model.session_import.view().notices.any { n => n.kind == .Danger && n.code == "connection_changed" }
+    assert model.session_import.view().actions.batches.is_empty()
+
+    // Retry reuses the exact retained thread_id.
+    si_ui_dispatch(mut model, .ToggleSelected { id: "sample:one", selected: true })
+    si_ui_dispatch(mut model, .BeginImport)
+    let .Some(retry_proj) = model.connection.take() else { assert false; return }
+    assert model.connection.accept(retry_proj, 200, "{\"ok\":true,\"project\":$project_row}", "")
+    model.update_session_import()
+    let .Some(retry_thread) = model.connection.take() else { assert false; return }
+    assert retry_thread.operation == "thread-command"
+    assert retry_thread.path == first_path
+}

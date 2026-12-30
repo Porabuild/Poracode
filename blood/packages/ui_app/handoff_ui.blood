@@ -45,7 +45,6 @@ pub struct HandoffUi {
     pub last_transcript_header: str = ""
     pub last_budget: u64 = 0
     pub last_error: str = ""
-    pub checkpoint_pending: bool = false
 }
 
 pub fn handoff_ui_new() -> HandoffUi { HandoffUi {} }
@@ -81,6 +80,15 @@ pub fn handoff_build_transcript_for_thread(s: Model, thread_id: str, source_labe
     state.handoff_outcome_build_context(row, source_label, rows, budget, extracted_at)
 }
 
+priv fn handoff_clear_effect_logs(mut hu: HandoffUi) {
+    hu.events.clear()
+    hu.runtime_updates.clear()
+    hu.connecting.clear()
+    hu.warnings.clear()
+    hu.checkpoints.clear()
+    hu.touched_threads.clear()
+}
+
 priv fn handoff_drain_effects_into(mut hu: HandoffUi, mut c: state.Connection) -> bool {
     let drained = state.handoff_outcome_input_take_effects(mut hu.input)
     for event in drained.events {
@@ -92,7 +100,14 @@ priv fn handoff_drain_effects_into(mut hu: HandoffUi, mut c: state.Connection) -
                 category: event.item_type.clone(),
                 payload: event.payload_json.clone()
             }
-            let _: Option<()> = try c.timeline.apply(ev)
+            let applied: Option<()> = try c.timeline.apply(ev)
+            if applied.is_none() {
+                hu.warnings.push(state.HandoffOutcomeWarningEffect {
+                    thread: event.thread.clone(),
+                    code: "optimistic_timeline_apply_failed",
+                    message: "Failed to apply optimistic event to timeline."
+                })
+            }
         }
         hu.events.push(event.clone())
     }
@@ -127,14 +142,14 @@ priv fn handoff_drain_effects_into(mut hu: HandoffUi, mut c: state.Connection) -
 }
 
 priv fn handoff_prepare_submit(mut hu: HandoffUi) {
-    if hu.input.stage == .Done && !hu.input.reconcile.active && !hu.checkpoint_pending {
+    if hu.input.stage == .Done && !hu.input.reconcile.active && !hu.input.checkpoint_pending() {
         hu.input = state.HandoffOutcomeInput.new()
     }
+    handoff_clear_effect_logs(mut hu)
 }
 
-priv fn handoff_finish_submit(mut hu: HandoffUi, mut c: state.Connection, ok: bool, track_checkpoint: bool) -> bool {
+priv fn handoff_finish_submit(mut hu: HandoffUi, mut c: state.Connection, ok: bool) -> bool {
     if ok {
-        hu.checkpoint_pending = track_checkpoint
         hu.last_error = ""
     } else if !hu.input.error.is_empty() {
         hu.last_error = hu.input.error.clone()
@@ -158,7 +173,7 @@ pub fn Model.update_handoff(mut s: Model) {
     let has_work = {
         let hu = s.handoff_ui.view()
         hu.input.stage == .Sending || hu.input.stage == .Resuming ||
-            hu.input.reconcile.active || hu.checkpoint_pending ||
+            hu.input.reconcile.active || hu.input.checkpoint_pending() ||
             !hu.input.effects.events.is_empty() ||
             !hu.input.effects.runtime_updates.is_empty() ||
             !hu.input.effects.connecting.is_empty() ||
@@ -172,9 +187,8 @@ pub fn Model.update_handoff(mut s: Model) {
     {
         let hu = s.handoff_ui.view_of_mut()
         let _ = state.handoff_outcome_input_update(mut hu[0].input, mut s.connection, now_ms)
-        if hu[0].checkpoint_pending && hu[0].input.stage == .Done &&
-            !hu[0].input.reconcile.active && s.connection.receipts_idle() {
-            hu[0].checkpoint_pending = false
+        if !hu[0].input.reconcile.active {
+            hu[0].pending_local_snapshots_request = 0
         }
         want_catalog_refresh = handoff_drain_effects_into(mut hu[0], mut s.connection)
         if !hu[0].input.error.is_empty() {
@@ -196,45 +210,36 @@ pub fn Model.handoff_action(mut s: Model, action: HandoffAction, mut cmds: ui.Cm
     let now_ms = handoff_now_ms(s)
     match action {
         .SubmitThread { thread_id, prompt, segments, client_context } => {
-            let track_cp = false
-            if s.thread_row(thread_id) is .Some(i) {
-                track_cp = !state.sidebar_rows_is_home_id(s.connection.workspace.threads[i].project)
-            }
             let hu = s.handoff_ui.view_of_mut()
             handoff_prepare_submit(mut hu[0])
             let ok = state.handoff_outcome_input_submit_thread(
                 mut hu[0].input, mut s.connection,
-                thread_id.clone(), prompt.clone(), segments.clone(), client_context.clone()
+                thread_id, prompt, segments, client_context
             )
-            let _ = handoff_finish_submit(mut hu[0], mut s.connection, ok, track_cp)
+            let _ = handoff_finish_submit(mut hu[0], mut s.connection, ok)
         }
         .SubmitThreadOptions { thread_id, prompt, segments, client_context, question_answer, optimistic_input } => {
-            let track_cp = false
-            if s.thread_row(thread_id) is .Some(i) {
-                track_cp = !state.sidebar_rows_is_home_id(s.connection.workspace.threads[i].project)
-            }
             let hu = s.handoff_ui.view_of_mut()
             handoff_prepare_submit(mut hu[0])
             let ok = state.handoff_outcome_input_submit_thread_options(
                 mut hu[0].input, mut s.connection,
-                thread_id.clone(), prompt.clone(), segments.clone(),
-                client_context.clone(), question_answer.clone(), optimistic_input.clone()
+                thread_id, prompt, segments,
+                client_context, question_answer, optimistic_input
             )
-            let _ = handoff_finish_submit(mut hu[0], mut s.connection, ok, track_cp)
+            let _ = handoff_finish_submit(mut hu[0], mut s.connection, ok)
         }
         .SubmitPerform { thread, options } => {
-            let track_cp = !options.capture_checkpoint.is_empty()
             let hu = s.handoff_ui.view_of_mut()
             handoff_prepare_submit(mut hu[0])
             let ok = state.handoff_outcome_input_submit_perform(
-                mut hu[0].input, mut s.connection, thread.clone(), options.clone()
+                mut hu[0].input, mut s.connection, thread, options
             )
-            let _ = handoff_finish_submit(mut hu[0], mut s.connection, ok, track_cp)
+            let _ = handoff_finish_submit(mut hu[0], mut s.connection, ok)
         }
         .CompleteLocalSnapshots { request_id, snapshots_text } => {
             let hu = s.handoff_ui.view_of_mut()
             if state.handoff_outcome_reconcile_complete_local(
-                mut hu[0].input.reconcile, mut s.connection, request_id, snapshots_text.clone(), now_ms
+                mut hu[0].input.reconcile, mut s.connection, request_id, snapshots_text, now_ms
             ) {
                 hu[0].pending_local_snapshots_request = 0
                 let _ = handoff_drain_effects_into(mut hu[0], mut s.connection)
@@ -249,9 +254,9 @@ pub fn Model.handoff_action(mut s: Model, action: HandoffAction, mut cmds: ui.Cm
             }
         }
         .BuildTranscript { thread_id, source_label, context_size } => {
-            let header = protocol.handoff_outcome_header(source_label.clone())
-            let budget = handoff_resolve_budget(context_size.clone())
-            let built = handoff_build_transcript_for_thread(s, thread_id.clone(), source_label.clone(), context_size.clone())
+            let header = protocol.handoff_outcome_header(source_label)
+            let budget = handoff_resolve_budget(context_size)
+            let built = handoff_build_transcript_for_thread(s, thread_id, source_label, context_size)
             let hu = s.handoff_ui.view_of_mut()
             hu[0].last_transcript_header = move header
             hu[0].last_budget = budget
@@ -267,6 +272,7 @@ pub fn Model.handoff_action(mut s: Model, action: HandoffAction, mut cmds: ui.Cm
             let want_catalog_refresh = false
             {
                 let hu = s.handoff_ui.view_of_mut()
+                handoff_clear_effect_logs(mut hu[0])
                 want_catalog_refresh = handoff_drain_effects_into(mut hu[0], mut s.connection)
             }
             if want_catalog_refresh && s.connection.phase == .Live {

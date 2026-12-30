@@ -23,6 +23,7 @@ function createFakeIndexedDb({ stallOpen = false, stallTx = false } = {}) {
   let opens = 0;
   let closedCount = 0;
   let abortedCount = 0;
+  let lastDb = null;
 
   function ensureStore(name) {
     if (!stores.has(name)) stores.set(name, new Map());
@@ -32,6 +33,7 @@ function createFakeIndexedDb({ stallOpen = false, stallTx = false } = {}) {
   function makeDb() {
     const db = {
       onversionchange: null,
+      onclose: null,
       objectStoreNames: {
         contains: (name) => stores.has(name),
       },
@@ -155,6 +157,7 @@ function createFakeIndexedDb({ stallOpen = false, stallTx = false } = {}) {
       if (!stallOpen) {
         queueMicrotask(() => {
           const db = makeDb();
+          lastDb = db;
           req.result = db;
           if (!stores.has(METADATA_CACHE_STORE_NAME)) req.onupgradeneeded?.();
           req.onsuccess?.();
@@ -167,6 +170,7 @@ function createFakeIndexedDb({ stallOpen = false, stallTx = false } = {}) {
   return {
     factory,
     stores,
+    lastDb: () => lastDb,
     stats: () => ({ opens, closedCount, abortedCount }),
     seedRaw(key, record) {
       ensureStore(METADATA_CACHE_STORE_NAME).set(key, structuredClone(record));
@@ -572,4 +576,60 @@ await test("metadataCache executes PurgeHost before same-host WriteRecord and is
     ["host-b", "poracode-app-v2"],
   ]);
   handle.close();
+});
+
+await test("recovers after db.onclose and rejects non-finite byte counts", async () => {
+  const idb = createFakeIndexedDb();
+  const adapter = createMetadataCacheAdapter({
+    indexedDB: idb.factory,
+    localStorage: createFakeLocalStorage(),
+    maxTotalBytes: 256,
+  });
+  const scope = { host: "host-a", name: "poracode-app-v2" };
+  assert.deepEqual(await adapter.readRecord(scope), { kind: "missing" });
+  assert.equal(idb.stats().opens, 1);
+
+  idb.lastDb()?.onclose?.();
+  assert.deepEqual(await adapter.readRecord(scope), { kind: "missing" });
+  assert.equal(idb.stats().opens, 2);
+
+  const nanResult = await adapter.writeRecord(scope, {
+    value: { state: { bad: true }, version: 1 },
+    bytes: Number.NaN,
+    expectedRevision: 0,
+  });
+  assert.deepEqual(nanResult, {
+    kind: "failed",
+    failed: true,
+    message: "Metadata cache record exceeds record byte limit.",
+  });
+  const infResult = await adapter.writeRecord(scope, {
+    value: { state: { bad: true }, version: 1 },
+    bytes: Number.POSITIVE_INFINITY,
+    expectedRevision: 0,
+  });
+  assert.equal(infResult.failed, true);
+  assert.equal(idb.getRaw(scopedRecordKey(scope)), undefined);
+
+  const corruptScope = { host: "host-b", name: "poracode-app-v2" };
+  idb.seedRaw(scopedRecordKey(corruptScope), {
+    key: scopedRecordKey(corruptScope),
+    formatVersion: 1,
+    revision: 1,
+    updatedAt: 1,
+    bytes: Number.NaN,
+    value: { state: {}, version: 1 },
+  });
+  const validWrite = await adapter.writeRecord(scope, {
+    value: { state: { ok: true }, version: 1 },
+    bytes: 64,
+    expectedRevision: 0,
+  });
+  assert.deepEqual(validWrite, {
+    kind: "committed",
+    revision: 1,
+    formatVersion: 1,
+    totalBytes: 64,
+  });
+  adapter.close();
 });

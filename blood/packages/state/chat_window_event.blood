@@ -361,23 +361,46 @@ priv fn chat_window_value_ms(value: std.json.Cursor) -> Option<u64> fails { std.
     .None
 }
 
-priv fn chat_window_payload_ms_strict(text: str, num_key: str, str_key: str) -> Option<u64>
+priv fn chat_window_payload_timestamps_strict(text: str) -> (Option<u64>, Option<u64>)
     fails { std.json.Bad } {
     let row = std.json.Cursor.new(text)
-    if !(row.kind()? is .Object) { return .None }
-    if row.get_field(num_key)? is .Some(value) {
-        if chat_window_value_ms(value)? is .Some(ms) { return .Some(ms) }
+    if !(row.kind()? is .Object) { return (.None, .None) }
+    let started_ms: Option<u64> = .None
+    let started: Option<u64> = .None
+    let completed_ms: Option<u64> = .None
+    let completed: Option<u64> = .None
+    let finished_ms: Option<u64> = .None
+    let finished: Option<u64> = .None
+    while row.next_field()? is .Some(field) {
+        let key = field.key_str()?
+        if key == "startedAtMs" {
+            if started_ms.is_none() { started_ms = chat_window_value_ms(field.value)? }
+        } else if key == "startedAt" {
+            if started.is_none() { started = chat_window_value_ms(field.value)? }
+        } else if key == "completedAtMs" {
+            if completed_ms.is_none() { completed_ms = chat_window_value_ms(field.value)? }
+        } else if key == "completedAt" {
+            if completed.is_none() { completed = chat_window_value_ms(field.value)? }
+        } else if key == "finishedAtMs" {
+            if finished_ms.is_none() { finished_ms = chat_window_value_ms(field.value)? }
+        } else if key == "finishedAt" {
+            if finished.is_none() { finished = chat_window_value_ms(field.value)? }
+        }
     }
-    if !str_key.is_empty() && (row.get_field(str_key)? is .Some(value)) {
-        if chat_window_value_ms(value)? is .Some(ms) { return .Some(ms) }
-    }
-    .None
+    let start_out = if started_ms.is_some() { started_ms } else { started }
+    let end_out = if completed_ms.is_some() { completed_ms }
+        else if completed.is_some() { completed }
+        else if finished_ms.is_some() { finished_ms }
+        else { finished }
+    (start_out, end_out)
 }
 
-priv fn chat_window_payload_ms(text: str, num_key: str, str_key: str) -> Option<u64> {
-    if text.is_empty() { return .None }
-    let parsed: Option<Option<u64>> = try chat_window_payload_ms_strict(text, num_key, str_key)
-    parsed ?? .None
+/// Parse `startedAtMs`/`startedAt` and `completedAtMs`/`completedAt`/
+/// `finishedAtMs`/`finishedAt` in a single pass, tolerating malformed JSON.
+pub fn chat_window_payload_timestamps(text: str) -> (Option<u64>, Option<u64>) {
+    if text.is_empty() { return (.None, .None) }
+    let parsed: Option<(Option<u64>, Option<u64>)> = try chat_window_payload_timestamps_strict(text)
+    parsed ?? (.None, .None)
 }
 
 /// Active root delegated runs for the thread, including background Workflows
@@ -392,11 +415,7 @@ pub fn chat_window_active_agent_selection(
     let items: Vec<ChildRunItem> = []
     for id in thread.item_ids {
         let .Some(item) = thread.items.get_cloned(id) else { continue }
-        let started = chat_window_payload_ms(item.payload_json, "startedAtMs", "startedAt")
-        let completed = chat_window_payload_ms(item.payload_json, "completedAtMs", "completedAt")
-        if completed.is_none() {
-            completed = chat_window_payload_ms(item.payload_json, "finishedAtMs", "finishedAt")
-        }
+        let (started, completed) = chat_window_payload_timestamps(item.payload_json)
         items.push(ChildRunItem {
             id: item.id.clone(),
             parent_item_id: item.parent_item_id.clone(),
@@ -418,13 +437,9 @@ pub fn child_run_items_from_timeline(tl: Timeline) -> Vec<ChildRunItem> {
     for i in 0..tl.items.len() {
         let item = tl.items[i]
         if item.kind != "tool_call" { continue }
-        let started = chat_window_payload_ms(item.payload, "startedAtMs", "startedAt")
+        let (started, completed) = chat_window_payload_timestamps(item.payload)
         if started.is_none() { started = chat_window_parse_ms_value(item.turn_start) }
         if started.is_none() { started = chat_window_parse_ms_value(item.timestamp) }
-        let completed = chat_window_payload_ms(item.payload, "completedAtMs", "completedAt")
-        if completed.is_none() {
-            completed = chat_window_payload_ms(item.payload, "finishedAtMs", "finishedAt")
-        }
         if completed.is_none() { completed = chat_window_parse_ms_value(item.turn_end) }
         items.push(ChildRunItem {
             id: item.id.clone(),
@@ -438,11 +453,4 @@ pub fn child_run_items_from_timeline(tl: Timeline) -> Vec<ChildRunItem> {
         })
     }
     move items
-}
-
-/// Active root delegated runs for a live `Timeline`, using the shared
-/// child-run classifier without requiring a separate `ChatWindowStore`.
-pub fn timeline_active_agent_selection(tl: Timeline) -> ChildRunActiveSelection {
-    let items = child_run_items_from_timeline(tl)
-    child_run_select_active(items.view_of())
 }

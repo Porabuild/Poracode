@@ -272,11 +272,7 @@ pub fn tree_prefs_content(s: Model, mut v: ui.View<Msg>, width: f32) {
             if s.tree_ui.root_names_location is .Some(loc) {
                 let cached = s.tree_prefs_root_names(.Some(loc.clone()))
                 if !cached.is_empty() {
-                    let summary = ""
-                    for i in 0..cached.len() {
-                        if i > 0 { summary.push(", ") }
-                        summary.push(cached[i])
-                    }
+                    let summary = std.text.join(cached, ", ")
                     v.spacer("root-names-gap", .Hug, .Fixed(8.0))
                     hero.text(mut v, "root-names", summary, t, hero.Text {
                         size: 11.0, muted: true, width: .Fill

@@ -297,6 +297,44 @@ pub fn ThreadTransferMoveState.finish_failure(mut m: ThreadTransferMoveState, co
     thread_transfer_move_finish_fail(mut m, code, message)
 }
 
+/// Cancel an active move: release any in-flight receipt token on its owning
+/// authority, run cleanup/abort before commit (respecting `preserve_import`),
+/// and transition to `.Failed` without disturbing an already committed import.
+pub fn ThreadTransferMoveState.cancel(
+    mut m: ThreadTransferMoveState,
+    mut source: Connection,
+    mut target: Connection,
+) {
+    if !m.busy() { return }
+    let stage = m.stage
+    let token = m.token
+    if token != 0 {
+        match stage {
+            .Planning | .Uploading | .Committing => {
+                if thread_transfer_authority_matches(m.target_authority, target) {
+                    target.release_read(token)
+                }
+            }
+            .StoppingDescribe | .StoppingInterrupt | .StoppingSettle |
+            .Exporting | .Reading | .FinishingDescribe => {
+                if thread_transfer_authority_matches(m.source_authority, source) {
+                    source.release_read(token)
+                }
+            }
+            _ => ()
+        }
+        m.token = 0
+    }
+    match stage {
+        .Exporting | .Reading | .Uploading | .Committing => {
+            thread_transfer_move_fail_protected(mut m, mut source, mut target, "cancelled", "Transfer cancelled.")
+        }
+        _ => {
+            thread_transfer_move_fail_raw(mut m, "cancelled", "Transfer cancelled.")
+        }
+    }
+}
+
 /// Start one move. Requires live selected authorities, matching host views,
 /// command scope on both hosts, valid ids and explicit stop consent for busy
 /// sources. No command is issued when validation fails.

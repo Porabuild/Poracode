@@ -49,6 +49,7 @@ priv fn emit(window: u64, out: std.sync.Channel<Delivery>, move delivery: Delive
 priv fn http_reply(req: protocol.Request,files:std.sync.Mutex<LocalFiles>) -> Delivery
     needs { transport_native.Network, std.sys.Clock, std.sys.Fs } fails { transport_native.Failure, std.Malformed } {
     let reply=if req.upload is .Some(part) {
+        if part.transfer {fail .Invalid}
         if !file_allowed(files,part.handle,req.serial) {fail .Closed}
         let .Some(bytes)=read_file(files,part) else {fail .Invalid}
         transport_native.http_while(req,bytes.view_of(),{=>file_allowed(files,part.handle,req.serial)})?
@@ -148,20 +149,19 @@ priv fn drain_edit_menu(mut model: ui_app.Model, mut sh: ui.Window) -> bool
     needs { ui.WindowHost, Installation } {
     let changed = false
     for _pass in 0..4 {
-        let effects: Vec<state.EditActionEffect> = []
-        {
+        let had_pending = {
+            let sess = model.edit_menu.view()
+            !sess.notices.is_empty() || !sess.effects.is_empty()
+        }
+        if !had_pending { break }
+        let cmds = ui.Cmds.new<ui_app.Msg>()
+        model.edit_menu_route_effects(mut cmds)
+        changed = true
+        let effects = {
             let sess = model.edit_menu.view_of_mut()
-            for notice in state.edit_actions_take_notices(mut sess[0]) {
-                if !notice.text.is_empty() {
-                    model.command_feedback = model.catalog.text(notice.text).to_owned()
-                    changed = true
-                }
-            }
-            effects = state.edit_actions_take_effects(mut sess[0])
+            state.edit_actions_take_effects(mut sess[0])
         }
         if effects.is_empty() { break }
-        changed = true
-        let deferred: Vec<state.EditActionEffect> = []
         let fail_text = model.catalog.text("Error").to_owned()
         for effect in move effects {
             match move effect {
@@ -188,36 +188,15 @@ priv fn drain_edit_menu(mut model: ui_app.Model, mut sh: ui.Window) -> bool
                     let sess = model.edit_menu.view_of_mut()
                     let _ = state.edit_actions_complete_host(mut sess[0], ticket, fail_text)
                 }
-                .ToastDanger { message } => {
-                    if !message.is_empty() { model.command_feedback = model.catalog.text(message).to_owned() }
-                }
                 .DispatchPasteEvent { ticket, .. } => {
                     let sess = model.edit_menu.view_of_mut()
                     if sess[0].live.clone() is .Some(live) {
                         let _ = state.edit_actions_complete_paste_event(mut sess[0], ticket, false, live)
                     }
                 }
-                .AddSelectionToSideChat { ticket, thread_id, text } => {
-                    deferred.push(state.EditActionEffect.AddSelectionToSideChat { ticket, thread_id, text })
-                }
-                .EnqueueComposer { thread_id, text } => {
-                    deferred.push(state.EditActionEffect.EnqueueComposer { thread_id, text })
-                }
-                .FocusComposer { thread_id } => {
-                    deferred.push(state.EditActionEffect.FocusComposer { thread_id })
-                }
-                .OpenReviewPullRequest { url, thread_id } => {
-                    deferred.push(state.EditActionEffect.OpenReviewPullRequest { url, thread_id })
-                }
                 _ => ()
             }
         }
-        if !deferred.is_empty() {
-            let sess = model.edit_menu.view_of_mut()
-            for item in move deferred { sess[0].effects.push(move item) }
-        }
-        let cmds = ui.Cmds.new<ui_app.Msg>()
-        model.edit_menu_route_effects(mut cmds)
     }
     changed
 }
@@ -566,7 +545,7 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
             // A held status read must not block WebSocket traffic or the
             // host cancellation, which share the main transport worker.
             if req.voice_wait() && jobs.try_send(.VoiceWait(req.clone())).is_ok() {continue}
-            if req.upload is .Some(part) {dispatch_upload(files,part.handle,req.serial)}
+            if req.upload is .Some(part) && !part.transfer {dispatch_upload(files,part.handle,req.serial)}
             if req.method=="WS" {stream_epoch=req.epoch;stream_serial=req.serial}
             if inbox.try_send(.Dispatch(move req)).is_err() { return 1 }
             watch.signal()

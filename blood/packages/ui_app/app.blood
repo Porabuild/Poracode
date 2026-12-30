@@ -115,6 +115,14 @@ priv fn Model.respond(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let shown=s.image_viewer.thread_id.clone()
             s.image_viewer_forget_thread(shown)
         }
+        if s.pr_flow.view().link.open && !s.pr_flow.view().link.submitting {
+            let pf=s.pr_flow.view_of_mut()
+            pf[0].link.close(mut s.connection)
+        }
+        if s.edit_menu_open() {s.close_edit_menu()}
+        if s.thread_transfer.view().open && !s.thread_transfer.view().move_state.busy() {
+            s.thread_transfer_action(.Close,mut cmds)
+        }
     }
     if msg is .ToggleFiles | .Git(.OpenReview) | .Git(.Toggle) | .ToggleTerminal | .TerminalHub(.ToggleGlobal) |
         .TerminalHub(.OpenNewTab { .. }) | .TerminalHub(.RunProjectAction { .. }) |

@@ -148,8 +148,11 @@ pub fn Model.pullreq_action(mut s: Model, event: PullRequestsAction) {
         }
         .Back => {
             if s.pullreq.view().selected {
-                let pr = s.pullreq.view_of_mut()
-                pr[0].deselect(mut s.connection)
+                {
+                    let pr = s.pullreq.view_of_mut()
+                    pr[0].deselect(mut s.connection)
+                }
+                s.pr_flow_on_pullreq_selection_change()
             } else { s.close_pullreq() }
         }
         .RefreshList => {
@@ -363,7 +366,7 @@ pub fn Model.pullreq_action(mut s: Model, event: PullRequestsAction) {
         }
         .SetReviewDecision { value } => { let pr = s.pullreq.view_of_mut(); pr[0].set_review_decision(value) }
         .SetReviewBody { value } => {
-            s.pr_flow_capture_review_body(value.clone())
+            s.pr_flow_capture_review_body(value)
             let pr = s.pullreq.view_of_mut()
             pr[0].set_review_body(value)
         }
@@ -375,7 +378,7 @@ pub fn Model.pullreq_action(mut s: Model, event: PullRequestsAction) {
             if sent { s.pr_flow_mark_submit(.Review) }
         }
         .CommentDraft { value } => {
-            s.pr_flow_capture_comment(value.clone())
+            s.pr_flow_capture_comment(value)
             let pr = s.pullreq.view_of_mut()
             pr[0].set_comment_draft(value)
         }

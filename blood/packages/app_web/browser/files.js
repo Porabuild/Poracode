@@ -15,6 +15,38 @@ const MAX_TRANSFER_CHUNK_BYTES = 4194304;
 const MAX_TRANSFER_TOTAL_BYTES = 536870912;
 const transferPathPattern =
   /^\/api\/thread-transfers\/([A-Za-z0-9][A-Za-z0-9-]{7,63})\/package\?offset=(\d+)&total=(\d+)&sha256=([0-9a-f]{64})$/u;
+export function isValidTransferUploadRequest(req) {
+  const upload = req?.upload;
+  if (
+    !upload ||
+    upload.transfer !== true ||
+    req.operation !== "thread-transfer-upload" ||
+    req.method !== "POST" ||
+    !req.bearer ||
+    req.body
+  ) {
+    return false;
+  }
+  const { handle, offset, count, total } = upload;
+  const match = typeof req.path === "string" ? transferPathPattern.exec(req.path) : null;
+  return Boolean(
+    match &&
+    Number.isSafeInteger(handle) &&
+    handle > 0 &&
+    Number.isSafeInteger(offset) &&
+    Number.isSafeInteger(count) &&
+    Number.isSafeInteger(total) &&
+    offset >= 0 &&
+    count > 0 &&
+    count <= MAX_TRANSFER_CHUNK_BYTES &&
+    total > 0 &&
+    total <= MAX_TRANSFER_TOTAL_BYTES &&
+    offset < total &&
+    count <= total - offset &&
+    match[2] === String(offset) &&
+    match[3] === String(total),
+  );
+}
 export function selectedFiles(port, redraw) {
   const surface = document.getElementById("surface");
   const files = new Map(),
@@ -212,25 +244,7 @@ export function selectedFiles(port, redraw) {
       )
         throw Error("Unexpected transfer upload request");
       const { handle, offset, count, total } = upload;
-      const match = typeof req.path === "string" ? transferPathPattern.exec(req.path) : null;
-      if (
-        !match ||
-        !Number.isSafeInteger(handle) ||
-        handle <= 0 ||
-        !Number.isSafeInteger(offset) ||
-        !Number.isSafeInteger(count) ||
-        !Number.isSafeInteger(total) ||
-        offset < 0 ||
-        count <= 0 ||
-        count > MAX_TRANSFER_CHUNK_BYTES ||
-        total <= 0 ||
-        total > MAX_TRANSFER_TOTAL_BYTES ||
-        offset >= total ||
-        count > total - offset ||
-        match[2] !== String(offset) ||
-        match[3] !== String(total)
-      )
-        throw Error("Invalid transfer upload request");
+      if (!isValidTransferUploadRequest(req)) throw Error("Invalid transfer upload request");
       const entry = transfers.get(handle);
       if (!entry || entry.size !== total) throw Error("Stale transfer lease");
       if (controller) entry.readers.add(controller);

@@ -282,6 +282,7 @@ pub fn Model.star_active_thread(mut s: Model) {
 pub fn Model.key_action(s: Model, chord: str, id: ui.Id, input: bool) -> Option<Msg> {
     if s.feedback_open() || s.speech_setup_overlay_open() || s.ports.modal() || s.pin_selector.open || s.media.menu || s.media.preview!=0 || s.media.transfer.busy() || s.keys.capturing || s.releases.open || s.gh_actions.open || s.automations.open || s.meter.detail || s.fork.stage != .Closed || s.add_project || s.navigation.menu != .Closed || s.navigation.expanded_overlay ||
         s.composer.menu != .Closed || s.side_chat.menu != .Closed || s.git.dialog != .Closed || s.explorer.dialog != .Closed ||
+        s.pr_flow.view().link.open || s.thread_transfer.view().open || session_import_overlay_open(s) || s.edit_menu_open() ||
         s.image_viewer.open || s.connection.phase != .Live || chord.is_empty() || editor_prompt_open(s) { return .None }
     if s.explorer.session.active() && s.explorer.session.tabs.active.is_some() {
         if chord=="ctrl+w" || chord=="meta+w" {return command(s,"editor.close",id)}

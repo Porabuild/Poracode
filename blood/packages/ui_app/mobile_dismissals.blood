@@ -12,6 +12,7 @@ fn Model.mobile_dismissals(s:Model,mut stack:state.MobileBackStack) {
             add_mobile_layer(mut stack,"workspace-dialog")
         }
         if !s.workspaces_ui.project_picker.is_empty() {add_mobile_layer(mut stack,"workspace-project")}
+        if session_import_overlay_open(s) {add_mobile_layer(mut stack,"session-import-picker")}
         return
     }
     if s.pullreq.view().open && s.pullreq.view().selected {add_mobile_layer(mut stack,"pull-request")}
@@ -27,10 +28,13 @@ fn Model.mobile_dismissals(s:Model,mut stack:state.MobileBackStack) {
     if s.revert.open {add_mobile_layer(mut stack,"revert")}
     if !s.prompts.sheet.is_empty() {add_mobile_layer(mut stack,"message-actions")}
     if s.context_menu_open() {add_mobile_layer(mut stack,"context-menu")}
+    if s.edit_menu_open() {add_mobile_layer(mut stack,"edit-menu")}
     if s.thread_removal.asking {add_mobile_layer(mut stack,"delete-thread")}
     if s.meter.detail {add_mobile_layer(mut stack,"usage")}
     if s.releases.open {add_mobile_layer(mut stack,"changelog")}
     if s.media.menu || s.media.preview!=0 {add_mobile_layer(mut stack,"attachments")}
+    if s.thread_transfer.view().open {add_mobile_layer(mut stack,"thread-transfer")}
+    if s.pr_flow.view().link.open {add_mobile_layer(mut stack,"pr-flow-link")}
     let ed=s.explorer.session
     if !ed.active() {return}
     // An inline desktop editor also fills the viewport after a narrow resize.
@@ -46,6 +50,10 @@ fn Model.dismiss_mobile_layer(mut s:Model,id:str) {
         "settings-section"=>s.options_action(.Back)
         "workspace-dialog"=>s.workspaces_action(.CloseDialog)
         "workspace-project"=>s.workspaces_action(.CloseProjectPicker)
+        "session-import-picker"=>{
+            let cmds=ui.Cmds.new<Msg>()
+            s.session_import_action(.ClosePicker,mut cmds)
+        }
         "pull-request"=>s.pullreq_action(.Back)
         "workflow"=>s.workflow_action(.Close)
         "picker"=>s.composer.menu=.Closed
@@ -59,6 +67,15 @@ fn Model.dismiss_mobile_layer(mut s:Model,id:str) {
         "revert"=>s.revert.dismiss()
         "message-actions"=>s.prompts.sheet=""
         "context-menu"=>if s.context_menu.branch.is_empty() {s.close_context_menu()} else {s.context_menu.branch=""}
+        "edit-menu"=>s.close_edit_menu()
+        "thread-transfer"=>if !s.thread_transfer.view().move_state.busy() {
+            let cmds=ui.Cmds.new<Msg>()
+            s.thread_transfer_action(.Close,mut cmds)
+        }
+        "pr-flow-link"=>if !s.pr_flow.view().link.submitting {
+            let cmds=ui.Cmds.new<Msg>()
+            s.pr_flow_action(.CloseLink,mut cmds)
+        }
         "delete-thread"=>s.close_thread_removal()
         "delete-group"=>s.close_group_removal()
         "usage"=>s.meter_action(.Close)

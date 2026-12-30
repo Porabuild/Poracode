@@ -117,15 +117,6 @@ fn thread_done_control(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
     }
 }
 
-pub fn Model.thread_handoff_transcript(s:Model,thread_id:str,source_label:str,context_size:Option<str>)->Option<state.CrewPolicyHandoffExtracted> {
-    handoff_build_transcript_for_thread(s,thread_id,source_label,context_size)
-}
-
-pub fn Model.thread_handoff_preview(s:Model,payload:str,is_user:bool,max_chars:u64)->str {
-    let _=s
-    handoff_format_message_preview(payload,is_user,max_chars)
-}
-
 pub fn Model.thread_submit_handoff(mut s:Model,thread_id:str,prompt:str,segments:Vec<protocol.PromptSegment>,client_context:str)->bool {
     let cmds=ui.Cmds.new<Msg>()
     s.handoff_action(.SubmitThread {thread_id:thread_id.clone(),prompt:prompt.clone(),segments:segments.clone(),client_context:client_context.clone()},mut cmds)

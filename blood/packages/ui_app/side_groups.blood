@@ -196,7 +196,7 @@ fn Model.side_menu_choice(mut s: Model, target: MenuTarget, choice: str, anchor:
                 _ => if choice.starts_with("workspace:") { let _ = s.workspaces.assign_project(mut s.connection, id, choice[10..choice.len()].clone()) }
             }
         }
-        .Pulls { thread } => { pr_flow_thread_menu_choice(mut s, thread, choice, mut cmds) }
+        .Pulls { thread } => { pr_flow_thread_menu_choice(mut s, thread, choice) }
         .List => match choice {
             "updated" => s.sort_side_list(.Updated)
             "created" => s.sort_side_list(.Created)
@@ -478,8 +478,7 @@ pub fn pr_flow_thread_menu_entries(s: Model, thread_id: str) -> Vec<MenuEntry> {
     move out
 }
 
-pub fn pr_flow_thread_menu_choice(mut s: Model, thread_id: str, choice: str, mut cmds: ui.Cmds<Msg>) {
-    let _ = cmds
+pub fn pr_flow_thread_menu_choice(mut s: Model, thread_id: str, choice: str) {
     if choice == "pf:link" { pr_flow_link_open(mut s, thread_id); return }
     if !choice.starts_with("pf:") { let _ = gh_ui_open_external(mut s, choice); return }
     let parts = choice.split(":")
@@ -499,10 +498,5 @@ pub fn pr_flow_thread_menu_choice(mut s: Model, thread_id: str, choice: str, mut
     if link.number != pr_number { return }
     let item_id = parts[3]
     let method = if item_id == "merge" && parts.len() >= 5 { parts[4].clone() } else { "" }
-    let menu_action = match item_id {
-        "ready" => "mark-ready"
-        "draft" => "convert-to-draft"
-        _ => item_id.clone()
-    }
-    let _ = pr_flow_execute_row_action(mut s, thread_id, link, menu_action, method)
+    let _ = pr_flow_execute_row_action(mut s, thread_id, link, item_id, method)
 }

@@ -204,6 +204,20 @@ class KitGateTest(unittest.TestCase):
             kit.reviewed_swatch_variants({**sample,"alternates":[{**bad_alt,"candidate":"d"*64}]})
         with self.assertRaises(ValueError):
             kit.reviewed_swatch_variants({**sample,"alternates":[{**bad_alt,"tokens":"not-a-hash"}]})
+        term_key="electron/dark/1280x800/metal/hints/rail-terminal"
+        term_row=manifest["samples"][term_key]
+        term_variants=kit.reviewed_swatch_variants(term_row)
+        self.assertEqual(len(term_variants),2)
+        term_ctx="kit-chrome/main/electron/dark/1280x800/metal"
+        primary,alternate=term_variants
+        for mismatch in (
+            {**primary,"tokens":alternate["tokens"]},
+            {**primary,"support":alternate["support"]},
+            {**alternate,"tokens":primary["tokens"]},
+        ):
+            proof={"key":term_key,"originalExit":2,"patch":manifest["patch"],**mismatch}
+            with self.assertRaises(ValueError):
+                kit.verified_swatch_rank(proof,term_ctx,"rail-terminal",2,manifest["uidiff"])
 
     def test_only_two_webgpu_frosted_frames_can_repeat_with_quantization_noise(self):
         item=kit.read(kit.ROOT/"tests/kit/reviewed-hint-column.json")

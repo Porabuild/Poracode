@@ -1986,7 +1986,7 @@
       "id": "http:thread-transfer-upload",
       "method": "POST",
       "path": "/api/thread-transfers/{transferId}/package",
-      "status": "verified",
+      "status": "partial",
       "proofs": ["thread-transfer-upload-partial"]
     },
     {

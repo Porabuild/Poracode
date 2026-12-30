@@ -28,3 +28,40 @@ test "failed ghListWorkflowRuns backs off instead of re-issuing on every sync" {
     assert !eta.sync(mut c, "project-1", prf_loc(), false, "github", "", "", checks, now + PR_FLOW_CHECK_RUNS_TTL_MS + 1000)
     assert eta.list_requests == 2
 }
+
+test "PrFlowChecksEta clears error, failed_details and cached runs on scope switch, close and host reset" {
+    let c = provide { std.sys.Host } { prf_test_conn()? }
+    let now = protocol.timestamp_ms("2026-07-13T12:01:00Z")
+    let checks: Vec<protocol.Check> = [protocol.Check {
+        name: "Test shard", state: "IN_PROGRESS", conclusion: "",
+        workflow_name: "CI", url: "https://example.test/owner/repo/actions/runs/91/job/123"
+    }]
+    let eta = PrFlowChecksEta {}
+    assert eta.sync(mut c, "project-1", prf_loc(), false, "github", "", "", checks, now)
+    let .Some(first) = c.take() else { assert false; return }
+    assert c.accept(first, 502, "{\"error\":{\"code\":\"unavailable\",\"message\":\"offline\"}}", "")
+    eta.update(mut c, now)
+    eta.failed_details.push(91)
+    assert !eta.last_error.is_empty() && !eta.failed_details.is_empty() && eta.runs_at == now
+
+    // Switching history_key clears last_error and failed_details.
+    assert eta.sync(mut c, "project-2", prf_loc(), false, "github", "", "", checks, now + 1000)
+    assert eta.last_error.is_empty() && eta.failed_details.is_empty()
+    let .Some(second) = c.take() else { assert false; return }
+    assert c.accept(second, 502, "{\"error\":{\"code\":\"unavailable\",\"message\":\"offline\"}}", "")
+    eta.update(mut c, now + 1000)
+    eta.failed_details.push(92)
+    eta.runs.push(protocol.PrFlowWorkflowRun { id: 92, workflow_id: 1, workflow_name: "CI" })
+    eta.runs_at = now + 1000
+
+    // close clears runs, runs_at, last_error, failed_details and history_key.
+    eta.close(mut c)
+    assert eta.runs.is_empty() && eta.runs_at == 0 && eta.last_error.is_empty()
+    assert eta.failed_details.is_empty() && eta.history_key.is_empty()
+
+    // Host reset clears last_error.
+    eta.last_error = "stale-host-error"
+    c.host_id = "other-host"
+    let _ = eta.sync(mut c, "project-2", prf_loc(), false, "github", "", "", checks, now + 2000)
+    assert eta.last_error.is_empty()
+}

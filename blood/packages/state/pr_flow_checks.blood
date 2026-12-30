@@ -89,6 +89,7 @@ priv fn prf_ce_reset(mut s: PrFlowChecksEta, c: Connection) {
     s.runs_token = 0
     s.failed_details.clear()
     s.pending_details.clear()
+    s.last_error = ""
     s.revision += 1
 }
 
@@ -117,6 +118,8 @@ pub fn PrFlowChecksEta.sync(mut s: PrFlowChecksEta, mut c: Connection, project_i
         s.location = location.clone()
         s.runs.clear()
         s.runs_at = 0
+        s.last_error = ""
+        s.failed_details.clear()
         s.revision += 1
     }
     s.location = location.clone()
@@ -318,6 +321,11 @@ pub fn PrFlowChecksEta.update(mut s: PrFlowChecksEta, mut c: Connection, now_ms:
 
 pub fn PrFlowChecksEta.close(mut s: PrFlowChecksEta, mut c: Connection) {
     prf_ce_cancel(mut s, mut c)
+    s.runs.clear()
+    s.runs_at = 0
+    s.last_error = ""
+    s.failed_details.clear()
+    s.history_key = ""
     s.revision += 1
 }
 

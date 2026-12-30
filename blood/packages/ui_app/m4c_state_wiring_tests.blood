@@ -24,7 +24,6 @@ test "m4c chat_window_shift wires font clamps, pitch snapping and shift rig" {
     model.chat_size = 7.0
     assert call_base_size(model) == 8.0
     assert call_size(model) == 8.0
-    assert tool_row_base_font_px(model) == 8.0
     model.chat_size = 13.0
     model.pixel_scale = 2.0
     assert call_base_size(model) == 13.0
@@ -130,6 +129,34 @@ test "m4c tree_ops_names opens, caches, retargets and closes root names cleanly"
     model.tree_prefs_leave()
     assert model.tree_ui.root_names_owner == 0
     assert model.tree_prefs_root_names(.Some(loc)).is_empty()
+}
+
+test "m4c tree_ops_names rebinds and refetches on same-host reconnect epoch bump" {
+    let model = provide { std.sys.Host } { prepared_composer_model(.Desktop, true)? }
+    model.connection.scopes = protocol.ALL_SCOPES
+    while model.connection.take() is .Some(pending) {
+        let _ = model.connection.accept(pending, 200, "{}", "")
+    }
+    let loc = "{\"kind\":\"posix\",\"path\":\"/fixture/reconnect\",\"remoteServerId\":\"paired-host\"}"
+    model.tree_prefs_sync_root_names(.Some(loc.clone()))
+    let initial_epoch = model.tree_ui.root_names_epoch
+    let .Some(req1) = model.connection.take() else { assert false; return }
+    assert protocol.call_name(req1.body)? == "listProjectTree"
+    let listing1 = "{\"result\":{\"directoryPath\":\"\",\"entries\":[{\"name\":\"src\",\"path\":\"src\",\"type\":\"directory\",\"hasChildren\":true}]}}"
+    assert model.connection.accept(req1, 200, listing1, "")
+    model.update_tree_prefs()
+    assert model.tree_prefs_root_names(.Some(loc.clone())) == ["src"]
+
+    // Same-host epoch bump rebinds TreeOps and re-opens the owner.
+    model.connection.epoch = initial_epoch + 1
+    model.update_tree_prefs()
+    assert model.tree_ui.root_names_epoch == initial_epoch + 1
+    let .Some(req2) = model.connection.take() else { assert false; return }
+    assert protocol.call_name(req2.body)? == "listProjectTree"
+    let listing2 = "{\"result\":{\"directoryPath\":\"\",\"entries\":[{\"name\":\"lib\",\"path\":\"lib\",\"type\":\"directory\",\"hasChildren\":true}]}}"
+    assert model.connection.accept(req2, 200, listing2, "")
+    model.update_tree_prefs()
+    assert model.tree_prefs_root_names(.Some(loc)) == ["lib"]
 }
 
 test "m4c quick_draft_hydration and lifecycle enforce idle zero-alloc and full state transitions" {

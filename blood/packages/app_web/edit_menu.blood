@@ -258,28 +258,58 @@ pub fn edit_menu_run(handle: u64, action_bytes: [u8]) -> bool {
     true
 }
 
+priv fn parse_edit_complete_payload(kind: u32, text: str) -> (str, Option<protocol.EditEditableState>) {
+    if (kind != 1u32 && kind != 2u32) || !text.starts_with("{") {
+        return (text.clone(), .None)
+    }
+    let root = std.json.Cursor.new(text)
+    if !((root.kind() catch { std.json.Bad { .. } => return (text.clone(), .None) }) is .Object) {
+        return (text.clone(), .None)
+    }
+    let live_node = em_obj(root, "live")
+    let has_text = (root.get_field("text") catch { std.json.Bad { .. } => .None }).is_some()
+    if kind == 2u32 && !has_text && live_node.is_none() {
+        return (text.clone(), .None)
+    }
+    let live: Option<protocol.EditEditableState> = if live_node is .Some(node) {
+        .Some(parse_edit_live(node))
+    } else {
+        .None
+    }
+    let extracted = if kind == 2u32 { em_str(root, "text", "") } else { "" }
+    (move extracted, move live)
+}
+
 @export("poracode_edit_menu_effects")
 pub fn edit_menu_effects(handle: u64, mut out: [u8]) -> u32 {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
     defer { std.hot.box_put<State>(handle, move s) }
-    let cmds = ui.Cmds.new<ui_app.Msg>()
-    s.model.edit_menu_route_effects(mut cmds)
-    if s.model.edit_menu.view().effects.is_empty() { return 0u32 }
-    let payload = "["
-    let first = true
-    for effect in s.model.edit_menu.view().effects {
-        if !first { payload.push(",") }
-        first = false
-        payload.push(encode_edit_effect(effect))
-    }
-    payload.push("]")
-    if payload.len() > EDIT_MENU_MAX_OUTPUT { return 0u32 }
-    if out.len() >= payload.len() {
-        for i in 0..payload.len() { out[i] = payload.byte(i) }
+    if s.edit_menu_outgoing.is_empty() {
+        let cmds = ui.Cmds.new<ui_app.Msg>()
+        s.model.edit_menu_route_effects(mut cmds)
+        if s.model.edit_menu.view().effects.is_empty() { return 0u32 }
+        let payload = "["
+        let first = true
+        for effect in s.model.edit_menu.view().effects {
+            if !first { payload.push(",") }
+            first = false
+            payload.push(encode_edit_effect(effect))
+        }
+        payload.push("]")
         let sess = s.model.edit_menu.view_of_mut()
         let _ = state.edit_actions_take_effects(mut sess[0])
+        if payload.len() > EDIT_MENU_MAX_OUTPUT {
+            s.edit_menu_outgoing = ""
+            return 0u32
+        }
+        s.edit_menu_outgoing = move payload
     }
-    payload.len().to_u32()
+    let n = s.edit_menu_outgoing.len()
+    if out.len() >= n {
+        for i in 0..n { out[i] = s.edit_menu_outgoing.byte(i) }
+        s.edit_menu_outgoing = ""
+    }
+    n.to_u32()
 }
 
 /// Completes one async edit action continuation:
@@ -288,8 +318,9 @@ pub fn edit_menu_effects(handle: u64, mut out: [u8]) -> u32 {
 pub fn edit_menu_complete(handle: u64, kind: u32, ticket: u64, ok: bool, bytes: [u8]) -> bool {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
     defer { std.hot.box_put<State>(handle, move s) }
-    if bytes.len() > EDIT_MENU_MAX_INPUT { return false }
-    let text = if bytes.len() == 0 {
+    let oversized = bytes.len() > EDIT_MENU_MAX_INPUT
+    let effective_ok = if oversized { false } else { ok }
+    let text = if oversized || bytes.len() == 0 {
         ""
     } else {
         let .Ok(decoded) = try std.text.from_utf8_slice(bytes) else { return false }
@@ -299,14 +330,34 @@ pub fn edit_menu_complete(handle: u64, kind: u32, ticket: u64, ok: bool, bytes: 
     {
         let sess = s.model.edit_menu.view_of_mut()
         done = match kind {
-            1u32 => state.edit_actions_complete_command(mut sess[0], ticket, ok)
-            2u32 => state.edit_actions_complete_clipboard(mut sess[0], ticket, text)
-            3u32 => {
-                let root = std.json.Cursor.new(text)
-                if !((root.kind() catch { std.json.Bad { .. } => return false }) is .Object) {
-                    return false
+            1u32 => {
+                let (_, live) = parse_edit_complete_payload(kind, text)
+                if live is .Some(next_live) && !next_live.key.is_empty() {
+                    let same_key = if sess[0].live.clone() is .Some(cur) { cur.key == next_live.key } else { false }
+                    if same_key { sess[0].live = .Some(move next_live) }
                 }
-                state.edit_actions_complete_paste_event(mut sess[0], ticket, ok, parse_edit_live(root))
+                state.edit_actions_complete_command(mut sess[0], ticket, effective_ok)
+            }
+            2u32 => {
+                let (clip_text, live) = parse_edit_complete_payload(kind, text)
+                if live is .Some(next_live) && !next_live.key.is_empty() {
+                    let same_key = if sess[0].live.clone() is .Some(cur) { cur.key == next_live.key } else { false }
+                    if same_key { sess[0].live = .Some(move next_live) }
+                }
+                state.edit_actions_complete_clipboard(mut sess[0], ticket, clip_text)
+            }
+            3u32 => {
+                if oversized {
+                    state.edit_actions_complete_paste_event(
+                        mut sess[0], ticket, false, protocol.EditEditableState {})
+                } else {
+                    let root = std.json.Cursor.new(text)
+                    if !((root.kind() catch { std.json.Bad { .. } => return false }) is .Object) {
+                        return false
+                    }
+                    state.edit_actions_complete_paste_event(
+                        mut sess[0], ticket, effective_ok, parse_edit_live(root))
+                }
             }
             4u32 => state.edit_actions_complete_host(mut sess[0], ticket, text)
             _ => false

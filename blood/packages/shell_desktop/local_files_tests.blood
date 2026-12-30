@@ -21,6 +21,7 @@ test "private file leases validate ranges, release promptly and never grant a ch
         let part=protocol.UploadRange {handle:item.handle,offset:1,count:3,total:5}
         let .Some(bytes)=read_file(store,part) else {assert false;return}
         assert std.text.from_utf8(bytes)?=="bcd"
+        assert read_file(store,protocol.UploadRange {transfer:true,..part}).is_none()
         assert read_file(store,protocol.UploadRange {offset:4,..part}).is_none()
         assert read_file(store,protocol.UploadRange {total:6,..part}).is_none()
         assert read_file(store,protocol.UploadRange {handle:999,..part}).is_none()

@@ -94,7 +94,7 @@ priv fn session_import_push_notice(mut si: SessionImportUi, move notice: state.S
 priv fn session_import_drain_notices(mut si: SessionImportUi) {
     if !si.panel.notices.is_empty() {
         let drained = std.mem.replace(mut si.panel.notices, [])
-        while drained.try_remove(0) is .Some(notice) {
+        for notice in move drained {
             session_import_push_notice(mut si, move notice)
         }
     }
@@ -155,15 +155,24 @@ priv fn session_import_update_inner(
     now_ms: u64,
 ) {
     let _ = si.panel.update(mut si.cache, mut c, now_ms)
+    let refresh = false
     if si.panel.busy || !si.actions.batches.is_empty() {
         si.actions.update(mut c)
         if si.panel.busy {
-            let _ = si.actions.pending_project_declaration()
             let batch = si.panel.import_batch
             if batch != 0u64 && si.actions.batch_done(batch) {
                 let _ = si.panel.poll_import(mut si.actions)
             }
         }
+        for i in 0..si.actions.batches.len() {
+            if si.actions.batches[i].done && si.actions.batches[i].refresh_catalog {
+                refresh = true
+            }
+        }
+        si.actions.batches.retain { b => !b.done }
+    }
+    if refresh && c.phase == .Live {
+        let _refreshed: Option<bool> = try c.refresh_threads(c.cursor)
     }
     session_import_drain_notices(mut si)
 }
@@ -213,6 +222,17 @@ pub fn Model.reset_session_import(mut s: Model) {
     session_import_reset_inner(mut si[0], mut s.connection, host_id, epoch)
 }
 
+priv fn session_import_handle_epoch_change(mut si: SessionImportUi, mut c: state.Connection, next_epoch: u64) {
+    si.actions.update(mut c)
+    let _ = si.panel.poll_import(mut si.actions)
+    session_import_drain_notices(mut si)
+    si.actions.batches.retain { b => !b.done }
+    si.actions.dispose(mut c)
+    si.panel.busy = false
+    si.panel.import_batch = 0u64
+    si.epoch = next_epoch
+}
+
 pub fn Model.update_session_import(mut s: Model) {
     let page_open = s.page == .Settings && s.directory.active == "import" && !s.directory.suspended
     if !page_open {
@@ -235,10 +255,7 @@ pub fn Model.update_session_import(mut s: Model) {
     } else if s.session_import.view().epoch != s.connection.epoch {
         let next_epoch = s.connection.epoch
         let si = s.session_import.view_of_mut()
-        si[0].actions.dispose(mut s.connection)
-        si[0].panel.busy = false
-        si[0].panel.import_batch = 0u64
-        si[0].epoch = next_epoch
+        session_import_handle_epoch_change(mut si[0], mut s.connection, next_epoch)
     }
     let options = session_import_panel_options(s)
     let now_ms = session_import_now_ms(s)

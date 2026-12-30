@@ -180,11 +180,13 @@ priv fn usage_prefs_sync_login_snapshots(mut s: Model, view_changed: bool) {
     }
     if !need_remote && !need_snapshots { return }
     let projected: Vec<protocol.LoginSessionUsageSnapshot> = []
+    let projected_ids = Set.new<str>()
     if need_snapshots {
         for i in 0..count {
             let snap = s.usage_prefs.current.snapshots[i]
             let captured: Option<u64> = .None
             if snap.credits is .Some(credits) { captured = credits.captured_at }
+            let _ = projected_ids.insert(snap.provider_id.clone())
             projected.push(protocol.LoginSessionUsageSnapshot {
                 provider_id: snap.provider_id.clone(),
                 status: snap.status.clone(),
@@ -199,14 +201,18 @@ priv fn usage_prefs_sync_login_snapshots(mut s: Model, view_changed: bool) {
     let lf = s.login_flow.view_of_mut()
     if need_remote { lf[0].usage.set_remote(remote) }
     if need_snapshots {
-        for i in 0..projected.len() {
-            lf[0].usage.set_snapshot(projected[i].clone())
+        if read_at > lf[0].synced_usage_read_at {
+            lf[0].usage.snapshots.retain { entry => projected_ids.contains(entry.provider_id) }
+        }
+        for snap in move projected {
+            let existing = lf[0].usage.snapshot(snap.provider_id)
+            let apply = match existing {
+                .Some(prev) => snap.fetched_at >= prev.fetched_at
+                .None => true
+            }
+            if apply { lf[0].usage.set_snapshot(snap) }
         }
         lf[0].synced_usage_read_at = read_at
         lf[0].synced_usage_count = count
     }
-}
-
-pub fn usage_prefs_login_offer(s: Model, desc: protocol.LoginSessionUsageDescriptor, provider_id: str) -> protocol.LoginSessionUsageOffer {
-    login_flow_usage_offer(s, desc, provider_id)
 }

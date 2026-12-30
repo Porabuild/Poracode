@@ -169,6 +169,9 @@ export function createMetadataCacheAdapter(options = {}) {
           db.close();
           databasePromise = null;
         };
+        db.onclose = () => {
+          databasePromise = null;
+        };
         resolve(db);
       };
       request.onerror = () => {
@@ -215,11 +218,56 @@ export function createMetadataCacheAdapter(options = {}) {
         return;
       }
       const record = cursor.value;
-      if (cursor.primaryKey !== key && typeof record?.bytes === "number") total += record.bytes;
+      if (cursor.primaryKey !== key && Number.isFinite(record?.bytes)) total += record.bytes;
       cursor.continue();
     };
     request.onerror = () =>
       onError(request.error ?? new Error("Unable to inspect the browser metadata cache."));
+  }
+
+  function runReadWriteTx(db, operation, fallbackError, abortError, body) {
+    return new Promise((resolve, reject) => {
+      const { transaction, timedOut, clearDeadline } = beginTransaction(
+        db,
+        "readwrite",
+        operation,
+        reject,
+      );
+      const store = transaction.objectStore(METADATA_CACHE_STORE_NAME);
+      let result;
+      const fail = (error) => {
+        if (timedOut()) return;
+        clearDeadline();
+        try {
+          transaction.abort();
+        } catch {
+          // Already finished; rejection below still settles the caller.
+        }
+        reject(error);
+      };
+      body(store, {
+        timedOut,
+        fail,
+        setResult(next) {
+          result = next;
+        },
+      });
+      transaction.oncomplete = () => {
+        if (timedOut()) return;
+        clearDeadline();
+        resolve(result);
+      };
+      transaction.onerror = () => {
+        if (timedOut()) return;
+        clearDeadline();
+        reject(transaction.error ?? new Error(fallbackError));
+      };
+      transaction.onabort = () => {
+        if (timedOut()) return;
+        clearDeadline();
+        reject(transaction.error ?? new Error(abortError));
+      };
+    });
   }
 
   async function readRecord(scope) {
@@ -266,7 +314,7 @@ export function createMetadataCacheAdapter(options = {}) {
     }
     if (
       !input ||
-      typeof input.bytes !== "number" ||
+      !Number.isFinite(input.bytes) ||
       input.bytes < 0 ||
       input.bytes > maxRecordBytes
     ) {
@@ -276,105 +324,82 @@ export function createMetadataCacheAdapter(options = {}) {
         message: "Metadata cache record exceeds record byte limit.",
       };
     }
-    const totalBudgetBytes =
-      typeof input.totalBudgetBytes === "number" ? input.totalBudgetBytes : maxTotalBytes;
+    const totalBudgetBytes = Number.isFinite(input.totalBudgetBytes)
+      ? input.totalBudgetBytes
+      : maxTotalBytes;
     const db = await openDatabase();
-    return await new Promise((resolve, reject) => {
-      const { transaction, timedOut, clearDeadline } = beginTransaction(
-        db,
-        "readwrite",
-        "Writing the browser metadata cache",
-        reject,
-      );
-      const store = transaction.objectStore(METADATA_CACHE_STORE_NAME);
-      let result = { kind: "stale", revision: input.expectedRevision ?? 0 };
-      const fail = (error) => {
-        if (timedOut()) return;
-        clearDeadline();
-        try {
-          transaction.abort();
-        } catch {
-          // Already finished; rejection below still settles the caller.
-        }
-        reject(error);
-      };
-      const read = store.get(key);
-      read.onsuccess = () => {
-        if (timedOut()) return;
-        const existing = read.result;
-        if (
-          existing !== undefined &&
-          existing.formatVersion !== METADATA_OPS_RECORD_FORMAT_VERSION
-        ) {
-          result = { kind: "preserved", formatVersion: existing.formatVersion };
-          return;
-        }
-        if (existing !== undefined && existing.revision !== (input.expectedRevision ?? 0)) {
-          result = { kind: "stale", revision: existing.revision };
-          return;
-        }
-        sumOtherBytes(
-          store,
-          key,
-          (otherBytes) => {
-            if (timedOut()) return;
-            const totalBytes = otherBytes + input.bytes;
-            if (totalBytes > totalBudgetBytes) {
-              result = { kind: "over-budget", totalBytes };
-              return;
-            }
-            const revision = (existing?.revision ?? 0) + 1;
-            const stamp = now();
-            const record = {
-              key,
-              formatVersion: METADATA_OPS_RECORD_FORMAT_VERSION,
-              revision,
-              updatedAt: stamp,
-              bytes: input.bytes,
-              value: input.value,
-              ...(input.truncated ? { truncated: true } : {}),
-              ...(input.droppedThreadCount ? { droppedThreadCount: input.droppedThreadCount } : {}),
-              ...(input.migratedFrom
-                ? {
-                    migratedFrom: input.migratedFrom,
-                    migratedFingerprint: input.migratedFingerprint,
-                    migratedAt: stamp,
-                  }
-                : {}),
-            };
-            try {
-              store.put(record);
-            } catch (error) {
-              fail(error);
-              return;
-            }
-            result = {
-              kind: "committed",
-              revision,
-              formatVersion: METADATA_OPS_RECORD_FORMAT_VERSION,
-              totalBytes,
-            };
-          },
-          fail,
-        );
-      };
-      read.onerror = () => fail(read.error ?? new Error("Unable to read the metadata record."));
-      transaction.oncomplete = () => {
-        if (timedOut()) return;
-        clearDeadline();
-        resolve(result);
-      };
-      transaction.onerror = () => {
-        if (timedOut()) return;
-        clearDeadline();
-        reject(transaction.error ?? new Error("Unable to write the browser metadata cache."));
-      };
-      transaction.onabort = () => {
-        if (timedOut()) return;
-        clearDeadline();
-        reject(transaction.error ?? new Error("Browser metadata cache write aborted."));
-      };
-    });
+    return await runReadWriteTx(
+      db,
+      "Writing the browser metadata cache",
+      "Unable to write the browser metadata cache.",
+      "Browser metadata cache write aborted.",
+      (store, { timedOut, fail, setResult }) => {
+        setResult({ kind: "stale", revision: input.expectedRevision ?? 0 });
+        const read = store.get(key);
+        read.onsuccess = () => {
+          if (timedOut()) return;
+          const existing = read.result;
+          if (
+            existing !== undefined &&
+            existing.formatVersion !== METADATA_OPS_RECORD_FORMAT_VERSION
+          ) {
+            setResult({ kind: "preserved", formatVersion: existing.formatVersion });
+            return;
+          }
+          if (existing !== undefined && existing.revision !== (input.expectedRevision ?? 0)) {
+            setResult({ kind: "stale", revision: existing.revision });
+            return;
+          }
+          sumOtherBytes(
+            store,
+            key,
+            (otherBytes) => {
+              if (timedOut()) return;
+              const totalBytes = otherBytes + input.bytes;
+              if (totalBytes > totalBudgetBytes) {
+                setResult({ kind: "over-budget", totalBytes });
+                return;
+              }
+              const revision = (existing?.revision ?? 0) + 1;
+              const stamp = now();
+              const record = {
+                key,
+                formatVersion: METADATA_OPS_RECORD_FORMAT_VERSION,
+                revision,
+                updatedAt: stamp,
+                bytes: input.bytes,
+                value: input.value,
+                ...(input.truncated ? { truncated: true } : {}),
+                ...(input.droppedThreadCount
+                  ? { droppedThreadCount: input.droppedThreadCount }
+                  : {}),
+                ...(input.migratedFrom
+                  ? {
+                      migratedFrom: input.migratedFrom,
+                      migratedFingerprint: input.migratedFingerprint,
+                      migratedAt: stamp,
+                    }
+                  : {}),
+              };
+              try {
+                store.put(record);
+              } catch (error) {
+                fail(error);
+                return;
+              }
+              setResult({
+                kind: "committed",
+                revision,
+                formatVersion: METADATA_OPS_RECORD_FORMAT_VERSION,
+                totalBytes,
+              });
+            },
+            fail,
+          );
+        };
+        read.onerror = () => fail(read.error ?? new Error("Unable to read the metadata record."));
+      },
+    );
   }
 
   async function deleteRecord(scope) {
@@ -383,57 +408,31 @@ export function createMetadataCacheAdapter(options = {}) {
       return { kind: "failed", failed: true, message: "Refused metadata cache scope." };
     }
     const db = await openDatabase();
-    return await new Promise((resolve, reject) => {
-      const { transaction, timedOut, clearDeadline } = beginTransaction(
-        db,
-        "readwrite",
-        "Deleting the browser metadata cache",
-        reject,
-      );
-      const store = transaction.objectStore(METADATA_CACHE_STORE_NAME);
-      let result = { kind: "missing" };
-      const fail = (error) => {
-        if (timedOut()) return;
-        clearDeadline();
-        try {
-          transaction.abort();
-        } catch {
-          // Already finished; rejection below still settles the caller.
-        }
-        reject(error);
-      };
-      const read = store.get(key);
-      read.onsuccess = () => {
-        if (timedOut()) return;
-        const existing = read.result;
-        if (existing === undefined) {
-          result = { kind: "missing" };
-          return;
-        }
-        if (existing.formatVersion !== METADATA_OPS_RECORD_FORMAT_VERSION) {
-          result = { kind: "preserved", formatVersion: existing.formatVersion };
-          return;
-        }
-        store.delete(key);
-        result = { kind: "deleted" };
-      };
-      read.onerror = () => fail(read.error ?? new Error("Unable to read the metadata record."));
-      transaction.oncomplete = () => {
-        if (timedOut()) return;
-        clearDeadline();
-        resolve(result);
-      };
-      transaction.onerror = () => {
-        if (timedOut()) return;
-        clearDeadline();
-        reject(transaction.error ?? new Error("Unable to delete the browser metadata cache."));
-      };
-      transaction.onabort = () => {
-        if (timedOut()) return;
-        clearDeadline();
-        reject(transaction.error ?? new Error("Browser metadata cache delete aborted."));
-      };
-    });
+    return await runReadWriteTx(
+      db,
+      "Deleting the browser metadata cache",
+      "Unable to delete the browser metadata cache.",
+      "Browser metadata cache delete aborted.",
+      (store, { timedOut, fail, setResult }) => {
+        setResult({ kind: "missing" });
+        const read = store.get(key);
+        read.onsuccess = () => {
+          if (timedOut()) return;
+          const existing = read.result;
+          if (existing === undefined) {
+            setResult({ kind: "missing" });
+            return;
+          }
+          if (existing.formatVersion !== METADATA_OPS_RECORD_FORMAT_VERSION) {
+            setResult({ kind: "preserved", formatVersion: existing.formatVersion });
+            return;
+          }
+          store.delete(key);
+          setResult({ kind: "deleted" });
+        };
+        read.onerror = () => fail(read.error ?? new Error("Unable to read the metadata record."));
+      },
+    );
   }
 
   function readLegacy(name) {
@@ -474,65 +473,41 @@ export function createMetadataCacheAdapter(options = {}) {
     }
     const prefix = `${host}\0`;
     const db = await openDatabase();
-    return await new Promise((resolve, reject) => {
-      const { transaction, timedOut, clearDeadline } = beginTransaction(
-        db,
-        "readwrite",
-        "Purging the browser metadata cache",
-        reject,
-      );
-      const store = transaction.objectStore(METADATA_CACHE_STORE_NAME);
-      const keys = [];
-      let deleted = 0;
-      const fail = (error) => {
-        if (timedOut()) return;
-        clearDeadline();
-        try {
-          transaction.abort();
-        } catch {
-          // Already finished; rejection below still settles the caller.
-        }
-        reject(error);
-      };
-      const request = store.openCursor();
-      request.onsuccess = () => {
-        if (timedOut()) return;
-        const cursor = request.result;
-        if (cursor === null) {
-          for (const key of keys) {
-            store.delete(key);
-            deleted += 1;
+    return await runReadWriteTx(
+      db,
+      "Purging the browser metadata cache",
+      "Unable to purge the browser metadata cache.",
+      "Browser metadata cache purge aborted.",
+      (store, { timedOut, fail, setResult }) => {
+        const keys = [];
+        let deleted = 0;
+        setResult({ deleted });
+        const request = store.openCursor();
+        request.onsuccess = () => {
+          if (timedOut()) return;
+          const cursor = request.result;
+          if (cursor === null) {
+            for (const key of keys) {
+              store.delete(key);
+              deleted += 1;
+            }
+            setResult({ deleted });
+            return;
           }
-          return;
-        }
-        const record = cursor.value;
-        if (
-          typeof cursor.primaryKey === "string" &&
-          cursor.primaryKey.startsWith(prefix) &&
-          record?.formatVersion === METADATA_OPS_RECORD_FORMAT_VERSION
-        ) {
-          keys.push(cursor.primaryKey);
-        }
-        cursor.continue();
-      };
-      request.onerror = () =>
-        fail(request.error ?? new Error("Unable to purge the browser metadata cache."));
-      transaction.oncomplete = () => {
-        if (timedOut()) return;
-        clearDeadline();
-        resolve({ deleted });
-      };
-      transaction.onerror = () => {
-        if (timedOut()) return;
-        clearDeadline();
-        reject(transaction.error ?? new Error("Unable to purge the browser metadata cache."));
-      };
-      transaction.onabort = () => {
-        if (timedOut()) return;
-        clearDeadline();
-        reject(transaction.error ?? new Error("Browser metadata cache purge aborted."));
-      };
-    });
+          const record = cursor.value;
+          if (
+            typeof cursor.primaryKey === "string" &&
+            cursor.primaryKey.startsWith(prefix) &&
+            record?.formatVersion === METADATA_OPS_RECORD_FORMAT_VERSION
+          ) {
+            keys.push(cursor.primaryKey);
+          }
+          cursor.continue();
+        };
+        request.onerror = () =>
+          fail(request.error ?? new Error("Unable to purge the browser metadata cache."));
+      },
+    );
   }
 
   function close() {

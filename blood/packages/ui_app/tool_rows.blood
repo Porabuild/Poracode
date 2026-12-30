@@ -165,11 +165,6 @@ pub fn tool_row(s: Model, mut v: ui.View<Msg>, index: u64, item: state.Item, too
     }
 }
 
-/// Resolved GUI chat base font size used by tool rows (clamped 8..20).
-pub fn tool_row_base_font_px(s: Model) -> f32 {
-    call_base_size(s)
-}
-
 /// Create a fresh collapsed tool-call window shift rig for one group viewport.
 pub fn tool_row_shift_rig() -> state.ChatWindowToolShiftRig {
     state.ChatWindowToolShiftRig.new()

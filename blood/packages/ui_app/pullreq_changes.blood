@@ -80,6 +80,36 @@ priv fn changes_tab(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: b
     }
 }
 
+priv struct PatchCommentSection {
+    file: str = ""
+    visible: protocol.PrActionsVisibleLines = protocol.PrActionsVisibleLines {}
+    seen_old: Set<u64> = Set.new<u64>()
+    seen_new: Set<u64> = Set.new<u64>()
+    placed: protocol.PrActionsPlacedComments = protocol.PrActionsPlacedComments {}
+}
+
+priv fn patch_git_header_path(text: str) -> str {
+    let found: Option<u64> = try text.rfind(" b/")
+    let .Some(at) = found else { return "" }
+    text[(at + 3)..text.len()].trim_view().to_owned()
+}
+
+priv fn patch_file_header_path(text: str, prefix: str, strip: str) -> str {
+    if !text.starts_with(prefix) { return "" }
+    let raw = text[prefix.len()..text.len()]
+    let stop = raw.find("\t") ?? raw.len()
+    let cleaned = raw[0..stop].trim_view()
+    if cleaned.is_empty() || cleaned == "/dev/null" { return "" }
+    if cleaned.starts_with(strip) { cleaned[strip.len()..cleaned.len()].clone() }
+    else { cleaned.to_owned() }
+}
+
+priv fn patch_is_meta_header(line: poradiff.Line) -> bool {
+    line.kind == .Header || (line.kind == .Meta &&
+        (line.text.starts_with("diff --git ") || line.text.starts_with("index ") ||
+         line.text.starts_with("--- ") || line.text.starts_with("+++ ")))
+}
+
 priv fn change_patch(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool,patch:state.Patch) {
     let p=s.pullreq.view()
     if !patch.doc.lines.is_empty() {
@@ -93,22 +123,59 @@ priv fn change_patch(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool,pa
         let head_sha: Option<str> = if p.detail_head.is_empty() { .None } else { .Some(p.detail_head.clone()) }
         let pf = s.pr_flow.view()
         let drafts = pf.line_drafts.current(key, head_sha)
-        let note_path = if p.focus.active() && !p.focus.nav.file.is_empty() { p.focus.nav.file.clone() }
+        let focused = p.focus.active()
+        let focus_file = if focused && !p.focus.nav.file.is_empty() { p.focus.nav.file.clone() } else { "" }
+        let default_file = if !focus_file.is_empty() { focus_file.clone() }
             else if !p.detail_files.is_empty() { p.detail_files[0].path.clone() } else { "" }
+        let has_comments = !p.detail_threads.is_empty() || !drafts.is_empty()
+        let sections: Vec<PatchCommentSection> = []
+        let row_section: Vec<u64> = []
+        let current = PatchCommentSection { file: default_file.clone() }
+        let saw_header = false
+        let note_path = default_file.clone()
         let note_side = protocol.PrActionsSide.Right
         let note_line = 0u64
-        if !p.read_only() && !p.detail_head.is_empty() && !note_path.is_empty() {
-            for i in 0..shown {
-                if patch.doc.view.row(layout, i) is .Some(row) {
-                    if row.right is .Some(ri) && patch.doc.lines[ri].new_line > 0 {
-                        note_side = .Right; note_line = patch.doc.lines[ri].new_line; break
-                    }
-                    if row.left is .Some(li) && patch.doc.lines[li].old_line > 0 {
-                        note_side = .Left; note_line = patch.doc.lines[li].old_line; break
+        for i in 0..shown {
+            let row_old = 0u64
+            let row_new = 0u64
+            if patch.doc.view.row(layout, i) is .Some(row) {
+                let pos = if row.left.is_some() { row.left } else { row.right }
+                if !focused && pos is .Some(index) {
+                    let line = patch.doc.lines[index]
+                    if line.kind == .Meta && line.text.starts_with("diff --git ") {
+                        if saw_header || !current.visible.old.is_empty() || !current.visible.new.is_empty() {
+                            sections.push(move current)
+                            current = PatchCommentSection {}
+                        }
+                        saw_header = true
+                        let next_path = patch_git_header_path(line.text)
+                        if !next_path.is_empty() { current.file = move next_path }
+                    } else if line.kind == .Header && line.text.starts_with("--- ") {
+                        if !current.visible.old.is_empty() || !current.visible.new.is_empty() {
+                            sections.push(move current)
+                            current = PatchCommentSection {}
+                        }
+                        saw_header = true
+                        let old_path = patch_file_header_path(line.text, "--- ", "a/")
+                        if !old_path.is_empty() && current.file.is_empty() { current.file = move old_path }
+                    } else if line.kind == .Header && line.text.starts_with("+++ ") {
+                        saw_header = true
+                        let new_path = patch_file_header_path(line.text, "+++ ", "b/")
+                        if !new_path.is_empty() { current.file = move new_path }
                     }
                 }
+                if row.left is .Some(li) { row_old = patch.doc.lines[li].old_line }
+                if row.right is .Some(ri) { row_new = patch.doc.lines[ri].new_line }
+            }
+            row_section.push(sections.len())
+            if row_old > 0 && current.seen_old.insert(row_old) { current.visible.old.push(row_old) }
+            if row_new > 0 && current.seen_new.insert(row_new) { current.visible.new.push(row_new) }
+            if note_line == 0 && !p.read_only() && !p.detail_head.is_empty() && !current.file.is_empty() {
+                if row_new > 0 { note_path = current.file.clone(); note_side = .Right; note_line = row_new }
+                else if row_old > 0 { note_path = current.file.clone(); note_side = .Left; note_line = row_old }
             }
         }
+        sections.push(move current)
         v.row("toolbar",ui.Box {gap:4.0,align:.Center}) {mut v=>
             hero.text(mut v,"diff-label",s.catalog.text("Diff"),t,hero.Text {size:11.0,muted:true,face:ui.FACE_SEMIBOLD,width:.Fill})
             if note_line > 0 {
@@ -123,32 +190,46 @@ priv fn change_patch(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool,pa
         if pf.line_editor.open {
             pr_flow_line_editor(s, mut v, t)
         }
-        let has_comments = !p.detail_threads.is_empty() || !drafts.is_empty()
-        let placed = protocol.PrActionsPlacedComments {}
+        let unplaced_threads: Vec<protocol.ReviewThread> = []
+        let unplaced_drafts: Vec<protocol.PrActionsDraftComment> = []
+        let has_placed = false
         if has_comments {
-            let visible = protocol.PrActionsVisibleLines {}
-            for i in 0..shown {
-                if patch.doc.view.row(layout, i) is .Some(row) {
-                    if row.left is .Some(li) {
-                        let ol = patch.doc.lines[li].old_line
-                        if ol > 0 && !visible.old.contains(ol) { visible.old.push(ol) }
-                    }
-                    if row.right is .Some(ri) {
-                        let nl = patch.doc.lines[ri].new_line
-                        if nl > 0 && !visible.new.contains(nl) { visible.new.push(nl) }
-                    }
+            let matched_files = Set.new<str>()
+            let single_headerless = !focused && sections.len() == 1 && !saw_header && sections[0].file.is_empty()
+            for si in 0..sections.len() {
+                let file_path = sections[si].file.clone()
+                if !file_path.is_empty() { let _ = matched_files.insert(file_path.clone()) }
+                let sec_threads: Vec<protocol.ReviewThread> = []
+                let sec_drafts: Vec<protocol.PrActionsDraftComment> = []
+                for th in p.detail_threads {
+                    if single_headerless || th.path == file_path { sec_threads.push(th.clone()) }
+                }
+                for dr in drafts {
+                    if single_headerless || dr.path == file_path { sec_drafts.push(dr.clone()) }
+                }
+                let placed = protocol.pr_actions_place_comments(sections[si].visible, sec_threads, sec_drafts, head_sha)
+                if !placed.old_lines.is_empty() || !placed.new_lines.is_empty() { has_placed = true }
+                for th in placed.unplaced_threads { unplaced_threads.push(th.clone()) }
+                for dr in placed.unplaced_drafts { unplaced_drafts.push(dr.clone()) }
+                sections[si].placed = move placed
+            }
+            if !focused && !single_headerless {
+                for th in p.detail_threads {
+                    if !matched_files.contains(th.path) { unplaced_threads.push(th.clone()) }
+                }
+                for dr in drafts {
+                    if !matched_files.contains(dr.path) { unplaced_drafts.push(dr.clone()) }
                 }
             }
-            placed = protocol.pr_actions_place_comments(visible, p.detail_threads, drafts, head_sha)
-            if !placed.unplaced_threads.is_empty() || !placed.unplaced_drafts.is_empty() {
+            if !unplaced_threads.is_empty() || !unplaced_drafts.is_empty() {
                 v.col("unplaced", ui.Box { gap: 4.0, pad: ui.Insets.all(8.0), style: v.style(content_surface_style(s, ui.Style {})) }) { mut v =>
                     hero.text(mut v, "title", s.catalog.text("Unplaced review notes"), t, hero.Text { size: 11.0, muted: true, face: ui.FACE_SEMIBOLD })
-                    pr_flow_comment_slot(s, mut v, t, "unplaced-items", placed.unplaced_threads, placed.unplaced_drafts)
+                    pr_flow_comment_slot(s, mut v, t, "unplaced-items", unplaced_threads, unplaced_drafts)
                 }
             }
         }
         let metrics=poradiff.ui.Metrics {compact:small || width<640.0,column:patch.column,focus:p.focus.position}
-        if p.focus.active() {
+        if focused && !has_placed {
             let frame=poradiff.ui.Viewport {width,metrics,top:p.focus.top(layout,metrics.height),
                 height:std.f32.min(count.to_f32()*metrics.height,std.f32.min(540.0,v.height()*0.55))}
             let selection=p.revision
@@ -166,17 +247,13 @@ priv fn change_patch(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool,pa
                     if row.left is .Some(li) { row_old = patch.doc.lines[li].old_line }
                     if row.right is .Some(ri) { row_new = patch.doc.lines[ri].new_line }
                     let pos=if row.left.is_some() {row.left} else {row.right}
-                    if pos is .Some(index) {
-                        let line=patch.doc.lines[index]
-                        if line.kind==.Header || (line.kind==.Meta &&
-                            (line.text.starts_with("diff --git ") || line.text.starts_with("index ") ||
-                             line.text.starts_with("--- ") || line.text.starts_with("+++ "))) {continue}
-                    }
+                    if pos is .Some(index) && patch_is_meta_header(patch.doc.lines[index]) {continue}
                 }
                 v.row_ix(i,ui.Box {}) {mut v=>
                     poradiff.ui.diff_row(mut v,patch.doc,layout,i,width,t,metrics)
                 }
                 if has_comments {
+                    let placed = sections[row_section[i]].placed
                     let old_slot: Option<protocol.PrActionsLineComments> = if row_old > 0 { placed.old_at(row_old) } else { .None }
                     let new_slot: Option<protocol.PrActionsLineComments> = if row_new > 0 { placed.new_at(row_new) } else { .None }
                     let line_threads: Vec<protocol.ReviewThread> = []

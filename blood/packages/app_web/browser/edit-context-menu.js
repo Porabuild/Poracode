@@ -70,12 +70,15 @@ export function createEditMenuState() {
   return {
     generation: 0,
     nextKey: 1,
+    activeEditable: null,
+    closed: false,
     elements: new Map(),
     handles: new Map(),
   };
 }
 
 function clearMenuState(state) {
+  state.activeEditable = null;
   state.elements.clear();
   state.handles.clear();
 }
@@ -93,13 +96,40 @@ function safeHrefSupported(raw) {
   return ALLOWED_LINK_SCHEMES.some((scheme) => trimmed.startsWith(scheme));
 }
 
-function isAllowedSystemUrl(url) {
-  try {
-    const parsed = new URL(String(url ?? ""));
-    return ALLOWED_LINK_SCHEMES.includes(parsed.protocol.toLowerCase());
-  } catch {
-    return safeHrefSupported(url);
+function hasAsciiControlChar(text) {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
   }
+  return false;
+}
+
+function resolveAllowedSystemUrl(url) {
+  const raw = String(url ?? "");
+  if (hasAsciiControlChar(raw)) return null;
+  try {
+    const parsed = new URL(raw);
+    const protocol = parsed.protocol.toLowerCase();
+    if (!ALLOWED_LINK_SCHEMES.includes(protocol)) return null;
+    if ((protocol === "http:" || protocol === "https:") && !parsed.hostname) return null;
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
+function trySetSelectionRange(el, start, end, direction) {
+  try {
+    el?.setSelectionRange?.(start, end, direction);
+  } catch {
+    // Some textual input types (e.g. email/number) throw InvalidStateError.
+  }
+}
+
+function currentLiveEditable(state) {
+  if (!state?.activeEditable) return null;
+  const { key, kind } = state.activeEditable;
+  return snapshotLiveEditable(state.elements.get(key), key, kind);
 }
 
 function findEditable(target) {
@@ -327,6 +357,7 @@ export function captureEditContext(event, surface, state, options = {}) {
   let editable = null;
   if (editableHit) {
     const key = retainElement(state, editableHit.el);
+    state.activeEditable = { key, kind: editableHit.kind };
     const undo = queryCommand(doc, "undo");
     const redo = queryCommand(doc, "redo");
     const controller = options.controllers?.get?.(editableHit.el)?.snapshot?.() ?? null;
@@ -473,7 +504,8 @@ export function executeEditEffects(effects, port, state, options = {}) {
         } catch {
           ok = false;
         }
-        port.complete(1, effect.ticket, ok, "");
+        const live = currentLiveEditable(state);
+        port.complete(1, effect.ticket, ok, live ? { live } : "");
         break;
       }
       case "WriteClipboard": {
@@ -492,10 +524,19 @@ export function executeEditEffects(effects, port, state, options = {}) {
           : Promise.resolve("");
         pendingAsync.push(
           read
-            .then((text) =>
-              port.complete(2, effect.ticket, true, typeof text === "string" ? text : ""),
-            )
-            .catch(() => port.complete(2, effect.ticket, false, "")),
+            .then((text) => {
+              if (state.closed) return;
+              const live = currentLiveEditable(state);
+              port.complete(2, effect.ticket, true, {
+                text: typeof text === "string" ? text : "",
+                ...(live ? { live } : {}),
+              });
+            })
+            .catch(() => {
+              if (state.closed) return;
+              const live = currentLiveEditable(state);
+              port.complete(2, effect.ticket, false, live ? { live } : "");
+            }),
         );
         break;
       }
@@ -506,7 +547,7 @@ export function executeEditEffects(effects, port, state, options = {}) {
       }
       case "RestoreInputSelection": {
         const el = state.elements.get(effect.key);
-        el?.setSelectionRange?.(effect.start, effect.end, effect.direction || "none");
+        trySetSelectionRange(el, effect.start, effect.end, effect.direction || "none");
         break;
       }
       case "RestoreRichSelection": {
@@ -534,14 +575,14 @@ export function executeEditEffects(effects, port, state, options = {}) {
         if (!el) break;
         setNativeInputValue(el, effect.value);
         dispatchInputEvent(el, "insertText");
-        el.setSelectionRange?.(effect.caret, effect.caret, "none");
+        trySetSelectionRange(el, effect.caret, effect.caret, "none");
         break;
       }
       case "SelectAllInput": {
         const el = state.elements.get(effect.key);
         if (!el) break;
         if (typeof el.select === "function") el.select();
-        else el.setSelectionRange?.(effect.start, effect.end, "none");
+        else trySetSelectionRange(el, effect.start, effect.end, "none");
         break;
       }
       case "SelectRichContents": {
@@ -616,10 +657,11 @@ export function executeEditEffects(effects, port, state, options = {}) {
         controllers?.get?.(state.elements.get(effect.key))?.toggleVoice?.();
         break;
       case "OpenInSystemBrowser": {
+        const safeUrl = resolveAllowedSystemUrl(effect.url);
         const ok =
-          isAllowedSystemUrl(effect.url) &&
+          safeUrl !== null &&
           typeof win?.open === "function" &&
-          win.open(effect.url, "_blank", "noopener,noreferrer") !== null;
+          win.open(safeUrl, "_blank", "noopener,noreferrer") !== null;
         port.complete(4, effect.ticket, ok, ok ? "" : "Error");
         break;
       }
@@ -669,6 +711,7 @@ export function installEditContextMenu(surface, port, redraw, options = {}) {
     if (port.open(snapshot)) {
       state.generation = staging.generation;
       state.nextKey = staging.nextKey;
+      state.activeEditable = staging.activeEditable;
       state.elements = staging.elements;
       state.handles = staging.handles;
       event.preventDefault();

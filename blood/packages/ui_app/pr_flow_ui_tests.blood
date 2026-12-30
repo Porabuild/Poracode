@@ -26,7 +26,7 @@ test "pr_flow linked PR ordering, row menu and mark-ready/convert-to-draft contr
     assert protocol.pr_flow_control_action_kind("mark-ready") == "ready"
     assert protocol.pr_flow_control_action_kind("convert-to-draft") == "draft"
     let cmds = ui.Cmds.new<Msg>()
-    model.side_menu_choice(.Pulls { thread: thread_id.clone() }, "pf:1:40:ready", ui.Rect.zero(), ui.Id.none(), mut cmds)
+    model.side_menu_choice(.Pulls { thread: thread_id }, "pf:1:40:ready", ui.Rect.zero(), ui.Id.none(), mut cmds)
     let .Some(ready_req) = model.connection.take() else { assert false; return }
     assert protocol.call_name(ready_req.body)? == "ghMarkPrReady"
     assert model.connection.accept(ready_req, 200, "{}", "")
@@ -199,11 +199,11 @@ test "pr_flow PrReviewDrafts places local line drafts and leaves request_review 
     assert drafts.len() == 1 && drafts[0].body == "Check edge case"
     let placed = protocol.pr_actions_place_comments(
         protocol.PrActionsVisibleLines { old: [1], new: [1] },
-        h.model.pullreq.view().detail_threads, drafts.clone(), .Some(head.clone()))
+        h.model.pullreq.view().detail_threads, drafts, .Some(head.clone()))
     assert placed.new_at(1) is .Some(slot) && slot.drafts.len() == 1 && slot.threads.len() == 1
     let unplaced = protocol.pr_actions_place_comments(
         protocol.PrActionsVisibleLines { old: [], new: [99] },
-        [], drafts.clone(), .Some(head))
+        [], drafts, .Some(head))
     assert unplaced.unplaced_drafts.len() == 1
     h.model.pr_flow_action(.DeleteLineDraft { id: drafts[0].id.clone() }, mut cmds)
     assert h.model.pr_flow.view().line_drafts.count(key) == 0
@@ -214,4 +214,169 @@ test "pr_flow update_pr_flow allocates zero bytes on heap when idle" {
     let before = std.perf.heap_allocs()
     model.update_pr_flow()
     assert std.perf.heap_allocs() == before
+}
+
+test "pr_flow same-host epoch bump clears guide_pending and viewed_pending" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
+    pr_flow_test_open_detail(mut h)
+    let cmds = ui.Cmds.new<Msg>()
+    h.model.pr_flow_action(.ToggleGuide, mut cmds)
+    h.model.pr_flow_action(.RefreshViewed, mut cmds)
+    assert h.model.pr_flow.view().guide_pending && h.model.pr_flow.view().viewed_pending
+    h.model.connection.epoch += 1
+    h.model.update_pr_flow()
+    assert !h.model.pr_flow.view().guide_pending && !h.model.pr_flow.view().viewed_pending
+}
+
+test "pr_flow isolates comments per file in multi-file diff and focused file view" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
+    pr_flow_test_open_detail(mut h)
+    let diff_two = "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,2 +1,3 @@\n keep1\n+added-a\n keep2\ndiff --git a/src/b.ts b/src/b.ts\n--- a/src/b.ts\n+++ b/src/b.ts\n@@ -1,2 +1,3 @@\n keep1\n+added-b\n keep2\n"
+    let diff_a = "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,2 +1,3 @@\n keep1\n+added-a\n keep2\n"
+    {
+        let pr = h.model.pullreq.view_of_mut()
+        pr[0].patch = state.Patch.parse("src/a.ts", false, move diff_two)?
+        pr[0].detail_threads = [
+            protocol.ReviewThread {
+                id: "ta", path: "src/a.ts", line: .Some(2u64), side: "RIGHT",
+                comments: [protocol.Comment { id: "ca", author: protocol.Author { login: "alice" }, body: "note on a", created_at: "2026-07-13T12:00:00Z" }]
+            },
+            protocol.ReviewThread {
+                id: "tb", path: "src/b.ts", line: .Some(2u64), side: "RIGHT",
+                comments: [protocol.Comment { id: "cb", author: protocol.Author { login: "bob" }, body: "note on b", created_at: "2026-07-13T12:00:00Z" }]
+            }
+        ]
+    }
+    h.model.pullreq_action(.Tab { tab: .Changes })
+    h.redraw()
+    let base = "surface/pullreq/desktop/detail/detail-pane/content/changes"
+    assert h.find("$base/unplaced").is_none()
+    let found_a = 0u64
+    let found_b = 0u64
+    for i in 0..20u64 {
+        let slot = "$base/diff-lines/placed/#$i/items/thread/#0/#0/body"
+        if h.find(slot).is_some() {
+            let text = h.speak(slot)
+            if text.contains("note on a") { assert !text.contains("note on b"); found_a += 1 }
+            if text.contains("note on b") { assert !text.contains("note on a"); found_b += 1 }
+        }
+    }
+    assert found_a == 1 && found_b == 1
+    // Focused view filters to src/a.ts and renders its placed comment inline.
+    {
+        let pr = h.model.pullreq.view_of_mut()
+        pr[0].focus.nav = protocol.PrActivityNav { file: "src/a.ts" }
+        pr[0].focus.patch = state.Patch.parse("src/a.ts", false, move diff_a)?
+    }
+    h.redraw()
+    assert h.find("$base/unplaced").is_none()
+    let focus_a = 0u64
+    let focus_b = 0u64
+    for i in 0..12u64 {
+        let slot = "$base/diff-lines/placed/#$i/items/thread/#0/#0/body"
+        if h.find(slot).is_some() {
+            let text = h.speak(slot)
+            if text.contains("note on a") { focus_a += 1 }
+            if text.contains("note on b") { focus_b += 1 }
+        }
+    }
+    assert focus_a == 1 && focus_b == 0
+}
+
+test "pr_flow isolates review_body across PRs, guards mid-submit switch and clears on Back" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    h.redraw()
+    ui_pr_accept_list(mut h, ui_pr_vlist([
+        ui_pr_summary(1, "First PR", "fix/one", "2026-07-13T11:00:00.000Z", ""),
+        ui_pr_summary(2, "Second PR", "fix/two", "2026-07-13T10:00:00.000Z", "")
+    ]))
+    assert h.click("surface/pullreq/desktop/sidebar/list/entries-scroll/entries/section/#0/row/#0/open")
+    h.redraw()
+    ui_pr_finish_detail(mut h, 1, "First PR", "Body one", "fix/one", std.text.repeat("a", 40))
+    h.model.pullreq_action(.CommentDraft { value: "Draft 1" })
+    h.model.pullreq_action(.SetReviewBody { value: "Review 1" })
+    h.model.pullreq_action(.SubmitComment)
+    let .Some(req1) = h.model.connection.take() else { assert false; return }
+    assert h.model.pr_flow.view().last_action == .Comment
+    let key1 = pr_flow_draft_key(h.model.pullreq.view())
+    assert h.model.pr_flow.view().last_action_key == key1
+    // Switch to PR #2 while PR #1's submit is still in flight.
+    assert h.click("surface/pullreq/desktop/sidebar/list/entries-scroll/entries/section/#0/row/#1/open")
+    h.redraw()
+    assert h.model.pullreq.view().comment_draft.is_empty()
+    assert h.model.pullreq.view().review_body.is_empty()
+    let key2 = pr_flow_draft_key(h.model.pullreq.view())
+    h.model.pullreq_action(.CommentDraft { value: "Draft 2" })
+    let reply = "{\"result\":{\"id\":\"c9\",\"author\":{\"login\":\"viewer\"},\"body\":\"Draft 1\",\"createdAt\":\"2026-07-13T13:00:00.000Z\"}}"
+    assert h.model.connection.accept(req1, 200, reply, "")
+    h.model.reconcile()
+    // PR #2's draft must remain intact after PR #1's submit completes.
+    assert h.model.pr_flow.view().text_drafts.get(key2, "comment") == .Some("Draft 2")
+    assert h.model.pr_flow.view().last_action == .None && h.model.pr_flow.view().last_action_key.is_empty()
+    let .Some(d2) = h.model.connection.take() else { assert false; return }
+    assert ui_pr_is_call(d2, "forgeGetPrDetails")
+    assert h.model.connection.accept(d2, 200, ui_pr_details(2, "Second PR", "Body two", "fix/two", std.text.repeat("b", 40)), "")
+    h.model.update_pullreq()
+    let .Some(f2) = h.model.connection.take() else { assert false; return }
+    assert ui_pr_is_call(f2, "forgeGetPrFiles")
+    assert h.model.connection.accept(f2, 200, ui_pr_files(), "")
+    let .Some(diff2) = h.model.connection.take() else { assert false; return }
+    assert ui_pr_is_call(diff2, "forgeGetPrDiff")
+    assert h.model.connection.accept(diff2, 200, ui_pr_diff(), "")
+    h.model.update_pullreq()
+    // PR #1's completed comment queued a background list refresh while PR #2 was selected.
+    let .Some(refresh_list) = h.model.connection.take() else { assert false; return }
+    assert ui_pr_is_call(refresh_list, "ghListPullRequests")
+    assert h.model.connection.accept(refresh_list, 200, ui_pr_list(ui_pr_vlist([
+        ui_pr_summary(1, "First PR", "fix/one", "2026-07-13T11:00:00.000Z", ""),
+        ui_pr_summary(2, "Second PR", "fix/two", "2026-07-13T10:00:00.000Z", "")
+    ])), "")
+    h.model.update_pullreq()
+    let .Some(s2) = h.model.connection.take() else { assert false; return }
+    assert ui_pr_is_call(s2, "forgeGetPrStack")
+    assert h.model.connection.accept(s2, 200, ui_pr_stack(), "")
+    let .Some(t2) = h.model.connection.take() else { assert false; return }
+    assert ui_pr_is_call(t2, "forgeGetPrReviewComments")
+    assert h.model.connection.accept(t2, 200, ui_pr_threads(), "")
+    h.model.update_pullreq()
+    h.redraw()
+    h.model.pullreq_action(.SetReviewBody { value: "Review 2" })
+    // .Back clears in-memory drafts and resets viewed_scope.
+    h.model.pullreq_action(.Back)
+    assert h.model.pullreq.view().comment_draft.is_empty() && h.model.pullreq.view().review_body.is_empty()
+    assert h.model.pr_flow.view().viewed_scope.is_empty()
+}
+
+test "pr_flow Link PR dialog locks Escape and CloseLink while submitting" {
+    let model = provide { std.sys.Host } {
+        let m = prepared_composer_model(.Desktop, true)?
+        m.page = .Home
+        m.open_pullreq()
+        move m
+    }
+    let thread_id = model.connection.workspace.threads[0].id.clone()
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    pr_flow_test_open_detail(mut h)
+    let cmds = ui.Cmds.new<Msg>()
+    h.model.pr_flow_action(.OpenLink { thread_id }, mut cmds)
+    if h.model.connection.take() is .Some(list_req) {
+        assert h.model.connection.accept(list_req, 200, ui_pr_list(Vec.new<str>()), "")
+        h.model.update_pr_flow()
+    }
+    h.model.pr_flow_action(.LinkManual { value: "42" }, mut cmds)
+    h.model.pr_flow_action(.LinkSubmitManual, mut cmds)
+    assert h.model.pr_flow.view().link.submitting
+    let .Some(link_req) = h.model.connection.take() else { assert false; return }
+    h.redraw()
+    h.input(.Key { key: .Escape, mods: ui.Mods {} })
+    h.redraw()
+    assert h.model.pr_flow.view().link.open && h.model.pr_flow.view().link.submitting
+    h.model.pr_flow_action(.CloseLink, mut cmds)
+    assert h.model.pr_flow.view().link.open && h.model.pr_flow.view().link.submitting
+    assert h.model.connection.accept(link_req, 200, "{\"ok\":true}", "")
+    h.model.update_pr_flow()
+    assert !h.model.pr_flow.view().link.open
 }

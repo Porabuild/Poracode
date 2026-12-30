@@ -188,7 +188,7 @@ await test("runs ReadClipboard, WriteClipboard, and DispatchPasteEvent lifecycle
   const readCompletion = completions.find((c) => c.ticket === 11);
   assert.equal(readCompletion.kind, 2);
   assert.equal(readCompletion.ok, true);
-  assert.equal(readCompletion.data, "clip-value");
+  assert.deepEqual(readCompletion.data, { text: "clip-value" });
 });
 
 await test("isolates handles across menu generations and gates system browser schemes", async (t) => {
@@ -260,4 +260,234 @@ await test("does not swallow ordinary keydown events on editable inputs", (t) =>
   );
   assert.equal(keyListenerCount, 0);
   handle.close();
+});
+
+await test("sends post-execCommand live snapshot for rich-text delete", async (t) => {
+  const rich = {
+    tagName: "DIV",
+    textContent: "hello world",
+    innerHTML: "<p>hello <b>world</b></p>",
+    isConnected: true,
+    getAttribute: (name) => (name === "contenteditable" ? "true" : null),
+    contains: () => true,
+    closest: () => null,
+  };
+  const { doc, win } = setupDom(t, {
+    activeElement: rich,
+    execCommand(command) {
+      if (command === "delete") {
+        rich.textContent = "hello ";
+        rich.innerHTML = "<p>hello </p>";
+        return true;
+      }
+      return false;
+    },
+  });
+  rich.ownerDocument = doc;
+  const surface = makeSurface();
+  const state = createEditMenuState();
+  const snapshot = captureEditContext(
+    { defaultPrevented: false, target: rich, clientX: 20, clientY: 30 },
+    surface,
+    state,
+  );
+  assert.ok(snapshot?.editable);
+  const completions = [];
+  await Promise.all(
+    executeEditEffects(
+      [{ type: "Command", ticket: 41, command: "delete", value: "", has_value: false }],
+      {
+        complete(kind, ticket, ok, data) {
+          completions.push({ kind, ticket, ok, data });
+          return true;
+        },
+      },
+      state,
+      { document: doc, window: win },
+    ),
+  );
+  assert.equal(completions.length, 1);
+  assert.equal(completions[0].kind, 1);
+  assert.equal(completions[0].ticket, 41);
+  assert.equal(completions[0].ok, true);
+  assert.equal(completions[0].data.live.key, snapshot.editable.key);
+  assert.equal(completions[0].data.live.kind, "contenteditable");
+  assert.equal(completions[0].data.live.value, "hello ");
+  assert.equal(completions[0].data.live.html, "<p>hello </p>");
+});
+
+await test("guards async ReadClipboard with live snapshots and close disposal", async (t) => {
+  const input = makeInput();
+  const { doc, win } = setupDom(t, { activeElement: input });
+  input.ownerDocument = doc;
+  const surface = makeSurface();
+  const state = createEditMenuState();
+  const snapshot = captureEditContext(
+    { defaultPrevented: false, target: input, clientX: 20, clientY: 30 },
+    surface,
+    state,
+  );
+  assert.ok(snapshot?.editable);
+
+  let resolveOpen;
+  const openRead = new Promise((resolve) => {
+    resolveOpen = resolve;
+  });
+  let rejectOpen;
+  const rejectedRead = new Promise((_, reject) => {
+    rejectOpen = reject;
+  });
+  const completions = [];
+  const port = {
+    complete(kind, ticket, ok, data) {
+      completions.push({ kind, ticket, ok, data });
+      return true;
+    },
+  };
+  const pendingOpen = executeEditEffects([{ type: "ReadClipboard", ticket: 51 }], port, state, {
+    document: doc,
+    window: win,
+    clipboard: { readText: () => openRead },
+  });
+  const pendingReject = executeEditEffects([{ type: "ReadClipboard", ticket: 52 }], port, state, {
+    document: doc,
+    window: win,
+    clipboard: { readText: () => rejectedRead },
+  });
+  // Concurrent edit and readOnly toggle before clipboard resolves.
+  input.value = "changed concurrently";
+  input.readOnly = true;
+  resolveOpen("from-clip");
+  rejectOpen(new Error("denied"));
+  await Promise.all([...pendingOpen, ...pendingReject]);
+  const resolved = completions.find((c) => c.ticket === 51);
+  assert.equal(resolved.kind, 2);
+  assert.equal(resolved.ok, true);
+  assert.equal(resolved.data.text, "from-clip");
+  assert.equal(resolved.data.live.key, snapshot.editable.key);
+  assert.equal(resolved.data.live.value, "changed concurrently");
+  assert.equal(resolved.data.live.read_only, true);
+  const rejected = completions.find((c) => c.ticket === 52);
+  assert.equal(rejected.kind, 2);
+  assert.equal(rejected.ok, false);
+  assert.equal(rejected.data.live.key, snapshot.editable.key);
+  assert.equal(rejected.data.live.read_only, true);
+
+  // Closing stops late completions and swallows rejections cleanly.
+  let resolveLate;
+  let rejectLate;
+  const lateOk = new Promise((resolve) => {
+    resolveLate = resolve;
+  });
+  const lateErr = new Promise((_, reject) => {
+    rejectLate = reject;
+  });
+  const lateCompletions = [];
+  const latePort = {
+    complete(kind, ticket, ok, data) {
+      lateCompletions.push({ kind, ticket, ok, data });
+      return true;
+    },
+  };
+  const closedState = createEditMenuState();
+  captureEditContext(
+    { defaultPrevented: false, target: input, clientX: 20, clientY: 30 },
+    surface,
+    closedState,
+  );
+  const latePending = [
+    ...executeEditEffects([{ type: "ReadClipboard", ticket: 53 }], latePort, closedState, {
+      document: doc,
+      window: win,
+      clipboard: { readText: () => lateOk },
+    }),
+    ...executeEditEffects([{ type: "ReadClipboard", ticket: 54 }], latePort, closedState, {
+      document: doc,
+      window: win,
+      clipboard: { readText: () => lateErr },
+    }),
+  ];
+  closedState.closed = true;
+  resolveLate("late");
+  rejectLate(new Error("late failure"));
+  await Promise.all(latePending);
+  assert.equal(lateCompletions.length, 0);
+});
+
+await test("rejects malformed and control-character OpenInSystemBrowser URLs and passes canonical href", async (t) => {
+  const openedUrls = [];
+  const completions = [];
+  const { doc, win } = setupDom(t, {
+    open(url) {
+      openedUrls.push(url);
+      return {};
+    },
+  });
+  const state = createEditMenuState();
+  const port = {
+    complete(kind, ticket, ok, data) {
+      completions.push({ kind, ticket, ok, data });
+      return true;
+    },
+  };
+  await Promise.all(
+    executeEditEffects(
+      [
+        { type: "OpenInSystemBrowser", ticket: 61, url: "http:javascript:alert(1)" },
+        { type: "OpenInSystemBrowser", ticket: 62, url: "http://[bad" },
+        { type: "OpenInSystemBrowser", ticket: 63, url: "https://bad host" },
+        { type: "OpenInSystemBrowser", ticket: 64, url: "mailto:a@b\r\ncc:x" },
+        { type: "OpenInSystemBrowser", ticket: 65, url: "https://example.com/a b" },
+      ],
+      port,
+      state,
+      { document: doc, window: win },
+    ),
+  );
+  assert.deepEqual(openedUrls, ["https://example.com/a%20b"]);
+  assert.deepEqual(completions, [
+    { kind: 4, ticket: 61, ok: false, data: "Error" },
+    { kind: 4, ticket: 62, ok: false, data: "Error" },
+    { kind: 4, ticket: 63, ok: false, data: "Error" },
+    { kind: 4, ticket: 64, ok: false, data: "Error" },
+    { kind: 4, ticket: 65, ok: true, data: "" },
+  ]);
+});
+
+await test("handles email input InvalidStateError from setSelectionRange without aborting batch", async (t) => {
+  const email = makeInput({
+    type: "email",
+    value: "a@example.com",
+    setSelectionRange() {
+      const err = new Error("The input element's type ('email') does not support selection.");
+      err.name = "InvalidStateError";
+      throw err;
+    },
+  });
+  const { doc, win } = setupDom(t, { activeElement: email });
+  email.ownerDocument = doc;
+  const state = createEditMenuState();
+  state.elements.set("email-1", email);
+  const completions = [];
+  await Promise.all(
+    executeEditEffects(
+      [
+        { type: "RestoreInputSelection", key: "email-1", start: 0, end: 4, direction: "none" },
+        { type: "ReplaceInputRange", key: "email-1", value: "b@example.com", caret: 1 },
+        { type: "SelectAllInput", key: "email-1", start: 0, end: 13 },
+        { type: "ShowEmojiPanel", ticket: 71 },
+      ],
+      {
+        complete(kind, ticket, ok, data) {
+          completions.push({ kind, ticket, ok, data });
+          return true;
+        },
+      },
+      state,
+      { document: doc, window: win },
+    ),
+  );
+  assert.equal(email.value, "b@example.com");
+  assert.equal(email.events.length, 1);
+  assert.deepEqual(completions, [{ kind: 4, ticket: 71, ok: false, data: "Error" }]);
 });

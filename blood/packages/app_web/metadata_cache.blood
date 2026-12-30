@@ -223,7 +223,18 @@ priv fn mcache_encode_effect(effect: state.MetadataOpsEffect) -> str {
     move out
 }
 
-priv fn mcache_encode_batch(purged: Vec<str>, effects: Vec<state.MetadataOpsEffect>) -> str {
+priv struct MetadataCachePacked {
+    payload: str = ""
+    has_payload: bool = false
+    consumed: u64 = 0u64
+    failed: Vec<state.MetadataOpsEffect> = []
+}
+
+priv fn mcache_pack_batch(
+    purged: Vec<str>,
+    effects: Vec<state.MetadataOpsEffect>,
+    limit: u64,
+) -> MetadataCachePacked {
     let payload = "["
     let first = true
     for i in 0..purged.len() {
@@ -231,13 +242,33 @@ priv fn mcache_encode_batch(purged: Vec<str>, effects: Vec<state.MetadataOpsEffe
         first = false
         payload.push("{\"id\":0,\"kind\":\"PurgeHost\",\"scope\":{\"host\":${std.json.encode(purged[i])},\"name\":\"\"}}")
     }
+    let packed = 0u64
+    let consumed = 0u64
+    let failed: Vec<state.MetadataOpsEffect> = []
     for i in 0..effects.len() {
-        if !first { payload.push(",") }
-        first = false
-        payload.push(mcache_encode_effect(effects[i]))
+        let encoded = mcache_encode_effect(effects[i])
+        let sep = if first { 0u64 } else { 1u64 }
+        if payload.len() + sep + encoded.len() + 1u64 <= limit {
+            if !first { payload.push(",") }
+            first = false
+            payload.push(encoded)
+            packed += 1u64
+            consumed += 1u64
+        } else if packed == 0u64 && encoded.len() + 2u64 > limit {
+            failed.push(effects[i].clone())
+            consumed += 1u64
+        } else {
+            break
+        }
     }
     payload.push("]")
-    move payload
+    let has_payload = !purged.is_empty() || packed > 0u64
+    MetadataCachePacked {
+        payload: move payload,
+        has_payload,
+        consumed,
+        failed: move failed,
+    }
 }
 
 priv fn mcache_fail_dropped_effects(mut cache: state.MetadataOpsCache, effects: Vec<state.MetadataOpsEffect>) {
@@ -273,27 +304,46 @@ priv fn mcache_fail_dropped_effects(mut cache: state.MetadataOpsCache, effects: 
 pub fn metadata_cache_effects(handle: u64, mut out: [u8]) -> u32 {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
     defer { std.hot.box_put<State>(handle, move s) }
-    let has_work = {
-        let cache = s.model.metadata_cache.view()
-        state.metadata_ops_cache_has_outbox(cache)
+    if s.metadata_cache_outgoing.is_empty() {
+        let has_work = {
+            let cache = s.model.metadata_cache.view()
+            state.metadata_ops_cache_has_outbox(cache)
+        }
+        if !has_work { return 0u32 }
+        let more_work = false
+        let staged = ""
+        let has_payload = false
+        {
+            let cache = s.model.metadata_cache.view_of_mut()
+            state.metadata_ops_cache_pump_ready(mut cache[0])
+            let purged = state.metadata_ops_cache_purged_hosts(cache[0])
+            let effects = state.metadata_ops_cache_outbox(cache[0])
+            if purged.is_empty() && effects.is_empty() { return 0u32 }
+            let had_purged = !purged.is_empty()
+            let batch = mcache_pack_batch(purged, effects, METADATA_CACHE_REPLY_LIMIT)
+            if had_purged {
+                state.metadata_ops_cache_clear_purged_hosts(mut cache[0])
+            }
+            if batch.consumed > 0u64 {
+                state.metadata_ops_cache_drop_outbox_prefix(mut cache[0], batch.consumed)
+            }
+            if !batch.failed.is_empty() {
+                mcache_fail_dropped_effects(mut cache[0], batch.failed)
+            }
+            more_work = state.metadata_ops_cache_has_outbox(cache[0])
+            has_payload = batch.has_payload
+            staged = move batch.payload
+        }
+        if more_work { invalidate_frame(mut s) }
+        if !has_payload { return 0u32 }
+        s.metadata_cache_outgoing = move staged
     }
-    if !has_work { return 0u32 }
-    let cache = s.model.metadata_cache.view_of_mut()
-    state.metadata_ops_cache_pump_ready(mut cache[0])
-    let purged = state.metadata_ops_cache_purged_hosts(cache[0])
-    let effects = state.metadata_ops_cache_outbox(cache[0])
-    if purged.is_empty() && effects.is_empty() { return 0u32 }
-    let payload = mcache_encode_batch(purged, effects)
-    if payload.len() > METADATA_CACHE_REPLY_LIMIT {
-        state.metadata_ops_cache_clear_outbox(mut cache[0])
-        mcache_fail_dropped_effects(mut cache[0], effects)
-        return 0u32
+    let n = s.metadata_cache_outgoing.len()
+    if out.len() >= n {
+        for i in 0..n { out[i] = s.metadata_cache_outgoing.byte(i) }
+        s.metadata_cache_outgoing = ""
     }
-    if out.len() >= payload.len() {
-        for i in 0..payload.len() { out[i] = payload.byte(i) }
-        state.metadata_ops_cache_clear_outbox(mut cache[0])
-    }
-    payload.len().to_u32()
+    n.to_u32()
 }
 
 /// Deliver an adapter reply for one issued effect:

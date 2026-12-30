@@ -122,11 +122,16 @@ priv fn cr_placement(raw: str) -> state.ChildRunPlacement {
     if raw == "composer" { .Composer } else { .Right }
 }
 
-priv fn cr_find_item(items: [state.ChildRunItem], item_id: str) -> Option<state.ChildRunItem> {
-    for item in items {
-        if item.id == item_id { return .Some(item.clone()) }
+priv fn cr_find_item_index(items: [state.ChildRunItem], item_id: str) -> Option<u64> {
+    for i in 0..items.len() {
+        if items[i].id == item_id { return .Some(i) }
     }
     .None
+}
+
+priv fn cr_find_item(items: [state.ChildRunItem], item_id: str) -> Option<state.ChildRunItem> {
+    let .Some(idx) = cr_find_item_index(items, item_id) else { return .None }
+    .Some(items[idx].clone())
 }
 
 priv fn cr_refresh_labels(mut cr: ChildRunsUi, cat: state.Catalog) {
@@ -146,8 +151,8 @@ priv fn cr_refresh_labels(mut cr: ChildRunsUi, cat: state.Catalog) {
 priv fn cr_sync_sections(mut cr: ChildRunsUi, thread_id: str, placement: state.ChildRunPlacement) {
     let sel = cr.selection.clone()
     let term = cr.raw_terminal.clone()
-    cr.subagent_rows = cr.dock.section_rows(thread_id, .Subagent, placement, sel.clone(), term.clone())
-    cr.crossagent_rows = cr.dock.section_rows(thread_id, .Crossagent, placement, sel.clone(), term.clone())
+    cr.subagent_rows = cr.dock.section_rows(thread_id, .Subagent, placement, sel, term)
+    cr.crossagent_rows = cr.dock.section_rows(thread_id, .Crossagent, placement, sel, term)
     cr.workflow_rows = cr.dock.section_rows(thread_id, .Workflow, placement, sel, term)
 }
 
@@ -169,8 +174,8 @@ priv fn cr_recompute_counts(mut cr: ChildRunsUi) {
     let live_timing = cr.viewer_live && cr.viewer_timing.is_some()
     if !live_timing && cr.active {
         for id in cr.visible_active.item_ids {
-            if cr_find_item(cr.items.view_of(), id) is .Some(it) {
-                if state.child_run_turn_timing(it, true).is_some() { live_timing = true; break }
+            if cr_find_item_index(cr.items.view_of(), id) is .Some(idx) {
+                if state.child_run_turn_timing(cr.items[idx], true).is_some() { live_timing = true; break }
             }
         }
     }
@@ -183,10 +188,10 @@ priv fn cr_sync_viewer_timing(mut cr: ChildRunsUi, parent_item: Option<state.Chi
         cr.viewer_outcome = .None; cr.viewer_live = false; cr.viewer_group_live = false
         return
     }
-    let live = state.child_run_transcript_live(item.clone())
+    let live = state.child_run_transcript_live(item)
     cr.viewer_live = live
     cr.viewer_group_live = state.child_run_tool_group_live(state.ChildRunLiveGroup { parent_running: live, group_live: live })
-    cr.viewer_outcome = state.child_run_crossagent_outcome(item.clone())
+    cr.viewer_outcome = state.child_run_crossagent_outcome(item)
     let timing = state.child_run_turn_timing(item, live)
     cr.viewer_timing = timing
     if timing is .Some(tm) {
@@ -212,14 +217,6 @@ priv fn cr_clear_thread_data(mut cr: ChildRunsUi) {
     cr.crossagent_rows = state.ChildRunDockSectionRows { kind: .Crossagent }
     cr.workflow_rows = state.ChildRunDockSectionRows { kind: .Workflow }
     cr.last_notices = []
-}
-
-priv fn cr_section_rows_for(cr: ChildRunsUi, kind: state.ChildRunKind) -> state.ChildRunDockSectionRows {
-    match kind {
-        .Subagent => cr.subagent_rows.clone(),
-        .Crossagent => cr.crossagent_rows.clone(),
-        .Workflow => cr.workflow_rows.clone(),
-    }
 }
 
 pub fn Model.child_runs_item_present(s: Model, thread_id: str, item_id: str) -> bool {
@@ -270,7 +267,7 @@ pub fn Model.child_runs_close_viewer(mut s: Model) {
     cr_recompute_counts(mut cr[0])
 }
 
-priv fn Model.child_runs_reset_owner(mut s: Model) {
+fn Model.child_runs_reset_owner(mut s: Model) {
     s.child_runs_close_viewer()
     let cr = s.child_runs.view_of_mut()
     let prev_tid = cr[0].thread.clone()
@@ -296,7 +293,7 @@ priv fn Model.child_runs_sync_viewer(mut s: Model, now_ms: u64) {
     let vid = cr[0].active_viewer_item_id.clone()
     if handle == 0u64 && vid.is_empty() { return }
     let parent_item = cr_find_item(cr[0].items.view_of(), vid)
-    let parent_active = state.child_run_parent_active(parent_item.clone())
+    let parent_active = state.child_run_parent_active(parent_item)
     if handle != 0u64 {
         let report = cr[0].viewers.update(handle, mut s.connection, now_ms, parent_active)
         if !parent_active { let _ = cr[0].viewers.parent_changed(handle, mut s.connection, false) }
@@ -331,7 +328,7 @@ pub fn Model.child_runs_open_viewer(mut s: Model, entry: state.MobileSubagentCon
         let projected = state.child_run_items_from_timeline(s.connection.timeline)
         parent_item = cr_find_item(projected.view_of(), entry.parent_item_id)
     }
-    let parent_active = state.child_run_parent_active(parent_item.clone())
+    let parent_active = state.child_run_parent_active(parent_item)
     cr[0].active_sub_token = cr[0].subscriptions.subscribe(entry.thread_id, entry.parent_item_id)
     cr[0].active_viewer_thread = entry.thread_id.clone()
     cr[0].active_viewer_item_id = entry.parent_item_id.clone()
@@ -356,6 +353,14 @@ pub fn Model.child_runs_sync_thread(mut s: Model, active: str, now_ms: u64) {
         cr.host != s.connection.host_id || cr.epoch != s.connection.epoch
     }
     if host_changed { s.child_runs_reset_owner() }
+    let close_stale_viewer = {
+        let cr = s.child_runs.view()
+        cr.active_handle != 0u64 && cr.active_viewer_thread != active &&
+            !(s.mobile_pages.page == .Subagent &&
+              s.mobile_pages.subagent.context is .Some(ctx) &&
+              ctx.thread_id == cr.active_viewer_thread)
+    }
+    if close_stale_viewer { s.child_runs_close_viewer() }
     let tl_rev = s.connection.timeline.revision
     let st_rev = s.connection.timeline.structural_version
     let placement_str = s.docks_ui.placement.clone()
@@ -457,7 +462,7 @@ pub fn Model.child_runs_tick(mut s: Model, now: u64) {
     if handle != 0u64 {
         let vid = cr[0].active_viewer_item_id.clone()
         let parent_item = cr_find_item(cr[0].items.view_of(), vid)
-        let parent_active = state.child_run_parent_active(parent_item.clone())
+        let parent_active = state.child_run_parent_active(parent_item)
         let report = cr[0].viewers.advance(handle, mut s.connection, wall_ms, parent_active)
         cr_apply_viewer_report(mut cr[0], report)
         cr_sync_viewer_timing(mut cr[0], parent_item, wall_ms)
@@ -488,19 +493,28 @@ priv fn Model.child_runs_apply_open_action(mut s: Model, action: state.ChildRunO
             s.mobile_open_page(.Subagent)
         }
         .PageHistory { request_id, thread_id, item_id } => {
-            let tid = thread_id.clone()
-            let iid = item_id.clone()
             {
                 let cr = s.child_runs.view_of_mut()
                 cr[0].open_pending_id = request_id
-                cr[0].open_pending_thread = move tid
-                cr[0].open_pending_item_id = move iid
+                cr[0].open_pending_thread = thread_id.clone()
+                cr[0].open_pending_item_id = item_id.clone()
             }
-            let _ = s.older.begin(mut s.connection)
+            if !s.older.loading() && !s.older.begin(mut s.connection) {
+                let focused = s.connection.timeline.thread.clone()
+                let in_docks = s.thread_docks.panel == "thread-info"
+                let next = {
+                    let cr = s.child_runs.view_of_mut()
+                    cr[0].open.page_result(request_id, .Unavailable, state.ChildRunOpenContext {
+                        focused_thread_id: focused, panel_open: in_docks,
+                        right_panel_tab: if in_docks { "docks" } else { "" }, right_panel_split_tab: "",
+                    })
+                }
+                s.child_runs_apply_open_action(next)
+            }
         }
         .ToastFailedToLoadEarlier => {
             { let cr = s.child_runs.view_of_mut(); cr_clear_open_pending(mut cr[0]) }
-            s.command_feedback = s.catalog.text("Failed to load earlier messages").to_owned()
+            s.command_feedback = s.catalog.text("Failed to load earlier messages.").to_owned()
         }
         .None => { let cr = s.child_runs.view_of_mut(); cr_clear_open_pending(mut cr[0]) }
     }
@@ -556,9 +570,9 @@ pub fn Model.child_runs_event(mut s: Model, event: ChildRunsEvent, mut cmds: ui.
             let sel = cr[0].selection.clone()
             let raw_term = cr[0].raw_terminal.clone()
             let pl = cr_placement(cr[0].placement)
-            if cr[0].dock.dismiss(tid.clone(), item_id) {
-                cr[0].visible_active = cr[0].dock.visible_active(tid.clone(), sel)
-                cr[0].terminal = cr[0].dock.visible_terminal(tid.clone(), raw_term)
+            if cr[0].dock.dismiss(tid, item_id) {
+                cr[0].visible_active = cr[0].dock.visible_active(tid, sel)
+                cr[0].terminal = cr[0].dock.visible_terminal(tid, raw_term)
                 cr_sync_sections(mut cr[0], tid, pl)
                 cr_recompute_counts(mut cr[0])
             }
@@ -566,13 +580,13 @@ pub fn Model.child_runs_event(mut s: Model, event: ChildRunsEvent, mut cmds: ui.
         .ToggleSection { kind } => {
             let cr = s.child_runs.view_of_mut()
             let tid = cr[0].thread.clone(); let pl = cr_placement(cr[0].placement)
-            let _ = cr[0].dock.toggle_section(tid.clone(), state.child_run_kind_key(kind))
+            let _ = cr[0].dock.toggle_section(tid, state.child_run_kind_key(kind))
             cr_sync_sections(mut cr[0], tid, pl)
         }
         .ToggleDisclosure { kind } => {
             let cr = s.child_runs.view_of_mut()
             let tid = cr[0].thread.clone(); let pl = cr_placement(cr[0].placement)
-            let _ = cr[0].dock.toggle_disclosure(tid.clone(), state.child_run_kind_key(kind))
+            let _ = cr[0].dock.toggle_disclosure(tid, state.child_run_kind_key(kind))
             cr_sync_sections(mut cr[0], tid, pl)
         }
         .RetryViewer => {

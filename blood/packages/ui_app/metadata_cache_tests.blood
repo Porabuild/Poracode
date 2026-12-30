@@ -127,3 +127,39 @@ test "metadata cache outbox stays zero-alloc when idle and drains write, delete,
         assert std.perf.heap_allocs() == before
     }
 }
+
+test "metadata cache preserves purged hosts while dropping an outbox prefix" {
+    let h = provide { std.sys.Host } { mcache_test_harness(.Browser)? }
+    let old_host = h.model.composer.host.clone()
+    let old_scope = state.MetadataOpsScope { host: old_host.clone(), name: "poracode-app-v2" }
+    let keep_one = state.MetadataOpsScope { host: "other-host", name: "poracode-app-v2" }
+    let keep_two = state.MetadataOpsScope { host: "other-host", name: "poracode-thread-todo-dock-v1" }
+    {
+        let cache = h.model.metadata_cache.view_of_mut()
+        let _ = state.metadata_ops_cache_write(mut cache[0], old_scope, mcache_test_snapshot("old"), 1u64)
+        let _ = state.metadata_ops_cache_write(mut cache[0], keep_one, mcache_test_snapshot("one"), 2u64)
+        let _ = state.metadata_ops_cache_write(mut cache[0], keep_two, mcache_test_snapshot("two"), 3u64)
+        state.metadata_ops_cache_pump_ready(mut cache[0])
+        assert state.metadata_ops_cache_outbox(cache[0]).len() == 3u64
+    }
+    h.model.connection.host_id = "other-host"
+    h.model.reconcile()
+    {
+        let cache = h.model.metadata_cache.view_of_mut()
+        let purged = state.metadata_ops_cache_purged_hosts(cache[0])
+        let effects = state.metadata_ops_cache_outbox(cache[0])
+        assert purged.len() == 1u64 && purged[0] == old_host
+        assert effects.len() == 2u64
+        let second_id = effects[1].id
+        state.metadata_ops_cache_drop_outbox_prefix(mut cache[0], 1u64)
+        assert state.metadata_ops_cache_purged_hosts(cache[0]).len() == 1u64
+        let remaining = state.metadata_ops_cache_outbox(cache[0])
+        assert remaining.len() == 1u64 && remaining[0].id == second_id
+        state.metadata_ops_cache_clear_purged_hosts(mut cache[0])
+        assert state.metadata_ops_cache_purged_hosts(cache[0]).is_empty()
+        assert state.metadata_ops_cache_outbox(cache[0]).len() == 1u64
+        state.metadata_ops_cache_drop_outbox_prefix(mut cache[0], 99u64)
+        assert state.metadata_ops_cache_outbox(cache[0]).is_empty()
+        assert !state.metadata_ops_cache_has_outbox(cache[0])
+    }
+}

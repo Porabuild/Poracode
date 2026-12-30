@@ -309,6 +309,8 @@ pub fn PrViewedSync.take_error(mut s: PrViewedSync) -> str {
     std.mem.replace(mut s.error, "")
 }
 
+pub fn PrViewedSync.has_pending(s: PrViewedSync) -> bool { s.job.is_some() }
+
 /// Cancel the consumer and release its pending receipt. A queued write is not
 /// retracted, so leaving the surface never cancels a host write.
 pub fn PrViewedSync.dispose(mut s: PrViewedSync, mut c: Connection) {

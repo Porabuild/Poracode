@@ -4677,7 +4677,7 @@
     }
   },
   "row-window-virtualrowlayout-1": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/row_window_virtual_rows.blood"],
     "checks": [
@@ -10412,7 +10412,8 @@
     ],
     "checks": [
       "packages/ui_app/git_prefs_tests.blood#the saved review command chooses the full page or toggles the existing review panel",
-      "packages/ui_app/git_prefs_tests.blood#Git review follows the registered Mac and PC chords, active project and saved device mode"
+      "packages/ui_app/git_prefs_tests.blood#Git review follows the registered Mac and PC chords, active project and saved device mode",
+      "tests/scoped-settings-browser.test.mjs#Git device defaults"
     ]
   },
   "commit-message-control": {
@@ -10428,7 +10429,8 @@
     "checks": [
       "packages/ui_app/commit_panel_tests.blood#the dock, drawer and compact Git page share the commit field, centered lock action and generator",
       "packages/ui_app/commit_panel_tests.blood#message generation is host-declared, scope checked and revalidated before dispatch",
-      "packages/ui_app/commit_panel_tests.blood#desktop commit accepts multiline text and one keyboard submission while preserving the original draft on failure"
+      "packages/ui_app/commit_panel_tests.blood#desktop commit accepts multiline text and one keyboard submission while preserving the original draft on failure",
+      "tests/repository-browser.test.mjs#the commit field stays editable"
     ]
   },
   "terminal-font-lifecycle": {
@@ -12939,7 +12941,7 @@
     }
   },
   "client-quick-draft-1288": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/quick_draft_model.blood",
@@ -13774,7 +13776,7 @@
     }
   },
   "client-login-session-376": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/login_session_agent.blood",
@@ -13806,7 +13808,7 @@
     }
   },
   "client-login-session-406": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/login_session_agent.blood",
@@ -17863,7 +17865,7 @@
     }
   },
   "chat-window-toolCallWindowShift-3-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/chat_window_shift.blood"],
     "checks": [
@@ -18770,7 +18772,7 @@
     }
   },
   "prose-policy-ItemMarkdown-22-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/prose_policy_markdown.blood"],
     "checks": [
@@ -18787,7 +18789,7 @@
     }
   },
   "prose-policy-ItemMarkdown-23-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/prose_policy_markdown.blood"],
     "checks": [
@@ -18807,7 +18809,7 @@
     }
   },
   "prose-policy-languageDetect-24-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/prose_policy_language.blood"],
     "checks": [
@@ -19159,7 +19161,7 @@
     }
   },
   "command-search-agentDiscoveryGroups-1-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/command_search_discovery.blood"],
     "checks": [
@@ -23274,7 +23276,7 @@
     }
   },
   "handoff-outcome-handoffTranscript-2-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/protocol/handoff_outcome_transcript.blood"],
     "checks": [
@@ -23318,7 +23320,7 @@
     }
   },
   "handoff-outcome-threadCommandOutcomeActions-4-integration": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/handoff_outcome_command.blood",
@@ -23374,7 +23376,7 @@
     }
   },
   "handoff-outcome-threadRuntimeActions-6-integration": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/handoff_outcome_input.blood",
@@ -30606,7 +30608,7 @@
     ]
   },
   "thread-transfer-upload-partial": {
-    "complete": true,
+    "complete": false,
     "features": ["http:thread-transfer-upload"],
     "implementation": [
       "packages/transport_native/http.blood",

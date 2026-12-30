@@ -257,6 +257,22 @@ pub fn metadata_ops_cache_clear_outbox(mut cache: MetadataOpsCache) {
     cache.purged_hosts.clear()
 }
 
+/// Clear buffered host purges after the adapter accepts them.
+pub fn metadata_ops_cache_clear_purged_hosts(mut cache: MetadataOpsCache) {
+    cache.purged_hosts.clear()
+}
+
+/// Drop the first `count` buffered outbox effects without touching `purged_hosts`.
+pub fn metadata_ops_cache_drop_outbox_prefix(mut cache: MetadataOpsCache, count: u64) {
+    if count >= cache.outbox.len() {
+        cache.outbox.clear()
+        return
+    }
+    for _i in 0..count {
+        let _ = cache.outbox.try_remove(0)
+    }
+}
+
 pub fn metadata_ops_cache_stats(cache: MetadataOpsCache) -> MetadataOpsCacheStats {
     let memory = 0u64
     let queued = 0u64

@@ -128,6 +128,8 @@ pub struct HandoffOutcomeInput {
 
 pub fn HandoffOutcomeInput.new() -> HandoffOutcomeInput { HandoffOutcomeInput {} }
 
+pub fn HandoffOutcomeInput.checkpoint_pending(input: HandoffOutcomeInput) -> bool { input.checkpoint_token != 0 }
+
 pub fn handoff_outcome_input_take_effects(mut input: HandoffOutcomeInput) -> HandoffOutcomeInputEffects {
     std.mem.replace(mut input.effects, HandoffOutcomeInputEffects {})
 }

@@ -50,6 +50,7 @@ pub fn PullRequests.select_key(mut p: PullRequests, mut c: Connection, key: str,
     p.editing_body = false
     p.review_open = false
     p.comment_draft = ""
+    p.review_body = ""
     p.merge_method = ""
     p.merge_bypass = false
     p.merge_enqueue = false
@@ -146,6 +147,8 @@ pub fn PullRequests.deselect(mut p: PullRequests, mut c: Connection) {
     p.editing_title = false
     p.editing_body = false
     p.review_open = false
+    p.comment_draft = ""
+    p.review_body = ""
     p.revision += 1
 }
 

@@ -344,6 +344,8 @@ pub fn PrGuide.poll_active(s: PrGuide) -> bool {
         protocol.PrActionsGuideSurface { disabled: s.disabled, read_only: s.read_only })
 }
 
+pub fn PrGuide.has_pending(s: PrGuide) -> bool { s.pending.is_some() }
+
 /// Leave the surface: stop consuming replies but let a started host write
 /// finish on its source.
 pub fn PrGuide.dispose(mut s: PrGuide, mut c: Connection) {

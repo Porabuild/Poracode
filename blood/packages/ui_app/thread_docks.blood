@@ -43,7 +43,7 @@ pub enum ToolRailAction {
 pub fn Model.update_thread_docks(mut s: Model) {
     let now = if s.connection.wall_ms > 0 { s.connection.wall_ms.to_u64() } else { s.connection.clock() }
     let active = if s.page == .Conversation && !s.quick_drawing { s.connection.timeline.thread.clone() } else { "" }
-    s.thread_docks.update(mut s.connection, s.prefs, active.clone(), now)
+    s.thread_docks.update(mut s.connection, s.prefs, active, now)
     s.child_runs_sync_thread(active, now)
     if !s.thread_docks.panel.is_empty() && (s.page != .Conversation || s.quick_drawing) {
         s.close_thread_tool_panel()
@@ -152,6 +152,9 @@ pub fn Model.cancel_dock_usage(mut s: Model) {
 pub fn Model.close_thread_tool_panel(mut s: Model) {
     s.cancel_dock_usage()
     s.thread_docks.close_panel()
+    if s.mobile_pages.page != .Subagent {
+        s.child_runs_close_viewer()
+    }
     s.reconcile_vision()
 }
 

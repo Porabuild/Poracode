@@ -56,63 +56,58 @@ fn pullreq_checks(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,checks:Vec<proto
     let stats=protocol.summarize_checks(checks.view_of())
     let summary=s.catalog.text("{passed} of {0} passed").to_owned()
         .replace("{passed}","${stats.passed}").replace("{0}","${stats.total}")
-    if !eta_shown {
-        v.col("checks",ui.Box {gap:8.0}) {mut v=>
-            v.row("heading",ui.Box {align:.Center,gap:6.0}) {mut v=>
-                hero.text(mut v,"label",s.catalog.text("Checks"),t,hero.Text {size:12.0,face:ui.FACE_SEMIBOLD,width:.Fill})
-                hero.text(mut v,"summary",summary,t,hero.Text {size:11.0,muted:true})
-                if has_active {
-                    action(mut v,"eta",s.catalog.text("Estimate completion"),s.catalog.text("ETA"),t,ActionStyle {
-                        height:20.0,size:11.0,inset:4.0,muted:true
-                    },.PrFlow(.SyncChecksEta))
-                }
-            }
-            for i in 0..s.pullreq.view().visible_check_count() {check_item(s,mut v,t,checks[i],i)}
-            if checks.len()>5 {
-                let more=checks_more(s,checks.len()-5)
-                action(mut v,"expand",more,more,t,ActionStyle {
-                    height:24.0,size:11.0,muted:true,inset:0.0,toggle:.Some(s.pullreq.view().checks_expanded)
-                },.PullRequests(.ExpandChecks))
-            }
+    let vm: Option<state.PrFlowChecksViewModel> = if eta_shown {
+        .Some(pf.checks_eta.view(checks,s.pullreq.view().check_time,s.catalog.locale))
+    } else {.None}
+    let head_counts=if vm is .Some(model) && !model.header_counts.is_empty() {model.header_counts} else {summary}
+    let bar_tint=if vm is .Some(model) {
+        match model.summary.tone {
+            "success"=>t.success
+            "danger"=>t.danger
+            "warning"=>t.warning
+            _=>t.accent
         }
-        return
-    }
-    let vm=pf.checks_eta.view(checks.clone(),s.pullreq.view().check_time,s.catalog.locale)
-    let ratio=std.f32.clamp(vm.progress_ratio.to_f32(),0.0,1.0)
-    let bar_tint=match vm.summary.tone {
-        "success"=>t.success
-        "danger"=>t.danger
-        "warning"=>t.warning
-        _=>t.accent
-    }
-    let head_counts=if !vm.header_counts.is_empty() {vm.header_counts.clone()} else {summary}
+    } else {t.accent}
+    let total=if vm is .Some(model) {model.sorted.len()} else {checks.len()}
+    let visible=std.num.min(total,s.pullreq.view().visible_check_count())
     let bar_w=std.f32.max(80.0,std.f32.min(v.width()-48.0,248.0))
     v.col("checks",ui.Box {gap:8.0}) {mut v=>
         v.row("heading",ui.Box {align:.Center,gap:6.0}) {mut v=>
             hero.text(mut v,"label",s.catalog.text("Checks"),t,hero.Text {size:12.0,face:ui.FACE_SEMIBOLD,width:.Fill})
             hero.text(mut v,"summary",head_counts,t,hero.Text {size:11.0,muted:true})
-            if !vm.percent_text.is_empty() {
-                hero.text(mut v,"percent",vm.percent_text,t,hero.Text {size:11.0,color:.Some(bar_tint),face:ui.FACE_MEDIUM})
+            if vm is .Some(model) {
+                if !model.percent_text.is_empty() {
+                    hero.text(mut v,"percent",model.percent_text,t,hero.Text {size:11.0,color:.Some(bar_tint),face:ui.FACE_MEDIUM})
+                }
+            } else if has_active {
+                action(mut v,"eta",s.catalog.text("Estimate completion"),s.catalog.text("ETA"),t,ActionStyle {
+                    height:20.0,size:11.0,inset:4.0,muted:true
+                },.PrFlow(.SyncChecksEta))
             }
         }
-        if !vm.trigger_label.is_empty() {
-            hero.text(mut v,"trigger",vm.trigger_label,t,hero.Text {size:11.0,muted:true,width:.Fill})
+        if vm is .Some(model) {
+            if !model.trigger_label.is_empty() {
+                hero.text(mut v,"trigger",model.trigger_label,t,hero.Text {size:11.0,muted:true,width:.Fill})
+            }
+            let ratio=std.f32.clamp(model.progress_ratio.to_f32(),0.0,1.0)
+            hero.progress_bar(mut v,"bar","",.Some(ratio),hero.theme.Theme {accent:bar_tint,default:t.separator,..t},
+                hero.Progress {width:bar_w,height:4.0,show_value:false})
+            if model.show_estimate_line && !model.estimate_line.is_empty() {
+                hero.text(mut v,"eta-line",model.estimate_line,t,hero.Text {
+                    size:11.0,width:.Fill,color:.Some(if model.overdue {t.warning} else {t.muted})
+                })
+            } else if pf.checks_eta.loading_runs {
+                hero.text(mut v,"eta-loading",s.catalog.text("Estimating…"),t,hero.Text {size:11.0,muted:true,width:.Fill})
+            } else if !pf.checks_eta.last_error.is_empty() {
+                hero.text(mut v,"eta-error",pf.checks_eta.last_error,t,hero.Text {size:11.0,color:.Some(t.warning),width:.Fill})
+            }
         }
-        hero.progress_bar(mut v,"bar","",.Some(ratio),hero.theme.Theme {accent:bar_tint,default:t.separator,..t},
-            hero.Progress {width:bar_w,height:4.0,show_value:false})
-        if vm.show_estimate_line && !vm.estimate_line.is_empty() {
-            hero.text(mut v,"eta-line",vm.estimate_line,t,hero.Text {
-                size:11.0,width:.Fill,color:.Some(if vm.overdue {t.warning} else {t.muted})
-            })
-        } else if pf.checks_eta.loading_runs {
-            hero.text(mut v,"eta-loading",s.catalog.text("Estimating…"),t,hero.Text {size:11.0,muted:true,width:.Fill})
-        } else if !pf.checks_eta.last_error.is_empty() {
-            hero.text(mut v,"eta-error",pf.checks_eta.last_error,t,hero.Text {size:11.0,color:.Some(t.warning),width:.Fill})
+        for i in 0..visible {
+            let item=if vm is .Some(model) {model.sorted[i]} else {checks[i]}
+            check_item(s,mut v,t,item,i)
         }
-        let visible=std.num.min(vm.sorted.len(),s.pullreq.view().visible_check_count())
-        for i in 0..visible {check_item(s,mut v,t,vm.sorted[i],i)}
-        if vm.sorted.len()>5 {
-            let more=checks_more(s,vm.sorted.len()-5)
+        if total>5 {
+            let more=checks_more(s,total-5)
             action(mut v,"expand",more,more,t,ActionStyle {
                 height:24.0,size:11.0,muted:true,inset:0.0,toggle:.Some(s.pullreq.view().checks_expanded)
             },.PullRequests(.ExpandChecks))

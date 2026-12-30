@@ -5,6 +5,7 @@ namespace ui_app
 pub enum EditMenuEvent {
     Open { input: protocol.EditContextInput }
     Choose { id: str }
+    Move { step: MenuMove }
     Close
 }
 
@@ -91,6 +92,31 @@ priv struct EditMenuPair {
     second: str
 }
 
+priv fn Model.edit_menu_drain_toasts(mut s: Model) {
+    let toasts: Vec<str> = []
+    {
+        let sess = s.edit_menu.view_of_mut()
+        let notices = state.edit_actions_take_notices(mut sess[0])
+        for notice in notices {
+            if !notice.text.is_empty() { toasts.push(notice.text.clone()) }
+        }
+        let keep: Vec<state.EditActionEffect> = []
+        let taken = state.edit_actions_take_effects(mut sess[0])
+        for effect in move taken {
+            match move effect {
+                .ToastDanger { message } => {
+                    if !message.is_empty() { toasts.push(move message) }
+                }
+                other => keep.push(move other)
+            }
+        }
+        sess[0].effects = move keep
+    }
+    for message in toasts {
+        s.command_feedback = s.catalog.text(message).to_owned()
+    }
+}
+
 /// Routes app-owned effects to live Model owners while leaving DOM, clipboard
 /// reads, and system-browser opens in `s.edit_menu.effects` for the active shell.
 pub fn Model.edit_menu_route_effects(mut s: Model, mut cmds: ui.Cmds<Msg>) {
@@ -99,14 +125,9 @@ pub fn Model.edit_menu_route_effects(mut s: Model, mut cmds: ui.Cmds<Msg>) {
     let focus_threads: Vec<str> = []
     let review_items: Vec<EditMenuPair> = []
     let clipboard_writes: Vec<str> = []
-    let toast_messages: Vec<str> = []
     let browser = s.surface == .Browser
     {
         let sess = s.edit_menu.view_of_mut()
-        let notices = state.edit_actions_take_notices(mut sess[0])
-        for notice in notices {
-            if !notice.text.is_empty() { toast_messages.push(notice.text.clone()) }
-        }
         let effects = state.edit_actions_take_effects(mut sess[0])
         let deferred: Vec<state.EditActionEffect> = []
         for effect in move effects {
@@ -130,9 +151,6 @@ pub fn Model.edit_menu_route_effects(mut s: Model, mut cmds: ui.Cmds<Msg>) {
                     } else {
                         clipboard_writes.push(text)
                     }
-                }
-                .ToastDanger { message } => {
-                    if !message.is_empty() { toast_messages.push(message) }
                 }
                 other => {
                     deferred.push(move other)
@@ -158,9 +176,7 @@ pub fn Model.edit_menu_route_effects(mut s: Model, mut cmds: ui.Cmds<Msg>) {
     for text in clipboard_writes {
         s.selection.offer("edit-menu", .None, text.clone())
     }
-    for message in toast_messages {
-        s.command_feedback = s.catalog.text(message).to_owned()
-    }
+    s.edit_menu_drain_toasts()
     for req in side_requests {
         let error = ""
         if s.connection.timeline.thread != req.thread_id ||
@@ -175,30 +191,40 @@ pub fn Model.edit_menu_route_effects(mut s: Model, mut cmds: ui.Cmds<Msg>) {
                 s.command_feedback = before
             }
         }
-        let side_toasts: Vec<str> = []
         {
             let sess = s.edit_menu.view_of_mut()
             let _ = state.edit_actions_complete_host(mut sess[0], req.ticket, error)
-            let notices = state.edit_actions_take_notices(mut sess[0])
-            let keep: Vec<state.EditActionEffect> = []
-            let taken = state.edit_actions_take_effects(mut sess[0])
-            for effect in move taken {
-                match move effect {
-                    .ToastDanger { message } => {
-                        if !message.is_empty() { side_toasts.push(move message) }
-                    }
-                    other => keep.push(move other)
-                }
-            }
-            for notice in notices {
-                if !notice.text.is_empty() { side_toasts.push(notice.text.clone()) }
-            }
-            sess[0].effects = move keep
         }
-        for message in side_toasts {
-            s.command_feedback = s.catalog.text(message).to_owned()
-        }
+        s.edit_menu_drain_toasts()
     }
+}
+
+priv fn edit_menu_panel() -> ui.Id {
+    ui.Id.root().child("surface").child("edit-context-menu").child("place").child("panel").child("items")
+}
+
+priv fn edit_menu_step(items: Vec<state.EditActionsMenuItem>, at: Option<u64>, step: MenuMove) -> Option<str> {
+    let usable: Vec<u64> = []
+    for i in 0..items.len() {
+        if !items[i].separator && items[i].enabled { usable.push(i) }
+    }
+    if usable.is_empty() { return .None }
+    let place: Option<u64> = if at is .Some(index) { usable.find_index { i => i == index } } else { .None }
+    let last = usable.len() - 1
+    let next = match step {
+        .First => 0u64
+        .Last => last
+        .Previous => if place is .Some(p) && p > 0 { p - 1 } else { last }
+        _ => if place is .Some(p) && p < last { p + 1 } else { 0u64 }
+    }
+    .Some(items[usable[next]].id.clone())
+}
+
+fn Model.edit_menu_first_focus(s: Model) -> Option<ui.Id> {
+    let .Some(req) = s.edit_menu.view().request else { return .None }
+    let items = state.edit_actions_menu_items(req.entries, s.platform, s.keys.file, s.catalog)
+    let first = edit_menu_step(items, .None, .First)?
+    .Some(edit_menu_panel().child(first).child("row").child("action"))
 }
 
 /// Runs one action against the live owner-bound edit menu session and closes the
@@ -221,8 +247,24 @@ pub fn Model.edit_menu_run(mut s: Model, action_id: str, mut cmds: ui.Cmds<Msg>)
 
 pub fn Model.edit_menu_event(mut s: Model, event: EditMenuEvent, mut cmds: ui.Cmds<Msg>) {
     match event {
-        .Open { input } => { let _ = s.open_edit_menu(input.clone()) }
+        .Open { input } => {
+            if s.open_edit_menu(input.clone()) {
+                if s.edit_menu_first_focus() is .Some(first) { cmds.focus(first) }
+            }
+        }
         .Choose { id } => { let _ = s.edit_menu_run(id, mut cmds) }
+        .Move { step } => {
+            if !s.edit_menu_open() { return }
+            let items = {
+                let .Some(req) = s.edit_menu.view().request else { return }
+                state.edit_actions_menu_items(req.entries, s.platform, s.keys.file, s.catalog)
+            }
+            let panel = edit_menu_panel()
+            let at = items.find_index { item => !item.separator && panel.child(item.id).child("row").child("action") == s.keys.focus }
+            if edit_menu_step(items, at, step) is .Some(id) {
+                cmds.focus(panel.child(id).child("row").child("action"))
+            }
+        }
         .Close => s.close_edit_menu()
     }
 }
@@ -269,6 +311,10 @@ priv fn edit_menu_list(
     let t = menu_choice_theme(s, page, phone)
     let base = menu_row_style(s, phone)
     v.scroll("items", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.key(.Down, ui.Mods {}, .EditMenu(.Move { step: .Next }))
+        v.key(.Up, ui.Mods {}, .EditMenu(.Move { step: .Previous }))
+        v.key(.Home, ui.Mods {}, .EditMenu(.Move { step: .First }))
+        v.key(.End, ui.Mods {}, .EditMenu(.Move { step: .Last }))
         for i in 0..items.len() {
             let item = items[i]
             if item.separator {
@@ -324,7 +370,7 @@ pub fn edit_menu(s: Model, mut v: ui.View<Msg>) {
             compact_sheet_insets(m) + edit_menu_height(items, row.height, m.sheet_row_gap) + m.sheet_list_after,
             most,
         )
-        compact_layer(s, mut v, "edit-context-menu", s.catalog.text("Edit actions").to_owned(), t,
+        compact_layer(s, mut v, "edit-context-menu", s.catalog.text("Actions").to_owned(), t,
             hero.Panel { height, padding: 0.0, gap: 0.0 }, true, Msg.EditMenu(.Close)) { mut v =>
             edit_menu_list(s, mut v, items, true)
         }

@@ -124,6 +124,7 @@ priv fn same_snapshot(a:std.sys.Stat,b:std.sys.Stat) -> bool {
 }
 
 priv fn read_file(store:std.sync.Mutex<LocalFiles>,part:protocol.UploadRange) -> Option<Vec<u8>> needs {std.sys.Fs} {
+    if part.transfer {return .None}
     if part.offset>=part.total || part.count==0 || part.count>protocol.ATTACHMENT_LIMIT ||
         part.count>part.total-part.offset {return .None}
     store.with {mut files=>

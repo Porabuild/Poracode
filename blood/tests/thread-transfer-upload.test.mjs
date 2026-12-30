@@ -1,19 +1,24 @@
 import assert from "node:assert/strict";
-import { readdirSync } from "node:fs";
+import { registerHooks } from "node:module";
 import test from "node:test";
 
-import { selectedFiles } from "../packages/app_web/browser/files.js";
-
-const assetsRoot = new URL("../../dist/web-blood/assets/", import.meta.url);
-const assetDir = readdirSync(assetsRoot).find((name) => {
-  try {
-    return readdirSync(new URL(`${name}/`, assetsRoot)).includes("transport.js");
-  } catch {
-    return false;
-  }
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (
+      specifier === "./voice-audio.js" &&
+      context.parentURL?.endsWith("/blood/packages/app_web/browser/dictation.js")
+    ) {
+      return {
+        url: "data:text/javascript,export function prepareVoiceAudio() { throw new Error('unused'); }",
+        shortCircuit: true,
+      };
+    }
+    return nextResolve(specifier, context);
+  },
 });
-assert.ok(assetDir, "expected built dist/web-blood/assets/<hash>/transport.js");
-const { transport } = await import(new URL(`${assetDir}/transport.js`, assetsRoot).href);
+
+import { selectedFiles } from "../packages/app_web/browser/files.js";
+const { transport } = await import("../packages/app_web/browser/transport.js");
 
 const TRANSFER_ID = "transfer-01";
 const SHA256 = "a".repeat(64);

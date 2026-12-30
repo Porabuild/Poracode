@@ -270,7 +270,7 @@ def frame_source(raw):
     src = raw.decode("utf8")
     first = src[src.index("priv struct State {"):src.index("priv fn font_set_lines")]
     first = first.replace("    reduced: bool = false\n", "")
-    first = first.replace("    model: Model", '    model: ui_app.Model\n    outgoing: str = ""\n    device_patch: str = ""')
+    first = first.replace("    model: Model", '    model: ui_app.Model\n    outgoing: str = ""\n    device_patch: str = ""\n    edit_menu_outgoing: str = ""\n    metadata_cache_outgoing: str = ""')
     frame = src[src.index("priv fn web_has_active_modal_dialog"):src.index("/// Open an independent gallery surface")]
     if frame.count("InterText {}") != 1:
         raise ValueError("Expected a single scene step in the frame adapter")

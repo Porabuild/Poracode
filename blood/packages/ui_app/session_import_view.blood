@@ -5,11 +5,16 @@ namespace ui_app
 
 priv fn session_import_notice_text(s: Model, notice: state.SessionImportNotice) -> str {
     if !notice.msgid.is_empty() {
-        let text = s.catalog.text(notice.msgid).to_owned()
         if notice.msgid == protocol.SESSION_IMPORT_MSG_IMPORTED_ONE ||
             notice.msgid == protocol.SESSION_IMPORT_MSG_IMPORTED_MANY {
-            return text.replace("#", "${notice.count}")
+            return state.plural_text(s.catalog,
+                "{imported, plural, one {Imported # session.} other {Imported # sessions.}}", notice.count)
         }
+        if notice.msgid == protocol.SESSION_IMPORT_MSG_PERMISSION_DENIED ||
+            notice.msgid == protocol.SESSION_IMPORT_MSG_CONNECTION_CHANGED {
+            return notice.msgid.clone()
+        }
+        let text = s.catalog.text(notice.msgid).to_owned()
         if notice.msgid == protocol.SESSION_IMPORT_MSG_UPDATE_HOST {
             return text.replace("{host}", notice.arg)
         }
@@ -18,7 +23,7 @@ priv fn session_import_notice_text(s: Model, notice: state.SessionImportNotice) 
         }
         return move text
     }
-    if !notice.message.is_empty() { return s.catalog.text(notice.message).to_owned() }
+    if !notice.message.is_empty() { return notice.message.clone() }
     ""
 }
 
@@ -177,7 +182,12 @@ priv fn session_import_action_bar(
                 hero.Button { variant: .Ghost, size: .Sm, disabled: view.clear_selection_disabled },
                 .SessionImport(.ClearSelected))
         }
-        app_button(s, mut v, "import", s.catalog.text(view.import_label), t,
+        let import_label = if view.selected_count > 0u64 {
+            state.plural_text(s.catalog, "{0, plural, one {Import # session} other {Import # sessions}}", view.selected_count)
+        } else {
+            s.catalog.text(protocol.SESSION_IMPORT_LABEL_IMPORT).to_owned()
+        }
+        app_button(s, mut v, "import", import_label, t,
             hero.Button {
                 variant: .Primary, size: .Sm,
                 disabled: !view.import_enabled, pending: view.busy
@@ -304,9 +314,44 @@ pub fn session_import_content(s: Model, mut v: ui.View<Msg>, width: f32) {
         }
         if !si.actions.uncertain.is_empty() && !view.busy {
             v.row("uncertain", ui.Box { w: .Fill, justify: .End }) { mut v =>
-                app_button(s, mut v, "clear-uncertain", s.catalog.text("Clear retry state"), t,
+                app_button(s, mut v, "clear-uncertain", s.catalog.text("Clear"), t,
                     hero.Button { variant: .Ghost, size: .Sm }, .SessionImport(.ClearUncertain))
             }
+        }
+    }
+}
+
+priv fn session_import_picker_row(
+    mut v: ui.View<Msg>,
+    index: u64,
+    name: str,
+    label: str,
+    active: bool,
+    phone: bool,
+    t: hero.theme.Theme,
+    move msg: Msg,
+) {
+    v.col_ix(index, ui.Box {}) { mut v =>
+        action(mut v, "pick", name, label, t, ActionStyle {
+            active, height: if phone { 48.0 } else { 34.0 }, size: 14.0,
+            trailing: if active { .Some(.Check) } else { .None }
+        }, move msg)
+    }
+}
+
+priv fn session_import_picker_modal(
+    s: Model,
+    mut v: ui.View<Msg>,
+    key: str,
+    title: view str,
+    width: f32,
+    max_h: f32,
+    t: hero.theme.Theme,
+    body: (mut ui.View<Msg>) -> (),
+) {
+    modal(s, mut v, key, title, t, hero.Panel { width }, .SessionImport(.ClosePicker)) { mut v =>
+        v.scroll("choices", ui.Box { max_h: max_h, gap: 4.0 }) { mut v =>
+            body(mut v)
         }
     }
 }
@@ -320,57 +365,36 @@ pub fn session_import_modals(s: Model, mut v: ui.View<Msg>) {
     let max_h = std.f32.max(64.0, v.height() - 132.0)
     match si.picker {
         .Agent => {
-            modal(s, mut v, "session-import-agent",
-                s.catalog.text(protocol.SESSION_IMPORT_LABEL_AGENT), t,
-                hero.Panel { width: 360.0 }, .SessionImport(.ClosePicker)) { mut v =>
-                v.scroll("choices", ui.Box { max_h: max_h, gap: 4.0 }) { mut v =>
-                    for i in 0..view.agent_options.len() {
-                        let opt = view.agent_options[i]
-                        let active = view.filters.agent_kind == opt.id
-                        v.col_ix(i, ui.Box {}) { mut v =>
-                            action(mut v, "pick", opt.label, opt.label, t, ActionStyle {
-                                active, height: if phone { 48.0 } else { 34.0 }, size: 14.0,
-                                trailing: if active { .Some(.Check) } else { .None }
-                            }, .SessionImport(.SetAgent { value: opt.id.clone() }))
-                        }
-                    }
+            session_import_picker_modal(s, mut v, "session-import-agent",
+                s.catalog.text(protocol.SESSION_IMPORT_LABEL_AGENT), 360.0, max_h, t) { mut v =>
+                for i in 0..view.agent_options.len() {
+                    let opt = view.agent_options[i]
+                    session_import_picker_row(mut v, i, opt.label, opt.label,
+                        view.filters.agent_kind == opt.id, phone, t,
+                        .SessionImport(.SetAgent { value: opt.id.clone() }))
                 }
             }
         }
         .Folder => {
-            modal(s, mut v, "session-import-folder",
-                s.catalog.text(protocol.SESSION_IMPORT_LABEL_FOLDER), t,
-                hero.Panel { width: 420.0 }, .SessionImport(.ClosePicker)) { mut v =>
-                v.scroll("choices", ui.Box { max_h: max_h, gap: 4.0 }) { mut v =>
-                    for i in 0..view.folder_options.len() {
-                        let opt = view.folder_options[i]
-                        let active = view.filters.folder == opt.id
-                        let value = if opt.detail.is_empty() { opt.label.clone() } else { opt.detail.clone() }
-                        v.col_ix(i, ui.Box {}) { mut v =>
-                            action(mut v, "pick", value, opt.label, t, ActionStyle {
-                                active, height: if phone { 48.0 } else { 34.0 }, size: 14.0,
-                                trailing: if active { .Some(.Check) } else { .None }
-                            }, .SessionImport(.SetFolder { value: opt.id.clone() }))
-                        }
-                    }
+            session_import_picker_modal(s, mut v, "session-import-folder",
+                s.catalog.text(protocol.SESSION_IMPORT_LABEL_FOLDER), 420.0, max_h, t) { mut v =>
+                for i in 0..view.folder_options.len() {
+                    let opt = view.folder_options[i]
+                    let value = if opt.detail.is_empty() { opt.label.clone() } else { opt.detail.clone() }
+                    session_import_picker_row(mut v, i, value, opt.label,
+                        view.filters.folder == opt.id, phone, t,
+                        .SessionImport(.SetFolder { value: opt.id.clone() }))
                 }
             }
         }
         .Project => {
-            modal(s, mut v, "session-import-project",
-                s.catalog.text(protocol.SESSION_IMPORT_LABEL_FALLBACK_PROJECT), t,
-                hero.Panel { width: 420.0 }, .SessionImport(.ClosePicker)) { mut v =>
-                v.scroll("choices", ui.Box { max_h: max_h, gap: 4.0 }) { mut v =>
-                    for i in 0..view.projects.len() {
-                        let proj = view.projects[i]
-                        let active = view.effective_project_id == proj.id
-                        v.col_ix(i, ui.Box {}) { mut v =>
-                            action(mut v, "pick", proj.name, proj.name, t, ActionStyle {
-                                active, height: if phone { 48.0 } else { 34.0 }, size: 14.0,
-                                trailing: if active { .Some(.Check) } else { .None }
-                            }, .SessionImport(.SetProject { id: proj.id.clone() }))
-                        }
-                    }
+            session_import_picker_modal(s, mut v, "session-import-project",
+                s.catalog.text(protocol.SESSION_IMPORT_LABEL_FALLBACK_PROJECT), 420.0, max_h, t) { mut v =>
+                for i in 0..view.projects.len() {
+                    let proj = view.projects[i]
+                    session_import_picker_row(mut v, i, proj.name, proj.name,
+                        view.effective_project_id == proj.id, phone, t,
+                        .SessionImport(.SetProject { id: proj.id.clone() }))
                 }
             }
         }

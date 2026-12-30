@@ -96,8 +96,12 @@ priv fn tt_ui_agents(kind: str, model: str) -> str {
     "{\"windows\":[{\"kind\":\"$kind\",\"label\":\"Fixture agent\",\"installed\":true,\"authState\":\"authenticated\",\"capabilities\":$caps}],\"wsl\":[],\"updatedAt\":\"2026-01-01T00:00:00.000Z\"}"
 }
 
+priv fn tt_ui_export_id(transfer_id: str, total: u64, sha: str) -> str {
+    "{\"kind\":\"export\",\"transferId\":\"$transfer_id\",\"byteLength\":$total,\"sha256\":\"$sha\",\"summary\":{\"itemCount\":1,\"turnCount\":1,\"attachmentCount\":0,\"git\":null}}"
+}
+
 priv fn tt_ui_export(total: u64, sha: str) -> str {
-    "{\"kind\":\"export\",\"transferId\":\"transfer-ui-01\",\"byteLength\":$total,\"sha256\":\"$sha\",\"summary\":{\"itemCount\":1,\"turnCount\":1,\"attachmentCount\":0,\"git\":null}}"
+    tt_ui_export_id("transfer-ui-01", total, sha)
 }
 
 priv fn tt_ui_read(offset: u64, text: str) -> str {
@@ -243,7 +247,7 @@ test "thread transfer preview, precheck, move, upload lease, adopt, continue and
     model.thread_transfer_action(.StartRecovery {
         destination_project_id: "remote:mac:project:app", target_project_id: "app",
         source_thread_id: "t-gui", transfer_id: "transfer-ui-01", target_thread_id: "moved-1",
-        source_host_id: "source-host", reconcile: true, action: "move", has_ids: true
+        source_host_id: "source-host", reconcile: true, recovery_action: "move", has_ids: true
     }, mut cmds)
     assert model.thread_transfer.view().recovery.stage == .Reading
     let .Some(cancelled_history) = tt_ui_take_target(mut model) else { assert false; return }
@@ -256,7 +260,7 @@ test "thread transfer preview, precheck, move, upload lease, adopt, continue and
     model.thread_transfer_action(.StartRecovery {
         destination_project_id: "remote:mac:project:app", target_project_id: "app",
         source_thread_id: "t-gui", transfer_id: "transfer-ui-01", target_thread_id: "moved-1",
-        source_host_id: "source-host", reconcile: true, action: "move", has_ids: true
+        source_host_id: "source-host", reconcile: true, recovery_action: "move", has_ids: true
     }, mut cmds)
     let .Some(history) = tt_ui_take_target(mut model) else { assert false; return }
     assert tt_ui_accept_target(mut model, history, 200, tt_ui_history("moved-1", "app", "t-gui", "transfer-ui-01", "source-host"))
@@ -267,4 +271,158 @@ test "thread transfer preview, precheck, move, upload lease, adopt, continue and
 
     model.reset_thread_transfer()
     assert !model.thread_transfer.view().open && model.thread_transfer.view().target_connection.is_none()
+}
+
+priv fn tt_ui_drive_move_to_commit(mut m: Model, transfer_id: str, moved_id: str) {
+    let .Some(plan) = tt_ui_take_target(mut m) else { assert false; return }
+    assert tt_ui_accept_target(mut m, plan, 200, tt_ui_plan("app"))
+    m.update_thread_transfer()
+    let .Some(exported) = m.connection.take() else { assert false; return }
+    let sha = std.text.repeat("c", 64)
+    assert m.connection.accept(exported, 200, tt_ui_export_id(transfer_id, 4, sha), "")
+    m.update_thread_transfer()
+    let .Some(read) = m.connection.take() else { assert false; return }
+    assert m.connection.accept(read, 200, tt_ui_read(0, "abcd"), "")
+    m.update_thread_transfer()
+    let .Some(upload) = tt_ui_take_target(mut m) else { assert false; return }
+    assert tt_ui_accept_target(mut m, upload, 200, r#"{"received":4}"#)
+    m.update_thread_transfer()
+    let .Some(commit) = tt_ui_take_target(mut m) else { assert false; return }
+    assert tt_ui_accept_target(mut m, commit, 200, tt_ui_commit(moved_id, "app"))
+    m.update_thread_transfer()
+}
+
+test "second thread move mints fresh ids and Open is rejected while busy" {
+    let model = provide { std.sys.Host } { tt_ui_model(true)? }
+    let second_raw = r#"{"id":"t-gui-2","title":"Second chat","projectId":"p1","presentationMode":"gui","status":"idle","config":{"model":"model-a"}}"#
+    model.connection.workspace.threads.push(state.thread(std.json.Cursor.new(second_raw))?)
+    model.connection.workspace.index_threads()
+    let target = provide { std.sys.Host } { tt_ui_conn("target-host", "target-device", "https://target.test/relay")? }
+    model.attach_transfer_target(move target)
+    let cmds = ui.Cmds.new<Msg>()
+    model.thread_transfer_action(.Open { thread_id: "t-gui" }, mut cmds)
+    tt_ui_drive_preview(mut model, "")
+    model.thread_transfer_action(.BeginMove, mut cmds)
+    let first_tid = model.thread_transfer.view().transfer_id.clone()
+    let first_ttid = model.thread_transfer.view().target_thread_id.clone()
+    assert !first_tid.is_empty() && !first_ttid.is_empty()
+
+    // Open is rejected while a move is busy.
+    model.thread_transfer_action(.Open { thread_id: "t-gui-2" }, mut cmds)
+    assert model.thread_transfer.view().store_thread_id == "t-gui"
+    assert model.thread_transfer.view().transfer_id == first_tid
+    assert model.thread_transfer.view().move_state.busy()
+
+    tt_ui_drive_move_to_commit(mut model, first_tid, "moved-1")
+    let .Some(release_req) = model.connection.take() else { assert false; return }
+    assert model.connection.accept(release_req, 200, "{\"kind\":\"release\",\"ok\":true}", "")
+    let .Some(finish_desc) = model.connection.take() else { assert false; return }
+    assert model.connection.accept(finish_desc, 200, tt_ui_describe(""), "")
+    model.update_thread_transfer()
+    assert model.thread_transfer.view().move_state.stage == .Done
+    assert model.thread_transfer.view().transfer_id.is_empty()
+    assert model.thread_transfer.view().target_thread_id.is_empty()
+    // Answer archive command emitted for first move so connection.active clears.
+    let .Some(archive_req) = model.connection.take() else { assert false; return }
+    assert model.connection.accept(archive_req, 200, "{\"ok\":true}", "")
+
+    model.thread_transfer_action(.Open { thread_id: "t-gui-2" }, mut cmds)
+    tt_ui_drive_preview(mut model, "")
+    model.thread_transfer_action(.BeginMove, mut cmds)
+    let second_tid = model.thread_transfer.view().transfer_id.clone()
+    let second_ttid = model.thread_transfer.view().target_thread_id.clone()
+    assert !second_tid.is_empty() && !second_ttid.is_empty()
+    assert second_tid != first_tid && second_ttid != first_ttid
+}
+
+test "SetMembers switching target mid-preview cancels preview and ignores stale reply" {
+    let model = provide { std.sys.Host } { tt_ui_model(true)? }
+    let target = provide { std.sys.Host } { tt_ui_conn("target-host", "target-device", "https://target.test/relay")? }
+    model.attach_transfer_target(move target)
+    let cmds = ui.Cmds.new<Msg>()
+    model.thread_transfer_action(.Open { thread_id: "t-gui" }, mut cmds)
+    model.thread_transfer_action(.StartPreview, mut cmds)
+    let .Some(stale_desc) = model.connection.take() else { assert false; return }
+    assert model.thread_transfer.view().preview.stage == .Describing
+
+    model.thread_transfer_action(.SetMembers {
+        members: [
+            state.ThreadTransferMemberView {
+                id: "remote:mini:project:app", name: "Repo", remote_server_id: "mini",
+                location_kind: "posix", host_kind: "paired", host_key: "mini",
+                host_id: "app", host_connected: true, host_online: true, server_label: "Mac mini"
+            }
+        ]
+        runtime: [state.ThreadTransferRuntimeStatus { key: "mini", status: "online" }]
+    }, mut cmds)
+    assert model.thread_transfer.view().destination_project_id == "remote:mini:project:app"
+    assert model.thread_transfer.view().preview.stage == .Cancelled
+    assert model.connection.accept(stale_desc, 200, tt_ui_describe(""), "")
+    model.update_thread_transfer()
+    assert model.thread_transfer.view().preview.stage == .Cancelled
+    assert model.thread_transfer.view().chooser.preview.is_none()
+    assert model.thread_transfer.view().selected_agent_kind.is_empty()
+    assert model.thread_transfer.view().status_message.is_empty()
+    assert model.thread_transfer.view().error_message.is_empty()
+}
+
+test "CancelMove releases active receipt and clears pending outputs" {
+    let model = provide { std.sys.Host } { tt_ui_model(true)? }
+    let target = provide { std.sys.Host } { tt_ui_conn("target-host", "target-device", "https://target.test/relay")? }
+    model.attach_transfer_target(move target)
+    let cmds = ui.Cmds.new<Msg>()
+    model.thread_transfer_action(.Open { thread_id: "t-gui" }, mut cmds)
+    tt_ui_drive_preview(mut model, "")
+    model.thread_transfer_action(.BeginMove, mut cmds)
+    let .Some(plan) = tt_ui_take_target(mut model) else { assert false; return }
+    assert model.thread_transfer.view().move_state.token != 0
+    model.thread_transfer_action(.CancelMove, mut cmds)
+    assert model.thread_transfer.view().move_state.token == 0
+    assert !model.thread_transfer.view().move_state.busy()
+    assert !model.thread_transfer.view().locks.contains("t-gui")
+    assert model.thread_transfer.view().transfer_id.is_empty()
+    assert model.thread_transfer.view().target_thread_id.is_empty()
+    assert model.thread_transfer.view().pending_archive_thread.is_empty()
+    assert model.thread_transfer.view().adopted_thread_id.is_empty()
+    assert tt_ui_accept_target(mut model, plan, 200, tt_ui_plan("app"))
+    model.update_thread_transfer()
+    assert model.thread_transfer.view().move_state.stage == .Failed
+    assert model.thread_transfer.view().move_state.token == 0
+}
+
+test "target disconnect after commit still archives live source" {
+    let model = provide { std.sys.Host } { tt_ui_model(true)? }
+    let target = provide { std.sys.Host } { tt_ui_conn("target-host", "target-device", "https://target.test/relay")? }
+    model.attach_transfer_target(move target)
+    let cmds = ui.Cmds.new<Msg>()
+    model.thread_transfer_action(.Open { thread_id: "t-gui" }, mut cmds)
+    tt_ui_drive_preview(mut model, "")
+    model.thread_transfer_action(.BeginMove, mut cmds)
+    let tid = model.thread_transfer.view().transfer_id.clone()
+    tt_ui_drive_move_to_commit(mut model, tid, "moved-1")
+    let .Some(release_req) = model.connection.take() else { assert false; return }
+    assert model.connection.accept(release_req, 200, "{\"kind\":\"release\",\"ok\":true}", "")
+    let .Some(finish_desc) = model.connection.take() else { assert false; return }
+
+    // Disconnect target before finish_desc completes on live source.
+    {
+        let tt = model.thread_transfer.view_of_mut()
+        let .Some(conn) = std.mem.replace(mut tt[0].target_connection, .None) else { assert false; return }
+        conn.phase = .Disconnected
+        tt[0].target_connection = .Some(move conn)
+    }
+    assert model.connection.accept(finish_desc, 200, tt_ui_describe(""), "")
+    model.update_thread_transfer()
+    assert model.thread_transfer.view().move_state.source_archived
+    let .Some(archive_req) = model.connection.take() else { assert false; return }
+    assert archive_req.operation == "thread-command"
+}
+
+test "thread transfer dialog blocks composer edits and shortcuts while open" {
+    let model = provide { std.sys.Host } { tt_ui_model(true)? }
+    let cmds = ui.Cmds.new<Msg>()
+    model.thread_transfer_action(.Open { thread_id: "t-gui" }, mut cmds)
+    assert model.thread_transfer.view().open
+    assert !model.can_edit()
+    assert model.key_action("ctrl+n", ui.Id.none(), false).is_none()
 }

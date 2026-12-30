@@ -50,7 +50,7 @@ test "child_run_items_from_timeline preserves timestamps and chat_window_tool_pa
     let timing = state.child_run_resolve_turn_timing(items[1].clone())
     assert timing is .Some(tm) && state.child_run_timing_elapsed_ms(tm, 0u64) == 12_000u64
     assert state.child_run_crossagent_outcome(items[1].clone()) == .Some(.Cancelled)
-    let active = state.timeline_active_agent_selection(tl)
+    let active = state.child_run_select_active(items.view_of())
     assert active.item_ids == ["sub-1"] && active.has_active_native
     let merged = state.chat_window_tool_payload(state.ChatWindowItem {
         id: "xa-2", item_type: "tool_call", name: "ExplicitName", status: "error",
@@ -142,4 +142,72 @@ test "mobile_subagent_page gates loading, reveal, timing footer, and crossagent 
     h.model.mobile_action(.Back)
     assert h.model.mobile_pages.page == .None
     assert !h.model.child_runs.view().subscriptions.source_attached()
+}
+
+test "OpenPanel closes viewer on close_thread_tool_panel" {
+    let model = provide { std.sys.Host } { cr_ui_model(.Desktop, "right")? }
+    model.connection.timeline.append(state.Item {
+        id: "sub-open", kind: "tool_call", status: "started", observed_live: true,
+        payload: r#"{"name":"Task","status":"running","startedAt":1700000010000,"args":{"subagent_type":"Explore"}}"#,
+    })?
+    model.update_thread_docks()
+    model.child_runs_open_row("sub-open", .Right)
+    assert model.thread_docks.panel == "thread-info"
+    assert model.child_runs.view().active_handle != 0u64
+    assert model.child_runs.view().subscriptions.source_attached()
+    model.close_thread_tool_panel()
+    assert model.child_runs.view().active_handle == 0u64
+    assert !model.child_runs.view().subscriptions.source_attached()
+}
+
+test "OpenPanel closes viewer on thread switch and Home" {
+    let model = provide { std.sys.Host } { cr_ui_model(.Desktop, "right")? }
+    model.connection.timeline.append(state.Item {
+        id: "sub-open", kind: "tool_call", status: "started", observed_live: true,
+        payload: r#"{"name":"Task","status":"running","startedAt":1700000010000,"args":{"subagent_type":"Explore"}}"#,
+    })?
+    model.update_thread_docks()
+    model.child_runs_open_row("sub-open", .Right)
+    assert model.child_runs.view().active_handle != 0u64
+    model.child_runs_sync_thread("t-other", 1_700_000_021_000u64)
+    assert model.child_runs.view().active_handle == 0u64
+    assert model.child_runs.view().active_viewer_thread.is_empty()
+
+    model.child_runs_open_row("sub-open", .Right)
+    assert model.child_runs.view().active_handle != 0u64
+    model.child_runs_sync_thread("", 1_700_000_022_000u64)
+    assert model.child_runs.view().active_handle == 0u64
+    assert model.child_runs.view().active_viewer_thread.is_empty()
+}
+
+test "child_runs_reset_owner clears viewer and thread state on non-Live host switch" {
+    let model = provide { std.sys.Host } { cr_ui_model(.Desktop, "right")? }
+    model.connection.timeline.append(state.Item {
+        id: "sub-open", kind: "tool_call", status: "started", observed_live: true,
+        payload: r#"{"name":"Task","status":"running","startedAt":1700000010000,"args":{"subagent_type":"Explore"}}"#,
+    })?
+    model.update_thread_docks()
+    model.child_runs_open_row("sub-open", .Right)
+    assert model.child_runs.view().active_handle != 0u64
+    assert !model.child_runs.view().items.is_empty()
+
+    model.connection.phase = .Disconnected
+    model.connection.host_id = "host-next"
+    model.connection.epoch += 1u64
+    model.child_runs_reset_owner()
+    assert model.child_runs.view().active_handle == 0u64
+    assert model.child_runs.view().thread.is_empty()
+    assert model.child_runs.view().host == "host-next"
+    assert model.child_runs.view().items.is_empty()
+    assert model.child_runs.view().open_pending_id == 0u64
+    assert !model.child_runs.view().subscriptions.source_attached()
+}
+
+test "failed older.begin transitions open request cleanly to Unavailable" {
+    let model = provide { std.sys.Host } { cr_ui_model(.Desktop, "right")? }
+    model.connection.timeline.history_cursor = ""
+    model.update_thread_docks()
+    model.child_runs_open_row("missing-parent", .Right)
+    assert model.child_runs.view().open_pending_id == 0u64
+    assert model.command_feedback == "Failed to load earlier messages."
 }

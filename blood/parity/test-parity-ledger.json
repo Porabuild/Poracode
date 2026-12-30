@@ -3249,8 +3249,8 @@
         "17": ["handoff-outcome-handoffTranscript-2-covered"],
         "18": ["handoff-outcome-handoffTranscript-2-covered"]
       },
-      "verifiedCases": 18,
-      "status": "verified"
+      "verifiedCases": 11,
+      "status": "partial"
     },
     {
       "source": "src/renderer/actions/moveThreadRepositoriesActions.test.ts",
@@ -3908,8 +3908,8 @@
         "13": ["handoff-outcome-threadCommandOutcomeActions-4-integration"],
         "14": ["handoff-outcome-threadCommandOutcomeActions-4-integration"]
       },
-      "verifiedCases": 14,
-      "status": "verified"
+      "verifiedCases": 7,
+      "status": "partial"
     },
     {
       "source": "src/renderer/actions/threadConfigDispatch.integration.test.ts",
@@ -4251,8 +4251,8 @@
         "13": ["handoff-outcome-threadRuntimeActions-6-integration"],
         "14": ["handoff-outcome-threadRuntimeActions-6-integration"]
       },
-      "verifiedCases": 14,
-      "status": "verified"
+      "verifiedCases": 8,
+      "status": "partial"
     },
     {
       "source": "src/renderer/actions/threadRuntimeActions.uncertain.test.ts",
@@ -11028,8 +11028,8 @@
         "10": ["client-login-session-376"],
         "11": ["client-login-session-376"]
       },
-      "verifiedCases": 11,
-      "status": "verified"
+      "verifiedCases": 0,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/providers/utilityTask.test.ts",
@@ -11815,8 +11815,8 @@
         "4": ["client-login-session-406"],
         "5": ["client-login-session-406"]
       },
-      "verifiedCases": 5,
-      "status": "verified"
+      "verifiedCases": 0,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/ChatPane.browserImages.test.tsx",
@@ -13105,7 +13105,7 @@
         "13": ["prose-policy-ItemMarkdown-23-covered"],
         "14": ["prose-policy-ItemMarkdown-23-covered"]
       },
-      "verifiedCases": 11,
+      "verifiedCases": 0,
       "status": "partial"
     },
     {
@@ -14422,7 +14422,7 @@
         "11": ["prose-policy-languageDetect-26-covered"],
         "12": ["prose-policy-languageDetect-26-covered"]
       },
-      "verifiedCases": 6,
+      "verifiedCases": 0,
       "status": "partial"
     },
     {
@@ -15154,7 +15154,7 @@
         "9": ["chat-window-toolCallWindowShift-3-integration"],
         "10": ["chat-window-toolCallWindowShift-3-integration"]
       },
-      "verifiedCases": 18,
+      "verifiedCases": 0,
       "status": "partial"
     },
     {
@@ -15584,8 +15584,8 @@
         "12": ["row-window-virtualrowlayout-1"],
         "13": ["row-window-virtualrowlayout-1"]
       },
-      "verifiedCases": 13,
-      "status": "verified"
+      "verifiedCases": 0,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/promptAnchorScrollTop.test.ts",
@@ -18138,8 +18138,8 @@
         "12": ["command-search-agentDiscoveryGroups-1-covered"],
         "13": ["command-search-agentDiscoveryGroups-1-covered"]
       },
-      "verifiedCases": 13,
-      "status": "verified"
+      "verifiedCases": 0,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/agentDiscoverySignIn.test.ts",
@@ -33682,8 +33682,8 @@
         "19": ["m2c2-harvest-c-quick-draft-project"],
         "21": ["m2c2-harvest-c-quick-draft-project"]
       },
-      "verifiedCases": 22,
-      "status": "verified"
+      "verifiedCases": 21,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/SettingsOverlay/SettingsOverlay.test.tsx",

@@ -101,7 +101,7 @@ test "m4c login_flow usage helpers, intent drain, remote gating, and usage_prefs
     }
     assert model.login_flow_sync_usage_response(m4c_lh_usage_body("fixture-hybrid", "auth-missing", 10), "fixture-hybrid")
     assert model.login_flow.view().usage.snapshot("fixture-hybrid") is .Some(s1) && s1.status == "auth-missing"
-    let offer = usage_prefs_login_offer(model, desc.clone(), "fixture-hybrid")
+    let offer = login_flow_usage_offer(model, desc, "fixture-hybrid")
     assert offer.can_browser_sign_in && offer.can_api_key_sign_in
     assert login_flow_refresh_payload("fixture-hybrid") == "{\"providerIds\":[\"fixture-hybrid\"],\"force\":true}"
 
@@ -148,7 +148,7 @@ test "m4c login_flow usage helpers, intent drain, remote gating, and usage_prefs
 
     // Remote flag hides local login affordances; usage_prefs_sync skips remote host snapshots.
     model.login_flow_action(.SetUsageRemote { remote: true }, mut cmds)
-    let remote_offer = usage_prefs_login_offer(model, desc.clone(), "fixture-hybrid")
+    let remote_offer = login_flow_usage_offer(model, desc, "fixture-hybrid")
     assert !remote_offer.supports_login && !remote_offer.can_sign_in && !remote_offer.can_sign_out
     model.login_flow_action(.SetUsageRemote { remote: false }, mut cmds)
     model.usage_prefs.scope = .Some("paired-host")
@@ -190,7 +190,7 @@ test "m4c handoff_ui submits with checkpoint and optimistic paint, resumes unkno
     assert model.connection.accept(resume, 200, "{\"threadId\":\"t-ho\"}", "")
     model.update_handoff()
     assert model.handoff_ui.view().input.delivery == "accepted" && model.handoff_ui.view().input.resumed
-    assert !model.handoff_ui.view().checkpoint_pending
+    assert !model.handoff_ui.view().input.checkpoint_pending()
     assert model.handoff_ui.view().touched_threads == ["t-ho"]
     let before = std.perf.heap_allocs()
     model.update_handoff()
@@ -206,8 +206,8 @@ test "m4c handoff_ui transcript helpers, SubmitPerform, local reconcile, and clo
     assert handoff_resolve_budget(.None) == 400000
     assert handoff_resolve_budget(.Some("1k")) == 1400
     let user_payload = r#"{"content":[{"kind":"text","text":"ASK first sentence"}]}"#
-    assert model.thread_handoff_preview(user_payload, true, 9) == "ASK first\n[message truncated]"
-    assert model.thread_handoff_preview(user_payload, false, 8) == "[message truncated]\nsentence"
+    assert handoff_format_message_preview(user_payload, true, 9) == "ASK first\n[message truncated]"
+    assert handoff_format_message_preview(user_payload, false, 8) == "[message truncated]\nsentence"
     model.connection.timeline.append(state.Item {
         id: "u1", kind: "user_message", status: "completed", payload: user_payload
     })?
@@ -217,7 +217,7 @@ test "m4c handoff_ui transcript helpers, SubmitPerform, local reconcile, and clo
     assert model.handoff_ui.view().last_budget == 44800
     assert model.handoff_ui.view().last_transcript_header.contains("Sample session")
     assert model.handoff_ui.view().last_transcript is .Some(tr) && tr.summary.contains("ASK first sentence")
-    let direct = model.thread_handoff_transcript("t-ho", "Sample", .None)
+    let direct = handoff_build_transcript_for_thread(model, "t-ho", "Sample", .None)
     assert direct is .Some(tr2) && tr2.content_kind == "transcript"
     model.handoff_action(.ClearTranscript, mut cmds)
     assert model.handoff_ui.view().last_transcript.is_none()
@@ -243,4 +243,81 @@ test "m4c handoff_ui transcript helpers, SubmitPerform, local reconcile, and clo
     model.thread_commands.effects.push(state.CommandLifecycleEffect { kind: "close-thread", thread: "t-ho" })
     model.reconcile_thread_commands()
     assert model.handoff_ui.view().input.stage == .Idle && model.handoff_ui.view().input.thread.is_empty()
+}
+
+test "m4c handoff_ui ignores unrelated pending receipts and clears snapshots request on 30s timeout" {
+    let model = provide { std.sys.Host } { m4c_lh_model()? }
+    let cmds = ui.Cmds.new<Msg>()
+    // Keep an unrelated host receipt pending while handoff runs.
+    let unrelated: Option<u64> = try model.connection.call("refreshAgentStatuses", "{}")
+    assert unrelated.is_some()
+    let thread = model.connection.workspace.threads[0].clone()
+    model.handoff_action(.SubmitPerform {
+        thread: thread.clone(),
+        options: state.HandoffOutcomeSubmitOptions {
+            prompt: "one", segments: [protocol.prompt_text("one")],
+            allow_resume: false, project_location: r#"{"kind":"posix","path":"/repo"}"#
+        }
+    }, mut cmds)
+    let .Some(send1) = m4c_lh_take(mut model, "thread-send") else { assert false; return }
+    assert model.connection.accept(send1, 200, "{\"ok\":true}", "")
+    model.update_handoff()
+    assert model.handoff_ui.view().input.stage == .Done
+    assert !model.handoff_ui.view().input.checkpoint_pending()
+    assert !model.connection.receipts_idle()
+    // Next submit succeeds immediately despite the unrelated receipt still pending.
+    thread.status = "working"
+    model.handoff_action(.SubmitPerform {
+        thread,
+        options: state.HandoffOutcomeSubmitOptions {
+            prompt: "two", segments: [protocol.prompt_text("two")],
+            allow_resume: false, project_location: r#"{"kind":"posix","path":"/repo"}"#
+        }
+    }, mut cmds)
+    let .Some(send2) = m4c_lh_take(mut model, "thread-send") else { assert false; return }
+    assert model.connection.accept(send2, 200, "{\"ok\":true}", "")
+    model.update_handoff()
+    assert model.handoff_ui.view().pending_local_snapshots_request != 0
+    model.connection.wall_ms += state.HANDOFF_OUTCOME_RECONCILE_READ_TIMEOUT_MS.to_i64() + 1000
+    model.update_handoff()
+    assert !model.handoff_ui.view().input.reconcile.active
+    assert model.handoff_ui.view().pending_local_snapshots_request == 0
+}
+
+test "m4c login_flow rejects stale epoch AdmitProvider and usage_prefs preserves fresher fetched_at and prunes" {
+    let model = provide { std.sys.Host } { m4c_lh_model()? }
+    let cmds = ui.Cmds.new<Msg>()
+    model.login_flow_action(.StartProvider {
+        target: state.LoginFlowTarget {
+            agent_kind: "fixture", env_kind: "posix", distro: "",
+            runtime: "", method_id: "terminal", terminal: true
+        }
+    }, mut cmds)
+    let .Some(req) = m4c_lh_call(mut model, "refreshAgentStatuses")? else { assert false; return }
+    assert model.connection.accept(req, 200, m4c_lh_provider_envelope("missing"), "")
+    model.update_login_flow()
+    assert model.login_flow.view().provider.phase == "awaiting-admission"
+    model.connection.epoch += 1
+    model.login_flow_action(.AdmitProvider { admitted: true, error: "" }, mut cmds)
+    assert !model.login_flow.view().provider.opened
+    assert model.login_flow.view().provider.phase == "cancelled"
+    assert model.login_flow.view().error == "Connection changed."
+
+    // usage_prefs_sync preserves fresher fetched_at and prunes removed providers on read_at advance.
+    {
+        let lf = model.login_flow.view_of_mut()
+        lf[0].usage.set_snapshot(protocol.LoginSessionUsageSnapshot { provider_id: "alpha", status: "ok", fetched_at: 200 })
+        lf[0].usage.set_snapshot(protocol.LoginSessionUsageSnapshot { provider_id: "removed", status: "ok", fetched_at: 10 })
+    }
+    model.usage_prefs.scope = .None
+    model.usage_prefs.current.snapshots = [
+        state.UsageSnapshotData { provider_id: "alpha", status: "stale", fetched_at: 100 },
+        state.UsageSnapshotData { provider_id: "beta", status: "ok", fetched_at: 150 }
+    ]
+    model.usage_prefs.current.last_read_at = 500
+    model.usage_prefs.view_generation += 1
+    model.usage_prefs_sync_ui()
+    assert model.login_flow.view().usage.snapshot("alpha") is .Some(a) && a.fetched_at == 200
+    assert model.login_flow.view().usage.snapshot("beta") is .Some(b) && b.fetched_at == 150
+    assert model.login_flow.view().usage.snapshot("removed").is_none()
 }

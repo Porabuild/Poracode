@@ -6,6 +6,7 @@ namespace ui_app
 // Reuses `bubble_style`, `bubble_font`, `BUBBLE_SIDE`, and `BUBBLE_GAP` from
 // `composer_bubbles.blood`.
 
+@derive(Copy)
 priv struct DockBubbleSpec {
     active: bool
     width: f32
@@ -345,17 +346,17 @@ priv fn child_run_row_view(
     t: hero.theme.Theme,
 ) {
     let cr = s.child_runs.view()
-    let item_opt = cr_find_item(cr.items.view_of(), item_id)
-    let title = if item_opt is .Some(it) { cr_item_title(it, s.catalog) } else { item_id.clone() }
+    let item_idx = cr_find_item_index(cr.items.view_of(), item_id)
+    let title = if item_idx is .Some(idx) { cr_item_title(cr.items[idx], s.catalog) } else { item_id.clone() }
     let now_ms = cr_now_ms(s)
-    let active = if item_opt is .Some(it) { state.child_run_item_active(it) } else { !is_older }
-    let timing_label = if item_opt is .Some(it) {
-        if state.child_run_turn_timing(it.clone(), active) is .Some(tm) {
+    let active = if item_idx is .Some(idx) { state.child_run_item_active(cr.items[idx]) } else { !is_older }
+    let timing_label = if item_idx is .Some(idx) {
+        if state.child_run_turn_timing(cr.items[idx], active) is .Some(tm) {
             protocol.format_elapsed(state.child_run_timing_elapsed_ms(tm, now_ms) / 1000u64)
-        } else { child_run_item_timing_label(it, now_ms) }
+        } else { child_run_item_timing_label(cr.items[idx], now_ms) }
     } else { "" }
-    let outcome = if item_opt is .Some(it) { state.child_run_crossagent_outcome(it) } else { Option<state.ChildRunOutcome>.None }
-    let status_key = if item_opt is .Some(it) { state.child_run_status_key(it) } else { if active { "running" } else { "completed" } }
+    let outcome = if item_idx is .Some(idx) { state.child_run_crossagent_outcome(cr.items[idx]) } else { Option<state.ChildRunOutcome>.None }
+    let status_key = if item_idx is .Some(idx) { state.child_run_status_key(cr.items[idx]) } else { if active { "running" } else { "completed" } }
     let status_label = if outcome is .Some(out) { child_run_outcome_label(s.catalog, out) }
         else { s.catalog.text(status_key).to_owned() }
     let meta = if timing_label.is_empty() { status_label } else { "$status_label · $timing_label" }
@@ -390,9 +391,14 @@ priv fn child_run_row_view(
     }
 }
 
-pub fn child_run_dock_section(s: Model, mut v: ui.View<Msg>, kind: state.ChildRunKind, placement: state.ChildRunPlacement, from: u64) {
-    let cr = s.child_runs.view()
-    let rows = cr_section_rows_for(cr, kind)
+priv fn child_run_dock_section_rows(
+    s: Model,
+    mut v: ui.View<Msg>,
+    kind: state.ChildRunKind,
+    rows: state.ChildRunDockSectionRows,
+    placement: state.ChildRunPlacement,
+    from: u64,
+) {
     if rows.active_item_ids.is_empty() && rows.older_item_ids.is_empty() { return }
     let t = right_panel_theme(s)
     let dock_key = child_run_dock_key(kind)
@@ -419,10 +425,10 @@ pub fn child_run_dock_section(s: Model, mut v: ui.View<Msg>, kind: state.ChildRu
             dock_divider(s, mut v, "rule", t)
             v.col("body", ui.Box { gap: 2.0, pad: ui.Insets.xy(4.0, 6.0) }) { mut v =>
                 for i in 0..rows.active_item_ids.len() {
-                    child_run_row_view(s, mut v, rows.active_item_ids[i].clone(), i, placement, false, t)
+                    child_run_row_view(s, mut v, rows.active_item_ids[i], i, placement, false, t)
                 }
                 for i in 0..rows.visible_older_item_ids.len() {
-                    child_run_row_view(s, mut v, rows.visible_older_item_ids[i].clone(), i, placement, true, t)
+                    child_run_row_view(s, mut v, rows.visible_older_item_ids[i], i, placement, true, t)
                 }
                 if !rows.partition.hidden_item_ids.is_empty() {
                     let disc_label = s.catalog.text(if rows.partition.variant == .More { "More" } else { "Older" }).to_owned()
@@ -434,9 +440,23 @@ pub fn child_run_dock_section(s: Model, mut v: ui.View<Msg>, kind: state.ChildRu
     }
 }
 
-pub fn child_run_composer_section(s: Model, mut v: ui.View<Msg>, kind: state.ChildRunKind, show_placement: bool, phone_sheet: bool) {
+pub fn child_run_dock_section(s: Model, mut v: ui.View<Msg>, kind: state.ChildRunKind, placement: state.ChildRunPlacement, from: u64) {
     let cr = s.child_runs.view()
-    let rows = cr_section_rows_for(cr, kind)
+    match kind {
+        .Subagent => child_run_dock_section_rows(s, mut v, kind, cr.subagent_rows, placement, from),
+        .Crossagent => child_run_dock_section_rows(s, mut v, kind, cr.crossagent_rows, placement, from),
+        .Workflow => child_run_dock_section_rows(s, mut v, kind, cr.workflow_rows, placement, from),
+    }
+}
+
+priv fn child_run_composer_section_rows(
+    s: Model,
+    mut v: ui.View<Msg>,
+    kind: state.ChildRunKind,
+    rows: state.ChildRunDockSectionRows,
+    show_placement: bool,
+    phone_sheet: bool,
+) {
     if rows.active_item_ids.is_empty() { return }
     let t = if phone_sheet { phone_theme(s) } else { page_theme(s) }
     let key = "${state.child_run_kind_key(kind)}-composer"
@@ -453,9 +473,18 @@ pub fn child_run_composer_section(s: Model, mut v: ui.View<Msg>, kind: state.Chi
         })
         v.col("rows", ui.Box { gap: 2.0, pad: ui.Insets.xy(4.0, 4.0) }) { mut v =>
             for i in 0..rows.active_item_ids.len() {
-                child_run_row_view(s, mut v, rows.active_item_ids[i].clone(), i, .Composer, false, t)
+                child_run_row_view(s, mut v, rows.active_item_ids[i], i, .Composer, false, t)
             }
         }
+    }
+}
+
+priv fn child_run_composer_section(s: Model, mut v: ui.View<Msg>, kind: state.ChildRunKind, show_placement: bool, phone_sheet: bool) {
+    let cr = s.child_runs.view()
+    match kind {
+        .Subagent => child_run_composer_section_rows(s, mut v, kind, cr.subagent_rows, show_placement, phone_sheet),
+        .Crossagent => child_run_composer_section_rows(s, mut v, kind, cr.crossagent_rows, show_placement, phone_sheet),
+        .Workflow => child_run_composer_section_rows(s, mut v, kind, cr.workflow_rows, show_placement, phone_sheet),
     }
 }
 
