@@ -2,7 +2,7 @@ namespace protocol
 
 priv fn find_property(graph: Schema, name: str, field: str) -> u64 {
     let .Some(root) = graph.entries.get_view(name) else { return 0 }
-    for f in graph.document.rules[root.to_owned() - 1].fields {
+    for f in graph.document.rules[root - 1].fields {
         if f.name == field { return f.rule }
     }
     0

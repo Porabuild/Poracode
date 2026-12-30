@@ -98,7 +98,7 @@ priv fn tree_ops_to_invalidate_project_root(mut ops: TreeOps, location: str) {
 priv fn tree_ops_to_abandon_root_at(mut ops: TreeOps, mut c: Connection, index: u64) {
     if index >= ops.names.requests.len() { return }
     let .Some(request) = ops.names.requests.try_remove(index) else { return }
-    if ops.names.inflight.get_view(request.key) is .Some(id) && id.to_owned() == request.id {
+    if ops.names.inflight.get_view(request.key) is .Some(id) && id == request.id {
         let _ = ops.names.inflight.remove(request.key)
     }
     if request.epoch==c.epoch && request.host==c.host_id {c.release_read(request.token)}
@@ -109,7 +109,7 @@ priv fn tree_ops_to_loader_prune_waiters(mut ops: TreeOps, mut c: Connection, lo
     while i < ops.names.requests.len() {
         ops.names.requests[i].waiters.retain { waiter => waiter.loader_id != loader_id }
         let has_waiters = !ops.names.requests[i].waiters.is_empty()
-        let inflight_match = ops.names.inflight.get_view(ops.names.requests[i].key) is .Some(id) && id.to_owned() == ops.names.requests[i].id
+        let inflight_match = ops.names.inflight.get_view(ops.names.requests[i].key) is .Some(id) && id == ops.names.requests[i].id
         let current = tree_ops_to_root_at_current(ops, i)
         if !has_waiters && (!inflight_match || !current) {
             tree_ops_to_abandon_root_at(mut ops, mut c, i)
@@ -166,7 +166,7 @@ priv fn tree_ops_to_update_loader_visibility(
     if li >= ops.loaders.len() || ops.loaders[li].disposed { return }
     let next_visible = for i in 0..ops.loaders[li].owners.len() {
         if ops.loaders[li].owners.value_view_at(i) is .Some(flag) {
-            if flag.to_owned() { break true }
+            if flag { break true }
         }
     } else { false }
     let became_visible = !ops.loaders[li].visible && next_visible
@@ -233,7 +233,7 @@ priv fn tree_ops_to_queue_refresh_paths(mut ops: TreeOps, li: u64) {
     let flag_keys: Vec<str> = []
     for i in 0..ops.tree.expanded.len() {
         if ops.tree.expanded.key_view_at(i) is .Some(key) &&
-            ops.tree.expanded.value_view_at(i) is .Some(flag) && flag.to_owned() {
+            ops.tree.expanded.value_view_at(i) is .Some(flag) && flag {
             flag_keys.push(key.to_owned())
         }
     }

@@ -36,7 +36,7 @@ pub fn bounded_reads_turn_merge(existing: Vec<CompletedTurnRecord>, incoming: Ve
         let key = "${record.started_at}:${record.ended_at}"
         if index.get_view(key) is .Some(slot) {
             changed = true
-            let at = slot.to_owned()
+            let at = slot
             if turns[at].anchor.is_none() && record.anchor.is_some() { turns[at] = record }
         } else {
             index.insert(key, turns.len())
@@ -47,7 +47,7 @@ pub fn bounded_reads_turn_merge(existing: Vec<CompletedTurnRecord>, incoming: Ve
         let record = incoming[i].clone()
         let key = "${record.started_at}:${record.ended_at}"
         if index.get_view(key) is .Some(slot) {
-            let at = slot.to_owned()
+            let at = slot
             if turns[at].anchor.is_none() && record.anchor.is_some() {
                 turns[at] = record
                 changed = true

@@ -41,9 +41,9 @@ pub struct Slot {
     pub selected:bool
 }
 
-/// A two-way HeroUI switch. Selection changes the projection, leaving
+/// A two-way PoraUI switch. Selection changes the projection, leaving
 /// the caller's document, scroll anchor and edit history intact.
-pub fn layout_control<Msg>(mut v:ui.View<Msg>,layout:poradiff.Layout,labels:Labels,t:poraui.theme.Theme,send:(Action)->Msg) {
+pub fn layout_control<Msg:std.Storable>(mut v:ui.View<Msg>,layout:poradiff.Layout,labels:Labels,t:poraui.theme.Theme,send:(Action)->Msg) {
     v.row("layout",ui.Box {h:.Fixed(32.0),align:.Center,gap:4.0}) {mut v=>
         let left=layout==.Unified
         poraui.button(mut v,"unified",labels.unified,t,poraui.Button {
@@ -104,7 +104,7 @@ priv fn interactive_row<Msg>(mut v:ui.View<Msg>,file:poradiff.CodeItem,line:pora
 /// Render only the visible rows of a mixed list with a keyed header for
 /// each item. The slots can project review notes and actions. State and
 /// external effects remain entirely with the caller.
-pub fn code_view<Msg>(mut v:ui.View<Msg>,key:str,view:poradiff.CodeView,frame:Viewport,labels:Labels,
+pub fn code_view<Msg:std.Storable>(mut v:ui.View<Msg>,key:str,view:poradiff.CodeView,frame:Viewport,labels:Labels,
     t:poraui.theme.Theme,send:(Action)->Msg,extras:(mut ui.View<Msg>,move Slot)->()) {
     let pitch=frame.metrics.height
     let w=frame.width
@@ -169,7 +169,7 @@ pub fn code_view<Msg>(mut v:ui.View<Msg>,key:str,view:poradiff.CodeView,frame:Vi
 /// owner. Give the first visible script row after the parent file header.
 /// The caller stores offsets and supplies a typed slot at a gap and a
 /// transparent action layer for each visible, non-folded row.
-pub fn patch_viewport<Msg>(mut v:ui.View<Msg>,key:str,doc:poradiff.FileDiff,layout:poradiff.Layout,
+pub fn patch_viewport<Msg:std.Storable>(mut v:ui.View<Msg>,key:str,doc:poradiff.FileDiff,layout:poradiff.Layout,
     frame:Viewport,first:u64,t:poraui.theme.Theme,send:(Action)->Msg,
     tools:(mut ui.View<Msg>,move poradiff.Row)->(),panel:Option<poradiff.InlineSlot>,
     annotation:(mut ui.View<Msg>)->(),gap:(mut ui.View<Msg>,u64)->()) {
@@ -207,7 +207,7 @@ pub fn patch_viewport<Msg>(mut v:ui.View<Msg>,key:str,doc:poradiff.FileDiff,layo
 
 /// Render explicit, generation-fenced choices for a parsed conflict.
 /// Applying a choice returns to the caller, which can retain undo state.
-pub fn conflict_actions<Msg>(mut v:ui.View<Msg>,file:poradiff.UnresolvedFile,index:u64,labels:Labels,
+pub fn conflict_actions<Msg:std.Storable>(mut v:ui.View<Msg>,file:poradiff.UnresolvedFile,index:u64,labels:Labels,
     t:poraui.theme.Theme,send:(Action)->Msg) {
     if index>=file.conflicts.len() {return}
     let generation=file.generation

@@ -59,7 +59,7 @@ pub fn SidebarLinks.refresh(mut s:SidebarLinks,d:Directory,p:Preferences,catalog
         }
         let reorder=catalog.text("Reorder {0}").to_owned().replace("{0}",label)
         if shown {s.visible.push(s.all.len())}
-        s.all.push(SidebarLink {id:id.clone(),name:move label,reorder:move reorder,key:key.to_owned(),shown})
+        s.all.push(SidebarLink {id:id.clone(),name:move label,reorder:move reorder,key:key,shown})
     }
     let count=s.visible.len()
     let total=s.all.len()

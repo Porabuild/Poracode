@@ -162,7 +162,7 @@ pub fn WorkflowRun.project(run:WorkflowRun,plan:WorkflowPlan) -> WorkflowRun {
                 agent.model = .Some(hint.model.clone())
             }
             if !agent.phase.is_empty() && places.get_view(agent.phase) is .Some(target) {
-                view.phases[target.to_owned()].agents.push(move agent)
+                view.phases[target].agents.push(move agent)
                 continue
             }
         }

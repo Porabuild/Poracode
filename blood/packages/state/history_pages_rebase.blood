@@ -405,7 +405,7 @@ priv fn history_pages_merge_turn_records(existing: Vec<ChatWindowCompletedTurn>,
         let key = "${record.started_at}:${record.ended_at}"
         if index.get_view(key) is .Some(slot) {
             changed = true
-            let at = slot.to_owned()
+            let at = slot
             if history_pages_turn_anchor(turns[at].anchor_item_id.clone()).is_none() &&
                 history_pages_turn_anchor(record.anchor_item_id).is_some() {
                 turns[at] = record
@@ -419,7 +419,7 @@ priv fn history_pages_merge_turn_records(existing: Vec<ChatWindowCompletedTurn>,
         let record = incoming[i].clone()
         let key = "${record.started_at}:${record.ended_at}"
         if index.get_view(key) is .Some(slot) {
-            let at = slot.to_owned()
+            let at = slot
             if history_pages_turn_anchor(turns[at].anchor_item_id.clone()).is_none() &&
                 history_pages_turn_anchor(record.anchor_item_id).is_some() {
                 turns[at] = record

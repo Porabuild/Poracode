@@ -96,7 +96,7 @@ pub fn catalog_walk_order_threads(rows: Vec<Thread>, ordered_ids: Vec<str>) -> V
         let .Some(index) = positions.get_view(id) else { continue }
         if named.contains(id) { continue }
         let _ = named.insert(id.clone())
-        order.push(index.to_owned())
+        order.push(index)
     }
     if named.len() < 2 { return rows.clone() }
     for i in 0..rows.len() {
@@ -120,7 +120,7 @@ pub fn catalog_walk_order_projects(rows: Vec<Project>, ordered_ids: Vec<str>) ->
         let .Some(index) = positions.get_view(id) else { continue }
         if named.contains(id) { continue }
         let _ = named.insert(id.clone())
-        order.push(index.to_owned())
+        order.push(index)
     }
     if named.len() < 2 { return rows.clone() }
     for i in 0..rows.len() {
@@ -162,7 +162,7 @@ pub fn catalog_walk_merge_threads(current: Vec<Thread>, incoming: Vec<Thread>) -
         let row = current[i]
         let _ = present.insert(row.id.clone())
         let .Some(index) = replacements.get_view(row.id) else { next.push(row.clone()); continue }
-        let replacement = incoming[index.to_owned()]
+        let replacement = incoming[index]
         if same_thread(row, replacement) { next.push(row.clone()) } else { next.push(replacement.clone()) }
     }
     for i in 0..incoming.len() {
@@ -181,7 +181,7 @@ pub fn catalog_walk_merge_projects(current: Vec<Project>, incoming: Vec<Project>
         let row = current[i]
         let _ = present.insert(row.id.clone())
         let .Some(index) = replacements.get_view(row.id) else { next.push(row.clone()); continue }
-        let replacement = incoming[index.to_owned()]
+        let replacement = incoming[index]
         if row.raw == replacement.raw && row.name == replacement.name && row.path == replacement.path {
             next.push(row.clone())
         } else { next.push(replacement.clone()) }
@@ -208,7 +208,7 @@ pub fn catalog_walk_reconcile_threads(current: Vec<Thread>, incoming: Vec<Thread
     for i in 0..incoming.len() {
         let row = incoming[i]
         if newer.contains(row.id) && current_by_id.get_view(row.id) is .Some(index) {
-            let existing = current[index.to_owned()]
+            let existing = current[index]
             result.rows.push(existing.clone())
             if stale.insert(row.id.clone()) { result.stale_ids.push(row.id.clone()) }
             continue

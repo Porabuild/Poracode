@@ -96,7 +96,7 @@ pub fn Timeline.new(thread: str, _seed: str) -> Timeline {
 }
 
 pub fn Timeline.index(t: Timeline, id: str) -> Option<u64> {
-    if t.positions.get_view(id) is .Some(i) { return .Some(i.to_owned()) }
+    if t.positions.get_view(id) is .Some(i) { return .Some(i) }
     .None
 }
 

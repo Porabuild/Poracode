@@ -259,7 +259,7 @@ priv fn thread_sources(m: ComposerMentions, c: Connection, context: MentionConte
     let index = group_index_derive(c.workspace.projects, group_index_connection_repo_keys(c, c.workspace.projects),
         GroupIndexOverrides {})
     if index.group_by_project.get_view(context.project) is .Some(slot) {
-        for member in index.groups[slot.to_owned()].members { let _ = group.insert(member.meta.id.clone()) }
+        for member in index.groups[slot].members { let _ = group.insert(member.meta.id.clone()) }
     }
     let order: Vec<MentionOrder> = []
     for i in 0..c.workspace.threads.len() {

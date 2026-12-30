@@ -545,7 +545,7 @@ pub fn project_settings_catalog_rows(
     let out: Vec<Project> = []
     for row in incoming {
         let replacement = if by_id.get_view(row.id) is .Some(index) {
-            let existing = c.workspace.projects[index.to_owned()].clone()
+            let existing = c.workspace.projects[index].clone()
             pset_catalog_merge(s, existing, row)
         } else { row.clone() }
         out.push(move replacement)

@@ -174,7 +174,7 @@ priv fn gcq_state_equal(a: GitCacheState, b: GitCacheState) -> bool {
     for key in a.gh_available.keys() {
         let .Some(left) = a.gh_available.get_view(key) else { return false }
         let .Some(right) = b.gh_available.get_view(key) else { return false }
-        if left.to_owned() != right.to_owned() { return false }
+        if left != right { return false }
     }
     for key in a.pr_data.keys() {
         let .Some(left) = a.pr_data.get_view(key) else { return false }
@@ -219,7 +219,7 @@ priv fn gcq_field_json(field: GitCacheField, state: GitCacheState) -> str {
             }
             .GhAvailable => {
                 let .Some(value) = state.gh_available.get_view(key) else { continue }
-                out.push(git_cache_encode_value(.GhAvailable { value: value.to_owned() }, true))
+                out.push(git_cache_encode_value(.GhAvailable { value: value }, true))
             }
             .WorktreeStatuses => {
                 let .Some(value) = state.worktree_statuses.get_view(key) else { continue }

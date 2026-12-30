@@ -22,7 +22,7 @@ pub fn git_refresh_apply(mut world: GitRefreshWorld, output: GitRefreshOutput) {
     }
     for project_id in updates.gh_updates.keys() {
         let .Some(available) = updates.gh_updates.get_view(project_id) else { continue }
-        let _ = world.gh_available.insert(project_id.clone(), available.to_owned())
+        let _ = world.gh_available.insert(project_id.clone(), available)
     }
     for key in updates.pr_updates.keys() {
         let .Some(slot) = updates.pr_updates.get_view(key) else { continue }

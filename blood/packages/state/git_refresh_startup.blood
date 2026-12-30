@@ -13,7 +13,7 @@ priv fn gr_job_put(mut g: GitRefresh, index: u64, move job: GrJob) {
 
 priv fn gr_hook_enqueue_initial(mut g: GitRefresh, project_id: str, world: GitRefreshWorld, now_ms: u64, mut out: GitRefreshOutput) {
     let .Some(project) = git_refresh_world_project(project_id, world) else { return }
-    let run = if g.project_runs.get_view(project_id) is .Some(value) { value.to_owned() } else { 0 }
+    let run = if g.project_runs.get_view(project_id) is .Some(value) { value } else { 0 }
     if run == 0 { return }
     let host = if project.remote.is_empty() { "local" } else { project.remote.clone() }
     let key = "git:initial:$host"
@@ -100,7 +100,7 @@ priv fn gr_job_initial_after_watch(mut g: GitRefresh, job_id: u64, registered: b
     let waiting = g.jobs[after].clone()
     if waiting.state == "running" {
         waiting.state = "waiting_refresh"
-        if g.refreshing.get_view(waiting.project) is .Some(token) { waiting.refresh_token = token.to_owned() }
+        if g.refreshing.get_view(waiting.project) is .Some(token) { waiting.refresh_token = token }
         gr_job_put(mut g, after, move waiting)
     }
 }
@@ -162,7 +162,7 @@ priv fn gr_hook_fetch_startup(mut g: GitRefresh, project_id: str, world: GitRefr
         g.startup_fetches.contains(project_id.clone()) || git_refresh_has_no_repository_at_root(project) ||
         !world.ui.has_focus { return }
     let _ = gr_vec_add(mut g.startup_fetches, project_id)
-    let run = if g.project_runs.get_view(project_id) is .Some(value) { value.to_owned() } else { return }
+    let run = if g.project_runs.get_view(project_id) is .Some(value) { value } else { return }
     let id = g.next_job
     g.next_job += 1
     g.jobs.push(GrJob { id, key: "git:background-fetch:local", kind: "background_fetch", project: project_id.clone(), run, state: "queued" })
@@ -234,7 +234,7 @@ priv fn gr_hook_poll_wsl(mut g: GitRefresh, now_ms: u64, world: GitRefreshWorld,
         if !git_refresh_world_should_poll(project_id, world) { continue }
         if !priority.contains(project_id.clone()) { continue }
         let .Some(project) = git_refresh_world_project(project_id, world) else { continue }
-        let run = if g.project_runs.get_view(project_id) is .Some(value) { value.to_owned() } else { 0 }
+        let run = if g.project_runs.get_view(project_id) is .Some(value) { value } else { 0 }
         if run == 0 { continue }
         gr_refresh_start(mut g, project, .Poll, .Status, GitRefreshOptions { run }, world, now_ms, mut out, 0)
     }

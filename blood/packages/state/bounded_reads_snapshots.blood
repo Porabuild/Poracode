@@ -127,7 +127,7 @@ fn bounded_reads_snapshot_covers(existing: Timeline, incoming: Timeline, committ
     for i in 0..ordinary_len {
         let item_id = incoming.items[ordinary_start + i].id.clone()
         if positions.get_view(item_id) is .Some(position) {
-            if position.to_owned() != overlap + i { return false }
+            if position != overlap + i { return false }
         }
     }
     if start is .Some(_) {

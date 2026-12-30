@@ -96,7 +96,7 @@ pub fn dedupe_projects(projects: Vec<Project>) -> Vec<Project> {
         let item = projects[i]
         if item.repo_key.is_empty() { continue }
         if primary.get_view(item.repo_key) is .Some(existing) {
-            let incumbent = projects[existing.to_owned()]
+            let incumbent = projects[existing]
             let incumbent_local = incumbent.remote_server.is_empty()
             if !incumbent_local && item.remote_server.is_empty() {
                 primary.insert(item.repo_key.clone(), i)
@@ -109,7 +109,7 @@ pub fn dedupe_projects(projects: Vec<Project>) -> Vec<Project> {
     for i in 0..projects.len() {
         let item = projects[i]
         if item.repo_key.is_empty() { result.push(item.clone()); continue }
-        let keep = if primary.get_view(item.repo_key) is .Some(winner) { winner.to_owned() == i } else { true }
+        let keep = if primary.get_view(item.repo_key) is .Some(winner) { winner == i } else { true }
         if keep { result.push(item.clone()) }
     }
     move result

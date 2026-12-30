@@ -27,7 +27,7 @@ priv fn gc_state_field_value(state: GitCacheState, field: GitCacheField, key: st
             .Some(.Branches { value: value.to_owned() })
         } else { .None }
         .GhAvailable => if state.gh_available.get_view(key) is .Some(value) {
-            .Some(.GhAvailable { value: value.to_owned() })
+            .Some(.GhAvailable { value: value })
         } else { .None }
         .WorktreeStatuses => if state.worktree_statuses.get_view(key) is .Some(value) {
             .Some(.Status { value: value.to_owned() })

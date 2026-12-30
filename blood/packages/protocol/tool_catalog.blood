@@ -24,7 +24,7 @@ pub struct ToolDisplay {
 /// branch explicitly before interpreting any selector or section.
 priv fn known_catalog_rule(s: Schema) -> u64 fails { Rejection } {
     let .Some(environment) = s.entries.get_view("route.environment.response") else { fail .Version }
-    for field in s.document.rules[environment.to_owned() - 1].fields {
+    for field in s.document.rules[environment - 1].fields {
         if field.name != "toolPresentation" { continue }
         for choice in s.document.rules[field.rule - 1].variants {
             let rule = s.document.rules[choice - 1]

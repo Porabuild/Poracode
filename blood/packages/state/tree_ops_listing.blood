@@ -11,7 +11,7 @@ priv fn tree_ops_to_root_attach_loader(
             return TreeOpsRootAttach { error: "invalid-location" }
         }
     }
-    let existing = if ops.names.inflight.get_view(key) is .Some(id) { id.to_owned() } else { 0 }
+    let existing = if ops.names.inflight.get_view(key) is .Some(id) { id } else { 0 }
     if existing != 0 {
         if tree_ops_to_find_root_index(ops, existing) is .Some(index) {
             let idx = index
@@ -52,7 +52,7 @@ priv fn tree_ops_to_root_attach_loader(
 priv fn tree_ops_to_root_attach_chat(
     mut ops: TreeOps, mut c: Connection, key: str, location: str, owner_id: u64, generation: u64,
 ) {
-    let existing = if ops.names.inflight.get_view(key) is .Some(id) { id.to_owned() } else { 0 }
+    let existing = if ops.names.inflight.get_view(key) is .Some(id) { id } else { 0 }
     if existing != 0 {
         if tree_ops_to_find_root_index(ops, existing) is .Some(index) {
             let idx = index
@@ -101,7 +101,7 @@ priv fn tree_ops_to_deliver_root_result(
     let ok = result.ok
     let message = result.message.clone()
     let entries = result.entries
-    if allow_seed && ok && ops.names.inflight.get_view(req.key) is .Some(id) && id.to_owned() == req.id &&
+    if allow_seed && ok && ops.names.inflight.get_view(req.key) is .Some(id) && id == req.id &&
         tree_ops_to_claims_current(ops, req.key, req.chat_owners, req.waiters) {
         let names: Vec<str> = []
         for i in 0..entries.len() {
@@ -110,7 +110,7 @@ priv fn tree_ops_to_deliver_root_result(
         }
         ops.names.by_key.insert(req.key.clone(), move names)
     }
-    if ops.names.inflight.get_view(req.key) is .Some(id) && id.to_owned() == req.id {
+    if ops.names.inflight.get_view(req.key) is .Some(id) && id == req.id {
         let _ = ops.names.inflight.remove(req.key)
     }
     let placed = false

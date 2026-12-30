@@ -46,7 +46,7 @@ pub fn child_run_select_terminal_window(
         index -= 1
         let id = item_ids[index].clone()
         let .Some(position) = positions.get_view(id) else { continue }
-        let item = items[position.to_owned()].clone()
+        let item = items[position].clone()
         let .Some(entry) = child_run_terminal_entry(item) else { continue }
         result.item_ids.push(id)
         result.kinds.push(entry.kind)

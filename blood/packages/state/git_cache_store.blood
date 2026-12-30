@@ -131,7 +131,7 @@ pub fn git_cache_store_set_branches(mut store: GitCacheStore, project_id: str, m
 
 pub fn git_cache_store_set_gh_available(mut store: GitCacheStore, project_id: str, available: bool) -> bool {
     if store.state.gh_available.get_view(project_id) is .Some(value) {
-        if value.to_owned() == available { return false }
+        if value == available { return false }
     }
     let _ = store.state.gh_available.insert(project_id.clone(), available)
     true
@@ -210,7 +210,7 @@ pub fn git_cache_store_set_project_snapshot(mut store: GitCacheStore, project_id
     }
     if snapshot.gh_available is .Some(available) {
         let differs = if store.state.gh_available.get_view(project_id) is .Some(value) {
-            value.to_owned() != available
+            value != available
         } else { true }
         if differs {
             let _ = store.state.gh_available.insert(project_id.clone(), available)

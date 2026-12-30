@@ -148,7 +148,7 @@ pub fn workspace_picker_derive_groups(entries: [WorkspacePickerEntry], manual_gr
         }
         let token_opt: Option<str> = if manual_groups.get_view(meta.id) is .Some(token) { .Some(token.to_owned()) } else { .None }
         if token_opt is .Some(token) {
-            let existing: Option<u64> = if manual_builders.get_view(token) is .Some(value) { .Some(value.to_owned()) } else { .None }
+            let existing: Option<u64> = if manual_builders.get_view(token) is .Some(value) { .Some(value) } else { .None }
             if existing is .Some(bi) && !builders[bi].environments.contains(env) {
                 wp_group_add(mut builders[bi], index, entry)
                 continue
@@ -203,7 +203,7 @@ pub fn workspace_picker_group_rows(entries: [WorkspacePickerEntry], index: Works
     let group_of: Vec<Option<u64>> = []
     let buckets: Vec<Vec<WorkspacePickerEntry>> = []
     for entry in entries {
-        let g_opt: Option<u64> = if index.group_by_project.get_view(entry.meta.id) is .Some(g) { .Some(g.to_owned()) } else { .None }
+        let g_opt: Option<u64> = if index.group_by_project.get_view(entry.meta.id) is .Some(g) { .Some(g) } else { .None }
         let key = if g_opt is .Some(gi) { "g:$gi" } else { "p:${entry.meta.id}" }
         let found = keys.find_index { value => value == key }
         if found is .Some(bi) {
@@ -415,7 +415,7 @@ pub fn workspace_picker_normalize_selection(selection: Option<Vec<str>>, visible
     let seen = Set.new<str>()
     for id in ids {
         if !visible_ids.contains(id) { continue }
-        let group_opt: Option<u64> = if index.group_by_project.get_view(id) is .Some(g) { .Some(g.to_owned()) } else { .None }
+        let group_opt: Option<u64> = if index.group_by_project.get_view(id) is .Some(g) { .Some(g) } else { .None }
         if group_opt is .Some(gi) {
             for member in index.groups[gi].members {
                 let member_id = member.meta.id.clone()

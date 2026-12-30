@@ -23,7 +23,7 @@ priv fn wp_view_environment_items(picker: WorkspacePicker, entry: WorkspacePicke
     if entry.meta.home { return items }
     let .Some(index) = picker.group_index else { return items }
     let .Some(g_view) = index.group_by_project.get_view(entry.meta.id) else { return items }
-    let gi = g_view.to_owned()
+    let gi = g_view
     let group = index.groups[gi]
     if group.members.len() > 1 {
         for i in 0..group.members.len() {

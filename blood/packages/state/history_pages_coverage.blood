@@ -52,7 +52,7 @@ pub fn history_pages_snapshot_covers_tail(thread: ChatWindowThreadRuntime,
     for i in 0..ordinary_len {
         let id = incoming[start + i].id.clone()
         if positions.get_view(id) is .Some(position) {
-            if position.to_owned() != overlap + i { return false }
+            if position != overlap + i { return false }
         }
     }
     if start > 0u64 {

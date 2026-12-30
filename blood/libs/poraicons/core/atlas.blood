@@ -72,7 +72,7 @@ pub fn Atlas.len(a:Atlas) -> u64 {a.cells.len()}
 
 /// Resolve a stored icon id. Unknown ids never select an unrelated cell.
 pub fn Atlas.find(a:Atlas,key:str) -> Option<u64> {
-    if a.cells.get_view(key) is .Some(i) {.Some(i.to_owned())} else {.None}
+    if a.cells.get_view(key) is .Some(i) {.Some(i)} else {.None}
 }
 
 /// Exact file or folder match with the theme's typed fallback.

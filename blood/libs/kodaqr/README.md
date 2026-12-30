@@ -1,6 +1,6 @@
 # kodaqr
 
-kodaqr reads and writes QR Code Model 2 text symbols. Add `"libs/kodaqr/*"` to the workspace members. Reference `Dep { name: "kodaqr" }` for the portable engine or `Dep { name: "kodaqr.ui" }` for the BloodHeroUI 0.2.0 widget.
+kodaqr reads and writes QR Code Model 2 text symbols. Add `"libs/kodaqr/*"` to the workspace members. Reference `Dep { name: "kodaqr" }` for the portable engine or `Dep { name: "kodaqr.ui" }` for the PoraUI 0.4.0 widget.
 
 ```blood
 let code = kodaqr.encode("https://example.test/guide", .M)?
@@ -14,7 +14,7 @@ Use `detect` for up to four sampled matrices, or `scan` to decode the first vali
 
 ## Native and WebAssembly
 
-Run from the workspace with Blood 0.0.25.
+Run from the workspace with Blood 0.0.28.
 
 ```sh
 blood test --guard libs/kodaqr/core/*_tests.blood libs/kodaqr/ui/*_tests.blood

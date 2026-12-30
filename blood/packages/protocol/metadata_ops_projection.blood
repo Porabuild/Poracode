@@ -63,7 +63,7 @@ pub fn metadata_ops_measure_bytes(mut meter: MetadataOpsSizeMeter, value: std.js
 /// returns the cached size without visiting the subtree again.
 pub fn metadata_ops_measure_shared(mut meter: MetadataOpsSizeMeter, key: u64, value: std.json.Value) -> u64 {
     if key != 0 {
-        if meter.memo.get_view(key) is .Some(cached) { return cached.to_owned() }
+        if meter.memo.get_view(key) is .Some(cached) { return cached }
     }
     let bytes = mops_measure_value(mut meter, value)
     if key != 0 { let _ = meter.memo.insert(key, bytes) }
@@ -135,7 +135,7 @@ priv struct MetadataOpsTrimmedCacheValue {
 priv fn mops_measure_part(mut meter: MetadataOpsSizeMeter, part: MetadataOpsMeasurePart) -> u64 {
     if part.premeasured { return part.bytes }
     if part.shared_key != 0 {
-        if meter.memo.get_view(part.shared_key) is .Some(cached) { return cached.to_owned() }
+        if meter.memo.get_view(part.shared_key) is .Some(cached) { return cached }
         if part.by_key { return 0 }
         let bytes = mops_measure_value(mut meter, part.value)
         let _ = meter.memo.insert(part.shared_key, bytes)

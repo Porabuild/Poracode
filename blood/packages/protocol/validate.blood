@@ -221,7 +221,7 @@ priv fn validate_document(s: Schema, name: str, source: str, clean: bool) -> str
     let doc = std.json.Cursor.new(source)
     let .Some(row) = doc.next_doc()? else { fail .Invalid }
     let visit = Visit { clean }
-    let value = validate_value(s, id.to_owned(), row, mut visit)?
+    let value = validate_value(s, id, row, mut visit)?
     if doc.next_doc()?.is_some() { fail .Invalid }
     move value
 }
@@ -232,7 +232,7 @@ pub fn Schema.explain_rejection(s: Schema, name: str, source: str) -> Option<Val
     let doc = std.json.Cursor.new(source)
     let .Some(row) = doc.next_doc() ?? .None else { return .Some(.Invalid) }
     let visit = Visit {}
-    let value: Option<str> = try validate_value(s, id.to_owned(), row, mut visit)
+    let value: Option<str> = try validate_value(s, id, row, mut visit)
     if value.is_none() { return .Some(visit.reason) }
     if (doc.next_doc() ?? .Some(std.json.Cursor.new(""))).is_some() { return .Some(.Invalid) }
     .None

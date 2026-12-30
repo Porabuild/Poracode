@@ -62,12 +62,12 @@ pub fn TreeOpsTree.reset_for_root(mut tree: TreeOpsTree, root_key: str) {
 }
 
 pub fn TreeOpsTree.expanded_at(tree: TreeOpsTree, path: str) -> bool {
-    if tree.expanded.get_view(path) is .Some(value) { return value.to_owned() }
+    if tree.expanded.get_view(path) is .Some(value) { return value }
     false
 }
 
 pub fn TreeOpsTree.loading_at(tree: TreeOpsTree, path: str) -> bool {
-    if tree.loading.get_view(path) is .Some(value) { return value.to_owned() }
+    if tree.loading.get_view(path) is .Some(value) { return value }
     false
 }
 

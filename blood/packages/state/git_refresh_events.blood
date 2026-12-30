@@ -183,7 +183,7 @@ priv fn gr_hook_fire_watcher(mut g: GitRefresh, project_id: str, details_timer: 
         g.debounce_scopes.remove(project_id.clone())
     }
     let .Some(scope) = scope else { return }
-    let run = if g.project_runs.get_view(project_id) is .Some(value) { value.to_owned() } else { 0 }
+    let run = if g.project_runs.get_view(project_id) is .Some(value) { value } else { 0 }
     if run == 0 { return }
     let .Some(project) = git_refresh_world_project(project_id, world) else { return }
     let options: GitRefreshOptions = if scope.all_worktrees {

@@ -10,12 +10,12 @@ pub fn dedupe_entries(entries: Vec<PrEntry>, projects: Vec<Project>) -> Vec<PrEn
         let entry = entries[i]
         let key = entry_key(entry)
         if winners.get_view(key) is .Some(existing_index) {
-            let incumbent = entries[existing_index.to_owned()]
+            let incumbent = entries[existing_index]
             let local = entry.project.remote_server.is_empty()
             let incumbent_local = incumbent.project.remote_server.is_empty()
             let replace = if local != incumbent_local { local } else {
-                let entry_rank = if rank.get_view(entry.project.id) is .Some(value) { value.to_owned() } else { projects.len() }
-                let incumbent_rank = if rank.get_view(incumbent.project.id) is .Some(value) { value.to_owned() } else { projects.len() }
+                let entry_rank = if rank.get_view(entry.project.id) is .Some(value) { value } else { projects.len() }
+                let incumbent_rank = if rank.get_view(incumbent.project.id) is .Some(value) { value } else { projects.len() }
                 entry_rank < incumbent_rank
             }
             if replace { winners.insert(key, i) }
@@ -26,7 +26,7 @@ pub fn dedupe_entries(entries: Vec<PrEntry>, projects: Vec<Project>) -> Vec<PrEn
     let result: Vec<PrEntry> = []
     for i in 0..entries.len() {
         let key = entry_key(entries[i])
-        if winners.get_view(key) is .Some(winner) && winner.to_owned() == i { result.push(entries[i].clone()) }
+        if winners.get_view(key) is .Some(winner) && winner == i { result.push(entries[i].clone()) }
     }
     move result
 }

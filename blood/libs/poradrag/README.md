@@ -1,6 +1,6 @@
 # poradrag
 
-A portable Blood library for sortable lists, drop targets and resizable panes. Build the capability-free `poradrag` engine on its own or add `poradrag.ui` for an interactive Blood UI and HeroUI separator.
+A portable Blood library for sortable lists, drop targets and resizable panes. Build the capability-free `poradrag` engine on its own or add `poradrag.ui` for an interactive Blood UI and PoraUI separator.
 
 ## Data flow
 

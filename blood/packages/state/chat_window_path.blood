@@ -98,7 +98,7 @@ priv fn chat_window_percent_encode_file_path(path: str) -> str {
 }
 
 priv fn chat_window_normalize_file_url_path(path: str) -> str {
-    let normalized = path
+    let normalized = path.clone()
     if normalized.len() >= 3 && normalized.byte(0) == 47 &&
         chat_window_ascii_letter(normalized.byte(1)) && normalized.byte(2) == 124 {
         let letter = normalized[1..2].clone()

@@ -1,7 +1,7 @@
 namespace state
 
 pub fn git_refresh_project_run(g: GitRefresh, project_id: str) -> u64 {
-    if g.project_runs.get_view(project_id) is .Some(run) { return run.to_owned() }
+    if g.project_runs.get_view(project_id) is .Some(run) { return run }
     0
 }
 
@@ -38,10 +38,10 @@ pub fn git_refresh_deadline(g: GitRefresh) -> Option<u64> {
     if g.startup_due > 0 { best = .Some(g.startup_due) }
     if g.wsl_poll_due > 0 { best = gr_min_deadline(best, g.wsl_poll_due) }
     for i in 0..g.debounce_due.len() {
-        if g.debounce_due.value_view_at(i) is .Some(value) { best = gr_min_deadline(best, value.to_owned()) }
+        if g.debounce_due.value_view_at(i) is .Some(value) { best = gr_min_deadline(best, value) }
     }
     for i in 0..g.details_due.len() {
-        if g.details_due.value_view_at(i) is .Some(value) { best = gr_min_deadline(best, value.to_owned()) }
+        if g.details_due.value_view_at(i) is .Some(value) { best = gr_min_deadline(best, value) }
     }
     for token in g.refresh_runs.keys() {
         let .Some(run) = g.refresh_runs.get_view(token) else { continue }
@@ -88,12 +88,12 @@ priv fn gr_next_timer(g: GitRefresh, now_ms: u64) -> Option<u64> {
     if g.wsl_poll_due > 0 && g.wsl_poll_due <= now_ms { best = gr_min_deadline(best, g.wsl_poll_due) }
     for i in 0..g.debounce_due.len() {
         if g.debounce_due.value_view_at(i) is .Some(value) {
-            if value.to_owned() <= now_ms { best = gr_min_deadline(best, value.to_owned()) }
+            if value <= now_ms { best = gr_min_deadline(best, value) }
         }
     }
     for i in 0..g.details_due.len() {
         if g.details_due.value_view_at(i) is .Some(value) {
-            if value.to_owned() <= now_ms { best = gr_min_deadline(best, value.to_owned()) }
+            if value <= now_ms { best = gr_min_deadline(best, value) }
         }
     }
     for token in g.refresh_runs.keys() {
@@ -120,7 +120,7 @@ priv fn gr_fire_timer(mut g: GitRefresh, due: u64, world: GitRefreshWorld, mut o
     // Watcher debounce timers.
     for i in 0..g.debounce_due.len() {
         if g.debounce_due.value_view_at(i) is .Some(value) {
-            if value.to_owned() == due {
+            if value == due {
                 let .Some(key) = g.debounce_due.key_view_at(i) else { continue }
                 let project_id = key.to_owned()
                 let _ = g.debounce_due.remove(project_id.clone())
@@ -131,7 +131,7 @@ priv fn gr_fire_timer(mut g: GitRefresh, due: u64, world: GitRefreshWorld, mut o
     }
     for i in 0..g.details_due.len() {
         if g.details_due.value_view_at(i) is .Some(value) {
-            if value.to_owned() == due {
+            if value == due {
                 let .Some(key) = g.details_due.key_view_at(i) else { continue }
                 let project_id = key.to_owned()
                 let _ = g.details_due.remove(project_id.clone())
@@ -221,7 +221,7 @@ pub fn git_refresh_cleanup(mut g: GitRefresh, active_ids: Vec<str>) {
     // Single PR tokens/runs whose project is gone.
     let single_tokens = g.single_tokens.keys()
     for pr_key in single_tokens {
-        let token = if g.single_tokens.get_view(pr_key) is .Some(value) { value.to_owned() } else { 0 }
+        let token = if g.single_tokens.get_view(pr_key) is .Some(value) { value } else { 0 }
         let run_project = if g.single_runs.get_view(token) is .Some(view_run) { view_run.project.clone() } else { "" }
         let exists = !run_project.is_empty() && (active_ids.contains(run_project.clone()) || g.watched_worktree_paths.contains(run_project))
         if !exists {

@@ -45,7 +45,7 @@ pub fn Workspace.index_threads(mut w: Workspace) {
         entry.age = relative(elapsed_seconds(entry.updated, w.updated))
         if by_id.get_view(entry.project) is .Some(index) {
             entry.project_name=w.projects[index].name.clone()
-            entry.project_slot=.Some(index.to_owned())
+            entry.project_slot=.Some(index)
         } else {
             entry.project_name=""
             entry.project_slot=.None

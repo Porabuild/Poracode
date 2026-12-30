@@ -9,10 +9,10 @@ pub fn base_identity(kind: str) -> str {
 }
 
 priv fn order_key(kind: str, explicit: std.OrderedMap<str,u64>, defaults: std.OrderedMap<str,u64>) -> u64 {
-    if explicit.get_view(kind) is .Some(rank) { return rank.to_owned() }
+    if explicit.get_view(kind) is .Some(rank) { return rank }
     let base = base_identity(kind)
     if defaults.get_view(base) is .Some(rank) {
-        return explicit.len() + std.num.min(9007199254740991u64,rank.to_owned())
+        return explicit.len() + std.num.min(9007199254740991u64,rank)
     }
     18446744073709551615u64
 }

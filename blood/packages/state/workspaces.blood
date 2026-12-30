@@ -192,7 +192,7 @@ pub fn Workspaces.project_count(w: Workspaces, workspace_id: str) -> u64 {
 
 pub fn Workspaces.visible_project(w: Workspaces, project_id: str, small: bool) -> bool {
     let .Some(index)=w.row_by_id.get_view(project_id) else {return true}
-    let i=index.to_owned()
+    let i=index
     if i>=w.rows.len() || w.rows[i].id!=project_id {return true}
     w.filter.contains_project(project_id,w.rows[i].workspace_id,small)
 }

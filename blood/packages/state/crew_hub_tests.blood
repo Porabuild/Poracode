@@ -71,7 +71,7 @@ test "crew hub settings hides remote-only sections from settings search" {
     remote.refresh(c, catalog, false)
     assert settings_search_ids(remote, "crews").contains("crews")
     assert settings_search_ids(remote, "threads").contains("threads")
-    assert settings_search_ids(remote, "browser").is_empty()
+    assert !settings_search_ids(remote, "browser").contains("browser") && settings_search_ids(remote, "browser") == ["terminal"]
     assert settings_search_ids(remote, "privacy").is_empty()
     let local = Directory {}
     local.refresh(c, catalog, true)
