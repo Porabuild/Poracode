@@ -92,6 +92,10 @@ void pc_hd_os_signal_wake(void) {
     if (g_shutdown_event) SetEvent(g_shutdown_event);
 }
 
+int64_t pc_hd_os_signal_fd(void) {
+    return -1;
+}
+
 uint32_t pc_hd_os_pid(void) {
     return (uint32_t)GetCurrentProcessId();
 }
@@ -171,6 +175,10 @@ void pc_hd_os_signal_wake(void) {
         ssize_t unused = write(g_pipe[1], &b, 1);
         (void)unused;
     }
+}
+
+int64_t pc_hd_os_signal_fd(void) {
+    return g_pipe[0] >= 0 ? (int64_t)g_pipe[0] : -1;
 }
 
 uint32_t pc_hd_os_pid(void) {

@@ -2,8 +2,7 @@ namespace hostd_remote_http_bridge
 
 priv fn write_line_stdout(line: str) -> bool needs { std.sys.Stdio } {
     try {
-        std.sys.Stdio.write_out_no_sigpipe(line)?
-        std.sys.Stdio.write_out_no_sigpipe("\n")?
+        std.sys.Stdio.write_out_no_sigpipe("$line\n")?
         true
     } catch { std.sys.IoError { .. } => false }
 }
@@ -113,7 +112,7 @@ pub fn serve_stdio(timeout_ms: u64) -> u8
             let st = stop_tick.share()
             defer std.sync.Shared.release_mutex(move st)
             while !(st.with_mutex { mut b => b }) {
-                let _ = hostd_transport.NetNative.tcp_poll2(-1, -1, tick_ms)
+                let _ = hostd_core.SignalNative.wait(tick_ms)
                 if (st.with_mutex { mut b => b }) { break }
                 let _ = event_ch.try_send(.Tick)
             }
@@ -178,6 +177,7 @@ pub fn serve_stdio(timeout_ms: u64) -> u8
             let _ = write_line_stdout(line)
         }
         stop_tick.with_mutex { mut b => { b = true } }
+        hostd_core.SignalNative.wake()
         wk0.close(); wk1.close(); wk2.close(); wk3.close()
         wk4.close(); wk5.close(); wk6.close(); wk7.close()
         wk8.close(); wk9.close(); wk10.close(); wk11.close()

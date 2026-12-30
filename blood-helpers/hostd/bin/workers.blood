@@ -35,11 +35,12 @@ priv enum WorkerJob {
 }
 
 priv fn wait_keepalive_readable(conn: hostd_transport.Conn, shutdown: std.sync.Shared<std.sync.Mutex<bool>>) -> bool
-    needs { hostd_transport.NetNative } {
+    needs { hostd_transport.NetNative, hostd_core.SignalNative } {
+    let wake_fd = hostd_core.SignalNative.fd()
     let waited: u64 = 0
     while waited < KEEP_ALIVE_IDLE_MS {
         if (shutdown.with_mutex { mut s => s }) { return false }
-        let wr = if conn.has_pending() { 1 } else { conn.wait_readable(100) }
+        let wr = if conn.has_pending() { 1 } else { conn.wait_readable_wake(wake_fd, 100) }
         if wr == 1 { return true }
         if wr < 0 { return false }
         waited += 100
@@ -62,9 +63,11 @@ priv fn handle_http_conn(
         }
     }
     let conn = hostd_transport.Conn { fd: accepted.fd, ssl }
+    let is_loopback = conn.is_loopback()
     let _ = hostd_transport.NetNative.tcp_set_read_timeout(accepted.fd, 15000)
     let _ = hostd_transport.NetNative.tcp_set_write_timeout(accepted.fd, 15000)
     let leftover = std.bytes.Bytes.new()
+    let scratch = Vec.filled<u8>(65536, 0)
     let count: u64 = 0
     let alive = true
     let held_idle = false
@@ -84,11 +87,11 @@ priv fn handle_http_conn(
             idle_slots.with_mutex { mut s => s.release() }
             held_idle = false
         }
-        if hostd_transport.read_http_request(conn, mut leftover) is .Some(req) {
+        if hostd_transport.read_http_request_with_buf(conn, mut leftover, mut scratch) is .Some(req) {
             if hostd_ws.is_upgrade_request(req) {
                 req.keep_alive = false
                 let tail = std.bytes.Bytes.into_vec(move leftover)
-                if hostd_http_v3.dispatch_http(ctx, conn, move req, tail) {
+                if hostd_http_v3.dispatch_http_with_loopback(ctx, conn, move req, tail, is_loopback) {
                     conn.close()
                 }
                 alive = false
@@ -101,7 +104,7 @@ priv fn handle_http_conn(
                 } else {
                     req.keep_alive = false
                 }
-                alive = hostd_http_v3.dispatch_http(ctx, conn, move req, [])
+                alive = hostd_http_v3.dispatch_http_with_loopback(ctx, conn, move req, [], is_loopback)
                 count += 1
                 if (!alive || count >= hostd_transport.MAX_REQUESTS_PER_CONN) && held_idle {
                     idle_slots.with_mutex { mut s => s.release() }
@@ -267,9 +270,10 @@ priv fn run_worker_scope(
                 let bg_fwd = ctx.forwards.share()
                 defer std.sync.Shared.release_mutex(move bg_stop)
                 defer std.sync.Shared.release_mutex(move bg_fwd)
+                let wake_fd = hostd_core.SignalNative.fd()
                 while !check_shutdown_signals(params.exit_on_stdin_eof, bg_stop) {
                     let has_fwd = poll_and_enqueue_forwards(job_ch, bg_fwd)
-                    let mask = hostd_transport.NetNative.tcp_poll2(params.listen_fd, -1, if has_fwd { 15 } else { 25 })
+                    let mask = hostd_transport.NetNative.tcp_poll2_wake(params.listen_fd, -1, wake_fd, if has_fwd { 15 } else { 25 })
                     if (mask & 1) != 0 { drain_accept(params.listen_fd, false, job_ch) }
                 }
             })
@@ -300,9 +304,10 @@ priv fn run_worker_scope(
             }
         } else {
             let poll_ipc = if !params.desktop_fd3 && params.ipc_fd >= 0 { params.ipc_fd } else { -1 }
+            let wake_fd = hostd_core.SignalNative.fd()
             while !check_shutdown_signals(params.exit_on_stdin_eof, shutdown) {
                 let has_fwd = poll_and_enqueue_forwards(job_ch, ctx.forwards)
-                let mask = hostd_transport.NetNative.tcp_poll2(params.listen_fd, poll_ipc, if has_fwd { 15 } else { 25 })
+                let mask = hostd_transport.NetNative.tcp_poll2_wake(params.listen_fd, poll_ipc, wake_fd, if has_fwd { 15 } else { 25 })
                 if (mask & 1) != 0 { drain_accept(params.listen_fd, false, job_ch) }
                 if poll_ipc >= 0 && (mask & 2) != 0 { drain_accept(poll_ipc, true, job_ch) }
             }

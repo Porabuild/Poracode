@@ -42,9 +42,9 @@ pub fn query_param_value(query: str, key: str) -> Option<str> {
             if pair == key { return .Some("") }
             continue
         } }
-        let k = pair[0..eq].clone()
+        let k = pair[0..eq]
         if k == key {
-            return percent_decode(pair[eq + 1..pair.len()].clone())
+            return percent_decode(pair[eq + 1..pair.len()])
         }
     }
     .None
@@ -65,10 +65,10 @@ pub fn HttpRequest.unique_query_param(req: HttpRequest, key: str) -> Result<Opti
             }
             continue
         } }
-        let k = pair[0..eq].clone()
+        let k = pair[0..eq]
         if k == key {
             if found.is_some() { return .Err(()) }
-            let .Some(val) = percent_decode(pair[eq + 1..pair.len()].clone()) else { return .Err(()) }
+            let .Some(val) = percent_decode(pair[eq + 1..pair.len()]) else { return .Err(()) }
             found = .Some(val)
         }
     }
@@ -224,6 +224,12 @@ pub fn max_body_for_path(path: str) -> u64 {
 
 pub fn read_http_request(conn: Conn, mut leftover: std.bytes.Bytes) -> Option<HttpRequest> needs { NetNative } {
     let scratch = Vec.filled<u8>(65536, 0)
+    read_http_request_with_buf(conn, mut leftover, mut scratch)
+}
+
+pub fn read_http_request_with_buf(conn: Conn, mut leftover: std.bytes.Bytes, mut scratch: Vec<u8>) -> Option<HttpRequest> needs { NetNative } {
+    let cap = scratch.len()
+    if cap == 0 { return .None }
     let head_end: u64 = 0
     loop {
         if find_header_end(leftover) is .Some(pos) {
@@ -231,7 +237,7 @@ pub fn read_http_request(conn: Conn, mut leftover: std.bytes.Bytes) -> Option<Ht
             break
         }
         if leftover.len() > MAX_HEAD_BYTES { return .None }
-        let n = conn.read(mut scratch.items.slice_mut(0, 65536))
+        let n = conn.read(mut scratch.items.slice_mut(0, cap))
         if n <= 0 { return .None }
         leftover.push_bytes(scratch.view_of()[0..n.to_u64()])
     }
@@ -253,7 +259,7 @@ pub fn read_http_request(conn: Conn, mut leftover: std.bytes.Bytes) -> Option<Ht
     }
     leftover.consume(body_start + take_initial)
     while body_buf.len() < content_len {
-        let want = std.num.min(65536u64, content_len - body_buf.len())
+        let want = std.num.min(cap, content_len - body_buf.len())
         let n = conn.read(mut scratch.items.slice_mut(0, want))
         if n <= 0 { return .None }
         body_buf.push_bytes(scratch.view_of()[0..n.to_u64()])

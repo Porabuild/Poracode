@@ -22,6 +22,7 @@ pub shareable extern service SignalNative {
     fn init() -> i32 = "pc_hd_os_signal_init"
     fn wait(timeout_ms: i32) -> i32 = "pc_hd_os_signal_wait"
     fn wake() = "pc_hd_os_signal_wake"
+    fn fd() -> i64 = "pc_hd_os_signal_fd"
     fn pid() -> u32 = "pc_hd_os_pid"
     fn stdin_poll_eof(timeout_ms: i32) -> i32 = "pc_hd_os_stdin_poll_eof"
     fn write_private(path: [u8], data: [u8]) -> i32 = "pc_hd_os_write_private"

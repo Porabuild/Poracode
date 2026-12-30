@@ -88,9 +88,19 @@ pub fn dispatch_http(
     move raw_req: hostd_transport.HttpRequest,
     leftover: [u8]
 ) -> bool needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, std.sys.Clock, std.sys.Fs, hostdb.Zlib, hostd_device_workspace.DeviceNative } {
+    let is_loopback = conn.is_loopback()
+    dispatch_http_with_loopback(ctx, conn, move raw_req, leftover, is_loopback)
+}
+
+pub fn dispatch_http_with_loopback(
+    ctx: ServerContext,
+    conn: hostd_transport.Conn,
+    move raw_req: hostd_transport.HttpRequest,
+    leftover: [u8],
+    is_loopback: bool
+) -> bool needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, std.sys.Clock, std.sys.Fs, hostdb.Zlib, hostd_device_workspace.DeviceNative } {
     ctx.requests_total.with_mutex { mut a => { a = a + 1 } }
     let now_ms = hostd_core.now_unix_ms()
-    let is_loopback = conn.is_loopback()
     if env_header_rejected(raw_req) {
         let _ = hostd_transport.write_response(conn, hostd_transport.error_response(403, "environment_header_rejected", "Request failed.", raw_req.keep_alive))
         conn.close()
@@ -154,8 +164,8 @@ pub fn dispatch_http(
     if media_path == "/api/files/media" && req.method == "GET" {
         return dispatch_file_media_get(ctx, conn, req, is_loopback, now_ms)
     }
-    let peer_ip = conn.peer_ip()
-    let resp = route_request_with_peer(ctx, move req, is_loopback, peer_ip, now_ms)
+    let peer_ip = if media_path == "/oauth/token" { conn.peer_ip() } else if is_loopback { "127.0.0.1" } else { "0.0.0.0" }
+    let resp = route_request_checked(ctx, move req, is_loopback, peer_ip, now_ms, true)
     let ok = hostd_transport.write_response(conn, resp)
     if !ok || !resp.keep_alive {
         conn.close()
@@ -168,10 +178,15 @@ priv fn env_header_rejected(req: hostd_transport.HttpRequest) -> bool {
     let saw_any = false
     let saw_non_auth = false
     for (k, _) in req.headers.entries() {
-        let low = std.text.ascii_lower_str(k)
-        if low.starts_with("x-poracode-environment-") {
+        if k.starts_with("x-poracode-environment-") {
             saw_any = true
-            if low != "x-poracode-environment-authorization" { saw_non_auth = true }
+            if k != "x-poracode-environment-authorization" { saw_non_auth = true }
+        } else {
+            let low = std.text.ascii_lower_str(k)
+            if low.starts_with("x-poracode-environment-") {
+                saw_any = true
+                if low != "x-poracode-environment-authorization" { saw_non_auth = true }
+            }
         }
     }
     if !saw_any { return false }
@@ -197,8 +212,14 @@ priv fn route_request(ctx: ServerContext, move raw_req: hostd_transport.HttpRequ
 
 priv fn route_request_with_peer(ctx: ServerContext, move raw_req: hostd_transport.HttpRequest, is_loopback: bool, peer_ip: str, now_ms: u64) -> hostd_transport.HttpResponse
     needs { hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, std.sys.Clock, std.sys.Fs, hostd_transport.NetNative, hostdb.Zlib, hostd_device_workspace.DeviceNative } {
-    let is_proxy_route = hostd_environment_proxy.parse_proxy_target(raw_req.target) is .Ok(.Some(_))
-    if env_header_rejected(raw_req) {
+    route_request_checked(ctx, move raw_req, is_loopback, peer_ip, now_ms, false)
+}
+
+priv fn route_request_checked(ctx: ServerContext, move raw_req: hostd_transport.HttpRequest, is_loopback: bool, peer_ip: str, now_ms: u64, env_hdr_checked: bool) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, std.sys.Clock, std.sys.Fs, hostd_transport.NetNative, hostdb.Zlib, hostd_device_workspace.DeviceNative } {
+    let is_proxy_route = raw_req.target.starts_with("/api/environments/")
+        && (hostd_environment_proxy.parse_proxy_target(raw_req.target) is .Ok(.Some(_)))
+    if !env_hdr_checked && env_header_rejected(raw_req) {
         return hostd_transport.error_response(403, "environment_header_rejected", "Request failed.", raw_req.keep_alive)
     }
     if raw_req.path == hostd_mcp_app_sandbox.MCP_APP_SANDBOX_PATH && raw_req.method == "GET" {

@@ -67,7 +67,7 @@ priv fn ws_test_req() -> hostd_transport.HttpRequest {
 }
 
 priv fn ws_test_run_case(frames: Vec<u8>) -> Vec<u8>
-    needs { hostd_transport.NetNative, oscrypto.Native, std.sys.Clock, std.tasks.Tasks } {
+    needs { hostd_transport.NetNative, hostd_core.SignalNative, oscrypto.Native, std.sys.Clock, std.tasks.Tasks } {
     let (client, server) = ws_test_pair()
     let auth_d = hostd_transport.AuthStoreData { path: "" }
     auth_d.sessions.push(hostd_transport.AuthSession {
@@ -129,7 +129,7 @@ priv fn has_bytes(hay: [u8], needle: [u8]) -> bool {
 }
 
 test "serve_ws_connection enforces fragmented reassembly, interleaved, and unexpected CONT 1002" {
-    provide { hostd_transport.NetNative, oscrypto.Native, std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { hostd_transport.NetNative, hostd_core.SignalNative, oscrypto.Native, std.sys.Clock.Live, std.tasks.PoolTasks } {
         // Unexpected CONT -> server replies with close 1002 (0x03 0xea).
         let r_cont = ws_test_run_case([128, 129, 0, 0, 0, 0, 97])
         assert has_bytes(r_cont, [3, 234])
@@ -242,7 +242,7 @@ priv fn run_ws_text_frames(
     scopes: Vec<str>,
     bus: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>,
     auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>
-) -> str needs { hostd_transport.NetNative, oscrypto.Native, std.sys.Clock, std.tasks.Tasks } {
+) -> str needs { hostd_transport.NetNative, hostd_core.SignalNative, oscrypto.Native, std.sys.Clock, std.tasks.Tasks } {
     let (client, server) = ws_test_pair()
     let relay = std.sync.Shared.new_mutex(CrossHostReadRelay.new())
     let active = std.sync.Shared.new_mutex<u64>(0)
@@ -286,7 +286,7 @@ priv fn run_ws_text_frames(
 }
 
 test "serve_ws_connection replays lastSeenSeq/lastSeenEpoch, emits resync reason, and enforces eventEpoch=v1" {
-    provide { hostd_transport.NetNative, oscrypto.Native, std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { hostd_transport.NetNative, hostd_core.SignalNative, oscrypto.Native, std.sys.Clock.Live, std.tasks.PoolTasks } {
     let op_scopes = hostd_transport.operator_scopes()
     let auth_d = hostd_transport.AuthStoreData { path: "" }
     auth_d.sessions.push(hostd_transport.AuthSession {

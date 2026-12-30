@@ -52,7 +52,7 @@ pub fn serve_ws_connection(
     relay: std.sync.Shared<std.sync.Mutex<CrossHostReadRelay>>,
     active_ws: std.sync.Shared<std.sync.Mutex<u64>>,
     shutdown: std.sync.Shared<std.sync.Mutex<bool>>
-) needs { hostd_transport.NetNative, oscrypto.Native, std.sys.Clock } {
+) needs { hostd_transport.NetNative, hostd_core.SignalNative, oscrypto.Native, std.sys.Clock } {
     let key = req.header("sec-websocket-key") ?? ""
     let .Some(handshake) = accept_header(key) else {
         let _ = hostd_transport.write_response(conn, hostd_transport.error_response(400, "bad_request", "Missing Sec-WebSocket-Key", false))
@@ -127,13 +127,26 @@ pub fn serve_ws_connection(
     let frag_buf = std.bytes.Bytes.new()
     let closed = false
     let need_read = recv_buf.is_empty()
+    let wake_fd = hostd_core.SignalNative.fd()
+    let (cached_rev_epoch, cached_exp_ms): (u64, u64) = auth.with_mutex { mut a => {
+        (a.revocation_epoch, a.session_expiry_ms(session_id) ?? 0)
+    } }
     while !closed {
         if (shutdown.with_mutex { mut s => s }) {
             let _ = conn.write_all(encode_close(CLOSE_GOING_AWAY, "shutdown"))
             return
         }
         let now_ms = hostd_core.now_unix_ms()
-        if !(auth.with_mutex { mut a => a.session_exists(session_id, now_ms) }) {
+        let session_ok = auth.with_mutex { mut a => {
+            if a.revocation_epoch == cached_rev_epoch && now_ms < cached_exp_ms {
+                true
+            } else {
+                cached_rev_epoch = a.revocation_epoch
+                cached_exp_ms = a.session_expiry_ms(session_id) ?? 0
+                now_ms < cached_exp_ms
+            }
+        } }
+        if !session_ok {
             let _ = conn.write_all(encode_close(CLOSE_POLICY_VIOLATION, ""))
             return
         }
@@ -164,7 +177,8 @@ pub fn serve_ws_connection(
             if !conn.write_all(encode_text(frame)) { return }
         }
         if need_read || recv_buf.is_empty() {
-            let wr = if conn.has_pending() { 1 } else { conn.wait_readable(50) }
+            let wr = if conn.has_pending() { 1 } else { conn.wait_readable_wake(wake_fd, 50) }
+            if wr == -2 { continue }
             if wr < 0 { return }
             if wr == 1 {
                 let n = conn.read(mut scratch.items.slice_mut(0, 4096))
@@ -207,7 +221,7 @@ pub fn serve_ws_connection(
                                         return
                                     }
                                 }
-                                if !handle_client_text(conn, text, hostd_core.now_unix_ms(), conn_id, scopes, relay) { return }
+                                if !handle_client_text(conn, text, now_ms, conn_id, scopes, relay) { return }
                             }
                         } else {
                             frag_opcode = .Some(fop)
@@ -234,7 +248,7 @@ pub fn serve_ws_connection(
                                         return
                                     }
                                 }
-                                if !handle_client_text(conn, text, hostd_core.now_unix_ms(), conn_id, scopes, relay) { return }
+                                if !handle_client_text(conn, text, now_ms, conn_id, scopes, relay) { return }
                             }
                         }
                     }

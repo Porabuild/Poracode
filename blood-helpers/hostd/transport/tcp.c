@@ -596,3 +596,26 @@ int32_t pc_hd_tcp_poll2(int64_t fd_a, int64_t fd_b, int32_t timeout_ms) {
     return mask;
 #endif
 }
+
+int32_t pc_hd_tcp_poll2_wake(int64_t fd_a, int64_t fd_b, int64_t wake_fd, int32_t timeout_ms) {
+#ifdef _WIN32
+    (void)wake_fd;
+    return pc_hd_tcp_poll2(fd_a, fd_b, timeout_ms);
+#else
+    if (wake_fd < 0) return pc_hd_tcp_poll2(fd_a, fd_b, timeout_ms);
+    struct pollfd fds[3];
+    fds[0].fd = (int)fd_a; fds[0].events = POLLIN; fds[0].revents = 0;
+    fds[1].fd = (int)fd_b; fds[1].events = POLLIN; fds[1].revents = 0;
+    fds[2].fd = (int)wake_fd; fds[2].events = POLLIN; fds[2].revents = 0;
+    int r = poll(fds, 3, timeout_ms);
+    if (r == 0) return 0;
+    if (r < 0) return errno == EINTR ? 0 : -1;
+    int32_t mask = 0;
+    if (fds[0].revents & POLLIN) mask |= 1;
+    if (fds[1].revents & POLLIN) mask |= 2;
+    if (fds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) mask |= 4;
+    if (fds[1].revents & (POLLERR | POLLHUP | POLLNVAL)) mask |= 8;
+    if (fds[2].revents & (POLLIN | POLLERR | POLLHUP | POLLNVAL)) mask |= 16;
+    return mask;
+#endif
+}

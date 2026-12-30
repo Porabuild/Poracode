@@ -96,6 +96,7 @@ pub struct AuthStoreData {
     pub extra_pairing_credentials: Vec<str> = []
     pub ws_connections: Vec<(str, u64)> = []
     pub last_clock_ms: u64 = 0
+    pub revocation_epoch: u64 = 0
 }
 
 pub fn sha256_hex_opt(input: str) -> Option<str> needs { oscrypto.Native } {

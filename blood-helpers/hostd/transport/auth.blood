@@ -106,9 +106,9 @@ pub fn AuthStoreData.prune_expired(mut s: AuthStoreData, now_ms: u64) {
     s.pairings = kp
     let ks: Vec<AuthSession> = []
     for sess in s.sessions {
-        let keep_until = std.num.max(sess.expires_at_ms, sess.refresh_expires_at_ms ?? 0)
-        if keep_until > now_ms { ks.push(sess.clone()) }
+        if std.num.max(sess.expires_at_ms, sess.refresh_expires_at_ms ?? 0) > now_ms { ks.push(sess.clone()) }
     }
+    if ks.len() != s.sessions.len() { s.revocation_epoch += 1 }
     s.sessions = ks
     let kr: Vec<RevokedToken> = []
     for r in s.revoked { if r.expires_at_ms > now_ms { kr.push(r.clone()) } }
@@ -351,11 +351,11 @@ pub fn AuthStoreData.verify_access(mut s: AuthStoreData, raw_token: str, now_ms:
         if constant_eq(s.sessions[i].token_hash, presented_hash) {
             if now_ms >= s.sessions[i].expires_at_ms { return .None }
             s.sessions[i].last_connected_at_ms = .Some(now_ms)
-            let kept: Vec<ReplayGrace> = []
-            for g in s.replay_grace {
-                if !constant_eq(g.successor_token_hash, presented_hash) { kept.push(g.clone()) }
+            if !s.replay_grace.is_empty() {
+                let kept: Vec<ReplayGrace> = []
+                for g in s.replay_grace { if !constant_eq(g.successor_token_hash, presented_hash) { kept.push(g.clone()) } }
+                s.replay_grace = kept
             }
-            s.replay_grace = kept
             return .Some((s.sessions[i].id.clone(), s.sessions[i].scopes.clone()))
         }
     }
@@ -404,6 +404,7 @@ priv fn AuthStoreData.revoke_session_impl(mut s: AuthStoreData, session_id: str,
             s.revoked_session_ids = prev_revoked_ids
             return false
         }
+        s.revocation_epoch += 1
     }
     removed
 }

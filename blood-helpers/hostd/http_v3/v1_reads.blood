@@ -100,23 +100,56 @@ pub fn handle_pr_watches_read(ctx: ServerContext, req: hostd_transport.HttpReque
 pub fn handle_conversation_search(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
     needs { hostdb.Engine, oscrypto.Native } {
     if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
-    let query_text = (req.query_param("query") ?? "").trim()
+    let version_opt: Option<str> = .None
+    let query_opt: Option<str> = .None
+    let project_id_opt: Option<str> = .None
+    let include_archived_opt: Option<str> = .None
+    let cursor_opt: Option<str> = .None
+    let limit_raw_opt: Option<str> = .None
+    let ver_seen = false
+    let q_seen = false
+    let pid_seen = false
+    let ia_seen = false
+    let lim_seen = false
+    if !req.query.is_empty() {
+        for pair in req.query.split("&") {
+            let eq = pair.find("=") catch { NotFound { .. } => pair.len() }
+            let k = pair[0..eq]
+            let v_opt = if eq < pair.len() { hostd_transport.percent_decode(pair[eq + 1..pair.len()]) } else { Option.Some("") }
+            if k == "version" {
+                if !ver_seen { ver_seen = true; version_opt = v_opt }
+            } else if k == "query" {
+                if !q_seen { q_seen = true; query_opt = v_opt }
+            } else if k == "projectId" {
+                if !pid_seen { pid_seen = true; project_id_opt = v_opt }
+            } else if k == "includeArchived" {
+                if !ia_seen { ia_seen = true; include_archived_opt = v_opt }
+            } else if k == "limit" {
+                if !lim_seen { lim_seen = true; limit_raw_opt = v_opt }
+            }
+        }
+        cursor_opt = req.query_param("cursor")
+    }
+    let query_text = (query_opt ?? "").trim()
     let q_len = utf16_len(query_text)
-    let bad = req.query_param("version") != .Some("1") || q_len < 1 || q_len > 500
-    if !bad && req.query_param("projectId") is .Some(pid) {
+    let bad = version_opt != .Some("1") || q_len < 1 || q_len > 500
+    if !bad && project_id_opt is .Some(pid) {
         let p_len = utf16_len(pid)
         if p_len < 1 || p_len > 200 { bad = true }
     }
-    if !bad && req.query_param("includeArchived") is .Some(ia) {
+    if !bad && include_archived_opt is .Some(ia) {
         if ia != "true" && ia != "false" { bad = true }
     }
-    if !bad && req.query_param("cursor") is .Some(cur) {
+    if !bad && cursor_opt is .Some(cur) {
         if utf16_len(cur) > 1024 { bad = true }
     }
-    let lim_opt = req_query_i64(req, "limit")
-    if !bad && req.query_param("limit").is_some() {
-        match lim_opt {
-            .Some(l) => { if l < 1 || l > 50 { bad = true } },
+    let lim_opt: Option<i64> = .None
+    if !bad && limit_raw_opt is .Some(raw_l) {
+        let parsed: Option<i64> = try std.num.parse_i64(raw_l.trim())
+        match parsed {
+            .Some(l) => {
+                if l < 1 || l > 50 { bad = true } else { lim_opt = .Some(l) }
+            },
             .None => { bad = true },
         }
     }
@@ -125,25 +158,38 @@ pub fn handle_conversation_search(ctx: ServerContext, req: hostd_transport.HttpR
     }
     let query_obj = hostdb.J.object()
     query_obj.set_text("query", query_text)
-    if req.query_param("projectId") is .Some(pid) { query_obj.set_text("projectId", pid) }
-    if req.query_param("includeArchived") is .Some(ia) { query_obj.set_text("includeArchived", ia) }
-    if req.query_param("cursor") is .Some(cur) { query_obj.set_text("cursor", cur) }
+    if project_id_opt is .Some(pid) { query_obj.set_text("projectId", pid) }
+    if include_archived_opt is .Some(ia) { query_obj.set_text("includeArchived", ia) }
+    if cursor_opt is .Some(cur) { query_obj.set_text("cursor", cur) }
     if lim_opt is .Some(l) { query_obj.set("limit", .Int(l)) }
-    let idx_res = ctx.db.with_mutex { mut db => db.exec_op_code("index_pending_conversations", hostdb.J.object()) }
-    if idx_res is .Err((_, _)) {
-        return hostd_transport.error_response(500, "database_error", "Conversation search indexing failed.", req.keep_alive)
-    }
     let params = hostdb.J.object()
     params.set("query", move query_obj)
-    let res = ctx.db.with_mutex { mut db => db.exec_op_code("read_conversation_search", move params) }
-    match res {
-        .Ok(val) => {
+    let res: Result<str, (str, str)> = ctx.db.with_mutex { mut db => {
+        if db.exec_op_json("index_pending_conversations", hostdb.J.object()) is .Err(_) {
+            return .Err(("index_failed", "Conversation search indexing failed."))
+        }
+        let reply = db.dispatch_j("read_conversation_search", move params) catch {
+            hostd_db.DbError { message } => return .Err(("database_error", message))
+        }
+        if reply.get("error") is .Some(err) {
+            let msg = if err.str_at("message") is .Some(m) { m.to_owned() } else { err.serde() }
+            return .Err(("database_error", msg))
+        }
+        if reply.get("result") is .Some(val) {
             if val.is_object() && val.has("$$poracodeCursorError") {
-                return hostd_transport.error_response(400, "invalid_search_cursor", "Invalid conversation search cursor.", req.keep_alive)
+                return .Err(("invalid_search_cursor", "Invalid conversation search cursor."))
             }
-            hostd_transport.json_response(200, val.serde(), req.keep_alive)
+            return .Ok(val.serde())
+        }
+        .Ok("null")
+    } }
+    match res {
+        .Ok(body) => hostd_transport.json_response(200, body, req.keep_alive),
+        .Err((code, msg)) => {
+            let status: u64 = if code == "invalid_search_cursor" { 400 } else { 500 }
+            let out_code = if code == "index_failed" { "database_error" } else { code }
+            hostd_transport.error_response(status, out_code, msg, req.keep_alive)
         },
-        .Err((_, msg)) => hostd_transport.error_response(500, "database_error", msg, req.keep_alive),
     }
 }
 
