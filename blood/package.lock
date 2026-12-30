@@ -83,18 +83,20 @@ Lock {
     LockedDep {
       name: "poraui"
       url: "https://github.com/Porabuild/PoraUI.git"
-      version: "0.3.0"
-      commit: "4c28f6d08672aa51364bc53a57b7f9b9f0a903b7"
-      hash: "blake3:f5aa7f3425bb29b8083c487a804f194f5a6280f09f656d982e1ac7d7de435a96"
+      version: "0.4.0"
+      ref: "refs/tags/v0.4.0"
+      commit: "4fb221b48191dc69ff61a87c824db82a01c0e844"
+      hash: "blake3:87476b4db04c8c387ec39f2028db618e3760a2333d2d89dc5a10f7598e54930e"
       path: "bindings/blood/packages/components"
       deps: ["color", "motion", "poraui.core", "poraui.theme", "svg", "ui", "ui.doc", "ui.tokens"]
     }
     LockedDep {
       name: "poraui.capture"
       url: "https://github.com/Porabuild/PoraUI.git"
-      version: "0.3.0"
-      commit: "4c28f6d08672aa51364bc53a57b7f9b9f0a903b7"
-      hash: "blake3:e1ef93aac94d41ed4dfdfbbe35767e53f782c358d775d0a2693a019c92b1ec80"
+      version: "0.4.0"
+      ref: "refs/tags/v0.4.0"
+      commit: "4fb221b48191dc69ff61a87c824db82a01c0e844"
+      hash: "blake3:d85052e0f03b52d3ff642aca8c59f42a9575234966d75f82fd3f9ff32e30c573"
       path: "bindings/blood/packages/headless"
       deps: ["image", "poraui.scene", "poraui.theme", "ui"]
       caps: [.Env, .Fs, .Process, .Stdio]
@@ -103,27 +105,30 @@ Lock {
     LockedDep {
       name: "poraui.core"
       url: "https://github.com/Porabuild/PoraUI.git"
-      version: "0.3.0"
-      commit: "4c28f6d08672aa51364bc53a57b7f9b9f0a903b7"
-      hash: "blake3:25895bf6b52f9893a02355e1d48a589336464e8de69b8eef23b140ba94d17955"
+      version: "0.4.0"
+      ref: "refs/tags/v0.4.0"
+      commit: "4fb221b48191dc69ff61a87c824db82a01c0e844"
+      hash: "blake3:7bc714710155a22a4818c5eec6822e57d8de42f61c11a711bc8b6bea1c937c6b"
       path: "bindings/blood/packages/core"
       deps: ["color"]
     }
     LockedDep {
       name: "poraui.scene"
       url: "https://github.com/Porabuild/PoraUI.git"
-      version: "0.3.0"
-      commit: "4c28f6d08672aa51364bc53a57b7f9b9f0a903b7"
-      hash: "blake3:0c6a005c2f8d9db621503cd9ebac059bdc8adc2351023a43c047699c6faacfb3"
+      version: "0.4.0"
+      ref: "refs/tags/v0.4.0"
+      commit: "4fb221b48191dc69ff61a87c824db82a01c0e844"
+      hash: "blake3:0c90902d9246713f9596571c2f758b3cb68559e193131d5d4bd5eb9e97d3f469"
       path: "bindings/blood/packages/scene"
       deps: ["ui"]
     }
     LockedDep {
       name: "poraui.theme"
       url: "https://github.com/Porabuild/PoraUI.git"
-      version: "0.3.0"
-      commit: "4c28f6d08672aa51364bc53a57b7f9b9f0a903b7"
-      hash: "blake3:73f84a9cbd9c1605ecac8078a63bfe8f433b462caea3663f4f1744a3df66bbf7"
+      version: "0.4.0"
+      ref: "refs/tags/v0.4.0"
+      commit: "4fb221b48191dc69ff61a87c824db82a01c0e844"
+      hash: "blake3:dcb8b26fa7a0821578a620470f4ef8f6a5009dacfd57cd2a3142b6034acfcc92"
       path: "bindings/blood/packages/theme"
       deps: ["color", "poraui.core"]
     }
