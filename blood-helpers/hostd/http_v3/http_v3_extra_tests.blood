@@ -220,11 +220,19 @@ test "env parent auth, relay-hop gates, trailing slashes, settings, gap notice, 
     let vh: Map<str, str> = Map.new()
     vh.insert("authorization", "Bearer ${vtok.access_token}")
     assert route_request(ctx, mk_test_req("PUT", "/api/unknown", "/api/unknown", "", vh, []), true, 1010).status == 403
-    assert route_request(ctx, mk_test_req("GET", "/api/unknown", "/api/unknown", "", hdrs, []), true, 1010).status == 404
+    assert route_request(ctx, mk_test_req("GET", "/api/unknown", "/api/unknown", "", hdrs.clone(), []), true, 1010).status == 404
 
     // /mcp-apps/sandbox/v1 matches exact raw path only (trailing slash returns 404).
     let sb_ok = route_request(ctx, mk_test_req("GET", "/mcp-apps/sandbox/v1", "/mcp-apps/sandbox/v1", "", Map.new(), []), true, 1011)
     assert sb_ok.status == 200 && (resp_hdr(sb_ok, "content-security-policy") ?? "").contains("script-src 'unsafe-inline' ;")
     assert route_request(ctx, mk_test_req("GET", "/mcp-apps/sandbox/v1/", "/mcp-apps/sandbox/v1/", "", Map.new(), []), true, 1011).status == 404
+
+    // GET /api/host/describe and GET /api/threads/{tid}/agent-vision
+    let desc_resp = route_request(ctx, mk_test_req("GET", "/api/host/describe", "/api/host/describe", "", hdrs.clone(), []), true, 1012)
+    assert desc_resp.status == 200 && std.text.from_utf8_lossy(desc_resp.body).contains("\"computerUse\":false")
+    let av_miss = route_request(ctx, mk_test_req("GET", "/api/threads/missing-tid/agent-vision", "/api/threads/missing-tid/agent-vision", "", hdrs.clone(), []), true, 1012)
+    assert av_miss.status == 404
+    let av_null = route_request(ctx, mk_test_req("GET", "/api/threads/t1/agent-vision", "/api/threads/t1/agent-vision", "", hdrs, []), true, 1012)
+    assert av_null.status == 200 && std.text.from_utf8_lossy(av_null.body) == "null"
     }
 }

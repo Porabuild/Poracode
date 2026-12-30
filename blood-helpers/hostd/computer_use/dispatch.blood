@@ -1,0 +1,414 @@
+namespace hostd_computer_use
+
+pub const POST_EXIT_ALLOWED_TOOLS: Vec<str> = ["enable", "disable"]
+
+pub struct ActivityEvent {
+    pub kind: str
+    pub thread_id: str
+    pub active: bool
+    pub delivery: Option<str> = .None
+    pub target: Option<str> = .None
+    pub target_bounds: Option<hostdb.J> = .None
+}
+
+pub fn ActivityEvent.to_json(ev: ActivityEvent) -> hostdb.J {
+    let out = hostdb.J.object()
+    out.set_text("kind", ev.kind)
+    out.set_text("threadId", ev.thread_id)
+    out.set("active", .Bool(ev.active))
+    if ev.delivery is .Some(d) { out.set_text("delivery", d) }
+    if ev.target is .Some(t) { out.set_text("target", t) }
+    if ev.target_bounds is .Some(tb) { out.set("targetBounds", tb.clone()) }
+    out
+}
+
+pub struct DispatcherState {
+    pub generation: u64 = 1
+    pub exited_threads: Vec<str> = []
+    pub backend_notes: Vec<str> = []
+    pub vision: ComputerUseVisionStore = ComputerUseVisionStore.new()
+    pub activities: Vec<ActivityEvent> = []
+    pub settle_ms: u64 = OBSERVATION_SETTLE_MS
+}
+
+pub fn DispatcherState.new() -> DispatcherState { DispatcherState {} }
+
+pub fn DispatcherState.mark_exited(mut st: DispatcherState, thread_id: str, now_ms: u64) {
+    if !st.exited_threads.contains(thread_id) { st.exited_threads.push(thread_id.clone()) }
+    st.vision.stop(thread_id, now_ms)
+}
+
+pub fn DispatcherState.interrupt_threads(mut st: DispatcherState, thread_ids: Vec<str>, now_ms: u64) {
+    st.generation += 1
+    if thread_ids.is_empty() {
+        st.vision.stop_all(now_ms)
+        return
+    }
+    for tid in thread_ids {
+        if !st.exited_threads.contains(tid) { st.exited_threads.push(tid.clone()) }
+        st.vision.stop(tid, now_ms)
+    }
+}
+
+pub fn DispatcherState.is_interrupted(st: DispatcherState, thread_id: Option<str>, start_gen: u64) -> bool {
+    if st.generation != start_gen { return true }
+    if thread_id is .Some(tid) { return st.exited_threads.contains(tid) }
+    false
+}
+
+priv fn should_track_vision(canonical: str) -> bool {
+    canonical != "api" && canonical != "status" && canonical != "list_apps" && canonical != "disable" && canonical != "enable"
+}
+
+priv fn extract_target_name(args: hostdb.J) -> Option<str> {
+    if args.get("window") is .Some(wv) {
+        if wv.owned_at("app") is .Some(a) { return leaf_app_name(a) }
+    }
+    if args.owned_at("app") is .Some(a) { return leaf_app_name(a) }
+    .None
+}
+
+priv fn is_interactive_tool(canonical: str) -> bool {
+    match canonical {
+        "launch_app" | "invoke_element" | "set_element_value" | "activate_window"
+        | "perform" | "click" | "press_key" | "type_text" | "scroll" | "drag" => true,
+        _ => false,
+    }
+}
+
+priv fn run_observation(
+    driver: DriverClient,
+    window: hostdb.J,
+    observe: str,
+    settle_ms: u64,
+    disp: std.sync.Shared<std.sync.Mutex<DispatcherState>>,
+    thread_id: Option<str>,
+    start_gen: u64
+) -> Option<hostdb.J> needs { provider_child.Native, std.sys.Process, std.sys.ProcSys, std.sys.Clock } {
+    if observe == "none" { return .None }
+    if settle_ms > 0 {
+        let elapsed: u64 = 0
+        while elapsed < settle_ms {
+            if (disp.with_mutex { mut d => d.is_interrupted(thread_id, start_gen) }) { return .None }
+            let step = std.num.min(settle_ms - elapsed, 50)
+            std.sys.Clock.sleep(std.time.millis(step.to_i64()))
+            elapsed += step
+        }
+    }
+    if (disp.with_mutex { mut d => d.is_interrupted(thread_id, start_gen) }) { return .None }
+    let obs_args = hostdb.J.object()
+    obs_args.set("window", window.clone())
+    obs_args.set("include_screenshot", .Bool(observe == "screenshot" || observe == "both"))
+    obs_args.set("include_text", .Bool(observe == "text" || observe == "both"))
+    match driver.call("get_window_state", obs_args, false) {
+        .Ok(st) => {
+            let obs = hostdb.J.object()
+            obs.set("ok", .Bool(true))
+            obs.set("state", move st)
+            .Some(obs)
+        },
+        .Err(e) => {
+            let obs = hostdb.J.object()
+            obs.set("ok", .Bool(false))
+            obs.set_text("error", e.message)
+            .Some(obs)
+        }
+    }
+}
+
+priv fn latch_backend_notes_if_needed(
+    disp: std.sync.Shared<std.sync.Mutex<DispatcherState>>,
+    driver: DriverClient,
+    payload: hostdb.J
+) -> Vec<str> needs { provider_child.Native, std.sys.Process, std.sys.ProcSys, std.sys.Clock } {
+    let ref_code = payload.copy_at("refused").owned_at("code") ?? ""
+    let backend = payload.owned_at("backend") ?? ""
+    let trigger = ref_code == "capability_unavailable" || ref_code == "background_unavailable" || backend == "unavailable"
+    if !trigger { return [] }
+    let cached = disp.with_mutex { mut d => d.backend_notes.clone() }
+    if !cached.is_empty() { return cached }
+    if driver.call("describe_status", hostdb.J.object(), false) is .Ok(st) {
+        let notes: Vec<str> = []
+        if st.get("notes") is .Some(nv) {
+            if nv.as_array() is .Some(arr) {
+                for item in arr {
+                    if item.as_str() is .Some(s) { notes.push(s.to_owned()) }
+                }
+            }
+        }
+        if !notes.is_empty() {
+            disp.with_mutex { mut d => { d.backend_notes = notes.clone() } }
+        }
+        return notes
+    }
+    []
+}
+
+priv fn run_perform_batch(
+    disp: std.sync.Shared<std.sync.Mutex<DispatcherState>>,
+    driver: DriverClient,
+    mut win: hostdb.J,
+    steps: Vec<hostdb.J>,
+    observe: str,
+    thread_id: Option<str>,
+    start_gen: u64
+) -> hostdb.J needs { provider_child.Native, std.sys.Process, std.sys.ProcSys, std.sys.Clock } {
+    let settle = disp.with_mutex { mut d => d.settle_ms }
+    let results = hostdb.J.array()
+    let failed_opt: Option<hostdb.J> = .None
+    let want_obs = observe != "none"
+    for i in 0..steps.len() {
+        let step = steps[i].clone()
+        let act = step.owned_at("action") ?? ""
+        if (disp.with_mutex { mut d => d.is_interrupted(thread_id, start_gen) }) {
+            let f = hostdb.J.object()
+            f.set("index", .Int(i.to_i64()))
+            f.set_text("action", act)
+            f.set_text("effect", "refused")
+            failed_opt = .Some(f)
+            want_obs = false
+            break
+        }
+        let call_args = hostdb.J.object()
+        call_args.set("window", win.clone())
+        match act {
+            "invoke_element" => {
+                call_args.set_text("element_id", step.owned_at("element_id") ?? "")
+                call_args.set_text("action", step.owned_at("element_action") ?? "")
+            },
+            "set_element_value" => {
+                call_args.set_text("element_id", step.owned_at("element_id") ?? "")
+                call_args.set_text("value", step.owned_at("value") ?? "")
+            },
+            "press_key" => {
+                call_args.set_text("key", step.owned_at("key") ?? "")
+                call_args.set_text("mode", "background")
+            },
+            "type_text" => {
+                call_args.set_text("text", step.owned_at("text") ?? "")
+                call_args.set_text("mode", "background")
+            },
+            _ => (),
+        }
+        match driver.call(act, call_args, false) {
+            .Err(e) => {
+                let f = hostdb.J.object()
+                f.set("index", .Int(i.to_i64()))
+                f.set_text("action", act)
+                f.set_text("effect", "unknown")
+                f.set_text("error", e.message)
+                failed_opt = .Some(f)
+                want_obs = false
+                break
+            },
+            .Ok(res) => {
+                if res.get("window") is .Some(next_w) {
+                    if next_w.is_object() { win = normalize_window_json(next_w.to_owned()) }
+                }
+                let ok_flag = res.bool_at("ok") == .Some(true)
+                let delivered = res.copy_at("delivery").owned_at("delivered") ?? ""
+                results.push(res.clone())
+                if !ok_flag {
+                    let f = hostdb.J.object()
+                    f.set("index", .Int(i.to_i64()))
+                    f.set_text("action", act)
+                    f.set_text("effect", "refused")
+                    failed_opt = .Some(f)
+                    break
+                }
+                if delivered == "foreground" {
+                    let f = hostdb.J.object()
+                    f.set("index", .Int(i.to_i64()))
+                    f.set_text("action", act)
+                    f.set_text("effect", "delivered_foreground")
+                    f.set_text("error", "perform stopped after an unexpected foreground delivery")
+                    failed_opt = .Some(f)
+                    break
+                }
+            }
+        }
+    }
+    let out = hostdb.J.object()
+    out.set("ok", .Bool(failed_opt.is_none()))
+    out.set("results", move results)
+    if failed_opt is .Some(f) { out.set("failed", move f) }
+    if want_obs {
+        if run_observation(driver, win, observe, settle, disp, thread_id, start_gen) is .Some(obs) {
+            out.set("observation", move obs)
+        }
+    }
+    out
+}
+
+pub struct DispatchOutcome {
+    pub payload: hostdb.J
+    pub backend_notes: Vec<str> = []
+    pub is_error: bool = false
+}
+
+pub fn dispatch_tool_call(
+    disp: std.sync.Shared<std.sync.Mutex<DispatcherState>>,
+    driver: DriverClient,
+    lu: std.sync.Shared<std.sync.Mutex<LockedUseState>>,
+    raw_name: str,
+    raw_args: hostdb.J,
+    thread_id: Option<str>,
+    now_ms: u64
+) -> DispatchOutcome needs { std.sys.Fs, hostd_core.FsNative, provider_child.Native, std.sys.Process, std.sys.ProcSys, std.sys.Clock } {
+    let canonical = normalize_tool_name(raw_name)
+    let .Some(spec) = find_tool_spec(canonical) else {
+        return DispatchOutcome { payload: .Str("Unknown tool: $raw_name"), is_error: true }
+    }
+    let (start_gen, exited) = disp.with_mutex { mut d => {
+        let ex = if thread_id is .Some(tid) { d.exited_threads.contains(tid) } else { false }
+        (d.generation, ex)
+    } }
+    if exited && !POST_EXIT_ALLOWED_TOOLS.contains(canonical) {
+        return DispatchOutcome {
+            payload: .Str("Computer use was ended by the user. Call computer_use.enable to start a new session before acting on the desktop again."),
+            is_error: true,
+        }
+    }
+    let args = match rewrite_argument_aliases(canonical, raw_args) {
+        .Ok(a) => a,
+        .Err(msg) => return DispatchOutcome { payload: .Str(msg), is_error: true },
+    }
+    if reject_unknown_arguments(spec, args) is .Err(msg) {
+        return DispatchOutcome { payload: .Str(msg), is_error: true }
+    }
+    if canonical == "enable" || canonical == "disable" {
+        let .Some(tid) = thread_id else {
+            return DispatchOutcome { payload: .Str("$canonical requires a thread context."), is_error: true }
+        }
+        let enabling = canonical == "enable"
+        disp.with_mutex { mut d => {
+            if enabling {
+                let kept: Vec<str> = []
+                for t in d.exited_threads { if t != tid { kept.push(t.clone()) } }
+                d.exited_threads = kept
+            } else {
+                d.vision.stop(tid, now_ms)
+            }
+            d.activities.push(ActivityEvent { kind: "session", thread_id: tid.clone(), active: enabling })
+        } }
+        let was_active = lu.with_mutex { mut s => {
+            s.set_session_enabled(tid, enabling)
+            !enabling && s.active_thread == .Some(tid.clone())
+        } }
+        if was_active { let _ = locked_use_end(lu, driver, tid, "disabled", now_ms) }
+        let out = hostdb.J.object()
+        out.set("enabled", .Bool(enabling))
+        return DispatchOutcome { payload: out }
+    }
+    // Parse mode & observe BEFORE vision.begin so invalid args never strand vision in "running".
+    let mode = match read_mode_arg(args) { .Ok(m) => m, .Err(e) => return DispatchOutcome { payload: .Str(e), is_error: true } }
+    let observe = match read_observe_arg(args) { .Ok(o) => o, .Err(e) => return DispatchOutcome { payload: .Str(e), is_error: true } }
+    let lu_note: Option<str> = if thread_id is .Some(tid) {
+        locked_use_prepare(lu, driver, tid, canonical, now_ms)
+    } else { .None }
+    let target = extract_target_name(args)
+    let vis_eid: Option<u64> = if should_track_vision(canonical) {
+        if thread_id is .Some(tid) {
+            .Some(disp.with_mutex { mut d => d.vision.begin(tid, canonical, target, now_ms) })
+        } else { .None }
+    } else { .None }
+    let delivery_mode = if canonical == "activate_window" || mode == "foreground" { "foreground" } else { "background" }
+    let interactive = is_interactive_tool(canonical)
+    if interactive {
+        if thread_id is .Some(tid) {
+            let bounds: Option<hostdb.J> = if delivery_mode == "background" && args.get("window") is .Some(wv) { .Some(wv.to_owned()) } else { .None }
+            disp.with_mutex { mut d => {
+                d.activities.push(ActivityEvent {
+                    kind: "action", thread_id: tid.clone(), active: true,
+                    delivery: .Some(delivery_mode.clone()), target: target.clone(), target_bounds: bounds,
+                })
+            } }
+        }
+    }
+    let outcome = execute_canonical(disp, driver, canonical, args, observe, thread_id, start_gen)
+    if lu_note is .Some(ln) { outcome.backend_notes.push(ln) }
+    if interactive {
+        if thread_id is .Some(tid) {
+            let delivered = outcome.payload.copy_at("delivery").owned_at("delivered") ?? ""
+            disp.with_mutex { mut d => {
+                if delivery_mode == "background" && delivered == "foreground" {
+                    d.activities.push(ActivityEvent { kind: "action", thread_id: tid.clone(), active: true, delivery: .Some("foreground"), target: target.clone() })
+                    d.activities.push(ActivityEvent { kind: "action", thread_id: tid.clone(), active: false, delivery: .Some("foreground"), target: target.clone() })
+                }
+                d.activities.push(ActivityEvent { kind: "action", thread_id: tid.clone(), active: false, delivery: .Some(delivery_mode.clone()), target: target.clone() })
+            } }
+        }
+    }
+    if vis_eid is .Some(eid) {
+        if thread_id is .Some(tid) {
+            disp.with_mutex { mut d => d.vision.finish(tid, eid, outcome.is_error, target, now_ms) }
+        }
+    }
+    outcome
+}
+
+priv fn execute_canonical(
+    disp: std.sync.Shared<std.sync.Mutex<DispatcherState>>,
+    driver: DriverClient,
+    canonical: str,
+    args: hostdb.J,
+    observe: str,
+    thread_id: Option<str>,
+    start_gen: u64
+) -> DispatchOutcome needs { provider_child.Native, std.sys.Process, std.sys.ProcSys, std.sys.Clock } {
+    if canonical == "api" {
+        let st = match driver.call("describe_status", hostdb.J.object(), false) {
+            .Ok(v) => v,
+            .Err(e) => {
+                let fallback = ComputerUseDriverStatus { available: false, backend: "unavailable", notes: [e.message] }
+                fallback.to_json()
+            }
+        }
+        st.set_text("platform", hostd_core.platform_name())
+        st.set_text("skill", COMPUTER_USE_CORE_SKILL)
+        let notes = latch_backend_notes_if_needed(disp, driver, st)
+        return DispatchOutcome { payload: st, backend_notes: notes }
+    }
+    if canonical == "perform" {
+        let win = match read_window_arg(args) { .Ok(w) => w, .Err(e) => return DispatchOutcome { payload: .Str(e), is_error: true } }
+        let steps = match validate_perform_steps(args) { .Ok(s) => s, .Err(e) => return DispatchOutcome { payload: .Str(e), is_error: true } }
+        let res = run_perform_batch(disp, driver, mut win, steps, observe, thread_id, start_gen)
+        let notes = latch_backend_notes_if_needed(disp, driver, res)
+        return DispatchOutcome { payload: res, backend_notes: notes }
+    }
+    let req_win: Option<hostdb.J> = if args.get("window").is_some() {
+        match read_window_arg(args) {
+            .Ok(w) => .Some(w),
+            .Err(e) => return DispatchOutcome { payload: .Str(e), is_error: true },
+        }
+    } else { .None }
+    let call_args = args.clone()
+    if req_win is .Some(w) { call_args.set("window", w.clone()) }
+    let raw = match driver.call(canonical, call_args, false) {
+        .Ok(v) => v,
+        .Err(e) => return DispatchOutcome { payload: .Str(e.message), is_error: true },
+    }
+    let final_payload = raw.clone()
+    if is_interactive_tool(canonical) && observe != "none" {
+        let obs_win = if raw.get("window") is .Some(rw) {
+            if rw.is_object() { Option.Some(normalize_window_json(rw.to_owned())) } else { req_win.clone() }
+        } else { req_win.clone() }
+        if obs_win is .Some(ow) {
+            let settle = disp.with_mutex { mut d => d.settle_ms }
+            if run_observation(driver, ow, observe, settle, disp, thread_id, start_gen) is .Some(obs) {
+                final_payload.set("observation", move obs)
+            }
+        }
+    }
+    let trimmed = if is_interactive_tool(canonical) {
+        trim_interactive_result(final_payload, req_win, canonical == "activate_window")
+    } else if canonical == "find_elements" && final_payload.get("refused").is_some() {
+        let copy = hostdb.J.object()
+        for k in final_payload.keys() {
+            if k != "mode" { if final_payload.get(k) is .Some(v) { copy.set(k, v.to_owned()) } }
+        }
+        copy
+    } else { final_payload }
+    let notes = latch_backend_notes_if_needed(disp, driver, trimmed)
+    DispatchOutcome { payload: trimmed, backend_notes: notes }
+}

@@ -43,6 +43,8 @@ pub struct ServerContext {
     pub unsaved_settlements: std.sync.Shared<std.sync.Mutex<hostd_db.UnsavedSettlements>>
     pub supervisor_hook: hostd_repositories.SupervisorHook = .Unavailable
     pub app_controls: Option<std.sync.Shared<std.sync.Mutex<hostd_app_controls.AppControlsState>>> = .None
+    pub computer_use_env: hostd_computer_use.ComputerUseEnvSnapshot = hostd_computer_use.ComputerUseEnvSnapshot {}
+    pub computer_use_vision: Option<std.sync.Shared<std.sync.Mutex<hostd_computer_use.ComputerUseVisionStore>>> = .None
 }
 
 pub fn ServerContext.share(ctx: ServerContext) -> ServerContext {
@@ -89,6 +91,8 @@ pub fn ServerContext.share(ctx: ServerContext) -> ServerContext {
         unsaved_settlements: ctx.unsaved_settlements.share(),
         supervisor_hook: ctx.supervisor_hook,
         app_controls: if ctx.app_controls is .Some(ac) { .Some(ac.share()) } else { .None },
+        computer_use_env: ctx.computer_use_env.clone(),
+        computer_use_vision: if ctx.computer_use_vision is .Some(v) { .Some(v.share()) } else { .None },
     }
 }
 
@@ -116,6 +120,10 @@ pub fn ServerContext.release(move ctx: ServerContext) needs { hostd_device_works
     std.sync.Shared.release_mutex(move ctx.unsaved_settlements)
     match move ctx.app_controls {
         .Some(ac) => std.sync.Shared.release_mutex(move ac),
+        .None => (),
+    }
+    match move ctx.computer_use_vision {
+        .Some(v) => std.sync.Shared.release_mutex(move v),
         .None => (),
     }
 }

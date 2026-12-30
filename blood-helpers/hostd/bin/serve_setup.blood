@@ -141,5 +141,7 @@ pub fn build_server_context(
         removals: std.sync.Shared.new_mutex(hostd_repositories.RemovalsState.new()),
         unsaved_settlements: std.sync.Shared.new_mutex(hostd_db.UnsavedSettlements.new()),
         app_controls: app_controls_opt,
+        computer_use_env: hostd_computer_use.ComputerUseEnvSnapshot.capture(),
+        computer_use_vision: .Some(std.sync.Shared.new_mutex(hostd_computer_use.ComputerUseVisionStore.new())),
     }
 }

@@ -1,0 +1,106 @@
+namespace hostd_computer_use
+
+pub struct LockedUseAuditEvent {
+    pub at: str
+    pub thread_id: str
+    pub event: str
+    pub outcome: str
+    pub stage: Option<str> = .None
+    pub reason: Option<str> = .None
+}
+
+pub fn format_audit_event_line(ev: LockedUseAuditEvent) -> str {
+    let obj = hostdb.J.object()
+    obj.set_text("at", ev.at)
+    obj.set_text("threadId", ev.thread_id)
+    obj.set_text("event", ev.event)
+    obj.set_text("outcome", ev.outcome)
+    if ev.stage is .Some(s) { obj.set_text("stage", s) }
+    if ev.reason is .Some(r) { obj.set_text("reason", r) }
+    "${obj.serde()}\n"
+}
+
+pub struct LockedUseAuditWriter {
+    pub state_dir: str
+    pub max_bytes: u64 = MAX_AUDIT_BYTES
+}
+
+pub fn LockedUseAuditWriter.new(state_dir: str) -> LockedUseAuditWriter {
+    LockedUseAuditWriter { state_dir: state_dir.clone() }
+}
+
+pub fn LockedUseAuditWriter.path(w: LockedUseAuditWriter) -> str {
+    std.path.join(w.state_dir, "locked-use-audit.jsonl")
+}
+
+pub fn LockedUseAuditWriter.rotated_path(w: LockedUseAuditWriter) -> str {
+    "${w.path()}.1"
+}
+
+priv fn ensure_private_dir(dir: str) -> bool needs { std.sys.Fs, hostd_core.FsNative } {
+    if dir.is_empty() { return false }
+    if hostd_core.lstat_info(dir) is .Ok(.Some(st)) {
+        if st.is_symlink() || !st.is_dir() { return false }
+    } else {
+        if (try std.sys.Fs.make_dir_all(dir)) is .Err(_) { return false }
+        if hostd_core.lstat_info(dir) is .Ok(.Some(st2)) {
+            if st2.is_symlink() || !st2.is_dir() { return false }
+        } else { return false }
+    }
+    let _ = hostd_core.FsNative.chmod_private(std.bytes.of_str(dir), 1)
+    true
+}
+
+priv fn rotate_if_oversized(path: str, rotated: str, max_bytes: u64) -> bool needs { std.sys.Fs, hostd_core.FsNative } {
+    let st_opt = match hostd_core.lstat_info(path) {
+        .Ok(o) => o,
+        .Err(_) => return false,
+    }
+    let .Some(st) = st_opt else { return true }
+    if st.is_symlink() || !st.is_file() { return false }
+    if st.size <= max_bytes { return true }
+    if hostd_core.lstat_info(rotated) is .Ok(.Some(rst)) {
+        if rst.is_symlink() { return false }
+    }
+    (try std.sys.Fs.rename(path, rotated)) is .Ok(_)
+}
+
+pub fn LockedUseAuditWriter.append_serialized(
+    w: LockedUseAuditWriter,
+    write_lock: std.sync.Shared<std.sync.Mutex<bool>>,
+    ev: LockedUseAuditEvent
+) -> bool needs { std.sys.Fs, hostd_core.FsNative } {
+    write_lock.with_mutex { mut _guard => w.append(ev) }
+}
+
+pub fn LockedUseAuditWriter.append(w: LockedUseAuditWriter, ev: LockedUseAuditEvent) -> bool
+    needs { std.sys.Fs, hostd_core.FsNative } {
+    if !ensure_private_dir(w.state_dir) { return false }
+    let file_path = w.path()
+    let rotated = w.rotated_path()
+    if !rotate_if_oversized(file_path, rotated, w.max_bytes) { return false }
+    let fd = hostd_core.FsNative.open_nofollow(std.bytes.of_str(file_path), hostd_core.OPEN_WRITE)
+    if fd < 0 {
+        fd = hostd_core.FsNative.open_nofollow(
+            std.bytes.of_str(file_path),
+            hostd_core.OPEN_WRITE | hostd_core.OPEN_CREATE_EXCL
+        )
+        if fd == -2 {
+            fd = hostd_core.FsNative.open_nofollow(std.bytes.of_str(file_path), hostd_core.OPEN_WRITE)
+        }
+    }
+    if fd < 0 { return false }
+    let ok = false
+    if hostd_core.fstat_info(fd) is .Some(fst) {
+        if fst.is_file() {
+            let _ = hostd_core.FsNative.chmod_private(std.bytes.of_str(file_path), 0)
+            let line = format_audit_event_line(ev)
+            if hostd_core.write_all_at(fd, fst.size, std.bytes.of_str(line)) {
+                let _ = hostd_core.FsNative.fsync(fd)
+                ok = true
+            }
+        }
+    }
+    let _ = hostd_core.FsNative.close(fd)
+    ok
+}

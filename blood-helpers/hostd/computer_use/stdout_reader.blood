@@ -1,0 +1,152 @@
+namespace hostd_computer_use
+
+// Exact port of PR #1930 (commit d0418ed0e3f):
+// - 64 KiB heap-allocated read chunk buffer (keeps reader stack free)
+// - O(n) incremental newline scan (only inspects newly filled bytes)
+// - Checks incomplete.len() + take > max_stdout_buffer_bytes BEFORE extending
+//   (no 64->128 MiB overshoot; no false buffer_overflow on back-to-back near-limit replies)
+// - Zero-copy slice decode when a complete line sits entirely in the current chunk
+// - Retries EINTR around chunk reads
+// - Shrinks incomplete buffer capacity to 16 KiB when cap > 64 KiB after line drain
+
+@derive(Copy, Eq)
+pub enum StdoutReadOutcome {
+    EofOrError
+    BufferOverflow
+}
+
+pub enum ChunkRead {
+    Data(Vec<u8>)
+    Eof
+    Interrupted
+    Error
+}
+
+pub struct StdoutLineScanner {
+    pub max_bytes: u64
+    pub buffer: Vec<u8> = []
+    pub buffer_cap: u64 = 0
+}
+
+pub fn StdoutLineScanner.new(max_bytes: u64) -> StdoutLineScanner {
+    StdoutLineScanner { max_bytes }
+}
+
+priv fn find_newline(bytes: [u8], start: u64) -> Option<u64> {
+    for i in start..bytes.len() {
+        if bytes[i] == 10 { return .Some(i) }
+    }
+    .None
+}
+
+priv fn append_bounded(mut scanner: StdoutLineScanner, bytes: [u8], start: u64, end: u64) {
+    let add = end.saturating_sub(start)
+    if add == 0 { return }
+    let needed = scanner.buffer.len() + add
+    if needed > scanner.buffer_cap {
+        let next_cap = if scanner.buffer_cap == 0 { 4096 } else { scanner.buffer_cap }
+        while next_cap < needed {
+            if next_cap >= scanner.max_bytes / 2 {
+                next_cap = scanner.max_bytes
+                break
+            }
+            next_cap = next_cap * 2
+        }
+        if next_cap > scanner.max_bytes { next_cap = scanner.max_bytes }
+        if next_cap < needed { next_cap = needed }
+        let grown = Vec.with_capacity<u8>(next_cap)
+        for i in 0..scanner.buffer.len() { grown.push(scanner.buffer[i]) }
+        scanner.buffer = grown
+        scanner.buffer_cap = next_cap
+    }
+    for i in start..end { scanner.buffer.push(bytes[i]) }
+}
+
+priv fn reset_after_line(mut scanner: StdoutLineScanner) {
+    if scanner.buffer.is_empty() && scanner.buffer_cap <= STDOUT_BUFFER_SHRINK_CAPACITY_BYTES {
+        return
+    }
+    if scanner.buffer_cap > STDOUT_BUFFER_SHRINK_CAPACITY_BYTES {
+        scanner.buffer = Vec.with_capacity<u8>(STDOUT_BUFFER_SHRINK_TARGET_BYTES)
+        scanner.buffer_cap = STDOUT_BUFFER_SHRINK_TARGET_BYTES
+    } else {
+        scanner.buffer.clear()
+    }
+}
+
+// Feed one newly-filled read chunk (up to 64 KiB) into the incremental scanner.
+// Drains all complete `\n`-terminated lines BEFORE rejecting later lines on overflow.
+pub fn StdoutLineScanner.feed(
+    mut scanner: StdoutLineScanner,
+    chunk: [u8],
+    mut lines_out: Vec<str>
+) -> StdoutReadOutcome {
+    let offset: u64 = 0
+    while offset < chunk.len() {
+        let avail_len = chunk.len() - offset
+        let nl_opt = find_newline(chunk, offset)
+        let take = if nl_opt is .Some(nl_idx) { (nl_idx - offset) + 1 } else { avail_len }
+        // Exact PR #1930 per-line limit check BEFORE extending buffer (includes '\n').
+        if scanner.buffer.len() > scanner.max_bytes || take > scanner.max_bytes - scanner.buffer.len() {
+            return .BufferOverflow
+        }
+        if nl_opt is .Some(nl_idx) {
+            let decoded = if scanner.buffer.is_empty() {
+                // Zero-copy single-chunk path: never copies into scanner.buffer.
+                std.text.from_utf8_lossy(chunk[offset..nl_idx])
+            } else {
+                append_bounded(mut scanner, chunk, offset, nl_idx)
+                let text = std.text.from_utf8_lossy(scanner.buffer.view_of())
+                reset_after_line(mut scanner)
+                text
+            }
+            let trimmed = decoded.trim()
+            if !trimmed.is_empty() { lines_out.push(trimmed) }
+            offset = nl_idx + 1
+        } else {
+            append_bounded(mut scanner, chunk, offset, chunk.len())
+            offset = chunk.len()
+        }
+    }
+    .EofOrError
+}
+
+pub fn read_stdout_chunks_with_scanner(
+    chunks: Vec<ChunkRead>,
+    mut scanner: StdoutLineScanner,
+    mut lines_out: Vec<str>
+) -> StdoutReadOutcome {
+    for ch in chunks {
+        match ch {
+            .Interrupted => continue,
+            .Eof | .Error => return .EofOrError,
+            .Data(bytes) => {
+                if bytes.is_empty() { return .EofOrError }
+                let outcome = scanner.feed(bytes.view_of(), mut lines_out)
+                if outcome == .BufferOverflow { return .BufferOverflow }
+            }
+        }
+    }
+    .EofOrError
+}
+
+pub fn append_stderr_tail(mut tail: Vec<u8>, chunk: [u8]) {
+    if chunk.is_empty() { return }
+    if chunk.len() >= MAX_STDERR_TAIL_BYTES {
+        let start = chunk.len() - MAX_STDERR_TAIL_BYTES
+        let next = Vec.with_capacity<u8>(MAX_STDERR_TAIL_BYTES)
+        for i in start..chunk.len() { next.push(chunk[i]) }
+        tail = next
+        return
+    }
+    let total = tail.len() + chunk.len()
+    if total > MAX_STDERR_TAIL_BYTES {
+        let drop = total - MAX_STDERR_TAIL_BYTES
+        let next = Vec.with_capacity<u8>(MAX_STDERR_TAIL_BYTES)
+        for i in drop..tail.len() { next.push(tail[i]) }
+        for i in 0..chunk.len() { next.push(chunk[i]) }
+        tail = next
+    } else {
+        for i in 0..chunk.len() { tail.push(chunk[i]) }
+    }
+}

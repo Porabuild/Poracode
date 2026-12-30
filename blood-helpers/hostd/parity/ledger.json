@@ -622,9 +622,9 @@
     {
       "id": "invariant:computer_use_on_stdout_reader",
       "description": "computer_use stdout reader uses O(n) incremental newline scan with 64 KiB reads and per-line 64 MiB enforcement (never O(n^2) rescan or pre-drain overflow)",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "mutation_verified",
+      "mappedTest": "blood-helpers/hostd/computer_use/cu_stdout_tests.blood::stdout_reader PR #1930 handles back-to-back near-limit replies in one chunk without overflow",
+      "mutationVerified": true
     },
     {
       "id": "invariant:windows_bare_program_path_resolution",
@@ -2450,7 +2450,7 @@
       "routeId": "host-describe",
       "method": "GET",
       "path": "/api/host/describe",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -2910,7 +2910,7 @@
       "routeId": "thread-agent-vision",
       "method": "GET",
       "path": "/api/threads/{threadId}/agent-vision",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -7785,9 +7785,9 @@
       "subsystem": "computer_use",
       "source": "native/hostd/src/computer_use/driver.rs:2385",
       "name": "helper_driver_enforces_stdout_buffer_cap_and_captures_stderr_on_exit",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "mutation_verified",
+      "mappedTest": "blood-helpers/hostd/computer_use/cu_stdout_tests.blood::stdout_reader PR #1930 enforces exact per-line cap including newline without overshoot",
+      "mutationVerified": true
     },
     {
       "id": "test:unit:src/computer_use/driver.rs:helper_driver_deserializes_locked_use_status_with_numeric_at_ms",
@@ -7805,9 +7805,9 @@
       "subsystem": "computer_use",
       "source": "native/hostd/src/computer_use/locked_use.rs:1847",
       "name": "unlocks_locked_mac_once_for_eligible_thread_and_audits",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "mutation_verified",
+      "mappedTest": "blood-helpers/hostd/computer_use/cu_service_tests.blood::LockedUseCoordinator validates thread IDs, evaluates needsRepair, caches with generation fence, and rotates audit",
+      "mutationVerified": true
     },
     {
       "id": "test:unit:src/computer_use/locked_use.rs:passes_dim_display_opt_in_to_native_guard",

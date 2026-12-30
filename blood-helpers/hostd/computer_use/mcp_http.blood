@@ -1,0 +1,344 @@
+namespace hostd_computer_use
+
+pub struct SessionScope {
+    pub id: str
+    pub token_hash: str
+    pub identity: McpThreadIdentity
+    pub revoked: bool = false
+}
+
+pub struct PooledMapping {
+    pub key: str
+    pub identity: McpThreadIdentity
+}
+
+pub struct McpServerState {
+    pub master_token: str
+    pub master_token_hash: str
+    pub bound_port: u16 = 0
+    pub stopping: bool = false
+    pub has_policy: bool = false
+    pub policy: SessionPolicy = SessionPolicy {}
+    pub scopes: Vec<SessionScope> = []
+    pub pooled_map: Vec<PooledMapping> = []
+}
+
+pub fn McpServerState.new(bound_port: u16) -> Option<McpServerState> needs { oscrypto.Native } {
+    let tok = hostd_transport.random_token_opt("cu_")?
+    let hash = hostd_transport.sha256_hex_opt(tok)?
+    .Some(McpServerState { master_token: tok, master_token_hash: hash, bound_port })
+}
+
+pub fn McpServerState.issue_session_token(
+    mut st: McpServerState,
+    identity: McpThreadIdentity
+) -> Option<(str, str)> needs { oscrypto.Native } {
+    if st.stopping || st.policy.disabled { return .None }
+    let sid = oscrypto.uuid()?
+    let tok = hostd_transport.random_token_opt("cus_")?
+    let hash = hostd_transport.sha256_hex_opt(tok)?
+    let merged_disabled = merge_disabled(st.policy.disabled_tools, identity.disabled_tools)
+    let bound = McpThreadIdentity {
+        thread_id: identity.thread_id.clone(),
+        pooled: identity.pooled,
+        disabled_tools: merged_disabled,
+    }
+    st.scopes.push(SessionScope { id: sid.clone(), token_hash: hash, identity: bound })
+    .Some((sid, tok))
+}
+
+pub fn McpServerState.revoke_scope(mut st: McpServerState, scope_id: str) {
+    for i in 0..st.scopes.len() {
+        if st.scopes[i].id == scope_id { st.scopes[i].revoked = true }
+    }
+}
+
+pub fn McpServerState.revoke_all_scopes(mut st: McpServerState) {
+    for i in 0..st.scopes.len() { st.scopes[i].revoked = true }
+    st.scopes = []
+}
+
+pub fn McpServerState.set_policy(mut st: McpServerState, policy: SessionPolicy) -> bool {
+    if st.has_policy && policy.sequence <= st.policy.sequence { return false }
+    let changed = st.policy.disabled != policy.disabled || st.policy.disabled_tools != policy.disabled_tools
+    st.has_policy = true
+    st.policy = policy.clone()
+    if changed { st.revoke_all_scopes() }
+    changed
+}
+
+priv fn mcp_headers(extra: Vec<(str, str)>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = [
+        ("X-Content-Type-Options", "nosniff"),
+        ("Cache-Control", "no-store"),
+    ]
+    for (k, v) in extra { out.push((k.clone(), v.clone())) }
+    out
+}
+
+priv fn mcp_json_resp(status: u64, body: str, extra: Vec<(str, str)>) -> hostd_transport.HttpResponse {
+    hostd_transport.HttpResponse {
+        status,
+        content_type: "application/json",
+        body: std.bytes.of_str(body),
+        extra_headers: mcp_headers(extra),
+        keep_alive: false,
+    }
+}
+
+priv fn jsonrpc_ok(id: hostdb.J, result: hostdb.J) -> hostdb.J {
+    let out = hostdb.J.object()
+    out.set_text("jsonrpc", "2.0")
+    out.set("id", id.clone())
+    out.set("result", result.clone())
+    out
+}
+
+priv fn jsonrpc_err(id: hostdb.J, code: i64, message: str) -> hostdb.J {
+    let out = hostdb.J.object()
+    out.set_text("jsonrpc", "2.0")
+    out.set("id", id.clone())
+    let err = hostdb.J.object()
+    err.set("code", .Int(code))
+    err.set_text("message", message)
+    out.set("error", move err)
+    out
+}
+
+priv fn tool_error_result(msg: str) -> hostdb.J {
+    let content = hostdb.J.array()
+    let b = hostdb.J.object()
+    b.set_text("type", "text")
+    b.set_text("text", msg)
+    content.push(move b)
+    let out = hostdb.J.object()
+    out.set("content", move content)
+    out.set("isError", .Bool(true))
+    out
+}
+
+priv fn merge_disabled(a: Vec<str>, b: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in a {
+        let n = normalize_tool_name(item)
+        if !out.contains(n) { out.push(n) }
+    }
+    for item in b {
+        let n = normalize_tool_name(item)
+        if !out.contains(n) { out.push(n) }
+    }
+    out
+}
+
+priv fn resolve_pooled(state: McpServerState, params: hostdb.J) -> Option<McpThreadIdentity> {
+    let meta = params.copy_at("_meta")
+    let key = meta.owned_at("sessionId") ?? (meta.owned_at("threadId") ?? "")
+    if key.is_empty() { return .None }
+    for m in state.pooled_map {
+        if m.key == key { return .Some(m.identity.clone()) }
+    }
+    .None
+}
+
+priv fn handle_rpc_item(
+    mcp_shared: std.sync.Shared<std.sync.Mutex<McpServerState>>,
+    disp_shared: std.sync.Shared<std.sync.Mutex<DispatcherState>>,
+    driver: DriverClient,
+    lu: std.sync.Shared<std.sync.Mutex<LockedUseState>>,
+    scope_id: Option<str>,
+    identity: McpThreadIdentity,
+    item: hostdb.J,
+    now_ms: u64
+) -> Option<hostdb.J> needs { std.sys.Fs, hostd_core.FsNative, provider_child.Native, std.sys.Process, std.sys.ProcSys, std.sys.Clock } {
+    if !item.is_object() || item.owned_at("jsonrpc") != .Some("2.0") { return .None }
+    let method = item.owned_at("method") ?? ""
+    let has_id = item.get("id").is_some()
+    let id = item.copy_at("id")
+    if method == "notifications/initialized" || method == "initialized" { return .None }
+    let (stopping, revoked, srv_disabled, policy_disabled) = mcp_shared.with_mutex { mut s => {
+        let rev = if scope_id is .Some(sid) {
+            for sc in s.scopes { if sc.id == sid { break sc.revoked } } else { true }
+        } else { false }
+        (s.stopping, rev, s.policy.disabled, s.policy.disabled_tools.clone())
+    } }
+    if revoked {
+        return if has_id { .Some(jsonrpc_err(id, -32000, "Computer Use session was revoked.")) } else { .None }
+    }
+    let disabled = merge_disabled(policy_disabled, identity.disabled_tools)
+    if method == "initialize" {
+        let res = hostdb.J.object()
+        res.set_text("protocolVersion", MCP_PROTOCOL_VERSION)
+        let caps = hostdb.J.object()
+        caps.set("tools", hostdb.J.object())
+        res.set("capabilities", move caps)
+        let info = hostdb.J.object()
+        info.set_text("name", MCP_SERVER_NAME)
+        info.set_text("version", MCP_SERVER_VERSION)
+        res.set("serverInfo", move info)
+        res.set_text("instructions", COMPUTER_USE_MCP_INSTRUCTIONS)
+        return .Some(jsonrpc_ok(id, res))
+    }
+    if method == "ping" { return .Some(jsonrpc_ok(id, hostdb.J.object())) }
+    if method == "tools/list" {
+        let tools_arr = hostdb.J.array()
+        if !srv_disabled {
+            for spec in build_tool_catalog() {
+                if disabled.contains(spec.name) { continue }
+                let t = hostdb.J.object()
+                t.set_text("name", spec.name)
+                t.set_text("description", spec.description)
+                t.set("inputSchema", publish_tool_input_schema(spec.input_schema))
+                t.set("annotations", spec.annotations.to_json())
+                tools_arr.push(move t)
+            }
+        }
+        let res = hostdb.J.object()
+        res.set("tools", move tools_arr)
+        return .Some(jsonrpc_ok(id, res))
+    }
+    if method == "tools/call" {
+        if stopping { return .Some(jsonrpc_ok(id, tool_error_result("MCP ingress is shutting down."))) }
+        if srv_disabled { return .Some(jsonrpc_ok(id, tool_error_result("Computer Use is disabled by Poracode."))) }
+        let params = item.copy_at("params")
+        let raw_name = params.owned_at("name") ?? ""
+        let raw_args = if params.get("arguments") is .Some(av) { av.to_owned() } else { hostdb.J.object() }
+        let eff_tid = identity.thread_id.clone()
+        let eff_disabled = disabled.clone()
+        if identity.pooled {
+            let resolved = mcp_shared.with_mutex { mut s => resolve_pooled(s, params) }
+            let .Some(rid) = resolved else {
+                return .Some(jsonrpc_ok(id, tool_error_result("Pooled MCP session could not be resolved.")))
+            }
+            let .Some(rtid) = rid.thread_id else {
+                return .Some(jsonrpc_ok(id, tool_error_result("Pooled MCP session could not be resolved.")))
+            }
+            if rtid.trim().is_empty() {
+                return .Some(jsonrpc_ok(id, tool_error_result("Pooled MCP session could not be resolved.")))
+            }
+            eff_tid = .Some(rtid)
+            eff_disabled = merge_disabled(eff_disabled, rid.disabled_tools)
+        }
+        let canonical = normalize_tool_name(raw_name)
+        if eff_disabled.contains(canonical) {
+            return .Some(jsonrpc_ok(id, tool_error_result("Tool disabled by Poracode: $canonical")))
+        }
+        if canonical == "perform" {
+            for step_act in collect_perform_step_actions(raw_args) {
+                if eff_disabled.contains(step_act) {
+                    return .Some(jsonrpc_ok(id, tool_error_result("Tool disabled by Poracode: $step_act")))
+                }
+            }
+        }
+        if find_tool_spec(canonical).is_none() {
+            return .Some(jsonrpc_ok(id, tool_error_result("Unknown tool: $raw_name")))
+        }
+        let out = dispatch_tool_call(disp_shared, driver, lu, canonical, raw_args, eff_tid, now_ms)
+        let formatted = if out.is_error {
+            if out.payload.as_str() is .Some(s) { tool_error_result(s.to_owned()) }
+            else { format_tool_result(canonical, out.payload, out.backend_notes, true) }
+        } else {
+            format_tool_result(canonical, out.payload, out.backend_notes, false)
+        }
+        return .Some(jsonrpc_ok(id, formatted))
+    }
+    if has_id { .Some(jsonrpc_err(id, -32601, "Method not found: $method")) } else { .None }
+}
+
+pub fn handle_mcp_http_request(
+    mcp_shared: std.sync.Shared<std.sync.Mutex<McpServerState>>,
+    disp_shared: std.sync.Shared<std.sync.Mutex<DispatcherState>>,
+    driver: DriverClient,
+    lu: std.sync.Shared<std.sync.Mutex<LockedUseState>>,
+    req: hostd_transport.HttpRequest,
+    now_ms: u64
+) -> hostd_transport.HttpResponse needs { std.sys.Fs, hostd_core.FsNative, oscrypto.Native, provider_child.Native, std.sys.Process, std.sys.ProcSys, std.sys.Clock } {
+    let (stopping, bound_port) = mcp_shared.with_mutex { mut s => (s.stopping, s.bound_port) }
+    if stopping { return mcp_json_resp(503, "{\"error\":\"MCP ingress is shutting down.\"}", []) }
+    let .Some(host_hdr) = req.header("host") else {
+        return mcp_json_resp(403, "{\"error\":\"forbidden host\"}", [])
+    }
+    if !is_allowed_host_header(host_hdr, bound_port) {
+        return mcp_json_resp(403, "{\"error\":\"forbidden host\"}", [])
+    }
+    if req.method == "OPTIONS" {
+        let extra: Vec<(str, str)> = [
+            ("Access-Control-Allow-Methods", "POST, GET, OPTIONS"),
+            ("Access-Control-Allow-Headers", "Authorization, X-Poracode-Token, Content-Type, Mcp-Session-Id"),
+        ]
+        if req.header("origin") is .Some(orig) {
+            if is_allowed_origin_header(orig) { extra.push(("Access-Control-Allow-Origin", orig.trim())) }
+        }
+        return hostd_transport.HttpResponse {
+            status: 204, content_type: "application/json", body: [],
+            extra_headers: mcp_headers(extra), keep_alive: false,
+        }
+    }
+    if req.header("origin") is .Some(orig) {
+        if !is_allowed_origin_header(orig) {
+            return mcp_json_resp(403, "{\"error\":\"forbidden origin\"}", [])
+        }
+    }
+    let .Some(tok) = extract_mcp_token(req) else {
+        return mcp_json_resp(401, "{\"error\":\"unauthorized\"}", [])
+    }
+    let .Some(tok_hash) = hostd_transport.sha256_hex_opt(tok) else {
+        return mcp_json_resp(401, "{\"error\":\"unauthorized\"}", [])
+    }
+    // Check master vs session-scoped token; session tokens ignore URL query params!
+    let auth_res: Option<(Option<str>, McpThreadIdentity)> = mcp_shared.with_mutex { mut s => {
+        if hostd_transport.constant_eq(tok_hash, s.master_token_hash) {
+            return Option.Some((Option.None, parse_query_identity(req.query)))
+        }
+        for sc in s.scopes {
+            if !sc.revoked && hostd_transport.constant_eq(tok_hash, sc.token_hash) {
+                return Option.Some((Option.Some(sc.id.clone()), sc.identity.clone()))
+            }
+        }
+        Option.None
+    } }
+    let .Some((scope_id, identity)) = auth_res else {
+        return mcp_json_resp(401, "{\"error\":\"unauthorized\"}", [])
+    }
+    if req.path != "/mcp" { return mcp_json_resp(404, "{\"error\":\"not found\"}", []) }
+    if req.method != "POST" {
+        return hostd_transport.HttpResponse {
+            status: 405, content_type: "application/json", body: [],
+            extra_headers: mcp_headers([("Allow", "POST")]), keep_alive: false,
+        }
+    }
+    let sess_opt: Option<str> = if req.header("mcp-session-id") is .Some(raw_sid) {
+        let t = raw_sid.trim()
+        if !t.is_empty() && hostd_transport.is_valid_header_value(t) { .Some(t) } else { oscrypto.uuid() }
+    } else { oscrypto.uuid() }
+    let .Some(sess_hdr) = sess_opt else {
+        return mcp_json_resp(500, "{\"error\":\"internal error\"}", [])
+    }
+    let resp_extra: Vec<(str, str)> = [("Mcp-Session-Id", sess_hdr)]
+    let body_text = if req.body.is_empty() { "{}" } else {
+        std.text.from_utf8(req.body) catch {
+            std.Malformed { .. } => return mcp_json_resp(400, jsonrpc_err(.Null, -32700, "Parse error").serde(), resp_extra)
+        }
+    }
+    let trimmed_body = body_text.trim()
+    let doc = if trimmed_body.is_empty() { hostdb.J.object() } else {
+        hostdb.parse_json(trimmed_body) catch {
+            hostdb.Unreadable { .. } => return mcp_json_resp(400, jsonrpc_err(.Null, -32700, "Parse error").serde(), resp_extra)
+        }
+    }
+    if doc.as_array() is .Some(arr) {
+        let replies = hostdb.J.array()
+        for item in arr {
+            if handle_rpc_item(mcp_shared, disp_shared, driver, lu, scope_id, identity, item, now_ms) is .Some(r) {
+                replies.push(move r)
+            }
+        }
+        return mcp_json_resp(200, replies.serde(), resp_extra)
+    }
+    match handle_rpc_item(mcp_shared, disp_shared, driver, lu, scope_id, identity, doc, now_ms) {
+        .Some(r) => mcp_json_resp(200, r.serde(), resp_extra),
+        .None => hostd_transport.HttpResponse {
+            status: 202, content_type: "application/json", body: [],
+            extra_headers: mcp_headers(resp_extra), keep_alive: false,
+        }
+    }
+}

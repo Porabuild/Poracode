@@ -274,6 +274,9 @@ priv fn route_request_with_peer(ctx: ServerContext, move raw_req: hostd_transpor
     if (path == "/.well-known/poracode/environment" || path == "/.well-known/lightcode/environment") && req.method == "GET" {
         return hostd_transport.json_response(200, environment_descriptor_json(ctx), req.keep_alive)
     }
+    if path == "/api/host/describe" && req.method == "GET" {
+        return handle_host_describe(ctx, req, now_ms)
+    }
     if path == "/oauth/token" && req.method == "POST" { return handle_oauth_token(ctx, req, is_loopback, peer_ip, now_ms) }
     if path == "/api/auth/websocket-ticket" && req.method == "POST" { return handle_ws_ticket(ctx, req, now_ms) }
     if (path == "/api/v1/auth/sessions" && req.method == "GET")
@@ -390,6 +393,7 @@ priv fn route_request_with_peer(ctx: ServerContext, move raw_req: hostd_transpor
             let .Some(tid) = hostd_transport.percent_decode_segment(rest[0..pos].clone()) else { return bad_path_param(req) }
             let tail = rest[pos..rest.len()].clone()
             if tail == "/command" && req.method == "POST" { return handle_thread_command(ctx, req, tid, now_ms) }
+            if tail == "/agent-vision" && req.method == "GET" { return handle_agent_vision(ctx, req, tid, now_ms) }
             if tail == "/history" && req.method == "GET" { return handle_thread_history(ctx, req, tid, now_ms) }
             if tail == "/history/items" && req.method == "GET" { return handle_history_items(ctx, req, tid, false, now_ms) }
             if tail == "/history/conversation" && req.method == "GET" { return handle_history_items(ctx, req, tid, true, now_ms) }

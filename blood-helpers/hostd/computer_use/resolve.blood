@@ -1,0 +1,109 @@
+namespace hostd_computer_use
+
+pub fn platform_directory() -> Option<str> {
+    let os = hostd_core.platform_name()
+    let arch = hostd_core.arch_name()
+    if os == "darwin" { return .Some("darwin-universal") }
+    if os == "win32" && arch == "x64" { return .Some("win32-x64") }
+    if os == "win32" && arch == "arm64" { return .Some("win32-arm64") }
+    if os == "linux" && arch == "x64" { return .Some("linux-x64") }
+    if os == "linux" && arch == "arm64" { return .Some("linux-arm64") }
+    .None
+}
+
+pub fn helper_exe_name() -> str {
+    if std.os.target() is .Windows { "poracode-computer-use.exe" } else { "poracode-computer-use" }
+}
+
+priv fn is_regular_file(path: str) -> bool needs { std.sys.Fs } {
+    let st = try std.sys.Fs.stat(path)
+    if st is .Ok(meta) { meta.kind is .File } else { false }
+}
+
+pub fn computer_use_available_in_root(root: str, target_dir: str, exe_name: str) -> bool needs { std.sys.Fs } {
+    let manifest_path = std.path.join(root, "manifest.json")
+    let raw_opt: Option<str> = try std.sys.Fs.read_text(manifest_path)
+    let .Some(raw) = raw_opt else { return false }
+    let doc = hostdb.parse_json(raw) catch { hostdb.Unreadable { .. } => return false }
+    let .Some(targets_val) = doc.get("targets") else { return false }
+    let .Some(targets) = targets_val.as_array() else { return false }
+    let has_target = for item in targets {
+        if item.as_str() == .Some(target_dir) { break true }
+    } else { false }
+    if !has_target { return false }
+    is_regular_file(std.path.join(std.path.join(root, target_dir), exe_name))
+}
+
+pub fn candidate_helper_roots(env: ComputerUseEnvSnapshot, configured_root: Option<str>) -> Vec<str> {
+    let roots: Vec<str> = []
+    if configured_root is .Some(r) {
+        let t = r.trim()
+        if !t.is_empty() { roots.push(t) }
+    }
+    if env.helper_root is .Some(r) {
+        let t = r.trim()
+        if !t.is_empty() && !roots.contains(t) { roots.push(t) }
+    }
+    if env.exe_dir is .Some(ed) {
+        if !ed.is_empty() {
+            roots.push(std.path.join(ed, "../../computer-use-helper"))
+            roots.push(std.path.join(ed, "../../../resources/computer-use-helper"))
+            roots.push(std.path.join(ed, "../resources/computer-use-helper"))
+            roots.push(std.path.join(ed, "resources/computer-use-helper"))
+            roots.push(std.path.join(ed, "../../resources/computer-use-helper"))
+        }
+    }
+    roots
+}
+
+// Explicit PORACODE_COMPUTER_USE_HELPER_PATH never falls back when invalid.
+pub fn resolve_helper_binary(env: ComputerUseEnvSnapshot, configured_root: Option<str>) -> Option<str>
+    needs { std.sys.Fs } {
+    if env.helper_path is .Some(raw) {
+        let trimmed = raw.trim()
+        if !trimmed.is_empty() {
+            if std.path.is_abs(trimmed) && is_regular_file(trimmed) {
+                return .Some(trimmed)
+            }
+            return .None
+        }
+    }
+    let .Some(target_dir) = platform_directory() else { return .None }
+    let exe_name = helper_exe_name()
+    for root in candidate_helper_roots(env, configured_root) {
+        if computer_use_available_in_root(root, target_dir, exe_name) {
+            return .Some(std.path.join(std.path.join(root, target_dir), exe_name))
+        }
+    }
+    .None
+}
+
+pub fn computer_use_backend_available(env: ComputerUseEnvSnapshot) -> bool needs { std.sys.Fs } {
+    resolve_helper_binary(env, .None).is_some()
+}
+
+pub fn host_capabilities_json(env: ComputerUseEnvSnapshot) -> hostdb.J needs { std.sys.Fs } {
+    let caps = hostdb.J.object()
+    caps.set("ssh", .Bool(true))
+    caps.set("browserPanel", .Bool(false))
+    caps.set("chromeBridge", .Bool(false))
+    caps.set("computerUse", .Bool(computer_use_backend_available(env)))
+    caps.set("nativeSecrets", .Bool(false))
+    caps.set("portForward", .Bool(true))
+    caps.set("autoUpdate", .Bool(false))
+    caps.set("osNotifications", .Bool(false))
+    caps
+}
+
+pub fn resolve_locked_use_resources_dir(cfg: ComputerUseConfig) -> Option<str> {
+    if cfg.locked_use_resources_dir is .Some(d) {
+        let t = d.trim()
+        if !t.is_empty() { return .Some(t) }
+    }
+    if cfg.helper_root_dir is .Some(hr) {
+        if (try std.path.parent(hr)) is .Ok(parent) {
+            return .Some(std.path.join(parent, "locked-computer-use"))
+        }
+    }
+    .None
+}

@@ -1,0 +1,192 @@
+namespace hostd_computer_use
+
+test "ComputerUseVisionStore enforces 32-entry LRU, cooldowns, unchanged-frame suppression, fenced stop, and expiry" {
+    let store = ComputerUseVisionStore.new()
+    for i in 0..33 {
+        let _ = store.begin("t-$i", "click", .Some("Notes"), 1000u64 + i * 10u64)
+    }
+    assert store.entries.len() == MAX_VISION_ENTRIES
+    assert store.read("t-0", true, 2000).is_none()
+    assert store.read("t-32", true, 2000).is_some()
+
+    let eid = store.begin("t-live", "click", .Some("Notes"), 5000)
+    assert store.can_capture("t-live", true, 5000)
+    let img1 = "data:image/png;base64,AAAA"
+    store.record_frame("t-live", eid, 1, img1, .Some("Notes"), 5100)
+    assert !store.can_capture("t-live", true, 5150)
+    assert store.can_capture("t-live", true, 5167)
+    assert !store.can_capture("t-live", false, 5900)
+    assert store.can_capture("t-live", false, 6100)
+    // Unchanged frame must NOT bump capturedAt.
+    store.record_frame("t-live", eid, 1, img1, .Some("Notes"), 6200)
+    let v1 = store.read("t-live", true, 6200)
+    assert v1 is .Some(_)
+    if v1 is .Some(doc) {
+        assert doc.unsigned_at("capturedAt") == .Some(5100)
+        assert doc.owned_at("image") == .Some(img1.clone())
+    }
+    // preview=false omits image.
+    let v_no_prev = store.read("t-live", false, 6200)
+    if v_no_prev is .Some(doc) { assert doc.get("image").is_none() }
+    // Fenced stop invalidates in-flight frame writes.
+    store.stop("t-live", 6300)
+    store.record_frame("t-live", eid, 1, "data:image/png;base64,BBBB", .Some("Notes"), 6400)
+    if store.read("t-live", true, 6400) is .Some(doc) {
+        assert doc.owned_at("image") == .Some(img1.clone())
+    }
+    // Idle expiry after 5 minutes removes entry.
+    assert store.read("t-live", true, 6300 + VISION_IDLE_EXPIRY_MS + 1).is_none()
+
+    // merge_newest_vision picks newer updatedAt.
+    let a = hostdb.parse_json("{\"updatedAt\":100,\"source\":\"computer\"}") ?? hostdb.J.object()
+    let b = hostdb.parse_json("{\"updatedAt\":200,\"source\":\"browser\"}") ?? hostdb.J.object()
+    assert merge_newest_vision(.Some(a), .Some(b)).map { move x => x.owned_at("source") ?? "" } == .Some("browser")
+}
+
+test "LockedUseCoordinator validates thread IDs, evaluates needsRepair, caches with generation fence, and rotates audit" {
+    provide { std.sys.Host, std.sys.ProcSys, hostd_core.FsNative, provider_child.Native, oscrypto.Native } {
+        assert is_valid_helper_thread_id("thread_1.a:b-c")
+        assert !is_valid_helper_thread_id("")
+        assert !is_valid_helper_thread_id("bad thread id")
+        let long_id = std.text.from_utf8_lossy(Vec.filled<u8>(129, 97).view_of())
+        assert !is_valid_helper_thread_id(long_id)
+
+        // needsRepair when partial artifacts exist without matching installed version.
+        let p_repair = LockedUseProbeData {
+            is_macos: true,
+            uid: .Some(501),
+            bundle_exists: true,
+            state_text: .Some("{\"schemaVersion\":1,\"pluginVersion\":\"1.0.0\",\"users\":[501]}"),
+            installer_stdout: .Some("{\"installed\":false,\"signed\":true,\"rightInstalled\":true,\"ruleInstalled\":false,\"pluginVersion\":\"0.9.0\",\"bundledPluginVersion\":\"1.0.0\"}"),
+        }
+        let st_r = evaluate_locked_use_status(p_repair, LockedUseRuntimeState {})
+        assert st_r.platform_supported && !st_r.installed && st_r.needs_repair && st_r.signed
+
+        let p_ok = LockedUseProbeData {
+            is_macos: true,
+            uid: .Some(501),
+            bundle_exists: true,
+            state_text: .Some("{\"schemaVersion\":1,\"pluginVersion\":\"1.0.0\",\"users\":[501]}"),
+            installer_stdout: .Some("{\"installed\":true,\"signed\":true,\"rightInstalled\":true,\"ruleInstalled\":true,\"pluginVersion\":\"1.0.0\",\"bundledPluginVersion\":\"1.0.0\"}"),
+        }
+        let st_ok = evaluate_locked_use_status(p_ok, LockedUseRuntimeState { active: true })
+        assert st_ok.installed && !st_ok.needs_repair && st_ok.active
+
+        // Audit writer writes camelCase JSONL and rotates > max_bytes to .1.
+        let audit_dir = "/tmp/poracode-cu-audit-test"
+        let _ = try std.sys.Fs.remove_tree(audit_dir)
+        let writer = LockedUseAuditWriter { state_dir: audit_dir.clone(), max_bytes: 120 }
+        assert writer.append(LockedUseAuditEvent {
+            at: "2026-12-30T12:00:00.000Z", thread_id: "t1", event: "begin", outcome: "unlocked",
+        })
+        assert writer.append(LockedUseAuditEvent {
+            at: "2026-12-30T12:00:01.000Z", thread_id: "t1", event: "end", outcome: "relocked", reason: .Some("idle"),
+        })
+        // Second append pushed past 120B; third triggers rotation to .1!
+        assert writer.append(LockedUseAuditEvent {
+            at: "2026-12-30T12:00:02.000Z", thread_id: "t2", event: "begin", outcome: "paused",
+        })
+        assert (try std.sys.Fs.stat(writer.rotated_path())) is .Ok(_)
+        let cur_opt: Option<str> = try std.sys.Fs.read_text(writer.path())
+        let cur_text = cur_opt ?? ""
+        assert cur_text.contains("\"threadId\":\"t2\"") && cur_text.contains("\"outcome\":\"paused\"")
+
+        // Invalid thread ID audits unavailable/invalid_thread_id and NEVER calls driver.
+        let mock = MockDriver.new()
+        let driver = DriverClient.new_mock(mock)
+        let lu = std.sync.Shared.new_mutex(LockedUseState {
+            is_macos: true,
+            audit_writer: .Some(LockedUseAuditWriter.new(audit_dir)),
+            flags: LockedUseFlags { enabled: true, dim_display: false },
+            running_turns: ["bad id", "good-1"],
+            enabled_threads: ["bad id", "good-1"],
+            probe_override: .Some(p_ok),
+        })
+        let note = locked_use_prepare(lu, driver, "bad id", "click", 1000)
+        assert note is .Some(_)
+        if note is .Some(n) { assert n.starts_with("locked_use_unavailable:invalid_thread_id:") }
+        assert driver.slot.with_mutex { mut s => s.mock.calls.len() } == 0
+
+        // When screen is NOT locked, locked_use_prepare checks locked_use_status and skips locked_use_begin!
+        driver.slot.with_mutex { mut s => {
+            s.mock.push_ok("locked_use_status", hostdb.parse_json("{\"screenLocked\":false,\"active\":false}") ?? hostdb.J.object())
+        } }
+        assert locked_use_prepare(lu, driver, "good-1", "click", 1000).is_none()
+        assert driver.slot.with_mutex { mut s => s.mock.calls.len() } == 1
+
+        // When screen IS locked & not active, locked_use_prepare sends overlayTitle & overlaySubtitle in locked_use_begin.
+        driver.slot.with_mutex { mut s => {
+            s.mock.push_ok("locked_use_status", hostdb.parse_json("{\"screenLocked\":true,\"active\":false}") ?? hostdb.J.object())
+            s.mock.push_ok("locked_use_begin", hostdb.parse_json("{\"outcome\":\"unlocked\"}") ?? hostdb.J.object())
+            s.mock.push_ok("locked_use_end", hostdb.parse_json("{\"outcome\":\"relocked\"}") ?? hostdb.J.object())
+        } }
+        assert locked_use_prepare(lu, driver, "good-1", "click", 1000).is_none()
+        let begin_has_overlay = driver.slot.with_mutex { mut s => {
+            let last = s.mock.calls[s.mock.calls.len() - 1]
+            last.action == "locked_use_begin"
+                && last.params.owned_at("overlayTitle") == .Some(LOCKED_USE_OVERLAY_TITLE)
+                && last.params.owned_at("overlaySubtitle") == .Some(LOCKED_USE_OVERLAY_SUBTITLE)
+        } }
+        assert begin_has_overlay
+        assert !locked_use_idle_tick(lu, driver, 1000 + LOCKED_USE_IDLE_MS - 1)
+        assert locked_use_idle_tick(lu, driver, 1000 + LOCKED_USE_IDLE_MS)
+
+        // set_turn_active / set_session_enabled bump thread_rev and clear turn notes.
+        let r0 = lu.with_mutex { mut s => { s.set_turn_note("good-1", "n1"); s.thread_rev("good-1") } }
+        let r1 = lu.with_mutex { mut s => { s.set_turn_active("good-1", false); s.thread_rev("good-1") } }
+        assert r1 > r0 && (lu.with_mutex { mut s => s.turn_note("good-1") }).is_none()
+
+        // run_probe_bounded retries across 50ms TimedOut/WouldBlock polls on a real child taking >80ms.
+        let slow_out = run_probe_bounded("/bin/sh", ["-c", "sleep 0.1; printf probe-ok"], 2000, 1024)
+        assert slow_out == .Some("probe-ok")
+
+        let _ = try std.sys.Fs.remove_tree(audit_dir)
+        DriverClient.release(move driver)
+        std.sync.Shared.release_mutex(move lu)
+    }
+}
+
+test "CompositeDegradation, resolve_helper_binary strict override, and 4 desktop IPC RPCs" {
+    provide { std.sys.Host, std.sys.ProcSys, hostd_core.FsNative, provider_child.Native, oscrypto.Native } {
+        // CompositeDegradation latches ONLY on Unavailable, never Action errors.
+        let deg = CompositeDegradation {}
+        deg.record_error(driver_action_err("window_not_found", "missing"))
+        assert !deg.degraded
+        deg.record_error(driver_unavailable("exited", "crashed"))
+        assert deg.degraded
+
+        // Explicit relative PORACODE_COMPUTER_USE_HELPER_PATH never falls back to valid root!
+        let tmp_root = "/tmp/poracode-cu-resolve-test"
+        let _ = try std.sys.Fs.remove_tree(tmp_root)
+        let .Some(plat) = platform_directory() else { assert false; return }
+        let bin_dir = std.path.join(tmp_root, plat)
+        let _ = try std.sys.Fs.make_dir_all(bin_dir)
+        let bin_path = std.path.join(bin_dir, helper_exe_name())
+        let _ = try std.sys.Fs.write(bin_path, [1, 2, 3])
+        let _ = try std.sys.Fs.write(std.path.join(tmp_root, "manifest.json"), std.bytes.of_str("{\"targets\":[\"$plat\"]}"))
+
+        let env_ok = ComputerUseEnvSnapshot { helper_root: .Some(tmp_root.clone()) }
+        assert resolve_helper_binary(env_ok, .None) == .Some(bin_path)
+        let env_bad_override = ComputerUseEnvSnapshot { helper_path: .Some("relative/path"), helper_root: .Some(tmp_root.clone()) }
+        assert resolve_helper_binary(env_bad_override, .None).is_none()
+        let _ = try std.sys.Fs.remove_tree(tmp_root)
+
+        // 4 Desktop IPC RPCs
+        let .Some(svc) = ComputerUseService.new(
+            ComputerUseEnvSnapshot {},
+            ComputerUseConfig {},
+            move DriverClient.new_mock(MockDriver.new())
+        ) else { assert false; return }
+        let ok_int = rpc_interrupt_computer_use(svc, hostdb.parse_json("{\"threadIds\":[\"t1\"]}") ?? hostdb.J.object(), 1000)
+        assert ok_int == .Ok("null")
+        let bad_int = rpc_interrupt_computer_use(svc, hostdb.parse_json("{\"threadIds\":[\"\"]}") ?? hostdb.J.object(), 1000)
+        assert bad_int is .Err(_)
+        let st_json = rpc_get_locked_status(svc, 1000)
+        assert st_json.contains("\"platformSupported\"") && st_json.contains("\"needsRepair\"")
+        let ref_json = rpc_refresh_locked_status(svc, 1000)
+        assert ref_json.contains("\"installed\"")
+        let un_json = rpc_prepare_locked_uninstall(svc, 1000)
+        assert un_json.contains("\"active\":false")
+        ComputerUseService.release(move svc)
+    }
+}

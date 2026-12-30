@@ -1,0 +1,192 @@
+namespace hostd_computer_use
+
+priv fn is_allowed_schema_keyword(k: str) -> bool {
+    match k {
+        "type" | "format" | "description" | "nullable" | "enum" |
+        "maxItems" | "minItems" | "properties" | "required" | "items" |
+        "minimum" | "maximum" | "minLength" | "maxLength" | "pattern" |
+        "title" | "default" => true,
+        _ => false,
+    }
+}
+
+priv fn collect_str_enum(schema: hostdb.J) -> Vec<str> {
+    let out: Vec<str> = []
+    if schema.str_at("const") is .Some(c) {
+        out.push(c.to_owned())
+        return out
+    }
+    if schema.get("enum") is .Some(ev) {
+        if ev.as_array() is .Some(arr) {
+            for item in arr {
+                if item.as_str() is .Some(s) {
+                    let owned = s.to_owned()
+                    if !out.contains(owned) { out.push(owned) }
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn flatten_object_branches(branches: Vec<hostdb.J>, is_all_of: bool) -> hostdb.J {
+    let merged_props = hostdb.J.object()
+    let prop_names: Vec<str> = []
+    let branch_reqs: Vec<Vec<str>> = []
+    for raw_b in branches {
+        let b = publish_tool_input_schema(raw_b)
+        if b.get("properties") is .Some(pv) {
+            for k in pv.keys() {
+                if !prop_names.contains(k) { prop_names.push(k.clone()) }
+                if pv.get(k) is .Some(ps) {
+                    if merged_props.get(k) is .Some(existing) {
+                        let enums = collect_str_enum(existing.to_owned())
+                        let more = collect_str_enum(ps.to_owned())
+                        if !enums.is_empty() && !more.is_empty() {
+                            for m in more { if !enums.contains(m) { enums.push(m.clone()) } }
+                            let combined = hostdb.J.object()
+                            combined.set_text("type", "string")
+                            let ea = hostdb.J.array()
+                            for e in enums { ea.push(.Str(e.clone())) }
+                            combined.set("enum", move ea)
+                            merged_props.set(k, move combined)
+                        }
+                    } else {
+                        merged_props.set(k, ps.to_owned())
+                    }
+                }
+            }
+        }
+        let reqs: Vec<str> = []
+        if b.get("required") is .Some(rv) {
+            if rv.as_array() is .Some(arr) {
+                for r in arr {
+                    if r.as_str() is .Some(rs) { reqs.push(rs.to_owned()) }
+                }
+            }
+        }
+        branch_reqs.push(reqs)
+    }
+    let final_reqs: Vec<str> = []
+    if is_all_of {
+        for reqs in branch_reqs {
+            for r in reqs {
+                if merged_props.get(r).is_some() && !final_reqs.contains(r) {
+                    final_reqs.push(r.clone())
+                }
+            }
+        }
+    } else if !branch_reqs.is_empty() {
+        for r in branch_reqs[0] {
+            let in_all = for j in 1..branch_reqs.len() {
+                if !branch_reqs[j].contains(r) { break false }
+            } else { true }
+            if in_all && merged_props.get(r).is_some() && !final_reqs.contains(r) {
+                final_reqs.push(r.clone())
+            }
+        }
+    }
+    let out = hostdb.J.object()
+    out.set_text("type", "object")
+    out.set("properties", move merged_props)
+    if !final_reqs.is_empty() {
+        let ra = hostdb.J.array()
+        for r in final_reqs { ra.push(.Str(r.clone())) }
+        out.set("required", move ra)
+    }
+    out
+}
+
+pub fn publish_tool_input_schema(schema: hostdb.J) -> hostdb.J {
+    if !schema.is_object() { return schema.clone() }
+    if schema.get("oneOf") is .Some(ov) {
+        if ov.as_array() is .Some(arr) {
+            let bs: Vec<hostdb.J> = []
+            for item in arr { bs.push(item.clone()) }
+            return flatten_object_branches(bs, false)
+        }
+    }
+    if schema.get("anyOf") is .Some(av) {
+        if av.as_array() is .Some(arr) {
+            let bs: Vec<hostdb.J> = []
+            for item in arr { bs.push(item.clone()) }
+            return flatten_object_branches(bs, false)
+        }
+    }
+    if schema.get("allOf") is .Some(alv) {
+        if alv.as_array() is .Some(arr) {
+            let bs: Vec<hostdb.J> = []
+            for item in arr { bs.push(item.clone()) }
+            return flatten_object_branches(bs, true)
+        }
+    }
+    let out = hostdb.J.object()
+    if schema.get("const") is .Some(cv) {
+        if cv.as_str() is .Some(cs) {
+            out.set_text("type", "string")
+            let ea = hostdb.J.array(); ea.push(.Str(cs.to_owned()))
+            out.set("enum", move ea)
+        } else if cv.as_real() is .Some(cn) {
+            out.set_text("type", "number")
+            out.set("minimum", json_number_whole(cn))
+            out.set("maximum", json_number_whole(cn))
+        }
+    }
+    for k in schema.keys() {
+        if k == "type" {
+            if schema.get("type") is .Some(tv) {
+                if tv.as_array() is .Some(tarr) {
+                    let primary: Option<str> = .None
+                    let has_null = false
+                    for item in tarr {
+                        if item.as_str() == .Some("null") { has_null = true }
+                        else if primary.is_none() && item.as_str() is .Some(s) { primary = .Some(s.to_owned()) }
+                    }
+                    if primary is .Some(pt) { out.set_text("type", pt) }
+                    if has_null { out.set("nullable", .Bool(true)) }
+                } else {
+                    out.set("type", tv.to_owned())
+                }
+            }
+            continue
+        }
+        if k == "exclusiveMinimum" {
+            if schema.int_at(k) is .Some(n) { out.set("minimum", .Int(n + 1)) }
+            continue
+        }
+        if k == "exclusiveMaximum" {
+            if schema.int_at(k) is .Some(n) { out.set("maximum", .Int(n - 1)) }
+            continue
+        }
+        if !is_allowed_schema_keyword(k) { continue }
+        if k == "properties" {
+            if schema.get("properties") is .Some(pv) {
+                let np = hostdb.J.object()
+                for pk in pv.keys() {
+                    if pv.get(pk) is .Some(ps) { np.set(pk, publish_tool_input_schema(ps.to_owned())) }
+                }
+                out.set("properties", move np)
+            }
+        } else if k == "items" {
+            if schema.get("items") is .Some(iv) {
+                out.set("items", publish_tool_input_schema(iv.to_owned()))
+            }
+        } else if schema.get(k) is .Some(v) {
+            out.set(k, v.to_owned())
+        }
+    }
+    if out.get("required") is .Some(rv) {
+        if out.get("properties") is .Some(pv) {
+            if rv.as_array() is .Some(arr) {
+                let kept = hostdb.J.array()
+                for item in arr {
+                    if item.as_str() is .Some(rk) {
+                        if pv.get(rk).is_some() { kept.push(.Str(rk.to_owned())) }
+                    }
+                }
+                out.set("required", move kept)
+            }
+        }
+    }
+    out
+}
