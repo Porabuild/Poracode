@@ -87,7 +87,7 @@ priv struct PrActionsGuideCanonical {
 
 /// SHA-256 hex digest of the displayed diff.
 pub fn pr_actions_guide_sha256_hex(text: str) -> str {
-    std.enc.hex_str(std.crypto.sha256(text))
+    sha256_hex(text)
 }
 
 pub fn pr_actions_guide_parse_status(value: str) -> Option<PrActionsGuideStatus> {

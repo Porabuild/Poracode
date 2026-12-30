@@ -69,7 +69,7 @@ pub struct Schema {
 /// These local bytes never come from the connected host.
 pub fn Schema.load(text: str) -> Schema fails { std.json.Bad, Rejection } {
     if text.len() > 4194304 { fail .Limit }
-    if std.enc.hex_str(std.crypto.sha256(text)) != SCHEMA_HASH { fail .Version }
+    if sha256_hex(text) != SCHEMA_HASH { fail .Version }
     let rules = std.json.decode<Rules>(text)?
     if rules.format != 1 || rules.source != SOURCE_HASH || rules.manifest != MANIFEST_HASH { fail .Version }
     let entries = std.OrderedMap.new<str, u64>()

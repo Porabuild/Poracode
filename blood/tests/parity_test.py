@@ -43,6 +43,12 @@ class InventoryTest(unittest.TestCase):
         self.assertEqual(list(parity.audit_ui_tokens("panels.blood", marked, "panels")), [])
         self.assertEqual(len(list(parity.audit_ui_tokens("page.blood", marked, "page"))), 1)
 
+    def test_unaudited_crypto_boundary(self):
+        for bad in ["std.crypto.sha256(x)", "std.crypto.SipKey.from_bytes(b)",
+                    'Dep { name: "pkg/tls" }', "pkg/jwt", "pkg/secp256k1"]:
+            self.assertEqual(len(list(parity.audit_unaudited_crypto(bad, "bad.blood"))), 1)
+        self.assertEqual(list(parity.audit_unaudited_crypto("// std.crypto comment only\nprotocol.sha256_hex(x)", "ok.blood")), [])
+
     def test_inventory(self):
         self.assertEqual(self.findings, [])
         self.assertEqual(parity.read(parity.FEATURES), self.features)

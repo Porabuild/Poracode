@@ -86,15 +86,13 @@ pub struct Timeline {
     pub needs_advice: bool = false
     priv changed_items: Vec<str> = []
     pub loading: bool = false
-    priv positions: std.SecureMap<str, u64>
+    priv positions: std.OrderedMap<str, u64>
 }
 
-pub fn Timeline.new(thread: str, seed: str) -> Timeline {
-    // A shell-supplied random key protects the in-memory item table from
-    // hostile hash collisions. It never authenticates messages or sessions.
-    let bytes = [0u8; 16]
-    if seed.len() == 32 { let _ = std.enc.hex_decode(seed, mut bytes) ?? 0u64 }
-    Timeline { thread: thread.clone(), positions: std.SecureMap.with_key<str, u64>(std.crypto.SipKey.from_bytes(bytes)) }
+pub fn Timeline.new(thread: str, _seed: str) -> Timeline {
+    // An ordered tree index is unconditionally immune to hash-collision DoS
+    // without depending on a keyed hash map.
+    Timeline { thread: thread.clone(), positions: std.OrderedMap.new<str, u64>() }
 }
 
 pub fn Timeline.index(t: Timeline, id: str) -> Option<u64> {

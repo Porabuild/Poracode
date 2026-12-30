@@ -233,7 +233,7 @@ pub fn crew_policy_save_as_new(name: str, binding: protocol.CrewPolicyBinding, l
     let resolved_id = if !id.is_empty() {
         id.clone()
     } else {
-        let digest = std.enc.hex_str(std.crypto.sha256("$trimmed|${protocol.crew_policy_binding_json(binding)}|${protocol.crew_policy_selection_json(lead)}|$updated_at"))
+        let digest = protocol.sha256_hex("$trimmed|${protocol.crew_policy_binding_json(binding)}|${protocol.crew_policy_selection_json(lead)}|$updated_at")
         "crew-${digest[0..10].clone()}"
     }
     protocol.CrewPolicySaved {

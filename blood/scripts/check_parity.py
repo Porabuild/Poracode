@@ -137,6 +137,16 @@ HERO_ADAPTERS = {"dialog_controls.blood", "appearance_theme.blood", "empty_state
                  *(name for names, _, _ in ADAPTERS for name in names)}
 
 
+UNAUDITED_CRYPTO = re.compile(r"\bstd\.crypto\b|\bpkg/(?:tls|bls|jwt|kzg|merkle|secp256k1)\b")
+
+
+def audit_unaudited_crypto(code, label):
+    for line, text in enumerate(code.splitlines(), 1):
+        shown = text.partition("//")[0]
+        if UNAUDITED_CRYPTO.search(shown):
+            yield f"unaudited Blood crypto/TLS reference in {label}:{line}"
+
+
 def audit_ui_tokens(name, code, label):
     for line, text in enumerate(code.splitlines(), 1):
         shown = text.partition("//")[0]
@@ -171,6 +181,8 @@ def audit_packages(providers):
                 findings.append(f"OS dependency in portable code: {label}")
         if pkg == "ui_app" and not path.name.endswith("_tests.blood"):
             findings.extend(audit_ui_tokens(path.name, code, label))
+        if path.suffix == ".blood":
+            findings.extend(audit_unaudited_crypto(code, label))
         for n, line in enumerate(code.splitlines(), 1):
             # The cursor key is the protocol's paging and terminal position.
             clean = re.sub(r'(\b(?:field|opt_field|opt_u64|u64_or|get_view|str_or)\()"cursor"', r'\1""', line)

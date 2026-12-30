@@ -75,7 +75,7 @@ pub fn presentation_input(value: std.json.Value) -> str fails { EncodingError } 
 
 pub fn presentation_digest(value: std.json.Value) -> str fails { EncodingError } {
     let encoded = presentation_input(value)?
-    std.enc.hex_str(std.crypto.sha256(encoded))
+    sha256_hex(encoded)
 }
 
 priv fn root_hash(project: Projection, kind: str, phase: str, doc: ToolDocument) -> str
@@ -96,5 +96,5 @@ priv fn root_hash(project: Projection, kind: str, phase: str, doc: ToolDocument)
         e.put("]")?
     }
     e.put("]")?
-    std.enc.hex_str(std.crypto.sha256(e.data))
+    sha256_hex(e.data)
 }

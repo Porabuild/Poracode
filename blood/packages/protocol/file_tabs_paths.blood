@@ -325,7 +325,7 @@ pub fn file_tabs_revision_batches(paths: Vec<str>) -> Vec<Vec<str>> {
 
 /// SHA-256 hex digest of saved text used to prove a clean buffer is unchanged.
 pub fn file_tabs_saved_digest(text: str) -> str {
-    std.enc.hex_str(std.crypto.sha256(text))
+    sha256_hex(text)
 }
 
 /// Roving tablist keyboard navigation; only a known active tab and a known
