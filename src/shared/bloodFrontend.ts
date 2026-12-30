@@ -1,0 +1,97 @@
+import { z } from "zod";
+
+export const BLOOD_FRONTEND_NAME = "poracode-blood-frontend" as const;
+export const BLOOD_FRONTEND_MANIFEST_FORMAT_VERSION = 1 as const;
+export const BLOOD_FRONTEND_PROTOCOL_VERSION = 1 as const;
+export const BLOOD_FRONTEND_MAX_BYTES = 256 * 1024 * 1024;
+export const BLOOD_FRONTEND_HELLO_TIMEOUT_MS = 4500;
+export const BLOOD_FRONTEND_HANDSHAKE_TIMEOUT_MS = 5000;
+export const BLOOD_FRONTEND_STABILITY_WINDOW_MS = 5000;
+
+export const BLOOD_FRONTEND_TARGETS = [
+  "darwin-arm64",
+  "darwin-x64",
+  "darwin-universal",
+  "linux-x64",
+  "linux-arm64",
+  "win32-x64",
+] as const;
+
+export const bloodFrontendTargetSchema = z.enum(BLOOD_FRONTEND_TARGETS);
+export type BloodFrontendTarget = z.infer<typeof bloodFrontendTargetSchema>;
+
+export const bloodFrontendArtifactSchema = z.object({
+  relativePath: z.string().min(1),
+  bytes: z.number().int().positive().max(BLOOD_FRONTEND_MAX_BYTES),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+});
+export type BloodFrontendArtifact = z.infer<typeof bloodFrontendArtifactSchema>;
+
+export const bloodFrontendManifestSchema = z.object({
+  formatVersion: z.literal(BLOOD_FRONTEND_MANIFEST_FORMAT_VERSION),
+  frontend: z.literal(BLOOD_FRONTEND_NAME),
+  frontendVersion: z.string().min(1),
+  protocolVersion: z.literal(BLOOD_FRONTEND_PROTOCOL_VERSION),
+  targets: z.array(bloodFrontendTargetSchema).min(1),
+  artifacts: z.record(z.string(), bloodFrontendArtifactSchema),
+  builtAt: z.string().optional(),
+  gitSha: z.string().optional(),
+});
+export type BloodFrontendManifest = z.infer<typeof bloodFrontendManifestSchema>;
+
+export const bloodFrontendHelloSchema = z.object({
+  frontend: z.literal(BLOOD_FRONTEND_NAME),
+  frontendVersion: z.string().min(1),
+  protocolVersion: z.literal(BLOOD_FRONTEND_PROTOCOL_VERSION),
+  platform: z.string().min(1),
+  arch: z.string().min(1),
+});
+export type BloodFrontendHello = z.infer<typeof bloodFrontendHelloSchema>;
+
+export const bloodFrontendReadyMessageSchema = z.object({
+  type: z.literal("ready"),
+  protocolVersion: z.literal(BLOOD_FRONTEND_PROTOCOL_VERSION),
+  pid: z.number().int().positive().optional(),
+});
+export type BloodFrontendReadyMessage = z.infer<typeof bloodFrontendReadyMessageSchema>;
+
+export const bloodFrontendCommandSchema = z.object({
+  type: z.literal("focus"),
+});
+export type BloodFrontendCommand = z.infer<typeof bloodFrontendCommandSchema>;
+
+export function bloodFrontendBinaryName(platform: NodeJS.Platform): string {
+  return platform === "win32" ? `${BLOOD_FRONTEND_NAME}.exe` : BLOOD_FRONTEND_NAME;
+}
+
+export function bloodFrontendCandidateTargets(
+  platform: NodeJS.Platform,
+  arch: string,
+): readonly BloodFrontendTarget[] {
+  if (platform === "darwin") {
+    if (arch === "arm64") return ["darwin-arm64", "darwin-universal"];
+    if (arch === "x64") return ["darwin-x64", "darwin-universal"];
+    return [];
+  }
+  if (platform === "linux") {
+    if (arch === "x64") return ["linux-x64"];
+    if (arch === "arm64") return ["linux-arm64"];
+    return [];
+  }
+  if (platform === "win32") {
+    if (arch === "x64") return ["win32-x64"];
+    return [];
+  }
+  return [];
+}
+
+export function isCompatibleBloodFrontendHello(
+  hello: BloodFrontendHello,
+  platform: NodeJS.Platform,
+  arch: string,
+): boolean {
+  return (
+    hello.platform === platform &&
+    (hello.arch === arch || (platform === "darwin" && hello.arch === "universal"))
+  );
+}
