@@ -15,6 +15,14 @@ pub enum Msg {
     Runtime {event:RequestEvent}
     News {event:NewsAction}
     Notify {allow:bool}
+    DesktopFontPrompt {action:DesktopFontPromptAction}
+    StartupRecovery {action:StartupRecoveryAction}
+    WelcomeGate {action:WelcomeGateAction}
+    PrivacyConsent {action:PrivacyConsentAction}
+    OpenPdfPreview {request:PdfPreviewRequest}
+    CallMedia {action:CallMediaAction}
+    PaneFocus {action:PaneFocusAction}
+    OverviewDetail {id:str}
     Quick {action:QuickAction}
     QuickMove {x:f32,y:f32}
     EditLink { value: str }
@@ -308,6 +316,15 @@ pub struct Model {
     pub usage_hint:UsageHover=UsageHover {}
     pub audio:state.AudioSettings=state.AudioSettings {}
     pub push:state.WebPush=state.WebPush.new()
+    pub desktop_font_prompt:std.Box<state.DesktopFontPromptState>=std.Box.new(state.desktop_font_prompt_new())
+    pub startup_recovery:std.Box<state.StartupRecoveryState>=std.Box.new(state.startup_recovery_new())
+    pub welcome_gate:std.Box<state.WelcomeGateState>=std.Box.new(state.welcome_gate_new())
+    pub privacy_consent:std.Box<state.PrivacyConsentState>=std.Box.new(state.privacy_consent_new())
+    pub pdf_preview:std.Box<PdfPreviewUi>=std.Box.new(pdf_preview_ui_new())
+    pub call_media:std.Box<CallMediaUi>=std.Box.new(call_media_ui_new())
+    pub pane_focus:std.Box<PaneFocusUi>=std.Box.new(pane_focus_ui_new())
+    pub machine_scope_visible:bool=false
+    pub machine_scope_selected:str="local"
     pub voice:state.Voice=state.Voice {}
     pub mic_settings_requested:bool=false
     pub voice_unavailable:str=""

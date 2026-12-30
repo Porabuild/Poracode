@@ -260,7 +260,7 @@ priv fn command(s: Model, name: str, id: ui.Id) -> Option<Msg> {
         "composer.open-model-picker" => if s.can_edit() { .Some(.Show(.Models)) } else { .None }
         "composer.cycle-effort" => .Some(.CycleOption(.Effort))
         "composer.cycle-permission" => .Some(.CycleOption(.Permissions))
-        _ => .None
+        _ => command_extended(s, name, id)
     }
 }
 

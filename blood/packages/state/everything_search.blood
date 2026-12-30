@@ -1,0 +1,189 @@
+/// Portable global Everything Search thread/command/action ranked filtering
+/// and search destination overlay reveal (`everythingSearch.ts`, `searchNavigation.ts`).
+namespace state
+
+pub struct SearchThreadEntry {
+    pub id: str = ""
+    pub title: str = ""
+    pub project_id: str = ""
+    pub project_name: str = ""
+    pub worktree_branch: str = ""
+    pub worktree_path: str = ""
+    pub agent_kind: str = ""
+    pub archived: bool = false
+    pub starred: bool = false
+    pub updated_at_ms: u64 = 0
+}
+
+pub struct SearchCommandEntry {
+    pub id: str = ""
+    pub title: str = ""
+    pub group: str = ""
+    pub subtitle: str = ""
+    pub keywords: Vec<str> = []
+    pub show_in_palette: bool = true
+    pub runnable: bool = true
+}
+
+pub struct ScoredSearchHit {
+    pub id: str = ""
+    pub score: i64 = 0
+    pub starred: bool = false
+    pub updated_at_ms: u64 = 0
+}
+
+pub fn is_project_action_command(id: str) -> bool {
+    id.starts_with("script.") && id.ends_with(".run")
+}
+
+priv fn search_is_abbreviation(needle: str, haystack: str) -> bool {
+    if needle.is_empty() || haystack.is_empty() { return false }
+    let nb = std.bytes.of_str(needle)
+    let hb = std.bytes.of_str(haystack)
+    let ni = 0u64
+    let i = 0u64
+    while i < hb.len() && ni < nb.len() {
+        let boundary = i == 0 || hb[i - 1] == 32u8 || hb[i - 1] == 45u8 || hb[i - 1] == 95u8 || hb[i - 1] == 47u8
+        if boundary && hb[i] == nb[ni] { ni += 1 }
+        i += 1
+    }
+    ni == nb.len()
+}
+
+priv fn score_term_in_text(term: str, text: str, weight: i64, fuzzy: bool) -> i64 {
+    if text.is_empty() { return 0 }
+    let low = std.text.lower(text)
+    if low == term { return 100 * weight }
+    if low.starts_with(term) { return 80 * weight }
+    if low.contains(term) { return 55 * weight }
+    if fuzzy && search_is_abbreviation(term, low) { return 40 * weight }
+    0
+}
+
+priv fn split_query_terms(query: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for raw in std.text.lower(query.trim()).split(" ") {
+        let t = raw.trim()
+        if !t.is_empty() { out.push(t.clone()) }
+    }
+    out
+}
+
+priv fn score_thread_terms(th: SearchThreadEntry, terms: Vec<str>) -> Option<i64> {
+    let total = 0i64
+    for term in terms {
+        let best = score_term_in_text(term, th.title, 10, true)
+        let p = score_term_in_text(term, th.project_name, 4, false)
+        if p > best { best = p }
+        let b = score_term_in_text(term, th.worktree_branch, 4, false)
+        if b > best { best = b }
+        let w = score_term_in_text(term, th.worktree_path, 3, false)
+        if w > best { best = w }
+        let a = score_term_in_text(term, th.agent_kind, 3, false)
+        if a > best { best = a }
+        if best == 0 { return .None }
+        total += best
+    }
+    .Some(total)
+}
+
+pub fn filter_threads_for_search(
+    threads: Vec<SearchThreadEntry>, existing_projects: Vec<str>, query: str,
+) -> Vec<ScoredSearchHit> {
+    let terms = split_query_terms(query)
+    let out: Vec<ScoredSearchHit> = []
+    for th in threads {
+        if th.archived || !existing_projects.contains(th.project_id) { continue }
+        let .Some(total) = score_thread_terms(th, terms) else { continue }
+        out.push(ScoredSearchHit {
+            id: th.id.clone(), score: total, starred: th.starred, updated_at_ms: th.updated_at_ms
+        })
+    }
+    let i = 1u64
+    while i < out.len() {
+        let cur = out[i].clone()
+        let j = i
+        while j > 0 {
+            let prev = out[j - 1]
+            let better = cur.score > prev.score ||
+                (cur.score == prev.score && cur.starred && !prev.starred) ||
+                (cur.score == prev.score && cur.starred == prev.starred && cur.updated_at_ms > prev.updated_at_ms)
+            if !better { break }
+            out[j] = prev.clone()
+            j -= 1
+        }
+        out[j] = cur
+        i += 1
+    }
+    out
+}
+
+priv fn score_command_terms(cmd: SearchCommandEntry, kw_joined: str, terms: Vec<str>) -> Option<i64> {
+    let total = 0i64
+    for term in terms {
+        let best = score_term_in_text(term, cmd.title, 10, true)
+        let s = score_term_in_text(term, cmd.subtitle, 4, false)
+        if s > best { best = s }
+        let k = score_term_in_text(term, kw_joined, 4, false)
+        if k > best { best = k }
+        let g = score_term_in_text(term, cmd.group, 3, false)
+        if g > best { best = g }
+        let id_s = score_term_in_text(term, cmd.id, 3, false)
+        if id_s > best { best = id_s }
+        if best == 0 { return .None }
+        total += best
+    }
+    .Some(total)
+}
+
+pub fn filter_commands_for_search(
+    commands: Vec<SearchCommandEntry>, query: str, actions_only: bool,
+) -> Vec<ScoredSearchHit> {
+    let terms = split_query_terms(query)
+    let out: Vec<ScoredSearchHit> = []
+    for cmd in commands {
+        if !cmd.show_in_palette || !cmd.runnable { continue }
+        if is_project_action_command(cmd.id) != actions_only { continue }
+        let kw_joined = ""
+        for k in cmd.keywords {
+            if !kw_joined.is_empty() { kw_joined.push(" ") }
+            kw_joined.push(k)
+        }
+        let .Some(total) = score_command_terms(cmd, kw_joined, terms) else { continue }
+        out.push(ScoredSearchHit { id: cmd.id.clone(), score: total })
+    }
+    let i = 1u64
+    while i < out.len() {
+        let cur = out[i].clone()
+        let j = i
+        while j > 0 && cur.score > out[j - 1].score {
+            out[j] = out[j - 1].clone()
+            j -= 1
+        }
+        out[j] = cur
+        i += 1
+    }
+    out
+}
+
+@derive(Copy, Eq)
+pub enum SearchDestination { Thread, File, Setting }
+
+@derive(Copy, Eq)
+pub struct SearchOverlayReveal {
+    pub settings_open: bool = false
+    pub project_settings_open: bool = false
+    pub git_overlay_open: bool = false
+    pub browser_overlay_open: bool = false
+    pub editor_overlay_visible: bool = false
+    pub unsaved_buffers_kept: bool = true
+    pub docked_panels_kept: bool = true
+}
+
+pub fn reveal_search_destination(mut state: SearchOverlayReveal, dest: SearchDestination) {
+    state.settings_open = dest == .Setting
+    state.project_settings_open = false
+    state.git_overlay_open = false
+    state.browser_overlay_open = false
+    if dest != .File { state.editor_overlay_visible = false }
+}

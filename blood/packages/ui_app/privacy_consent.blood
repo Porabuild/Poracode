@@ -1,0 +1,206 @@
+/// Non-modal telemetry consent prompt card anchored bottom-right.
+/// Mirrors `TelemetryConsentPrompt.tsx`: never blocks interaction or steals
+/// focus, waits for welcome dismissal, keeps native crash dumps opt-in only,
+/// and stays hidden in browser, remote, dev, decided, or env hard-off sessions.
+namespace ui_app
+
+@derive(Copy, Eq)
+pub enum PrivacyConsentAction {
+    EnableSurface { enabled: bool }
+    Configure { hydrated: bool, is_dev: bool, hard_disabled: bool }
+    SeedStored { settings: state.PrivacySettings }
+    ToggleAnalytics { value: bool }
+    ToggleCrash { value: bool }
+    ToggleNativeDumps { value: bool }
+    AcceptStandard
+    SaveChoices
+    DeclineAll
+    Close
+    Escape
+    OpenDoc
+    Remount
+}
+
+priv fn Model.privacy_prompt_context(s: Model) -> state.PrivacyPromptContext {
+    state.PrivacyPromptContext {
+        welcome_seen: s.welcome_gate.view().welcome_seen
+        browser_client: s.surface == .Browser
+        remote_session: s.remote_session
+    }
+}
+
+pub fn Model.privacy_effective_consent(s: Model) -> state.EffectiveTelemetryConsent {
+    s.privacy_consent.view().effective_consent()
+}
+
+pub fn Model.privacy_consent_open(s: Model) -> bool {
+    let p = s.privacy_consent.view()
+    if !p.enabled_surface { return false }
+    p.is_open(s.privacy_prompt_context())
+}
+
+pub fn Model.privacy_consent_action(mut s: Model, action: PrivacyConsentAction) {
+    let ctx = s.privacy_prompt_context()
+    let box = s.privacy_consent.view_of_mut()
+    match action {
+        .EnableSurface { enabled } => {
+            box[0].enabled_surface = enabled
+            box[0].sync_seed(ctx)
+        }
+        .Configure { hydrated, is_dev, hard_disabled } => {
+            box[0].hydrated = hydrated
+            box[0].is_dev = is_dev
+            box[0].hard_disabled = hard_disabled
+            box[0].sync_seed(ctx)
+        }
+        .SeedStored { settings } => {
+            box[0].settings = settings
+            box[0].seeded = false
+            box[0].sync_seed(ctx)
+        }
+        .ToggleAnalytics { value } => {
+            box[0].sync_seed(ctx)
+            box[0].set_product_analytics(value)
+        }
+        .ToggleCrash { value } => {
+            box[0].sync_seed(ctx)
+            box[0].set_crash_reports(value)
+        }
+        .ToggleNativeDumps { value } => {
+            box[0].sync_seed(ctx)
+            box[0].set_native_crash_dumps(value)
+        }
+        .AcceptStandard => box[0].accept_standard()
+        .SaveChoices => {
+            box[0].sync_seed(ctx)
+            box[0].save_choices()
+        }
+        .DeclineAll => box[0].decline_all()
+        .Close => box[0].postpone()
+        .Escape => {
+            if box[0].is_open(ctx) { box[0].postpone() }
+        }
+        .OpenDoc => box[0].open_telemetry_doc()
+        .Remount => {
+            box[0].remount()
+            box[0].sync_seed(ctx)
+        }
+    }
+}
+
+pub fn privacy_consent_view(s: Model, mut v: ui.View<Msg>) {
+    if !s.privacy_consent_open() { return }
+    let p = s.privacy_consent.view()
+    let t = floating_theme(s, page_theme(s))
+    let m = s.appearance_ui.css.view().metrics
+    let has_composer = s.page == .Draft || s.page == .Conversation
+    let bottom_pad = if has_composer { 160.0 } else { 16.0 }
+    let width = std.f32.min(380.0, std.f32.max(240.0, v.width() - 32.0))
+    let heading = s.catalog.text("Help improve Poracode?")
+    let subtitle = s.catalog.text("Poracode can send product analytics and crash reports.")
+    let analytics_title = s.catalog.text("Product analytics")
+    let analytics_desc = s.catalog.text("Send feature-use events and a random installation ID to PostHog.")
+    let crash_title = s.catalog.text("Crash reports")
+    let crash_desc = s.catalog.text("Send scrubbed crash diagnostics to Sentry.")
+    let dumps_title = s.catalog.text("Include native crash dumps")
+    let dumps_desc = if p.draft_crash {
+        s.catalog.text("Sends memory snapshots to Sentry that may contain sensitive data.")
+    } else {
+        s.catalog.text("Turn on crash reports to include native dumps.")
+    }
+    let radius = t.capped(t.radius * 2.0)
+
+    v.stack("privacy-consent-prompt", ui.Box {
+        h: .Fill
+        style: v.style(ui.Style { overlay: true, blocks_input: false })
+    }) { mut v =>
+        v.col("place", ui.Box {
+            w: .Fill, h: .Fill, align: .End, justify: .End
+            pad: ui.Insets { top: 16.0, right: 16.0, bottom: bottom_pad, left: 16.0 }
+        }) { mut v =>
+            v.col("card", ui.Box {
+                w: .Fixed(width), gap: 12.0, pad: ui.Insets.all(16.0)
+                style: v.style(ui.Style {
+                    overlay: true, blocks_input: true, radius
+                    bg: .Some(hero.ink(t.overlay))
+                    border: .Some(hero.ink(t.border)), border_w: 1.0
+                })
+            }) { mut v =>
+                v.describe_live_polite()
+                v.describe_dialog()
+                let card_id = v.scope_id()
+                label_control(mut v, card_id, heading)
+                floating_elevation(s, mut v, false)
+                v.key(.Escape, ui.Mods {}, .PrivacyConsent(.Escape))
+
+                v.row("header", ui.Box { w: .Fill, align: .Start, gap: 12.0 }) { mut v =>
+                    v.col("copy", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                        hero.text(mut v, "heading", heading, t, hero.Text {
+                            size: m.text_sm.size, line_height: m.text_sm.line_height
+                            face: ui.FACE_MEDIUM, width: .Fill
+                        })
+                        hero.text(mut v, "description", subtitle, t, hero.Text {
+                            size: m.text_xs.size, line_height: m.text_xs.line_height
+                            muted: true, width: .Fill
+                        })
+                    }
+                    app_button(s, mut v, "close", s.catalog.text("Close"), t, hero.Button {
+                        variant: .Ghost, size: .Sm, icon: .Some(.X), icon_only: true
+                    }, .PrivacyConsent(.Close))
+                }
+
+                v.col("choices", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+                    v.row("analytics", ui.Box { w: .Fill, align: .Center, gap: 12.0 }) { mut v =>
+                        v.col("text", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                            hero.text(mut v, "title", analytics_title, t, hero.Text {
+                                size: m.text_sm.size, face: ui.FACE_MEDIUM, width: .Fill
+                            })
+                            hero.text(mut v, "desc", analytics_desc, t, hero.Text {
+                                size: m.text_xs.size, muted: true, width: .Fill
+                            })
+                        }
+                        app_switch(s, mut v, "toggle", analytics_title, p.draft_analytics, t,
+                            hero.Choice { compact: true }, .PrivacyConsent(.ToggleAnalytics { value: !p.draft_analytics }))
+                    }
+                    v.row("crash", ui.Box { w: .Fill, align: .Center, gap: 12.0 }) { mut v =>
+                        v.col("text", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                            hero.text(mut v, "title", crash_title, t, hero.Text {
+                                size: m.text_sm.size, face: ui.FACE_MEDIUM, width: .Fill
+                            })
+                            hero.text(mut v, "desc", crash_desc, t, hero.Text {
+                                size: m.text_xs.size, muted: true, width: .Fill
+                            })
+                        }
+                        app_switch(s, mut v, "toggle", crash_title, p.draft_crash, t,
+                            hero.Choice { compact: true }, .PrivacyConsent(.ToggleCrash { value: !p.draft_crash }))
+                    }
+                    v.row("native-dumps", ui.Box { w: .Fill, align: .Center, gap: 12.0 }) { mut v =>
+                        v.col("text", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                            hero.text(mut v, "title", dumps_title, t, hero.Text {
+                                size: m.text_sm.size, face: ui.FACE_MEDIUM, width: .Fill
+                            })
+                            hero.text(mut v, "desc", dumps_desc, t, hero.Text {
+                                size: m.text_xs.size, muted: true, width: .Fill
+                            })
+                        }
+                        app_switch(s, mut v, "toggle", dumps_title, p.draft_native_dumps, t,
+                            hero.Choice { compact: true, disabled: !p.draft_crash },
+                            .PrivacyConsent(.ToggleNativeDumps { value: !p.draft_native_dumps }))
+                    }
+                }
+
+                app_button(s, mut v, "doc-link", s.catalog.text("See exactly what is collected"), t,
+                    hero.Button { variant: .Ghost, size: .Sm }, .PrivacyConsent(.OpenDoc))
+
+                v.row("actions", ui.Box { w: .Fill, justify: .End, gap: 8.0 }) { mut v =>
+                    app_button(s, mut v, "decline", s.catalog.text("No thanks"), t,
+                        hero.Button { variant: .Ghost, size: .Sm }, .PrivacyConsent(.DeclineAll))
+                    app_button(s, mut v, "save", s.catalog.text("Save choices"), t,
+                        hero.Button { variant: .Secondary, size: .Sm }, .PrivacyConsent(.SaveChoices))
+                    app_button(s, mut v, "accept", s.catalog.text("Accept analytics and crash reports"), t,
+                        hero.Button { variant: .Primary, size: .Sm }, .PrivacyConsent(.AcceptStandard))
+                }
+            }
+        }
+    }
+}

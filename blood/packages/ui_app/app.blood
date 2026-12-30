@@ -32,9 +32,16 @@ impl ui.App<Msg> for Model {
                 prompt_toasts(s, mut v)
                 notice_region(s,mut v)
                 if s.surface==.Browser && s.push.visible {notification_prompt(s,mut v)}
+                if s.surface==.Browser && s.desktop_font_prompt_open(compact(s.surface,v.width())) {
+                    desktop_font_prompt_view(s,mut v)
+                }
+                if s.privacy_consent_open() {privacy_consent_view(s,mut v)}
+                if s.welcome_overlay_visible() {welcome_overlay_view(s,mut v)}
+                if s.startup_recovery_visible() {startup_recovery_view(s,mut v)}
             }
             return
         }
+        if s.startup_recovery_visible() {startup_recovery_view(s,mut v);return}
         let t = s.theme
         if s.connection.can_resume_session() {
             hero.page(mut v,"reconnect",t) {mut v=>
@@ -153,6 +160,14 @@ priv fn Model.respond(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .ScriptEdit {id,change}=>{let _=s.edit_project_area(id,change)}
         .AreaSize {owner,kind,y,initial}=>s.resize_area(owner,kind,y,initial)
         .Runtime(event)=>s.request_event(event,mut cmds)
+        .DesktopFontPrompt {action}=>s.desktop_font_prompt_action(action)
+        .StartupRecovery {action}=>s.startup_recovery_action(action)
+        .WelcomeGate {action}=>s.welcome_gate_action(action)
+        .PrivacyConsent {action}=>s.privacy_consent_action(action)
+        .OpenPdfPreview {request}=>s.open_pdf_preview(request)
+        .CallMedia {action}=>s.call_media_action(action)
+        .PaneFocus {action}=>s.pane_focus_action(action)
+        .OverviewDetail {id}=>s.overview.set_detail(id)
         .News(event)=>s.news_action(event,mut cmds)
         .ProjectContext {kind,anchor}=>s.project_context_action(kind,anchor,mut cmds)
         .ContextMenu(event)=>s.context_menu_event(event,mut cmds)

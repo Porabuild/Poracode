@@ -79,6 +79,14 @@ pub fn image_viewer_resolve_authority(s: Model) -> state.TranscriptImagesAuthori
             break
         }
     }
+    let rid = if remote_id is .Some(v) { v.clone() } else { "" }
+    let owning = state.media_resolve_owning_authority(state.MediaAuthorityInput {
+        remote_server_id: rid
+        remote_available: remote_id.is_some()
+        has_local_bridge: !s.connection.endpoint.is_empty()
+        has_managed_parent: s.managed || !s.remote_session
+    })
+    if owning == .Unavailable { return state.TranscriptImagesAuthority {} }
     let bridge: Option<state.TranscriptImagesBridgeClient> = if !s.connection.endpoint.is_empty() {
         .Some(state.TranscriptImagesBridgeClient { endpoint: s.connection.endpoint.clone() })
     } else { .None }

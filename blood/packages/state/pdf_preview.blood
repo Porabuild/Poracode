@@ -1,0 +1,139 @@
+/// Portable PDF preview routing and file-URL normalization.
+/// Mirrors `openPdfPreview.ts`: resolves project-relative paths, encodes local
+/// file URLs for `browserCreateTab({ reveal: true })`, and classifies client
+/// draft PDF assets for browser vs desktop preview handling.
+namespace state
+
+pub const CLIENT_DRAFT_ASSET_PREFIX: str = "poracode-draft-asset:"
+
+pub struct PdfDraftAssetRef {
+    pub path: str = ""
+    pub name: str = ""
+    pub mime_type: str = "application/pdf"
+    pub source_path: str = ""
+}
+
+pub enum PdfPreviewPlan {
+    BrowserTab { url: str, activate: bool, reveal: bool }
+    ClientDraftBrowser { asset: PdfDraftAssetRef }
+    ClientDraftDesktop { asset: PdfDraftAssetRef }
+}
+
+pub fn is_client_draft_asset(path: str) -> bool {
+    path.starts_with(CLIENT_DRAFT_ASSET_PREFIX)
+}
+
+pub fn pdf_attachment_file_name(path: str) -> str {
+    let pos = 0u64
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if b == 47u8 || b == 92u8 { pos = i + 1 }
+    }
+    if pos < path.len() {
+        let sub = path[pos..path.len()]
+        return sub.clone()
+    }
+    path.clone()
+}
+
+priv fn pdf_is_windows_drive(path: str) -> bool {
+    if path.len() < 3 { return false }
+    let c0 = path.byte(0)
+    let alpha = (c0 >= 65u8 && c0 <= 90u8) || (c0 >= 97u8 && c0 <= 122u8)
+    let sep = path.byte(2) == 47u8 || path.byte(2) == 92u8
+    alpha && path.byte(1) == 58u8 && sep
+}
+
+priv fn pdf_is_absolute(path: str) -> bool {
+    if path.is_empty() { return false }
+    if path.starts_with("/") || path.starts_with("\\\\") || path.starts_with("//") { return true }
+    pdf_is_windows_drive(path)
+}
+
+/// Resolves a project-relative PDF path against a Windows or POSIX project root.
+pub fn resolve_pdf_host_path(path: str, project_kind: str, project_path: str) -> str {
+    if pdf_is_absolute(path) || project_path.is_empty() {
+        return path.clone()
+    }
+    let start = 0u64
+    while start + 2 <= path.len() &&
+        path.byte(start) == 46u8 &&
+        (path.byte(start + 1) == 47u8 || path.byte(start + 1) == 92u8) {
+        start += 2
+    }
+    let clean_rel = if start > 0 { path[start..path.len()].clone() } else { path.clone() }
+    let end = project_path.len()
+    while end > 1 && (project_path.byte(end - 1) == 47u8 || project_path.byte(end - 1) == 92u8) {
+        end -= 1
+    }
+    let base = if end < project_path.len() { project_path[0..end].clone() } else { project_path.clone() }
+    if project_kind == "windows" {
+        let win_rel = clean_rel.replace("/", "\\")
+        return "$base\\$win_rel"
+    }
+    let posix_rel = clean_rel.replace("\\", "/")
+    "$base/$posix_rel"
+}
+
+priv fn pdf_hex_digit(n: u8) -> str {
+    match n {
+        0 => "0", 1 => "1", 2 => "2", 3 => "3", 4 => "4", 5 => "5", 6 => "6", 7 => "7",
+        8 => "8", 9 => "9", 10 => "A", 11 => "B", 12 => "C", 13 => "D", 14 => "E", _ => "F"
+    }
+}
+
+priv fn pdf_encode_path_segment(segment: str) -> str {
+    let out = ""
+    for i in 0..segment.len() {
+        let b = segment.byte(i)
+        let safe = (b >= 65u8 && b <= 90u8) ||
+            (b >= 97u8 && b <= 122u8) ||
+            (b >= 48u8 && b <= 57u8) ||
+            b == 45u8 || b == 95u8 || b == 46u8 || b == 126u8 || b == 58u8
+        if safe && b < 128u8 {
+            out.push_byte(b)
+        } else {
+            out.push("%")
+            out.push(pdf_hex_digit(b / 16u8))
+            out.push(pdf_hex_digit(b % 16u8))
+        }
+    }
+    move out
+}
+
+/// Converts a local Windows or POSIX path to a `file://` URL matching
+/// `toFileUrl` in `src/shared/promptContent.ts`.
+pub fn pdf_to_file_url(host_path: str) -> str {
+    let normalized = host_path.replace("\\", "/")
+    let prefix = if normalized.starts_with("/") { "file://" } else { "file:///" }
+    let out = prefix.clone()
+    let first = true
+    for part in normalized.split("/") {
+        if !first { out.push("/") }
+        first = false
+        out.push(pdf_encode_path_segment(part))
+    }
+    move out
+}
+
+pub fn plan_pdf_preview(
+    asset: PdfDraftAssetRef,
+    project_kind: str,
+    project_path: str,
+    desktop_host: bool,
+) -> PdfPreviewPlan {
+    if is_client_draft_asset(asset.path) {
+        let resolved = PdfDraftAssetRef {
+            path: asset.path.clone()
+            name: if asset.name.is_empty() { pdf_attachment_file_name(asset.path) } else { asset.name.clone() }
+            mime_type: if asset.mime_type.is_empty() { "application/pdf" } else { asset.mime_type.clone() }
+            source_path: asset.source_path.clone()
+        }
+        if desktop_host {
+            return .ClientDraftDesktop { asset: move resolved }
+        }
+        return .ClientDraftBrowser { asset: move resolved }
+    }
+    let host_path = resolve_pdf_host_path(asset.path, project_kind, project_path)
+    .BrowserTab { url: pdf_to_file_url(host_path), activate: true, reveal: true }
+}

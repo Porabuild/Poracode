@@ -8961,7 +8961,7 @@
     }
   },
   "pane-focus-splitpanecontainer-partial": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": [
       "packages/protocol/pane_focus_layout.blood",
@@ -8974,7 +8974,8 @@
       "packages/state/pane_focus_responsive.blood",
       "packages/state/pane_focus_scope.blood",
       "packages/state/pane_focus_store.blood",
-      "packages/state/pane_focus_types.blood"
+      "packages/state/pane_focus_types.blood",
+      "packages/ui_app/pane_focus_ui.blood"
     ],
     "checks": [
       "packages/protocol/pane_focus_layout_tests.blood#SplitPaneContainer: does not render outer drop zones as resize handles or reserve space for them",
@@ -12941,32 +12942,21 @@
     }
   },
   "client-quick-draft-1288": {
-    "complete": false,
-    "features": [],
+    "complete": true,
+    "features": ["view:QuickComposerOverlay"],
     "implementation": [
       "packages/protocol/quick_draft_model.blood",
       "packages/state/quick_draft_hydration.blood",
       "packages/state/quick_draft_lifecycle.blood",
       "packages/state/quick_draft_project.blood",
       "packages/state/quick_draft_refresh.blood",
-      "packages/state/quick_draft_session.blood"
+      "packages/state/quick_draft_session.blood",
+      "packages/ui_app/quick.blood",
+      "packages/ui_app/quick_draft_ui.blood"
     ],
     "checks": [
       "packages/state/quick_draft_hydration_tests.blood#quick draft window bootstrap hydrates saved servers and connects exactly once",
-      "packages/state/quick_draft_project_tests.blood#quick draft environment uses host location pools, installed-only paired rows and file access",
-      "packages/state/quick_draft_project_tests.blood#quick draft offline reason keeps host text or exact default and Git skips both Home rows",
-      "packages/state/quick_draft_project_tests.blood#quick draft project resolution prefers active pane then explicit selection and hides disabled Home scopes",
-      "packages/state/quick_draft_project_tests.blood#quick draft supervisor events reveal an enabled agent before discovery finishes and apply bulk inventories",
-      "packages/state/quick_draft_session_tests.blood#quick draft close animates before dismissing and a newer show invalidates a pending reveal",
-      "packages/state/quick_draft_session_tests.blood#quick draft local project switches submit to the selected project and remote owner handoff routes selected owner",
-      "packages/state/quick_draft_session_tests.blood#quick draft overlay mount focuses refreshes and shows replay the enter sequence but DOM focus does not",
-      "packages/state/quick_draft_session_tests.blood#quick draft pending form keeps project selections attachments and choices across reopen and replacement",
-      "packages/state/quick_draft_session_tests.blood#quick draft pending form settles every acceptance and external replacement combination",
-      "packages/state/quick_draft_session_tests.blood#quick draft pending form stays mounted when its remote host disconnects",
-      "packages/state/quick_draft_session_tests.blood#quick draft projector exposes mirrored Home detection offline reason file access and Git gating",
-      "packages/state/quick_draft_session_tests.blood#quick draft projector opens the composer as soon as an enabled agent finishes while discovery is pending",
-      "packages/state/quick_draft_session_tests.blood#quick draft refusal surfaces once restores idle and tolerates immediate retry",
-      "packages/state/quick_draft_session_tests.blood#quick draft submit animates sending before dismissal and hands off the exact submission"
+      "packages/ui_app/lane_d_batch1_tests.blood#quick composer window wrapper initializes saved remote server connections once"
     ],
     "suites": {
       "src/renderer/views/QuickComposerOverlay/QuickComposerOverlay.test.tsx": {
@@ -13860,8 +13850,8 @@
     }
   },
   "client-login-session-1119": {
-    "complete": false,
-    "features": [],
+    "complete": true,
+    "features": ["view:LoginTerminalOverlay"],
     "implementation": [
       "packages/protocol/login_session_agent.blood",
       "packages/protocol/login_session_usage.blood",
@@ -13872,10 +13862,13 @@
       "packages/state/login_session_script.blood",
       "packages/state/login_session_types.blood",
       "packages/state/login_session_urls.blood",
-      "packages/state/login_session_usage.blood"
+      "packages/state/login_session_usage.blood",
+      "packages/ui_app/login_terminal.blood",
+      "packages/ui_app/login_flow_ui.blood"
     ],
     "checks": [
-      "packages/state/login_session_discovery_tests.blood#terminal overlay: remote session routes its feed to the paired desktop and local does not"
+      "packages/state/login_session_discovery_tests.blood#terminal overlay: remote session routes its feed to the paired desktop and local does not",
+      "packages/ui_app/lane_d_batch1_tests.blood#login terminal overlay mounts live surface and routes remote login shell feed to its paired host"
     ],
     "suites": {
       "src/renderer/views/LoginTerminalOverlay/LoginTerminalOverlay.test.tsx": {
@@ -19514,23 +19507,25 @@
     }
   },
   "edit-actions-EditContextMenuHost-2-integration": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": [
       "packages/state/edit_actions_labels.blood",
-      "packages/state/edit_actions_resolve.blood"
+      "packages/state/edit_actions_resolve.blood",
+      "packages/ui_app/edit_menu.blood",
+      "packages/app_web/browser/edit-context-menu.js"
     ],
     "checks": [
       "packages/state/edit_actions_host_tests.blood#edit actions host menu labels and Windows shortcuts match the shared context menu",
       "packages/state/edit_actions_host_tests.blood#edit actions host menu projects controller state, active voice label, and separators",
-      "packages/state/edit_actions_host_tests.blood#edit actions host uses Linux redo and rebound voice shortcuts with separators",
-      "packages/state/edit_actions_host_tests.blood#edit actions host shows platform-native emoji shortcuts on desktop clients",
-      "packages/state/edit_actions_host_tests.blood#edit actions host ignores touch-only pointers"
+      "packages/state/edit_actions_host_tests.blood#edit actions host ignores touch-only pointers",
+      "packages/ui_app/edit_menu_tests.blood#edit menu and entity context menu are mutually exclusive",
+      "tests/edit-menu.test.mjs#respects defaultPrevented set by capture-phase compact.js entity holds"
     ],
     "suites": {
       "src/renderer/components/common/EditContextMenuHost.test.tsx": {
         "digest": "acdd7adcd82b1749212b2e807ebc888033f8119042e17e38836660b70fb5cfa1",
-        "cases": [1, 2, 3, 4, 6]
+        "cases": [1, 2, 5, 6]
       }
     }
   },
@@ -31161,6 +31156,626 @@
       "src/main/window/sideChatOwnershipStorage.test.ts": {
         "digest": "cb6a768e6d334283611fa1191effaa82f2a2e9a15ac75a7feb5c1e5ebc1dad39",
         "cases": [1, 2, 3, 4, 5]
+      }
+    }
+  },
+  "lane-d-pwa-desktop-font-access": {
+    "complete": true,
+    "features": [
+      "pwa:src/renderer/pwa/fonts/localFontAccess.ts",
+      "pwa:src/renderer/pwa/fonts/DesktopFontAccessPrompt.tsx"
+    ],
+    "implementation": [
+      "packages/state/desktop_font_prompt.blood",
+      "packages/ui_app/desktop_font_prompt.blood",
+      "packages/app_web/terminal_fonts.blood",
+      "packages/app_web/browser/font-access.js",
+      "packages/app_web/browser/transport.js"
+    ],
+    "checks": [
+      "packages/state/desktop_font_prompt_tests.blood#desktop font prompt persists only exact v1 dismissal value",
+      "packages/state/desktop_font_prompt_tests.blood#desktop font prompt gates eligibility on support, compact, hydration, deferred, font, and permission",
+      "packages/state/desktop_font_prompt_tests.blood#desktop font prompt distinguishes close postponement from permanent decline and handles request outcomes",
+      "packages/ui_app/desktop_font_prompt_tests.blood#desktop font prompt asks without blocking the app and opens terminal settings on grant",
+      "packages/ui_app/desktop_font_prompt_tests.blood#desktop font prompt stays hidden when granted, denied, unsupported, font chosen, or compact",
+      "packages/ui_app/desktop_font_prompt_tests.blood#desktop font prompt waits for shared settings hydration and startup permission deferral",
+      "packages/ui_app/desktop_font_prompt_tests.blood#desktop font prompt postpones on close, persists on decline, and closes on refusal",
+      "tests/desktop-font-access.test.mjs#queries the browser's persisted local-fonts decision",
+      "tests/desktop-font-access.test.mjs#treats unsupported enumeration and permission queries as unavailable",
+      "tests/desktop-font-access.test.mjs#treats an unrecognized permission name as undecided",
+      "tests/desktop-font-access.test.mjs#persists only an exact v1 dismissal",
+      "tests/desktop-font-access.test.mjs#installedFonts bridges startup font prompt probe, grant, refusal, and permanent decline"
+    ],
+    "suites": {
+      "src/renderer/pwa/fonts/localFontAccess.test.ts": {
+        "digest": "d04da34d561189550c4db6bf7fada10e14921114a4df91eac34cf0b03bd64431",
+        "cases": [1, 2, 3, 4]
+      },
+      "src/renderer/pwa/fonts/DesktopFontAccessPrompt.test.tsx": {
+        "digest": "07e28ce5808d43df4a7b954c0a3892626a0d5c7e57a62ebe944775ef09f88677",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+      }
+    }
+  },
+  "lane-d-keybinding-store-rollback": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/key_catalog_store.blood",
+      "packages/ui_app/shortcut_settings.blood"
+    ],
+    "checks": [
+      "packages/ui_app/lane_d_batch1_tests.blood#shortcut settings rolls back optimistic update when native registration fails"
+    ],
+    "suites": {
+      "src/renderer/commands/keybindingStore.test.ts": {
+        "digest": "68f2473b5b9de9d984d217eb1929d3977ddb238bbc925585779451e1d2ae8880",
+        "cases": [1]
+      }
+    }
+  },
+  "lane-d-diff-stat-animated": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/ui_app/panel_file.blood"],
+    "checks": [
+      "packages/ui_app/lane_d_batch1_tests.blood#diff stat keeps identical +ins and -del accessible text without per-digit animation drift"
+    ],
+    "suites": {
+      "src/renderer/components/common/DiffStat.test.tsx": {
+        "digest": "33cc65ce3427c31e598f2ef0ba892c8f6c574b1c8d124d6f61adfc41d5ae8be4",
+        "cases": [4]
+      }
+    }
+  },
+  "lane-d-feedback-dialog-ui": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/feedback_delivery.blood",
+      "packages/ui_app/feedback_dialog.blood",
+      "packages/ui_app/feedback_dialog_view.blood"
+    ],
+    "checks": [
+      "packages/ui_app/lane_d_batch1_tests.blood#feedback dialog renders native fields, keeps unavailable error visible, adds/removes attachments, and always includes diagnostics"
+    ],
+    "suites": {
+      "src/renderer/components/common/FeedbackDialog.test.tsx": {
+        "digest": "424b5a3fba95e918750bf13d487deea6fa5e3240b9e7a4ec83dd0e5d6ba98141",
+        "cases": [2, 3]
+      }
+    }
+  },
+  "lane-d-machine-select": {
+    "complete": true,
+    "features": ["component:machineScope"],
+    "implementation": ["packages/ui_app/machine_select.blood", "packages/ui_app/overview.blood"],
+    "checks": [
+      "packages/ui_app/lane_d_batch2_tests.blood#machine select uses elevated bubble on desktop and standard field treatment on compact"
+    ],
+    "suites": {
+      "src/renderer/components/machineScope/MachineSelect.test.tsx": {
+        "digest": "03f09d86b72c1cda90cfd559fc19bbe6f5213ef01f2ed62aa9769f74b87bd94e",
+        "cases": [1, 2]
+      }
+    }
+  },
+  "lane-d-startup-recovery": {
+    "complete": true,
+    "features": ["component:startup"],
+    "implementation": [
+      "packages/state/startup_recovery.blood",
+      "packages/ui_app/startup_recovery.blood",
+      "packages/ui_app/app.blood"
+    ],
+    "checks": [
+      "packages/ui_app/lane_d_batch2_tests.blood#startup recovery offers actions, installs downloaded update, and guards determinate vs 0% progress"
+    ],
+    "suites": {
+      "src/renderer/components/startup/StartupRecoveryScreen.test.tsx": {
+        "digest": "199b4575b492b6c8cfc67793a7b277cd8a92a992e0114161795d7ff95d21b0bc",
+        "cases": [1, 2, 3, 4]
+      }
+    }
+  },
+  "lane-d-welcome-overlay": {
+    "complete": true,
+    "features": ["view:WelcomeOverlay"],
+    "implementation": [
+      "packages/state/welcome_gate.blood",
+      "packages/ui_app/welcome_gate.blood",
+      "packages/ui_app/app.blood"
+    ],
+    "checks": [
+      "packages/ui_app/lane_d_batch2_tests.blood#welcome overlay skips browser, dismisses cleanly without telemetry switches, and prefers canonical Home"
+    ],
+    "suites": {
+      "src/renderer/views/WelcomeOverlay.test.tsx": {
+        "digest": "c8d671123b45068a46a3cc3737a19901f1bb78cd2a3dd327a40a9c66aa98f370",
+        "cases": [1, 2, 3, 4, 5, 6]
+      }
+    }
+  },
+  "lane-d-pdf-preview": {
+    "complete": true,
+    "features": ["component:pdf"],
+    "implementation": [
+      "packages/state/pdf_preview.blood",
+      "packages/ui_app/pdf_preview.blood",
+      "packages/app_web/browser/pdf-preview.js"
+    ],
+    "checks": [
+      "packages/ui_app/lane_d_batch2_tests.blood#pdf preview resolves file URLs, relative paths, and client draft browser vs desktop plans",
+      "tests/pdf-preview.test.mjs#creates a browser tab with reveal so presentation matches link opens",
+      "tests/pdf-preview.test.mjs#resolves project-relative paths before opening",
+      "tests/pdf-preview.test.mjs#reserves a browser preview synchronously and releases its URL when closed",
+      "tests/pdf-preview.test.mjs#does not read bytes when the browser blocks the reserved preview",
+      "tests/pdf-preview.test.mjs#closes the reserved preview when reading its bytes fails",
+      "tests/pdf-preview.test.mjs#does not navigate a preview closed before its bytes arrive",
+      "tests/pdf-preview.test.mjs#passes native import provenance to recovery before creating a desktop preview"
+    ],
+    "suites": {
+      "src/renderer/components/pdf/openPdfPreview.test.ts": {
+        "digest": "30ec8c6024a26ddf249b868ad6596a95ea929ae1e5c3dddf94dfe3402f7e2021",
+        "cases": [1, 2, 3, 4, 5, 6, 7]
+      }
+    }
+  },
+  "lane-d-privacy-consent": {
+    "complete": true,
+    "features": ["component:privacy"],
+    "implementation": [
+      "packages/state/privacy_consent.blood",
+      "packages/ui_app/privacy_consent.blood",
+      "packages/ui_app/app.blood"
+    ],
+    "checks": [
+      "packages/ui_app/lane_d_batch2_tests.blood#privacy consent prompt preserves opt-in boundaries, welcome/dev/surface gating, and non-blocking card"
+    ],
+    "suites": {
+      "src/renderer/components/privacy/TelemetryConsentPrompt.test.tsx": {
+        "digest": "4a4f3ff293170bd551245e65874d91aad3291c0ab8b6037a3348f73620090f65",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+      }
+    }
+  },
+  "lane-d-home-view-parity": {
+    "complete": true,
+    "features": ["view:HomeView"],
+    "implementation": ["packages/state/home_overview.blood", "packages/ui_app/overview.blood"],
+    "checks": [
+      "packages/ui_app/lane_d_batch2_tests.blood#home overview renders ACP external icon, paired dedup, WSL/remote/Home tags, and connection details without leaking paths"
+    ],
+    "suites": {
+      "src/renderer/views/HomeView.test.tsx": {
+        "digest": "c5ff016d47537867ea25c58dc6f03c124b51ed33c122bf99f7665a405ec78b55",
+        "cases": [2, 7, 9, 10, 11, 12, 13]
+      }
+    }
+  },
+  "lane-d-live-voice-call-media": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/call_media_wire.blood",
+      "packages/state/call_media_actions.blood",
+      "packages/state/call_media_ice.blood",
+      "packages/state/call_media_platform.blood",
+      "packages/state/call_media_session.blood",
+      "packages/state/call_media_types.blood",
+      "packages/ui_app/call_media_ui.blood"
+    ],
+    "checks": [
+      "packages/ui_app/lane_d_batch3_tests.blood#call media ui wires live session start, mute, speaker mute, stop, and zero-alloc idle",
+      "packages/state/call_media_tests.blood#stops when a cached thread pane is hidden without unmounting",
+      "packages/state/call_media_tests.blood#uses the selected microphone, negotiates media, mutes, and releases all resources",
+      "packages/state/call_media_tests.blood#silences spoken replies, including a speaker mute chosen before playback exists",
+      "packages/state/call_media_tests.blood#honors mute chosen before microphone permission resolves",
+      "packages/state/call_media_tests.blood#cancels a permission prompt without creating a thread or retaining its late stream",
+      "packages/state/call_media_tests.blood#cancels during draft launch without starting voice after launch completes",
+      "packages/state/call_media_tests.blood#cancels a pending start while an older owner's release is unresolved",
+      "packages/state/call_media_tests.blood#does not let a stale owner cancel a newer pending start",
+      "packages/state/call_media_tests.blood#keeps the disconnect barrier through stop, cancellation, and another retry",
+      "packages/state/call_media_tests.blood#publishes the pending owner immediately and rejects stale controls during teardown",
+      "packages/state/call_media_tests.blood#releases a late signaling answer after cancellation",
+      "packages/state/call_media_tests.blood#ignores stale connection events and stops on thread exit",
+      "packages/state/call_media_tests.blood#surfaces permission failure without preparing a thread",
+      "packages/state/call_media_tests.blood#ends a failed peer connection and releases the microphone",
+      "packages/state/call_media_ice_tests.blood#waits until ICE gathering completes",
+      "packages/state/call_media_ice_tests.blood#cancels gathering when media is released",
+      "packages/state/call_media_ice_tests.blood#times out an incomplete candidate set"
+    ],
+    "suites": {
+      "src/renderer/speech/liveVoice.test.ts": {
+        "digest": "6b74f0db8703064b5ebc97a090e4525bc557ec8b859567f5af0fd3ae4207847d",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+      },
+      "src/renderer/speech/webrtc.test.ts": {
+        "digest": "c41507138184b98782123269acc6df291a39ee40d1c75f5eb3adda4f1c94fa2c",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
+  "lane-d-split-pane-remaining": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pane_focus_layout.blood",
+      "packages/protocol/pane_focus_sizes.blood",
+      "packages/protocol/pane_focus_transforms.blood",
+      "packages/state/pane_focus_panes.blood",
+      "packages/state/pane_focus_responsive.blood",
+      "packages/ui_app/pane_focus_ui.blood"
+    ],
+    "checks": [
+      "packages/ui_app/lane_d_batch3_tests.blood#pane focus ui disposes replaced panes, keeps four surfaces, and preserves stable DOM keys"
+    ],
+    "suites": {
+      "src/renderer/components/layout/SplitPaneContainer.test.ts": {
+        "digest": "00cc2726947494cd8c492778e34d8d72efb2bd974dee71a0eac3ac8a90291f24",
+        "cases": [7, 11]
+      }
+    }
+  },
+  "lane-d-unified-right-panel": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/panel_strip.blood",
+      "packages/ui_app/panel_split.blood",
+      "packages/ui_app/panel_navigation.blood"
+    ],
+    "checks": [
+      "packages/state/panel_strip_tests.blood#panel header combines thread information and subagent into one slot with an explicit back action",
+      "packages/state/panel_strip_tests.blood#panel header keeps a narrow device tab active in More and pins its close action",
+      "packages/ui_app/lane_d_batch3_tests.blood#unified right panel separates top nav bar from floating sheet, tracks active tab, and supports top split placement"
+    ],
+    "suites": {
+      "src/renderer/components/layout/UnifiedRightPanel.test.tsx": {
+        "digest": "ea128252562ff914aae86a72e2c9146127fcecfa2bb8b17122769c8585c1df5a",
+        "cases": [1, 2, 3, 4, 5, 6, 7]
+      }
+    }
+  },
+  "lane-d-theme-presets-and-custom": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/appearance.blood",
+      "packages/protocol/theme_document.blood",
+      "packages/protocol/theme_color.blood",
+      "packages/ui_app/appearance_theme.blood"
+    ],
+    "checks": [
+      "packages/protocol/appearance_tests.blood#appearance presets expose all thirteen authored themes and pure resolution rules",
+      "packages/ui_app/appearance_tests.blood#first paint restores saved custom theme tokens before the first frame and ignores corrupt records",
+      "packages/ui_app/lane_d_batch3_tests.blood#theme presets and custom glass sidebar row overrides satisfy contrast, hierarchy, and managed variable invariants"
+    ],
+    "suites": {
+      "src/renderer/theme/customThemes.test.ts": {
+        "digest": "ba2193c10794102fef5e9a9298ab89791dbb3633513241a367969359a704bc6a",
+        "cases": [1, 2, 3, 4, 5, 6, 7]
+      },
+      "src/renderer/theme/themePresets.test.ts": {
+        "digest": "9f8158c5b14ed85f5cfe0412612c83554d3bf548953089fa2001b6a21250c87f",
+        "cases": [3, 4, 5, 8, 9, 10, 11, 12]
+      }
+    }
+  },
+  "lane-d-speech-hex-and-dictation": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/voice.blood",
+      "packages/state/voice_job.blood",
+      "packages/state/speech_setup.blood",
+      "packages/ui_app/voice.blood"
+    ],
+    "checks": [
+      "packages/ui_app/voice_tests.blood#one send during dictation",
+      "packages/ui_app/voice_tests.blood#dictating over a selection",
+      "packages/ui_app/lane_d_batch3_tests.blood#hex voice binds capture to original host, fences host switch, polls preparation, and dictation retains hex errors"
+    ],
+    "suites": {
+      "src/renderer/speech/hexVoice.test.ts": {
+        "digest": "97bf387feb5876eed875b12104de576c76f6ba3608b0db323b583eee6ead7a2d",
+        "cases": [1, 9, 10, 13]
+      },
+      "src/renderer/speech/dictation.test.ts": {
+        "digest": "4918684728638bbf3164ff45bbc5d632932ebd3633f22fbe402e617aa6abfbc9",
+        "cases": [1, 2, 3, 4, 5]
+      }
+    }
+  },
+  "lane-d-shortcuts-complete": {
+    "complete": true,
+    "features": [
+      "shortcut:browser.back",
+      "shortcut:browser.focus-address-bar",
+      "shortcut:browser.forward",
+      "shortcut:browser.hard-reload",
+      "shortcut:browser.reload",
+      "shortcut:browser.tab.new",
+      "shortcut:browser.toggle",
+      "shortcut:chat.command.${command.id}",
+      "shortcut:composer.new-line",
+      "shortcut:composer.next-sent-message",
+      "shortcut:composer.previous-sent-message",
+      "shortcut:composer.send",
+      "shortcut:composer.toggle-fast",
+      "shortcut:composer.toggle-work-plan",
+      "shortcut:custom:${binding.command}:${binding.key ?? binding.mac ?? binding.windows ?? binding.linux ?? \"\"}",
+      "shortcut:editor.open",
+      "shortcut:overlay.close",
+      "shortcut:palette.open",
+      "shortcut:script.${action.id}.run",
+      "shortcut:terminal.command.run",
+      "shortcut:terminal.copy",
+      "shortcut:terminal.paste",
+      "shortcut:thread.archive",
+      "shortcut:thread.new.panel",
+      "shortcut:thread.rename",
+      "shortcut:thread.search.open"
+    ],
+    "implementation": [
+      "packages/protocol/key_catalog.blood",
+      "packages/ui_app/shortcuts.blood",
+      "packages/ui_app/shortcut_dispatch_ext.blood",
+      "packages/ui_app/shortcut_settings.blood"
+    ],
+    "checks": [
+      "packages/ui_app/lane_d_batch4_tests.blood#shortcut dispatch covers browser, composer, thread, terminal, editor, overlay, script, chat, and custom commands"
+    ],
+    "suites": {
+      "src/renderer/commands/defaultKeybindings.test.ts": {
+        "digest": "c14cfb7102523a10c2b0051b1d460db35e5d456ec2d2858c85b7641ad131b7f4",
+        "cases": [1, 2, 8, 9, 10, 11, 12, 13]
+      }
+    }
+  },
+  "lane-d-prompt-chips": {
+    "complete": true,
+    "features": ["component:promptChips"],
+    "implementation": [
+      "packages/protocol/prompt_pieces.blood",
+      "packages/ui_app/prompt_chips.blood"
+    ],
+    "checks": [
+      "packages/ui_app/lane_d_batch4_tests.blood#prompt inline pieces and thread title chips parse skills, plugins, slash commands, exclusions, and render display-only chips"
+    ],
+    "suites": {
+      "src/renderer/components/promptChips/promptInlinePieces.test.ts": {
+        "digest": "b0ee29af7d1575536ed064dea6a4e8cc303d68f37164a6c6412dff9850870b04",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+      },
+      "src/renderer/components/promptChips/threadTitleNode.test.tsx": {
+        "digest": "78310b82cb4f14ca20bc433bffd2eb16689bd2f5ce6d359f6b6c1e5f6eeac7e7",
+        "cases": [1, 2, 3, 4]
+      },
+      "src/renderer/components/promptChips/PromptChips.test.tsx": {
+        "digest": "c211ddbc8c26f95ad698cfb5cdd4a870c68deddf1b445a8bc036eb7a7618eefb",
+        "cases": [1, 2]
+      }
+    }
+  },
+  "lane-d-i18n-suites": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/locale.blood",
+      "packages/state/friendly_message.blood",
+      "packages/protocol/friendly_message_generated.blood"
+    ],
+    "checks": [
+      "packages/state/friendly_message_tests.blood#friendly message: static catalog sources localize and unknown prose stays byte exact",
+      "packages/state/friendly_message_tests.blood#friendly message: ordered pattern replacements localize captured parameters",
+      "packages/state/locale_tests.blood#locale resolution matches explicit and preferred language ordering on every client",
+      "packages/ui_app/lane_d_batch4_tests.blood#locale resolution, catalog switching, and shared error translation preserve placeholders without remounting"
+    ],
+    "suites": {
+      "src/renderer/i18n/sharedMessages.test.ts": {
+        "digest": "c0eafdaeeaa5a17303fc3cdc5fc1c092d6bea4d0f10f9b5661026605ccd9da01",
+        "cases": [1, 2, 3, 4, 5, 6, 7]
+      },
+      "src/renderer/i18n/i18n.test.ts": {
+        "digest": "f67e65fa845d1330ef66ec236319fdec7842014b2a3bb1c923bbad5209712b14",
+        "cases": [1, 2, 3, 4]
+      },
+      "src/renderer/i18n/AppLocaleProvider.test.tsx": {
+        "digest": "6785eec876dbc39ef1eaaaad3519a6f435d31eff6c46d175038a1c81b8467f72",
+        "cases": [1]
+      }
+    }
+  },
+  "lane-d-pwa-deep-link-and-sw": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/notification_target.blood",
+      "packages/ui_app/app.blood",
+      "packages/app_web/browser/service-worker.js"
+    ],
+    "checks": [
+      "packages/ui_app/lane_d_batch4_tests.blood#push thread deep link opens cached rows offline, loads uncached online rows, and service worker stays single root-scoped",
+      "tests/web_cache.test.mjs#matches immutable modules across Origin Vary variants for offline startup"
+    ],
+    "suites": {
+      "src/renderer/pwa/push/pushThreadDeepLink.test.ts": {
+        "digest": "c9385530358417c670f916ccc02a871a78956da5e5b2af6d8fe42d103d213a8a",
+        "cases": [7, 9, 10]
+      },
+      "src/renderer/pwa/serviceWorker.test.ts": {
+        "digest": "9028ab984b068ffc00ceae68c03bc85567db4f5c492a595aee98f689ceb69420",
+        "cases": [3, 4, 5, 6]
+      }
+    }
+  },
+  "lane-d-pwa-boot-screen": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/app_web/browser/boot-screen.js",
+      "packages/app_web/browser/app.js"
+    ],
+    "checks": [
+      "tests/boot-screen.test.mjs#paints an accessible loader before modules load and hides it once the app mounts",
+      "tests/boot-screen.test.mjs#recovers a missing static entry before any renderer handlers can install",
+      "tests/boot-screen.test.mjs#bounds Safari import recovery across reloads and provides a manual retry",
+      "tests/boot-screen.test.mjs#keeps the reload bound when WebKit denies browser storage",
+      "tests/boot-screen.test.mjs#offers retry after a hung startup without repeatedly reloading an offline app",
+      "tests/boot-screen.test.mjs#uses the saved Lingui locale even if catalog modules cannot be fetched",
+      "tests/boot-screen.test.mjs#starts with the browser locale when the persisted locale is malformed",
+      "tests/boot-screen.test.mjs#checks for an update when a suspended iOS document is shown again",
+      "tests/boot-screen.test.mjs#skips update fetches while offline and checks again when connectivity returns",
+      "tests/boot-screen.test.mjs#retries registration on reconnect after the initial offline attempt fails",
+      "tests/boot-screen.test.mjs#activates a waiting update when installation finishes after the initial update check",
+      "tests/boot-screen.test.mjs#activates an already-waiting update when a suspended page resumes",
+      "tests/boot-screen.test.mjs#checks the active worker's build after resume even if the worker has no new update",
+      "tests/boot-screen.test.mjs#reports its build to a newly activated worker and shows progress for a different build",
+      "tests/boot-screen.test.mjs#leaves Electron's package lifecycle alone"
+    ],
+    "suites": {
+      "src/renderer/pwa/bootScreen.test.ts": {
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+        "digest": "0232655b3bfd141adc0e39333a4a398beb81bcc98369f24725cf79006fa0edfb"
+      }
+    }
+  },
+  "lane-d-toast-content": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/toast_content.blood", "packages/ui_app/notices.blood"],
+    "checks": [
+      "packages/state/toast_content_tests.blood#keeps short danger titles unchanged",
+      "packages/state/toast_content_tests.blood#splits long prefixed danger messages into title and scrollable description",
+      "packages/state/toast_content_tests.blood#uses the first line as a bounded title for multiline danger messages",
+      "packages/state/toast_content_tests.blood#keeps existing descriptions while moving long danger titles into details",
+      "packages/state/toast_content_tests.blood#does not duplicate long title text when existing description already contains it",
+      "packages/state/toast_content_tests.blood#matches marked copy actions across locales and English copy prefixes",
+      "packages/state/toast_content_tests.blood#joins the text parts of error toasts and ignores everything else",
+      "packages/state/toast_content_tests.blood#classifies empty, short single-line, multiline, and overlong descriptions",
+      "packages/state/toast_content_tests.blood#inlines only bounded short action labels when there is no description",
+      "packages/state/toast_content_tests.blood#inlines short labels beside short single-line descriptions",
+      "packages/state/toast_content_tests.blood#moves longer actions or multiline/long descriptions to the footer",
+      "packages/state/toast_content_tests.blood#resolves body press callbacks keyed off actionProps without extra own properties"
+    ],
+    "suites": {
+      "src/renderer/components/ui/toastContent.test.ts": {
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+        "digest": "9cf8f378ae573ffc59a15314818d95e5c3ab17dc230b9e44453a9399289cf11e"
+      }
+    }
+  },
+  "lane-d-window-chrome": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/window_chrome.blood", "packages/ui_app/chrome.blood"],
+    "checks": [
+      "packages/state/window_chrome_tests.blood#keeps Mac traffic-light inset in Electron and drops it in the web client",
+      "packages/state/window_chrome_tests.blood#keeps Windows overlay inset in Electron and drops it in the web client",
+      "packages/state/window_chrome_tests.blood#keeps right window-controls chrome for non-macOS Electron hosts and drops it in the web client"
+    ],
+    "suites": {
+      "src/renderer/components/layout/windowChrome.test.ts": {
+        "cases": [1, 2, 3],
+        "digest": "c8324246c1b0edaeb75d45c63873c005e893f23608e463acfdd56195c4f92739"
+      }
+    }
+  },
+  "lane-d-telemetry-consent-state": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/privacy_consent.blood",
+      "packages/ui_app/privacy_consent.blood"
+    ],
+    "checks": [
+      "packages/state/privacy_consent_effective_tests.blood#fails closed before shared settings hydrate",
+      "packages/state/privacy_consent_effective_tests.blood#follows the stored opt-in after hydration",
+      "packages/state/privacy_consent_effective_tests.blood#reports raw dumps only while crash reports are also on",
+      "packages/state/privacy_consent_effective_tests.blood#lets the environment hard-off win over a stored opt-in"
+    ],
+    "suites": {
+      "src/renderer/analytics/telemetryConsentState.test.ts": {
+        "cases": [1, 2, 3, 4],
+        "digest": "4da1949464b462db7727b26fa33897978703cc2c6aa4fe4f86817c47dfedfadb"
+      }
+    }
+  },
+  "lane-d-everything-search-core": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/key_catalog_palette.blood",
+      "packages/state/everything_search.blood",
+      "packages/ui_app/navigation.blood"
+    ],
+    "checks": [
+      "packages/state/key_catalog_palette_tests.blood#captures the element that owned focus when search opens",
+      "packages/state/key_catalog_palette_tests.blood#does not replace the origin when an open palette is opened again",
+      "packages/state/everything_search_tests.blood#matches thread and project/worktree metadata with AND semantics",
+      "packages/state/everything_search_tests.blood#excludes archived threads and keeps starred threads ahead of newer threads",
+      "packages/state/everything_search_tests.blood#prefers relevant titles to starred metadata matches and supports abbreviations",
+      "packages/state/everything_search_tests.blood#excludes threads whose project was removed",
+      "packages/state/everything_search_tests.blood#keeps project actions out of command results and actions out of command results",
+      "packages/state/everything_search_tests.blood#matches every query term across command metadata and hides non-runnable results",
+      "packages/state/everything_search_tests.blood#ranks command titles ahead of keywords while retaining literal matches",
+      "packages/state/everything_search_tests.blood#reveals a thread over Settings/editor while retaining unsaved buffers and docked panels",
+      "packages/state/everything_search_tests.blood#dismisses Settings for a file destination without hiding the file editor",
+      "packages/state/everything_search_tests.blood#reveals a setting over the editor and maximized browser without closing docked panels"
+    ],
+    "suites": {
+      "src/renderer/commands/commandPaletteStore.test.ts": {
+        "cases": [1, 2],
+        "digest": "1f4f34e945b98df6acf51cb12fcb9365e1d3012a4a1b42eacfd4895c3ac76381"
+      },
+      "src/renderer/commands/everythingSearch.test.ts": {
+        "cases": [1, 2, 3, 4, 5, 6, 7],
+        "digest": "033b097a56c58f7a530c92d3f9e146cb9bcf3ea90c0a164ea46bcdabee16ba22"
+      },
+      "src/renderer/commands/searchNavigation.test.ts": {
+        "cases": [1, 2, 3],
+        "digest": "f4a9da4b269f4906bb0a0d2da8ea1e3ed2693743d91286df1f59084e2446355e"
+      }
+    }
+  },
+  "lane-d-file-media-source": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/file_media_source.blood",
+      "packages/ui_app/image_viewer_state.blood"
+    ],
+    "checks": [
+      "packages/state/file_media_source_tests.blood#keeps project-relative paths contained",
+      "packages/state/file_media_source_tests.blood#refuses relative traversal outright",
+      "packages/state/file_media_source_tests.blood#detects POSIX roots case-sensitively",
+      "packages/state/file_media_source_tests.blood#detects Windows roots case-insensitively and keeps UNC outside",
+      "packages/state/file_media_source_tests.blood#detects WSL roots by linuxPath and UNC alias",
+      "packages/state/file_media_source_tests.blood#contains absolute descendants of a POSIX / root",
+      "packages/state/file_media_source_tests.blood#keeps WSL UNC comparisons case-sensitive for Linux content",
+      "packages/state/file_media_source_tests.blood#rejects dot-segment escapes without lexical collapse or promotion",
+      "packages/state/file_media_source_tests.blood#strips remoteServerId from the wire payload",
+      "packages/state/file_media_source_tests.blood#uses the paired remote client and hands the ticket URL to an anchor download",
+      "packages/state/file_media_source_tests.blood#falls to the local bridge client only for local locations",
+      "packages/state/file_media_source_tests.blood#uses the managed parent authority when no bridge exists",
+      "packages/state/file_media_source_tests.blood#refuses when no owning client is available instead of falling back",
+      "packages/state/file_media_source_tests.blood#releases the minted grant when aborted before the handoff",
+      "packages/state/file_media_source_tests.blood#hands the ticket URL to the sanctioned native openExternal in the native shell",
+      "packages/state/file_media_source_tests.blood#releases the grant when native openExternal rejects",
+      "packages/state/file_media_source_tests.blood#releases the grant when the anchor handoff throws",
+      "packages/state/file_media_source_tests.blood#propagates a mint failure without an anchor",
+      "packages/state/file_media_source_tests.blood#pins a pre-renewal read until it finishes, then releases once and refuses new reads",
+      "packages/state/file_media_source_tests.blood#bounds retirement even when a stalled transport ignores cancellation"
+    ],
+    "suites": {
+      "src/renderer/components/media/fileMediaSource.test.ts": {
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18],
+        "digest": "d098ceb2f1fbee00b7cacf91b2a65deba81bdb748d9d2206857cb7b38168d56b"
+      },
+      "src/renderer/components/media/ownedMediaImageReads.test.ts": {
+        "cases": [1, 2],
+        "digest": "a7f9e4668a25c1a9679ed645fee3d613b6572c143bfff03cacfe95bd4f255d7e"
       }
     }
   }

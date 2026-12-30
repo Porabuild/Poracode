@@ -1,0 +1,143 @@
+/// 1:1 behavioral parity tests for:
+/// - `src/renderer/components/media/fileMediaSource.test.ts` (18/18)
+/// - `src/renderer/components/media/ownedMediaImageReads.test.ts` (2/2)
+namespace state
+
+// fileMediaSource.test.ts (1-18)
+test "keeps project-relative paths contained" {
+    let loc = MediaProjectLocation { kind: .Posix, path: "/repo/app" }
+    let .Some(req) = media_chat_file_request(loc, "./docs/img.png", "attachment") else { assert false; return }
+    assert req.access == .Project && req.path == "docs/img.png"
+}
+
+test "refuses relative traversal outright" {
+    let loc = MediaProjectLocation { kind: .Posix, path: "/repo/app" }
+    assert media_chat_file_request(loc, "../secret.txt", "attachment").is_none()
+}
+
+test "detects POSIX roots case-sensitively" {
+    let loc = MediaProjectLocation { kind: .Posix, path: "/repo/App" }
+    let .Some(same) = media_chat_file_request(loc, "/repo/App/a.png", "") else { assert false; return }
+    let .Some(diff) = media_chat_file_request(loc, "/repo/app/a.png", "") else { assert false; return }
+    assert same.access == .Project && same.path == "a.png"
+    assert diff.access == .External
+}
+
+test "detects Windows roots case-insensitively and keeps UNC outside" {
+    let loc = MediaProjectLocation { kind: .Windows, path: r#"C:\Work\Repo"# }
+    let .Some(inside) = media_chat_file_request(loc, r#"c:\work\repo\a.png"#, "") else { assert false; return }
+    let .Some(unc) = media_chat_file_request(loc, r#"\\server\share\a.png"#, "") else { assert false; return }
+    assert inside.access == .Project && inside.path == "a.png"
+    assert unc.access == .External
+}
+
+test "detects WSL roots by linuxPath and UNC alias" {
+    let loc = MediaProjectLocation {
+        kind: .Wsl, linux_path: "/home/dev/proj", unc_path: r#"\\wsl.localhost\Ubuntu\home\dev\proj"#
+    }
+    let .Some(by_lin) = media_chat_file_request(loc, "/home/dev/proj/a.png", "") else { assert false; return }
+    let .Some(by_unc) = media_chat_file_request(loc, r#"\\wsl.localhost\Ubuntu\home\dev\proj\a.png"#, "") else { assert false; return }
+    assert by_lin.access == .Project && by_lin.path == "a.png"
+    assert by_unc.access == .Project && by_unc.path == "a.png"
+}
+
+test "contains absolute descendants of a POSIX / root" {
+    let loc = MediaProjectLocation { kind: .Posix, path: "/" }
+    let .Some(in_root) = media_chat_file_request(loc, "/var/logo.png", "") else { assert false; return }
+    let .Some(unc) = media_chat_file_request(loc, "//host/share/logo.png", "") else { assert false; return }
+    assert in_root.access == .Project && in_root.path == "var/logo.png"
+    assert unc.access == .External
+}
+
+test "keeps WSL UNC comparisons case-sensitive for Linux content" {
+    let loc = MediaProjectLocation {
+        kind: .Wsl, linux_path: "/home/dev/proj", unc_path: r#"\\wsl.localhost\Ubuntu\home\dev\proj"#
+    }
+    let .Some(wrong_case) = media_chat_file_request(loc, r#"\\wsl.localhost\Ubuntu\Home\dev\proj\a.png"#, "") else { assert false; return }
+    assert wrong_case.access == .External
+}
+
+test "rejects dot-segment escapes without lexical collapse or promotion" {
+    let loc = MediaProjectLocation { kind: .Posix, path: "/repo/app" }
+    assert media_chat_file_request(loc, "/repo/app/sub/../../etc/passwd", "").is_none()
+}
+
+test "strips remoteServerId from the wire payload" {
+    let loc = MediaProjectLocation { kind: .Posix, path: "/repo/app", remote_server_id: "srv-1" }
+    let .Some(req) = media_chat_file_request(loc, "pic.png", "attachment") else { assert false; return }
+    assert !req.has_remote_server_id
+}
+
+test "uses the paired remote client and hands the ticket URL to an anchor download" {
+    assert media_resolve_owning_authority(MediaAuthorityInput {
+        remote_server_id: "srv-1", remote_available: true, has_local_bridge: true, has_managed_parent: true
+    }) == .PairedRemote
+    assert media_download_transport(false) == .WebAnchor
+}
+
+test "falls to the local bridge client only for local locations" {
+    assert media_resolve_owning_authority(MediaAuthorityInput {
+        remote_server_id: "", remote_available: false, has_local_bridge: true, has_managed_parent: true
+    }) == .LocalBridge
+}
+
+test "uses the managed parent authority when no bridge exists" {
+    assert media_resolve_owning_authority(MediaAuthorityInput {
+        remote_server_id: "", remote_available: false, has_local_bridge: false, has_managed_parent: true
+    }) == .ManagedParent
+}
+
+test "refuses when no owning client is available instead of falling back" {
+    assert media_resolve_owning_authority(MediaAuthorityInput {
+        remote_server_id: "srv-1", remote_available: false, has_local_bridge: true, has_managed_parent: true
+    }) == .Unavailable
+    assert media_resolve_owning_authority(MediaAuthorityInput {}) == .Unavailable
+}
+
+test "releases the minted grant when aborted before the handoff" {
+    let dl = MediaDownloadAttempt { minted_ticket: "tk-abort" }
+    assert !media_download_finish(mut dl, .Aborted) && dl.released && !dl.handed_off
+}
+
+test "hands the ticket URL to the sanctioned native openExternal in the native shell" {
+    assert media_download_transport(true) == .NativeOpenExternal
+    let dl = MediaDownloadAttempt { minted_ticket: "tk-native" }
+    assert media_download_finish(mut dl, .HandedOff) && dl.handed_off && !dl.released
+}
+
+test "releases the grant when native openExternal rejects" {
+    let dl = MediaDownloadAttempt { minted_ticket: "tk-native-err" }
+    assert !media_download_finish(mut dl, .HandoffFailed) && dl.released && !dl.handed_off
+}
+
+test "releases the grant when the anchor handoff throws" {
+    let dl = MediaDownloadAttempt { minted_ticket: "tk-anchor-err" }
+    assert !media_download_finish(mut dl, .HandoffFailed) && dl.released && !dl.handed_off
+}
+
+test "propagates a mint failure without an anchor" {
+    let dl = MediaDownloadAttempt {}
+    assert !media_download_finish(mut dl, .HandedOff) && !dl.handed_off
+}
+
+// ownedMediaImageReads.test.ts (1-2)
+test "pins a pre-renewal read until it finishes, then releases once and refuses new reads" {
+    let gate = OwnedMediaReadGate {}
+    assert owned_media_read_start(mut gate, 1, 1000)
+    owned_media_read_request_release(mut gate)
+    assert gate.released_count == 0
+    assert !owned_media_read_start(mut gate, 2, 1200)
+    owned_media_read_complete(mut gate, 1)
+    assert gate.released_count == 1
+    owned_media_read_request_release(mut gate)
+    assert gate.released_count == 1
+}
+
+test "bounds retirement even when a stalled transport ignores cancellation" {
+    let gate = OwnedMediaReadGate {}
+    assert owned_media_read_start(mut gate, 9, 5000)
+    owned_media_read_request_release(mut gate)
+    assert gate.released_count == 0
+    assert owned_media_read_tick(mut gate, 5000 + MEDIA_IMAGE_ACTION_DEADLINE_MS) == 1
+    assert gate.released_count == 1
+}

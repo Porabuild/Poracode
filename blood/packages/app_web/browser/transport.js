@@ -466,6 +466,25 @@ export function bridge(exports, handle, guard, reserve) {
         exports.poracode_terminal_fonts_reply(handle, id, ok, ptr, n),
       );
     },
+    fontPromptConfigure(supported, declined) {
+      return guard(() =>
+        exports.poracode_font_prompt_configure(handle, supported ? 1 : 0, declined ? 1 : 0),
+      );
+    },
+    fontPromptPermission(code) {
+      return guard(() => exports.poracode_font_prompt_permission(handle, code));
+    },
+    fontPromptPoll() {
+      return guard(() => exports.poracode_font_prompt_poll(handle));
+    },
+    fontPromptReply(id, ok, names) {
+      return transfer(encoder.encode(JSON.stringify(names)), (ptr, n) =>
+        exports.poracode_font_prompt_reply(handle, id, ok ? 1 : 0, ptr, n),
+      );
+    },
+    fontPromptTakeDecline() {
+      return guard(() => !!exports.poracode_font_prompt_take_decline(handle));
+    },
     devicePatch() {
       return guard(() => {
         const n = exports.poracode_device_patch(handle, 0, 0) >>> 0;

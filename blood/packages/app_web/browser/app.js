@@ -2,6 +2,7 @@ import { documentTarget } from "./thread-path.js";
 import { observeViewport } from "./viewport.js";
 import { paintBoot } from "./themes.js";
 import { start } from "./host.js";
+import { installPwaBootRecovery } from "./boot-screen.js";
 import { registerCanonicalServiceWorker } from "./worker-registration.js";
 
 const target = documentTarget(location.href, new URL("../../", import.meta.url));
@@ -68,7 +69,10 @@ try {
       stop();
     }
   });
-  if (optionsTarget === "web") registerCanonicalServiceWorker();
+  if (optionsTarget === "web") {
+    installPwaBootRecovery();
+    registerCanonicalServiceWorker();
+  }
 } catch (error) {
   disconnectViewport();
   const box = document.querySelector("#error");

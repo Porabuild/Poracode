@@ -114,5 +114,15 @@ pub fn Workspaces.navigation_input(w:Workspaces,c:Connection,options:WorkspaceNa
         input.projects.push(move row)
     }
     for t in c.workspace.threads {input.threads.push(sidebar_rows_thread_from_state(t))}
+    for key in w.server_labels.keys() {
+        if w.server_labels.get_cloned(key) is .Some(label) {
+            input.server_labels.insert(key.clone(), move label)
+        }
+    }
+    for key in w.server_runtime.keys() {
+        if w.server_runtime.get_cloned(key) is .Some(status) {
+            input.runtime.insert(key.clone(), move status)
+        }
+    }
     move input
 }

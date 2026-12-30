@@ -1,0 +1,74 @@
+/// Startup recovery state and update download progress formatting.
+/// Mirrors `updateDownloadDisplay.ts` and `StartupRecoveryScreen.tsx`.
+namespace state
+
+@derive(Copy, Eq)
+pub enum StartupUpdatePhase {
+    Idle
+    Checking
+    Downloading
+    Downloaded
+    Error
+}
+
+@derive(Copy, Eq)
+pub struct UpdateDownloadDisplay {
+    pub determinate: bool = false
+    pub percent: u64 = 0
+}
+
+/// Treat missing or zero byte totals as indeterminate so a stalled fetch
+/// never displays a confident 0%.
+pub fn update_download_display(percent: f64, total: Option<u64>) -> UpdateDownloadDisplay {
+    let determinate = if total is .Some(n) { n > 0 } else { false }
+    let clamped = std.f64.clamp(percent, 0.0, 100.0)
+    let rounded = std.f64.floor(clamped + 0.5).to_u64()
+    UpdateDownloadDisplay { determinate, percent: rounded }
+}
+
+pub struct StartupRecoveryState {
+    pub visible: bool = false
+    pub phase: StartupUpdatePhase = .Idle
+    pub version: str = ""
+    pub download_percent: f64 = 0.0
+    pub download_transferred: Option<u64> = .None
+    pub download_total: Option<u64> = .None
+    pub error_message: str = ""
+    pub check_requests: u64 = 0
+    pub install_requests: u64 = 0
+    pub restart_requests: u64 = 0
+    pub keep_waiting_count: u64 = 0
+}
+
+pub fn startup_recovery_new() -> StartupRecoveryState {
+    StartupRecoveryState {}
+}
+
+pub fn StartupRecoveryState.progress(s: StartupRecoveryState) -> UpdateDownloadDisplay {
+    update_download_display(s.download_percent, s.download_total)
+}
+
+pub fn StartupRecoveryState.can_check_updates(s: StartupRecoveryState) -> bool {
+    s.phase != .Checking && s.phase != .Downloading
+}
+
+pub fn StartupRecoveryState.request_check(mut s: StartupRecoveryState) -> bool {
+    if !s.can_check_updates() { return false }
+    s.check_requests += 1
+    true
+}
+
+pub fn StartupRecoveryState.request_install(mut s: StartupRecoveryState) -> bool {
+    if s.phase != .Downloaded { return false }
+    s.install_requests += 1
+    true
+}
+
+pub fn StartupRecoveryState.request_restart(mut s: StartupRecoveryState) {
+    s.restart_requests += 1
+}
+
+pub fn StartupRecoveryState.keep_waiting(mut s: StartupRecoveryState) {
+    s.keep_waiting_count += 1
+    s.visible = false
+}

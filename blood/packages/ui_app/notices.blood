@@ -26,19 +26,23 @@ pub fn Model.open_notice(mut s:Model,id:u64) -> bool {
 fn notice_region(s:Model,mut v:ui.View<Msg>) {
     if s.notices.foreground.is_empty() || s.connection.phase!=.Live {return}
     let t=page_theme(s)
-    let w=std.f32.clamp(v.width()-32.0,1.0,380.0)
+    let w=state.toast_compact_width(v.width())
     v.col("notices",ui.Box {h:.Fill,align:.End,justify:.End,pad:ui.Insets.all(16.0),
         style:v.style(ui.Style {overlay:true,blocks_input:false})}) {mut v=>
         v.col("messages",ui.Box {w:.Fixed(w),h:.Fill,justify:.End,gap:8.0}) {mut v=>
             for notice in s.notices.foreground {
                 let id=notice.id
-                let color:hero.core.Color=match notice.category {
-                    "done"=>.Success
-                    "needsAttention"=>.Warning
-                    _=>.Danger
+                let (color, variant):(hero.core.Color, str)=match notice.category {
+                    "done"=>(.Success, "success")
+                    "needsAttention"=>(.Warning, "warning")
+                    _=>(.Danger, "danger")
                 }
+                let parts=state.normalize_toast_content(state.ToastNormalizeInput {
+                    variant, title: notice.title.clone(), description: notice.description.clone(),
+                    fallback_error: s.catalog.text("Error").to_owned()
+                })
                 action_toast(mut v,hero.Toast {
-                    key:"alert-$id",title:notice.title.clone(),detail:notice.description.clone(),color
+                    key:"alert-$id",title:parts.title,detail:parts.description,color
                 },t,notice.announcement,.OpenNotice(id),.DismissNotice(id))
             }
         }

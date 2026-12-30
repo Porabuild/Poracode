@@ -1,0 +1,153 @@
+namespace ui_app
+
+priv fn dfp_model() -> Model needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let m = ready_model(.Browser)?
+    m.desktop_font_prompt_action(.Configure { supported: true, declined: .None })
+    m.desktop_font_prompt_action(.SetHydrated { hydrated: true })
+    m.desktop_font_prompt_action(.Permission { state: .Prompt })
+    move m
+}
+
+@budget(max_heap_allocs: 0)
+priv fn dfp_idle_check(m: Model) -> bool {
+    m.desktop_font_prompt_open(false)
+}
+
+// DesktopFontAccessPrompt.test.tsx#1
+test "desktop font prompt asks without blocking the app and opens terminal settings on grant" {
+    let m = provide { std.sys.Host } { dfp_model()? }
+    let h = hero.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    h.redraw()
+    let card = "surface/desktop-font-prompt/place/card"
+    assert h.find(card).is_some()
+    assert h.speak("$card/header/copy/heading").contains("Use desktop fonts?")
+    // Background workspace remains unblocked and focus is not stolen.
+    let .Some(overlay_node) = h.scene.slab.v.decl.find(hero.scene.id("surface/desktop-font-prompt")) else {
+        assert false; return
+    }
+    let style_ix = h.scene.slab.v.decl.style[overlay_node.to_u64()].to_u64()
+    assert !h.scene.slab.v.decl.styles[style_ix].blocks_input
+    assert h.model.keys.focus.is_none()
+
+    assert h.click("$card/actions/accept/action")
+    h.redraw()
+    let serial = h.model.desktop_font_prompt.view().request_serial
+    assert serial == 1 && h.model.desktop_font_prompt.view().requesting
+    assert h.model.desktop_font_prompt_poll() == 2
+
+    h.model.desktop_font_prompt_action(.Finish { serial, ok: true, families: ["Menlo"] })
+    h.redraw()
+    assert h.find(card).is_none()
+    assert h.model.page == .Settings
+    assert h.model.directory.active == "terminal"
+    assert h.model.desktop_font_prompt.view().open_settings_anchor == "terminal.terminalFontFamily"
+}
+
+// DesktopFontAccessPrompt.test.tsx#2, #3, #6, #9
+test "desktop font prompt stays hidden when granted, denied, unsupported, font chosen, or compact" {
+    for perm in [state.DesktopFontPermission.Granted, state.DesktopFontPermission.Denied] {
+        let m = provide { std.sys.Host } { dfp_model()? }
+        m.desktop_font_prompt_action(.Permission { state: perm })
+        assert !m.desktop_font_prompt_open(false)
+    }
+    let unsup = provide { std.sys.Host } { dfp_model()? }
+    unsup.desktop_font_prompt_action(.Configure { supported: false, declined: .None })
+    assert !unsup.desktop_font_prompt_should_check(false)
+    assert !unsup.desktop_font_prompt_open(false)
+    assert unsup.desktop_font_prompt_poll() == 0
+
+    let chosen = provide { std.sys.Host } { dfp_model()? }
+    chosen.prefs.local = "{\"terminalFontFamily\":\"Menlo\"}"
+    assert !chosen.desktop_font_prompt_should_check(false)
+    assert !chosen.desktop_font_prompt_open(false)
+
+    let mobile = provide { std.sys.Host } { dfp_model()? }
+    mobile.workspace_phone = true
+    assert !mobile.desktop_font_prompt_should_check(true)
+    assert !mobile.desktop_font_prompt_open(true)
+    assert mobile.desktop_font_prompt_poll() == 0
+    let h = hero.scene.Harness.open<Model, Msg>(move mobile, 390.0, 844.0, true)
+    h.redraw()
+    assert h.find("surface/desktop-font-prompt/place/card").is_none()
+}
+
+// DesktopFontAccessPrompt.test.tsx#4, #5
+test "desktop font prompt waits for shared settings hydration and startup permission deferral" {
+    let m = provide { std.sys.Host } { ready_model(.Browser)? }
+    m.desktop_font_prompt_action(.Configure { supported: true, declined: .None })
+    m.prefs.revision = 0
+    assert !m.desktop_font_prompt_should_check(false)
+    assert m.desktop_font_prompt_poll() == 0
+
+    m.desktop_font_prompt_action(.SetHydrated { hydrated: true })
+    assert m.desktop_font_prompt_should_check(false)
+    assert m.desktop_font_prompt_poll() == 1
+    m.desktop_font_prompt_action(.Permission { state: .Prompt })
+    assert m.desktop_font_prompt_open(false)
+
+    // Deferred while another startup permission prompt is open.
+    m.desktop_font_prompt_action(.SetDeferred { deferred: true })
+    assert !m.desktop_font_prompt_should_check(false)
+    assert !m.desktop_font_prompt_open(false)
+    m.desktop_font_prompt_action(.SetDeferred { deferred: false })
+    assert m.desktop_font_prompt_open(false)
+    // Also deferred while browser push notification prompt is visible.
+    m.push.visible = true
+    assert !m.desktop_font_prompt_open(false)
+    m.push.visible = false
+    assert m.desktop_font_prompt_open(false)
+}
+
+// DesktopFontAccessPrompt.test.tsx#7, #8, #10
+test "desktop font prompt postpones on close, persists on decline, and closes on refusal" {
+    let m = provide { std.sys.Host } { dfp_model()? }
+    let h = hero.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    let card = "surface/desktop-font-prompt/place/card"
+    h.redraw()
+    assert h.click("$card/header/close/action")
+    h.redraw()
+    assert h.find(card).is_none()
+    assert !h.model.desktop_font_prompt.view().permanently_declined
+    assert !h.model.desktop_font_prompt_take_decline()
+    // Remount shows the prompt again after plain Close.
+    {
+        let box = h.model.desktop_font_prompt.view_of_mut()
+        box[0].remount()
+    }
+    h.model.desktop_font_prompt_action(.Permission { state: .Prompt })
+    h.redraw()
+    assert h.find(card).is_some()
+
+    // Refusal closes without navigating to Settings.
+    assert h.click("$card/actions/accept/action")
+    let serial = h.model.desktop_font_prompt.view().request_serial
+    h.model.desktop_font_prompt_action(.Finish { serial, ok: false, families: [] })
+    h.redraw()
+    assert h.find(card).is_none()
+    assert h.model.page != .Settings
+
+    // Decline persists v1 marker and suppresses future mounts.
+    {
+        let box = h.model.desktop_font_prompt.view_of_mut()
+        box[0].remount()
+    }
+    h.model.desktop_font_prompt_action(.Permission { state: .Prompt })
+    h.redraw()
+    assert h.click("$card/actions/decline/action")
+    h.redraw()
+    assert h.find(card).is_none()
+    assert h.model.desktop_font_prompt.view().permanently_declined
+    assert h.model.desktop_font_prompt_take_decline()
+    {
+        let box = h.model.desktop_font_prompt.view_of_mut()
+        box[0].remount()
+    }
+    assert !h.model.desktop_font_prompt_should_check(false)
+    assert h.model.desktop_font_prompt_poll() == 0
+
+    // Steady-state idle check allocates zero bytes.
+    let before = std.perf.heap_allocs()
+    assert !dfp_idle_check(h.model)
+    assert std.perf.heap_allocs() == before
+}

@@ -1,0 +1,91 @@
+/// Live UI owner for WebRTC voice call media sessions, ICE gathering, and
+/// host signaling. Zero steady-state allocations when idle.
+namespace ui_app
+
+pub enum CallMediaAction {
+    Start { options: state.CallMediaStart }
+    Stop
+    StopThread { thread_id: str, scope_id: str }
+    StopScope { scope_id: str }
+    ToggleMuted { scope_id: str }
+    ToggleSpeakerMuted { scope_id: str }
+    MediaReply { request_id: str, ok: bool, handle: str, error_tag: str }
+    SupervisorEvent { event: state.CallMediaSupervisorEvent }
+    Tick { now_ms: u64 }
+}
+
+pub struct CallMediaUi {
+    pub state: state.CallMediaState = state.CallMediaState.new()
+    pub last_intents: Vec<state.CallMediaIntent> = []
+}
+
+pub fn call_media_ui_new() -> CallMediaUi {
+    CallMediaUi {}
+}
+
+priv fn call_media_drain_intents(mut cm: CallMediaUi) {
+    if cm.state.intents.is_empty() { return }
+    let taken = std.mem.replace(mut cm.state.intents, [])
+    cm.last_intents = move taken
+}
+
+pub fn Model.update_call_media(mut s: Model) {
+    let active = {
+        let cm = s.call_media.view()
+        cm.state.phase != .Idle || !cm.state.intents.is_empty()
+    }
+    if !active { return }
+    let cm = s.call_media.view_of_mut()
+    let _ = state.call_media_update(mut cm[0].state, mut s.connection)
+    call_media_drain_intents(mut cm[0])
+}
+
+pub fn Model.call_media_action(mut s: Model, action: CallMediaAction) {
+    match action {
+        .Start { options } => {
+            let cm = s.call_media.view_of_mut()
+            let _ = state.call_media_start(mut cm[0].state, mut s.connection, options)
+            call_media_drain_intents(mut cm[0])
+        }
+        .Stop => {
+            let cm = s.call_media.view_of_mut()
+            state.call_media_stop(mut cm[0].state, mut s.connection)
+            call_media_drain_intents(mut cm[0])
+        }
+        .StopThread { thread_id, scope_id } => {
+            let cm = s.call_media.view_of_mut()
+            let _ = state.call_media_stop_thread(mut cm[0].state, mut s.connection, thread_id, scope_id)
+            call_media_drain_intents(mut cm[0])
+        }
+        .StopScope { scope_id } => {
+            let cm = s.call_media.view_of_mut()
+            let _ = state.call_media_stop_scope(mut cm[0].state, mut s.connection, scope_id)
+            call_media_drain_intents(mut cm[0])
+        }
+        .ToggleMuted { scope_id } => {
+            let cm = s.call_media.view_of_mut()
+            let _ = state.call_media_toggle_muted(mut cm[0].state, mut s.connection, scope_id)
+            call_media_drain_intents(mut cm[0])
+        }
+        .ToggleSpeakerMuted { scope_id } => {
+            let cm = s.call_media.view_of_mut()
+            let _ = state.call_media_toggle_speaker_muted(mut cm[0].state, mut s.connection, scope_id)
+            call_media_drain_intents(mut cm[0])
+        }
+        .MediaReply { request_id, ok, handle, error_tag } => {
+            let cm = s.call_media.view_of_mut()
+            let _ = state.call_media_media_reply(mut cm[0].state, mut s.connection, request_id, ok, handle, error_tag)
+            call_media_drain_intents(mut cm[0])
+        }
+        .SupervisorEvent { event } => {
+            let cm = s.call_media.view_of_mut()
+            let _ = state.call_media_supervisor_event(mut cm[0].state, mut s.connection, event)
+            call_media_drain_intents(mut cm[0])
+        }
+        .Tick { now_ms } => {
+            let cm = s.call_media.view_of_mut()
+            let _ = state.call_media_tick(mut cm[0].state, mut s.connection, now_ms)
+            call_media_drain_intents(mut cm[0])
+        }
+    }
+}

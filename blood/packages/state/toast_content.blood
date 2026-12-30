@@ -1,0 +1,180 @@
+/// Portable toast content normalization, action layout, copy-text extraction,
+/// and compact width bounds (`src/renderer/components/ui/toastContent.ts`).
+namespace state
+
+pub const TOAST_LONG_ERROR_TITLE_CHARS: u64 = 160
+pub const TOAST_LONG_ERROR_TITLE_LINES: u64 = 4
+pub const TOAST_ERROR_PREFIX_MAX_CHARS: u64 = 80
+pub const TOAST_ERROR_SUMMARY_MAX_CHARS: u64 = 140
+pub const TOAST_SHORT_DESCRIPTION_MAX_CHARS: u64 = 80
+pub const TOAST_SHORT_ACTION_WITH_DESC_MAX_CHARS: u64 = 10
+pub const TOAST_SHORT_ACTION_NO_DESC_MAX_CHARS: u64 = 14
+pub const TOAST_COMPACT_MAX_WIDTH: f32 = 380.0
+
+pub struct ToastNormalizeInput {
+    pub variant: str = ""
+    pub title: str = ""
+    pub description: str = ""
+    pub fallback_error: str = "Error"
+}
+
+pub struct ToastContentParts {
+    pub title: str = ""
+    pub description: str = ""
+}
+
+pub struct ToastCopyInput {
+    pub variant: str = ""
+    pub title: str = ""
+    pub description: str = ""
+    pub opens_thread: bool = false
+    pub has_clipboard: bool = true
+}
+
+@derive(Copy, Eq)
+pub struct ToastBodyPressBinding {
+    pub has_action_props: bool = false
+    pub has_press_handler: bool = false
+    pub handler_id: u64 = 0
+}
+
+priv fn toast_line_count(text: str) -> u64 {
+    let count = 1u64
+    for b in std.bytes.of_str(text) {
+        if b == 10u8 { count += 1 }
+    }
+    count
+}
+
+priv fn toast_char_len(text: str) -> u64 {
+    let n = 0u64
+    for _ in text.chars() { n += 1 }
+    n
+}
+
+priv fn toast_trim_start(text: str) -> str {
+    let bytes = std.bytes.of_str(text)
+    let start = 0u64
+    while start < bytes.len() && (bytes[start] == 32u8 || bytes[start] == 9u8 || bytes[start] == 10u8 || bytes[start] == 13u8) {
+        start += 1
+    }
+    text[start..bytes.len()].clone()
+}
+
+priv fn toast_trim_end(text: str) -> str {
+    let bytes = std.bytes.of_str(text)
+    let end = bytes.len()
+    while end > 0 && (bytes[end - 1] == 32u8 || bytes[end - 1] == 9u8 || bytes[end - 1] == 10u8 || bytes[end - 1] == 13u8) {
+        end -= 1
+    }
+    text[0..end].clone()
+}
+
+priv fn toast_is_long_error_title(text: str) -> bool {
+    toast_char_len(text) > TOAST_LONG_ERROR_TITLE_CHARS ||
+        toast_line_count(text) > TOAST_LONG_ERROR_TITLE_LINES
+}
+
+priv fn toast_truncate_summary(text: str) -> str {
+    if toast_char_len(text) <= TOAST_ERROR_SUMMARY_MAX_CHARS { return text.clone() }
+    let kept = ""
+    let limit = TOAST_ERROR_SUMMARY_MAX_CHARS - 1
+    let count = 0u64
+    for cp in text.chars() {
+        if count >= limit { break }
+        kept.push_char(cp)
+        count += 1
+    }
+    let trimmed = toast_trim_end(kept)
+    "${trimmed}…"
+}
+
+priv fn toast_first_nonempty_line(text: str) -> str {
+    for raw_line in text.split("\n") {
+        let line = raw_line.trim()
+        if !line.is_empty() { return line.clone() }
+    }
+    ""
+}
+
+priv fn toast_derive_long_error_title(text: str, fallback_title: str) -> str {
+    let first = toast_first_nonempty_line(text)
+    if first.is_empty() { return fallback_title.clone() }
+    if (try first.find(": ")) is .Ok(colon) {
+        let prefix = first[0..colon].trim()
+        let prefix_len = toast_char_len(prefix)
+        if prefix_len >= 1 && prefix_len <= TOAST_ERROR_PREFIX_MAX_CHARS && !prefix.contains("\n") {
+            return prefix.clone()
+        }
+    }
+    toast_truncate_summary(first)
+}
+
+priv fn toast_derive_long_error_description(text: str, title: str) -> str {
+    let prefix = "$title:"
+    if toast_char_len(title) <= TOAST_ERROR_PREFIX_MAX_CHARS && text.starts_with(prefix) {
+        return toast_trim_start(text[prefix.len()..text.len()].clone())
+    }
+    text.clone()
+}
+
+priv fn toast_merge_long_error_description(current: str, fallback: str) -> str {
+    if current.is_empty() { return fallback.clone() }
+    if current.trim().is_empty() { return current.clone() }
+    if current.contains(fallback) || fallback.contains(current) { return current.clone() }
+    "$current\n\n$fallback"
+}
+
+pub fn normalize_toast_content(input: ToastNormalizeInput) -> ToastContentParts {
+    if input.variant != "danger" {
+        return ToastContentParts { title: input.title.clone(), description: input.description.clone() }
+    }
+    let text = input.title.trim()
+    if !toast_is_long_error_title(text) {
+        return ToastContentParts { title: input.title.clone(), description: input.description.clone() }
+    }
+    let next_title = toast_derive_long_error_title(text, input.fallback_error)
+    let next_desc = toast_derive_long_error_description(text, next_title)
+    let merged = toast_merge_long_error_description(input.description, next_desc)
+    ToastContentParts { title: next_title, description: merged }
+}
+
+pub fn has_toast_description(description: str) -> bool { !description.is_empty() }
+
+pub fn is_short_single_line_description(description: str) -> bool {
+    !description.is_empty() && !description.contains("\n") &&
+        toast_char_len(description) <= TOAST_SHORT_DESCRIPTION_MAX_CHARS
+}
+
+pub fn is_copy_toast_action(marked_copy: bool, action_label: str) -> bool {
+    if marked_copy { return true }
+    std.text.lower(action_label.trim()).starts_with("copy")
+}
+
+/// Full untruncated text of an error toast for the default copy button.
+pub fn error_toast_copy_text(input: ToastCopyInput) -> str {
+    if input.variant != "danger" || input.opens_thread || !input.has_clipboard { return "" }
+    let t = input.title.trim()
+    let d = input.description.trim()
+    if !t.is_empty() && !d.is_empty() { return "$t\n\n$d" }
+    if !t.is_empty() { return t.clone() }
+    d.clone()
+}
+
+pub fn should_inline_toast_action(action_label: str, description: str) -> bool {
+    let trimmed = action_label.trim()
+    if trimmed.is_empty() { return false }
+    let len = toast_char_len(trimmed)
+    if !has_toast_description(description) {
+        return len <= TOAST_SHORT_ACTION_NO_DESC_MAX_CHARS
+    }
+    len <= TOAST_SHORT_ACTION_WITH_DESC_MAX_CHARS && is_short_single_line_description(description)
+}
+
+pub fn toast_compact_width(viewport_width: f32) -> f32 {
+    std.f32.clamp(viewport_width - 32.0, 1.0, TOAST_COMPACT_MAX_WIDTH)
+}
+
+pub fn resolve_toast_body_press(binding: ToastBodyPressBinding) -> Option<u64> {
+    if binding.has_action_props && binding.has_press_handler { .Some(binding.handler_id) } else { .None }
+}

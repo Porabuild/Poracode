@@ -1,0 +1,99 @@
+/// 1:1 behavioral parity tests for `src/renderer/components/ui/toastContent.test.ts` (12/12 cases).
+namespace state
+
+test "keeps short danger titles unchanged" {
+    let out = normalize_toast_content(ToastNormalizeInput {
+        variant: "danger", title: "Could not save file", description: ""
+    })
+    assert out.title == "Could not save file" && out.description.is_empty()
+}
+
+test "splits long prefixed danger messages into title and scrollable description" {
+    let detail = std.text.repeat("x", 170)
+    let out = normalize_toast_content(ToastNormalizeInput {
+        variant: "danger", title: "Hook failed: $detail", description: ""
+    })
+    assert out.title == "Hook failed" && out.description == detail
+}
+
+test "uses the first line as a bounded title for multiline danger messages" {
+    let body = "First line summary\nSecond line\nThird line\nFourth line\nFifth line"
+    let out = normalize_toast_content(ToastNormalizeInput {
+        variant: "danger", title: body.clone(), description: ""
+    })
+    assert out.title == "First line summary" && out.description == body
+}
+
+test "keeps existing descriptions while moving long danger titles into details" {
+    let detail = std.text.repeat("d", 170)
+    let out = normalize_toast_content(ToastNormalizeInput {
+        variant: "danger", title: "Upload failed: $detail", description: "Existing context"
+    })
+    assert out.title == "Upload failed"
+    assert out.description == "Existing context\n\n$detail"
+}
+
+test "does not duplicate long title text when existing description already contains it" {
+    let detail = std.text.repeat("q", 170)
+    let out = normalize_toast_content(ToastNormalizeInput {
+        variant: "danger", title: "Build failed: $detail", description: detail.clone()
+    })
+    assert out.title == "Build failed" && out.description == detail
+}
+
+test "matches marked copy actions across locales and English copy prefixes" {
+    assert is_copy_toast_action(true, "Copiar detalles")
+    assert is_copy_toast_action(true, "詳細をコピー")
+    assert is_copy_toast_action(false, "Copy error")
+    assert is_copy_toast_action(false, "copy details")
+    assert !is_copy_toast_action(false, "Retry")
+}
+
+test "joins the text parts of error toasts and ignores everything else" {
+    assert error_toast_copy_text(ToastCopyInput {
+        variant: "danger", title: "Failed", description: "Stack trace"
+    }) == "Failed\n\nStack trace"
+    assert error_toast_copy_text(ToastCopyInput {
+        variant: "danger", title: "Only title", description: ""
+    }) == "Only title"
+    assert error_toast_copy_text(ToastCopyInput {
+        variant: "success", title: "Saved", description: "Detail"
+    }).is_empty()
+}
+
+test "classifies empty, short single-line, multiline, and overlong descriptions" {
+    assert !has_toast_description("")
+    assert has_toast_description("Short line")
+    assert is_short_single_line_description("Short line")
+    assert !is_short_single_line_description("Line 1\nLine 2")
+    assert !is_short_single_line_description(std.text.repeat("a", 81))
+}
+
+test "inlines only bounded short action labels when there is no description" {
+    assert should_inline_toast_action("Retry", "")
+    assert should_inline_toast_action("Open settings", "")
+    assert !should_inline_toast_action("Open diagnostics panel", "")
+}
+
+test "inlines short labels beside short single-line descriptions" {
+    assert should_inline_toast_action("Retry", "Saved locally")
+    assert should_inline_toast_action("Open", "Short single-line detail")
+}
+
+test "moves longer actions or multiline/long descriptions to the footer" {
+    assert !should_inline_toast_action("Open details", "Short detail")
+    assert !should_inline_toast_action("Retry", "Line 1\nLine 2")
+    assert !should_inline_toast_action("Retry", std.text.repeat("z", 85))
+}
+
+test "resolves body press callbacks keyed off actionProps without extra own properties" {
+    assert resolve_toast_body_press(ToastBodyPressBinding {
+        has_action_props: true, has_press_handler: true, handler_id: 42
+    }) == .Some(42)
+    assert resolve_toast_body_press(ToastBodyPressBinding {
+        has_action_props: false, has_press_handler: true, handler_id: 42
+    }).is_none()
+    assert resolve_toast_body_press(ToastBodyPressBinding {
+        has_action_props: true, has_press_handler: false, handler_id: 42
+    }).is_none()
+}

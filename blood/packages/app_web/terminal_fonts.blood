@@ -51,3 +51,63 @@ pub fn terminal_metric(handle:u64,agent_size:u32,panel_size:u32,agent:f32,panel:
     invalidate_frame(mut s)
     true
 }
+
+/// Startup desktop-browser font-access prompt bridge. Keeps permission probes
+/// and local font lists strictly client-side.
+@export("poracode_font_prompt_configure")
+pub fn font_prompt_configure(handle:u64,supported:bool,declined:bool) -> bool {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return false}
+    defer {std.hot.box_put<State>(handle,move s)}
+    let stored:Option<str>=if declined {.Some(state.DESKTOP_FONT_ACCESS_PROMPT_DISMISSED)} else {.None}
+    s.model.desktop_font_prompt_action(.Configure {supported,declined:stored})
+    invalidate_frame(mut s)
+    true
+}
+
+@export("poracode_font_prompt_permission")
+pub fn font_prompt_permission(handle:u64,code:u32) -> bool {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return false}
+    defer {std.hot.box_put<State>(handle,move s)}
+    let perm=match code {
+        1=>state.DesktopFontPermission.Undecided
+        2=>state.DesktopFontPermission.Prompt
+        3=>state.DesktopFontPermission.Granted
+        4=>state.DesktopFontPermission.Denied
+        _=>return false
+    }
+    s.model.desktop_font_prompt_action(.Permission {state:perm})
+    invalidate_frame(mut s)
+    true
+}
+
+@export("poracode_font_prompt_poll")
+pub fn font_prompt_poll(handle:u64) -> u64 {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return 0}
+    defer {std.hot.box_put<State>(handle,move s)}
+    s.model.desktop_font_prompt_poll()
+}
+
+@export("poracode_font_prompt_reply")
+pub fn font_prompt_reply(handle:u64,id:u64,ok:bool,bytes:[u8]) -> bool {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return false}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if id<=1 {return false}
+    let names:Option<Vec<str>>=if ok && bytes.len()<=1048576 {
+        let data=std.text.from_utf8_slice(bytes)??""
+        try std.json.decode<Vec<str>>(data)
+    } else {.None}
+    if names is .Some(values) && values.len()<=8192 {
+        s.model.desktop_font_prompt_action(.Finish {serial:id-1,ok:true,families:values})
+    } else {
+        s.model.desktop_font_prompt_action(.Finish {serial:id-1,ok:false,families:[]})
+    }
+    invalidate_frame(mut s)
+    true
+}
+
+@export("poracode_font_prompt_take_decline")
+pub fn font_prompt_take_decline(handle:u64) -> bool {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return false}
+    defer {std.hot.box_put<State>(handle,move s)}
+    s.model.desktop_font_prompt_take_decline()
+}

@@ -2,7 +2,13 @@ namespace ui_app
 
 /// Traffic lights belong only to the native macOS window. A browser
 /// connected to that same machine retains its entire header width.
-fn has_inset_chrome(s:Model) -> bool {s.surface==.Desktop && s.platform=="darwin"}
+fn has_inset_chrome(s:Model) -> bool {
+    state.has_mac_window_chrome(state.WindowHostSpec {
+        is_electron: s.surface == .Desktop
+        is_mac: s.platform == "darwin"
+        is_windows: s.platform == "win32"
+    })
+}
 
 /// Sidebar controls and toolbar tabs share one focusable owner. Composite
 /// each wash against the surface that will actually receive the button.

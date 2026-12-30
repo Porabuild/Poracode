@@ -1,0 +1,85 @@
+namespace state
+
+test "desktop font prompt persists only exact v1 dismissal value" {
+    assert DESKTOP_FONT_ACCESS_PROMPT_DISMISSAL_KEY == "poracode.desktop-font-access-prompt.v1"
+    assert !desktop_font_prompt_declined_value(.None)
+    assert desktop_font_prompt_declined_value(.Some("dismissed"))
+    assert !desktop_font_prompt_declined_value(.Some("future-shape"))
+    assert !desktop_font_prompt_declined_value(.Some(""))
+}
+
+test "desktop font prompt gates eligibility on support, compact, hydration, deferred, font, and permission" {
+    let f = desktop_font_prompt_new()
+    assert !f.should_check(false, "", false)
+    assert !f.is_open(false, "", false)
+
+    f.configure(true, .None)
+    // Waits for shared settings hydration before checking.
+    assert !f.should_check(false, "", false)
+    f.set_hydrated(true)
+    assert f.should_check(false, "", false)
+    assert f.needs_permission_query(false, "", false)
+    assert !f.is_open(false, "", false)
+
+    // Compact layout, deferred prompt, or chosen font suppress checks.
+    assert !f.should_check(true, "", false)
+    assert !f.should_check(false, "Menlo", false)
+    assert !f.should_check(false, "", true)
+    f.set_deferred(true)
+    assert !f.should_check(false, "", false)
+    f.set_deferred(false)
+
+    // Granted and denied never open; prompt and undecided open.
+    f.set_permission(.Granted)
+    assert !f.is_open(false, "", false)
+    f.set_permission(.Denied)
+    assert !f.is_open(false, "", false)
+    f.set_permission(.Undecided)
+    assert f.is_open(false, "", false)
+    f.set_permission(.Prompt)
+    assert f.is_open(false, "", false)
+}
+
+test "desktop font prompt distinguishes close postponement from permanent decline and handles request outcomes" {
+    let f = desktop_font_prompt_new()
+    f.configure(true, .None)
+    f.set_hydrated(true)
+    f.set_permission(.Prompt)
+    assert f.is_open(false, "", false)
+
+    // Close postpones without recording refusal.
+    f.close()
+    assert !f.is_open(false, "", false)
+    assert !f.permanently_declined
+    assert !f.take_decline_persist()
+    f.remount()
+    f.set_permission(.Prompt)
+    assert f.is_open(false, "", false)
+
+    // Request success opens terminal settings anchor and closes.
+    let s1 = f.begin_request()
+    assert s1 == 1 && f.requesting
+    assert !f.finish_request(s1 + 1, true, 1)
+    assert f.finish_request(s1, true, 2)
+    assert !f.requesting && !f.is_open(false, "", false)
+    assert f.open_settings_anchor == "terminal.terminalFontFamily"
+
+    // Request failure closes without opening settings.
+    f.remount()
+    f.set_permission(.Prompt)
+    let s2 = f.begin_request()
+    assert s2 == 2
+    assert !f.finish_request(s2, false, 0)
+    assert !f.requesting && !f.is_open(false, "", false)
+    assert f.open_settings_anchor.is_empty()
+
+    // Decline persists v1 marker and survives remount.
+    f.remount()
+    f.set_permission(.Prompt)
+    f.decline()
+    assert f.permanently_declined && f.take_decline_persist()
+    assert !f.take_decline_persist()
+    f.remount()
+    assert !f.should_check(false, "", false)
+    assert !f.is_open(false, "", false)
+}

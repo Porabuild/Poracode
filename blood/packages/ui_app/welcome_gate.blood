@@ -1,0 +1,119 @@
+/// Desktop first-launch welcome overlay and Home-project launch action.
+/// Mirrors `WelcomeOverlay.tsx`: never covers browser connection welcome,
+/// releases background work immediately on browser or on desktop dismiss,
+/// renders no telemetry switches, and prefers canonical local Home on desktop.
+namespace ui_app
+
+@derive(Copy, Eq)
+pub enum WelcomeGateAction {
+    StartFirstLaunch { local_backend: bool }
+    AskQuestion
+    AddProject
+    ConnectRemote
+    ReleaseBackgroundWork
+    MarkSeen
+    FinishTransition
+}
+
+pub fn Model.welcome_overlay_visible(s: Model) -> bool {
+    if s.surface == .Browser { return false }
+    s.welcome_gate.view().should_render(false)
+}
+
+pub fn Model.welcome_gate_action(mut s: Model, action: WelcomeGateAction) {
+    let browser = s.surface == .Browser
+    match action {
+        .StartFirstLaunch { local_backend } => {
+            let box = s.welcome_gate.view_of_mut()
+            box[0].start_first_launch(state.WelcomeLaunchSurface {
+                browser_client: browser, local_backend
+            })
+        }
+        .ReleaseBackgroundWork => {
+            let box = s.welcome_gate.view_of_mut()
+            box[0].release_background_work()
+        }
+        .MarkSeen => {
+            let box = s.welcome_gate.view_of_mut()
+            box[0].mark_welcome_seen()
+        }
+        .FinishTransition => {
+            let box = s.welcome_gate.view_of_mut()
+            box[0].finish_transition()
+        }
+        .AddProject => {
+            let box = s.welcome_gate.view_of_mut()
+            box[0].mark_welcome_seen()
+            s.open_create_menu()
+        }
+        .ConnectRemote => {
+            let box = s.welcome_gate.view_of_mut()
+            box[0].mark_welcome_seen()
+            box[0].opened_remote_settings = true
+            s.open_options("servers", false)
+        }
+        .AskQuestion => {
+            let local_backend = s.welcome_gate.view().local_backend
+            {
+                let box = s.welcome_gate.view_of_mut()
+                box[0].home_scope_enabled = true
+                box[0].mark_welcome_seen()
+            }
+            if state.welcome_select_home_project(s.connection.workspace.projects, local_backend) is .Some(home_id) {
+                {
+                    let box = s.welcome_gate.view_of_mut()
+                    box[0].opened_draft_project = home_id.clone()
+                }
+                s.draft(home_id)
+            } else {
+                s.page = .Home
+            }
+        }
+    }
+}
+
+/// Full-window desktop onboarding overlay. Never contains telemetry switches so
+/// privacy consent remains untouched until the dedicated post-welcome prompt.
+pub fn welcome_overlay_view(s: Model, mut v: ui.View<Msg>) {
+    if !s.welcome_overlay_visible() { return }
+    let w = s.welcome_gate.view()
+    let t = page_theme(s)
+    let m = s.appearance_ui.css.view().metrics
+    let prompt_copy = s.catalog.text("Where do you want to begin?")
+
+    v.stack("welcome-overlay", ui.Box {
+        h: .Fill
+        style: v.style(ui.Style {
+            overlay: true, blocks_input: true, bg: .Some(hero.ink(t.background))
+        })
+    }) { mut v =>
+        v.col("stage", ui.Box {
+            w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 28.0
+            pad: ui.Insets.xy(24.0, 24.0)
+        }) { mut v =>
+            app_icon(mut v)
+            v.col("header", ui.Box { w: .Hug, align: .Center, gap: 10.0 }) { mut v =>
+                hero.text(mut v, "brand", "Poracode", t, hero.Text {
+                    size: 32.0, line_height: 40.0, face: ui.FACE_SEMIBOLD
+                })
+                hero.text(mut v, "subtitle", prompt_copy, t, hero.Text {
+                    size: m.text_sm.size, line_height: m.text_sm.line_height, muted: true
+                })
+            }
+            v.row("actions", ui.Box { w: .Fixed(440.0), gap: 12.0, justify: .Center }) { mut v =>
+                if w.local_backend {
+                    app_button(s, mut v, "ask", s.catalog.text("Ask Question"), t, hero.Button {
+                        variant: .Tertiary, size: .Lg, icon: .Some(.MessageSquare), full_width: true
+                    }, .WelcomeGate(.AskQuestion))
+                    app_button(s, mut v, "add-project", s.catalog.text("Add Project"), t, hero.Button {
+                        variant: .Tertiary, size: .Lg, icon: .Some(.FolderPlus), full_width: true
+                    }, .WelcomeGate(.AddProject))
+                } else {
+                    app_button(s, mut v, "connect-remote", s.catalog.text("Connect to a remote server"), t, hero.Button {
+                        variant: .Tertiary, size: .Lg, icon: .Some(.Server), full_width: true
+                    }, .WelcomeGate(.ConnectRemote))
+                }
+            }
+        }
+    }
+}

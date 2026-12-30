@@ -11,6 +11,7 @@ pub struct Navigation {
     pub expanded_overlay: bool = false
     pub skip:u64=0
     pub project_settings:bool=true
+    pub palette: state.KeyCatalogPalette = state.KeyCatalogPalette {}
 }
 
 pub fn sidebar_width(viewport: f32, expanded: bool) -> f32 {

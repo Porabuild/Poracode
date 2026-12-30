@@ -148,3 +148,107 @@ pub fn prompt_files(content: [Block]) -> Vec<PromptFile> {
     }
     move out
 }
+
+priv fn prompt_word_or_dollar(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 || b == 36
+}
+
+priv fn prompt_skill_body(b: u8) -> bool {
+    (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 || b == 46 || b == 58 || b == 45
+}
+
+priv fn prompt_trailing_punct(b: u8) -> bool {
+    b == 46 || b == 58 || b == 45
+}
+
+priv fn prompt_collapse_spaces(text: str) -> str {
+    let out = ""
+    let in_space = false
+    let i = 0u64
+    while i < text.len() {
+        let ch = std.text.decode_char(text, i)
+        if js_space(ch.c) {
+            if !in_space {
+                out.push(" ")
+                in_space = true
+            }
+        } else {
+            out.push_char(ch.c)
+            in_space = false
+        }
+        i += ch.len
+    }
+    move out
+}
+
+/// Splits plain prompt or title text into inline text and `$skill` / leading `/command`
+/// chips, matching `promptInlinePieces.ts`.
+pub fn prompt_inline_text_pieces(raw: str, collapse: bool) -> Vec<PromptPiece> {
+    let out: Vec<PromptPiece> = []
+    let text = if collapse { trim_js(prompt_collapse_spaces(raw)) } else { raw.clone() }
+    if text.is_empty() { return move out }
+    let start = 0u64
+    let cmd_len = leading_command(text)
+    if cmd_len > 0 {
+        let cmd = text[1..cmd_len + 1].clone()
+        out.push(command_piece(cmd))
+        let after = cmd_len + 1
+        if after < text.len() {
+            let rest = text[after..text.len()]
+            if trim_js(rest).is_empty() {
+                return move out
+            }
+            start = after
+        } else {
+            return move out
+        }
+    }
+    let i = start
+    let plain_start = start
+    while i < text.len() {
+        if text.byte(i) == 36u8 && i + 1 < text.len() {
+            let prev_ok = i == start || !prompt_word_or_dollar(text.byte(i - 1))
+            let first = text.byte(i + 1)
+            let lower_first = first >= 97u8 && first <= 122u8
+            if prev_ok && lower_first {
+                let end = i + 2
+                while end < text.len() && prompt_skill_body(text.byte(end)) { end += 1 }
+                while end > i + 2 && prompt_trailing_punct(text.byte(end - 1)) { end -= 1 }
+                if i > plain_start {
+                    out.push(PromptPiece { text: text[plain_start..i].clone() })
+                }
+                let skill = text[i + 1..end].clone()
+                out.push(PromptPiece { text: move skill, chip: .Some(.Skill) })
+                i = end
+                plain_start = end
+                continue
+            }
+        }
+        i += 1
+    }
+    if plain_start < text.len() {
+        let tail = text[plain_start..text.len()].clone()
+        if !collapse || !trim_js(tail).is_empty() {
+            out.push(PromptPiece { text: move tail })
+        }
+    }
+    move out
+}
+
+pub fn prompt_has_chips(pieces: [PromptPiece]) -> bool {
+    for p in pieces {
+        if p.chip.is_some() { return true }
+    }
+    false
+}
+
+/// Thread titles return plain text when no chip tokens are present, or inline
+/// chips without nested interactive controls when `$skill` or leading `/cmd` appear.
+pub fn thread_title_pieces(title: str) -> Vec<PromptPiece> {
+    let pieces = prompt_inline_text_pieces(title, true)
+    if !prompt_has_chips(pieces) {
+        if title.is_empty() { return [] }
+        return [PromptPiece { text: title.clone() }]
+    }
+    move pieces
+}

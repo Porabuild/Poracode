@@ -4713,9 +4713,14 @@
         "reports raw dumps only while crash reports are also on",
         "lets the environment hard-off win over a stored opt-in"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-telemetry-consent-state"],
+        "2": ["lane-d-telemetry-consent-state"],
+        "3": ["lane-d-telemetry-consent-state"],
+        "4": ["lane-d-telemetry-consent-state"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/app.test.tsx",
@@ -5156,9 +5161,12 @@
         "captures the element that owned focus when search opens",
         "does not replace the origin when an open palette is opened again"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-everything-search-core"],
+        "2": ["lane-d-everything-search-core"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/commands/conversationSearchNavigation.test.ts",
@@ -5203,10 +5211,18 @@
         "6": ["reviewed-key-catalog"],
         "7": ["reviewed-key-catalog"],
         "3": ["m2c1-shortcut-catalog"],
-        "4": ["m2c1-shortcut-catalog"]
+        "4": ["m2c1-shortcut-catalog"],
+        "1": ["lane-d-shortcuts-complete"],
+        "2": ["lane-d-shortcuts-complete"],
+        "8": ["lane-d-shortcuts-complete"],
+        "9": ["lane-d-shortcuts-complete"],
+        "10": ["lane-d-shortcuts-complete"],
+        "11": ["lane-d-shortcuts-complete"],
+        "12": ["lane-d-shortcuts-complete"],
+        "13": ["lane-d-shortcuts-complete"]
       },
-      "verifiedCases": 5,
-      "status": "partial"
+      "verifiedCases": 13,
+      "status": "verified"
     },
     {
       "source": "src/renderer/commands/everythingSearch.test.ts",
@@ -5221,9 +5237,17 @@
         "matches every query term across command metadata and hides non-runnable results",
         "ranks command titles ahead of keywords while retaining literal matches"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-everything-search-core"],
+        "2": ["lane-d-everything-search-core"],
+        "3": ["lane-d-everything-search-core"],
+        "4": ["lane-d-everything-search-core"],
+        "5": ["lane-d-everything-search-core"],
+        "6": ["lane-d-everything-search-core"],
+        "7": ["lane-d-everything-search-core"]
+      },
+      "verifiedCases": 7,
+      "status": "verified"
     },
     {
       "source": "src/renderer/commands/everythingSearchSections.test.ts",
@@ -5275,10 +5299,11 @@
         "reconciles the shortcut file returned by main"
       ],
       "mapped": {
-        "2": ["reviewed-key-catalog"]
+        "2": ["reviewed-key-catalog"],
+        "1": ["lane-d-keybinding-store-rollback"]
       },
-      "verifiedCases": 1,
-      "status": "partial"
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/commands/nativeKeybindings.test.ts",
@@ -5323,9 +5348,13 @@
         "dismisses Settings for a file destination without hiding the file editor",
         "reveals a setting over the editor and maximized browser without closing docked panels"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-everything-search-core"],
+        "2": ["lane-d-everything-search-core"],
+        "3": ["lane-d-everything-search-core"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/commands/searchScope.test.ts",
@@ -5606,10 +5635,11 @@
       "mapped": {
         "1": ["panel-path-caption"],
         "2": ["panel-path-caption"],
-        "3": ["panel-path-caption"]
+        "3": ["panel-path-caption"],
+        "4": ["lane-d-diff-stat-animated"]
       },
-      "verifiedCases": 3,
-      "status": "partial"
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/common/DropdownLayout.chromium.test.tsx",
@@ -5641,18 +5671,13 @@
       "mapped": {
         "1": ["edit-actions-EditContextMenuHost-2-integration"],
         "2": ["edit-actions-EditContextMenuHost-2-integration"],
-        "3": [
-          "edit-actions-EditContextMenuHost-2-integration",
-          "edit-actions-EditContextMenuHost-shortcuts-partial"
-        ],
-        "4": [
-          "edit-actions-EditContextMenuHost-2-integration",
-          "edit-actions-EditContextMenuHost-shortcuts-partial"
-        ],
-        "6": ["edit-actions-EditContextMenuHost-2-integration"]
+        "5": ["edit-actions-EditContextMenuHost-2-integration"],
+        "6": ["edit-actions-EditContextMenuHost-2-integration"],
+        "3": ["edit-actions-EditContextMenuHost-shortcuts-partial"],
+        "4": ["edit-actions-EditContextMenuHost-shortcuts-partial"]
       },
-      "verifiedCases": 2,
-      "status": "partial"
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/common/EffortContextMenu/EffortContextMenu.test.tsx",
@@ -5701,10 +5726,12 @@
       ],
       "mapped": {
         "1": ["m2c2-harvest-c-feedback-delivery"],
-        "4": ["m2c2-harvest-c-feedback-delivery"]
+        "4": ["m2c2-harvest-c-feedback-delivery"],
+        "2": ["lane-d-feedback-dialog-ui"],
+        "3": ["lane-d-feedback-dialog-ui"]
       },
-      "verifiedCases": 2,
-      "status": "partial"
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/common/FormContrast.chromium.test.tsx",
@@ -8555,10 +8582,12 @@
         "10": ["pane-focus-splitpanecontainer-partial"],
         "12": ["pane-focus-splitpanecontainer-partial"],
         "13": ["pane-focus-splitpanecontainer-partial"],
-        "14": ["pane-focus-splitpanecontainer-partial"]
+        "14": ["pane-focus-splitpanecontainer-partial"],
+        "7": ["lane-d-split-pane-remaining"],
+        "11": ["lane-d-split-pane-remaining"]
       },
-      "verifiedCases": 7,
-      "status": "partial"
+      "verifiedCases": 15,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/layout/UnifiedRightPanel.test.tsx",
@@ -8574,13 +8603,16 @@
         "keeps the subagent view on the same slot and routes the slot press through the back action"
       ],
       "mapped": {
-        "3": ["panel-split-and-toolbar"],
-        "5": ["panel-split-and-toolbar"],
-        "6": ["panel-split-and-toolbar"],
-        "7": ["panel-split-and-toolbar"]
+        "3": ["panel-split-and-toolbar", "lane-d-unified-right-panel"],
+        "5": ["panel-split-and-toolbar", "lane-d-unified-right-panel"],
+        "6": ["panel-split-and-toolbar", "lane-d-unified-right-panel"],
+        "7": ["panel-split-and-toolbar", "lane-d-unified-right-panel"],
+        "1": ["lane-d-unified-right-panel"],
+        "2": ["lane-d-unified-right-panel"],
+        "4": ["lane-d-unified-right-panel"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 7,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/layout/headerWindowDrag.test.tsx",
@@ -8722,9 +8754,13 @@
         "keeps Windows overlay inset in Electron and drops it in the web client",
         "keeps right window-controls chrome for non-macOS Electron hosts and drops it in the web client"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-window-chrome"],
+        "2": ["lane-d-window-chrome"],
+        "3": ["lane-d-window-chrome"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/machineScope/MachineSelect.test.tsx",
@@ -8734,9 +8770,12 @@
         "uses the elevated frosted bubble material for the desktop floating scope pill",
         "keeps the compact sheet trigger on the standard field treatment"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-machine-select"],
+        "2": ["lane-d-machine-select"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/mcp/McpExternalImportModal.test.tsx",
@@ -8961,9 +9000,28 @@
         "releases the grant when the anchor handoff throws",
         "propagates a mint failure without an anchor"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-file-media-source"],
+        "2": ["lane-d-file-media-source"],
+        "3": ["lane-d-file-media-source"],
+        "4": ["lane-d-file-media-source"],
+        "5": ["lane-d-file-media-source"],
+        "6": ["lane-d-file-media-source"],
+        "7": ["lane-d-file-media-source"],
+        "8": ["lane-d-file-media-source"],
+        "9": ["lane-d-file-media-source"],
+        "10": ["lane-d-file-media-source"],
+        "11": ["lane-d-file-media-source"],
+        "12": ["lane-d-file-media-source"],
+        "13": ["lane-d-file-media-source"],
+        "14": ["lane-d-file-media-source"],
+        "15": ["lane-d-file-media-source"],
+        "16": ["lane-d-file-media-source"],
+        "17": ["lane-d-file-media-source"],
+        "18": ["lane-d-file-media-source"]
+      },
+      "verifiedCases": 18,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/media/mediaViews.test.tsx",
@@ -8989,9 +9047,12 @@
         "pins a pre-renewal read until it finishes, then releases once and refuses new reads",
         "bounds retirement even when a stalled transport ignores cancellation"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-file-media-source"],
+        "2": ["lane-d-file-media-source"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/media/useFileMediaSource.test.ts",
@@ -9340,9 +9401,17 @@
         "does not navigate a preview closed before its bytes arrive",
         "passes native import provenance to recovery before creating a desktop preview"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-pdf-preview"],
+        "2": ["lane-d-pdf-preview"],
+        "3": ["lane-d-pdf-preview"],
+        "4": ["lane-d-pdf-preview"],
+        "5": ["lane-d-pdf-preview"],
+        "6": ["lane-d-pdf-preview"],
+        "7": ["lane-d-pdf-preview"]
+      },
+      "verifiedCases": 7,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/plugins/ComputerUsePluginSettings.test.tsx",
@@ -9477,9 +9546,22 @@
         "stays hidden in development without recording a decision, then prompts in production",
         "stays hidden once decided, in browser and remote sessions, and under the env hard-off"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-privacy-consent"],
+        "2": ["lane-d-privacy-consent"],
+        "3": ["lane-d-privacy-consent"],
+        "4": ["lane-d-privacy-consent"],
+        "5": ["lane-d-privacy-consent"],
+        "6": ["lane-d-privacy-consent"],
+        "7": ["lane-d-privacy-consent"],
+        "8": ["lane-d-privacy-consent"],
+        "9": ["lane-d-privacy-consent"],
+        "10": ["lane-d-privacy-consent"],
+        "11": ["lane-d-privacy-consent"],
+        "12": ["lane-d-privacy-consent"]
+      },
+      "verifiedCases": 12,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/promptChips/PromptChips.test.tsx",
@@ -9489,9 +9571,12 @@
         "uses a target for goal commands and preserves slash and skill icons",
         "renders every chip kind display-only, with no nested button"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-prompt-chips"],
+        "2": ["lane-d-prompt-chips"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/promptChips/promptInlinePieces.test.ts",
@@ -9515,9 +9600,26 @@
         "collapses whitespace and trims the ends but keeps chips",
         "drops text that is only whitespace"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-prompt-chips"],
+        "2": ["lane-d-prompt-chips"],
+        "3": ["lane-d-prompt-chips"],
+        "4": ["lane-d-prompt-chips"],
+        "5": ["lane-d-prompt-chips"],
+        "6": ["lane-d-prompt-chips"],
+        "7": ["lane-d-prompt-chips"],
+        "8": ["lane-d-prompt-chips"],
+        "9": ["lane-d-prompt-chips"],
+        "10": ["lane-d-prompt-chips"],
+        "11": ["lane-d-prompt-chips"],
+        "12": ["lane-d-prompt-chips"],
+        "13": ["lane-d-prompt-chips"],
+        "14": ["lane-d-prompt-chips"],
+        "15": ["lane-d-prompt-chips"],
+        "16": ["lane-d-prompt-chips"]
+      },
+      "verifiedCases": 16,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/promptChips/threadTitleNode.test.tsx",
@@ -9529,9 +9631,14 @@
         "renders a leading slash command as a command chip",
         "never nests a button inside the row's button"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-prompt-chips"],
+        "2": ["lane-d-prompt-chips"],
+        "3": ["lane-d-prompt-chips"],
+        "4": ["lane-d-prompt-chips"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/providers/HostUsageInfo.test.tsx",
@@ -11552,9 +11659,14 @@
         "shows download progress without enabling another update check",
         "does not report a determinate 0% before the first progress event"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-startup-recovery"],
+        "2": ["lane-d-startup-recovery"],
+        "3": ["lane-d-startup-recovery"],
+        "4": ["lane-d-startup-recovery"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/terminal/AgentTerminalHost.test.tsx",
@@ -19611,9 +19723,22 @@
         "moves longer actions or multiline/long descriptions to the footer",
         "resolves body press callbacks keyed off actionProps without extra own properties"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-toast-content"],
+        "2": ["lane-d-toast-content"],
+        "3": ["lane-d-toast-content"],
+        "4": ["lane-d-toast-content"],
+        "5": ["lane-d-toast-content"],
+        "6": ["lane-d-toast-content"],
+        "7": ["lane-d-toast-content"],
+        "8": ["lane-d-toast-content"],
+        "9": ["lane-d-toast-content"],
+        "10": ["lane-d-toast-content"],
+        "11": ["lane-d-toast-content"],
+        "12": ["lane-d-toast-content"]
+      },
+      "verifiedCases": 12,
+      "status": "verified"
     },
     {
       "source": "src/renderer/deferredFeatures.test.ts",
@@ -20528,9 +20653,11 @@
       "cases": [
         "updates library dismissal labels with the app language without remounting sheet content"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-i18n-suites"]
+      },
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/renderer/i18n/i18n.test.ts",
@@ -20542,9 +20669,14 @@
         "resolves a non-string locale value to the source locale",
         "ignores a malformed cache without throwing"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-i18n-suites"],
+        "2": ["lane-d-i18n-suites"],
+        "3": ["lane-d-i18n-suites"],
+        "4": ["lane-d-i18n-suites"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/i18n/sharedMessages.test.ts",
@@ -20559,9 +20691,17 @@
         "translates wrapped ACP authentication verification errors",
         "translates main-process SSH manifest errors and preserves their path"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-i18n-suites"],
+        "2": ["lane-d-i18n-suites"],
+        "3": ["lane-d-i18n-suites"],
+        "4": ["lane-d-i18n-suites"],
+        "5": ["lane-d-i18n-suites"],
+        "6": ["lane-d-i18n-suites"],
+        "7": ["lane-d-i18n-suites"]
+      },
+      "verifiedCases": 7,
+      "status": "verified"
     },
     {
       "source": "src/renderer/lsp/documentSync.test.ts",
@@ -20732,9 +20872,25 @@
         "reports its build to a newly activated worker and shows progress for a different build",
         "leaves Electron's package lifecycle alone"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-pwa-boot-screen"],
+        "2": ["lane-d-pwa-boot-screen"],
+        "3": ["lane-d-pwa-boot-screen"],
+        "4": ["lane-d-pwa-boot-screen"],
+        "5": ["lane-d-pwa-boot-screen"],
+        "6": ["lane-d-pwa-boot-screen"],
+        "7": ["lane-d-pwa-boot-screen"],
+        "8": ["lane-d-pwa-boot-screen"],
+        "9": ["lane-d-pwa-boot-screen"],
+        "10": ["lane-d-pwa-boot-screen"],
+        "11": ["lane-d-pwa-boot-screen"],
+        "12": ["lane-d-pwa-boot-screen"],
+        "13": ["lane-d-pwa-boot-screen"],
+        "14": ["lane-d-pwa-boot-screen"],
+        "15": ["lane-d-pwa-boot-screen"]
+      },
+      "verifiedCases": 15,
+      "status": "verified"
     },
     {
       "source": "src/renderer/pwa/deviceId.test.ts",
@@ -20767,9 +20923,20 @@
         "does not query or ask on compact mobile layouts",
         "closes after the browser refuses access"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-pwa-desktop-font-access"],
+        "2": ["lane-d-pwa-desktop-font-access"],
+        "3": ["lane-d-pwa-desktop-font-access"],
+        "4": ["lane-d-pwa-desktop-font-access"],
+        "5": ["lane-d-pwa-desktop-font-access"],
+        "6": ["lane-d-pwa-desktop-font-access"],
+        "7": ["lane-d-pwa-desktop-font-access"],
+        "8": ["lane-d-pwa-desktop-font-access"],
+        "9": ["lane-d-pwa-desktop-font-access"],
+        "10": ["lane-d-pwa-desktop-font-access"]
+      },
+      "verifiedCases": 10,
+      "status": "verified"
     },
     {
       "source": "src/renderer/pwa/fonts/localFontAccess.test.ts",
@@ -20781,9 +20948,14 @@
         "treats an unrecognized permission name as undecided",
         "persists only an exact v1 dismissal"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-pwa-desktop-font-access"],
+        "2": ["lane-d-pwa-desktop-font-access"],
+        "3": ["lane-d-pwa-desktop-font-access"],
+        "4": ["lane-d-pwa-desktop-font-access"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/pwa/install.test.ts",
@@ -20871,10 +21043,13 @@
         "8": ["pwa-target-policy"],
         "11": ["pwa-target-policy"],
         "5": ["reviewed-delivery-policy"],
-        "6": ["reviewed-delivery-policy"]
+        "6": ["reviewed-delivery-policy"],
+        "7": ["lane-d-pwa-deep-link-and-sw"],
+        "9": ["lane-d-pwa-deep-link-and-sw"],
+        "10": ["lane-d-pwa-deep-link-and-sw"]
       },
-      "verifiedCases": 8,
-      "status": "partial"
+      "verifiedCases": 11,
+      "status": "verified"
     },
     {
       "source": "src/renderer/pwa/push/webPushRegistration.test.ts",
@@ -20938,10 +21113,14 @@
       ],
       "mapped": {
         "1": ["pwa-worker-serviceWorker"],
-        "2": ["pwa-worker-serviceWorker"]
+        "2": ["pwa-worker-serviceWorker"],
+        "3": ["lane-d-pwa-deep-link-and-sw"],
+        "4": ["lane-d-pwa-deep-link-and-sw"],
+        "5": ["lane-d-pwa-deep-link-and-sw"],
+        "6": ["lane-d-pwa-deep-link-and-sw"]
       },
-      "verifiedCases": 2,
-      "status": "partial"
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/pwa/serviceWorkerInstall.test.ts",
@@ -21342,11 +21521,14 @@
         "keeps the selected backend in other builds"
       ],
       "mapped": {
-        "1": ["dictation"],
-        "5": ["dictation"]
+        "1": ["dictation", "lane-d-speech-hex-and-dictation"],
+        "5": ["dictation", "lane-d-speech-hex-and-dictation"],
+        "2": ["lane-d-speech-hex-and-dictation"],
+        "3": ["lane-d-speech-hex-and-dictation"],
+        "4": ["lane-d-speech-hex-and-dictation"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/speech/hexVoice.test.ts",
@@ -21386,10 +21568,14 @@
         "15": ["voice-selected-host"],
         "16": ["reviewed-speech-setup"],
         "17": ["reviewed-speech-setup"],
-        "18": ["reviewed-speech-setup"]
+        "18": ["reviewed-speech-setup"],
+        "1": ["lane-d-speech-hex-and-dictation"],
+        "9": ["lane-d-speech-hex-and-dictation"],
+        "10": ["lane-d-speech-hex-and-dictation"],
+        "13": ["lane-d-speech-hex-and-dictation"]
       },
-      "verifiedCases": 14,
-      "status": "partial"
+      "verifiedCases": 18,
+      "status": "verified"
     },
     {
       "source": "src/renderer/speech/liveVoice.test.ts",
@@ -21411,9 +21597,24 @@
         "surfaces permission failure without preparing a thread",
         "ends a failed peer connection and releases the microphone"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-live-voice-call-media"],
+        "2": ["lane-d-live-voice-call-media"],
+        "3": ["lane-d-live-voice-call-media"],
+        "4": ["lane-d-live-voice-call-media"],
+        "5": ["lane-d-live-voice-call-media"],
+        "6": ["lane-d-live-voice-call-media"],
+        "7": ["lane-d-live-voice-call-media"],
+        "8": ["lane-d-live-voice-call-media"],
+        "9": ["lane-d-live-voice-call-media"],
+        "10": ["lane-d-live-voice-call-media"],
+        "11": ["lane-d-live-voice-call-media"],
+        "12": ["lane-d-live-voice-call-media"],
+        "13": ["lane-d-live-voice-call-media"],
+        "14": ["lane-d-live-voice-call-media"]
+      },
+      "verifiedCases": 14,
+      "status": "verified"
     },
     {
       "source": "src/renderer/speech/webrtc.test.ts",
@@ -21424,9 +21625,13 @@
         "cancels gathering when media is released",
         "times out an incomplete candidate set"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-live-voice-call-media"],
+        "2": ["lane-d-live-voice-call-media"],
+        "3": ["lane-d-live-voice-call-media"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/staleBuildRecovery.test.ts",
@@ -27802,15 +28007,16 @@
         "derives muted text against the actual $mode content background"
       ],
       "mapped": {
-        "1": ["device-themes"],
-        "2": ["device-themes"],
-        "4": ["device-themes"],
-        "5": ["device-themes"],
-        "6": ["device-themes"],
-        "7": ["device-themes"]
+        "1": ["device-themes", "lane-d-theme-presets-and-custom"],
+        "2": ["device-themes", "lane-d-theme-presets-and-custom"],
+        "4": ["device-themes", "lane-d-theme-presets-and-custom"],
+        "5": ["device-themes", "lane-d-theme-presets-and-custom"],
+        "6": ["device-themes", "lane-d-theme-presets-and-custom"],
+        "7": ["device-themes", "lane-d-theme-presets-and-custom"],
+        "3": ["lane-d-theme-presets-and-custom"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 7,
+      "status": "verified"
     },
     {
       "source": "src/renderer/theme/keyboardFieldFocus.test.ts",
@@ -27880,10 +28086,18 @@
         "1": ["preset-variants"],
         "2": ["preset-variants"],
         "6": ["preset-variants"],
-        "7": ["preset-variants"]
+        "7": ["preset-variants"],
+        "3": ["lane-d-theme-presets-and-custom"],
+        "4": ["lane-d-theme-presets-and-custom"],
+        "5": ["lane-d-theme-presets-and-custom"],
+        "8": ["lane-d-theme-presets-and-custom"],
+        "9": ["lane-d-theme-presets-and-custom"],
+        "10": ["lane-d-theme-presets-and-custom"],
+        "11": ["lane-d-theme-presets-and-custom"],
+        "12": ["lane-d-theme-presets-and-custom"]
       },
-      "verifiedCases": 4,
-      "status": "partial"
+      "verifiedCases": 12,
+      "status": "verified"
     },
     {
       "source": "src/renderer/thinkingAnimator.test.tsx",
@@ -29858,10 +30072,17 @@
         "1": ["home-overview-state"],
         "4": ["home-overview-state"],
         "5": ["home-overview-state"],
-        "8": ["home-overview-state"]
+        "8": ["home-overview-state"],
+        "2": ["lane-d-home-view-parity"],
+        "7": ["lane-d-home-view-parity"],
+        "9": ["lane-d-home-view-parity"],
+        "10": ["lane-d-home-view-parity"],
+        "11": ["lane-d-home-view-parity"],
+        "12": ["lane-d-home-view-parity"],
+        "13": ["lane-d-home-view-parity"]
       },
-      "verifiedCases": 6,
-      "status": "partial"
+      "verifiedCases": 13,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/LoginTerminalOverlay/LoginTerminalOverlay.test.tsx",
@@ -29871,8 +30092,8 @@
       "mapped": {
         "1": ["client-login-session-1119"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/MainView/MainView.test.tsx",
@@ -33877,8 +34098,8 @@
         "19": ["m2c2-harvest-c-quick-draft-project"],
         "21": ["m2c2-harvest-c-quick-draft-project"]
       },
-      "verifiedCases": 21,
-      "status": "partial"
+      "verifiedCases": 22,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/SettingsOverlay/SettingsOverlay.test.tsx",
@@ -35492,9 +35713,16 @@
         "prefers the local canonical Home when a mirrored Home is listed first",
         "uses a mirrored Home when no local canonical Home exists"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-welcome-overlay"],
+        "2": ["lane-d-welcome-overlay"],
+        "3": ["lane-d-welcome-overlay"],
+        "4": ["lane-d-welcome-overlay"],
+        "5": ["lane-d-welcome-overlay"],
+        "6": ["lane-d-welcome-overlay"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/windowApps/ThreadWindowApp.test.tsx",

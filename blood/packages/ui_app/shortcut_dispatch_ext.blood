@@ -1,0 +1,52 @@
+/// Extended shortcut command routing for browser navigation, composer actions,
+/// thread management, terminal local commands, and dynamic custom/chat commands.
+namespace ui_app
+
+priv fn browser_shortcut_owner(s: Model) -> state.BrowserTarget {
+    state.BrowserTarget { generation: s.connection.epoch, revision: s.browser.revision }
+}
+
+priv fn command_extended(s: Model, name: str, id: ui.Id) -> Option<Msg> {
+    let repo = s.project_index().is_some()
+    let has_thread = s.page == .Conversation && !s.connection.timeline.thread.is_empty()
+    let owner = browser_shortcut_owner(s)
+    if name.starts_with("chat.command.") && name.len() > 13 {
+        return if s.can_edit() { .Some(.Submit) } else { .None }
+    }
+    if name.starts_with("custom:") && name.len() > 7 {
+        let rest = name[7..name.len()]
+        let sep = rest.find(":") ?? rest.len()
+        let inner = rest[0..sep].clone()
+        if !inner.is_empty() && !inner.starts_with("custom:") {
+            return command(s, inner, id)
+        }
+        return .None
+    }
+    match name {
+        "browser.toggle" => .Some(.Browser(.Toggle { owner }))
+        "browser.back" => .Some(.Browser(.Command { owner, kind: .Back }))
+        "browser.forward" => .Some(.Browser(.Command { owner, kind: .Forward }))
+        "browser.reload" | "browser.hard-reload" => .Some(.Browser(.Command { owner, kind: .Reload }))
+        "browser.tab.new" => .Some(.Browser(.Command { owner, kind: .New }))
+        "browser.focus-address-bar" => .Some(.Browser(.Address { owner, value: s.browser.address.clone() }))
+        "composer.send" => if s.can_edit() { .Some(.Submit) } else { .None }
+        "composer.new-line" => if s.can_edit() { .Some(.OpenComposer) } else { .None }
+        "composer.previous-sent-message" => if s.can_edit() { .Some(.RecallPrompt { direction: .Older }) } else { .None }
+        "composer.next-sent-message" => if s.can_edit() { .Some(.RecallPrompt { direction: .Newer }) } else { .None }
+        "composer.toggle-work-plan" => if s.can_edit() { .Some(.CycleOption(.Mode)) } else { .None }
+        "composer.toggle-fast" => if s.can_edit() { .Some(.CycleOption(.Effort)) } else { .None }
+        "editor.open" => if repo { .Some(.ToggleFiles) } else { .None }
+        "overlay.close" => .Some(.Dismiss)
+        "thread.new.panel" => if repo { .Some(.SideChat(.Show)) } else { .None }
+        "thread.search.open" => .Some(.Navigate(.Search))
+        "thread.rename" => if has_thread {
+            .Some(.ThreadRename(.Begin { thread: s.connection.timeline.thread.clone(), row: id }))
+        } else { .None }
+        "thread.archive" => if has_thread { .Some(.ThreadRemoval(.Confirm)) } else { .None }
+        "terminal.command.run" => if repo { .Some(.ToggleTerminal) } else { .None }
+        "terminal.copy" | "terminal.paste" => if s.terminal_focus(id) {
+            .Some(.TerminalInput { data: "" })
+        } else { .None }
+        _ => .None
+    }
+}

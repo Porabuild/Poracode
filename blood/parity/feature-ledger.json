@@ -252,8 +252,8 @@
     {
       "id": "component:machineScope",
       "source": "src/renderer/components/machineScope",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-d-machine-select"]
     },
     {
       "id": "component:mcp",
@@ -282,8 +282,8 @@
     {
       "id": "component:pdf",
       "source": "src/renderer/components/pdf",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-d-pdf-preview"]
     },
     {
       "id": "component:plugins",
@@ -294,14 +294,14 @@
     {
       "id": "component:privacy",
       "source": "src/renderer/components/privacy",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-d-privacy-consent"]
     },
     {
       "id": "component:promptChips",
       "source": "src/renderer/components/promptChips",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-d-prompt-chips"]
     },
     {
       "id": "component:providers",
@@ -338,8 +338,8 @@
     {
       "id": "component:startup",
       "source": "src/renderer/components/startup",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-d-startup-recovery"]
     },
     {
       "id": "component:terminal",
@@ -3420,8 +3420,8 @@
       "source": "src/renderer/pwa/fonts/DesktopFontAccessPrompt.tsx",
       "digest": "2eba928aac2ed176c3c750af56423aec60113c06751a4d432547da70f69d36e7",
       "exports": ["DesktopFontAccessPrompt"],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-d-pwa-desktop-font-access"]
     },
     {
       "id": "pwa:src/renderer/pwa/fonts/localFontAccess.ts",
@@ -3434,8 +3434,8 @@
         "queryDesktopFontPermission",
         "supportsDesktopFontAccess"
       ],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-d-pwa-desktop-font-access"]
     },
     {
       "id": "pwa:src/renderer/pwa/install.ts",
@@ -5174,38 +5174,38 @@
     },
     {
       "id": "shortcut:browser.back",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
     },
     {
       "id": "shortcut:browser.focus-address-bar",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
     },
     {
       "id": "shortcut:browser.forward",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
     },
     {
       "id": "shortcut:browser.hard-reload",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
     },
     {
       "id": "shortcut:browser.reload",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
     },
     {
       "id": "shortcut:browser.tab.new",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
     },
     {
       "id": "shortcut:browser.toggle",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
     },
     {
       "id": "shortcut:changelog.open",
@@ -5214,8 +5214,8 @@
     },
     {
       "id": "shortcut:chat.command.${command.id}",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
     },
     {
       "id": "shortcut:composer.cycle-effort",
@@ -5229,13 +5229,13 @@
     },
     {
       "id": "shortcut:composer.new-line",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
     },
     {
       "id": "shortcut:composer.next-sent-message",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
     },
     {
       "id": "shortcut:composer.open-model-picker",
@@ -5244,13 +5244,13 @@
     },
     {
       "id": "shortcut:composer.previous-sent-message",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
     },
     {
       "id": "shortcut:composer.send",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
     },
     {
       "id": "shortcut:composer.start-dictation",
@@ -5259,18 +5259,18 @@
     },
     {
       "id": "shortcut:composer.toggle-fast",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
     },
     {
       "id": "shortcut:composer.toggle-work-plan",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
     },
     {
       "id": "shortcut:custom:${binding.command}:${binding.key ?? binding.mac ?? binding.windows ?? binding.linux ?? \"\"}",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
     },
     {
       "id": "shortcut:editor.close",
@@ -5279,8 +5279,8 @@
     },
     {
       "id": "shortcut:editor.open",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
     },
     {
       "id": "shortcut:editor.save",
@@ -5319,13 +5319,13 @@
     },
     {
       "id": "shortcut:overlay.close",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
     },
     {
       "id": "shortcut:palette.open",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
     },
     {
       "id": "shortcut:pane.close",
@@ -5349,8 +5349,8 @@
     },
     {
       "id": "shortcut:script.${action.id}.run",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
     },
     {
       "id": "shortcut:settings.open",
@@ -5374,18 +5374,18 @@
     },
     {
       "id": "shortcut:terminal.command.run",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
     },
     {
       "id": "shortcut:terminal.copy",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
     },
     {
       "id": "shortcut:terminal.paste",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
     },
     {
       "id": "shortcut:terminal.toggle",
@@ -5394,8 +5394,8 @@
     },
     {
       "id": "shortcut:thread.archive",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
     },
     {
       "id": "shortcut:thread.new",
@@ -5404,8 +5404,8 @@
     },
     {
       "id": "shortcut:thread.new.panel",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
     },
     {
       "id": "shortcut:thread.next",
@@ -5439,13 +5439,13 @@
     },
     {
       "id": "shortcut:thread.rename",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
     },
     {
       "id": "shortcut:thread.search.open",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
     },
     {
       "id": "shortcut:thread.star",
@@ -5496,14 +5496,14 @@
     {
       "id": "view:HomeView",
       "source": "src/renderer/views/HomeView.tsx",
-      "status": "partial",
-      "proofs": ["concurrent-projects"]
+      "status": "verified",
+      "proofs": ["concurrent-projects", "lane-d-home-view-parity"]
     },
     {
       "id": "view:LoginTerminalOverlay",
       "source": "src/renderer/views/LoginTerminalOverlay",
-      "status": "partial",
-      "proofs": ["pending-login-session"]
+      "status": "verified",
+      "proofs": ["client-login-session-1119", "pending-login-session"]
     },
     {
       "id": "view:MainView",
@@ -5538,8 +5538,8 @@
     {
       "id": "view:QuickComposerOverlay",
       "source": "src/renderer/views/QuickComposerOverlay",
-      "status": "partial",
-      "proofs": ["desktop-quick-composer", "pending-quick-draft"]
+      "status": "verified",
+      "proofs": ["client-quick-draft-1288", "desktop-quick-composer", "pending-quick-draft"]
     },
     {
       "id": "view:SettingsOverlay",
@@ -5560,8 +5560,8 @@
     {
       "id": "view:WelcomeOverlay",
       "source": "src/renderer/views/WelcomeOverlay.tsx",
-      "status": "partial",
-      "proofs": ["concurrent-projects", "project-folder-panel"]
+      "status": "verified",
+      "proofs": ["concurrent-projects", "lane-d-welcome-overlay", "project-folder-panel"]
     },
     {
       "id": "view:WhatsNewOverlay",

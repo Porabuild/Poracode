@@ -99,6 +99,8 @@ pub struct Workspaces {
     pub toast: str = ""
     pub toast_tone: str = ""
     pub toast_serial: u64 = 0
+    pub server_labels: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    pub server_runtime: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
 }
 
 pub fn Workspaces.new() -> Workspaces {

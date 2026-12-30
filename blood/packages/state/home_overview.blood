@@ -2,12 +2,19 @@ namespace state
 
 /// The home overview deliberately spans workspaces. Only Home threads with
 /// a known filing follow the switcher. Sidebar visibility is more restrictive.
+pub struct OverviewMachineDetail {
+    pub label:str=""
+    pub path:str=""
+}
+
 pub struct OverviewEntry {
     pub id:str
     pub name:str
     pub draft_label:str
     pub target:str
     pub machines:str=""
+    pub env_tag:str=""
+    pub details:Vec<OverviewMachineDetail>=[]
     pub members:Vec<str>=[]
     pub home:bool=false
     pub active:bool=false
@@ -32,10 +39,35 @@ pub struct HomeOverview {
     pub row_count:u64=0
     pub recent:Vec<u64>=[]
     pub filter:str=""
+    pub detail_row:str=""
+    pub thread_tags:std.OrderedMap<str,str>=std.OrderedMap.new<str,str>()
     pub projects_title:str=""
     pub threads_title:str=""
     pub last_used:std.OrderedMap<str,u64> =std.OrderedMap.new<str,u64>()
     pub clock:u64=0
+}
+
+priv fn overview_member_path(raw:str) -> str {
+    if raw.is_empty() {return ""}
+    let found:Option<str>=try {
+        let cursor=std.json.Cursor.new(raw).field("location")?
+        let direct=cursor.str_or("path","")?
+        let linux=cursor.str_or("linuxPath","")?
+        let unc=cursor.str_or("uncPath","")?
+        if !direct.is_empty() {.Some(direct)}
+        else if !linux.is_empty() {.Some(linux)}
+        else {.Some(unc)}
+    } catch {std.json.Bad {..}=>.None}
+    found ?? ""
+}
+
+priv fn overview_member_tag(member:SidebarRowsProject,input:SidebarRowsFlatInput,catalog:Catalog) -> str {
+    if member.location_kind=="wsl" {return "WSL"}
+    if !member.remote_server.is_empty() {
+        let raw_label=input.server_labels.get_cloned(member.remote_server) ?? catalog.text("Remote").to_owned()
+        return sidebar_rows_machine_label(raw_label)
+    }
+    ""
 }
 
 priv fn overview_entry(row:SidebarRowsProjectGroupRow,input:SidebarRowsFlatInput,recent:std.OrderedMap<str,u64>,
@@ -52,10 +84,18 @@ priv fn overview_entry(row:SidebarRowsProjectGroupRow,input:SidebarRowsFlatInput
         if sidebar_rows_project_actionable(member,input.runtime) {reachable.push(member.clone())}
         let label=if member.remote_server.is_empty() {catalog.text("Local").to_owned()}
             else {input.server_labels.get_cloned(member.remote_server) ?? catalog.text("Remote").to_owned()}
-        if !label.is_empty() && row.members.len()>1 {
+        let short_label=if member.remote_server.is_empty() {label.clone()} else {sidebar_rows_machine_label(label)}
+        entry.details.push(OverviewMachineDetail {
+            label:short_label.clone()
+            path:overview_member_path(member.raw)
+        })
+        if !short_label.is_empty() && row.members.len()>1 {
             if !entry.machines.is_empty() {entry.machines.push(", ")}
-            entry.machines.push(sidebar_rows_machine_label(label))
+            entry.machines.push(short_label)
         }
+    }
+    if row.members.len()==1 {
+        entry.env_tag=overview_member_tag(first,input,catalog)
     }
     if sidebar_rows_pick_group_member(reachable,recent) is .Some(target) {entry.target=target.id.clone()}
     move entry
@@ -67,6 +107,7 @@ pub fn HomeOverview.build(mut o:HomeOverview,input:SidebarRowsFlatInput,workspac
     o.sections.clear()
     o.row_count=0
     o.recent.clear()
+    o.thread_tags=std.OrderedMap.new<str,str>()
     o.generation+=1
     o.projects_title=std.text.upper(catalog.text("Projects").to_owned())
     o.threads_title=std.text.upper(catalog.text("Recent threads").to_owned())
@@ -90,6 +131,8 @@ pub fn HomeOverview.build(mut o:HomeOverview,input:SidebarRowsFlatInput,workspac
             rows[i].push(p.clone())
         }
         let _=listed.insert(p.id.clone())
+        let tag=overview_member_tag(p,input,catalog)
+        if !tag.is_empty() {o.thread_tags.insert(p.id.clone(),move tag)}
     }
     let members=Set.new<str>()
     if !o.filter.is_empty() && listed.contains(o.filter) {
@@ -164,4 +207,12 @@ pub fn HomeOverview.choose(mut o:HomeOverview,c:Connection,generation:u64,group:
     o.filter=if entry.active {""} else {entry.id.clone()}
     o.ready=false
     .None
+}
+
+pub fn HomeOverview.set_detail(mut o:HomeOverview,id:str) {
+    o.detail_row=id.clone()
+}
+
+pub fn HomeOverview.thread_tag(o:HomeOverview,project_id:str) -> str {
+    o.thread_tags.get_cloned(project_id) ?? ""
 }

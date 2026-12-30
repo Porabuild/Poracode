@@ -1,0 +1,25 @@
+/// Live UI wiring for PDF preview planning and browser tab / client asset dispatch.
+namespace ui_app
+
+pub struct PdfPreviewRequest {
+    pub asset: state.PdfDraftAssetRef = state.PdfDraftAssetRef {}
+    pub project_kind: str = ""
+    pub project_path: str = ""
+}
+
+pub struct PdfPreviewUi {
+    pub last_plan: Option<state.PdfPreviewPlan> = .None
+    pub requests: u64 = 0
+}
+
+pub fn pdf_preview_ui_new() -> PdfPreviewUi {
+    PdfPreviewUi {}
+}
+
+pub fn Model.open_pdf_preview(mut s: Model, req: PdfPreviewRequest) {
+    let desktop_host = s.surface == .Desktop
+    let plan = state.plan_pdf_preview(req.asset, req.project_kind, req.project_path, desktop_host)
+    let box = s.pdf_preview.view_of_mut()
+    box[0].requests += 1
+    box[0].last_plan = .Some(move plan)
+}
