@@ -1,10 +1,10 @@
 # Ship a reusable Wasm runtime without Gallery entry points
 
-[Porabuild/BloodHeroUI](https://github.com/Porabuild/BloodHeroUI/tree/9ba142db506c52d034abbe92f3d2b79d4418cfe3) · `UPSTREAM(bloodheroui/gallery-runtime)`
+[Porabuild/PoraUI](https://github.com/Porabuild/PoraUI/tree/4c28f6d08672aa51364bc53a57b7f9b9f0a903b7) · `UPSTREAM(bloodheroui/gallery-runtime)`
 
-Version `0.2.0` · Platforms Wasm and browser build tools · Status API gap
+Version `0.4.0` · Platforms Wasm and browser build tools · Status API gap
 
-[`scripts/build_wasm.py`](https://github.com/Porabuild/BloodHeroUI/blob/9ba142db506c52d034abbe92f3d2b79d4418cfe3/scripts/build_wasm.py#L41) · [`scripts/build_wasm.py`](https://github.com/Porabuild/BloodHeroUI/blob/9ba142db506c52d034abbe92f3d2b79d4418cfe3/scripts/build_wasm.py#L172) · [`gallery/web.blood`](https://github.com/Porabuild/BloodHeroUI/blob/9ba142db506c52d034abbe92f3d2b79d4418cfe3/gallery/web.blood)
+[`bindings/blood/scripts/build_wasm.py`](https://github.com/Porabuild/PoraUI/blob/4c28f6d08672aa51364bc53a57b7f9b9f0a903b7/bindings/blood/scripts/build_wasm.py#L41) · [`bindings/blood/scripts/build_wasm.py`](https://github.com/Porabuild/PoraUI/blob/4c28f6d08672aa51364bc53a57b7f9b9f0a903b7/bindings/blood/scripts/build_wasm.py#L172) · [`bindings/blood/gallery/web.blood`](https://github.com/Porabuild/PoraUI/blob/4c28f6d08672aa51364bc53a57b7f9b9f0a903b7/bindings/blood/gallery/web.blood)
 
 ## Root cause
 

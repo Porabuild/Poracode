@@ -8,7 +8,11 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-REPOS = {"blood": "anomalyco/blood", "bloodheroui": "Porabuild/BloodHeroUI", "uidiff": "Porabuild/uidiff"}
+REPOS = {
+    "blood": ("anomalyco/blood",),
+    "bloodheroui": ("Porabuild/BloodHeroUI", "Porabuild/PoraUI"),
+    "uidiff": ("Porabuild/uidiff",),
+}
 MARK = re.compile(r"^\s*(?://|#|/\*) UPSTREAM\(([a-z]+/[a-z0-9-]+)\): (\S.*?)\s*(?:\*/)?\s*$")
 NAME = re.compile(r"(\d{3})-([a-z0-9]+(?:-[a-z0-9]+)*)\.md")
 META = re.compile(r"^Version `([^`]+)` · Platforms ([^|\n]+) · Status ([^|\n]+)$", re.M)
@@ -61,7 +65,7 @@ def build(write):
                 raise ValueError(f"Duplicate or unreferenced report {tag}")
             source = path.read_text()
             metadata = META.search(source)
-            if not metadata or f"https://github.com/{repo}" not in source:
+            if not metadata or not any(f"https://github.com/{slug}" in source for slug in repo):
                 raise ValueError(f"Check the upstream, version, platforms and status in {tag}")
             for title in ("Root cause", "Minimal repro", "Proposed fix", "Cleanup and verification"):
                 if not re.search(rf"^## {title}\n\n\S", source, re.M):

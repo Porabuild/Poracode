@@ -1,6 +1,7 @@
 /// Transport handles never cross into the model, renderer or browser.
 namespace transport_native
 
+// UPSTREAM(blood/tls-leaf-pinning): transport_native retains audited OpenSSL/Schannel FFI for SHA-256 leaf-pinning and peer leaf fingerprints.
 pub shareable extern service Network {
     fn watch(lease: u32, backend: u32) -> u64 = "pc_stream_watch"
     fn notify(id: u64) = "pc_stream_notify"

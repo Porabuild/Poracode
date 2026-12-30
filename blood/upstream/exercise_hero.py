@@ -48,14 +48,11 @@ def exercise(root, store):
         run("node", source / case, root)
 
     # Check the browser adapter with both stock and tracking-aware runs.
-    scripts = root / "scripts"
+    scripts = root / "bindings/blood/scripts"
+    if not scripts.is_dir():
+        scripts = root / "scripts"
     sys.path.insert(0, str(scripts))
     adapter = runpy.run_path(str(scripts / "build_wasm.py"))
-    shader = adapter["web_frost_shader"](
-        (build.package("ui") / "linux/shaders.wgsl.inc").read_text(), adapter["replace"]
-    )
-    if shader != build.web_shader():
-        raise ValueError("Upstream overlay alpha transform diverged from the production shader")
     web = root / "pkg/ui/web/js"
     shutil.copytree(build.package("ui.web") / "js", web)
     for patched in (False, True):
@@ -64,7 +61,6 @@ def exercise(root, store):
             run("node", HERE / "blood/web-tracking.mjs", web)
         render = adapter["adapt_render"]((web / "render.js").read_text())
         if any(s not in render for s in ("displayScrim", "cssFont", "part.displayShadow",
-                                         "passApi.publishFrame(split && showShapes && part.localFrost?.length)",
                                          "paintLines(ink, r, tx, 0, scale)")):
             raise ValueError("Combined adapter lost a required transformation")
         (root / "render.mjs").write_text(render)

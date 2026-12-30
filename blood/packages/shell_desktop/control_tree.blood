@@ -81,7 +81,7 @@ priv fn controls(scene: ui.Scene<ui_app.Msg>, w: f32, h:f32,profile:bool,menu:ui
     move list
 }
 
-/// hero.capture leaves the app at its final scripted state. Measure that
+/// poraui.capture leaves the app at its final scripted state. Measure that
 /// state using the native Retina font and clip pipeline, never outline text.
 pub fn write_controls(mut model: ui_app.Model, size: poraui.capture.Size, path: str)
     needs { ui.WindowHost, std.sys.Fs } fails { Startup } {

@@ -1,20 +1,20 @@
-# Preserve translucent panel colors on a split WebGPU overlay
+# Punch out interior drop-shadow behind translucent frosted split overlays
 
-[Porabuild/BloodHeroUI](https://github.com/Porabuild/BloodHeroUI/tree/9ba142db506c52d034abbe92f3d2b79d4418cfe3) · `UPSTREAM(bloodheroui/web-frost-alpha)`
+[Porabuild/PoraUI](https://github.com/Porabuild/PoraUI/tree/4c28f6d08672aa51364bc53a57b7f9b9f0a903b7) · `UPSTREAM(bloodheroui/web-frost-alpha)`
 
-Version `0.2.0` · Platforms WebGPU with a separate transparent overlay · Status Reproduced
+Version `0.4.0` · Platforms WebGPU and Canvas 2D with a separate transparent overlay · Status Reproduced
 
 ## Root cause
 
-[`gpu_text` in the Wasm builder](https://github.com/Porabuild/BloodHeroUI/blob/9ba142db506c52d034abbe92f3d2b79d4418cfe3/scripts/build_wasm.py#L1233) draws both planes through an sRGB texture view. The [quad shader](https://github.com/anomalyco/blood/blob/427981f4d5a53da52eaa1f70b75170bd23c2de46/pkg/ui/linux/shaders.wgsl.inc#L378) emits premultiplied linear channels. That works over an opaque page. On a transparent overlay the browser expects premultiplied **display** channels. Encoding `linear × opacity` can exceed the channel's opacity and clip light colors to white. A black scrim hides this error.
+Blood `0.0.28` `ui.web` (`presentPipeline` + offscreen `linearFormat`, adopted in PoraUI `0.4.0` [`bindings/blood/scripts/build_wasm.py`](https://github.com/Porabuild/PoraUI/blob/4c28f6d08672aa51364bc53a57b7f9b9f0a903b7/bindings/blood/scripts/build_wasm.py#L1253)) fixed the earlier split-plane linear-vs-sRGB premultiplication clip, retiring Poracode's `web_frost_shader` / `split_frost` inversion workaround. One gap remains on the split overlay plane: when a detached drop-shadow caster draws behind a translucent rounded frosted overlay, the interior shadow alpha bleeds through the translucent tint and darkens it instead of matching CSS `box-shadow` (which clips shadow to the exterior of the rounded box).
 
 ## Minimal repro
 
-Draw a light rounded panel with `frost:1.0`, translucent overlay fill and no border above a page with a dark label. Render the overlay to a separate premultiplied WebGPU canvas and compare a clear corner inside the tint with Canvas 2D. In the 1280×800 light desktop PWA Home tooltip at 2×, physical pixel (111,70) was `#ffffff` in WebGPU and `#fafbfc` in both Chromium and Canvas 2D. The source pair is in `tmp/blood/full22/kit-chrome/main/desktop-pwa/light/1280x800/webgpu/states/{ref,blood}/rail-home/hint.png`.
+Draw a light rounded panel with `frost:1.0`, translucent overlay fill, and a detached drop-shadow caster behind it on a separate premultiplied WebGPU or Canvas 2D overlay plane. Without punching out the destination inside the rounded rectangle before drawing the translucent frosted fill, interior shadow alpha darkens the panel fill relative to CSS `box-shadow`.
 
 ## Proposed fix
 
-Apply the [adapter proposal](022-web-frost-alpha.patch) after [local frost](021-local-frost.md). Pass the actual plane choice to the GPU through a private browser uniform. For a frosted overlay rectangle, convert the straight tint to sRGB, multiply by opacity and coverage, then decode once before the target encodes. When a detached drop-shadow caster draws behind a translucent rounded frosted overlay on the split overlay plane, punch out the destination inside the rounded rectangle first (WebGPU `vibrancy_fs` with `zero / one-minus-src-alpha`, Canvas 2D `destination-out`) so interior shadow alpha cannot bleed into the translucent tint and darken it (matching CSS `box-shadow`). This keeps the original draw order, texture count, frame ABI and single uniform upload. Native, unsplit, full-screen and ordinary opaque fills remain unchanged.
+Before drawing translucent rounded frosted overlays on the split overlay plane, punch out the destination inside the rounded rectangle (WebGPU `frostPunchPipeline` using `quad_vs` + `vibrancy_fs` on `linearFormat` with `zero / one-minus-src-alpha`, and Canvas 2D `destination-out`) so detached interior shadow alpha cannot bleed into the translucent tint. Native, unsplit, full-screen, and ordinary opaque fills remain unchanged.
 
 ## Poracode workarounds
 
@@ -26,4 +26,4 @@ Apply the [adapter proposal](022-web-frost-alpha.patch) after [local frost](021-
 
 ## Cleanup and verification
 
-After adoption remove the local shader and plane adapters and copy the upstream web shader in both builders. Run `python3 blood/upstream/exercise_hero.py`, `python3 blood/scripts/build.py all`, `python3 blood/tests/hero_runtime_test.py` and `python3 blood/scripts/visual_parity.py --scene kit-chrome --variant main --guard-kit`. Inspect the delayed Home, Search and Settings backgrounds on both web backends in both themes. Reopen a dialog after dismissal to catch stale plane flags.
+After adoption remove the local split-frost punch-out adapters in both builders. Run `python3 blood/scripts/build.py all`, `python3 blood/tests/hero_runtime_test.py` and `python3 blood/scripts/visual_parity.py --scene kit-chrome --variant main --guard-kit`. Inspect the delayed Home, Search and Settings backgrounds on both web backends in both themes. Reopen a dialog after dismissal to catch stale plane flags.
