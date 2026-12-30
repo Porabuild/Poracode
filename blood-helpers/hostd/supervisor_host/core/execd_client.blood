@@ -1,0 +1,279 @@
+namespace supervisor_host_core
+
+// Mirrors native_supervisor/execd_client.rs protocol v5 configuration, strict
+// 9-field reconnect binding validation, binary frame codec (reusing framing),
+// and direct-process fallback (reusing provider_child.Child).
+pub const EXECD_PROTOCOL_VERSION: u64 = 5
+pub const MAX_EXECD_FRAME_BYTES: u64 = 1048576
+pub const MAX_EXECD_INPUT_CHUNK_BYTES: u64 = 49152
+pub const MAX_EXECD_COMMANDS: u64 = 4096
+pub const MAX_EXECD_QUEUED_BYTES: u64 = 16777216
+pub const MAX_EXECD_EXECUTION_INPUT_BYTES: u64 = 4194304
+pub const MAX_SAFE_INT_U64: u64 = 9007199254740991
+
+pub struct ExecdAuthority {
+    pub root_id: str
+    pub root_epoch: u64
+    pub authority_instance_id: str
+}
+
+@derive(Eq)
+pub struct ExpectedExecdIdentity {
+    pub executor_store_id: str
+    pub pid: u32
+    pub creation_ticks: str
+    pub boot_id: str
+}
+
+pub struct ExecdClientConfig {
+    pub state_dir: str
+    pub root_id: str
+    pub authority_instance_id: str
+    pub root_epoch: u64
+    pub incarnation: u64
+    pub execd_binary: Option<str> = .None
+    pub force_direct_fallback: bool = false
+    pub reconnect_endpoint: Option<str> = .None
+    pub control_key_hex: Option<str> = .None
+    pub executor_instance_id: Option<str> = .None
+    pub expected_identity: Option<ExpectedExecdIdentity> = .None
+}
+
+pub fn select_execd_endpoint(state_dir: str, root_id: str, executor_id: str) -> str {
+    if std.os.target() is .Windows {
+        let short_r = if root_id.len() >= 8 { root_id[0..8].clone() } else { root_id.clone() }
+        let short_e = if executor_id.len() >= 8 { executor_id[0..8].clone() } else { executor_id.clone() }
+        return "\\\\.\\pipe\\poracode-execd-$short_r-$short_e"
+    }
+    "$state_dir/execd-$executor_id.sock"
+}
+
+priv fn is_canonical_nonzero_uuid(text: str) -> bool {
+    if text == "00000000-0000-0000-0000-000000000000" { return false }
+    let low = std.text.ascii_lower_str(text)
+    if low != text { return false }
+    hostd_core.valid_uuid_rfc9562(text)
+}
+
+priv fn is_valid_hex32_nonzero(hex: str) -> bool {
+    if hex.len() != 64 || !std.enc.is_lower_hex(hex) { return false }
+    for i in 0..64 {
+        if hex.byte(i) != 48 { return true }
+    }
+    false
+}
+
+priv fn is_valid_creation_ticks(s: str) -> bool {
+    if s.is_empty() || s.len() > 20 || s.starts_with("0") { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 48 || b > 57 { return false }
+    }
+    (try std.num.parse_u64(s)).ok().is_some()
+}
+
+pub fn ExecdClientConfig.bind_reconnect(
+    mut cfg: ExecdClientConfig,
+    binding: hostdb.J,
+    store_id: str
+) -> Result<(), str> {
+    let invalid = "Invalid managed executor binding."
+    if !binding.is_object() { return .Err(invalid) }
+    let fields: [str; 9] = [
+        "executorInstanceId",
+        "rootId",
+        "pipeEndpoint",
+        "controlKey",
+        "highestMintedControllerIncarnation",
+        "executorStoreId",
+        "pid",
+        "bootId",
+        "creationTicks"
+    ]
+    let keys = binding.keys()
+    if keys.len() != 9 { return .Err(invalid) }
+    for f in fields {
+        if !binding.has(f) { return .Err(invalid) }
+    }
+    if binding.str_at("rootId") != .Some(cfg.root_id) { return .Err(invalid) }
+    if binding.str_at("executorStoreId") != .Some(store_id) { return .Err(invalid) }
+    let .Some(inc) = binding.unsigned_at("highestMintedControllerIncarnation") else { return .Err(invalid) }
+    if inc == 0 || inc > MAX_SAFE_INT_U64 { return .Err(invalid) }
+    let executor = (binding.str_at("executorInstanceId") ?? "").to_owned()
+    let store = (binding.str_at("executorStoreId") ?? "").to_owned()
+    let boot_id = (binding.str_at("bootId") ?? "").to_owned()
+    let root_id = (binding.str_at("rootId") ?? "").to_owned()
+    if !is_canonical_nonzero_uuid(executor)
+        || !is_canonical_nonzero_uuid(store)
+        || !is_canonical_nonzero_uuid(boot_id)
+        || !is_canonical_nonzero_uuid(root_id) {
+        return .Err(invalid)
+    }
+    let endpoint = select_execd_endpoint(cfg.state_dir, cfg.root_id, executor)
+    if endpoint.is_empty() || binding.str_at("pipeEndpoint") != .Some(endpoint) {
+        return .Err(invalid)
+    }
+    let key_hex = (binding.str_at("controlKey") ?? "").to_owned()
+    if !is_valid_hex32_nonzero(key_hex) { return .Err(invalid) }
+    let .Some(pid_u64) = binding.unsigned_at("pid") else { return .Err(invalid) }
+    if pid_u64 == 0 || pid_u64 > 4294967295 { return .Err(invalid) }
+    let creation = (binding.str_at("creationTicks") ?? "").to_owned()
+    if !is_valid_creation_ticks(creation) { return .Err(invalid) }
+    cfg.reconnect_endpoint = .Some(endpoint)
+    cfg.control_key_hex = .Some(key_hex)
+    cfg.executor_instance_id = .Some(executor)
+    cfg.expected_identity = .Some(ExpectedExecdIdentity {
+        executor_store_id: store,
+        pid: pid_u64.to_u32(),
+        creation_ticks: creation,
+        boot_id,
+    })
+    .Ok(())
+}
+
+pub fn encode_execd_control_frame(payload_json: str) -> Result<std.bytes.Bytes, str> {
+    let limit = framing.FrameLimit { max_bytes: MAX_EXECD_FRAME_BYTES }
+    let encoded = framing.encode_json_frame(limit, std.bytes.of_str(payload_json)) catch {
+        err => return .Err(err.message())
+    }
+    .Ok(encoded)
+}
+
+pub fn decode_execd_frames(
+    mut decoder: framing.FrameDecoder,
+    chunk: [u8]
+) -> Result<Vec<(u8, Vec<u8>)>, str> {
+    decoder.push(chunk)
+    let out: Vec<(u8, Vec<u8>)> = []
+    loop {
+        let next = decoder.next() catch { err => return .Err(err.message()) }
+        let .Some(frame) = next else { break }
+        match frame {
+            .Json(bytes) => out.push((framing.FRAME_KIND_JSON, bytes.to_vec())),
+            .PtyOutput(pty) => out.push((framing.FRAME_KIND_PTY_OUTPUT, pty.data.to_vec())),
+        }
+    }
+    .Ok(out)
+}
+
+pub struct ExecdExecutionRecord {
+    pub execution_id: str
+    pub thread_id: str
+    pub mode: StartMode
+    pub generation: custody.ExecutionGeneration
+    pub pid: u32
+    pub alive: bool = true
+}
+
+pub struct ExecdClient {
+    pub config: ExecdClientConfig
+    pub guard: supervisor.SupervisorAdmissionGuard
+    pub launch_guard: LaunchGuard
+    pub next_exec_seq: u64 = 1
+    pub active: Vec<ExecdExecutionRecord> = []
+}
+
+pub fn ExecdClient.new(
+    move config: ExecdClientConfig,
+    launch_guard: LaunchGuard
+) -> ExecdClient {
+    let root_bytes = [0u8; 32]
+    let src = std.bytes.of_str(config.root_id)
+    let lim = std.num.min(32u64, src.len())
+    for i in 0..lim { root_bytes[i] = src[i] }
+    let identity = supervisor.CustodyGuard.new(
+        custody.HostRootId { bytes: root_bytes },
+        custody.FencingEpoch { value: config.root_epoch }
+    )
+    ExecdClient {
+        config,
+        guard: supervisor.SupervisorAdmissionGuard.new(identity),
+        launch_guard,
+    }
+}
+
+pub fn ExecdClient.admit_launch(
+    mut client: ExecdClient,
+    thread_id: str,
+    command: str,
+    cwd: str,
+    args: Vec<str>,
+    env: Map<str, str>,
+    cols: u16,
+    rows: u16
+) -> Result<supervisor.ExecdSpawnSpec, str> {
+    client.launch_guard.check("execd")?
+    let safe_env = filter_child_env(env)
+    let req = supervisor.SpawnRequest {
+        thread_id: thread_id.clone(),
+        command: command.clone(),
+        cwd: cwd.clone(),
+        args: args.clone(),
+        env: safe_env,
+        cols,
+        rows,
+    }
+    let spec = client.guard.admit(move req) catch {
+        err => return .Err(err.message())
+    }
+    .Ok(spec)
+}
+
+pub fn ExecdClient.record_execution(
+    mut client: ExecdClient,
+    thread_id: str,
+    mode: StartMode,
+    generation: custody.ExecutionGeneration,
+    pid: u32
+) -> str {
+    let seq = client.next_exec_seq
+    client.next_exec_seq += 1
+    let id = "exec-$seq"
+    client.active.push(ExecdExecutionRecord {
+        execution_id: id.clone(),
+        thread_id: thread_id.clone(),
+        mode,
+        generation,
+        pid,
+    })
+    id
+}
+
+pub fn ExecdClient.retire_execution(
+    mut client: ExecdClient,
+    execution_id: str,
+    expected: custody.ExecutionGeneration
+) -> Result<(), str> {
+    for i in 0..client.active.len() {
+        if client.active[i].execution_id == execution_id {
+            if client.active[i].generation != expected {
+                return .Err("execution generation mismatch")
+            }
+            client.active[i].alive = false
+            return .Ok(())
+        }
+    }
+    .Err("unknown execution id: $execution_id")
+}
+
+pub fn ExecdClient.verify_input_chunk(data: [u8]) -> Result<(), str> {
+    if data.len() > MAX_EXECD_INPUT_CHUNK_BYTES {
+        return .Err("input chunk exceeds $MAX_EXECD_INPUT_CHUNK_BYTES bytes")
+    }
+    .Ok(())
+}
+
+pub fn ExecdClient.new_frame_decoder() -> framing.FrameDecoder {
+    framing.FrameDecoder.new(framing.FrameLimit { max_bytes: MAX_EXECD_FRAME_BYTES })
+}
+
+pub fn ExecdClient.spawn_direct_probe(
+    client: ExecdClient,
+    spec: supervisor.ExecdSpawnSpec,
+    timeout_ms: u64
+) -> Result<ExecOutput, str>
+    needs { std.sys.Process, std.sys.ProcSys, std.sys.Clock, provider_child.Native } {
+    client.launch_guard.check("execd-direct")?
+    let req = spec.request()
+    run_command_bounded(req.command.clone(), req.args.clone(), .Some(req.cwd.clone()), req.env.clone(), timeout_ms)
+}

@@ -5,7 +5,7 @@ priv fn run_serve(opts: hostd_core.ServeOptions) -> u8
         std.sys.Host, std.tasks.Tasks,
         hostdb.Engine, hostdb.Zlib, oscrypto.Native, oscrypto.Digests,
         hostd_core.CryptoNative, hostd_core.SignalNative, hostd_core.FsNative,
-        hostd_transport.NetNative, hostd_managed_ssh.ProcNative
+        hostd_transport.NetNative, hostd_managed_ssh.ProcNative, provider_child.Native
     } {
     let .Some(root) = opts.root else {
         hostd_core.log_stderr("--serve requires --root <dir>")
@@ -52,6 +52,19 @@ priv fn run_serve(opts: hostd_core.ServeOptions) -> u8
         .Some(tok)
     } else { .None }
     let secret_storage_key = non_empty_env("PORACODE_SECRET_STORAGE_KEY")
+    let push_gateway_url = non_empty_env("PORACODE_PUSH_GATEWAY_URL") ?? ""
+    let sup_disp = match supervisor_host_providers.build_dispatcher(false) {
+        .Ok(d) => d,
+        .Err(msg) => {
+            cleanup_startup(-1, -1, 0, .Some(db), mut lease)
+            hostd_core.log_stderr("supervisor dispatcher failed: $msg")
+            return 1
+        }
+    }
+    let sup_cfg = supervisor_host_core.SupervisorConfig.new(root, host_root_id, fencing_epoch)
+    let sup_rt = supervisor_host_core.SupervisorRuntime.new(
+        move sup_cfg, move sup_disp, supervisor_host_providers.capability_registry(), owner_gen
+    )
     let auth_shared = std.sync.Shared.new_mutex(auth_data)
     let db_shared = std.sync.Shared.new_mutex(db)
     let bus_shared = std.sync.Shared.new_mutex(hostd_transport.EventBusData.new())
@@ -63,6 +76,7 @@ priv fn run_serve(opts: hostd_core.ServeOptions) -> u8
     ) {
         .Ok(s) => s,
         .Err(msg) => {
+            supervisor_host_core.SupervisorRuntime.dispose(move sup_rt)
             cleanup_body(-1, -1, 0, move auth_shared, move db_shared, move bus_shared, move settings_shared, move shutdown, .None)
             lease.release()
             hostd_core.log_stderr("host admin failed: $msg")
@@ -72,6 +86,7 @@ priv fn run_serve(opts: hostd_core.ServeOptions) -> u8
     let ctrl_opt = match maybe_start_host_control(opts, HostControlLaunch { root: root.clone(), db_path, owner_gen: owner_gen.clone(), endpoint: .None }) {
         .Ok(c) => c,
         .Err(msg) => {
+            supervisor_host_core.SupervisorRuntime.dispose(move sup_rt)
             hostd_admin.HostAdminService.release(move admin_svc)
             cleanup_body(-1, -1, 0, move auth_shared, move db_shared, move bus_shared, move settings_shared, move shutdown, .None)
             lease.release()
@@ -80,6 +95,7 @@ priv fn run_serve(opts: hostd_core.ServeOptions) -> u8
         }
     }
     if opts.staging && ctrl_opt.is_none() {
+        supervisor_host_core.SupervisorRuntime.dispose(move sup_rt)
         hostd_admin.HostAdminService.release(move admin_svc)
         cleanup_body(-1, -1, 0, move auth_shared, move db_shared, move bus_shared, move settings_shared, move shutdown, move ctrl_opt)
         lease.release()
@@ -102,6 +118,36 @@ priv fn run_serve(opts: hostd_core.ServeOptions) -> u8
                 hostd_managed_ssh.serve_control_loop(c_handle, c_auth, c_admin, c_stop)
             }
         }
+        let push_task = fork {
+            let p_stop = shutdown.share()
+            let p_bus = bus_shared.share()
+            let p_db = db_shared.share()
+            let p_root = root.clone()
+            let p_desktop = identity.desktop_id.clone()
+            let p_gw = push_gateway_url.clone()
+            defer std.sync.Shared.release_mutex(move p_stop)
+            defer std.sync.Shared.release_mutex(move p_bus)
+            defer std.sync.Shared.release_mutex(move p_db)
+            let sub = supervisor_host_core.PushSubscriber.new()
+            let vapid_opt: Option<hostd_push.VapidKeys> = .None
+            while !(p_stop.with_mutex { mut s => s }) {
+                let pending = sub.drain_events(p_bus)
+                if !pending.is_empty() {
+                    if vapid_opt.is_none() {
+                        if hostd_push.VapidKeys.load_or_create(p_root) is .Ok(v) { vapid_opt = .Some(v) }
+                    }
+                    if vapid_opt is .Some(vk) {
+                        let ts_ms = hostd_core.now_unix_ms()
+                        for (info, force_close) in pending {
+                            hostd_push.handle_thread_state_for_push(p_root, p_desktop, p_gw, mut sub.session, p_bus, p_db, vk, info, force_close, ts_ms)
+                            sub.processed_count += 1
+                        }
+                    }
+                } else {
+                    let _ = hostd_transport.NetNative.tcp_poll2(-1, -1, 250)
+                }
+            }
+        }
         let body_auth = auth_shared.share()
         let body_db = db_shared.share()
         let body_bus = bus_shared.share()
@@ -114,8 +160,10 @@ priv fn run_serve(opts: hostd_core.ServeOptions) -> u8
         )
         shutdown.with_mutex { mut s => { s = true } }
         hostd_core.SignalNative.wake()
+        std.tasks.Task.join_ok(move push_task)
         std.tasks.Task.join_ok(move ctrl_task)
     }
+    supervisor_host_core.SupervisorRuntime.dispose(move sup_rt)
     hostd_admin.HostAdminService.release(move admin_svc)
     db_shared.with_mutex { mut d => d.clean_shutdown() }
     std.sync.Shared.release_mutex(move shutdown)

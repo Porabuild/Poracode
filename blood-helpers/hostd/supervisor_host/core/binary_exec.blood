@@ -1,0 +1,221 @@
+namespace supervisor_host_core
+
+// Cross-platform binary discovery and bounded-timeout execution built on
+// provider_child.Child (zero duplicate process-group / Windows-job logic).
+
+pub struct BinarySearchSnapshot {
+    pub home_dir: Option<str> = .None
+    pub path_var: Option<str> = .None
+    pub extra_dirs: Vec<str> = []
+    pub is_windows: bool = false
+    pub wsl_env: Option<str> = .None
+}
+
+pub fn BinarySearchSnapshot.capture() -> BinarySearchSnapshot needs { std.sys.Env } {
+    let is_win = std.os.target() is .Windows
+    let home = std.sys.Env.var("HOME")
+    if home.is_none() { home = std.sys.Env.var("USERPROFILE") }
+    let extras: Vec<str> = []
+    if is_win {
+        if std.sys.Env.var("APPDATA") is .Some(a) && !a.is_empty() {
+            extras.push("$a\\npm")
+        }
+        if std.sys.Env.var("LOCALAPPDATA") is .Some(l) && !l.is_empty() {
+            extras.push("$l\\Microsoft\\WinGet\\Links")
+            extras.push("$l\\pnpm")
+        }
+    } else {
+        for d in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"] {
+            extras.push(d.clone())
+        }
+        if home is .Some(h) && !h.is_empty() {
+            for rel in [".local/bin", ".bun/bin", ".cargo/bin", ".npm-global/bin", ".volta/bin", "go/bin", "bin"] {
+                extras.push("$h/$rel")
+            }
+        }
+    }
+    BinarySearchSnapshot {
+        home_dir: home,
+        path_var: std.sys.Env.var("PATH"),
+        extra_dirs: extras,
+        is_windows: is_win,
+        wsl_env: std.sys.Env.var("WSLENV"),
+    }
+}
+
+pub fn expand_windows_env_vars(raw: str, vars: Map<str, str>) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let pos: u64 = 0
+    while pos < raw.len() {
+        let next = std.bytes.find_byte(std.bytes.of_str(raw), pos, raw.len(), 37)
+        if next >= raw.len() {
+            out.push_str(raw[pos..raw.len()])
+            break
+        }
+        out.push_str(raw[pos..next])
+        let end = std.bytes.find_byte(std.bytes.of_str(raw), next + 1, raw.len(), 37)
+        if end >= raw.len() {
+            out.push_str(raw[next..raw.len()])
+            break
+        }
+        let name = raw[next + 1..end].clone()
+        let found: Option<str> = .None
+        if !name.is_empty() {
+            for k in vars.keys() {
+                if std.text.eq_ignore_ascii_case(k, name) {
+                    if vars.get_view(k) is .Some(v) && !v.is_empty() {
+                        found = .Some(v.to_owned())
+                        break
+                    }
+                }
+            }
+        }
+        match found {
+            .Some(val) => out.push_str(val),
+            .None => {
+                out.push_byte(37)
+                out.push_str(name)
+                out.push_byte(37)
+            }
+        }
+        pos = end + 1
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn normalize_dir_key(dir: str, is_windows: bool) -> str {
+    let end = dir.len()
+    while end > 0 {
+        let b = dir.byte(end - 1)
+        if b == 47 || (is_windows && b == 92) { end -= 1 } else { break }
+    }
+    let trimmed = dir[0..end].clone()
+    if is_windows { std.text.ascii_lower_str(trimmed) } else { trimmed }
+}
+
+pub fn search_dirs_from_snapshot(snap: BinarySearchSnapshot) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    let sep = if snap.is_windows { ";" } else { ":" }
+    if snap.path_var is .Some(pv) {
+        for part in pv.split(sep) {
+            let key = normalize_dir_key(part, snap.is_windows)
+            if !key.is_empty() && seen.insert(key) {
+                out.push(part.clone())
+            }
+        }
+    }
+    for dir in snap.extra_dirs {
+        let key = normalize_dir_key(dir, snap.is_windows)
+        if !key.is_empty() && seen.insert(key) {
+            out.push(dir.clone())
+        }
+    }
+    out
+}
+
+priv fn is_executable_file(path: str) -> bool needs { hostd_core.FsNative } {
+    match hostd_core.stat_info(path) {
+        .Ok(.Some(st)) => st.is_file(),
+        _ => false,
+    }
+}
+
+pub fn resolve_binary_in_dirs(binary: str, dirs: Vec<str>, is_windows: bool) -> Option<str>
+    needs { hostd_core.FsNative } {
+    if binary.is_empty() || binary.contains("\0") { return .None }
+    let has_sep = binary.contains("/") || (is_windows && binary.contains("\\"))
+    if has_sep {
+        if is_executable_file(binary) { return .Some(binary.clone()) }
+        return .None
+    }
+    let exts: Vec<str> = if is_windows { ["", ".exe", ".com", ".cmd", ".bat", ".ps1"] } else { [""] }
+    for dir in dirs {
+        for ext in exts {
+            let cand = if is_windows { "$dir\\$binary$ext" } else { "$dir/$binary$ext" }
+            if is_executable_file(cand) { return .Some(cand) }
+        }
+    }
+    .None
+}
+
+pub struct ExecOutput {
+    pub exit: provider_child.Exit
+    pub stdout: Vec<u8>
+    pub stderr: Vec<u8>
+    pub timed_out: bool
+}
+
+pub fn run_command_bounded(
+    program: str,
+    args: Vec<str>,
+    cwd: Option<str>,
+    env: Map<str, str>,
+    timeout_ms: u64
+) -> Result<ExecOutput, str>
+    needs { std.sys.Process, std.sys.ProcSys, std.sys.Clock, provider_child.Native } {
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    if cwd is .Some(c) && !c.is_empty() { cmd.cwd = c.clone() }
+    let safe_env = filter_child_env(env)
+    cmd.env = .Some(provider_child.environment(safe_env, [], .None))
+    let child = provider_child.Child.spawn(cmd, true) catch {
+        err => return .Err("failed to spawn $program: ${err.path}")
+    }
+    child.close_stdin()
+    let deadline = std.sys.Clock.now().saturating_add(timeout_ms.saturating_mul(1000000))
+    let out_buf = std.bytes.Bytes.new()
+    let err_buf = std.bytes.Bytes.new()
+    let out_eof = false
+    let err_eof = false
+    let exit_opt: Option<provider_child.Exit> = .None
+    let timed_out = false
+    let max_capture: u64 = 4 * 1024 * 1024
+    while exit_opt.is_none() || !out_eof || !err_eof {
+        let now = std.sys.Clock.now()
+        if exit_opt.is_none() && now >= deadline {
+            timed_out = true
+            child.signal(15)
+            break
+        }
+        let chunk_wait: u64 = 20000000
+        if !out_eof {
+            let tmp = std.bytes.Bytes.new()
+            let n = child.read_stdout_within(mut tmp, chunk_wait) catch {
+                std.sys.IoError { kind: .TimedOut | .WouldBlock, .. } => 999999999u64,
+                std.sys.IoError { .. } => { out_eof = true; 0u64 }
+            }
+            if n == 0 { out_eof = true }
+            else if n != 999999999u64 && out_buf.len() < max_capture {
+                let take = std.num.min(n, max_capture - out_buf.len())
+                out_buf.push_bytes(tmp.view_range(0, take))
+            }
+        }
+        if !err_eof {
+            let tmp = std.bytes.Bytes.new()
+            let n = child.read_stderr_within(mut tmp, 1000000) catch {
+                std.sys.IoError { kind: .TimedOut | .WouldBlock, .. } => 999999999u64,
+                std.sys.IoError { .. } => { err_eof = true; 0u64 }
+            }
+            if n == 0 { err_eof = true }
+            else if n != 999999999u64 && err_buf.len() < max_capture {
+                let take = std.num.min(n, max_capture - err_buf.len())
+                err_buf.push_bytes(tmp.view_range(0, take))
+            }
+        }
+        if exit_opt.is_none() {
+            exit_opt = match (try child.status()) {
+                .Ok(st) => st,
+                .Err(_) => .None,
+            }
+        }
+        if exit_opt.is_some() && out_eof && err_eof { break }
+    }
+    provider_child.Child.abort(move child)
+    .Ok(ExecOutput {
+        exit: exit_opt ?? .Unknown,
+        stdout: std.bytes.Bytes.into_vec(move out_buf),
+        stderr: std.bytes.Bytes.into_vec(move err_buf),
+        timed_out,
+    })
+}

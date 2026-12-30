@@ -643,9 +643,10 @@
     {
       "id": "invariant:no_node_sidecar_at_idle",
       "description": "No Node sidecar process is spawned at hostd idle startup; sidecar remains strictly on-demand",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/supervisor_host/core/sidecar_tests.blood::sidecar_zero_node_process_at_idle + blood-helpers/hostd/scripts/diff_phase3a.py::exercise",
+      "mutationVerified": true,
+      "evidence": "M1_sidecar_zero_idle killed; diff_phase3a.py idleNodeChildren=0 OK"
     },
     {
       "id": "invariant:zero_unaudited_blood_crypto_tls",
@@ -759,9 +760,10 @@
     {
       "id": "hello_capability:provider-registry-v1",
       "name": "provider-registry-v1",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "mutation_verified",
+      "mappedTest": "blood-helpers/hostd/supervisor_host/providers/providers_tests.blood::provider_registry_routing_and_capability_isolation",
+      "mutationVerified": true,
+      "evidence": "M2_provider_route_class killed"
     },
     {
       "id": "hello_capability:supervisor-requests-v1",
@@ -18139,7 +18141,7 @@
       "subsystem": "native_supervisor",
       "source": "native/hostd/src/native_supervisor/acp_sign_in.rs:219",
       "name": "authenticates_with_an_advertised_method_only",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -18379,9 +18381,10 @@
       "subsystem": "native_supervisor",
       "source": "native/hostd/src/native_supervisor/claude_mcp.rs:122",
       "name": "built_in_servers_wait_as_long_as_their_slowest_tool",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "mutation_verified",
+      "mappedTest": "blood-helpers/hostd/supervisor_host/providers/providers_tests.blood::claude_mcp_timeouts_restrictions_and_private_stage",
+      "mutationVerified": true,
+      "evidence": "M7_claude_mcp_timeout killed"
     },
     {
       "id": "test:unit:src/native_supervisor/claude_mcp.rs:stages_private_config_until_retired",
@@ -18409,7 +18412,7 @@
       "subsystem": "native_supervisor",
       "source": "native/hostd/src/native_supervisor/claude_profile.rs:146",
       "name": "profile_identity_and_local_route_win_over_custom_environment",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -18429,9 +18432,10 @@
       "subsystem": "native_supervisor",
       "source": "native/hostd/src/native_supervisor/codex_bundled_sidecars.rs:279",
       "name": "leaves_custom_remote_disabled_and_malformed_configs_untouched",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "mutation_verified",
+      "mappedTest": "blood-helpers/hostd/supervisor_host/providers/providers_tests.blood::codex_bundled_sidecars_precedence_and_malformed",
+      "mutationVerified": true,
+      "evidence": "M8_codex_malformed_toml killed"
     },
     {
       "id": "test:unit:src/native_supervisor/codex_bundled_sidecars.rs:the_bundled_browser_skill_is_switched_off_beside_the_users_switches",
@@ -18459,7 +18463,7 @@
       "subsystem": "native_supervisor",
       "source": "native/hostd/src/native_supervisor/context_windows.rs:75",
       "name": "saved_windows_are_parsed_ordered_and_named",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -24769,9 +24773,10 @@
       "subsystem": "native_supervisor",
       "source": "native/hostd/src/native_supervisor/launch_guard.rs:66",
       "name": "only_a_development_session_that_asks_for_mocks_is_refused",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "mutation_verified",
+      "mappedTest": "blood-helpers/hostd/supervisor_host/core/core_tests.blood::launch_guard_only_refuses_dev_mock_sessions",
+      "mutationVerified": true,
+      "evidence": "M5_execd_launch_guard killed"
     },
     {
       "id": "test:unit:src/native_supervisor/link_metadata/tests.rs:a_page_that_says_nothing_is_looked_up_on_the_mcp_servers",

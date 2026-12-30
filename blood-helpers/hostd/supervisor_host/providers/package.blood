@@ -1,0 +1,26 @@
+Package {
+    name: "supervisor_host_providers"
+    deps: [
+        Dep { name: "wire", caps: [] }
+        Dep { name: "streams", caps: [] }
+        Dep { name: "supervisor", caps: [] }
+        Dep { name: "provider_registry", caps: [] }
+        Dep { name: "router", caps: [], allow_ffi: true }
+        Dep { name: "acp", caps: [] }
+        Dep { name: "antigravity", caps: [] }
+        Dep { name: "claude_stream", caps: [] }
+        Dep { name: "codex", caps: [] }
+        Dep { name: "devin", caps: [] }
+        Dep { name: "grok", caps: [] }
+        Dep { name: "muse", caps: [] }
+        Dep { name: "opencode", caps: [] }
+        Dep { name: "pi", caps: [] }
+        Dep { name: "sidecar", caps: [] }
+        Dep { name: "oscrypto", caps: [], allow_ffi: true }
+        Dep { name: "hostdb", caps: [.Env, .Stdio, .Fs, .Clock, .Scheduler], allow_ffi: true }
+        Dep { name: "hostd_core", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Process], allow_ffi: true }
+        Dep { name: "supervisor_host_core", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process], allow_ffi: true }
+    ]
+    caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process]
+    test_caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Process]
+}

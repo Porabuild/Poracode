@@ -1,0 +1,147 @@
+namespace supervisor_host_core
+
+// Mirrors native_supervisor/acp_registry.rs: manifest caching, install path
+// containment (Zip Slip defense), layout v2 constants, icon normalization.
+// Provider-agnostic: caller supplies the capability registry table.
+pub const ACP_REGISTRY_INSTALL_DIR: str = "acp-registry"
+pub const ACP_REGISTRY_INSTALL_LAYOUT_VERSION: u32 = 2
+pub const PENDING_DELETE_PREFIX: str = ".pending-delete-"
+pub const ACP_REGISTRY_STAGING_PREFIX: str = ".acp-staging-"
+pub const ACP_REGISTRY_RECOVERY_PREFIX: str = ".acp-recovery-"
+pub const ACP_REGISTRY_SCRATCH_STALE_MS: u64 = 600000
+
+pub const ICON_INDEX_FILENAME: str = "icon-index.json"
+pub const ICON_INDEX_VERSION: u64 = 1
+
+pub const MAX_REGISTRY_BYTES: u64 = 16777216
+pub const MAX_ARCHIVE_BYTES: u64 = 536870912
+pub const MAX_ICON_BYTES: u64 = 4194304
+
+@derive(Eq)
+pub enum InstallTarget {
+    Native
+    Wsl(str)
+}
+
+pub fn InstallTarget.parse(raw: Option<hostdb.J>) -> Result<InstallTarget, str> {
+    let .Some(val) = raw else { return .Ok(.Native) }
+    if val.is_null() { return .Ok(.Native) }
+    if !val.is_object() { return .Err("Unsupported ACP install target.") }
+    match val.str_at("kind") {
+        .None | .Some("native") => .Ok(.Native),
+        .Some("wsl") => {
+            let distro = trim_ascii_str((val.str_at("distro") ?? "").to_owned())
+            if distro.is_empty() { return .Err("WSL target distro is required.") }
+            if !is_valid_wsl_distro_name(distro) { return .Err("Invalid WSL target distro.") }
+            .Ok(.Wsl(distro))
+        },
+        .Some(other) => .Err("Unsupported ACP install target kind: $other"),
+    }
+}
+
+pub fn acp_registry_cache_path(base_dir: str) -> str {
+    "$base_dir/cache/acp-registry.json"
+}
+
+pub fn acp_registry_install_root(base_dir: str) -> str {
+    "$base_dir/$ACP_REGISTRY_INSTALL_DIR"
+}
+
+pub fn validate_install_component(value: str) -> Result<(), str> {
+    if value.is_empty() || value.len() > 200 {
+        return .Err("Invalid ACP registry path component.")
+    }
+    if value == "." || value == ".." || value.contains("/") || value.contains("\\") || value.contains("\0") {
+        return .Err("Invalid ACP registry path component.")
+    }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        let ok = hostd_core.is_ascii_alnum(b) || b == 45 || b == 95 || b == 46
+        if !ok { return .Err("Invalid ACP registry path component.") }
+    }
+    if value.starts_with(".") {
+        return .Err("Invalid ACP registry path component.")
+    }
+    .Ok(())
+}
+
+// Rejects absolute paths, drive prefixes, parent traversals, NUL bytes, and
+// backslash escapes before archive extraction.
+pub fn validate_archive_entry_path(dest_root: str, entry_path: str) -> Result<str, str> {
+    if entry_path.is_empty() || entry_path.contains("\0") {
+        return .Err("Archive entry path is invalid.")
+    }
+    if entry_path.starts_with("/") || entry_path.starts_with("\\") {
+        return .Err("Archive entry path must be relative.")
+    }
+    if entry_path.len() >= 2 && entry_path.byte(1) == 58 {
+        return .Err("Archive entry path must not include a drive prefix.")
+    }
+    if hostd_core.has_parent_segment(entry_path) {
+        return .Err("Archive entry escapes destination directory.")
+    }
+    let clean = std.bytes.Bytes.with_capacity(entry_path.len())
+    for i in 0..entry_path.len() {
+        let b = entry_path.byte(i)
+        clean.push_byte(if b == 92 { 47 } else { b })
+    }
+    let rel = std.bytes.Bytes.into_str_lossy(move clean)
+    let root = dest_root.clone()
+    while root.len() > 1 && root.ends_with("/") {
+        root = root[0..root.len() - 1].clone()
+    }
+    let candidate = "$root/$rel"
+    if !hostd_core.is_contained_path(root, candidate) {
+        return .Err("Archive entry escapes destination directory.")
+    }
+    .Ok(candidate)
+}
+
+pub fn normalize_svg_icon(raw_svg: str) -> Result<str, str> {
+    if raw_svg.len() > MAX_ICON_BYTES {
+        return .Err("Icon exceeds 4 MiB limit.")
+    }
+    let out = std.bytes.Bytes.with_capacity(raw_svg.len())
+    let needle = "currentColor"
+    let pos: u64 = 0
+    while pos < raw_svg.len() {
+        let hit = std.bytes.find(std.bytes.of_str(raw_svg), pos, raw_svg.len(), needle)
+        if hit >= raw_svg.len() {
+            out.push_str(raw_svg[pos..raw_svg.len()])
+            break
+        }
+        out.push_str(raw_svg[pos..hit])
+        out.push_str("#000")
+        pos = hit + needle.len()
+    }
+    .Ok(std.bytes.Bytes.into_str_lossy(move out))
+}
+
+pub fn default_adapter_kind_from_registry(
+    registry: Vec<ProviderCapabilityEntry>,
+    agent_id: str
+) -> str {
+    for entry in registry {
+        if entry.first_class_acp_registry_id == .Some(agent_id.clone()) {
+            return entry.kind.clone()
+        }
+    }
+    "acp-generic:$agent_id"
+}
+
+pub fn validate_registry_manifest_bytes(raw: [u8]) -> Result<hostdb.J, str> {
+    if raw.len() > MAX_REGISTRY_BYTES {
+        return .Err("ACP registry manifest exceeds 16 MiB limit.")
+    }
+    let text = std.text.from_utf8_slice(raw) catch {
+        std.Malformed { .. } => return .Err("ACP registry manifest is not valid UTF-8.")
+    }
+    let doc = hostdb.parse_json(text) catch {
+        hostdb.Unreadable { .. } => return .Err("ACP registry manifest is invalid JSON.")
+    }
+    if !doc.is_object() { return .Err("ACP registry manifest must be an object.") }
+    if doc.array_at("agents").is_none() {
+        return .Err("ACP registry manifest is missing agents array.")
+    }
+    .Ok(doc)
+}

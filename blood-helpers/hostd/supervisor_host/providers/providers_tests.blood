@@ -1,0 +1,116 @@
+namespace supervisor_host_providers
+
+test "provider_registry_routing_and_capability_isolation" {
+    let .Ok(disp) = build_dispatcher(false) else { assert(false); return }
+    // Class 1 ACP manifests (10)
+    for kind in ["qwen", "qoder", "factory", "fx", "copilot", "deepseek", "commandcode", "gemini", "kimi", "acp-generic"] {
+        let .Some(route) = disp.route(kind) else { assert(false); return }
+        assert(route.class == .Class1Acp)
+    }
+    // Class 2 Native (7)
+    for kind in ["codex", "opencode", "muse", "pi", "devin", "antigravity", "grok"] {
+        let .Some(route) = disp.route(kind) else { assert(false); return }
+        assert(route.class == .Class2Native)
+    }
+    // Class 3 Sidecar (2)
+    let .Some(cur) = disp.route("cursor") else { assert(false); return }
+    assert(cur.class == .Class3NodeSidecar && cur.lane == .NodeSidecar)
+    let .Some(cla) = disp.route("claude") else { assert(false); return }
+    assert(cla.class == .Class3NodeSidecar && cla.lane == .NodeSidecar)
+    // With claude_stream enabled
+    let .Ok(disp_stream) = build_dispatcher(true) else { assert(false); return }
+    let .Some(cla_s) = disp_stream.route("claude:work") else { assert(false); return }
+    assert(cla_s.instance_id == .Some("work") && cla_s.lane == .Adapter("claude_stream_json"))
+    // First-class vs generic registry mapping
+    assert(default_adapter_kind("qwen") == "qwen")
+    assert(default_adapter_kind("github-copilot-cli") == "copilot")
+    assert(default_adapter_kind("custom-tool") == "acp-generic:custom-tool")
+    assert(find_capability("codex:alt").is_some())
+    assert(capability_registry().len() == 18)
+    assert(bind_framed_mode("acp") is .Ok(_))
+    assert(bind_framed_mode("unknown-mode") is .Err(_))
+}
+
+test "claude_mcp_timeouts_restrictions_and_private_stage" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, oscrypto.Native, hostd_core.FsNative } {
+        let b1 = McpServerSpec.Http { name: "poracode", url: "http://127.0.0.1/mcp", headers: [] }
+        let b2 = McpServerSpec.Http { name: "crossagents", url: "http://127.0.0.1/mcp", headers: [] }
+        let b3 = McpServerSpec.Http { name: "browser", url: "http://127.0.0.1/mcp", headers: [] }
+        let .Ok(servers) = claude_mcp_servers([b1, b2, b3], []) else { assert(false); return }
+        assert(servers.copy_at("poracode").unsigned_at("timeout") == .Some(1860000))
+        assert(servers.copy_at("crossagents").unsigned_at("timeout") == .Some(600000))
+        assert(servers.copy_at("browser").unsigned_at("timeout") == .Some(30000))
+
+        let dup = McpServerSpec.Http { name: "browser", url: "http://127.0.0.1/mcp", headers: [] }
+        let b3b = McpServerSpec.Http { name: "browser", url: "http://127.0.0.1/mcp", headers: [] }
+        assert(claude_mcp_servers([b3b, dup], []) is .Err(_))
+
+        let restricted = UserMcpServerSpec {
+            id: "u1", name: "u1", timeout_ms: 1000, disabled_tools: ["write"],
+            kind: "http", url: "http://127.0.0.1/mcp",
+        }
+        assert(claude_mcp_servers([], [restricted]) is .Err(_))
+
+        let tmp_base = std.sys.Env.var("TMPDIR") ?? "/tmp"
+        let staged_spec = McpServerSpec.Http {
+            name: "poracode", url: "http://127.0.0.1/mcp",
+            headers: [("Authorization", "Bearer synthetic")],
+        }
+        let .Ok(.Some(path)) = stage_claude_mcp_config(tmp_base, [staged_spec], []) else {
+            assert(false); return
+        }
+        let read_opt: Option<str> = try std.sys.Fs.read_text(path)
+        remove_staged_claude_mcp_config(path)
+        assert(read_opt is .Some(content) && content.contains("Bearer synthetic"))
+    }
+}
+
+test "claude_profile_override_precedence_and_refusals" {
+    let cfg = hostdb.parse_json("{\"configDir\":\"ignored\",\"local\":{\"endpoint\":\"http://127.0.0.1:11434\",\"model\":\"fixture\",\"baseModel\":\"base\",\"contextLength\":100000}}") catch {
+        hostdb.Unreadable { .. } => { assert(false); return }
+    }
+    let custom: Map<str, str> = Map.new()
+    custom.insert("CLAUDE_CONFIG_DIR", "wrong")
+    custom.insert("anthropic_api_key", "fixture")
+    custom.insert("ANTHROPIC_BASE_URL", "https://example.test")
+    custom.insert("CUSTOM", "preserved")
+    let .Ok(launch) = claude_profile_launch("/tmp/root", "work", cfg, custom, false) else {
+        assert(false); return
+    }
+    assert(launch.model == .Some("fixture"))
+    assert(launch.context_length == .Some(100000))
+    assert(launch.env.get_view("ANTHROPIC_API_KEY") == .Some(""))
+    assert(!launch.env.contains("anthropic_api_key"))
+    assert(launch.env.get_view("ANTHROPIC_AUTH_TOKEN") == .Some("poracode-local-profile"))
+    assert(launch.env.get_view("ANTHROPIC_BASE_URL") == .Some("http://127.0.0.1:11434"))
+    assert(launch.env.get_view("CUSTOM") == .Some("preserved"))
+    assert(lacks_wsl_support("claude") && !lacks_wsl_support("codex"))
+    assert(claude_profile_launch("/tmp/root", "..", cfg, Map.new(), false) is .Err(_))
+    assert(claude_profile_launch("/tmp/root", "work", cfg, Map.new(), true) is .Err(_))
+}
+
+test "codex_bundled_sidecars_precedence_and_malformed" {
+    let home = "[plugins.\"codex-app-tools@openai-bundled\"]\nenabled = true\n[plugins.\"chrome@openai-bundled\"]\nenabled = true\n[mcp_servers.node_repl]\ncommand = \"C:/Codex/cua_node.exe\"\n"
+    let project = "[plugins.\"chrome@openai-bundled\"]\nenabled = false\n[mcp_servers.node_repl]\nenabled = true\n"
+    let .Some(ov) = detect_codex_bundled_overrides_from_texts([home.clone(), project.clone()], false) else {
+        assert(false); return
+    }
+    assert(ov.has("plugins.codex-app-tools@openai-bundled"))
+    assert(!ov.has("plugins.chrome@openai-bundled"))
+    assert(ov.has("mcp_servers.node_repl"))
+    let args = codex_override_args(ov)
+    assert(args.len() == 4)
+
+    let .Some(ov_user) = detect_codex_bundled_overrides_from_texts([home, project], true) else {
+        assert(false); return
+    }
+    assert(!ov_user.has("mcp_servers.node_repl"))
+
+    assert(detect_codex_bundled_overrides_from_texts(["[invalid"], false).is_none())
+    let sk_args = build_codex_browser_skill_args_from_texts(
+        ["[[skills.config]]\npath = \"mine\"\nenabled = false\n"],
+        ["/tmp/plugin/SKILL.md"]
+    )
+    assert(sk_args.len() == 2 && sk_args[0] == "-c" && sk_args[1].contains("mine") && sk_args[1].contains("SKILL.md"))
+    assert(build_codex_browser_skill_args_from_texts(["[invalid"], ["/tmp/plugin/SKILL.md"]).is_empty())
+}

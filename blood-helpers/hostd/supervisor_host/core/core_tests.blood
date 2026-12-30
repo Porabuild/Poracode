@@ -1,0 +1,196 @@
+namespace supervisor_host_core
+
+test "launch_guard_only_refuses_dev_mock_sessions" {
+    let refuse = LaunchGuard.from_values(.Some("1"), .Some("1"), .None)
+    assert(refuse.refuses())
+    assert(refuse.check("execd") is .Err(_))
+    let refuse_vite = LaunchGuard.from_values(.Some("true"), .None, .Some("http://127.0.0.1:5173"))
+    assert(refuse_vite.refuses())
+    let allow_prod = LaunchGuard.from_values(.Some("1"), .None, .None)
+    assert(!allow_prod.refuses())
+    assert(allow_prod.check("execd") is .Ok(()))
+    let allow_zero = LaunchGuard.from_values(.Some("0"), .Some("1"), .None)
+    assert(!allow_zero.refuses())
+    let allow_empty = LaunchGuard.from_values(.None, .None, .None)
+    assert(!allow_empty.refuses())
+}
+
+test "context_windows_parse_sort_and_format" {
+    let raw = "{\"contextWindows\":\"[\\\"1.5M\\\", \\\"300k\\\", 250000, \\\"300,000\\\", \\\"nope\\\", true]\"}"
+    let settings = hostdb.parse_json(raw) catch { hostdb.Unreadable { .. } => { assert(false); return } }
+    let .Some(windows) = saved_context_windows(settings) else { assert(false); return }
+    assert(windows.len() == 3)
+    assert(windows[0].0 == 250000 && windows[0].1 == "250k")
+    assert(windows[1].0 == 300000 && windows[1].1 == "300k")
+    assert(windows[2].0 == 1500000 && windows[2].1 == "1.5m")
+    assert(context_window_label_for("1.5m") == "1.5M")
+    assert(context_window_id_for(1000000) == "1m")
+    assert(context_window_id_for(1234567) == "1234567")
+    assert(saved_context_windows_filtered(settings, 200000).is_none())
+}
+
+test "agent_cli_env_target_and_wsl_forwarding" {
+    let native_j = hostdb.parse_json("{\"kind\":\"native\"}") catch { hostdb.Unreadable { .. } => { assert(false); return } }
+    assert(AgentTarget.from_env_json(native_j) is .Ok(.Native))
+    let wsl_j = hostdb.parse_json("{\"kind\":\"wsl\",\"distro\":\"Ubuntu\"}") catch { hostdb.Unreadable { .. } => { assert(false); return } }
+    assert(AgentTarget.from_env_json(wsl_j) is .Ok(.Wsl("Ubuntu")))
+    let bad_j = hostdb.parse_json("{\"kind\":\"wsl\",\"distro\":\"-d x\"}") catch { hostdb.Unreadable { .. } => { assert(false); return } }
+    assert(AgentTarget.from_env_json(bad_j) is .Err(_))
+    let env: Map<str, str> = Map.new()
+    env.insert("API_KEY", "secret")
+    let wslenv = build_wslenv_value(.Some("PATH/l"), env)
+    assert(wslenv == .Some("PATH/l:API_KEY/u"))
+    assert(is_host_only_env("PORACODE_HOSTD_HOOK_SECRET"))
+    assert(is_host_only_env("PORACODE_EXECD_PATH"))
+    assert(!is_host_only_env("NORMAL_USER_VAR"))
+}
+
+test "execd_launch_guard_and_reconnect_binding" {
+    let root_id = "11111111-2222-4333-8444-555555555555"
+    let exec_id = "22222222-3333-4444-8555-666666666666"
+    let store_id = "33333333-4444-4555-8666-777777777777"
+    let boot_id = "44444444-5555-4666-8777-888888888888"
+    let key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let endpoint = select_execd_endpoint("/tmp/state", root_id, exec_id)
+    let cfg = ExecdClientConfig {
+        state_dir: "/tmp/state",
+        root_id: root_id.clone(),
+        authority_instance_id: root_id.clone(),
+        root_epoch: 1,
+        incarnation: 1,
+    }
+    let binding = hostdb.J.object()
+    binding.set_text("executorInstanceId", exec_id)
+    binding.set_text("rootId", root_id)
+    binding.set_text("pipeEndpoint", endpoint)
+    binding.set_text("controlKey", key)
+    binding.set("highestMintedControllerIncarnation", .Int(3))
+    binding.set_text("executorStoreId", store_id)
+    binding.set("pid", .Int(42))
+    binding.set_text("bootId", boot_id)
+    binding.set_text("creationTicks", "123456")
+    assert(cfg.bind_reconnect(binding, store_id) is .Ok(()))
+
+    let bad = binding.clone()
+    bad.set_text("controlKey", "0000000000000000000000000000000000000000000000000000000000000000")
+    assert(cfg.bind_reconnect(bad, store_id) is .Err(_))
+
+    let refused = ExecdClient.new(cfg.clone(), LaunchGuard.refuse_all())
+    assert(refused.admit_launch("t1", "/bin/echo", "/tmp", ["hi"], Map.new(), 80, 24) is .Err(_))
+    let allowed = ExecdClient.new(move cfg, LaunchGuard.allow())
+    let env: Map<str, str> = Map.new()
+    env.insert("PORACODE_HOSTD_HOOK_SECRET", "must-strip")
+    env.insert("KEEP_VAR", "ok")
+    let .Ok(spec) = allowed.admit_launch("t1", "/bin/echo", "/tmp", ["hi"], env, 80, 24) else {
+        assert(false); return
+    }
+    assert(!spec.request().env.contains("PORACODE_HOSTD_HOOK_SECRET"))
+    assert(spec.request().env.contains("KEEP_VAR"))
+}
+
+test "session_generation_fence_and_event_backpressure" {
+    provide { std.sys.SystemProcess, provider_child.Native } {
+        let manifest_json = "[{\"id\":\"alpha\",\"displayName\":\"Alpha\",\"binary\":\"alpha\",\"acpArgs\":[\"--acp\"],\"supportsMcp\":true,\"supportsSteering\":false,\"supportsSessionResume\":true,\"hookSupported\":false}]"
+        let disp = supervisor.ProviderRuntimeDispatcher.from_manifests_json(manifest_json, []) catch {
+            _ => { assert(false); return }
+        }
+        let cfg = SupervisorConfig.new("/tmp/sup", "11111111-2222-4333-8444-555555555555", 7)
+        cfg.event_limits = supervisor.RuntimeEventBufferLimits {
+            max_pending_events_per_thread: 2,
+            max_pending_bytes_per_thread: 4096,
+            max_pending_events_global: 4,
+            max_pending_bytes_global: 8192,
+        }
+        let rt = SupervisorRuntime.new(cfg, disp, [], "epoch-1")
+        let .Ok(s1) = rt.open_session(OpenSessionRequest {
+            thread_id: "t1",
+            provider_id: "alpha",
+            command: "/bin/alpha",
+            cwd: "/tmp",
+            now_ms: 100,
+        }) else {
+            SupervisorRuntime.dispose(move rt); assert(false); return
+        }
+        let stale_gen = custody.ExecutionGeneration { bytes: [0u8; 16] }
+        assert(rt.transition_session("t1", stale_gen, .Working, .None, 101) is .Err(_))
+        assert(rt.transition_session("t1", s1.generation, .Working, .None, 101) is .Ok(_))
+        assert(rt.close_session("t1", stale_gen) is .Err(_))
+
+        assert(rt.record_runtime_event("t1", "{\"type\":\"delta\",\"n\":1}") is .Ok(1))
+        assert(rt.record_runtime_event("t1", "{\"type\":\"delta\",\"n\":2}") is .Ok(2))
+        assert(rt.record_runtime_event("t1", "{\"type\":\"delta\",\"n\":3}") is .Err(_))
+
+        assert(rt.close_session("t1", s1.generation) is .Ok(_))
+        SupervisorRuntime.dispose(move rt)
+    }
+}
+
+test "bounded_transcript_replay_eviction_and_resync" {
+    let log = BoundedTranscriptLog.new("ep-1", 2, 128)
+    assert(log.append("t1", "{\"n\":1}") is .Ok(_))
+    assert(log.append("t1", "{\"n\":2}") is .Ok(_))
+    assert(log.append("t1", "{\"n\":3}") is .Ok(_))
+    match log.replay_after(0, "ep-1", .None) {
+        .ResyncRequired { current_seq, epoch } => {
+            assert(current_seq == 3 && epoch == "ep-1")
+        },
+        .Events(_) => assert(false),
+    }
+    match log.replay_after(1, "ep-1", .None) {
+        .Events(evs) => {
+            assert(evs.len() == 2 && evs[0].seq == 2 && evs[1].seq == 3)
+        },
+        .ResyncRequired { .. } => assert(false),
+    }
+    match log.replay_after(2, "wrong-epoch", .None) {
+        .ResyncRequired { .. } => (),
+        .Events(_) => assert(false),
+    }
+    let big = std.bytes.Bytes.with_capacity(200)
+    for _ in 0..200 { big.push_byte(120) }
+    assert(log.append("t1", std.bytes.Bytes.into_str_lossy(move big)) is .Err(_))
+}
+
+test "acp_registry_zip_slip_icon_and_sign_in" {
+    assert(validate_install_component("alpha-1.0.0") is .Ok(()))
+    assert(validate_install_component("../evil") is .Err(_))
+    assert(validate_install_component(".hidden") is .Err(_))
+    assert(validate_archive_entry_path("/tmp/dest", "bin/agent") is .Ok("/tmp/dest/bin/agent"))
+    assert(validate_archive_entry_path("/tmp/dest", "../outside") is .Err(_))
+    assert(validate_archive_entry_path("/tmp/dest", "/etc/passwd") is .Err(_))
+    assert(validate_archive_entry_path("/tmp/dest", "C:\\Windows\\cmd.exe") is .Err(_))
+    assert(normalize_svg_icon("<svg fill=\"currentColor\"/>") is .Ok("<svg fill=\"#000\"/>"))
+
+    let peer = AcpSignInExchange.new([
+        "{\"id\":1,\"result\":{\"authMethods\":[{\"id\":\"login\"}]}}",
+        "{\"id\":2,\"result\":{}}"
+    ])
+    assert(acp_authenticate_over(mut peer, "login", false, "0.1.0") is .Ok(()))
+    let peer_bad = AcpSignInExchange.new([
+        "{\"id\":1,\"result\":{\"authMethods\":[]}}"
+    ])
+    assert(acp_authenticate_over(mut peer_bad, "login", false, "0.1.0") is .Err(_))
+    let peer_req = AcpSignInExchange.new([
+        "{\"id\":9,\"method\":\"session/request_permission\"}"
+    ])
+    assert(acp_logout_over(mut peer_req, "0.1.0") is .Err(_))
+    assert(peer_req.sent_frames.len() == 2 && peer_req.sent_frames[1].contains("-32601"))
+}
+
+test "bridge_client_handshake_and_pty_rejection" {
+    let .Ok(hello_frame) = encode_bridge_hello("tok-1") else { assert(false); return }
+    assert(hello_frame.len() > 5)
+    let limit = framing.FrameLimit { max_bytes: BRIDGE_MAX_FRAME_BYTES }
+    let .Ok(sup_hello) = (try framing.encode_json_frame(limit, std.bytes.of_str("{\"kind\":\"hello\",\"protocolVersion\":1,\"role\":\"supervisor\"}"))) else {
+        assert(false); return
+    }
+    assert(validate_bridge_peer_hello(sup_hello) is .Ok(()))
+    let .Ok(bad_hello) = (try framing.encode_json_frame(limit, std.bytes.of_str("{\"kind\":\"hello\",\"protocolVersion\":1,\"role\":\"host\"}"))) else {
+        assert(false); return
+    }
+    assert(validate_bridge_peer_hello(bad_hello) is .Err(_))
+    let .Ok(pty_frame) = (try framing.encode_pty_output_frame(limit, "exec-1", 0, 2, [65u8, 66u8])) else {
+        assert(false); return
+    }
+    assert(validate_bridge_peer_hello(pty_frame) is .Err(_))
+}

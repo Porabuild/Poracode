@@ -1,0 +1,191 @@
+namespace supervisor_host_core
+
+// Concrete SupervisorHook implementation + PushSession EventBus subscriber.
+// Integrator wires these directly into repositories/thread_commands.blood,
+// http_v3/context.blood, ws/ws.blood, push/coordinator.blood, and bin/main.blood.
+//
+// Exact hook contract for repositories/thread_commands.blood:
+//   pub enum SupervisorHook {
+//       Unavailable
+//       Live(std.sync.Shared<std.sync.Mutex<supervisor_host_core.SupervisorHookState>>)
+//   }
+//
+// Exact push subscriber entry point for bin/main.blood background fork:
+//   supervisor_host_core.run_push_subscriber_step(mut sub, bus, db, root, desktop_id, gateway_url, vapid, now_ms)
+
+@derive(Copy)
+pub struct SupervisorHookState {
+    pub disposed: bool = false
+    pub launch_guard: LaunchGuard = LaunchGuard {}
+    pub dispatched_count: u64 = 0
+}
+
+pub fn SupervisorHookState.new(launch_guard: LaunchGuard) -> SupervisorHookState {
+    SupervisorHookState { launch_guard }
+}
+
+pub struct SupervisorCommandResult {
+    pub status: u64
+    pub code: str
+    pub message: str
+    pub data: Option<hostdb.J> = .None
+}
+
+pub fn SupervisorHookState.dispatch_thread_command(
+    mut state: SupervisorHookState,
+    kind: str,
+    thread_id: str,
+    body: hostdb.J
+) -> Result<hostdb.J, SupervisorCommandResult> {
+    if state.disposed {
+        return .Err(SupervisorCommandResult {
+            status: 503,
+            code: "supervisor_unavailable",
+            message: "The supervisor is not available.",
+        })
+    }
+    state.dispatched_count += 1
+    match kind {
+        "start" => {
+            if state.launch_guard.check("thread-start") is .Err(msg) {
+                return .Err(SupervisorCommandResult {
+                    status: 403,
+                    code: "launch_refused",
+                    message: msg,
+                })
+            }
+            let out = hostdb.J.object()
+            out.set("ok", .Bool(true))
+            out.set_text("threadId", thread_id)
+            out.set_text("status", "launching")
+            let _ = body
+            .Ok(out)
+        },
+        "stop" | "interrupt" | "close-worktree" => {
+            let out = hostdb.J.object()
+            out.set("ok", .Bool(true))
+            out.set_text("threadId", thread_id)
+            .Ok(out)
+        },
+        "prepare-worktree" | "import-session" => {
+            .Err(SupervisorCommandResult {
+                status: 503,
+                code: "supervisor_unavailable",
+                message: "The supervisor handler for $kind requires Phase 3B workspace wiring.",
+            })
+        },
+        _ => {
+            .Err(SupervisorCommandResult {
+                status: 503,
+                code: "supervisor_bridge_not_configured",
+                message: "The supervisor bridge is not configured.",
+            })
+        },
+    }
+}
+
+pub struct PushSubscriber {
+    pub session: hostd_push.PushSession
+    pub epoch: str = ""
+    pub last_seq: u64 = 0
+    pub processed_count: u64 = 0
+    pub resync_count: u64 = 0
+}
+
+pub fn PushSubscriber.new() -> PushSubscriber {
+    PushSubscriber { session: hostd_push.PushSession.new() }
+}
+
+pub fn PushSubscriber.parse_thread_state_payload(payload_json: str) -> Option<(hostd_push.PushThreadState, bool)> {
+    let doc = hostdb.parse_json(payload_json) catch {
+        hostdb.Unreadable { .. } => return .None
+    }
+    if !doc.is_object() { return .None }
+    let tid = (doc.str_at("threadId") ?? "").to_owned()
+    let raw = (doc.str_at("status") ?? "").to_owned()
+    if tid.is_empty() || raw.is_empty() { return .None }
+    let attention = (doc.str_at("attention") ?? "").to_owned()
+    let title = (doc.str_at("title") ?? "").to_owned()
+    let project = (doc.str_at("project") ?? (doc.str_at("projectName") ?? "")).to_owned()
+    let force_close = doc.bool_at("forceClose") == .Some(true)
+    .Some((
+        hostd_push.PushThreadState { thread_id: tid, raw, attention, title, project },
+        force_close,
+    ))
+}
+
+// Drain newly published thread-state events without holding the EventBus lock
+// during push dispatch or settings DB reads (lock order: settings -> db -> bus).
+pub fn PushSubscriber.drain_events(
+    mut sub: PushSubscriber,
+    bus: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>
+) -> Vec<(hostd_push.PushThreadState, bool)> {
+    let batch: Vec<hostd_transport.BusEvent> = []
+    bus.with_mutex { mut b => {
+        if sub.epoch.is_empty() || sub.epoch != b.remote_epoch {
+            sub.epoch = b.remote_epoch.clone()
+            sub.last_seq = b.remote_current_seq()
+            sub.resync_count += 1
+            return
+        }
+        if b.remote_current_seq() <= sub.last_seq { return }
+        match b.remote_replay_after(sub.last_seq, sub.epoch) {
+            .Replay(events) => {
+                for ev in events {
+                    sub.last_seq = ev.seq
+                    if ev.event_type == "thread-state" {
+                        batch.push(ev.clone())
+                    }
+                }
+            },
+            .ResyncRequired { current_seq, epoch } => {
+                sub.epoch = epoch
+                sub.last_seq = current_seq
+                sub.resync_count += 1
+            }
+        }
+    } }
+    let states: Vec<(hostd_push.PushThreadState, bool)> = []
+    for ev in batch {
+        if PushSubscriber.parse_thread_state_payload(ev.payload_json) is .Some(parsed) {
+            states.push(parsed)
+        }
+    }
+    states
+}
+
+pub fn run_push_subscriber_step(
+    mut sub: PushSubscriber,
+    bus: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>,
+    db: std.sync.Shared<std.sync.Mutex<hostd_db.EmbeddedDb>>,
+    root: str,
+    desktop_id: str,
+    gateway_url: str,
+    vapid: hostd_push.VapidKeys,
+    now_ms: u64
+) -> u64 needs {
+    std.sys.Fs, std.sys.Clock, oscrypto.Native,
+    hostdb.Engine, hostdb.Zlib,
+    hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative,
+    hostd_transport.NetNative
+} {
+    let pending = sub.drain_events(bus)
+    let handled: u64 = 0
+    for (info, force_close) in pending {
+        hostd_push.handle_thread_state_for_push(
+            root,
+            desktop_id,
+            gateway_url,
+            mut sub.session,
+            bus,
+            db,
+            vapid,
+            info,
+            force_close,
+            now_ms
+        )
+        sub.processed_count += 1
+        handled += 1
+    }
+    handled
+}

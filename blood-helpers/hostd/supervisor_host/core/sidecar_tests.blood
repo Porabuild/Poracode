@@ -1,0 +1,64 @@
+namespace supervisor_host_core
+
+// Explicit enforcement of the zero-Node-process-at-idle invariant and
+// Wave 3B sidecar.Lifecycle v6 contract.
+test "sidecar_zero_node_process_at_idle" {
+    provide { std.sys.SystemProcess, provider_child.Native } {
+        let policy = sidecar.Policy.new(5000, 2)
+        let cfg = SidecarHostConfig {
+            script_path: .None,
+            node_executable: .None,
+            policy,
+        }
+        let host = SidecarHost.new(cfg)
+        assert(host.state() == .Stopped)
+        assert(!host.has_live_process())
+        assert(host.spawn_count() == 0)
+        assert(host.active_session_count() == 0)
+        assert(!host.tick_idle(1000))
+        assert(!host.has_live_process())
+        assert(host.spawn_count() == 0)
+
+        let disp = supervisor.ProviderRuntimeDispatcher.from_manifests_json("[]", []) catch {
+            _ => { assert(false); return }
+        }
+        let rt_cfg = SupervisorConfig.new("/tmp/sup-idle", "11111111-2222-4333-8444-555555555555", 1)
+        let rt = SupervisorRuntime.new(rt_cfg, disp, [], "epoch-idle")
+        assert(!rt.has_live_sidecar_process())
+        assert(rt.sidecar_spawn_count() == 0)
+        assert(!rt.tick_sidecar_idle(999999))
+        assert(!rt.has_live_sidecar_process())
+
+        SidecarHost.dispose(move host)
+        SupervisorRuntime.dispose(move rt)
+    }
+}
+
+test "sidecar_v6_event_parse_and_hook_dispatch" {
+    provide { oscrypto.Native } {
+        let line = "{\"type\":\"hello\",\"protocolVersion\":6,\"sidecarVersion\":\"1.0.0\"}"
+        assert(SidecarHost.parse_event_line(line) is .Ok(.Hello { .. }))
+        let bad = "{\"type\":\"unknown_event\"}"
+        assert(SidecarHost.parse_event_line(bad) is .Err(_))
+
+        let hook = SupervisorHookState.new(LaunchGuard.refuse_all())
+        let body = hostdb.J.object()
+        let refuse = hook.dispatch_thread_command("start", "t1", body)
+        assert(refuse is .Err(_))
+        hook.launch_guard = LaunchGuard.allow()
+        assert(hook.dispatch_thread_command("start", "t1", body) is .Ok(_))
+        assert(hook.dispatched_count == 2)
+
+        let bus_shared = std.sync.Shared.new_mutex(hostd_transport.EventBusData.new())
+        let sub = PushSubscriber.new()
+        let _ = sub.drain_events(bus_shared)
+        bus_shared.with_mutex { mut b => {
+            let _ = b.publish("thread-state", "{\"threadId\":\"t1\",\"status\":\"working\",\"title\":\"Demo\",\"project\":\"P\"}")
+            let _ = b.publish("agent-event", "{\"ignored\":true}")
+        } }
+        let drained = sub.drain_events(bus_shared)
+        assert(drained.len() == 1 && drained[0].0.thread_id == "t1" && drained[0].0.raw == "working")
+        assert(sub.drain_events(bus_shared).is_empty())
+        std.sync.Shared.release_mutex(move bus_shared)
+    }
+}

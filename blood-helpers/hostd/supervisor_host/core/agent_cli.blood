@@ -1,0 +1,102 @@
+namespace supervisor_host_core
+
+// Mirrors native_supervisor/agent_cli.rs.
+@derive(Eq)
+pub enum AgentTarget {
+    Native
+    Wsl(str)
+}
+
+pub fn AgentTarget.from_env_json(env: hostdb.J) -> Result<AgentTarget, str> {
+    match env.str_at("kind") {
+        .Some("native") => .Ok(.Native),
+        .Some("wsl") => {
+            let distro = (env.str_at("distro") ?? "").to_owned()
+            if !is_valid_wsl_distro_name(distro) {
+                return .Err("A WSL distro is required.")
+            }
+            .Ok(.Wsl(distro))
+        },
+        _ => .Err("env is required"),
+    }
+}
+
+pub fn build_wslenv_value(existing_wslenv: Option<str>, env: Map<str, str>) -> Option<str> {
+    let keys = env.keys()
+    if keys.is_empty() { return existing_wslenv.clone() }
+    keys.sort()
+    let parts: Vec<str> = []
+    if existing_wslenv is .Some(prev) && !prev.is_empty() {
+        parts.push(prev.clone())
+    }
+    for key in keys {
+        parts.push("$key/u")
+    }
+    .Some(std.text.join(parts, ":"))
+}
+
+pub fn build_wsl_args(distro: str, binary: str, args: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = ["-d", distro.clone(), "--exec", "sh", "-lc", "exec env \"$$@\"", "sh", binary.clone()]
+    for arg in args { out.push(arg.clone()) }
+    out
+}
+
+pub fn first_nonempty_line(text: str, max_chars: u64) -> Option<str> {
+    for line in text.split("\n") {
+        let trimmed = trim_ascii_str(line)
+        if !trimmed.is_empty() {
+            let limit = std.num.min(trimmed.len(), max_chars)
+            return .Some(trimmed[0..limit].clone())
+        }
+    }
+    .None
+}
+
+pub fn AgentTarget.run(
+    target: AgentTarget,
+    snap: BinarySearchSnapshot,
+    binary: str,
+    args: Vec<str>,
+    env: Map<str, str>,
+    timeout_ms: u64
+) -> Result<str, str>
+    needs { std.sys.Process, std.sys.ProcSys, std.sys.Clock, hostd_core.FsNative, provider_child.Native } {
+    let (program, full_args, launch_env) = match target {
+        .Native => {
+            let dirs = search_dirs_from_snapshot(snap)
+            let .Some(resolved) = resolve_binary_in_dirs(binary, dirs, snap.is_windows) else {
+                return .Err("$binary is not installed.")
+            }
+            (resolved, args.clone(), env.clone())
+        },
+        .Wsl(distro) => {
+            if !snap.is_windows {
+                return .Err("WSL is only available on Windows.")
+            }
+            let next_env = env.clone()
+            if build_wslenv_value(snap.wsl_env, env) is .Some(wv) {
+                next_env.insert("WSLENV", wv)
+            }
+            ("wsl.exe", build_wsl_args(distro, binary, args), next_env)
+        }
+    }
+    let out = run_command_bounded(program, full_args, snap.home_dir, launch_env, timeout_ms)?
+    if out.timed_out {
+        return .Err("$binary timed out.")
+    }
+    let stdout = std.text.from_utf8_lossy(out.stdout)
+    match out.exit {
+        .Code(0) => .Ok(stdout),
+        _ => {
+            let stderr = std.text.from_utf8_lossy(out.stderr)
+            if first_nonempty_line(stderr, 300) is .Some(line) { return .Err(line) }
+            if first_nonempty_line(stdout, 300) is .Some(line) { return .Err(line) }
+            let code_desc = match out.exit {
+                .Code(n) => "exit status $n",
+                .Signal(s) => "signal $s",
+                .Unknown => "unknown status",
+            }
+            .Err("$binary exited with $code_desc.")
+        }
+    }
+}

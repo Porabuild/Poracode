@@ -1,0 +1,227 @@
+namespace supervisor_host_providers
+
+// Mirrors native_supervisor/codex_bundled_sidecars.rs: detects bundled plugins
+// and node_repl MCP sidecars across home/project config.toml files without ever
+// writing to user files. Fails safe (empty overrides) on malformed TOML.
+pub const SUPPRESSED_CODEX_PLUGINS: [str; 4] = [
+    "codex-app-tools@openai-bundled",
+    "unified-computer-use@openai-bundled",
+    "computer-use@openai-bundled",
+    "chrome@openai-bundled"
+]
+
+priv const MAX_TOML_CONFIG_BYTES: u64 = 4194304
+
+priv fn unquote_toml_str(raw: str) -> Option<str> {
+    let t = supervisor_host_core.trim_ascii_str(raw)
+    if t.len() >= 2 && t.starts_with("\"") && t.ends_with("\"") {
+        let inner = t[1..t.len() - 1].clone()
+        return .Some(inner)
+    }
+    .None
+}
+
+priv fn parse_toml_bool(raw: str) -> Option<bool> {
+    match supervisor_host_core.trim_ascii_str(raw) {
+        "true" => .Some(true),
+        "false" => .Some(false),
+        _ => .None,
+    }
+}
+
+priv fn parse_kv_line(line: str) -> Option<(str, str)> {
+    let eq = (try line.find("=")).ok()?
+    let k = supervisor_host_core.trim_ascii_str(line[0..eq].clone())
+    let v = supervisor_host_core.trim_ascii_str(line[eq + 1..line.len()].clone())
+    if k.is_empty() || v.is_empty() { return .None }
+    .Some((k, v))
+}
+
+priv fn base_command_name(cmd: str) -> str {
+    let start: u64 = 0
+    for i in 0..cmd.len() {
+        let b = cmd.byte(i)
+        if b == 47 || b == 92 { start = i + 1 }
+    }
+    cmd[start..cmd.len()].clone()
+}
+
+priv fn is_bundled_node_repl_command(command: str) -> bool {
+    let name = base_command_name(supervisor_host_core.trim_ascii_str(command))
+    for cand in ["cua_node", "cua_repl", "cua_node.exe", "cua_repl.exe"] {
+        if std.text.eq_ignore_ascii_case(name, cand) { return true }
+    }
+    false
+}
+
+priv fn looks_malformed_toml(raw: str) -> bool {
+    for line in raw.split("\n") {
+        let t = supervisor_host_core.trim_ascii_str(line)
+        if t.is_empty() || t.starts_with("#") { continue }
+        if t.starts_with("[") {
+            if !t.ends_with("]") { return true }
+        } else if !t.contains("=") {
+            return true
+        }
+    }
+    false
+}
+
+pub fn detect_codex_bundled_overrides_from_texts(
+    texts: Vec<str>,
+    user_node_repl: bool
+) -> Option<hostdb.J> {
+    let enabled_plugins: Set<str> = Set.new()
+    let node_enabled: Option<bool> = .None
+    let node_command: Option<str> = .None
+    let node_url: Option<str> = .None
+    for raw in texts {
+        if raw.len() > MAX_TOML_CONFIG_BYTES || looks_malformed_toml(raw) {
+            continue
+        }
+        let section = ""
+        for line in raw.split("\n") {
+            let t = supervisor_host_core.trim_ascii_str(line)
+            if t.is_empty() || t.starts_with("#") { continue }
+            if t.starts_with("[[") && t.ends_with("]]") {
+                section = supervisor_host_core.trim_ascii_str(t[2..t.len() - 2].clone())
+                continue
+            }
+            if t.starts_with("[") && t.ends_with("]") {
+                section = supervisor_host_core.trim_ascii_str(t[1..t.len() - 1].clone())
+                continue
+            }
+            let .Some((k, v)) = parse_kv_line(t) else { continue }
+            if section.starts_with("plugins.") && k == "enabled" {
+                let raw_plugin = supervisor_host_core.trim_ascii_str(section[8..section.len()].clone())
+                let plugin_id = unquote_toml_str(raw_plugin) ?? raw_plugin
+                match parse_toml_bool(v) {
+                    .Some(true) => { let _ = enabled_plugins.insert(plugin_id) },
+                    .Some(false) => { let _ = enabled_plugins.remove(plugin_id) },
+                    .None => (),
+                }
+            } else if section == "mcp_servers.node_repl" {
+                if k == "enabled" { node_enabled = parse_toml_bool(v) }
+                else if k == "command" { node_command = unquote_toml_str(v) }
+                else if k == "url" { node_url = unquote_toml_str(v) }
+            }
+        }
+    }
+    let cfg = hostdb.J.object()
+    for plugin in SUPPRESSED_CODEX_PLUGINS {
+        if enabled_plugins.contains(plugin) {
+            let entry = hostdb.J.object()
+            entry.set("enabled", .Bool(false))
+            cfg.set("plugins.$plugin", move entry)
+        }
+    }
+    let url_empty = match node_url {
+        .None => true,
+        .Some(u) => supervisor_host_core.trim_ascii_str(u).is_empty(),
+    }
+    let bundled_node = node_enabled != .Some(false) && url_empty && match node_command {
+        .Some(cmd) => is_bundled_node_repl_command(cmd),
+        .None => false,
+    }
+    if bundled_node && !user_node_repl {
+        let entry = hostdb.J.object()
+        entry.set("enabled", .Bool(false))
+        cfg.set("mcp_servers.node_repl", move entry)
+    }
+    if cfg.keys().is_empty() { .None } else { .Some(cfg) }
+}
+
+pub fn codex_override_args(overrides: hostdb.J) -> Vec<str> {
+    let args: Vec<str> = []
+    let keys = overrides.keys()
+    keys.sort()
+    for key in keys {
+        let formatted = if key.starts_with("plugins.") {
+            let plugin = key[8..key.len()].clone()
+            "plugins.\"$plugin\""
+        } else {
+            key.clone()
+        }
+        args.push("-c")
+        args.push("$formatted.enabled=false")
+    }
+    args
+}
+
+priv fn set_skill_switch(mut switches: Vec<(str, bool)>, path: str, enabled: bool) {
+    for i in 0..switches.len() {
+        if switches[i].0 == path {
+            switches[i].1 = enabled
+            return
+        }
+    }
+    switches.push((path.clone(), enabled))
+}
+
+priv fn parse_skill_switches_text(raw: str) -> Option<Vec<(str, bool)>> {
+    if looks_malformed_toml(raw) { return .None }
+    let out: Vec<(str, bool)> = []
+    let in_skill = false
+    let cur_path: Option<str> = .None
+    let cur_enabled: Option<bool> = .None
+    for line in raw.split("\n") {
+        let t = supervisor_host_core.trim_ascii_str(line)
+        if t.is_empty() || t.starts_with("#") { continue }
+        if t.starts_with("[[") && t.ends_with("]]") {
+            if in_skill && cur_path is .Some(p) && cur_enabled is .Some(en) {
+                set_skill_switch(mut out, p, en)
+            }
+            let sec = supervisor_host_core.trim_ascii_str(t[2..t.len() - 2].clone())
+            in_skill = sec == "skills.config"
+            cur_path = .None
+            cur_enabled = .None
+            continue
+        }
+        if t.starts_with("[") && t.ends_with("]") {
+            if in_skill && cur_path is .Some(p) && cur_enabled is .Some(en) {
+                set_skill_switch(mut out, p, en)
+            }
+            in_skill = false
+            cur_path = .None
+            cur_enabled = .None
+            continue
+        }
+        if in_skill {
+            if parse_kv_line(t) is .Some((k, v)) {
+                if k == "path" { cur_path = unquote_toml_str(v) }
+                else if k == "enabled" { cur_enabled = parse_toml_bool(v) }
+            }
+        }
+    }
+    if in_skill && cur_path is .Some(p) && cur_enabled is .Some(en) {
+        set_skill_switch(mut out, p, en)
+    }
+    .Some(out)
+}
+
+pub fn build_codex_browser_skill_args_from_texts(
+    config_texts: Vec<str>,
+    installed_skill_paths: Vec<str>
+) -> Vec<str> {
+    if installed_skill_paths.is_empty() { return [] }
+    let switches: Vec<(str, bool)> = []
+    for raw in config_texts {
+        let .Some(entries) = parse_skill_switches_text(raw) else {
+            return []
+        }
+        for (p, en) in entries {
+            set_skill_switch(mut switches, p, en)
+        }
+    }
+    let sorted = installed_skill_paths.clone()
+    sorted.sort()
+    for skill in sorted {
+        set_skill_switch(mut switches, skill, false)
+    }
+    let rendered: Vec<str> = []
+    for (p, en) in switches {
+        let en_s = if en { "true" } else { "false" }
+        rendered.push("{ path = ${hostd_core.json_escape(p)}, enabled = $en_s }")
+    }
+    ["-c", "skills.config=[${std.text.join(rendered, ", ")}]"]
+}

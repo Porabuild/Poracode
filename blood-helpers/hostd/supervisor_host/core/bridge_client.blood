@@ -1,0 +1,101 @@
+namespace supervisor_host_core
+
+// Mirrors native/hostd/src/supervisor_bridge.rs: framed JSON IPC client
+// reusing Wave 3B framing codec (16 MiB cap, version-1 host/supervisor hello,
+// rejecting PTY frames and repeated hellos).
+pub const BRIDGE_PROTOCOL_VERSION: u64 = 1
+pub const BRIDGE_MAX_FRAME_BYTES: u64 = 16777216
+pub const BRIDGE_ROLE_HOST: str = "host"
+pub const BRIDGE_ROLE_SUPERVISOR: str = "supervisor"
+pub const BRIDGE_RPC_TIMEOUT_MS: u64 = 30000
+
+pub fn encode_bridge_hello(token: str) -> Result<std.bytes.Bytes, str> {
+    let hello = hostdb.J.object()
+    hello.set_text("kind", "hello")
+    hello.set("protocolVersion", .Int(BRIDGE_PROTOCOL_VERSION.to_i64()))
+    hello.set_text("role", BRIDGE_ROLE_HOST)
+    hello.set_text("token", token)
+    let limit = framing.FrameLimit { max_bytes: BRIDGE_MAX_FRAME_BYTES }
+    let encoded = framing.encode_json_frame(limit, std.bytes.of_str(hello.serde())) catch {
+        err => return .Err(err.message())
+    }
+    .Ok(encoded)
+}
+
+pub fn validate_bridge_peer_hello(raw_frame: [u8]) -> Result<(), str> {
+    let limit = framing.FrameLimit { max_bytes: BRIDGE_MAX_FRAME_BYTES }
+    let decoded = framing.decode_frame(limit, raw_frame) catch {
+        err => return .Err(err.message())
+    }
+    let .Some((frame, _)) = decoded else {
+        return .Err("incomplete supervisor hello frame")
+    }
+    let json_bytes = match frame {
+        .Json(b) => b,
+        .PtyOutput(_) => return .Err("PTY frame rejected on supervisor JSON channel"),
+    }
+    let text = std.text.from_utf8_slice(json_bytes) catch {
+        std.Malformed { .. } => return .Err("supervisor hello is not UTF-8")
+    }
+    let doc = hostdb.parse_json(text) catch {
+        hostdb.Unreadable { .. } => return .Err("supervisor hello is invalid JSON")
+    }
+    if doc.str_at("kind") != .Some("hello")
+        || doc.unsigned_at("protocolVersion") != .Some(BRIDGE_PROTOCOL_VERSION)
+        || doc.str_at("role") != .Some(BRIDGE_ROLE_SUPERVISOR) {
+        return .Err("invalid supervisor hello handshake")
+    }
+    .Ok(())
+}
+
+pub fn encode_bridge_request(req_id: str, method: str, payload: hostdb.J) -> Result<std.bytes.Bytes, str> {
+    let req = hostdb.J.object()
+    req.set_text("id", req_id)
+    req.set_text("type", method)
+    req.set("payload", payload.clone())
+    let limit = framing.FrameLimit { max_bytes: BRIDGE_MAX_FRAME_BYTES }
+    let encoded = framing.encode_json_frame(limit, std.bytes.of_str(req.serde())) catch {
+        err => return .Err(err.message())
+    }
+    .Ok(encoded)
+}
+
+pub enum BridgeFrame {
+    Reply { reply_to: str, ok: bool, data: hostdb.J, error: Option<str> }
+    Event(hostdb.J)
+}
+
+pub fn decode_bridge_message(mut decoder: framing.FrameDecoder, chunk: [u8]) -> Result<Vec<BridgeFrame>, str> {
+    decoder.push(chunk)
+    let out: Vec<BridgeFrame> = []
+    loop {
+        let next = decoder.next() catch { err => return .Err(err.message()) }
+        let .Some(frame) = next else { break }
+        let json_bytes = match frame {
+            .Json(b) => b,
+            .PtyOutput(_) => return .Err("PTY frame rejected on supervisor JSON channel"),
+        }
+        let text = std.text.from_utf8_slice(json_bytes) catch {
+            std.Malformed { .. } => return .Err("bridge frame is not valid UTF-8")
+        }
+        let doc = hostdb.parse_json(text) catch {
+            hostdb.Unreadable { .. } => return .Err("bridge frame is invalid JSON")
+        }
+        if doc.str_at("kind") == .Some("hello") {
+            return .Err("repeated hello rejected on supervisor bridge")
+        }
+        if doc.str_at("replyTo") is .Some(rt) {
+            let ok = doc.bool_at("ok") == .Some(true)
+            let err_opt: Option<str> = if doc.str_at("error") is .Some(es) { .Some(es.to_owned()) } else { .None }
+            out.push(.Reply {
+                reply_to: rt.to_owned(),
+                ok,
+                data: doc.copy_at("data"),
+                error: err_opt,
+            })
+        } else {
+            out.push(.Event(doc))
+        }
+    }
+    .Ok(out)
+}
