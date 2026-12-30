@@ -1,0 +1,82 @@
+namespace hostd_admin
+
+priv const STATUS_CACHE_MIN_COMPAT: u64 = 67
+priv const STATUS_CACHE_VERSION: u64 = 100
+priv const MAX_STATUS_CACHE_BYTES: u64 = 8388608
+
+pub fn admin_provider_summary(status: hostdb.J) -> hostdb.J {
+    let out = hostdb.J.object()
+    for field in [
+        "kind", "label", "installed", "version", "envKind",
+        "envDistro", "authState", "presentationAuthStates", "providerMetadata"
+    ] {
+        if status.get(field) is .Some(v) && !v.is_null() {
+            out.set(field, v.to_owned())
+        }
+    }
+    let runtimes = hostdb.J.array()
+    if status.get("runtimeVariants") is .Some(rv) && rv.is_object() {
+        for k in rv.keys() { runtimes.push(.Str(k.clone())) }
+    }
+    out.set("runtimes", move runtimes)
+    out
+}
+
+pub struct CacheObservation {
+    pub state: str
+    pub version: Option<u64> = .None
+    pub statuses: Vec<hostdb.J> = []
+}
+
+pub fn read_status_cache(base_dir: str) -> CacheObservation needs { std.sys.Fs, hostd_core.FsNative } {
+    let path = std.path.join(base_dir, "cache/agent-status-cache.json")
+    match hostd_core.lstat_info(path) {
+        .Ok(.None) => return CacheObservation { state: "missing" },
+        .Ok(.Some(meta)) => {
+            if !meta.is_file() || meta.size > MAX_STATUS_CACHE_BYTES {
+                return CacheObservation { state: "unavailable" }
+            }
+        },
+        .Err(_) => return CacheObservation { state: "unavailable" },
+    }
+    let .Some(raw) = hostd_core.read_regular_bounded(path, MAX_STATUS_CACHE_BYTES) else {
+        return CacheObservation { state: "unavailable" }
+    }
+    let text = std.text.from_utf8_slice(raw) catch {
+        std.Malformed { .. } => return CacheObservation { state: "invalid" }
+    }
+    let doc = hostdb.parse_json(text) catch {
+        hostdb.Unreadable { .. } => return CacheObservation { state: "invalid" }
+    }
+    if !doc.is_object() { return CacheObservation { state: "invalid" } }
+    let .Some(ver) = doc.unsigned_at("version") else {
+        return CacheObservation { state: "invalid" }
+    }
+    if ver == 0 { return CacheObservation { state: "invalid" } }
+    if ver < STATUS_CACHE_MIN_COMPAT || ver > STATUS_CACHE_VERSION {
+        return CacheObservation { state: "incompatible", version: .Some(ver) }
+    }
+    let list: Vec<hostdb.J> = []
+    if doc.get("windows") is .Some(wv) && wv.is_array() {
+        for entry in wv.as_array() ?? [] {
+            if entry.is_object() && entry.str_at("envKind") != .Some("wsl") {
+                list.push(entry.clone())
+            }
+        }
+    } else if doc.has("windows") {
+        return CacheObservation { state: "invalid", version: .Some(ver) }
+    }
+    if doc.get("wsl") is .Some(lv) && lv.is_array() {
+        for entry in lv.as_array() ?? [] {
+            if entry.is_object() {
+                let ek = entry.str_at("envKind")
+                if ek.is_none() || ek == .Some("wsl") {
+                    list.push(entry.clone())
+                }
+            }
+        }
+    } else if doc.has("wsl") {
+        return CacheObservation { state: "invalid", version: .Some(ver) }
+    }
+    CacheObservation { state: "available", version: .Some(ver), statuses: list }
+}

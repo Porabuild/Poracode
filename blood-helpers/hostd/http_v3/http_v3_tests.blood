@@ -26,6 +26,7 @@ test "environment descriptor reports protocol version 17 and desktopId" {
         auth: std.sync.Shared.new_mutex(hostd_transport.AuthStoreData.new(tmp.path())),
         bus: std.sync.Shared.new_mutex(hostd_transport.EventBusData.new()),
         db: std.sync.Shared.new_mutex(hostd_db.EmbeddedDb.open(db_path)?),
+        settings: std.sync.Shared.new_mutex(hostd_db.SettingsAuthority.new(tmp.path())),
         uploads: std.sync.Shared.new_mutex(hostd_media.UploadManager.new()),
         file_media: std.sync.Shared.new_mutex(hostd_media.FileMediaManager.new()),
         image_tickets: std.sync.Shared.new_mutex(hostd_media.ImageTicketStore.new()),

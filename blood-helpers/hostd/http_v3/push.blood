@@ -62,10 +62,10 @@ pub fn handle_push_unregister(ctx: ServerContext, req: hostd_transport.HttpReque
 }
 
 pub fn handle_agent_profiles_read(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { hostdb.Engine, hostdb.Zlib, std.sys.Fs, std.sys.Clock, oscrypto.Native } {
+    needs { hostdb.Engine, hostdb.Zlib, std.sys.Fs, std.sys.Clock, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
     if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
-    let raw_opt = ctx.db.with_mutex { mut db => { (try db.read_settings_json()).ok() } }
-    let raw = match raw_opt { .Some((s, _)) => s, .None => "{}" }
+    let raw_opt = ctx.settings.with_mutex { mut sa => ctx.db.with_mutex { mut db => sa.read(mut db) } }
+    let raw = match raw_opt { .Ok((s, _)) => s, .Err(_) => "{}" }
     let parsed = hostdb.parse_json(raw) catch {
         hostdb.Unreadable { .. } => return hostd_transport.error_response(500, "database_error", "Stored settings are corrupted.", req.keep_alive)
     }
@@ -82,7 +82,7 @@ pub fn handle_agent_profiles_command(ctx: ServerContext, req: hostd_transport.Ht
         .Ok(k) => k,
         .Err(msg) => return hostd_transport.error_response(500, "settings_io_error", msg, req.keep_alive),
     }
-    let cur_res = ctx.db.with_mutex { mut db => { try db.read_settings_json() } }
+    let cur_res = ctx.settings.with_mutex { mut sa => ctx.db.with_mutex { mut db => sa.read(mut db) } }
     let (existing_raw, cur_ver) = match cur_res {
         .Ok(v) => v,
         .Err(_) => return hostd_transport.error_response(500, "database_error", "Failed reading settings.", req.keep_alive),
@@ -91,13 +91,18 @@ pub fn handle_agent_profiles_command(ctx: ServerContext, req: hostd_transport.Ht
         .Ok(v) => v,
         .Err(e) => return hostd_transport.error_response(e.status, e.code, e.message, req.keep_alive),
     }
-    let saved = ctx.db.with_mutex { mut db => { try db.save_settings_json(next_raw, .Some(cur_ver)) } }
+    let next_doc = hostdb.parse_json(next_raw) catch {
+        hostdb.Unreadable { .. } => return hostd_transport.error_response(500, "database_error", "Failed serializing settings.", req.keep_alive),
+    }
+    let saved = ctx.settings.with_mutex { mut sa => ctx.db.with_mutex { mut db => sa.write_full(mut db, next_doc, .Some(cur_ver), false) } }
     match saved {
-        .Ok(.Ok(_)) => {
+        .Ok(_) => {
             ctx.bus.with_mutex { mut b => { let _ = b.publish("settings-updated", "{\"type\":\"settings-updated\"}") } }
             hostd_transport.json_response(200, reply_json, req.keep_alive)
         },
-        .Ok(.Err(_)) => hostd_transport.error_response(409, "settings_conflict", "Settings changed concurrently.", req.keep_alive),
-        .Err(_) => hostd_transport.error_response(500, "database_error", "Failed saving settings.", req.keep_alive),
+        .Err(.Conflict(_)) => hostd_transport.error_response(409, "settings_conflict", "Settings changed concurrently.", req.keep_alive),
+        .Err(.PrivacyForbidden) => hostd_transport.error_response(400, "forbidden_setting_key", "Privacy settings cannot be modified remotely.", req.keep_alive),
+        .Err(.Invalid(msg)) => hostd_transport.error_response(400, "invalid_request", msg, req.keep_alive),
+        .Err(.Io(msg)) => hostd_transport.error_response(500, "database_error", msg, req.keep_alive),
     }
 }

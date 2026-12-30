@@ -31,6 +31,7 @@ priv fn mk_test_ctx(tmp_path: str, db_path: str) -> Result<ServerContext, hostd_
         auth: std.sync.Shared.new_mutex(hostd_transport.AuthStoreData.new(tmp_path)),
         bus: std.sync.Shared.new_mutex(hostd_transport.EventBusData.new()),
         db: std.sync.Shared.new_mutex(opened),
+        settings: std.sync.Shared.new_mutex(hostd_db.SettingsAuthority.new(tmp_path)),
         uploads: std.sync.Shared.new_mutex(hostd_media.UploadManager.new()),
         file_media: std.sync.Shared.new_mutex(hostd_media.FileMediaManager.new()),
         image_tickets: std.sync.Shared.new_mutex(hostd_media.ImageTicketStore.new()),

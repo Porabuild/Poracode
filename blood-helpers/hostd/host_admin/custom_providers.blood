@@ -1,0 +1,251 @@
+namespace hostd_admin
+
+priv const CUSTOM_ALREADY_CONFIGURED: str = "That provider ID is already configured. Inspect it explicitly; nothing was replaced."
+priv const CUSTOM_STALE_REG: str = "The selected registration changed. Inspect it again before making changes."
+priv const CUSTOM_UNKNOWN_REG: str = "Custom ACP registration not found. Registry installations and built-in profiles are managed separately."
+priv const CUSTOM_INVALID_CFG: str = "This registration's saved configuration is invalid. It was left unchanged."
+
+priv fn custom_revision(secret: [u8], instance: hostdb.J) -> Result<str, str>
+    needs { oscrypto.Native } {
+    hmac_revision(secret, "custom-acp-v1", instance)
+}
+
+priv fn validate_custom_id(id: str) -> Result<str, str> {
+    if id == "__proto__" || !hostd_agent_profiles.is_instance_id(id) || id.len() > CUSTOM_ACP_MAX_ID_LENGTH {
+        return .Err("Invalid profile ID '$id'.")
+    }
+    .Ok(id.clone())
+}
+
+priv fn is_registry_owned(settings: hostdb.J, id: str) -> bool {
+    if settings.object_at("acpRegistryInstalledAgents") is .Some(m) {
+        return m.has(id)
+    }
+    false
+}
+
+priv fn is_custom_inst(settings: hostdb.J, id: str, inst: hostdb.J) -> bool {
+    is_custom_acp_driver(inst.owned_at("driver") ?? "") && !is_registry_owned(settings, id)
+}
+
+priv fn require_custom_inst(settings: hostdb.J, id: str) -> Result<hostdb.J, str> {
+    let instances = hostd_agent_profiles.saved_instances(settings)
+    if !instances.has(id) { return .Err(CUSTOM_UNKNOWN_REG) }
+    let inst = instances.copy_at(id)
+    if !is_custom_inst(settings, id, inst) { return .Err(CUSTOM_UNKNOWN_REG) }
+    if !is_native_only_config(inst.copy_at("config")) {
+        return .Err("This registration is not explicitly native-only. Its existing configuration was left unchanged.")
+    }
+    .Ok(inst)
+}
+
+priv fn custom_summary(secret: [u8], id: str, inst: hostdb.J) -> Result<hostdb.J, str>
+    needs { oscrypto.Native } {
+    let cfg = inst.copy_at("config")
+    let native = if cfg.get("environmentCommands") is .Some(ec) { ec.copy_at("native") } else { hostdb.J.Null }
+    let binary = native.owned_at("binary") ?? ""
+    if binary.is_empty() { return .Err(CUSTOM_INVALID_CFG) }
+    let arg_count: i64 = match native.array_at("args") {
+        .Some(arr) => arr.len().to_i64(),
+        .None => 0,
+    }
+    let launch = hostdb.J.object()
+    launch.set_text("binary", binary)
+    launch.set("argumentCount", .Int(arg_count))
+    launch.set_text("cwd", cfg.owned_at("cwd") ?? "project")
+    if cfg.owned_at("fixedCwd") is .Some(fp) && !fp.is_empty() { launch.set_text("fixedCwd", fp) }
+    let env_names: Vec<str> = []
+    if inst.get("environment") is .Some(ev) && ev.is_object() {
+        for k in ev.keys() { env_names.push(k.clone()) }
+    }
+    let models = if cfg.get("capabilities") is .Some(caps) && caps.is_object() {
+        if caps.get("models") is .Some(mv) && mv.is_array() { mv.to_owned() } else { hostdb.J.array() }
+    } else { hostdb.J.array() }
+    let out = hostdb.J.object()
+    out.set_text("id", id)
+    out.set_text("kind", custom_acp_agent_kind(id))
+    out.set_text("displayName", inst.owned_at("displayName") ?? id)
+    out.set("enabled", .Bool(inst.bool_at("enabled") != .Some(false)))
+    out.set_text("revision", custom_revision(secret, inst)?)
+    out.set("command", move launch)
+    out.set("environmentNames", hostdb.J.strings(env_names))
+    out.set_text("authMode", cfg.owned_at("authMode") ?? "none")
+    out.set("models", move models)
+    if cfg.owned_at("authEnvVar") is .Some(ae) && !ae.is_empty() { out.set_text("authEnvVar", ae) }
+    .Ok(out)
+}
+
+priv fn submitted_custom_env(svc: HostAdminService, inner: hostdb.J) -> Result<Option<Vec<(str, Option<hostdb.J>)>>, str>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
+    let .Some(ev) = inner.get("environment") else { return .Ok(.None) }
+    if !ev.is_object() || ev.keys().len() > 200 {
+        return .Err("Invalid custom provider environment.")
+    }
+    let has_any = !ev.keys().is_empty()
+    let kr = load_keyring(svc)?
+    if has_any { kr.assert_can_persist_secrets()? }
+    let changes: Vec<(str, Option<hostdb.J>)> = []
+    for name in ev.keys() {
+        let _ = validate_env_name(name)?
+        let .Some(sv) = ev.str_at(name) else {
+            return .Err("Invalid environment value for '$name'.")
+        }
+        let val = sv.to_owned()
+        if hostd_core.utf16_len(val) > 16384 {
+            return .Err("Invalid environment value for '$name'.")
+        }
+        refuse_stored_ciphertext(val)?
+        if val.is_empty() {
+            changes.push((name.clone(), .None))
+        } else {
+            let sealed = kr.seal(val)?
+            let item = hostdb.J.object()
+            item.set_text("value", sealed)
+            item.set("sensitive", .Bool(true))
+            changes.push((name.clone(), .Some(item)))
+        }
+    }
+    .Ok(.Some(changes))
+}
+
+priv fn custom_reply(action: str, move data: hostdb.J) -> hostdb.J {
+    data.set("version", .Int(CUSTOM_ACP_AGENTS_VERSION.to_i64()))
+    data.set_text("scope", "custom-native-acp")
+    data.set_text("action", action)
+    data
+}
+
+pub fn handle_custom_providers(svc: HostAdminService, command: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
+    let .Some(inner_v) = command.get("command") else { return .Err("Missing custom-providers command.") }
+    if !inner_v.is_object() { return .Err("Missing custom-providers command.") }
+    let inner = inner_v.to_owned()
+    if inner.unsigned_at("version") != .Some(CUSTOM_ACP_AGENTS_VERSION) {
+        return .Err("Unsupported custom provider contract version.")
+    }
+    let sub = req_nonempty_str(inner, "action", 64)?
+    let settings = read_settings_doc(svc.settings, svc.db)?
+    let instances = hostd_agent_profiles.saved_instances(settings)
+
+    if sub == "list" {
+        let agents = hostdb.J.array()
+        for id in instances.keys() {
+            let inst = instances.copy_at(id)
+            if is_custom_inst(settings, id, inst) && is_native_only_config(inst.copy_at("config")) {
+                agents.push(custom_summary(svc.hmac_secret, id, inst)?)
+            }
+        }
+        let out = hostdb.J.object()
+        out.set("agents", move agents)
+        return .Ok(custom_reply("list", move out))
+    }
+
+    if sub == "inspect" {
+        let id = validate_custom_id(req_nonempty_str(inner, "id", CUSTOM_ACP_MAX_ID_LENGTH)?)?
+        let inst = require_custom_inst(settings, id)?
+        let out = hostdb.J.object()
+        out.set("agent", custom_summary(svc.hmac_secret, id, inst)?)
+        return .Ok(custom_reply("inspect", move out))
+    }
+
+    if sub == "check-add" {
+        let id = validate_custom_id(req_nonempty_str(inner, "id", CUSTOM_ACP_MAX_ID_LENGTH)?)?
+        let _ = req_nonempty_str(inner, "displayName", 120)?
+        let .Some(names_arr) = inner.array_at("environmentNames") else { return .Err("Missing environmentNames.") }
+        if names_arr.len() > 200 { return .Err("Missing environmentNames.") }
+        for item in names_arr {
+            let .Some(ns) = item.as_str() else { return .Err("Invalid environment variable name.") }
+            let _ = validate_env_name(ns.to_owned())?
+        }
+        if !names_arr.is_empty() { load_keyring(svc)?.assert_can_persist_secrets()? }
+        if instances.has(id) || is_registry_owned(settings, id) { return .Err(CUSTOM_ALREADY_CONFIGURED) }
+        let _ = build_custom_config(opt_copy(inner, "definition"))?
+        let out = hostdb.J.object()
+        out.set_text("id", id)
+        out.set("checked", .Bool(true))
+        return .Ok(custom_reply("check-add", move out))
+    }
+
+    if sub == "add" {
+        let id = validate_custom_id(req_nonempty_str(inner, "id", CUSTOM_ACP_MAX_ID_LENGTH)?)?
+        let dn = req_nonempty_str(inner, "displayName", 120)?
+        let cfg = build_custom_config(opt_copy(inner, "definition"))?
+        let env_opt = submitted_custom_env(svc, inner)?
+        if instances.has(id) || is_registry_owned(settings, id) { return .Err(CUSTOM_ALREADY_CONFIGURED) }
+        let inst = hostdb.J.object()
+        inst.set_text("id", id)
+        inst.set_text("driver", CUSTOM_ACP_DRIVER)
+        inst.set_text("displayName", dn)
+        inst.set("enabled", .Bool(true))
+        inst.set("config", move cfg)
+        if env_opt is .Some(changes) {
+            let env_obj = hostdb.J.object()
+            for (k, vo) in changes {
+                if vo is .Some(v) { env_obj.set(k, v.clone()) }
+            }
+            if !env_obj.keys().is_empty() { inst.set("environment", move env_obj) }
+        }
+        let next = instances.clone()
+        next.set(id, inst.clone())
+        if hostd_agent_profiles.assert_dependencies(instances, next) is .Err(e) { return .Err(e.message) }
+        let next_settings = settings.clone()
+        next_settings.set("agentInstances", move next)
+        write_settings_doc(svc.settings, svc.db, svc.bus, next_settings)?
+        let out = hostdb.J.object()
+        out.set("agent", custom_summary(svc.hmac_secret, id, inst)?)
+        return .Ok(custom_reply("add", move out))
+    }
+
+    if sub == "configure" {
+        let id = validate_custom_id(req_nonempty_str(inner, "id", CUSTOM_ACP_MAX_ID_LENGTH)?)?
+        let exp_rev = req_sha256_hex(inner, "expectedRevision")?
+        let display_opt: Option<str> = if inner.has("displayName") { .Some(req_nonempty_str(inner, "displayName", 120)?) } else { .None }
+        let enabled_opt = inner.bool_at("enabled")
+        let cfg_opt: Option<hostdb.J> = if inner.has("definition") { .Some(build_custom_config(opt_copy(inner, "definition"))?) } else { .None }
+        let env_opt = submitted_custom_env(svc, inner)?
+        let existing = require_custom_inst(settings, id)?
+        let cur_rev = custom_revision(svc.hmac_secret, existing)?
+        if !oscrypto.same(std.bytes.of_str(cur_rev), std.bytes.of_str(exp_rev)) { return .Err(CUSTOM_STALE_REG) }
+        let updated = existing.clone()
+        if cfg_opt.is_some() || env_opt.is_some() { updated.drop("authAcknowledged") }
+        if display_opt is .Some(dn) { updated.set_text("displayName", dn) }
+        if enabled_opt is .Some(en) { updated.set("enabled", .Bool(en)) }
+        if cfg_opt is .Some(cfg) { updated.set("config", move cfg) }
+        if env_opt is .Some(changes) {
+            let merged = if updated.get("environment") is .Some(eo) && eo.is_object() { eo.to_owned() } else { hostdb.J.object() }
+            for (k, vo) in changes {
+                match vo { .Some(v) => merged.set(k, v.clone()), .None => merged.drop(k) }
+            }
+            if merged.keys().is_empty() { updated.drop("environment") } else { updated.set("environment", move merged) }
+        }
+        let next = instances.clone()
+        next.set(id, updated.clone())
+        if hostd_agent_profiles.assert_dependencies(instances, next) is .Err(e) { return .Err(e.message) }
+        let next_settings = settings.clone()
+        next_settings.set("agentInstances", move next)
+        write_settings_doc(svc.settings, svc.db, svc.bus, next_settings)?
+        let out = hostdb.J.object()
+        out.set("agent", custom_summary(svc.hmac_secret, id, updated)?)
+        return .Ok(custom_reply("configure", move out))
+    }
+
+    if sub == "remove" {
+        let id = validate_custom_id(req_nonempty_str(inner, "id", CUSTOM_ACP_MAX_ID_LENGTH)?)?
+        let exp_rev = req_sha256_hex(inner, "expectedRevision")?
+        let existing = require_custom_inst(settings, id)?
+        let cur_rev = custom_revision(svc.hmac_secret, existing)?
+        if !oscrypto.same(std.bytes.of_str(cur_rev), std.bytes.of_str(exp_rev)) { return .Err(CUSTOM_STALE_REG) }
+        let kind = custom_acp_agent_kind(id)
+        let next_settings = hostd_agent_profiles.remove_instance_settings(settings, id, [kind.clone()], [kind])
+        if hostd_agent_profiles.assert_dependencies(instances, hostd_agent_profiles.saved_instances(next_settings)) is .Err(e) {
+            return .Err(e.message)
+        }
+        write_settings_doc(svc.settings, svc.db, svc.bus, next_settings)?
+        let out = hostdb.J.object()
+        out.set_text("id", id)
+        out.set("removed", .Bool(true))
+        return .Ok(custom_reply("remove", move out))
+    }
+
+    .Err("Unsupported custom-providers action '$sub'.")
+}

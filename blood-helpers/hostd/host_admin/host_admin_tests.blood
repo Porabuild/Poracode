@@ -1,0 +1,194 @@
+namespace hostd_admin
+
+priv fn mk_test_svc(root: str) -> Result<(HostAdminService, std.sync.Shared<std.sync.Mutex<hostd_db.EmbeddedDb>>), str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native } {
+    let db_path = std.path.join(root, "state.sqlite")
+    let opened = hostd_db.EmbeddedDb.open(db_path) catch {
+        hostd_db.DbError { message } => return .Err(message)
+    }
+    let auth = std.sync.Shared.new_mutex(hostd_transport.AuthStoreData.new(root))
+    let db = std.sync.Shared.new_mutex(opened)
+    let bus = std.sync.Shared.new_mutex(hostd_transport.EventBusData.new())
+    let settings = std.sync.Shared.new_mutex(hostd_db.SettingsAuthority.new(root))
+    let db_ret = db.share()
+    match HostAdminService.new(root, .Some("http://127.0.0.1:4100"), .None, false, move auth, move db, move bus, move settings) {
+        .Ok(svc) => .Ok((svc, db_ret)),
+        .Err(msg) => { std.sync.Shared.release_mutex(move db_ret); .Err(msg) },
+    }
+}
+
+test "adminVersion matrix is strictly non-cumulative and readonly matches Rust" {
+    assert is_action_valid_for_version(1, "clients-list")
+    assert is_action_valid_for_version(2, "clients-list")
+    assert is_action_valid_for_version(2, "pairings-create")
+    assert !is_action_valid_for_version(1, "pairings-create")
+    assert !is_action_valid_for_version(3, "clients-list")
+    assert !is_action_valid_for_version(25, "clients-list")
+    assert is_action_valid_for_version(25, "run-repositories")
+    assert is_action_valid_for_version(16, "custom-providers")
+    assert !is_action_valid_for_version(17, "custom-providers")
+    assert is_action_valid_for_version(17, "providers-inventory")
+    assert is_action_valid_for_version(22, "run-request-read")
+    assert is_action_valid_for_version(23, "run-request-read")
+    assert !is_action_valid_for_version(26, "run-repositories")
+
+    assert is_readonly_admin_action("clients-list")
+    assert is_readonly_admin_action("auth-write")
+    assert !is_readonly_admin_action("run-directory-options")
+    let cp_list = hostdb.parse_json("{\"action\":\"custom-providers\",\"command\":{\"version\":1,\"action\":\"list\"}}")?
+    let cp_add = hostdb.parse_json("{\"action\":\"custom-providers\",\"command\":{\"version\":1,\"action\":\"add\"}}")?
+    assert is_readonly_admin_command(cp_list)
+    assert !is_readonly_admin_command(cp_add)
+
+    let bad_env = hostdb.parse_json("{\"adminVersion\":25,\"command\":{\"action\":\"clients-list\"}}")?
+    assert parse_and_validate_admin_request(bad_env).is_err()
+    let extra_key = hostdb.parse_json("{\"adminVersion\":1,\"command\":{\"action\":\"clients-list\"},\"extra\":1}")?
+    assert parse_and_validate_admin_request(extra_key).is_err()
+}
+
+test "redact_diagnostic_line masks all credential shapes and preserves prose" {
+    let secret = std.text.repeat("k", 43)
+    assert redact_diagnostic_line("open poracode://pair?x=1 now") == "open poracode://[redacted] now"
+    assert redact_diagnostic_line("Authorization: abcdefgh12345678") == "Authorization: [redacted]"
+    assert redact_diagnostic_line("authorization: Bearer abc") == "authorization: Bearer [redacted]"
+    assert redact_diagnostic_line("apiKey=abc&next=1") == "apiKey=[redacted]&next=1"
+    assert redact_diagnostic_line("PORACODE_SECRET_STORAGE_KEY=abc") == "PORACODE_SECRET_STORAGE_KEY=[redacted]"
+    assert redact_diagnostic_line("The run\nstopped.") == "The run stopped."
+    assert redact_diagnostic_line("got $secret.") == "got [redacted]."
+    let empty_err = admin_error_result(1, "   \n ")
+    let outcome = empty_err.copy_at("outcome")
+    assert outcome.str_at("error") == .Some(ADMIN_FALLBACK_ERR)
+}
+
+test "clients pairings projects sessions and bounded export work end-to-end" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-admin-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let .Ok((svc, db)) = mk_test_svc(tmp.path()) else { assert false; return }
+        defer {
+            db.with_mutex { mut d => d.clean_shutdown() }
+            std.sync.Shared.release_mutex(move db)
+            HostAdminService.release(move svc)
+        }
+
+        let created = svc.execute_command(hostdb.parse_json("{\"action\":\"pairings-create\",\"preset\":\"viewer\",\"label\":\"dev\"}")?, .None, 10000)
+        let .Ok(cr) = created else { assert false; return }
+        let pid = cr.owned_at("id") ?? ""
+        assert (cr.owned_at("pairingUrl") ?? "").contains("/#token=")
+        let .Ok(pl) = svc.execute_command(hostdb.parse_json("{\"action\":\"pairings-list\"}")?, .None, 10001) else { assert false; return }
+        assert (pl.array_at("pairings") ?? []).len() == 1
+        let .Ok(_) = svc.execute_command(hostdb.parse_json("{\"action\":\"pairings-revoke\",\"pairingId\":${hostd_core.json_escape(pid)}}")?, .None, 10002) else { assert false; return }
+        let .Ok(pl2) = svc.execute_command(hostdb.parse_json("{\"action\":\"pairings-list\"}")?, .None, 10003) else { assert false; return }
+        assert (pl2.array_at("pairings") ?? []).is_empty()
+
+        let proj_dir = std.path.join(tmp.path(), "myproj")
+        std.sys.Fs.create_dir(proj_dir)?
+        let .Ok(pa) = svc.execute_command(hostdb.parse_json("{\"action\":\"projects-add\",\"path\":${hostd_core.json_escape(proj_dir)}}")?, .None, 20000) else { assert false; return }
+        assert pa.bool_at("created") == .Some(true)
+        let proj_obj = pa.copy_at("project")
+        let proj_id = proj_obj.owned_at("id") ?? ""
+        let .Ok(plst) = svc.execute_command(hostdb.parse_json("{\"action\":\"projects-list\",\"limit\":10}")?, .None, 20001) else { assert false; return }
+        assert (plst.array_at("projects") ?? []).len() == 1
+
+        let save_req = hostdb.parse_json("{\"thread\":{\"id\":\"t-1\",\"projectId\":${hostd_core.json_escape(proj_id)},\"title\":\"Initial\",\"agentKind\":\"generic\",\"presentationMode\":\"gui\",\"status\":\"idle\",\"archived\":false,\"done\":false,\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"updatedAt\":\"2026-01-01T00:00:00.000Z\"},\"sortOrder\":0}")?
+        let saved_ok = db.with_mutex { mut d => d.exec_op_code("upsert_thread", move save_req) }
+        assert saved_ok.is_ok()
+        let .Ok(slist) = svc.execute_command(hostdb.parse_json("{\"action\":\"sessions-list\",\"limit\":10}")?, .None, 20002) else { assert false; return }
+        assert (slist.array_at("sessions") ?? []).len() == 1
+        let .Ok(sren) = svc.execute_command(hostdb.parse_json("{\"action\":\"sessions-update\",\"threadId\":\"t-1\",\"change\":{\"kind\":\"rename\",\"title\":\"Renamed\"}}")?, .None, 20003) else { assert false; return }
+        let sren_sess = sren.copy_at("session")
+        assert sren_sess.str_at("title") == .Some("Renamed")
+        assert svc.execute_command(hostdb.parse_json("{\"action\":\"sessions-stop\",\"threadId\":\"t-1\"}")?, .None, 20004).is_err()
+        assert svc.execute_command(hostdb.parse_json("{\"action\":\"sessions-update\",\"threadId\":\"t-1\",\"change\":{\"kind\":\"archive\"}}")?, .None, 20005).is_err()
+
+        let .Ok(est) = svc.execute_command(hostdb.parse_json("{\"action\":\"sessions-export-start\",\"threadId\":\"t-1\"}")?, .None, 20010) else { assert false; return }
+        let eid = est.owned_at("exportId") ?? ""
+        let .Ok(erd) = svc.execute_command(hostdb.parse_json("{\"action\":\"sessions-export-read\",\"threadId\":\"t-1\",\"exportId\":${hostd_core.json_escape(eid)},\"offset\":0}")?, .None, 20011) else { assert false; return }
+        assert erd.bool_at("finished") == .Some(true)
+        assert (erd.owned_at("sha256") ?? "").len() == 64
+        let .Ok(ec) = svc.execute_command(hostdb.parse_json("{\"action\":\"sessions-export-cancel\",\"threadId\":\"t-1\",\"exportId\":${hostd_core.json_escape(eid)}}")?, .None, 20012) else { assert false; return }
+        assert ec.bool_at("closed") == .Some(true)
+    }
+}
+
+test "providers custom-providers mcp and Phase 3 stubs match contract" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-admin-cfg-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let .Ok((svc, db)) = mk_test_svc(tmp.path()) else { assert false; return }
+        defer {
+            db.with_mutex { mut d => d.clean_shutdown() }
+            std.sync.Shared.release_mutex(move db)
+            HostAdminService.release(move svc)
+        }
+
+        let .Ok(drv) = svc.execute_command(hostdb.parse_json("{\"action\":\"providers-drivers\"}")?, .None, 1000) else { assert false; return }
+        assert !(drv.array_at("drivers") ?? []).is_empty()
+        let .Ok(inv) = svc.execute_command(hostdb.parse_json("{\"action\":\"providers-inventory\",\"refresh\":false}")?, .None, 1001) else { assert false; return }
+        let obs = inv.copy_at("observation")
+        assert obs.str_at("state") == .Some("missing")
+        let env = inv.copy_at("environment")
+        assert env.str_at("kind") == .Some("native")
+
+        let test_drv = ""
+        for sp in hostd_agent_profiles.profile_drivers() {
+            if sp.config_kind == "dir-models" { test_drv = sp.driver.clone(); break }
+        }
+        assert !test_drv.is_empty()
+        let .Ok(chk) = svc.execute_command(hostdb.parse_json("{\"action\":\"providers-check-add\",\"profile\":{\"id\":\"p1\",\"driver\":${hostd_core.json_escape(test_drv)},\"displayName\":\"One\",\"config\":{\"configDir\":\"/tmp/c\"}},\"environmentNames\":[\"API_KEY\"]}")?, .None, 1002) else { assert false; return }
+        assert chk.bool_at("checked") == .Some(true)
+        let .Ok(_) = svc.execute_command(hostdb.parse_json("{\"action\":\"providers-add\",\"profile\":{\"id\":\"p1\",\"driver\":${hostd_core.json_escape(test_drv)},\"displayName\":\"One\",\"config\":{\"configDir\":\"/tmp/c\"},\"environment\":{\"API_KEY\":{\"value\":\"plain-secret\"}}}}")?, .None, 1003) else { assert false; return }
+        let .Ok(prep) = svc.execute_command(hostdb.parse_json("{\"action\":\"providers-prepare-configuration\",\"instanceId\":\"p1\"}")?, .None, 1004) else { assert false; return }
+        let prev = prep.owned_at("profileRevision") ?? ""
+        assert prev.len() == 64
+        let .Ok(_) = svc.execute_command(hostdb.parse_json("{\"action\":\"providers-configure-checked\",\"instanceId\":\"p1\",\"expectedProfileRevision\":${hostd_core.json_escape(prev)},\"displayName\":\"Two\"}")?, .None, 1005) else { assert false; return }
+        assert svc.execute_command(hostdb.parse_json("{\"action\":\"providers-configure-checked\",\"instanceId\":\"p1\",\"expectedProfileRevision\":${hostd_core.json_escape(prev)},\"displayName\":\"Stale\"}")?, .None, 1006).is_err()
+
+        let .Ok(cadd) = svc.execute_command(hostdb.parse_json("{\"action\":\"custom-providers\",\"command\":{\"version\":1,\"action\":\"add\",\"id\":\"myacp\",\"displayName\":\"My ACP\",\"definition\":{\"binary\":\"/usr/bin/myacp\",\"cwd\":\"project\"}}}")?, .None, 1010) else { assert false; return }
+        let cadd_agent = cadd.copy_at("agent")
+        let crev = cadd_agent.owned_at("revision") ?? ""
+        assert crev.len() == 64
+        // Seed authAcknowledged so configure with new definition must clear it.
+        let cur_doc = read_settings_doc(svc.settings, svc.db)
+        if cur_doc is .Ok(sd) {
+            let next_sd = sd.clone()
+            let insts = hostd_agent_profiles.saved_instances(next_sd)
+            let ma = insts.copy_at("myacp")
+            ma.set("authAcknowledged", .Bool(true))
+            insts.set("myacp", move ma)
+            next_sd.set("agentInstances", move insts)
+            let _ = write_settings_doc(svc.settings, svc.db, svc.bus, next_sd)
+        }
+        let .Ok(pinsp) = svc.execute_command(hostdb.parse_json("{\"action\":\"custom-providers\",\"command\":{\"version\":1,\"action\":\"inspect\",\"id\":\"myacp\"}}")?, .None, 1010) else { assert false; return }
+        let crev_ack = pinsp.copy_at("agent").owned_at("revision") ?? ""
+        let .Ok(ccfg) = svc.execute_command(hostdb.parse_json("{\"action\":\"custom-providers\",\"command\":{\"version\":1,\"action\":\"configure\",\"id\":\"myacp\",\"expectedRevision\":${hostd_core.json_escape(crev_ack)},\"definition\":{\"binary\":\"/usr/bin/myacp2\"}}}")?, .None, 1011) else { assert false; return }
+        let after_ack = read_settings_doc(svc.settings, svc.db)
+        if after_ack is .Ok(ad) {
+            assert !hostd_agent_profiles.saved_instances(ad).copy_at("myacp").has("authAcknowledged")
+        } else { assert false }
+        let ccfg_agent = ccfg.copy_at("agent")
+        let crev2 = ccfg_agent.owned_at("revision") ?? ""
+        let .Ok(crm) = svc.execute_command(hostdb.parse_json("{\"action\":\"custom-providers\",\"command\":{\"version\":1,\"action\":\"remove\",\"id\":\"myacp\",\"expectedRevision\":${hostd_core.json_escape(crev2)}}}")?, .None, 1012) else { assert false; return }
+        assert crm.bool_at("removed") == .Some(true)
+
+        assert svc.execute_command(hostdb.parse_json("{\"action\":\"mcp-check-add\",\"serverId\":\"s1\",\"name\":\"browser\"}")?, .None, 1020).is_err()
+        let .Ok(_) = svc.execute_command(hostdb.parse_json("{\"action\":\"mcp-add\",\"server\":{\"id\":\"s1\",\"name\":\"docs\",\"transport\":{\"type\":\"stdio\",\"command\":\"node\",\"env\":{\"TOK\":\"shh\"}}}}")?, .None, 1021) else { assert false; return }
+        let .Ok(mprep) = svc.execute_command(hostdb.parse_json("{\"action\":\"mcp-prepare-configuration\",\"serverId\":\"s1\"}")?, .None, 1022) else { assert false; return }
+        let mrev = mprep.owned_at("serverRevision") ?? ""
+        assert mrev.len() == 64
+        let .Ok(mset) = svc.execute_command(hostdb.parse_json("{\"action\":\"mcp-set-enabled\",\"serverId\":\"s1\",\"enabled\":false}")?, .None, 1023) else { assert false; return }
+        assert mset.bool_at("enabled") == .Some(false)
+        let .Ok(mrm) = svc.execute_command(hostdb.parse_json("{\"action\":\"mcp-remove\",\"serverId\":\"s1\"}")?, .None, 1024) else { assert false; return }
+        assert mrm.str_at("change") == .Some("remove")
+
+        assert svc.execute_command(hostdb.parse_json("{\"action\":\"catalogs-add\",\"source\":{\"kind\":\"git\",\"url\":\"http://insecure.example/r.git\"}}")?, .None, 1030).is_err()
+        match svc.execute_command(hostdb.parse_json("{\"action\":\"run-read\",\"runId\":\"11111111-1111-4111-8111-111111111111\"}")?, .None, 1031) {
+            .Err(m) => assert m == UNKNOWN_RUN_ERR,
+            .Ok(_) => assert false,
+        }
+        match svc.execute_command(hostdb.parse_json("{\"action\":\"run-repositories\"}")?, .None, 1032) {
+            .Err(m) => assert m.contains("several repositories"),
+            .Ok(_) => assert false,
+        }
+    }
+}

@@ -27,6 +27,7 @@ pub struct ServerContext {
     pub auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>
     pub bus: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>
     pub db: std.sync.Shared<std.sync.Mutex<hostd_db.EmbeddedDb>>
+    pub settings: std.sync.Shared<std.sync.Mutex<hostd_db.SettingsAuthority>>
     pub uploads: std.sync.Shared<std.sync.Mutex<hostd_media.UploadManager>>
     pub file_media: std.sync.Shared<std.sync.Mutex<hostd_media.FileMediaManager>>
     pub image_tickets: std.sync.Shared<std.sync.Mutex<hostd_media.ImageTicketStore>>
@@ -71,6 +72,7 @@ pub fn ServerContext.share(ctx: ServerContext) -> ServerContext {
         auth: ctx.auth.share(),
         bus: ctx.bus.share(),
         db: ctx.db.share(),
+        settings: ctx.settings.share(),
         uploads: ctx.uploads.share(),
         file_media: ctx.file_media.share(),
         image_tickets: ctx.image_tickets.share(),
@@ -96,6 +98,7 @@ pub fn ServerContext.release(move ctx: ServerContext) {
     std.sync.Shared.release_mutex(move ctx.auth)
     std.sync.Shared.release_mutex(move ctx.bus)
     std.sync.Shared.release_mutex(move ctx.db)
+    std.sync.Shared.release_mutex(move ctx.settings)
     std.sync.Shared.release_mutex(move ctx.uploads)
     std.sync.Shared.release_mutex(move ctx.file_media)
     std.sync.Shared.release_mutex(move ctx.image_tickets)

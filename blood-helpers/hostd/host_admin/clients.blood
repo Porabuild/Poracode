@@ -1,0 +1,156 @@
+namespace hostd_admin
+
+priv fn loopback_endpoint(endpoint: str) -> str {
+    let parsed = std.url.parse(endpoint) catch { std.Malformed { .. } => return endpoint.clone() }
+    let scheme = if parsed.scheme.is_empty() { "http" } else { parsed.scheme }
+    match parsed.port {
+        .Some(p) => "$scheme://127.0.0.1:$p",
+        .None => "$scheme://127.0.0.1",
+    }
+}
+
+priv fn reachable_endpoint(endpoint: str) -> str {
+    let parsed = std.url.parse(endpoint) catch { std.Malformed { .. } => return endpoint.clone() }
+    let scheme = if parsed.scheme.is_empty() { "http" } else { parsed.scheme }
+    let host = if parsed.host == "0.0.0.0" || parsed.host == "::" || parsed.host == "[::]" {
+        "127.0.0.1"
+    } else {
+        parsed.host
+    }
+    match parsed.port {
+        .Some(p) => "$scheme://$host:$p",
+        .None => "$scheme://$host",
+    }
+}
+
+priv fn trim_end_slashes(s: str) -> str {
+    let end = s.len()
+    while end > 0 && s.byte(end - 1) == 47 { end -= 1 }
+    s[0..end].clone()
+}
+
+pub fn handle_clients_list(auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>) -> Result<hostdb.J, str> {
+    let raw = auth.with_mutex { mut a => a.list_sessions_json() }
+    let doc = hostdb.parse_json(raw) catch {
+        hostdb.Unreadable { .. } => return .Err("Failed reading client sessions."),
+    }
+    let out = hostdb.J.object()
+    out.set("clients", doc.copy_at("sessions"))
+    .Ok(out)
+}
+
+pub fn handle_clients_revoke(
+    auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>,
+    command: hostdb.J,
+    now_ms: u64
+) -> Result<hostdb.J, str> needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative } {
+    let sid = req_nonempty_str(command, "sessionId", 200)?
+    let revoked = auth.with_mutex { mut a => a.revoke_session(sid, now_ms) }
+    if !revoked { return .Err("Client session not found. Run clients list.") }
+    let out = hostdb.J.object()
+    out.set_text("revoked", sid)
+    .Ok(out)
+}
+
+pub fn handle_pairings_list(
+    auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>,
+    now_ms: u64
+) -> Result<hostdb.J, str> needs { std.sys.Fs } {
+    let path = auth.with_mutex { mut a => a.path.clone() }
+    let pairings = hostdb.J.array()
+    if hostd_core.read_private_text(path, 4194304) is .Some(raw) {
+        if (try hostdb.parse_json(raw)).ok() is .Some(doc) {
+            if doc.array_at("pairingCredentials") is .Some(arr) {
+                for item in arr {
+                    if !item.is_object() { continue }
+                    let exp = item.unsigned_at("expiresAtMs") ?? 0
+                    if exp <= now_ms { continue }
+                    let row = hostdb.J.object()
+                    row.set_text("id", item.owned_at("id") ?? "")
+                    row.set("scopes", item.copy_at("scopes"))
+                    if item.owned_at("label") is .Some(lb) && !lb.is_empty() { row.set_text("label", lb) }
+                    row.set_text("expiresAt", hostd_core.now_iso(exp))
+                    pairings.push(move row)
+                }
+            }
+        }
+    }
+    let out = hostdb.J.object()
+    out.set("pairings", move pairings)
+    .Ok(out)
+}
+
+pub fn handle_pairings_create(
+    auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>,
+    endpoint_opt: Option<str>,
+    command: hostdb.J,
+    now_ms: u64
+) -> Result<hostdb.J, str> needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative } {
+    let preset = opt_str(command, "preset")
+    let has_scopes = command.get("scopes").is_some() && !command.copy_at("scopes").is_null()
+    if preset.is_some() && has_scopes {
+        return .Err("Choose a preset or explicit scopes.")
+    }
+    let all_scopes = hostd_transport.operator_scopes()
+    let scopes: Vec<str> = if has_scopes {
+        let .Some(arr) = command.array_at("scopes") else { return .Err("Invalid scope value.") }
+        if arr.is_empty() { return .Err("Scopes must not be empty.") }
+        let out_s: Vec<str> = []
+        for item in arr {
+            let .Some(sv) = item.as_str() else { return .Err("Invalid scope value.") }
+            let s = sv.to_owned()
+            if !all_scopes.contains(s) { return .Err("Unsupported remote access scope '$s'.") }
+            if out_s.contains(s) { return .Err("Scopes must be unique.") }
+            out_s.push(s)
+        }
+        out_s
+    } else if preset == .Some("viewer") {
+        hostd_transport.viewer_scopes()
+    } else {
+        hostd_transport.operator_scopes()
+    }
+    let label: Option<str> = if command.str_at("label") is .Some(lv) {
+        let t = lv.to_owned().trim()
+        if t.is_empty() { .None } else { .Some(t) }
+    } else { .None }
+    let ttl_ms = if command.get("ttlMs").is_some() {
+        let .Some(t) = command.unsigned_at("ttlMs") else { return .Err("Pairing ttlMs is out of range.") }
+        t
+    } else {
+        HOST_ADMIN_PAIRING_DEFAULT_TTL_MS
+    }
+    if ttl_ms < 1000 || ttl_ms > HOST_ADMIN_PAIRING_MAX_TTL_MS {
+        return .Err("Pairing ttlMs is out of range.")
+    }
+    let .Some(advertised) = endpoint_opt else {
+        return .Err("This server has no reachable address yet. No pairing was created.")
+    }
+    let minted = auth.with_mutex { mut a => a.mint_pairing_with_ttl(scopes, label, ttl_ms, now_ms) }
+    let .Some((credential, expires_at, id)) = minted else {
+        return .Err("Failed creating pairing credential.")
+    }
+    let token = url_encode_component(credential)
+    let pub_url = "${trim_end_slashes(reachable_endpoint(advertised))}/#token=$token"
+    let loc_url = "${trim_end_slashes(loopback_endpoint(advertised))}/#token=$token"
+    let out = hostdb.J.object()
+    out.set_text("id", id)
+    out.set_text("pairingUrl", pub_url)
+    out.set_text("localPairingUrl", loc_url)
+    out.set_text("expiresAt", expires_at)
+    out.set("scopes", hostdb.J.strings(scopes))
+    if label is .Some(lb) { out.set_text("label", lb) }
+    .Ok(out)
+}
+
+pub fn handle_pairings_revoke(
+    auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>,
+    command: hostdb.J,
+    now_ms: u64
+) -> Result<hostdb.J, str> needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative } {
+    let pid = req_nonempty_str(command, "pairingId", 200)?
+    let revoked = auth.with_mutex { mut a => a.revoke_pairing_by_id(pid, now_ms) }
+    if !revoked { return .Err("Pairing link not found or already expired. Run pairings list.") }
+    let out = hostdb.J.object()
+    out.set_text("revoked", pid)
+    .Ok(out)
+}

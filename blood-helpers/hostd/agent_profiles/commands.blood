@@ -223,7 +223,7 @@ priv fn plan_profile_command(
         }
         let name = (payload.owned_at("displayName") ?? "").trim()
         if name.is_empty() {
-            return .Err(invalid_profile_err("profile_invalid_name", "Profile displayName must not be empty."))
+            return .Err(invalid_profile_err("profile_invalid_name", "Agent profiles require a name."))
         }
         if validate_profile_config(spec, opt_copy(payload, "config")) is .Err(msg) {
             return .Err(invalid_profile_err("profile_invalid_config", msg))

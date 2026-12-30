@@ -156,8 +156,9 @@ priv fn handle_control_conn(
     conn: hostd_transport.Conn,
     handle: HostControlHandle,
     auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>,
+    admin: hostd_admin.HostAdminService,
     shutdown: std.sync.Shared<std.sync.Mutex<bool>>
-) needs { oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_transport.NetNative, std.sys.Clock } {
+) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, hostdb.Engine, oscrypto.Native, oscrypto.Digests, hostd_core.CryptoNative, hostd_core.SignalNative, hostd_core.FsNative, hostd_transport.NetNative } {
     defer conn.close()
     let _ = hostd_transport.NetNative.tcp_set_timeout(conn.fd, 2000)
     if !conn.is_loopback() { write_ctrl_status(conn, 403); return }
@@ -185,17 +186,18 @@ priv fn handle_control_conn(
     let doc = hostdb.parse_json(body_text) catch {
         hostdb.Unreadable { .. } => { write_ctrl_status(conn, 400); return }
     }
-    let .Some((req_id, owner_gen, op, payload)) = valid_control_envelope(doc) else {
+    let .Some((req_id, owner_gen, op, payload)) = valid_control_envelope(doc, body.len()) else {
         write_ctrl_status(conn, 400); return
     }
     let (outcome_json, trigger_shutdown) = if owner_gen != handle.owner_generation {
         ("\"ok\":false,\"error\":{\"code\":\"generation-mismatch\"}", false)
     } else {
-        dispatch_control_op(handle, auth, req_id, op, payload, now_ms)
+        dispatch_control_op(handle, auth, admin, req_id, op, payload, now_ms)
     }
     let reply = "{\"version\":$HOST_CONTROL_PROTOCOL_VERSION,\"requestId\":${hostd_core.json_escape(req_id)},\"ownerGeneration\":${hostd_core.json_escape(handle.owner_generation)},$outcome_json}"
     let reply_bytes = std.bytes.of_str(reply)
-    if reply_bytes.len() > HOST_CONTROL_MAX_RESPONSE_BYTES { write_ctrl_status(conn, 500); return }
+    let max_resp = if op == "admin" { HOST_ADMIN_MAX_RESPONSE_BYTES } else { HOST_CONTROL_MAX_RESPONSE_BYTES }
+    if reply_bytes.len() > max_resp { write_ctrl_status(conn, 500); return }
     let .Some(proof) = sign_control_response(handle.secret, auth_hdr, 200, reply_bytes) else {
         write_ctrl_status(conn, 500); return
     }
@@ -211,12 +213,20 @@ priv fn handle_control_conn(
 priv fn dispatch_control_op(
     handle: HostControlHandle,
     auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>,
+    admin: hostd_admin.HostAdminService,
     req_id: str,
     op: str,
     payload: hostdb.J,
     now_ms: u64
-) -> (str, bool) needs { oscrypto.Native, hostd_core.FsNative } {
+) -> (str, bool) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, hostdb.Engine, oscrypto.Native, oscrypto.Digests, hostd_core.CryptoNative, hostd_core.SignalNative, hostd_core.FsNative } {
+    let admin_parsed: Option<(u64, hostdb.J)> = if op == "admin" {
+        match hostd_admin.parse_and_validate_admin_request(payload) {
+            .Ok(pair) => .Some(pair),
+            .Err(_) => return ("\"ok\":false,\"error\":{\"code\":\"invalid-request\"}", false),
+        }
+    } else { .None }
     let readonly = op == "describe" || op == "status" || op == "upgrade-status" || op == "shutdown"
+        || (admin_parsed is .Some((_, ac)) && hostd_admin.is_readonly_admin_command(ac))
     let cached: Option<str> = handle.state.with_mutex { mut st => {
         prune_receipts(mut st, now_ms)
         let hit: Option<str> = .None
@@ -243,6 +253,22 @@ priv fn dispatch_control_op(
             let c_def = hostd_core.canonicalize_path(def_db)
             let uses_def = c_act.is_some() && c_act == c_def
             res.set("usesDefaultDatabase", .Bool(uses_def))
+            return ("\"ok\":true,\"result\":${res.serde()}", false)
+        }
+        if op == "admin" {
+            let ep_res: Result<Option<str>, str> = handle.state.with_mutex { mut st => {
+                if st.state == "stopping" { .Err("stopping") }
+                else if st.state != "ready" { .Err("not-ready") }
+                else { .Ok(st.endpoint.clone()) }
+            } }
+            let ep_opt = match ep_res {
+                .Ok(e) => e,
+                .Err(code) => return ("\"ok\":false,\"error\":{\"code\":\"$code\"}", false),
+            }
+            let .Some((av, ac)) = admin_parsed else {
+                return ("\"ok\":false,\"error\":{\"code\":\"invalid-request\"}", false)
+            }
+            let res = admin.execute_validated(av, ac, ep_opt, now_ms)
             return ("\"ok\":true,\"result\":${res.serde()}", false)
         }
         handle.state.with_mutex { mut st => { st.state = "stopping" } }
@@ -314,6 +340,22 @@ priv fn dispatch_control_op(
         let trimmed = base_url.clone()
         while trimmed.ends_with("/") { trimmed = trimmed[0..trimmed.len() - 1].clone() }
         "\"ok\":true,\"result\":{\"pairingUrl\":${hostd_core.json_escape("$trimmed/#token=$enc")}}"
+    } else if op == "admin" {
+        let ep_res: Result<Option<str>, str> = handle.state.with_mutex { mut st => {
+            if st.state == "stopping" { .Err("stopping") }
+            else if st.state != "ready" { .Err("not-ready") }
+            else { .Ok(st.endpoint.clone()) }
+        } }
+        match ep_res {
+            .Ok(ep_opt) => match admin_parsed {
+                .Some((av, ac)) => {
+                    let res = admin.execute_validated(av, ac, ep_opt, now_ms)
+                    "\"ok\":true,\"result\":${res.serde()}"
+                },
+                .None => "\"ok\":false,\"error\":{\"code\":\"invalid-request\"}",
+            },
+            .Err(code) => "\"ok\":false,\"error\":{\"code\":\"$code\"}",
+        }
     } else {
         "\"ok\":false,\"error\":{\"code\":\"invalid-request\"}"
     }
@@ -332,30 +374,45 @@ priv fn control_worker(
     ch: std.sync.Channel<hostd_transport.Conn>,
     move handle: HostControlHandle,
     move auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>,
+    move admin: hostd_admin.HostAdminService,
     move shutdown: std.sync.Shared<std.sync.Mutex<bool>>
-) needs { oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_transport.NetNative, std.sys.Clock } {
+) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, hostdb.Engine, oscrypto.Native, oscrypto.Digests, hostd_core.CryptoNative, hostd_core.SignalNative, hostd_core.FsNative, hostd_transport.NetNative } {
     defer {
         std.sync.Shared.release_mutex(move shutdown)
+        hostd_admin.HostAdminService.release(move admin)
         std.sync.Shared.release_mutex(move auth)
         HostControlHandle.release(move handle)
     }
     while true {
         let conn = ch.recv() catch { std.sync.ChannelClosed { .. } => return }
-        handle_control_conn(conn, handle, auth, shutdown)
+        handle_control_conn(conn, handle, auth, admin, shutdown)
     }
 }
 
 pub fn serve_control_loop(
     handle: HostControlHandle,
     auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>,
+    admin: hostd_admin.HostAdminService,
     shutdown: std.sync.Shared<std.sync.Mutex<bool>>
-) needs { std.tasks.Tasks, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_transport.NetNative, std.sys.Clock } {
+) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Stdio, std.sys.Clock, hostdb.Engine, oscrypto.Native, oscrypto.Digests, hostd_core.CryptoNative, hostd_core.SignalNative, hostd_core.FsNative, hostd_transport.NetNative } {
     let ch: std.sync.Channel<hostd_transport.Conn> = std.sync.Channel.new(32)
     scope {
-        let w1 = fork { control_worker(ch, move handle.share(), move auth.share(), move shutdown.share()) }
-        let w2 = fork { control_worker(ch, move handle.share(), move auth.share(), move shutdown.share()) }
-        let w3 = fork { control_worker(ch, move handle.share(), move auth.share(), move shutdown.share()) }
-        let w4 = fork { control_worker(ch, move handle.share(), move auth.share(), move shutdown.share()) }
+        let w1 = fork { control_worker(ch, move handle.share(), move auth.share(), move admin.share(), move shutdown.share()) }
+        let w2 = fork { control_worker(ch, move handle.share(), move auth.share(), move admin.share(), move shutdown.share()) }
+        let w3 = fork { control_worker(ch, move handle.share(), move auth.share(), move admin.share(), move shutdown.share()) }
+        let w4 = fork { control_worker(ch, move handle.share(), move auth.share(), move admin.share(), move shutdown.share()) }
+        let w5 = fork { control_worker(ch, move handle.share(), move auth.share(), move admin.share(), move shutdown.share()) }
+        let w6 = fork { control_worker(ch, move handle.share(), move auth.share(), move admin.share(), move shutdown.share()) }
+        let w7 = fork { control_worker(ch, move handle.share(), move auth.share(), move admin.share(), move shutdown.share()) }
+        let w8 = fork { control_worker(ch, move handle.share(), move auth.share(), move admin.share(), move shutdown.share()) }
+        let w9 = fork { control_worker(ch, move handle.share(), move auth.share(), move admin.share(), move shutdown.share()) }
+        let w10 = fork { control_worker(ch, move handle.share(), move auth.share(), move admin.share(), move shutdown.share()) }
+        let w11 = fork { control_worker(ch, move handle.share(), move auth.share(), move admin.share(), move shutdown.share()) }
+        let w12 = fork { control_worker(ch, move handle.share(), move auth.share(), move admin.share(), move shutdown.share()) }
+        let w13 = fork { control_worker(ch, move handle.share(), move auth.share(), move admin.share(), move shutdown.share()) }
+        let w14 = fork { control_worker(ch, move handle.share(), move auth.share(), move admin.share(), move shutdown.share()) }
+        let w15 = fork { control_worker(ch, move handle.share(), move auth.share(), move admin.share(), move shutdown.share()) }
+        let w16 = fork { control_worker(ch, move handle.share(), move auth.share(), move admin.share(), move shutdown.share()) }
         while !(shutdown.with_mutex { mut s => s }) {
             let cfd = hostd_transport.NetNative.tcp_accept(handle.listen_fd, 100)
             if cfd < 0 { continue }
@@ -364,10 +421,14 @@ pub fn serve_control_loop(
             }
         }
         ch.close()
-        std.tasks.Task.join_ok(move w1)
-        std.tasks.Task.join_ok(move w2)
-        std.tasks.Task.join_ok(move w3)
-        std.tasks.Task.join_ok(move w4)
+        std.tasks.Task.join_ok(move w1); std.tasks.Task.join_ok(move w2)
+        std.tasks.Task.join_ok(move w3); std.tasks.Task.join_ok(move w4)
+        std.tasks.Task.join_ok(move w5); std.tasks.Task.join_ok(move w6)
+        std.tasks.Task.join_ok(move w7); std.tasks.Task.join_ok(move w8)
+        std.tasks.Task.join_ok(move w9); std.tasks.Task.join_ok(move w10)
+        std.tasks.Task.join_ok(move w11); std.tasks.Task.join_ok(move w12)
+        std.tasks.Task.join_ok(move w13); std.tasks.Task.join_ok(move w14)
+        std.tasks.Task.join_ok(move w15); std.tasks.Task.join_ok(move w16)
     }
     std.sync.Channel.release(move ch)
 }

@@ -131,3 +131,29 @@ test "read_runtime_gap_and_notice reads exact gaps, notices, and fails closed on
     db.clean_shutdown()
     }
 }
+
+test "SettingsAuthority migrates legacy SQLite settings and enforces privacy guard" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+    let tmp = std.r#test.TempDir.with_prefix("hostd-sa-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let db_path = std.path.join(tmp.path(), "state.sqlite")
+    let db = EmbeddedDb.open(db_path)?
+    db.write_settings_json_atomic("{\"theme\":\"dark\",\"privacy\":{\"usage\":false}}", 2)?
+    let sa = SettingsAuthority.new(tmp.path())
+    let (raw, ver) = match sa.read(mut db) {
+        .Ok(pair) => pair,
+        .Err(_) => { db.clean_shutdown(); assert false; return },
+    }
+    assert ver == 2 && raw.contains("\"dark\"")
+    assert std.sys.Fs.exists(std.path.join(tmp.path(), SETTINGS_FILE_NAME))?
+    let mut_priv = hostdb.parse_json("{\"theme\":\"light\",\"privacy\":{\"usage\":true}}")?
+    match sa.write_full(mut db, mut_priv, .None, false) {
+        .Err(.PrivacyForbidden) => (),
+        _ => { db.clean_shutdown(); assert false; return },
+    }
+    let ok_doc = hostdb.parse_json("{\"theme\":\"light\",\"privacy\":{\"usage\":false}}")?
+    assert sa.write_full(mut db, ok_doc, .Some(2), false).is_ok()
+    assert sa.write_full(mut db, hostdb.parse_json("{\"theme\":\"dark\"}")?, .Some(2), true) is .Err(.Conflict(3))
+    db.clean_shutdown()
+    }
+}

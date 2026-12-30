@@ -1,0 +1,134 @@
+namespace hostd_bin
+
+pub const MAX_CONN_QUEUE: u64 = 128
+
+pub fn println_safe(line: str) -> u8 needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out_no_sigpipe("$line\n")?; 0 } catch { std.sys.IoError { .. } => 101 }
+}
+
+pub fn cleanup_startup(
+    listen_fd: i64,
+    ipc_fd: i64,
+    tls_ctx: i64,
+    db: Option<hostd_db.EmbeddedDb>,
+    mut lease: hostd_db.OwnerLease
+) needs { std.sys.Fs, hostdb.Sqlite, hostd_transport.NetNative } {
+    if listen_fd >= 0 { hostd_transport.NetNative.tcp_close(listen_fd) }
+    if ipc_fd >= 0 { hostd_transport.NetNative.tcp_close(ipc_fd) }
+    if tls_ctx != 0 { hostd_transport.NetNative.tls_ctx_free(tls_ctx) }
+    if db is .Some(d) { d.clean_shutdown() }
+    lease.release()
+}
+
+pub fn cleanup_serve_ctx(
+    listen_fd: i64,
+    ipc_fd: i64,
+    tls_ctx: i64,
+    move ctx: hostd_http_v3.ServerContext,
+    move shutdown: std.sync.Shared<std.sync.Mutex<bool>>
+) needs { std.sys.Fs, hostd_core.FsNative, hostdb.Sqlite, hostd_transport.NetNative } {
+    if listen_fd >= 0 { hostd_transport.NetNative.tcp_close(listen_fd) }
+    if ipc_fd >= 0 { hostd_transport.NetNative.tcp_close(ipc_fd) }
+    if tls_ctx != 0 { hostd_transport.NetNative.tls_ctx_free(tls_ctx) }
+    ctx.managed_ssh.with_mutex { mut m => m.clean_shutdown() }
+    ctx.forwards.with_mutex { mut f => f.shutdown() }
+    ctx.listeners.with_mutex { mut l => l.close_all() }
+    ctx.uploads.with_mutex { mut u => u.dispose_all() }
+    ctx.devices.with_mutex { mut d => d.shutdown() }
+    hostd_http_v3.ServerContext.release(move ctx)
+    std.sync.Shared.release_mutex(move shutdown)
+}
+
+pub fn cleanup_body(
+    listen_fd: i64,
+    ipc_fd: i64,
+    tls_ctx: i64,
+    move auth_shared: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>,
+    move db_shared: std.sync.Shared<std.sync.Mutex<hostd_db.EmbeddedDb>>,
+    move bus_shared: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>,
+    move settings_shared: std.sync.Shared<std.sync.Mutex<hostd_db.SettingsAuthority>>,
+    move shutdown: std.sync.Shared<std.sync.Mutex<bool>>,
+    move ctrl_opt: Option<hostd_managed_ssh.HostControlHandle>
+) needs { hostd_transport.NetNative } {
+    if listen_fd >= 0 { hostd_transport.NetNative.tcp_close(listen_fd) }
+    if ipc_fd >= 0 { hostd_transport.NetNative.tcp_close(ipc_fd) }
+    if tls_ctx != 0 { hostd_transport.NetNative.tls_ctx_free(tls_ctx) }
+    match move ctrl_opt { .Some(ch) => hostd_managed_ssh.HostControlHandle.release(move ch), .None => () }
+    std.sync.Shared.release_mutex(move auth_shared)
+    std.sync.Shared.release_mutex(move db_shared)
+    std.sync.Shared.release_mutex(move bus_shared)
+    std.sync.Shared.release_mutex(move settings_shared)
+    std.sync.Shared.release_mutex(move shutdown)
+}
+
+pub struct ServeCtxInputs {
+    pub opts: hostd_core.ServeOptions
+    pub root: str
+    pub owner_gen: str
+    pub host_root_id: str
+    pub fencing_epoch: u64
+    pub schema_ver: i64
+    pub now_ms: u64
+    pub tls_enabled: bool
+    pub bound_port: i32
+    pub endpoint: str
+    pub ws_base: str
+    pub hook_secret: Option<str>
+    pub identity: hostd_core.RemoteIdentity
+    pub web_opt: Option<hostd_media.StaticWeb>
+    pub relay_hop: str
+    pub relay_binding: Option<hostd_transport.RelayBinding>
+    pub secret_storage_key: Option<str>
+}
+
+pub fn build_server_context(
+    move inp: ServeCtxInputs,
+    move auth_shared: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>,
+    move db_shared: std.sync.Shared<std.sync.Mutex<hostd_db.EmbeddedDb>>,
+    move bus_shared: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>,
+    move settings_shared: std.sync.Shared<std.sync.Mutex<hostd_db.SettingsAuthority>>,
+    move shutdown: std.sync.Shared<std.sync.Mutex<bool>>
+) -> hostd_http_v3.ServerContext needs { std.sys.Env, oscrypto.Native } {
+    hostd_http_v3.ServerContext {
+        root: inp.root.clone(),
+        owner_generation: inp.owner_gen.clone(),
+        started_ms: inp.now_ms,
+        schema_version: inp.schema_ver,
+        tls_enabled: inp.tls_enabled,
+        host_mode: inp.opts.host_mode.clone(),
+        app_version: inp.opts.build_version.clone() ?? hostd_core.HELPER_VERSION,
+        http_base_url: inp.endpoint.clone(),
+        ws_base_url: "${inp.ws_base}/ws",
+        hook_secret: inp.hook_secret,
+        helpers_json: "{}",
+        desktop_id: inp.identity.desktop_id.clone(),
+        label: inp.identity.label.clone(),
+        host_root_id: inp.host_root_id.clone(),
+        fencing_epoch: inp.fencing_epoch,
+        web: inp.web_opt,
+        relay_hop: .Some(inp.relay_hop),
+        relay_binding: inp.relay_binding,
+        secret_storage_key: inp.secret_storage_key,
+        requests_total: std.sync.Shared.new_mutex<u64>(0),
+        ws_active: std.sync.Shared.new_mutex<u64>(0),
+        shutdown,
+        oauth_rate: std.sync.Shared.new_mutex([]),
+        auth: auth_shared,
+        bus: bus_shared,
+        db: db_shared,
+        settings: settings_shared,
+        uploads: std.sync.Shared.new_mutex(hostd_media.UploadManager.new()),
+        file_media: std.sync.Shared.new_mutex(hostd_media.FileMediaManager.new()),
+        image_tickets: std.sync.Shared.new_mutex(hostd_media.ImageTicketStore.new()),
+        image_store: std.sync.Shared.new_mutex(hostd_media.ImagePreviewVariantStore.new()),
+        local_images: std.sync.Shared.new_mutex(hostd_media.LocalImageStore.new()),
+        listeners: std.sync.Shared.new_mutex(hostd_media.ListenerManager.new()),
+        devices: std.sync.Shared.new_mutex(hostd_device_workspace.WorkspaceState.with_env(hostd_device_workspace.DeviceToolEnv.capture())),
+        forwards: std.sync.Shared.new_mutex(hostd_environment_proxy.ForwardRegistryState.new(inp.bound_port.to_u16())),
+        env_media: std.sync.Shared.new_mutex(hostd_environment_proxy.EnvMediaGrants.new()),
+        cross_host_relay: std.sync.Shared.new_mutex(hostd_ws.CrossHostReadRelay.new()),
+        managed_ssh: std.sync.Shared.new_mutex(hostd_managed_ssh.ManagedSshService.new()),
+        removals: std.sync.Shared.new_mutex(hostd_repositories.RemovalsState.new()),
+        unsaved_settlements: std.sync.Shared.new_mutex(hostd_db.UnsavedSettlements.new()),
+    }
+}

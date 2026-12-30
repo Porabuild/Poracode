@@ -1,0 +1,284 @@
+namespace hostd_admin
+
+pub fn is_readonly_admin_action(action: str) -> bool {
+    match action {
+        "clients-list" | "pairings-list" | "providers-list" | "providers-inventory" |
+        "providers-catalog" | "providers-drivers" | "providers-check-add" |
+        "providers-prepare-configuration" | "auth-methods" | "auth-accounts" |
+        "auth-read" | "auth-write" | "plugins-list" | "mcp-list" | "mcp-inspect" |
+        "mcp-check-add" | "mcp-prepare-configuration" | "mcp-auth-status" |
+        "plugin-accounts-list" | "catalogs-list" | "catalogs-inspect" |
+        "package-inspect" | "projects-list" | "projects-inspect" |
+        "sessions-list" | "sessions-inspect" | "sessions-export-read" |
+        "sessions-export-cancel" | "run-options" | "run-read" | "run-cancel" |
+        "run-request-read" => true,
+        _ => false,
+    }
+}
+
+pub fn is_readonly_admin_command(command: hostdb.J) -> bool {
+    let action = command.str_at("action") ?? ""
+    if is_readonly_admin_action(action) { return true }
+    if action == "custom-providers" {
+        if command.get("command") is .Some(inner) && inner.is_object() {
+            let sub = inner.str_at("action") ?? ""
+            return sub == "list" || sub == "inspect" || sub == "check-add"
+        }
+    }
+    false
+}
+
+pub fn is_action_valid_for_version(version: u64, action: str) -> bool {
+    match version {
+        1 => match action {
+            "providers-list" | "providers-catalog" | "providers-install" | "providers-add" |
+            "providers-configure" | "auth-methods" | "auth-login" | "auth-logout" |
+            "auth-read" | "auth-write" | "auth-close" | "clients-list" | "clients-revoke" |
+            "pairings-list" | "pairings-revoke" => true,
+            _ => false,
+        },
+        2 => is_action_valid_for_version(1, action) || match action {
+            "auth-accounts" | "providers-remove" | "providers-unset-environment" |
+            "pairings-create" => true,
+            _ => false,
+        },
+        3 => action == "providers-prepare-configuration" || action == "providers-configure-checked",
+        4 => action == "plugins-list" || action == "plugins-refresh" || action == "mcp-list" || action == "mcp-inspect",
+        5 => action == "providers-drivers" || action == "providers-check-add",
+        6 => action == "mcp-set-enabled" || action == "mcp-remove",
+        7 => action == "mcp-add" || action == "mcp-prepare-configuration" || action == "mcp-configure-checked",
+        8 => action == "sessions-list" || action == "sessions-inspect" || action == "sessions-stop",
+        9 => action == "mcp-check-add",
+        10 => action == "plugin-accounts-list" || action == "plugin-account-select" || action == "plugin-account-logout" || action == "mcp-auth-status" || action == "mcp-auth-logout",
+        11 => action == "mcp-auth-start" || action == "mcp-auth-wait" || action == "plugin-account-start" || action == "plugin-account-wait" || action == "integration-auth-cancel",
+        12 => action == "catalogs-list" || action == "catalogs-add" || action == "catalogs-inspect" || action == "catalogs-refresh" || action == "catalogs-remove" || action == "package-inspect" || action == "package-install" || action == "package-update" || action == "package-remove" || action == "plugin-enabled",
+        13 => action == "sessions-export-start" || action == "sessions-export-read" || action == "sessions-export-cancel",
+        14 => action == "projects-list" || action == "projects-add" || action == "projects-inspect",
+        15 => action == "run-options" || action == "run-prepare" || action == "run-start" || action == "run-read" || action == "run-cancel",
+        16 => action == "custom-providers",
+        17 => action == "providers-inventory",
+        18 => action == "sessions-update",
+        19 => action == "run-resume-prepare",
+        20 => action == "run-directory-prepare" || action == "run-directory-options",
+        21 => action == "run-files-prepare" || action == "run-resume-files-prepare" || action == "run-directory-files-prepare",
+        22 | 23 => action == "run-interactive-prepare" || action == "run-request-read" || action == "run-request-respond",
+        24 => action == "run-tool-events-prepare",
+        25 => action == "run-repositories" || action == "run-repositories-prepare",
+        _ => false,
+    }
+}
+
+pub fn parse_and_validate_admin_request(payload: hostdb.J) -> Result<(u64, hostdb.J), str> {
+    if !payload.is_object() { return .Err("Admin payload must be an object.") }
+    for key in payload.keys() {
+        if key != "adminVersion" && key != "command" {
+            return .Err("Unsupported admin request key '$key'.")
+        }
+    }
+    let .Some(version) = payload.unsigned_at("adminVersion") else {
+        return .Err("Missing or invalid adminVersion.")
+    }
+    if version < HOST_ADMIN_MIN_VERSION || version > HOST_ADMIN_MAX_VERSION {
+        return .Err("Unsupported adminVersion $version.")
+    }
+    let .Some(cmd_view) = payload.get("command") else {
+        return .Err("Admin payload missing command object.")
+    }
+    if !cmd_view.is_object() { return .Err("Admin payload missing command object.") }
+    let command = cmd_view.to_owned()
+    let .Some(action) = command.str_at("action") else {
+        return .Err("Admin command missing action.")
+    }
+    if !is_action_valid_for_version(version, action) {
+        return .Err("Action '$action' is not valid under adminVersion $version.")
+    }
+    .Ok((version, command))
+}
+
+priv fn is_ws_byte(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+priv fn is_token_char(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 46 || b == 95 || b == 45
+}
+
+priv fn is_key_mat_char(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57)
+        || b == 43 || b == 47 || b == 95 || b == 61 || b == 45
+}
+
+priv fn match_ci(s: str, pos: u64, lit: str) -> bool {
+    if pos + lit.len() > s.len() { return false }
+    std.text.eq_ignore_ascii_case(s[pos..pos + lit.len()].clone(), lit)
+}
+
+priv fn scrub_prefix_nonws(s: str, prefix: str, keep_prefix: bool) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        if match_ci(s, i, prefix) {
+            let start = i + prefix.len()
+            let j = start
+            if !keep_prefix {
+                while j < s.len() && !is_ws_byte(s.byte(j)) { j += 1 }
+                if j > start {
+                    out.push_str(prefix)
+                    out.push_str("[redacted]")
+                    i = j
+                    continue
+                }
+            } else {
+                while j < s.len() && is_ws_byte(s.byte(j)) { j += 1 }
+                if j > start {
+                    let k = j
+                    while k < s.len() && !is_ws_byte(s.byte(k)) { k += 1 }
+                    if k > j {
+                        out.push_str(s[i..j].clone())
+                        out.push_str("[redacted]")
+                        i = k
+                        continue
+                    }
+                }
+            }
+        }
+        out.push_byte(s.byte(i))
+        i += 1
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn scrub_auth_header(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        if match_ci(s, i, "authorization") {
+            let sep = i + 13
+            while sep < s.len() && sep - (i + 13) < 6 {
+                let b = s.byte(sep)
+                if b == 34 || b == 39 || b == 61 || b == 58 || is_ws_byte(b) { sep += 1 } else { break }
+            }
+            if sep > i + 13 {
+                let end = sep
+                while end < s.len() && is_token_char(s.byte(end)) { end += 1 }
+                if end - sep >= 16 {
+                    out.push_str(s[i..sep].clone())
+                    out.push_str("[redacted]")
+                    i = end
+                    continue
+                }
+            }
+        }
+        out.push_byte(s.byte(i))
+        i += 1
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn scrub_kv_secret(s: str, key: str, eq_only: bool) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        if match_ci(s, i, key) {
+            let sep = i + key.len()
+            if eq_only {
+                if sep < s.len() && s.byte(sep) == 61 {
+                    let k = sep + 1
+                    while k < s.len() {
+                        let b = s.byte(k)
+                        if is_ws_byte(b) || b == 38 || b == 44 || b == 59 || b == 34 || b == 39 { break }
+                        k += 1
+                    }
+                    if k > sep + 1 {
+                        out.push_str(s[i..sep + 1].clone())
+                        out.push_str("[redacted]")
+                        i = k
+                        continue
+                    }
+                }
+            } else {
+                while sep < s.len() {
+                    let b = s.byte(sep)
+                    if b == 61 || b == 34 || b == 58 || is_ws_byte(b) { sep += 1 } else { break }
+                }
+                if sep > i + key.len() {
+                    let k = sep
+                    while k < s.len() && !is_ws_byte(s.byte(k)) { k += 1 }
+                    if k > sep {
+                        out.push_str(s[i..sep].clone())
+                        out.push_str("[redacted]")
+                        i = k
+                        continue
+                    }
+                }
+            }
+        }
+        out.push_byte(s.byte(i))
+        i += 1
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn scrub_long_runs(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        if is_key_mat_char(s.byte(i)) {
+            let j = i
+            while j < s.len() && is_key_mat_char(s.byte(j)) { j += 1 }
+            if j - i >= 43 { out.push_str("[redacted]") } else { out.push_str(s[i..j].clone()) }
+            i = j
+        } else {
+            out.push_byte(s.byte(i))
+            i += 1
+        }
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+pub fn redact_diagnostic_line(input: str) -> str {
+    let line = std.text.replace(std.text.replace(input, "\r", " "), "\n", " ")
+    line = scrub_prefix_nonws(line, "poracode://", false)
+    line = scrub_auth_header(line)
+    line = scrub_prefix_nonws(line, "bearer", true)
+    line = scrub_kv_secret(line, "PORACODE_SECRET_STORAGE_KEY", false)
+    line = scrub_kv_secret(line, "token", true)
+    line = scrub_kv_secret(line, "key", true)
+    line = scrub_kv_secret(line, "secret", true)
+    line = scrub_long_runs(line)
+    line.trim()
+}
+
+priv fn take_chars(s: str, max_chars: u64) -> str {
+    let count: u64 = 0
+    let i: u64 = 0
+    while i < s.len() && count < max_chars {
+        let b = s.byte(i)
+        let step: u64 = if b < 128 { 1 } else if (b & 224) == 192 { 2 } else if (b & 240) == 224 { 3 } else { 4 }
+        i = std.num.min(i + step, s.len())
+        count += 1
+    }
+    s[0..i].clone()
+}
+
+pub fn admin_error_result(admin_version: u64, message: str) -> hostdb.J {
+    let redacted = redact_diagnostic_line(message)
+    let text = if redacted.is_empty() { ADMIN_FALLBACK_ERR } else { take_chars(redacted, 2000) }
+    let outcome = hostdb.J.object()
+    outcome.set("ok", .Bool(false))
+    outcome.set_text("error", text)
+    let out = hostdb.J.object()
+    out.set("adminVersion", .Int(admin_version.to_i64()))
+    out.set("outcome", move outcome)
+    out
+}
+
+pub fn admin_ok_result(admin_version: u64, move data: hostdb.J) -> hostdb.J {
+    let outcome = hostdb.J.object()
+    outcome.set("ok", .Bool(true))
+    outcome.set("data", move data)
+    let out = hostdb.J.object()
+    out.set("adminVersion", .Int(admin_version.to_i64()))
+    out.set("outcome", move outcome)
+    out
+}

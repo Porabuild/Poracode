@@ -50,7 +50,7 @@ priv fn read_ctrl_http(conn: hostd_transport.Conn) -> Option<(str, str, Vec<(str
         }
         headers.push((key, val))
     }
-    if content_len > HOST_CONTROL_MAX_REQUEST_BYTES { return .None }
+    if content_len > HOST_ADMIN_MAX_REQUEST_BYTES { return .None }
     let body = Vec.with_capacity<u8>(content_len)
     for i in head_end..buf.len() {
         if body.len() < content_len { body.push(buf.byte(i)) }
@@ -108,7 +108,7 @@ priv fn build_describe_json(cfg: HostControlConfig, st: HostControlState) -> hos
     out
 }
 
-priv fn valid_control_envelope(doc: hostdb.J) -> Option<(str, str, str, hostdb.J)> {
+priv fn valid_control_envelope(doc: hostdb.J, body_len: u64) -> Option<(str, str, str, hostdb.J)> {
     if !doc.is_object() { return .None }
     for k in doc.keys() {
         let ok = match k {
@@ -122,6 +122,7 @@ priv fn valid_control_envelope(doc: hostdb.J) -> Option<(str, str, str, hostdb.J
     let owner_gen = doc.owned_at("ownerGeneration")?
     if !valid_uuid_str(req_id) || !valid_uuid_str(owner_gen) { return .None }
     let op = doc.owned_at("operation")?
+    if op != "admin" && body_len > HOST_CONTROL_MAX_REQUEST_BYTES { return .None }
     let payload = doc.copy_at("payload")
     if !payload.is_object() { return .None }
     match op {
@@ -142,6 +143,9 @@ priv fn valid_control_envelope(doc: hostdb.J) -> Option<(str, str, str, hostdb.J
             let ev = payload.owned_at("expectedVersion")?
             let es = payload.owned_at("expectedEntrypointSha256")?
             if ev.is_empty() || ev.len() > 128 || !valid_lower_hex_sha256(es) { return .None }
+        },
+        "admin" => {
+            if hostd_admin.parse_and_validate_admin_request(payload).is_err() { return .None }
         },
         _ => return .None
     }

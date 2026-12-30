@@ -1,0 +1,152 @@
+namespace hostd_admin
+
+priv fn summarize_session_row(row: hostdb.J) -> hostdb.J {
+    let out = hostdb.J.object()
+    for fk in ["id", "projectId", "title", "agentKind", "presentationMode", "createdAt", "updatedAt"] {
+        out.set(fk, row.copy_at(fk))
+    }
+    out.set("storedStatus", row.copy_at("status"))
+    out.set("archived", .Bool(row.bool_at("archived") == .Some(true)))
+    out.set("done", .Bool(row.bool_at("done") == .Some(true)))
+    out
+}
+
+pub fn handle_sessions_list(mut db: hostd_db.EmbeddedDb, command: hostdb.J) -> Result<hostdb.J, str>
+    needs { hostdb.Engine } {
+    let limit = command.unsigned_at("limit") ?? 50
+    if limit < 1 || limit > 100 { return .Err("Session list limit must be between 1 and 100.") }
+    let query = hostdb.J.object()
+    query.set("limit", .Int(limit.to_i64()))
+    if opt_str(command, "cursor") is .Some(c) { query.set_text("cursor", c) } else { query.set("cursor", .Null) }
+    if opt_str(command, "projectId") is .Some(pid) { query.set_text("projectId", pid) } else { query.set("projectId", .Null) }
+    let params = hostdb.J.object()
+    params.set("query", move query)
+    let page = match db.exec_op_code("read_threads_page", move params) {
+        .Ok(v) => v,
+        .Err((_, msg)) => return .Err(msg),
+    }
+    let sessions = hostdb.J.array()
+    let rows_node = if page.array_at("threads") is .Some(t) { t } else { page.array_at("rows") ?? [] }
+    for row in rows_node { sessions.push(summarize_session_row(row)) }
+    let out = hostdb.J.object()
+    out.set("formatVersion", .Int(HOST_ADMIN_SESSION_FORMAT_VERSION.to_i64()))
+    out.set_text("scope", "persisted-profile")
+    out.set("sessions", move sessions)
+    out.set("nextCursor", page.copy_at("nextCursor"))
+    .Ok(out)
+}
+
+pub fn handle_sessions_inspect(mut db: hostd_db.EmbeddedDb, command: hostdb.J) -> Result<hostdb.J, str>
+    needs { hostdb.Engine } {
+    let tid = req_nonempty_str(command, "threadId", 200)?
+    let p = hostdb.J.object()
+    p.set_text("id", tid)
+    let raw = match db.exec_op_code("read_thread", move p) {
+        .Ok(v) => v,
+        .Err((_, msg)) => return .Err(msg),
+    }
+    if raw.is_null() { return .Err("Persisted session not found in this profile. Run sessions list.") }
+    let out = hostdb.J.object()
+    out.set("formatVersion", .Int(HOST_ADMIN_SESSION_FORMAT_VERSION.to_i64()))
+    out.set_text("scope", "persisted-profile")
+    out.set("session", summarize_session_row(raw))
+    .Ok(out)
+}
+
+pub fn handle_sessions_stop(mut db: hostd_db.EmbeddedDb, command: hostdb.J) -> Result<hostdb.J, str>
+    needs { hostdb.Engine } {
+    let tid = req_nonempty_str(command, "threadId", 200)?
+    let p = hostdb.J.object()
+    p.set_text("id", tid)
+    let raw = match db.exec_op_code("read_thread", move p) {
+        .Ok(v) => v,
+        .Err((_, msg)) => return .Err(msg),
+    }
+    if raw.is_null() { return .Err("Persisted session not found in this profile. Run sessions list.") }
+    .Err(supervisor_unavailable("closeThreadConfirmed"))
+}
+
+pub fn handle_sessions_update(
+    mut db: hostd_db.EmbeddedDb,
+    mut bus: hostd_transport.EventBusData,
+    command: hostdb.J,
+    now_ms: u64
+) -> Result<hostdb.J, str> needs { hostdb.Engine } {
+    let tid = req_nonempty_str(command, "threadId", 200)?
+    let .Some(change_view) = command.get("change") else { return .Err("Missing change object.") }
+    if !change_view.is_object() { return .Err("change must be an object.") }
+    let change = change_view.to_owned()
+    let kind = change.owned_at("kind") ?? ""
+    if kind != "rename" && kind != "unarchive" && kind != "reopen" && kind != "archive" && kind != "done" {
+        return .Err("Unsupported session change kind '$kind'.")
+    }
+    if kind == "rename" {
+        let _ = req_nonempty_str(change, "title", 500)?
+    }
+    let chk_s = hostdb.J.object(); chk_s.set_text("id", tid)
+    let saved = match db.exec_op_code("read_saved_session", move chk_s) {
+        .Ok(v) => v,
+        .Err((_, msg)) => return .Err(msg),
+    }
+    if saved.is_null() {
+        return .Err("Persisted session not found in this profile. Run sessions list.")
+    }
+    if saved.bool_at("unsupported") == .Some(true) {
+        return .Err("Persisted session uses an unsupported record format.")
+    }
+    let owner = saved.copy_at("owner")
+    let p = hostdb.J.object(); p.set_text("id", tid)
+    let existing = match db.exec_op_code("read_thread", move p) {
+        .Ok(v) => v,
+        .Err((_, msg)) => return .Err(msg),
+    }
+    if existing.is_null() { return .Err("Persisted session not found in this profile. Run sessions list.") }
+    if (existing.get("remoteServerId") is .Some(rs) && !rs.is_null()) || (existing.get("remoteId") is .Some(ri) && !ri.is_null()) {
+        return .Err("Select the session on its owning host. No remote session was changed.")
+    }
+    // archive and done require confirmed runtime retirement before metadata update.
+    if kind == "archive" || kind == "done" {
+        return .Err(supervisor_unavailable("closeThreadConfirmed"))
+    }
+    let edit_ch = hostdb.J.object()
+    if kind == "rename" {
+        edit_ch.set_text("kind", "rename")
+        edit_ch.set_text("title", req_nonempty_str(change, "title", 500)?)
+    } else if kind == "unarchive" {
+        edit_ch.set_text("kind", "unarchive")
+    } else {
+        edit_ch.set_text("kind", "set-done")
+        edit_ch.set("done", .Bool(false))
+    }
+    let changes = hostdb.J.array(); changes.push(move edit_ch)
+    let params = hostdb.J.object()
+    params.set_text("threadId", tid)
+    params.set("changes", move changes)
+    params.set_text("now", hostd_core.now_iso(now_ms))
+    params.set("expectedOwner", move owner)
+    let edited_raw = match db.exec_op_code("catalog_thread_edit", move params) {
+        .Ok(v) => v,
+        .Err((_, msg)) => return .Err(msg),
+    }
+    if edited_raw.is_null() {
+        return .Err("Persisted session changed concurrently; inspect and retry.")
+    }
+    let _ = bus.publish("remote-threads-changed", "{\"type\":\"remote-threads-changed\",\"threadIds\":[${hostd_core.json_escape(tid)}]}")
+    let updated = if edited_raw.is_object() {
+        edited_raw
+    } else {
+        let r2 = hostdb.J.object(); r2.set_text("id", tid)
+        match db.exec_op_code("read_thread", move r2) {
+            .Ok(v) => v,
+            .Err((_, msg)) => return .Err(msg),
+        }
+    }
+    if updated.is_null() { return .Err("Persisted session not found after update.") }
+    let out = hostdb.J.object()
+    out.set("formatVersion", .Int(HOST_ADMIN_SESSION_FORMAT_VERSION.to_i64()))
+    out.set_text("scope", "persisted-profile")
+    out.set("change", move change)
+    out.set("session", summarize_session_row(updated))
+    out.set_text("runtime", "unchanged")
+    .Ok(out)
+}

@@ -13334,9 +13334,10 @@
       "subsystem": "host_admin",
       "source": "native/hostd/src/host_admin/envelope.rs:249",
       "name": "credential_shapes_are_masked_and_prose_is_kept",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "mutation_verified",
+      "mappedTest": "blood-helpers/hostd/host_admin/host_admin_tests.blood::redact_diagnostic_line masks all credential shapes and preserves prose",
+      "mutationVerified": true,
+      "evidence": "M2_admin_redact_key_mat killed"
     },
     {
       "id": "test:unit:src/host_admin/export.rs:an_export_larger_than_the_buffer_waits_for_its_reader",
@@ -13604,9 +13605,10 @@
       "subsystem": "host_admin",
       "source": "native/hostd/src/host_admin/tests.rs:361",
       "name": "enforces_version_gate_and_readonly_classification",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/host_admin/host_admin_tests.blood::adminVersion matrix is strictly non-cumulative and readonly matches Rust + blood-helpers/hostd/scripts/diff_phase2d2b.py::exercise",
+      "mutationVerified": true,
+      "evidence": "M1_admin_v25_noncumulative killed; diff_phase2d2b.py OK"
     },
     {
       "id": "test:unit:src/host_admin/tests.rs:clients_and_pairings_crud_roundtrip",
@@ -13614,9 +13616,10 @@
       "subsystem": "host_admin",
       "source": "native/hostd/src/host_admin/tests.rs:394",
       "name": "clients_and_pairings_crud_roundtrip",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "diff_phase2d2b.py passed; pending dedicated mutant kill"
     },
     {
       "id": "test:unit:src/host_admin/tests.rs:projects_and_sessions_and_export_lifecycle",
@@ -13624,9 +13627,10 @@
       "subsystem": "host_admin",
       "source": "native/hostd/src/host_admin/tests.rs:443",
       "name": "projects_and_sessions_and_export_lifecycle",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "diff_phase2d2b.py passed; pending dedicated mutant kill"
     },
     {
       "id": "test:unit:src/host_admin/tests.rs:providers_profiles_custom_acp_and_mcp_and_catalogs",
@@ -13634,9 +13638,10 @@
       "subsystem": "host_admin",
       "source": "native/hostd/src/host_admin/tests.rs:597",
       "name": "providers_profiles_custom_acp_and_mcp_and_catalogs",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "M3_mcp_reserved_name and M4_custom_acp_auth_reset killed; diff_phase2d2b.py passed (catalogs/full matrix pending dedicated kills)"
     },
     {
       "id": "test:unit:src/host_admin/tests.rs:catalog_sources_are_validated_before_the_supervisor",
@@ -39804,9 +39809,10 @@
       "subsystem": "settings_authority",
       "source": "native/hostd/src/settings_authority/tests.rs:238",
       "name": "telemetry_consent_privacy_write_protection",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "mutation_verified",
+      "mappedTest": "blood-helpers/hostd/db/db_tests.blood::SettingsAuthority migrates legacy SQLite settings and enforces privacy guard",
+      "mutationVerified": true,
+      "evidence": "M5_settings_privacy_guard killed"
     },
     {
       "id": "test:unit:src/settings_authority/tests.rs:transaction_notifies_commit_listeners_only_after_success",

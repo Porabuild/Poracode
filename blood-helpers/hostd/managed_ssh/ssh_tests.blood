@@ -131,7 +131,7 @@ test "parse_ssh_config_hosts ignores comments wildcards negations and sorts uniq
 }
 
 test "host control server HMAC proofs, lifecycle, pairing, admission, and shutdown" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_transport.NetNative, std.tasks.PoolTasks } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, oscrypto.Native, oscrypto.Digests, hostd_core.CryptoNative, hostd_core.SignalNative, hostd_core.FsNative, hostd_transport.NetNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, std.tasks.PoolTasks } {
         let tmp = std.r#test.TempDir.with_prefix("hostd-ssh-ctrl-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.path.join(tmp.path(), "profile.host-v1")
@@ -151,9 +151,16 @@ test "host control server HMAC proofs, lifecycle, pairing, admission, and shutdo
             staging: true,
             build: HostBuildIdentity { version: "2.0.0", source_revision: .Some("deadbeef"), entrypoint_sha256: .Some(sha_good.clone()), root: root.clone() },
         }
-        let .Ok(handle) = start_host_control(move cfg) else { assert false }
+        let opened_db = hostd_db.EmbeddedDb.open(std.path.join(root, "state.sqlite"))?
+        let .Ok(handle) = start_host_control(move cfg) else { opened_db.clean_shutdown(); assert false; return }
         let disc_path = handle.discovery_path.clone()
         let auth = std.sync.Shared.new_mutex(hostd_transport.AuthStoreData.new(root))
+        let db = std.sync.Shared.new_mutex(opened_db)
+        let bus = std.sync.Shared.new_mutex(hostd_transport.EventBusData.new())
+        let settings = std.sync.Shared.new_mutex(hostd_db.SettingsAuthority.new(root))
+        let .Ok(admin) = hostd_admin.HostAdminService.new(
+            root, .None, .None, false, auth.share(), db.share(), bus.share(), settings.share()
+        ) else { assert false }
         let shutdown = std.sync.Shared.new_mutex<bool>(false)
 
         // Request MAC verification rejects stale or tampered proof.
@@ -170,11 +177,13 @@ test "host control server HMAC proofs, lifecycle, pairing, admission, and shutdo
             let srv = fork {
                 let h = handle.share()
                 let a = auth.share()
+                let ad = admin.share()
                 let s = shutdown.share()
                 defer HostControlHandle.release(move h)
                 defer std.sync.Shared.release_mutex(move a)
+                defer hostd_admin.HostAdminService.release(move ad)
                 defer std.sync.Shared.release_mutex(move s)
-                serve_control_loop(h, a, s)
+                serve_control_loop(h, a, ad, s)
             }
             let sibling = std.path.join(tmp.path(), "profile")
             assert run_host_stop_generation(root, wrong_gen) is .Err(_)
@@ -213,6 +222,11 @@ test "host control server HMAC proofs, lifecycle, pairing, admission, and shutdo
             std.tasks.Task.join_ok(move srv)
         }
         stop_host_control(move handle)
+        hostd_admin.HostAdminService.release(move admin)
+        db.with_mutex { mut d => d.clean_shutdown() }
+        std.sync.Shared.release_mutex(move settings)
+        std.sync.Shared.release_mutex(move bus)
+        std.sync.Shared.release_mutex(move db)
         std.sync.Shared.release_mutex(move auth)
         std.sync.Shared.release_mutex(move shutdown)
         assert hostd_core.lstat_info(disc_path) is .Ok(.None)
@@ -300,7 +314,7 @@ test "ssh probe exit codes, pick port, owner status IPv6, and transport dispatch
 }
 
 test "non-staging host control starts in starting state and rejects concurrent duplicate requestId" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_transport.NetNative } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, oscrypto.Native, oscrypto.Digests, hostd_core.CryptoNative, hostd_core.SignalNative, hostd_core.FsNative, hostd_transport.NetNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
         let tmp = std.r#test.TempDir.with_prefix("hostd-ssh-start-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.path.join(tmp.path(), "profile.host-v1")
@@ -315,18 +329,30 @@ test "non-staging host control starts in starting state and rejects concurrent d
             staging: false,
             build: HostBuildIdentity { version: "2.0.0", root: root.clone() },
         }
-        let .Ok(handle) = start_host_control(move cfg) else { assert false }
+        let opened_db = hostd_db.EmbeddedDb.open(std.path.join(root, "state.sqlite"))?
+        let .Ok(handle) = start_host_control(move cfg) else { opened_db.clean_shutdown(); assert false; return }
         let auth = std.sync.Shared.new_mutex(hostd_transport.AuthStoreData.new(root))
+        let db = std.sync.Shared.new_mutex(opened_db)
+        let bus = std.sync.Shared.new_mutex(hostd_transport.EventBusData.new())
+        let settings = std.sync.Shared.new_mutex(hostd_db.SettingsAuthority.new(root))
+        let .Ok(admin) = hostd_admin.HostAdminService.new(
+            root, .None, .None, false, auth.share(), db.share(), bus.share(), settings.share()
+        ) else { assert false }
         defer {
             stop_host_control(move handle)
+            hostd_admin.HostAdminService.release(move admin)
+            db.with_mutex { mut d => d.clean_shutdown() }
+            std.sync.Shared.release_mutex(move settings)
+            std.sync.Shared.release_mutex(move bus)
+            std.sync.Shared.release_mutex(move db)
             std.sync.Shared.release_mutex(move auth)
         }
         assert handle.state.with_mutex { mut st => st.state == "starting" }
-        let (not_ready, _) = dispatch_control_op(handle, auth, "44444444-4444-4444-8444-444444444444", "issue-pairing", hostdb.J.object(), 1000)
+        let (not_ready, _) = dispatch_control_op(handle, auth, admin, "44444444-4444-4444-8444-444444444444", "issue-pairing", hostdb.J.object(), 1000)
         assert not_ready.contains("not-ready")
         let dup_id = "55555555-5555-4555-8555-555555555555"
         handle.state.with_mutex { mut st => { st.pending_ids.insert(dup_id.clone()) } }
-        let (dup_reply, _) = dispatch_control_op(handle, auth, dup_id, "issue-pairing", hostdb.J.object(), 1000)
+        let (dup_reply, _) = dispatch_control_op(handle, auth, admin, dup_id, "issue-pairing", hostdb.J.object(), 1000)
         assert dup_reply.contains("invalid-request")
     }
 }

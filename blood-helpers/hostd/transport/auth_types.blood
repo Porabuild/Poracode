@@ -92,7 +92,7 @@ pub struct AuthStoreData {
     pub tickets: Vec<WsTicket> = []
     pub env_ws_tickets: Vec<EnvWsTicket> = []
     pub revoked_session_ids: Vec<str> = []
-    pub raw_pairing_credentials: str = "[]"
+    pub extra_pairing_credentials: Vec<str> = []
 }
 
 pub fn sha256_hex_opt(input: str) -> Option<str> needs { oscrypto.Native } {

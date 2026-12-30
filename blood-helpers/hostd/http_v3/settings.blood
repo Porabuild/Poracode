@@ -104,16 +104,16 @@ priv fn parse_nonneg_version(obj: hostdb.J, key: str) -> Result<Option<i64>, ()>
 }
 
 priv fn handle_settings(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { hostdb.Engine, oscrypto.Native } {
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
     if req.method == "GET" {
         if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
-        let res = ctx.db.with_mutex { mut db => { try db.read_settings_json() } }
+        let res = ctx.settings.with_mutex { mut sa => ctx.db.with_mutex { mut db => sa.read(mut db) } }
         return match res {
             .Ok((raw, ver)) => {
                 let view = filter_settings_view(raw)
                 hostd_transport.json_response(200, "{\"settings\":$view,\"version\":$ver,\"settingsVersion\":$ver}", req.keep_alive)
             },
-            .Err(e) => hostd_transport.error_response(500, "db_error", e.message, req.keep_alive)
+            .Err(msg) => hostd_transport.error_response(500, "db_error", msg, req.keep_alive)
         }
     }
     if req.method == "PUT" || req.method == "POST" {
@@ -155,48 +155,41 @@ priv fn handle_settings(ctx: ServerContext, req: hostd_transport.HttpRequest, no
         if find_forbidden_setting_key(patch) is .Some(bad_key) {
             return hostd_transport.error_response(400, "forbidden_setting_key", "Setting key \"$bad_key\" cannot be changed remotely.", req.keep_alive)
         }
-        let saved: Result<Result<(str, i64), i64>, hostd_db.DbError> = ctx.db.with_mutex { mut db => {
-            match try db.read_settings_json() {
-                .Err(e) => .Err(hostd_db.DbError { message: e.message.clone() }),
-                .Ok((existing_raw, cur)) => {
-                    if expected is .Some(exp) && exp != cur {
-                        .Ok(.Err(cur))
-                    } else {
-                        let merged = hostdb.parse_json(existing_raw) catch { hostdb.Unreadable { .. } => hostdb.J.object() }
-                        if !merged.is_object() { merged = hostdb.J.object() }
-                        for k in patch.keys() {
-                            if hostd_core.is_remote_writable_setting_key(k) {
-                                let next_val = patch.copy_at(k)
-                                if merged.get(k) is .Some(prev_val) {
-                                    if next_val.is_object() {
-                                        preserve_forbidden_setting_keys(prev_val, mut next_val)
-                                    } else if extract_forbidden_subtree(prev_val) is .Some(sub) {
-                                        next_val = sub
-                                    }
+        let saved: Result<(str, i64), hostd_db.SettingsWriteErr> = ctx.settings.with_mutex { mut sa => ctx.db.with_mutex { mut db => {
+            match sa.read(mut db) {
+                .Err(msg) => .Err(.Io(msg)),
+                .Ok((existing_raw, _)) => {
+                    let merged = hostdb.parse_json(existing_raw) catch { hostdb.Unreadable { .. } => hostdb.J.object() }
+                    if !merged.is_object() { merged = hostdb.J.object() }
+                    for k in patch.keys() {
+                        if hostd_core.is_remote_writable_setting_key(k) {
+                            let next_val = patch.copy_at(k)
+                            if merged.get(k) is .Some(prev_val) {
+                                if next_val.is_object() {
+                                    preserve_forbidden_setting_keys(prev_val, mut next_val)
+                                } else if extract_forbidden_subtree(prev_val) is .Some(sub) {
+                                    next_val = sub
                                 }
-                                merged.set(k, move next_val)
                             }
-                        }
-                        let next_raw = merged.serde()
-                        let next_ver = cur + 1
-                        match try db.write_settings_json_atomic(next_raw, next_ver) {
-                            .Ok(_) => .Ok(.Ok((next_raw, next_ver))),
-                            .Err(e) => .Err(hostd_db.DbError { message: e.message.clone() })
+                            merged.set(k, move next_val)
                         }
                     }
+                    sa.write_full(mut db, merged, expected, false)
                 }
             }
-        } }
+        } } }
         return match saved {
-            .Ok(.Ok((next_raw, ver))) => {
+            .Ok((next_raw, ver)) => {
                 let view = filter_settings_view(next_raw)
                 ctx.bus.with_mutex { mut b => {
                     let _ = b.publish("settings-updated", "{\"type\":\"settings-updated\",\"settings\":$view,\"version\":$ver}")
                 } }
                 hostd_transport.json_response(200, "{\"settings\":$view,\"sharedSettings\":$view,\"version\":$ver,\"settingsVersion\":$ver}", req.keep_alive)
             },
-            .Ok(.Err(cur)) => hostd_transport.error_response(409, "settings_conflict", "Settings version conflict; current version is $cur.", req.keep_alive),
-            .Err(e) => hostd_transport.error_response(500, "db_error", e.message, req.keep_alive)
+            .Err(.Conflict(cur)) => hostd_transport.error_response(409, "settings_conflict", "Settings version conflict; current version is $cur.", req.keep_alive),
+            .Err(.PrivacyForbidden) => hostd_transport.error_response(400, "forbidden_setting_key", "Setting key \"privacy\" cannot be changed remotely.", req.keep_alive),
+            .Err(.Invalid(msg)) => hostd_transport.error_response(400, "invalid_request", msg, req.keep_alive),
+            .Err(.Io(msg)) => hostd_transport.error_response(500, "db_error", msg, req.keep_alive),
         }
     }
     hostd_transport.error_response(405, "method_not_allowed", "Method not allowed.", req.keep_alive)

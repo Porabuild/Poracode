@@ -29,7 +29,7 @@ UPSTREAM_TAG_RE = re.compile(r"UPSTREAM\(blood/([a-z0-9-]+)\)")
 
 SHARED_RENDERER_DIRS = {"common", "settings"}
 NON_PROVIDER_FIELD_RE = re.compile(
-    r'(?:unique_)?query_param\("fx"\)|query_param\("cursor"\)|set_text\("cursor"|set\("cursor"|unsigned_at\("cursor"'
+    r'(?:unique_)?query_param\("fx"\)|query_param\("cursor"\)|set_text\("cursor"|set\("cursor"|unsigned_at\("cursor"|command\.get\("cursor"\)|str_at\("cursor"\)|opt_str\(command, "cursor"\)'
 )
 EXTERNAL_SOURCE_RE = re.compile(r"\bsource:\s*\.(Git|Blood)\b")
 

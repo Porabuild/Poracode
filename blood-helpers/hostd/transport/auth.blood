@@ -51,9 +51,27 @@ priv fn AuthStoreData.load_if_present(mut s: AuthStoreData) needs { std.sys.Fs }
             }
         }
     }
-    if root.get("pairingCredentials") is .Some(pc) {
-        if pc.is_array() {
-            s.raw_pairing_credentials = std.text.from_utf8_lossy(pc.raw_bytes())
+    if root.get("pairingCredentials") is .Some(arr) {
+        let it = arr.elems()
+        while it.next(arr) is .Some(item) {
+            let id = if item.get("id") is .Some(v) { v.as_str() ?? "" } else { "" }
+            let th = if item.get("tokenHash") is .Some(v) { v.as_str() ?? "" } else { "" }
+            if id.is_empty() || th.is_empty() {
+                s.extra_pairing_credentials.push(std.text.from_utf8_lossy(item.raw_bytes()))
+                continue
+            }
+            let scopes = read_str_list(item, "scopes")
+            let lbl_raw = if item.get("label") is .Some(v) { v.as_str() ?? "" } else { "" }
+            let label: Option<str> = if lbl_raw.is_empty() { .None } else { .Some(lbl_raw) }
+            s.pairings.push(PairingRecord {
+                id,
+                token_hash: th,
+                scopes,
+                label,
+                expires_at_ms: node_u64(item, "expiresAtMs") ?? 0,
+                ephemeral: node_bool(item, "ephemeral") == .Some(true),
+                session_ttl_ms: node_u64(item, "sessionTtlMs"),
+            })
         }
     }
 }
@@ -138,24 +156,32 @@ pub fn AuthStoreData.persist(s: AuthStoreData) -> Result<(), str>
         let r = s.rotated[i]
         out.push_str("{\"tokenHash\":${hostd_core.json_escape(r.token_hash)},\"sessionId\":${hostd_core.json_escape(r.session_id)},\"expiresAtMs\":${r.expires_at_ms}}")
     }
-    out.push_str("],\"pairingCredentials\":${s.raw_pairing_credentials}}\n")
+    out.push_str("],\"pairingCredentials\":[")
+    let wrote_p = false
+    for p in s.pairings {
+        if p.ephemeral { continue }
+        if wrote_p { out.push_byte(44) }
+        wrote_p = true
+        out.push_str("{\"id\":${hostd_core.json_escape(p.id)},\"tokenHash\":${hostd_core.json_escape(p.token_hash)},\"scopes\":[")
+        for j in 0..p.scopes.len() {
+            if j > 0 { out.push_byte(44) }
+            out.push_str(hostd_core.json_escape(p.scopes[j]))
+        }
+        out.push_str("],\"expiresAtMs\":${p.expires_at_ms}")
+        if p.label is .Some(lb) { out.push_str(",\"label\":${hostd_core.json_escape(lb)}") }
+        if p.session_ttl_ms is .Some(ttl) { out.push_str(",\"sessionTtlMs\":$ttl") }
+        out.push_byte(125)
+    }
+    for extra in s.extra_pairing_credentials {
+        if wrote_p { out.push_byte(44) }
+        wrote_p = true
+        out.push_str(extra)
+    }
+    out.push_str("]}\n")
     hostd_core.replace_private_file(s.path, out) catch {
         std.sys.IoError { .. } => return .Err("failed to persist auth store")
     }
     .Ok(())
-}
-
-pub fn AuthStoreData.mint_pairing(mut s: AuthStoreData, scopes: Vec<str>, label: Option<str>, now_ms: u64, session_ttl_ms: Option<u64>) -> Option<str>
-    needs { oscrypto.Native } {
-    s.prune_expired(now_ms)
-    let token = random_token_opt("pair_")?
-    let th = sha256_hex_opt(token)?
-    let id = oscrypto.uuid()?
-    s.pairings.push(PairingRecord {
-        id, token_hash: th, scopes: scopes.clone(), label: label.clone(),
-        expires_at_ms: now_ms + PAIRING_TTL_MS, session_ttl_ms,
-    })
-    .Some(token)
 }
 
 pub fn AuthStoreData.exchange_pairing_scoped(
@@ -400,26 +426,4 @@ pub fn AuthStoreData.session_expiry_ms(s: AuthStoreData, session_id: str) -> Opt
         if sess.id == session_id { return .Some(sess.expires_at_ms) }
     }
     .None
-}
-
-pub fn AuthStoreData.list_sessions_json(s: AuthStoreData) -> str {
-    let out = std.bytes.Bytes.with_capacity(256)
-    out.push_str("{\"sessions\":[")
-    for i in 0..s.sessions.len() {
-        if i > 0 { out.push_byte(44) }
-        let sess = s.sessions[i]
-        out.push_str("{\"id\":${hostd_core.json_escape(sess.id)},\"scopes\":[")
-        for j in 0..sess.scopes.len() {
-            if j > 0 { out.push_byte(44) }
-            out.push_str(hostd_core.json_escape(sess.scopes[j]))
-        }
-        let connected_str = if sess.last_connected_at_ms.is_some() { "true" } else { "false" }
-        out.push_str("],\"issuedAt\":${hostd_core.json_escape(hostd_core.now_iso(sess.issued_at_ms))},\"expiresAt\":${hostd_core.json_escape(hostd_core.now_iso(sess.expires_at_ms))},\"connected\":$connected_str")
-        if sess.last_connected_at_ms is .Some(t) {
-            out.push_str(",\"lastConnectedAt\":${hostd_core.json_escape(hostd_core.now_iso(t))}")
-        }
-        out.push_byte(125)
-    }
-    out.push_str("]}")
-    std.bytes.Bytes.into_str_lossy(move out)
 }
