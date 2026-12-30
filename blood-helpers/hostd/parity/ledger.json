@@ -752,9 +752,9 @@
     {
       "id": "hello_capability:ssh-transport-v1",
       "name": "ssh-transport-v1",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "hostd_managed_ssh.ssh probe exit codes, pick port, owner status IPv6, and transport dispatch + diff_phase2c3.py (cap_ssh_transport killed)",
+      "mutationVerified": true
     },
     {
       "id": "hello_capability:provider-registry-v1",
@@ -939,16 +939,16 @@
     {
       "id": "hello_capability:ssh-environment-v1",
       "name": "ssh-environment-v1",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "hostd_managed_ssh.ssh probe exit codes, pick port, owner status IPv6, and transport dispatch + diff_phase2c3.py (cap_ssh_environment killed)",
+      "mutationVerified": true
     },
     {
       "id": "hello_capability:upgrade-admission-v1",
       "name": "upgrade-admission-v1",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "hostd_managed_ssh.ssh probe exit codes, pick port, owner status IPv6, and transport dispatch + diff_phase2c3.py (cap_upgrade_admission killed)",
+      "mutationVerified": true
     }
   ],
   "cliFlags": [
@@ -1300,9 +1300,9 @@
       "id": "cli:--host-control",
       "flag": "--host-control",
       "source": "native/hostd/src/main.rs",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "hostd_managed_ssh.host control server HMAC proofs, lifecycle, pairing, admission, and shutdown + diff_phase2c3.py (hc_hmac_verify killed)",
+      "mutationVerified": true
     },
     {
       "id": "cli:--host-mode",
@@ -1316,9 +1316,9 @@
       "id": "cli:--host-stop",
       "flag": "--host-stop",
       "source": "native/hostd/src/main.rs",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "hostd_managed_ssh.host control server HMAC proofs, lifecycle, pairing, admission, and shutdown + diff_phase2c3.py (cli_host_stop_gen_uuid killed)",
+      "mutationVerified": true
     },
     {
       "id": "cli:--hostdb-writer",
@@ -1676,57 +1676,57 @@
       "id": "cli:--ssh-environment-v1",
       "flag": "--ssh-environment-v1",
       "source": "native/hostd/src/main.rs",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "hostd_managed_ssh.parse_ssh_config_hosts ignores comments wildcards negations and sorts unique + diff_phase2c3.py (env_wildcard_filter killed)",
+      "mutationVerified": true
     },
     {
       "id": "cli:--ssh-owner-status",
       "flag": "--ssh-owner-status",
       "source": "native/hostd/src/main.rs",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "hostd_managed_ssh.ssh probe exit codes, pick port, owner status IPv6, and transport dispatch + diff_phase2c3.py (cli_owner_status_fmt killed)",
+      "mutationVerified": true
     },
     {
       "id": "cli:--ssh-pair",
       "flag": "--ssh-pair",
       "source": "native/hostd/src/main.rs",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "hostd_managed_ssh.host control server HMAC proofs, lifecycle, pairing, admission, and shutdown + diff_phase2c3.py (cli_pair_scope_guard killed)",
+      "mutationVerified": true
     },
     {
       "id": "cli:--ssh-pick-port",
       "flag": "--ssh-pick-port",
       "source": "native/hostd/src/main.rs",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "hostd_managed_ssh.ssh probe exit codes, pick port, owner status IPv6, and transport dispatch + diff_phase2c3.py (cli_pick_port_zero killed)",
+      "mutationVerified": true
     },
     {
       "id": "cli:--ssh-probe",
       "flag": "--ssh-probe",
       "source": "native/hostd/src/main.rs",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "hostd_managed_ssh.ssh probe exit codes, pick port, owner status IPv6, and transport dispatch + diff_phase2c3.py (cli_probe_proto_check killed)",
+      "mutationVerified": true
     },
     {
       "id": "cli:--ssh-transport",
       "flag": "--ssh-transport",
       "source": "native/hostd/src/main.rs",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "hostd_managed_ssh.ssh probe exit codes, pick port, owner status IPv6, and transport dispatch + diff_phase2c3.py (transport_unknown_op killed)",
+      "mutationVerified": true
     },
     {
       "id": "cli:--staging",
       "flag": "--staging",
       "source": "native/hostd/src/main.rs",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "hostd_managed_ssh.host control server HMAC proofs, lifecycle, pairing, admission, and shutdown + diff_phase2c3.py (hc_staging_held killed)",
+      "mutationVerified": true
     },
     {
       "id": "cli:--supervisor-entry",
@@ -1796,9 +1796,9 @@
       "id": "cli:--upgrade-admit",
       "flag": "--upgrade-admit",
       "source": "native/hostd/src/main.rs",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "hostd_managed_ssh.host control server HMAC proofs, lifecycle, pairing, admission, and shutdown + diff_phase2c3.py (hc_admit_sha_check killed)",
+      "mutationVerified": true
     },
     {
       "id": "cli:--upgrade-backup",
@@ -1828,9 +1828,9 @@
       "id": "cli:--upgrade-status",
       "flag": "--upgrade-status",
       "source": "native/hostd/src/main.rs",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "hostd_managed_ssh.host control server HMAC proofs, lifecycle, pairing, admission, and shutdown + diff_phase2c3.py (cli_upgrade_status_op killed)",
+      "mutationVerified": true
     },
     {
       "id": "cli:--upgrade-verify-backup",

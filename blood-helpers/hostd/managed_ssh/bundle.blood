@@ -1,0 +1,218 @@
+namespace hostd_managed_ssh
+
+pub const MAX_BUNDLE_ARCHIVE_BYTES: u64 = 67108864
+pub const MAX_UPLOAD_ARCHIVE_BYTES: u64 = 2147483648
+
+pub struct TarEntry {
+    pub path: str
+    pub data: Vec<u8>
+    pub mode: u32
+}
+
+priv fn write_octal(mut hdr: Vec<u8>, off: u64, width: u64, val: u64) {
+    let digits = width - 1
+    let v = val
+    let i = digits
+    while i > 0 {
+        i -= 1
+        hdr[off + i] = (48 + (v & 7)).to_u8()
+        v = v >> 3
+    }
+    hdr[off + digits] = 0
+}
+
+pub fn encode_tar_ustar(entries: Vec<TarEntry>) -> Result<Vec<u8>, str> {
+    let out: Vec<u8> = []
+    for e in entries {
+        if e.path.is_empty() || e.path.len() > 255 {
+            return .Err("Invalid archive entry path.")
+        }
+        let name = e.path.clone()
+        let prefix = ""
+        if name.len() > 100 {
+            let split_at: Option<u64> = .None
+            for i in 0..name.len() {
+                if name.byte(i) == 47 && i <= 155 && (name.len() - i - 1) <= 100 {
+                    split_at = .Some(i)
+                }
+            }
+            let .Some(idx) = split_at else { return .Err("Archive entry path too long.") }
+            prefix = name[0..idx].clone()
+            name = name[idx + 1..name.len()].clone()
+        }
+        let hdr = Vec.filled<u8>(512, 0)
+        for i in 0..name.len() { hdr[i] = name.byte(i) }
+        write_octal(mut hdr, 100, 8, e.mode.to_u64())
+        write_octal(mut hdr, 108, 8, 0)
+        write_octal(mut hdr, 116, 8, 0)
+        write_octal(mut hdr, 124, 12, e.data.len())
+        write_octal(mut hdr, 136, 12, 0)
+        for i in 148..156 { hdr[i] = 32 }
+        hdr[156] = 48 // '0' regular file
+        let magic = std.bytes.of_str("ustar")
+        for i in 0..5 { hdr[257 + i] = magic[i] }
+        hdr[262] = 0
+        hdr[263] = 48
+        hdr[264] = 48
+        for i in 0..prefix.len() { hdr[345 + i] = prefix.byte(i) }
+        let csum: u64 = 0
+        for b in hdr { csum += b.to_u64() }
+        write_octal(mut hdr, 148, 7, csum)
+        hdr[155] = 32
+        for b in hdr { out.push(b) }
+        for b in e.data { out.push(b) }
+        let rem = e.data.len() % 512
+        if rem > 0 {
+            for _ in 0..(512 - rem) { out.push(0) }
+        }
+    }
+    for _ in 0..1024 { out.push(0) }
+    .Ok(out)
+}
+
+pub fn gzip_bytes(raw: [u8]) -> Result<Vec<u8>, str> needs { hostdb.Zlib } {
+    let gz = hostdb.Gzip.writer() catch { hostdb.Fault { message, .. } => return .Err(message) }
+    defer gz.close()
+    let out: Vec<u8> = []
+    let scratch = Vec.filled<u8>(16384, 0)
+    let pos: u64 = 0
+    loop {
+        let avail = if pos < raw.len() { raw[pos..raw.len()] } else { [] }
+        let finish = pos >= raw.len()
+        let flow = gz.run(avail, mut scratch.items.slice_mut(0, 16384), finish) catch {
+            _ => return .Err("Failed to gzip SSH runtime bundle.")
+        }
+        pos += flow.used
+        for i in 0..flow.made { out.push(scratch[i]) }
+        if flow.ended { break }
+        if flow.used == 0 && flow.made == 0 {
+            if finish { break }
+            return .Err("Gzip encoder made no progress.")
+        }
+    }
+    .Ok(out)
+}
+
+pub fn sha256_hex_file(path: str, max_bytes: u64) -> Result<(str, u64), str>
+    needs { std.sys.Fs, hostd_core.FsNative, oscrypto.Native } {
+    let .Ok(.Some(st)) = hostd_core.lstat_info(path) else {
+        return .Err("Runtime archive is not accessible.")
+    }
+    if st.kind != hostd_core.FS_KIND_FILE || st.size > max_bytes {
+        return .Err("Runtime archive is not a regular file within its size limit.")
+    }
+    let .Some(data) = hostd_core.read_regular_bounded(path, max_bytes) else {
+        return .Err("Failed to read runtime archive.")
+    }
+    let digest = oscrypto.sha256(data) ?? return .Err("SHA-256 unavailable.")
+    .Ok((std.enc.hex_str(digest), data.len()))
+}
+
+pub fn verified_upload_copy(path: str, expected_sha256: str, dest_dir: str) -> Result<str, str>
+    needs { std.sys.Fs, hostd_core.FsNative, oscrypto.Native, hostd_core.SignalNative } {
+    if !valid_lower_hex_sha256(expected_sha256) {
+        return .Err("Invalid SSH runtime archive digest.")
+    }
+    let .Ok(.Some(st)) = hostd_core.lstat_info(path) else {
+        return .Err("SSH runtime archive is not accessible.")
+    }
+    if st.kind != hostd_core.FS_KIND_FILE || st.size > MAX_UPLOAD_ARCHIVE_BYTES {
+        return .Err("SSH runtime archive is not a regular file within its size limit.")
+    }
+    let .Some(data) = hostd_core.read_regular_bounded(path, MAX_UPLOAD_ARCHIVE_BYTES) else {
+        return .Err("Failed to read SSH runtime archive.")
+    }
+    let digest = oscrypto.sha256(data) ?? return .Err("SHA-256 unavailable.")
+    if std.enc.hex_str(digest) != expected_sha256 {
+        return .Err("SSH runtime archive checksum mismatch.")
+    }
+    let nonce = oscrypto.uuid() ?? "upload"
+    let staged = std.path.join(dest_dir, "verified-$nonce.tar.gz")
+    hostd_core.replace_private_file(staged, data) catch {
+        std.sys.IoError { .. } => return .Err("Failed to stage verified upload copy.")
+    }
+    .Ok(staged)
+}
+
+pub fn read_archive(params: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostd_core.FsNative, oscrypto.Native } {
+    let .Some(dir) = params.owned_at("archiveDir") else { return .Err("Missing archiveDir.") }
+    let .Some(source_hash) = params.owned_at("sourceHash") else { return .Err("Missing sourceHash.") }
+    let .Some(version) = params.owned_at("version") else { return .Err("Missing version.") }
+    if !valid_lower_hex_sha256(source_hash) { return .Err("Invalid sourceHash.") }
+    let manifest_path = std.path.join(dir, "manifest.json")
+    let .Some(raw) = hostd_core.read_private_text(manifest_path, 262144) else {
+        return .Err("Preassembled SSH runtime archive manifest is missing.")
+    }
+    let doc = hostdb.parse_json(raw) catch {
+        hostdb.Unreadable { .. } => return .Err("Invalid preassembled archive manifest.")
+    }
+    if doc.unsigned_at("formatVersion") != .Some(1) {
+        return .Err("Unsupported preassembled archive formatVersion.")
+    }
+    if doc.owned_at("sourceHash") != .Some(source_hash) {
+        return .Err("Preassembled archive sourceHash mismatch.")
+    }
+    let archive_name = doc.owned_at("archive") ?? ""
+    let hash = doc.owned_at("hash") ?? ""
+    let archive_sha = doc.owned_at("archiveSha256") ?? ""
+    if archive_name.is_empty() || archive_name.contains("/") || archive_name.contains("\\") ||
+       archive_name.contains("..") || !valid_lower_hex_sha256(hash) || !valid_lower_hex_sha256(archive_sha) {
+        return .Err("Invalid preassembled archive manifest fields.")
+    }
+    let archive_path = std.path.join(dir, archive_name)
+    let (actual_sha, _) = sha256_hex_file(archive_path, MAX_BUNDLE_ARCHIVE_BYTES)?
+    if actual_sha != archive_sha {
+        return .Err("Preassembled archive SHA-256 mismatch.")
+    }
+    let out = hostdb.J.object()
+    out.set_text("archivePath", archive_path)
+    out.set_text("archiveSha256", actual_sha)
+    out.set_text("hash", hash)
+    out.set_text("version", version)
+    out.set_text("source", "archive")
+    .Ok(out)
+}
+
+pub fn build_bundle(params: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostd_core.FsNative, oscrypto.Native, hostd_core.SignalNative, hostdb.Zlib } {
+    let .Some(cache_dir) = params.owned_at("cacheDir") else { return .Err("Missing cacheDir.") }
+    let .Some(pkg_json) = params.owned_at("packageJson") else { return .Err("Missing packageJson.") }
+    let .Some(hash) = params.owned_at("key") else { return .Err("Missing key.") }
+    if !valid_lower_hex_sha256(hash) { return .Err("Invalid SSH runtime bundle key.") }
+    let entries: Vec<TarEntry> = [TarEntry { path: "package.json", data: std.bytes.of_str(pkg_json), mode: 420 }]
+    if params.array_at("codeFiles") is .Some(files) {
+        for f in files {
+            let src = f.owned_at("source") ?? return .Err("Invalid codeFile source.")
+            let rel = f.owned_at("path") ?? return .Err("Invalid codeFile path.")
+            let want_sha = f.owned_at("sha256") ?? ""
+            if rel.is_empty() || rel.contains("..") || rel.starts_with("/") {
+                return .Err("Invalid codeFile path.")
+            }
+            let .Some(bytes) = hostd_core.read_regular_bounded(src, 8388608) else {
+                return .Err("Unable to read codeFile $src.")
+            }
+            if !want_sha.is_empty() {
+                let d = oscrypto.sha256(bytes) ?? return .Err("SHA-256 unavailable.")
+                if std.enc.hex_str(d) != want_sha { return .Err("codeFile checksum mismatch.") }
+            }
+            entries.push(TarEntry { path: rel, data: bytes, mode: 420 })
+        }
+    }
+    let tar_bytes = encode_tar_ustar(entries)?
+    let gz_bytes = gzip_bytes(tar_bytes)?
+    let gz_sha = oscrypto.sha256(gz_bytes) ?? return .Err("SHA-256 unavailable.")
+    let archive_sha = std.enc.hex_str(gz_sha)
+    std.sys.Fs.make_dir_all(cache_dir) catch {
+        std.sys.IoError { .. } => return .Err("Failed to create SSH bundle cache directory.")
+    }
+    let archive_path = std.path.join(cache_dir, "$hash.tar.gz")
+    hostd_core.replace_private_file(archive_path, gz_bytes) catch {
+        std.sys.IoError { .. } => return .Err("Failed to write SSH runtime archive.")
+    }
+    let out = hostdb.J.object()
+    out.set_text("archivePath", archive_path)
+    out.set_text("archiveSha256", archive_sha)
+    out.set_text("hash", hash)
+    .Ok(out)
+}

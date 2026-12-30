@@ -1,0 +1,359 @@
+namespace hostd_managed_ssh
+
+pub const PROBE_TIMEOUT_MS: i32 = 800
+pub const CONTROL_TIMEOUT_MS: i32 = 5000
+pub const MAX_PROBE_RESPONSE_BYTES: u64 = 262144
+pub const MAX_HTTP_HEAD_BYTES: u64 = 16384
+
+pub fn run_ssh_pick_port() -> Result<str, str> needs { hostd_transport.NetNative } {
+    let fd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
+    if fd < 0 { return .Err("Unable to bind loopback port.") }
+    let port = hostd_transport.NetNative.tcp_port(fd)
+    hostd_transport.NetNative.tcp_close(fd)
+    if port <= 0 { return .Err("OS returned port 0 for loopback bind.") }
+    .Ok(std.text.show(port.to_u64()))
+}
+
+pub fn sanitize_app_version(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) ||
+           b == 46 || b == 43 || b == 45 {
+            out.push_byte(b)
+        }
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn format_protocol_version(doc: hostdb.J) -> str {
+    match doc.get("protocolVersion") {
+        .Some(.Int(n)) => if n == 0 { "" } else { std.text.show(n) },
+        .Some(.Big(u)) => if u == 0 { "" } else { std.text.show(u) },
+        .Some(.Str(s)) => s.clone(),
+        _ => ""
+    }
+}
+
+priv fn try_decode_chunked(raw: [u8], max_bytes: u64) -> Result<Option<Vec<u8>>, ()> {
+    let out: Vec<u8> = []
+    let pos: u64 = 0
+    loop {
+        let end_opt: Option<u64> = .None
+        if raw.len() >= pos + 2 {
+            for i in pos..(raw.len() - 1) {
+                if raw[i] == 13 && raw[i + 1] == 10 { end_opt = .Some(i); break }
+            }
+        }
+        let .Some(rel_end) = end_opt else { return .Ok(.None) }
+        let line_text = std.text.from_utf8_slice(raw[pos..rel_end]) catch {
+            std.Malformed { .. } => return .Err(())
+        }
+        let size_hex = line_text.trim()
+        if (try size_hex.find(";")) is .Ok(sc) { size_hex = size_hex[0..sc].trim() }
+        if size_hex.is_empty() { return .Err(()) }
+        let chunk_len: u64 = 0
+        for i in 0..size_hex.len() {
+            let .Some(nib) = std.enc.hex_nibble(size_hex.byte(i)) else { return .Err(()) }
+            chunk_len = (chunk_len << 4) | nib.to_u64()
+            if chunk_len > max_bytes { return .Err(()) }
+        }
+        pos = rel_end + 2
+        if chunk_len == 0 {
+            if raw.len() >= pos + 2 && raw[pos] == 13 && raw[pos + 1] == 10 { return .Ok(.Some(out)) }
+            if raw.len() >= pos + 4 {
+                for i in pos..(raw.len() - 3) {
+                    if raw[i] == 13 && raw[i + 1] == 10 && raw[i + 2] == 13 && raw[i + 3] == 10 {
+                        return .Ok(.Some(out))
+                    }
+                }
+            }
+            return .Ok(.None)
+        }
+        if out.len() + chunk_len > max_bytes { return .Err(()) }
+        if raw.len() < pos + chunk_len + 2 { return .Ok(.None) }
+        for i in pos..(pos + chunk_len) { out.push(raw[i]) }
+        if raw[pos + chunk_len] != 13 || raw[pos + chunk_len + 1] != 10 { return .Err(()) }
+        pos = pos + chunk_len + 2
+    }
+}
+
+priv fn read_http_response_bounded(
+    conn: hostd_transport.Conn,
+    max_body: u64
+) -> Result<(u16, Vec<(str, str)>, Vec<u8>), bool> needs { hostd_transport.NetNative } {
+    // Err(true) = unreachable, Err(false) = malformed.
+    let buf = std.bytes.Bytes.new()
+    let scratch = Vec.filled<u8>(4096, 0)
+    let head_end: u64 = 0
+    loop {
+        if hostd_transport.find_header_end(buf) is .Some(pos) { head_end = pos + 4; break }
+        if buf.len() >= MAX_HTTP_HEAD_BYTES { return .Err(false) }
+        let n = conn.read(mut scratch.items.slice_mut(0, 4096))
+        if n == 0 { return .Err(buf.is_empty()) }
+        if n < 0 { return .Err(true) }
+        buf.push_bytes(scratch.view_of()[0..n.to_u64()])
+    }
+    let head = std.text.from_utf8_lossy(buf.view_range(0, head_end))
+    let lines = head.split("\r\n")
+    if lines.is_empty() { return .Err(false) }
+    let sline = lines[0]
+    let parts: Vec<str> = []
+    let start: u64 = 0
+    let in_t = false
+    for i in 0..sline.len() {
+        let ws = sline.byte(i) == 32 || sline.byte(i) == 9
+        if ws { if in_t { parts.push(sline[start..i].clone()); in_t = false } }
+        else if !in_t { start = i; in_t = true }
+    }
+    if in_t { parts.push(sline[start..sline.len()].clone()) }
+    if parts.len() < 2 || !parts[0].starts_with("HTTP/1.") { return .Err(false) }
+    let status_u64 = std.num.parse_u64(parts[1]) catch { std.Malformed { .. } | std.Overflow { .. } => return .Err(false) }
+    if status_u64 > 999 { return .Err(false) }
+    let headers: Vec<(str, str)> = []
+    let content_len: Option<u64> = .None
+    let chunked = false
+    for i in 1..lines.len() {
+        let line = lines[i]
+        if line.is_empty() { continue }
+        let ci = line.find(":") catch { NotFound { .. } => return .Err(false) }
+        let key = std.text.ascii_lower_str(line[0..ci].trim())
+        let val = line[ci + 1..line.len()].trim()
+        if key == "content-length" {
+            let cl = std.num.parse_u64(val) catch { std.Malformed { .. } | std.Overflow { .. } => return .Err(false) }
+            if cl > max_body { return .Err(false) }
+            content_len = .Some(cl)
+        } else if key == "transfer-encoding" && std.text.ascii_lower_str(val).contains("chunked") {
+            chunked = true
+        }
+        headers.push((key, val))
+    }
+    let body: Vec<u8> = []
+    for i in head_end..buf.len() { body.push(buf.byte(i)) }
+    if body.len() > max_body { return .Err(false) }
+    if content_len is .Some(want) {
+        while body.len() < want {
+            let n = conn.read(mut scratch.items.slice_mut(0, 4096))
+            if n <= 0 { return .Err(true) }
+            for i in 0..n.to_u64() { body.push(scratch[i]) }
+        }
+        if body.len() > want { body = body.slice(0, want) }
+    } else if chunked {
+        loop {
+            match try_decode_chunked(body, max_body) {
+                .Ok(.Some(dec)) => { body = dec; break },
+                .Ok(.None) => {},
+                .Err(()) => return .Err(false),
+            }
+            if body.len() >= max_body + 8192 { return .Err(false) }
+            let n = conn.read(mut scratch.items.slice_mut(0, 4096))
+            if n == 0 { return .Err(false) }
+            if n < 0 { return .Err(true) }
+            for i in 0..n.to_u64() { body.push(scratch[i]) }
+        }
+    } else {
+        loop {
+            let n = conn.read(mut scratch.items.slice_mut(0, 4096))
+            if n == 0 { break }
+            if n < 0 { return .Err(true) }
+            if body.len() + n.to_u64() > max_body { return .Err(false) }
+            for i in 0..n.to_u64() { body.push(scratch[i]) }
+        }
+    }
+    .Ok((status_u64.to_u16(), headers, body))
+}
+
+pub fn run_ssh_probe(port: u16) -> (i32, Option<str>) needs { hostd_transport.NetNative } {
+    if port == 0 { return (1, .None) }
+    let fd = hostd_transport.NetNative.tcp_connect_timeout(std.bytes.of_str("127.0.0.1"), port, PROBE_TIMEOUT_MS)
+    if fd < 0 { return (1, .None) }
+    let conn = hostd_transport.Conn { fd }
+    defer conn.close()
+    let _ = hostd_transport.NetNative.tcp_set_timeout(fd, PROBE_TIMEOUT_MS)
+    let req = "GET /.well-known/poracode/environment HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+    if !conn.write_all(std.bytes.of_str(req)) { return (1, .None) }
+    let (status, _, body) = match read_http_response_bounded(conn, MAX_PROBE_RESPONSE_BYTES) {
+        .Ok(r) => r,
+        .Err(unreach) => return (if unreach { 1 } else { 2 }, .None)
+    }
+    if status != 200 { return (2, .None) }
+    let text = std.text.from_utf8_slice(body) catch { std.Malformed { .. } => return (2, .None) }
+    let doc = hostdb.parse_json(text) catch { hostdb.Unreadable { .. } => return (2, .None) }
+    if (doc.owned_at("hostMode") ?? "") != "helper" { return (2, .None) }
+    let proto_str = format_protocol_version(doc)
+    let app_ver = sanitize_app_version(doc.owned_at("appVersion") ?? "")
+    let out = "ownerProtocolVersion=$proto_str\nownerAppVersion=$app_ver"
+    if doc.unsigned_at("protocolVersion") == .Some(hostd_core.REMOTE_PROTOCOL_VERSION) {
+        (0, .Some(out))
+    } else {
+        (2, .Some(out))
+    }
+}
+
+pub fn call_host_control(
+    root: str,
+    operation: str,
+    move payload: hostdb.J,
+    expected_generation: Option<str>
+) -> Result<hostdb.J, str> needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative, hostd_transport.NetNative, std.sys.Clock } {
+    let disc = read_host_control_discovery(root)?
+    if expected_generation is .Some(exp) {
+        if exp != disc.owner_generation { return .Err("Host control owner generation changed.") }
+    }
+    let request_id = oscrypto.uuid() ?? return .Err("Unable to generate control request id.")
+    let req_doc = hostdb.J.object()
+    req_doc.set("version", .Int(HOST_CONTROL_PROTOCOL_VERSION.to_i64()))
+    req_doc.set_text("requestId", request_id)
+    req_doc.set_text("ownerGeneration", disc.owner_generation)
+    req_doc.set_text("operation", operation)
+    req_doc.set("payload", move payload)
+    let body_bytes = std.bytes.of_str(req_doc.serde())
+    let authority = "127.0.0.1:${disc.port}"
+    let issued_at = hostd_core.now_unix_ms()
+    let .Some(nonce_raw) = oscrypto.random(32) else { return .Err("Unable to generate control nonce.") }
+    let nonce = std.enc.base64_str(nonce_raw, .UrlNoPad)
+    let target = ControlRequestTarget { method: "POST", path: "/control", authority: authority.clone() }
+    let .Some(auth_hdr) = sign_control_request(disc.secret_bytes, target, issued_at, nonce, body_bytes) else {
+        return .Err("Unable to sign host control request.")
+    }
+    let read_to: i32 = if operation == "upgrade-status" { 15000 } else { CONTROL_TIMEOUT_MS }
+    let fd = hostd_transport.NetNative.tcp_connect_timeout(std.bytes.of_str("127.0.0.1"), disc.port, CONTROL_TIMEOUT_MS)
+    if fd < 0 { return .Err("Unable to reach host control server.") }
+    let conn = hostd_transport.Conn { fd }
+    defer conn.close()
+    let _ = hostd_transport.NetNative.tcp_set_timeout(fd, read_to)
+    let head = "POST /control HTTP/1.1\r\nHost: $authority\r\nContent-Type: application/json\r\nAuthorization: $auth_hdr\r\nContent-Length: ${body_bytes.len()}\r\nConnection: close\r\n\r\n"
+    if !conn.write_all(std.bytes.of_str(head)) || !conn.write_all(body_bytes) {
+        return .Err("Unable to send host control request.")
+    }
+    let (status, headers, resp_bytes) = match read_http_response_bounded(conn, HOST_CONTROL_MAX_RESPONSE_BYTES) {
+        .Ok(r) => r,
+        .Err(unreach) => return .Err(if unreach { "Host control server closed without replying." } else { "Host control server returned a malformed HTTP response." })
+    }
+    let .Some(proof_hdr) = ctrl_hdr(headers, "x-poracode-control-proof") else {
+        return .Err("Missing host control response proof.")
+    }
+    if !verify_control_response_proof(disc.secret_bytes, auth_hdr, status, proof_hdr, resp_bytes) {
+        return .Err("Invalid host control peer proof.")
+    }
+    if status != 200 { return .Err("Host control returned HTTP $status.") }
+    let resp_text = std.text.from_utf8_slice(resp_bytes) catch {
+        std.Malformed { .. } => return .Err("Invalid host control response JSON.")
+    }
+    let reply = hostdb.parse_json(resp_text) catch {
+        hostdb.Unreadable { .. } => return .Err("Invalid host control response JSON.")
+    }
+    if reply.unsigned_at("version") != .Some(HOST_CONTROL_PROTOCOL_VERSION) ||
+       reply.owned_at("requestId") != .Some(request_id) ||
+       reply.owned_at("ownerGeneration") != .Some(disc.owner_generation) {
+        return .Err("Host control response did not match the requested owner.")
+    }
+    if reply.bool_at("ok") != .Some(true) {
+        let code = if reply.get("error") is .Some(err) { err.owned_at("code") ?? "unknown" } else { "unknown" }
+        return .Err("Host control request refused: $code.")
+    }
+    .Ok(reply)
+}
+
+pub fn format_owner_status_fields(resp: hostdb.J) -> Result<str, str> {
+    let desc = if resp.get("result") is .Some(r) { r } else if resp.get("description") is .Some(d) { d } else {
+        return .Err("Host control describe response is missing result.")
+    }
+    if !desc.is_object() { return .Err("Host control describe response is missing result.") }
+    let gen = clean_field(resp.owned_at("ownerGeneration")) ?? return .Err("Host control describe response is missing ownerGeneration.")
+    let prof = clean_field(desc.owned_at("profileNamespace")) ?? return .Err("Host control describe response is missing profileNamespace.")
+    let root = clean_field(desc.owned_at("dataRoot")) ?? return .Err("Host control describe response is missing dataRoot.")
+    let port = match desc.owned_at("endpoint") {
+        .Some(ep) => extract_endpoint_port(ep),
+        .None => ""
+    }
+    .Ok("ok=1\ngeneration=$gen\nprofile=$prof\nroot=$root\nport=$port\n")
+}
+
+priv fn clean_field(raw: Option<str>) -> Option<str> {
+    let s = raw?
+    if s.is_empty() || s.len() >= 4096 || s.contains("\r") || s.contains("\n") { return .None }
+    .Some(s.clone())
+}
+
+priv fn extract_endpoint_port(raw: str) -> str {
+    let rest = raw.clone()
+    let def_port = ""
+    if rest.starts_with("http://") { rest = rest[7..rest.len()].clone(); def_port = "80" }
+    else if rest.starts_with("https://") { rest = rest[8..rest.len()].clone(); def_port = "443" }
+    else { return "" }
+    if (try rest.find("/")) is .Ok(sl) { rest = rest[0..sl].clone() }
+    if (try rest.find("?")) is .Ok(q) { rest = rest[0..q].clone() }
+    if rest.starts_with("[") {
+        if (try rest.find("]")) is .Ok(rb) {
+            let after = rest[rb + 1..rest.len()].clone()
+            if after.starts_with(":") { return after[1..after.len()].clone() }
+            return def_port
+        }
+        return ""
+    }
+    if (try rest.find(":")) is .Ok(cl) {
+        return rest[cl + 1..rest.len()].clone()
+    }
+    def_port
+}
+
+pub fn run_ssh_pair(root: str, scope: Option<str>) -> Result<str, str>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative, hostd_transport.NetNative, std.sys.Clock } {
+    let payload = hostdb.J.object()
+    if scope is .Some(sc) {
+        if sc != "operator" && sc != "viewer" {
+            return .Err("Invalid pairing scope \"$sc\"; expected operator or viewer.")
+        }
+        payload.set_text("preset", sc)
+    }
+    let resp = call_host_control(root, "issue-pairing", move payload, .None)?
+    let .Some(res) = resp.get("result") else { return .Err("Host control issue-pairing response is missing result.") }
+    if !res.is_object() { return .Err("Host control issue-pairing response is missing result.") }
+    let .Some(url) = res.owned_at("pairingUrl") else { return .Err("Host control issue-pairing response is missing pairingUrl.") }
+    if url.is_empty() { return .Err("Host control issue-pairing response is missing pairingUrl.") }
+    .Ok(res.serde())
+}
+
+pub fn run_ssh_owner_status(root: str) -> Result<str, str>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative, hostd_transport.NetNative, std.sys.Clock } {
+    let resp = call_host_control(root, "describe", hostdb.J.object(), .None)?
+    format_owner_status_fields(resp)
+}
+
+pub fn run_host_stop(root: str) -> Result<str, str>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative, hostd_transport.NetNative, std.sys.Clock } {
+    let _ = call_host_control(root, "shutdown", hostdb.J.object(), .None)?
+    .Ok("stopped")
+}
+
+pub fn run_host_stop_generation(root: str, generation: str) -> Result<str, str>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative, hostd_transport.NetNative, std.sys.Clock } {
+    if !valid_uuid_str(generation) { return .Err("Invalid host owner generation.") }
+    let _ = call_host_control(root, "shutdown", hostdb.J.object(), .Some(generation.clone()))?
+    .Ok("stopped")
+}
+
+pub fn run_upgrade_control(root: str, generation: str, identity: Option<(str, str)>) -> Result<str, str>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative, hostd_transport.NetNative, std.sys.Clock } {
+    if !valid_uuid_str(generation) || root.is_empty() {
+        return .Err("Invalid host owner generation or root.")
+    }
+    let op = "upgrade-status"
+    let payload = hostdb.J.object()
+    if identity is .Some((ver, sha)) {
+        let bad_ctrl = for i in 0..ver.len() {
+            if ver.byte(i) < 32 || ver.byte(i) == 127 { break true }
+        } else { false }
+        if ver.is_empty() || ver.len() > 128 || bad_ctrl || !valid_lower_hex_sha256(sha) {
+            return .Err("Invalid expected build identity.")
+        }
+        op = "admit"
+        payload.set_text("expectedVersion", ver)
+        payload.set_text("expectedEntrypointSha256", sha)
+    }
+    let reply = call_host_control(root, op, move payload, .Some(generation.clone()))?
+    let .Some(res) = reply.get("result") else { return .Err("Missing host status result.") }
+    if !res.is_object() { return .Err("Missing host status result.") }
+    .Ok(res.serde())
+}

@@ -1,0 +1,20 @@
+Package {
+    name: "hostd_managed_ssh"
+    deps: [
+        Dep { name: "wire", caps: [] }
+        Dep { name: "oscrypto", caps: [], allow_ffi: true }
+        Dep { name: "hostdb", caps: [.Env, .Stdio, .Fs, .Clock, .Scheduler], allow_ffi: true }
+        Dep { name: "hostd_generated", caps: [] }
+        Dep { name: "hostd_core", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Process], allow_ffi: true }
+        Dep { name: "hostd_transport", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process], allow_ffi: true }
+        Dep { name: "hostd_environment_proxy", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process], allow_ffi: true }
+    ]
+    caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process]
+    ffi: Ffi {
+        symbols: ["pc_hd_proc_run"]
+        common: Link {
+            c_sources: ["proc_exec.c"]
+        }
+    }
+    test_caps: [.Env, .Fs, .Clock, .Net, .Scheduler, .Process]
+}

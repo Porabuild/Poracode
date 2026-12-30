@@ -1,0 +1,213 @@
+namespace hostd_managed_ssh
+
+pub const HOST_CONTROL_DISCOVERY_FILE: str = "host-control.json"
+pub const HOST_CONTROL_DISCOVERY_VERSION: u64 = 1
+pub const HOST_CONTROL_PROTOCOL_VERSION: u64 = 2
+pub const HOST_CONTROL_MAX_REQUEST_BYTES: u64 = 4096
+pub const HOST_CONTROL_MAX_RESPONSE_BYTES: u64 = 16384
+pub const MAX_CONTROL_DISCOVERY_BYTES: u64 = 65536
+pub const MAX_CONTROL_PROOF_AGE_MS: u64 = 5000
+pub const MAX_CONTROL_FUTURE_SKEW_MS: u64 = 1000
+pub const MAX_CONTROL_RECEIPTS: u64 = 64
+pub const CONTROL_RECEIPT_WINDOW_MS: u64 = 60000
+
+pub struct HostControlDiscovery {
+    pub port: u16
+    pub owner_generation: str
+    pub secret_bytes: Vec<u8>
+}
+
+pub fn compute_control_mac(
+    secret: [u8],
+    direction: str,
+    fields_json: str,
+    body: [u8]
+) -> Option<str> needs { oscrypto.Native } {
+    if secret.len() != 32 { return .None }
+    let payload = std.bytes.Bytes.with_capacity(64 + fields_json.len() + body.len())
+    payload.push_str("poracode-control-$direction:$HOST_CONTROL_PROTOCOL_VERSION")
+    payload.push_byte(0)
+    payload.push_str(fields_json)
+    payload.push_byte(0)
+    payload.push_bytes(body)
+    let digest = oscrypto.hmac(secret, payload)?
+    .Some(std.enc.base64_str(digest, .UrlNoPad))
+}
+
+pub struct ControlRequestTarget {
+    pub method: str
+    pub path: str
+    pub authority: str
+}
+
+pub fn sign_control_request(
+    secret: [u8],
+    target: ControlRequestTarget,
+    issued_at_ms: u64,
+    nonce: str,
+    body: [u8]
+) -> Option<str> needs { oscrypto.Native } {
+    let fields = "[${hostd_core.json_escape(target.method)},${hostd_core.json_escape(target.path)},${hostd_core.json_escape(target.authority)},$issued_at_ms,${hostd_core.json_escape(nonce)}]"
+    let proof = compute_control_mac(secret, "request", fields, body)?
+    .Some("Poracode-Control $issued_at_ms.$nonce.$proof")
+}
+
+pub fn sign_control_response(
+    secret: [u8],
+    auth_header: str,
+    status: u16,
+    body: [u8]
+) -> Option<str> needs { oscrypto.Native } {
+    let fields = "[${hostd_core.json_escape(auth_header)},$status]"
+    compute_control_mac(secret, "response", fields, body)
+}
+
+pub fn verify_control_request_proof(
+    secret: [u8],
+    header: str,
+    target: ControlRequestTarget,
+    body: [u8],
+    now_ms_val: u64
+) -> bool needs { oscrypto.Native } {
+    if !header.starts_with("Poracode-Control ") { return false }
+    let rest = header[17..header.len()].clone()
+    let parts = rest.split(".")
+    if parts.len() != 3 { return false }
+    let ts_raw = parts[0]
+    let nonce = parts[1]
+    let mac_b64 = parts[2]
+    let issued_at = std.num.parse_u64(ts_raw) catch {
+        std.Malformed { .. } | std.Overflow { .. } => return false
+    }
+    if issued_at == 0 || std.text.show(issued_at) != ts_raw { return false }
+    if nonce.len() != 43 || mac_b64.len() != 43 { return false }
+    if issued_at < now_ms_val.saturating_sub(MAX_CONTROL_PROOF_AGE_MS) ||
+       issued_at > now_ms_val.saturating_add(MAX_CONTROL_FUTURE_SKEW_MS) {
+        return false
+    }
+    let fields = "[${hostd_core.json_escape(target.method)},${hostd_core.json_escape(target.path)},${hostd_core.json_escape(target.authority)},$issued_at,${hostd_core.json_escape(nonce)}]"
+    let .Some(expected) = compute_control_mac(secret, "request", fields, body) else { return false }
+    let .Some(exp_bytes) = (try std.enc.base64_decode_vec(std.bytes.of_str(expected), .UrlNoPad)).ok() else { return false }
+    let .Some(got_bytes) = (try std.enc.base64_decode_vec(std.bytes.of_str(mac_b64), .UrlNoPad)).ok() else { return false }
+    exp_bytes.len() == 32 && got_bytes.len() == 32 && oscrypto.same(exp_bytes, got_bytes)
+}
+
+pub fn verify_control_response_proof(
+    secret: [u8],
+    auth_header: str,
+    status: u16,
+    proof_header: str,
+    body: [u8]
+) -> bool needs { oscrypto.Native } {
+    let .Some(expected) = sign_control_response(secret, auth_header, status, body) else { return false }
+    let .Some(exp_bytes) = (try std.enc.base64_decode_vec(std.bytes.of_str(expected), .UrlNoPad)).ok() else { return false }
+    let .Some(got_bytes) = (try std.enc.base64_decode_vec(std.bytes.of_str(proof_header), .UrlNoPad)).ok() else { return false }
+    exp_bytes.len() == 32 && got_bytes.len() == 32 && oscrypto.same(exp_bytes, got_bytes)
+}
+
+pub fn encode_pairing_token_component(input: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(input.len())
+    for i in 0..input.len() {
+        let b = input.byte(i)
+        let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) ||
+            b == 45 || b == 95 || b == 46 || b == 126
+        if ok {
+            out.push_byte(b)
+        } else {
+            out.push_byte(37)
+            out.push_hex(b.to_u64(), 2, .Upper)
+        }
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn sibling_host_v1_root(root: str) -> Option<str> {
+    let clean = root.clone()
+    while clean.len() > 1 && (clean.ends_with("/") || clean.ends_with("\\")) {
+        clean = clean[0..clean.len() - 1].clone()
+    }
+    let last_sep: Option<u64> = .None
+    for i in 0..clean.len() {
+        if clean.byte(i) == 47 || clean.byte(i) == 92 { last_sep = .Some(i) }
+    }
+    let name = match last_sep {
+        .Some(pos) => clean[pos + 1..clean.len()].clone(),
+        .None => clean.clone()
+    }
+    if name.is_empty() || name.ends_with(".host-v1") { return .None }
+    match last_sep {
+        .Some(pos) => {
+            let p = if pos == 0 { clean[0..1].clone() } else { clean[0..pos].clone() }
+            .Some(std.path.join(p, "$name.host-v1"))
+        },
+        .None => .Some("$name.host-v1")
+    }
+}
+
+pub fn resolve_discovery_path(root: str) -> str needs { hostd_core.FsNative } {
+    let direct = std.path.join(root, HOST_CONTROL_DISCOVERY_FILE)
+    if (hostd_core.lstat_info(direct) is .Ok(.Some(_))) { return direct }
+    if sibling_host_v1_root(root) is .Some(sib_root) {
+        let sib = std.path.join(sib_root, HOST_CONTROL_DISCOVERY_FILE)
+        if (hostd_core.lstat_info(sib) is .Ok(.Some(_))) { return sib }
+    }
+    direct
+}
+
+pub fn read_host_control_discovery(root: str) -> Result<HostControlDiscovery, str>
+    needs { std.sys.Fs, hostd_core.FsNative } {
+    let path = resolve_discovery_path(root)
+    let .Ok(.Some(st)) = hostd_core.lstat_info(path) else {
+        return .Err("Unable to read $path.")
+    }
+    if st.kind != hostd_core.FS_KIND_FILE {
+        return .Err("Host control discovery file is not a regular file.")
+    }
+    if st.size > MAX_CONTROL_DISCOVERY_BYTES {
+        return .Err("Host control discovery file exceeds its size limit.")
+    }
+    let .Some(bytes) = hostd_core.read_regular_bounded(path, MAX_CONTROL_DISCOVERY_BYTES) else {
+        return .Err("Unable to open $path.")
+    }
+    let text = std.text.from_utf8_slice(bytes) catch {
+        std.Malformed { .. } => return .Err("Invalid host control discovery JSON.")
+    }
+    let doc = hostdb.parse_json(text) catch {
+        hostdb.Unreadable { .. } => return .Err("Invalid host control discovery JSON.")
+    }
+    if doc.unsigned_at("formatVersion") != .Some(HOST_CONTROL_DISCOVERY_VERSION) {
+        return .Err("Unsupported host control discovery version.")
+    }
+    let .Some(transport) = doc.get("transport") else {
+        return .Err("Unsupported host control transport kind.")
+    }
+    if (transport.owned_at("kind") ?? "") != "http-loopback" {
+        return .Err("Unsupported host control transport kind.")
+    }
+    let .Some(port_u64) = transport.unsigned_at("port") else {
+        return .Err("Missing host control port.")
+    }
+    if port_u64 == 0 || port_u64 > 65535 {
+        return .Err("Invalid host control port.")
+    }
+    let .Some(gen) = doc.owned_at("ownerGeneration") else {
+        return .Err("Invalid host control ownerGeneration.")
+    }
+    if !valid_uuid_str(gen) {
+        return .Err("Invalid host control ownerGeneration.")
+    }
+    let .Some(tok) = doc.owned_at("token") else {
+        return .Err("Missing host control token.")
+    }
+    let .Some(secret_bytes) = (try std.enc.base64_decode_vec(std.bytes.of_str(tok), .UrlNoPad)).ok() else {
+        return .Err("Invalid host control token encoding.")
+    }
+    if secret_bytes.len() != 32 {
+        return .Err("Invalid host control token length.")
+    }
+    .Ok(HostControlDiscovery {
+        port: port_u64.to_u16(),
+        owner_generation: gen,
+        secret_bytes,
+    })
+}

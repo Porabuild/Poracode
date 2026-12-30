@@ -1,0 +1,428 @@
+namespace hostd_managed_ssh
+
+pub struct HostBuildIdentity {
+    pub version: str
+    pub source_revision: Option<str> = .None
+    pub entrypoint_sha256: Option<str> = .None
+    pub root: str
+    pub layout_kind: str = "prefix"
+}
+
+pub struct HostControlConfig {
+    pub base_dir: str
+    pub database_path: str
+    pub owner_generation: str
+    pub profile_namespace: str
+    pub mode: str
+    pub endpoint: Option<str> = .None
+    pub staging: bool = false
+    pub build: HostBuildIdentity
+    pub launch_sha256: Option<str> = .None
+}
+
+pub struct ControlReceipt {
+    pub request_id: str
+    pub expires_at_ms: u64
+    pub outcome_json: str
+}
+
+pub struct HostControlState {
+    pub state: str = "ready"
+    pub admission: str = "open"
+    pub receipts: Vec<ControlReceipt> = []
+}
+
+pub struct HostControlHandle {
+    pub listen_fd: i64
+    pub port: u16
+    pub authority: str
+    pub secret: Vec<u8>
+    pub discovery_path: str
+    pub owner_generation: str
+    pub config: HostControlConfig
+    pub state: std.sync.Shared<std.sync.Mutex<HostControlState>>
+}
+
+pub fn HostControlHandle.share(h: HostControlHandle) -> HostControlHandle {
+    HostControlHandle {
+        listen_fd: h.listen_fd,
+        port: h.port,
+        authority: h.authority.clone(),
+        secret: h.secret.clone(),
+        discovery_path: h.discovery_path.clone(),
+        owner_generation: h.owner_generation.clone(),
+        config: HostControlConfig {
+            base_dir: h.config.base_dir.clone(),
+            database_path: h.config.database_path.clone(),
+            owner_generation: h.config.owner_generation.clone(),
+            profile_namespace: h.config.profile_namespace.clone(),
+            mode: h.config.mode.clone(),
+            endpoint: h.config.endpoint.clone(),
+            staging: h.config.staging,
+            build: HostBuildIdentity {
+                version: h.config.build.version.clone(),
+                source_revision: h.config.build.source_revision.clone(),
+                entrypoint_sha256: h.config.build.entrypoint_sha256.clone(),
+                root: h.config.build.root.clone(),
+                layout_kind: h.config.build.layout_kind.clone(),
+            },
+            launch_sha256: h.config.launch_sha256.clone(),
+        },
+        state: h.state.share(),
+    }
+}
+
+pub fn HostControlHandle.release(move h: HostControlHandle) {
+    std.sync.Shared.release_mutex(move h.state)
+}
+
+pub fn start_host_control(move cfg: HostControlConfig) -> Result<HostControlHandle, str>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative, hostd_transport.NetNative } {
+    let .Some(secret) = oscrypto.random(32) else { return .Err("host control secret generation failed") }
+    let token = std.enc.base64_str(secret, .UrlNoPad)
+    let fd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
+    if fd < 0 { return .Err("host control bind failed") }
+    let port_i = hostd_transport.NetNative.tcp_port(fd)
+    if port_i <= 0 || port_i > 65535 {
+        hostd_transport.NetNative.tcp_close(fd)
+        return .Err("host control local_addr failed")
+    }
+    let port = port_i.to_u16()
+    let discovery_path = std.path.join(cfg.base_dir, HOST_CONTROL_DISCOVERY_FILE)
+    let disc = hostdb.J.object()
+    disc.set("formatVersion", .Int(HOST_CONTROL_DISCOVERY_VERSION.to_i64()))
+    disc.set_text("profileNamespace", cfg.profile_namespace)
+    disc.set_text("dataRoot", cfg.base_dir)
+    disc.set_text("ownerGeneration", cfg.owner_generation)
+    let tr = hostdb.J.object()
+    tr.set_text("kind", "http-loopback")
+    tr.set("port", .Int(port.to_i64()))
+    disc.set("transport", move tr)
+    disc.set_text("token", token)
+    let text = "${disc.serde()}\n"
+    hostd_core.replace_private_text(discovery_path, text) catch {
+        std.sys.IoError { .. } => {
+            hostd_transport.NetNative.tcp_close(fd)
+            return .Err("failed to write host-control.json")
+        }
+    }
+    let init_adm = if cfg.staging { "held" } else { "open" }
+    let st = std.sync.Shared.new_mutex(HostControlState { state: "ready", admission: init_adm })
+    .Ok(HostControlHandle {
+        listen_fd: fd,
+        port,
+        authority: "127.0.0.1:$port",
+        secret,
+        discovery_path,
+        owner_generation: cfg.owner_generation.clone(),
+        config: cfg,
+        state: st,
+    })
+}
+
+pub fn stop_host_control(move handle: HostControlHandle)
+    needs { std.sys.Fs, hostd_transport.NetNative } {
+    hostd_transport.NetNative.tcp_close(handle.listen_fd)
+    if hostd_core.read_private_text(handle.discovery_path, MAX_CONTROL_DISCOVERY_BYTES) is .Some(raw) {
+        if (hostdb.parse_json(raw) catch { hostdb.Unreadable { .. } => hostdb.J.Null }).owned_at("ownerGeneration") == .Some(handle.owner_generation.clone()) {
+            let _ = try { std.sys.Fs.remove(handle.discovery_path)?; true } catch { std.sys.IoError { .. } => false }
+        }
+    }
+    HostControlHandle.release(move handle)
+}
+
+priv fn write_ctrl_status(conn: hostd_transport.Conn, status: u16) needs { hostd_transport.NetNative } {
+    let reason = match status {
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        500 => "Internal Server Error",
+        _ => "Service Unavailable",
+    }
+    let _ = conn.write_all(std.bytes.of_str("HTTP/1.1 $status $reason\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"))
+}
+
+priv fn read_ctrl_http(conn: hostd_transport.Conn) -> Option<(str, str, Vec<(str, str)>, Vec<u8>)>
+    needs { hostd_transport.NetNative } {
+    let buf = std.bytes.Bytes.new()
+    let scratch = Vec.filled<u8>(4096, 0)
+    let head_end: u64 = 0
+    loop {
+        if hostd_transport.find_header_end(buf) is .Some(pos) { head_end = pos + 4; break }
+        if buf.len() >= 8192 { return .None }
+        let n = conn.read(mut scratch.items.slice_mut(0, 4096))
+        if n <= 0 { return .None }
+        buf.push_bytes(scratch.view_of()[0..n.to_u64()])
+    }
+    let head = std.text.from_utf8_lossy(buf.view_range(0, head_end))
+    let lines = head.split("\r\n")
+    if lines.is_empty() { return .None }
+    let rparts = lines[0].split(" ")
+    if rparts.len() != 3 || !rparts[2].starts_with("HTTP/1.") { return .None }
+    let method = rparts[0].clone()
+    let path = rparts[1].clone()
+    let headers: Vec<(str, str)> = []
+    let content_len: u64 = 0
+    for i in 1..lines.len() {
+        let line = lines[i]
+        if line.is_empty() { continue }
+        let ci = line.find(":") catch { NotFound { .. } => return .None }
+        let key = std.text.ascii_lower_str(line[0..ci].trim())
+        let val = line[ci + 1..line.len()].trim()
+        if key == "content-length" {
+            content_len = std.num.parse_u64(val) catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+        }
+        headers.push((key, val))
+    }
+    if content_len > HOST_CONTROL_MAX_REQUEST_BYTES { return .None }
+    let body = Vec.with_capacity<u8>(content_len)
+    for i in head_end..buf.len() {
+        if body.len() < content_len { body.push(buf.byte(i)) }
+    }
+    while body.len() < content_len {
+        let n = conn.read(mut scratch.items.slice_mut(0, 4096))
+        if n <= 0 { return .None }
+        for i in 0..n.to_u64() {
+            if body.len() < content_len { body.push(scratch[i]) }
+        }
+    }
+    .Some((method, path, headers, body))
+}
+
+pub fn ctrl_hdr(headers: Vec<(str, str)>, name: str) -> Option<str> {
+    for (k, v) in headers {
+        if k == name { return .Some(v.clone()) }
+    }
+    .None
+}
+
+priv fn build_status_json(cfg: HostControlConfig, st: HostControlState) -> hostdb.J {
+    let build = hostdb.J.object()
+    build.set_text("version", cfg.build.version)
+    if cfg.build.source_revision is .Some(sr) { build.set_text("sourceRevision", sr) } else { build.set("sourceRevision", .Null) }
+    if cfg.build.entrypoint_sha256 is .Some(es) { build.set_text("entrypointSha256", es) } else { build.set("entrypointSha256", .Null) }
+    build.set_text("root", cfg.build.root)
+    build.set_text("layoutKind", cfg.build.layout_kind)
+    let out = hostdb.J.object()
+    out.set_text("profileNamespace", cfg.profile_namespace)
+    out.set_text("dataRoot", cfg.base_dir)
+    out.set_text("mode", cfg.mode)
+    out.set_text("state", st.state)
+    out.set_text("admission", st.admission)
+    if cfg.endpoint is .Some(ep) { out.set_text("endpoint", ep) } else { out.set("endpoint", .Null) }
+    out.set("build", move build)
+    out
+}
+
+priv fn build_describe_json(cfg: HostControlConfig, st: HostControlState) -> hostdb.J {
+    let ops = hostdb.J.array()
+    ops.push(.Str("describe"))
+    ops.push(.Str("issue-pairing"))
+    let caps = hostdb.J.array()
+    for c in hostd_core.capabilities() { caps.push(.Str(c.clone())) }
+    let out = hostdb.J.object()
+    out.set_text("profileNamespace", cfg.profile_namespace)
+    out.set_text("dataRoot", cfg.base_dir)
+    out.set_text("mode", cfg.mode)
+    out.set_text("state", st.state)
+    out.set("operations", move ops)
+    out.set("capabilities", move caps)
+    out.set("remoteProtocolVersion", .Int(hostd_core.REMOTE_PROTOCOL_VERSION.to_i64()))
+    if cfg.endpoint is .Some(ep) { out.set_text("endpoint", ep) } else { out.set("endpoint", .Null) }
+    out
+}
+
+priv fn valid_control_envelope(doc: hostdb.J) -> Option<(str, str, str, hostdb.J)> {
+    if !doc.is_object() { return .None }
+    for k in doc.keys() {
+        let ok = match k {
+            "version" | "requestId" | "ownerGeneration" | "operation" | "payload" => true,
+            _ => false
+        }
+        if !ok { return .None }
+    }
+    if doc.unsigned_at("version") != .Some(HOST_CONTROL_PROTOCOL_VERSION) { return .None }
+    let req_id = doc.owned_at("requestId")?
+    let owner_gen = doc.owned_at("ownerGeneration")?
+    if !valid_uuid_str(req_id) || !valid_uuid_str(owner_gen) { return .None }
+    let op = doc.owned_at("operation")?
+    let payload = doc.copy_at("payload")
+    if !payload.is_object() { return .None }
+    match op {
+        "describe" | "status" | "upgrade-status" | "shutdown" => {
+            if !payload.keys().is_empty() { return .None }
+        },
+        "issue-pairing" => {
+            for pk in payload.keys() {
+                if pk != "preset" { return .None }
+            }
+            if payload.get("preset").is_some() {
+                let p = payload.owned_at("preset")?
+                if p != "operator" && p != "viewer" { return .None }
+            }
+        },
+        "admit" => {
+            if payload.keys().len() != 2 { return .None }
+            let ev = payload.owned_at("expectedVersion")?
+            let es = payload.owned_at("expectedEntrypointSha256")?
+            if ev.is_empty() || ev.len() > 128 || !valid_lower_hex_sha256(es) { return .None }
+        },
+        _ => return .None
+    }
+    .Some((req_id, owner_gen, op, payload))
+}
+
+priv fn prune_receipts(mut st: HostControlState, now_ms: u64) {
+    let kept: Vec<ControlReceipt> = []
+    for r in st.receipts {
+        if r.expires_at_ms > now_ms { kept.push(r.clone()) }
+    }
+    st.receipts = kept
+}
+
+priv fn handle_control_conn(
+    conn: hostd_transport.Conn,
+    handle: HostControlHandle,
+    auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>,
+    shutdown: std.sync.Shared<std.sync.Mutex<bool>>
+) needs { oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_transport.NetNative, std.sys.Clock } {
+    defer conn.close()
+    let _ = hostd_transport.NetNative.tcp_set_timeout(conn.fd, 2000)
+    if !conn.is_loopback() { write_ctrl_status(conn, 403); return }
+    let .Some((method, path, headers, body)) = read_ctrl_http(conn) else {
+        write_ctrl_status(conn, 400); return
+    }
+    let host_hdr = ctrl_hdr(headers, "host") ?? ""
+    let ctype = ctrl_hdr(headers, "content-type") ?? ""
+    if method != "POST" || path != "/control" || host_hdr != handle.authority ||
+       ctrl_hdr(headers, "origin").is_some() || !ctype.starts_with("application/json") ||
+       ctrl_hdr(headers, "content-encoding").is_some() {
+        write_ctrl_status(conn, 403); return
+    }
+    let .Some(auth_hdr) = ctrl_hdr(headers, "authorization") else {
+        write_ctrl_status(conn, 401); return
+    }
+    let now_ms = hostd_core.now_unix_ms()
+    let target = ControlRequestTarget { method, path, authority: handle.authority.clone() }
+    if !verify_control_request_proof(handle.secret, auth_hdr, target, body, now_ms) {
+        write_ctrl_status(conn, 401); return
+    }
+    let body_text = std.text.from_utf8_slice(body) catch {
+        std.Malformed { .. } => { write_ctrl_status(conn, 400); return }
+    }
+    let doc = hostdb.parse_json(body_text) catch {
+        hostdb.Unreadable { .. } => { write_ctrl_status(conn, 400); return }
+    }
+    let .Some((req_id, owner_gen, op, payload)) = valid_control_envelope(doc) else {
+        write_ctrl_status(conn, 400); return
+    }
+    let (outcome_json, trigger_shutdown) = if owner_gen != handle.owner_generation {
+        ("\"ok\":false,\"error\":{\"code\":\"generation-mismatch\"}", false)
+    } else {
+        dispatch_control_op(handle, auth, req_id, op, payload, now_ms)
+    }
+    let reply = "{\"version\":$HOST_CONTROL_PROTOCOL_VERSION,\"requestId\":${hostd_core.json_escape(req_id)},\"ownerGeneration\":${hostd_core.json_escape(handle.owner_generation)},$outcome_json}"
+    let reply_bytes = std.bytes.of_str(reply)
+    if reply_bytes.len() > HOST_CONTROL_MAX_RESPONSE_BYTES { write_ctrl_status(conn, 500); return }
+    let .Some(proof) = sign_control_response(handle.secret, auth_hdr, 200, reply_bytes) else {
+        write_ctrl_status(conn, 500); return
+    }
+    let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nX-Poracode-Control-Proof: $proof\r\nContent-Length: ${reply_bytes.len()}\r\n\r\n"
+    let _ = conn.write_all(std.bytes.of_str(head))
+    let _ = conn.write_all(reply_bytes)
+    if trigger_shutdown {
+        shutdown.with_mutex { mut s => { s = true } }
+        hostd_core.SignalNative.wake()
+    }
+}
+
+priv fn dispatch_control_op(
+    handle: HostControlHandle,
+    auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>,
+    req_id: str,
+    op: str,
+    payload: hostdb.J,
+    now_ms: u64
+) -> (str, bool) needs { oscrypto.Native, hostd_core.FsNative } {
+    let readonly = op == "describe" || op == "status" || op == "upgrade-status" || op == "shutdown"
+    let cached: Option<str> = handle.state.with_mutex { mut st => {
+        prune_receipts(mut st, now_ms)
+        let hit: Option<str> = .None
+        for r in st.receipts {
+            if r.request_id == req_id { hit = .Some(r.outcome_json.clone()); break }
+        }
+        hit
+    } }
+    if readonly {
+        if cached.is_some() { return ("\"ok\":false,\"error\":{\"code\":\"invalid-request\"}", false) }
+        if op == "describe" {
+            let res = handle.state.with_mutex { mut st => build_describe_json(handle.config, st) }
+            return ("\"ok\":true,\"result\":${res.serde()}", false)
+        }
+        if op == "status" {
+            let res = handle.state.with_mutex { mut st => build_status_json(handle.config, st) }
+            return ("\"ok\":true,\"result\":${res.serde()}", false)
+        }
+        if op == "upgrade-status" {
+            let res = handle.state.with_mutex { mut st => build_status_json(handle.config, st) }
+            if handle.config.launch_sha256 is .Some(ls) { res.set_text("launchSha256", ls) } else { res.set("launchSha256", .Null) }
+            let def_db = std.path.join(handle.config.base_dir, "state.sqlite")
+            let c_act = hostd_core.canonicalize_path(handle.config.database_path)
+            let c_def = hostd_core.canonicalize_path(def_db)
+            let uses_def = c_act.is_some() && c_act == c_def
+            res.set("usesDefaultDatabase", .Bool(uses_def))
+            return ("\"ok\":true,\"result\":${res.serde()}", false)
+        }
+        handle.state.with_mutex { mut st => { st.state = "stopping" } }
+        return ("\"ok\":true,\"result\":{\"accepted\":true}", true)
+    }
+    if cached is .Some(hit) { return (hit, false) }
+    let outcome = if op == "admit" {
+        if !handle.config.staging {
+            "\"ok\":false,\"error\":{\"code\":\"not-staging\"}"
+        } else {
+            let ev = payload.owned_at("expectedVersion") ?? ""
+            let es = payload.owned_at("expectedEntrypointSha256") ?? ""
+            if handle.config.build.version != ev || handle.config.build.entrypoint_sha256 != .Some(es) {
+                "\"ok\":false,\"error\":{\"code\":\"identity-mismatch\"}"
+            } else {
+                let res = handle.state.with_mutex { mut st => {
+                    st.admission = "open"
+                    build_status_json(handle.config, st)
+                } }
+                "\"ok\":true,\"result\":${res.serde()}"
+            }
+        }
+    } else if op == "issue-pairing" {
+        let .Some(base_url) = handle.config.endpoint else {
+            return ("\"ok\":false,\"error\":{\"code\":\"unavailable\"}", false)
+        }
+        let preset = payload.owned_at("preset") ?? "operator"
+        let scopes = if preset == "viewer" { hostd_transport.viewer_scopes() } else { hostd_transport.operator_scopes() }
+        let tok = auth.with_mutex { mut a => a.mint_pairing(scopes, .Some("Host control pairing"), now_ms, .None) }
+        let enc = encode_pairing_token_component(tok)
+        let trimmed = base_url.clone()
+        while trimmed.ends_with("/") { trimmed = trimmed[0..trimmed.len() - 1].clone() }
+        "\"ok\":true,\"result\":{\"pairingUrl\":${hostd_core.json_escape("$trimmed/#token=$enc")}}"
+    } else {
+        "\"ok\":false,\"error\":{\"code\":\"invalid-request\"}"
+    }
+    handle.state.with_mutex { mut st => {
+        if st.receipts.len() < MAX_CONTROL_RECEIPTS {
+            st.receipts.push(ControlReceipt { request_id: req_id.clone(), expires_at_ms: now_ms + CONTROL_RECEIPT_WINDOW_MS, outcome_json: outcome.clone() })
+        }
+    } }
+    (outcome, false)
+}
+
+pub fn serve_control_loop(
+    handle: HostControlHandle,
+    auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>,
+    shutdown: std.sync.Shared<std.sync.Mutex<bool>>
+) needs { oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_transport.NetNative, std.sys.Clock } {
+    while !(shutdown.with_mutex { mut s => s }) {
+        let cfd = hostd_transport.NetNative.tcp_accept(handle.listen_fd, 100)
+        if cfd < 0 { continue }
+        handle_control_conn(hostd_transport.Conn { fd: cfd }, handle, auth, shutdown)
+    }
+}

@@ -62,52 +62,12 @@ priv fn ipc_worker(
     }
 }
 
-priv fn build_ready_line(
-    host: str,
-    port: i32,
-    owner_gen: str,
-    host_root_id: str,
-    fencing_epoch: u64,
-    schema_ver: i64,
-    ipc_port: i32,
-    ipc_token: str,
-    pairing_token: Option<str>,
-    pairing_expires_at: Option<str>,
-    hook_enabled: bool,
-    tls_ctx: i64,
-    relay_ready_json: Option<str>
-) -> str needs { hostd_transport.NetNative } {
-    let scheme = if tls_ctx != 0 { "https" } else { "http" }
-    let ready = std.bytes.Bytes.with_capacity(768)
-    ready.push_str("{\"type\":\"ready\",\"host\":${hostd_core.json_escape(host)},\"port\":$port,\"ownerGeneration\":${hostd_core.json_escape(owner_gen)},\"custody\":{\"hostRootId\":${hostd_core.json_escape(host_root_id)},\"fencingEpoch\":$fencing_epoch},\"schemaVersion\":$schema_ver,\"desktopIpc\":{\"transport\":\"tcp\",\"host\":\"127.0.0.1\",\"port\":$ipc_port,\"token\":${hostd_core.json_escape(ipc_token)}}")
-    if pairing_token is .Some(pt) {
-        ready.push_str(",\"pairingToken\":${hostd_core.json_escape(pt)}")
-        if pairing_expires_at is .Some(exp) {
-            ready.push_str(",\"pairingExpiresAt\":${hostd_core.json_escape(exp)}")
-        }
-    }
-    if hook_enabled {
-        ready.push_str(",\"hookIngress\":{\"url\":${hostd_core.json_escape("$scheme://127.0.0.1:$port/v1/agent-event")},\"protocolVersion\":${hostd_core.AGENT_EVENT_PROTOCOL_VERSION}}")
-    }
-    if tls_ctx != 0 {
-        ready.push_str(",\"tls\":true")
-        if hostd_transport.tls_ctx_fingerprint(tls_ctx) is .Some(fp) {
-            ready.push_str(",\"tlsFingerprint\":${hostd_core.json_escape(fp)}")
-        }
-    }
-    if relay_ready_json is .Some(rj) {
-        ready.push_str(",\"relay\":$rj")
-    }
-    ready.push_str(",\"helpers\":{}}")
-    std.bytes.Bytes.into_str_lossy(move ready)
-}
-
 priv fn run_serve(opts: hostd_core.ServeOptions) -> u8
     needs {
         std.sys.Host, std.tasks.Tasks,
         hostdb.Engine, oscrypto.Native,
         hostd_core.CryptoNative, hostd_core.SignalNative, hostd_core.FsNative,
-        hostd_transport.NetNative
+        hostd_transport.NetNative, hostd_managed_ssh.ProcNative
     } {
     let .Some(root) = opts.root else {
         hostd_core.log_stderr("--serve requires --root <dir>")
@@ -221,6 +181,7 @@ priv fn run_serve(opts: hostd_core.ServeOptions) -> u8
         forwards: std.sync.Shared.new_mutex(hostd_environment_proxy.ForwardRegistryState.new(bound_port.to_u16())),
         env_media: std.sync.Shared.new_mutex(hostd_environment_proxy.EnvMediaGrants.new()),
         cross_host_relay: std.sync.Shared.new_mutex(hostd_ws.CrossHostReadRelay.new()),
+        managed_ssh: std.sync.Shared.new_mutex(hostd_managed_ssh.ManagedSshService.new()),
     }
 
     let relay_link_opt: Option<hostd_relay_client.RelayLink> = .None
@@ -264,6 +225,28 @@ priv fn run_serve(opts: hostd_core.ServeOptions) -> u8
     let local_tls_fp: Option<str> = if tls_ctx != 0 { hostd_transport.tls_ctx_fingerprint(tls_ctx) } else { .None }
     let relay_hop = hostd_transport.random_token("rh_")
 
+    let launch = HostControlLaunch {
+        root: root.clone(),
+        db_path: opts.database.clone() ?? std.path.join(root, "state.sqlite"),
+        owner_gen: owner_gen.clone(),
+        endpoint: "$http_scheme://${opts.host}:$bound_port",
+    }
+    let ctrl_opt = match maybe_start_host_control(opts, launch) {
+        .Ok(c) => c,
+        .Err(msg) => {
+            if relay_link_opt is .Some(rl) { rl.conn.close() }
+            hostd_transport.NetNative.tcp_close(listen_fd)
+            if ipc_fd >= 0 { hostd_transport.NetNative.tcp_close(ipc_fd) }
+            if tls_ctx != 0 { hostd_transport.NetNative.tls_ctx_free(tls_ctx) }
+            ctx.db.with_mutex { mut d => d.clean_shutdown() }
+            std.sync.Shared.release_mutex(move shutdown)
+            hostd_http_v3.ServerContext.release(move ctx)
+            lease.release()
+            hostd_core.log_stderr("host control failed: $msg")
+            return 1
+        }
+    }
+
     let _ = println_safe(build_ready_line(opts.host, bound_port, owner_gen, host_root_id, fencing_epoch, schema_ver, ipc_port, ipc_token, pairing_token, pairing_expires_at, hook_enabled, tls_ctx, relay_ready_opt))
 
     let http_ch: std.sync.Channel<hostd_transport.Conn> = std.sync.Channel.new(MAX_CONN_QUEUE)
@@ -305,6 +288,17 @@ priv fn run_serve(opts: hostd_core.ServeOptions) -> u8
         let h6 = fork { http_worker(http_ch, move ctx.share(), tls_ctx) }
         let i1 = fork { ipc_worker(ipc_ch, ipc_token, move ctx.share()) }
         let i2 = fork { ipc_worker(ipc_ch, ipc_token, move ctx.share()) }
+        let ctrl_task = fork {
+            let c_stop = shutdown.share()
+            let c_auth = ctx.auth.share()
+            defer std.sync.Shared.release_mutex(move c_stop)
+            defer std.sync.Shared.release_mutex(move c_auth)
+            if ctrl_opt is .Some(ch) {
+                let c_handle = ch.share()
+                defer hostd_managed_ssh.HostControlHandle.release(move c_handle)
+                hostd_managed_ssh.serve_control_loop(c_handle, c_auth, c_stop)
+            }
+        }
         let relay_task = fork {
             let r_stop = shutdown.share()
             let r_fwd = ctx.forwards.share()
@@ -366,15 +360,21 @@ priv fn run_serve(opts: hostd_core.ServeOptions) -> u8
         std.tasks.Task.join_ok(move h6)
         std.tasks.Task.join_ok(move i1)
         std.tasks.Task.join_ok(move i2)
+        std.tasks.Task.join_ok(move ctrl_task)
         std.tasks.Task.join_ok(move relay_task)
     }
     std.sync.Shared.release_mutex(move shutdown)
     std.sync.Channel.release(move http_ch)
     std.sync.Channel.release(move ipc_ch)
 
+    match move ctrl_opt {
+        .Some(ch) => hostd_managed_ssh.stop_host_control(move ch),
+        .None => ()
+    }
     hostd_transport.NetNative.tcp_close(listen_fd)
     if ipc_fd >= 0 { hostd_transport.NetNative.tcp_close(ipc_fd) }
     if tls_ctx != 0 { hostd_transport.NetNative.tls_ctx_free(tls_ctx) }
+    ctx.managed_ssh.with_mutex { mut m => m.clean_shutdown() }
     ctx.forwards.with_mutex { mut f => f.shutdown() }
     ctx.listeners.with_mutex { mut l => l.close_all() }
     ctx.db.with_mutex { mut d => d.clean_shutdown() }
@@ -391,7 +391,7 @@ pub fn main() -> u8 {
         oscrypto.Native, oscrypto.Digests,
         provider_child.Native, hello.Platform,
         hostd_core.CryptoNative, hostd_core.SignalNative, hostd_core.FsNative,
-        hostd_transport.NetNative
+        hostd_transport.NetNative, hostd_managed_ssh.ProcNative
     } {
         let args: Vec<str> = []
         for raw in std.os.args_bytes() {
@@ -424,10 +424,12 @@ pub fn main() -> u8 {
                 }
             },
             .Serve(opts) => run_serve(opts),
-            .SshProbe { .. } => { hostd_core.log_stderr("--ssh-probe pending Phase 2C managed_ssh"); 1 },
-            .Submode { flag, .. } => {
+            .SshProbe { port } => run_ssh_probe_cli(port),
+            .Submode { flag, args } => {
                 if flag == "--remote-http-bridge-v1" {
                     hostd_remote_http_bridge.serve_stdio(parse_bridge_timeout_ms())
+                } else if run_ssh_submode(flag, args) is .Some(code) {
+                    code
                 } else {
                     hostd_core.log_stderr("submode $flag not yet implemented")
                     1

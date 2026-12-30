@@ -1,0 +1,256 @@
+namespace hostd_managed_ssh
+
+pub const SSH_ENVIRONMENT_PROTOCOL_VERSION: u64 = 1
+pub const SSH_ENVIRONMENT_CONFIG_ENV: str = "PORACODE_SSH_ENVIRONMENT_CONFIG"
+pub const MAX_ENV_CONFIG_BYTES: u64 = 2097152
+pub const MAX_SSH_CONFIG_BYTES: u64 = 4194304
+
+pub struct EnvironmentConfig {
+    pub main_bundle_dir: str
+    pub agent_plugins_dir: str
+    pub wsl_helpers_dir: str
+    pub cache_dir: str
+    pub ssh_command: Option<str> = .None
+    pub scp_command: Option<str> = .None
+    pub ssh_config_file: Option<str> = .None
+    pub release_version: Option<str> = .None
+}
+
+pub struct ManagedSshService {
+    pub config: Option<EnvironmentConfig> = .None
+    pub closing: bool = false
+}
+
+pub fn ManagedSshService.new() -> ManagedSshService {
+    ManagedSshService {}
+}
+
+pub fn ManagedSshService.is_configured(s: ManagedSshService) -> bool {
+    s.config.is_some()
+}
+
+pub fn ManagedSshService.begin_shutdown(mut s: ManagedSshService) {
+    s.closing = true
+}
+
+pub fn ManagedSshService.clean_shutdown(mut s: ManagedSshService) {
+    s.closing = true
+    s.config = .None
+}
+
+priv fn strip_ssh_config_comment(line: str) -> str {
+    let in_quote = false
+    for i in 0..line.len() {
+        let b = line.byte(i)
+        if b == 34 { in_quote = !in_quote }
+        else if b == 35 && !in_quote { return line[0..i].clone() }
+    }
+    line.clone()
+}
+
+priv fn split_ws_env(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    let in_t = false
+    for i in 0..line.len() {
+        let b = line.byte(i)
+        let ws = b == 32 || b == 9 || b == 13 || b == 10
+        if ws { if in_t { out.push(line[start..i].clone()); in_t = false } }
+        else if !in_t { start = i; in_t = true }
+    }
+    if in_t { out.push(line[start..line.len()].clone()) }
+    out
+}
+
+pub fn parse_ssh_config_hosts(contents: str) -> hostdb.J {
+    let aliases: Vec<str> = []
+    for raw_line in contents.split("\n") {
+        let stripped = strip_ssh_config_comment(raw_line).trim()
+        if stripped.is_empty() { continue }
+        let sp: Option<u64> = .None
+        for i in 0..stripped.len() {
+            if stripped.byte(i) == 32 || stripped.byte(i) == 9 { sp = .Some(i); break }
+        }
+        let .Some(si) = sp else { continue }
+        let kw = stripped[0..si].clone()
+        if !std.text.eq_ignore_ascii_case(kw, "host") { continue }
+        let rest = stripped[si + 1..stripped.len()].clone()
+        for alias in split_ws_env(rest) {
+            if alias.is_empty() || alias.starts_with("-") ||
+               alias.contains("*") || alias.contains("?") || alias.contains("!") {
+                continue
+            }
+            let exists = for a in aliases { if a == alias { break true } } else { false }
+            if !exists { aliases.push(alias.clone()) }
+        }
+    }
+    // Sort lexicographically to match Rust BTreeSet ordering.
+    let i: u64 = 1
+    while i < aliases.len() {
+        let cur = aliases[i].clone()
+        let j = i
+        while j > 0 && aliases[j - 1] > cur {
+            aliases[j] = aliases[j - 1].clone()
+            j -= 1
+        }
+        aliases[j] = cur
+        i += 1
+    }
+    let arr = hostdb.J.array()
+    for a in aliases {
+        let obj = hostdb.J.object()
+        obj.set_text("alias", a)
+        arr.push(move obj)
+    }
+    arr
+}
+
+pub fn discover_hosts_from_path(ssh_config_file: Option<str>) -> Result<hostdb.J, str>
+    needs { std.sys.Env, std.sys.Fs, hostd_core.FsNative } {
+    let path = match ssh_config_file {
+        .Some(p) => p.clone(),
+        .None => {
+            let key = if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" }
+            let .Some(home) = std.sys.Env.var(key) else { return .Ok(hostdb.J.array()) }
+            std.path.join(std.path.join(home, ".ssh"), "config")
+        }
+    }
+    match hostd_core.lstat_info(path) {
+        .Ok(.None) => return .Ok(hostdb.J.array()),
+        .Ok(.Some(st)) => {
+            if st.size > MAX_SSH_CONFIG_BYTES { return .Err("SSH config file exceeds its size limit.") }
+        },
+        .Err(()) => return .Err("Unable to stat SSH config file.")
+    }
+    let .Some(bytes) = hostd_core.read_regular_bounded(path, MAX_SSH_CONFIG_BYTES) else {
+        return .Err("Unable to read SSH config file.")
+    }
+    let contents = std.text.from_utf8_slice(bytes) catch {
+        std.Malformed { .. } => return .Err("SSH config is not UTF-8.")
+    }
+    .Ok(parse_ssh_config_hosts(contents))
+}
+
+pub fn ManagedSshService.discover_hosts(s: ManagedSshService) -> Result<hostdb.J, str>
+    needs { std.sys.Env, std.sys.Fs, hostd_core.FsNative } {
+    if s.closing { return .Err("The SSH utility is shutting down.") }
+    let .Some(cfg) = s.config else { return .Err("SSH environment assets are not configured.") }
+    discover_hosts_from_path(cfg.ssh_config_file)
+}
+
+pub fn validate_environment_config_json(raw: str) -> Result<EnvironmentConfig, str> {
+    if raw.is_empty() { return .Err("Missing SSH environment worker configuration.") }
+    if raw.len() > MAX_ENV_CONFIG_BYTES {
+        return .Err("SSH environment worker configuration exceeds its byte limit.")
+    }
+    let doc = hostdb.parse_json(raw) catch {
+        hostdb.Unreadable { .. } => return .Err("Invalid SSH environment worker configuration.")
+    }
+    if !doc.is_object() { return .Err("Invalid SSH environment worker configuration.") }
+    for k in doc.keys() {
+        let ok = match k {
+            "mainBundleDir" | "agentPluginsDir" | "wslHelpersDir" | "bundledSkillsDir" |
+            "bundledPluginsDir" | "cacheDir" | "sshCommand" | "scpCommand" |
+            "sshConfigFile" | "preassembledArchiveDir" | "releaseVersion" | "scripts" => true,
+            _ => false
+        }
+        if !ok { return .Err("Invalid SSH environment worker configuration: unknown field $k.") }
+    }
+    let main_dir = doc.owned_at("mainBundleDir") ?? ""
+    let plugins_dir = doc.owned_at("agentPluginsDir") ?? ""
+    let wsl_dir = doc.owned_at("wslHelpersDir") ?? ""
+    let cache_dir = doc.owned_at("cacheDir") ?? ""
+    if main_dir.is_empty() || plugins_dir.is_empty() || wsl_dir.is_empty() || cache_dir.is_empty() {
+        return .Err("Invalid SSH environment worker configuration: empty path or command.")
+    }
+    let ssh_cmd = doc.owned_at("sshCommand")
+    let scp_cmd = doc.owned_at("scpCommand")
+    let ssh_cfg = doc.owned_at("sshConfigFile")
+    let rel_ver = doc.owned_at("releaseVersion")
+    if ssh_cmd == .Some("") || scp_cmd == .Some("") || ssh_cfg == .Some("") {
+        return .Err("Invalid SSH environment worker configuration: empty path or command.")
+    }
+    .Ok(EnvironmentConfig {
+        main_bundle_dir: main_dir,
+        agent_plugins_dir: plugins_dir,
+        wsl_helpers_dir: wsl_dir,
+        cache_dir,
+        ssh_command: ssh_cmd,
+        scp_command: scp_cmd,
+        ssh_config_file: ssh_cfg,
+        release_version: rel_ver,
+    })
+}
+
+priv fn emit_env_line(line: str) needs { std.sys.Stdio } {
+    let _ = try { std.sys.Stdio.write_out_no_sigpipe("$line\n")?; true } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn env_result_ok(generation: u64, req_id: str, result_json: str) -> str {
+    "{\"v\":$SSH_ENVIRONMENT_PROTOCOL_VERSION,\"kind\":\"result\",\"generation\":$generation,\"requestId\":${hostd_core.json_escape(req_id)},\"ok\":true,\"result\":$result_json}"
+}
+
+priv fn env_result_err(generation: u64, req_id: str, message: str) -> str {
+    "{\"v\":$SSH_ENVIRONMENT_PROTOCOL_VERSION,\"kind\":\"result\",\"generation\":$generation,\"requestId\":${hostd_core.json_escape(req_id)},\"ok\":false,\"error\":{\"name\":\"Error\",\"message\":${hostd_core.json_escape(message)}}}"
+}
+
+pub fn serve_environment() -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, hostd_core.FsNative, hostd_transport.NetNative, oscrypto.Native } {
+    let .Some(raw_cfg) = std.sys.Env.var(SSH_ENVIRONMENT_CONFIG_ENV) else {
+        emit_env_line("{\"v\":$SSH_ENVIRONMENT_PROTOCOL_VERSION,\"kind\":\"fatal\",\"message\":\"Missing SSH environment worker configuration.\"}")
+        return 1
+    }
+    let cfg = match validate_environment_config_json(raw_cfg) {
+        .Ok(c) => c,
+        .Err(msg) => {
+            emit_env_line("{\"v\":$SSH_ENVIRONMENT_PROTOCOL_VERSION,\"kind\":\"fatal\",\"message\":${hostd_core.json_escape(msg)}}")
+            return 1
+        }
+    }
+    emit_env_line("{\"v\":$SSH_ENVIRONMENT_PROTOCOL_VERSION,\"kind\":\"ready\"}")
+    let seen_ids: Vec<str> = []
+    loop {
+        let .Some((line, overflow)) = read_stdin_line_raw(MAX_SSH_REQUEST_BYTES) else { return 0 }
+        if overflow { continue }
+        let text = std.text.from_utf8_slice(line) catch { std.Malformed { .. } => continue }
+        if text.trim().is_empty() { continue }
+        let env_doc = hostdb.parse_json(text) catch { hostdb.Unreadable { .. } => continue }
+        if !env_doc.is_object() { continue }
+        if env_doc.unsigned_at("v") != .Some(SSH_ENVIRONMENT_PROTOCOL_VERSION) { continue }
+        let .Some(gen) = env_doc.unsigned_at("generation") else { continue }
+        let .Some(req_id) = env_doc.owned_at("requestId") else { continue }
+        if req_id.is_empty() { continue }
+        let .Some(req) = env_doc.get("request") else { continue }
+        if !req.is_object() { continue }
+        let kind = req.owned_at("kind") ?? ""
+        if kind == "shutdown" { return 0 }
+        if kind == "cancel" { continue }
+        let dup = for id in seen_ids { if id == req_id { break true } } else { false }
+        if dup {
+            emit_env_line(env_result_err(gen, req_id, "Duplicate SSH environment requestId."))
+            continue
+        }
+        if seen_ids.len() < 4096 { seen_ids.push(req_id.clone()) }
+        if kind == "discover-hosts" {
+            match discover_hosts_from_path(cfg.ssh_config_file) {
+                .Ok(arr) => emit_env_line(env_result_ok(gen, req_id, arr.serde())),
+                .Err(msg) => emit_env_line(env_result_err(gen, req_id, msg)),
+            }
+        } else if kind == "prepare-runtime" {
+            if cfg.release_version is .Some(rv) {
+                match Release.new(rv) {
+                    .Ok(rel) => emit_env_line(env_result_ok(gen, req_id, "{\"hash\":${hostd_core.json_escape(rel.runtime_hash())},\"version\":${hostd_core.json_escape(rel.version)},\"source\":\"release\"}")),
+                    .Err(msg) => emit_env_line(env_result_err(gen, req_id, msg)),
+                }
+            } else {
+                emit_env_line(env_result_err(gen, req_id, "Bundle preparation requires runtime assets."))
+            }
+        } else if kind == "connect" {
+            emit_env_line(env_result_err(gen, req_id, "SSH tunnel connect requires live remote runtime assets."))
+        } else if kind == "disconnect" {
+            let cid = req.owned_at("connectionId") ?? ""
+            if cid.is_empty() { continue }
+            emit_env_line(env_result_ok(gen, req_id, "{}"))
+        }
+    }
+}
