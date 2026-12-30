@@ -614,64 +614,50 @@ void test("unifies versioned installer artifact names across channels while keep
 });
 
 void test("includes optional Blood frontend extraResources and signing exclusions only when staged", () => {
-  const previousPresigned = process.env.PORACODE_PRESIGNED_BLOOD_FRONTEND;
-  try {
-    delete process.env.PORACODE_PRESIGNED_BLOOD_FRONTEND;
-    for (const platform of ["mac", "linux", "win"]) {
-      const withoutFrontend = parse(
-        buildElectronBuilderConfig("branded", platform, platform === "win", undefined, true, {
-          includeBloodFrontend: false,
-        }),
-      );
-      assert.equal(
-        withoutFrontend.extraResources.some((entry) => entry.to === "blood-frontend"),
-        false,
-        platform,
-      );
+  for (const platform of ["mac", "linux", "win"]) {
+    const withoutFrontend = parse(
+      buildElectronBuilderConfig("branded", platform, platform === "win", undefined, true, {
+        includeBloodFrontend: false,
+      }),
+    );
+    assert.equal(
+      withoutFrontend.extraResources.some((entry) => entry.to === "blood-frontend"),
+      false,
+      platform,
+    );
 
-      const withFrontend = parse(
-        buildElectronBuilderConfig("branded", platform, platform === "win", undefined, true, {
+    const withFrontend = parse(
+      buildElectronBuilderConfig("branded", platform, platform === "win", undefined, true, {
+        includeBloodFrontend: true,
+      }),
+    );
+    assert.ok(
+      withFrontend.extraResources.some(
+        (entry) => entry.from === "resources/blood-frontend" && entry.to === "blood-frontend",
+      ),
+      platform,
+    );
+    if (platform === "mac") {
+      // Staged Blood frontend binaries are pre-signed before staging so their
+      // manifest SHA-256 matches the signed bytes and electron-builder must not re-sign them.
+      assert.ok(withFrontend.mac.signIgnore.includes("Contents/Resources/blood-frontend/"));
+    }
+    if (platform === "win") {
+      assert.ok(
+        withFrontend.win.signExts.includes(
+          "!blood-frontend\\win32-x64\\poracode-blood-frontend.exe",
+        ),
+      );
+      const winArm64 = parse(
+        buildElectronBuilderConfig("branded", "win", true, "arm64", true, {
           includeBloodFrontend: true,
         }),
       );
-      assert.ok(
-        withFrontend.extraResources.some(
-          (entry) => entry.from === "resources/blood-frontend" && entry.to === "blood-frontend",
-        ),
-        platform,
+      assert.equal(
+        winArm64.extraResources.some((entry) => entry.to === "blood-frontend"),
+        false,
       );
-      if (platform === "mac") {
-        // Without PORACODE_PRESIGNED_BLOOD_FRONTEND=1, do not silently skip signing an unsigned Mach-O.
-        assert.equal(withFrontend.mac.signIgnore, undefined);
-        process.env.PORACODE_PRESIGNED_BLOOD_FRONTEND = "1";
-        const presignedMac = parse(
-          buildElectronBuilderConfig("branded", "mac", false, undefined, true, {
-            includeBloodFrontend: true,
-          }),
-        );
-        assert.ok(presignedMac.mac.signIgnore.includes("Contents/Resources/blood-frontend/"));
-        delete process.env.PORACODE_PRESIGNED_BLOOD_FRONTEND;
-      }
-      if (platform === "win") {
-        assert.ok(
-          withFrontend.win.signExts.includes(
-            "!blood-frontend\\win32-x64\\poracode-blood-frontend.exe",
-          ),
-        );
-        const winArm64 = parse(
-          buildElectronBuilderConfig("branded", "win", true, "arm64", true, {
-            includeBloodFrontend: true,
-          }),
-        );
-        assert.equal(
-          winArm64.extraResources.some((entry) => entry.to === "blood-frontend"),
-          false,
-        );
-      }
     }
-  } finally {
-    if (previousPresigned === undefined) delete process.env.PORACODE_PRESIGNED_BLOOD_FRONTEND;
-    else process.env.PORACODE_PRESIGNED_BLOOD_FRONTEND = previousPresigned;
   }
 });
 

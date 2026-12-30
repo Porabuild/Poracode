@@ -833,11 +833,7 @@ export function buildElectronBuilderConfig(
   if (platform === "mac" && process.env.PORACODE_PRESIGNED_EXECD === "1")
     macIgnore.push("Contents/Resources/execd/darwin-(arm64|x64)/execd-v1$");
   if (platform === "mac" && bloodResources) macIgnore.push("Contents/Resources/blood-helpers/");
-  if (
-    platform === "mac" &&
-    bloodFrontendResources &&
-    process.env.PORACODE_PRESIGNED_BLOOD_FRONTEND === "1"
-  )
+  if (platform === "mac" && bloodFrontendResources)
     macIgnore.push("Contents/Resources/blood-frontend/");
   const hostdbWriterResources =
     '\n  - from: resources/hostdb-writer\n    to: hostdb-writer\n    filter:\n      - "**/*"';

@@ -21,6 +21,7 @@ import {
   resolveSourcePath,
   stageBloodFrontend,
   validateFrontendHello,
+  verifyMacBloodFrontendSignatures,
 } from "./prepare-blood-frontend.mjs";
 
 function scratch(t) {
@@ -253,7 +254,7 @@ void test("verifyBloodFrontend rejects tampering, extra files, path traversal, a
   }
 });
 
-void test("parseArgs parses --bin, --out, --target, --check, --clean, and --require", () => {
+void test("parseArgs parses --bin, --out, --target, --check, --clean, --verify-mac-signature, and --require", () => {
   assert.deepEqual(
     parseArgs(["--bin=/tmp/a", "--out", "/tmp/out", "--target=darwin-arm64", "--require"]),
     {
@@ -264,9 +265,10 @@ void test("parseArgs parses --bin, --out, --target, --check, --clean, and --requ
       checkRequested: false,
       clean: false,
       require: true,
+      verifyMacSignature: false,
     },
   );
-  assert.deepEqual(parseArgs(["--check", "/tmp/staged", "--clean"]), {
+  assert.deepEqual(parseArgs(["--check", "/tmp/staged", "--clean", "--verify-mac-signature"]), {
     bin: null,
     out: null,
     target: null,
@@ -274,6 +276,65 @@ void test("parseArgs parses --bin, --out, --target, --check, --clean, and --requ
     checkRequested: true,
     clean: true,
     require: false,
+    verifyMacSignature: true,
   });
   assert.throws(() => parseArgs(["--unknown"]), /Unknown argument/u);
+});
+
+void test("verifies macOS Developer ID signatures before staging and during release check", (t) => {
+  const root = scratch(t);
+  const srcBin = join(root, "poracode-blood-frontend");
+  const out = join(root, "blood-frontend");
+  writeFileSync(srcBin, "signed-macho-fixture", { mode: 0o755 });
+
+  const verifiedAtStage = [];
+  stageBloodFrontend({
+    sourcePath: srcBin,
+    outDir: out,
+    target: "darwin-universal",
+    macSignatureTeam: "TEAM123",
+    verifySignature: (path, team) => {
+      verifiedAtStage.push([path, team]);
+    },
+    run: () =>
+      JSON.stringify({
+        frontend: "poracode-blood-frontend",
+        frontendVersion: "0.1.0",
+        protocolVersion: 1,
+        platform: "darwin",
+        arch: "universal",
+      }),
+  });
+  assert.equal(verifiedAtStage.length, 1);
+  assert.equal(verifiedAtStage[0][1], "TEAM123");
+
+  const verifiedAtCheck = [];
+  const binaries = verifyMacBloodFrontendSignatures(out, ["arm64"], "TEAM123", (path, team) => {
+    verifiedAtCheck.push([path, team]);
+  });
+  assert.equal(binaries.length, 1);
+  assert.deepEqual(verifiedAtCheck, [[binaries[0], "TEAM123"]]);
+
+  assert.throws(() => verifyMacBloodFrontendSignatures(out, ["arm64"], ""), /Missing Apple team/u);
+  assert.throws(
+    () =>
+      stageBloodFrontend({
+        sourcePath: srcBin,
+        outDir: join(root, "unsigned-out"),
+        target: "darwin-universal",
+        macSignatureTeam: "TEAM123",
+        verifySignature: () => {
+          throw new Error("unsigned Mach-O");
+        },
+        run: () =>
+          JSON.stringify({
+            frontend: "poracode-blood-frontend",
+            frontendVersion: "0.1.0",
+            protocolVersion: 1,
+            platform: "darwin",
+            arch: "universal",
+          }),
+      }),
+    /unsigned Mach-O/u,
+  );
 });

@@ -765,7 +765,9 @@ jobs:
       - name: Stage optional Blood frontend
         if: inputs.channel == 'nightly'
         shell: bash
-        run: node scripts/prepare-blood-frontend.mjs --target darwin-universal
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: node scripts/prepare-blood-frontend.mjs --target darwin-universal --verify-mac-signature
 
       - name: Compile macOS execd slices
         run: node scripts/prepare-execd.mjs --out-dir tmp/release-execd
@@ -1052,6 +1054,9 @@ jobs:
             cmp "resources/$execd" "$app/Contents/Resources/$execd"
             if [[ "$PORACODE_CHANNEL" == nightly ]]; then
               node scripts/mac-notarization-dependency.mjs "$app/Contents/Resources/blood-helpers" "${{ matrix.arch }}"
+              if [[ -f "$app/Contents/Resources/blood-frontend/manifest.json" ]]; then
+                node scripts/prepare-blood-frontend.mjs --check "$app/Contents/Resources/blood-frontend" --target "darwin-${{ matrix.arch }}" --verify-mac-signature
+              fi
               xcrun stapler validate "$app"
             fi
             if [[ "$expected_arch" == *arm64* ]]; then

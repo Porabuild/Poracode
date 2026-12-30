@@ -23,6 +23,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import bloodFrontend from "../build/blood-frontend.cjs";
 import { gitSha, isMain } from "./lib/native-helper-prepare.mjs";
+import { verifyMacCodeSignature } from "./sign-mac-execd.mjs";
 
 const repoRoot = fileURLToPath(new URL("../", import.meta.url));
 const defaultOutDir = join(repoRoot, "resources", "blood-frontend");
@@ -37,6 +38,7 @@ export function parseArgs(argv) {
     checkRequested: false,
     clean: false,
     require: false,
+    verifyMacSignature: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -44,6 +46,8 @@ export function parseArgs(argv) {
       options.require = true;
     } else if (arg === "--clean") {
       options.clean = true;
+    } else if (arg === "--verify-mac-signature") {
+      options.verifyMacSignature = true;
     } else if (arg === "--check") {
       options.checkRequested = true;
       const next = argv[i + 1];
@@ -204,6 +208,20 @@ export function publishBloodFrontend(outDir, stage) {
   }
 }
 
+export function verifyMacBloodFrontendSignatures(
+  root,
+  arches,
+  team,
+  verifySignature = verifyMacCodeSignature,
+) {
+  if (!team) throw new Error("Missing Apple team for Blood frontend release verification");
+  const binaries = bloodFrontend.verifyBloodFrontend(resolve(root), "darwin", arches);
+  for (const path of binaries) {
+    verifySignature(path, team);
+  }
+  return binaries;
+}
+
 export function stageBloodFrontend({
   sourcePath,
   outDir = defaultOutDir,
@@ -211,6 +229,8 @@ export function stageBloodFrontend({
   run = execFileSync,
   sha = gitSha(repoRoot),
   now = () => new Date().toISOString(),
+  macSignatureTeam = null,
+  verifySignature = verifyMacCodeSignature,
 }) {
   const { platform, arch } = bloodFrontend.parseTarget(target);
   const binarySource = resolveBinaryFromSource(sourcePath, target);
@@ -230,6 +250,10 @@ export function stageBloodFrontend({
     const stagedBin = join(targetDir, filename);
     copyFileSync(binarySource, stagedBin);
     if (platform !== "win32") chmodSync(stagedBin, 0o755);
+
+    if (platform === "darwin" && macSignatureTeam) {
+      verifySignature(stagedBin, macSignatureTeam);
+    }
 
     const hello = probeFrontendHello(stagedBin, target, { run });
     const digest = bloodFrontend.fingerprint(stagedBin);
@@ -285,7 +309,15 @@ export function main(argv = process.argv.slice(2), env = process.env) {
   const options = parseArgs(argv);
   if (options.checkRequested) {
     const checkDir = resolve(options.check ?? options.out ?? defaultOutDir);
-    const verified = checkBloodFrontend(checkDir, options.target);
+    let verified;
+    if (options.verifyMacSignature) {
+      const arches = options.target
+        ? [bloodFrontend.parseTarget(options.target).arch]
+        : ["arm64", "x64"];
+      verified = verifyMacBloodFrontendSignatures(checkDir, arches, env.APPLE_TEAM_ID?.trim());
+    } else {
+      verified = checkBloodFrontend(checkDir, options.target);
+    }
     console.log(`[prepare-blood-frontend] verified ${verified.length} binary(ies) in ${checkDir}`);
     return { status: "checked", binaries: verified };
   }
@@ -315,7 +347,16 @@ export function main(argv = process.argv.slice(2), env = process.env) {
   }
 
   const target = options.target ?? defaultTargetForHost();
-  const manifest = stageBloodFrontend({ sourcePath, outDir, target });
+  const team = env.APPLE_TEAM_ID?.trim() || null;
+  if (options.verifyMacSignature && !team) {
+    throw new Error("Missing Apple team for Blood frontend release verification");
+  }
+  const manifest = stageBloodFrontend({
+    sourcePath,
+    outDir,
+    target,
+    macSignatureTeam: team,
+  });
   console.log(
     `[prepare-blood-frontend] staged ${manifest.frontend} ${manifest.frontendVersion} (${target}) -> ${outDir}`,
   );
