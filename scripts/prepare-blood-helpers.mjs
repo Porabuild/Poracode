@@ -81,12 +81,15 @@ function wslSpec(name, constant) {
   };
 }
 
+let cachedHostdRemoteProtocolVersion;
 function hostdRemoteProtocolVersion() {
+  if (cachedHostdRemoteProtocolVersion !== undefined) return cachedHostdRemoteProtocolVersion;
   const sourceText = readFileSync(join(hostdSpec.crateRoot, "src/lib.rs"), "utf8");
   const version = Number(
     /^pub const REMOTE_PROTOCOL_VERSION:\s*u64\s*=\s*(\d+);/mu.exec(sourceText)?.[1],
   );
   assert(Number.isInteger(version) && version > 0, "Missing REMOTE_PROTOCOL_VERSION in hostd");
+  cachedHostdRemoteProtocolVersion = version;
   return version;
 }
 

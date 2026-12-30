@@ -35,6 +35,7 @@ static int close_sock(pc_sock_t s) { return closesocket(s); }
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <time.h>
 #include <unistd.h>
 typedef int pc_sock_t;
 #define PC_INVALID_SOCK (-1)

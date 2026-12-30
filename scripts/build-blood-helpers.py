@@ -27,6 +27,7 @@ TOOLCHAINS = {
 CURL = "8.24.0"
 OPENSSL = "3.5.10"
 OPENSSL_SHA256 = "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03"
+OPENSSL_COMMON_FLAGS = ("no-shared", "no-tests", "no-module", "no-dso", "no-engine")
 BROTLI = "1.1.0"
 BROTLI_SHA256 = "e720a6ca29428b803f4ad165371771f5398faba397edf6778837a18599ea13ff"
 
@@ -113,6 +114,34 @@ def normalize_static_brotli_libs(lib_dir):
                 shutil.copyfile(src, dst)
 
 
+def build_static_brotli(prefix, work, build_name, *cmake_args):
+    br_src = static_brotli(work)
+    br_build = work / build_name
+    run("cmake", "-S", br_src, "-B", br_build, *cmake_args,
+        "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_SHARED_LIBS=OFF", "-DBROTLI_DISABLE_TESTS=ON",
+        f"-DCMAKE_INSTALL_PREFIX={prefix}", "-DCMAKE_INSTALL_LIBDIR=lib")
+    run("cmake", "--build", br_build, "--target", "install", "--parallel", "3")
+    normalize_static_brotli_libs(prefix / "lib")
+
+
+def find_windows_perl():
+    # Git Bash prepends MSYS2 /usr/bin/perl which lacks core modules OpenSSL Configure needs.
+    # Prefer native Strawberry Perl (only its perl/bin dir, never its MinGW c/bin).
+    for candidate in (Path(r"C:\Strawberry\perl\bin\perl.exe"), Path(r"C:\Perl64\bin\perl.exe")):
+        if candidate.is_file():
+            return candidate
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        if not entry:
+            continue
+        low = entry.replace("/", "\\").lower()
+        if "\\git\\usr\\bin" in low or "\\msys" in low or low.endswith("\\usr\\bin"):
+            continue
+        cand = Path(entry) / "perl.exe"
+        if cand.is_file():
+            return cand
+    raise RuntimeError("Native Windows Perl (e.g. Strawberry Perl) is required to configure OpenSSL")
+
+
 def schannel(prefix, work):
     src = static_curl(work)
     build = work / "cmake"
@@ -152,17 +181,10 @@ def musl(prefix, work):
     ssl = static_openssl(work)
     env = dict(CC="musl-gcc", CFLAGS="-O2 -fPIC", C_INCLUDE_PATH=str(kernel))
     run("./Configure", "linux-" + CPU, f"--prefix={prefix}", "--openssldir=/etc/ssl", "--libdir=lib",
-        "no-shared", "no-tests", "no-module", "no-dso", "no-engine", cwd=ssl, **env)
+        *OPENSSL_COMMON_FLAGS, cwd=ssl, **env)
     run("make", "-j3", "build_libs", cwd=ssl, **env)
     run("make", "-j2", "install_dev", cwd=ssl, **env)
-    br_src = static_brotli(work)
-    br_build = work / "brotli-build"
-    run("cmake", "-S", br_src, "-B", br_build,
-        "-DCMAKE_C_COMPILER=musl-gcc", "-DCMAKE_C_FLAGS=-O2 -fPIC",
-        "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_SHARED_LIBS=OFF", "-DBROTLI_DISABLE_TESTS=ON",
-        f"-DCMAKE_INSTALL_PREFIX={prefix}", "-DCMAKE_INSTALL_LIBDIR=lib")
-    run("cmake", "--build", br_build, "--target", "install", "--parallel", "3")
-    normalize_static_brotli_libs(lib)
+    build_static_brotli(prefix, work, "brotli-build", "-DCMAKE_C_COMPILER=musl-gcc", "-DCMAKE_C_FLAGS=-O2 -fPIC")
     src = static_curl(work)
     env.update(PKG_CONFIG_LIBDIR=str(lib / "pkgconfig"), CPPFLAGS=f"-I{include}", LDFLAGS=f"-L{lib} -static")
     run("./configure", f"--prefix={prefix}", f"--libdir={lib}", "--disable-shared", "--enable-static",
@@ -227,17 +249,11 @@ def darwin_hostd_deps(arch, prefix, work):
     ssl = static_openssl(work)
     env = dict(MACOSX_DEPLOYMENT_TARGET="15.0", CFLAGS="-O2 -mmacosx-version-min=15.0")
     run("./Configure", target, f"--prefix={prefix}", "--openssldir=/etc/ssl", "--libdir=lib",
-        "no-shared", "no-tests", "no-module", "no-dso", "no-engine", cwd=ssl, **env)
+        *OPENSSL_COMMON_FLAGS, cwd=ssl, **env)
     run("make", "-j3", "build_libs", cwd=ssl, **env)
     run("make", "-j2", "install_dev", cwd=ssl, **env)
-    br_src = static_brotli(work)
-    br_build = work / f"brotli-{arch}"
-    run("cmake", "-S", br_src, "-B", br_build,
-        f"-DCMAKE_OSX_ARCHITECTURES={arch}", "-DCMAKE_OSX_DEPLOYMENT_TARGET=15.0",
-        "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_SHARED_LIBS=OFF", "-DBROTLI_DISABLE_TESTS=ON",
-        f"-DCMAKE_INSTALL_PREFIX={prefix}", "-DCMAKE_INSTALL_LIBDIR=lib")
-    run("cmake", "--build", br_build, "--target", "install", "--parallel", "3")
-    normalize_static_brotli_libs(prefix / "lib")
+    build_static_brotli(prefix, work, f"brotli-{arch}",
+        f"-DCMAKE_OSX_ARCHITECTURES={arch}", "-DCMAKE_OSX_DEPLOYMENT_TARGET=15.0")
 
 
 def patch_openssl_win_makefile(text):
@@ -252,26 +268,23 @@ def patch_openssl_win_makefile(text):
 
 def win_hostd_deps(prefix, work):
     ssl = static_openssl(work)
+    perl_exe = find_windows_perl()
+    cl = shutil.which("cl.exe")
+    path_parts = ([str(Path(cl).parent)] if cl else []) + [str(perl_exe.parent), os.environ.get("PATH", "")]
+    ssl_env = {"PATH": os.pathsep.join(p for p in path_parts if p)}
     cfg_args = [
-        "perl", "Configure", "VC-WIN64A", "no-shared", "no-tests", "no-module", "no-dso", "no-engine",
+        str(perl_exe), "Configure", "VC-WIN64A", *OPENSSL_COMMON_FLAGS,
         f"--prefix={prefix}", "--libdir=lib",
     ]
-    if not shutil.which("nasm"):
+    if not shutil.which("nasm", path=ssl_env["PATH"]):
         cfg_args.append("no-asm")
-    run(*cfg_args, cwd=ssl, CPPFLAGS="/MT")
+    run(*cfg_args, cwd=ssl, **ssl_env)
     makefile = ssl / "makefile"
     makefile.write_text(patch_openssl_win_makefile(makefile.read_text(encoding="utf-8")), encoding="utf-8")
-    run("nmake", "build_libs", cwd=ssl)
-    run("nmake", "install_dev", cwd=ssl)
-    br_src = static_brotli(work)
-    br_build = work / "brotli-win"
-    run("cmake", "-S", br_src, "-B", br_build, "-G", "Ninja",
-        "-DCMAKE_C_COMPILER=cl.exe", "-DCMAKE_BUILD_TYPE=Release",
-        "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded",
-        "-DBUILD_SHARED_LIBS=OFF", "-DBROTLI_DISABLE_TESTS=ON",
-        f"-DCMAKE_INSTALL_PREFIX={prefix}", "-DCMAKE_INSTALL_LIBDIR=lib")
-    run("cmake", "--build", br_build, "--target", "install", "--parallel", "3")
-    normalize_static_brotli_libs(prefix / "lib")
+    run("nmake", "build_libs", cwd=ssl, **ssl_env)
+    run("nmake", "install_dev", cwd=ssl, **ssl_env)
+    build_static_brotli(prefix, work, "brotli-win", "-G", "Ninja",
+        "-DCMAKE_C_COMPILER=cl.exe", "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded")
 
 
 def build_hostd(*, native=None, intel=None, musl_prefix=None, curl_prefix=None):

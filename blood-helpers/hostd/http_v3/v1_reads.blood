@@ -40,14 +40,7 @@ pub fn finalize_conditional_response(
 }
 
 priv fn utf16_len(s: str) -> u64 {
-    let n: u64 = 0
-    for i in 0..s.len() {
-        let b = s.byte(i)
-        if (b & 192) != 128 {
-            if b >= 240 { n += 2 } else { n += 1 }
-        }
-    }
-    n
+    hostd_core.utf16_len(s)
 }
 
 pub fn handle_schedules_read(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse

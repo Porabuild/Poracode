@@ -17,7 +17,7 @@ priv fn is_ascii_alpha(b: u8) -> bool {
 }
 
 priv fn is_ascii_alnum(b: u8) -> bool {
-    is_ascii_alpha(b) || (b >= 48 && b <= 57)
+    std.text.is_ascii_alnum(b)
 }
 
 priv fn match_ascii_ci(b: [u8], pos: u64, needle: str) -> bool {

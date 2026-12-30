@@ -1,5 +1,9 @@
 // Cross-platform argv-only child execution with isolated process tree and timeout.
 // Never invokes a shell. Returns 0=exited (exit_code set), -1=spawn/invalid, -2=timeout, -3=overflow, -4=cancelled.
+// UPSTREAM(blood/static-msvc-crt): Blood passes -fms-runtime-lib=dll for C objects.
+#ifdef _WIN32
+#undef _DLL
+#endif
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -51,10 +55,6 @@ static void append_cap(uint8_t *buf, size_t cap, size_t *len, const uint8_t *src
 }
 
 #ifdef _WIN32
-// UPSTREAM(blood/static-msvc-crt): Blood passes -fms-runtime-lib=dll for C objects.
-#ifdef _DLL
-#undef _DLL
-#endif
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
@@ -223,7 +223,10 @@ int32_t pc_hd_proc_run(
         CloseHandle(in_w); CloseHandle(out_r); CloseHandle(err_r);
         return -1;
     }
-    if (job) AssignProcessToJobObject(job, pi.hProcess);
+    if (job && !AssignProcessToJobObject(job, pi.hProcess)) {
+        CloseHandle(job);
+        job = NULL;
+    }
     ResumeThread(pi.hThread);
     CloseHandle(pi.hThread);
 

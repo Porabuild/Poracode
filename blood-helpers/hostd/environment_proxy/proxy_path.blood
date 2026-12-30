@@ -6,20 +6,15 @@ pub struct ProxyTarget {
     pub raw_query: str
 }
 
-priv fn is_ascii_alnum(b: u8) -> bool {
-    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
-}
-
-priv fn is_ascii_hex(b: u8) -> bool {
-    (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
-}
+priv fn is_ascii_alnum(b: u8) -> bool { std.text.is_ascii_alnum(b) }
+priv fn is_ascii_hex(b: u8) -> bool { std.text.is_ascii_hexdigit(b) }
 
 pub fn valid_environment_id(id: str) -> bool {
     if id.is_empty() || id.len() > 128 { return false }
-    if !is_ascii_alnum(id.byte(0)) { return false }
+    if !std.text.is_ascii_alnum(id.byte(0)) { return false }
     for i in 1..id.len() {
         let b = id.byte(i)
-        if !is_ascii_alnum(b) && b != 46 && b != 95 && b != 126 && b != 45 {
+        if !std.text.is_ascii_alnum(b) && b != 46 && b != 95 && b != 126 && b != 45 {
             return false
         }
     }

@@ -17,13 +17,7 @@ pub fn opt_str(obj: hostdb.J, key: str) -> Option<str> {
 
 pub fn req_sha256_hex(obj: hostdb.J, key: str) -> Result<str, str> {
     let s = req_nonempty_str(obj, key, 64)?
-    if s.len() != 64 { return .Err("Invalid '$key'.") }
-    for i in 0..64 {
-        let b = s.byte(i)
-        if !((b >= 48 && b <= 57) || (b >= 97 && b <= 102)) {
-            return .Err("Invalid '$key'.")
-        }
-    }
+    if !hostd_core.is_valid_sha256_hex(s) { return .Err("Invalid '$key'.") }
     .Ok(s)
 }
 

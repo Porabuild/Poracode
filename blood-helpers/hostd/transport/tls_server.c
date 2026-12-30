@@ -5,6 +5,7 @@
 #endif
 #include <stdint.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -74,23 +75,138 @@ static int cert_sha256_hex(X509 *cert, char out_hex[65]) {
     return 1;
 }
 
+static uint8_t *read_pem_file_all(const uint8_t *path, size_t path_len, size_t *out_len) {
+    if (!path || path_len == 0 || path_len > 32767 || memchr(path, 0, path_len) != NULL) return NULL;
+    const size_t max_pem = 1024u * 1024u;
+#ifdef _WIN32
+    int wlen = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)path, (int)path_len, NULL, 0);
+    if (wlen <= 0) return NULL;
+    wchar_t *wpath = (wchar_t *)malloc(((size_t)wlen + 1) * sizeof(wchar_t));
+    if (!wpath) return NULL;
+    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)path, (int)path_len, wpath, wlen);
+    wpath[wlen] = 0;
+    HANDLE h = CreateFileW(wpath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    free(wpath);
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+    LARGE_INTEGER sz;
+    if (!GetFileSizeEx(h, &sz) || sz.QuadPart <= 0 || (uint64_t)sz.QuadPart > max_pem) {
+        CloseHandle(h);
+        return NULL;
+    }
+    size_t want = (size_t)sz.QuadPart;
+    uint8_t *buf = (uint8_t *)malloc(want);
+    if (!buf) { CloseHandle(h); return NULL; }
+    size_t got_total = 0;
+    while (got_total < want) {
+        DWORD chunk = 0;
+        DWORD req = (DWORD)((want - got_total) > 0x7fffffffu ? 0x7fffffffu : (want - got_total));
+        if (!ReadFile(h, buf + got_total, req, &chunk, NULL) || chunk == 0) {
+            free(buf);
+            CloseHandle(h);
+            return NULL;
+        }
+        got_total += (size_t)chunk;
+    }
+    CloseHandle(h);
+    *out_len = got_total;
+    return buf;
+#else
+    char *cpath = (char *)malloc(path_len + 1);
+    if (!cpath) return NULL;
+    memcpy(cpath, path, path_len);
+    cpath[path_len] = '\0';
+    FILE *fp = fopen(cpath, "rb");
+    free(cpath);
+    if (!fp) return NULL;
+    size_t cap = 4096, len = 0;
+    uint8_t *buf = (uint8_t *)malloc(cap);
+    if (!buf) { fclose(fp); return NULL; }
+    for (;;) {
+        if (len == cap) {
+            if (cap >= max_pem) { free(buf); fclose(fp); return NULL; }
+            size_t next = cap * 2;
+            if (next > max_pem) next = max_pem;
+            uint8_t *grown = (uint8_t *)realloc(buf, next);
+            if (!grown) { free(buf); fclose(fp); return NULL; }
+            buf = grown;
+            cap = next;
+        }
+        size_t n = fread(buf + len, 1, cap - len, fp);
+        len += n;
+        if (n == 0) {
+            if (ferror(fp)) { free(buf); fclose(fp); return NULL; }
+            break;
+        }
+    }
+    fclose(fp);
+    if (len == 0) { free(buf); return NULL; }
+    *out_len = len;
+    return buf;
+#endif
+}
+
+static int load_cert_chain_and_key_mem(
+    SSL_CTX *ctx,
+    const uint8_t *cert_buf, size_t cert_n,
+    const uint8_t *key_buf, size_t key_n
+) {
+    BIO *cbio = BIO_new_mem_buf(cert_buf, (int)cert_n);
+    if (!cbio) return 0;
+    X509 *leaf = PEM_read_bio_X509_AUX(cbio, NULL, NULL, NULL);
+    if (!leaf || SSL_CTX_use_certificate(ctx, leaf) != 1) {
+        if (leaf) X509_free(leaf);
+        BIO_free(cbio);
+        return 0;
+    }
+    X509_free(leaf);
+    ERR_clear_error();
+    for (;;) {
+        X509 *ca = PEM_read_bio_X509(cbio, NULL, NULL, NULL);
+        if (!ca) {
+            unsigned long err = ERR_peek_last_error();
+            if (ERR_GET_LIB(err) == ERR_LIB_PEM && ERR_GET_REASON(err) == PEM_R_NO_START_LINE) {
+                ERR_clear_error();
+                break;
+            }
+            BIO_free(cbio);
+            return 0;
+        }
+        if (SSL_CTX_add_extra_chain_cert(ctx, ca) != 1) {
+            X509_free(ca);
+            BIO_free(cbio);
+            return 0;
+        }
+    }
+    BIO_free(cbio);
+
+    BIO *kbio = BIO_new_mem_buf(key_buf, (int)key_n);
+    if (!kbio) return 0;
+    EVP_PKEY *pkey = PEM_read_bio_PrivateKey(kbio, NULL, NULL, NULL);
+    BIO_free(kbio);
+    if (!pkey) return 0;
+    int ok = SSL_CTX_use_PrivateKey(ctx, pkey) == 1 && SSL_CTX_check_private_key(ctx) == 1;
+    EVP_PKEY_free(pkey);
+    return ok;
+}
+
 int64_t pc_hd_tls_ctx_new(
     const uint8_t *cert_path, size_t cert_len,
     const uint8_t *key_path, size_t key_len
 ) {
-    char *cpath = malloc(cert_len + 1);
-    char *kpath = malloc(key_len + 1);
-    if (!cpath || !kpath) { free(cpath); free(kpath); return 0; }
-    memcpy(cpath, cert_path, cert_len); cpath[cert_len] = '\0';
-    memcpy(kpath, key_path, key_len); kpath[key_len] = '\0';
+    size_t cert_n = 0, key_n = 0;
+    uint8_t *cert_buf = read_pem_file_all(cert_path, cert_len, &cert_n);
+    uint8_t *key_buf = cert_buf ? read_pem_file_all(key_path, key_len, &key_n) : NULL;
+    if (!cert_buf || !key_buf) {
+        if (cert_buf) { OPENSSL_cleanse(cert_buf, cert_n); free(cert_buf); }
+        if (key_buf) { OPENSSL_cleanse(key_buf, key_n); free(key_buf); }
+        return 0;
+    }
 
     SSL_CTX *ctx = SSL_CTX_new(TLS_server_method());
     pc_tls_ctx *wrap = NULL;
     if (ctx &&
         SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION) == 1 &&
-        SSL_CTX_use_certificate_chain_file(ctx, cpath) == 1 &&
-        SSL_CTX_use_PrivateKey_file(ctx, kpath, SSL_FILETYPE_PEM) == 1 &&
-        SSL_CTX_check_private_key(ctx) == 1) {
+        load_cert_chain_and_key_mem(ctx, cert_buf, cert_n, key_buf, key_n) == 1) {
         // Server tolerates legacy clients that drop TCP without TLS close_notify;
         // HTTP framing checks request completeness. Clients enforce close_notify.
         SSL_CTX_set_options(ctx, SSL_OP_IGNORE_UNEXPECTED_EOF);
@@ -104,8 +220,10 @@ int64_t pc_hd_tls_ctx_new(
             }
         }
     }
-    free(cpath);
-    free(kpath);
+    OPENSSL_cleanse(cert_buf, cert_n);
+    OPENSSL_cleanse(key_buf, key_n);
+    free(cert_buf);
+    free(key_buf);
     if (!wrap) {
         if (ctx) SSL_CTX_free(ctx);
         return 0;

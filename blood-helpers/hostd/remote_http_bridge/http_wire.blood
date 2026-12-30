@@ -43,10 +43,7 @@ pub fn read_with_deadline(
 }
 
 priv fn header_has_close_token(val: str) -> bool {
-    for tok in val.split(",") {
-        if std.text.eq_ignore_ascii_case(tok.trim(), "close") { return true }
-    }
-    false
+    hostd_transport.header_has_token(val, "close")
 }
 
 pub fn build_http_request_bytes(u: ParsedUrl, method: str, headers: Vec<(str, str)>, body: Option<Vec<u8>>) -> Vec<u8> {

@@ -1,7 +1,7 @@
 namespace hostd_core
 
 pub fn is_ascii_alnum(b: u8) -> bool {
-    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+    std.text.is_ascii_alnum(b)
 }
 
 pub fn is_valid_sha256_hex(s: str) -> bool {

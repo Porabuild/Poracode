@@ -414,4 +414,6 @@ int pc_hd_linux_encode_jpeg(
     free(dst);
     return ok;
 }
+#else
+typedef int pc_hd_frame_encode_linux_unused;
 #endif

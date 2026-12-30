@@ -236,3 +236,62 @@ test "env parent auth, relay-hop gates, trailing slashes, settings, gap notice, 
     assert av_null.status == 200 && std.text.from_utf8_lossy(av_null.body) == "null"
     }
 }
+
+priv fn dispatch_over_loopback(
+    ctx: ServerContext,
+    move req: hostd_transport.HttpRequest
+) -> Option<str> needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, std.sys.Clock, std.sys.Fs, hostdb.Zlib, hostd_device_workspace.DeviceNative } {
+    let lfd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
+    if lfd < 0 { return .None }
+    defer { hostd_transport.NetNative.tcp_close(lfd) }
+    let port = hostd_transport.NetNative.tcp_port(lfd)
+    if port <= 0 { return .None }
+    let cfd = hostd_transport.NetNative.tcp_connect(std.bytes.of_str("127.0.0.1"), port.to_u16())
+    if cfd < 0 { return .None }
+    defer { hostd_transport.NetNative.tcp_close(cfd) }
+    let sfd = hostd_transport.NetNative.tcp_accept(lfd, 2000)
+    if sfd < 0 { return .None }
+    let sconn = hostd_transport.Conn { fd: sfd }
+    let _ = dispatch_http(ctx, sconn, move req, [])
+    let _ = hostd_transport.NetNative.tcp_set_read_timeout(cfd, 2000)
+    let out = std.bytes.Bytes.new()
+    let buf = Vec.filled<u8>(4096, 0)
+    for _ in 0..8 {
+        let n = hostd_transport.NetNative.tcp_read(cfd, mut buf.items.slice_mut(0, 4096))
+        if n <= 0 { break }
+        out.push_bytes(buf.view_of()[0..n.to_u64()])
+    }
+    .Some(std.bytes.Bytes.into_str_lossy(move out))
+}
+
+test "GET /api/files/media fast-path enforces CORS origin and emits CORS headers" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, hostd_transport.NetNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostd_device_workspace.DeviceNative } {
+    let tmp = std.r#test.TempDir.with_prefix("hostd-v3-media-cors-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let ctx = mk_test_ctx(tmp.path(), std.path.join(tmp.path(), "state.sqlite"))?
+    defer {
+        ctx.db.with_mutex { mut d => d.clean_shutdown() }
+        ServerContext.release(move ctx)
+    }
+    let bad_h: Map<str, str> = Map.new()
+    bad_h.insert("origin", "https://evil.example")
+    let denied_raw = dispatch_over_loopback(ctx, hostd_transport.HttpRequest {
+        method: "GET", target: "/api/files/media?ticket=t", path: "/api/files/media",
+        query: "ticket=t", version: "HTTP/1.1", headers: bad_h, body: [], keep_alive: false,
+    }) ?? ""
+    assert denied_raw.starts_with("HTTP/1.1 403 ")
+    assert denied_raw.contains("origin_not_allowed")
+    assert denied_raw.contains("Vary: Origin")
+    assert !denied_raw.contains("Access-Control-Allow-Origin:")
+
+    let ok_h: Map<str, str> = Map.new()
+    ok_h.insert("origin", "http://127.0.0.1:5173")
+    let ok_raw = dispatch_over_loopback(ctx, hostd_transport.HttpRequest {
+        method: "GET", target: "/api/files/media?ticket=missing", path: "/api/files/media",
+        query: "ticket=missing", version: "HTTP/1.1", headers: ok_h, body: [], keep_alive: false,
+    }) ?? ""
+    assert ok_raw.starts_with("HTTP/1.1 401 ") || ok_raw.starts_with("HTTP/1.1 404 ")
+    assert ok_raw.contains("Access-Control-Allow-Origin: http://127.0.0.1:5173")
+    assert ok_raw.contains("Vary: Origin")
+    }
+}

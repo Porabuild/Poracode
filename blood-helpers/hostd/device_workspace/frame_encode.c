@@ -2,6 +2,10 @@
 // and JPEG encoding across quality ladder [65, 50, 35, 20] capped at max_bytes (256 KiB).
 // Zero third-party shared libraries: macOS uses ImageIO/CoreGraphics/CoreFoundation,
 // Windows uses WIC, and Linux uses frame_encode_linux.c (static vendored zlib + baseline JPEG).
+// UPSTREAM(blood/static-msvc-crt): match static CRT selected by windows_release.py.
+#ifdef _WIN32
+#undef _DLL
+#endif
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -161,10 +165,6 @@ static int encode_platform_jpeg(
 }
 
 #elif defined(_WIN32)
-// UPSTREAM(blood/static-msvc-crt): match static CRT selected by windows_release.py.
-#ifdef _DLL
-#undef _DLL
-#endif
 #define COBJMACROS
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>

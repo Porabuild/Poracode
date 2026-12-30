@@ -344,3 +344,55 @@ fn retire_protects_active_pending_start_and_settles_stopped_start() {
     assert_eq!(after["status"], "inactive");
     assert_eq!(thread_states(&h.drain_events(), "pending-launch").len(), 1);
 }
+
+#[test]
+fn settle_failed_start_with_stopped_before_open_resets_orphaned_launching_row() {
+    let h = Harness::new(Vec::new());
+    h.db.upsert_project(
+        &json!({
+            "id": "p",
+            "name": "Project",
+            "location": { "kind": "posix", "path": "/tmp" },
+            "createdAt": "2026-01-01T00:00:00.000Z"
+        }),
+        0,
+        &h.events,
+    )
+    .expect("project");
+    h.db.upsert_thread(
+        &json!({
+            "id": "stopped-before-open",
+            "projectId": "p",
+            "title": "Stopped",
+            "agentKind": "codex",
+            "config": {},
+            "status": "launching",
+            "attention": "none",
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "updatedAt": "2026-01-01T00:00:00.000Z"
+        }),
+        0,
+        &h.events,
+    )
+    .expect("thread");
+    h.drain_events();
+
+    let err = h.service.settle_failed_start(
+        &json!({ "threadId": "stopped-before-open" }),
+        false,
+        ThreadCommandError::Other(
+            crate::native_supervisor::sessions::failed_start::STOPPED_BEFORE_OPEN.to_owned(),
+        ),
+    );
+    assert!(matches!(err, ThreadCommandError::Other(_)));
+
+    let row =
+        h.db.execute_op("read_thread", &json!({ "id": "stopped-before-open" }))
+            .expect("read");
+    assert_eq!(row["status"], "inactive");
+    assert_eq!(row["attention"], "none");
+    let states = thread_states(&h.drain_events(), "stopped-before-open");
+    assert_eq!(states.len(), 1);
+    assert_eq!(states[0]["status"], "inactive");
+    assert_eq!(states[0]["forceCloseActiveTurn"], true);
+}

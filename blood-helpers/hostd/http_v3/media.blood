@@ -247,11 +247,21 @@ pub fn dispatch_file_media_get(
     ctx: ServerContext,
     conn: hostd_transport.Conn,
     req: hostd_transport.HttpRequest,
+    is_loopback: bool,
     now_ms: u64
 ) -> bool needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, hostd_core.FsNative } {
+    let (origin_allowed, cors_origin) = evaluate_cors_origin(ctx, req, is_loopback)
+    if !origin_allowed {
+        let denied = hostd_transport.error_response(403, "origin_not_allowed", "Origin is not allowed.", req.keep_alive)
+        apply_cors_headers(mut denied, .None, false)
+        let ok = hostd_transport.write_response(conn, denied)
+        if !ok || !denied.keep_alive { conn.close(); return false }
+        return true
+    }
     let entry = match authorize_file_media_request(ctx, req, now_ms) {
         .Ok(e) => e,
         .Err(r) => {
+            apply_cors_headers(mut r, cors_origin, false)
             let ok = hostd_transport.write_response(conn, r)
             if !ok || !r.keep_alive { conn.close(); return false }
             return true
@@ -259,19 +269,21 @@ pub fn dispatch_file_media_get(
     }
     match hostd_media.prepare_authorized_media(entry, req.keep_alive, req.header("range"), .Stream) {
         .Response(r) => {
+            apply_cors_headers(mut r, cors_origin, false)
             let ok = hostd_transport.write_response(conn, r)
             if !ok || !r.keep_alive { conn.close(); return false }
             true
         },
         .StreamFd { status, content_type, headers, fd, offset, total, keep_alive } => {
             defer { let _ = hostd_core.FsNative.close(fd) }
-            let out = std.bytes.Bytes.with_capacity(512)
+            let out = std.bytes.Bytes.with_capacity(768)
             out.push_str("HTTP/1.1 $status ${hostd_transport.reason_phrase(status)}\r\ncontent-type: $content_type\r\ncontent-length: $total\r\ncache-control: no-store\r\n")
             for (k, v) in headers {
                 if wire.header_token(k) && hostd_transport.is_valid_header_value(v) {
                     out.push_str("$k: $v\r\n")
                 }
             }
+            push_cors_headers_wire(mut out, cors_origin)
             out.push_str(if keep_alive { "connection: keep-alive\r\n\r\n" } else { "connection: close\r\n\r\n" })
             if !conn.write_all(out) { conn.close(); return false }
             let scratch = Vec.filled<u8>(65536, 0)

@@ -244,11 +244,7 @@ pub fn ios_same_screen(uw: u32, uh: u32, sw: u32, sh: u32) -> bool {
 }
 
 priv fn utf16_len(s: str) -> u64 {
-    let n: u64 = 0
-    for ch in s.chars() {
-        n += if ch.to_u64() >= 65536 { 2 } else { 1 }
-    }
-    n
+    hostd_core.utf16_len(s)
 }
 
 priv fn ios_coord(action: hostdb.J, key: str, size: u32) -> Result<str, str> {

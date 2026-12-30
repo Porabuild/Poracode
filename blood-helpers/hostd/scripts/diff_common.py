@@ -188,7 +188,10 @@ def start_hostd(
     proc_env = {
         k: v
         for k, v in os.environ.items()
-        if k in {"PATH", "LANG", "LC_ALL", "SYSTEMROOT", "WINDIR"}
+        if k in {
+            "PATH", "LANG", "LC_ALL", "SYSTEMROOT", "WINDIR",
+            "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "COMSPEC",
+        }
     }
     if env:
         proc_env.update(env)

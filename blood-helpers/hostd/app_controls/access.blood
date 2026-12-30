@@ -1,15 +1,7 @@
 namespace hostd_app_controls
 
 pub fn hex_encode_lower(bytes: [u8]) -> str {
-    let out = std.bytes.Bytes.with_capacity(bytes.len() * 2)
-    for i in 0..bytes.len() {
-        let b = bytes[i].to_u64()
-        let hi = b / 16
-        let lo = b % 16
-        out.push_byte((if hi < 10 { 48 + hi } else { 87 + hi }).to_u8())
-        out.push_byte((if lo < 10 { 48 + lo } else { 87 + lo }).to_u8())
-    }
-    std.bytes.Bytes.into_str_lossy(move out)
+    std.enc.hex_str(bytes)
 }
 
 pub fn token_key_hex(token: str) -> Result<str, str> needs { oscrypto.Native } {

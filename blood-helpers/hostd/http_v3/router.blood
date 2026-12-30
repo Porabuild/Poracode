@@ -152,7 +152,7 @@ pub fn dispatch_http(
     }
     let media_path = normalize_non_proxy_path(req.path, false)
     if media_path == "/api/files/media" && req.method == "GET" {
-        return dispatch_file_media_get(ctx, conn, req, now_ms)
+        return dispatch_file_media_get(ctx, conn, req, is_loopback, now_ms)
     }
     let peer_ip = conn.peer_ip()
     let resp = route_request_with_peer(ctx, move req, is_loopback, peer_ip, now_ms)

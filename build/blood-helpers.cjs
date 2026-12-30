@@ -147,16 +147,18 @@ function verifyBlood(root, platform, arches, { refresh = false } = {}) {
       [...targets].sort(),
       "Wrong Blood targets for " + slot,
     );
-    for (const { target, filename } of primaryFiles) {
+    const verifyEntry = (target, filename, record, checkRelativePath) => {
       expected.push(join(dir, target, filename));
       const path = join(root, dir, target, filename);
-      const record = records[target];
       const current = fingerprint(path);
-      if (pinned) assert.equal(record.relativePath, target + "/" + filename);
+      if (checkRelativePath) assert.equal(record.relativePath, target + "/" + filename);
       if (refresh) Object.assign(record, current);
       assert.equal(record.bytes, current.bytes, "Wrong Blood size: " + path);
       assert.equal(record.sha256, current.sha256, "Wrong Blood digest: " + path);
       binaries.push(path);
+    };
+    for (const { target, filename } of primaryFiles) {
+      verifyEntry(target, filename, records[target], pinned);
     }
     if (roleFiles.length) {
       assert(
@@ -170,14 +172,7 @@ function verifyBlood(root, platform, arches, { refresh = false } = {}) {
         "Wrong Blood role artifacts for " + slot,
       );
       for (const { target, filename } of roleFiles) {
-        expected.push(join(dir, target, filename));
-        const path = join(root, dir, target, filename);
-        const record = manifest.roleArtifacts[target + "/" + filename];
-        const current = fingerprint(path);
-        if (refresh) Object.assign(record, current);
-        assert.equal(record.bytes, current.bytes, "Wrong Blood size: " + path);
-        assert.equal(record.sha256, current.sha256, "Wrong Blood digest: " + path);
-        binaries.push(path);
+        verifyEntry(target, filename, manifest.roleArtifacts[target + "/" + filename], false);
       }
     } else {
       assert.equal(

@@ -52,17 +52,7 @@ pub fn rewrite_argument_aliases(canonical: str, args: hostdb.J) -> Result<hostdb
 
 priv fn sort_strings(items: Vec<str>) -> Vec<str> {
     let out = items.clone()
-    let i: u64 = 1
-    while i < out.len() {
-        let j = i
-        while j > 0 && out[j] < out[j - 1] {
-            let tmp = out[j].clone()
-            out[j] = out[j - 1].clone()
-            out[j - 1] = tmp
-            j -= 1
-        }
-        i += 1
-    }
+    out.sort_by { a, b => std.text.cmp(a, b) }
     out
 }
 

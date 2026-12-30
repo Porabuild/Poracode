@@ -43,15 +43,7 @@ pub fn android_avd_name(output: str) -> Option<str> {
 }
 
 priv fn split_ascii_ws(line: str) -> Vec<str> {
-    let out: Vec<str> = []
-    let i: u64 = 0
-    while i < line.len() {
-        while i < line.len() && is_ascii_ws(line.byte(i)) { i += 1 }
-        let start = i
-        while i < line.len() && !is_ascii_ws(line.byte(i)) { i += 1 }
-        if i > start { out.push(line[start..i].clone()) }
-    }
-    out
+    hostd_core.split_ascii_ws(line)
 }
 
 pub fn android_transports(output: str) -> Vec<(str, str)> {

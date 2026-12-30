@@ -173,13 +173,6 @@ pub struct ExecdClient {
     pub active: Vec<ExecdExecutionRecord> = []
 }
 
-priv fn hex_nibble(b: u8) -> Option<u8> {
-    if b >= 48 && b <= 57 { return .Some(b - 48) }
-    if b >= 65 && b <= 70 { return .Some(b - 55) }
-    if b >= 97 && b <= 102 { return .Some(b - 87) }
-    .None
-}
-
 pub fn host_root_id_from_str(root_id: str) -> custody.HostRootId {
     let root_bytes = [0u8; 32]
     // Decode canonical 36-char UUIDs into all 16 raw bytes so UUIDs differing
@@ -197,7 +190,7 @@ pub fn host_root_id_from_str(root_id: str) -> custody.HostRootId {
                 i += 1
                 continue
             }
-            match (hex_nibble(root_id.byte(i)), hex_nibble(root_id.byte(i + 1))) {
+            match (std.enc.hex_nibble(root_id.byte(i)), std.enc.hex_nibble(root_id.byte(i + 1))) {
                 (.Some(hi), .Some(lo)) => {
                     root_bytes[out_i] = (hi << 4) | lo
                     out_i += 1

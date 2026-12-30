@@ -4,6 +4,10 @@
 // Handles from pc_hd_dev_run MUST be released via pc_hd_dev_free.
 // Handles from pc_hd_dev_cancel_new MUST be released via pc_hd_dev_cancel_free.
 // Handles from pc_hd_idb_start MUST be released via pc_hd_idb_stop.
+// UPSTREAM(blood/static-msvc-crt): match static CRT selected by windows_release.py.
+#ifdef _WIN32
+#undef _DLL
+#endif
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -61,10 +65,6 @@ static int dp_append_dyn(uint8_t **buf, size_t *len, size_t *cap, size_t limit, 
 }
 
 #ifdef _WIN32
-// UPSTREAM(blood/static-msvc-crt): match static CRT selected by windows_release.py.
-#ifdef _DLL
-#undef _DLL
-#endif
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
