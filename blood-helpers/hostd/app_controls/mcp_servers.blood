@@ -111,8 +111,11 @@ priv fn add_mcp_server(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, 
             return .Err("An MCP server with that name already exists.")
         }
     }
+    let .Some(new_id) = oscrypto.uuid() else {
+        return .Err("Failed to generate MCP server id.")
+    }
     let srv = hostdb.J.object()
-    srv.set_text("id", oscrypto.uuid() ?? "mcp")
+    srv.set_text("id", new_id)
     srv.set_text("name", name)
     srv.set("transport", move tr)
     srv.set("enabled", .Bool(args.bool_at("enabled") != .Some(false)))
@@ -198,9 +201,8 @@ priv fn move_mcp_server(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J,
     if src_pid == dst_pid { return .Err("The MCP server change is invalid.") }
     let src_list = read_scope_mcp_servers(env, src_pid)?
     let srv_opt: Option<hostdb.J> = .None
-    let src_rest: Vec<hostdb.J> = []
     for s in src_list {
-        if s.str_at("id") == .Some(sid) { srv_opt = .Some(s.clone()) } else { src_rest.push(s.clone()) }
+        if s.str_at("id") == .Some(sid) { srv_opt = .Some(s.clone()); break }
     }
     let .Some(srv) = srv_opt else { return .Err("MCP server not found.") }
     if srv.has("transport") && contains_mcp_redaction(srv.copy_at("transport")) {
@@ -214,9 +216,38 @@ priv fn move_mcp_server(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J,
             return .Err("An MCP server with that name already exists.")
         }
     }
+    let dst_prev: Vec<hostdb.J> = []
+    for d in dst_list { dst_prev.push(d.clone()) }
     dst_list.push(srv.clone())
     write_scope_mcp_servers(env, dst_pid, dst_list)?
-    write_scope_mcp_servers(env, src_pid, src_rest)?
+    let src_now = match read_scope_mcp_servers(env, src_pid) {
+        .Ok(v) => v,
+        .Err(msg) => {
+            let _ = write_scope_mcp_servers(env, dst_pid, dst_prev)
+            return .Err(msg)
+        },
+    }
+    let still_same = true
+    let present = false
+    let next_src: Vec<hostdb.J> = []
+    for s in src_now {
+        if s.str_at("id") == .Some(sid) {
+            present = true
+            if s.serde() != srv.serde() { still_same = false }
+        } else {
+            next_src.push(s.clone())
+        }
+    }
+    if present && !still_same {
+        let _ = write_scope_mcp_servers(env, dst_pid, dst_prev)
+        return .Err("The source MCP server changed during the move.")
+    }
+    if present {
+        if write_scope_mcp_servers(env, src_pid, next_src) is .Err(msg) {
+            let _ = write_scope_mcp_servers(env, dst_pid, dst_prev)
+            return .Err(msg)
+        }
+    }
     let out = hostdb.J.object()
     out.set("moved", .Bool(true))
     out.set("server", hostd_repositories.redact_mcp_server(srv))

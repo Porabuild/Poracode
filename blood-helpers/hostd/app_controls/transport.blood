@@ -42,26 +42,66 @@ priv fn parse_authority_host(raw: str) -> Option<(str, Option<u16>)> {
     }
 }
 
-priv fn is_ip_literal(host: str) -> bool {
-    if host.is_empty() { return false }
-    if host.contains(":") {
-        // IPv6 literal check: hex digits, colons, optional dots (IPv4-mapped).
-        for i in 0..host.len() {
-            let b = host.byte(i)
-            let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102) || b == 58 || b == 46
-            if !ok { return false }
-        }
-        return true
-    }
-    // IPv4 literal check: 4 decimal octets 0..=255.
+priv fn is_ipv4_literal(host: str) -> bool {
     let parts = host.split(".")
     if parts.len() != 4 { return false }
     for p in parts {
         if p.is_empty() || p.len() > 3 { return false }
+        if p.len() > 1 && p.byte(0) == 48 { return false }
         let .Some(n) = parse_ascii_u64(p) else { return false }
         if n > 255 { return false }
     }
     true
+}
+
+priv fn parse_ipv6_groups(part: str, allow_ipv4_tail: bool) -> Option<u64> {
+    if part.is_empty() { return .Some(0) }
+    if part.starts_with(":") || part.ends_with(":") { return .None }
+    let segs = part.split(":")
+    let count: u64 = 0
+    for idx in 0..segs.len() {
+        let seg = segs[idx]
+        if seg.is_empty() { return .None }
+        if seg.contains(".") {
+            if !allow_ipv4_tail || idx + 1 != segs.len() || !is_ipv4_literal(seg) {
+                return .None
+            }
+            count += 2
+        } else {
+            if seg.len() > 4 { return .None }
+            for i in 0..seg.len() {
+                let b = seg.byte(i)
+                let hex = (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
+                if !hex { return .None }
+            }
+            count += 1
+        }
+    }
+    .Some(count)
+}
+
+priv fn is_ipv6_literal(host: str) -> bool {
+    if host.len() < 2 || host.contains(":::") { return false }
+    match (try host.find("::")).ok() {
+        .Some(pos) => {
+            let left = host[0..pos].clone()
+            let right = host[pos + 2..host.len()].clone()
+            if right.contains("::") { return false }
+            let .Some(lc) = parse_ipv6_groups(left, false) else { return false }
+            let .Some(rc) = parse_ipv6_groups(right, true) else { return false }
+            lc + rc < 8
+        },
+        .None => match parse_ipv6_groups(host, true) {
+            .Some(total) => total == 8,
+            .None => false,
+        },
+    }
+}
+
+priv fn is_ip_literal(host: str) -> bool {
+    if host.is_empty() { return false }
+    if host.contains(":") { return is_ipv6_literal(host) }
+    is_ipv4_literal(host)
 }
 
 pub fn host_header_allowed(headers: [(str, str)], bound_port: Option<u16>) -> bool {
@@ -307,7 +347,10 @@ pub fn handle_http_request_with_scope(
         }
     }
     if session_id.is_empty() {
-        session_id = oscrypto.uuid() ?? "mcp-session"
+        let .Some(gen_id) = oscrypto.uuid() else {
+            return mcp_json_resp(500, "{\"error\":\"failed to generate session id\"}", [])
+        }
+        session_id = gen_id
     }
     let resp_hdrs: Vec<(str, str)> = [("Mcp-Session-Id", session_id)]
     if body.len() > MAX_MCP_BODY_BYTES {

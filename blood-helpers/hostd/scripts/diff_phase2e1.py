@@ -115,6 +115,27 @@ def exercise(binary: Path, label: str) -> dict:
             )
             assert st_rm2 == 404 and err_code(d_rm2) == "mcp_server_not_found", f"{label} remove missing: {st_rm2} {d_rm2}"
 
+            # 9. Live /mcp ingress checks (mounted by default on Blood standalone --serve;
+            #    Rust attaches /mcp only on desktop_remote_access.rs:933).
+            if label == "blood":
+                st_mcp_host, _, d_mcp_host = http_req(
+                    host, port, "POST", "/mcp",
+                    headers={"host": "evil.example.com", "content-type": "application/json"},
+                    body=b"{}",
+                )
+                assert st_mcp_host == 403, f"blood /mcp bad host: {st_mcp_host} {d_mcp_host}"
+                st_mcp_unauth, _, d_mcp_unauth = http_req(
+                    host, port, "POST", "/mcp",
+                    headers={"host": f"{host}:{port}", "content-type": "application/json"},
+                    body=b"{}",
+                )
+                assert st_mcp_unauth == 401, f"blood /mcp unauth: {st_mcp_unauth} {d_mcp_unauth}"
+                st_mcp_opt, _, _ = http_req(
+                    host, port, "OPTIONS", "/mcp",
+                    headers={"host": f"{host}:{port}"},
+                )
+                assert st_mcp_opt == 204, f"blood /mcp OPTIONS: {st_mcp_opt}"
+
             return {
                 "initialEmpty": True,
                 "unauthStatus": st_unauth,

@@ -30,7 +30,14 @@ test "catalog completeness, uniqueness, domain order, and annotation agreement" 
         assert sch.is_object()
         if s.direct { direct_count += 1 }
     }
-    assert direct_count == 23
+    assert direct_count == 26
+    // Verify Rust catalog direct & domain alignment on key tools.
+    let st_cat = AppControlsState.new("tok", "1.0.0")
+    for dn in ["create_thread", "git_sync", "list_projects", "git_status", "git_diff", "gh_list_prs", "gh_get_pr"] {
+        assert st_cat.find_tool(dn) is .Some(ts) && ts.direct
+    }
+    assert st_cat.find_tool("project_action") is .Some(pa) && pa.domain == "terminals"
+    assert st_cat.find_tool("pr_watch") is .Some(pw) && pw.domain == "schedules"
 
     // search_memory is a local non-destructive write (updates last-used metadata).
     let sm = tool_annotations("search_memory", false)
@@ -84,6 +91,10 @@ test "schema args validator enforces limits, types, patterns, and oneOf actions"
     assert miss_id == .Err("arguments.id is required.")
     let bad_act = check_args_json(union_schema, must_parse("{\"action\":\"keep\"}"))
     assert bad_act == .Err("arguments.action must be one of add, drop.")
+
+    // Unknown regex patterns fail closed.
+    let unk_pat = "{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"string\",\"pattern\":\"^[a-z]{3}$$\"}}}"
+    assert check_args_json(unk_pat, must_parse("{\"x\":\"abc\"}")) is .Err(_)
 }
 
 test "privacy consent, runtime preferences, secrets, and unknown settings are write-protected" {
@@ -178,13 +189,25 @@ test "scope authorization, monotonic policy, crossagent revocation, and host hea
         }
         assert state.mint_session_scope("thread-p2", .None, [], .Crossagents) is .Err(_)
 
-        // DNS rebinding protection.
+        // DNS rebinding protection (including strict IPv4/IPv6 validation).
         assert host_header_allowed([("host", "localhost:8080")], .Some(8080))
         assert host_header_allowed([("host", "127.0.0.1")], .None)
         assert host_header_allowed([("host", "[::1]:9000")], .Some(9000))
+        assert host_header_allowed([("host", "[::ffff:127.0.0.1]")], .None)
+        assert host_header_allowed([("host", "[2001:db8::1]:443")], .Some(443))
         assert !host_header_allowed([("host", "evil.example.com")], .None)
         assert !host_header_allowed([("host", "127.0.0.1:9999")], .Some(8080))
         assert !host_header_allowed([("host", "localhost@evil.com")], .None)
+        assert !host_header_allowed([("host", "[:::]")], .None)
+        assert !host_header_allowed([("host", "[::::]")], .None)
+        assert !host_header_allowed([("host", "[.]")], .None)
+        assert !host_header_allowed([("host", "[1:2:3:4:5:6:7:8:9]")], .None)
+        assert !host_header_allowed([("host", "[1::2::3]")], .None)
+        assert !host_header_allowed([("host", "[12345::1]")], .None)
+        assert !host_header_allowed([("host", "[:1::]")], .None)
+        assert !host_header_allowed([("host", "[::1:]")], .None)
+        assert !host_header_allowed([("host", "[1:2:3:4:5:6:7:8::]")], .None)
+        assert !host_header_allowed([("host", "01.2.3.4")], .None)
         assert !host_header_allowed([], .None)
     }
 }

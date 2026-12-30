@@ -223,7 +223,7 @@ priv fn check_pattern(schema: hostdb.J, text: str, at: str) -> Result<(), str> {
         "^[Hh][Tt][Tt][Pp][Ss]://" => text.len() >= 8 && std.text.eq_ignore_ascii_case(text[0..8].clone(), "https://"),
         "^[^#\\r\\n]+$$" => !text.is_empty() && !text.contains("#") && !text.contains("\r") && !text.contains("\n"),
         "^[^\\r\\n]+$$" => !text.is_empty() && !text.contains("\r") && !text.contains("\n"),
-        _ => true,
+        _ => false,
     }
     if ok { .Ok(()) } else { .Err("$at has an invalid format.") }
 }

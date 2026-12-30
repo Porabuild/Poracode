@@ -15,8 +15,12 @@ pub fn handle_hook_event(
     let tok_opt: Option<str> = .None
     for (k, v) in headers {
         if std.text.eq_ignore_ascii_case(k, "authorization") {
-            if v.starts_with("Bearer ") {
-                tok_opt = .Some(v[7..v.len()].clone())
+            let trimmed = v.trim()
+            if trimmed.len() >= 7 && std.text.eq_ignore_ascii_case(trimmed[0..7].clone(), "bearer ") {
+                let rest = trimmed[7..trimmed.len()].clone().trim()
+                if !rest.is_empty() {
+                    tok_opt = .Some(rest)
+                }
             }
             break
         }

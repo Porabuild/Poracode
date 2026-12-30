@@ -113,7 +113,9 @@ priv fn create_project_local(env: AppControlsEnv, args: hostdb.J) -> Result<host
     if !is_dir {
         return .Err("Directory does not exist on disk: $path")
     }
-    let id = oscrypto.uuid() ?? "proj"
+    let .Some(id) = oscrypto.uuid() else {
+        return .Err("Failed to generate project id.")
+    }
     let loc = hostdb.J.object()
     loc.set_text("kind", "native")
     loc.set_text("path", path)

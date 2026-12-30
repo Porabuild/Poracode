@@ -246,6 +246,9 @@ pub fn dispatch_operation(
     identity: McpThreadIdentity
 ) -> Result<hostdb.J, str>
     needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock, hostd_device_workspace.DeviceNative } {
+    if identity.is_disabled(name) {
+        return .Err("Tool disabled by Poracode: $name")
+    }
     if state.find_tool(name) is .Some(s) {
         check_args_json(s.input_schema_json, args)?
     } else {

@@ -72,7 +72,7 @@ priv fn write_mcp_scope_list(ctx: ServerContext, project_id: Option<str>, server
         .None => {
             let patch = hostdb.J.object()
             patch.set("mcpServers", move arr)
-            let saved = ctx.settings.with_mutex { mut sa => ctx.db.with_mutex { mut db => sa.patch_object(mut db, patch, true) } }
+            let saved = ctx.settings.with_mutex { mut sa => ctx.db.with_mutex { mut db => sa.patch_object(mut db, patch, false) } }
             match saved {
                 .Ok((raw, ver)) => {
                     let view = filter_settings_view(raw)
@@ -245,11 +245,19 @@ pub fn handle_mcp_settings_command(ctx: ServerContext, req: hostd_transport.Http
                     return hostd_transport.error_response(400, "mcp_duplicate_name", "The MCP server change is invalid.", req.keep_alive)
                 }
             }
+            let dst_prev: Vec<hostdb.J> = []
+            for d in dst_list { dst_prev.push(d.clone()) }
             if !same_present {
                 dst_list.push(srv.clone())
                 if write_mcp_scope_list(ctx, dst, dst_list, req.keep_alive) is .Err(r) { return r }
             }
-            let src_now = match read_mcp_scope_list(ctx, src, req.keep_alive) { .Ok(v) => v, .Err(r) => return r }
+            let src_now = match read_mcp_scope_list(ctx, src, req.keep_alive) {
+                .Ok(v) => v,
+                .Err(r) => {
+                    if !same_present { let _ = write_mcp_scope_list(ctx, dst, dst_prev, req.keep_alive) }
+                    return r
+                },
+            }
             let still_same = true
             let present = false
             for s in src_now {
@@ -259,11 +267,21 @@ pub fn handle_mcp_settings_command(ctx: ServerContext, req: hostd_transport.Http
                 }
             }
             if present && !still_same {
+                if !same_present { let _ = write_mcp_scope_list(ctx, dst, dst_prev, req.keep_alive) }
                 return hostd_transport.error_response(409, "mcp_move_conflict", "The source MCP server changed during the move.", req.keep_alive)
             }
             if present {
-                let src_next = match remove_mcp_def(src_now, sid, req.keep_alive) { .Ok(v) => v, .Err(r) => return r }
-                if write_mcp_scope_list(ctx, src, src_next, req.keep_alive) is .Err(r) { return r }
+                let src_next = match remove_mcp_def(src_now, sid, req.keep_alive) {
+                    .Ok(v) => v,
+                    .Err(r) => {
+                        if !same_present { let _ = write_mcp_scope_list(ctx, dst, dst_prev, req.keep_alive) }
+                        return r
+                    },
+                }
+                if write_mcp_scope_list(ctx, src, src_next, req.keep_alive) is .Err(r) {
+                    if !same_present { let _ = write_mcp_scope_list(ctx, dst, dst_prev, req.keep_alive) }
+                    return r
+                }
             }
         },
         "compare-and-set-project" => {

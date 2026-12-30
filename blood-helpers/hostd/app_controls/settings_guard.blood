@@ -313,8 +313,12 @@ pub fn update_settings_guarded(
                 if applied.is_empty() {
                     return .Ok((raw, ver))
                 }
-                let current = hostdb.parse_json(raw) catch { hostdb.Unreadable { .. } => hostdb.J.object() }
-                if !current.is_object() { current = hostdb.J.object() }
+                let current = hostdb.parse_json(raw) catch {
+                    hostdb.Unreadable { message } => return .Err(.Database("Persisted settings JSON is unreadable: $message")),
+                }
+                if !current.is_object() {
+                    return .Err(.Database("Persisted settings JSON must be an object."))
+                }
                 let merged = deep_merge_patch(current, patch)
                 match validate_agent_settings_change(current, merged) {
                     .Err(e) => .Err(e),
