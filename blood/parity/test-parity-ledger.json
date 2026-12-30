@@ -3559,9 +3559,17 @@
         "direction -1 (oldest)",
         "stays on the only candidate"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["recent-threads-cycle"],
+        "2": ["recent-threads-cycle"],
+        "3": ["recent-threads-cycle"],
+        "4": ["recent-threads-cycle"],
+        "5": ["recent-threads-cycle"],
+        "7": ["recent-threads-cycle"],
+        "8": ["recent-threads-cycle"]
+      },
+      "verifiedCases": 7,
+      "status": "partial"
     },
     {
       "source": "src/renderer/actions/remoteGroupCommandActions.test.ts",
@@ -11119,8 +11127,8 @@
         "10": ["session-import-ImportSessionsPanel-1-integration"],
         "11": ["session-import-ImportSessionsPanel-1-integration"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 11,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/sessionImport/importSessionsActions.test.ts",
@@ -11189,8 +11197,8 @@
         "4": ["session-import-importSessionsPublication-3-integration"],
         "5": ["session-import-importSessionsPublication-3-integration"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/skills/MemorySkillSuggestions.test.tsx",
@@ -14696,9 +14704,15 @@
         "bounds the default preview length for very long reasoning",
         "returns an empty string for whitespace-only text"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["call-names-thought-preview"],
+        "2": ["call-names-thought-preview"],
+        "3": ["call-names-thought-preview"],
+        "5": ["call-names-thought-preview"],
+        "9": ["call-names-thought-preview"]
+      },
+      "verifiedCases": 5,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/items/remarkAutolinkProjectPaths.test.ts",
@@ -17893,9 +17907,10 @@
         "19": ["reviewed-command-palette"],
         "20": ["reviewed-command-palette"],
         "22": ["m3a-harvest-e-command-palette"],
-        "3": ["m3a-harvest-f-composer-commands"]
+        "3": ["m3a-harvest-f-composer-commands"],
+        "5": ["command-palette-trigger-boundaries"]
       },
-      "verifiedCases": 10,
+      "verifiedCases": 11,
       "status": "partial"
     },
     {
@@ -29155,8 +29170,8 @@
       "mapped": {
         "1": ["pr-flow-linkprmodal"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PanelMenu.test.tsx",
@@ -29185,11 +29200,10 @@
       "mapped": {
         "1": ["pr-flow-prchecksindicator"],
         "2": ["pr-flow-prchecksindicator"],
-        "3": ["pr-flow-prchecksindicator"],
         "4": ["pr-flow-prchecksindicator"],
         "5": ["pr-flow-prchecksindicator"]
       },
-      "verifiedCases": 0,
+      "verifiedCases": 4,
       "status": "partial"
     },
     {
@@ -29358,8 +29372,8 @@
         "4": ["pr-flow-threadprlistsection"],
         "5": ["pr-flow-threadprlistsection"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/commitActions.test.ts",
@@ -29637,9 +29651,16 @@
         "opens connection details on keyboard focus and closes them on Escape",
         "keeps environment paths out of the project row's accessible name"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "3": ["home-overview-actions"],
+        "6": ["home-overview-actions"],
+        "1": ["home-overview-state"],
+        "4": ["home-overview-state"],
+        "5": ["home-overview-state"],
+        "8": ["home-overview-state"]
+      },
+      "verifiedCases": 6,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/LoginTerminalOverlay/LoginTerminalOverlay.test.tsx",
@@ -31133,9 +31154,11 @@
         "debounces width changes when no drag is in progress",
         "auto-collapses without mutating persisted state or showing Expand footer when forceCollapsed is set"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "3": ["sidebar-footer-feedback-issues"]
+      },
+      "verifiedCases": 1,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/MainView/parts/Sidebar/parts/SidebarHomeSection.test.tsx",
@@ -32373,8 +32396,8 @@
         "4": ["pr-actions-placecomments"],
         "5": ["pr-actions-placecomments"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/changes/prReviewDraftStore.test.ts",
@@ -32394,8 +32417,8 @@
         "4": ["pr-actions-prreviewdraftstore"],
         "5": ["pr-actions-prreviewdraftstore"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/changes/unifiedPatch.test.ts",
@@ -32920,8 +32943,8 @@
         "8": ["pr-actions-prreviewguidetab"],
         "9": ["pr-actions-prreviewguidetab"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 9,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/list/PrListHeaderControls.test.tsx",
@@ -33546,8 +33569,8 @@
         "2": ["pr-actions-prviewedfiles"],
         "3": ["pr-actions-prviewedfiles"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/viewed/useSyncedPrViewedFiles.test.tsx",
@@ -33567,8 +33590,8 @@
         "4": ["pr-actions-usesyncedprviewedfiles"],
         "5": ["pr-actions-usesyncedprviewedfiles"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsView/PullRequestsView.test.tsx",

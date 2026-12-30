@@ -347,6 +347,9 @@ pub fn Model.reconcile(mut s: Model) {
         s.tree_prefs_leave()
         s.archive_prefs_leave()
         s.workspaces_leave()
+        s.reset_session_import()
+        s.reset_thread_transfer()
+        s.reset_pr_flow()
         s.directory=state.Directory {}
         s.pin_selector.open=false
         s.workflow = state.Workflow.new()
@@ -391,6 +394,9 @@ pub fn Model.reconcile(mut s: Model) {
     s.sync_project_areas()
     s.update_automations()
     s.update_pullreq()
+    s.update_pr_flow()
+    s.update_session_import()
+    s.update_thread_transfer()
     s.update_notices()
     s.update_server_page()
     s.update_memory_page()

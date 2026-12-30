@@ -39,7 +39,11 @@ pub fn pr_flow_thread_row_menu(link: PrFlowThreadLink, ctx: PrFlowThreadMenuCont
         }
         if ctx.supports_merge_queue && flags.is_open && !flags.is_queued && ctx.has_on_enqueue {
             let item = prf_tp_menu_item("enqueue", "Add to merge queue", "enqueue", ctx.pending || flags.is_enqueue_blocked, false)
-            if flags.is_conflicting { item.disabled_reason = "Merge conflicts must be resolved." }
+            if flags.is_conflicting {
+                item.disabled_reason = "Merge conflicts must be resolved."
+            } else if flags.is_enqueue_blocked {
+                item.disabled_reason = "Requested changes must be addressed."
+            }
             controls.push(item)
         } else if ctx.supports_merge_queue && flags.is_open && flags.is_queued && ctx.has_on_dequeue {
             controls.push(prf_tp_menu_item("dequeue", "Remove from merge queue", "dequeue", ctx.pending, false))
@@ -108,4 +112,14 @@ pub fn pr_flow_thread_menu_has(items: Vec<PrFlowThreadMenuItem>, label: str) -> 
         for child in item.children { if child.label == label { return true } }
     }
     false
+}
+
+/// Maps row-menu action kinds onto the control action kinds expected by
+/// `pr_flow_thread_control_operation` and `PrFlowThreadControl.request`.
+pub fn pr_flow_control_action_kind(menu_kind: str) -> str {
+    match menu_kind {
+        "mark-ready" => "ready"
+        "convert-to-draft" => "draft"
+        _ => menu_kind.clone()
+    }
 }

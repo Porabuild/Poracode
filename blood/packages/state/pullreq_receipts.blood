@@ -122,6 +122,7 @@ priv fn apply_threads_reply(mut p: PullRequests, result: protocol.ThreadsResult)
             if !threaded.contains(comment.id) { kept.push(comment.clone()) }
         }
         copy.comments = kept
+        p.detail_threads = conversations.clone()
         copy.threads = conversations
         p.details = .Some(copy)
     }

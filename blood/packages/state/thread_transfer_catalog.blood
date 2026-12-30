@@ -380,6 +380,8 @@ pub struct ThreadTransferLocks {
     priv moving: Vec<str> = []
 }
 
+pub fn ThreadTransferLocks.new() -> ThreadTransferLocks { ThreadTransferLocks {} }
+
 pub fn ThreadTransferLocks.try_begin(mut locks: ThreadTransferLocks, thread_id: str) -> bool {
     if thread_id.is_empty() || locks.moving.contains(thread_id) { return false }
     locks.moving.push(thread_id.clone())

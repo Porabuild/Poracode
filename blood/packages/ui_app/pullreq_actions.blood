@@ -76,19 +76,22 @@ priv fn review_message(s:Model,key:str) -> str {
 
 priv fn notice_area(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
     let p = s.pullreq.view()
-    if !p.action_error.is_empty() {
+    let pf = s.pr_flow.view()
+    let err_text = if !p.action_error.is_empty() { review_message(s, p.action_error) } else { pf.error.clone() }
+    let note_text = if !p.action_notice.is_empty() { review_message(s, p.action_notice) } else { pf.notice.clone() }
+    if !err_text.is_empty() {
         v.row("error", ui.Box { align: .Center, gap: 6.0, pad: ui.Insets { left: 12.0, right: 12.0, bottom: 4.0 } }) { mut v =>
             draw_icon(mut v, "icon", .CircleAlert, 14.0, t.danger, "")
-            hero.text(mut v, "text", review_message(s,p.action_error), t, hero.Text { size: 12.0, color: .Some(t.danger), width: .Fill })
+            hero.text(mut v, "text", err_text, t, hero.Text { size: 12.0, color: .Some(t.danger), width: .Fill })
             if p.retry_admin {
                 app_button(s,mut v, "retry-admin", s.catalog.text("Retry with admin"), t,
                     hero.Button { size: .Sm, variant: .Tertiary }, .PullRequests(.RetryWithAdmin))
             }
         }
     }
-    if !p.action_notice.is_empty() {
+    if !note_text.is_empty() {
         v.row("notice", ui.Box { align: .Center, gap: 6.0, pad: ui.Insets { left: 12.0, right: 12.0, bottom: 4.0 } }) { mut v =>
-            hero.text(mut v, "text", review_message(s,p.action_notice), t, hero.Text { size: 12.0, color: .Some(t.muted), width: .Fill })
+            hero.text(mut v, "text", note_text, t, hero.Text { size: 12.0, color: .Some(t.muted), width: .Fill })
             action(mut v, "dismiss", s.catalog.text("Dismiss"), "", t, ActionStyle {
                 icon: .Some(.X), width: 24.0, height: 24.0, label: false, center: true, muted: true
             }, .PullRequests(.DismissNotice))

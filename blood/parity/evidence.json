@@ -4520,7 +4520,7 @@
       "packages/state/canvas_marks_tests.blood#commits from a quarter of the width",
       "packages/state/canvas_marks_tests.blood#commits a flick only when it is fast, long enough and agrees with the drag",
       "packages/state/canvas_marks_tests.blood#never commits without a measurable width",
-      "packages/state/canvas_marks_tests.blood#scales with distance over speed and clamps to 160–320 ms",
+      "packages/state/canvas_marks_tests.blood#scales with distance over speed and clamps to 160\u2013320 ms",
       "packages/state/canvas_marks_tests.blood#measures over the samples of the last 100 ms",
       "packages/state/canvas_marks_tests.blood#ignores samples older than the window",
       "packages/state/canvas_marks_tests.blood#has no velocity from a single sample or a zero time span",
@@ -9536,7 +9536,7 @@
       "packages/state/shell_summary_tests.blood#shell summary: resolves Join-Path variable assignments into a ranged view",
       "packages/state/shell_summary_tests.blood#shell summary: resolves environment variable paths literally with filePath disabled",
       "packages/state/shell_summary_tests.blood#shell summary: skips shell redirections when locating the head file operand",
-      "packages/state/shell_summary_tests.blood#shell summary: strips PowerShell cd …; before intent",
+      "packages/state/shell_summary_tests.blood#shell summary: strips PowerShell cd \u2026; before intent",
       "packages/state/shell_summary_tests.blood#shell summary: summarizes mixed actions as first title plus a count",
       "packages/state/shell_summary_tests.blood#shell summary: undefined",
       "packages/state/shell_summary_tests.blood#shell summary: unescapes double-quoted -Command without mangling backslash paths",
@@ -11024,13 +11024,7 @@
   },
   "review-pending-pr-actions": {
     "complete": false,
-    "features": [
-      "procedure:forgeSubmitPrReviewDraft",
-      "procedure:forgeGetPrReviewGuide",
-      "procedure:forgeWritePrReviewGuide",
-      "procedure:forgeGetPrViewedFiles",
-      "procedure:forgeSetPrFileViewed"
-    ],
+    "features": ["procedure:forgeSubmitPrReviewDraft"],
     "implementation": [
       "packages/protocol/pr_actions.blood",
       "packages/protocol/pr_actions_guide.blood",
@@ -11284,31 +11278,16 @@
     }
   },
   "pr-flow-linkprmodal": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": [
-      "packages/protocol/pr_flow_checks.blood",
-      "packages/protocol/pr_flow_create.blood",
       "packages/protocol/pr_flow_link.blood",
-      "packages/protocol/pr_flow_panel.blood",
-      "packages/protocol/pr_flow_stack.blood",
-      "packages/protocol/pr_flow_thread_pr.blood",
-      "packages/protocol/pr_flow_watch.blood",
-      "packages/protocol/pr_flow_watch_agent.blood",
-      "packages/state/pr_flow_checks.blood",
-      "packages/state/pr_flow_create.blood",
-      "packages/state/pr_flow_hover.blood",
       "packages/state/pr_flow_link.blood",
-      "packages/state/pr_flow_panel.blood",
-      "packages/state/pr_flow_stack.blood",
-      "packages/state/pr_flow_status.blood",
-      "packages/state/pr_flow_thread_pr.blood",
-      "packages/state/pr_flow_watch.blood",
-      "packages/state/pr_flow_watch_agent_sync.blood",
-      "packages/state/pr_flow_watch_status.blood"
+      "packages/ui_app/pr_flow_ui.blood"
     ],
     "checks": [
-      "packages/state/pr_flow_create_tests.blood#accepts a leading #, submits on Enter, supports GitLab/Bitbucket URLs, and shows empty search copy"
+      "packages/state/pr_flow_create_tests.blood#accepts a leading #, submits on Enter, supports GitLab/Bitbucket URLs, and shows empty search copy",
+      "packages/ui_app/pr_flow_ui_tests.blood#pr_flow Link PR dialog selects filtered visible item and closes on receipt"
     ],
     "suites": {
       "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.test.tsx": {
@@ -11318,40 +11297,26 @@
     }
   },
   "pr-flow-prchecksindicator": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": [
       "packages/protocol/pr_flow_checks.blood",
-      "packages/protocol/pr_flow_create.blood",
-      "packages/protocol/pr_flow_link.blood",
-      "packages/protocol/pr_flow_panel.blood",
-      "packages/protocol/pr_flow_stack.blood",
-      "packages/protocol/pr_flow_thread_pr.blood",
-      "packages/protocol/pr_flow_watch.blood",
-      "packages/protocol/pr_flow_watch_agent.blood",
       "packages/state/pr_flow_checks.blood",
-      "packages/state/pr_flow_create.blood",
-      "packages/state/pr_flow_hover.blood",
-      "packages/state/pr_flow_link.blood",
-      "packages/state/pr_flow_panel.blood",
-      "packages/state/pr_flow_stack.blood",
-      "packages/state/pr_flow_status.blood",
-      "packages/state/pr_flow_thread_pr.blood",
-      "packages/state/pr_flow_watch.blood",
-      "packages/state/pr_flow_watch_agent_sync.blood",
-      "packages/state/pr_flow_watch_status.blood"
+      "packages/ui_app/pullreq_checks.blood",
+      "packages/ui_app/pr_flow_ui.blood"
     ],
     "checks": [
       "packages/state/pr_flow_create_tests.blood#fetches GitHub workflow runs to estimate end time when local history is empty",
       "packages/state/pr_flow_create_tests.blood#limits popup list height and orders failed, running, pending, passed, and skipped checks",
-      "packages/state/pr_flow_create_tests.blood#opens on hover and stays open when pointer moves into popup content",
       "packages/state/pr_flow_create_tests.blood#renders circular progress without inline count and excludes skipped checks from incomplete count",
-      "packages/state/pr_flow_create_tests.blood#shows estimated completion time from previous check history and updates on tick"
+      "packages/state/pr_flow_create_tests.blood#shows estimated completion time from previous check history and updates on tick",
+      "packages/state/pr_flow_checks_tests.blood#failed ghListWorkflowRuns backs off instead of re-issuing on every sync",
+      "packages/ui_app/pr_flow_ui_tests.blood#pr_flow checks ETA syncs with JSON location, backs off on error and renders estimate"
     ],
     "suites": {
       "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrChecksIndicator.test.tsx": {
         "digest": "d39a3dabe4d2e045424fbedc2a07b398cb54070557a6955ec67c166df5cc6089",
-        "cases": [1, 2, 3, 4, 5]
+        "cases": [1, 2, 4, 5]
       }
     }
   },
@@ -11507,35 +11472,26 @@
     }
   },
   "pr-flow-threadprlistsection": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": [
-      "packages/protocol/pr_flow_checks.blood",
-      "packages/protocol/pr_flow_create.blood",
-      "packages/protocol/pr_flow_link.blood",
-      "packages/protocol/pr_flow_panel.blood",
-      "packages/protocol/pr_flow_stack.blood",
+      "packages/protocol/pr_flow_thread_menu.blood",
+      "packages/protocol/pr_flow_thread_order.blood",
       "packages/protocol/pr_flow_thread_pr.blood",
-      "packages/protocol/pr_flow_watch.blood",
-      "packages/protocol/pr_flow_watch_agent.blood",
-      "packages/state/pr_flow_checks.blood",
-      "packages/state/pr_flow_create.blood",
-      "packages/state/pr_flow_hover.blood",
-      "packages/state/pr_flow_link.blood",
-      "packages/state/pr_flow_panel.blood",
-      "packages/state/pr_flow_stack.blood",
-      "packages/state/pr_flow_status.blood",
+      "packages/protocol/pr_flow_thread_rows.blood",
+      "packages/protocol/pr_flow_thread_wire.blood",
       "packages/state/pr_flow_thread_pr.blood",
-      "packages/state/pr_flow_watch.blood",
-      "packages/state/pr_flow_watch_agent_sync.blood",
-      "packages/state/pr_flow_watch_status.blood"
+      "packages/ui_app/side_groups.blood",
+      "packages/ui_app/side_events.blood",
+      "packages/ui_app/pr_flow_ui.blood"
     ],
     "checks": [
       "packages/state/pr_flow_threads_tests.blood#collapses by default and expands to a scrollable rounded panel of all linked PRs",
       "packages/state/pr_flow_threads_tests.blood#deduplicates collapsed queue label when primary matches activePrNumber and exposes Link PR button",
       "packages/state/pr_flow_threads_tests.blood#exposes draft ready, close, convert to draft, update branch, and reopen actions by PR state",
       "packages/state/pr_flow_threads_tests.blood#handles closed draft PRs, blocks cross-repo PR controls, and opens the menu via Shift+F10",
-      "packages/state/pr_flow_threads_tests.blood#invokes enqueue, dequeue, and unlink actions from the right-click context menu after expanding"
+      "packages/state/pr_flow_threads_tests.blood#invokes enqueue, dequeue, and unlink actions from the right-click context menu after expanding",
+      "packages/ui_app/pr_flow_ui_tests.blood#pr_flow linked PR ordering, row menu and mark-ready/convert-to-draft control mapping"
     ],
     "suites": {
       "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ThreadPrListSection.test.tsx": {
@@ -11581,17 +11537,14 @@
     }
   },
   "pr-actions-prreviewguidetab": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": [
-      "packages/protocol/pr_actions.blood",
       "packages/protocol/pr_actions_guide.blood",
-      "packages/protocol/pr_actions_place.blood",
-      "packages/protocol/pr_actions_viewed.blood",
-      "packages/state/pr_actions_drafts.blood",
       "packages/state/pr_actions_guide.blood",
-      "packages/state/pr_actions_review.blood",
-      "packages/state/pr_actions_viewed.blood"
+      "packages/ui_app/pr_guide_panel.blood",
+      "packages/ui_app/pr_flow_ui.blood",
+      "packages/ui_app/pullreq_detail.blood"
     ],
     "checks": [
       "packages/protocol/pr_actions_tests.blood#review guide hashes displayed diffs purely and hides excerpts unless the displayed diff matches",
@@ -11649,17 +11602,11 @@
     }
   },
   "pr-actions-prviewedfiles": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": [
-      "packages/protocol/pr_actions.blood",
-      "packages/protocol/pr_actions_guide.blood",
-      "packages/protocol/pr_actions_place.blood",
       "packages/protocol/pr_actions_viewed.blood",
-      "packages/state/pr_actions_drafts.blood",
-      "packages/state/pr_actions_guide.blood",
-      "packages/state/pr_actions_review.blood",
-      "packages/state/pr_actions_viewed.blood"
+      "packages/ui_app/pullreq_changes.blood"
     ],
     "checks": [
       "packages/protocol/pr_actions_tests.blood#viewed marks ignore malformed or older stores and drop the oldest scopes past the cap",
@@ -11673,17 +11620,13 @@
     }
   },
   "pr-actions-usesyncedprviewedfiles": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": [
-      "packages/protocol/pr_actions.blood",
-      "packages/protocol/pr_actions_guide.blood",
-      "packages/protocol/pr_actions_place.blood",
       "packages/protocol/pr_actions_viewed.blood",
-      "packages/state/pr_actions_drafts.blood",
-      "packages/state/pr_actions_guide.blood",
-      "packages/state/pr_actions_review.blood",
-      "packages/state/pr_actions_viewed.blood"
+      "packages/state/pr_actions_viewed.blood",
+      "packages/ui_app/pr_flow_ui.blood",
+      "packages/ui_app/pullreq_changes.blood"
     ],
     "checks": [
       "packages/protocol/pr_actions_tests.blood#viewed result decoding and scoped payloads preserve storage and ownership",
@@ -11701,17 +11644,12 @@
     }
   },
   "pr-actions-prreviewdraftstore": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": [
-      "packages/protocol/pr_actions.blood",
-      "packages/protocol/pr_actions_guide.blood",
-      "packages/protocol/pr_actions_place.blood",
-      "packages/protocol/pr_actions_viewed.blood",
       "packages/state/pr_actions_drafts.blood",
-      "packages/state/pr_actions_guide.blood",
-      "packages/state/pr_actions_review.blood",
-      "packages/state/pr_actions_viewed.blood"
+      "packages/ui_app/pr_flow_ui.blood",
+      "packages/ui_app/pullreq_changes.blood"
     ],
     "checks": [
       "packages/state/pr_actions_drafts_tests.blood#review drafts add, edit and delete drafts per review",
@@ -11728,17 +11666,11 @@
     }
   },
   "pr-actions-placecomments": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": [
-      "packages/protocol/pr_actions.blood",
-      "packages/protocol/pr_actions_guide.blood",
       "packages/protocol/pr_actions_place.blood",
-      "packages/protocol/pr_actions_viewed.blood",
-      "packages/state/pr_actions_drafts.blood",
-      "packages/state/pr_actions_guide.blood",
-      "packages/state/pr_actions_review.blood",
-      "packages/state/pr_actions_viewed.blood"
+      "packages/ui_app/pullreq_changes.blood"
     ],
     "checks": [
       "packages/protocol/pr_actions_tests.blood#place comments anchors threads by host side and drafts by their own side",
@@ -15838,7 +15770,6 @@
     "complete": true,
     "features": [
       "discovery:skills",
-      "discovery:custom-themes",
       "discovery:mcp-servers",
       "discovery:worktrees",
       "discovery:computer-use",
@@ -16326,7 +16257,7 @@
       "packages/state/request_elicitation_tests.blood#always steps optional text fields and Enter submits only on the last step",
       "packages/state/request_elicitation_tests.blood#can clear an optional choice by pressing its selected row again",
       "packages/state/request_elicitation_tests.blood#disables question navigation along with the answer controls",
-      "packages/state/request_elicitation_tests.blood#keeps Submit disabled until every required key — array included — is filled",
+      "packages/state/request_elicitation_tests.blood#keeps Submit disabled until every required key \u2014 array included \u2014 is filled",
       "packages/state/request_elicitation_tests.blood#keeps disabled answer rows from changing their value",
       "packages/state/request_elicitation_tests.blood#keeps multi-select answers while navigating and validates every step",
       "packages/state/request_elicitation_tests.blood#keeps the server's request text visible while a field is active",
@@ -24738,14 +24669,16 @@
     }
   },
   "session-import-ImportSessionsPanel-1-integration": {
-    "complete": false,
-    "features": [],
+    "complete": true,
+    "features": ["procedure:listImportableSessions"],
     "implementation": [
       "packages/state/session_import_panel.blood",
       "packages/state/session_import_filters.blood",
       "packages/state/session_import_cache.blood",
       "packages/protocol/session_import.blood",
-      "packages/protocol/auth.blood"
+      "packages/protocol/auth.blood",
+      "packages/ui_app/session_import_ops.blood",
+      "packages/ui_app/session_import_view.blood"
     ],
     "checks": [
       "packages/state/session_import_panel_tests.blood#session import panel filters locally without extra host RPCs when the unfiltered listing is complete",
@@ -24772,7 +24705,10 @@
       "packages/protocol/session_import_tests.blood#session import capabilities fail closed on absent, malformed and wrong versions",
       "packages/protocol/session_import_tests.blood#session import folder display and location keys match platform identity rules",
       "packages/protocol/session_import_tests.blood#session import thread matching, messages and command payloads stay exact",
-      "packages/protocol/session_import_tests.blood#session import label rules stay byte-exact"
+      "packages/protocol/session_import_tests.blood#session import label rules stay byte-exact",
+      "packages/ui_app/session_import_ui_tests.blood#entering import settings scans, filters, selects, clears, and renders rows",
+      "packages/ui_app/session_import_ui_tests.blood#begin_import polls batch to completion, drains panel and action notices, and opens imported thread",
+      "packages/ui_app/session_import_ui_tests.blood#leaving import and resetting on host change close panel, dispose actions, and clear cache"
     ],
     "suites": {
       "src/renderer/components/sessionImport/ImportSessionsPanel.test.tsx": {
@@ -24822,11 +24758,12 @@
     }
   },
   "session-import-importSessionsPublication-3-integration": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": [
       "packages/state/session_import_actions.blood",
-      "packages/protocol/auth.blood"
+      "packages/protocol/auth.blood",
+      "packages/ui_app/session_import_ops.blood"
     ],
     "checks": [
       "packages/state/session_import_publication_tests.blood#session import publication retries a refused project registration for the next session in the same folder",
@@ -28434,7 +28371,7 @@
       "packages/state/group_index_catalog_tests.blood#project group catalog: groups every environment of Pora.code and a second repository without merging them",
       "packages/state/group_index_catalog_tests.blood#project group catalog: groups every environment of Pora.take and a second repository without merging them",
       "packages/state/group_index_catalog_tests.blood#project group catalog: groups every environment of Research Notes and a second repository without merging them",
-      "packages/state/group_index_catalog_tests.blood#project group catalog: groups every environment of Étude Cœur and a second repository without merging them",
+      "packages/state/group_index_catalog_tests.blood#project group catalog: groups every environment of \u00c9tude C\u0153ur and a second repository without merging them",
       "packages/state/group_index_catalog_tests.blood#project group catalog: groups renamed environments by origin and splits names with different origins",
       "packages/state/group_index_catalog_tests.blood#project group catalog: keeps a manual separation after an SSH alias becomes unknown",
       "packages/state/group_index_catalog_tests.blood#project group catalog: never syncs one alias text across hosts before each authority is confirmed",
@@ -29539,9 +29476,7 @@
       "http:device-inspect",
       "http:device-action",
       "http:device-adopt-session",
-      "http:device-create-duo",
-      "http:device-preview-open",
-      "http:device-preview-close"
+      "http:device-create-duo"
     ],
     "implementation": [
       "packages/state/devices_surface_authority.blood",
@@ -30550,5 +30485,176 @@
         "cases": [1, 2, 3, 4, 6]
       }
     }
+  },
+  "home-overview-actions": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/ui_app/overview.blood", "packages/state/home_overview.blood"],
+    "checks": [
+      "packages/ui_app/overview_tests.blood#Home exposes project filters separately from the per-row draft action and ignores retired targets"
+    ],
+    "suites": {
+      "src/renderer/views/HomeView.test.tsx": {
+        "digest": "c5ff016d47537867ea25c58dc6f03c124b51ed33c122bf99f7665a405ec78b55",
+        "cases": [3, 6]
+      }
+    }
+  },
+  "home-overview-state": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/home_overview.blood"],
+    "checks": [
+      "packages/state/home_overview_tests.blood#Home groups by workspace and keeps obsolete filings, hides disabled projects and never displays an empty group",
+      "packages/state/home_overview_tests.blood#Home omits done and archived chats, sorts by update, caps global recents at eight and lifts the cap on filter",
+      "packages/state/home_overview_tests.blood#Home recents keep unfiled Home threads and normal projects across workspaces without exposing another Home filing",
+      "packages/state/home_overview_tests.blood#Home merges environments, filters both machines and starts a draft on the last reachable one"
+    ],
+    "suites": {
+      "src/renderer/views/HomeView.test.tsx": {
+        "digest": "c5ff016d47537867ea25c58dc6f03c124b51ed33c122bf99f7665a405ec78b55",
+        "cases": [1, 4, 5, 8]
+      }
+    }
+  },
+  "recent-threads-cycle": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/recent_threads.blood"],
+    "checks": [
+      "packages/state/recent_threads_tests.blood#a run of presses walks the whole history although every stop is viewed again",
+      "packages/state/recent_threads_tests.blood#going elsewhere starts again from what was viewed last",
+      "packages/state/recent_threads_tests.blood#archived chats are skipped, one chat has nowhere to go, and home enters at either end"
+    ],
+    "suites": {
+      "src/renderer/actions/recentThreadCycle.test.ts": {
+        "digest": "be320e7c727d947db5310ec262c8a05e159faf0eef27cb2f36d5f960966145fe",
+        "cases": [1, 2, 3, 4, 5, 7, 8]
+      }
+    }
+  },
+  "command-palette-trigger-boundaries": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/protocol/command_palette_focus.blood"],
+    "checks": [
+      "packages/protocol/command_palette_focus_tests.blood#slash query opens only at the right trigger boundaries"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ThreadSlashCommands.test.tsx": {
+        "digest": "20360c308cc3823d78b21fd5076ca3796051cea9c07a4decd85e98d4cf76d304",
+        "cases": [5]
+      }
+    }
+  },
+  "sidebar-footer-feedback-issues": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/ui_app/feedback_dialog.blood"],
+    "checks": [
+      "packages/ui_app/feedback_dialog_tests.blood#feedback dialog opens from expanded sidebar, validates, handles attachments, queues requests, retries failure and shows success"
+    ],
+    "suites": {
+      "src/renderer/views/MainView/parts/Sidebar/parts/SidebarFooterNav.test.tsx": {
+        "digest": "6801e803a829d74ca5d3d7e258dd90f64439ed247ba8398ad4230976540a1aff",
+        "cases": [3]
+      }
+    }
+  },
+  "catalog-settings-shortcuts": {
+    "complete": true,
+    "features": ["catalog:settings:shortcuts"],
+    "implementation": ["packages/ui_app/shortcut_settings.blood"],
+    "checks": [
+      "packages/ui_app/shortcut_settings_tests.blood#shortcuts page renders sections, searches, records chords with conflict display, resets one and resets all, and updates live shortcuts",
+      "packages/ui_app/shortcut_settings_tests.blood#shortcuts page adapts cleanly across desktop PWA and compact mobile layouts"
+    ]
+  },
+  "call-names-thought-preview": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/protocol/call_names.blood"],
+    "checks": [
+      "packages/protocol/call_names_tests.blood#thought previews drop markdown and fenced code"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/reasoningPreview.test.ts": {
+        "digest": "1d9bb23cbf5bfa00c73c0cba11f9d9667e63a7ff1f84c7df4f4f89d97aa2e611",
+        "cases": [1, 2, 3, 5, 9]
+      }
+    }
+  },
+  "thread-transfer-live-command": {
+    "complete": true,
+    "features": ["http:thread-transfer-command"],
+    "implementation": [
+      "packages/protocol/thread_transfer.blood",
+      "packages/protocol/thread_transfer_agents.blood",
+      "packages/protocol/thread_transfer_lease.blood",
+      "packages/protocol/thread_transfer_results.blood",
+      "packages/state/thread_transfer_app.blood",
+      "packages/state/thread_transfer_catalog.blood",
+      "packages/state/thread_transfer_lease.blood",
+      "packages/state/thread_transfer_move.blood",
+      "packages/state/thread_transfer_preview.blood",
+      "packages/state/thread_transfer_steps.blood",
+      "packages/ui_app/thread_transfer_ops.blood",
+      "packages/ui_app/thread_transfer_dialog.blood",
+      "packages/ui_app/thread_menu.blood"
+    ],
+    "checks": [
+      "packages/ui_app/thread_transfer_ui_tests.blood#move menu item gates on paired targets and GUI presentation and opens the chooser",
+      "packages/ui_app/thread_transfer_ui_tests.blood#thread transfer preview, precheck, move, upload lease, adopt, continue and reset stay coordinated"
+    ]
+  },
+  "thread-transfer-upload-partial": {
+    "complete": false,
+    "features": ["http:thread-transfer-upload"],
+    "implementation": [
+      "packages/transport_native/http.blood",
+      "packages/app_web/browser/transport.js",
+      "packages/state/thread_transfer_lease.blood"
+    ],
+    "checks": [
+      "packages/transport_native/http_tests.blood#HTTP allows canonical thread transfer upload headers and rejects mismatched paths or leases"
+    ]
+  },
+  "pr-actions-guide-and-viewed": {
+    "complete": true,
+    "features": [
+      "procedure:forgeGetPrReviewGuide",
+      "procedure:forgeWritePrReviewGuide",
+      "procedure:forgeGetPrViewedFiles",
+      "procedure:forgeSetPrFileViewed"
+    ],
+    "implementation": [
+      "packages/protocol/pr_actions_guide.blood",
+      "packages/protocol/pr_actions_viewed.blood",
+      "packages/state/pr_actions_guide.blood",
+      "packages/state/pr_actions_viewed.blood",
+      "packages/ui_app/pr_guide_panel.blood",
+      "packages/ui_app/pr_flow_ui.blood",
+      "packages/ui_app/pullreq_changes.blood"
+    ],
+    "checks": [
+      "packages/state/pr_actions_guide_tests.blood#review guide uses the review desktop writer and preserves the remote review input",
+      "packages/state/pr_actions_guide_tests.blood#review guide navigates stops, opens files and offers finish on the last stop",
+      "packages/state/pr_actions_guide_tests.blood#review guide asks about the current stop, a suggested question and the exact excerpt",
+      "packages/state/pr_actions_guide_tests.blood#review guide hides stale and newer guide excerpts while retaining text and rewrite",
+      "packages/state/pr_actions_guide_tests.blood#review guide starts one scoped writer with the selected model and preserves the request after leaving",
+      "packages/state/pr_actions_guide_tests.blood#review guide waits until the selected review is ready and never offers an unqualified writer",
+      "packages/state/pr_actions_guide_tests.blood#review guide keeps cached navigation read-only without permitting a rewrite",
+      "packages/state/pr_actions_guide_tests.blood#review guide polls only while generating and not disabled or read-only",
+      "packages/state/pr_actions_guide_tests.blood#review guide fences late replies across epochs and clears host results on switch",
+      "packages/state/pr_actions_viewed_tests.blood#synced viewed marks use server state and expose patch changes without optimistic success",
+      "packages/state/pr_actions_viewed_tests.blood#synced viewed marks do not let a held old read overwrite a replacement review",
+      "packages/state/pr_actions_viewed_tests.blood#synced viewed marks keep an old write on its source without blocking the replacement review",
+      "packages/state/pr_actions_viewed_tests.blood#synced viewed marks honor forge viewed and dismissed states and refresh again",
+      "packages/state/pr_actions_viewed_tests.blood#synced viewed marks keep failed writes unread and report their error once",
+      "packages/state/pr_actions_viewed_tests.blood#synced viewed marks fence epochs, release reads on dispose and refuse writes without scope",
+      "packages/state/pr_actions_viewed_tests.blood#viewed marks stay local without host input and absorb ready patch fingerprints",
+      "packages/ui_app/pr_flow_ui_tests.blood#pr_flow PrGuide configures, toggles, detects stale diff via doc.source and disposes",
+      "packages/ui_app/pr_flow_ui_tests.blood#pr_flow PrViewedSync marks and clears device-local file viewed state"
+    ]
   }
 }

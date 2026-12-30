@@ -1,0 +1,181 @@
+namespace ui_app
+
+priv fn si_ui_project(id: str, name: str, path: str) -> state.Project {
+    let location = "{\"kind\":\"posix\",\"path\":${std.json.encode(path)}}"
+    let raw = "{\"id\":${std.json.encode(id)},\"name\":${std.json.encode(name)},\"location\":$location,\"createdAt\":\"2026-09-01T00:00:00.000Z\"}"
+    state.Project { id: id.clone(), name: name.clone(), initial: "W", path: path.clone(), location, raw }
+}
+
+priv fn si_ui_session_json(
+    id: str, agent: str, provider_id: str, path: str, cwd: str, cwd_exists: bool, preview: str, model: str,
+) -> str {
+    let out = "{\"id\":${std.json.encode(id)},\"agentKind\":${std.json.encode(agent)},\"providerSessionId\":${std.json.encode(provider_id)},\"path\":${std.json.encode(path)},\"updatedAt\":\"2026-09-29T01:00:00.000Z\",\"preview\":${std.json.encode(preview)},\"cwdExists\":${cwd_exists}"
+    if !cwd.is_empty() { out.push(",\"cwd\":${std.json.encode(cwd)}") }
+    if !model.is_empty() { out.push(",\"model\":${std.json.encode(model)}") }
+    out.push("}")
+    move out
+}
+
+priv fn si_ui_listing(sessions_json: str, agents_json: str, folders_json: str, truncated: bool) -> str {
+    "{\"result\":{\"sessions\":[$sessions_json],\"facets\":{\"agentKinds\":[$agents_json],\"folders\":[$folders_json]},\"truncated\":$truncated}}"
+}
+
+priv fn si_ui_model(surface: Surface, supports_import: bool) -> Model needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let m = prepared_composer_model(surface, true)?
+    m.connection.phase = .Live
+    m.connection.host_id = "host-import"
+    m.connection.label = "Poracode on Studio"
+    m.connection.scopes = protocol.ALL_SCOPES
+    m.connection.settings = "{}"
+    m.connection.wall_ms = 1_700_000_010_000i64
+    if m.connection.descriptor.is_some() {
+        let .Some(next) = std.mem.replace(mut m.connection.descriptor, .None) else { fail .Invalid }
+        next.session_import = supports_import
+        next.project_command_results = true
+        next.platform = "darwin"
+        m.connection.descriptor = .Some(move next)
+    } else {
+        m.connection.descriptor = .Some(protocol.Environment {
+            id: "host-import", label: "Poracode on Studio", mode: "desktop",
+            version: "1.0.0", platform: "darwin", scopes: ["read", "write"],
+            terminal_input: false, terminal_sync: 0u64, tool_presentation: "",
+            session_import: supports_import, project_command_results: true,
+        })
+    }
+    m.connection.providers = [state.Agent {
+        kind: "sample", name: "Sample Agent", installed: true, auth: "ready",
+        environment: "local", presentation: "gui",
+        capabilities: "{\"models\":[{\"id\":\"sample-model\"}]}", raw: "{}"
+    }]
+    m.connection.workspace.projects = [si_ui_project("proj-1", "Workspace", "/repo/alpha")]
+    while m.connection.take() is .Some(_) {}
+    move m
+}
+
+priv fn si_ui_accept_list(mut m: Model, req: protocol.Request, body: str) -> bool {
+    m.connection.accept(req, 200, body, "")
+}
+
+priv fn si_ui_dispatch(mut m: Model, action: SessionImportAction) {
+    let cmds = ui.Cmds.new<Msg>()
+    m.session_import_action(action, mut cmds)
+}
+
+test "update_session_import stays idle with zero heap allocations when import page is closed" {
+    let model = provide { std.sys.Host } { si_ui_model(.Desktop, true)? }
+    model.open_options("general", false)
+    model.update_session_import()
+    assert !model.session_import.view().active
+    assert !model.session_import.view().panel.bound
+    let before = std.perf.heap_allocs()
+    model.update_session_import()
+    assert std.perf.heap_allocs() == before
+}
+
+test "entering import settings scans, filters, selects, clears, and renders rows" {
+    let model = provide { std.sys.Host } { si_ui_model(.Desktop, true)? }
+    model.open_options("import", true)
+    assert model.session_import.view().active
+    assert model.session_import.view().panel.bound
+    let .Some(scan) = model.connection.take() else { assert false; return }
+    assert protocol.call_name(scan.body)? == "listImportableSessions"
+    let s1 = si_ui_session_json("sample:one", "sample", "one", "/s/one.jsonl", "/repo/alpha", true, "Find lantern", "sample-model")
+    let s2 = si_ui_session_json("sample:two", "sample", "two", "/s/two.jsonl", "/repo/beta", true, "Rename button", "sample-model")
+    assert si_ui_accept_list(mut model, scan, si_ui_listing("$s1,$s2", "\"sample\"", "\"/repo/alpha\",\"/repo/beta\"", false))
+    model.update_session_import()
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    h.redraw()
+    let root = "surface/settings/detail/page/session-import"
+    assert h.find("$root/rows/row/#0").is_some()
+    assert h.find("$root/rows/row/#1").is_some()
+    si_ui_dispatch(mut h.model, .SetQuery { value: "lantern" })
+    assert h.model.session_import.view().query == "lantern"
+    assert h.model.session_import.view().panel.view(h.model.connection).visible_count == 1u64
+    si_ui_dispatch(mut h.model, .SelectAll { selected: true })
+    assert h.model.session_import.view().panel.view(h.model.connection).selected_count == 1u64
+    si_ui_dispatch(mut h.model, .ClearSelected)
+    assert h.model.session_import.view().panel.view(h.model.connection).selected_count == 0u64
+    si_ui_dispatch(mut h.model, .ToggleSelected { id: "sample:one", selected: true })
+    si_ui_dispatch(mut h.model, .SetAgent { value: "sample" })
+    si_ui_dispatch(mut h.model, .SetFolder { value: "/repo/alpha" })
+    si_ui_dispatch(mut h.model, .ToggleHideImported)
+    si_ui_dispatch(mut h.model, .ClearFilters)
+    assert h.model.session_import.view().query.is_empty()
+    assert !h.model.session_import.view().panel.hide_imported
+    si_ui_dispatch(mut h.model, .SetProject { id: "proj-1" })
+    assert h.model.session_import.view().panel.selected_project_id == "proj-1"
+}
+
+test "begin_import polls batch to completion, drains panel and action notices, and opens imported thread" {
+    let model = provide { std.sys.Host } { si_ui_model(.Desktop, true)? }
+    model.open_options("import", true)
+    let .Some(scan) = model.connection.take() else { assert false; return }
+    let s1 = si_ui_session_json("sample:one", "sample", "one", "/s/one.jsonl", "/repo/alpha", true, "Find lantern", "sample-model")
+    assert si_ui_accept_list(mut model, scan, si_ui_listing(s1, "\"sample\"", "\"/repo/alpha\"", false))
+    model.update_session_import()
+    // Push a post-load panel notice and verify update_session_import drains p.notices.
+    {
+        let si = model.session_import.view_of_mut()
+        si[0].panel.notices.push(state.SessionImportNotice {
+            kind: .Danger, message: "Scan warning"
+        })
+    }
+    model.update_session_import()
+    assert model.session_import.view().panel.notices.is_empty()
+    assert model.session_import.view().notices.len() == 1u64
+    assert model.session_import.view().notices[0].message == "Scan warning"
+    si_ui_dispatch(mut model, .DismissNotice { index: 0u64 })
+    assert model.session_import.view().notices.is_empty()
+
+    si_ui_dispatch(mut model, .ToggleSelected { id: "sample:one", selected: true })
+    si_ui_dispatch(mut model, .BeginImport)
+    assert model.session_import.view().panel.busy
+    assert model.session_import_pending_project_declaration().is_none()
+    let .Some(proj_req) = model.connection.take() else { assert false; return }
+    assert proj_req.operation == "project-command"
+    let project_row = "{\"id\":\"host-project\",\"name\":\"Workspace\",\"location\":{\"kind\":\"posix\",\"path\":\"/repo/alpha\"},\"createdAt\":\"2026-09-01T00:00:00.000Z\"}"
+    assert model.connection.accept(proj_req, 200, "{\"projects\":[$project_row],\"project\":$project_row,\"created\":false}", "")
+    model.update_session_import()
+    let .Some(thread_req) = model.connection.take() else { assert false; return }
+    assert thread_req.operation == "thread-command"
+    assert model.connection.accept(thread_req, 200, "{\"ok\":true}", "")
+    model.update_session_import()
+    assert !model.session_import.view().panel.busy
+    assert model.session_import.view().actions.notices.is_empty()
+    assert model.session_import.view().notices.len() == 1u64
+    assert model.session_import.view().notices[0].msgid == protocol.SESSION_IMPORT_MSG_IMPORTED_ONE
+
+    let imported_raw = "{\"id\":\"thread-imported\",\"projectId\":\"proj-1\",\"title\":\"Find lantern\",\"agentKind\":\"sample\",\"config\":{\"model\":\"sample-model\",\"importedFrom\":{\"path\":\"/s/one.jsonl\"}},\"status\":\"inactive\",\"attention\":\"none\",\"archived\":false,\"done\":false,\"starred\":false,\"createdAt\":\"2026-09-29T02:00:00.000Z\",\"updatedAt\":\"2026-09-29T02:00:00.000Z\"}"
+    let imported = state.thread(std.json.Cursor.new(imported_raw))?
+    model.connection.workspace.threads.push(move imported)
+    model.connection.workspace.index_threads()
+    si_ui_dispatch(mut model, .OpenThread { thread_id: "thread-imported" })
+    assert model.page == .Conversation
+    assert !model.session_import.view().panel.bound
+}
+
+test "leaving import and resetting on host change close panel, dispose actions, and clear cache" {
+    let model = provide { std.sys.Host } { si_ui_model(.Desktop, true)? }
+    model.open_options("import", true)
+    let .Some(scan) = model.connection.take() else { assert false; return }
+    let s1 = si_ui_session_json("sample:one", "sample", "one", "/s/one.jsonl", "/repo/alpha", true, "Find lantern", "sample-model")
+    assert si_ui_accept_list(mut model, scan, si_ui_listing(s1, "\"sample\"", "\"/repo/alpha\"", false))
+    model.update_session_import()
+    assert model.session_import.view().cache.len() == 1u64
+
+    model.session_import_leave()
+    assert !model.session_import.view().active
+    assert !model.session_import.view().panel.bound
+    assert model.session_import.view().cache.len() == 1u64
+
+    model.open_options("import", true)
+    model.connection.host_id = "host-two"
+    model.connection.epoch += 1u64
+    model.reset_session_import()
+    assert !model.session_import.view().active
+    assert !model.session_import.view().panel.bound
+    assert model.session_import.view().cache.len() == 0u64
+    assert model.session_import.view().actions.batches.is_empty()
+    assert model.session_import.view().notices.is_empty()
+}

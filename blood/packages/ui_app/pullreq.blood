@@ -75,6 +75,7 @@ pub fn Model.open_pullreq(mut s: Model) {
     s.git.dialog=.Closed
     if s.workflow.open {s.workflow_action(.Close)}
     s.composer.menu=.Closed
+    s.pr_flow_on_pullreq_open()
     let project = s.selected_project.clone()
     let pr = s.pullreq.view_of_mut()
     let _ = pr[0].open_on(mut s.connection, project)
@@ -82,6 +83,7 @@ pub fn Model.open_pullreq(mut s: Model) {
 
 pub fn Model.close_pullreq(mut s: Model) {
     s.pr_ask_close_all()
+    s.pr_flow_on_pullreq_close()
     s.pr_events.reset()
     s.pr_activity.release(mut s.connection)
     let pr = s.pullreq.view_of_mut()
@@ -113,8 +115,12 @@ pub fn Model.update_pullreq(mut s: Model) {
 pub fn Model.select_pullreq(mut s: Model, key: str) -> bool {
     if !s.pullreq.view().open { return false }
     let worktree = matching_worktree(s, key)
-    let pr = s.pullreq.view_of_mut()
-    pr[0].select_key(mut s.connection, key, worktree)
+    let selected = {
+        let pr = s.pullreq.view_of_mut()
+        pr[0].select_key(mut s.connection, key, worktree)
+    }
+    if selected { s.pr_flow_on_pullreq_selection_change() }
+    selected
 }
 
 priv fn matching_worktree(s: Model, key: str) -> str {
@@ -227,12 +233,15 @@ pub fn Model.pullreq_action(mut s: Model, event: PullRequestsAction) {
         .RetryFocus {generation}=>{ let pr = s.pullreq.view_of_mut(); pr[0].retry_review_focus(mut s.connection,generation) }
         .ScrollFocus {generation,selection,top,column}=>{ let pr = s.pullreq.view_of_mut(); pr[0].scroll_focus(s.connection,generation,selection,top,column) }
         .Tab {tab} => {
-            let pr = s.pullreq.view_of_mut()
-            pr[0].close_menus()
-            pr[0].tab=tab
-            pr[0].checks_expanded=false
-            pr[0].update_checks(s.connection)
-            pr[0].revision+=1
+            {
+                let pr = s.pullreq.view_of_mut()
+                pr[0].close_menus()
+                pr[0].tab=tab
+                pr[0].checks_expanded=false
+                pr[0].update_checks(s.connection)
+                pr[0].revision+=1
+            }
+            s.pr_flow_restore_text_drafts()
         }
         .PatchLayout {generation,layout}=>{
             let pr = s.pullreq.view_of_mut()
@@ -345,15 +354,38 @@ pub fn Model.pullreq_action(mut s: Model, event: PullRequestsAction) {
         .CancelEdit => { let pr = s.pullreq.view_of_mut(); pr[0].cancel_edit() }
         .SaveEdit => { let pr = s.pullreq.view_of_mut(); let _ = pr[0].save_edit(mut s.connection) }
         .ToggleReview => {
-            let pr = s.pullreq.view_of_mut()
-            pr[0].close_menus()
-            if pr[0].review_open { pr[0].close_review() } else { pr[0].open_review() }
+            let opening = {
+                let pr = s.pullreq.view_of_mut()
+                pr[0].close_menus()
+                if pr[0].review_open { pr[0].close_review(); false } else { pr[0].open_review(); true }
+            }
+            if opening { s.pr_flow_restore_text_drafts() }
         }
         .SetReviewDecision { value } => { let pr = s.pullreq.view_of_mut(); pr[0].set_review_decision(value) }
-        .SetReviewBody { value } => { let pr = s.pullreq.view_of_mut(); pr[0].set_review_body(value) }
-        .SubmitReview => { let pr = s.pullreq.view_of_mut(); let _ = pr[0].request_review(mut s.connection) }
-        .CommentDraft { value } => { let pr = s.pullreq.view_of_mut(); pr[0].set_comment_draft(value) }
-        .SubmitComment => { let pr = s.pullreq.view_of_mut(); let _ = pr[0].request_comment(mut s.connection) }
+        .SetReviewBody { value } => {
+            s.pr_flow_capture_review_body(value.clone())
+            let pr = s.pullreq.view_of_mut()
+            pr[0].set_review_body(value)
+        }
+        .SubmitReview => {
+            let sent = {
+                let pr = s.pullreq.view_of_mut()
+                pr[0].request_review(mut s.connection)
+            }
+            if sent { s.pr_flow_mark_submit(.Review) }
+        }
+        .CommentDraft { value } => {
+            s.pr_flow_capture_comment(value.clone())
+            let pr = s.pullreq.view_of_mut()
+            pr[0].set_comment_draft(value)
+        }
+        .SubmitComment => {
+            let sent = {
+                let pr = s.pullreq.view_of_mut()
+                pr[0].request_comment(mut s.connection)
+            }
+            if sent { s.pr_flow_mark_submit(.Comment) }
+        }
         .RetryWithAdmin => { let pr = s.pullreq.view_of_mut(); let _ = pr[0].retry_with_admin(mut s.connection) }
         .OpenSource {generation}=>{
             let pr = s.pullreq.view_of_mut()
@@ -389,6 +421,7 @@ pub fn Model.pullreq_action(mut s: Model, event: PullRequestsAction) {
             }
         }
         .DismissNotice => {
+            s.pr_flow_clear_feedback()
             let pr = s.pullreq.view_of_mut()
             pr[0].action_notice = ""
             pr[0].action_error = ""

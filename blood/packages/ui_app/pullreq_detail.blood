@@ -67,6 +67,7 @@ priv fn detail_content(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small
                 v.row("title-row", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
                     hero.text(mut v, "title", detail_title(s), t, hero.Text { size: 20.0, face: ui.FACE_SEMIBOLD, width: .Fill })
                     hero.text(mut v, "number", "#${p.detail_number}", t, hero.Text { size: 14.0, muted: true, face: ui.FACE_MONO })
+                    pr_guide_toggle_button(s, mut v, t)
                     if p.can_edit_pr() {
                         let edit = s.catalog.text("Edit title")
                         action(mut v, "edit-title", edit, "", t, ActionStyle {
@@ -95,6 +96,8 @@ priv fn detail_content(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small
             }
         }
         if !small {detail_tabs(s,mut v,t,false)}
+        else {pr_guide_toggle_button(s,mut v,t)}
+        if s.pr_flow.view().guide_open {pr_guide_panel(s,mut v,t)}
         match p.tab {
             .Summary => summary_tab(s, mut v, t, small)
             .Timeline => timeline_tab(s, mut v, t, small)

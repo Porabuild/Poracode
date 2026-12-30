@@ -1,0 +1,562 @@
+/// Live UI state, actions, Link PR modal, and zero-alloc idle reconciliation
+/// for Cluster 6 (PR Flow + PR Actions). Keeps `PullRequests.request_review`
+/// authoritative.
+namespace ui_app
+
+pub enum PrFlowAction {
+    OpenLink { thread_id: str }
+    CloseLink
+    LinkQuery { value: str }
+    LinkManual { value: str }
+    LinkSelect { index: u64 }
+    LinkSubmitManual
+    LinkSubmitEnter
+    SyncChecksEta
+    ToggleGuide
+    RefreshGuide
+    WriteGuide
+    GuideWriter { kind: str }
+    GuideModel { model: str }
+    GuideInstructions { value: str }
+    GuideBack
+    GuideNext
+    GuideStop { index: u64 }
+    ToggleFileViewed { path: str, additions: i64, deletions: i64 }
+    RefreshViewed
+    OpenLineDraft { path: str, side: protocol.PrActionsSide, line: u64 }
+    LineDraftBody { value: str }
+    SaveLineDraft
+    CancelLineDraft
+    DeleteLineDraft { id: str }
+}
+
+@derive(Copy, Eq)
+pub enum PrFlowPendingAction { None, Comment, Review }
+
+pub struct PrFlowLineEditor {
+    pub open: bool = false
+    pub path: str = ""
+    pub side: protocol.PrActionsSide = .Right
+    pub line: u64 = 0
+    pub body: str = ""
+    pub edit_id: str = ""
+}
+
+pub struct PrFlowUi {
+    pub linker: state.PrFlowThreadLinker = state.PrFlowThreadLinker.new()
+    pub control: state.PrFlowThreadControl = state.PrFlowThreadControl.new()
+    pub link: state.PrFlowLinkState = state.PrFlowLinkState.new()
+    pub checks_eta: state.PrFlowChecksEta = state.PrFlowChecksEta.new()
+    pub checks_eta_requested: bool = false
+    pub checks_eta_scope: str = ""
+    pub guide: state.PrGuide = state.PrGuide.new(.None)
+    pub guide_open: bool = false
+    pub guide_pending: bool = false
+    pub guide_poll_due_ms: i64 = 0
+    pub guide_scope: str = ""
+    pub viewed: state.PrViewedSync = state.PrViewedSync.new("", .None, .None)
+    pub viewed_pending: bool = false
+    pub viewed_scope: str = ""
+    pub viewed_last_write: str = ""
+    pub viewed_error: str = ""
+    pub line_drafts: state.PrReviewDrafts = state.PrReviewDrafts.new()
+    pub text_drafts: state.PrReviewTextDrafts = state.PrReviewTextDrafts.new()
+    pub line_editor: PrFlowLineEditor = PrFlowLineEditor {}
+    pub notice: str = ""
+    pub error: str = ""
+    pub link_thread_id: str = ""
+    pub last_action: PrFlowPendingAction = .None
+}
+
+pub fn pr_flow_ui_new() -> PrFlowUi { PrFlowUi {} }
+
+pub fn pr_flow_draft_key(p: state.PullRequests) -> str {
+    protocol.pr_actions_viewed_scope(p.detail_source, p.detail_project, p.detail_number)
+}
+
+pub fn pr_flow_now_ms(s: Model) -> i64 {
+    if s.connection.wall_ms > 0 { s.connection.wall_ms } else { s.connection.clock().to_i64() }
+}
+
+pub fn pr_flow_now_iso(s: Model) -> str {
+    protocol.iso_from_ms(pr_flow_now_ms(s))
+}
+
+priv fn pr_flow_project_location(s: Model, project_id: str) -> str {
+    for row in s.connection.workspace.projects {
+        if row.id == project_id { return row.location.clone() }
+    }
+    ""
+}
+
+priv fn pr_flow_project_repository(s: Model, project_id: str) -> str {
+    let p = s.pullreq.view()
+    if p.selected && p.detail_project == project_id {
+        if p.detail_source is .Some(src) && !src.repository.is_empty() {
+            return src.repository.clone()
+        }
+    }
+    for row in s.connection.workspace.projects {
+        if row.id != project_id { continue }
+        let repo = std.json.Cursor.new(row.raw).str_or("repository", "") ?? ""
+        if !repo.is_empty() { return repo }
+        return std.json.Cursor.new(row.raw).str_or("githubRepo", "") ?? ""
+    }
+    ""
+}
+
+priv fn pr_flow_detail_source_for_link(s: Model, link: protocol.PrFlowThreadLink) -> Option<protocol.Source> {
+    let p = s.pullreq.view()
+    if p.selected && p.detail_project == link.project_id && p.detail_number == link.number {
+        return p.detail_source.clone()
+    }
+    .None
+}
+
+priv fn pr_flow_active_pr_number(s: Model, project_id: str) -> Option<u64> {
+    let p = s.pullreq.view()
+    if p.open && p.selected && p.detail_project == project_id && p.detail_number > 0 {
+        return .Some(p.detail_number)
+    }
+    .None
+}
+
+priv fn pr_flow_thread_worktree(s: Model, thread_id: str) -> str {
+    if s.thread_row(thread_id) is .Some(i) {
+        return s.connection.workspace.threads[i].worktree.clone()
+    }
+    ""
+}
+
+pub fn pr_flow_open_thread_link(mut s: Model, thread_id: str, link: protocol.PrFlowThreadLink) -> bool {
+    let project_id = if s.thread_row(thread_id) is .Some(i) {
+        s.connection.workspace.threads[i].project.clone()
+    } else { "" }
+    let worktree = pr_flow_thread_worktree(s, thread_id)
+    let target = protocol.pr_flow_thread_open_target(link, project_id, worktree)
+    if target.kind == "review" {
+        let match_key = ""
+        for entry in s.pullreq.view().entries {
+            if entry.project.id == target.project_id && entry.summary.pr.number == target.pr_number {
+                match_key = protocol.entry_key(entry)
+                break
+            }
+        }
+        if !match_key.is_empty() {
+            s.open_pullreq()
+            return s.select_pullreq(match_key)
+        }
+    }
+    if !target.url.is_empty() { return gh_ui_open_external(mut s, target.url) }
+    false
+}
+
+pub fn pr_flow_execute_row_action(mut s: Model, thread_id: str, link: protocol.PrFlowThreadLink,
+    menu_action_kind: str, method: str) -> bool {
+    if menu_action_kind == "open" { return pr_flow_open_thread_link(mut s, thread_id, link) }
+    if menu_action_kind == "copy" {
+        if link.url.is_empty() { return false }
+        s.selection.offer("prflow:link", .None, link.url.clone())
+        let pf = s.pr_flow.view_of_mut()
+        pf[0].notice = s.catalog.text("Copied link").to_owned()
+        pf[0].error = ""
+        return true
+    }
+    if menu_action_kind == "external" {
+        if link.url.is_empty() { return false }
+        return gh_ui_open_external(mut s, link.url)
+    }
+    if menu_action_kind == "unlink" {
+        let pf = s.pr_flow.view_of_mut()
+        return pf[0].linker.unlink(mut s.connection, thread_id, link.project_id, link.repository, link.number)
+    }
+    let mapped_kind = protocol.pr_flow_control_action_kind(menu_action_kind)
+    let .Some(i) = s.thread_row(thread_id) else { return false }
+    let project_id = s.connection.workspace.threads[i].project.clone()
+    let current_repo = pr_flow_project_repository(s, project_id)
+    let location = pr_flow_project_location(s, project_id)
+    let source = pr_flow_detail_source_for_link(s, link)
+    let head_sha = if s.pullreq.view().selected && s.pullreq.view().detail_project == link.project_id &&
+        s.pullreq.view().detail_number == link.number {
+        s.pullreq.view().detail_head.clone()
+    } else { "" }
+    let req = state.PrFlowThreadControlRequest {
+        source, location, project_id: link.project_id.clone(),
+        current_project: project_id, current_repository: current_repo,
+        repository: link.repository.clone(), pr_number: link.number, head_sha,
+        action: protocol.PrFlowThreadControlAction { kind: mapped_kind, method: method.clone() }
+    }
+    let pf = s.pr_flow.view_of_mut()
+    let ok = pf[0].control.request(mut s.connection, req)
+    if !ok && !pf[0].control.error.is_empty() { pf[0].error = pf[0].control.error.clone() }
+    ok
+}
+
+pub fn pr_flow_link_open(mut s: Model, thread_id: str) {
+    let .Some(i) = s.thread_row(thread_id) else { return }
+    let thread = s.connection.workspace.threads[i]
+    let project_id = thread.project.clone()
+    let location = pr_flow_project_location(s, project_id)
+    let repository = pr_flow_project_repository(s, project_id)
+    let linked: Vec<u64> = []
+    for item in state.linked_pulls(thread) { linked.push(item.number) }
+    let req = state.PrFlowLinkOpenRequest {
+        thread_id: thread_id.clone(), project_id, location, repository, linked_numbers: move linked
+    }
+    let pf = s.pr_flow.view_of_mut()
+    pf[0].link_thread_id = thread_id.clone()
+    pf[0].link.open(mut s.connection, req)
+}
+
+pub fn pr_flow_link_dialog(s: Model, mut v: ui.View<Msg>) {
+    let t = page_theme(s)
+    let link = s.pr_flow.view().link
+    if !link.open { return }
+    let visible = link.visible_items()
+    modal(s, mut v, "pr-flow-link", s.catalog.text("Link pull request"), t,
+        hero.Panel { width: 460.0, padding: 16.0, gap: 10.0 }, .PrFlow(.CloseLink)) { mut v =>
+        app_input(s, mut v, "search", s.catalog.text("Filter pull requests"), link.query.clone(), t,
+            hero.Input { size: .Sm, disabled: link.submitting }) { move value => .PrFlow(.LinkQuery { value }) }
+        if link.list_loading {
+            hero.text(mut v, "loading", s.catalog.text("Loading…"), t, hero.Text { size: 12.0, muted: true })
+        } else if !link.list_error.is_empty() {
+            hero.field_error(mut v, "list-error", link.list_error, t)
+        } else if link.show_empty_search() {
+            hero.text(mut v, "empty", s.catalog.text("No matching pull requests."), t, hero.Text { size: 12.0, muted: true })
+        } else if !visible.is_empty() {
+            v.scroll("items", ui.Box { max_h: 220.0, gap: 4.0 }) { mut v =>
+                for i in 0..visible.len() {
+                    let entry = visible[i]
+                    let label = "#${entry.pr.number} ${entry.pr.title}"
+                    v.row_ix(i, ui.Box { w: .Fill }) { mut v =>
+                        action(mut v, "pick", label, label, t, ActionStyle {
+                            height: 30.0, size: 12.0, disabled: link.submitting
+                        }, .PrFlow(.LinkSelect { index: i }))
+                    }
+                }
+            }
+        }
+        v.col("manual", ui.Box { gap: 4.0 }) { mut v =>
+            v.key(.Enter, ui.Mods {}, .PrFlow(.LinkSubmitEnter))
+            app_input(s, mut v, "value", s.catalog.text("PR number or URL"), link.manual_value.clone(), t,
+                hero.Input { size: .Sm, disabled: link.submitting }) { move value => .PrFlow(.LinkManual { value }) }
+        }
+        if !link.error.is_empty() { hero.field_error(mut v, "error", link.error, t) }
+        v.row("actions", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+            app_button(s, mut v, "cancel", s.catalog.text("Cancel"), t,
+                hero.Button { variant: .Ghost, size: .Sm, disabled: link.submitting }, .PrFlow(.CloseLink))
+            app_button(s, mut v, "submit", s.catalog.text("Link PR"), t,
+                hero.Button { variant: .Primary, size: .Sm, disabled: link.submitting || link.manual_value.trim_view().is_empty(), pending: link.submitting },
+                .PrFlow(.LinkSubmitManual))
+        }
+    }
+}
+
+pub fn Model.pr_flow_capture_comment(mut s: Model, value: str) {
+    let key = pr_flow_draft_key(s.pullreq.view())
+    if key.is_empty() { return }
+    let pf = s.pr_flow.view_of_mut()
+    let _ = pf[0].text_drafts.set(key, "comment", if value.is_empty() { .None } else { .Some(value.clone()) })
+}
+
+pub fn Model.pr_flow_capture_review_body(mut s: Model, value: str) {
+    let key = pr_flow_draft_key(s.pullreq.view())
+    if key.is_empty() { return }
+    let pf = s.pr_flow.view_of_mut()
+    let _ = pf[0].text_drafts.set(key, "review", if value.is_empty() { .None } else { .Some(value.clone()) })
+}
+
+pub fn Model.pr_flow_restore_text_drafts(mut s: Model) {
+    let key = pr_flow_draft_key(s.pullreq.view())
+    if key.is_empty() { return }
+    let comment_saved = s.pr_flow.view().text_drafts.get(key, "comment")
+    let review_saved = s.pr_flow.view().text_drafts.get(key, "review")
+    let pr = s.pullreq.view_of_mut()
+    if pr[0].comment_draft.is_empty() {
+        if comment_saved is .Some(val) { pr[0].comment_draft = val }
+    }
+    if pr[0].review_body.is_empty() {
+        if review_saved is .Some(val) { pr[0].review_body = val }
+    }
+}
+
+pub fn Model.pr_flow_mark_submit(mut s: Model, kind: PrFlowPendingAction) {
+    let pf = s.pr_flow.view_of_mut()
+    pf[0].last_action = kind
+}
+
+pub fn Model.pr_flow_on_pullreq_open(mut s: Model) {
+    let pf = s.pr_flow.view_of_mut()
+    pf[0].error = ""
+    pf[0].notice = ""
+}
+
+pub fn Model.pr_flow_on_pullreq_close(mut s: Model) {
+    let pf = s.pr_flow.view_of_mut()
+    pf[0].checks_eta.close(mut s.connection)
+    pf[0].checks_eta_requested = false
+    pf[0].checks_eta_scope = ""
+    pf[0].guide.dispose(mut s.connection)
+    pf[0].guide_open = false
+    pf[0].guide_pending = false
+    pf[0].guide_scope = ""
+    pf[0].viewed.dispose(mut s.connection)
+    pf[0].viewed_pending = false
+    pf[0].line_editor = PrFlowLineEditor {}
+    pf[0].last_action = .None
+}
+
+pub fn Model.pr_flow_on_pullreq_selection_change(mut s: Model) {
+    let key = pr_flow_draft_key(s.pullreq.view())
+    let scope_changed = s.pr_flow.view().checks_eta_scope != key || s.pr_flow.view().viewed_scope != key
+    if scope_changed {
+        let pf = s.pr_flow.view_of_mut()
+        pf[0].checks_eta.close(mut s.connection)
+        pf[0].checks_eta_requested = false
+        pf[0].checks_eta_scope = key.clone()
+        pf[0].guide.dispose(mut s.connection)
+        pf[0].guide_open = false
+        pf[0].guide_pending = false
+        pf[0].guide_scope = ""
+        pf[0].viewed_pending = false
+        pf[0].viewed_scope = key.clone()
+        pf[0].viewed.configure(mut s.connection, key, .None)
+        pf[0].line_editor = PrFlowLineEditor {}
+    }
+    s.pr_flow_restore_text_drafts()
+}
+
+pub fn Model.pr_flow_clear_feedback(mut s: Model) {
+    let pf = s.pr_flow.view_of_mut()
+    pf[0].error = ""
+    pf[0].notice = ""
+    pf[0].viewed_error = ""
+}
+
+pub fn Model.reset_pr_flow(mut s: Model) {
+    let pf = s.pr_flow.view_of_mut()
+    pf[0].linker.close(mut s.connection)
+    pf[0].control.close(mut s.connection)
+    pf[0].link.close(mut s.connection)
+    pf[0].checks_eta.close(mut s.connection)
+    pf[0].guide.dispose(mut s.connection)
+    pf[0].viewed.dispose(mut s.connection)
+    pf[0] = pr_flow_ui_new()
+}
+
+pub fn Model.update_pr_flow(mut s: Model) {
+    let has_work = {
+        let ui = s.pr_flow.view()
+        let pr = s.pullreq.view()
+        pr.open || ui.linker.busy || ui.control.busy || ui.link.open ||
+            ui.link.list_loading || ui.link.submitting ||
+            ui.checks_eta.loading_runs || !ui.checks_eta.pending_details.is_empty() ||
+            ui.guide_pending || ui.guide_open || ui.viewed_pending ||
+            ui.last_action != .None
+    }
+    if !has_work { return }
+    let now_ms = pr_flow_now_ms(s)
+    let poll_guide = false
+    {
+        let pf = s.pr_flow.view_of_mut()
+        if pf[0].linker.busy {
+            pf[0].linker.update(mut s.connection)
+            if !pf[0].linker.busy {
+                if pf[0].linker.last_result_ok {
+                    pf[0].notice = if pf[0].linker.last_result_kind == "unlink" {
+                        "Unlinked pull request"
+                    } else { "Linked pull request" }
+                    pf[0].error = ""
+                } else if !pf[0].linker.error.is_empty() {
+                    pf[0].error = pf[0].linker.error.clone()
+                }
+            }
+        }
+        if pf[0].control.busy {
+            pf[0].control.update(mut s.connection)
+            if !pf[0].control.busy {
+                if pf[0].control.last.ok {
+                    pf[0].notice = "Updated pull request"
+                    pf[0].error = ""
+                } else if !pf[0].control.error.is_empty() {
+                    pf[0].error = pf[0].control.error.clone()
+                }
+            }
+        }
+        if pf[0].link.open || pf[0].link.list_loading || pf[0].link.submitting {
+            let was_open = pf[0].link.open
+            pf[0].link.update(mut s.connection)
+            if was_open && !pf[0].link.open && pf[0].link.last_linked.is_some() {
+                pf[0].notice = "Linked pull request"
+                pf[0].error = ""
+            }
+        }
+        if pf[0].checks_eta.loading_runs || !pf[0].checks_eta.pending_details.is_empty() {
+            pf[0].checks_eta.update(mut s.connection, now_ms)
+        }
+        if pf[0].guide_pending {
+            if pf[0].guide.update(mut s.connection) {
+                pf[0].guide_pending = false
+                if pf[0].guide.poll_active() { pf[0].guide_poll_due_ms = now_ms + 3000 }
+            }
+        } else if pf[0].guide_open && pf[0].guide.poll_active() && now_ms >= pf[0].guide_poll_due_ms {
+            poll_guide = true
+        }
+        if pf[0].viewed_pending {
+            if pf[0].viewed.update(mut s.connection) {
+                pf[0].viewed_pending = false
+                let err = pf[0].viewed.take_error()
+                pf[0].viewed_error = move err
+            }
+        }
+    }
+    if poll_guide {
+        let pf = s.pr_flow.view_of_mut()
+        if pf[0].guide.poll(mut s.connection) { pf[0].guide_pending = true }
+        pf[0].guide_poll_due_ms = now_ms + 3000
+    }
+    let last_act = s.pr_flow.view().last_action
+    if last_act != .None {
+        let (done, clear_comment, clear_review, draft_key) = {
+            let pr = s.pullreq.view()
+            let done = pr.action_kind.is_empty()
+            let cc = done && last_act == .Comment && pr.action_error.is_empty() && pr.comment_draft.is_empty()
+            let cr = done && last_act == .Review && pr.action_error.is_empty() && pr.review_body.is_empty()
+            let dk = if cc || cr { pr_flow_draft_key(pr) } else { "" }
+            (done, cc, cr, dk)
+        }
+        if done {
+            let pf = s.pr_flow.view_of_mut()
+            if clear_comment { let _ = pf[0].text_drafts.set(draft_key, "comment", .None) }
+            if clear_review { let _ = pf[0].text_drafts.set(draft_key, "review", .None) }
+            pf[0].last_action = .None
+        }
+    }
+}
+
+pub fn Model.pr_flow_action(mut s: Model, action: PrFlowAction, mut cmds: ui.Cmds<Msg>) {
+    let _ = cmds
+    let now_iso = pr_flow_now_iso(s)
+    let now_ms = pr_flow_now_ms(s)
+    match action {
+        .OpenLink { thread_id } => pr_flow_link_open(mut s, thread_id)
+        .CloseLink => { let pf = s.pr_flow.view_of_mut(); pf[0].link.close(mut s.connection) }
+        .LinkQuery { value } => { let pf = s.pr_flow.view_of_mut(); pf[0].link.set_query(value) }
+        .LinkManual { value } => { let pf = s.pr_flow.view_of_mut(); pf[0].link.set_manual_value(value) }
+        .LinkSelect { index } => { let pf = s.pr_flow.view_of_mut(); let _ = pf[0].link.select_existing(mut s.connection, index, now_iso) }
+        .LinkSubmitManual => { let pf = s.pr_flow.view_of_mut(); let _ = pf[0].link.submit_manual(mut s.connection, now_iso) }
+        .LinkSubmitEnter => { let pf = s.pr_flow.view_of_mut(); let _ = pf[0].link.submit_on_enter(mut s.connection, now_iso) }
+        .SyncChecksEta => pr_flow_sync_checks_eta(mut s, now_ms)
+        .ToggleGuide => pr_guide_toggle(mut s, now_ms)
+        .RefreshGuide => pr_guide_refresh(mut s, now_ms)
+        .WriteGuide => pr_guide_write(mut s, now_ms)
+        .GuideWriter { kind } => { let pf = s.pr_flow.view_of_mut(); pf[0].guide.set_writer_override(.Some(kind.clone())) }
+        .GuideModel { model } => { let pf = s.pr_flow.view_of_mut(); pf[0].guide.set_model_override(.Some(model.clone())) }
+        .GuideInstructions { value } => { let pf = s.pr_flow.view_of_mut(); pf[0].guide.set_instructions(value) }
+        .GuideBack => { let pf = s.pr_flow.view_of_mut(); let _ = pf[0].guide.back_stop() }
+        .GuideNext => { let pf = s.pr_flow.view_of_mut(); let _ = pf[0].guide.next_stop() }
+        .GuideStop { index } => { let pf = s.pr_flow.view_of_mut(); let _ = pf[0].guide.set_stop(index) }
+        .ToggleFileViewed { path, additions, deletions } => pr_flow_toggle_viewed(mut s, path, additions, deletions)
+        .RefreshViewed => pr_flow_refresh_viewed(mut s)
+        .OpenLineDraft { path, side, line } => {
+            let pf = s.pr_flow.view_of_mut()
+            pf[0].line_editor = PrFlowLineEditor { open: true, path: path.clone(), side, line }
+        }
+        .LineDraftBody { value } => { let pf = s.pr_flow.view_of_mut(); pf[0].line_editor.body = value.clone() }
+        .CancelLineDraft => { let pf = s.pr_flow.view_of_mut(); pf[0].line_editor = PrFlowLineEditor {} }
+        .SaveLineDraft => pr_flow_save_line_draft(mut s)
+        .DeleteLineDraft { id } => {
+            let key = pr_flow_draft_key(s.pullreq.view())
+            let pf = s.pr_flow.view_of_mut()
+            let _ = pf[0].line_drafts.remove(key, id)
+        }
+    }
+}
+
+priv fn pr_flow_sync_checks_eta(mut s: Model, now_ms: i64) {
+    let (has_details, project_id, location, has_source, forge, source_host, source_repo, checks, scope) = {
+        let p = s.pullreq.view()
+        let .Some(details) = p.details else {
+            return
+        }
+        let has_src = p.detail_source.is_some()
+        let (f, sh, sr) = match p.detail_source {
+            .Some(src) => (src.forge.clone(), src.host.clone(), src.repository.clone())
+            .None => ("", "", "")
+        }
+        (true, p.detail_project.clone(), p.detail_location.clone(), has_src, f, sh, sr, details.checks.clone(), pr_flow_draft_key(p))
+    }
+    if !has_details { return }
+    let pf = s.pr_flow.view_of_mut()
+    pf[0].checks_eta_requested = true
+    pf[0].checks_eta_scope = scope
+    let _ = pf[0].checks_eta.sync(mut s.connection, project_id, location,
+        has_source, forge, source_host, source_repo, checks, now_ms)
+}
+
+priv fn pr_flow_toggle_viewed(mut s: Model, path: str, additions: i64, deletions: i64) {
+    let scope = pr_flow_draft_key(s.pullreq.view())
+    if scope.is_empty() { return }
+    let fp = protocol.pr_actions_viewed_fingerprint(.None, additions, deletions)
+    let pf = s.pr_flow.view_of_mut()
+    if pf[0].viewed_scope != scope {
+        pf[0].viewed_scope = scope.clone()
+        pf[0].viewed.configure(mut s.connection, scope.clone(), .None)
+    }
+    let current = pf[0].viewed.state(s.connection, path, fp)
+    let changed = if current == .Viewed {
+        pf[0].viewed.clear(mut s.connection, path)
+    } else {
+        pf[0].viewed.mark(mut s.connection, path, fp)
+    }
+    if changed {
+        if pf[0].viewed.input.is_some() {
+            pf[0].viewed_pending = true
+        } else if pf[0].viewed.take_local_write() is .Some(raw) {
+            pf[0].viewed_last_write = move raw
+        }
+    }
+}
+
+priv fn pr_flow_refresh_viewed(mut s: Model) {
+    let (ok, scope, input) = {
+        let p = s.pullreq.view()
+        let sc = pr_flow_draft_key(p)
+        let valid = !sc.is_empty() && p.detail_source.is_some() && !p.detail_location.is_empty()
+        let inp = state.PrViewedInput {
+            location: p.detail_location.clone(), source: p.detail_source.clone(), number: p.detail_number
+        }
+        (valid, sc, inp)
+    }
+    if !ok { return }
+    let pf = s.pr_flow.view_of_mut()
+    pf[0].viewed_scope = scope.clone()
+    pf[0].viewed.configure(mut s.connection, scope, .Some(input))
+    if pf[0].viewed.refresh(mut s.connection) { pf[0].viewed_pending = true }
+    else { let err = pf[0].viewed.take_error(); pf[0].viewed_error = move err }
+}
+
+priv fn pr_flow_save_line_draft(mut s: Model) {
+    let (key, head) = {
+        let p = s.pullreq.view()
+        (pr_flow_draft_key(p), p.detail_head.clone())
+    }
+    let pf = s.pr_flow.view_of_mut()
+    let open = pf[0].line_editor.open
+    let path = pf[0].line_editor.path.clone()
+    let side = pf[0].line_editor.side
+    let line = pf[0].line_editor.line
+    let edit_id = pf[0].line_editor.edit_id.clone()
+    let raw_body = pf[0].line_editor.body.clone()
+    let trimmed = protocol.pr_actions_comment_body(raw_body)
+    let .Some(body) = trimmed else { return }
+    if !open || path.is_empty() || line == 0 || key.is_empty() || head.is_empty() { return }
+    if !edit_id.is_empty() {
+        let _ = pf[0].line_drafts.update(key, edit_id, body)
+    } else {
+        let _ = pf[0].line_drafts.add(key, protocol.PrActionsNewDraft {
+            path, side, line, body, head_sha: head
+        })
+    }
+    pf[0].line_editor = PrFlowLineEditor {}
+}

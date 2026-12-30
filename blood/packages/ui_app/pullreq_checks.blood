@@ -47,17 +47,72 @@ priv fn check_item(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,item:protocol.C
 
 fn pullreq_checks(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,checks:Vec<protocol.Check>) {
     if checks.is_empty() {return}
+    let pf=s.pr_flow.view()
+    let has_active=for check in checks.view_of() {
+        if check.display().active() {break true}
+    } else {false}
+    let eta_shown=pf.checks_eta_requested || !pf.checks_eta.runs.is_empty() ||
+        pf.checks_eta.loading_runs || !pf.checks_eta.last_error.is_empty()
     let stats=protocol.summarize_checks(checks.view_of())
     let summary=s.catalog.text("{passed} of {0} passed").to_owned()
         .replace("{passed}","${stats.passed}").replace("{0}","${stats.total}")
-    v.col("checks",ui.Box {gap:8.0}) {mut v=>
-        v.row("heading",ui.Box {align:.Center}) {mut v=>
-            hero.text(mut v,"label",s.catalog.text("Checks"),t,hero.Text {size:12.0,face:ui.FACE_SEMIBOLD,width:.Fill})
-            hero.text(mut v,"summary",summary,t,hero.Text {size:11.0,muted:true})
+    if !eta_shown {
+        v.col("checks",ui.Box {gap:8.0}) {mut v=>
+            v.row("heading",ui.Box {align:.Center,gap:6.0}) {mut v=>
+                hero.text(mut v,"label",s.catalog.text("Checks"),t,hero.Text {size:12.0,face:ui.FACE_SEMIBOLD,width:.Fill})
+                hero.text(mut v,"summary",summary,t,hero.Text {size:11.0,muted:true})
+                if has_active {
+                    action(mut v,"eta",s.catalog.text("Estimate completion"),s.catalog.text("ETA"),t,ActionStyle {
+                        height:20.0,size:11.0,inset:4.0,muted:true
+                    },.PrFlow(.SyncChecksEta))
+                }
+            }
+            for i in 0..s.pullreq.view().visible_check_count() {check_item(s,mut v,t,checks[i],i)}
+            if checks.len()>5 {
+                let more=checks_more(s,checks.len()-5)
+                action(mut v,"expand",more,more,t,ActionStyle {
+                    height:24.0,size:11.0,muted:true,inset:0.0,toggle:.Some(s.pullreq.view().checks_expanded)
+                },.PullRequests(.ExpandChecks))
+            }
         }
-        for i in 0..s.pullreq.view().visible_check_count() {check_item(s,mut v,t,checks[i],i)}
-        if checks.len()>5 {
-            let more=checks_more(s,checks.len()-5)
+        return
+    }
+    let vm=pf.checks_eta.view(checks.clone(),s.pullreq.view().check_time,s.catalog.locale)
+    let ratio=std.f32.clamp(vm.progress_ratio.to_f32(),0.0,1.0)
+    let bar_tint=match vm.summary.tone {
+        "success"=>t.success
+        "danger"=>t.danger
+        "warning"=>t.warning
+        _=>t.accent
+    }
+    let head_counts=if !vm.header_counts.is_empty() {vm.header_counts.clone()} else {summary}
+    let bar_w=std.f32.max(80.0,std.f32.min(v.width()-48.0,248.0))
+    v.col("checks",ui.Box {gap:8.0}) {mut v=>
+        v.row("heading",ui.Box {align:.Center,gap:6.0}) {mut v=>
+            hero.text(mut v,"label",s.catalog.text("Checks"),t,hero.Text {size:12.0,face:ui.FACE_SEMIBOLD,width:.Fill})
+            hero.text(mut v,"summary",head_counts,t,hero.Text {size:11.0,muted:true})
+            if !vm.percent_text.is_empty() {
+                hero.text(mut v,"percent",vm.percent_text,t,hero.Text {size:11.0,color:.Some(bar_tint),face:ui.FACE_MEDIUM})
+            }
+        }
+        if !vm.trigger_label.is_empty() {
+            hero.text(mut v,"trigger",vm.trigger_label,t,hero.Text {size:11.0,muted:true,width:.Fill})
+        }
+        hero.progress_bar(mut v,"bar","",.Some(ratio),hero.theme.Theme {accent:bar_tint,default:t.separator,..t},
+            hero.Progress {width:bar_w,height:4.0,show_value:false})
+        if vm.show_estimate_line && !vm.estimate_line.is_empty() {
+            hero.text(mut v,"eta-line",vm.estimate_line,t,hero.Text {
+                size:11.0,width:.Fill,color:.Some(if vm.overdue {t.warning} else {t.muted})
+            })
+        } else if pf.checks_eta.loading_runs {
+            hero.text(mut v,"eta-loading",s.catalog.text("Estimating…"),t,hero.Text {size:11.0,muted:true,width:.Fill})
+        } else if !pf.checks_eta.last_error.is_empty() {
+            hero.text(mut v,"eta-error",pf.checks_eta.last_error,t,hero.Text {size:11.0,color:.Some(t.warning),width:.Fill})
+        }
+        let visible=std.num.min(vm.sorted.len(),s.pullreq.view().visible_check_count())
+        for i in 0..visible {check_item(s,mut v,t,vm.sorted[i],i)}
+        if vm.sorted.len()>5 {
+            let more=checks_more(s,vm.sorted.len()-5)
             action(mut v,"expand",more,more,t,ActionStyle {
                 height:24.0,size:11.0,muted:true,inset:0.0,toggle:.Some(s.pullreq.view().checks_expanded)
             },.PullRequests(.ExpandChecks))

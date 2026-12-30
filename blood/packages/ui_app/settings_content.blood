@@ -111,6 +111,7 @@ pub fn settings_content(s:Model,mut v:ui.View<Msg>,width:f32) {
     if d.active=="workspaces" {workspaces_content(s,mut v,width);return}
     if d.active=="shortcuts" {shortcut_settings_content(s,mut v,width);return}
     if d.active=="audio" {speech_setup_audio_content(s,mut v,width);return}
+    if d.active=="import" {session_import_content(s,mut v,width);return}
     if d.active=="general" {
         general_settings_sections(s,mut v,width)
         return

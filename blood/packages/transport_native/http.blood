@@ -201,8 +201,13 @@ priv fn header(req: protocol.Request, target: protocol.Address) -> str fails { F
     if !req.bearer.is_empty() { result.push("Authorization: Bearer ${req.bearer}\r\n") }
     if !req.command.is_empty() { result.push("x-poracode-command-id: ${req.command}\r\n") }
     if req.upload is .Some(part) {
-        if req.method!="POST" || req.bearer.is_empty() || !part.valid(req.operation) ||
-            !req.body.is_empty() || !req.path.starts_with("/api/files/attachment") {fail .Invalid}
+        let allowed_upload = if part.transfer {
+            req.operation == "thread-transfer-upload" && protocol.transfer_part_matches(part, req.path)
+        } else {
+            req.path.starts_with("/api/files/attachment")
+        }
+        if req.method != "POST" || req.bearer.is_empty() || !part.valid(req.operation) ||
+            !req.body.is_empty() || !allowed_upload { fail .Invalid }
         result.push("Content-Type: application/octet-stream\r\nContent-Length: ${part.count}\r\n")
     } else {
         if !req.body.is_empty() { result.push("Content-Type: application/json\r\n") }

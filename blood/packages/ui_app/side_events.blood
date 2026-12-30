@@ -199,7 +199,15 @@ priv fn Model.side_press(mut s: Model, row: SideRow, part: SidePart, id: ui.Id, 
             }
         }
         .Pulls => {
-            if row.pulls.count == 1 { let _ = gh_ui_open_external(mut s, row.pulls.url); return }
+            if row.pulls.count == 1 && row.thread < s.connection.workspace.threads.len() {
+                let ordered = protocol.pr_flow_order_thread_links(state.linked_pulls(s.connection.workspace.threads[row.thread]))
+                if !ordered.is_empty() {
+                    let _ = pr_flow_open_thread_link(mut s, row.id, ordered[0].link)
+                    return
+                }
+                let _ = gh_ui_open_external(mut s, row.pulls.url)
+                return
+            }
             s.context_menu_event(.Open { target: .Pulls { thread: row.id.clone() }, anchor: s.side.hot_rect, origin: id }, mut cmds)
         }
     }

@@ -58,6 +58,8 @@ pub struct PrFlowChecksEta {
     priv last_now_ms: i64 = 0
 }
 
+pub fn PrFlowChecksEta.new() -> PrFlowChecksEta { PrFlowChecksEta {} }
+
 pub const PR_FLOW_CHECK_RUNS_TTL_MS: i64 = 120000
 pub const PR_FLOW_CHECK_MAX_HYDRATED_RUNS: u64 = 2
 
@@ -138,7 +140,12 @@ pub fn PrFlowChecksEta.sync(mut s: PrFlowChecksEta, mut c: Connection, project_i
     if s.loading_runs { return false }
     let payload = "{\"projectLocation\":$location}"
     let ticket: Option<u64> = try c.call("ghListWorkflowRuns", payload)
-    let .Some(token) = ticket else { s.last_error = "Permission denied"; return false }
+    let .Some(token) = ticket else {
+        s.last_error = "Permission denied"
+        s.runs_at = now_ms
+        s.revision += 1
+        return false
+    }
     s.runs_token = token
     s.loading_runs = true
     s.list_requests += 1
@@ -273,10 +280,14 @@ pub fn PrFlowChecksEta.update(mut s: PrFlowChecksEta, mut c: Connection, now_ms:
                     }
                     prf_ce_issue_details(mut s, mut c, chosen)
                 } else {
+                    s.runs_at = now_ms
                     s.last_error = "invalid-response"
+                    s.revision += 1
                 }
             } else {
+                s.runs_at = now_ms
                 s.last_error = receipt_error_text(reply)
+                s.revision += 1
             }
         }
     }

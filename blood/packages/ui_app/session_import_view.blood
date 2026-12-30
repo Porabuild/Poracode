@@ -1,0 +1,379 @@
+namespace ui_app
+
+// Settings -> Import view and picker modals. All primitives go through shared
+// ui_app adapters and theme roles. State/lifecycle lives in `session_import_ops.blood`.
+
+priv fn session_import_notice_text(s: Model, notice: state.SessionImportNotice) -> str {
+    if !notice.msgid.is_empty() {
+        let text = s.catalog.text(notice.msgid).to_owned()
+        if notice.msgid == protocol.SESSION_IMPORT_MSG_IMPORTED_ONE ||
+            notice.msgid == protocol.SESSION_IMPORT_MSG_IMPORTED_MANY {
+            return text.replace("#", "${notice.count}")
+        }
+        if notice.msgid == protocol.SESSION_IMPORT_MSG_UPDATE_HOST {
+            return text.replace("{host}", notice.arg)
+        }
+        if notice.msgid == protocol.SESSION_IMPORT_MSG_NO_MODEL {
+            return text.replace("{agent}", notice.arg)
+        }
+        return move text
+    }
+    if !notice.message.is_empty() { return s.catalog.text(notice.message).to_owned() }
+    ""
+}
+
+priv fn session_import_notice_tone(kind: state.SessionImportNoticeKind) -> InlineAlertTone {
+    match kind {
+        .Success => .Success
+        .Info => .Info
+        .Danger => .Danger
+    }
+}
+
+priv fn session_import_option_label(options: [state.SessionImportOption], id: str, fallback: str) -> str {
+    for i in 0..options.len() {
+        if options[i].id == id { return options[i].label.clone() }
+    }
+    fallback.clone()
+}
+
+priv fn session_import_project_label(projects: [state.SessionImportProjectOption], id: str, fallback: str) -> str {
+    for i in 0..projects.len() {
+        if projects[i].id == id { return projects[i].name.clone() }
+    }
+    fallback.clone()
+}
+
+priv fn session_import_badge(mut v: ui.View<Msg>, key: str, label: str, t: hero.theme.Theme, warning: bool) {
+    let fg = if warning { t.warning } else { t.muted }
+    let bg = if warning { hero.core.with_alpha(t.warning, 0.14) } else { t.default }
+    v.row(key, ui.Box {
+        w: .Hug, h: .Fixed(20.0), align: .Center, justify: .Center,
+        pad: ui.Insets.xy(7.0, 0.0),
+        style: v.style(ui.Style { bg: .Some(hero.ink(bg)), radius: 4.0 })
+    }) { mut v =>
+        hero.text(mut v, "label", label, t, hero.Text {
+            size: 11.0, line_height: 15.0, face: ui.FACE_MEDIUM, color: .Some(fg), width: .Hug
+        })
+    }
+}
+
+priv fn session_import_notices(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let si = s.session_import.view()
+    if si.notices.is_empty() { return }
+    v.col("notices", ui.Box { gap: 8.0, w: .Fill }) { mut v =>
+        for i in 0..si.notices.len() {
+            let notice = si.notices[i]
+            let text = session_import_notice_text(s, notice)
+            if text.is_empty() { continue }
+            v.row_at("notice", i, ui.Box { gap: 8.0, align: .Center, w: .Fill }) { mut v =>
+                inline_alert(s, mut v, "alert", InlineAlert {
+                    tone: session_import_notice_tone(notice.kind), compact: true
+                }, ui.Box { w: .Fill }, text)
+                app_button(s, mut v, "dismiss", s.catalog.text("Dismiss"), t,
+                    hero.Button { variant: .Ghost, size: .Sm, icon: .Some(.X), icon_only: true },
+                    .SessionImport(.DismissNotice { index: i }))
+            }
+        }
+    }
+}
+
+priv fn session_import_toolbar(
+    s: Model,
+    mut v: ui.View<Msg>,
+    t: hero.theme.Theme,
+    view: state.SessionImportPanelView,
+    query: str,
+    width: f32,
+    phone: bool,
+) {
+    let field_theme = settings_field(t, phone)
+    v.col("toolbar", ui.Box { gap: 8.0, w: .Fill }) { mut v =>
+        v.row("search-row", ui.Box { gap: 8.0, align: .Center, w: .Fill }) { mut v =>
+            app_input(s, mut v, "search", s.catalog.text(protocol.SESSION_IMPORT_LABEL_SEARCH),
+                query, field_theme,
+                hero.Input {
+                    icon: .Some(.Search), clearable: true,
+                    size: if phone { .Lg } else { .Md }, width: .Fill, disabled: view.busy
+                }) { move value =>
+                .SessionImport(.SetQuery { value: move value })
+            }
+            app_button(s, mut v, "refresh", s.catalog.text(protocol.SESSION_IMPORT_LABEL_REFRESH), t,
+                hero.Button {
+                    variant: .Tertiary, size: if phone { .Md } else { .Sm },
+                    icon: .Some(.RefreshCw), icon_only: true, disabled: view.refresh_disabled
+                }, .SessionImport(.Refresh))
+        }
+        let stack = phone || width < 520.0
+        let choice_w: f32 = if stack { width } else { std.f32.min(196.0, (width - 140.0) * 0.5) }
+        let agent_label = session_import_option_label(view.agent_options.view_of(),
+            view.filters.agent_kind, s.catalog.text(protocol.SESSION_IMPORT_LABEL_ALL_AGENTS).to_owned())
+        let folder_label = session_import_option_label(view.folder_options.view_of(),
+            view.filters.folder, s.catalog.text(protocol.SESSION_IMPORT_LABEL_ALL_FOLDERS).to_owned())
+        let filters_box = if stack {
+            v.open_col("filters", ui.Box { gap: 8.0, w: .Fill })
+        } else {
+            v.open_row("filters", ui.Box { gap: 8.0, align: .Center, w: .Fill })
+        }
+        scoped_choice(s, mut v, "agent", s.catalog.text(protocol.SESSION_IMPORT_LABEL_AGENT),
+            agent_label, view.busy, phone, choice_w, .SessionImport(.OpenPicker { picker: .Agent }))
+        scoped_choice(s, mut v, "folder", s.catalog.text(protocol.SESSION_IMPORT_LABEL_FOLDER),
+            folder_label, view.busy, phone, choice_w, .SessionImport(.OpenPicker { picker: .Folder }))
+        if view.hide_imported_visible {
+            app_checkbox(s, mut v, "hide-imported",
+                s.catalog.text(protocol.SESSION_IMPORT_LABEL_HIDE_IMPORTED),
+                view.hide_imported, t, hero.Choice { disabled: view.busy },
+                .SessionImport(.ToggleHideImported))
+        }
+        if view.show_refresh_indicator {
+            pixel_loader(s, mut v, "refreshing", 14.0, t.muted,
+                s.catalog.text(protocol.SESSION_IMPORT_LABEL_SCANNING).to_owned())
+        }
+        v.end(filters_box)
+    }
+}
+
+priv fn session_import_missing_folder(
+    s: Model,
+    mut v: ui.View<Msg>,
+    view: state.SessionImportPanelView,
+    width: f32,
+    phone: bool,
+) {
+    if !view.has_missing_folder { return }
+    content_panel(s, mut v, "missing-folder", ui.Box { gap: 8.0, pad: ui.Insets.xy(14.0, 12.0), w: .Fill }) { mut v =>
+        row_title(s, mut v, "title", s.catalog.text(protocol.SESSION_IMPORT_LABEL_MISSING_FOLDER_TITLE), phone)
+        row_desc(s, mut v, "description", s.catalog.text(protocol.SESSION_IMPORT_LABEL_MISSING_FOLDER_DESC), phone)
+        if view.projects_available {
+            let label = session_import_project_label(view.projects.view_of(),
+                view.effective_project_id, s.catalog.text(protocol.SESSION_IMPORT_LABEL_FALLBACK_PROJECT).to_owned())
+            let picker_w = std.f32.min(280.0, std.f32.max(160.0, width - 32.0))
+            scoped_choice(s, mut v, "project",
+                s.catalog.text(protocol.SESSION_IMPORT_LABEL_FALLBACK_PROJECT),
+                label, view.busy, phone, picker_w, .SessionImport(.OpenPicker { picker: .Project }))
+        } else {
+            inline_alert(s, mut v, "no-projects", InlineAlert { tone: .Warning, compact: true },
+                ui.Box { w: .Fill }, s.catalog.text(protocol.SESSION_IMPORT_LABEL_ADD_PROJECT_FIRST))
+        }
+    }
+}
+
+priv fn session_import_action_bar(
+    s: Model,
+    mut v: ui.View<Msg>,
+    t: hero.theme.Theme,
+    view: state.SessionImportPanelView,
+) {
+    if view.visible_count == 0u64 && view.selected_count == 0u64 { return }
+    v.row("actions", ui.Box { gap: 8.0, align: .Center, w: .Fill }) { mut v =>
+        app_checkbox(s, mut v, "select-all",
+            s.catalog.text(protocol.SESSION_IMPORT_LABEL_SELECT_ALL),
+            view.all_selected, t, hero.Choice { disabled: view.select_all_disabled },
+            .SessionImport(.SelectAll { selected: !view.all_selected }))
+        hero.text(mut v, "count", view.count_label, t,
+            hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+        if view.selected_count > 0u64 {
+            app_button(s, mut v, "clear", s.catalog.text(protocol.SESSION_IMPORT_LABEL_CLEAR), t,
+                hero.Button { variant: .Ghost, size: .Sm, disabled: view.clear_selection_disabled },
+                .SessionImport(.ClearSelected))
+        }
+        app_button(s, mut v, "import", s.catalog.text(view.import_label), t,
+            hero.Button {
+                variant: .Primary, size: .Sm,
+                disabled: !view.import_enabled, pending: view.busy
+            }, .SessionImport(.BeginImport))
+    }
+}
+
+priv fn session_import_row(
+    s: Model,
+    mut v: ui.View<Msg>,
+    t: hero.theme.Theme,
+    row: state.SessionImportRowView,
+    index: u64,
+    phone: bool,
+) {
+    let pad = row_padding(s, phone)
+    v.row_at("row", index, ui.Box { gap: 12.0, align: .Center, pad, w: .Fill }) { mut v =>
+        if row.imported_thread_id is .None {
+            app_checkbox(s, mut v, "select", row.heading, row.selected, t,
+                hero.Choice { compact: true, disabled: row.busy },
+                .SessionImport(.ToggleSelected { id: row.session.id.clone(), selected: !row.selected }))
+        }
+        agent_mark(s, mut v, "agent", row.session.agent_kind, 16.0, t.muted)
+        v.col("text", ui.Box { gap: 2.0, w: .Fill }) { mut v =>
+            v.row("heading-row", ui.Box { gap: 8.0, align: .Center, w: .Fill }) { mut v =>
+                hero.text(mut v, "heading", row.heading, t, hero.Text {
+                    size: if phone { 13.0 } else { 14.0 }, line_height: if phone { 16.25 } else { 20.0 },
+                    face: ui.FACE_MEDIUM, width: .Fill
+                })
+                if row.imported_thread_id is .Some(_) {
+                    session_import_badge(mut v, "imported",
+                        s.catalog.text(protocol.SESSION_IMPORT_LABEL_IMPORTED_BADGE).to_owned(), t, false)
+                }
+            }
+            if row.show_preview {
+                row_desc(s, mut v, "preview", row.session.preview, phone)
+            }
+            v.row("meta", ui.Box { gap: 8.0, align: .Center, w: .Fill }) { mut v =>
+                hero.text(mut v, "agent-label", row.agent_label, t,
+                    hero.Text { size: 11.0, line_height: 15.0, muted: true, width: .Hug })
+                hero.text(mut v, "folder", row.folder_display, t,
+                    hero.Text { size: 11.0, line_height: 15.0, muted: true, width: .Fill })
+                if row.missing_folder {
+                    session_import_badge(mut v, "missing",
+                        s.catalog.text(protocol.SESSION_IMPORT_LABEL_FOLDER_MISSING).to_owned(), t, true)
+                }
+            }
+        }
+        if row.imported_thread_id is .Some(thread_id) {
+            app_button(s, mut v, "open", s.catalog.text(protocol.SESSION_IMPORT_LABEL_OPEN), t,
+                hero.Button { variant: .Tertiary, size: .Sm },
+                .SessionImport(.OpenThread { thread_id: thread_id.clone() }))
+        }
+    }
+}
+
+pub fn session_import_content(s: Model, mut v: ui.View<Msg>, width: f32) {
+    let phone = compact(s.surface, v.width())
+    let t = if phone { phone_theme(s) } else { page_theme(s) }
+    let si = s.session_import.view()
+    let view = si.panel.view(s.connection)
+    v.col("session-import", ui.Box { gap: 14.0, w: .Fill }) { mut v =>
+        hero.text(mut v, "description", s.catalog.text(protocol.SESSION_IMPORT_LABEL_PAGE_DESCRIPTION), t,
+            hero.Text {
+                size: if phone { 11.0 } else { 12.0 }, line_height: if phone { 15.4 } else { 16.0 },
+                muted: true, width: .Fill
+            })
+        session_import_notices(s, mut v, t)
+        if view.show_host_update {
+            empty_state(s, mut v, "host-update", EmptyState { icon: .Some(.Download), framed: true, body: true },
+                width, s.catalog.text(protocol.SESSION_IMPORT_LABEL_HOST_UPDATE_TITLE),
+                s.catalog.text(protocol.SESSION_IMPORT_LABEL_HOST_UPDATE_DESC))
+            return
+        }
+        if view.has_error_alert {
+            v.col("load-error", ui.Box { gap: 8.0, w: .Fill }) { mut v =>
+                inline_alert(s, mut v, "alert", InlineAlert { tone: .Danger },
+                    ui.Box { w: .Fill }, view.load_error)
+                v.row("retry-row", ui.Box { w: .Fill }) { mut v =>
+                    app_button(s, mut v, "retry", s.catalog.text(protocol.SESSION_IMPORT_LABEL_RETRY), t,
+                        hero.Button { variant: .Tertiary, size: .Sm, disabled: view.busy },
+                        .SessionImport(.Retry))
+                }
+            }
+        }
+        if view.show_initial_loader {
+            v.row("loading", ui.Box { gap: 8.0, align: .Center, justify: .Center, w: .Fill, pad: ui.Insets.xy(0.0, 28.0) }) { mut v =>
+                pixel_loader(s, mut v, "spinner", 14.0, t.muted)
+                hero.text(mut v, "label", s.catalog.text(protocol.SESSION_IMPORT_LABEL_SCANNING), t,
+                    hero.Text { size: 13.0, line_height: 18.0, muted: true, width: .Hug })
+            }
+            return
+        }
+        if !view.has_loaded && !view.list_visible { return }
+        session_import_toolbar(s, mut v, t, view, si.query, width, phone)
+        session_import_missing_folder(s, mut v, view, width, phone)
+        session_import_action_bar(s, mut v, t, view)
+        if !view.visible.is_empty() {
+            content_group(s, mut v, "rows", ui.Box { w: .Fill }) { mut v =>
+                for i in 0..view.visible.len() {
+                    if i > 0u64 { content_divider(s, mut v, "divider-$i") }
+                    session_import_row(s, mut v, t, view.visible[i], i, phone)
+                }
+            }
+        } else if view.show_empty_no_sessions {
+            empty_state(s, mut v, "empty", EmptyState { icon: .Some(.Download), framed: true, body: true },
+                width, s.catalog.text(protocol.SESSION_IMPORT_LABEL_NO_SESSIONS_TITLE),
+                s.catalog.text(protocol.SESSION_IMPORT_LABEL_NO_SESSIONS_DESC))
+        } else if view.show_empty_no_match {
+            v.col("no-match", ui.Box { gap: 10.0, align: .Center, w: .Fill }) { mut v =>
+                empty_state(s, mut v, "empty", EmptyState { framed: true, body: true },
+                    width, s.catalog.text(protocol.SESSION_IMPORT_LABEL_NO_MATCH_TITLE))
+                if view.empty_clear_filters {
+                    app_button(s, mut v, "clear-filters",
+                        s.catalog.text(protocol.SESSION_IMPORT_LABEL_CLEAR_FILTERS), t,
+                        hero.Button { variant: .Tertiary, size: .Sm, disabled: view.busy },
+                        .SessionImport(.ClearFilters))
+                }
+            }
+        }
+        if view.show_truncated_note {
+            hero.text(mut v, "truncated", s.catalog.text(protocol.SESSION_IMPORT_LABEL_TRUNCATED), t,
+                hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+        }
+        if !si.actions.uncertain.is_empty() && !view.busy {
+            v.row("uncertain", ui.Box { w: .Fill, justify: .End }) { mut v =>
+                app_button(s, mut v, "clear-uncertain", s.catalog.text("Clear retry state"), t,
+                    hero.Button { variant: .Ghost, size: .Sm }, .SessionImport(.ClearUncertain))
+            }
+        }
+    }
+}
+
+pub fn session_import_modals(s: Model, mut v: ui.View<Msg>) {
+    let si = s.session_import.view()
+    if si.picker == .None { return }
+    let t = page_theme(s)
+    let phone = compact(s.surface, v.width())
+    let view = si.panel.view(s.connection)
+    let max_h = std.f32.max(64.0, v.height() - 132.0)
+    match si.picker {
+        .Agent => {
+            modal(s, mut v, "session-import-agent",
+                s.catalog.text(protocol.SESSION_IMPORT_LABEL_AGENT), t,
+                hero.Panel { width: 360.0 }, .SessionImport(.ClosePicker)) { mut v =>
+                v.scroll("choices", ui.Box { max_h: max_h, gap: 4.0 }) { mut v =>
+                    for i in 0..view.agent_options.len() {
+                        let opt = view.agent_options[i]
+                        let active = view.filters.agent_kind == opt.id
+                        v.col_ix(i, ui.Box {}) { mut v =>
+                            action(mut v, "pick", opt.label, opt.label, t, ActionStyle {
+                                active, height: if phone { 48.0 } else { 34.0 }, size: 14.0,
+                                trailing: if active { .Some(.Check) } else { .None }
+                            }, .SessionImport(.SetAgent { value: opt.id.clone() }))
+                        }
+                    }
+                }
+            }
+        }
+        .Folder => {
+            modal(s, mut v, "session-import-folder",
+                s.catalog.text(protocol.SESSION_IMPORT_LABEL_FOLDER), t,
+                hero.Panel { width: 420.0 }, .SessionImport(.ClosePicker)) { mut v =>
+                v.scroll("choices", ui.Box { max_h: max_h, gap: 4.0 }) { mut v =>
+                    for i in 0..view.folder_options.len() {
+                        let opt = view.folder_options[i]
+                        let active = view.filters.folder == opt.id
+                        let value = if opt.detail.is_empty() { opt.label.clone() } else { opt.detail.clone() }
+                        v.col_ix(i, ui.Box {}) { mut v =>
+                            action(mut v, "pick", value, opt.label, t, ActionStyle {
+                                active, height: if phone { 48.0 } else { 34.0 }, size: 14.0,
+                                trailing: if active { .Some(.Check) } else { .None }
+                            }, .SessionImport(.SetFolder { value: opt.id.clone() }))
+                        }
+                    }
+                }
+            }
+        }
+        .Project => {
+            modal(s, mut v, "session-import-project",
+                s.catalog.text(protocol.SESSION_IMPORT_LABEL_FALLBACK_PROJECT), t,
+                hero.Panel { width: 420.0 }, .SessionImport(.ClosePicker)) { mut v =>
+                v.scroll("choices", ui.Box { max_h: max_h, gap: 4.0 }) { mut v =>
+                    for i in 0..view.projects.len() {
+                        let proj = view.projects[i]
+                        let active = view.effective_project_id == proj.id
+                        v.col_ix(i, ui.Box {}) { mut v =>
+                            action(mut v, "pick", proj.name, proj.name, t, ActionStyle {
+                                active, height: if phone { 48.0 } else { 34.0 }, size: 14.0,
+                                trailing: if active { .Some(.Check) } else { .None }
+                            }, .SessionImport(.SetProject { id: proj.id.clone() }))
+                        }
+                    }
+                }
+            }
+        }
+        .None => ()
+    }
+}

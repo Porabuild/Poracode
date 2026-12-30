@@ -307,6 +307,7 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
     else if s.meter.detail { usage_dialog(s,mut v) }
     else if s.fork.stage != .Closed { fork_dialog(s,mut v) }
     else if s.revert.open { revert_dialog(s,mut v) }
+    else if s.thread_transfer.view().open { thread_transfer_dialog(s,mut v) }
     else if !s.prompts.sheet.is_empty() { prompt_sheet(s,mut v) }
     else if s.add_project {
         if s.navigation.expanded_overlay && s.project_form.page==.Menu {navigation_menu(s,mut v)}

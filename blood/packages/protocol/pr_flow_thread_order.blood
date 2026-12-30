@@ -153,7 +153,10 @@ priv fn prf_tp_resolve_stacks(links: Vec<PrFlowThreadLink>, repo_key: str) -> Ve
                     let max_number = links[max_index].number
                     let selected = max_index
                     for candidate in merged.clone() {
-                        if links[candidate].number > max_number { selected = candidate }
+                        if links[candidate].number > max_number {
+                            max_number = links[candidate].number
+                            selected = candidate
+                        }
                     }
                     .Some(selected)
                 } else { .None }

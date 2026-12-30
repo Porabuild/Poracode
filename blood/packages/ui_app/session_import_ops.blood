@@ -1,0 +1,386 @@
+namespace ui_app
+
+// Lifecycle, authority fencing, notice draining, and action dispatch for
+// Settings -> Import. Rendering and picker modals live in `session_import_view.blood`.
+
+@derive(Copy, Eq)
+pub enum SessionImportPicker { None, Agent, Folder, Project }
+
+pub enum SessionImportAction {
+    SetQuery { value: str }
+    ClearSearch
+    SetAgent { value: str }
+    SetFolder { value: str }
+    ToggleHideImported
+    ClearFilters
+    Refresh
+    Retry
+    ToggleSelected { id: str, selected: bool }
+    SelectAll { selected: bool }
+    ClearSelected
+    SetProject { id: str }
+    BeginImport
+    OpenThread { thread_id: str }
+    OpenPicker { picker: SessionImportPicker }
+    ClosePicker
+    DismissNotice { index: u64 }
+    ClearUncertain
+}
+
+pub struct SessionImportUi {
+    pub active: bool = false
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub query: str = ""
+    pub picker: SessionImportPicker = .None
+    pub panel: state.SessionImportPanel = state.SessionImportPanel.new()
+    pub cache: state.SessionImportCache = state.SessionImportCache.new()
+    pub actions: state.SessionImportActions = state.SessionImportActions.new()
+    pub notices: Vec<state.SessionImportNotice> = []
+}
+
+pub fn session_import_ui_new() -> SessionImportUi { SessionImportUi {} }
+
+priv fn session_import_now_ms(s: Model) -> u64 {
+    if s.connection.wall_ms > 0 { s.connection.wall_ms.to_u64() } else { s.connection.clock() }
+}
+
+priv fn session_import_host_platform(s: Model) -> str {
+    if s.connection.descriptor is .Some(env) && !env.platform.is_empty() {
+        return env.platform.clone()
+    }
+    s.platform.clone()
+}
+
+priv fn session_import_panel_options(s: Model) -> state.SessionImportPanelOptions {
+    let host_platform = session_import_host_platform(s)
+    let cache_key: Option<str> = if s.connection.host_id.is_empty() {
+        .None
+    } else {
+        .Some(s.connection.host_id.clone())
+    }
+    state.SessionImportPanelOptions {
+        host_key: .None,
+        cache_key,
+        windows: host_platform == "win32" || host_platform == "windows",
+        case_insensitive_posix: host_platform == "darwin",
+    }
+}
+
+priv fn session_import_host_config(s: Model) -> state.SessionImportHostConfig {
+    let session_import = if s.connection.descriptor is .Some(env) { env.session_import } else { false }
+    let label = if !s.connection.label.is_empty() { s.connection.label.clone() }
+        else if s.connection.descriptor is .Some(env) { env.label.clone() }
+        else { "" }
+    let host_platform = session_import_host_platform(s)
+    state.SessionImportHostConfig {
+        host_key: .None,
+        connected: s.connection.phase == .Live,
+        label,
+        session_import,
+        // Transports do not emit x-poracode-project-command-result: bounded-v1 yet,
+        // so request legacy full project-command responses accepted by the decoder.
+        project_command_results: false,
+        case_insensitive_posix: host_platform == "darwin",
+    }
+}
+
+priv fn session_import_push_notice(mut si: SessionImportUi, move notice: state.SessionImportNotice) {
+    si.notices.push(move notice)
+    while si.notices.len() > 8u64 {
+        let _ = si.notices.try_remove(0)
+    }
+}
+
+priv fn session_import_drain_notices(mut si: SessionImportUi) {
+    if !si.panel.notices.is_empty() {
+        let drained = std.mem.replace(mut si.panel.notices, [])
+        while drained.try_remove(0) is .Some(notice) {
+            session_import_push_notice(mut si, move notice)
+        }
+    }
+    while si.actions.take_notice() is .Some(notice) {
+        session_import_push_notice(mut si, move notice)
+    }
+}
+
+priv fn session_import_leave_inner(mut si: SessionImportUi, mut c: state.Connection) {
+    si.panel.close(mut c)
+    si.actions.dispose(mut c)
+    si.panel.busy = false
+    si.panel.import_batch = 0u64
+    si.active = false
+    si.picker = .None
+}
+
+priv fn session_import_reset_inner(
+    mut si: SessionImportUi,
+    mut c: state.Connection,
+    host_id: str,
+    epoch: u64,
+) {
+    if si.host == host_id && !si.active && !si.panel.bound && !si.panel.busy &&
+        si.cache.len() == 0u64 && si.actions.batches.is_empty() &&
+        si.actions.claims.is_empty() && si.actions.uncertain.is_empty() &&
+        si.notices.is_empty() && si.panel.notices.is_empty() &&
+        si.actions.notices.is_empty() && si.query.is_empty() && si.picker == .None {
+        si.epoch = epoch
+        return
+    }
+    session_import_leave_inner(mut si, mut c)
+    si.cache.clear()
+    si.actions.clear_uncertain()
+    si.notices.clear()
+    si.panel.notices.clear()
+    si.actions.notices.clear()
+    si.query = ""
+    si.host = host_id.clone()
+    si.epoch = epoch
+}
+
+priv fn session_import_open_inner(
+    mut si: SessionImportUi,
+    mut c: state.Connection,
+    options: state.SessionImportPanelOptions,
+) -> bool {
+    let opened = si.panel.open(mut si.cache, mut c, options)
+    if opened {
+        si.query = si.panel.filters.query.clone()
+    }
+    opened
+}
+
+priv fn session_import_update_inner(
+    mut si: SessionImportUi,
+    mut c: state.Connection,
+    now_ms: u64,
+) {
+    let _ = si.panel.update(mut si.cache, mut c, now_ms)
+    if si.panel.busy || !si.actions.batches.is_empty() {
+        si.actions.update(mut c)
+        if si.panel.busy {
+            let _ = si.actions.pending_project_declaration()
+            let batch = si.panel.import_batch
+            if batch != 0u64 && si.actions.batch_done(batch) {
+                let _ = si.panel.poll_import(mut si.actions)
+            }
+        }
+    }
+    session_import_drain_notices(mut si)
+}
+
+priv fn session_import_begin_import_inner(
+    mut si: SessionImportUi,
+    mut c: state.Connection,
+    host: state.SessionImportHostConfig,
+    now_ms: u64,
+) {
+    let _ = si.panel.begin_import(mut si.cache, mut c, mut si.actions, host, now_ms)
+    session_import_drain_notices(mut si)
+}
+
+pub fn session_import_overlay_open(s: Model) -> bool {
+    s.directory.active == "import" && !s.directory.suspended && s.session_import.view().picker != .None
+}
+
+/// Expose any active bounded project-command header declaration for transports.
+pub fn Model.session_import_pending_project_declaration(s: Model) -> Option<state.SessionImportProjectDeclaration> {
+    s.session_import.view().actions.pending_project_declaration()
+}
+
+pub fn Model.session_import_enter(mut s: Model) {
+    {
+        let si = s.session_import.view_of_mut()
+        si[0].active = true
+        si[0].picker = .None
+    }
+    s.update_session_import()
+}
+
+pub fn Model.session_import_leave(mut s: Model) {
+    let si = s.session_import.view_of_mut()
+    if !si[0].active && !si[0].panel.bound && !si[0].panel.busy &&
+        si[0].actions.batches.is_empty() && si[0].actions.claims.is_empty() &&
+        si[0].picker == .None {
+        return
+    }
+    session_import_leave_inner(mut si[0], mut s.connection)
+}
+
+pub fn Model.reset_session_import(mut s: Model) {
+    let host_id = s.connection.host_id.clone()
+    let epoch = s.connection.epoch
+    let si = s.session_import.view_of_mut()
+    session_import_reset_inner(mut si[0], mut s.connection, host_id, epoch)
+}
+
+pub fn Model.update_session_import(mut s: Model) {
+    let page_open = s.page == .Settings && s.directory.active == "import" && !s.directory.suspended
+    if !page_open {
+        let needs_close = {
+            let si = s.session_import.view()
+            si.active || si.panel.bound || si.panel.busy ||
+                !si.actions.batches.is_empty() || !si.actions.claims.is_empty() ||
+                !si.panel.notices.is_empty() || !si.actions.notices.is_empty()
+        }
+        if needs_close {
+            let si = s.session_import.view_of_mut()
+            session_import_drain_notices(mut si[0])
+            session_import_leave_inner(mut si[0], mut s.connection)
+        }
+        return
+    }
+    let host_changed = s.session_import.view().host != s.connection.host_id
+    if host_changed {
+        s.reset_session_import()
+    } else if s.session_import.view().epoch != s.connection.epoch {
+        let next_epoch = s.connection.epoch
+        let si = s.session_import.view_of_mut()
+        si[0].actions.dispose(mut s.connection)
+        si[0].panel.busy = false
+        si[0].panel.import_batch = 0u64
+        si[0].epoch = next_epoch
+    }
+    let options = session_import_panel_options(s)
+    let now_ms = session_import_now_ms(s)
+    let si = s.session_import.view_of_mut()
+    si[0].active = true
+    let _ = session_import_open_inner(mut si[0], mut s.connection, options)
+    session_import_update_inner(mut si[0], mut s.connection, now_ms)
+}
+
+priv fn Model.session_import_navigate_thread(mut s: Model, thread_id: str) {
+    let target = state.session_import_open_thread(thread_id)
+    if target.thread_id.is_empty() { return }
+    let .Some(index) = s.connection.workspace.threads.find_index { row => row.id == target.thread_id } else { return }
+    if target.close_settings && s.page == .Settings {
+        s.session_import_leave()
+        s.page = s.return_page
+        s.form.pick = .None
+    }
+    if target.switch_workspace {
+        s.close_navigation()
+        let _ = state.mobile_pages_close(mut s.mobile_pages)
+    }
+    s.conversation(index)
+    s.terminal_hub_sync_scope()
+}
+
+pub fn Model.session_import_action(mut s: Model, action: SessionImportAction, mut cmds: ui.Cmds<Msg>) {
+    let _ = cmds
+    let page_open = s.page == .Settings && s.directory.active == "import" && !s.directory.suspended
+    if !page_open {
+        if action is .ClosePicker {
+            let si = s.session_import.view_of_mut()
+            si[0].picker = .None
+        }
+        return
+    }
+    match action {
+        .SetQuery { value } => {
+            {
+                let si = s.session_import.view_of_mut()
+                si[0].query = value.clone()
+                let _ = si[0].panel.set_query(value)
+            }
+            s.update_session_import()
+        }
+        .ClearSearch => {
+            {
+                let si = s.session_import.view_of_mut()
+                si[0].query = ""
+                let _ = si[0].panel.set_query("")
+            }
+            s.update_session_import()
+        }
+        .SetAgent { value } => {
+            {
+                let si = s.session_import.view_of_mut()
+                si[0].picker = .None
+                let _ = si[0].panel.set_agent_kind(value)
+            }
+            s.update_session_import()
+        }
+        .SetFolder { value } => {
+            {
+                let si = s.session_import.view_of_mut()
+                si[0].picker = .None
+                let _ = si[0].panel.set_folder(value)
+            }
+            s.update_session_import()
+        }
+        .ToggleHideImported => {
+            {
+                let si = s.session_import.view_of_mut()
+                let _ = si[0].panel.toggle_hide_imported()
+            }
+            s.update_session_import()
+        }
+        .ClearFilters => {
+            {
+                let si = s.session_import.view_of_mut()
+                si[0].query = ""
+                let _ = si[0].panel.clear_filters()
+            }
+            s.update_session_import()
+        }
+        .Refresh => {
+            {
+                let si = s.session_import.view_of_mut()
+                let _ = si[0].panel.refresh()
+            }
+            s.update_session_import()
+        }
+        .Retry => {
+            {
+                let si = s.session_import.view_of_mut()
+                let _ = si[0].panel.retry()
+            }
+            s.update_session_import()
+        }
+        .ToggleSelected { id, selected } => {
+            let si = s.session_import.view_of_mut()
+            let _ = si[0].panel.toggle_selected(id, selected)
+        }
+        .SelectAll { selected } => {
+            let si = s.session_import.view_of_mut()
+            let _ = state.session_import_panel_select_all(mut si[0].panel, s.connection, selected)
+        }
+        .ClearSelected => {
+            let si = s.session_import.view_of_mut()
+            let _ = si[0].panel.clear_selected()
+        }
+        .SetProject { id } => {
+            let si = s.session_import.view_of_mut()
+            si[0].picker = .None
+            let _ = si[0].panel.set_project(id)
+        }
+        .BeginImport => {
+            let host = session_import_host_config(s)
+            let now_ms = session_import_now_ms(s)
+            let si = s.session_import.view_of_mut()
+            session_import_begin_import_inner(mut si[0], mut s.connection, host, now_ms)
+        }
+        .OpenThread { thread_id } => s.session_import_navigate_thread(thread_id)
+        .OpenPicker { picker } => {
+            let si = s.session_import.view_of_mut()
+            if !si[0].panel.host_unsupported && !si[0].panel.busy {
+                si[0].picker = picker
+            }
+        }
+        .ClosePicker => {
+            let si = s.session_import.view_of_mut()
+            si[0].picker = .None
+        }
+        .DismissNotice { index } => {
+            let si = s.session_import.view_of_mut()
+            if index < si[0].notices.len() {
+                let _ = si[0].notices.try_remove(index)
+            }
+        }
+        .ClearUncertain => {
+            let si = s.session_import.view_of_mut()
+            si[0].actions.clear_uncertain()
+        }
+    }
+}

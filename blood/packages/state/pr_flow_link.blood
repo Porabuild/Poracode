@@ -38,6 +38,8 @@ pub struct PrFlowLinkState {
     priv generation: u64 = 0
 }
 
+pub fn PrFlowLinkState.new() -> PrFlowLinkState { PrFlowLinkState {} }
+
 priv fn prf_lnk_error_text(reply: Receipt, fallback: str) -> str {
     if !reply.message.is_empty() { return reply.message.clone() }
     if !reply.error.is_empty() { return failure_text(reply.error) }
@@ -173,8 +175,10 @@ priv fn prf_lnk_start_link(mut s: PrFlowLinkState, mut c: Connection, link: prot
 
 pub fn PrFlowLinkState.select_existing(mut s: PrFlowLinkState, mut c: Connection, index: u64, now: str) -> bool {
     prf_lnk_bind(mut s, mut c)
-    if !s.open || s.submitting || index >= s.list_items.len() { return false }
-    let summary = s.list_items[index].clone()
+    if !s.open || s.submitting { return false }
+    let visible = s.visible_items()
+    if index >= visible.len() { return false }
+    let summary = visible[index].clone()
     let link = protocol.pr_flow_link_from_summary(s.project_id, summary, "manual", now)
     prf_lnk_start_link(mut s, mut c, link)
 }

@@ -75,6 +75,9 @@ fn thread_menu_entries(s: Model, id: str) -> Vec<MenuEntry> {
     if candidate { return out }
     if row.presentation == "gui" {
         out.push(MenuEntry { disabled: blocked || !row.can_fork(), ..menu_item(s, "fork-thread", "Fork thread", .Extra(.GitFork)) })
+        if !s.thread_transfer_targets_for(row.project).is_empty() {
+            out.push(MenuEntry { disabled: blocked, ..menu_item(s, "move-to-host", "Move to host…", .Builtin(.ArrowLeftRight)) })
+        }
     }
     if !raw_text(row.raw, "groupId").is_empty() {
         out.push(MenuEntry { id: "ungroup", label: s.catalog.text("Remove from group").to_owned(), disabled: blocked })
@@ -187,6 +190,10 @@ fn Model.thread_menu_choice(mut s: Model, thread: str, choice: str, anchor: ui.R
     if choice == "fork-thread" {
         let title = s.catalog.text("{0} (fork)").to_owned().replace("{0}", row.title)
         let _ = s.fork.begin_thread(s.connection, thread, title)
+        return
+    }
+    if choice == "move-to-host" {
+        s.thread_transfer_action(.Open { thread_id: thread.clone() }, mut cmds)
         return
     }
     s.prepare_thread_commands()

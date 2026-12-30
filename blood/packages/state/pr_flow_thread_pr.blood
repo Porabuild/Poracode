@@ -33,6 +33,8 @@ pub struct PrFlowThreadLinker {
     priv generation: u64 = 0
 }
 
+pub fn PrFlowThreadLinker.new() -> PrFlowThreadLinker { PrFlowThreadLinker {} }
+
 pub fn pr_flow_thread_link_send(mut c: Connection, thread_id: str, link: protocol.PrFlowThreadLink, force: bool) -> Option<u64> {
     if thread_id.is_empty() || c.phase != .Live || !c.permits("thread-command") { return .None }
     let body = protocol.pr_flow_thread_link_command(thread_id, link, force)
@@ -224,6 +226,8 @@ pub struct PrFlowThreadControl {
     pub revision: u64 = 0
     priv generation: u64 = 0
 }
+
+pub fn PrFlowThreadControl.new() -> PrFlowThreadControl { PrFlowThreadControl {} }
 
 priv fn prf_tpc_bind(mut s: PrFlowThreadControl, mut c: Connection) {
     if s.host != c.host_id {

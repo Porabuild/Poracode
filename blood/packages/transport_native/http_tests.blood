@@ -46,3 +46,43 @@ test "a public exchange keeps its own byte limit and refuses redirects" {
     for line in ["HTTP/1.1 302 Found", "HTTP/1.1 308 Permanent Redirect"] { assert redirected(status(line)?) }
     for line in ["HTTP/1.1 200 OK", "HTTP/1.1 404 Not Found"] { assert !redirected(status(line)?) }
 }
+
+test "HTTP allows canonical thread transfer upload headers and rejects mismatched paths or leases" {
+    let sha = std.text.repeat("a", 64)
+    let path = protocol.thread_transfer_upload_path("transfer-01", 0, 6, sha) ?? ""
+    assert !path.is_empty()
+    let target = protocol.address("https://[::1]:49152/relay")?
+    let valid_part = protocol.UploadRange { handle: 7, transfer: true, offset: 0, count: 4, total: 6 }
+    let req = protocol.Request {
+        endpoint: "https://[::1]:49152/relay", path: path.clone(), method: "POST"
+        bearer: "opaque", operation: "thread-transfer-upload", serial: 1, epoch: 1
+        upload: .Some(valid_part)
+    }
+    let bytes = header(req, target)?
+    assert bytes.starts_with("POST /relay${path} HTTP/1.1\r\n")
+    assert bytes.contains("Content-Type: application/octet-stream\r\nContent-Length: 4\r\n")
+
+    let wrong_total = req.clone()
+    wrong_total.path = path.replace("total=6", "total=7")
+    assert (try header(wrong_total, target)).is_err()
+
+    let wrong_prefix = req.clone()
+    wrong_prefix.path = "/api/files/attachment?threadId=t1&name=a.txt"
+    assert (try header(wrong_prefix, target)).is_err()
+
+    let wrong_op = req.clone()
+    wrong_op.operation = "attachment-upload"
+    assert (try header(wrong_op, target)).is_err()
+
+    let file_lease = req.clone()
+    file_lease.upload = .Some(protocol.UploadRange { handle: 7, transfer: false, offset: 0, count: 4, total: 6 })
+    assert (try header(file_lease, target)).is_err()
+
+    let bad_method = req.clone()
+    bad_method.method = "GET"
+    assert (try header(bad_method, target)).is_err()
+
+    let with_body = req.clone()
+    with_body.body = "{}"
+    assert (try header(with_body, target)).is_err()
+}

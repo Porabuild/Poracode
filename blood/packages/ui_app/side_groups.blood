@@ -125,10 +125,7 @@ fn side_menu_entries(s: Model, target: MenuTarget) -> Vec<MenuEntry> {
             out.push(MenuEntry { disabled: stuck, tone: .Danger, ..menu_item(s, "remove-project", "Remove Project", .Builtin(.Trash2)) })
         }
         .Pulls { thread } => {
-            let .Some(i) = s.thread_row(thread) else { return out }
-            for link in state.linked_pulls(s.connection.workspace.threads[i]) {
-                out.push(MenuEntry { id: link.url.clone(), label: "#${link.number} ${link.title}", icon: .Some(.Builtin(.GitPullRequest)) })
-            }
+            return pr_flow_thread_menu_entries(s, thread)
         }
         .List => {
             let sort = s.mobile_sort
@@ -199,7 +196,7 @@ fn Model.side_menu_choice(mut s: Model, target: MenuTarget, choice: str, anchor:
                 _ => if choice.starts_with("workspace:") { let _ = s.workspaces.assign_project(mut s.connection, id, choice[10..choice.len()].clone()) }
             }
         }
-        .Pulls { .. } => { let _ = gh_ui_open_external(mut s, choice) }
+        .Pulls { thread } => { pr_flow_thread_menu_choice(mut s, thread, choice, mut cmds) }
         .List => match choice {
             "updated" => s.sort_side_list(.Updated)
             "created" => s.sort_side_list(.Created)
@@ -367,4 +364,145 @@ pub fn done_removal(s: Model, mut v: ui.View<Msg>) {
             }
         }
     }
+}
+
+priv fn pr_flow_map_menu_item(row_index: u64, pr_number: u64, item: protocol.PrFlowThreadMenuItem) -> MenuEntry {
+    if item.kind == "separator" { return MenuEntry { separator: true } }
+    let id = "pf:$row_index:$pr_number:${item.id}"
+    let icon: Option<Lucide> = match item.action_kind {
+        "open" => .Some(.Builtin(.GitPullRequest))
+        "mark-ready" => .Some(.Extra(.CircleCheck))
+        "update-branch" => .Some(.Builtin(.RefreshCw))
+        "merge" => .Some(.Builtin(.GitMerge))
+        "copy" => .Some(.Builtin(.Copy))
+        "external" => .Some(.Builtin(.ExternalLink))
+        "unlink" => .Some(.Extra(.Unlink))
+        _ => .None
+    }
+    if item.kind == "submenu" {
+        let children: Vec<MenuEntry> = []
+        for child in item.children {
+            children.push(MenuEntry {
+                id: "pf:$row_index:$pr_number:merge:${child.method}"
+                label: child.label.clone()
+                disabled: child.disabled
+                reason: child.disabled_reason.clone()
+                tone: if child.danger { .Danger } else { .Default }
+            })
+        }
+        return MenuEntry { id, label: item.label.clone(), icon, items: move children }
+    }
+    MenuEntry {
+        id, label: item.label.clone(), icon,
+        disabled: item.disabled,
+        reason: item.disabled_reason.clone(),
+        tone: if item.danger { .Danger } else { .Default }
+    }
+}
+
+priv fn pr_flow_row_label(row: protocol.PrFlowThreadRowModel) -> str {
+    let label = "${row.number_text} ${row.title_text}"
+    if !row.queue_label.is_empty() { label.push(" · ${row.queue_label}") }
+    if !row.stack_label.is_empty() { label.push(" (${row.stack_label})") }
+    if row.show_repository && !row.repository_display.is_empty() {
+        label.push(" · ${row.repository_display}")
+    }
+    move label
+}
+
+priv fn pr_flow_row_icon(link: protocol.PrFlowThreadLink) -> Lucide {
+    if link.state == "closed" { return .Extra(.GitPullRequestClosed) }
+    if link.is_draft || link.state == "draft" { return .Extra(.GitPullRequestDraft) }
+    .Builtin(.GitPullRequest)
+}
+
+pub fn pr_flow_thread_menu_entries(s: Model, thread_id: str) -> Vec<MenuEntry> {
+    let out: Vec<MenuEntry> = []
+    let .Some(i) = s.thread_row(thread_id) else { return out }
+    let thread = s.connection.workspace.threads[i]
+    let project_id = thread.project.clone()
+    let current_repo = pr_flow_project_repository(s, project_id)
+    let active_pr = pr_flow_active_pr_number(s, project_id)
+    let links = state.linked_pulls(thread)
+    let list = protocol.pr_flow_thread_list_model(links, project_id, current_repo, active_pr,
+        protocol.PrFlowThreadListOptions { expanded: true, has_link_pr: true })
+    let busy = s.pr_flow.view().control.busy
+    for idx in 0..list.rows.len() {
+        let row = list.rows[idx]
+        let source = pr_flow_detail_source_for_link(s, row.link)
+        let supports_queue = if source is .Some(src) { src.capabilities.merge_queue } else { false }
+        let methods: Vec<protocol.PrMergeMethod> = []
+        let methods_set = false
+        if source is .Some(src) && !src.capabilities.merge_methods.is_empty() {
+            methods_set = true
+            for m in src.capabilities.merge_methods {
+                match m {
+                    "merge" => methods.push(.Merge)
+                    "squash" => methods.push(.Squash)
+                    "rebase" => methods.push(.Rebase)
+                    _ => ()
+                }
+            }
+        }
+        let ctx = protocol.PrFlowThreadMenuContext {
+            project_id: project_id.clone(), current_repository: current_repo.clone(),
+            has_on_mark_ready: true,
+            has_on_convert_to_draft: protocol.pr_flow_thread_control_scoped_draft_allowed(source),
+            has_on_close: true, has_on_reopen: true,
+            has_on_update_branch: true, has_on_merge: true,
+            has_on_enqueue: supports_queue, has_on_dequeue: supports_queue,
+            has_on_unlink: s.connection.permits("thread-command"),
+            supports_merge_queue: supports_queue,
+            merge_methods: move methods, merge_methods_set: methods_set,
+            preferred_merge_method: .Some(.Squash),
+            pending: busy
+        }
+        let items = protocol.pr_flow_thread_row_menu(row.link, ctx)
+        let children: Vec<MenuEntry> = []
+        for item in items {
+            children.push(pr_flow_map_menu_item(idx, row.link.number, item))
+        }
+        out.push(MenuEntry {
+            id: "pf:$idx:${row.link.number}:row",
+            label: pr_flow_row_label(row),
+            icon: .Some(pr_flow_row_icon(row.link)),
+            items: move children
+        })
+    }
+    if !out.is_empty() { out.push(MenuEntry { separator: true }) }
+    out.push(MenuEntry {
+        id: "pf:link",
+        label: s.catalog.text(list.link_pr_label).to_owned(),
+        icon: .Some(.Builtin(.Link2))
+    })
+    move out
+}
+
+pub fn pr_flow_thread_menu_choice(mut s: Model, thread_id: str, choice: str, mut cmds: ui.Cmds<Msg>) {
+    let _ = cmds
+    if choice == "pf:link" { pr_flow_link_open(mut s, thread_id); return }
+    if !choice.starts_with("pf:") { let _ = gh_ui_open_external(mut s, choice); return }
+    let parts = choice.split(":")
+    if parts.len() < 4 { return }
+    let parsed_idx: Option<u64> = try std.num.parse_u64(parts[1])
+    let parsed_num: Option<u64> = try std.num.parse_u64(parts[2])
+    let .Some(row_index) = parsed_idx else { return }
+    let .Some(pr_number) = parsed_num else { return }
+    let .Some(i) = s.thread_row(thread_id) else { return }
+    let thread = s.connection.workspace.threads[i]
+    let project_id = thread.project.clone()
+    let current_repo = pr_flow_project_repository(s, project_id)
+    let list = protocol.pr_flow_thread_list_model(state.linked_pulls(thread), project_id, current_repo,
+        pr_flow_active_pr_number(s, project_id), protocol.PrFlowThreadListOptions { expanded: true, has_link_pr: true })
+    if row_index >= list.rows.len() { return }
+    let link = list.rows[row_index].link.clone()
+    if link.number != pr_number { return }
+    let item_id = parts[3]
+    let method = if item_id == "merge" && parts.len() >= 5 { parts[4].clone() } else { "" }
+    let menu_action = match item_id {
+        "ready" => "mark-ready"
+        "draft" => "convert-to-draft"
+        _ => item_id.clone()
+    }
+    let _ = pr_flow_execute_row_action(mut s, thread_id, link, menu_action, method)
 }

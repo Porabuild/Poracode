@@ -1,0 +1,221 @@
+/// Toggleable pull-request review guide panel backed by `state.PrGuide`.
+/// Uses `p.patch.doc.source` directly for `PrGuide.stale`, verified to hold
+/// the unmodified wire diff moved into `poradiff.FileDiff.from_patch_series`.
+namespace ui_app
+
+pub fn pr_guide_raw_diff(p: state.PullRequests) -> Option<str> {
+    if p.patch.doc.source.is_empty() { return .None }
+    .Some(p.patch.doc.source.clone())
+}
+
+pub fn pr_guide_writers(s: Model) -> Vec<protocol.PrActionsGuideWriter> {
+    state.pr_actions_guide_agents_writers(s.connection.providers)
+}
+
+pub fn pr_guide_selected_writer(s: Model) -> Option<protocol.PrActionsGuideWriter> {
+    let writers = pr_guide_writers(s)
+    let preferred = {
+        let pf = s.pr_flow.view()
+        if pf.guide.writer_override is .Some(kind) { kind.clone() }
+        else if pf.guide.provider != "auto" { pf.guide.provider.clone() }
+        else { "" }
+    }
+    protocol.pr_actions_guide_choose_writer(writers, preferred)
+}
+
+priv fn pr_guide_configure_for_current(mut s: Model) -> bool {
+    let (valid, scope, input, surface) = {
+        let p = s.pullreq.view()
+        let has_scoped_source = match p.detail_source {
+            .Some(src) => src.account.is_some()
+            .None => false
+        }
+        let ok = p.selected && !p.detail_location.is_empty() && p.detail_number > 0 && has_scoped_source
+        let scope = if ok { pr_flow_draft_key(p) } else { "" }
+        let input = state.PrGuideInput {
+            location: p.detail_location.clone(), source: p.detail_source.clone(), number: p.detail_number
+        }
+        let surface = state.PrGuideSurface { disabled: false, read_only: p.read_only() }
+        (ok, scope, input, surface)
+    }
+    if !valid { return false }
+    let pf = s.pr_flow.view_of_mut()
+    pf[0].guide_scope = scope
+    pf[0].guide.configure(mut s.connection, input, surface)
+    true
+}
+
+pub fn pr_guide_toggle(mut s: Model, now_ms: i64) {
+    let open = s.pr_flow.view().guide_open
+    if open {
+        let pf = s.pr_flow.view_of_mut()
+        pf[0].guide.dispose(mut s.connection)
+        pf[0].guide_open = false
+        pf[0].guide_pending = false
+        return
+    }
+    {
+        let pf = s.pr_flow.view_of_mut()
+        pf[0].guide_open = true
+    }
+    if pr_guide_configure_for_current(mut s) {
+        let pf2 = s.pr_flow.view_of_mut()
+        if pf2[0].guide.refresh(mut s.connection) {
+            pf2[0].guide_pending = true
+            pf2[0].guide_poll_due_ms = now_ms + 3000
+        }
+    }
+}
+
+pub fn pr_guide_refresh(mut s: Model, now_ms: i64) {
+    if !pr_guide_configure_for_current(mut s) { return }
+    let pf = s.pr_flow.view_of_mut()
+    if pf[0].guide.refresh(mut s.connection) {
+        pf[0].guide_pending = true
+        pf[0].guide_poll_due_ms = now_ms + 3000
+    }
+}
+
+pub fn pr_guide_write(mut s: Model, now_ms: i64) {
+    if !pr_guide_configure_for_current(mut s) { return }
+    let writer = pr_guide_selected_writer(s)
+    let pf = s.pr_flow.view_of_mut()
+    if pf[0].guide.write(mut s.connection, writer) {
+        pf[0].guide_pending = true
+        pf[0].guide_poll_due_ms = now_ms + 3000
+    }
+}
+
+pub fn pr_guide_toggle_button(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let open = s.pr_flow.view().guide_open
+    let label = s.catalog.text("Review guide")
+    action(mut v, "guide-toggle", label, label, t, ActionStyle {
+        icon: .Some(.BookOpen), height: 28.0, size: 11.5, active: open, muted: !open, toggle: .Some(open)
+    }, .PrFlow(.ToggleGuide))
+}
+
+priv fn pr_guide_stop_view(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme,
+    guide_state: state.PrGuide, raw_diff: Option<str>) {
+    let .Some(stop) = guide_state.current_stop() else { return }
+    let count = guide_state.stop_count()
+    let idx = guide_state.current_index()
+    v.col("stop", ui.Box { gap: 6.0 }) { mut v =>
+        v.row("stop-head", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            hero.text(mut v, "title", stop.title, t, hero.Text { size: 13.0, face: ui.FACE_SEMIBOLD, width: .Fill })
+            if stop.look_closely {
+                hero.text(mut v, "look", s.catalog.text("Look closely"), t,
+                    hero.Text { size: 11.0, color: .Some(t.warning), face: ui.FACE_MEDIUM })
+            }
+        }
+        hero.text(mut v, "body", stop.body, t, hero.Text { size: 12.0, line_height: 18.0, width: .Fill })
+        if !stop.files.is_empty() {
+            let files_text = std.text.join(stop.files, ", ")
+            hero.text(mut v, "files", files_text, t, hero.Text { size: 11.0, muted: true, face: ui.FACE_MONO, width: .Fill })
+        }
+        if guide_state.excerpts_visible(raw_diff) && !stop.excerpts.is_empty() {
+            v.col("excerpts", ui.Box { gap: 4.0 }) { mut v =>
+                for i in 0..stop.excerpts.len() {
+                    let excerpt = stop.excerpts[i]
+                    v.col_ix(i, ui.Box { gap: 2.0, pad: ui.Insets.xy(8.0, 6.0), style: v.style(ui.Style {
+                        bg: .Some(hero.ink(t.surface)), radius: 6.0
+                    }) }) { mut v =>
+                        let loc = "${excerpt.path}:${excerpt.start_line}-${excerpt.end_line}"
+                        hero.text(mut v, "loc", loc, t, hero.Text { size: 10.5, muted: true, face: ui.FACE_MONO })
+                        hero.text(mut v, "code", excerpt.text, t, hero.Text { size: 11.0, face: ui.FACE_MONO, width: .Fill })
+                    }
+                }
+            }
+        }
+        if !stop.questions.is_empty() {
+            v.col("questions", ui.Box { gap: 2.0 }) { mut v =>
+                for i in 0..stop.questions.len() {
+                    hero.text(mut v, "q-$i", "• ${stop.questions[i]}", t, hero.Text { size: 11.5, muted: true, width: .Fill })
+                }
+            }
+        }
+        v.row("nav", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            action(mut v, "back", s.catalog.text("Back"), s.catalog.text("Back"), t, ActionStyle {
+                icon: .Some(.ChevronLeft), height: 28.0, size: 11.5, disabled: !guide_state.can_back()
+            }, .PrFlow(.GuideBack))
+            let pos = "${idx + 1} / $count"
+            hero.text(mut v, "pos", pos, t, hero.Text { size: 11.0, muted: true, width: .Fill, align: .Center })
+            action(mut v, "next", s.catalog.text("Next"), s.catalog.text("Next"), t, ActionStyle {
+                trailing: .Some(.ChevronRight), height: 28.0, size: 11.5, disabled: !guide_state.can_next()
+            }, .PrFlow(.GuideNext))
+        }
+    }
+}
+
+pub fn pr_guide_panel(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let pf = s.pr_flow.view()
+    if !pf.guide_open { return }
+    let p = s.pullreq.view()
+    let raw_diff = pr_guide_raw_diff(p)
+    let writers = pr_guide_writers(s)
+    let chosen = pr_guide_selected_writer(s)
+    let scoped = match p.detail_source {
+        .Some(src) => src.account.is_some()
+        .None => false
+    }
+    let guide_state = pf.guide
+    v.col("review-guide", ui.Box {
+        gap: 8.0, pad: ui.Insets.all(12.0), style: v.style(content_surface_style(s, ui.Style {}))
+    }) { mut v =>
+        v.row("head", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            draw_icon(mut v, "icon", .BookOpen, 14.0, t.muted, "")
+            hero.text(mut v, "title", s.catalog.text("Review guide"), t, hero.Text { size: 12.0, face: ui.FACE_SEMIBOLD, width: .Fill })
+            if guide_state.result.is_some() && guide_state.stale(raw_diff) {
+                hero.text(mut v, "stale", s.catalog.text("Stale"), t, hero.Text { size: 11.0, color: .Some(t.warning) })
+            }
+            action(mut v, "refresh", s.catalog.text("Refresh"), "", t, ActionStyle {
+                icon: .Some(.RefreshCw), width: 24.0, height: 24.0, glyph: 13.0, label: false, center: true, muted: true,
+                disabled: !scoped || guide_state.loading
+            }, .PrFlow(.RefreshGuide))
+            action(mut v, "close", s.catalog.text("Close"), "", t, ActionStyle {
+                icon: .Some(.X), width: 24.0, height: 24.0, glyph: 13.0, label: false, center: true, muted: true
+            }, .PrFlow(.ToggleGuide))
+        }
+        if !scoped {
+            hero.text(mut v, "unscoped", s.catalog.text("Review guides require a scoped forge connection."), t,
+                hero.Text { size: 11.5, muted: true, width: .Fill })
+            return
+        }
+        if !writers.is_empty() {
+            v.row("writers", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
+                for i in 0..writers.len() {
+                    let w = writers[i]
+                    let active = if chosen is .Some(c) { c.kind == w.kind } else { false }
+                    v.col_ix(i, ui.Box { w: .Hug }) { mut v =>
+                        action(mut v, "pick", w.label, w.label, t, ActionStyle {
+                            height: 24.0, size: 11.0, active, muted: !active
+                        }, .PrFlow(.GuideWriter { kind: w.kind.clone() }))
+                    }
+                }
+            }
+        }
+        app_input(s, mut v, "instructions", s.catalog.text("Guide instructions (optional)"), guide_state.instructions.clone(), t,
+            hero.Input { size: .Sm, disabled: guide_state.loading }) { move value => .PrFlow(.GuideInstructions { value }) }
+        v.row("write-row", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            let rewrite_label = if guide_state.guide().is_some() { s.catalog.text("Rewrite guide") } else { s.catalog.text("Generate guide") }
+            app_button(s, mut v, "write", rewrite_label, t, hero.Button {
+                size: .Sm, variant: .Tertiary,
+                disabled: !guide_state.rewrite_enabled(chosen.is_some()),
+                pending: guide_state.loading || guide_state.poll_active()
+            }, .PrFlow(.WriteGuide))
+            if chosen.is_none() {
+                hero.text(mut v, "no-writer", s.catalog.text("No guide writer available."), t, hero.Text { size: 11.0, muted: true })
+            }
+        }
+        if !guide_state.error.is_empty() { hero.field_error(mut v, "error", guide_state.error, t) }
+        if guide_state.loading && guide_state.guide().is_none() {
+            hero.text(mut v, "loading", s.catalog.text("Loading…"), t, hero.Text { size: 12.0, muted: true })
+        } else if guide_state.poll_active() && guide_state.guide().is_none() {
+            hero.text(mut v, "generating", s.catalog.text("Generating review guide…"), t, hero.Text { size: 12.0, muted: true })
+        } else if guide_state.guide() is .Some(doc) {
+            hero.text(mut v, "summary", doc.summary, t, hero.Text { size: 12.0, line_height: 17.0, muted: true, width: .Fill })
+            pr_guide_stop_view(s, mut v, t, guide_state, raw_diff)
+        } else {
+            hero.text(mut v, "empty", s.catalog.text("No review guide yet."), t, hero.Text { size: 12.0, muted: true })
+        }
+    }
+}

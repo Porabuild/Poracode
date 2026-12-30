@@ -1055,6 +1055,45 @@ export async function transport(port, redraw, options) {
       }
       return;
     }
+    const isTransferUpload = Boolean(req.upload && req.upload.transfer === true);
+    if (req.operation === "thread-transfer-upload" && !isTransferUpload) {
+      send(req, 400);
+      return;
+    }
+    if (isTransferUpload) {
+      const { handle, offset, count, total } = req.upload;
+      const pathMatch =
+        /^\/api\/thread-transfers\/([A-Za-z0-9][A-Za-z0-9-]{7,63})\/package\?offset=(\d+)&total=(\d+)&sha256=([0-9a-f]{64})$/u.exec(
+          req.path,
+        );
+      const validTransfer =
+        req.operation === "thread-transfer-upload" &&
+        req.method === "POST" &&
+        Boolean(req.bearer) &&
+        !req.body &&
+        Boolean(pathMatch) &&
+        Number.isSafeInteger(handle) &&
+        handle > 0 &&
+        Number.isSafeInteger(offset) &&
+        Number.isSafeInteger(count) &&
+        Number.isSafeInteger(total) &&
+        offset >= 0 &&
+        count > 0 &&
+        count <= 4194304 &&
+        total <= 536870912 &&
+        offset < total &&
+        count <= total - offset &&
+        pathMatch[2] === String(offset) &&
+        pathMatch[3] === String(total);
+      if (!validTransfer) {
+        send(req, 400);
+        return;
+      }
+      if (typeof localFiles.readTransfer !== "function") {
+        send(req, 501);
+        return;
+      }
+    }
     const controller = new AbortController();
     active.add(controller);
     const timer = setTimeout(() => controller.abort(), req.upload ? 120000 : 30000);
@@ -1062,7 +1101,11 @@ export async function transport(port, redraw, options) {
       const headers = { "x-poracode-protocol-version": String(options.version) };
       if (req.bearer) headers.Authorization = "Bearer " + req.bearer;
       if (req.command) headers["x-poracode-command-id"] = req.command;
-      const body = req.upload ? localFiles.read(req, controller) : req.body;
+      const body = req.upload
+        ? isTransferUpload
+          ? localFiles.readTransfer(req, controller)
+          : localFiles.read(req, controller)
+        : req.body;
       if (body)
         headers["content-type"] = req.upload ? "application/octet-stream" : "application/json";
       const perform = async () => {
@@ -1111,7 +1154,8 @@ export async function transport(port, redraw, options) {
       } else send(req, 0);
     } finally {
       clearTimeout(timer);
-      localFiles.finish(req, controller);
+      if (isTransferUpload) localFiles.finishTransfer?.(req, controller);
+      else localFiles.finish(req, controller);
       active.delete(controller);
     }
   }

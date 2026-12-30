@@ -1,0 +1,307 @@
+/// Modal UI for moving a conversation to a paired host. Renders nothing when
+/// closed so steady-state frames incur zero layout or allocation work.
+namespace ui_app
+
+priv fn tt_host_capability(c: state.Connection) -> protocol.ThreadTransferCapability {
+    let .Some(env) = c.descriptor else { return protocol.ThreadTransferCapability {} }
+    protocol.thread_transfer_capability_from_capabilities(env.capabilities_raw)
+}
+
+priv fn tt_desktop_id(c: state.Connection) -> str {
+    if c.descriptor is .Some(env) && !env.id.is_empty() { env.id.clone() } else { c.host_id.clone() }
+}
+
+priv fn tt_conn_label(c: state.Connection) -> str {
+    if !c.label.is_empty() { c.label.clone() }
+    else if c.descriptor is .Some(env) && !env.label.is_empty() { env.label.clone() }
+    else { c.host_id.clone() }
+}
+
+priv fn tt_target_online(picked: state.ThreadTransferResolvedTarget, runtime: Vec<state.ThreadTransferRuntimeStatus>) -> bool {
+    if runtime.is_empty() || picked.target.key.is_empty() { return picked.target.online }
+    state.thread_transfer_target_online(picked.target, runtime)
+}
+
+priv fn tt_extract_model(config_json: str) -> str {
+    if config_json.is_empty() { return "" }
+    let parsed: Option<str> = try { .Some(std.json.Cursor.new(config_json).str_or("model", "")?) } catch { std.json.Bad { .. } => .None }
+    parsed ?? ""
+}
+
+priv fn tt_default_agent_config(agent: protocol.ThreadTransferAgent, source_model: str) -> str {
+    let models = protocol.thread_transfer_gui_models_from_capabilities(agent.capabilities)
+    let model = protocol.thread_transfer_resolve_model(models, source_model)
+    if model.is_empty() { return "{}" }
+    "{\"model\":${std.json.encode(model)}}"
+}
+
+priv fn tt_progress_label(phase: state.ThreadTransferProgressPhase) -> str {
+    match phase {
+        .Stopping => "Stopping source thread…"
+        .Packaging => "Packaging thread…"
+        .Transferring => "Transferring package…"
+        .Restoring => "Restoring on target host…"
+        .Finishing => "Finishing transfer…"
+    }
+}
+
+priv fn tt_dialog_targets(
+    s: Model,
+    mut v: ui.View<Msg>,
+    tt: ThreadTransferUi,
+    t: hero.theme.Theme,
+    locked: bool,
+) {
+    let resolved = tt_resolved(tt, s.connection)
+    dialog_field(mut v, "targets-field", s.catalog.text("Destination host"), t) { mut v =>
+        if resolved.is_empty() {
+            hero.text(mut v, "empty", s.catalog.text("No paired destination hosts are available.").to_owned(), t,
+                hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+            return
+        }
+        let selected = state.thread_transfer_select_target(
+            resolved.clone(),
+            tt.runtime_statuses.clone(),
+            tt.chooser.picked_member_id.clone(),
+        )
+        let selected_id = if selected is .Some(item) { item.member.id.clone() } else { "" }
+        v.col("list", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+            for i in 0..resolved.len() {
+                let entry = resolved[i]
+                let online = tt_target_online(entry, tt.runtime_statuses.clone())
+                let active = entry.member.id == selected_id
+                let badge = s.catalog.text(if online { "Online" } else { "Offline" }).to_owned()
+                let tone = if online { t.success } else { t.muted }
+                v.row_at("target", i, ui.Box {
+                    w: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(10.0, 8.0)
+                    style: v.style(ui.Style {
+                        bg: .Some(hero.ink(if active { t.surface_secondary } else { t.surface }))
+                        border_w: 1.0
+                        border: .Some(hero.ink(if active { t.accent } else { t.border }))
+                        radius: 8.0
+                    })
+                }) { mut v =>
+                    v.col("meta", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                        hero.text(mut v, "host", entry.target.label.clone(), t,
+                            hero.Text { size: 12.0, line_height: 16.0, face: ui.FACE_MEDIUM, width: .Fill })
+                        hero.text(mut v, "project", entry.member.name.clone(), t,
+                            hero.Text { size: 11.0, line_height: 14.0, muted: true, width: .Fill })
+                    }
+                    hero.text(mut v, "state", badge, t, hero.Text { size: 11.0, line_height: 14.0, color: .Some(tone) })
+                    app_button(s, mut v, "pick", s.catalog.text(if active { "Selected" } else { "Select" }).to_owned(), t,
+                        hero.Button { variant: if active { .Secondary } else { .Ghost }, size: .Sm, disabled: locked },
+                        .ThreadTransfer(.PickTarget { member_id: entry.member.id.clone() }))
+                }
+            }
+        }
+    }
+}
+
+priv fn tt_dialog_agents(
+    s: Model,
+    mut v: ui.View<Msg>,
+    tt: ThreadTransferUi,
+    preview: state.ThreadTransferPreviewResult,
+    t: hero.theme.Theme,
+    locked: bool,
+) {
+    if preview.agents.is_empty() { return }
+    dialog_field(mut v, "agent-field", s.catalog.text("Destination agent"), t) { mut v =>
+        v.col("agents", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+            for i in 0..preview.agents.len() {
+                let agent = preview.agents[i]
+                let active = tt.selected_agent_kind == agent.kind
+                let config = tt_default_agent_config(agent, tt.source_model)
+                v.row_at("agent", i, ui.Box {
+                    w: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(10.0, 6.0)
+                    style: v.style(ui.Style {
+                        bg: .Some(hero.ink(if active { t.surface_secondary } else { t.surface }))
+                        border_w: 1.0
+                        border: .Some(hero.ink(if active { t.accent } else { t.border }))
+                        radius: 8.0
+                    })
+                }) { mut v =>
+                    hero.text(mut v, "label", agent.label.clone(), t,
+                        hero.Text { size: 12.0, line_height: 16.0, face: ui.FACE_MEDIUM, width: .Fill })
+                    app_button(s, mut v, "pick", s.catalog.text(if active { "Selected" } else { "Use" }).to_owned(), t,
+                        hero.Button { variant: if active { .Secondary } else { .Ghost }, size: .Sm, disabled: locked },
+                        .ThreadTransfer(.PickAgent { kind: agent.kind.clone(), config }))
+                }
+            }
+        }
+    }
+}
+
+priv fn tt_dialog_preview(
+    s: Model,
+    mut v: ui.View<Msg>,
+    tt: ThreadTransferUi,
+    t: hero.theme.Theme,
+    selected_id: str,
+    selected_online: bool,
+    locked: bool,
+) {
+    v.col("preview", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+        v.row("preview-actions", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            hero.text(mut v, "label", s.catalog.text("Preflight check").to_owned(), t,
+                hero.Text { size: 12.0, line_height: 16.0, face: ui.FACE_MEDIUM, width: .Fill })
+            if tt.chooser.preview_loading {
+                app_button(s, mut v, "cancel-preview", s.catalog.text("Cancel").to_owned(), t,
+                    hero.Button { variant: .Ghost, size: .Sm }, .ThreadTransfer(.CancelPreview))
+            } else if !tt.chooser.preview_error.is_empty() {
+                app_button(s, mut v, "retry-preview", s.catalog.text("Retry").to_owned(), t,
+                    hero.Button { variant: .Secondary, size: .Sm, icon: .Some(.RefreshCw), disabled: locked || !selected_online },
+                    .ThreadTransfer(.RetryPreview))
+            } else {
+                app_button(s, mut v, "start-preview", s.catalog.text("Check target").to_owned(), t,
+                    hero.Button { variant: .Secondary, size: .Sm, icon: .Some(.RefreshCw), disabled: locked || selected_id.is_empty() || !selected_online },
+                    .ThreadTransfer(.StartPreview))
+            }
+        }
+        if tt.chooser.preview_loading {
+            hero.text(mut v, "loading", s.catalog.text("Checking source and destination…").to_owned(), t,
+                hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+            return
+        }
+        if !tt.chooser.preview_error.is_empty() {
+            hero.text(mut v, "error", tt.chooser.preview_error.clone(), t,
+                hero.Text { size: 12.0, line_height: 16.0, color: .Some(t.warning), width: .Fill })
+            return
+        }
+        let .Some(result) = tt.chooser.preview else { return }
+        if result.project.is_none() {
+            hero.text(mut v, "missing-project", state.THREAD_TRANSFER_MSG_PROJECT_GONE.clone(), t,
+                hero.Text { size: 12.0, line_height: 16.0, color: .Some(t.warning), width: .Fill })
+        }
+        if result.source.has_git {
+            let branch = if result.source.git.branch.is_empty() { "detached" } else { result.source.git.branch.clone() }
+            let summary = s.catalog.text("Branch {0} · {1} changed files").to_owned()
+                .replace("{0}", branch)
+                .replace("{1}", "${result.source.git.changed_files}")
+            hero.text(mut v, "git-summary", summary, t,
+                hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+        }
+        if !result.source_agent_ready {
+            hero.text(mut v, "agent-warning", s.catalog.text("Source agent is not ready on the destination; choose another agent.").to_owned(), t,
+                hero.Text { size: 12.0, line_height: 16.0, color: .Some(t.warning), width: .Fill })
+        }
+        if !result.source.blocker.is_empty() {
+            let permitted = state.thread_transfer_source_blocker_permits(result.source.blocker.clone(), tt.stop_first)
+            let tone = if permitted { t.muted } else { t.warning }
+            hero.text(mut v, "blocker", state.thread_transfer_source_blocker_message(result.source.blocker.clone()), t,
+                hero.Text { size: 12.0, line_height: 16.0, color: .Some(tone), width: .Fill })
+            if result.source.blocker == "busy" {
+                app_checkbox(s, mut v, "stop-first", s.catalog.text("Stop running turn first").to_owned(),
+                    tt.stop_first, t, hero.Choice { disabled: locked }, .ThreadTransfer(.ToggleStopFirst))
+            }
+        }
+        tt_dialog_agents(s, mut v, tt, result, t, locked)
+    }
+}
+
+priv fn tt_dialog_status(s: Model, mut v: ui.View<Msg>, tt: ThreadTransferUi, t: hero.theme.Theme) {
+    let message = if !tt.error_message.is_empty() {
+        tt.error_message.clone()
+    } else if !tt.precheck_error.is_empty() {
+        tt.precheck_error.clone()
+    } else {
+        tt.status_message.clone()
+    }
+    if message.is_empty() { return }
+    let is_error = !tt.error_message.is_empty() || !tt.precheck_error.is_empty()
+    let tone = if is_error {
+        t.danger
+    } else if tt.move_state.stage == .Done {
+        t.success
+    } else {
+        t.muted
+    }
+    v.row("status", ui.Box { w: .Fill, gap: 8.0, align: .Start }) { mut v =>
+        v.describe_live_polite()
+        draw_icon(mut v, "icon", if is_error { .CircleAlert } else if tt.move_state.stage == .Done { .Check } else { .ArrowLeftRight }, 14.0, tone, "")
+        hero.text(mut v, "message", message, t,
+            hero.Text { size: 12.0, line_height: 16.0, color: .Some(tone), width: .Fill })
+    }
+}
+
+pub fn thread_transfer_dialog(s: Model, mut v: ui.View<Msg>) {
+    let tt = s.thread_transfer.view()
+    if !tt.open { return }
+    let t = page_theme(s)
+    let input_t = dialog_input_theme(s, t)
+    let moving = tt.move_state.busy()
+    let recovering = tt.recovery.stage == .Reading
+    let busy = moving || recovering
+    let locked = busy || tt.locks.contains(tt.store_thread_id.clone())
+    let resolved = tt_resolved(tt, s.connection)
+    let selected = state.thread_transfer_select_target(
+        resolved,
+        tt.runtime_statuses.clone(),
+        tt.chooser.picked_member_id.clone(),
+    )
+    let selected_id = if selected is .Some(item) { item.member.id.clone() } else { "" }
+    let selected_online = if selected is .Some(item) {
+        tt_target_online(item, tt.runtime_statuses.clone())
+    } else {
+        false
+    }
+    let loaded = tt.chooser.loaded(selected_id.clone(), selected_online)
+    let source_cap_ok = protocol.thread_transfer_capability_supports(tt.source_host.capability)
+    let target_cap_ok = tt.target_connection.is_none() || protocol.thread_transfer_capability_supports(tt.target_host.capability)
+    let blocker_ok = if tt.chooser.preview is .Some(res) {
+        state.thread_transfer_source_blocker_permits(res.source.blocker.clone(), tt.stop_first)
+    } else {
+        false
+    }
+    let project_ok = if tt.chooser.preview is .Some(res) { res.project.is_some() } else { false }
+    let can_move = !locked && tt.target_connection.is_some() && loaded && project_ok &&
+        blocker_ok && source_cap_ok && target_cap_ok && tt.precheck_error.is_empty()
+    let title = s.catalog.text("Move thread to host").to_owned()
+    let desc = if tt.source_thread_title.is_empty() {
+        s.catalog.text("Transfer this conversation to a paired machine.").to_owned()
+    } else {
+        tt.source_thread_title.clone()
+    }
+    let panel = hero.Panel { width: 480.0, gap: 12.0, padding: 20.0 }
+    modal_tone_desc(s, mut v, "thread-transfer-dialog", title, desc, t, panel, .Default, busy, .ThreadTransfer(.Close)) { mut v =>
+        let body_max = std.f32.max(160.0, v.height() - 220.0)
+        v.scroll("body", ui.Box { w: .Fill, max_h: body_max, gap: 12.0 }) { mut v =>
+            if !source_cap_ok {
+                hero.text(mut v, "source-cap", state.thread_transfer_update_host_message(tt.source_host.label.clone()), t,
+                    hero.Text { size: 12.0, line_height: 16.0, color: .Some(t.warning), width: .Fill })
+            } else if !target_cap_ok {
+                hero.text(mut v, "target-cap", state.thread_transfer_update_host_message(tt.target_host.label.clone()), t,
+                    hero.Text { size: 12.0, line_height: 16.0, color: .Some(t.warning), width: .Fill })
+            }
+            tt_dialog_targets(s, mut v, tt, t, locked)
+            tt_dialog_preview(s, mut v, tt, t, selected_id, selected_online, locked)
+            dialog_field(mut v, "continue-field", s.catalog.text("Follow-up prompt (optional)"), t) { mut v =>
+                app_input(s, mut v, "continue", s.catalog.text("Follow-up prompt").to_owned(), tt.continue_prompt.clone(), input_t,
+                    hero.Input { width: .Fill, disabled: locked }) { move value =>
+                    .ThreadTransfer(.SetContinuePrompt { value: move value })
+                }
+            }
+            let choice = state.thread_transfer_continue_choice(tt.continue_prompt.clone(), tt.move_state.interrupted)
+            if choice.automatic {
+                hero.text(mut v, "auto-continue", s.catalog.text("Resumes automatically after moving.").to_owned(), t,
+                    hero.Text { size: 11.0, line_height: 14.0, muted: true, width: .Fill })
+            }
+            tt_dialog_status(s, mut v, tt, t)
+        }
+        v.row("footer", ui.Box { w: .Fill, gap: 8.0, justify: .End, align: .Center }) { mut v =>
+            if moving {
+                dialog_button(s, mut v, "cancel-move", s.catalog.text("Cancel move").to_owned(), t,
+                    hero.Button { variant: .Danger }, .ThreadTransfer(.CancelMove))
+            } else if recovering {
+                dialog_button(s, mut v, "cancel-recovery", s.catalog.text("Cancel").to_owned(), t,
+                    hero.Button { variant: .Ghost }, .ThreadTransfer(.CancelRecovery))
+            } else {
+                dialog_button(s, mut v, "close", s.catalog.text("Close").to_owned(), t,
+                    hero.Button { variant: .Ghost }, .ThreadTransfer(.Close))
+                dialog_button(s, mut v, "move", s.catalog.text("Move thread").to_owned(), t,
+                    hero.Button { variant: .Primary, icon: .Some(.ArrowLeftRight), disabled: !can_move },
+                    .ThreadTransfer(.BeginMove))
+            }
+        }
+    }
+}

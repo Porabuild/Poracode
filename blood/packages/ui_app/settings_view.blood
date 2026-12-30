@@ -33,6 +33,7 @@ priv fn Model.leave_section(mut s:Model) {
     if s.directory.active=="workspaces" {s.workspaces_leave()}
     if s.directory.active=="shortcuts" {s.shortcut_settings_leave()}
     if s.directory.active=="audio" {s.speech_setup_leave_audio()}
+    if s.directory.active=="import" {s.session_import_leave()}
 }
 
 priv fn Model.enter_section(mut s:Model) {
@@ -56,6 +57,7 @@ priv fn Model.enter_section(mut s:Model) {
         "workspaces"=>s.workspaces_enter()
         "shortcuts"=>s.shortcut_settings_enter()
         "audio"=>s.speech_setup_enter_audio()
+        "import"=>s.session_import_enter()
         "changelog"=>s.releases.acknowledge(false)
         _=>()
     }
@@ -256,7 +258,7 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
     v.row("settings",ui.Box { h:.Fill,style:v.style(ui.Style {bg:if glass {.None} else {.Some(hero.ink(t.background))}}) }) { mut v =>
         let terminal_picker_open=terminal_picker_active(s)
         let recording_shortcut=s.directory.active=="shortcuts" && s.shortcut_settings.recording.is_some()
-        if !s.pin_selector.open && s.form.pick.is_none() && !profile_overlay(s) && !server_overlay(s) && !thread_prefs_dialog_open(s) && !terminal_picker_open && !helper_models_overlay(s) && !archive_prefs_dialog_open(s) && !usage_prefs_overlay_open(s) && !notification_prefs_overlay_open(s) && !crew_overlay(s) && !s.tree_prefs.browser.open && !s.tree_ui.mode_picker.overlay.open && !workspaces_page_overlay_open(s) && !recording_shortcut && !s.speech_setup_overlay_open() {v.key(.Escape,ui.Mods {},if small {Msg.Options(.Back)} else {Msg.Options(.Close)})}
+        if !s.pin_selector.open && s.form.pick.is_none() && !profile_overlay(s) && !server_overlay(s) && !thread_prefs_dialog_open(s) && !terminal_picker_open && !helper_models_overlay(s) && !archive_prefs_dialog_open(s) && !usage_prefs_overlay_open(s) && !notification_prefs_overlay_open(s) && !crew_overlay(s) && !s.tree_prefs.browser.open && !s.tree_ui.mode_picker.overlay.open && !workspaces_page_overlay_open(s) && !recording_shortcut && !s.speech_setup_overlay_open() && !session_import_overlay_open(s) {v.key(.Escape,ui.Mods {},if small {Msg.Options(.Back)} else {Msg.Options(.Close)})}
         if !small || root {
             v.col("sidebar",ui.Box { h:.Fill,w:if small {.Fill} else {.Fixed(sidebar)},gap:0.0,
                 style:if small {ui.StyleId.none()} else {v.style(sidebar_style(s))},
@@ -326,4 +328,5 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
     if s.directory.active=="notifications" && !s.directory.suspended {notification_prefs_modals(s,mut v)}
     if s.directory.active=="workspaces" && !s.directory.suspended {workspaces_modals(s,mut v)}
     if s.directory.active=="audio" && !s.directory.suspended {speech_setup_modals(s,mut v)}
+    if s.directory.active=="import" && !s.directory.suspended {session_import_modals(s,mut v)}
 }

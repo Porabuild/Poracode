@@ -99,8 +99,8 @@
     },
     {
       "id": "catalog:settings:shortcuts",
-      "status": "partial",
-      "proofs": ["preference-pages"]
+      "status": "verified",
+      "proofs": ["catalog-settings-shortcuts", "preference-pages"]
     },
     {
       "id": "catalog:settings:terminal",
@@ -406,7 +406,7 @@
     {
       "id": "discovery:custom-themes",
       "status": "verified",
-      "proofs": ["custom-theme-editor", "news-discovery-routes"]
+      "proofs": ["custom-theme-editor"]
     },
     {
       "id": "discovery:mcp-servers",
@@ -1203,7 +1203,7 @@
       "method": "POST",
       "path": "/api/threads/{threadId}/devices/{sessionId}/preview/v1/close",
       "status": "verified",
-      "proofs": ["m2c2-harvest-devices-surface-preview", "m2c2-harvest-devices-surface-workspace"]
+      "proofs": ["m2c2-harvest-devices-surface-preview"]
     },
     {
       "id": "http:device-preview-ios-api",
@@ -1231,7 +1231,7 @@
       "method": "POST",
       "path": "/api/threads/{threadId}/devices/{sessionId}/preview/v1",
       "status": "verified",
-      "proofs": ["m2c2-harvest-devices-surface-preview", "m2c2-harvest-devices-surface-workspace"]
+      "proofs": ["m2c2-harvest-devices-surface-preview"]
     },
     {
       "id": "http:device-preview-renew",
@@ -1979,15 +1979,15 @@
       "id": "http:thread-transfer-command",
       "method": "POST",
       "path": "/api/thread-transfers/command",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["thread-transfer-live-command"]
     },
     {
       "id": "http:thread-transfer-upload",
       "method": "POST",
       "path": "/api/thread-transfers/{transferId}/package",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["thread-transfer-upload-partial"]
     },
     {
       "id": "http:thread-turns",
@@ -2364,8 +2364,8 @@
     {
       "id": "procedure:forgeGetPrReviewGuide",
       "scope": "session:read",
-      "status": "partial",
-      "proofs": ["review-pending-pr-actions"]
+      "status": "verified",
+      "proofs": ["pr-actions-guide-and-viewed"]
     },
     {
       "id": "procedure:forgeGetPrStack",
@@ -2376,8 +2376,8 @@
     {
       "id": "procedure:forgeGetPrViewedFiles",
       "scope": "session:read",
-      "status": "partial",
-      "proofs": ["review-pending-pr-actions"]
+      "status": "verified",
+      "proofs": ["pr-actions-guide-and-viewed"]
     },
     {
       "id": "procedure:forgeGetRepository",
@@ -2472,8 +2472,8 @@
     {
       "id": "procedure:forgeSetPrFileViewed",
       "scope": "session:operate",
-      "status": "partial",
-      "proofs": ["review-pending-pr-actions"]
+      "status": "verified",
+      "proofs": ["pr-actions-guide-and-viewed"]
     },
     {
       "id": "procedure:forgeSetPrLabels",
@@ -2508,8 +2508,8 @@
     {
       "id": "procedure:forgeWritePrReviewGuide",
       "scope": "session:operate",
-      "status": "partial",
-      "proofs": ["review-pending-pr-actions"]
+      "status": "verified",
+      "proofs": ["pr-actions-guide-and-viewed"]
     },
     {
       "id": "procedure:generateCommitMessage",
@@ -3030,8 +3030,8 @@
     {
       "id": "procedure:listImportableSessions",
       "scope": "projects:manage",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["session-import-ImportSessionsPanel-1-integration"]
     },
     {
       "id": "procedure:listPlugins",

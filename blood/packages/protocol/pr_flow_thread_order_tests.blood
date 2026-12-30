@@ -1,0 +1,38 @@
+namespace protocol
+
+priv fn prf_ord_test_link(number: u64, state: str, head: str, base: str) -> PrFlowThreadLink {
+    PrFlowThreadLink {
+        project_id: "p1", repository: "owner/repo", number,
+        url: "https://example.test/owner/repo/pull/$number",
+        source: "manual", head_branch: head.clone(), base_branch: base.clone(),
+        title: "PR $number", state: state.clone(),
+        linked_at: "2026-10-01T00:00:00.000Z", updated_at: "2026-10-01T00:00:00.000Z"
+    }
+}
+
+test "derived stack tie-break selects highest merged PR number [#10, #30, #20] -> #30" {
+    let l10 = prf_ord_test_link(10, "merged", "feat/base", "main")
+    let l30 = prf_ord_test_link(30, "merged", "feat/base", "main")
+    let l20 = prf_ord_test_link(20, "merged", "feat/base", "main")
+    let child = prf_ord_test_link(40, "open", "feat/child", "feat/base")
+    let ordered = pr_flow_order_thread_links([l10, l30, l20, child])
+    let found_30 = false
+    let found_40 = false
+    let stack_30: Option<u64> = .None
+    let stack_40: Option<u64> = .None
+    let stack_20: Option<u64> = .None
+    for row in ordered {
+        if row.link.number == 30 {
+            found_30 = row.is_in_stack
+            stack_30 = row.stack_position
+        } else if row.link.number == 40 {
+            found_40 = row.is_in_stack
+            stack_40 = row.stack_position
+        } else if row.link.number == 20 {
+            stack_20 = row.stack_position
+        }
+    }
+    assert found_30 && found_40
+    assert stack_30 is .Some(1) && stack_40 is .Some(2)
+    assert stack_20 is .None
+}

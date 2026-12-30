@@ -124,6 +124,8 @@ pub struct ThreadTransferMoveState {
     pub next_command_id: u64 = 0
 }
 
+pub fn ThreadTransferMoveState.new() -> ThreadTransferMoveState { ThreadTransferMoveState {} }
+
 priv fn thread_transfer_priv_mint_id(c: Connection, tag: str) -> Option<str> {
     let raw = c.identity(tag)
     if raw.is_empty() { return .None }

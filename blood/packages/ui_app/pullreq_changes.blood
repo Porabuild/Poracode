@@ -29,6 +29,12 @@ priv fn changes_tab(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: b
         } else {
             v.row("files-head", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
                 hero.text(mut v, "label", s.catalog.text("Files"), t, hero.Text { size: 11.0, muted: true, face: ui.FACE_SEMIBOLD, width: .Fill })
+                if p.detail_source is .Some(src) && src.account.is_some() {
+                    action(mut v, "sync-viewed", s.catalog.text("Sync viewed files"), "", t, ActionStyle {
+                        icon: .Some(.RefreshCw), width: 24.0, height: 24.0, glyph: 12.0, label: false, center: true, muted: true,
+                        disabled: s.pr_flow.view().viewed_pending
+                    }, .PrFlow(.RefreshViewed))
+                }
                 if !small && can_review(s) {
                     let label = s.catalog.text("Review changes")
                     app_button(s,mut v, "review", label, t, hero.Button {
@@ -36,17 +42,31 @@ priv fn changes_tab(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: b
                     }, .PullRequests(.ToggleReview))
                 }
             }
+            if !s.pr_flow.view().viewed_error.is_empty() {
+                hero.field_error(mut v, "viewed-error", s.pr_flow.view().viewed_error, t)
+            }
             if p.detail_files.is_empty() {
                 hero.text(mut v, "empty", s.catalog.text("No changes"), t, hero.Text { size: 12.0, muted: true })
             }
             v.col("files", ui.Box { gap: 4.0 }) { mut v =>
+                let pf = s.pr_flow.view()
                 for i in 0..std.num.min(p.detail_files.len(),p.limits.files) {
                     let file = p.detail_files[i]
+                    let fp = protocol.pr_actions_viewed_fingerprint(.None, file.additions, file.deletions)
+                    let viewed_state = pf.viewed.state(s.connection, file.path, fp)
+                    let is_viewed = viewed_state == .Viewed
                     v.row_ix(i, ui.Box { align: .Center, gap: 6.0, pad: ui.Insets { left: 6.0, right: 6.0, top: 4.0, bottom: 4.0 }, style: v.style(ui.Style {
                         bg: .Some(hero.ink(t.surface)), radius: 6.0
                     }) }) { mut v =>
+                        let toggle_label = s.catalog.text("Mark {0} viewed").to_owned().replace("{0}", file.path)
+                        app_checkbox(s, mut v, "viewed", toggle_label, is_viewed, t,
+                            hero.Choice { compact: true, disabled: pf.viewed_pending },
+                            .PrFlow(.ToggleFileViewed { path: file.path.clone(), additions: file.additions, deletions: file.deletions }))
                         file_mark(s,mut v,"icon",file.path,false,16.0,t)
-                        hero.text(mut v, "path", file.path, t, hero.Text { size: 12.0, width: .Fill, face: ui.FACE_MONO })
+                        hero.text(mut v, "path", file.path, t, hero.Text { size: 12.0, width: .Fill, face: ui.FACE_MONO, muted: is_viewed })
+                        if viewed_state == .Changed {
+                            hero.text(mut v, "changed", s.catalog.text("Changed"), t, hero.Text { size: 10.5, color: .Some(t.warning) })
+                        }
                         hero.text(mut v, "adds", "+${file.additions}", t, hero.Text { size: 11.0, color: .Some(t.success) })
                         hero.text(mut v, "dels", "−${file.deletions}", t, hero.Text { size: 11.0, color: .Some(t.danger) })
                     }
@@ -67,14 +87,66 @@ priv fn change_patch(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool,pa
         let width=std.f32.max(1.0,v.width()-(if small {28.0} else if rail {88.0} else {390.0}))
         let layout=patch.layout(width,!small)
         let generation=p.detail_generation
+        let count=patch.doc.view.count(layout)
+        let shown=std.num.min(count,p.limits.diff)
+        let key = pr_flow_draft_key(p)
+        let head_sha: Option<str> = if p.detail_head.is_empty() { .None } else { .Some(p.detail_head.clone()) }
+        let pf = s.pr_flow.view()
+        let drafts = pf.line_drafts.current(key, head_sha)
+        let note_path = if p.focus.active() && !p.focus.nav.file.is_empty() { p.focus.nav.file.clone() }
+            else if !p.detail_files.is_empty() { p.detail_files[0].path.clone() } else { "" }
+        let note_side = protocol.PrActionsSide.Right
+        let note_line = 0u64
+        if !p.read_only() && !p.detail_head.is_empty() && !note_path.is_empty() {
+            for i in 0..shown {
+                if patch.doc.view.row(layout, i) is .Some(row) {
+                    if row.right is .Some(ri) && patch.doc.lines[ri].new_line > 0 {
+                        note_side = .Right; note_line = patch.doc.lines[ri].new_line; break
+                    }
+                    if row.left is .Some(li) && patch.doc.lines[li].old_line > 0 {
+                        note_side = .Left; note_line = patch.doc.lines[li].old_line; break
+                    }
+                }
+            }
+        }
         v.row("toolbar",ui.Box {gap:4.0,align:.Center}) {mut v=>
             hero.text(mut v,"diff-label",s.catalog.text("Diff"),t,hero.Text {size:11.0,muted:true,face:ui.FACE_SEMIBOLD,width:.Fill})
+            if note_line > 0 {
+                action(mut v, "add-note", s.catalog.text("Add local line note"), s.catalog.text("Add note"), t, ActionStyle {
+                    extra: .Some(.MessageSquarePlus), height: 24.0, size: 11.0, muted: true
+                }, .PrFlow(.OpenLineDraft { path: note_path, side: note_side, line: note_line }))
+            }
             patch_layout(s,mut v,layout,
                 .PullRequests(.PatchLayout {generation,layout:.Unified}),
                 .PullRequests(.PatchLayout {generation,layout:.Split}))
         }
-        let count=patch.doc.view.count(layout)
-        let shown=std.num.min(count,p.limits.diff)
+        if pf.line_editor.open {
+            pr_flow_line_editor(s, mut v, t)
+        }
+        let has_comments = !p.detail_threads.is_empty() || !drafts.is_empty()
+        let placed = protocol.PrActionsPlacedComments {}
+        if has_comments {
+            let visible = protocol.PrActionsVisibleLines {}
+            for i in 0..shown {
+                if patch.doc.view.row(layout, i) is .Some(row) {
+                    if row.left is .Some(li) {
+                        let ol = patch.doc.lines[li].old_line
+                        if ol > 0 && !visible.old.contains(ol) { visible.old.push(ol) }
+                    }
+                    if row.right is .Some(ri) {
+                        let nl = patch.doc.lines[ri].new_line
+                        if nl > 0 && !visible.new.contains(nl) { visible.new.push(nl) }
+                    }
+                }
+            }
+            placed = protocol.pr_actions_place_comments(visible, p.detail_threads, drafts, head_sha)
+            if !placed.unplaced_threads.is_empty() || !placed.unplaced_drafts.is_empty() {
+                v.col("unplaced", ui.Box { gap: 4.0, pad: ui.Insets.all(8.0), style: v.style(content_surface_style(s, ui.Style {})) }) { mut v =>
+                    hero.text(mut v, "title", s.catalog.text("Unplaced review notes"), t, hero.Text { size: 11.0, muted: true, face: ui.FACE_SEMIBOLD })
+                    pr_flow_comment_slot(s, mut v, t, "unplaced-items", placed.unplaced_threads, placed.unplaced_drafts)
+                }
+            }
+        }
         let metrics=poradiff.ui.Metrics {compact:small || width<640.0,column:patch.column,focus:p.focus.position}
         if p.focus.active() {
             let frame=poradiff.ui.Viewport {width,metrics,top:p.focus.top(layout,metrics.height),
@@ -88,7 +160,11 @@ priv fn change_patch(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool,pa
         }
         v.col("diff-lines",ui.Box {}) {mut v=>
             for i in 0..shown {
+                let row_old = 0u64
+                let row_new = 0u64
                 if patch.doc.view.row(layout,i) is .Some(row) {
+                    if row.left is .Some(li) { row_old = patch.doc.lines[li].old_line }
+                    if row.right is .Some(ri) { row_new = patch.doc.lines[ri].new_line }
                     let pos=if row.left.is_some() {row.left} else {row.right}
                     if pos is .Some(index) {
                         let line=patch.doc.lines[index]
@@ -100,8 +176,76 @@ priv fn change_patch(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool,pa
                 v.row_ix(i,ui.Box {}) {mut v=>
                     poradiff.ui.diff_row(mut v,patch.doc,layout,i,width,t,metrics)
                 }
+                if has_comments {
+                    let old_slot: Option<protocol.PrActionsLineComments> = if row_old > 0 { placed.old_at(row_old) } else { .None }
+                    let new_slot: Option<protocol.PrActionsLineComments> = if row_new > 0 { placed.new_at(row_new) } else { .None }
+                    let line_threads: Vec<protocol.ReviewThread> = []
+                    let line_drafts: Vec<protocol.PrActionsDraftComment> = []
+                    if old_slot is .Some(slot) {
+                        for th in slot.threads { line_threads.push(th.clone()) }
+                        for dr in slot.drafts { line_drafts.push(dr.clone()) }
+                    }
+                    if new_slot is .Some(slot) {
+                        for th in slot.threads { line_threads.push(th.clone()) }
+                        for dr in slot.drafts { line_drafts.push(dr.clone()) }
+                    }
+                    if !line_threads.is_empty() || !line_drafts.is_empty() {
+                        v.col_at("placed", i, ui.Box { gap: 4.0, pad: ui.Insets.xy(10.0, 6.0), style: v.style(content_surface_style(s, ui.Style {})) }) { mut v =>
+                            pr_flow_comment_slot(s, mut v, t, "items", line_threads, line_drafts)
+                        }
+                    }
+                }
             }
             if shown<count {more_review(s,mut v,t,.Diff)}
+        }
+    }
+}
+
+priv fn pr_flow_line_editor(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let editor = s.pr_flow.view().line_editor
+    v.col("line-editor", ui.Box { gap: 6.0, pad: ui.Insets.all(10.0), style: v.style(content_surface_style(s, ui.Style {})) }) { mut v =>
+        let target = "${editor.path}:${editor.line} (${editor.side.wire()})"
+        hero.text(mut v, "target", target, t, hero.Text { size: 11.0, face: ui.FACE_MONO, muted: true })
+        hero.text(mut v, "local-note", s.catalog.text("Local draft — not sent with Submit review."), t,
+            hero.Text { size: 11.0, color: .Some(t.warning) })
+        app_input(s, mut v, "body", s.catalog.text("Line comment"), editor.body.clone(), t,
+            hero.Input { size: .Sm }) { move value => .PrFlow(.LineDraftBody { value }) }
+        v.row("actions", ui.Box { gap: 6.0, justify: .End }) { mut v =>
+            app_button(s, mut v, "cancel", s.catalog.text("Cancel"), t,
+                hero.Button { size: .Sm, variant: .Ghost }, .PrFlow(.CancelLineDraft))
+            app_button(s, mut v, "save", s.catalog.text("Save draft"), t,
+                hero.Button { size: .Sm, variant: .Primary, disabled: editor.body.trim_view().is_empty() }, .PrFlow(.SaveLineDraft))
+        }
+    }
+}
+
+priv fn pr_flow_comment_slot(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, key: str,
+    threads: Vec<protocol.ReviewThread>, drafts: Vec<protocol.PrActionsDraftComment>) {
+    v.col(key, ui.Box { gap: 4.0 }) { mut v =>
+        for i in 0..threads.len() {
+            let thread = threads[i]
+            v.col_at("thread", i, ui.Box { gap: 2.0 }) { mut v =>
+                for j in 0..thread.comments.len() {
+                    let comment = thread.comments[j]
+                    v.col_ix(j, ui.Box { gap: 1.0 }) { mut v =>
+                        hero.text(mut v, "author", comment.author.login, t, hero.Text { size: 11.0, face: ui.FACE_SEMIBOLD })
+                        hero.text(mut v, "body", comment.body, t, hero.Text { size: 11.5, width: .Fill })
+                    }
+                }
+            }
+        }
+        for i in 0..drafts.len() {
+            let draft = drafts[i]
+            v.row_at("draft", i, ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                v.col("text", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                    hero.text(mut v, "badge", s.catalog.text("Local draft (not sent with review)"), t,
+                        hero.Text { size: 10.5, color: .Some(t.warning), face: ui.FACE_MEDIUM })
+                    hero.text(mut v, "body", draft.body, t, hero.Text { size: 11.5, width: .Fill })
+                }
+                action(mut v, "delete", s.catalog.text("Delete draft"), "", t, ActionStyle {
+                    icon: .Some(.Trash2), width: 22.0, height: 22.0, glyph: 12.0, label: false, center: true, muted: true
+                }, .PrFlow(.DeleteLineDraft { id: draft.id.clone() }))
+            }
         }
     }
 }
