@@ -300,8 +300,8 @@ test "terminal hub bottom layout renders scope, tabs, add/select/close, opaque c
     assert h.model.terminal_hub.tabs.dev.tabs.len() == 1
     let collapse = "$root/surfaces/overlay/collapse/action"
     let collapse_style = th_style(h, collapse)
-    assert collapse_style.bg == .Some(hero.ink(h.model.theme.surface))
-    assert collapse_style.hover_bg == collapse_style.bg
+    assert collapse_style.bg == .Some(hero.ink(content_fill(h.model)))
+    assert collapse_style.hover_bg == .Some(hero.ink(control_tint(content_fill(h.model), h.model.theme.foreground, 0.10)))
     assert h.speak(collapse).contains("Collapse terminal")
     assert !h.speak(collapse).contains("Close terminal")
     let sep = "$root/separator/handle"
@@ -488,6 +488,9 @@ test "terminal hub mobile layout exposes accessory keys, modifier chords, missin
     h.redraw()
     assert h.model.terminal_hub.toast.is_empty()
     // With a live tape, Ctrl+T and Ctrl+Tab send scoped chord bytes.
+    // Widen within compact layout (<768px) so key-t is unclipped (no horizontal scroll in ui v0.2.0 yet).
+    h.input(.Resize { width: 760.0, height: 844.0 })
+    h.redraw()
     th_attach(mut h, id, "ready\r\n")
     assert h.click("$accessory/mods/ctrl")
     h.click("$accessory/keys/key-t")

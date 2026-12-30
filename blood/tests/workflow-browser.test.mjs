@@ -30,7 +30,7 @@ await test("workflow reads the authorized manifest and switches between two synt
             name === "Verify 1/1"
               ? page.getByRole("tab", { name, exact: true })
               : name === "Workflow"
-                ? page.locator('button[aria-label="Workflow"][aria-description="Check the draft"]')
+                ? page.locator('button[aria-label="Workflow: Check the draft"]')
                 : button(name);
           await target.waitFor();
           const b = await target.boundingBox();

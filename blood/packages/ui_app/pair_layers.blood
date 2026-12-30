@@ -1,10 +1,11 @@
 namespace ui_app
 
 fn pair_manual(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,busy:bool) {
-    let drawer=hero.Panel {height:std.f32.min(v.height()*0.8,if s.invalid {508.0} else {468.0}),gap:8.0,backdrop:.Blur}
+    let drawer=hero.Panel {height:std.f32.min(v.height()*0.8,if s.invalid {520.0} else {480.0}),gap:8.0,backdrop:.Blur}
     let tone=dialog_theme(s,t)
+    let p=s.appearance_ui.css.view().paint
     let layer=hero.theme.Theme {overlay:if t.is_dark() {tone.overlay} else {t.default},
-        backdrop:hero.core.rgba32(default_paint(t.is_dark()).lightbox_backdrop),..tone}
+        backdrop:hero.core.rgba32(p.backdrop_scrim),..tone}
     let close=Msg.PairScreen(.Close)
     compact_layer(s,mut v,"manual",s.catalog.text("Other ways to connect"),layer,drawer,true,close) {mut v=>
         let field=pair_field_theme(layer,layer.overlay)
@@ -38,10 +39,13 @@ fn pair_manual(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,busy:bool) {
             v.on_key(.Enter,ui.Mods {},Msg.Connect)
             pair_status(s,mut v,t)
         }
-        v.row("footer",ui.Box {pad:ui.Insets.xy(12.0,8.0)}) {mut v=>
-            dialog_button(s,mut v,"connect",s.catalog.text(if busy {"Pairing…"} else {"Connect"}),t,
-                hero.Button {size:.Lg,pending:busy,disabled:busy || !s.pairing.available(s.link),full_width:true},Msg.Connect)
-            control_height(mut v,"connect","action",48.0)
+        v.col("footer",ui.Box {gap:12.0,pad:ui.Insets {bottom:16.0}}) {mut v=>
+            v.rect("divider",ui.Box {w:.Fill,h:.Fixed(1.0),style:v.style(ui.Style {bg:.Some(hero.ink(t.border))})})
+            v.row("controls",ui.Box {pad:ui.Insets.xy(12.0,0.0)}) {mut v=>
+                dialog_button(s,mut v,"connect",s.catalog.text(if busy {"Pairing…"} else {"Connect"}),t,
+                    hero.Button {size:.Lg,pending:busy,disabled:busy || !s.pairing.available(s.link),full_width:true},Msg.Connect)
+                control_height(mut v,"connect","action",48.0)
+            }
         }
     }
 }

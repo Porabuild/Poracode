@@ -164,7 +164,7 @@ fn pair_link(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,phone:bool) {
 
 fn pairing_screen(s:Model,mut v:ui.View<Msg>) {
     let phone=compact(s.surface,v.width())
-    let t=pair_background_theme(s)
+    let t=pair_background_theme(s,phone)
     let busy=!state.pairing_available(s.connection)
     let w=std.f32.clamp(v.width()-48.0,120.0,if phone {384.0} else {460.0})
     let edge=std.f32.max(0.0,(v.width()-w)*0.5)

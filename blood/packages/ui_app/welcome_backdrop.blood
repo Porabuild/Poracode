@@ -2,13 +2,13 @@ namespace ui_app
 
 /// The sign-in surface has its own dark background, independent of the
 /// workspace. Respect an explicitly chosen palette on both platforms.
-fn pair_background_theme(s:Model) -> hero.theme.Theme {
+fn pair_background_theme(s:Model,phone:bool) -> hero.theme.Theme {
     let t=s.theme
     if s.appearance.preset!=protocol.DEFAULT_THEME_ID {return t}
-    let p=default_paint(t.is_dark())
+    let p=protocol.theme_paint(theme_surface(s.surface,phone),t.is_dark())
     if t.is_dark() {
         return hero.theme.Theme {
-            background:hero.core.rgba32(p.black),surface:hero.core.rgba32(p.surface_secondary)
+            background:hero.core.rgba32(p.background),surface:hero.core.rgba32(p.surface_secondary)
             surface_secondary:hero.core.rgba32(p.surface_secondary),default:hero.core.rgba32(p.surface)
             muted:hero.core.rgba32(p.muted),..t
         }

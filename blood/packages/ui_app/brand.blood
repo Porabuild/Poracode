@@ -15,13 +15,20 @@ priv fn logo(mut ctx: ui.canvas.Ctx) {
 }
 
 pub fn app_icon(mut v: ui.View<Msg>) {
+    let paint = default_paint(true)
+    let rim = v.style(ui.Style {
+        radius: 29.6, border_w: 1.0
+        border: .Some(hero.ink(hero.core.with_alpha(hero.core.rgba32(paint.brand_dot), 0.42)))
+        shadow_alpha: 0.18, shadow_blur: 22.0, shadow_dy: 4.0
+    })
     let outside = v.style(ui.Style {
-        bg: .Some(hero.ink(hero.core.rgba32(default_paint(true).brand_tile))), radius: 26.4
-        border: .Some(hero.ink(hero.core.with_alpha(hero.core.rgba32(default_paint(true).brand_dot),0.6))), border_w: 1.5
+        bg: .Some(hero.ink(hero.core.rgba32(paint.brand_tile))), radius: 24.8
     })
     v.col("icon", ui.Box { w: .Fixed(96.0), h: .Fixed(96.0), align: .Center, justify: .Center }) { mut v =>
-        v.col("tile", ui.Box { w: .Fixed(84.0), h: .Fixed(84.0), style: outside, align: .Center, justify: .Center }) { mut v =>
-            v.canvas_static("mark", ui.Size { w: 80.0, h: 80.0 }) { mut ctx => logo(mut ctx) }
+        v.col("ring", ui.Box { w: .Fixed(86.0), h: .Fixed(86.0), style: rim, align: .Center, justify: .Center }) { mut v =>
+            v.col("tile", ui.Box { w: .Fixed(80.0), h: .Fixed(80.0), style: outside, align: .Center, justify: .Center }) { mut v =>
+                v.canvas_static("mark", ui.Size { w: 80.0, h: 80.0 }) { mut ctx => logo(mut ctx) }
+            }
         }
     }
 }

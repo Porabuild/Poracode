@@ -921,7 +921,7 @@ async function browserCapture(client, dir, scene, resized = false) {
     await waitThreadInfo(page, reference);
   }
   if (scene === "prompt-rail") {
-    await waitPromptRail(page, reference, !compact);
+    await waitPromptRail(page, reference, viewport.width >= 1358);
   }
   if (rich(scene)) {
     if (reference)
@@ -990,7 +990,11 @@ async function browserCapture(client, dir, scene, resized = false) {
 async function photograph(client, dir, scene) {
   const { page, viewport, failures, reference } = client;
   const file = join(dir, reference ? "react.png" : "wasm.png");
-  await page.mouse.move(viewport.width - 2, 2);
+  // Avoid brushing top-right thread-tools hover launcher on narrow desktop panes.
+  await page.mouse.move(
+    scene === "terminal-panel" ? Math.round(viewport.width / 2) : viewport.width - 2,
+    2,
+  );
   await page.waitForTimeout(330);
   assert.deepEqual(failures, []);
   assert.equal(new URL(page.url()).hash, "");
@@ -1062,7 +1066,7 @@ async function openServers(page, reference, scene) {
 async function openWorkflow(page, reference) {
   const row = reference
     ? page.getByRole("button", { name: /^Open subagent: Workflow/ }).first()
-    : page.locator('button[aria-label="Workflow"][aria-description="Check the draft"]').first();
+    : page.locator('button[aria-label="Workflow: Check the draft"]').first();
   await row.waitFor({ timeout: 7500 });
   if (reference) await row.evaluate((el) => el.click());
   else await press(page, row);
@@ -1131,12 +1135,15 @@ async function waitPromptRail(page, reference, expectRail) {
       null,
       { timeout: 7500 },
     );
-  if (expectRail)
-    await page
-      .getByLabel("Prompt navigation", { exact: true })
-      .or(page.getByRole("navigation", { name: "Prompt navigation", exact: true }))
-      .first()
-      .waitFor({ state: "attached", timeout: 7500 });
+  if (expectRail) {
+    const marker = reference
+      ? page
+          .getByLabel("Prompt navigation", { exact: true })
+          .or(page.getByRole("toolbar", { name: "Prompt navigation", exact: true }))
+          .or(page.getByRole("navigation", { name: "Prompt navigation", exact: true }))
+      : button(page, "Scroll to prompt: Check the draft state.");
+    await marker.first().waitFor({ state: "attached", timeout: 7500 });
+  }
 }
 
 async function readyPullRequests(page, compact, width, reference, scene) {
@@ -1371,7 +1378,7 @@ async function referenceCapture(dir, viewport, mode, scene) {
         await waitThreadInfo(electron, true);
       }
       if (scene === "prompt-rail") {
-        await waitPromptRail(electron, true, viewport.width >= 768);
+        await waitPromptRail(electron, true, viewport.width >= 1358);
       }
       if (portScene(scene)) await showDesktopPorts(electron, scene);
       if (addMenu(scene)) {
