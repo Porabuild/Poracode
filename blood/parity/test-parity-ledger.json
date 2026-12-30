@@ -8057,9 +8057,33 @@
         "preserves visible structured tokens without duplicating their flattened text",
         "drops removed visible tokens while retaining invisible attachments"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-a-composer-serialize-mentions"],
+        "2": ["lane-a-composer-serialize-mentions"],
+        "3": ["lane-a-composer-serialize-mentions"],
+        "4": ["lane-a-composer-serialize-mentions"],
+        "5": ["lane-a-composer-serialize-mentions"],
+        "6": ["lane-a-composer-serialize-mentions"],
+        "7": ["lane-a-composer-serialize-mentions"],
+        "8": ["lane-a-composer-serialize-mentions"],
+        "9": ["lane-a-composer-serialize-mentions"],
+        "10": ["lane-a-composer-serialize-mentions"],
+        "11": ["lane-a-composer-serialize-mentions"],
+        "12": ["lane-a-composer-serialize-mentions"],
+        "13": ["lane-a-composer-serialize-mentions"],
+        "14": ["lane-a-composer-serialize-mentions"],
+        "15": ["lane-a-composer-serialize-mentions"],
+        "16": ["lane-a-composer-serialize-mentions"],
+        "17": ["lane-a-composer-serialize-mentions"],
+        "18": ["lane-a-composer-serialize-mentions"],
+        "19": ["lane-a-composer-serialize-mentions"],
+        "20": ["lane-a-composer-serialize-mentions"],
+        "21": ["lane-a-composer-serialize-mentions"],
+        "22": ["lane-a-composer-serialize-mentions"],
+        "23": ["lane-a-composer-serialize-mentions"]
+      },
+      "verifiedCases": 23,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/composer/undoHistory.test.ts",
@@ -8077,9 +8101,20 @@
         "starts a new step after the current state is replaced",
         "forgets every step on reset"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-a-composer-undo-history"],
+        "2": ["lane-a-composer-undo-history"],
+        "3": ["lane-a-composer-undo-history"],
+        "4": ["lane-a-composer-undo-history"],
+        "5": ["lane-a-composer-undo-history"],
+        "6": ["lane-a-composer-undo-history"],
+        "7": ["lane-a-composer-undo-history"],
+        "8": ["lane-a-composer-undo-history"],
+        "9": ["lane-a-composer-undo-history"],
+        "10": ["lane-a-composer-undo-history"]
+      },
+      "verifiedCases": 10,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/composer/useAttachments.test.tsx",
@@ -22280,9 +22315,12 @@
         "forwards the captured first-message context without recapturing it",
         "launches unchanged without a context source"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-sidebar-choices-ui-complete"],
+        "2": ["lane-d-sidebar-choices-ui-complete"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/sidebar/ChatSidebarHeader.test.tsx",
@@ -22296,9 +22334,16 @@
         "disables both header controls while no host project is available",
         "starts a fresh composer with the plus button"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-sidebar-choices-ui-complete"],
+        "2": ["lane-d-sidebar-choices-ui-complete"],
+        "3": ["lane-d-sidebar-choices-ui-complete"],
+        "4": ["lane-d-sidebar-choices-ui-complete"],
+        "5": ["lane-d-sidebar-choices-ui-complete"],
+        "6": ["lane-d-sidebar-choices-ui-complete"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/sidebar/ChatSidebarView.test.tsx",
@@ -22307,9 +22352,11 @@
       "cases": [
         "publishes raw hostThreadId and live title, clears on New Chat, and cleans up on unmount"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-sidebar-choices-ui-complete"]
+      },
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/renderer/sidebar/agentReadiness.test.ts",
@@ -22319,9 +22366,12 @@
         "re-reads an empty startup cache until the host publishes a verdict, then stops",
         "does not poll a ready host or let an unmounted client's late reply start another read"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-sidebar-transport-policy-complete"],
+        "2": ["lane-d-sidebar-transport-policy-complete"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/sidebar/autoConnect.test.ts",
@@ -22337,9 +22387,18 @@
         "does not trust an online flag after worker proof is lost",
         "does not pair from a late worker response after the sidebar closes"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-sidebar-transport-policy-complete"],
+        "2": ["lane-d-sidebar-transport-policy-complete"],
+        "3": ["lane-d-sidebar-transport-policy-complete"],
+        "4": ["lane-d-sidebar-transport-policy-complete"],
+        "5": ["lane-d-sidebar-transport-policy-complete"],
+        "6": ["lane-d-sidebar-transport-policy-complete"],
+        "7": ["lane-d-sidebar-transport-policy-complete"],
+        "8": ["lane-d-sidebar-transport-policy-complete"]
+      },
+      "verifiedCases": 8,
+      "status": "verified"
     },
     {
       "source": "src/renderer/sidebar/browserFocusContext.test.ts",
@@ -22360,9 +22419,23 @@
         "never lets a hung or rejecting worker sendMessage block focus capture",
         "serializes open-thread transitions across async getCurrent and clears pending draft focus"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-sidebar-browser-focus-complete"],
+        "2": ["lane-d-sidebar-browser-focus-complete"],
+        "3": ["lane-d-sidebar-browser-focus-complete"],
+        "4": ["lane-d-sidebar-browser-focus-complete"],
+        "5": ["lane-d-sidebar-browser-focus-complete"],
+        "6": ["lane-d-sidebar-browser-focus-complete"],
+        "7": ["lane-d-sidebar-browser-focus-complete"],
+        "8": ["lane-d-sidebar-browser-focus-complete"],
+        "9": ["lane-d-sidebar-browser-focus-complete"],
+        "10": ["lane-d-sidebar-browser-focus-complete"],
+        "11": ["lane-d-sidebar-browser-focus-complete"],
+        "12": ["lane-d-sidebar-browser-focus-complete"],
+        "13": ["lane-d-sidebar-browser-focus-complete"]
+      },
+      "verifiedCases": 13,
+      "status": "verified"
     },
     {
       "source": "src/renderer/sidebar/savedReconnect.test.ts",
@@ -22371,9 +22444,11 @@
       "cases": [
         "mount, resume, explicit retry, autonomous refresh and event reconnect never send restored or retired credentials"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-sidebar-transport-policy-complete"]
+      },
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/renderer/sidebar/sidebarChoices.test.ts",
@@ -22388,9 +22463,17 @@
         "returns the same array while the thread list is unchanged and a new one when it is replaced",
         "exposes remoteId as hostThreadId when projected and falls back to id otherwise"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-sidebar-choices-ui-complete"],
+        "2": ["lane-d-sidebar-choices-ui-complete"],
+        "3": ["lane-d-sidebar-choices-ui-complete"],
+        "4": ["lane-d-sidebar-choices-ui-complete"],
+        "5": ["lane-d-sidebar-choices-ui-complete"],
+        "6": ["lane-d-sidebar-choices-ui-complete"],
+        "7": ["lane-d-sidebar-choices-ui-complete"]
+      },
+      "verifiedCases": 7,
+      "status": "verified"
     },
     {
       "source": "src/renderer/sidebar/sidebarConnection.test.ts",
@@ -22401,9 +22484,13 @@
         "starts at once when the store already hydrated, and still connects if hydration fails",
         "reports known issues as themselves and anything else as a connection failure"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-sidebar-transport-policy-complete"],
+        "2": ["lane-d-sidebar-transport-policy-complete"],
+        "3": ["lane-d-sidebar-transport-policy-complete"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/sidebar/transportPolicy.test.ts",
@@ -22418,9 +22505,17 @@
         "denies a ticket opening after worker authority changes: %j",
         "fences a pending proof result against retirement"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-sidebar-transport-policy-complete"],
+        "2": ["lane-d-sidebar-transport-policy-complete"],
+        "3": ["lane-d-sidebar-transport-policy-complete"],
+        "4": ["lane-d-sidebar-transport-policy-complete"],
+        "5": ["lane-d-sidebar-transport-policy-complete"],
+        "6": ["lane-d-sidebar-transport-policy-complete"],
+        "7": ["lane-d-sidebar-transport-policy-complete"]
+      },
+      "verifiedCases": 7,
+      "status": "verified"
     },
     {
       "source": "src/renderer/speech/dictation.test.ts",
@@ -35985,9 +36080,13 @@
         "shows percent once a real total arrives",
         "shows app details and links without the retired data import action"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["settings-about-update"],
+        "2": ["settings-about-update"],
+        "3": ["settings-about-update"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.test.tsx",
@@ -36758,9 +36857,15 @@
         "rejects a raw-dump enable while ordinary crash reports are off",
         "disables every switch when the environment hard-off is active"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["settings-privacy-policy"],
+        "2": ["settings-privacy-policy"],
+        "3": ["settings-privacy-policy"],
+        "4": ["settings-privacy-policy"],
+        "5": ["settings-privacy-policy"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.test.tsx",
@@ -37469,9 +37574,30 @@
         "truncates long description snippets",
         "finds quota display direction when searching remaining or decrease"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["settings-search-index"],
+        "2": ["settings-search-index"],
+        "3": ["settings-search-index"],
+        "4": ["settings-search-index"],
+        "5": ["settings-search-index"],
+        "6": ["settings-search-index"],
+        "7": ["settings-search-index"],
+        "8": ["settings-search-index"],
+        "9": ["settings-search-index"],
+        "10": ["settings-search-index"],
+        "11": ["settings-search-index"],
+        "12": ["settings-search-index"],
+        "13": ["settings-search-index"],
+        "14": ["settings-search-index"],
+        "15": ["settings-search-index"],
+        "16": ["settings-search-index"],
+        "17": ["settings-search-index"],
+        "18": ["settings-search-index"],
+        "19": ["settings-search-index"],
+        "20": ["settings-search-index"]
+      },
+      "verifiedCases": 20,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/WelcomeOverlay.test.tsx",

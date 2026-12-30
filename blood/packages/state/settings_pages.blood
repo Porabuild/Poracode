@@ -112,15 +112,21 @@ pub fn settings_native_remote_shortcut_visible(id:str, manage_remote_environment
     }
 }
 
-/// Settings sidebar search over the visible destination catalog. Hidden
-/// sections never enter the directory, so search never offers a page the
-/// sidebar hides.
+/// Settings sidebar search over the visible destination catalog and indexed
+/// setting rows. Hidden sections never enter the directory, so search never
+/// offers a page the sidebar hides.
 pub fn settings_search_ids(d:Directory, query:str) -> Vec<str> {
     let out: Vec<str> = []
     let needle=std.text.lower(protocol.trim_js(query))
     if needle.is_empty() {return move out}
     for page in d.pages {
         if page.search.contains(needle) {out.push(page.id.clone())}
+    }
+    let opts = SettingsSearchOptions { remote_session: !d.local }
+    for hit in search_settings(query, Catalog.source(), opts) {
+        if d.index(hit.section).is_some() && !out.contains(hit.section.clone()) {
+            out.push(hit.section.clone())
+        }
     }
     move out
 }

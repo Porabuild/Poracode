@@ -1,0 +1,234 @@
+/// Portable Chat Sidebar thread choice filtering, focused chat header state,
+/// draft launch context forwarding, and live open-thread publication
+/// (`sidebarChoices.ts`, `ChatSidebarHeader.tsx`, `ChatSidebarDraft.tsx`,
+/// `ChatSidebarView.tsx`).
+namespace state
+
+pub struct SidebarThreadRow {
+    pub id: str = ""
+    pub remote_id: str = ""
+    pub project_id: str = ""
+    pub title: str = ""
+    pub presentation_mode: str = ""
+    pub remote_server_id: Option<str> = .None
+    pub archived: bool = false
+    pub archived_at: str = ""
+    pub updated_at: str = ""
+}
+
+pub struct SidebarThreadChoice {
+    pub id: str = ""
+    pub host_thread_id: str = ""
+    pub project_id: str = ""
+    pub title: str = ""
+    pub remote_server_id: Option<str> = .None
+    pub updated_at: str = ""
+}
+
+/// Filters GUI, non-archived threads for one server (or host-local when None),
+/// sorted descending by `updated_at`, without mutating host catalog rows.
+pub fn sidebar_thread_choices(
+    threads: Vec<SidebarThreadRow>, server_id: Option<str>,
+) -> Vec<SidebarThreadChoice> {
+    let out: Vec<SidebarThreadChoice> = []
+    for row in threads {
+        if row.presentation_mode != "gui" { continue }
+        if row.archived || !row.archived_at.is_empty() { continue }
+        if row.remote_server_id != server_id { continue }
+        let host_id = if !row.remote_id.is_empty() { row.remote_id.clone() } else { row.id.clone() }
+        out.push(SidebarThreadChoice {
+            id: row.id.clone(), host_thread_id: host_id, project_id: row.project_id.clone(),
+            title: row.title.clone(), remote_server_id: row.remote_server_id.clone(),
+            updated_at: row.updated_at.clone()
+        })
+    }
+    let i = 1u64
+    while i < out.len() {
+        let cur = out[i].clone()
+        let j = i
+        while j > 0 && cur.updated_at > out[j - 1].updated_at {
+            out[j] = out[j - 1].clone()
+            j -= 1
+        }
+        out[j] = cur
+        i += 1
+    }
+    out
+}
+
+pub struct SidebarChoicesCache {
+    pub last_revision: u64 = 0
+    pub last_server_id: Option<str> = .None
+    pub result_generation: u64 = 0
+    pub empty_generation: u64 = 1
+    pub cached: Vec<SidebarThreadChoice> = []
+}
+
+/// Returns identical generation ID when thread list revision is unchanged and
+/// a stable empty generation for unknown servers.
+pub fn SidebarChoicesCache.select(
+    mut c: SidebarChoicesCache, threads: Vec<SidebarThreadRow>,
+    server_id: Option<str>, list_revision: u64,
+) -> (Vec<SidebarThreadChoice>, u64) {
+    if c.last_revision == list_revision && c.last_server_id == server_id && c.result_generation > 0 {
+        return (c.cached.clone(), c.result_generation)
+    }
+    let rows = sidebar_thread_choices(threads, server_id)
+    if rows.is_empty() {
+        c.last_revision = list_revision
+        c.last_server_id = server_id.clone()
+        c.cached = []
+        c.result_generation = c.empty_generation
+        return ([], c.empty_generation)
+    }
+    c.last_revision = list_revision
+    c.last_server_id = server_id.clone()
+    c.cached = rows.clone()
+    c.result_generation += 1
+    if c.result_generation == c.empty_generation { c.result_generation += 1 }
+    (rows, c.result_generation)
+}
+
+/// Relative compact duration formatting (`4m`, `1h`, `2d`) for header rows.
+pub fn sidebar_relative_age(elapsed_secs: u64) -> str {
+    if elapsed_secs < 60 { return "now" }
+    if elapsed_secs < 3600 { return "${elapsed_secs / 60}m" }
+    if elapsed_secs < 86400 { return "${elapsed_secs / 3600}h" }
+    "${elapsed_secs / 86400}d"
+}
+
+pub struct ChatSidebarHeaderState {
+    pub menu_open: bool = false
+    pub disabled: bool = false
+    pub query: str = ""
+    pub focused_item: str = ""
+    pub opened_thread_id: str = ""
+    pub opened_standalone: bool = false
+    pub new_chat_count: u64 = 0
+}
+
+pub fn ChatSidebarHeaderState.open_menu(mut s: ChatSidebarHeaderState) {
+    if s.disabled { return }
+    s.menu_open = true
+    s.query = ""
+    s.focused_item = ""
+}
+
+pub fn ChatSidebarHeaderState.close_menu(mut s: ChatSidebarHeaderState) {
+    s.menu_open = false
+    s.query = ""
+    s.focused_item = ""
+}
+
+pub fn ChatSidebarHeaderState.filtered(
+    s: ChatSidebarHeaderState, choices: Vec<SidebarThreadChoice>,
+) -> Vec<SidebarThreadChoice> {
+    let needle = std.text.lower(s.query.trim())
+    if needle.is_empty() { return choices.clone() }
+    let out: Vec<SidebarThreadChoice> = []
+    for row in choices {
+        if std.text.lower(row.title).contains(needle) { out.push(row.clone()) }
+    }
+    out
+}
+
+pub fn ChatSidebarHeaderState.status_text(
+    s: ChatSidebarHeaderState, choices: Vec<SidebarThreadChoice>,
+) -> str {
+    if !s.menu_open { return "" }
+    let matches = s.filtered(choices)
+    if matches.is_empty() && !s.query.trim().is_empty() { return "No results" }
+    ""
+}
+
+pub fn ChatSidebarHeaderState.press_arrow_down(
+    mut s: ChatSidebarHeaderState, choices: Vec<SidebarThreadChoice>,
+) {
+    if !s.menu_open { return }
+    let items: Vec<str> = ["new-chat"]
+    for row in s.filtered(choices) { items.push(row.id.clone()) }
+    if s.focused_item.is_empty() {
+        s.focused_item = items[0].clone()
+        return
+    }
+    for i in 0..items.len() {
+        if items[i] == s.focused_item {
+            let next = if i + 1 < items.len() { i + 1 } else { 0 }
+            s.focused_item = items[next].clone()
+            return
+        }
+    }
+    s.focused_item = items[0].clone()
+}
+
+pub fn ChatSidebarHeaderState.press_arrow_up(
+    mut s: ChatSidebarHeaderState, choices: Vec<SidebarThreadChoice>,
+) {
+    if !s.menu_open { return }
+    let items: Vec<str> = ["new-chat"]
+    for row in s.filtered(choices) { items.push(row.id.clone()) }
+    if s.focused_item.is_empty() {
+        s.focused_item = items[items.len() - 1].clone()
+        return
+    }
+    for i in 0..items.len() {
+        if items[i] == s.focused_item {
+            let prev = if i > 0 { i - 1 } else { items.len() - 1 }
+            s.focused_item = items[prev].clone()
+            return
+        }
+    }
+    s.focused_item = items[items.len() - 1].clone()
+}
+
+pub fn ChatSidebarHeaderState.press_enter(
+    mut s: ChatSidebarHeaderState, choices: Vec<SidebarThreadChoice>,
+) {
+    if !s.menu_open { return }
+    let trimmed = s.query.trim()
+    if trimmed.is_empty() {
+        s.new_chat_count += 1
+        s.close_menu()
+        return
+    }
+    let matches = s.filtered(choices)
+    if !matches.is_empty() {
+        s.select_thread(matches[0].id)
+    }
+}
+
+pub fn ChatSidebarHeaderState.select_thread(mut s: ChatSidebarHeaderState, thread_id: str) {
+    s.opened_thread_id = thread_id.clone()
+    s.opened_standalone = true
+    s.close_menu()
+}
+
+pub fn ChatSidebarHeaderState.click_new_chat(mut s: ChatSidebarHeaderState) {
+    if s.disabled { return }
+    s.new_chat_count += 1
+}
+
+/// First-message draft launch forwarding (`ChatSidebarDraft.tsx`).
+pub struct SidebarDraftLaunchPlan {
+    pub project_id: str = ""
+    pub prompt: str = ""
+    pub forwarded_context: str = ""
+    pub preserve_active_group: bool = false
+    pub capture_invoked: bool = false
+}
+
+pub struct SidebarDraftLaunchInput {
+    pub project_id: str = ""
+    pub prompt: str = ""
+    pub existing_context: str = ""
+}
+
+pub fn sidebar_plan_draft_launch(input: SidebarDraftLaunchInput) -> SidebarDraftLaunchPlan {
+    SidebarDraftLaunchPlan {
+        project_id: input.project_id.clone()
+        prompt: input.prompt.clone()
+        forwarded_context: input.existing_context.clone()
+        preserve_active_group: false
+        capture_invoked: false
+    }
+}

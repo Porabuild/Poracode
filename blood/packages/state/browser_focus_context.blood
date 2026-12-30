@@ -1,0 +1,188 @@
+/// Portable browser extension side-panel focus capture, metadata sanitization,
+/// and serialized open-thread worker lifecycle (`browserFocusContext.ts`).
+namespace state
+
+pub const BROWSER_FOCUS_TITLE_MAX_CHARS: u64 = 300
+pub const BROWSER_FOCUS_URL_MAX_LENGTH: u64 = 2048
+
+priv fn is_title_space_or_strip(cp: u32) -> bool {
+    // C0 controls, DEL, C1 controls (0x80..0x9F), line/paragraph sep (0x2028/0x2029),
+    // and bidi control characters (LRM/RLM 0x200E..0x200F, 0x202A..0x202E, 0x2066..0x2069).
+    cp < 32u32 || cp == 127u32 || (cp >= 0x80u32 && cp <= 0x9Fu32)
+        || cp == 0x2028u32 || cp == 0x2029u32
+        || cp == 0x200Eu32 || cp == 0x200Fu32
+        || (cp >= 0x202Au32 && cp <= 0x202Eu32)
+        || (cp >= 0x2066u32 && cp <= 0x2069u32)
+}
+
+/// Replaces control, C1, line/paragraph separator, and bidi characters with
+/// bounded spaces and caps at 300 characters.
+pub fn sanitize_browser_tab_title(raw: str) -> str {
+    let out = ""
+    let count = 0u64
+    let prev_space = false
+    for cp in raw.chars() {
+        if count >= BROWSER_FOCUS_TITLE_MAX_CHARS { break }
+        if is_title_space_or_strip(cp) || cp == 32u32 {
+            if !prev_space && count > 0 {
+                out.push(" ")
+                count += 1
+                prev_space = true
+            }
+        } else {
+            out.push_char(cp)
+            count += 1
+            prev_space = false
+        }
+    }
+    out.trim().clone()
+}
+
+/// Keeps only `origin + path` of http/https URLs, stripping credentials, query,
+/// and fragment; falls back to `origin` when `origin + path` exceeds limit.
+pub fn sanitize_browser_tab_url(raw: str, max_len: u64 = BROWSER_FOCUS_URL_MAX_LENGTH) -> Option<str> {
+    let scheme_end = if raw.starts_with("https://") { 8u64 }
+        else if raw.starts_with("http://") { 7u64 }
+        else { return .None }
+    let rest = raw[scheme_end..raw.len()].clone()
+    let cut = rest.len()
+    if (try rest.find("?")) is .Ok(q) { if q < cut { cut = q } }
+    if (try rest.find("#")) is .Ok(h) { if h < cut { cut = h } }
+    let no_qf = rest[0..cut].clone()
+    let path_start = if (try no_qf.find("/")) is .Ok(sl) { sl } else { no_qf.len() }
+    let authority = no_qf[0..path_start].clone()
+    let host = if (try authority.find("@")) is .Ok(at) {
+        authority[at + 1..authority.len()].clone()
+    } else { authority }
+    if host.is_empty() { return .None }
+    let scheme = raw[0..scheme_end].clone()
+    let origin = "$scheme$host"
+    if origin.len() > max_len { return .None }
+    let path = if path_start < no_qf.len() { no_qf[path_start..no_qf.len()].clone() } else { "/" }
+    let full = "$origin$path"
+    if full.len() <= max_len { .Some(full) } else { .Some(origin) }
+}
+
+pub struct BrowserTabSnapshot {
+    pub id: i64 = -1
+    pub window_id: u64 = 0
+    pub active: bool = false
+    pub title: str = ""
+    pub url: str = ""
+}
+
+pub struct BrowserActiveTabFocus {
+    pub tab_id: u64 = 0
+    pub title: str = ""
+    pub url: Option<str> = .None
+}
+
+pub struct BrowserFocusResult {
+    pub has_browser_focus: bool = true
+    pub active_tab: Option<BrowserActiveTabFocus> = .None
+    pub queried_window_id: Option<u64> = .None
+    pub used_last_focused_window: bool = false
+}
+
+pub struct SidebarWorkerMessage {
+    pub cmd: str = ""
+    pub thread_id: str = ""
+    pub title: str = ""
+    pub tab_id: Option<u64> = .None
+    pub window_id: u64 = 0
+}
+
+pub struct BrowserFocusEnv {
+    pub api_available: bool = true
+    pub tabs_api_available: bool = true
+    pub browser_rejects: bool = false
+    pub browser_hangs: bool = false
+    pub worker_available: bool = false
+    pub worker_hangs: bool = false
+    pub worker_rejects: bool = false
+    pub sidebar_window_id: u64 = 1
+    pub tabs: Vec<BrowserTabSnapshot> = []
+}
+
+pub struct BrowserFocusController {
+    pub open_thread_id: str = ""
+    pub open_thread_title: str = ""
+    pub sent_messages: Vec<SidebarWorkerMessage> = []
+    pub clear_pending_count: u64 = 0
+}
+
+/// Captures the active tab of the sidebar's own window without blocking on
+/// missing APIs, browser rejections, or hung/failing worker messaging.
+pub fn BrowserFocusController.capture(
+    mut c: BrowserFocusController, env: BrowserFocusEnv,
+) -> BrowserFocusResult {
+    if !env.api_available || !env.tabs_api_available || env.browser_rejects || env.browser_hangs {
+        return BrowserFocusResult { has_browser_focus: true }
+    }
+    let found: Option<BrowserTabSnapshot> = .None
+    for tab in env.tabs {
+        if tab.active && tab.window_id == env.sidebar_window_id {
+            found = .Some(tab.clone())
+            break
+        }
+    }
+    let res = BrowserFocusResult {
+        has_browser_focus: true
+        queried_window_id: .Some(env.sidebar_window_id)
+        used_last_focused_window: false
+    }
+    let .Some(tab) = found else { return res }
+    if tab.id <= 0 { return res }
+    let tid = tab.id.to_u64()
+    let clean_title = sanitize_browser_tab_title(tab.title)
+    let clean_url = sanitize_browser_tab_url(tab.url)
+    res.active_tab = .Some(BrowserActiveTabFocus {
+        tab_id: tid, title: clean_title, url: clean_url
+    })
+    if env.worker_available && !env.worker_hangs && !env.worker_rejects {
+        c.sent_messages.push(SidebarWorkerMessage {
+            cmd: "setSidebarThreadFocus"
+            thread_id: c.open_thread_id.clone()
+            title: c.open_thread_title.clone()
+            tab_id: .Some(tid)
+            window_id: env.sidebar_window_id
+        })
+    }
+    res
+}
+
+/// Serializes open-thread transitions: switching threads clears the previous
+/// thread before publishing the next, renaming updates in place without clear.
+pub fn BrowserFocusController.set_open_thread(
+    mut c: BrowserFocusController, thread_id: str, title: str, window_id: u64,
+) {
+    if thread_id.is_empty() {
+        if !c.open_thread_id.is_empty() {
+            let prev = c.open_thread_id.clone()
+            c.open_thread_id = ""
+            c.open_thread_title = ""
+            c.sent_messages.push(SidebarWorkerMessage {
+                cmd: "clearSidebarOpenThread", thread_id: prev, window_id
+            })
+        }
+        return
+    }
+    if !c.open_thread_id.is_empty() && c.open_thread_id != thread_id {
+        let prev = c.open_thread_id.clone()
+        c.sent_messages.push(SidebarWorkerMessage {
+            cmd: "clearSidebarOpenThread", thread_id: prev, window_id
+        })
+    }
+    c.open_thread_id = thread_id.clone()
+    c.open_thread_title = title.clone()
+    c.sent_messages.push(SidebarWorkerMessage {
+        cmd: "setSidebarOpenThread", thread_id: thread_id.clone(), title: title.clone(), window_id
+    })
+}
+
+pub fn BrowserFocusController.clear_pending_focus(mut c: BrowserFocusController, window_id: u64) {
+    c.clear_pending_count += 1
+    c.sent_messages.push(SidebarWorkerMessage {
+        cmd: "clearSidebarPendingFocus", window_id
+    })
+}

@@ -19,6 +19,9 @@ pub struct Navigation {
     pub window_session: state.ThreadWindowSession = state.ThreadWindowSession {}
     pub diagnostics: state.SentryDiagnosticsState = state.SentryDiagnosticsState {}
     pub perf_diag: state.RendererPerfDiagnostics = state.RendererPerfDiagnostics {}
+    pub chat_header: state.ChatSidebarHeaderState = state.ChatSidebarHeaderState {}
+    pub browser_focus: state.BrowserFocusController = state.BrowserFocusController {}
+    pub sidebar_policy: state.SidebarTransportPolicy = state.SidebarTransportPolicy {}
 }
 
 pub fn sidebar_width(viewport: f32, expanded: bool) -> f32 {

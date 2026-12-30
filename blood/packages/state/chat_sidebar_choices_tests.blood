@@ -1,0 +1,190 @@
+namespace state
+
+priv fn sample_gui_row(id: str, server: Option<str> = .Some("local-app"), updated: str = "2026-10-07T00:00:00Z") -> SidebarThreadRow {
+    SidebarThreadRow {
+        id: id.clone(), project_id: "project", title: "GUI chat", presentation_mode: "gui",
+        remote_server_id: server.clone(), updated_at: updated.clone()
+    }
+}
+
+priv fn header_choices() -> Vec<SidebarThreadChoice> {
+    [
+        SidebarThreadChoice { id: "a", host_thread_id: "a", project_id: "repo-a", title: "Browser research", remote_server_id: .Some("host"), updated_at: "2026-10-07T15:00:00Z" },
+        SidebarThreadChoice { id: "b", host_thread_id: "b", project_id: "home", title: "Home chat", remote_server_id: .Some("host"), updated_at: "2026-10-07T14:00:00Z" },
+    ]
+}
+
+// --- sidebarChoices.test.ts (7/7) ---
+
+test "excludes terminal, legacy presentation, and archived rows without changing the host catalog" {
+    let legacy = sample_gui_row("legacy"); legacy.presentation_mode = ""
+    let gui = sample_gui_row("gui")
+    let term = sample_gui_row("terminal"); term.presentation_mode = "terminal"
+    let arch = sample_gui_row("archived"); arch.archived = true
+    let arch_t = sample_gui_row("archived-time"); arch_t.archived_at = "2026-10-07T00:00:00Z"
+    let rows: Vec<SidebarThreadRow> = [legacy, gui, term, arch, arch_t]
+    let out = sidebar_thread_choices(rows, .Some("local-app"))
+    assert (out.len() == 1 && out[0].id == "gui" && rows.len() == 5)
+}
+
+test "removes a chat if its server changes it to terminal presentation" {
+    let prev: Vec<SidebarThreadRow> = [sample_gui_row("gui")]
+    assert (sidebar_thread_choices(prev, .Some("local-app")).len() == 1)
+    let changed = sample_gui_row("gui"); changed.presentation_mode = "terminal"
+    assert (sidebar_thread_choices([changed], .Some("local-app")).is_empty())
+    assert (sidebar_thread_choices(prev, .Some("local-app")).len() == 1)
+}
+
+test "orders chats by recent activity and carries the timestamp without reordering host rows" {
+    let rows: Vec<SidebarThreadRow> = [sample_gui_row("gui"), sample_gui_row("recent", .Some("local-app"), "2026-10-07T01:00:00Z")]
+    let out = sidebar_thread_choices(rows, .Some("local-app"))
+    assert (out.len() == 2 && out[0].id == "recent" && out[1].id == "gui")
+    assert (out[0].updated_at == "2026-10-07T01:00:00Z" && rows[0].id == "gui")
+}
+
+test "returns only the requested server's chats, each server in its own recency order" {
+    let rows: Vec<SidebarThreadRow> = [
+        sample_gui_row("gui"),
+        sample_gui_row("other-old", .Some("other"), "2026-10-06T00:00:00Z"),
+        sample_gui_row("other-new", .Some("other"), "2026-10-08T00:00:00Z"),
+        sample_gui_row("local-new", .Some("local-app"), "2026-10-07T02:00:00Z"),
+    ]
+    let local = sidebar_thread_choices(rows, .Some("local-app"))
+    let other = sidebar_thread_choices(rows, .Some("other"))
+    assert (local.len() == 2 && local[0].id == "local-new" && local[1].id == "gui")
+    assert (other.len() == 2 && other[0].id == "other-new" && other[1].id == "other-old")
+}
+
+test "keys host-local chats under an undefined server and returns a stable empty list for unknown servers" {
+    let rows: Vec<SidebarThreadRow> = [sample_gui_row("gui"), sample_gui_row("host-local", .None)]
+    let local = sidebar_thread_choices(rows, .None)
+    assert (local.len() == 1 && local[0].id == "host-local")
+    let cache = SidebarChoicesCache {}
+    let (m1, g1) = cache.select(rows, .Some("missing"), 1)
+    let (m2, g2) = cache.select([], .Some("missing"), 2)
+    assert (m1.is_empty() && m2.is_empty() && g1 == g2)
+}
+
+test "returns the same array while the thread list is unchanged and a new one when it is replaced" {
+    let rows: Vec<SidebarThreadRow> = [sample_gui_row("gui")]
+    let cache = SidebarChoicesCache {}
+    let (r1, g1) = cache.select(rows, .Some("local-app"), 1)
+    let (r2, g2) = cache.select(rows, .Some("local-app"), 1)
+    let (r3, g3) = cache.select(rows, .Some("local-app"), 2)
+    assert (g1 == g2 && g3 != g1 && r1.len() == 1 && r2.len() == 1 && r3.len() == 1)
+}
+
+test "exposes remoteId as hostThreadId when projected and falls back to id otherwise" {
+    let proj = sample_gui_row("remote:local-app:thread:host-123")
+    proj.remote_id = "host-123"
+    let plain = sample_gui_row("gui")
+    let out = sidebar_thread_choices([proj, plain], .Some("local-app"))
+    assert (out.len() == 2)
+    let found_proj = false
+    let found_plain = false
+    for r in out {
+        if r.id == "remote:local-app:thread:host-123" { assert (r.host_thread_id == "host-123"); found_proj = true }
+        if r.id == "gui" { assert (r.host_thread_id == "gui"); found_plain = true }
+    }
+    assert (found_proj && found_plain)
+}
+
+// --- ChatSidebarHeader.test.tsx (6/6) ---
+
+test "opens a flat chat list from the centered title and selects only in this client" {
+    let h = ChatSidebarHeaderState {}
+    let list = header_choices()
+    assert (h.status_text(list).is_empty())
+    h.open_menu()
+    assert (h.menu_open && h.filtered(list).len() == 2)
+    h.select_thread("b")
+    assert (h.opened_thread_id == "b" && h.opened_standalone && !h.menu_open)
+}
+
+test "filters titles without changing selection, shows relative time, and clears search on reopen" {
+    let h = ChatSidebarHeaderState {}
+    let list = header_choices()
+    assert (sidebar_relative_age(240) == "4m" && sidebar_relative_age(3600) == "1h")
+    h.open_menu()
+    h.query = "  HOME "
+    let m1 = h.filtered(list)
+    assert (m1.len() == 1 && m1[0].id == "b" && h.opened_thread_id.is_empty())
+    h.query = "missing"
+    assert (h.status_text(list) == "No results")
+    h.query = "home"
+    h.select_thread("b")
+    assert (h.opened_thread_id == "b" && h.opened_standalone)
+    h.open_menu()
+    assert (h.query.is_empty() && h.filtered(list).len() == 2)
+}
+
+test "drives the list from search: arrows enter the menu and Enter opens the first match" {
+    let h = ChatSidebarHeaderState {}
+    let list = header_choices()
+    h.open_menu()
+    h.press_arrow_down(list)
+    assert (h.focused_item == "new-chat")
+    h.press_arrow_down(list)
+    assert (h.focused_item == "a")
+    h.focused_item = ""
+    h.press_arrow_up(list)
+    assert (h.focused_item == "b")
+    h.query = "home"
+    h.press_enter(list)
+    assert (h.opened_thread_id == "b" && h.opened_standalone && h.new_chat_count == 0 && !h.menu_open)
+}
+
+test "runs New chat on Enter with an empty search" {
+    let h = ChatSidebarHeaderState {}
+    h.open_menu()
+    h.press_enter(header_choices())
+    assert (h.new_chat_count == 1 && h.opened_thread_id.is_empty())
+}
+
+test "disables both header controls while no host project is available" {
+    let h = ChatSidebarHeaderState { disabled: true }
+    h.open_menu()
+    h.click_new_chat()
+    assert (!h.menu_open && h.new_chat_count == 0)
+}
+
+test "starts a fresh composer with the plus button" {
+    let h = ChatSidebarHeaderState {}
+    h.click_new_chat()
+    assert (h.new_chat_count == 1 && h.opened_thread_id.is_empty())
+}
+
+// --- ChatSidebarDraft.test.tsx (2/2) ---
+
+test "forwards the captured first-message context without recapturing it" {
+    let plan = sidebar_plan_draft_launch(SidebarDraftLaunchInput {
+        project_id: "home", prompt: "what is this page?",
+        existing_context: "{\"browserFocus\":{\"activeTab\":{\"tabId\":4,\"title\":\"Page\"}}}"
+    })
+    assert (!plan.capture_invoked && !plan.preserve_active_group)
+    assert (plan.project_id == "home" && plan.forwarded_context.contains("\"tabId\":4"))
+}
+
+test "launches unchanged without a context source" {
+    let plan = sidebar_plan_draft_launch(SidebarDraftLaunchInput {
+        project_id: "home", prompt: "what is this page?", existing_context: ""
+    })
+    assert (!plan.capture_invoked && !plan.preserve_active_group && plan.forwarded_context.is_empty())
+}
+
+// --- ChatSidebarView.test.tsx (1/1) ---
+
+test "publishes raw hostThreadId and live title, clears on New Chat, and cleans up on unmount" {
+    let c = BrowserFocusController {}
+    c.set_open_thread("host-1", "Headphones search", 2)
+    assert (c.open_thread_id == "host-1" && c.open_thread_title == "Headphones search")
+    c.set_open_thread("host-1", "Renamed task", 2)
+    assert (c.open_thread_title == "Renamed task" && c.sent_messages.len() == 2)
+    c.clear_pending_focus(2)
+    assert (c.clear_pending_count == 1)
+    c.set_open_thread("", "", 2)
+    assert (c.open_thread_id.is_empty())
+    // Unmount clears pending focus cleanly.
+    c.clear_pending_focus(2)
+    assert (c.clear_pending_count == 2)
+}

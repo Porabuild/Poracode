@@ -38164,5 +38164,277 @@
       "packages/state/mcp_and_plugin_procedures_tests.blood#procedure uninstallAgentHookPlugin uninstalls hook plugin and drops stale epoch jobs"
     ],
     "suites": {}
+  },
+  "lane-a-composer-undo-history": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/composer_undo_and_mentions.blood",
+      "packages/ui_app/composer_drafts_ops.blood"
+    ],
+    "checks": [
+      "packages/state/composer_undo_and_mentions_tests.blood#undoes and redoes recorded steps in order",
+      "packages/state/composer_undo_and_mentions_tests.blood#drops the redo steps when a new edit follows an undo",
+      "packages/state/composer_undo_and_mentions_tests.blood#merges consecutive edits of the same group into one step",
+      "packages/state/composer_undo_and_mentions_tests.blood#starts a new step after a pause of one second",
+      "packages/state/composer_undo_and_mentions_tests.blood#never merges edits recorded without a group",
+      "packages/state/composer_undo_and_mentions_tests.blood#does not merge an edit into the step before an undo",
+      "packages/state/composer_undo_and_mentions_tests.blood#keeps at most 100 undo steps and drops the oldest",
+      "packages/state/composer_undo_and_mentions_tests.blood#replaces the current state without adding a step or dropping redo",
+      "packages/state/composer_undo_and_mentions_tests.blood#starts a new step after the current state is replaced",
+      "packages/state/composer_undo_and_mentions_tests.blood#forgets every step on reset",
+      "packages/ui_app/composer_undo_and_mentions_ui_tests.blood#composer drafts ops live-wires undo history and mention serialization"
+    ],
+    "suites": {
+      "src/renderer/components/composer/undoHistory.test.ts": {
+        "digest": "9027959db0a70852c628f2a9719c1a847f51e0b89674048f6b53aecc393be1c3",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+      }
+    }
+  },
+  "lane-a-composer-serialize-mentions": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/composer_undo_and_mentions.blood",
+      "packages/ui_app/composer_drafts_ops.blood"
+    ],
+    "checks": [
+      "packages/state/composer_undo_and_mentions_tests.blood#serializes plain text",
+      "packages/state/composer_undo_and_mentions_tests.blood#promotes inline @path tokens into file segments",
+      "packages/state/composer_undo_and_mentions_tests.blood#treats end-of-input @path tokens as complete mentions",
+      "packages/state/composer_undo_and_mentions_tests.blood#does not treat email addresses as file mentions",
+      "packages/state/composer_undo_and_mentions_tests.blood#does not treat scoped package names as file mentions",
+      "packages/state/composer_undo_and_mentions_tests.blood#trims whitespace",
+      "packages/state/composer_undo_and_mentions_tests.blood#serializes mention chips as @path",
+      "packages/state/composer_undo_and_mentions_tests.blood#serializes an MCP mention chip as an mcp segment that flattens to @name",
+      "packages/state/composer_undo_and_mentions_tests.blood#serializes a thread mention chip as a thread segment that flattens to @title",
+      "packages/state/composer_undo_and_mentions_tests.blood#keeps a thread mention chip when its title is empty",
+      "packages/state/composer_undo_and_mentions_tests.blood#serializes BR as newline",
+      "packages/state/composer_undo_and_mentions_tests.blood#serializes nested DIVs (contentEditable newlines) as newlines",
+      "packages/state/composer_undo_and_mentions_tests.blood#handles multiple chips interspersed with text",
+      "packages/state/composer_undo_and_mentions_tests.blood#handles empty container",
+      "packages/state/composer_undo_and_mentions_tests.blood#handles chip-only content",
+      "packages/state/composer_undo_and_mentions_tests.blood#keeps a goal chip serialized as a slash command with its target icon",
+      "packages/state/composer_undo_and_mentions_tests.blood#preserves skill metadata and uses the provider invocation when flattened",
+      "packages/state/composer_undo_and_mentions_tests.blood#preserves plugin ownership on a plugin-backed core skill",
+      "packages/state/composer_undo_and_mentions_tests.blood#preserves multiple diff comments and flattens them for the agent",
+      "packages/state/composer_undo_and_mentions_tests.blood#displays a short skill name while serializing the ACP-native command id",
+      "packages/state/composer_undo_and_mentions_tests.blood#excludes attachment segments from serialization",
+      "packages/state/composer_undo_and_mentions_tests.blood#preserves visible structured tokens without duplicating their flattened text",
+      "packages/state/composer_undo_and_mentions_tests.blood#drops removed visible tokens while retaining invisible attachments",
+      "packages/ui_app/composer_undo_and_mentions_ui_tests.blood#composer drafts ops live-wires undo history and mention serialization"
+    ],
+    "suites": {
+      "src/renderer/components/composer/serializeMentions.test.ts": {
+        "digest": "60c87cf5feeeddca59b0452d1ec1469f7d141aeef6b427a4d0ddb6e283f8c40f",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
+      }
+    }
+  },
+  "lane-d-sidebar-choices-ui-complete": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/chat_sidebar_choices.blood",
+      "packages/state/browser_focus_context.blood",
+      "packages/ui_app/sidebar.blood",
+      "packages/ui_app/navigation.blood"
+    ],
+    "checks": [
+      "packages/state/chat_sidebar_choices_tests.blood#excludes terminal, legacy presentation, and archived rows without changing the host catalog",
+      "packages/state/chat_sidebar_choices_tests.blood#removes a chat if its server changes it to terminal presentation",
+      "packages/state/chat_sidebar_choices_tests.blood#orders chats by recent activity and carries the timestamp without reordering host rows",
+      "packages/state/chat_sidebar_choices_tests.blood#returns only the requested server's chats, each server in its own recency order",
+      "packages/state/chat_sidebar_choices_tests.blood#keys host-local chats under an undefined server and returns a stable empty list for unknown servers",
+      "packages/state/chat_sidebar_choices_tests.blood#returns the same array while the thread list is unchanged and a new one when it is replaced",
+      "packages/state/chat_sidebar_choices_tests.blood#exposes remoteId as hostThreadId when projected and falls back to id otherwise",
+      "packages/state/chat_sidebar_choices_tests.blood#opens a flat chat list from the centered title and selects only in this client",
+      "packages/state/chat_sidebar_choices_tests.blood#filters titles without changing selection, shows relative time, and clears search on reopen",
+      "packages/state/chat_sidebar_choices_tests.blood#drives the list from search: arrows enter the menu and Enter opens the first match",
+      "packages/state/chat_sidebar_choices_tests.blood#runs New chat on Enter with an empty search",
+      "packages/state/chat_sidebar_choices_tests.blood#disables both header controls while no host project is available",
+      "packages/state/chat_sidebar_choices_tests.blood#starts a fresh composer with the plus button",
+      "packages/state/chat_sidebar_choices_tests.blood#forwards the captured first-message context without recapturing it",
+      "packages/state/chat_sidebar_choices_tests.blood#launches unchanged without a context source",
+      "packages/state/chat_sidebar_choices_tests.blood#publishes raw hostThreadId and live title, clears on New Chat, and cleans up on unmount"
+    ],
+    "suites": {
+      "src/renderer/sidebar/sidebarChoices.test.ts": {
+        "cases": [1, 2, 3, 4, 5, 6, 7],
+        "digest": "4564aa7ce6203f785de975c0ec5243e14773d9a412dbf5433cccae417b195012"
+      },
+      "src/renderer/sidebar/ChatSidebarHeader.test.tsx": {
+        "cases": [1, 2, 3, 4, 5, 6],
+        "digest": "b01903a02cdc077054ea350706d37ff1c4769b5ea87fd80473bac5aec5a284c8"
+      },
+      "src/renderer/sidebar/ChatSidebarDraft.test.tsx": {
+        "cases": [1, 2],
+        "digest": "9140a8b6addb3d75b84c264314cd49a9d29608429ecf5125055b8ad33899023d"
+      },
+      "src/renderer/sidebar/ChatSidebarView.test.tsx": {
+        "cases": [1],
+        "digest": "7f965fa54ba021eae426286b137472aa71f1ce1a2fe4a54487d8d20e7a7efdb9"
+      }
+    }
+  },
+  "lane-d-sidebar-browser-focus-complete": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/browser_focus_context.blood",
+      "packages/ui_app/sidebar.blood",
+      "packages/ui_app/navigation.blood"
+    ],
+    "checks": [
+      "packages/state/browser_focus_context_tests.blood#reads the active tab of the sidebar's own window, not another focused window",
+      "packages/state/browser_focus_context_tests.blood#captures at call time, so each send sees the tab active then",
+      "packages/state/browser_focus_context_tests.blood#bounds and sanitizes page metadata before it leaves the browser",
+      "packages/state/browser_focus_context_tests.blood#keeps only the origin and path of a URL with secrets or tokens",
+      "packages/state/browser_focus_context_tests.blood#keeps a path at the limit and falls back to its origin when it overflows",
+      "packages/state/browser_focus_context_tests.blood#strips C1, line/paragraph separator and bidi characters from titles",
+      "packages/state/browser_focus_context_tests.blood#omits non-web URLs and unusable tab ids but still reports browser focus",
+      "packages/state/browser_focus_context_tests.blood#reports focus without a tab when the browser rejects",
+      "packages/state/browser_focus_context_tests.blood#never blocks a send longer than the timeout when the worker or browser hangs",
+      "packages/state/browser_focus_context_tests.blood#still reports browser focus when the extension API is missing entirely",
+      "packages/state/browser_focus_context_tests.blood#syncs open thread lifecycle, live title, and submit-time tab focus to the worker",
+      "packages/state/browser_focus_context_tests.blood#never lets a hung or rejecting worker sendMessage block focus capture",
+      "packages/state/browser_focus_context_tests.blood#serializes open-thread transitions across async getCurrent and clears pending draft focus"
+    ],
+    "suites": {
+      "src/renderer/sidebar/browserFocusContext.test.ts": {
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
+        "digest": "fd42f7ea90111f75870cad6144a7f2b66dce1213f2a0823fa2255e828ba30b94"
+      }
+    }
+  },
+  "lane-d-sidebar-transport-policy-complete": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/sidebar_transport_policy.blood",
+      "packages/ui_app/sidebar.blood"
+    ],
+    "checks": [
+      "packages/state/sidebar_transport_policy_tests.blood#re-reads an empty startup cache until the host publishes a verdict, then stops",
+      "packages/state/sidebar_transport_policy_tests.blood#does not poll a ready host or let an unmounted client's late reply start another read",
+      "packages/state/sidebar_transport_policy_tests.blood#connects once, after saved servers hydrate, however often it is started",
+      "packages/state/sidebar_transport_policy_tests.blood#starts at once when the store already hydrated, and still connects if hydration fails",
+      "packages/state/sidebar_transport_policy_tests.blood#reports known issues as themselves and anything else as a connection failure",
+      "packages/state/sidebar_transport_policy_tests.blood#reports an old host distinctly and keeps waiting without attempting to pair",
+      "packages/state/sidebar_transport_policy_tests.blood#asks to take the connection back from another browser only when the user does",
+      "packages/state/sidebar_transport_policy_tests.blood#waits for the local app, pairs without a screen, then stops issuing credentials while online",
+      "packages/state/sidebar_transport_policy_tests.blood#retries a failed pairing and reconnects after the host goes away",
+      "packages/state/sidebar_transport_policy_tests.blood#clears a transient pairing error after recovery and an ordinary app shutdown",
+      "packages/state/sidebar_transport_policy_tests.blood#reports a different remote protocol distinctly and retries it rarely",
+      "packages/state/sidebar_transport_policy_tests.blood#does not trust an online flag after worker proof is lost",
+      "packages/state/sidebar_transport_policy_tests.blood#does not pair from a late worker response after the sidebar closes",
+      "packages/state/sidebar_transport_policy_tests.blood#mount, resume, explicit retry, autonomous refresh and event reconnect never send restored or retired credentials",
+      "packages/state/sidebar_transport_policy_tests.blood#hydrates actual encrypted pre-upgrade vault records without dispatching saved access or refresh to a hostile peer",
+      "packages/state/sidebar_transport_policy_tests.blood#admits only the current endpoint's fresh pairing and checks a read-only descriptor per dispatch",
+      "packages/state/sidebar_transport_policy_tests.blood#denies cached clients, refresh and unspent event tickets after loss, and permanently retires old clients after reproof",
+      "packages/state/sidebar_transport_policy_tests.blood#rechecks proof after a 401 so a disconnected peer never receives the refresh grant",
+      "packages/state/sidebar_transport_policy_tests.blood#rotates only this grant's refresh token and admits the resulting new bearer",
+      "packages/state/sidebar_transport_policy_tests.blood#denies a ticket opening after worker authority changes",
+      "packages/state/sidebar_transport_policy_tests.blood#fences a pending proof result against retirement"
+    ],
+    "suites": {
+      "src/renderer/sidebar/agentReadiness.test.ts": {
+        "cases": [1, 2],
+        "digest": "54f230af73c657ff5907d04c2fd16ae9fa42dc2bc1f52ac6f014251865543e2d"
+      },
+      "src/renderer/sidebar/sidebarConnection.test.ts": {
+        "cases": [1, 2, 3],
+        "digest": "64b29a270f481424e66f7ef3b757dcadbbb305c10faeecc9f2a3909ad536fe39"
+      },
+      "src/renderer/sidebar/autoConnect.test.ts": {
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8],
+        "digest": "5bd724b71f9e3001e8813e9151de8919bca345f07ea6202b669bdb396d7c6d3f"
+      },
+      "src/renderer/sidebar/savedReconnect.test.ts": {
+        "cases": [1],
+        "digest": "6bb82230ce00546fe3c540f80f833fa5463c5b0d66d9fad515b042d00cbb04b4"
+      },
+      "src/renderer/sidebar/transportPolicy.test.ts": {
+        "cases": [1, 2, 3, 4, 5, 6, 7],
+        "digest": "9272ee20ef00c5e4b4af2d061391d97e4bc20f0b57a028f71c93141c0da6239f"
+      }
+    }
+  },
+  "settings-search-index": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/settings_search_index.blood",
+      "packages/state/settings_pages.blood"
+    ],
+    "checks": [
+      "packages/state/settings_search_and_privacy_tests.blood#settingsSearchIndex makes audio settings searchable in PWA clients",
+      "packages/state/settings_search_and_privacy_tests.blood#settingsSearchIndex uses unique anchors",
+      "packages/state/settings_search_and_privacy_tests.blood#settingsSearchIndex stays in sync with declared section anchors",
+      "packages/state/settings_search_and_privacy_tests.blood#settingsSearchIndex references only non-empty strings present in the source catalog",
+      "packages/state/settings_search_and_privacy_tests.blood#searchSettings finds Remote Access and local network controls on the host",
+      "packages/state/settings_search_and_privacy_tests.blood#searchSettings returns nothing for a blank query",
+      "packages/state/settings_search_and_privacy_tests.blood#searchSettings matches a setting title and shows no snippet",
+      "packages/state/settings_search_and_privacy_tests.blood#searchSettings matches description-only and surfaces the description snippet",
+      "packages/state/settings_search_and_privacy_tests.blood#searchSettings matches keywords and falls back to the title when there is no description",
+      "packages/state/settings_search_and_privacy_tests.blood#searchSettings is case-insensitive",
+      "packages/state/settings_search_and_privacy_tests.blood#searchSettings matches every query term across title, description, and keywords",
+      "packages/state/settings_search_and_privacy_tests.blood#searchSettings finds Computer Use options through plugin settings",
+      "packages/state/settings_search_and_privacy_tests.blood#searchSettings finds the Skills and MCP settings",
+      "packages/state/settings_search_and_privacy_tests.blood#searchSettings finds the privacy native crash dump choice",
+      "packages/state/settings_search_and_privacy_tests.blood#searchSettings hides dev-only settings unless dev mode is on",
+      "packages/state/settings_search_and_privacy_tests.blood#searchSettings finds normalized client and host-backed settings in remote sessions",
+      "packages/state/settings_search_and_privacy_tests.blood#searchSettings hides genuinely desktop-only OS and embedded-browser settings in remote sessions",
+      "packages/state/settings_search_and_privacy_tests.blood#searchSettings exposes Windows shell settings only when a Windows host is available",
+      "packages/state/settings_search_and_privacy_tests.blood#searchSettings truncates long description snippets",
+      "packages/state/settings_search_and_privacy_tests.blood#searchSettings finds quota display direction when searching remaining or decrease"
+    ],
+    "suites": {
+      "src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.test.ts": {
+        "digest": "19f88e379f1e9054902daaeeb350612b5f67a52ede9b5f5f4dbe978d1049b9f3",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+      }
+    }
+  },
+  "settings-privacy-policy": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/settings_privacy_about.blood",
+      "packages/ui_app/settings_content.blood"
+    ],
+    "checks": [
+      "packages/state/settings_search_and_privacy_tests.blood#PrivacySettings uses short page description and records consent decision on analytics toggle",
+      "packages/state/settings_search_and_privacy_tests.blood#PrivacySettings keeps native dumps off and disabled until ordinary crash reports are on",
+      "packages/state/settings_search_and_privacy_tests.blood#PrivacySettings clears raw dump consent when crash reports turn off and requires fresh opt-in",
+      "packages/state/settings_search_and_privacy_tests.blood#PrivacySettings rejects enabling native crash dumps while ordinary crash reports are off",
+      "packages/state/settings_search_and_privacy_tests.blood#PrivacySettings disables every switch when environment hard-off is active"
+    ],
+    "suites": {
+      "src/renderer/views/SettingsOverlay/parts/PrivacySettings.test.tsx": {
+        "digest": "f1bba537d5390186cca5908276bfbf081f17ed8f51cdc32d50ab8606771aabac",
+        "cases": [1, 2, 3, 4, 5]
+      }
+    }
+  },
+  "settings-about-update": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/settings_privacy_about.blood",
+      "packages/ui_app/settings_content.blood"
+    ],
+    "checks": [
+      "packages/state/settings_search_and_privacy_tests.blood#AboutSettings does not show a stuck 0 percent before the first download-progress event",
+      "packages/state/settings_search_and_privacy_tests.blood#AboutSettings shows rounded percent once a real total arrives",
+      "packages/state/settings_search_and_privacy_tests.blood#AboutSettings shows app details and links without the retired data import action"
+    ],
+    "suites": {
+      "src/renderer/views/SettingsOverlay/parts/AboutSettings.test.tsx": {
+        "digest": "cf89edad564370e1294bcfaabeb35e42bba30fad1cb6e5722eda6b950e557d5d",
+        "cases": [1, 2, 3]
+      }
+    }
   }
 }

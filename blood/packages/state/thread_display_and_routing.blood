@@ -72,6 +72,7 @@ pub const USER_MESSAGE_COLLAPSED_LINE_COUNT: f64 = 4.0
 pub const USER_MESSAGE_FALLBACK_LINE_HEIGHT_RATIO: f64 = 1.375
 pub const USER_MESSAGE_OVERFLOW_EPSILON_PX: f64 = 2.0
 
+@derive(Copy)
 pub struct UserMessageHeightNotifyInput {
     pub was_first_measure: bool = false
     pub overflow_changed: bool = false

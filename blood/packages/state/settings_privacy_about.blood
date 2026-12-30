@@ -1,0 +1,99 @@
+namespace state
+
+/// Privacy settings policy and switch state. Mirrors the consent invariants:
+/// - Turning analytics or crash reports on/off records `consent_decided = true`.
+/// - `native_crash_dumps` stays off and disabled while `crash_reports` is off.
+/// - Turning `crash_reports` off clears `native_crash_dumps` and requires fresh opt-in.
+/// - Environment hard-off (`hard_disabled`) disables every switch.
+@derive(Copy, Eq)
+pub struct PrivacySettingsState {
+    pub product_analytics: bool = false
+    pub crash_reports: bool = false
+    pub native_crash_dumps: bool = false
+    pub consent_decided: bool = false
+    pub hard_disabled: bool = false
+}
+
+pub fn PrivacySettingsState.set_setting(mut s: PrivacySettingsState, field: str, enabled: bool) -> bool {
+    if s.hard_disabled { return false }
+    match field {
+        "productAnalytics" => {
+            s.product_analytics = enabled
+            s.consent_decided = true
+            true
+        }
+        "crashReports" => {
+            s.crash_reports = enabled
+            if !enabled { s.native_crash_dumps = false }
+            s.consent_decided = true
+            true
+        }
+        "nativeCrashDumps" => {
+            if enabled && !s.crash_reports { return false }
+            s.native_crash_dumps = enabled
+            s.consent_decided = true
+            true
+        }
+        _ => false
+    }
+}
+
+pub fn PrivacySettingsState.analytics_disabled(s: PrivacySettingsState) -> bool {
+    s.hard_disabled
+}
+
+pub fn PrivacySettingsState.crash_reports_disabled(s: PrivacySettingsState) -> bool {
+    s.hard_disabled
+}
+
+pub fn PrivacySettingsState.native_dumps_disabled(s: PrivacySettingsState) -> bool {
+    s.hard_disabled || !s.crash_reports
+}
+
+pub fn PrivacySettingsState.page_description(catalog: Catalog) -> str {
+    catalog.text("Choose what the desktop app sends.").to_owned()
+}
+
+pub fn PrivacySettingsState.analytics_description(catalog: Catalog) -> str {
+    catalog.text("Send feature-use events and a random installation ID to PostHog.").to_owned()
+}
+
+pub fn PrivacySettingsState.native_dumps_description(s: PrivacySettingsState, catalog: Catalog) -> str {
+    if !s.crash_reports {
+        return catalog.text("Turn on crash reports to include native dumps.").to_owned()
+    }
+    catalog.text("Sends memory snapshots to Sentry that may contain sensitive data.").to_owned()
+}
+
+pub fn PrivacySettingsState.hard_disabled_notice(s: PrivacySettingsState, catalog: Catalog) -> Option<str> {
+    if !s.hard_disabled { return .None }
+    .Some(catalog.text("An environment variable on this machine keeps telemetry off.").to_owned())
+}
+
+/// About page version and update download progress projection.
+pub struct AboutUpdateView {
+    pub app_version: str = "1.0.0"
+    pub phase: str = "idle"
+    pub version: str = ""
+    pub download_percent: f64 = 0.0
+    pub has_total: bool = false
+}
+
+/// Rounded percentage once a real download total has arrived; `.None` before
+/// the first progress event so the bar stays indeterminate without a stuck 0%.
+pub fn AboutUpdateView.progress_percent(a: AboutUpdateView) -> Option<u64> {
+    if a.phase != "downloading" || !a.has_total { return .None }
+    let clamped = if a.download_percent < 0.0 { 0.0 }
+        else if a.download_percent > 100.0 { 100.0 }
+        else { a.download_percent }
+    .Some((clamped + 0.5).to_u64())
+}
+
+pub fn AboutUpdateView.progress_label(a: AboutUpdateView) -> str {
+    if a.progress_percent() is .Some(pct) { return "$pct%" }
+    ""
+}
+
+pub fn AboutUpdateView.visible_actions(catalog: Catalog) -> Vec<str> {
+    [catalog.text("Check for updates").to_owned(), catalog.text("Website").to_owned()]
+}

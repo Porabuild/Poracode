@@ -34,6 +34,13 @@ fn Model.open_chat(mut s: Model, at: u64) {
     })
     s.navigation.diagnostics.set_runtime_context(diag_ctx)
     s.navigation.perf_diag.set_phase("thread")
+    if s.surface == .ChatSidebar {
+        let title = ""
+        for row in s.connection.workspace.threads {
+            if row.id == s.connection.timeline.thread { title = row.title.clone(); break }
+        }
+        s.navigation.browser_focus.set_open_thread(s.connection.timeline.thread, title, 1)
+    }
     s.terminal_hub_sync_scope()
 }
 
@@ -85,6 +92,7 @@ pub fn Model.close_navigation(mut s: Model) {
     s.navigation.palette.close()
     s.navigation.file_search.reset()
     s.navigation.conversation_search.reset()
+    s.navigation.chat_header.close_menu()
     s.navigation.menu = .Closed
     s.navigation.expanded_overlay = false
     s.navigation.query = ""

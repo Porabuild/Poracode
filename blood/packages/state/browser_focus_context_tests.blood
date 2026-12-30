@@ -1,0 +1,158 @@
+namespace state
+
+// --- browserFocusContext.test.ts (13/13) ---
+
+test "reads the active tab of the sidebar's own window, not another focused window" {
+    let c = BrowserFocusController {}
+    let res = c.capture(BrowserFocusEnv {
+        sidebar_window_id: 2
+        tabs: [
+            BrowserTabSnapshot { id: 10, window_id: 1, active: true, title: "Other window", url: "https://other.test/" },
+            BrowserTabSnapshot { id: 20, window_id: 2, active: true, title: "Sidebar window", url: "https://mine.test/a" },
+            BrowserTabSnapshot { id: 21, window_id: 2, active: false, title: "Background", url: "https://bg.test/" },
+        ]
+    })
+    let .Some(tab) = res.active_tab else { assert (false); return }
+    assert (tab.tab_id == 20 && tab.title == "Sidebar window" && tab.url == .Some("https://mine.test/a"))
+    assert (res.queried_window_id == .Some(2u64) && !res.used_last_focused_window)
+}
+
+test "captures at call time, so each send sees the tab active then" {
+    let c = BrowserFocusController {}
+    let first = c.capture(BrowserFocusEnv {
+        sidebar_window_id: 3, tabs: [BrowserTabSnapshot { id: 1, window_id: 3, active: true, title: "First" }]
+    })
+    let second = c.capture(BrowserFocusEnv {
+        sidebar_window_id: 3
+        tabs: [
+            BrowserTabSnapshot { id: 1, window_id: 3, active: false, title: "First" },
+            BrowserTabSnapshot { id: 2, window_id: 3, active: true, title: "Second" },
+        ]
+    })
+    let .Some(t1) = first.active_tab else { assert (false); return }
+    let .Some(t2) = second.active_tab else { assert (false); return }
+    assert (t1.tab_id == 1 && t2.tab_id == 2)
+}
+
+test "bounds and sanitizes page metadata before it leaves the browser" {
+    let c = BrowserFocusController {}
+    let long_title = "Line\none\u{0007}${std.text.repeat("t", 400)}"
+    let long_url = "https://user:secret@site.test/path?token=${std.text.repeat("q", 3000)}#frag"
+    let res = c.capture(BrowserFocusEnv {
+        sidebar_window_id: 1
+        tabs: [BrowserTabSnapshot { id: 5, window_id: 1, active: true, title: long_title, url: long_url }]
+    })
+    let .Some(tab) = res.active_tab else { assert (false); return }
+    assert (!tab.title.contains("\n") && tab.title.len() == BROWSER_FOCUS_TITLE_MAX_CHARS)
+    assert (tab.url == .Some("https://site.test/path"))
+}
+
+test "keeps only the origin and path of a URL with secrets or tokens" {
+    let urls = [
+        "https://app.test/cb#access_token=ya29.secret&token_type=Bearer",
+        "https://bucket.test/o.pdf?X-Amz-Credential=AK&X-Amz-Signature=sig",
+        "https://user:pw@app.test/login?token=reset-code",
+    ]
+    for u in urls {
+        let .Some(clean) = sanitize_browser_tab_url(u) else { assert (false); return }
+        assert (!clean.contains("secret") && !clean.contains("sig") && !clean.contains("reset-code") && !clean.contains("pw") && !clean.contains("token"))
+    }
+}
+
+test "keeps a path at the limit and falls back to its origin when it overflows" {
+    let origin = "https://site.test"
+    let fill_len = BROWSER_FOCUS_URL_MAX_LENGTH - origin.len() - 1
+    let at_limit = "$origin/${std.text.repeat("x", fill_len)}"
+    assert (sanitize_browser_tab_url(at_limit) == .Some(at_limit.clone()))
+    let over = "${at_limit}x"
+    assert (sanitize_browser_tab_url(over) == .Some(origin))
+}
+
+test "strips C1, line/paragraph separator and bidi characters from titles" {
+    let clean = sanitize_browser_tab_title("a\u{0085}b\u{2028}c\u{2029}d\u{202e}e\u{2067}f\u{200f}g")
+    assert (clean == "a b c d e f g")
+}
+
+test "omits non-web URLs and unusable tab ids but still reports browser focus" {
+    let c = BrowserFocusController {}
+    for u in ["data:image/png;base64,AAAA", "file:///Users/me/Documents/tax.pdf"] {
+        let res = c.capture(BrowserFocusEnv {
+            sidebar_window_id: 1
+            tabs: [BrowserTabSnapshot { id: 6, window_id: 1, active: true, title: "Img", url: u.clone() }]
+        })
+        let .Some(tab) = res.active_tab else { assert (false); return }
+        assert (tab.tab_id == 6 && tab.title == "Img" && tab.url.is_none())
+    }
+    let bad_id = c.capture(BrowserFocusEnv {
+        sidebar_window_id: 1, tabs: [BrowserTabSnapshot { id: -1, window_id: 1, active: true, title: "x" }]
+    })
+    assert (bad_id.has_browser_focus && bad_id.active_tab.is_none())
+}
+
+test "reports focus without a tab when the browser rejects" {
+    let c = BrowserFocusController {}
+    let res = c.capture(BrowserFocusEnv { browser_rejects: true })
+    assert (res.has_browser_focus && res.active_tab.is_none())
+}
+
+test "never blocks a send longer than the timeout when the worker or browser hangs" {
+    let c = BrowserFocusController {}
+    let res = c.capture(BrowserFocusEnv { browser_hangs: true })
+    assert (res.has_browser_focus && res.active_tab.is_none())
+}
+
+test "still reports browser focus when the extension API is missing entirely" {
+    let c = BrowserFocusController {}
+    let missing_all = c.capture(BrowserFocusEnv { api_available: false })
+    let missing_tabs = c.capture(BrowserFocusEnv { api_available: true, tabs_api_available: false })
+    assert (missing_all.has_browser_focus && missing_all.active_tab.is_none())
+    assert (missing_tabs.has_browser_focus && missing_tabs.active_tab.is_none())
+}
+
+test "syncs open thread lifecycle, live title, and submit-time tab focus to the worker" {
+    let c = BrowserFocusController {}
+    let env = BrowserFocusEnv {
+        worker_available: true, sidebar_window_id: 2
+        tabs: [BrowserTabSnapshot { id: 55, window_id: 2, active: true, title: "Olimpus", url: "https://olimpusmusic.com/" }]
+    }
+    let _ = c.capture(env)
+    assert (c.sent_messages.len() == 1 && c.sent_messages[0].cmd == "setSidebarThreadFocus" && c.sent_messages[0].tab_id == .Some(55u64))
+
+    c.sent_messages.clear()
+    c.set_open_thread("t1", "Initial", 2)
+    assert (c.sent_messages.len() == 1 && c.sent_messages[0].cmd == "setSidebarOpenThread" && c.sent_messages[0].thread_id == "t1")
+
+    c.sent_messages.clear()
+    let _ = c.capture(env)
+    assert (c.sent_messages.len() == 1 && c.sent_messages[0].thread_id == "t1" && c.sent_messages[0].title == "Initial")
+
+    c.sent_messages.clear()
+    c.set_open_thread("t1", "Renamed", 2)
+    assert (c.sent_messages.len() == 1 && c.sent_messages[0].cmd == "setSidebarOpenThread" && c.sent_messages[0].title == "Renamed")
+
+    c.sent_messages.clear()
+    c.set_open_thread("", "", 2)
+    assert (c.sent_messages.len() == 1 && c.sent_messages[0].cmd == "clearSidebarOpenThread" && c.sent_messages[0].thread_id == "t1")
+}
+
+test "never lets a hung or rejecting worker sendMessage block focus capture" {
+    let c = BrowserFocusController {}
+    let tab = BrowserTabSnapshot { id: 55, window_id: 2, active: true, title: "Olimpus", url: "https://olimpusmusic.com/" }
+    let r1 = c.capture(BrowserFocusEnv { worker_available: true, worker_hangs: true, sidebar_window_id: 2, tabs: [tab.clone()] })
+    let r2 = c.capture(BrowserFocusEnv { worker_available: true, worker_rejects: true, sidebar_window_id: 2, tabs: [tab] })
+    assert (r1.active_tab.is_some() && r2.active_tab.is_some() && c.sent_messages.is_empty())
+}
+
+test "serializes open-thread transitions across async getCurrent and clears pending draft focus" {
+    let c = BrowserFocusController {}
+    c.set_open_thread("t1", "First", 2)
+    c.set_open_thread("t2", "Second", 2)
+    c.set_open_thread("", "", 2)
+    c.clear_pending_focus(2)
+    assert (c.sent_messages.len() == 5)
+    assert (c.sent_messages[0].cmd == "setSidebarOpenThread" && c.sent_messages[0].thread_id == "t1")
+    assert (c.sent_messages[1].cmd == "clearSidebarOpenThread" && c.sent_messages[1].thread_id == "t1")
+    assert (c.sent_messages[2].cmd == "setSidebarOpenThread" && c.sent_messages[2].thread_id == "t2")
+    assert (c.sent_messages[3].cmd == "clearSidebarOpenThread" && c.sent_messages[3].thread_id == "t2")
+    assert (c.sent_messages[4].cmd == "clearSidebarPendingFocus" && c.sent_messages[4].window_id == 2)
+}

@@ -163,6 +163,8 @@ pub fn settings_content(s:Model,mut v:ui.View<Msg>,width:f32) {
     if d.active=="memory" {memory_page_content(s,mut v,width);return}
     if d.active=="mcpServers" {server_page_content(s,mut v,width);return}
     if d.active=="plugins" {plugins_settings_status(s,mut v,t);return}
+    if d.active=="privacy" {privacy_settings_content(s,mut v,t);return}
+    if d.active=="about" {about_settings_content(s,mut v,t);return}
     if d.active=="profile" {profile_view(s,mut v,width);return}
     if d.active=="appearance" {appearance_content(s,mut v,width);return}
     if d.active=="threads" {thread_prefs_content(s,mut v,width);return}
@@ -267,6 +269,62 @@ priv fn plugins_settings_status(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
         }
         if mp.native_setup is .Some(setup) && !setup.config_path.is_empty() {
             hero.text(mut v,"mcp-config",setup.config_path,t,hero.Text {size:12.0,muted:true,width:.Fill})
+        }
+    }
+}
+
+priv fn privacy_row_msg(s:Model,field:str) -> Msg {
+    for i in 0..s.form.rows.len() {
+        if s.form.rows[i].field==field {
+            return .Options(.Commit {index:i,revision:s.form.revision,target:0})
+        }
+    }
+    .Options(.Cancel)
+}
+
+priv fn privacy_settings_content(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+    let local=std.json.Cursor.new(s.prefs.local)
+    let st=state.PrivacySettingsState {
+        product_analytics:local.bool_or("productAnalytics",false)??false
+        crash_reports:local.bool_or("crashReports",false)??false
+        native_crash_dumps:local.bool_or("nativeCrashDumps",false)??false
+        consent_decided:local.bool_or("consentDecided",false)??false
+        hard_disabled:false
+    }
+    let phone=compact(s.surface,v.width())
+    v.col("privacy",ui.Box {gap:8.0,w:.Fill}) {mut v=>
+        section_heading(s,mut v,"heading","Privacy")
+        hero.text(mut v,"desc",state.PrivacySettingsState.page_description(s.catalog),t,hero.Text {size:12.0,muted:true,width:.Fill})
+        if st.hard_disabled_notice(s.catalog) is .Some(notice) {
+            hero.text(mut v,"hard-off",notice,t,hero.Text {size:12.0,muted:true,width:.Fill})
+        }
+        scoped_setting_row(s,mut v,"analytics",s.catalog.text("Product analytics"),state.PrivacySettingsState.analytics_description(s.catalog),phone,false) {mut v=>
+            app_switch(s,mut v,"toggle",s.catalog.text("Product analytics"),st.product_analytics,t,hero.Choice {compact:true,disabled:st.analytics_disabled()},privacy_row_msg(s,"productAnalytics"))
+        }
+        scoped_setting_row(s,mut v,"crash-reports",s.catalog.text("Crash reports"),s.catalog.text("Send error reports to Sentry."),phone,false) {mut v=>
+            app_switch(s,mut v,"toggle",s.catalog.text("Crash reports"),st.crash_reports,t,hero.Choice {compact:true,disabled:st.crash_reports_disabled()},privacy_row_msg(s,"crashReports"))
+        }
+        scoped_setting_row(s,mut v,"native-dumps",s.catalog.text("Include native crash dumps"),st.native_dumps_description(s.catalog),phone,false) {mut v=>
+            app_switch(s,mut v,"toggle",s.catalog.text("Include native crash dumps"),st.native_crash_dumps,t,hero.Choice {compact:true,disabled:st.native_dumps_disabled()},privacy_row_msg(s,"nativeCrashDumps"))
+        }
+    }
+}
+
+priv fn about_settings_content(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+    let view=state.AboutUpdateView {}
+    let actions=state.AboutUpdateView.visible_actions(s.catalog)
+    v.col("about",ui.Box {gap:8.0,w:.Fill}) {mut v=>
+        section_heading(s,mut v,"heading","About")
+        hero.text(mut v,"version",view.app_version,t,hero.Text {size:13.0,width:.Fill})
+        let progress=view.progress_label()
+        if !progress.is_empty() {
+            hero.text(mut v,"progress",progress,t,hero.Text {size:12.0,muted:true})
+        }
+        v.row("actions",ui.Box {gap:8.0,align:.Center}) {mut v=>
+            for i in 0..actions.len() {
+                let msg:Msg=if i==1 {.Options(.Support)} else {.Options(.Cancel)}
+                app_button(s,mut v,"act-$i",actions[i],t,hero.Button {variant:.Secondary,size:.Sm},msg)
+            }
         }
     }
 }

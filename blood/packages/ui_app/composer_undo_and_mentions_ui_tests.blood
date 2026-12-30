@@ -1,0 +1,23 @@
+/// Live `ui_app.Model` wiring checks for composer undo/redo history and
+/// mention serialization/rebuilding mounted on `HandoffUi.drafts`.
+namespace ui_app
+
+test "composer drafts ops live-wires undo history and mention serialization" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    m.composer_undo_reset("")
+    m.composer_undo_record("he", .Some("insert"), 10)
+    m.composer_undo_record("hello", .Some("insert"), 200)
+    m.composer_undo_replace_current("hello|")
+    assert m.composer_undo_step() == .Some("")
+    assert m.composer_redo_step() == .Some("hello|")
+
+    let (segs, flat) = m.composer_serialize_nodes([
+        state.ComposerNode { kind: .Text, text: "Check " },
+        state.ComposerNode { kind: .FileChip, path: "src/app.ts" },
+    ])
+    assert segs.len() == 2 && flat == "Check @src/app.ts"
+
+    let rebuilt = m.composer_rebuild_edited_segments("Check @src/app.ts and @src/b.ts", segs)
+    assert rebuilt.len() == 4
+    assert m.composer_describe_slash_chip("goal", "", "").target_circles == 3
+}

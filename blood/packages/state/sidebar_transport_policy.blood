@@ -1,0 +1,332 @@
+/// Portable sidebar agent readiness polling, connection startup, auto-connect
+/// backoff, and worker-proof transport policy (`agentReadiness.ts`,
+/// `sidebarConnection.ts`, `autoConnect.ts`, `transportPolicy.ts`).
+namespace state
+
+pub const SIDEBAR_VERSION_MISMATCH: str = "versionMismatch"
+pub const SIDEBAR_AUTO_CONNECT_MS: u64 = 4000
+pub const SIDEBAR_VERSION_MISMATCH_RETRY_MS: u64 = 60000
+
+/// True while startup agent status caches for both native & WSL are empty.
+pub fn sidebar_agents_pending(windows_count: u64, wsl_count: u64) -> bool {
+    windows_count == 0 && wsl_count == 0
+}
+
+@derive(Copy, Eq)
+pub struct SidebarAgentReadinessState {
+    pub active: bool = false
+    pub refresh_calls: u64 = 0
+    pub include_agent_statuses: bool = false
+    pub elapsed_ms: u64 = 0
+    pub in_flight: bool = false
+}
+
+pub fn SidebarAgentReadinessState.start(
+    mut s: SidebarAgentReadinessState, windows_count: u64, wsl_count: u64,
+) -> bool {
+    if !sidebar_agents_pending(windows_count, wsl_count) { return false }
+    s.active = true
+    s.in_flight = true
+    s.refresh_calls += 1
+    s.include_agent_statuses = true
+    true
+}
+
+pub fn SidebarAgentReadinessState.on_reply_and_tick(
+    mut s: SidebarAgentReadinessState, delta_ms: u64, windows_count: u64, wsl_count: u64,
+) -> bool {
+    s.in_flight = false
+    if !s.active || !sidebar_agents_pending(windows_count, wsl_count) {
+        s.active = false
+        return false
+    }
+    s.elapsed_ms += delta_ms
+    if s.elapsed_ms < 1000 { return false }
+    s.elapsed_ms = 0
+    s.in_flight = true
+    s.refresh_calls += 1
+    s.include_agent_statuses = true
+    true
+}
+
+pub fn SidebarAgentReadinessState.stop(mut s: SidebarAgentReadinessState) {
+    s.active = false
+    s.in_flight = false
+}
+
+/// Sidebar connection hydration & status mapping (`sidebarConnection.ts`).
+pub struct SidebarConnectionState {
+    pub started: bool = false
+    pub hydrated: bool = false
+    pub checked: bool = false
+    pub issue: Option<str> = .None
+    pub rehydrate_calls: u64 = 0
+    pub install_calls: u64 = 0
+    pub stop_calls: u64 = 0
+    pub connect_all_calls: u64 = 0
+}
+
+pub fn SidebarConnectionState.start(mut s: SidebarConnectionState) {
+    if s.started { return }
+    s.started = true
+    if s.hydrated {
+        s.checked = true
+        s.install_calls += 1
+    } else {
+        s.rehydrate_calls += 1
+    }
+}
+
+pub fn SidebarConnectionState.finish_hydration(mut s: SidebarConnectionState, _failed: bool) {
+    if !s.started || s.checked { return }
+    s.hydrated = true
+    s.checked = true
+    s.install_calls += 1
+}
+
+pub fn SidebarConnectionState.report_status(mut s: SidebarConnectionState, raw_issue: Option<str>) {
+    let .Some(code) = raw_issue else {
+        s.issue = .None
+        return
+    }
+    if code == "inUseElsewhere" || code == SIDEBAR_VERSION_MISMATCH || code == "upgradeRequired" {
+        s.issue = .Some(code.clone())
+    } else {
+        s.issue = .Some("connection")
+    }
+}
+
+pub fn SidebarConnectionState.reset(mut s: SidebarConnectionState) {
+    if s.install_calls > s.stop_calls { s.stop_calls += 1 }
+    s.started = false
+    s.checked = false
+    s.issue = .None
+}
+
+/// Auto-connect polling loop (`autoConnect.ts`).
+pub struct SidebarBootstrapReply {
+    pub issue: str = ""
+    pub endpoint: str = ""
+    pub pairing_url: str = ""
+    pub absent: bool = false
+}
+
+pub struct SidebarAutoConnectState {
+    pub active: bool = false
+    pub online: bool = false
+    pub proven: bool = false
+    pub pending_bootstrap: bool = false
+    pub take_over_requested: bool = false
+    pub last_take_over_sent: bool = false
+    pub status_issue: Option<str> = .None
+    pub bootstrap_calls: u64 = 0
+    pub pair_calls: u64 = 0
+    pub connect_all_calls: u64 = 0
+    pub error_events: u64 = 0
+    pub last_paired_endpoint: str = ""
+    pub last_paired_token: str = ""
+    pub cooldown_ms: u64 = 0
+}
+
+pub fn SidebarAutoConnectState.start(mut s: SidebarAutoConnectState) {
+    s.active = true
+    s.cooldown_ms = 0
+}
+
+pub fn SidebarAutoConnectState.stop(mut s: SidebarAutoConnectState) {
+    s.active = false
+    s.pending_bootstrap = false
+}
+
+pub fn SidebarAutoConnectState.request_take_over(mut s: SidebarAutoConnectState) {
+    s.take_over_requested = true
+    s.cooldown_ms = 0
+}
+
+pub fn SidebarAutoConnectState.tick(mut s: SidebarAutoConnectState, delta_ms: u64) -> bool {
+    if !s.active || s.pending_bootstrap { return false }
+    if s.online && s.proven { return false }
+    if s.cooldown_ms > delta_ms {
+        s.cooldown_ms -= delta_ms
+        return false
+    }
+    s.cooldown_ms = 0
+    s.pending_bootstrap = true
+    s.bootstrap_calls += 1
+    s.last_take_over_sent = s.take_over_requested
+    s.take_over_requested = false
+    true
+}
+
+pub fn SidebarAutoConnectState.apply_bootstrap(
+    mut s: SidebarAutoConnectState, reply: SidebarBootstrapReply,
+    pair_error: str = "",
+) {
+    if !s.active {
+        s.pending_bootstrap = false
+        return
+    }
+    s.pending_bootstrap = false
+    if reply.absent {
+        s.status_issue = .None
+        s.cooldown_ms = SIDEBAR_AUTO_CONNECT_MS
+        return
+    }
+    if !reply.issue.is_empty() {
+        s.status_issue = .Some(reply.issue.clone())
+        s.cooldown_ms = SIDEBAR_AUTO_CONNECT_MS
+        return
+    }
+    s.pair_calls += 1
+    s.last_paired_endpoint = reply.endpoint.clone()
+    s.last_paired_token = reply.pairing_url.clone()
+    if !pair_error.is_empty() {
+        s.error_events += 1
+        if pair_error == "protocol_version_mismatch" {
+            s.status_issue = .Some(SIDEBAR_VERSION_MISMATCH)
+            s.cooldown_ms = SIDEBAR_VERSION_MISMATCH_RETRY_MS
+        } else {
+            s.status_issue = .Some(pair_error.clone())
+            s.cooldown_ms = SIDEBAR_AUTO_CONNECT_MS
+        }
+        return
+    }
+    s.online = true
+    s.proven = true
+    s.status_issue = .None
+    s.cooldown_ms = SIDEBAR_AUTO_CONNECT_MS
+}
+
+/// Worker-proof gated sidebar transport policy (`transportPolicy.ts`, `savedReconnect.test.ts`).
+pub struct WorkerProofDescriptor {
+    pub version: u64 = 1
+    pub session: str = ""
+    pub endpoint: str = ""
+}
+
+@derive(Copy, Eq)
+pub enum TransportDecision { Admitted, Unverified, Unauthorized401 }
+
+pub struct SidebarTransportPolicy {
+    pub active_proof: Option<WorkerProofDescriptor> = .None
+    pub grant_epoch: u64 = 0
+    pub active_endpoint: str = ""
+    pub active_access_token: str = ""
+    pub active_refresh_token: str = ""
+    pub active_ticket: str = ""
+    pub active_sockets: u64 = 0
+    pub closed_sockets: u64 = 0
+    pub descriptor_checks: u64 = 0
+    pub peer_dispatches: u64 = 0
+    pub socket_opens: u64 = 0
+    pub last_auth_header: str = ""
+}
+
+priv fn proof_valid(p: WorkerProofDescriptor) -> bool {
+    p.version == 1 && p.session.len() == 64 && !p.endpoint.is_empty()
+}
+
+pub fn SidebarTransportPolicy.authorize_and_exchange(
+    mut p: SidebarTransportPolicy, proof: WorkerProofDescriptor,
+    access_token: str, refresh_token: str,
+) -> Option<u64> {
+    if !proof_valid(proof) { return .None }
+    p.retire()
+    p.grant_epoch += 1
+    p.active_proof = .Some(proof.clone())
+    p.active_endpoint = proof.endpoint.clone()
+    p.active_access_token = access_token.clone()
+    p.active_refresh_token = refresh_token.clone()
+    p.active_ticket = ""
+    p.peer_dispatches += 1
+    p.last_auth_header = ""
+    .Some(p.grant_epoch)
+}
+
+pub fn SidebarTransportPolicy.retire(mut p: SidebarTransportPolicy) {
+    if p.active_sockets > 0 {
+        p.closed_sockets += p.active_sockets
+        p.active_sockets = 0
+    }
+    p.active_proof = .None
+    p.active_endpoint = ""
+    p.active_access_token = ""
+    p.active_refresh_token = ""
+    p.active_ticket = ""
+}
+
+priv fn SidebarTransportPolicy.verify_live(
+    mut p: SidebarTransportPolicy, live_proof: Option<WorkerProofDescriptor>,
+    client_epoch: u64, endpoint: str,
+) -> bool {
+    p.descriptor_checks += 1
+    let .Some(cur) = p.active_proof.clone() else { return false }
+    let .Some(now) = live_proof else {
+        p.retire()
+        return false
+    }
+    if !proof_valid(now) || now.session != cur.session || now.endpoint != cur.endpoint {
+        p.retire()
+        return false
+    }
+    client_epoch == p.grant_epoch && endpoint == p.active_endpoint
+}
+
+pub struct SidebarBearerRequest {
+    pub client_epoch: u64 = 0
+    pub endpoint: str = ""
+    pub token: str = ""
+    pub ticket: str = ""
+}
+
+pub struct SidebarRefreshRequest {
+    pub client_epoch: u64 = 0
+    pub endpoint: str = ""
+    pub refresh_token: str = ""
+    pub next_access: str = ""
+    pub next_refresh: str = ""
+}
+
+pub fn SidebarTransportPolicy.dispatch_bearer(
+    mut p: SidebarTransportPolicy, live_proof: Option<WorkerProofDescriptor>,
+    req: SidebarBearerRequest,
+) -> TransportDecision {
+    if !p.verify_live(live_proof, req.client_epoch, req.endpoint) { return .Unverified }
+    if req.token.is_empty() || req.token != p.active_access_token { return .Unverified }
+    p.peer_dispatches += 1
+    p.last_auth_header = "Bearer ${req.token}"
+    .Admitted
+}
+
+pub fn SidebarTransportPolicy.mint_ticket(
+    mut p: SidebarTransportPolicy, live_proof: Option<WorkerProofDescriptor>,
+    req: SidebarBearerRequest,
+) -> TransportDecision {
+    let dec = p.dispatch_bearer(live_proof, req)
+    if dec == .Admitted { p.active_ticket = req.ticket.clone() }
+    dec
+}
+
+pub fn SidebarTransportPolicy.open_socket(
+    mut p: SidebarTransportPolicy, live_proof: Option<WorkerProofDescriptor>,
+    req: SidebarBearerRequest,
+) -> TransportDecision {
+    if !p.verify_live(live_proof, req.client_epoch, req.endpoint) { return .Unverified }
+    if req.ticket.is_empty() || req.ticket != p.active_ticket { return .Unverified }
+    p.active_ticket = ""
+    p.active_sockets += 1
+    p.socket_opens += 1
+    .Admitted
+}
+
+pub fn SidebarTransportPolicy.refresh_grant(
+    mut p: SidebarTransportPolicy, live_proof: Option<WorkerProofDescriptor>,
+    req: SidebarRefreshRequest,
+) -> TransportDecision {
+    if !p.verify_live(live_proof, req.client_epoch, req.endpoint) { return .Unverified }
+    if req.refresh_token.is_empty() || req.refresh_token != p.active_refresh_token { return .Unverified }
+    p.peer_dispatches += 1
+    p.active_access_token = req.next_access.clone()
+    p.active_refresh_token = req.next_refresh.clone()
+    .Admitted
+}

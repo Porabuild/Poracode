@@ -20,6 +20,7 @@ pub struct ComposerDraftsOpsUi {
     pub last_flush_ok: bool = true
     pub last_startup_retired: u64 = 0
     pub image_targets: state.ComposerImageTargetsState = state.composer_image_targets_new()
+    pub undo_history: state.ComposerUndoHistory = state.composer_undo_history_new("")
 }
 
 pub fn composer_drafts_ops_new() -> ComposerDraftsOpsUi {
@@ -241,4 +242,63 @@ pub fn Model.composer_filter_plugin_mcp_mentions(
     let offered_plugins = state.plugin_mentions_for_available_mcp(plugin_mentions, mcp_mentions)
     let labels = state.plugin_labels_for_mcp_servers(plugin_mentions)
     (move filtered_mcp, move offered_plugins, move labels)
+}
+
+/// Record, replace, undo, redo, or reset composer text history.
+pub fn Model.composer_undo_record(mut s: Model, value: str, group: Option<str>, now_ms: u64) {
+    let hu = s.handoff_ui.view_of_mut()
+    let d = hu[0].drafts.view_of_mut()
+    d[0].undo_history.record(value, group, now_ms)
+}
+
+pub fn Model.composer_undo_step(mut s: Model) -> Option<str> {
+    let hu = s.handoff_ui.view_of_mut()
+    let d = hu[0].drafts.view_of_mut()
+    d[0].undo_history.undo()
+}
+
+pub fn Model.composer_redo_step(mut s: Model) -> Option<str> {
+    let hu = s.handoff_ui.view_of_mut()
+    let d = hu[0].drafts.view_of_mut()
+    d[0].undo_history.redo()
+}
+
+pub fn Model.composer_undo_replace_current(mut s: Model, value: str) {
+    let hu = s.handoff_ui.view_of_mut()
+    let d = hu[0].drafts.view_of_mut()
+    d[0].undo_history.replace_current(value)
+}
+
+pub fn Model.composer_undo_reset(mut s: Model, value: str) {
+    let hu = s.handoff_ui.view_of_mut()
+    let d = hu[0].drafts.view_of_mut()
+    d[0].undo_history.reset(value)
+}
+
+/// Serialize composer nodes into structured segments or flat display text, and
+/// rebuild structured segments after editing flattened prompt text.
+pub fn Model.composer_serialize_nodes(s: Model, nodes: Vec<state.ComposerNode>) -> (Vec<state.SerializedSegment>, str) {
+    let _ = s.connection.epoch
+    let segs = state.serialize_to_segments(nodes)
+    let flat = state.flatten_serialized_segments(segs)
+    (move segs, move flat)
+}
+
+pub fn Model.composer_rebuild_edited_segments(
+    s: Model,
+    content: str,
+    original: Vec<state.SerializedSegment>,
+) -> Vec<state.SerializedSegment> {
+    let _ = s.connection.epoch
+    state.rebuild_edited_prompt_segments(content, original)
+}
+
+pub fn Model.composer_describe_slash_chip(
+    s: Model,
+    slash_command: str,
+    skill_name: str,
+    plugin_name: str,
+) -> state.SlashChipDisplay {
+    let _ = s.connection.epoch
+    state.describe_slash_chip(slash_command, skill_name, plugin_name)
 }
