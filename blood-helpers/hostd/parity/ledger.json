@@ -9,8 +9,8 @@
   },
   "summary": {
     "rustSourceFiles": 986,
-    "rustSourceLoc": 503706,
-    "rustUnitTests": 3662,
+    "rustSourceLoc": 503918,
+    "rustUnitTests": 3665,
     "rustIntegrationTests": 89,
     "cliFlags": 116,
     "helloCapabilities": 39,
@@ -18,14 +18,14 @@
     "httpV3Procedures": 212,
     "wsEvents": 33,
     "desktopIpcNativeOps": 18,
-    "desktopIpcRpcIdentifiers": 53,
+    "desktopIpcRpcIdentifiers": 90,
     "invariants": 13,
-    "totalObligations": 4318
+    "totalObligations": 4411
   },
   "subsystems": {
     "native_supervisor": {
       "files": 541,
-      "loc": 260233
+      "loc": 260445
     },
     "app_controls": {
       "files": 91,
@@ -473,7 +473,7 @@
     }
   },
   "testsBySubsystem": {
-    "native_supervisor": 1946,
+    "native_supervisor": 1949,
     "app_controls": 183,
     "durable": 166,
     "http_v3": 103,
@@ -5034,50 +5034,323 @@
   ],
   "desktopIpcRpcIdentifiers": [
     {
-      "id": "desktop_ipc_rpc:agent-plugins",
-      "name": "agent-plugins",
+      "id": "desktop_ipc_rpc:appendUsageEvents",
+      "name": "appendUsageEvents",
       "status": "pending",
       "mappedTest": null,
       "mutationVerified": false
     },
     {
-      "id": "desktop_ipc_rpc:auth-session-revoked",
-      "name": "auth-session-revoked",
+      "id": "desktop_ipc_rpc:cancelScheduleRun",
+      "name": "cancelScheduleRun",
       "status": "pending",
       "mappedTest": null,
       "mutationVerified": false
     },
     {
-      "id": "desktop_ipc_rpc:claude-sonnet",
-      "name": "claude-sonnet",
+      "id": "desktop_ipc_rpc:checkPrWatch",
+      "name": "checkPrWatch",
       "status": "pending",
       "mappedTest": null,
       "mutationVerified": false
     },
     {
-      "id": "desktop_ipc_rpc:db-1",
-      "name": "db-1",
+      "id": "desktop_ipc_rpc:createProfile",
+      "name": "createProfile",
       "status": "pending",
       "mappedTest": null,
       "mutationVerified": false
     },
     {
-      "id": "desktop_ipc_rpc:desktop-ipc-token",
-      "name": "desktop-ipc-token",
+      "id": "desktop_ipc_rpc:createSchedule",
+      "name": "createSchedule",
       "status": "pending",
       "mappedTest": null,
       "mutationVerified": false
     },
     {
-      "id": "desktop_ipc_rpc:dev-1",
-      "name": "dev-1",
+      "id": "desktop_ipc_rpc:dbDeleteProject",
+      "name": "dbDeleteProject",
       "status": "pending",
       "mappedTest": null,
       "mutationVerified": false
     },
     {
-      "id": "desktop_ipc_rpc:disp-1",
-      "name": "disp-1",
+      "id": "desktop_ipc_rpc:dbDeleteThread",
+      "name": "dbDeleteThread",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:dbGetLatestThreadGoalItem",
+      "name": "dbGetLatestThreadGoalItem",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:dbGetProjectNotes",
+      "name": "dbGetProjectNotes",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:dbGetProjects",
+      "name": "dbGetProjects",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:dbGetState",
+      "name": "dbGetState",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:dbGetThreadCompletedTurns",
+      "name": "dbGetThreadCompletedTurns",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:dbGetThreadContextUsage",
+      "name": "dbGetThreadContextUsage",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:dbGetThreadPromptIndex",
+      "name": "dbGetThreadPromptIndex",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:dbGetThreadRuntimeItems",
+      "name": "dbGetThreadRuntimeItems",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:dbGetThreadRuntimeItemsPage",
+      "name": "dbGetThreadRuntimeItemsPage",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:dbGetThreadTokenUsage",
+      "name": "dbGetThreadTokenUsage",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:dbGetThreads",
+      "name": "dbGetThreads",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:dbGetThreadsPage",
+      "name": "dbGetThreadsPage",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:dbGetTraySnapshot",
+      "name": "dbGetTraySnapshot",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:dbReplaceThreadCompletedTurns",
+      "name": "dbReplaceThreadCompletedTurns",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:dbReplaceThreadRuntimeItems",
+      "name": "dbReplaceThreadRuntimeItems",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:dbReplaceThreadRuntimeSnapshot",
+      "name": "dbReplaceThreadRuntimeSnapshot",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:dbSetProjectNotes",
+      "name": "dbSetProjectNotes",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:dbSetState",
+      "name": "dbSetState",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:dbSyncAll",
+      "name": "dbSyncAll",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:dbSyncChanges",
+      "name": "dbSyncChanges",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:dbTruncateThreadRuntimeAfter",
+      "name": "dbTruncateThreadRuntimeAfter",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:dbUpsertProject",
+      "name": "dbUpsertProject",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:dbUpsertThread",
+      "name": "dbUpsertThread",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:deletePrWatch",
+      "name": "deletePrWatch",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:deleteSchedule",
+      "name": "deleteSchedule",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:getAutomationsSnapshot",
+      "name": "getAutomationsSnapshot",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:getLockedComputerUseStatus",
+      "name": "getLockedComputerUseStatus",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:getManagedLoopbackBootstrap",
+      "name": "getManagedLoopbackBootstrap",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:getPrWatch",
+      "name": "getPrWatch",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:getProfileCoreStats",
+      "name": "getProfileCoreStats",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:getProfileDevices",
+      "name": "getProfileDevices",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:getProfileIdentity",
+      "name": "getProfileIdentity",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:getProfileTokenStats",
+      "name": "getProfileTokenStats",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:getRemoteAccessPairing",
+      "name": "getRemoteAccessPairing",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:getRemoteAccessTailscaleStatus",
+      "name": "getRemoteAccessTailscaleStatus",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:getScheduleRunInbox",
+      "name": "getScheduleRunInbox",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:getScheduleRuns",
+      "name": "getScheduleRuns",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:getSchedules",
+      "name": "getSchedules",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:getSharedSettings",
+      "name": "getSharedSettings",
       "status": "pending",
       "mappedTest": null,
       "mutationVerified": false
@@ -5090,78 +5363,15 @@
       "mutationVerified": false
     },
     {
-      "id": "desktop_ipc_rpc:gpt-5",
-      "name": "gpt-5",
+      "id": "desktop_ipc_rpc:interruptComputerUse",
+      "name": "interruptComputerUse",
       "status": "pending",
       "mappedTest": null,
       "mutationVerified": false
     },
     {
-      "id": "desktop_ipc_rpc:grok-sdk",
-      "name": "grok-sdk",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
-    },
-    {
-      "id": "desktop_ipc_rpc:host-1",
-      "name": "host-1",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
-    },
-    {
-      "id": "desktop_ipc_rpc:host-update-status-changed",
-      "name": "host-update-status-changed",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
-    },
-    {
-      "id": "desktop_ipc_rpc:hostd-desktop-event-bridge",
-      "name": "hostd-desktop-event-bridge",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
-    },
-    {
-      "id": "desktop_ipc_rpc:init-1",
-      "name": "init-1",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
-    },
-    {
-      "id": "desktop_ipc_rpc:memory-entry-deleted",
-      "name": "memory-entry-deleted",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
-    },
-    {
-      "id": "desktop_ipc_rpc:memory-entry-upserted",
-      "name": "memory-entry-upserted",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
-    },
-    {
-      "id": "desktop_ipc_rpc:missing-key",
-      "name": "missing-key",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
-    },
-    {
-      "id": "desktop_ipc_rpc:missing-session",
-      "name": "missing-session",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
-    },
-    {
-      "id": "desktop_ipc_rpc:not-running",
-      "name": "not-running",
+      "id": "desktop_ipc_rpc:memoryCommand",
+      "name": "memoryCommand",
       "status": "pending",
       "mappedTest": null,
       "mutationVerified": false
@@ -5181,22 +5391,29 @@
       "mutationVerified": false
     },
     {
-      "id": "desktop_ipc_rpc:profile.host-v1",
-      "name": "profile.host-v1",
+      "id": "desktop_ipc_rpc:prepareLockedComputerUseUninstall",
+      "name": "prepareLockedComputerUseUninstall",
       "status": "pending",
       "mappedTest": null,
       "mutationVerified": false
     },
     {
-      "id": "desktop_ipc_rpc:project-notes-updated",
-      "name": "project-notes-updated",
+      "id": "desktop_ipc_rpc:publishRemoteGitSummaries",
+      "name": "publishRemoteGitSummaries",
       "status": "pending",
       "mappedTest": null,
       "mutationVerified": false
     },
     {
-      "id": "desktop_ipc_rpc:remote-access-auth.json",
-      "name": "remote-access-auth.json",
+      "id": "desktop_ipc_rpc:refreshLockedComputerUseStatus",
+      "name": "refreshLockedComputerUseStatus",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:refreshRemoteAccessPairing",
+      "name": "refreshRemoteAccessPairing",
       "status": "pending",
       "mappedTest": null,
       "mutationVerified": false
@@ -5237,15 +5454,92 @@
       "mutationVerified": false
     },
     {
-      "id": "desktop_ipc_rpc:run-tests",
-      "name": "run-tests",
+      "id": "desktop_ipc_rpc:removeCrossagentMemoryEntry",
+      "name": "removeCrossagentMemoryEntry",
       "status": "pending",
       "mappedTest": null,
       "mutationVerified": false
     },
     {
-      "id": "desktop_ipc_rpc:runtime.truncated",
-      "name": "runtime.truncated",
+      "id": "desktop_ipc_rpc:removeCrossagentRoutingOverride",
+      "name": "removeCrossagentRoutingOverride",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:revokeRemoteAccessSession",
+      "name": "revokeRemoteAccessSession",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:runScheduleNow",
+      "name": "runScheduleNow",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:setAgentSecretSetting",
+      "name": "setAgentSecretSetting",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:setProfileEnvironment",
+      "name": "setProfileEnvironment",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:setProfileIdentity",
+      "name": "setProfileIdentity",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:setRemoteAccessAdvertisedUrl",
+      "name": "setRemoteAccessAdvertisedUrl",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:setRemoteAccessEnabled",
+      "name": "setRemoteAccessEnabled",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:setRemoteAccessLanEnabled",
+      "name": "setRemoteAccessLanEnabled",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:setRemoteAccessTailscaleHttps",
+      "name": "setRemoteAccessTailscaleHttps",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:setRendererWindowPresent",
+      "name": "setRendererWindowPresent",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:setSharedSettings",
+      "name": "setSharedSettings",
       "status": "pending",
       "mappedTest": null,
       "mutationVerified": false
@@ -5265,120 +5559,50 @@
       "mutationVerified": false
     },
     {
-      "id": "desktop_ipc_rpc:settings.json",
-      "name": "settings.json",
+      "id": "desktop_ipc_rpc:settingsTransactionMutate",
+      "name": "settingsTransactionMutate",
       "status": "pending",
       "mappedTest": null,
       "mutationVerified": false
     },
     {
-      "id": "desktop_ipc_rpc:settle-2m",
-      "name": "settle-2m",
+      "id": "desktop_ipc_rpc:settingsTransactionSnapshot",
+      "name": "settingsTransactionSnapshot",
       "status": "pending",
       "mappedTest": null,
       "mutationVerified": false
     },
     {
-      "id": "desktop_ipc_rpc:small-diffs",
-      "name": "small-diffs",
+      "id": "desktop_ipc_rpc:sshConnect",
+      "name": "sshConnect",
       "status": "pending",
       "mappedTest": null,
       "mutationVerified": false
     },
     {
-      "id": "desktop_ipc_rpc:state.sqlite",
-      "name": "state.sqlite",
+      "id": "desktop_ipc_rpc:sshDisconnect",
+      "name": "sshDisconnect",
       "status": "pending",
       "mappedTest": null,
       "mutationVerified": false
     },
     {
-      "id": "desktop_ipc_rpc:svc-1",
-      "name": "svc-1",
+      "id": "desktop_ipc_rpc:sshDiscoverHosts",
+      "name": "sshDiscoverHosts",
       "status": "pending",
       "mappedTest": null,
       "mutationVerified": false
     },
     {
-      "id": "desktop_ipc_rpc:svc-cu-interrupt",
-      "name": "svc-cu-interrupt",
+      "id": "desktop_ipc_rpc:startTailscale",
+      "name": "startTailscale",
       "status": "pending",
       "mappedTest": null,
       "mutationVerified": false
     },
     {
-      "id": "desktop_ipc_rpc:svc-cu-refresh",
-      "name": "svc-cu-refresh",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
-    },
-    {
-      "id": "desktop_ipc_rpc:svc-cu-status",
-      "name": "svc-cu-status",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
-    },
-    {
-      "id": "desktop_ipc_rpc:svc-cu-uninstall",
-      "name": "svc-cu-uninstall",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
-    },
-    {
-      "id": "desktop_ipc_rpc:svc-ssh-1",
-      "name": "svc-ssh-1",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
-    },
-    {
-      "id": "desktop_ipc_rpc:svc-ssh-2",
-      "name": "svc-ssh-2",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
-    },
-    {
-      "id": "desktop_ipc_rpc:svc-ssh-connect-err",
-      "name": "svc-ssh-connect-err",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
-    },
-    {
-      "id": "desktop_ipc_rpc:svc-ssh-disconnect-bad",
-      "name": "svc-ssh-disconnect-bad",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
-    },
-    {
-      "id": "desktop_ipc_rpc:sync-export",
-      "name": "sync-export",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
-    },
-    {
-      "id": "desktop_ipc_rpc:sync-merge",
-      "name": "sync-merge",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
-    },
-    {
-      "id": "desktop_ipc_rpc:thread-mode",
-      "name": "thread-mode",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
-    },
-    {
-      "id": "desktop_ipc_rpc:thread-runtime-event",
-      "name": "thread-runtime-event",
+      "id": "desktop_ipc_rpc:syncPrWatchAgent",
+      "name": "syncPrWatchAgent",
       "status": "pending",
       "mappedTest": null,
       "mutationVerified": false
@@ -5391,8 +5615,43 @@
       "mutationVerified": false
     },
     {
-      "id": "desktop_ipc_rpc:usage-events-appended",
-      "name": "usage-events-appended",
+      "id": "desktop_ipc_rpc:updateCrossagentMemoryEntryTags",
+      "name": "updateCrossagentMemoryEntryTags",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:updateSchedule",
+      "name": "updateSchedule",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:updateScheduleRunState",
+      "name": "updateScheduleRunState",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:updateStatusChanged",
+      "name": "updateStatusChanged",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:upsertForgePrWatch",
+      "name": "upsertForgePrWatch",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "desktop_ipc_rpc:upsertPrWatch",
+      "name": "upsertPrWatch",
       "status": "pending",
       "mappedTest": null,
       "mutationVerified": false
@@ -32517,6 +32776,36 @@
       "subsystem": "native_supervisor",
       "source": "native/hostd/src/native_supervisor/sessions/tests/launch_failures.rs:165",
       "name": "a_message_refused_before_the_agent_opens_is_kept_too",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "test:unit:src/native_supervisor/sessions/tests/launch_failures.rs:retire_resets_orphaned_launching_row_to_inactive",
+      "kind": "unit",
+      "subsystem": "native_supervisor",
+      "source": "native/hostd/src/native_supervisor/sessions/tests/launch_failures.rs:189",
+      "name": "retire_resets_orphaned_launching_row_to_inactive",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "test:unit:src/native_supervisor/sessions/tests/launch_failures.rs:retire_preserves_error_row_and_handles_nonexistent_thread",
+      "kind": "unit",
+      "subsystem": "native_supervisor",
+      "source": "native/hostd/src/native_supervisor/sessions/tests/launch_failures.rs:242",
+      "name": "retire_preserves_error_row_and_handles_nonexistent_thread",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "test:unit:src/native_supervisor/sessions/tests/launch_failures.rs:retire_protects_active_pending_start_and_settles_stopped_start",
+      "kind": "unit",
+      "subsystem": "native_supervisor",
+      "source": "native/hostd/src/native_supervisor/sessions/tests/launch_failures.rs:293",
+      "name": "retire_protects_active_pending_start_and_settles_stopped_start",
       "status": "pending",
       "mappedTest": null,
       "mutationVerified": false

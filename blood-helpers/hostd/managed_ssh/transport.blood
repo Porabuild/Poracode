@@ -18,19 +18,23 @@ priv fn default_keygen_cmd() -> str {
     if std.os.target() is .Windows { "ssh-keygen.exe" } else { "ssh-keygen" }
 }
 
-priv fn valid_ssh_exec_cmd(cmd: str) -> bool {
+pub fn valid_ssh_exec_cmd_for_os(cmd: str, is_windows: bool) -> bool {
     if cmd.is_empty() { return false }
     for i in 0..cmd.len() {
         let b = cmd.byte(i)
         if b == 0 || b == 10 || b == 13 { return false }
     }
-    if std.os.target() is .Windows {
+    if is_windows {
         let end = cmd.len()
         while end > 0 && (cmd.byte(end - 1) == 46 || cmd.byte(end - 1) == 32) { end -= 1 }
         let lower = std.text.ascii_lower_str(cmd[0..end].clone())
         if lower.ends_with(".bat") || lower.ends_with(".cmd") { return false }
     }
     true
+}
+
+pub fn valid_ssh_exec_cmd(cmd: str) -> bool {
+    valid_ssh_exec_cmd_for_os(cmd, std.os.target() is .Windows)
 }
 
 priv fn handle_exec_script(params: hostdb.J, timeout_ms: u64, cancel_on_eof: bool) -> Result<hostdb.J, str> needs { ProcNative } {
@@ -202,6 +206,7 @@ pub fn dispatch_ssh_op_with_home(op: str, params: hostdb.J, cancel_on_eof: bool,
             if !valid_ssh_target(target) { return .Err("Invalid SSH target.") }
             let cmd = params.owned_at("sshCommand") ?? default_ssh_cmd()
             if cmd.is_empty() { cmd = default_ssh_cmd() }
+            if !valid_ssh_exec_cmd(cmd) { return .Err("Invalid SSH command.") }
             let args: Vec<str> = ["-G"]
             if params.owned_at("sshConfigFile") is .Some(f) {
                 if !valid_ssh_path_arg(f, false) { return .Err("Invalid SSH config file.") }

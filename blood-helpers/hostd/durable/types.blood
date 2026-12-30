@@ -125,10 +125,15 @@ pub enum SupervisorBridge {
 }
 
 pub fn SupervisorBridge.call(b: SupervisorBridge, move req: SupervisorCall) -> SupervisorReply {
-    let _ = req
     match b {
         .Unavailable => .Unavailable,
-        .StubOk => .Ok { data: hostdb.J.object() },
+        .StubOk => {
+            let data = hostdb.J.object()
+            if req is .CloseThreadConfirmed { .. } {
+                data.set("confirmed", .Bool(true))
+            }
+            .Ok { data }
+        },
         .StubReplyError { message } => .ReplyError { message: message.clone() },
         .StubUnanswered { message } => .Unanswered { message: message.clone() },
     }

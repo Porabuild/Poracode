@@ -156,11 +156,86 @@ test "memory_capture DB pass preserves cutoff on boot, consumes spool atomically
         let cut2 = conn.find_text("SELECT value FROM memory_meta WHERE key='captureCutoffAt'", []) catch { hostdb.Fault { .. } => .None }
         assert cut2 == .Some(format_iso_ms(now_ms + 602000))
 
-        // Manual memory dream persists lastDreamAt in memory_meta.
+        // Seed a pending memory candidate and verify run_memory_dream executes preclean,
+        // loads real bucket context via read_memory_dream_buckets + read_memory_dream_context,
+        // invokes GenerateMemoryText (chunks >= 1, visitedCount >= 1), and persists lastDreamAt.
+        let cand_in = hostdb.parse_json("{\"candidate\":{\"id\":\"cand-1\",\"scope\":\"global\",\"category\":\"preference\",\"statement\":\"Prefer concise error messages without stack traces.\",\"polarity\":\"fact\",\"explicit\":true,\"confidence\":0.9,\"status\":\"pending\",\"createdAt\":\"2026-01-01T00:00:00.000Z\"}}")?
+        let _ = db.exec_op("insert_memory_candidate", move cand_in)?
         let fl = DreamFlight.new()
-        assert run_memory_dream(.StubOk, mut db, mut fl, true, now_ms + 700000).is_ok()
+        let dream_res = run_memory_dream(.StubOk, mut db, mut fl, true, now_ms + 700000)
+        assert dream_res.is_ok()
+        let .Ok(dream_out) = dream_res else { db.clean_shutdown(); assert false; return }
+        assert (dream_out.int_at("chunks") ?? 0) >= 1
+        assert (dream_out.int_at("visitedCount") ?? 0) >= 1
         let last_dream = conn.find_text("SELECT value FROM memory_meta WHERE key='lastDreamAt'", []) catch { hostdb.Fault { .. } => .None }
         assert last_dream == .Some(format_iso_ms(now_ms + 700000))
+        db.clean_shutdown()
+    }
+}
+
+test "housekeeping archives done threads, enforces purge guard, and respects blockedIds" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-hk-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = hostd_db.EmbeddedDb.open(std.path.join(tmp.path(), "state.sqlite"))?
+        let epoch_val = db.exec_op("prepare_runtime_epoch", hostdb.J.object())?
+        let epoch = epoch_val.as_int() ?? 1
+        let now_ms: u64 = 1767225600000
+        let old_done_iso = format_iso_ms(now_ms - 5 * DAY_MS)
+        let old_arch_iso = format_iso_ms(now_ms - 40 * DAY_MS)
+
+        let _ = db.exec_op("upsert_project", hostdb.parse_json("{\"project\":{\"id\":\"p1\",\"name\":\"P\",\"location\":{\"kind\":\"posix\",\"path\":\"/tmp\"},\"createdAt\":\"2025-01-01T00:00:00.000Z\",\"updatedAt\":\"2025-01-01T00:00:00.000Z\"}}")?)?
+        let _ = db.exec_op("upsert_thread", hostdb.parse_json("{\"thread\":{\"id\":\"t-done\",\"projectId\":\"p1\",\"title\":\"Done\",\"agentKind\":\"generic\",\"config\":{},\"status\":\"idle\",\"attention\":\"none\",\"done\":true,\"doneAt\":\"$old_done_iso\",\"archived\":false,\"starred\":false,\"createdAt\":\"$old_done_iso\",\"updatedAt\":\"$old_done_iso\"}}")?)?
+        let _ = db.exec_op("upsert_thread", hostdb.parse_json("{\"thread\":{\"id\":\"t-purge\",\"projectId\":\"p1\",\"title\":\"Old\",\"agentKind\":\"generic\",\"config\":{},\"status\":\"idle\",\"attention\":\"none\",\"done\":true,\"archived\":true,\"archivedAt\":\"$old_arch_iso\",\"createdAt\":\"$old_arch_iso\",\"updatedAt\":\"$old_arch_iso\"}}")?)?
+        let _ = db.exec_op("upsert_thread", hostdb.parse_json("{\"thread\":{\"id\":\"t-blocked\",\"projectId\":\"p1\",\"title\":\"Rev\",\"agentKind\":\"generic\",\"config\":{},\"status\":\"idle\",\"attention\":\"none\",\"done\":true,\"archived\":true,\"archivedAt\":\"$old_arch_iso\",\"createdAt\":\"$old_arch_iso\",\"updatedAt\":\"$old_arch_iso\"}}")?)?
+
+        // Seed an active checkpoint revert on t-blocked so delete_thread_reviewed returns blockedIds.
+        let conn = db.conn_handle()
+        let _ = conn.run("INSERT INTO checkpoint_revert_operations (operation_key, thread_id, checkpoint_item_id, num_turns, provider_phase, files_phase, truncate_phase, outcome, created_at, updated_at) VALUES ('op-1', 't-blocked', 'cp-1', 1, 'pending', 'pending', 'pending', 'running', 1, 1)", [])?
+
+        let bus = hostd_transport.EventBusData.new()
+        let rep = run_thread_housekeeping(.StubOk, mut db, mut bus, 3, .Some(epoch), now_ms)
+        assert rep.is_ok()
+        let .Ok(r) = rep else { db.clean_shutdown(); assert false; return }
+        assert r.archived == 1
+        assert r.purged == 1
+        assert r.skipped == 1
+
+        // t-done archived, t-purge deleted, t-blocked still present in DB.
+        assert conn.find_int("SELECT archived FROM threads WHERE id='t-done'", [])? == .Some(1)
+        assert conn.find_text("SELECT id FROM threads WHERE id='t-purge'", [])?.is_none()
+        assert conn.find_text("SELECT id FROM threads WHERE id='t-blocked'", [])? == .Some("t-blocked")
+
+        // Stale epoch must fail check_purge (proving housekeeping guard is nested & active).
+        let _ = db.exec_op("upsert_thread", hostdb.parse_json("{\"thread\":{\"id\":\"t-guard\",\"projectId\":\"p1\",\"title\":\"G\",\"agentKind\":\"generic\",\"config\":{},\"status\":\"idle\",\"attention\":\"none\",\"archived\":true,\"archivedAt\":\"$old_arch_iso\",\"createdAt\":\"$old_arch_iso\",\"updatedAt\":\"$old_arch_iso\"}}")?)?
+        let stale = purge_thread_checked(.StubOk, mut db, mut bus, "t-guard", epoch + 99, format_iso_ms(now_ms - 30 * DAY_MS))
+        assert stale.is_err()
+        assert conn.find_text("SELECT id FROM threads WHERE id='t-guard'", [])? == .Some("t-guard")
+        db.clean_shutdown()
+    }
+}
+
+test "pr_watch_launch block_pr_watch and on_pr_merged persist via hostdb-writer" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-prw-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = hostd_db.EmbeddedDb.open(std.path.join(tmp.path(), "state.sqlite"))?
+        let now_ms: u64 = 1767225600000
+
+        let _ = db.exec_op("upsert_project", hostdb.parse_json("{\"project\":{\"id\":\"p1\",\"name\":\"P\",\"location\":{\"kind\":\"posix\",\"path\":\"/tmp\"},\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"updatedAt\":\"2026-01-01T00:00:00.000Z\"}}")?)?
+        let _ = db.exec_op("upsert_thread", hostdb.parse_json("{\"thread\":{\"id\":\"t-pr\",\"projectId\":\"p1\",\"title\":\"PR 42\",\"agentKind\":\"generic\",\"config\":{},\"status\":\"idle\",\"attention\":\"none\",\"prNumber\":42,\"done\":false,\"archived\":false,\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"updatedAt\":\"2026-01-01T00:00:00.000Z\"}}")?)?
+        let _ = db.exec_op("upsert_pr_watch", hostdb.parse_json("{\"watch\":{\"projectId\":\"p1\",\"prNumber\":42,\"headBranch\":\"feat/x\",\"watchEnabled\":true,\"autoMerge\":false}}")?)?
+
+        let bus = hostd_transport.EventBusData.new()
+        assert block_pr_watch(mut db, mut bus, "p1", 42, "auth_failed", "token expired", now_ms).is_ok()
+        let conn = db.conn_handle()
+        assert conn.find_text("SELECT blocked_reason FROM pr_watches WHERE project_id='p1' AND pr_number=42", [])? == .Some("auth_failed")
+        assert conn.find_text("SELECT last_error FROM pr_watches WHERE project_id='p1' AND pr_number=42", [])? == .Some("token expired")
+
+        let st = PrWatchState.new()
+        assert on_pr_merged(.StubOk, mut db, mut bus, mut st, "p1", 42, .Some("main"), true, now_ms + 1000).is_ok()
+        assert conn.find_int("SELECT done FROM threads WHERE id='t-pr'", [])? == .Some(1)
+        assert conn.find_int("SELECT COUNT(*) FROM pr_watches WHERE project_id='p1' AND pr_number=42", [])? == .Some(0)
         db.clean_shutdown()
     }
 }

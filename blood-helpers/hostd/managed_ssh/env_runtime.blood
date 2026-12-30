@@ -309,6 +309,9 @@ pub fn open_ssh_tunnel(
     if (state.with_mutex { mut st => st.is_op_cancelled(req_id, generation) }) {
         return .Err(.Plain { name: "AbortError", message: "The SSH operation was cancelled." })
     }
+    if !valid_ssh_exec_cmd(ssh_command) {
+        return .Err(.Plain { name: "Error", message: "Invalid SSH command." })
+    }
     let args = ssh_tunnel_argv(ssh_params, target, local_port, remote_port)?
     let packed = match pack_argv(ssh_command, args) {
         .Ok(p) => p,

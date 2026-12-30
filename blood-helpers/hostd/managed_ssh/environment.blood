@@ -248,6 +248,12 @@ pub fn validate_environment_config_json(raw: str) -> Result<EnvironmentConfig, s
     let bplugins_dir = opt_non_empty_field(doc, "bundledPluginsDir")?
     let ssh_cmd = opt_non_empty_field(doc, "sshCommand")?
     let scp_cmd = opt_non_empty_field(doc, "scpCommand")?
+    if ssh_cmd is .Some(sc) && !valid_ssh_exec_cmd(sc) {
+        return .Err("Invalid SSH environment worker configuration: invalid field sshCommand.")
+    }
+    if scp_cmd is .Some(sc) && !valid_ssh_exec_cmd(sc) {
+        return .Err("Invalid SSH environment worker configuration: invalid field scpCommand.")
+    }
     let ssh_cfg = opt_non_empty_field(doc, "sshConfigFile")?
     let preassembled = opt_non_empty_field(doc, "preassembledArchiveDir")?
     let rel_ver = opt_non_empty_field(doc, "releaseVersion")?

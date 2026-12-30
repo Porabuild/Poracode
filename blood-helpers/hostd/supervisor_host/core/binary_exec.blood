@@ -222,7 +222,7 @@ pub fn run_command_bounded_with_base(
         if !out_eof {
             let tmp = std.bytes.Bytes.new()
             let n = child.read_stdout_within(mut tmp, chunk_wait) catch {
-                std.sys.IoError { kind: .TimedOut | .WouldBlock, .. } => 999999999u64,
+                std.sys.IoError { kind: .TimedOut | .WouldBlock | .Other { code: 4 }, .. } => 999999999u64,
                 std.sys.IoError { .. } => { out_eof = true; 0u64 }
             }
             if n == 0 { out_eof = true }
@@ -241,7 +241,7 @@ pub fn run_command_bounded_with_base(
             let err_wait = std.num.min(deadline.saturating_sub(err_now), 1000000u64)
             let tmp = std.bytes.Bytes.new()
             let n = child.read_stderr_within(mut tmp, err_wait) catch {
-                std.sys.IoError { kind: .TimedOut | .WouldBlock, .. } => 999999999u64,
+                std.sys.IoError { kind: .TimedOut | .WouldBlock | .Other { code: 4 }, .. } => 999999999u64,
                 std.sys.IoError { .. } => { err_eof = true; 0u64 }
             }
             if n == 0 { err_eof = true }

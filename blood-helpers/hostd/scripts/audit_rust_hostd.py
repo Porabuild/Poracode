@@ -510,6 +510,7 @@ def main() -> int:
                 + len(procs)
                 + len(ws_events)
                 + len(native_ops)
+                + len(ipc_rpcs)
                 + len(invariants)
             ),
         },

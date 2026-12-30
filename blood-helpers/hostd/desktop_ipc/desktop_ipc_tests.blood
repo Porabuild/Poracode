@@ -52,3 +52,46 @@ test "desktop ipc upload chunk rejects malformed base64 as invalid_attachment" {
         .Ok(_) => assert false
     }
 }
+
+test "desktop ipc bypasses WSAPoll on Windows pipes and reads unpolled pipe frames" {
+    assert should_poll_ipc_conn(false, false)
+    assert should_poll_ipc_conn(true, false)
+    assert should_poll_ipc_conn(false, true)
+    assert !should_poll_ipc_conn(true, true)
+
+    provide { hostd_transport.NetNative, std.sys.Clock.Live } {
+        let lfd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
+        assert lfd >= 0
+        let port = hostd_transport.NetNative.tcp_port(lfd).to_u16()
+        let cfd = hostd_transport.NetNative.tcp_connect(std.bytes.of_str("127.0.0.1"), port)
+        let sfd = hostd_transport.NetNative.tcp_accept(lfd, 2000)
+        hostd_transport.NetNative.tcp_close(lfd)
+        let cli = hostd_transport.Conn { fd: cfd }
+        let pipe_srv = hostd_transport.Conn { fd: sfd, is_pipe: !(std.os.target() is .Windows) }
+        defer cli.close()
+        defer pipe_srv.close()
+
+        let .Some(frame) = encode_json_frame("{\"kind\":\"ping\"}") else { assert false; return }
+        assert cli.write_all(frame)
+        let raw = Vec.filled<u8>(frame.len(), 0)
+        let no_stop: Option<std.sync.Shared<std.sync.Mutex<bool>>> = .None
+        assert read_exact_polled_with_mode(pipe_srv, mut raw, no_stop, .None, false)
+        assert std.bytes.eq(raw, frame)
+
+        // Pre-set shutdown and expired deadline still abort before reading in unpolled pipe mode.
+        let stop_opt: Option<std.sync.Shared<std.sync.Mutex<bool>>> = .Some(std.sync.Shared.new_mutex<bool>(true))
+        let buf1 = Vec.filled<u8>(5, 0)
+        assert !read_exact_polled_with_mode(pipe_srv, mut buf1, stop_opt, .None, false)
+        match move stop_opt {
+            .Some(sh) => std.sync.Shared.release_mutex(move sh),
+            .None => ()
+        }
+
+        let buf2 = Vec.filled<u8>(5, 0)
+        assert !read_exact_polled_with_mode(pipe_srv, mut buf2, no_stop, .Some(0), false)
+        match move no_stop {
+            .Some(sh) => std.sync.Shared.release_mutex(move sh),
+            .None => ()
+        }
+    }
+}

@@ -74,7 +74,7 @@ pub fn run_memory_dream(
     mut flight: DreamFlight,
     manual: bool,
     now_ms: u64
-) -> Result<hostdb.J, str> needs { std.sys.Clock, hostdb.Engine } {
+) -> Result<hostdb.J, str> needs { std.sys.Clock, oscrypto.Native, hostdb.Engine } {
     if flight.running { return .Err("Memory dream already running.") }
     flight.running = true
     let start_epoch = flight.cancel_epoch
@@ -82,10 +82,16 @@ pub fn run_memory_dream(
     let max_calls = if manual { MANUAL_DREAM_MAX_CALLS } else { SCHEDULED_DREAM_MAX_CALLS }
     let budget_ms = if manual { MANUAL_DREAM_WALL_BUDGET_MS } else { SCHEDULED_DREAM_WALL_BUDGET_MS }
     let now_iso = format_iso_ms(now_ms)
+    let run_id = oscrypto.uuid() ?? "dream-$now_ms"
 
     let pre = hostdb.J.object()
+    pre.set_text("runId", run_id)
     pre.set_text("now", now_iso)
-    let _ = db.exec_op_code("preclean_memory_dream", move pre)
+    pre.set("recordLastDream", .Bool(false))
+    if db.exec_op_code("preclean_memory_dream", move pre) is .Err((_, msg)) {
+        flight.running = false
+        return .Err(safe_error_kind(msg))
+    }
 
     let b_res = db.exec_op_code("read_memory_dream_buckets", hostdb.J.object())
     let buckets_raw = match b_res {
@@ -96,10 +102,36 @@ pub fn run_memory_dream(
         },
     }
     let groups: Vec<Vec<hostdb.J>> = []
-    for b in buckets_raw.array_at("buckets") ?? [] {
+    let bucket_list = buckets_raw.as_array() ?? (buckets_raw.array_at("buckets") ?? [])
+    for b in bucket_list {
+        let needs_sched = b.bool_at("needsScheduledDream") ?? false
+        if !manual && !needs_sched { continue }
+        let scope = b.owned_at("scope") ?? ""
+        if scope.is_empty() { continue }
+        let b_arg = hostdb.J.object()
+        b_arg.set_text("scope", scope)
+        if b.owned_at("projectId") is .Some(pid) && !pid.is_empty() {
+            b_arg.set_text("projectId", pid)
+        }
+        if b.owned_at("repoKey") is .Some(rk) && !rk.is_empty() {
+            b_arg.set_text("repoKey", rk)
+        }
+        let ctx_p = hostdb.J.object()
+        ctx_p.set("bucket", move b_arg)
+        ctx_p.set("nowMs", .Int(now_ms.to_i64()))
+        let ctx_doc = match db.exec_op_code("read_memory_dream_context", move ctx_p) {
+            .Ok(v) => v,
+            .Err((_, msg)) => {
+                flight.running = false
+                return .Err(safe_error_kind(msg))
+            },
+        }
         let cand_vec: Vec<hostdb.J> = []
-        for c in b.array_at("candidates") ?? [] { cand_vec.push(c.clone()) }
-        groups.push(cand_vec)
+        for c in ctx_doc.array_at("pending") ?? [] { cand_vec.push(c.clone()) }
+        if cand_vec.is_empty() {
+            for e in ctx_doc.array_at("existing") ?? [] { cand_vec.push(e.clone()) }
+        }
+        if !cand_vec.is_empty() { groups.push(cand_vec) }
     }
 
     let calls_used: u64 = 0

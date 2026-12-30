@@ -126,3 +126,39 @@ test "sidecar_hello_ack_and_inherited_filtered_env" {
         let _ = try std.sys.Fs.remove(hang_script)
     }
 }
+
+test "sidecar_hello_preserves_trailing_stdout_and_retries_eintr" {
+    assert(is_retryable_sidecar_io_kind(.TimedOut))
+    assert(is_retryable_sidecar_io_kind(.WouldBlock))
+    assert(is_retryable_sidecar_io_kind(.Other { code: 4 }))
+    assert(!is_retryable_sidecar_io_kind(.BrokenPipe))
+    assert(!is_retryable_sidecar_io_kind(.Other { code: 5 }))
+
+    provide { std.sys.SystemProcess, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.SystemFs, provider_child.Native } {
+        let base_tmp = std.sys.Env.var("TMPDIR") ?? "/tmp"
+        let burst_script = "$base_tmp/pc-sidecar-burst-${std.sys.Clock.now()}.sh"
+        let script_body = "#!/bin/sh\nread _line\nprintf '\\n{\"type\":\"hello\",\"protocolVersion\":6,\"sidecarVersion\":\"1.0.0\"}\\n{\"type\":\"session_started\",\"sessionId\":\"s-burst\"}\\n'\nsleep 2\n"
+        let _ = try std.sys.write_text(burst_script, script_body)
+
+        let host = SidecarHost.new(SidecarHostConfig {
+            script_path: .Some(burst_script.clone()),
+            node_executable: .Some("/bin/sh"),
+            hello_timeout_ms: 2000,
+        })
+        let req = sidecar.StartSession { session_id: "s-burst", thread_id: "t-burst", provider_id: "demo", cwd: "/tmp" }
+        assert(host.start_session(LaunchGuard.allow(), req, 100) is .Ok(()))
+        assert(host.pending_stdout_len() > 0)
+        match host.read_stdout_line(1000) {
+            .Ok(.Some(line)) => {
+                match SidecarHost.parse_event_line(line) {
+                    .Ok(.SessionStarted(sid)) => assert(sid == "s-burst"),
+                    _ => assert(false),
+                }
+            },
+            _ => assert(false),
+        }
+        assert(host.pending_stdout_len() == 0)
+        SidecarHost.dispose(move host)
+        let _ = try std.sys.Fs.remove(burst_script)
+    }
+}

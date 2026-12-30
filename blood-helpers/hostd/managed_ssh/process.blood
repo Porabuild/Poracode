@@ -27,7 +27,7 @@ pub struct RunCommandOpts {
 }
 
 pub fn run_command(command: str, args: Vec<str>, opts: RunCommandOpts) -> Result<str, str> needs { ProcNative } {
-    if command.is_empty() || command.contains("\0") { return .Err("Invalid SSH command.") }
+    if !valid_ssh_exec_cmd(command) { return .Err("Invalid SSH command.") }
     let argc = 1 + args.len()
     if argc > 512 { return .Err("Too many SSH command arguments.") }
     let packed = std.bytes.Bytes.new()

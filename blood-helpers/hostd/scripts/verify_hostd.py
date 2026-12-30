@@ -131,6 +131,7 @@ def check_ledger() -> dict:
         "httpV3Procedures",
         "wsEvents",
         "desktopIpcNativeOps",
+        "desktopIpcRpcIdentifiers",
         "tests",
     )
     counts = {}

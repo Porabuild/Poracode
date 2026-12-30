@@ -62,14 +62,6 @@ typedef struct {
     int32_t exit_code;
 } TpProc;
 
-static pid_t tp_waitpid_retry(pid_t pid, int *st, int opts) {
-    pid_t r;
-    do {
-        r = waitpid(pid, st, opts);
-    } while (r < 0 && errno == EINTR);
-    return r;
-}
-
 static void tp_drain_err(TpProc *p) {
     if (!p->err_read) return;
     uint8_t tmp[4096];

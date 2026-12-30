@@ -305,3 +305,36 @@ test "bundle enforces UTF-16 sorting, validates paths in tar/build, and cancels 
         }
     }
 }
+
+test "valid_ssh_exec_cmd guards resolveTarget, open_ssh_tunnel, and environment config" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.SignalNative, hostd_transport.NetNative, hostdb.Zlib, ProcNative, TunnelNative } {
+        assert valid_ssh_exec_cmd_for_os("ssh", false)
+        assert valid_ssh_exec_cmd_for_os("C:\\Windows\\System32\\OpenSSH\\ssh.exe", true)
+        assert !valid_ssh_exec_cmd_for_os("", false)
+        assert !valid_ssh_exec_cmd_for_os("ssh\n-oProxyCommand=id", false)
+        assert !valid_ssh_exec_cmd_for_os("ssh\r-V", false)
+        assert !valid_ssh_exec_cmd_for_os("ssh\0bad", false)
+        assert !valid_ssh_exec_cmd_for_os("C:\\evil\\ssh.bat", true)
+        assert !valid_ssh_exec_cmd_for_os("C:\\evil\\SSH.CMD. ", true)
+        assert valid_ssh_exec_cmd_for_os("/usr/local/bin/ssh.cmd", false)
+
+        let bad_resolve = hostdb.parse_json("{\"target\":\"devbox\",\"sshCommand\":\"ssh\\nwhoami\"}")?
+        match dispatch_ssh_op("host.ssh.resolveTarget", bad_resolve) {
+            .Err(msg) => assert msg == "Invalid SSH command.",
+            .Ok(_) => assert false,
+        }
+
+        let bad_cfg_ssh = "{\"mainBundleDir\":\"/a\",\"agentPluginsDir\":\"/b\",\"wslHelpersDir\":\"/c\",\"cacheDir\":\"/d\",\"sshCommand\":\"ssh\\r\\nwhoami\"}"
+        assert validate_environment_config_json(bad_cfg_ssh) is .Err(_)
+        let bad_cfg_scp = "{\"mainBundleDir\":\"/a\",\"agentPluginsDir\":\"/b\",\"wslHelpersDir\":\"/c\",\"cacheDir\":\"/d\",\"scpCommand\":\"scp\\nwhoami\"}"
+        assert validate_environment_config_json(bad_cfg_scp) is .Err(_)
+
+        let tunnel_params = hostdb.parse_json("{\"target\":\"devbox\"}")?
+        let st = std.sync.Shared.new_mutex(EnvWorkerState.new())
+        defer std.sync.Shared.release_mutex(move st)
+        match open_ssh_tunnel("ssh\nwhoami", tunnel_params, "devbox", 41234, 41235, st.share(), "req-bad-cmd", 1) {
+            .Err(.Plain { message, .. }) => assert message == "Invalid SSH command.",
+            _ => assert false,
+        }
+    }
+}

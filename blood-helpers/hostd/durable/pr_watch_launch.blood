@@ -1,5 +1,16 @@
 namespace hostd_durable
 
+priv fn thread_matches_pr(t: hostdb.J, project_id: str, pr_number: i64) -> bool {
+    if t.owned_at("projectId") != .Some(project_id.clone()) { return false }
+    if t.int_at("prNumber") == .Some(pr_number) || t.int_at("pullRequestNumber") == .Some(pr_number) {
+        return true
+    }
+    for link in t.array_at("pullRequests") ?? [] {
+        if link.int_at("prNumber") == .Some(pr_number) { return true }
+    }
+    false
+}
+
 pub fn block_pr_watch(
     mut db: hostd_db.EmbeddedDb,
     mut bus: hostd_transport.EventBusData,
@@ -7,18 +18,21 @@ pub fn block_pr_watch(
     pr_number: i64,
     reason: str,
     message: str,
-    now_ms: u64
-) needs { hostdb.Engine } {
+    _now_ms: u64
+) -> Result<(), str> needs { hostdb.Engine } {
     // Advance error status without overwriting lastCheckKey so next recovery retries.
-    let patch = hostdb.J.object()
-    patch.set_text("projectId", project_id)
-    patch.set("prNumber", .Int(pr_number))
-    patch.set_text("status", "blocked")
-    patch.set_text("lastError", message)
-    patch.set_text("stopReason", reason)
-    patch.set_text("updatedAt", format_iso_ms(now_ms))
-    let _ = db.exec_op_code("patch_pr_watch_runtime", move patch)
+    let inner = hostdb.J.object()
+    inner.set_text("blockedReason", reason)
+    inner.set_text("lastError", message)
+    let params = hostdb.J.object()
+    params.set_text("projectId", project_id)
+    params.set("prNumber", .Int(pr_number))
+    params.set("patch", move inner)
+    if db.exec_op_code("patch_pr_watch_runtime", move params) is .Err((_, msg)) {
+        return .Err(msg)
+    }
     publish_pr_status(mut bus, project_id, pr_number, "blocked", message)
+    .Ok(())
 }
 
 pub fn on_pr_merged(
@@ -31,7 +45,7 @@ pub fn on_pr_merged(
     base_branch: Option<str>,
     auto_mark_done: bool,
     now_ms: u64
-) needs { hostdb.Engine } {
+) -> Result<(), str> needs { hostdb.Engine } {
     let key = "$project_id#$pr_number"
     if st.merged_bases.insert(key) {
         if base_branch is .Some(br) && !br.is_empty() {
@@ -43,36 +57,47 @@ pub fn on_pr_merged(
         }
     }
     if auto_mark_done {
-        let q = hostdb.J.object()
-        q.set_text("projectId", project_id)
-        if db.exec_op_code("read_threads", move q) is .Ok(res) {
-            for t in res.array_at("threads") ?? [] {
-                let tid = t.owned_at("id") ?? ""
-                let pr_link = t.int_at("pullRequestNumber")
-                if tid.is_empty() || pr_link != .Some(pr_number) { continue }
-                let status = t.str_at("status") ?? ""
-                if status == "working" || status == "launching" || status == "needs_approval" || status == "needs_reply" {
-                    if !st.finishing.contains(tid) { st.finishing.push(tid) }
-                    continue
-                }
-                if t.bool_at("archived") ?? false { continue }
-                let edit = hostdb.J.object()
-                edit.set_text("id", tid)
-                edit.set_text("status", "finished")
-                edit.set_text("updatedAt", format_iso_ms(now_ms))
-                let _ = db.exec_op_code("catalog_thread_edit", move edit)
+        let threads_res = match db.exec_op_code("read_threads", hostdb.J.object()) {
+            .Ok(v) => v,
+            .Err((_, msg)) => return .Err(msg),
+        }
+        let now_iso = format_iso_ms(now_ms)
+        let rows = threads_res.as_array() ?? (threads_res.array_at("threads") ?? [])
+        for t in rows {
+            let tid = t.owned_at("id") ?? ""
+            if tid.is_empty() || !thread_matches_pr(t, project_id, pr_number) { continue }
+            let status = t.str_at("status") ?? ""
+            if status == "working" || status == "launching" || status == "needs_approval" || status == "needs_reply" {
+                if !st.finishing.contains(tid) { st.finishing.push(tid) }
+                continue
+            }
+            if t.bool_at("archived") ?? false { continue }
+            let ch = hostdb.J.object()
+            ch.set_text("kind", "set-done")
+            ch.set("done", .Bool(true))
+            let changes = hostdb.J.array()
+            changes.push(move ch)
+            let edit = hostdb.J.object()
+            edit.set_text("threadId", tid)
+            edit.set("changes", move changes)
+            edit.set_text("now", now_iso)
+            if db.exec_op_code("catalog_thread_edit", move edit) is .Err((_, msg)) {
+                return .Err(msg)
             }
         }
     }
     let del_p = hostdb.J.object()
     del_p.set_text("projectId", project_id)
     del_p.set("prNumber", .Int(pr_number))
-    let _ = db.exec_op_code("delete_pr_watch", move del_p)
+    if db.exec_op_code("delete_pr_watch", move del_p) is .Err((_, msg)) {
+        return .Err(msg)
+    }
     let ev = hostdb.J.object()
     ev.set_text("type", "pr-watch-merged")
     ev.set_text("projectId", project_id)
     ev.set("prNumber", .Int(pr_number))
     let _ = bus.publish("pr-watch-merged", ev.serde())
+    .Ok(())
 }
 
 pub fn launch_pr_fix(

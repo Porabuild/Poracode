@@ -27,6 +27,7 @@ pub linear struct SidecarHost {
     priv spawn_count: u64 = 0
     priv reap_count: u64 = 0
     priv child_slot: Vec<provider_child.Child>
+    priv pending_stdout: Vec<u8> = []
     priv active_sessions: Vec<str> = []
     priv disposed: bool = false
 }
@@ -64,7 +65,19 @@ pub fn SidecarHost.idle_remaining_ms(host: SidecarHost, now_ms: u64) -> Option<u
     host.lifecycle.idle_remaining_ms(now_ms)
 }
 
+pub fn SidecarHost.pending_stdout_len(host: SidecarHost) -> u64 {
+    host.pending_stdout.len()
+}
+
+pub fn is_retryable_sidecar_io_kind(kind: std.sys.IoKind) -> bool {
+    match kind {
+        .TimedOut | .WouldBlock | .Other { code: 4 } => true,
+        _ => false,
+    }
+}
+
 priv fn kill_child_slot(mut host: SidecarHost) needs { std.sys.Process, provider_child.Native } {
+    host.pending_stdout = []
     Vec.drain_with(move std.mem.replace(mut host.child_slot, Vec.new_linear<provider_child.Child>())) {
         move ch => provider_child.Child.abort(move ch)
     }
@@ -85,6 +98,7 @@ priv fn write_ndjson_frame(mut host: SidecarHost, line: str) -> Result<(), str>
     let written: u64 = 0
     while written < raw.len() {
         let n = ch.write_some(raw[written..raw.len()]) catch {
+            std.sys.IoError { kind: .Other { code: 4 }, .. } => continue,
             _ => {
                 host.child_slot.push_linear(move ch)
                 return .Err("sidecar stdin write failed")
@@ -129,58 +143,84 @@ priv fn check_hello_line(line: str) -> Result<str, str> {
     }
 }
 
-priv fn await_hello_ack(mut host: SidecarHost, timeout_ms: u64) -> Result<str, str>
-    needs { std.sys.Clock, provider_child.Native } {
-    let ch = host.child_slot.pop_linear() catch {
-        NotFound { .. } => return .Err("sidecar process is not running")
+priv fn pop_pending_line(mut pending: Vec<u8>) -> Result<Option<str>, str> {
+    let nl: Option<u64> = .None
+    for i in 0..pending.len() {
+        if pending[i] == 10 { nl = .Some(i); break }
     }
+    let .Some(idx) = nl else { return .Ok(.None) }
+    let line_end = if idx > 0 && pending[idx - 1] == 13 { idx - 1 } else { idx }
+    let line_bytes: Vec<u8> = []
+    for i in 0..line_end { line_bytes.push(pending[i]) }
+    let rest: Vec<u8> = []
+    for i in (idx + 1)..pending.len() { rest.push(pending[i]) }
+    pending = rest
+    let line = std.text.from_utf8_slice(line_bytes) catch {
+        std.Malformed { .. } => return .Err("sidecar stdout frame is not valid UTF-8")
+    }
+    .Ok(.Some(line))
+}
+
+priv fn read_stdout_line_inner(mut host: SidecarHost, timeout_ms: u64, skip_blank: bool) -> Result<Option<str>, str>
+    needs { std.sys.Clock, provider_child.Native } {
     let deadline = std.sys.Clock.now().saturating_add(timeout_ms.saturating_mul(1000000))
-    let buf = std.bytes.Bytes.new()
-    let max_line = SIDECAR_MAX_REQUEST_BYTES
     loop {
+        while host.pending_stdout.len() > 0 {
+            match pop_pending_line(mut host.pending_stdout)? {
+                .Some(line) => {
+                    if !skip_blank || !trim_ascii_str(line).is_empty() {
+                        return .Ok(.Some(line))
+                    }
+                },
+                .None => break,
+            }
+        }
+        if host.pending_stdout.len() > SIDECAR_MAX_REQUEST_BYTES {
+            return .Err("sidecar stdout frame exceeded maximum size")
+        }
         let now = std.sys.Clock.now()
         if now >= deadline {
-            host.child_slot.push_linear(move ch)
-            return .Err("timed out waiting for sidecar hello handshake")
+            return .Err("timed out waiting for sidecar stdout line")
+        }
+        let ch = host.child_slot.pop_linear() catch {
+            NotFound { .. } => return .Err("sidecar process is not running")
         }
         let rem_ns = deadline.saturating_sub(now)
         let wait_ns = std.num.min(rem_ns, 50000000u64)
         let tmp = std.bytes.Bytes.new()
-        let n = ch.read_stdout_within(mut tmp, wait_ns) catch {
-            std.sys.IoError { kind: .TimedOut | .WouldBlock, .. } => continue,
-            std.sys.IoError { .. } => {
+        let read_res = try {
+            ch.read_stdout_within(mut tmp, wait_ns)?
+        } catch {
+            std.sys.IoError { kind, .. } => {
                 host.child_slot.push_linear(move ch)
-                return .Err("sidecar stdout read failed during hello handshake")
+                if is_retryable_sidecar_io_kind(kind) { continue }
+                return .Err("sidecar stdout read failed")
             }
         }
-        if n == 0 {
-            host.child_slot.push_linear(move ch)
-            return .Err("sidecar closed stdout before hello handshake")
+        host.child_slot.push_linear(move ch)
+        if read_res == 0 {
+            return .Ok(.None)
         }
-        buf.push_bytes(tmp.view_range(0, n))
-        if buf.len() > max_line {
-            host.child_slot.push_linear(move ch)
-            return .Err("sidecar hello frame exceeded maximum size")
+        let chunk = tmp.view_range(0, read_res)
+        for i in 0..chunk.len() {
+            host.pending_stdout.push(chunk[i])
         }
-        let nl = std.bytes.find_byte(buf.view_of(), 0, buf.len(), 10)
-        if nl < buf.len() {
-            let line_end = if nl > 0 && buf.byte(nl - 1) == 13 { nl - 1 } else { nl }
-            let line = std.text.from_utf8_slice(buf.view_range(0, line_end)) catch {
-                std.Malformed { .. } => {
-                    host.child_slot.push_linear(move ch)
-                    return .Err("sidecar hello frame is not valid UTF-8")
-                }
-            }
-            if !trim_ascii_str(line).is_empty() {
-                host.child_slot.push_linear(move ch)
-                return check_hello_line(line)
-            }
-            let rest = std.bytes.Bytes.new()
-            if nl + 1 < buf.len() {
-                rest.push_bytes(buf.view_range(nl + 1, buf.len()))
-            }
-            buf = rest
+        if host.pending_stdout.len() > SIDECAR_MAX_REQUEST_BYTES {
+            return .Err("sidecar stdout frame exceeded maximum size")
         }
+    }
+}
+
+pub fn SidecarHost.read_stdout_line(mut host: SidecarHost, timeout_ms: u64) -> Result<Option<str>, str>
+    needs { std.sys.Clock, provider_child.Native } {
+    read_stdout_line_inner(mut host, timeout_ms, false)
+}
+
+priv fn await_hello_ack(mut host: SidecarHost, timeout_ms: u64) -> Result<str, str>
+    needs { std.sys.Clock, provider_child.Native } {
+    match read_stdout_line_inner(mut host, timeout_ms, true)? {
+        .Some(line) => check_hello_line(line),
+        .None => .Err("sidecar closed stdout before hello handshake"),
     }
 }
 

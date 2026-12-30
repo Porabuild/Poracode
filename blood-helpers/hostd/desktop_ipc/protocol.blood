@@ -41,11 +41,16 @@ pub fn encode_json_frame(payload: str) -> Option<Vec<u8>> {
     .Some(std.bytes.Bytes.into_vec(move bytes))
 }
 
-priv fn read_exact_polled(
+priv fn should_poll_ipc_conn(is_pipe: bool, is_windows: bool) -> bool {
+    !(is_pipe && is_windows)
+}
+
+priv fn read_exact_polled_with_mode(
     conn: hostd_transport.Conn,
     mut out: Vec<u8>,
     shutdown_opt: Option<std.sync.Shared<std.sync.Mutex<bool>>>,
-    deadline_ms: Option<u64>
+    deadline_ms: Option<u64>,
+    poll_before_read: bool
 ) -> bool needs { hostd_transport.NetNative, std.sys.Clock } {
     let got: u64 = 0
     let total = out.len()
@@ -54,15 +59,27 @@ priv fn read_exact_polled(
             if (shutdown.with_mutex { mut s => s }) { return false }
         }
         if deadline_ms is .Some(dl) && hostd_core.now_unix_ms() >= dl { return false }
-        let mask = hostd_transport.NetNative.tcp_poll2(conn.fd, -1, 50)
-        if mask < 0 { return false }
-        if mask == 0 { continue }
+        if poll_before_read {
+            let mask = hostd_transport.NetNative.tcp_poll2(conn.fd, -1, 50)
+            if mask < 0 { return false }
+            if mask == 0 { continue }
+        }
         let n = conn.read(mut out.items.slice_mut(got, total))
         if n == -2 { continue }
         if n <= 0 { return false }
         got += n.to_u64()
     }
     true
+}
+
+priv fn read_exact_polled(
+    conn: hostd_transport.Conn,
+    mut out: Vec<u8>,
+    shutdown_opt: Option<std.sync.Shared<std.sync.Mutex<bool>>>,
+    deadline_ms: Option<u64>
+) -> bool needs { hostd_transport.NetNative, std.sys.Clock } {
+    let poll_before_read = should_poll_ipc_conn(conn.is_pipe, std.os.target() is .Windows)
+    read_exact_polled_with_mode(conn, mut out, shutdown_opt, deadline_ms, poll_before_read)
 }
 
 priv fn read_json_frame_polled(
